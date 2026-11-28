@@ -221,8 +221,50 @@
 .mine-center-col {
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--wt-raised-2) transparent;
+}
+
+.mine-left-rail::-webkit-scrollbar,
+.mine-center-col::-webkit-scrollbar,
+.mine-composer-body::-webkit-scrollbar,
+.mine-table-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.mine-left-rail::-webkit-scrollbar-track,
+.mine-center-col::-webkit-scrollbar-track,
+.mine-composer-body::-webkit-scrollbar-track,
+.mine-table-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.mine-left-rail::-webkit-scrollbar-thumb,
+.mine-center-col::-webkit-scrollbar-thumb,
+.mine-composer-body::-webkit-scrollbar-thumb,
+.mine-table-scroll::-webkit-scrollbar-thumb {
+  background: var(--wt-raised-2);
+  border-radius: 99px;
+}
+
+.mine-left-rail::-webkit-scrollbar-thumb:hover,
+.mine-center-col::-webkit-scrollbar-thumb:hover,
+.mine-composer-body::-webkit-scrollbar-thumb:hover,
+.mine-table-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-muted);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .mine-left-rail,
+  .mine-center-col,
+  .mine-composer-body,
+  .mine-table-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-raised-2) transparent;
+  }
+
+  .rmc-streak-cells {
+    scrollbar-width: none;
+  }
 }
 
 /* =========================================================
@@ -1155,7 +1197,6 @@
   align-items: center;
   gap: 4px;
   overflow-x: auto;
-  scrollbar-width: none;
   min-width: 0;
 }
 
@@ -1496,8 +1537,6 @@
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: var(--wt-raised-2) transparent;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -2539,6 +2578,836 @@
   color: var(--wt-danger);
 }
 
+/* =========================================================
+   WEN #/mine v2 PARITY — Left Rail, 38px Hitbar, 5-Tab Dock,
+   Cross-Panel Focus, Icon-First Swap, Mobile & Assets Deck
+   ========================================================= */
+
+/* Left Rail v2 */
+.mine-rail-head-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+:root.wt button.mine-rail-head-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+}
+
+:root.wt button.mine-rail-head-ico:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+:root.wt button.mine-rail-head-ico.is-graduated {
+  color: var(--wt-ok);
+}
+
+:root.wt button.mine-rail-head-ico.is-bootstrap {
+  color: var(--wt-cyan-text);
+}
+
+.mine-rail-price-dt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.mine-rail-move10m {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.mine-rail-price-dd {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+}
+
+.mine-price-chg24 {
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.mine-price-chg24.is-up {
+  color: var(--wt-ok);
+}
+
+.mine-price-chg24.is-down {
+  color: var(--wt-danger);
+}
+
+.mine-rail-share {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-muted);
+}
+
+.mine-rail-claim-single {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mine-rail-claim-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.mine-rail-claimable-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px;
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--wt-text);
+}
+
+.mine-rail-claimable-inline small {
+  margin-left: 2px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--wt-muted);
+}
+
+.mine-rail-dot-sep {
+  font-style: normal;
+  color: var(--wt-muted);
+}
+
+:root.wt button.mine-rail-card-btn {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+:root.wt button.mine-rail-card-btn:hover:not(:disabled) {
+  background: var(--wt-raised-2);
+}
+
+:root.wt button.mine-rail-card-btn.is-claim {
+  background: color-mix(in srgb, var(--wt-coral) 26%, var(--wt-surface));
+  color: var(--wt-text);
+}
+
+:root.wt button.mine-rail-card-btn.is-claim:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--wt-coral) 38%, var(--wt-surface));
+}
+
+/* Chart v2: Round Header Pill, Expand, 38px Interactive Hitbar, Pulse 24-Round Strip */
+.rmc-tv-round-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.rmc-tv-round-pill strong {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+.rmc-tv-round-pill em {
+  font-style: normal;
+  font-weight: 700;
+}
+
+.mine-center-col.is-chart-expanded .rmc-tv-canvas {
+  height: clamp(440px, 60dvh, 620px);
+}
+
+.rmc-focus-banner {
+  position: absolute;
+  top: 8px;
+  right: 70px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--wt-raised-2) 92%, transparent);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-sentiment-footer.rmc-hitbar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px 10px;
+  min-height: 38px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--wt-border);
+  overflow-x: auto;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-regime.rmc-hitbar-trend,
+.wrx.fased-mine-root .retail-market-chart .rmc-hitbar-trend {
+  flex: none;
+  background: transparent !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  font-size: 11.5px;
+  font-weight: 650;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-hitbar-histo {
+  width: 118px;
+  height: 20px;
+  flex: none;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-hitbar-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-right: auto;
+  flex-wrap: nowrap;
+  flex: none;
+}
+
+:root.wt button.rmc-hitbar-range-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+:root.wt button.rmc-hitbar-range-btn:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+:root.wt button.rmc-hitbar-range-btn.is-current em {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+:root.wt button.rmc-hitbar-range-btn.is-selected {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.rmc-hitbar-range-btn em {
+  font-style: normal;
+}
+
+.rmc-hitbar-avg {
+  font-size: 11px;
+  color: var(--wt-muted);
+  white-space: nowrap;
+}
+
+.rmc-hitbar-avg b {
+  color: var(--wt-text-2);
+  font-weight: 650;
+}
+
+.rmc-pulse-history {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.rmc-pulse-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.rmc-pulse-history-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Middle Dock v2 — 5-Tab Topbar, Live Active Status, Compact Sessions, Market Tape */
+.mine-round-topbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.mine-round-topbar .mine-round-tabs {
+  border-bottom: 0;
+}
+
+.mine-round-head-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+:root.wt button.mine-live-return-pill {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--wt-cyan) 16%, transparent);
+  color: var(--wt-cyan-text);
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.mine-active-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mine-active-live-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.mine-active-live-status.is-winning {
+  color: var(--wt-ok);
+}
+
+.mine-active-live-status.is-losing {
+  color: var(--wt-danger);
+}
+
+.mine-active-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+
+.mine-sessions-compact {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.mine-sessions-compact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--wt-muted);
+}
+
+.mine-deposit-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mine-pnl-pos {
+  color: var(--wt-ok);
+  font-weight: 600;
+}
+
+.mine-pnl-neg {
+  color: var(--wt-danger);
+  font-weight: 600;
+}
+
+.mine-pnl-flat {
+  color: var(--wt-muted);
+}
+
+.mine-tape-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--wt-muted);
+}
+
+.mine-tape-summary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mine-tape-summary b {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+.mine-tape-row {
+  cursor: pointer;
+}
+
+.mine-tape-row:hover {
+  background: var(--wt-raised);
+}
+
+.mine-tape-row.is-selected {
+  background: var(--wt-raised-2);
+}
+
+/* Unified Claims List */
+.mine-claims-rounds-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mine-claims-round-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  font-size: 12px;
+}
+
+.mine-claims-round-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mine-claims-round-vals {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--wt-text-2);
+  font-size: 11.5px;
+}
+
+/* Cross-Panel Focus & Live Range Marker on Allocation Curve + Composer */
+.mine-allocation-chart.has-focus .mine-bar:not(.is-focused-range) {
+  opacity: 0.42;
+}
+
+.mine-bar.is-focused-range .mine-bin-group {
+  transform: translateY(-1px);
+}
+
+.mine-bar-live-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: var(--wt-ok-fill);
+  vertical-align: middle;
+}
+
+:root.wt button.mine-bucket-cell.is-focused-range {
+  background: var(--wt-raised-2);
+}
+
+.mine-win-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--wt-text-2);
+}
+
+/* Icon-First Swap Card */
+.mine-swap-balances {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mine-swap-bal-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+}
+
+.mine-swap-bal-cell span {
+  font-size: 10.5px;
+  color: var(--wt-muted);
+}
+
+.mine-swap-bal-cell b {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--wt-text);
+}
+
+.mine-swap-proof {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+}
+
+.mine-swap-proof > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mine-swap-proof dt {
+  font-size: 11.5px;
+  color: var(--wt-muted);
+}
+
+.mine-swap-proof dd {
+  margin: 0;
+}
+
+.mine-lp-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mine-lp-row code {
+  font-size: 11.5px;
+  color: var(--wt-text);
+}
+
+.mine-swap-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Mobile Terminal Bar (hidden on desktop) */
+.mine-mobile-market-strip,
+.mine-mobile-views,
+.mine-mobile-action {
+  display: none;
+}
+
+/* Assets Page v2 — Directory + 3-Column Deck + Address Group Cards */
+.mine-assets-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.mine-assets-list-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mine-assets-list-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mine-assets-filter-input {
+  width: 210px;
+  max-width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12px;
+}
+
+.mine-assets-live-count {
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--wt-ok-fill) 16%, transparent);
+  color: var(--wt-ok);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mine-asset-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.mine-asset-cell b {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+.mine-asset-cell span {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.mine-assets-deck {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.mine-assets-left,
+.mine-assets-mid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.mine-asset-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.mine-asset-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--wt-muted);
+}
+
+.mine-asset-block-head b {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+.mine-asset-meter-track {
+  position: relative;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--wt-raised);
+  overflow: hidden;
+}
+
+.mine-asset-meter-track i {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+}
+
+.mine-fee-flow-bar {
+  display: flex;
+  height: 7px;
+  border-radius: 99px;
+  overflow: hidden;
+  gap: 2px;
+  background: var(--wt-raised);
+}
+
+.mine-fee-flow-bar i {
+  display: block;
+  height: 100%;
+}
+
+.wrx.fased-mine-root .mine-asset-dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+  margin: 0;
+}
+
+.wrx.fased-mine-root .mine-asset-dl > div {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+}
+
+.wrx.fased-mine-root .mine-asset-dl dt {
+  font-size: 10.5px;
+  color: var(--wt-muted);
+  text-align: left;
+}
+
+.wrx.fased-mine-root .mine-asset-dl dd {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--wt-text);
+  text-align: left;
+}
+
+.mine-range-compare-bars {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  align-items: end;
+  padding-top: 6px;
+}
+
+.mine-rc-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.mine-rc-pair {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 4px;
+  width: 100%;
+  max-width: 44px;
+  height: 82px;
+  align-items: end;
+}
+
+.mine-rc-track {
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  border-radius: 3px;
+  background: var(--wt-raised);
+  overflow: hidden;
+}
+
+.mine-rc-track i {
+  width: 100%;
+  border-radius: 3px 3px 0 0;
+}
+
+.mine-addr-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 10px;
+}
+
+.mine-addr-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mine-addr-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mine-addr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.mine-addr-label {
+  color: var(--wt-muted);
+}
+
+/* Compact Desktop Laptop Height Rule (keeps 3-col independent scroll intact) */
+@media (max-height: 780px) and (min-width: 769px) {
+  .rmc-tv-canvas {
+    height: clamp(250px, 46dvh, 330px);
+  }
+
+  .mine-composer-body {
+    gap: 8px;
+  }
+
+  .mine-allocation-chart {
+    height: 98px;
+    min-height: 98px;
+  }
+
+  .mine-bar,
+  .mine-bin-group {
+    height: 82px;
+    min-height: 82px;
+  }
+
+  :root.wt button.mine-preset-btn {
+    min-height: 42px;
+    padding: 4px 2px;
+  }
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1200px) {
   .mine-shell.is-mine-terminal {
@@ -2564,6 +3433,10 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .mine-assets-deck {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 900px) {
@@ -2582,7 +3455,64 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
+  .mine-mobile-market-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--wt-border);
+    background: var(--wt-surface);
+    font-size: 12px;
+  }
+
+  .mine-mobile-views {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--wt-border);
+    background: var(--wt-bg);
+  }
+
+  :root.wt .mine-mobile-views button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 30px;
+    border: 0;
+    border-radius: 6px;
+    background: var(--wt-surface);
+    color: var(--wt-muted);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  :root.wt .mine-mobile-views button[aria-pressed="true"] {
+    background: var(--wt-raised-2);
+    color: var(--wt-text);
+  }
+
+  .mine-grid-3col.mine-mobile-mine .mine-left-rail,
+  .mine-grid-3col.mine-mobile-mine .mine-center-col {
+    display: none;
+  }
+
+  .mine-grid-3col.mine-mobile-chart .mine-left-rail,
+  .mine-grid-3col.mine-mobile-chart .mine-composer,
+  .mine-grid-3col.mine-mobile-chart .mine-records-panel {
+    display: none;
+  }
+
+  .mine-grid-3col.mine-mobile-activity .mine-left-rail,
+  .mine-grid-3col.mine-mobile-activity .mine-composer,
+  .mine-grid-3col.mine-mobile-activity .mine-chart-card {
+    display: none;
+  }
+
   .rmc-tv-canvas {
     height: 270px;
   }

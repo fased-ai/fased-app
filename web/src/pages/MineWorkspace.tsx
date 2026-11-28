@@ -80,7 +80,11 @@ import {
 import { MineAssetsPage } from "./mine/MineAssetsPage";
 import { MineComposer, type ComposerTab } from "./mine/MineComposer";
 import { MineLeftRail } from "./mine/MineLeftRail";
-import { MineMarketChart, type ChartInterval } from "./mine/MineMarketChart";
+import {
+  MineMarketChart,
+  type ChartInterval,
+  type FocusedMarketRound,
+} from "./mine/MineMarketChart";
 import { MinePortfolioPage } from "./mine/MinePortfolioPage";
 import { MineRecordsPanel, type RecordsTab } from "./mine/MineRecordsPanel";
 import {
@@ -157,7 +161,15 @@ export function MineWorkspace() {
   const [wallets, setWallets] = useState<WalletV2[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
   const [composerTab, setComposerTab] = useState<ComposerTab>("mine");
-  const [recordsTab, setRecordsTab] = useState<RecordsTab>("entries");
+  const [recordsTab, setRecordsTab] = useState<RecordsTab>("active");
+  const [mobileView, setMobileView] = useState<"mine" | "chart" | "activity">(
+    "mine",
+  );
+  const [highlightRange, setHighlightRange] = useState<number | null>(null);
+  const [chartExpanded, setChartExpanded] = useState(false);
+  const [inspectedMarketRound, setInspectedMarketRound] =
+    useState<FocusedMarketRound | null>(null);
+  const [change24hPct, setChange24hPct] = useState<number | null>(null);
   const [presetId, setPresetId] = useState<string>("wide");
   const [weightsBps, setWeightsBps] = useState<number[]>(
     () => parseSharedCurveFromHash() ?? [2000, 2000, 2000, 2000, 2000],
@@ -477,7 +489,7 @@ export function MineWorkspace() {
         setNotice(
           `Started ${roundsCount}r session (${presetId}, ${perRound.toFixed(3)} SOL/r).`,
         );
-        setRecordsTab("sessions");
+        setRecordsTab("active");
       }
       setStepUpPending(null);
       setStepUpPassword("");
@@ -968,6 +980,13 @@ export function MineWorkspace() {
   const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
   const stakedSat =
     (staking?.userActiveSat ?? 0) + (staking?.userPendingSat ?? 0);
+  const claimBadgeCount =
+    (portfolio?.claimItems ?? []).filter(
+      (c) =>
+        (!c.solClaimed && Number(c.solLamports) > 0) ||
+        Number(c.vestedSatAtoms) > 0 ||
+        (!c.btcClaimed && Number(c.btcAtoms) > 0),
+    ).length + ((staking?.claimableBtc ?? 0) > 0 ? 1 : 0);
 
   const navSubTabs: Array<{ id: MineSubRoute; label: string }> = [
     { id: "mine", label: "Mine" },
@@ -1077,130 +1096,245 @@ export function MineWorkspace() {
       </header>
 
       {subRoute === "mine" && (
-        <div className="mine-grid-3col">
-          <MineLeftRail
-            round={round}
-            stats={protoStats}
-            portfolio={portfolio}
-            stakedSat={stakedSat}
-            selectedWalletId={selectedWalletId}
-            onOpenMarkets={() => setMarketsOpen(true)}
-            onOpenRules={() => setRulesOpen(true)}
-            onOpenClaim={() => {
-              setComposerTab("claim");
-              setRecordsTab("claims");
-            }}
-            onApplyCrowd={(w) => {
-              setPresetId("custom");
-              setSelectedBucket(null);
-              setWeightsBps(w);
-              setNotice("Applied live crowd distribution curve.");
-            }}
-            onNavigateSub={(sub) => navigate(`mine/${sub}`)}
-          />
-
-          <div className="mine-center-col">
-            <MineMarketChart
-              candles={candles}
-              interval={candleInterval}
-              onIntervalChange={setCandleInterval}
-              round={round}
-              streak={status?.streak ?? []}
-              crowdWeights={crowdWeightsBps}
-              userWeightsBps={weightsBps}
-              plannedSlots={plannedSlots}
-              onApplyPresetFromTechnicals={(w) => {
-                setPresetId("custom");
-                setWeightsBps(w);
-                setNotice("Applied distribution curve.");
+        <>
+          <div className="mine-mobile-market-strip">
+            <button
+              type="button"
+              className="mine-rail-asset-select"
+              onClick={() => setMarketsOpen(true)}
+            >
+              <img
+                src="/wen/sat-icon-small.svg"
+                alt=""
+                width={20}
+                height={20}
+                className="mine-rail-asset-logo"
+                aria-hidden="true"
+              />
+              <span>Satcoin</span>
+              <span className="mine-rail-caret" aria-hidden="true">
+                ▾
+              </span>
+            </button>
+            <strong>
+              $
+              {(round?.markPriceUsd ?? 94265).toLocaleString("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </strong>
+            {change24hPct !== null && Number.isFinite(change24hPct) && (
+              <span
+                className={`mine-price-chg24 ${change24hPct >= 0 ? "is-up" : "is-down"}`}
+              >
+                {change24hPct >= 0 ? "+" : ""}
+                {change24hPct.toFixed(2)}%
+              </span>
+            )}
+            <button
+              type="button"
+              className="mine-chip"
+              aria-pressed={mobileView === "mine" && composerTab === "swap"}
+              onClick={() => {
+                if (mobileView === "mine" && composerTab === "swap") {
+                  setComposerTab("mine");
+                } else {
+                  setMobileView("mine");
+                  setComposerTab("swap");
+                }
               }}
-            />
-
-            <MineRecordsPanel
-              activeTab={recordsTab}
-              onTabChange={setRecordsTab}
+            >
+              Swap
+            </button>
+          </div>
+          <div
+            className="mine-mobile-views"
+            role="group"
+            aria-label="Mobile terminal view"
+          >
+            <button
+              type="button"
+              aria-pressed={mobileView === "mine" && composerTab === "mine"}
+              onClick={() => {
+                setMobileView("mine");
+                setComposerTab("mine");
+              }}
+            >
+              Mine
+            </button>
+            <button
+              type="button"
+              aria-pressed={mobileView === "chart"}
+              onClick={() => setMobileView("chart")}
+            >
+              Chart
+            </button>
+            <button
+              type="button"
+              aria-pressed={mobileView === "mine" && composerTab === "claim"}
+              onClick={() => {
+                setMobileView("mine");
+                setComposerTab("claim");
+              }}
+            >
+              <span>Claim</span>
+              {claimBadgeCount > 0 && (
+                <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
+              )}
+            </button>
+            <button
+              type="button"
+              aria-pressed={mobileView === "activity"}
+              onClick={() => setMobileView("activity")}
+            >
+              Activity
+            </button>
+          </div>
+          <div className={`mine-grid-3col mine-mobile-${mobileView}`}>
+            <MineLeftRail
               round={round}
               stats={protoStats}
-              staking={staking}
-              sessions={status?.sessions ?? []}
               portfolio={portfolio}
-              protocolRounds={leaderboard?.rounds ?? []}
-              streak={status?.streak ?? []}
-              cluster={cluster}
+              stakedSat={stakedSat}
+              userPoolSharePct={staking?.sharePct ?? null}
+              change24hPct={change24hPct}
+              claimBadgeCount={claimBadgeCount}
               selectedWalletId={selectedWalletId}
-              busy={busy}
-              onDepositSession={(id, sol) =>
-                void depositMiningSession(core, id, sol).then(loadState)
+              onOpenMarkets={() => setMarketsOpen(true)}
+              onOpenRules={() => setRulesOpen(true)}
+              onOpenClaim={() => {
+                setComposerTab("claim");
+                setRecordsTab("claims");
+              }}
+              onNavigateSub={(sub) => navigate(`mine/${sub}`)}
+            />
+
+            <div
+              className={`mine-center-col${chartExpanded ? " is-chart-expanded" : ""}`}
+            >
+              <MineMarketChart
+                candles={candles}
+                interval={candleInterval}
+                onIntervalChange={setCandleInterval}
+                round={round}
+                countdownSec={countdownSec}
+                streak={status?.streak ?? []}
+                crowdWeights={crowdWeightsBps}
+                userWeightsBps={weightsBps}
+                plannedSlots={plannedSlots}
+                highlightRange={highlightRange}
+                onSelectHighlightRange={setHighlightRange}
+                expanded={chartExpanded}
+                onToggleExpand={() => setChartExpanded((v) => !v)}
+                externalFocusRound={inspectedMarketRound}
+                onClearExternalFocus={() => setInspectedMarketRound(null)}
+                onChange24hPct={setChange24hPct}
+                onApplyPresetFromTechnicals={(w) => {
+                  setPresetId("custom");
+                  setWeightsBps(w);
+                  setNotice("Applied distribution curve.");
+                }}
+              />
+
+              <MineRecordsPanel
+                activeTab={recordsTab}
+                onTabChange={setRecordsTab}
+                round={round}
+                stats={protoStats}
+                staking={staking}
+                sessions={status?.sessions ?? []}
+                portfolio={portfolio}
+                protocolRounds={leaderboard?.rounds ?? []}
+                streak={status?.streak ?? []}
+                userWeightsBps={weightsBps}
+                cluster={cluster}
+                selectedWalletId={selectedWalletId}
+                busy={busy}
+                inspectedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
+                onInspectMarketRound={setInspectedMarketRound}
+                onDepositSession={(id, sol) =>
+                  void depositMiningSession(core, id, sol).then(loadState)
+                }
+                onStopSession={(id) =>
+                  void stopMiningSession(core, id).then(loadState)
+                }
+                onCloseSession={(id) =>
+                  void closeMiningSession(core, id).then(loadState)
+                }
+                onClaimAsset={(asset, item) =>
+                  void handleClaimAsset(asset, item)
+                }
+                onClaimAll={() => void handleClaimAll()}
+                onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
+                onCloseNonce={(it) => void handleCloseNonce(it)}
+                onLoadCurveFromSlot={(sel) => {
+                  const next = [500, 500, 500, 500, 500];
+                  next[Math.max(0, Math.min(4, sel))] = 8000;
+                  setPresetId("custom");
+                  setWeightsBps(next);
+                  setMobileView("mine");
+                  setNotice(
+                    `Loaded Range ${String.fromCharCode(65 + sel)} bias.`,
+                  );
+                }}
+                onNavigateSub={(sub) => navigate(`mine/${sub}`)}
+              />
+            </div>
+
+            <MineComposer
+              composerTab={composerTab}
+              onComposerTabChange={setComposerTab}
+              presets={presets}
+              presetId={presetId}
+              weightsBps={weightsBps}
+              selectedBucket={selectedBucket}
+              highlightRange={highlightRange}
+              round={round}
+              roundsCount={roundsCount}
+              startMode={scheduleDraft.startMode}
+              onStartModeChange={(m) =>
+                setScheduleDraft((d) => ({ ...d, startMode: m }))
               }
-              onStopSession={(id) =>
-                void stopMiningSession(core, id).then(loadState)
-              }
-              onCloseSession={(id) =>
-                void closeMiningSession(core, id).then(loadState)
-              }
+              onQuickRounds={(n) => setRoundsCount(n)}
+              onOpenScheduleGrid={() => setScheduleOpen(true)}
+              amountStr={amountStr}
+              onAmountChange={setAmountStr}
+              walletSolBalance={portfolio?.solBalanceSol ?? 0}
+              selectedWalletId={selectedWalletId}
+              onSelectPreset={applyPreset}
+              onCurveRebalance={handleCurveRebalance}
+              onOpenAllocationModal={(idx) => {
+                if (typeof idx === "number") setSelectedBucket(idx);
+                setAllocModalOpen(true);
+              }}
+              onShareCurve={handleShareCurve}
+              onOpenSaveStrategy={() => setSaveStratOpen(true)}
+              onOpenRules={() => setRulesOpen(true)}
+              onPrimarySubmit={() => void runPrimaryAction()}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
               onClaimAll={() => void handleClaimAll()}
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
               onCloseNonce={(it) => void handleCloseNonce(it)}
-              onLoadCurveFromSlot={(sel) => {
-                const next = [500, 500, 500, 500, 500];
-                next[Math.max(0, Math.min(4, sel))] = 8000;
-                setPresetId("custom");
-                setWeightsBps(next);
-                setNotice(
-                  `Loaded Range ${String.fromCharCode(65 + sel)} bias.`,
-                );
+              onCopyAddress={(label, addr) => {
+                void navigator.clipboard?.writeText(addr);
+                setNotice(`Copied ${label} address.`);
               }}
-              onNavigateSub={(sub) => navigate(`mine/${sub}`)}
+              onOpenJupiter={() => navigate("terminals/jupiter")}
+              portfolio={portfolio}
+              staking={staking}
+              claimBadgeCount={claimBadgeCount}
+              countdownSec={countdownSec}
+              cluster={cluster}
+              mainnetLocked={mainnetLocked}
+              mainnetGateNote={status?.mainnetGateNote}
+              mintAddress={protoStats?.mintAddress ?? round?.ledgerId ?? ""}
+              poolAddress={protoStats?.poolAddress ?? ""}
+              busy={busy}
+              notice={notice}
+              error={error}
             />
           </div>
-
-          <MineComposer
-            composerTab={composerTab}
-            onComposerTabChange={setComposerTab}
-            presets={presets}
-            presetId={presetId}
-            weightsBps={weightsBps}
-            selectedBucket={selectedBucket}
-            round={round}
-            roundsCount={roundsCount}
-            startMode={scheduleDraft.startMode}
-            onStartModeChange={(m) =>
-              setScheduleDraft((d) => ({ ...d, startMode: m }))
-            }
-            onQuickRounds={(n) => setRoundsCount(n)}
-            onOpenScheduleGrid={() => setScheduleOpen(true)}
-            amountStr={amountStr}
-            onAmountChange={setAmountStr}
-            walletSolBalance={portfolio?.solBalanceSol ?? 0}
-            selectedWalletId={selectedWalletId}
-            onSelectPreset={applyPreset}
-            onCurveRebalance={handleCurveRebalance}
-            onOpenAllocationModal={(idx) => {
-              if (typeof idx === "number") setSelectedBucket(idx);
-              setAllocModalOpen(true);
-            }}
-            onShareCurve={handleShareCurve}
-            onOpenSaveStrategy={() => setSaveStratOpen(true)}
-            onOpenRules={() => setRulesOpen(true)}
-            onPrimarySubmit={() => void runPrimaryAction()}
-            onClaimAsset={(asset) => void handleClaimAsset(asset)}
-            onClaimAll={() => void handleClaimAll()}
-            onCopyMint={(mint) => {
-              void navigator.clipboard?.writeText(mint);
-              setNotice("Copied WENSAT mint address.");
-            }}
-            onOpenJupiter={() => navigate("terminals/jupiter")}
-            portfolio={portfolio}
-            countdownSec={countdownSec}
-            mainnetLocked={mainnetLocked}
-            mainnetGateNote={status?.mainnetGateNote}
-            mintAddress={protoStats?.mintAddress ?? round?.ledgerId ?? ""}
-            busy={busy}
-            notice={notice}
-            error={error}
-          />
-        </div>
+        </>
       )}
 
       {subRoute === "mine" && (
@@ -1249,9 +1383,14 @@ export function MineWorkspace() {
           <MineAssetsPage
             leaderboard={leaderboard}
             stats={protoStats}
+            staking={staking}
             portfolio={portfolio}
+            round={round}
+            cluster={cluster}
             windowChoice={lbWindow}
             onWindowChange={setLbWindow}
+            onNavigateMine={() => navigate("mine")}
+            onNavigateStake={() => navigate("mine/stake")}
           />
         </div>
       )}

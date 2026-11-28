@@ -34,15 +34,33 @@ export type ChartStyleMode =
   | "pulse"
   | "technicals";
 
+export interface FocusedMarketRound {
+  roundSlot: number;
+  openPriceUsd?: number;
+  closePriceUsd?: number;
+  moveBps: number;
+  winningRange: number;
+  code: string;
+  settledAt?: number;
+}
+
 interface MineMarketChartProps {
   candles: CandleBar[];
   interval: ChartInterval;
   onIntervalChange: (next: ChartInterval) => void;
   round?: RoundTelemetry;
+  countdownSec?: number;
   streak: StreakEntry[];
   crowdWeights: number[];
   userWeightsBps?: number[];
   plannedSlots?: number[];
+  highlightRange?: number | null;
+  onSelectHighlightRange?: (range: number | null) => void;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+  externalFocusRound?: FocusedMarketRound | null;
+  onClearExternalFocus?: () => void;
+  onChange24hPct?: (pct: number | null) => void;
   onApplyPresetFromTechnicals?: (weightsBps: number[]) => void;
 }
 
@@ -151,8 +169,40 @@ function formatBarCountdown(sec: number): string {
 function ChartIcon({
   kind,
 }: {
-  kind: "clock" | "fx" | "reset" | ChartStyleMode;
+  kind: "clock" | "fx" | "reset" | "expand" | "collapse" | ChartStyleMode;
 }) {
+  if (kind === "expand") {
+    return (
+      <svg
+        className="rmc-ico"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M10 2.5h3.5V6M6 13.5H2.5V10M13.5 2.5 9.2 6.8M2.5 13.5l4.3-4.3" />
+      </svg>
+    );
+  }
+  if (kind === "collapse") {
+    return (
+      <svg
+        className="rmc-ico"
+        viewBox="0 0 16 16"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M9.5 6.5V3m0 3.5H13M6.5 9.5V13m0-3.5H3M13.5 2.5 9.5 6.5M2.5 13.5l4-4" />
+      </svg>
+    );
+  }
   if (kind === "clock") {
     return (
       <svg
@@ -395,57 +445,6 @@ function ChartIcon({
   );
 }
 
-function SkewIcon({ skew }: { skew: string }) {
-  const k = skew.toLowerCase();
-  if (k === "bullish") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M2.5 11.5 6.5 7.5 9 10l4.5-5" />
-        <path d="M10 5h3.5v3.5" />
-      </svg>
-    );
-  }
-  if (k === "bearish") {
-    return (
-      <svg
-        className="rmc-ico"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.7"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden="true"
-      >
-        <path d="M2.5 4.5 6.5 8.5 9 6l4.5 5" />
-        <path d="M10 11h3.5V7.5" />
-      </svg>
-    );
-  }
-  return (
-    <svg
-      className="rmc-ico"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      aria-hidden="true"
-    >
-      <path d="M3 6h10M3 10h10" />
-    </svg>
-  );
-}
-
 function toHeikinAshi(bars: readonly CandleBar[]): CandleBar[] {
   const out: CandleBar[] = [];
   let prevOpen = bars[0]?.open ?? 0;
@@ -577,10 +576,18 @@ export function MineMarketChart({
   interval,
   onIntervalChange,
   round,
+  countdownSec = 0,
   streak,
   crowdWeights,
   userWeightsBps,
   plannedSlots = [],
+  highlightRange = null,
+  onSelectHighlightRange,
+  expanded = false,
+  onToggleExpand,
+  externalFocusRound = null,
+  onClearExternalFocus,
+  onChange24hPct,
   onApplyPresetFromTechnicals,
 }: MineMarketChartProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -604,10 +611,48 @@ export function MineMarketChart({
   const [selectedStreakSlot, setSelectedStreakSlot] = useState<number | null>(
     null,
   );
+  const [localHighlightRange, setLocalHighlightRange] = useState<number | null>(
+    null,
+  );
   const [streakTip, setStreakTip] = useState<{
     entry: StreakEntry;
     x: number;
   } | null>(null);
+
+  const activeHighlightRange =
+    onSelectHighlightRange !== undefined ? highlightRange : localHighlightRange;
+  const toggleHighlightRange = (rIdx: number) => {
+    const next = activeHighlightRange === rIdx ? null : rIdx;
+    if (onSelectHighlightRange) onSelectHighlightRange(next);
+    else setLocalHighlightRange(next);
+  };
+
+  const selectedStreakEntry = useMemo(
+    () =>
+      selectedStreakSlot !== null
+        ? streak.find((s) => s.roundSlot === selectedStreakSlot) ?? null
+        : null,
+    [streak, selectedStreakSlot],
+  );
+
+  const activeFocusRound: FocusedMarketRound | null = useMemo(() => {
+    if (externalFocusRound) return externalFocusRound;
+    if (!selectedStreakEntry) return null;
+    return {
+      roundSlot: selectedStreakEntry.roundSlot,
+      openPriceUsd: selectedStreakEntry.openPriceUsd,
+      closePriceUsd: selectedStreakEntry.closePriceUsd,
+      moveBps: selectedStreakEntry.moveBps,
+      winningRange: selectedStreakEntry.winningRange,
+      code: selectedStreakEntry.code,
+      settledAt: selectedStreakEntry.settledAt,
+    };
+  }, [externalFocusRound, selectedStreakEntry]);
+
+  const clearFocusAll = () => {
+    setSelectedStreakSlot(null);
+    onClearExternalFocus?.();
+  };
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -658,6 +703,28 @@ export function MineMarketChart({
 
   const rsi14 = useMemo(() => computeRSI14(prepared), [prepared]);
   const atrBps = useMemo(() => computeATR10mBps(prepared), [prepared]);
+
+  useEffect(() => {
+    if (!onChange24hPct) return;
+    if (prepared.length < 2) {
+      onChange24hPct(null);
+      return;
+    }
+    const latest = prepared[prepared.length - 1];
+    const cutoff = latest.time - 86400;
+    let refBar = prepared[0];
+    for (let i = prepared.length - 2; i >= 0; i--) {
+      if (prepared[i].time <= cutoff) {
+        refBar = prepared[i];
+        break;
+      }
+    }
+    if (refBar.open > 0) {
+      onChange24hPct(((latest.close - refBar.open) / refBar.open) * 100);
+    } else {
+      onChange24hPct(null);
+    }
+  }, [prepared, onChange24hPct]);
 
   useEffect(() => {
     if (styleMode === "pulse" || styleMode === "technicals") return;
@@ -837,54 +904,118 @@ export function MineMarketChart({
         }
       }
 
-      if (showRanges && mainSeries) {
-        const openPx = round?.openPriceUsd || srcBars[srcBars.length - 1].open;
+      const activeHi =
+        typeof activeHighlightRange === "number" &&
+        activeHighlightRange >= 0 &&
+        activeHighlightRange <= 4
+          ? activeHighlightRange
+          : null;
+
+      if ((showRanges || activeFocusRound || activeHi !== null) && mainSeries) {
+        const openPx =
+          activeFocusRound?.openPriceUsd ||
+          round?.openPriceUsd ||
+          srcBars[srcBars.length - 1].open;
         const inner = (round?.innerBps ?? 5) / 10_000;
         const outer = (round?.outerBps ?? 20) / 10_000;
+        const innerLbl = ((round?.innerBps ?? 5) / 100).toFixed(2);
+        const outerLbl = ((round?.outerBps ?? 20) / 100).toFixed(2);
+        const hiColor = activeHi !== null ? RANGE_COLORS[activeHi] : null;
+        const hiLetter = activeHi !== null ? RANGE_LETTERS[activeHi] : null;
+        const isHiLine = (
+          edge: "posOuter" | "posInner" | "negInner" | "negOuter",
+        ) =>
+          activeHi !== null &&
+          ((activeHi === 0 && edge === "negOuter") ||
+            (activeHi === 1 && (edge === "negOuter" || edge === "negInner")) ||
+            (activeHi === 2 && (edge === "negInner" || edge === "posInner")) ||
+            (activeHi === 3 && (edge === "posInner" || edge === "posOuter")) ||
+            (activeHi === 4 && edge === "posOuter"));
+
         const defs: Array<{
           price: number;
           color: string;
           title: string;
           showLabel: boolean;
+          style: LineStyle;
+          width: 1 | 2;
         }> = [
           {
             price: openPx * (1 + outer),
-            color: "rgba(51, 169, 184, 0.55)",
-            title: "",
-            showLabel: false,
+            color: isHiLine("posOuter")
+              ? hiColor!
+              : activeHi !== null
+                ? "rgba(51, 169, 184, 0.2)"
+                : "rgba(51, 169, 184, 0.52)",
+            title: isHiLine("posOuter") ? `${hiLetter} +${outerLbl}%` : "",
+            showLabel: isHiLine("posOuter"),
+            style: isHiLine("posOuter") ? LineStyle.Solid : LineStyle.Dotted,
+            width: isHiLine("posOuter") ? 2 : 1,
           },
           {
             price: openPx * (1 + inner),
-            color: "rgba(47, 184, 140, 0.55)",
-            title: "",
-            showLabel: false,
+            color: isHiLine("posInner")
+              ? hiColor!
+              : activeHi !== null
+                ? "rgba(47, 184, 140, 0.2)"
+                : "rgba(47, 184, 140, 0.52)",
+            title: isHiLine("posInner") ? `${hiLetter} +${innerLbl}%` : "",
+            showLabel: isHiLine("posInner"),
+            style: isHiLine("posInner") ? LineStyle.Solid : LineStyle.Dotted,
+            width: isHiLine("posInner") ? 2 : 1,
           },
           {
             price: openPx,
             color: "#868FA2",
-            title: "Open",
+            title: activeFocusRound ? `#${activeFocusRound.roundSlot} Open` : "Open",
             showLabel: true,
+            style: LineStyle.Dashed,
+            width: 1,
           },
           {
             price: openPx * (1 - inner),
-            color: "rgba(217, 132, 102, 0.55)",
-            title: "",
-            showLabel: false,
+            color: isHiLine("negInner")
+              ? hiColor!
+              : activeHi !== null
+                ? "rgba(217, 132, 102, 0.2)"
+                : "rgba(217, 132, 102, 0.52)",
+            title: isHiLine("negInner") ? `${hiLetter} −${innerLbl}%` : "",
+            showLabel: isHiLine("negInner"),
+            style: isHiLine("negInner") ? LineStyle.Solid : LineStyle.Dotted,
+            width: isHiLine("negInner") ? 2 : 1,
           },
           {
             price: openPx * (1 - outer),
-            color: "rgba(224, 86, 111, 0.55)",
-            title: "",
-            showLabel: false,
+            color: isHiLine("negOuter")
+              ? hiColor!
+              : activeHi !== null
+                ? "rgba(224, 86, 111, 0.2)"
+                : "rgba(224, 86, 111, 0.52)",
+            title: isHiLine("negOuter") ? `${hiLetter} −${outerLbl}%` : "",
+            showLabel: isHiLine("negOuter"),
+            style: isHiLine("negOuter") ? LineStyle.Solid : LineStyle.Dotted,
+            width: isHiLine("negOuter") ? 2 : 1,
           },
         ];
+
+        if (activeFocusRound?.closePriceUsd) {
+          defs.push({
+            price: activeFocusRound.closePriceUsd,
+            color: RANGE_COLORS[activeFocusRound.winningRange] ?? "#2FB88C",
+            title: `#${activeFocusRound.roundSlot} ${activeFocusRound.code}`,
+            showLabel: true,
+            style: LineStyle.Solid,
+            width: 2,
+          });
+        }
+
         for (const d of defs) {
           lines.push(
             mainSeries.createPriceLine({
               price: d.price,
               color: d.color,
-              lineWidth: 1,
-              lineStyle: LineStyle.Dotted,
+              lineWidth: d.width,
+              lineStyle: d.style,
               axisLabelVisible: d.showLabel,
               title: d.title,
             }),
@@ -960,16 +1091,44 @@ export function MineMarketChart({
         setHoverBar(hit ?? null);
       });
 
-      chart.timeScale().fitContent();
-
-      const ro = new ResizeObserver((entries) => {
-        for (const ent of entries) {
-          if (ent.contentRect.width > 0 && chart) {
-            chart.applyOptions({ width: Math.floor(ent.contentRect.width) });
+      if (
+        activeFocusRound?.settledAt &&
+        prepared.length > 4 &&
+        activeFocusRound.settledAt >= prepared[0].time &&
+        activeFocusRound.settledAt <= prepared[prepared.length - 1].time + 900
+      ) {
+        const fromT = Math.max(
+          prepared[0].time,
+          activeFocusRound.settledAt - 1800,
+        ) as UTCTimestamp;
+        const toT = Math.min(
+          prepared[prepared.length - 1].time,
+          activeFocusRound.settledAt + 900,
+        ) as UTCTimestamp;
+        if (toT > fromT) {
+          try {
+            chart.timeScale().setVisibleRange({ from: fromT, to: toT });
+          } catch {
+            chart.timeScale().fitContent();
           }
+        } else {
+          chart.timeScale().fitContent();
+        }
+      } else {
+        chart.timeScale().fitContent();
+      }
+
+      const ro = new ResizeObserver(() => {
+        if (!chart || !host) return;
+        const rect = host.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          chart.applyOptions({
+            width: Math.floor(rect.width),
+            height: Math.floor(rect.height),
+          });
         }
       });
-      ro.observe(host);
+      ro.observe(host.parentElement ?? host);
 
       return () => {
         ro.disconnect();
@@ -998,13 +1157,14 @@ export function MineMarketChart({
     round?.openPriceUsd,
     round?.innerBps,
     round?.outerBps,
+    activeHighlightRange,
+    activeFocusRound,
+    expanded,
     themeTick,
   ]);
 
   const lastBar = prepared[prepared.length - 1];
   const legendBar = hoverBar ?? lastBar;
-  const markUsd =
-    hoverBar?.close ?? round?.markPriceUsd ?? lastBar?.close ?? 94265;
   const moveBps = round?.moveBps ?? 0;
   const activeStyleLabel =
     CHART_MODES.find((m) => m.id === styleMode)?.label ?? "Candles";
@@ -1297,19 +1457,40 @@ export function MineMarketChart({
                   setShowVwap(false);
                   setShowAtr(false);
                   setShowRsi(false);
+                  clearFocusAll();
+                  if (onSelectHighlightRange) onSelectHighlightRange(null);
+                  else setLocalHighlightRange(null);
                   setOpenMenu(null);
                 }}
               >
                 <ChartIcon kind="reset" />
               </button>
+              {onToggleExpand && (
+                <button
+                  type="button"
+                  className={`rmc-dd-trigger rmc-reset-btn rmc-expand-btn${expanded ? " is-open" : ""}`}
+                  aria-label={expanded ? "Collapse chart" : "Expand chart"}
+                  aria-pressed={expanded}
+                  title={expanded ? "Collapse chart" : "Expand chart"}
+                  onClick={onToggleExpand}
+                >
+                  <ChartIcon kind={expanded ? "collapse" : "expand"} />
+                </button>
+              )}
             </>
           )}
         </div>
 
         <div className="rmc-tv-head-right">
-          <div className="rmc-quote">
-            <strong className="rmc-price">{formatPriceUsd(markUsd)}</strong>
-          </div>
+          {round && (
+            <div className="rmc-tv-round-pill" aria-label="Active round status">
+              <strong>Round #{round.roundSlot}</strong>
+              <em style={{ color: RANGE_TEXT_COLORS[winIdx] }}>
+                {RANGE_LETTERS[winIdx]}
+              </em>
+              <span>{formatBarCountdown(countdownSec)}</span>
+            </div>
+          )}
           <div className="rmc-meta">
             <span className="rmc-live">
               <i aria-hidden="true" />
@@ -1426,6 +1607,78 @@ export function MineMarketChart({
               );
             })}
           </div>
+          {streak.length > 0 && (
+            <div className="rmc-pulse-history" ref={streakStripRef}>
+              <div className="rmc-pulse-history-head">
+                <span>Last {Math.min(24, streak.length)} rounds</span>
+                {streakTip ? (
+                  <span className="rmc-pulse-history-readout">
+                    <span>
+                      #{streakTip.entry.roundSlot}
+                      {streakTip.entry.settledAt > 0
+                        ? ` · ${formatHm((streakTip.entry.settledAt - 600) * 1000)}–${formatHm(streakTip.entry.settledAt * 1000)}`
+                        : ""}
+                    </span>
+                    <b
+                      style={{
+                        color:
+                          RANGE_TEXT_COLORS[streakTip.entry.winningRange] ??
+                          "var(--wt-muted)",
+                      }}
+                    >
+                      {streakTip.entry.code} (
+                      {streakTip.entry.moveBps >= 0 ? "+" : ""}
+                      {(streakTip.entry.moveBps / 100).toFixed(2)}%)
+                    </b>
+                  </span>
+                ) : (
+                  <span>Oldest → Latest</span>
+                )}
+                {selectedStreakSlot !== null && (
+                  <button
+                    type="button"
+                    className="rmc-streak-clear"
+                    onClick={clearFocusAll}
+                  >
+                    Live
+                  </button>
+                )}
+              </div>
+              <div
+                className="rmc-streak-cells"
+                role="group"
+                aria-label="Recent round outcomes"
+              >
+                {[...streak.slice(0, 24)].reverse().map((entry) => {
+                  const isSelected = selectedStreakSlot === entry.roundSlot;
+                  const accent =
+                    RANGE_TEXT_COLORS[entry.winningRange] ?? "var(--wt-muted)";
+                  return (
+                    <button
+                      key={entry.roundSlot}
+                      type="button"
+                      className={`rmc-streak-cell${isSelected ? " is-selected" : ""}${entry.userStaked ? " is-user" : ""}`}
+                      aria-pressed={isSelected}
+                      style={{ color: accent }}
+                      aria-label={`Round #${entry.roundSlot} ${entry.code} (${entry.moveBps >= 0 ? "+" : ""}${(entry.moveBps / 100).toFixed(2)}%)`}
+                      onMouseEnter={(e) => showTip(entry, e.currentTarget)}
+                      onFocus={(e) => showTip(entry, e.currentTarget)}
+                      onMouseLeave={() => setStreakTip(null)}
+                      onBlur={() => setStreakTip(null)}
+                      onClick={() => {
+                        setSelectedStreakSlot((cur) =>
+                          cur === entry.roundSlot ? null : entry.roundSlot,
+                        );
+                        setStyleMode("candles");
+                      }}
+                    >
+                      {entry.code}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       ) : styleMode === "technicals" ? (
         <MineTechnicalsView
@@ -1481,6 +1734,31 @@ export function MineMarketChart({
               )}
             </div>
           )}
+          {activeFocusRound && (
+            <div className="rmc-focus-banner" role="status">
+              <span>
+                Round #{activeFocusRound.roundSlot} ·{" "}
+                <b
+                  style={{
+                    color:
+                      RANGE_TEXT_COLORS[activeFocusRound.winningRange] ??
+                      "var(--wt-text)",
+                  }}
+                >
+                  {activeFocusRound.code}
+                </b>{" "}
+                ({activeFocusRound.moveBps >= 0 ? "+" : ""}
+                {(activeFocusRound.moveBps / 100).toFixed(2)}%)
+              </span>
+              <button
+                type="button"
+                className="rmc-streak-clear"
+                onClick={clearFocusAll}
+              >
+                Live
+              </button>
+            </div>
+          )}
           <div
             ref={hostRef}
             className="rmc-tv-canvas"
@@ -1505,156 +1783,103 @@ export function MineMarketChart({
 
       {styleMode !== "pulse" && styleMode !== "technicals" && (
         <div
-          className="rmc-sentiment-footer"
-          aria-label="Recent round distribution and outcomes"
+          className="rmc-sentiment-footer rmc-hitbar"
+          aria-label="Recent round hit-rate distribution"
         >
-          <div className="rmc-sentiment-row">
-            <div className="rmc-sentiment-tags">
-              <span
-                className={`rmc-regime rmc-regime-icon is-${pulseSkew.toLowerCase()}`}
-                role="img"
-                aria-label={pulseSkew}
-                title={pulseSkew}
-              >
-                <SkewIcon skew={pulseSkew} />
-              </span>
-            </div>
-            <div
-              className="rmc-inline-meter"
-              role="img"
-              aria-label={RANGE_LETTERS.map(
-                (l, i) => `${l} ${Math.round(pulseBucketPcts[i] ?? 0)}%`,
-              ).join(", ")}
-            >
-              <div className="rmc-inline-bars">
-                {RANGE_LETTERS.map((letter, rIdx) => {
-                  const pct = pulseBucketPcts[rIdx] ?? 0;
-                  const maxP = Math.max(...pulseBucketPcts, 1);
-                  const baseH = (pct / maxP) * 100;
-                  return (
-                    <div
-                      key={letter}
-                      className={`rmc-inline-group${winIdx === rIdx ? " is-current" : ""}`}
-                      title={`${letter} ${pct.toFixed(1)}%`}
-                    >
-                      {Array.from({ length: 6 }, (_, bIdx) => {
-                        const taper =
-                          0.78 + 0.32 * Math.sin(((bIdx + 0.5) / 6) * Math.PI);
-                        const h = Math.min(100, baseH * taper);
-                        return (
-                          <i
-                            key={bIdx}
-                            style={{
-                              height: `${Math.max(h > 0 ? 10 : 0, h)}%`,
-                              background: RANGE_COLORS[rIdx],
-                            }}
-                          />
-                        );
-                      })}
-                    </div>
-                  );
-                })}
-              </div>
-              <i
-                className="rmc-inline-needle"
-                style={{
-                  left: `${Math.max(2, Math.min(98, pulseNeedlePct))}%`,
-                }}
-                aria-hidden="true"
-              />
-            </div>
-            <div className="rmc-inline-stats">
-              {RANGE_LETTERS.map((letter, rIdx) => (
-                <span
-                  key={letter}
-                  className={winIdx === rIdx ? "is-current" : undefined}
-                >
-                  <b style={{ color: RANGE_TEXT_COLORS[rIdx] }}>{letter}</b>{" "}
-                  {Math.round(pulseBucketPcts[rIdx] ?? 0)}%
-                </span>
-              ))}
-            </div>
-            {onApplyPresetFromTechnicals && (
-              <button
-                type="button"
-                className="rmc-sentiment-apply"
-                title="Match curve to recent round distribution"
-                onClick={() => onApplyPresetFromTechnicals(pulseToWeights())}
-              >
-                Apply
-              </button>
-            )}
-          </div>
-
-          {streak.length > 0 && (
-            <div className="rmc-streak-strip" ref={streakStripRef}>
-              {streakTip && (
-                <div
-                  className="rmc-streak-tip"
-                  role="tooltip"
-                  style={{ left: `${streakTip.x}px` }}
-                >
-                  <span className="rmc-muted">
-                    #{streakTip.entry.roundSlot}
-                    {streakTip.entry.settledAt > 0
-                      ? ` · ${formatHm((streakTip.entry.settledAt - 600) * 1000)}–${formatHm(streakTip.entry.settledAt * 1000)}`
-                      : ""}
-                  </span>
-                  <b
-                    style={{
-                      color:
-                        RANGE_TEXT_COLORS[streakTip.entry.winningRange] ??
-                        "var(--wt-muted)",
-                    }}
+          <span
+            className={`rmc-regime rmc-hitbar-trend is-${pulseSkew.toLowerCase()}`}
+          >
+            {pulseSkew}
+          </span>
+          <div
+            className="rmc-inline-meter rmc-hitbar-histo"
+            role="img"
+            aria-label={RANGE_LETTERS.map(
+              (l, i) => `${l} ${Math.round(pulseBucketPcts[i] ?? 0)}%`,
+            ).join(", ")}
+          >
+            <div className="rmc-inline-bars">
+              {RANGE_LETTERS.map((letter, rIdx) => {
+                const pct = pulseBucketPcts[rIdx] ?? 0;
+                const maxP = Math.max(...pulseBucketPcts, 1);
+                const baseH = (pct / maxP) * 100;
+                return (
+                  <div
+                    key={letter}
+                    className={`rmc-inline-group${winIdx === rIdx ? " is-current" : ""}`}
+                    title={`${letter} ${pct.toFixed(1)}%`}
                   >
-                    {streakTip.entry.code} (
-                    {streakTip.entry.moveBps >= 0 ? "+" : ""}
-                    {(streakTip.entry.moveBps / 100).toFixed(2)}%)
-                  </b>
-                </div>
-              )}
-              <div
-                className="rmc-streak-cells"
-                role="group"
-                aria-label="Recent round outcomes"
-              >
-                {streak.slice(0, 24).map((entry) => {
-                  const isSelected = selectedStreakSlot === entry.roundSlot;
-                  const accent =
-                    RANGE_TEXT_COLORS[entry.winningRange] ?? "var(--wt-muted)";
-                  return (
-                    <button
-                      key={entry.roundSlot}
-                      type="button"
-                      className={`rmc-streak-cell${isSelected ? " is-selected" : ""}${entry.userStaked ? " is-user" : ""}`}
-                      aria-pressed={isSelected}
-                      style={{ color: accent }}
-                      aria-label={`Round #${entry.roundSlot} ${entry.code} (${entry.moveBps >= 0 ? "+" : ""}${(entry.moveBps / 100).toFixed(2)}%)`}
-                      onMouseEnter={(e) => showTip(entry, e.currentTarget)}
-                      onFocus={(e) => showTip(entry, e.currentTarget)}
-                      onMouseLeave={() => setStreakTip(null)}
-                      onBlur={() => setStreakTip(null)}
-                      onClick={() =>
-                        setSelectedStreakSlot((cur) =>
-                          cur === entry.roundSlot ? null : entry.roundSlot,
-                        )
-                      }
-                    >
-                      {entry.code}
-                    </button>
-                  );
-                })}
-              </div>
-              {selectedStreakSlot !== null && (
-                <button
-                  type="button"
-                  className="rmc-streak-clear"
-                  onClick={() => setSelectedStreakSlot(null)}
-                >
-                  Live
-                </button>
-              )}
+                    {Array.from({ length: 6 }, (_, bIdx) => {
+                      const taper =
+                        0.78 + 0.32 * Math.sin(((bIdx + 0.5) / 6) * Math.PI);
+                      const h = Math.min(100, baseH * taper);
+                      return (
+                        <i
+                          key={bIdx}
+                          style={{
+                            height: `${Math.max(h > 0 ? 10 : 0, h)}%`,
+                            background: RANGE_COLORS[rIdx],
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
+            <i
+              className="rmc-inline-needle"
+              style={{
+                left: `${Math.max(2, Math.min(98, pulseNeedlePct))}%`,
+              }}
+              aria-hidden="true"
+            />
+          </div>
+          <div
+            className="rmc-hitbar-stats"
+            role="group"
+            aria-label="Range distribution"
+          >
+            {RANGE_LETTERS.map((letter, rIdx) => {
+              const isHi = activeHighlightRange === rIdx;
+              return (
+                <button
+                  key={letter}
+                  type="button"
+                  className={`rmc-hitbar-range-btn${winIdx === rIdx ? " is-current" : ""}${isHi ? " is-selected" : ""}`}
+                  aria-pressed={isHi}
+                  title={`${letter} ${Math.round(pulseBucketPcts[rIdx] ?? 0)}% · Click to highlight range`}
+                  onClick={() => toggleHighlightRange(rIdx)}
+                >
+                  <b style={{ color: RANGE_TEXT_COLORS[rIdx] }}>{letter}</b>
+                  <em>{Math.round(pulseBucketPcts[rIdx] ?? 0)}%</em>
+                </button>
+              );
+            })}
+          </div>
+          {atrBps !== null && (
+            <span className="rmc-hitbar-avg" title="Average 10m BTC move">
+              Avg <b>±{(atrBps / 100).toFixed(2)}%</b>
+            </span>
+          )}
+          {activeFocusRound && (
+            <button
+              type="button"
+              className="rmc-streak-clear"
+              onClick={clearFocusAll}
+            >
+              Live
+            </button>
+          )}
+          {onApplyPresetFromTechnicals && (
+            <button
+              type="button"
+              className="rmc-sentiment-apply"
+              title="Match curve to recent round distribution"
+              onClick={() => onApplyPresetFromTechnicals(pulseToWeights())}
+            >
+              Apply
+            </button>
           )}
         </div>
       )}

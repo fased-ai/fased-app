@@ -1,17 +1,10 @@
+import { Fragment } from "react";
 import type {
   PortfolioResponse,
   ProtocolStats,
   RoundTelemetry,
 } from "../../mining-lv1x";
-import { RANGE_LABELS, RANGE_NAMES } from "../MineAllocationCurve";
-
-const SPECTRUM = [
-  "#E0566F",
-  "#D98466",
-  "#6F7889",
-  "#2FB88C",
-  "#33A9B8",
-] as const;
+import { RANGE_LABELS } from "../MineAllocationCurve";
 
 const RANGE_TEXT = [
   "var(--wt-danger)",
@@ -51,6 +44,57 @@ export function formatBtcCompact(btc: number): string {
   return btc.toFixed(6).replace(/\.?0+$/, "");
 }
 
+function StatusIcon({ isBootstrap }: { isBootstrap: boolean }) {
+  return isBootstrap ? (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 2.2v11.6M2.2 8h11.6M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6" />
+    </svg>
+  ) : (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="6" />
+      <path d="M5.4 8.2l1.8 1.8 3.6-3.8" />
+    </svg>
+  );
+}
+
+function AnalyticsIcon() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 13V8M8 13V4M13 13V6.5" />
+    </svg>
+  );
+}
+
 function InfoCircleIcon() {
   return (
     <svg
@@ -76,11 +120,13 @@ interface MineLeftRailProps {
   stats: ProtocolStats | null;
   portfolio: PortfolioResponse | null;
   stakedSat?: number;
+  userPoolSharePct?: number | null;
+  change24hPct?: number | null;
+  claimBadgeCount?: number;
   selectedWalletId: string;
   onOpenMarkets: () => void;
   onOpenRules: () => void;
   onOpenClaim: () => void;
-  onApplyCrowd: (weightsBps: number[]) => void;
   onNavigateSub: (sub: "assets" | "stake" | "portfolio") => void;
 }
 
@@ -89,14 +135,15 @@ export function MineLeftRail({
   stats,
   portfolio,
   stakedSat = 0,
+  userPoolSharePct = null,
+  change24hPct = null,
+  claimBadgeCount = 0,
   selectedWalletId,
   onOpenMarkets,
   onOpenRules,
   onOpenClaim,
-  onApplyCrowd,
   onNavigateSub,
 }: MineLeftRailProps) {
-  const buckets = round?.buckets ?? [];
   const moveBps = round?.moveBps ?? 0;
   const innerBps = round?.innerBps ?? 5;
   const outerBps = round?.outerBps ?? 20;
@@ -110,13 +157,12 @@ export function MineLeftRail({
           : moveBps < outerBps
             ? 3
             : 4;
-  const needlePct = ((winIdx + 0.5) / 5) * 100;
 
-  const crowdWeights = useCrowdWeights(buckets);
   const claimSol = portfolio?.claimableSol ?? 0;
   const claimSat = portfolio?.vestedSat ?? portfolio?.claimableSat ?? 0;
   const claimBtc = portfolio?.claimableBtc ?? 0;
   const hasClaimable = claimSol > 0 || claimSat > 0 || claimBtc > 0;
+  const walletSat = portfolio?.satBalance ?? 0;
 
   const isBootstrap = stats?.phase === 0;
   const phaseLabel = stats?.phaseName
@@ -133,23 +179,30 @@ export function MineLeftRail({
     ? Math.min(100, (stats.lpSat / stats.lpSatMin) * 100)
     : 0;
 
-  const bullShare =
-    (buckets[3]?.crowdShare ?? 0.2) + (buckets[4]?.crowdShare ?? 0.2);
-  const bearShare =
-    (buckets[0]?.crowdShare ?? 0.2) + (buckets[1]?.crowdShare ?? 0.2);
-  const skew =
-    bullShare - bearShare > 0.06
-      ? "Bullish"
-      : bearShare - bullShare > 0.06
-        ? "Bearish"
-        : moveBps > innerBps
-          ? "Bullish"
-          : moveBps < -innerBps
-            ? "Bearish"
-            : "Balanced";
-  const movePctText = `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}%`;
-
   const paidBtc = (stats?.btcTreasurySat ?? 0) / 1e8;
+
+  const claimParts: Array<{ key: string; val: string; unit: string }> = [];
+  if (claimSol > 0) {
+    claimParts.push({
+      key: "sol",
+      val: claimSol.toFixed(3).replace(/\.?0+$/, ""),
+      unit: "SOL",
+    });
+  }
+  if (claimSat > 0) {
+    claimParts.push({
+      key: "sat",
+      val: formatCompactNum(claimSat, 1),
+      unit: "SAT",
+    });
+  }
+  if (claimBtc > 0) {
+    claimParts.push({
+      key: "btc",
+      val: formatBtcCompact(claimBtc),
+      unit: "BTC",
+    });
+  }
 
   return (
     <aside
@@ -171,48 +224,78 @@ export function MineLeftRail({
             className="mine-rail-asset-logo"
             aria-hidden="true"
           />
-          <span>WEN Satcoin</span>
+          <span>Satcoin</span>
           <span className="mine-rail-caret" aria-hidden="true">
             ▾
           </span>
         </button>
-        <button
-          type="button"
-          className="mine-rail-info-btn"
-          aria-label="Mining rules"
-          title="Mining rules"
-          onClick={onOpenRules}
-        >
-          <InfoCircleIcon />
-        </button>
+
+        <div className="mine-rail-head-end">
+          <button
+            type="button"
+            className={`mine-rail-head-ico ${phaseTone}`}
+            aria-label={phaseLabel}
+            title={
+              isBootstrap ? phaseLabel : `${phaseLabel} · Raydium LP Live`
+            }
+            onClick={() => onNavigateSub("assets")}
+          >
+            <StatusIcon isBootstrap={isBootstrap} />
+          </button>
+          <button
+            type="button"
+            className="mine-rail-head-ico"
+            aria-label="Analytics"
+            title="Analytics"
+            onClick={() => onNavigateSub("assets")}
+          >
+            <AnalyticsIcon />
+          </button>
+          <button
+            type="button"
+            className="mine-rail-head-ico"
+            aria-label="Mining rules"
+            title="Mining rules"
+            onClick={onOpenRules}
+          >
+            <InfoCircleIcon />
+          </button>
+        </div>
       </div>
 
       <dl className="mine-rail-price-dl">
         <div>
-          <dt>BTC / USD</dt>
-          <dd>
-            $
-            {(round?.markPriceUsd ?? 94265).toLocaleString("en-US", {
-              minimumFractionDigits: 2,
-              maximumFractionDigits: 2,
-            })}
+          <dt className="mine-rail-price-dt">
+            <span>BTC / USD</span>
+            <em
+              className="mine-rail-move10m"
+              style={{ color: RANGE_TEXT[winIdx] }}
+              title={`10m round move (${RANGE_LABELS[winIdx]})`}
+            >
+              10m {moveBps >= 0 ? "+" : ""}
+              {(moveBps / 100).toFixed(2)}% · {RANGE_LABELS[winIdx]}
+            </em>
+          </dt>
+          <dd className="mine-rail-price-dd">
+            <span>
+              $
+              {(round?.markPriceUsd ?? 94265).toLocaleString("en-US", {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+              })}
+            </span>
+            {change24hPct !== null && Number.isFinite(change24hPct) && (
+              <span
+                className={`mine-price-chg24 ${change24hPct >= 0 ? "is-up" : "is-down"}`}
+                title="24h change"
+              >
+                {change24hPct >= 0 ? "+" : ""}
+                {change24hPct.toFixed(2)}%
+              </span>
+            )}
           </dd>
         </div>
       </dl>
-
-      <div className="mine-rail-status-row">
-        <span className={`mine-rail-phase ${phaseTone}`}>
-          <i className="mine-rail-status-dot" aria-hidden="true" />
-          {phaseLabel}
-        </span>
-        <button
-          type="button"
-          className="mine-rail-analytics-link"
-          onClick={() => onNavigateSub("assets")}
-        >
-          Analytics →
-        </button>
-      </div>
 
       {isBootstrap && (stats?.lpSolMin ?? 0) > 0 && (
         <div className="mine-rail-bootstrap-card">
@@ -250,11 +333,12 @@ export function MineLeftRail({
         aria-label="Global protocol stats"
       >
         <dl className="mine-rail-stats-grid">
-          <div
-            title={`${formatCompactNum(stats?.mintedSat ?? 0, 0)} / 30M WENSAT`}
-          >
-            <dt>Minted</dt>
-            <dd>{formatCompactNum(stats?.mintedSat ?? 0, 1)}</dd>
+          <div>
+            <dt>24H</dt>
+            <dd>
+              {formatCompactNum(stats?.volume24hSol ?? 0, 1)}
+              <small>SOL</small>
+            </dd>
           </div>
           <div title={`${paidBtc.toFixed(8)} BTC`}>
             <dt>Paid</dt>
@@ -267,151 +351,93 @@ export function MineLeftRail({
             <dt>Staked</dt>
             <dd>{(stats?.stakedPct ?? 0).toFixed(1)}%</dd>
           </div>
-          <div>
-            <dt>24H</dt>
-            <dd>
-              {formatCompactNum(stats?.volume24hSol ?? 0, 1)}
-              <small>SOL</small>
-            </dd>
+          <div
+            title={`${formatCompactNum(stats?.mintedSat ?? 0, 0)} / 30M WENSAT`}
+          >
+            <dt>Minted</dt>
+            <dd>{formatCompactNum(stats?.mintedSat ?? 0, 1)}</dd>
           </div>
         </dl>
       </section>
 
-      <section className="mine-rail-box-card" aria-label="Your position">
+      <section className="mine-rail-box-card" aria-label="Staking position">
         <dl className="mine-rail-stats-grid">
           <div>
-            <dt>Staked</dt>
-            <dd>{selectedWalletId ? formatCompactNum(stakedSat, 1) : "—"}</dd>
+            <dt>WENSAT</dt>
+            <dd>{selectedWalletId ? formatCompactNum(walletSat, 1) : "—"}</dd>
           </div>
           <div>
-            <dt>Claim</dt>
-            <dd className="mine-rail-claim-vals">
-              {!selectedWalletId ? (
-                <span>—</span>
-              ) : hasClaimable ? (
-                <>
-                  {claimSol > 0 && (
-                    <span>
-                      {claimSol.toFixed(3).replace(/\.?0+$/, "")}
-                      <small>SOL</small>
-                    </span>
-                  )}
-                  {claimSat > 0 && (
-                    <span>
-                      {formatCompactNum(claimSat, 1)}
-                      <small>SAT</small>
-                    </span>
-                  )}
-                  {claimBtc > 0 && (
-                    <span>
-                      {formatBtcCompact(claimBtc)}
-                      <small>BTC</small>
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span>0</span>
-              )}
+            <dt>Staked</dt>
+            <dd>
+              {selectedWalletId ? formatCompactNum(stakedSat, 1) : "—"}
+              {selectedWalletId &&
+                userPoolSharePct !== null &&
+                userPoolSharePct > 0 && (
+                  <small className="mine-rail-share">
+                    {" "}
+                    · {userPoolSharePct.toFixed(1)}%
+                  </small>
+                )}
             </dd>
           </div>
         </dl>
-        {selectedWalletId && (
+        <button
+          type="button"
+          className="mine-rail-card-btn"
+          onClick={() => onNavigateSub("stake")}
+        >
+          Stake
+        </button>
+      </section>
+
+      <section className="mine-rail-box-card" aria-label="Claimable rewards">
+        <div className="mine-rail-claim-single">
+          <span className="mine-rail-claim-lbl">
+            Claimable
+            {selectedWalletId && claimBadgeCount > 0 && (
+              <span className="mine-tab-badge is-alert">{claimBadgeCount}</span>
+            )}
+          </span>
+          <div className="mine-rail-claimable-inline">
+            {!selectedWalletId ? (
+              <span>—</span>
+            ) : claimParts.length > 0 ? (
+              claimParts.map((part, idx) => (
+                <Fragment key={part.key}>
+                  {idx > 0 && (
+                    <i className="mine-rail-dot-sep" aria-hidden="true">
+                      ·
+                    </i>
+                  )}
+                  <span>
+                    {part.val}
+                    <small>{part.unit}</small>
+                  </span>
+                </Fragment>
+              ))
+            ) : (
+              <span>0</span>
+            )}
+          </div>
+        </div>
+        {selectedWalletId && hasClaimable ? (
           <button
             type="button"
-            className="mine-rail-claim-btn"
-            disabled={!hasClaimable}
+            className="mine-rail-card-btn is-claim"
             onClick={onOpenClaim}
           >
             Claim
           </button>
-        )}
-        <button
-          type="button"
-          className="mine-rail-stake-btn"
-          onClick={() => onNavigateSub("stake")}
-        >
-          Stake →
-        </button>
-      </section>
-
-      <section className="mine-rail-pulse" aria-label="Distribution">
-        <header className="mine-rail-pulse-head">
-          <span>Distribution</span>
+        ) : (
           <button
             type="button"
-            className="mine-rail-apply-btn"
-            onClick={() => onApplyCrowd(crowdWeights)}
+            className="mine-rail-card-btn"
+            onClick={() => onNavigateSub("portfolio")}
           >
-            Apply
+            Portfolio
           </button>
-        </header>
-        <div
-          className="mine-dist-meter"
-          role="img"
-          aria-label="Live crowd stake distribution across A to E"
-        >
-          <div className="mine-dist-bars">
-            {RANGE_LABELS.map((code, rIdx) => {
-              const share = buckets[rIdx]?.crowdShare ?? 0.2;
-              const normH = Math.min(100, Math.max(8, share * 260));
-              return (
-                <div
-                  key={code}
-                  className={`mine-dist-group${rIdx === winIdx ? " is-current" : ""}`}
-                  title={`${code} ${RANGE_NAMES[rIdx]} · ${(share * 100).toFixed(1)}%`}
-                >
-                  {Array.from({ length: 10 }, (_, bIdx) => {
-                    const taper =
-                      0.8 + 0.35 * Math.sin(((bIdx + 0.5) / 10) * Math.PI);
-                    const h = Math.min(100, normH * taper);
-                    return (
-                      <i
-                        key={bIdx}
-                        style={{
-                          height: `${h}%`,
-                          background: SPECTRUM[rIdx],
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
-          <i
-            className="mine-dist-needle"
-            style={{ left: `${Math.max(2, Math.min(98, needlePct))}%` }}
-            aria-hidden="true"
-          />
-        </div>
-        <div className="mine-dist-axis">
-          {RANGE_LABELS.map((code, i) => (
-            <div
-              key={code}
-              className={`mine-dist-tick${i === winIdx ? " is-current" : ""}`}
-            >
-              <b style={{ color: RANGE_TEXT[i] }}>{code}</b>
-              <small>{Math.round((buckets[i]?.crowdShare ?? 0) * 100)}%</small>
-            </div>
-          ))}
-        </div>
-        <div className="mine-rail-pulse-foot">
-          <span className={`mine-rail-skew is-${skew.toLowerCase()}`}>
-            {skew}
-          </span>
-          <b style={{ color: RANGE_TEXT[winIdx] }}>{movePctText}</b>
-        </div>
+        )}
       </section>
     </aside>
   );
-}
-
-function useCrowdWeights(buckets: readonly { crowdShare: number }[]): number[] {
-  if (!buckets || buckets.length !== 5) return [2000, 2000, 2000, 2000, 2000];
-  const raw = buckets.map((b) =>
-    Math.max(0, Math.round(b.crowdShare * 50) * 200),
-  );
-  const sum = raw.reduce((a, v) => a + v, 0);
-  if (sum !== 10000) raw[2] = Math.max(0, raw[2] + (10000 - sum));
-  return raw;
 }
