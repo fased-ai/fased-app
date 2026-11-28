@@ -44,6 +44,41 @@ export interface FocusedMarketRound {
   settledAt?: number;
 }
 
+export interface UserChartMarker {
+  time: number;
+  roundSlot: number;
+  kind: "settled" | "active" | "planned";
+  hasUnclaimed?: boolean;
+}
+
+const CHART_PREFS_KEY = "fased:mine:chart-prefs-v1";
+
+interface StoredChartPrefs {
+  styleMode?: ChartStyleMode;
+  showRanges?: boolean;
+  showOutcomes?: boolean;
+  showVolume?: boolean;
+  showEmaCross?: boolean;
+  showBollinger?: boolean;
+  showVwap?: boolean;
+  showAtr?: boolean;
+  showRsi?: boolean;
+}
+
+function loadStoredChartPrefs(): StoredChartPrefs {
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(CHART_PREFS_KEY)
+        : null;
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredChartPrefs;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 interface MineMarketChartProps {
   candles: CandleBar[];
   interval: ChartInterval;
@@ -54,6 +89,7 @@ interface MineMarketChartProps {
   crowdWeights: number[];
   userWeightsBps?: number[];
   plannedSlots?: number[];
+  userMarkers?: readonly UserChartMarker[];
   highlightRange?: number | null;
   onSelectHighlightRange?: (range: number | null) => void;
   expanded?: boolean;
@@ -581,6 +617,7 @@ export function MineMarketChart({
   crowdWeights,
   userWeightsBps,
   plannedSlots = [],
+  userMarkers = [],
   highlightRange = null,
   onSelectHighlightRange,
   expanded = false,
@@ -593,18 +630,64 @@ export function MineMarketChart({
   const hostRef = useRef<HTMLDivElement | null>(null);
   const topbarRef = useRef<HTMLDivElement | null>(null);
   const streakStripRef = useRef<HTMLDivElement | null>(null);
-  const [styleMode, setStyleMode] = useState<ChartStyleMode>("candles");
+  const initialPrefs = useMemo(() => loadStoredChartPrefs(), []);
+  const [styleMode, setStyleMode] = useState<ChartStyleMode>(
+    () => initialPrefs.styleMode ?? "candles",
+  );
   const [openMenu, setOpenMenu] = useState<
     "interval" | "style" | "indicators" | null
   >(null);
-  const [showRanges, setShowRanges] = useState(true);
-  const [showOutcomes, setShowOutcomes] = useState(true);
-  const [showVolume, setShowVolume] = useState(true);
-  const [showEmaCross, setShowEmaCross] = useState(false);
-  const [showBollinger, setShowBollinger] = useState(false);
-  const [showVwap, setShowVwap] = useState(false);
-  const [showAtr, setShowAtr] = useState(false);
-  const [showRsi, setShowRsi] = useState(false);
+  const [showRanges, setShowRanges] = useState(
+    () => initialPrefs.showRanges ?? true,
+  );
+  const [showOutcomes, setShowOutcomes] = useState(
+    () => initialPrefs.showOutcomes ?? true,
+  );
+  const [showVolume, setShowVolume] = useState(
+    () => initialPrefs.showVolume ?? true,
+  );
+  const [showEmaCross, setShowEmaCross] = useState(
+    () => initialPrefs.showEmaCross ?? false,
+  );
+  const [showBollinger, setShowBollinger] = useState(
+    () => initialPrefs.showBollinger ?? false,
+  );
+  const [showVwap, setShowVwap] = useState(
+    () => initialPrefs.showVwap ?? false,
+  );
+  const [showAtr, setShowAtr] = useState(() => initialPrefs.showAtr ?? false);
+  const [showRsi, setShowRsi] = useState(() => initialPrefs.showRsi ?? false);
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(
+          CHART_PREFS_KEY,
+          JSON.stringify({
+            styleMode,
+            showRanges,
+            showOutcomes,
+            showVolume,
+            showEmaCross,
+            showBollinger,
+            showVwap,
+            showAtr,
+            showRsi,
+          }),
+        );
+      }
+    } catch {}
+  }, [
+    styleMode,
+    showRanges,
+    showOutcomes,
+    showVolume,
+    showEmaCross,
+    showBollinger,
+    showVwap,
+    showAtr,
+    showRsi,
+  ]);
   const [themeTick, setThemeTick] = useState(0);
   const [hoverBar, setHoverBar] = useState<CandleBar | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -869,35 +952,66 @@ export function MineMarketChart({
         );
       }
 
-      if (showOutcomes && mainSeries && srcBars.length > 4) {
+      if (mainSeries && srcBars.length > 0) {
         const markers: SeriesMarker<Time>[] = [];
-        const step = Math.max(1, Math.floor(srcBars.length / 10));
-        for (let i = step; i < srcBars.length; i += step) {
-          const b = srcBars[i];
-          const prev = srcBars[Math.max(0, i - step)];
-          const bps =
-            prev.open > 0 ? ((b.close - prev.open) / prev.open) * 10_000 : 0;
-          const rIdx =
-            typeof b.winningRange === "number"
-              ? b.winningRange
-              : bps < -(round?.outerBps ?? 20)
-                ? 0
-                : bps < -(round?.innerBps ?? 5)
-                  ? 1
-                  : bps < (round?.innerBps ?? 5)
-                    ? 2
-                    : bps < (round?.outerBps ?? 20)
-                      ? 3
-                      : 4;
-          markers.push({
-            time: b.time as UTCTimestamp,
-            position: "aboveBar",
-            color: RANGE_COLORS[rIdx] ?? "#6F7889",
-            shape: "circle",
-            text: RANGE_LETTERS[rIdx] ?? "C",
-          });
+        if (showOutcomes && srcBars.length > 4) {
+          const step = Math.max(1, Math.floor(srcBars.length / 10));
+          for (let i = step; i < srcBars.length; i += step) {
+            const b = srcBars[i];
+            const prev = srcBars[Math.max(0, i - step)];
+            const bps =
+              prev.open > 0 ? ((b.close - prev.open) / prev.open) * 10_000 : 0;
+            const rIdx =
+              typeof b.winningRange === "number"
+                ? b.winningRange
+                : bps < -(round?.outerBps ?? 20)
+                  ? 0
+                  : bps < -(round?.innerBps ?? 5)
+                    ? 1
+                    : bps < (round?.innerBps ?? 5)
+                      ? 2
+                      : bps < (round?.outerBps ?? 20)
+                        ? 3
+                        : 4;
+            markers.push({
+              time: b.time as UTCTimestamp,
+              position: "aboveBar",
+              color: RANGE_COLORS[rIdx] ?? "#6F7889",
+              shape: "circle",
+              text: RANGE_LETTERS[rIdx] ?? "C",
+            });
+          }
+        }
+        if (userMarkers.length > 0) {
+          const firstT = srcBars[0].time;
+          const lastT = srcBars[srcBars.length - 1].time;
+          for (const um of userMarkers) {
+            if (um.time < firstT - 600 || um.time > lastT + 600) continue;
+            let nearest = srcBars[0];
+            let bestDist = Math.abs(nearest.time - um.time);
+            for (let i = 1; i < srcBars.length; i++) {
+              const d = Math.abs(srcBars[i].time - um.time);
+              if (d < bestDist) {
+                bestDist = d;
+                nearest = srcBars[i];
+              }
+            }
+            markers.push({
+              time: nearest.time as UTCTimestamp,
+              position: "belowBar",
+              color:
+                um.kind === "settled"
+                  ? "#2FB88C"
+                  : um.kind === "active"
+                    ? "#33A9B8"
+                    : "#D98466",
+              shape: "arrowUp",
+              text: `#${um.roundSlot}${um.hasUnclaimed ? " ★" : ""}`,
+            });
+          }
         }
         if (markers.length > 0) {
+          markers.sort((a, b) => Number(a.time) - Number(b.time));
           try {
             createSeriesMarkers(mainSeries, markers);
           } catch {}
@@ -1161,6 +1275,7 @@ export function MineMarketChart({
     round?.outerBps,
     activeHighlightRange,
     activeFocusRound,
+    userMarkers,
     expanded,
     themeTick,
   ]);

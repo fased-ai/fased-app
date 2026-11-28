@@ -79,14 +79,19 @@ import {
 } from "./MineAllocationCurve";
 import { MineAssetsPage } from "./mine/MineAssetsPage";
 import { MineComposer, type ComposerTab } from "./mine/MineComposer";
-import { MineLeftRail } from "./mine/MineLeftRail";
+import { LivePriceTick, MineLeftRail } from "./mine/MineLeftRail";
 import {
   MineMarketChart,
   type ChartInterval,
   type FocusedMarketRound,
+  type UserChartMarker,
 } from "./mine/MineMarketChart";
 import { MinePortfolioPage } from "./mine/MinePortfolioPage";
-import { MineRecordsPanel, type RecordsTab } from "./mine/MineRecordsPanel";
+import {
+  MineActiveSessionsStrip,
+  MineRecordsPanel,
+  type RecordsTab,
+} from "./mine/MineRecordsPanel";
 import {
   computeScheduledSlots,
   MineScheduleGrid,
@@ -149,7 +154,38 @@ export function MineWorkspace() {
   const [status, setStatus] = useState<MiningStatus | null>(null);
   const [protoStats, setProtoStats] = useState<ProtocolStats | null>(null);
   const [candles, setCandles] = useState<CandleBar[]>([]);
-  const [candleInterval, setCandleInterval] = useState<ChartInterval>("1m");
+  const [candleInterval, setCandleInterval] = useState<ChartInterval>(() => {
+    try {
+      const saved =
+        typeof localStorage !== "undefined"
+          ? localStorage.getItem("fased:mine:chart-interval-v1")
+          : null;
+      if (
+        saved === "10s" ||
+        saved === "1m" ||
+        saved === "5m" ||
+        saved === "10m" ||
+        saved === "1h" ||
+        saved === "1d"
+      ) {
+        return saved;
+      }
+    } catch {}
+    return "1m";
+  });
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("fased:mine:chart-interval-v1", candleInterval);
+      }
+    } catch {}
+  }, [candleInterval]);
+  const [settledToast, setSettledToast] = useState<{
+    roundSlot: number;
+    sol: number;
+    sat: number;
+  } | null>(null);
+  const seenClaimSlotsRef = useRef<Set<number> | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(
     null,
   );
@@ -353,6 +389,81 @@ export function MineWorkspace() {
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Detect newly settled rounds in portfolio claims and show a toast banner.
+  useEffect(() => {
+    const items = portfolio?.claimItems;
+    if (!items) return;
+    if (seenClaimSlotsRef.current === null) {
+      seenClaimSlotsRef.current = new Set(items.map((c) => c.roundSlot));
+      return;
+    }
+    const seen = seenClaimSlotsRef.current;
+    const newlySettled = items.find((c) => !seen.has(c.roundSlot));
+    for (const c of items) seen.add(c.roundSlot);
+    if (newlySettled) {
+      setSettledToast({
+        roundSlot: newlySettled.roundSlot,
+        sol: Number(newlySettled.solLamports) / 1e9,
+        sat: Number(newlySettled.vestedSatAtoms) / 1e9,
+      });
+    }
+  }, [portfolio?.claimItems]);
+
+  useEffect(() => {
+    if (!settledToast) return;
+    const timer = window.setTimeout(() => setSettledToast(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [settledToast]);
+
+  const userChartMarkers = useMemo<UserChartMarker[]>(() => {
+    const curSlot = status?.round?.roundSlot ?? 0;
+    const curEndsAt = status?.round?.endsAt ?? Math.floor(Date.now() / 1000);
+    const bySlot = new Map<number, UserChartMarker>();
+    const slotToTime = (slot: number, fallbackTs?: number) => {
+      if (fallbackTs && fallbackTs > 0) return fallbackTs;
+      if (curSlot > 0 && curEndsAt > 0) {
+        return curEndsAt - (curSlot - slot) * 600 - 300;
+      }
+      return Math.floor(Date.now() / 1000);
+    };
+    for (const c of portfolio?.claimItems ?? []) {
+      const unclaimed =
+        (!c.solClaimed && Number(c.solLamports) > 0) ||
+        Number(c.vestedSatAtoms) > 0 ||
+        (!c.btcClaimed && Number(c.btcAtoms) > 0);
+      bySlot.set(c.roundSlot, {
+        time: slotToTime(c.roundSlot),
+        roundSlot: c.roundSlot,
+        kind: "settled",
+        hasUnclaimed: unclaimed,
+      });
+    }
+    for (const h of portfolio?.history ?? []) {
+      if (h.roundSlot <= 0 || bySlot.has(h.roundSlot)) continue;
+      bySlot.set(h.roundSlot, {
+        time: slotToTime(h.roundSlot, h.createdAt),
+        roundSlot: h.roundSlot,
+        kind: h.roundSlot === curSlot ? "active" : "settled",
+      });
+    }
+    for (const slot of plannedSlots) {
+      if (slot > 0 && !bySlot.has(slot)) {
+        bySlot.set(slot, {
+          time: slotToTime(slot),
+          roundSlot: slot,
+          kind: "planned",
+        });
+      }
+    }
+    return [...bySlot.values()].sort((a, b) => a.time - b.time);
+  }, [
+    status?.round?.roundSlot,
+    status?.round?.endsAt,
+    portfolio?.claimItems,
+    portfolio?.history,
+    plannedSlots,
+  ]);
 
   function applyPreset(p: StrategyPreset) {
     setPresetId(p.id);
@@ -1117,11 +1228,7 @@ export function MineWorkspace() {
               </span>
             </button>
             <strong>
-              $
-              {(round?.markPriceUsd ?? 94265).toLocaleString("en-US", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
+              <LivePriceTick value={round?.markPriceUsd ?? 94265} />
             </strong>
             {change24hPct !== null && Number.isFinite(change24hPct) && (
               <span
@@ -1212,6 +1319,37 @@ export function MineWorkspace() {
             <div
               className={`mine-center-col${chartExpanded ? " is-chart-expanded" : ""}`}
             >
+              {settledToast && (
+                <div className="mine-settled-toast" role="status">
+                  <span>
+                    Round #{settledToast.roundSlot} settled · +
+                    {settledToast.sol.toFixed(3)} SOL · +
+                    {settledToast.sat.toFixed(1)} SAT
+                  </span>
+                  <div className="mine-settled-toast-actions">
+                    <button
+                      type="button"
+                      className="mine-link-btn"
+                      onClick={() => {
+                        setRecordsTab("claims");
+                        setComposerTab("claim");
+                        setSettledToast(null);
+                      }}
+                    >
+                      Claim →
+                    </button>
+                    <button
+                      type="button"
+                      className="mine-chip"
+                      aria-label="Dismiss settlement notice"
+                      onClick={() => setSettledToast(null)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <MineMarketChart
                 candles={candles}
                 interval={candleInterval}
@@ -1222,6 +1360,7 @@ export function MineWorkspace() {
                 crowdWeights={crowdWeightsBps}
                 userWeightsBps={weightsBps}
                 plannedSlots={plannedSlots}
+                userMarkers={userChartMarkers}
                 highlightRange={highlightRange}
                 onSelectHighlightRange={setHighlightRange}
                 expanded={chartExpanded}
@@ -1235,6 +1374,17 @@ export function MineWorkspace() {
                   setNotice("Applied distribution curve.");
                 }}
               />
+
+              {recordsTab !== "active" && (
+                <MineActiveSessionsStrip
+                  sessions={status?.sessions ?? []}
+                  busy={busy}
+                  onStopSession={(id) =>
+                    void stopMiningSession(core, id).then(loadState)
+                  }
+                  onOpenActive={() => setRecordsTab("active")}
+                />
+              )}
 
               <MineRecordsPanel
                 activeTab={recordsTab}
@@ -1329,6 +1479,8 @@ export function MineWorkspace() {
               mainnetGateNote={status?.mainnetGateNote}
               mintAddress={protoStats?.mintAddress ?? round?.ledgerId ?? ""}
               poolAddress={protoStats?.poolAddress ?? ""}
+              lpSol={protoStats?.lpSol ?? 0}
+              lpSat={protoStats?.lpSat ?? 0}
               busy={busy}
               notice={notice}
               error={error}
