@@ -158,7 +158,7 @@ export function MineClaimsPanel({
             <dd>{trimSol(solReady)}</dd>
           </div>
           <div>
-            <dt>SAT ready</dt>
+            <dt>WENSAT ready</dt>
             <dd>{formatCompactNum(satReady, 1)}</dd>
           </div>
           <div>
@@ -205,7 +205,7 @@ export function MineClaimsPanel({
               disabled={busy || !selectedWalletId || satReady <= 0}
               onClick={() => onClaimAsset("sat", focusedItem ?? undefined)}
             >
-              Claim SAT
+              Claim WENSAT
             </button>
             <button
               type="button"
@@ -221,7 +221,7 @@ export function MineClaimsPanel({
         {vestingPct < 100 && (
           <div className="mine-vesting-bar-wrap">
             <div className="mine-prog-row">
-              <span>SAT vesting progress</span>
+              <span>WENSAT vesting progress</span>
               <span>{vestingPct.toFixed(0)}%</span>
             </div>
             <div className="mine-prog-track">
@@ -271,7 +271,9 @@ export function MineClaimsPanel({
                   </span>
                   <span className="mine-claims-round-vals">
                     {rSol > 0 && <span>{trimSol(rSol)} SOL</span>}
-                    {rSat > 0 && <span>{formatCompactNum(rSat, 1)} SAT</span>}
+                    {rSat > 0 && (
+                      <span>{formatCompactNum(rSat, 1)} WENSAT</span>
+                    )}
                     {rBtc > 0 && <span>{formatBtcCompact(rBtc)} BTC</span>}
                   </span>
                 </div>
@@ -293,7 +295,7 @@ export function MineClaimsPanel({
                       disabled={busy || !selectedWalletId}
                       onClick={() => onClaimAsset("sat", item)}
                     >
-                      SAT
+                      WENSAT
                     </button>
                   )}
                   {rBtc > 0 && (
@@ -325,7 +327,7 @@ export function MineClaimsPanel({
 
       <div className="mine-claims-staking-row">
         <span>
-          Staking BTC · <strong>{formatBtcCompact(stakingBtcReady)} BTC</strong>
+          Staking · <strong>{formatBtcCompact(stakingBtcReady)} BTC</strong>
         </span>
         <button
           type="button"
@@ -708,7 +710,7 @@ export function MineRecordsPanel({
               }}
             >
               #{latestWinBadge.slot} · +
-              {formatCompactNum(latestWinBadge.sat, 1)} SAT
+              {formatCompactNum(latestWinBadge.sat, 1)} WENSAT
             </button>
           )}
           {focusedSlot !== null && focusedSlot !== currentSlot && (
@@ -970,9 +972,9 @@ export function MineRecordsPanel({
               <tr>
                 <th>Round</th>
                 <th>Committed</th>
-                <th>Net SOL</th>
-                <th>SAT</th>
-                <th>BTC</th>
+                <th>Net</th>
+                <th>Earned</th>
+                <th>Yield</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -1010,7 +1012,7 @@ export function MineRecordsPanel({
                       </td>
                       <td>{trimSol(pr.committedSol)} SOL</td>
                       <td className={netCls}>{netText}</td>
-                      <td>{formatCompactNum(pr.satVested, 1)} SAT</td>
+                      <td>{formatCompactNum(pr.satVested, 1)} WENSAT</td>
                       <td>
                         {pr.btcReady > 0
                           ? `${formatBtcCompact(pr.btcReady)} BTC`
@@ -1096,7 +1098,7 @@ export function MineRecordsPanel({
                       {h.amountSol
                         ? `${trimSol(h.amountSol)} SOL`
                         : h.amountSat
-                          ? `${formatCompactNum(h.amountSat, 1)} SAT`
+                          ? `${formatCompactNum(h.amountSat, 1)} WENSAT`
                           : h.amountBtc
                             ? `${formatBtcCompact(h.amountBtc)} BTC`
                             : "—"}

@@ -676,7 +676,7 @@ export function MineWorkspace() {
     try {
       const res = await submitMiningClaimAll(core, selectedWalletId, cluster);
       setNotice(
-        `Submitted ${res.count} claim transactions across SOL/SAT/BTC.`,
+        `Submitted ${res.count} claim transactions across SOL/WENSAT/BTC.`,
       );
       await loadState();
     } catch (err) {
@@ -1324,7 +1324,7 @@ export function MineWorkspace() {
                   <span>
                     Round #{settledToast.roundSlot} settled · +
                     {settledToast.sol.toFixed(3)} SOL · +
-                    {settledToast.sat.toFixed(1)} SAT
+                    {settledToast.sat.toFixed(1)} WENSAT
                   </span>
                   <div className="mine-settled-toast-actions">
                     <button
@@ -1828,7 +1828,7 @@ export function MineWorkspace() {
                 onChange={(e) => setPolicyAutoStakeWensat(e.target.checked)}
               />
               <span>
-                Auto-stake newly claimed WENSAT (&ge; 1 SAT; unstake stays
+                Auto-stake newly claimed WENSAT (&ge; 1 WENSAT; unstake stays
                 manual-only)
               </span>
             </label>

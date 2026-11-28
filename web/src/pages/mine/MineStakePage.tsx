@@ -77,13 +77,13 @@ export function MineStakePage({
       : 0;
 
   return (
-    <div className="mine-subpage" aria-label="WENSAT Staking and cbBTC Yield">
+    <div className="mine-subpage" aria-label="WENSAT Staking and BTC Yield">
       <div className="mine-kpi-strip">
         <div className="wt-kpi-box">
           <span>Active Staked Pool</span>
           <strong>
             {poolActive.toLocaleString("en-US", { maximumFractionDigits: 1 })}{" "}
-            SAT
+            WENSAT
           </strong>
         </div>
         <div className="wt-kpi-box">
@@ -92,30 +92,30 @@ export function MineStakePage({
             {(staking?.totalPendingSat ?? 0).toLocaleString("en-US", {
               maximumFractionDigits: 1,
             })}{" "}
-            SAT
+            WENSAT
           </strong>
         </div>
         <div className="wt-kpi-box">
-          <span>Total BTC Distributed</span>
+          <span>Total Distributed</span>
           <strong>{(staking?.totalBtcDistributed ?? 0).toFixed(6)} BTC</strong>
         </div>
         <div className="wt-kpi-box">
-          <span>BTC Stream Remaining</span>
+          <span>Stream Remaining</span>
           <strong>{(staking?.streamRemainingBtc ?? 0).toFixed(6)} BTC</strong>
         </div>
       </div>
 
       <div className="mine-yield-strip" aria-label="BTC Yield Metrics">
         <div className="wt-kpi-box">
-          <span>BTC Yield / 1k SAT (24h)</span>
-          <strong>{btcPer1kWensat.toFixed(6)} cbBTC</strong>
+          <span>Yield / 1k WENSAT (24h)</span>
+          <strong>{btcPer1kWensat.toFixed(6)} BTC</strong>
         </div>
         <div className="wt-kpi-box">
-          <span>Est. Your 24h cbBTC</span>
-          <strong>{estUser24hBtc.toFixed(6)} cbBTC</strong>
+          <span>Est. Your 24h</span>
+          <strong>{estUser24hBtc.toFixed(6)} BTC</strong>
         </div>
         <div className="wt-kpi-box">
-          <span>Est. Stream APY Index</span>
+          <span>Est. Stream APY</span>
           <strong>{estApyPct > 0 ? `${estApyPct.toFixed(1)}%` : "—"}</strong>
         </div>
       </div>
@@ -131,20 +131,20 @@ export function MineStakePage({
 
           <div className="wt-hairline-table">
             <div className="wt-hairline-row">
-              <span>Active Staked WENSAT</span>
-              <strong>{userActive.toFixed(2)} SAT</strong>
+              <span>Active Staked</span>
+              <strong>{userActive.toFixed(2)} WENSAT</strong>
             </div>
             <div className="wt-hairline-row">
-              <span>Pending Warmup Stake</span>
-              <strong>{userPending.toFixed(2)} SAT</strong>
+              <span>Pending Warmup</span>
+              <strong>{userPending.toFixed(2)} WENSAT</strong>
             </div>
             <div className="wt-hairline-row">
-              <span>Wallet WENSAT Balance</span>
-              <span>{walletSat.toFixed(2)} SAT</span>
+              <span>Wallet Balance</span>
+              <span>{walletSat.toFixed(2)} WENSAT</span>
             </div>
             <div className="wt-hairline-row">
-              <span>Claimable cbBTC Rewards</span>
-              <strong>{(staking?.claimableBtc ?? 0).toFixed(6)} cbBTC</strong>
+              <span>Claimable Yield</span>
+              <strong>{(staking?.claimableBtc ?? 0).toFixed(6)} BTC</strong>
             </div>
           </div>
 
@@ -173,7 +173,7 @@ export function MineStakePage({
               }
               onClick={onClaimBtc}
             >
-              Claim cbBTC Yield
+              Claim BTC Yield
             </button>
           </div>
         </div>
@@ -198,7 +198,7 @@ export function MineStakePage({
 
           <div className="mine-field">
             <label htmlFor="mine-stake-amount">
-              Amount WENSAT (min {minStake} SAT to stake)
+              Amount (min {minStake} WENSAT to stake)
             </label>
             <input
               id="mine-stake-amount"
@@ -260,9 +260,9 @@ export function MineStakePage({
                 <tr>
                   <th>Round</th>
                   <th>Winning</th>
-                  <th>Pool SOL</th>
+                  <th>Pool</th>
                   <th>Miners</th>
-                  <th>Est. Staker Share SOL</th>
+                  <th>Est. Staker Share</th>
                 </tr>
               </thead>
               <tbody>

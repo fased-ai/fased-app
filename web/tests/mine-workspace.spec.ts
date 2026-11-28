@@ -176,7 +176,8 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   await recordsTabs.getByRole("tab", { name: /^Claims/ }).click();
   await expect(page.getByText("SOL ready")).toBeVisible();
-  await expect(page.getByText("Staking BTC")).toBeVisible();
+  await expect(page.getByText("WENSAT ready")).toBeVisible();
+  await expect(page.getByText(/Staking ·/)).toBeVisible();
   await recordsTabs.getByRole("tab", { name: /^Market/ }).click();
   await expect(
     page.getByRole("table", {

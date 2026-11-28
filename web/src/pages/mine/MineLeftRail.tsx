@@ -232,7 +232,7 @@ export function MineLeftRail({
     claimParts.push({
       key: "sat",
       val: formatCompactNum(claimSat, 1),
-      unit: "SAT",
+      unit: "WENSAT",
     });
   }
   if (claimBtc > 0) {
@@ -344,7 +344,7 @@ export function MineLeftRail({
             />
           </div>
           <div className="mine-rail-prog-line">
-            <span>SAT</span>
+            <span>WENSAT</span>
             <b>
               {formatCompactNum(stats?.lpSat ?? 0, 0)} /{" "}
               {formatCompactNum(stats?.lpSatMin ?? 0, 0)}

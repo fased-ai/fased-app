@@ -13,6 +13,9 @@ const mineFiles = [
   "./pages/mine/MineRecordsPanel.tsx",
   "./pages/mine/MineComposer.tsx",
   "./pages/mine/MineAssetsPage.tsx",
+  "./pages/mine/MinePortfolioPage.tsx",
+  "./pages/mine/MineStakePage.tsx",
+  "./pages/mine/MineStrategiesPage.tsx",
 ] as const;
 
 describe("Mine terminal Design Freeze & end-user copy invariants", () => {
@@ -35,7 +38,6 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(mineCss).toMatch(/::-webkit-scrollbar\s*\{[^}]*width:\s*7px/s);
     expect(mineCss).toContain("@supports not selector(::-webkit-scrollbar)");
 
-    // Strip @supports not selector(::-webkit-scrollbar) { ... } blocks and comments.
     const withoutComments = mineCss.replace(/\/\*[\s\S]*?\*\//g, "");
     const withoutSupports = withoutComments.replace(
       /@supports\s+not\s+selector\(::-webkit-scrollbar\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g,
@@ -62,7 +64,6 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     ];
     for (const rel of mineFiles) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");
-      // Ignore import lines / comments / type names when checking UI literals.
       const uiLiterals = src
         .split("\n")
         .filter((line) => !line.trimStart().startsWith("import "))
@@ -71,6 +72,21 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       for (const re of forbidden) {
         expect(uiLiterals, `${rel} matched ${re}`).not.toMatch(re);
       }
+    }
+  });
+
+  it("uses WENSAT ticker (never bare SAT) and arrow labels for Trend ↑ / Trend ↓", () => {
+    const lv1x = readFileSync(
+      new URL("./mining-lv1x.ts", import.meta.url),
+      "utf8",
+    );
+    expect(lv1x).toContain('name: "Trend ↑"');
+    expect(lv1x).toContain('name: "Trend ↓"');
+    expect(lv1x).not.toMatch(/name:\s*"Trend (?:up|down)"/i);
+
+    for (const rel of mineFiles) {
+      const src = readFileSync(new URL(rel, import.meta.url), "utf8");
+      expect(src, `${rel} contains bare SAT ticker`).not.toMatch(/\bSAT\b/);
     }
   });
 });

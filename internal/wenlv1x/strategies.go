@@ -144,8 +144,8 @@ func BuiltInPresets() []StrategyPreset {
 	}{
 		{"wide", "Wide", "Balanced coverage across all five 10m BTC ranges", "neutral"},
 		{"center", "Center", "Concentrates stake in tight -5..+5bps consolidation chop", "neutral"},
-		{"trend-up", "Trend up", "Tilts 70% into +5..+20bps and breakout upside tails", "directional"},
-		{"trend-down", "Trend down", "Tilts 70% into -5..-20bps and downside tail protection", "directional"},
+		{"trend-up", "Trend ↑", "Tilts 70% into +5..+20bps and breakout upside tails", "directional"},
+		{"trend-down", "Trend ↓", "Tilts 70% into -5..-20bps and downside tail protection", "directional"},
 		{"tails", "Tails", "Barbell volatility capture on strong directional expansion", "defensive"},
 		{"custom", "Custom", "Interactive 80-bar user distribution curve", "neutral"},
 	}
