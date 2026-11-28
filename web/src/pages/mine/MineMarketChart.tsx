@@ -630,7 +630,7 @@ export function MineMarketChart({
   const selectedStreakEntry = useMemo(
     () =>
       selectedStreakSlot !== null
-        ? streak.find((s) => s.roundSlot === selectedStreakSlot) ?? null
+        ? (streak.find((s) => s.roundSlot === selectedStreakSlot) ?? null)
         : null,
     [streak, selectedStreakSlot],
   );
@@ -967,7 +967,9 @@ export function MineMarketChart({
           {
             price: openPx,
             color: "#868FA2",
-            title: activeFocusRound ? `#${activeFocusRound.roundSlot} Open` : "Open",
+            title: activeFocusRound
+              ? `#${activeFocusRound.roundSlot} Open`
+              : "Open",
             showLabel: true,
             style: LineStyle.Dashed,
             width: 1,

@@ -705,9 +705,7 @@ export function MineComposer({
             <div className="mine-swap-bal-cell">
               <span>BTC Ready</span>
               <b>
-                {portfolio?.btcBalance
-                  ? portfolio.btcBalance.toFixed(5)
-                  : "0"}
+                {portfolio?.btcBalance ? portfolio.btcBalance.toFixed(5) : "0"}
               </b>
             </div>
           </div>

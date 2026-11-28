@@ -31,12 +31,7 @@ const RANGE_TEXT = [
   "var(--wt-cyan-text)",
 ] as const;
 
-export type RecordsTab =
-  | "active"
-  | "rounds"
-  | "claims"
-  | "activity"
-  | "market";
+export type RecordsTab = "active" | "rounds" | "claims" | "activity" | "market";
 
 function shortSig(sig?: string): string {
   if (!sig) return "—";
@@ -178,7 +173,10 @@ export function MineClaimsPanel({
           disabled={
             busy ||
             !selectedWalletId ||
-            (claimableRoundCount === 0 && solReady <= 0 && satReady <= 0 && btcReady <= 0)
+            (claimableRoundCount === 0 &&
+              solReady <= 0 &&
+              satReady <= 0 &&
+              btcReady <= 0)
           }
           onClick={onClaimAll}
         >
@@ -763,9 +761,7 @@ export function MineRecordsPanel({
           {sessions.length > 0 && (
             <div className="mine-sessions-compact">
               <div className="mine-sessions-compact-head">
-                <span>
-                  Active Sessions ({activeSessions.length})
-                </span>
+                <span>Active Sessions ({activeSessions.length})</span>
                 {closedSessions.length > 0 && (
                   <button
                     type="button"
@@ -799,7 +795,9 @@ export function MineRecordsPanel({
                             <td>{sess.strategyId}</td>
                             <td>
                               {sess.scheduleMode ?? "every"} ·{" "}
-                              {sess.roundsCount ?? Math.max(1, sess.roundsPlayed)}r
+                              {sess.roundsCount ??
+                                Math.max(1, sess.roundsPlayed)}
+                              r
                             </td>
                             <td>
                               {trimSol(sess.depositSol ?? sess.perRoundSol)} SOL{" "}
@@ -1101,7 +1099,10 @@ export function MineRecordsPanel({
           </div>
 
           <div className="mine-table-scroll">
-            <table className="mine-table" aria-label="Market tape settled rounds">
+            <table
+              className="mine-table"
+              aria-label="Market tape settled rounds"
+            >
               <thead>
                 <tr>
                   <th>Round</th>

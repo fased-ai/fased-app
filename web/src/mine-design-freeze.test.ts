@@ -17,9 +17,15 @@ const mineFiles = [
 
 describe("Mine terminal Design Freeze & end-user copy invariants", () => {
   it("preserves desktop 100dvh lock, 3-column independent scroll, and sticky composer chrome", () => {
-    expect(mineCss).toMatch(/\.mine-shell\.is-mine-terminal\s*\{[^}]*overflow:\s*hidden/s);
-    expect(mineCss).toMatch(/\.mine-left-rail,\s*\n\.mine-center-col\s*\{[^}]*overflow-y:\s*auto/s);
-    expect(mineCss).toMatch(/\.mine-composer-body\s*\{[^}]*overflow-y:\s*auto/s);
+    expect(mineCss).toMatch(
+      /\.mine-shell\.is-mine-terminal\s*\{[^}]*overflow:\s*hidden/s,
+    );
+    expect(mineCss).toMatch(
+      /\.mine-left-rail,\s*\n\.mine-center-col\s*\{[^}]*overflow-y:\s*auto/s,
+    );
+    expect(mineCss).toMatch(
+      /\.mine-composer-body\s*\{[^}]*overflow-y:\s*auto/s,
+    );
     expect(mineCss).toMatch(/\.mine-composer-tabs\s*\{[^}]*flex:\s*none/s);
     expect(mineCss).toMatch(/\.mine-composer-foot\s*\{[^}]*flex:\s*none/s);
     expect(mineCss).toMatch(/\.mine-telemetry-bar\s*\{[^}]*flex:\s*none/s);

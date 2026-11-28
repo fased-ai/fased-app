@@ -149,7 +149,10 @@ export function MineAssetsPage({
   const plotW = chartW - padL - padR;
   const plotH = chartH - padT - padB;
   const gateY = padT + plotH - (5 / maxVol) * plotH;
-  const chartRounds = useMemo(() => [...rounds.slice(0, 24)].reverse(), [rounds]);
+  const chartRounds = useMemo(
+    () => [...rounds.slice(0, 24)].reverse(),
+    [rounds],
+  );
   const barSlot = plotW / Math.max(1, chartRounds.length);
   const barW = Math.max(4, Math.min(18, barSlot * 0.62));
   const hitLinePts = chartRounds.map((r, i) => {
@@ -203,34 +206,94 @@ export function MineAssetsPage({
   }, [liveAssets, assetQuery]);
 
   const coreContracts = [
-    { key: "program", label: "Program", addr: stats?.programId ?? "", kind: "account" as const },
-    { key: "mint", label: "WENSAT Mint", addr: stats?.mintAddress ?? "", kind: "token" as const },
-    { key: "pool", label: "Raydium Pool", addr: stats?.poolAddress ?? "", kind: "account" as const },
-    { key: "treasury", label: "Treasury", addr: stats?.treasuryAddress ?? "", kind: "account" as const },
+    {
+      key: "program",
+      label: "Program",
+      addr: stats?.programId ?? "",
+      kind: "account" as const,
+    },
+    {
+      key: "mint",
+      label: "WENSAT Mint",
+      addr: stats?.mintAddress ?? "",
+      kind: "token" as const,
+    },
+    {
+      key: "pool",
+      label: "Raydium Pool",
+      addr: stats?.poolAddress ?? "",
+      kind: "account" as const,
+    },
+    {
+      key: "treasury",
+      label: "Treasury",
+      addr: stats?.treasuryAddress ?? "",
+      kind: "account" as const,
+    },
   ];
 
   const addressGroups = [
     {
       title: "Core Protocol",
       rows: [
-        { key: "program", label: "Mining Program", addr: stats?.programId ?? "", kind: "account" as const },
-        { key: "ledger", label: "Ledger", addr: stats?.ledgerId ?? "", kind: "account" as const },
-        { key: "runtime", label: "Protocol State", addr: stats?.runtimeAddress ?? "", kind: "account" as const },
+        {
+          key: "program",
+          label: "Mining Program",
+          addr: stats?.programId ?? "",
+          kind: "account" as const,
+        },
+        {
+          key: "ledger",
+          label: "Ledger",
+          addr: stats?.ledgerId ?? "",
+          kind: "account" as const,
+        },
+        {
+          key: "runtime",
+          label: "Protocol State",
+          addr: stats?.runtimeAddress ?? "",
+          kind: "account" as const,
+        },
       ],
     },
     {
       title: "Tokens & Liquidity",
       rows: [
-        { key: "mint", label: "WENSAT Token", addr: stats?.mintAddress ?? "", kind: "token" as const },
-        { key: "btcMint", label: "BTC Token", addr: stats?.btcMintAddress ?? "", kind: "token" as const },
-        { key: "pool", label: "Raydium Pool", addr: stats?.poolAddress ?? "", kind: "account" as const },
+        {
+          key: "mint",
+          label: "WENSAT Token",
+          addr: stats?.mintAddress ?? "",
+          kind: "token" as const,
+        },
+        {
+          key: "btcMint",
+          label: "BTC Token",
+          addr: stats?.btcMintAddress ?? "",
+          kind: "token" as const,
+        },
+        {
+          key: "pool",
+          label: "Raydium Pool",
+          addr: stats?.poolAddress ?? "",
+          kind: "account" as const,
+        },
       ],
     },
     {
       title: "Vaults & Staking",
       rows: [
-        { key: "treasury", label: "Treasury", addr: stats?.treasuryAddress ?? "", kind: "account" as const },
-        { key: "staking", label: "Staking Pool", addr: stats?.stakingAddress ?? "", kind: "account" as const },
+        {
+          key: "treasury",
+          label: "Treasury",
+          addr: stats?.treasuryAddress ?? "",
+          kind: "account" as const,
+        },
+        {
+          key: "staking",
+          label: "Staking Pool",
+          addr: stats?.stakingAddress ?? "",
+          kind: "account" as const,
+        },
       ],
     },
   ];
@@ -256,7 +319,11 @@ export function MineAssetsPage({
               {filteredAssets.length} live
             </span>
           </div>
-          <div className="wt-seg" role="group" aria-label="Leaderboard timeframe">
+          <div
+            className="wt-seg"
+            role="group"
+            aria-label="Leaderboard timeframe"
+          >
             {(["24h", "7d", "30d", "all"] as const).map((w) => (
               <button
                 key={w}
@@ -310,7 +377,10 @@ export function MineAssetsPage({
                     <td>{asset.oracle}</td>
                     <td>
                       <span className={`mine-rail-phase ${asset.statusTone}`}>
-                        <i className="mine-rail-status-dot" aria-hidden="true" />
+                        <i
+                          className="mine-rail-status-dot"
+                          aria-hidden="true"
+                        />
                         {asset.statusLabel}
                       </span>
                     </td>
@@ -340,7 +410,10 @@ export function MineAssetsPage({
       {/* 2. Selected Asset Terminal Deck */}
       <div className="mine-assets-deck">
         {/* LEFT COLUMN: Asset Profile, Supply/Fee Split, Contracts */}
-        <aside className="mine-assets-left" aria-label="Asset economics and contracts">
+        <aside
+          className="mine-assets-left"
+          aria-label="Asset economics and contracts"
+        >
           <article className="wt-wpanel mine-subpanel">
             <div className="mine-section-head">
               <div className="mine-asset-cell">
@@ -423,7 +496,9 @@ export function MineAssetsPage({
                   role="img"
                   aria-label="72% Miners BTC, 13% Stakers BTC, 10% Operations, 5% Burned LP"
                 >
-                  <i style={{ width: "72%", background: "var(--wt-ok-fill)" }} />
+                  <i
+                    style={{ width: "72%", background: "var(--wt-ok-fill)" }}
+                  />
                   <i style={{ width: "13%", background: "var(--wt-cyan)" }} />
                   <i style={{ width: "10%", background: "var(--wt-muted)" }} />
                   <i style={{ width: "5%", background: "var(--wt-coral)" }} />
@@ -560,7 +635,9 @@ export function MineAssetsPage({
               <div className="mine-kpi-strip">
                 <div className="wt-kpi-box">
                   <span>SOL Mined ({windowChoice})</span>
-                  <strong>{(leaderboard?.volumeSol ?? 0).toFixed(2)} SOL</strong>
+                  <strong>
+                    {(leaderboard?.volumeSol ?? 0).toFixed(2)} SOL
+                  </strong>
                 </div>
                 <div className="wt-kpi-box">
                   <span>Crowd Win Rate</span>
@@ -704,7 +781,9 @@ export function MineAssetsPage({
                   </div>
                   <div className="wt-kpi-box">
                     <span>Vested SAT</span>
-                    <strong>{(portfolio?.vestedSat ?? 0).toFixed(1)} SAT</strong>
+                    <strong>
+                      {(portfolio?.vestedSat ?? 0).toFixed(1)} SAT
+                    </strong>
                   </div>
                   <div className="wt-kpi-box">
                     <span>BTC Ready</span>
@@ -827,10 +906,7 @@ export function MineAssetsPage({
           {tab === "addresses" && (
             <div className="mine-addr-grid">
               {addressGroups.map((group) => (
-                <article
-                  key={group.title}
-                  className="wt-wpanel mine-addr-card"
-                >
+                <article key={group.title} className="wt-wpanel mine-addr-card">
                   <div className="mine-section-head">
                     <h2>{group.title}</h2>
                   </div>

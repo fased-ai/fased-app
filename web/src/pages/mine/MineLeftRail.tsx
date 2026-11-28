@@ -235,9 +235,7 @@ export function MineLeftRail({
             type="button"
             className={`mine-rail-head-ico ${phaseTone}`}
             aria-label={phaseLabel}
-            title={
-              isBootstrap ? phaseLabel : `${phaseLabel} · Raydium LP Live`
-            }
+            title={isBootstrap ? phaseLabel : `${phaseLabel} · Raydium LP Live`}
             onClick={() => onNavigateSub("assets")}
           >
             <StatusIcon isBootstrap={isBootstrap} />
