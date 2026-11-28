@@ -163,6 +163,8 @@ export interface MineAllocationCurveProps {
   innerBps?: number;
   outerBps?: number;
   hideLabels?: boolean;
+  activeRange?: number | null;
+  focusedRange?: number | null;
   onRebalance?: (rangeIndex: number, weightBps: number) => void;
 }
 
@@ -171,6 +173,8 @@ export function MineAllocationCurve({
   innerBps = 5,
   outerBps = 20,
   hideLabels = false,
+  activeRange = null,
+  focusedRange = null,
   onRebalance,
 }: MineAllocationCurveProps) {
   const boundaryTicks = formatBoundaryTicks(innerBps, outerBps);
@@ -204,7 +208,7 @@ export function MineAllocationCurve({
   return (
     <div
       ref={hostRef}
-      className={`mine-allocation-chart${onRebalance ? " is-interactive" : ""}`}
+      className={`mine-allocation-chart${onRebalance ? " is-interactive" : ""}${typeof focusedRange === "number" ? " has-focus" : ""}`}
       role={onRebalance ? "group" : "img"}
       aria-label={`Allocation curve: ${values.map((w, i) => `${RANGE_LABELS[i]} ${(w / 100).toFixed(0)}%`).join(", ")}`}
       onPointerDown={
@@ -244,7 +248,7 @@ export function MineAllocationCurve({
       {values.map((weight, index) => (
         <div
           key={RANGE_LABELS[index]}
-          className={`mine-bar range-${index}`}
+          className={`mine-bar range-${index}${activeRange === index ? " is-live-range" : ""}${focusedRange === index ? " is-focused-range" : ""}`}
           tabIndex={onRebalance ? 0 : undefined}
           role={onRebalance ? "slider" : undefined}
           aria-label={

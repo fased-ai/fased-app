@@ -37,6 +37,16 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
 
   // 1. Navigate to #mine and verify 3-column WEN terminal, sticky telemetry bar, & 0 overflow.
   await page.goto(`${url}/#mine`);
+  const mobileViews = page.getByRole("group", {
+    name: "Mobile terminal view",
+    exact: true,
+  });
+  if (isMobile) {
+    await expect(mobileViews).toBeVisible();
+    await mobileViews
+      .getByRole("button", { name: "Chart", exact: true })
+      .click();
+  }
   await expect(
     page.getByLabel("BTC USD mining chart", { exact: true }),
   ).toBeVisible();
@@ -57,20 +67,13 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByText("DEVNET", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/\b(LV1X|BPF|ELF)\b/)).toHaveCount(0);
 
-  // 2. Verify 80 microbars, 6 strategy presets, and single-row streak cells.
-  await expect(page.locator(".mine-bin-group i")).toHaveCount(80);
-  const presetsGroup = page.getByRole("group", {
-    name: "Strategy presets",
+  // 2. Verify 38px hit-rate bar (5 clickable A-E buttons) + chart controls + 24-round streak in Pulse.
+  const hitbarGroup = page.getByRole("group", {
+    name: "Range distribution",
     exact: true,
   });
-  await expect(presetsGroup.locator("button")).toHaveCount(6);
-  const streakGroup = page.getByRole("group", {
-    name: "Recent round outcomes",
-    exact: true,
-  });
-  await expect(streakGroup.locator("button")).toHaveCount(24);
+  await expect(hitbarGroup.locator("button")).toHaveCount(5);
 
-  // Verify icon-first chart triggers (Timeframe + Style + Indicators + Reset).
   await page
     .getByRole("button", { name: "Chart timeframe", exact: true })
     .click();
@@ -78,6 +81,16 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .getByRole("group", { name: "Chart timeframe options", exact: true })
     .getByRole("button", { name: "1h", exact: true })
     .click();
+  await page.getByRole("button", { name: "Chart style", exact: true }).click();
+  await page
+    .getByRole("group", { name: "Chart style options", exact: true })
+    .getByRole("button", { name: "Pulse", exact: true })
+    .click();
+  const streakGroup = page.getByRole("group", {
+    name: "Recent round outcomes",
+    exact: true,
+  });
+  await expect(streakGroup.locator("button")).toHaveCount(24);
   await page.getByRole("button", { name: "Chart style", exact: true }).click();
   await page
     .getByRole("group", { name: "Chart style options", exact: true })
@@ -92,7 +105,19 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .getByRole("button", { name: "Candles", exact: true })
     .click();
 
-  // Verify Allocation fine-tune modal opens via Sliders icon.
+  if (isMobile) {
+    await mobileViews
+      .getByRole("button", { name: "Mine", exact: true })
+      .click();
+  }
+
+  // Verify 80 microbars, 6 strategy presets, and Allocation fine-tune modal via Sliders icon.
+  await expect(page.locator(".mine-bin-group i")).toHaveCount(80);
+  const presetsGroup = page.getByRole("group", {
+    name: "Strategy presets",
+    exact: true,
+  });
+  await expect(presetsGroup.locator("button")).toHaveCount(6);
   await page
     .getByRole("button", { name: "Fine-tune allocation", exact: true })
     .click();
@@ -127,6 +152,12 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await page.getByRole("button", { name: "0.2", exact: true }).click();
   await page.getByRole("button", { name: /^Mine · 2r · 0\.2 SOL/ }).click();
 
+  if (isMobile) {
+    await mobileViews
+      .getByRole("button", { name: "Activity", exact: true })
+      .click();
+  }
+
   const sessionsTable = page.getByRole("table", {
     name: "Mining sessions",
     exact: true,
@@ -138,7 +169,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .click();
   await expect(sessionsTable).toContainText("stopped");
 
-  // 3. Check WEN 6-tab Round panel: Entries | Sessions | Rounds | Claims | Activity | Protocol.
+  // 3. Check WEN 5-tab middle dock: Active | Rounds | Claims | Activity | Market.
   const recordsTabs = page.getByRole("tablist", {
     name: "Mining records and claims",
     exact: true,
@@ -146,8 +177,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await recordsTabs.getByRole("tab", { name: /^Claims/ }).click();
   await expect(page.getByText("SOL ready")).toBeVisible();
   await expect(page.getByText("Staking BTC")).toBeVisible();
-  await recordsTabs.getByRole("tab", { name: /^Protocol/ }).click();
-  await expect(page.getByText("Crowd Win Rate")).toBeVisible();
+  await recordsTabs.getByRole("tab", { name: /^Market/ }).click();
+  await expect(
+    page.getByRole("table", {
+      name: "Market tape settled rounds",
+      exact: true,
+    }),
+  ).toBeVisible();
+  await expect(page.getByText("Full Assets →")).toBeVisible();
 
   // 4. Navigate Assets, Stake, Portfolio, Strategies subpages.
   const subnav = page.getByRole("navigation", {
@@ -155,7 +192,8 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     exact: true,
   });
   await subnav.getByRole("button", { name: "Assets", exact: true }).click();
-  await expect(page.getByText(/Per-Round Volume/)).toBeVisible();
+  await expect(page.getByText("Range Hits vs. Crowd Split")).toBeVisible();
+  await expect(page.getByText("Volume & Hit Rate")).toBeVisible();
 
   await subnav.getByRole("button", { name: "Strategies", exact: true }).click();
   await page
@@ -172,6 +210,11 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
 
   // 5. Back to #mine: verify Tasks & Automation icon modal (no "Personal Self-Keeper" label) & Single Wallet Policy modal.
   await subnav.getByRole("button", { name: "Mine", exact: true }).click();
+  if (isMobile) {
+    await mobileViews
+      .getByRole("button", { name: "Mine", exact: true })
+      .click();
+  }
   await expect(page.locator(".mine-bin-group i")).toHaveCount(80);
 
   await page

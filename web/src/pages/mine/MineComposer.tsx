@@ -1,13 +1,17 @@
+import { useState } from "react";
 import {
+  Check,
   Clock3,
+  Copy,
   ExternalLink,
   Layers,
-  Settings2,
   SlidersHorizontal,
 } from "../../icons";
 import type {
+  ClaimableRoundItem,
   PortfolioResponse,
   RoundTelemetry,
+  StakingOverviewResponse,
   StrategyPreset,
 } from "../../mining-lv1x";
 import {
@@ -16,9 +20,18 @@ import {
   RANGE_LABELS,
   RANGE_NAMES,
 } from "../MineAllocationCurve";
-import { formatBtcCompact, formatCompactNum } from "./MineLeftRail";
+import { formatCompactNum } from "./MineLeftRail";
+import { MineClaimsPanel } from "./MineRecordsPanel";
 
 export type ComposerTab = "mine" | "claim" | "swap";
+
+const RANGE_TEXT = [
+  "var(--wt-danger)",
+  "var(--wt-warn)",
+  "var(--wt-muted)",
+  "var(--wt-ok)",
+  "var(--wt-cyan-text)",
+] as const;
 
 interface MineComposerProps {
   composerTab: ComposerTab;
@@ -27,6 +40,7 @@ interface MineComposerProps {
   presetId: string;
   weightsBps: number[];
   selectedBucket: number | null;
+  highlightRange?: number | null;
   round?: RoundTelemetry;
   roundsCount: number;
   startMode: "now" | "next" | "plus2";
@@ -44,15 +58,24 @@ interface MineComposerProps {
   onOpenSaveStrategy: () => void;
   onOpenRules: () => void;
   onPrimarySubmit: () => void;
-  onClaimAsset: (asset: "sol" | "sat" | "btc") => void;
+  onClaimAsset: (
+    asset: "sol" | "sat" | "btc",
+    item?: ClaimableRoundItem,
+  ) => void;
   onClaimAll: () => void;
-  onCopyMint: (mint: string) => void;
+  onClaimStakingBtc: () => void;
+  onCloseNonce?: (item: ClaimableRoundItem) => void;
+  onCopyAddress: (label: string, addr: string) => void;
   onOpenJupiter: () => void;
   portfolio: PortfolioResponse | null;
+  staking: StakingOverviewResponse | null;
+  claimBadgeCount: number;
   countdownSec: number;
+  cluster: string;
   mainnetLocked: boolean;
   mainnetGateNote?: string;
   mintAddress: string;
+  poolAddress?: string;
   busy: boolean;
   notice: string;
   error: string;
@@ -64,6 +87,11 @@ const POOL_GATE_SOL = 5;
 function trimNum(v: number, dp = 3): string {
   if (!Number.isFinite(v) || v <= 0) return "0";
   return v.toFixed(dp).replace(/\.?0+$/, "");
+}
+
+function shortAddr(addr: string): string {
+  if (!addr || addr.length <= 10) return addr;
+  return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
 function formatCountdown(remainingSec: number): string {
@@ -141,6 +169,7 @@ export function MineComposer({
   presetId,
   weightsBps,
   selectedBucket,
+  highlightRange = null,
   round,
   roundsCount,
   startMode,
@@ -160,17 +189,26 @@ export function MineComposer({
   onPrimarySubmit,
   onClaimAsset,
   onClaimAll,
-  onCopyMint,
+  onClaimStakingBtc,
+  onCloseNonce,
+  onCopyAddress,
   onOpenJupiter,
   portfolio,
+  staking,
+  claimBadgeCount,
   countdownSec,
+  cluster,
   mainnetLocked,
   mainnetGateNote,
   mintAddress,
+  poolAddress = "",
   busy,
   notice,
   error,
 }: MineComposerProps) {
+  const [hoveredRange, setHoveredRange] = useState<number | null>(null);
+  const [copiedKey, setCopiedKey] = useState("");
+
   const safeRounds = Math.max(1, roundsCount);
   const parsedTotal = Number(amountStr) || 0;
   const perRoundSol = parsedTotal > 0 ? parsedTotal / safeRounds : 0;
@@ -178,6 +216,25 @@ export function MineComposer({
     Math.ceil(safeRounds * MIN_PER_ROUND_SOL * 1000) / 1000;
   const hasSkipRisk =
     safeRounds > 1 && parsedTotal > 0 && perRoundSol < MIN_PER_ROUND_SOL;
+
+  const moveBps = round?.moveBps ?? 0;
+  const innerBps = round?.innerBps ?? 5;
+  const outerBps = round?.outerBps ?? 20;
+  const liveRange =
+    moveBps < -outerBps
+      ? 0
+      : moveBps < -innerBps
+        ? 1
+        : moveBps < innerBps
+          ? 2
+          : moveBps < outerBps
+            ? 3
+            : 4;
+
+  const focusedRange = hoveredRange ?? highlightRange;
+  const previewIdx = focusedRange ?? liveRange;
+  const previewWeightBps = weightsBps[previewIdx] ?? 0;
+  const previewMult = previewWeightBps > 0 ? 10000 / previewWeightBps : 0;
 
   const roundPeriodMs = 10 * 60 * 1000;
   const nowFloorMs = Math.floor(Date.now() / roundPeriodMs) * roundPeriodMs;
@@ -192,6 +249,17 @@ export function MineComposer({
     parsedTotal > 0
       ? (perRoundSol / Math.max(poolSol + perRoundSol, 0.5)) * 28.5 * safeRounds
       : 0;
+
+  const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
+  const raydiumUrl = mintAddress
+    ? `https://raydium.io/swap/?inputMint=sol&outputMint=${encodeURIComponent(mintAddress)}`
+    : "https://raydium.io/swap/";
+
+  const triggerCopy = (key: string, label: string, addr: string) => {
+    onCopyAddress(label, addr);
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((c) => (c === key ? "" : c)), 1400);
+  };
 
   return (
     <aside className="wt-wpanel mine-composer" aria-label="Mining composer">
@@ -214,7 +282,10 @@ export function MineComposer({
           aria-selected={composerTab === "claim"}
           onClick={() => onComposerTabChange("claim")}
         >
-          Claim
+          <span>Claim</span>
+          {claimBadgeCount > 0 && (
+            <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
+          )}
         </button>
         <button
           type="button"
@@ -317,6 +388,8 @@ export function MineComposer({
               innerBps={round?.innerBps ?? 5}
               outerBps={round?.outerBps ?? 20}
               hideLabels
+              activeRange={liveRange}
+              focusedRange={focusedRange}
               onRebalance={onCurveRebalance}
             />
 
@@ -328,15 +401,26 @@ export function MineComposer({
               {RANGE_LABELS.map((code, i) => {
                 const pctNum = (weightsBps[i] ?? 0) / 100;
                 const bucketSol = (perRoundSol * pctNum) / 100;
+                const isFocused = focusedRange === i;
+                const isLive = liveRange === i;
                 return (
                   <button
                     key={code}
                     type="button"
-                    className={`mine-bucket-cell${selectedBucket === i ? " is-selected" : ""}`}
+                    className={`mine-bucket-cell${selectedBucket === i ? " is-selected" : ""}${isLive ? " is-live-range" : ""}${isFocused ? " is-focused-range" : ""}`}
+                    onMouseEnter={() => setHoveredRange(i)}
+                    onMouseLeave={() => setHoveredRange(null)}
+                    onFocus={() => setHoveredRange(i)}
+                    onBlur={() => setHoveredRange(null)}
                     onClick={() => onOpenAllocationModal(i)}
                     title={`${code} ${RANGE_NAMES[i]} — click to adjust`}
                   >
-                    <span className="mine-bucket-code">{code}</span>
+                    <span className="mine-bucket-code">
+                      {code}
+                      {isLive && (
+                        <i className="mine-bar-live-dot" aria-hidden="true" />
+                      )}
+                    </span>
                     <strong className="mine-bucket-pct">
                       {pctNum.toFixed(0)}%
                     </strong>
@@ -545,9 +629,23 @@ export function MineComposer({
 
           <div className="mine-composer-foot">
             <div className="mine-foot-meta">
-              <span>
-                Round {round?.roundSlot ?? "—"} · Pool {trimNum(poolSol, 1)} SOL
-                {estSat > 0 ? ` · ~${formatCompactNum(estSat, 1)} SAT` : ""}
+              <span className="mine-win-preview">
+                <b style={{ color: RANGE_TEXT[previewIdx] }}>
+                  {RANGE_LABELS[previewIdx]}
+                </b>
+                <span>{(previewWeightBps / 100).toFixed(0)}%</span>
+                {previewMult > 0 && (
+                  <span>
+                    ·{" "}
+                    {previewMult >= 10
+                      ? `${previewMult.toFixed(0)}×`
+                      : `${previewMult.toFixed(1)}×`}
+                  </span>
+                )}
+                <span>
+                  · Pool {trimNum(poolSol, 1)} SOL
+                  {estSat > 0 ? ` · ~${formatCompactNum(estSat, 1)} SAT` : ""}
+                </span>
               </span>
               <strong>Entry · {formatCountdown(countdownSec)}</strong>
             </div>
@@ -574,117 +672,138 @@ export function MineComposer({
 
       {composerTab === "claim" && (
         <div className="mine-composer-body mine-composer-sub">
-          <div className="mine-kv-grid">
-            <div className="mine-kv-item">
-              <span>SOL Ready</span>
-              <strong>{trimNum(portfolio?.claimableSol ?? 0, 4)} SOL</strong>
-            </div>
-            <div className="mine-kv-item">
-              <span>SAT Vested</span>
-              <strong>
-                {formatCompactNum(portfolio?.vestedSat ?? 0, 1)} SAT
-              </strong>
-            </div>
-            <div className="mine-kv-item">
-              <span>BTC Ready</span>
-              <strong>
-                {formatBtcCompact(portfolio?.claimableBtc ?? 0)} BTC
-              </strong>
-            </div>
-            <div className="mine-kv-item">
-              <span>Pending Rounds</span>
-              <strong>{portfolio?.claimItems?.length ?? 0}</strong>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            className="wt-btn-rose mine-cta-btn"
-            disabled={
-              busy ||
-              !selectedWalletId ||
-              (portfolio?.claimItems?.length ?? 0) === 0
-            }
-            onClick={onClaimAll}
-          >
-            Claim All Rewards
-          </button>
-
-          <div className="mine-secondary-actions">
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selectedWalletId}
-              onClick={() => onClaimAsset("sol")}
-            >
-              SOL
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selectedWalletId}
-              onClick={() => onClaimAsset("sat")}
-            >
-              SAT
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selectedWalletId}
-              onClick={() => onClaimAsset("btc")}
-            >
-              BTC
-            </button>
-          </div>
+          <MineClaimsPanel
+            portfolio={portfolio}
+            staking={staking}
+            currentSlot={round?.roundSlot ?? 0}
+            selectedWalletId={selectedWalletId}
+            busy={busy}
+            compact
+            onClaimAsset={onClaimAsset}
+            onClaimAll={onClaimAll}
+            onClaimStakingBtc={onClaimStakingBtc}
+            onCloseNonce={onCloseNonce}
+          />
         </div>
       )}
 
       {composerTab === "swap" && (
         <div className="mine-composer-body mine-composer-sub">
-          <div className="mine-kv-grid">
-            <div className="mine-kv-item">
-              <span>SOL Balance</span>
-              <strong>{trimNum(portfolio?.solBalanceSol ?? 0, 4)}</strong>
+          <div className="mine-swap-balances">
+            <div className="mine-swap-bal-cell">
+              <span>SOL</span>
+              <b>{trimNum(portfolio?.solBalanceSol ?? 0, 4)}</b>
             </div>
-            <div className="mine-kv-item">
+            <div className="mine-swap-bal-cell">
               <span>WENSAT</span>
-              <strong>{formatCompactNum(portfolio?.satBalance ?? 0, 2)}</strong>
+              <b>{formatCompactNum(portfolio?.satBalance ?? 0, 1)}</b>
+            </div>
+            <div className="mine-swap-bal-cell">
+              <span>Pool</span>
+              <b>{poolSol > 0 ? `${trimNum(poolSol, 1)} SOL` : "Live"}</b>
+            </div>
+            <div className="mine-swap-bal-cell">
+              <span>BTC Ready</span>
+              <b>
+                {portfolio?.btcBalance ? portfolio.btcBalance.toFixed(5) : "0"}
+              </b>
             </div>
           </div>
 
-          <div className="wt-hairline-table">
-            <div className="wt-hairline-row">
-              <span>WENSAT Mint</span>
-              <button
-                type="button"
-                className="mine-link-btn f-mono"
-                onClick={() => onCopyMint(mintAddress)}
-              >
-                {mintAddress
-                  ? `${mintAddress.slice(0, 6)}…${mintAddress.slice(-6)}`
-                  : "—"}
-              </button>
-            </div>
+          {(mintAddress || poolAddress) && (
+            <dl className="mine-swap-proof">
+              {mintAddress && (
+                <div>
+                  <dt>WENSAT Mint</dt>
+                  <dd className="mine-lp-row">
+                    <code title={mintAddress}>{shortAddr(mintAddress)}</code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Copy WENSAT mint"
+                      title="Copy WENSAT mint"
+                      onClick={() =>
+                        triggerCopy("mint", "WENSAT mint", mintAddress)
+                      }
+                    >
+                      {copiedKey === "mint" ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : (
+                        <Copy size={12} aria-hidden="true" />
+                      )}
+                    </button>
+                    <a
+                      className="icon-btn"
+                      href={`https://solscan.io/token/${encodeURIComponent(mintAddress)}${solscanCluster}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="View mint on Solscan"
+                      title="Solscan"
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </dd>
+                </div>
+              )}
+              {poolAddress && (
+                <div>
+                  <dt>Raydium Pool</dt>
+                  <dd className="mine-lp-row">
+                    <code title={poolAddress}>{shortAddr(poolAddress)}</code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Copy Raydium pool"
+                      title="Copy Raydium pool"
+                      onClick={() =>
+                        triggerCopy("pool", "Raydium pool", poolAddress)
+                      }
+                    >
+                      {copiedKey === "pool" ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : (
+                        <Copy size={12} aria-hidden="true" />
+                      )}
+                    </button>
+                    <a
+                      className="icon-btn"
+                      href={`https://solscan.io/account/${encodeURIComponent(poolAddress)}${solscanCluster}`}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label="View pool on Solscan"
+                      title="Solscan"
+                    >
+                      <ExternalLink size={12} aria-hidden="true" />
+                    </a>
+                  </dd>
+                </div>
+              )}
+            </dl>
+          )}
+
+          <div className="mine-swap-actions-grid">
+            <button
+              type="button"
+              className="wt-btn-rose mine-cta-btn"
+              onClick={onOpenJupiter}
+            >
+              Jupiter ↗
+            </button>
+            <a
+              className="wt-btn-soft mine-cta-btn"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                textDecoration: "none",
+              }}
+              href={raydiumUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              Raydium ↗
+            </a>
           </div>
-
-          <button
-            type="button"
-            className="wt-btn-rose mine-cta-btn"
-            onClick={onOpenJupiter}
-          >
-            <Settings2 size={14} aria-hidden="true" />
-            <span>Open Jupiter Swap</span>
-          </button>
-
-          <a
-            className="wt-btn-soft"
-            href={`https://solscan.io/token/${encodeURIComponent(mintAddress)}?cluster=devnet`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            <ExternalLink size={13} aria-hidden="true" />
-            <span>Inspect WENSAT on Solscan</span>
-          </a>
         </div>
       )}
     </aside>
