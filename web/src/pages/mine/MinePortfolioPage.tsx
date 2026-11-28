@@ -43,21 +43,21 @@ export function MinePortfolioPage({
       <div className="mine-kpi-strip">
         <div className="wt-kpi-box">
           <span>Wallet SOL</span>
-          <strong>{(portfolio?.solBalanceSol ?? 0).toFixed(4)} SOL</strong>
+          <strong>{(portfolio?.solBalanceSol ?? 0).toFixed(4)}</strong>
         </div>
         <div className="wt-kpi-box">
           <span>Wallet WENSAT</span>
-          <strong>{(portfolio?.satBalance ?? 0).toFixed(2)} SAT</strong>
+          <strong>{(portfolio?.satBalance ?? 0).toFixed(2)}</strong>
         </div>
         <div className="wt-kpi-box">
-          <span>Wallet cbBTC</span>
-          <strong>{(portfolio?.btcBalance ?? 0).toFixed(6)} BTC</strong>
+          <span>Wallet BTC</span>
+          <strong>{(portfolio?.btcBalance ?? 0).toFixed(6)}</strong>
         </div>
         <div className="wt-kpi-box">
-          <span>Claimable Total</span>
+          <span>Claimable</span>
           <strong>
             {(portfolio?.claimableSol ?? 0).toFixed(3)} SOL ·{" "}
-            {(portfolio?.vestedSat ?? 0).toFixed(1)} SAT
+            {(portfolio?.vestedSat ?? 0).toFixed(1)} WENSAT
           </strong>
         </div>
       </div>
@@ -119,7 +119,7 @@ export function MinePortfolioPage({
               <span className="f-mono">
                 {wallet
                   ? `${wallet.name} (${wallet.publicKey})`
-                  : "No RoleMining wallet selected"}
+                  : "No Mining wallet selected"}
               </span>
             </div>
             <div className="wt-hairline-row">
@@ -160,8 +160,8 @@ export function MinePortfolioPage({
                     <th>Round</th>
                     <th>Range</th>
                     <th>SOL Ready</th>
-                    <th>SAT Vested</th>
-                    <th>cbBTC</th>
+                    <th>WENSAT Vested</th>
+                    <th>BTC</th>
                   </tr>
                 </thead>
                 <tbody>

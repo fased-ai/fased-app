@@ -359,20 +359,28 @@ export function MineComposer({
               role="group"
               aria-label="Strategy presets"
             >
-              {presets.slice(0, 6).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="mine-preset-btn"
-                  aria-pressed={presetId === p.id}
-                  onClick={() => onSelectPreset(p)}
-                >
-                  <MinePresetIcon
-                    weights={p.id === "custom" ? weightsBps : p.bucketsBps}
-                  />
-                  <span>{p.name}</span>
-                </button>
-              ))}
+              {presets.slice(0, 6).map((p) => {
+                const displayName =
+                  p.id === "trend-up" || /^trend\s+up$/i.test(p.name)
+                    ? "Trend ↑"
+                    : p.id === "trend-down" || /^trend\s+down$/i.test(p.name)
+                      ? "Trend ↓"
+                      : p.name;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="mine-preset-btn"
+                    aria-pressed={presetId === p.id}
+                    onClick={() => onSelectPreset(p)}
+                  >
+                    <MinePresetIcon
+                      weights={p.id === "custom" ? weightsBps : p.bucketsBps}
+                    />
+                    <span>{displayName}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="mine-sec-head mine-alloc-head">
@@ -684,7 +692,9 @@ export function MineComposer({
                 )}
                 <span>
                   · Pool {trimNum(poolSol, 1)} SOL
-                  {estSat > 0 ? ` · ~${formatCompactNum(estSat, 1)} SAT` : ""}
+                  {estSat > 0
+                    ? ` · ~${formatCompactNum(estSat, 1)} WENSAT`
+                    : ""}
                 </span>
               </span>
               <strong>Entry · {formatCountdown(countdownSec)}</strong>

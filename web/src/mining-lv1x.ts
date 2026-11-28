@@ -864,7 +864,7 @@ export const DEFAULT_PRESETS: StrategyPreset[] = [
   },
   {
     id: "trend-up",
-    name: "Trend up",
+    name: "Trend ↑",
     description: "Bullish breakout bias",
     mode: "directional",
     bucketsBps: [500, 1000, 1500, 4500, 2500],
@@ -872,7 +872,7 @@ export const DEFAULT_PRESETS: StrategyPreset[] = [
   },
   {
     id: "trend-down",
-    name: "Trend down",
+    name: "Trend ↓",
     description: "Bearish breakdown bias",
     mode: "directional",
     bucketsBps: [2500, 4500, 1500, 1000, 500],

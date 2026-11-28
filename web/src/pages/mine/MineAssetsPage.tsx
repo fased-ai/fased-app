@@ -344,7 +344,7 @@ export function MineAssetsPage({
                 <th>Asset</th>
                 <th>Oracle</th>
                 <th>Status</th>
-                <th>SOL Mined</th>
+                <th>Mined</th>
                 <th>Win Rate</th>
                 <th>Staked</th>
                 <th>Minted</th>
@@ -460,7 +460,7 @@ export function MineAssetsPage({
                   </dd>
                 </div>
                 <div>
-                  <dt>BTC Paid</dt>
+                  <dt>Paid</dt>
                   <dd className="mine-pnl-pos">
                     {formatBtcCompact(paidBtc)} BTC
                   </dd>
@@ -634,7 +634,7 @@ export function MineAssetsPage({
             <div className="mine-assets-overview">
               <div className="mine-kpi-strip">
                 <div className="wt-kpi-box">
-                  <span>SOL Mined ({windowChoice})</span>
+                  <span>Mined ({windowChoice})</span>
                   <strong>
                     {(leaderboard?.volumeSol ?? 0).toFixed(2)} SOL
                   </strong>
@@ -646,9 +646,9 @@ export function MineAssetsPage({
                   </strong>
                 </div>
                 <div className="wt-kpi-box">
-                  <span>SAT Awarded</span>
+                  <span>Awarded</span>
                   <strong>
-                    {formatCompactNum(leaderboard?.satAwarded ?? 0, 1)} SAT
+                    {formatCompactNum(leaderboard?.satAwarded ?? 0, 1)} WENSAT
                   </strong>
                 </div>
                 <div className="wt-kpi-box">
@@ -774,19 +774,19 @@ export function MineAssetsPage({
                     <strong>{portfolio?.history?.length ?? 0}</strong>
                   </div>
                   <div className="wt-kpi-box">
-                    <span>SOL Ready</span>
+                    <span>Claimable</span>
                     <strong>
                       {(portfolio?.claimableSol ?? 0).toFixed(3)} SOL
                     </strong>
                   </div>
                   <div className="wt-kpi-box">
-                    <span>Vested SAT</span>
+                    <span>Vested</span>
                     <strong>
-                      {(portfolio?.vestedSat ?? 0).toFixed(1)} SAT
+                      {(portfolio?.vestedSat ?? 0).toFixed(1)} WENSAT
                     </strong>
                   </div>
                   <div className="wt-kpi-box">
-                    <span>BTC Ready</span>
+                    <span>Yield Ready</span>
                     <strong>
                       {formatBtcCompact(portfolio?.claimableBtc ?? 0)} BTC
                     </strong>
@@ -806,8 +806,8 @@ export function MineAssetsPage({
                       <th>Rounds</th>
                       <th>Wins</th>
                       <th>Committed</th>
-                      <th>Net SOL</th>
-                      <th>SAT Earned</th>
+                      <th>Net</th>
+                      <th>Earned</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -836,7 +836,7 @@ export function MineAssetsPage({
                             {m.netSol >= 0 ? "+" : "−"}
                             {Math.abs(m.netSol).toFixed(3)} SOL
                           </td>
-                          <td>{m.earnedSat.toFixed(2)} SAT</td>
+                          <td>{m.earnedSat.toFixed(2)} WENSAT</td>
                         </tr>
                       ))
                     )}
@@ -855,9 +855,9 @@ export function MineAssetsPage({
                       <th>Round</th>
                       <th>Winning</th>
                       <th>Move</th>
-                      <th>Pool SOL</th>
+                      <th>Pool</th>
                       <th>Crowd Split</th>
-                      <th>SAT Awarded</th>
+                      <th>Awarded</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -894,7 +894,7 @@ export function MineAssetsPage({
                             ))}
                           </div>
                         </td>
-                        <td>{r.minerSat.toFixed(1)} SAT</td>
+                        <td>{r.minerSat.toFixed(1)} WENSAT</td>
                       </tr>
                     ))}
                   </tbody>

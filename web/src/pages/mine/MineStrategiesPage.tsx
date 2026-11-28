@@ -237,8 +237,8 @@ export function MineStrategiesPage({
               <strong>{simResult.res.retainedPct.toFixed(2)}%</strong>
             </div>
             <div className="wt-kpi-box">
-              <span>Est. SAT</span>
-              <strong>{simResult.res.estSat.toFixed(1)} SAT</strong>
+              <span>Est. Earned</span>
+              <strong>{simResult.res.estSat.toFixed(1)} WENSAT</strong>
             </div>
           </div>
 
