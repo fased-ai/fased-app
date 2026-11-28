@@ -747,7 +747,7 @@ export function MineRecordsPanel({
                               disabled={busy}
                               onClick={() => onCloseNonce(it)}
                             >
-                              Close Nonce
+                              Reclaim Rent
                             </button>
                           )}
                       </td>

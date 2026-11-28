@@ -81,7 +81,7 @@ function WalletPreview() {
                         [
                           "Observe public balances and activity. No signing keys or spending authority.",
                           "Approve supported actions in your existing wallet. Owner presence is required.",
-                          "A dedicated operating wallet, protected by the signer and your explicit limits.",
+                          "A dedicated operating wallet with your explicit spending limits.",
                         ][i]
                       }
                     </p>
@@ -89,7 +89,7 @@ function WalletPreview() {
                       {[
                         ["Public account reference", "Read-only by design"],
                         ["Keys stay in your wallet", "Manual approvals"],
-                        ["Encrypted key storage", "Independent signer policy"],
+                        ["Encrypted key storage", "Per-wallet spending limits"],
                       ][i].map((x) => (
                         <li key={x}>
                           <Check size={13} />
@@ -189,7 +189,7 @@ function WalletPreview() {
               </div>
               <div>
                 <small>{uiText("Policy enforcement")}</small>
-                <strong>{uiText("Independent signer")}</strong>
+                <strong>{uiText("Per-wallet limits")}</strong>
               </div>
               <div>
                 <small>{uiText("Grant status")}</small>
@@ -225,7 +225,7 @@ function WalletPreview() {
                 ],
                 [
                   "Manual unlock by default",
-                  "A signer restart may require owner presence. Unattended restart explicitly trusts the host.",
+                  "Restarting may require your password. Unattended restart requires explicit confirmation.",
                 ],
                 [
                   "Recoverable backups",

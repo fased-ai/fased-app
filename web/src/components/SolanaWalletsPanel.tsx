@@ -164,7 +164,6 @@ export function SolanaWalletsPanel() {
   // Security posture & step-up authorization state
   const [securityPosture, setSecurityPosture] =
     useState<WalletSecurityPosture | null>(null);
-  const [auditChainVerified, setAuditChainVerified] = useState(false);
   const [ownerPasswordSet, setOwnerPasswordSet] = useState(true);
   const [stepUpModalMode, setStepUpModalMode] = useState<
     "" | "password_setup" | "step_up" | "passkey_register"
@@ -222,9 +221,6 @@ export function SolanaWalletsPanel() {
       const list = res.wallets ?? [];
       setWallets(list);
       if (res.security) setSecurityPosture(res.security);
-      if (typeof res.auditChainVerified === "boolean") {
-        setAuditChainVerified(res.auditChainVerified);
-      }
       if (typeof res.ownerPasswordSet === "boolean") {
         setOwnerPasswordSet(res.ownerPasswordSet);
       }
@@ -614,7 +610,7 @@ export function SolanaWalletsPanel() {
           stepUp,
         );
         setConfirmLoosenModal(false);
-        setNotice("Signer policy updated");
+        setNotice("Wallet policy updated");
         await loadWallets();
       });
     } catch (err) {
@@ -957,62 +953,41 @@ export function SolanaWalletsPanel() {
             </button>
           </div>
 
-          <div className="wt-posture-row">
-            <span
-              className={`wt-posture-pill${securityPosture?.processIsolated ? " is-ok" : " is-warn"}`}
-            >
-              {t(
-                securityPosture?.processIsolated
-                  ? "Isolated Signer"
-                  : "In-Process",
+          {(securityPosture?.passkeyEnabled ||
+            isWebAuthnAvailable() ||
+            !ownerPasswordSet) && (
+            <div className="wt-posture-row">
+              {securityPosture?.passkeyEnabled ? (
+                <span className="wt-posture-pill is-ok">
+                  {`Passkey (${securityPosture.passkeyCount ?? 1})`}
+                </span>
+              ) : (
+                isWebAuthnAvailable() && (
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy}
+                    onClick={() => void onRegisterPasskey()}
+                  >
+                    {t("Passkey")}
+                  </button>
+                )
               )}
-            </span>
-            {securityPosture?.kekProtection && (
-              <span
-                className={`wt-posture-pill${securityPosture.kekProtection === "file-dev-only" ? " is-warn" : " is-ok"}`}
-              >
-                {securityPosture.kekProtection === "systemd-creds"
-                  ? "systemd-creds"
-                  : securityPosture.kekProtection === "os-keychain"
-                    ? t("OS Keychain")
-                    : t("Dev File")}
-              </span>
-            )}
-            {auditChainVerified && (
-              <span className="wt-posture-pill is-ok">
-                {t("Audit Chain Verified")}
-              </span>
-            )}
-            {securityPosture?.passkeyEnabled ? (
-              <span className="wt-posture-pill is-ok">
-                {`Passkey (${securityPosture.passkeyCount ?? 1})`}
-              </span>
-            ) : (
-              isWebAuthnAvailable() && (
+              {!ownerPasswordSet && (
                 <button
                   type="button"
                   className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => void onRegisterPasskey()}
+                  onClick={() => {
+                    pendingStepUpRef.current = null;
+                    setStepUpPassword("");
+                    setStepUpModalMode("password_setup");
+                  }}
                 >
-                  {t("Passkey")}
+                  {t("Set Owner Password")}
                 </button>
-              )
-            )}
-            {!ownerPasswordSet && (
-              <button
-                type="button"
-                className="wt-btn-soft"
-                onClick={() => {
-                  pendingStepUpRef.current = null;
-                  setStepUpPassword("");
-                  setStepUpModalMode("password_setup");
-                }}
-              >
-                {t("Set Owner Password")}
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          )}
 
           <div className="wt-wallet-list">
             {wallets.length === 0 ? (
@@ -1051,10 +1026,10 @@ export function SolanaWalletsPanel() {
                 <span>
                   {selected.rpc.cluster || "unverified"} ·{" "}
                   {selected.custody === "hardware_standard"
-                    ? "Hardware Vault"
+                    ? "Hardware"
                     : selected.custody === "watch_only"
                       ? "Watch Only"
-                      : "Internal Signer"}
+                      : "Fased Wallet"}
                 </span>
               </div>
 
@@ -1224,25 +1199,34 @@ export function SolanaWalletsPanel() {
                 <div className="wt-preset-chips">
                   {(selected.role === "mining"
                     ? [
-                        "mining.lv1x.commit",
-                        "mining.lv1x.reveal",
-                        "mining.lv1x.claim",
-                        "mining.lv1x.claim_sat",
-                        "mining.lv1x.claim_btc",
-                        "mining.lv1x.session",
-                        "mining.lv1x.stake",
-                        "mining.lv1x.activate_stake",
-                        "mining.lv1x.unstake",
-                        "mining.lv1x.claim_staking",
+                        { id: "mining.lv1x.commit", label: "Mine" },
+                        { id: "mining.lv1x.reveal", label: "Reveal" },
+                        { id: "mining.lv1x.claim", label: "Claim SOL" },
+                        { id: "mining.lv1x.claim_sat", label: "Claim SAT" },
+                        { id: "mining.lv1x.claim_btc", label: "Claim BTC" },
+                        { id: "mining.lv1x.session", label: "Auto Sessions" },
+                        { id: "mining.lv1x.stake", label: "Stake" },
+                        {
+                          id: "mining.lv1x.activate_stake",
+                          label: "Activate Stake",
+                        },
+                        { id: "mining.lv1x.unstake", label: "Unstake" },
+                        {
+                          id: "mining.lv1x.claim_staking",
+                          label: "Claim Staking",
+                        },
                       ]
                     : [
-                        "solana.nativeTransfer",
-                        "solana.splTransferChecked",
-                        "jupiter.swap",
-                        "jupiter.trigger",
-                        "trade.order",
+                        { id: "solana.nativeTransfer", label: "Send SOL" },
+                        {
+                          id: "solana.splTransferChecked",
+                          label: "Send Tokens",
+                        },
+                        { id: "jupiter.swap", label: "Swap" },
+                        { id: "jupiter.trigger", label: "Limit Orders" },
+                        { id: "trade.order", label: "Trade" },
                       ]
-                  ).map((op) => {
+                  ).map(({ id: op, label }) => {
                     const on = polDraft.operations.includes(op);
                     return (
                       <button
@@ -1259,7 +1243,7 @@ export function SolanaWalletsPanel() {
                           })
                         }
                       >
-                        {op}
+                        {label}
                       </button>
                     );
                   })}
@@ -1781,7 +1765,7 @@ export function SolanaWalletsPanel() {
 
               <button type="submit" className="wt-btn-rose" disabled={busy}>
                 <Shield size={15} aria-hidden="true" />
-                <span>{`${t("Create in Signer")} →`}</span>
+                <span>{`${t("Create Wallet")} →`}</span>
               </button>
             </form>
           ) : rightTab === "hardware" ? (

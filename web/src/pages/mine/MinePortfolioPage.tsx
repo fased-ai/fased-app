@@ -115,7 +115,7 @@ export function MinePortfolioPage({
         {tab === "overview" && (
           <div className="wt-hairline-table">
             <div className="wt-hairline-row">
-              <span>Custody Wallet</span>
+              <span>Mining Wallet</span>
               <span className="f-mono">
                 {wallet
                   ? `${wallet.name} (${wallet.publicKey})`
