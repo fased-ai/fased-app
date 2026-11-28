@@ -50,10 +50,12 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     "initial #mine fits viewport without horizontal scroll",
   ).toBe(true);
 
-  // Ensure banned clutter copy is absent from #mine terminal.
+  // Ensure banned dev/clutter copy is absent from #mine terminal.
   await expect(page.getByText("24-Round Streak")).toHaveCount(0);
   await expect(page.getByText("Pinned LV1X Deployment")).toHaveCount(0);
   await expect(page.getByText("Personal Self-Keeper")).toHaveCount(0);
+  await expect(page.getByText("DEVNET", { exact: true })).toHaveCount(0);
+  await expect(page.getByText(/\b(LV1X|BPF|ELF)\b/)).toHaveCount(0);
 
   // 2. Verify 80 microbars, 6 strategy presets, and single-row streak cells.
   await expect(page.locator(".mine-bin-group i")).toHaveCount(80);
@@ -204,7 +206,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await page.getByRole("button", { name: "Close dialog" }).click();
 
   const walletPill = page.getByRole("button", {
-    name: "Attached mining wallet",
+    name: "Mining wallet",
     exact: true,
   });
   if ((await walletPill.count()) > 0) {

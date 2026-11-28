@@ -62,22 +62,22 @@ export function MineAssetsPage({
     addr: string;
     kind: "account" | "token";
   }> = [
-    { label: "LV1X Program ID", addr: stats?.programId ?? "", kind: "account" },
-    { label: "Ledger ID", addr: stats?.ledgerId ?? "", kind: "account" },
+    { label: "Mining Program", addr: stats?.programId ?? "", kind: "account" },
+    { label: "Ledger", addr: stats?.ledgerId ?? "", kind: "account" },
     {
-      label: "Runtime PDA",
+      label: "Protocol State",
       addr: stats?.runtimeAddress ?? "",
       kind: "account",
     },
-    { label: "WENSAT Mint", addr: stats?.mintAddress ?? "", kind: "token" },
-    { label: "cbBTC Mint", addr: stats?.btcMintAddress ?? "", kind: "token" },
+    { label: "WENSAT Token", addr: stats?.mintAddress ?? "", kind: "token" },
+    { label: "BTC Token", addr: stats?.btcMintAddress ?? "", kind: "token" },
     {
-      label: "Staking State PDA",
+      label: "Staking Pool",
       addr: stats?.stakingAddress ?? "",
       kind: "account",
     },
     {
-      label: "Treasury PDA",
+      label: "Treasury",
       addr: stats?.treasuryAddress ?? "",
       kind: "account",
     },

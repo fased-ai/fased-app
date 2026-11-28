@@ -415,8 +415,7 @@ export function MineWorkspace() {
     if (core.mode !== "ready") return;
     if (cluster === "mainnet-beta" && !status?.mainnetEnabled) {
       setError(
-        status?.mainnetGateNote ||
-          t("Mainnet LV1X mining is locked until official pins are published."),
+        status?.mainnetGateNote || t("Mainnet mining is not enabled yet."),
       );
       return;
     }
@@ -431,9 +430,7 @@ export function MineWorkspace() {
     try {
       if (!isMultiRound) {
         if (!selectedWalletId) {
-          setError(
-            t("Create an internal Mining role wallet in Wallets first."),
-          );
+          setError(t("Create a Mining wallet in Wallets first."));
           return;
         }
         await submitMiningCommit(
@@ -659,9 +656,7 @@ export function MineWorkspace() {
         },
         stepUpToken,
       );
-      setNotice(
-        `Closed nonce PDA and reclaimed rent for round #${item.roundSlot}.`,
-      );
+      setNotice(`Reclaimed rent for round #${item.roundSlot}.`);
       setStepUpPending(null);
       await loadState();
     } catch (err) {
@@ -703,12 +698,12 @@ export function MineWorkspace() {
       setManifest(res.manifest);
       setNotice(
         res.synced
-          ? `Manifest seq #${res.manifest.sequence} verified.`
-          : res.error || "Manifest pinned without remote change.",
+          ? `Protocol settings updated (v${res.manifest.sequence}).`
+          : res.error || "Protocol settings are up to date.",
       );
       await loadState();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Manifest sync failed");
+      setError(err instanceof Error ? err.message : "Update check failed");
     } finally {
       setBusy(false);
     }
@@ -861,7 +856,7 @@ export function MineWorkspace() {
         {
           name: autoName.trim() || `Mining · ${presetId}`,
           goalDomain: "mining",
-          goalObjective: `Automate ${presetId} LV1X mining (${amountStr} SOL on ${cluster})`,
+          goalObjective: `Automate ${presetId} mining (${amountStr} SOL)`,
           scheduleKind: autoSchedule,
           scheduleSpec,
           execMode: autoExecMode,
@@ -1006,17 +1001,13 @@ export function MineWorkspace() {
               </button>
             ))}
           </nav>
-
-          {cluster !== "mainnet-beta" && (
-            <span className="mine-devnet-badge">DEVNET</span>
-          )}
         </div>
 
         <div className="mine-top-actions">
           {revealUntilStr && (
             <span
               className="mine-awake-pill"
-              title="Keep machine awake until Auto-Reveal window closes"
+              title="Keep app open until Auto-Reveal window closes"
             >
               <Clock3 size={12} aria-hidden="true" />
               <span>Keep awake until {revealUntilStr}</span>
@@ -1043,13 +1034,13 @@ export function MineWorkspace() {
             <button
               type="button"
               className="mine-wallet-pill"
-              aria-label="Attached mining wallet"
-              title={`Internal Mining wallet (${shortAddr(currentWallet.publicKey)}) · Policy`}
+              aria-label="Mining wallet"
+              title={`Mining wallet ${shortAddr(currentWallet.publicKey)} · Limits`}
               onClick={openWalletPolicyModal}
             >
               <Wallet size={13} aria-hidden="true" />
               <span className="mine-wallet-addr">
-                {currentWallet.name || currentWallet.handle}
+                {shortAddr(currentWallet.publicKey)}
               </span>
               <span className="mine-wallet-bal">
                 {(portfolio?.solBalanceSol ?? 0).toFixed(2)} SOL
@@ -1060,7 +1051,7 @@ export function MineWorkspace() {
               type="button"
               className="mine-add-wallet-btn"
               aria-label="Add mining wallet"
-              title="Create an internal Mining role wallet in Wallets"
+              title="Create a Mining wallet in Wallets"
               onClick={() => {
                 try {
                   sessionStorage.setItem("fased:wallets:presetRole", "mining");
@@ -1069,7 +1060,7 @@ export function MineWorkspace() {
               }}
             >
               <Plus size={13} aria-hidden="true" />
-              <span>Add Mining Wallet</span>
+              <span>Add Wallet</span>
             </button>
           )}
 
@@ -1248,8 +1239,6 @@ export function MineWorkspace() {
             )}
           </div>
           <div className="mine-telemetry-right">
-            <span>{cluster === "mainnet-beta" ? "Mainnet" : "Devnet"}</span>
-            <span>·</span>
             <span>Round #{round?.roundSlot ?? "—"}</span>
           </div>
         </footer>
@@ -1400,7 +1389,7 @@ export function MineWorkspace() {
           <div className="wt-hairline-table">
             <div className="wt-hairline-row">
               <strong>WEN Satcoin · BTC/USD</strong>
-              <span>10m LV1X · {cluster}</span>
+              <span>10m rounds</span>
             </div>
             <div className="wt-hairline-row">
               <span>Range Bounds</span>
@@ -1480,13 +1469,7 @@ export function MineWorkspace() {
             {currentWallet && (
               <div className="wt-hairline-table">
                 <div className="wt-hairline-row">
-                  <span>Mining Wallet</span>
-                  <strong>
-                    {currentWallet.name || currentWallet.handle} (Internal)
-                  </strong>
-                </div>
-                <div className="wt-hairline-row">
-                  <span>Address</span>
+                  <span>Wallet</span>
                   <span className="f-mono">
                     {shortAddr(currentWallet.publicKey)}
                   </span>
@@ -1501,7 +1484,7 @@ export function MineWorkspace() {
             {wallets.length > 1 && (
               <div className="mine-field">
                 <label htmlFor="mine-attached-wallet-sel">
-                  Active Mining Wallet (1 attached)
+                  Active Mining Wallet
                 </label>
                 <select
                   id="mine-attached-wallet-sel"
@@ -1511,7 +1494,7 @@ export function MineWorkspace() {
                 >
                   {wallets.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name || w.handle} ({shortAddr(w.publicKey)})
+                      {shortAddr(w.publicKey)}
                     </option>
                   ))}
                 </select>
@@ -1565,8 +1548,7 @@ export function MineWorkspace() {
                 onChange={(e) => setPolicyAllowFallbackCrank(e.target.checked)}
               />
               <span>
-                Allow fallback settlement crank (&gt;180s stalled, &le; 0.005
-                SOL/day)
+                Backup round settlement (if stalled &gt;3m, max 0.005 SOL/day)
               </span>
             </label>
             <label className="mine-toggle-row">
@@ -1575,9 +1557,7 @@ export function MineWorkspace() {
                 checked={policyAllowMainnet}
                 onChange={(e) => setPolicyAllowMainnet(e.target.checked)}
               />
-              <span>
-                Allow Mainnet LV1X (requires verified manifest + BPF ELF pin)
-              </span>
+              <span>Enable Mainnet mining</span>
             </label>
 
             <div className="mine-modal-actions">
@@ -1631,10 +1611,10 @@ export function MineWorkspace() {
                 </span>
               </div>
               <div className="wt-hairline-row">
-                <span>Manifest Pin</span>
+                <span>Protocol Config</span>
                 <span>
-                  seq #{manifest?.sequence ?? selfKeeper?.manifestSequence ?? 0}{" "}
-                  · {manifest?.status || selfKeeper?.manifestStatus || "pinned"}
+                  v{manifest?.sequence ?? selfKeeper?.manifestSequence ?? 0} ·{" "}
+                  {manifest?.status || selfKeeper?.manifestStatus || "ready"}
                 </span>
               </div>
               <div className="wt-hairline-row">
@@ -1734,7 +1714,7 @@ export function MineWorkspace() {
                 disabled={busy}
                 onClick={() => void handleSyncManifest()}
               >
-                Sync Manifest
+                Check Updates
               </button>
               <button
                 type="button"
@@ -1742,7 +1722,7 @@ export function MineWorkspace() {
                 disabled={busy}
                 onClick={() => void handleTriggerSweep()}
               >
-                Run Sweep Now
+                Run Now
               </button>
             </div>
           </div>

@@ -526,8 +526,7 @@ export function MineComposer({
 
               {mainnetLocked && (
                 <div className="mine-gate-note" role="status">
-                  {mainnetGateNote ||
-                    "Mainnet LV1X mining is locked off until official Mainnet pins are published."}
+                  {mainnetGateNote || "Mainnet mining is not enabled yet."}
                 </div>
               )}
             </div>

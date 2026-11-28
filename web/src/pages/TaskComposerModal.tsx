@@ -344,10 +344,10 @@ export function TaskComposerModal({
                     value={walletHandle}
                     onChange={(e) => setWalletHandle(e.target.value)}
                   >
-                    <option value="">Default internal wallet</option>
+                    <option value="">Default wallet</option>
                     {eligible.map((w) => (
                       <option key={w.id} value={w.handle}>
-                        {w.name} ({w.role} · Internal)
+                        {w.name} ({w.role})
                       </option>
                     ))}
                   </select>
