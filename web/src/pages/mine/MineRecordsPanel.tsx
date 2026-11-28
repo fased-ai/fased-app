@@ -340,6 +340,57 @@ export function MineClaimsPanel({
   );
 }
 
+export function MineActiveSessionsStrip({
+  sessions,
+  busy,
+  onStopSession,
+  onOpenActive,
+}: {
+  sessions: SessionRecord[];
+  busy: boolean;
+  onStopSession: (id: string) => void;
+  onOpenActive: () => void;
+}) {
+  const active = sessions.filter((s) => s.status !== "closed");
+  if (active.length === 0) return null;
+  const first = active[0];
+  return (
+    <div
+      className="mine-floating-sessions"
+      role="region"
+      aria-label="Active mining sessions summary"
+    >
+      <div className="mine-floating-sessions-left">
+        <i className="mine-icon-dot" aria-hidden="true" />
+        <strong>
+          {active.length} active {active.length === 1 ? "session" : "sessions"}
+        </strong>
+        <span>
+          {first.strategyId} · {trimSol(first.depositSol ?? first.perRoundSol)}{" "}
+          SOL ({trimSol(first.perRoundSol)}/r)
+        </span>
+      </div>
+      <div className="mine-row-actions">
+        {first.status === "active" && (
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label={`Stop active session ${first.id}`}
+            title="Stop session"
+            disabled={busy}
+            onClick={() => onStopSession(first.id)}
+          >
+            <Pause size={12} aria-hidden="true" />
+          </button>
+        )}
+        <button type="button" className="mine-link-btn" onClick={onOpenActive}>
+          Manage →
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface MineRecordsPanelProps {
   activeTab: RecordsTab;
   onTabChange: (tab: RecordsTab) => void;

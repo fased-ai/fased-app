@@ -1,10 +1,49 @@
-import { Fragment } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import type {
   PortfolioResponse,
   ProtocolStats,
   RoundTelemetry,
 } from "../../mining-lv1x";
 import { RANGE_LABELS } from "../MineAllocationCurve";
+
+export function LivePriceTick({
+  value,
+  className = "",
+}: {
+  value?: number | null;
+  className?: string;
+}) {
+  const prevRef = useRef<number | null>(null);
+  const [dir, setDir] = useState<"up" | "down" | null>(null);
+
+  useEffect(() => {
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+      return;
+    }
+    const prev = prevRef.current;
+    prevRef.current = value;
+    if (prev === null || prev === value) return;
+    setDir(value > prev ? "up" : "down");
+    const timer = window.setTimeout(() => setDir(null), 650);
+    return () => window.clearTimeout(timer);
+  }, [value]);
+
+  const formatted =
+    typeof value === "number" && Number.isFinite(value) && value > 0
+      ? `$${value.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })}`
+      : "$94,265.00";
+
+  return (
+    <span
+      className={`mine-price-tick${dir ? ` is-tick-${dir}` : ""}${className ? ` ${className}` : ""}`}
+    >
+      {formatted}
+    </span>
+  );
+}
 
 const RANGE_TEXT = [
   "var(--wt-danger)",
@@ -235,7 +274,7 @@ export function MineLeftRail({
             type="button"
             className={`mine-rail-head-ico ${phaseTone}`}
             aria-label={phaseLabel}
-            title={isBootstrap ? phaseLabel : `${phaseLabel} · Raydium LP Live`}
+            title={isBootstrap ? phaseLabel : `${phaseLabel} · LP Live`}
             onClick={() => onNavigateSub("assets")}
           >
             <StatusIcon isBootstrap={isBootstrap} />
@@ -275,13 +314,7 @@ export function MineLeftRail({
             </em>
           </dt>
           <dd className="mine-rail-price-dd">
-            <span>
-              $
-              {(round?.markPriceUsd ?? 94265).toLocaleString("en-US", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-            </span>
+            <LivePriceTick value={round?.markPriceUsd ?? 94265} />
             {change24hPct !== null && Number.isFinite(change24hPct) && (
               <span
                 className={`mine-price-chg24 ${change24hPct >= 0 ? "is-up" : "is-down"}`}
@@ -418,23 +451,13 @@ export function MineLeftRail({
             )}
           </div>
         </div>
-        {selectedWalletId && hasClaimable ? (
-          <button
-            type="button"
-            className="mine-rail-card-btn is-claim"
-            onClick={onOpenClaim}
-          >
-            Claim
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="mine-rail-card-btn"
-            onClick={() => onNavigateSub("portfolio")}
-          >
-            Portfolio
-          </button>
-        )}
+        <button
+          type="button"
+          className={`mine-rail-card-btn${selectedWalletId && hasClaimable ? " is-claim" : ""}`}
+          onClick={onOpenClaim}
+        >
+          Claim
+        </button>
       </section>
     </aside>
   );

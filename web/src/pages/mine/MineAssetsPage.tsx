@@ -220,7 +220,7 @@ export function MineAssetsPage({
     },
     {
       key: "pool",
-      label: "Raydium Pool",
+      label: "LP Pool",
       addr: stats?.poolAddress ?? "",
       kind: "account" as const,
     },
@@ -273,7 +273,7 @@ export function MineAssetsPage({
         },
         {
           key: "pool",
-          label: "Raydium Pool",
+          label: "LP Pool",
           addr: stats?.poolAddress ?? "",
           kind: "account" as const,
         },
@@ -470,7 +470,7 @@ export function MineAssetsPage({
                   <dd>{formatBtcCompact(streamRemBtc)} BTC</dd>
                 </div>
                 <div>
-                  <dt>LP Burned</dt>
+                  <dt>LP Deepened</dt>
                   <dd>{(stats?.lpBurnedSol ?? 0).toFixed(2)} SOL</dd>
                 </div>
               </dl>

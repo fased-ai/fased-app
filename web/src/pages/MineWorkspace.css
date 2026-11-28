@@ -3381,6 +3381,69 @@
   color: var(--wt-muted);
 }
 
+.mine-skip-warn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mine-price-tick {
+  transition: color 0.35s ease;
+}
+
+.mine-price-tick.is-tick-up {
+  color: var(--wt-ok);
+}
+
+.mine-price-tick.is-tick-down {
+  color: var(--wt-danger);
+}
+
+.mine-floating-sessions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  background: var(--wt-surface);
+  font-size: 12px;
+  color: var(--wt-text-2);
+}
+
+.mine-floating-sessions-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.mine-floating-sessions-left strong {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+.mine-settled-toast {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--wt-ok-fill) 14%, var(--wt-surface));
+  color: var(--wt-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.mine-settled-toast-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 /* Compact Desktop Laptop Height Rule (keeps 3-col independent scroll intact) */
 @media (max-height: 780px) and (min-width: 769px) {
   .rmc-tv-canvas {

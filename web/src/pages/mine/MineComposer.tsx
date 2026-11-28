@@ -76,6 +76,8 @@ interface MineComposerProps {
   mainnetGateNote?: string;
   mintAddress: string;
   poolAddress?: string;
+  lpSol?: number;
+  lpSat?: number;
   busy: boolean;
   notice: string;
   error: string;
@@ -202,6 +204,8 @@ export function MineComposer({
   mainnetGateNote,
   mintAddress,
   poolAddress = "",
+  lpSol = 0,
+  lpSat = 0,
   busy,
   notice,
   error,
@@ -214,8 +218,25 @@ export function MineComposer({
   const perRoundSol = parsedTotal > 0 ? parsedTotal / safeRounds : 0;
   const minTotalForRounds =
     Math.ceil(safeRounds * MIN_PER_ROUND_SOL * 1000) / 1000;
+  const fullUpfrontSol =
+    safeRounds > 1
+      ? Math.ceil(
+          safeRounds * Math.max(MIN_PER_ROUND_SOL, perRoundSol) * 1.15 * 1000,
+        ) / 1000
+      : minTotalForRounds;
   const hasSkipRisk =
     safeRounds > 1 && parsedTotal > 0 && perRoundSol < MIN_PER_ROUND_SOL;
+  const feeBufferSol = 0.005;
+  const fundingInsufficient =
+    Boolean(selectedWalletId) &&
+    walletSolBalance > 0 &&
+    parsedTotal > 0 &&
+    parsedTotal + feeBufferSol > walletSolBalance;
+  const shortfallSol = fundingInsufficient
+    ? Math.max(0.001, parsedTotal + feeBufferSol - walletSolBalance)
+    : 0;
+  const lpSpotSolPerSat = lpSol > 0 && lpSat > 0 ? lpSol / lpSat : 0;
+  const lpTvlSol = lpSol > 0 ? lpSol * 2 : 0;
 
   const moveBps = round?.moveBps ?? 0;
   const innerBps = round?.innerBps ?? 5;
@@ -596,16 +617,35 @@ export function MineComposer({
                     Min {trimNum(minTotalForRounds, 3)} SOL to avoid skipping
                     rounds
                   </span>
-                  <button
-                    type="button"
-                    className="mine-skip-fix-btn"
-                    onClick={() =>
-                      onAmountChange(trimNum(minTotalForRounds, 3))
-                    }
-                  >
-                    {trimNum(minTotalForRounds, 3)} SOL
-                  </button>
+                  <div className="mine-skip-warn-actions">
+                    <button
+                      type="button"
+                      className="mine-skip-fix-btn"
+                      onClick={() =>
+                        onAmountChange(trimNum(minTotalForRounds, 3))
+                      }
+                    >
+                      {trimNum(minTotalForRounds, 3)} SOL
+                    </button>
+                    {fullUpfrontSol > minTotalForRounds + 0.001 && (
+                      <button
+                        type="button"
+                        className="mine-skip-fix-btn"
+                        onClick={() =>
+                          onAmountChange(trimNum(fullUpfrontSol, 3))
+                        }
+                      >
+                        Full {trimNum(fullUpfrontSol, 3)} SOL ({safeRounds}r)
+                      </button>
+                    )}
+                  </div>
                 </div>
+              )}
+
+              {fundingInsufficient && (
+                <p className="mine-error" role="alert">
+                  Need +{trimNum(shortfallSol, 3)} SOL in your Mining wallet
+                </p>
               )}
 
               {mainnetLocked && (
@@ -657,14 +697,18 @@ export function MineComposer({
             <button
               type="button"
               className="wt-btn-rose mine-cta-btn"
-              disabled={busy || mainnetLocked || parsedTotal <= 0}
+              disabled={
+                busy || mainnetLocked || parsedTotal <= 0 || fundingInsufficient
+              }
               onClick={onPrimarySubmit}
             >
               {mainnetLocked
                 ? "Mainnet Gated"
-                : safeRounds > 1
-                  ? `Mine · ${safeRounds}r · ${trimNum(parsedTotal, 3)} SOL →`
-                  : `Mine · ${trimNum(parsedTotal, 3)} SOL →`}
+                : fundingInsufficient
+                  ? "Insufficient SOL"
+                  : safeRounds > 1
+                    ? `Mine · ${safeRounds}r · ${trimNum(parsedTotal, 3)} SOL →`
+                    : `Mine · ${trimNum(parsedTotal, 3)} SOL →`}
             </button>
           </div>
         </>
@@ -699,13 +743,21 @@ export function MineComposer({
               <b>{formatCompactNum(portfolio?.satBalance ?? 0, 1)}</b>
             </div>
             <div className="mine-swap-bal-cell">
-              <span>Pool</span>
-              <b>{poolSol > 0 ? `${trimNum(poolSol, 1)} SOL` : "Live"}</b>
+              <span>Price</span>
+              <b>
+                {lpSpotSolPerSat > 0
+                  ? `${lpSpotSolPerSat.toFixed(6)} SOL`
+                  : "—"}
+              </b>
             </div>
             <div className="mine-swap-bal-cell">
-              <span>BTC Ready</span>
+              <span>Pool TVL</span>
               <b>
-                {portfolio?.btcBalance ? portfolio.btcBalance.toFixed(5) : "0"}
+                {lpTvlSol > 0
+                  ? `${formatCompactNum(lpTvlSol, 1)} SOL`
+                  : poolSol > 0
+                    ? `${trimNum(poolSol, 1)} SOL`
+                    : "—"}
               </b>
             </div>
           </div>
@@ -747,16 +799,16 @@ export function MineComposer({
               )}
               {poolAddress && (
                 <div>
-                  <dt>Raydium Pool</dt>
+                  <dt>LP Pool</dt>
                   <dd className="mine-lp-row">
                     <code title={poolAddress}>{shortAddr(poolAddress)}</code>
                     <button
                       type="button"
                       className="icon-btn"
-                      aria-label="Copy Raydium pool"
-                      title="Copy Raydium pool"
+                      aria-label="Copy LP pool"
+                      title="Copy LP pool"
                       onClick={() =>
-                        triggerCopy("pool", "Raydium pool", poolAddress)
+                        triggerCopy("pool", "LP pool", poolAddress)
                       }
                     >
                       {copiedKey === "pool" ? (
@@ -770,7 +822,7 @@ export function MineComposer({
                       href={`https://solscan.io/account/${encodeURIComponent(poolAddress)}${solscanCluster}`}
                       target="_blank"
                       rel="noreferrer"
-                      aria-label="View pool on Solscan"
+                      aria-label="View LP pool on Solscan"
                       title="Solscan"
                     >
                       <ExternalLink size={12} aria-hidden="true" />
@@ -801,7 +853,7 @@ export function MineComposer({
               target="_blank"
               rel="noreferrer"
             >
-              Raydium ↗
+              LP Swap ↗
             </a>
           </div>
         </div>
