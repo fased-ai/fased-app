@@ -214,14 +214,8 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  // 3. Overview modular Alerts widget.
+  // 3. Overview live Automation & Alerts card.
   await page.goto(`${url}/#overview`);
-  await page.getByRole("button", { name: "Add widgets", exact: true }).click();
-  const widgetDialog = page.getByRole("dialog", { name: "Widgets" });
-  await widgetDialog
-    .getByRole("button", { name: "Alerts", exact: true })
-    .click();
-  await widgetDialog.getByRole("button", { name: "Done", exact: true }).click();
   const alertsWidget = page.getByTestId("overview-alerts-widget");
   await expect(alertsWidget).toBeVisible();
   await expect(alertsWidget).toContainText("Kill switch");

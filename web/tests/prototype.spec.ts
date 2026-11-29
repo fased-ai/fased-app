@@ -425,15 +425,10 @@ test("deferred trading pages contain no imitation controls and make no remote re
     page.getByRole("button", { name: "Quote", exact: true }),
   ).toBeDisabled();
   await page.goto("/#overview");
-  await page.getByRole("button", { name: "Add widgets", exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "Widgets", exact: true })
-    .getByRole("button", { name: "Mining", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  const mining = page.locator('[data-widget="mining"]');
-  await expect(mining).toContainText("Lean V1 BTC/USD · Devnet");
-  await mining.locator("button.dashboard-title").click();
+  const mining = page.locator('[data-section="mining"]');
+  await expect(mining).toBeVisible();
+  await expect(mining).not.toContainText(/Lean V1|Devnet/i);
+  await mining.getByRole("button", { name: "Open Mine", exact: true }).click();
   await expect(page).toHaveURL(/#mine$/);
   await page.getByRole("region", { name: "Mine", exact: true }).waitFor();
   await page.screenshot({

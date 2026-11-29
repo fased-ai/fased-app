@@ -21,7 +21,6 @@ import {
   OS_NOTIFY_PREF_EVENT,
 } from "./os-notifications";
 import type { Action, Provider } from "./state";
-import type { AccountsView } from "./accounts";
 export type ProvidersPreset = {
   provider?: string;
   method?: "api-key" | "sign-in" | "local";
@@ -325,55 +324,6 @@ function useWorkspaceState() {
   const [route, setRoute] = useState(getRoute);
   const routeRef = useRef(route);
   routeRef.current = route;
-  const [walletSnapshot, setWalletSnapshot] = useState<{
-    instance: string;
-    view: AccountsView | null;
-    error: string;
-    loading: boolean;
-  }>();
-  const [walletRefresh, setWalletRefresh] = useState(0);
-  useEffect(() => {
-    let active = true;
-    if (core.mode !== "ready") {
-      setWalletSnapshot(undefined);
-      return;
-    }
-    if (route !== "overview") return;
-    const instance = core.instanceId;
-    setWalletSnapshot({ instance, view: null, error: "", loading: true });
-    void core.request<AccountsView>("accounts").then(
-      (view) => {
-        if (active)
-          setWalletSnapshot({ instance, view, error: "", loading: false });
-      },
-      (error: unknown) => {
-        if (active)
-          setWalletSnapshot({
-            instance,
-            view: null,
-            error:
-              error instanceof Error ? error.message : "Wallets unavailable",
-            loading: false,
-          });
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [core.mode, core.instanceId, core.request, route, walletRefresh]);
-  const refreshWallets = useCallback(
-    () => setWalletRefresh((revision) => revision + 1),
-    [],
-  );
-  const wallets = useMemo(
-    () => ({
-      ...(core.mode === "ready" && walletSnapshot?.instance === core.instanceId
-        ? walletSnapshot
-        : { view: null, error: "", loading: false }),
-      refresh: refreshWallets,
-    }),
-    [core.mode, core.instanceId, walletSnapshot, refreshWallets],
-  );
   const [appUpdate, setAppUpdate] = useState<AppUpdateSummary>({
     available: false,
     latestVersion: "",
@@ -613,7 +563,6 @@ function useWorkspaceState() {
       core,
       streamClient: streamClientRef.current ?? undefined,
       agents,
-      wallets,
       focusedTask,
       setFocusedTask,
       focusedRun,
@@ -677,7 +626,6 @@ function useWorkspaceState() {
     [
       core,
       agents,
-      wallets,
       appUpdate,
       focusedTask,
       focusedRun,
