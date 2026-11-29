@@ -5,12 +5,19 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
+)
+
+const (
+	revealWindowStartRemSec = 58 // Start Auto-Reveal at <= 58s remaining (on-chain opens at 60s)
+	revealWindowEndRemSec   = 30 // Strictly > 30s remaining (on-chain locks at <= 30s)
+	revealFastPollInterval  = 4 * time.Second
 )
 
 // Start begins the background sovereign Personal Self-Keeper loop (Auto-Reveal, Auto-Claim,
@@ -46,17 +53,41 @@ func (e *Engine) Start(ctx context.Context) {
 		if !e.fixture {
 			_, _ = e.TriggerSelfKeeperSweep(runCtx)
 		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
 		for {
+			wait := e.nextKeeperDelay(runCtx, interval)
+			timer := time.NewTimer(wait)
 			select {
 			case <-runCtx.Done():
+				timer.Stop()
 				return
-			case <-ticker.C:
+			case <-timer.C:
 				_, _ = e.TriggerSelfKeeperSweep(runCtx)
 			}
 		}
 	}()
+}
+
+// nextKeeperDelay steps sweep cadence down to <= 4s while locally sealed commits
+// are approaching or inside the 30s on-chain reveal window (30s < remaining <= 90s).
+func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.Duration {
+	if base <= revealFastPollInterval {
+		return base
+	}
+	e.keeperMu.Lock()
+	activeCommits := e.lastKeeperStatus.ActiveRoundCommits
+	nextRev := e.lastKeeperStatus.NextRevealAt
+	e.keeperMu.Unlock()
+	if activeCommits <= 0 || nextRev <= 0 {
+		return base
+	}
+	nowSec := e.now().UTC().Unix()
+	endsAt := nextRev + revealWindowStartRemSec
+	rem := endsAt - nowSec
+	if rem > revealWindowEndRemSec && rem <= 90 {
+		return revealFastPollInterval
+	}
+	_ = ctx
+	return base
 }
 
 // StopKeeper halts the background Self-Keeper loop and waits for exit.
@@ -261,8 +292,8 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 			).Scan(&unrevealed)
 		}
 		st.ActiveRoundCommits = unrevealed
-		if unrevealed > 0 && rt.EndsAt > 55 {
-			st.NextRevealAt = rt.EndsAt - 55
+		if unrevealed > 0 && rt.EndsAt > revealWindowStartRemSec {
+			st.NextRevealAt = rt.EndsAt - revealWindowStartRemSec
 		}
 	}
 	ms := e.GetManifestStatus(ctx)
@@ -361,12 +392,15 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 			`SELECT COUNT(1) FROM lv1x_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
 			wid, int64(round.RoundSlot),
 		).Scan(&activeCommits)
-		if activeCommits > 0 && round.EndsAt > 55 {
-			nextReveal = round.EndsAt - 55
+		if activeCommits > 0 && round.EndsAt > revealWindowStartRemSec {
+			nextReveal = round.EndsAt - revealWindowStartRemSec
 		}
 
-		// 1. Auto-Reveal inside the 60s window (starts at <= 55s remaining, retries at <=48s, <=40s).
-		if mPol.AutoClaim && round.RemainingSec <= 55 {
+		// 1. Auto-Reveal strictly inside the on-chain reveal window (30s < RemainingSec <= 58s).
+		// Always decoupled from AutoClaim so turning off AutoClaim NEVER causes 10% forfeiture.
+		// Groups same-page commits into a single RevealPageBatch (37) tx (<= 8 rows / <= 1,100 B).
+		if activeCommits > 0 && round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
+			e.invalidateRPCCache(cluster)
 			rows, qErr := e.db.QueryContext(ctx, `
 SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex
 FROM lv1x_entries
@@ -389,31 +423,138 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					}
 				}
 				_ = rows.Close()
-				revealedCnt := 0
-				for _, j := range jobs {
-					plainHex, oErr := e.openSalt(wid, cluster, round.RoundSlot, j.nonce, j.salt)
-					if oErr != nil || plainHex == "" {
-						if oErr != nil {
-							lastErr = oErr.Error()
+
+				// Reconcile actual on-chain (page, row) by matching (owner, nonce) and skip already-revealed rows.
+				type pageKey struct {
+					shard uint8
+					page  uint32
+				}
+				onchainPages := make(map[pageKey]*onchain.LV1XPageAccount)
+				if !e.fixture && wallet.PublicKey != "" && len(jobs) > 0 {
+					if rkAddr, rkErr := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, round.RoundSlot); rkErr == nil {
+						var keys []pageKey
+						var addrs []string
+						seenPK := make(map[pageKey]bool)
+						for _, j := range jobs {
+							for _, pgCand := range []uint32{j.page, j.page + 1} {
+								pk := pageKey{shard: j.shard, page: pgCand}
+								if seenPK[pk] {
+									continue
+								}
+								seenPK[pk] = true
+								var pAddr string
+								var pErr error
+								if j.shard == onchain.LV1XUnshardedShardID {
+									pAddr, pErr = onchain.LV1XPagePDA(bind.ProgramID, rkAddr, pgCand)
+								} else {
+									pAddr, pErr = onchain.LV1XShardPagePDA(bind.ProgramID, rkAddr, j.shard, pgCand)
+								}
+								if pErr == nil && pAddr != "" {
+									keys = append(keys, pk)
+									addrs = append(addrs, pAddr)
+								}
+							}
 						}
+						if len(addrs) > 0 {
+							if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, addrs); fErr == nil {
+								for idx, raw := range raws {
+									if idx < len(keys) && len(raw) == onchain.LV1XSpacePage {
+										if dec, dErr := onchain.DecodeLV1XPage(raw); dErr == nil {
+											cp := dec
+											onchainPages[keys[idx]] = &cp
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+
+				grouped := make(map[pageKey][]revJob)
+				var groupOrder []pageKey
+				alreadyRevealedCnt := 0
+				for _, j := range jobs {
+					// Match against decoded on-chain page if available to handle concurrent row shifts.
+					matchedRevealed := false
+					for _, pgCand := range []uint32{j.page, j.page + 1} {
+						pgAcc := onchainPages[pageKey{shard: j.shard, page: pgCand}]
+						if pgAcc == nil {
+							continue
+						}
+						for rIdx, row := range pgAcc.Rows {
+							if row.Owner == wallet.PublicKey && row.Nonce == j.nonce {
+								j.page = pgCand
+								j.row = uint8(rIdx)
+								if row.Selection != nil {
+									matchedRevealed = true
+								}
+								break
+							}
+						}
+						if matchedRevealed {
+							break
+						}
+					}
+					if matchedRevealed {
+						_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
+						alreadyRevealedCnt++
+						continue
+					}
+					pk := pageKey{shard: j.shard, page: j.page}
+					if _, exists := grouped[pk]; !exists {
+						groupOrder = append(groupOrder, pk)
+					}
+					grouped[pk] = append(grouped[pk], j)
+				}
+
+				revealedCnt := alreadyRevealedCnt
+				for _, pk := range groupOrder {
+					pgJobs := grouped[pk]
+					sort.Slice(pgJobs, func(a, b int) bool { return pgJobs[a].row < pgJobs[b].row })
+					var items []RevealItem
+					var batchJobs []revJob
+					seenRow := make(map[uint8]bool)
+					for _, j := range pgJobs {
+						if seenRow[j.row] {
+							continue
+						}
+						plainHex, oErr := e.openSalt(wid, cluster, round.RoundSlot, j.nonce, j.salt)
+						if oErr != nil || plainHex == "" {
+							if oErr != nil {
+								lastErr = oErr.Error()
+							}
+							continue
+						}
+						seenRow[j.row] = true
+						items = append(items, RevealItem{
+							EntryRow:  j.row,
+							Selection: j.sel,
+							SaltHex:   plainHex,
+						})
+						batchJobs = append(batchJobs, j)
+					}
+					if len(items) == 0 {
 						continue
 					}
 					_, _, rErr := e.SubmitReveal(ctx, RevealRequest{
 						WalletID:   wid,
 						Cluster:    cluster,
 						RoundSlot:  round.RoundSlot,
-						ShardID:    j.shard,
-						Page:       j.page,
-						EntryRow:   j.row,
-						Selection:  j.sel,
-						SaltHex:    plainHex,
+						ShardID:    pk.shard,
+						Page:       pk.page,
+						EntryRow:   items[0].EntryRow,
+						Selection:  items[0].Selection,
+						SaltHex:    items[0].SaltHex,
+						Items:      items,
 						Autonomous: true,
 					})
 					if rErr != nil {
 						lastErr = rErr.Error()
 					} else {
-						revealedCnt++
-						_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET revealed = 1 WHERE id = ?`, j.id)
+						for _, j := range batchJobs {
+							_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
+						}
+						revealedCnt += len(batchJobs)
 						if !e.fixture {
 							e.reconcileWalletPending(ctx, wid)
 						}
@@ -536,28 +677,26 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		}
 
 		// 4. Opt-in Tier 2 Fallback Settlement Crank (>180s stalled round where this wallet committed).
+		// Strictly follows on-chain settlement.rs: MergeShardsBatch(38) -> BeginSettlement(9) ->
+		// per-shard ScanPagesBatch(40) -> per-shard AllocatePagesBatch(41) -> FinishSettlement(12).
 		if mPol.AllowFallbackCrank {
 			rows, fErr := e.db.QueryContext(ctx, `
-SELECT DISTINCT round_slot, shard_id FROM lv1x_entries
+SELECT DISTINCT round_slot FROM lv1x_entries
 WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND round_slot < ?
 ORDER BY round_slot DESC LIMIT 4`,
 				wid, cluster, int64(round.RoundSlot),
 			)
 			if fErr == nil {
-				type stalledCand struct {
-					slot  uint64
-					shard uint8
-				}
-				var cands []stalledCand
+				var slots []uint64
 				for rows.Next() {
-					var sc stalledCand
-					if rows.Scan(&sc.slot, &sc.shard) == nil {
-						cands = append(cands, sc)
+					var sl uint64
+					if rows.Scan(&sl) == nil {
+						slots = append(slots, sl)
 					}
 				}
 				_ = rows.Close()
-				for _, sc := range cands {
-					rkAddr, err := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, sc.slot)
+				for _, candSlot := range slots {
+					rkAddr, err := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, candSlot)
 					if err != nil {
 						continue
 					}
@@ -573,35 +712,12 @@ ORDER BY round_slot DESC LIMIT 4`,
 					if expectedEnd <= 0 || nowSec-expectedEnd <= 180 {
 						continue
 					}
-					step := "finish"
-					var shardIDs []uint8
-					var startPg, pgCnt uint32
-					if rk.Stage == 0 {
-						step = "begin"
-						if rk.ShardCount > 0 && sc.shard < rk.ShardCount {
-							shardIDs = []uint8{sc.shard}
-						}
-					} else if rk.Scanned < rk.TotalPages {
-						step = "scan_pages"
-						startPg = rk.Scanned
-						pgCnt = min(uint32(8), rk.TotalPages-rk.Scanned)
-					} else if rk.Allocated < rk.TotalPages {
-						step = "allocate_pages"
-						startPg = rk.Allocated
-						pgCnt = min(uint32(8), rk.TotalPages-rk.Allocated)
+					req, ok := e.planTier2FallbackStep(ctx, cluster, wid, bind.ProgramID, rkAddr, candSlot, rk, snap.Runtime)
+					if !ok {
+						continue
 					}
-					if _, _, crErr := e.SubmitFallbackSettle(ctx, FallbackSettleRequest{
-						WalletID:     wid,
-						Cluster:      cluster,
-						RoundSlot:    sc.slot,
-						FallbackStep: step,
-						ShardID:      sc.shard,
-						ShardIDs:     shardIDs,
-						StartPage:    startPg,
-						PageCount:    pgCnt,
-						Autonomous:   true,
-					}); crErr == nil {
-						summaryParts = append(summaryParts, fmt.Sprintf("fallback %s #%d", step, sc.slot))
+					if _, _, crErr := e.SubmitFallbackSettle(ctx, req); crErr == nil {
+						summaryParts = append(summaryParts, fmt.Sprintf("fallback %s #%d", req.FallbackStep, candSlot))
 						if !e.fixture {
 							e.reconcileWalletPending(ctx, wid)
 						}
@@ -657,4 +773,174 @@ ORDER BY round_slot DESC LIMIT 4`,
 	e.keeperMu.Unlock()
 
 	return st, nil
+}
+
+// planTier2FallbackStep determines the next exact on-chain settlement instruction for a stalled
+// round (>180s post-end) matching token/sat settlement.rs:
+//
+//	Stage 0: MergeShardsBatch(38) until MergedShardsMask == fullMask, then BeginSettlement(9)
+//	Stage 1: ScanPagesBatch(40) per active unscanned shard (or unsharded Scanned/8)
+//	Stage 2: AllocatePagesBatch(41) per active unallocated shard (or unsharded Allocated/8),
+//	         then FinishSettlement(12) once PreviousSlot == Runtime.SettledSlot
+func (e *Engine) planTier2FallbackStep(
+	ctx context.Context,
+	cluster, walletID, prog, rkAddr string,
+	slot uint64,
+	rk onchain.LV1XRoundAccount,
+	rt *onchain.LV1XRuntimeAccount,
+) (FallbackSettleRequest, bool) {
+	base := FallbackSettleRequest{
+		WalletID:   walletID,
+		Cluster:    cluster,
+		RoundSlot:  slot,
+		ShardID:    onchain.LV1XUnshardedShardID,
+		Autonomous: true,
+	}
+
+	switch rk.Stage {
+	case 0:
+		if rk.ShardCount > 0 {
+			var fullMask uint32
+			if rk.ShardCount >= 32 {
+				fullMask = 0xFFFFFFFF
+			} else {
+				fullMask = (uint32(1) << rk.ShardCount) - 1
+			}
+			if rk.MergedShardsMask != fullMask {
+				unmerged := make([]uint8, 0, int(rk.ShardCount))
+				for sid := uint8(0); sid < rk.ShardCount; sid++ {
+					if (rk.MergedShardsMask & (uint32(1) << sid)) == 0 {
+						unmerged = append(unmerged, sid)
+					}
+				}
+				if len(unmerged) > 0 {
+					if len(unmerged) > 8 {
+						unmerged = unmerged[:8]
+					}
+					base.FallbackStep = "merge_shards"
+					base.ShardID = unmerged[0]
+					base.ShardIDs = unmerged
+					return base, true
+				}
+			}
+		}
+		base.FallbackStep = "begin"
+		return base, true
+
+	case 1:
+		if rk.ShardCount > 0 {
+			sid, startPg, pgCnt, ok := e.nextPendingShardPageBatch(ctx, cluster, walletID, prog, rkAddr, rk, false)
+			if !ok {
+				return FallbackSettleRequest{}, false
+			}
+			base.FallbackStep = "scan_pages"
+			base.ShardID = sid
+			base.StartPage = startPg
+			base.PageCount = pgCnt
+			return base, true
+		}
+		if rk.Scanned >= rk.Count {
+			return FallbackSettleRequest{}, false
+		}
+		totalPages := (rk.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+		startPg := rk.Scanned / uint32(onchain.LV1XPageEntries)
+		if startPg >= totalPages {
+			return FallbackSettleRequest{}, false
+		}
+		base.FallbackStep = "scan_pages"
+		base.ShardID = onchain.LV1XUnshardedShardID
+		base.StartPage = startPg
+		base.PageCount = min(uint32(8), totalPages-startPg)
+		return base, true
+
+	case 2:
+		if rk.ShardCount > 0 {
+			if rk.AllocatedShardsMask != rk.ActiveShardsMask {
+				sid, startPg, pgCnt, ok := e.nextPendingShardPageBatch(ctx, cluster, walletID, prog, rkAddr, rk, true)
+				if !ok {
+					return FallbackSettleRequest{}, false
+				}
+				base.FallbackStep = "allocate_pages"
+				base.ShardID = sid
+				base.StartPage = startPg
+				base.PageCount = pgCnt
+				return base, true
+			}
+		} else if rk.Allocated < rk.Count {
+			totalPages := (rk.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+			startPg := rk.Allocated / uint32(onchain.LV1XPageEntries)
+			if startPg >= totalPages {
+				return FallbackSettleRequest{}, false
+			}
+			base.FallbackStep = "allocate_pages"
+			base.ShardID = onchain.LV1XUnshardedShardID
+			base.StartPage = startPg
+			base.PageCount = min(uint32(8), totalPages-startPg)
+			return base, true
+		}
+		// Verify predecessor slot settled before calling FinishSettlement(12) to avoid guaranteed revert.
+		if rk.PreviousSlot != nil {
+			if rt == nil || rt.SettledSlot == nil || *rk.PreviousSlot != *rt.SettledSlot {
+				return FallbackSettleRequest{}, false
+			}
+		}
+		base.FallbackStep = "finish"
+		return base, true
+
+	default:
+		return FallbackSettleRequest{}, false
+	}
+}
+
+func (e *Engine) nextPendingShardPageBatch(
+	ctx context.Context,
+	cluster, walletID, prog, rkAddr string,
+	rk onchain.LV1XRoundAccount,
+	allocate bool,
+) (uint8, uint32, uint32, bool) {
+	doneMask := rk.ScannedShardsMask
+	if allocate {
+		doneMask = rk.AllocatedShardsMask
+	}
+	pendingMask := rk.ActiveShardsMask &^ doneMask
+	if pendingMask == 0 {
+		return 0, 0, 0, false
+	}
+	var sids []uint8
+	var addrs []string
+	for sid := uint8(0); sid < rk.ShardCount; sid++ {
+		if (pendingMask & (uint32(1) << sid)) == 0 {
+			continue
+		}
+		if shAddr, err := onchain.LV1XShardPDA(prog, rkAddr, sid); err == nil {
+			sids = append(sids, sid)
+			addrs = append(addrs, shAddr)
+		}
+	}
+	if len(addrs) == 0 {
+		return 0, 0, 0, false
+	}
+	raws, _, _, err := e.fetchAccounts(ctx, cluster, walletID, addrs)
+	if err != nil {
+		return 0, 0, 0, false
+	}
+	for idx, raw := range raws {
+		if idx >= len(sids) || len(raw) != onchain.LV1XSpaceRoundShard {
+			continue
+		}
+		sh, dErr := onchain.DecodeLV1XRoundShard(raw)
+		if dErr != nil || sh.Count == 0 {
+			continue
+		}
+		totalPages := (sh.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+		startPg := sh.ScannedPages
+		if allocate {
+			startPg = sh.AllocatedPages
+		}
+		if startPg >= totalPages {
+			continue
+		}
+		return sh.ShardID, startPg, min(uint32(8), totalPages-startPg), true
+	}
+	return 0, 0, 0, false
 }

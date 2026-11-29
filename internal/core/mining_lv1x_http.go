@@ -541,6 +541,52 @@ func (h *HTTPHandler) miningLV1XAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, map[string]any{"deleted": id})
 
+	case rel == "salts/export":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenlv1x.SaltBackupExportRequest
+		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
+			return
+		}
+		callCtx := ctx
+		if h.miningStepUpNeeded(ctx) {
+			var ok bool
+			callCtx, ok = h.requireStepUpCtxBound(w, r, token, "execute", in.WalletID, "")
+			if !ok {
+				return
+			}
+		}
+		bundle, bErr := eng.ExportSaltBackup(callCtx, in)
+		if bErr != nil {
+			writeMiningErr(w, bErr)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"bundle": bundle})
+
+	case rel == "salts/import":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenlv1x.SaltBackupImportRequest
+		if !httpapi.DecodeStrictJSON(w, r, 256*1024, &in) {
+			return
+		}
+		res, iErr := eng.ImportSaltBackup(ctx, in)
+		if iErr != nil {
+			writeMiningErr(w, iErr)
+			return
+		}
+		writeJSON(w, 200, res)
+
 	case rel == "preview":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

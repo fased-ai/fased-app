@@ -31,6 +31,7 @@ import {
   DEFAULT_PRESETS,
   deleteMiningStrategy,
   depositMiningSession,
+  exportMiningSaltBackup,
   fetchMiningCandles,
   fetchMiningLeaderboard,
   fetchMiningManifest,
@@ -39,6 +40,7 @@ import {
   fetchMiningStaking,
   fetchMiningStatus,
   fetchSelfKeeperStatus,
+  importMiningSaltBackup,
   listRoleMiningWallets,
   listSavedMiningStrategies,
   requestMiningStepUpToken,
@@ -471,6 +473,13 @@ export function MineWorkspace() {
   const [manifest, setManifest] = useState<ManifestStatus | null>(null);
   const [selfKeeper, setSelfKeeper] = useState<SelfKeeperStatus | null>(null);
   const [automationModalOpen, setAutomationModalOpen] = useState(false);
+  const [saltBackupOpen, setSaltBackupOpen] = useState(false);
+  const [saltBackupMode, setSaltBackupMode] = useState<"export" | "import">(
+    "export",
+  );
+  const [saltBackupPass, setSaltBackupPass] = useState("");
+  const [saltBackupJson, setSaltBackupJson] = useState("");
+  const [saltBackupNotice, setSaltBackupNotice] = useState("");
   const [miningTasks, setMiningTasks] = useState<UniversalTask[]>([]);
   const [automateOpen, setAutomateOpen] = useState(false);
   const [autoName, setAutoName] = useState("Mining · Wide");
@@ -507,12 +516,36 @@ export function MineWorkspace() {
 
   const crowdWeightsBps = useMemo(() => {
     const b = status?.round?.buckets;
-    if (!b || b.length !== 5) return [2000, 2000, 2000, 2000, 2000];
-    const raw = b.map((x) => Math.max(0, Math.round(x.crowdShare * 50) * 200));
-    const sum = raw.reduce((acc, v) => acc + v, 0);
-    if (sum !== 10000) raw[2] = Math.max(0, raw[2] + (10000 - sum));
-    return raw;
-  }, [status]);
+    if (b && b.length === 5 && !status?.round?.crowdHidden) {
+      const raw = b.map((x) =>
+        Math.max(0, Math.round(x.crowdShare * 50) * 200),
+      );
+      const sum = raw.reduce((acc, v) => acc + v, 0);
+      if (sum > 0) {
+        if (sum !== 10000) raw[2] = Math.max(0, raw[2] + (10000 - sum));
+        return raw;
+      }
+    }
+    const hist = leaderboard?.crowdRangeStakeSol;
+    if (Array.isArray(hist) && hist.length === 5) {
+      const total = hist.reduce(
+        (acc, v) => acc + Math.max(0, Number(v) || 0),
+        0,
+      );
+      if (total > 0) {
+        const raw = hist.map((v) =>
+          Math.max(
+            0,
+            Math.round((Math.max(0, Number(v) || 0) / total) * 50) * 200,
+          ),
+        );
+        const sum = raw.reduce((acc, v) => acc + v, 0);
+        if (sum !== 10000) raw[2] = Math.max(0, raw[2] + (10000 - sum));
+        return raw;
+      }
+    }
+    return [2000, 2000, 2000, 2000, 2000];
+  }, [status, leaderboard?.crowdRangeStakeSol]);
 
   const selectedSlotOffsets = useMemo(
     () => computeScheduledOffsets(scheduleDraft),
@@ -3251,7 +3284,7 @@ export function MineWorkspace() {
                 checked={policyAutoClaim}
                 onChange={(e) => setPolicyAutoClaim(e.target.checked)}
               />
-              <span>Auto-reveal &amp; auto-claim rewards</span>
+              <span>Auto-claim settled rewards (auto-reveal is always on)</span>
             </label>
             <label className="mine-toggle-row">
               <input
@@ -3437,6 +3470,21 @@ export function MineWorkspace() {
               <button
                 type="button"
                 className="wt-btn-soft"
+                disabled={busy || !selectedWalletId}
+                onClick={() => {
+                  setSaltBackupMode("export");
+                  setSaltBackupPass("");
+                  setSaltBackupJson("");
+                  setSaltBackupNotice("");
+                  setAutomationModalOpen(false);
+                  setSaltBackupOpen(true);
+                }}
+              >
+                Reveal Backup
+              </button>
+              <button
+                type="button"
+                className="wt-btn-soft"
                 disabled={busy}
                 onClick={() => void handleSyncManifest()}
               >
@@ -3449,6 +3497,160 @@ export function MineWorkspace() {
                 onClick={() => void handleTriggerSweep()}
               >
                 Run Now
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {saltBackupOpen && (
+        <Dialog
+          title="Encrypted Reveal Backup"
+          className="mine-dialog"
+          onClose={() => setSaltBackupOpen(false)}
+        >
+          <div className="mine-modal-form">
+            <div className="wrx-proto-toggle wrx-assets-tabs" role="group">
+              <button
+                type="button"
+                aria-pressed={saltBackupMode === "export"}
+                onClick={() => {
+                  setSaltBackupMode("export");
+                  setSaltBackupNotice("");
+                }}
+              >
+                Export
+              </button>
+              <button
+                type="button"
+                aria-pressed={saltBackupMode === "import"}
+                onClick={() => {
+                  setSaltBackupMode("import");
+                  setSaltBackupNotice("");
+                }}
+              >
+                Import
+              </button>
+            </div>
+            <div className="mine-field">
+              <label htmlFor="mine-salt-pass">
+                Backup Passphrase (8+ chars)
+              </label>
+              <input
+                id="mine-salt-pass"
+                type="password"
+                className="mine-modal-input"
+                value={saltBackupPass}
+                onChange={(e) => setSaltBackupPass(e.target.value)}
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="mine-field">
+              <label htmlFor="mine-salt-json">
+                {saltBackupMode === "export"
+                  ? "Encrypted Backup JSON"
+                  : "Paste Backup JSON"}
+              </label>
+              <textarea
+                id="mine-salt-json"
+                className="mine-modal-input wrx-strat-import-area"
+                rows={4}
+                readOnly={saltBackupMode === "export"}
+                value={saltBackupJson}
+                onChange={(e) => setSaltBackupJson(e.target.value)}
+              />
+            </div>
+            {saltBackupNotice && (
+              <p role="status" className="mine-muted-note">
+                {saltBackupNotice}
+              </p>
+            )}
+            <div className="mine-modal-actions">
+              <button
+                type="button"
+                className="wt-btn-soft"
+                onClick={() => setSaltBackupOpen(false)}
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                className="wrx-primary wrx-dialog-done-sm"
+                disabled={
+                  busy || saltBackupPass.length < 8 || !selectedWalletId
+                }
+                onClick={() => {
+                  if (saltBackupMode === "export") {
+                    const runExport = async (stepUp?: string) => {
+                      setBusy(true);
+                      setSaltBackupNotice("");
+                      try {
+                        const res = await exportMiningSaltBackup(
+                          core,
+                          {
+                            walletId: selectedWalletId,
+                            cluster,
+                            passphrase: saltBackupPass,
+                          },
+                          stepUp,
+                        );
+                        const pretty = JSON.stringify(res.bundle, null, 2);
+                        setSaltBackupJson(pretty);
+                        setSaltBackupNotice(
+                          `Exported ${res.bundle.entryCount} encrypted reveal entries.`,
+                        );
+                        setStepUpPending(null);
+                        setStepUpPassword("");
+                        setStepUpPasswordConfirm("");
+                      } catch (err) {
+                        if (
+                          !maybeHandleStepUp(
+                            err,
+                            "execute",
+                            runExport,
+                            stepUp,
+                            selectedWalletId,
+                          )
+                        ) {
+                          setSaltBackupNotice(
+                            err instanceof Error
+                              ? err.message
+                              : "Export failed",
+                          );
+                        }
+                      } finally {
+                        setBusy(false);
+                      }
+                    };
+                    void runExport();
+                  } else {
+                    void (async () => {
+                      setBusy(true);
+                      setSaltBackupNotice("");
+                      try {
+                        const parsed = JSON.parse(saltBackupJson);
+                        const res = await importMiningSaltBackup(core, {
+                          walletId: selectedWalletId,
+                          cluster,
+                          passphrase: saltBackupPass,
+                          bundle: parsed,
+                        });
+                        setSaltBackupNotice(
+                          `Restored ${res.imported} entries (${res.skipped} already present).`,
+                        );
+                        void loadState();
+                      } catch (err) {
+                        setSaltBackupNotice(
+                          err instanceof Error ? err.message : "Import failed",
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    })();
+                  }
+                }}
+              >
+                {saltBackupMode === "export" ? "Export" : "Import"}
               </button>
             </div>
           </div>

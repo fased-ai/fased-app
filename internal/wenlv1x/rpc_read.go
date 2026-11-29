@@ -50,6 +50,7 @@ type rpcSnapshot struct {
 	Runtime               *onchain.LV1XRuntimeAccount
 	Round                 *onchain.LV1XRoundAccount
 	Shard                 *onchain.LV1XRoundShardAccount
+	Shards                map[uint8]*onchain.LV1XRoundShardAccount
 	Staking               *onchain.LV1XStakingStateAccount
 	Treasury              *onchain.LV1XTreasuryStateAccount
 	StakePos              *onchain.LV1XStakePositionAccount
@@ -389,12 +390,44 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 	}
 	pageAddrs := make([]string, 0, 16)
 	if rk.ShardCount > 0 {
-		maxPagesPerShard := uint32(4)
-		for sh := uint8(0); sh < rk.ShardCount && len(pageAddrs) < 24; sh++ {
-			if (rk.ActiveShardsMask&(1<<sh)) == 0 && sh > 0 {
+		activeShards := make([]uint8, 0, int(rk.ShardCount))
+		shardAddrs := make([]string, 0, int(rk.ShardCount))
+		for sh := uint8(0); sh < rk.ShardCount; sh++ {
+			if rk.ActiveShardsMask != 0 && (rk.ActiveShardsMask&(1<<sh)) == 0 {
 				continue
 			}
-			for pg := uint32(0); pg < maxPagesPerShard && len(pageAddrs) < 24; pg++ {
+			if shAddr, sErr := onchain.LV1XShardPDA(prog, rkAddr, sh); sErr == nil {
+				activeShards = append(activeShards, sh)
+				shardAddrs = append(shardAddrs, shAddr)
+			}
+		}
+		shardCounts := make(map[uint8]uint32, len(activeShards))
+		if len(shardAddrs) > 0 {
+			if shRaws, _, _, shErr := e.fetchAccounts(ctx, cluster, walletID, shardAddrs); shErr == nil {
+				for idx, raw := range shRaws {
+					if idx < len(activeShards) && len(raw) == onchain.LV1XSpaceRoundShard {
+						if sh, dErr := onchain.DecodeLV1XRoundShard(raw); dErr == nil {
+							shardCounts[sh.ShardID] = sh.Count
+						}
+					}
+				}
+			}
+		}
+		for _, sh := range activeShards {
+			if len(pageAddrs) >= 32 {
+				break
+			}
+			pages := uint32(1)
+			if cnt, ok := shardCounts[sh]; ok {
+				if cnt == 0 {
+					continue
+				}
+				pages = (cnt + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+			}
+			if pages > 8 {
+				pages = 8
+			}
+			for pg := uint32(0); pg < pages && len(pageAddrs) < 32; pg++ {
 				if pAddr, pErr := onchain.LV1XShardPagePDA(prog, rkAddr, sh, pg); pErr == nil {
 					pageAddrs = append(pageAddrs, pAddr)
 				}
@@ -645,7 +678,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			}
 			poolLamports := rk.TotalStake
 			if poolLamports == 0 {
-				poolLamports = rk.ActiveStake
+				poolLamports = rk.AcceptedStake
 			}
 			pool := float64(poolLamports) / 1e9
 			settledAt := rk.Start + onchain.LV1XRoundIntervalSec
@@ -716,16 +749,18 @@ ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
 			}
 
 			_, _ = e.db.ExecContext(ctx, `
-INSERT INTO lv1x_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at)
-VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)
+INSERT INTO lv1x_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, inner_bps, outer_bps)
+VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
 ON CONFLICT(round_slot) DO UPDATE SET
   winning_range = excluded.winning_range,
   code = excluded.code,
   move_bps = excluded.move_bps,
   pool_sol = excluded.pool_sol,
   sat_reward = excluded.sat_reward,
-  settled_at = excluded.settled_at`,
-				int64(batchSlots[i]), int(win), BucketCodes[win], moveBps, pool, float64(rk.MinerSat)/1e9, settledAt,
+  settled_at = excluded.settled_at,
+  inner_bps = excluded.inner_bps,
+  outer_bps = excluded.outer_bps`,
+				int64(batchSlots[i]), int(win), BucketCodes[win], moveBps, pool, float64(rk.MinerSat)/1e9, settledAt, inner, outer,
 			)
 		}
 	}
@@ -888,12 +923,47 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.LV1XSpaceRoundShard {
 				if sh, dErr := onchain.DecodeLV1XRoundShard(r2[shIdx]); dErr == nil {
 					snap.Shard = &sh
+					if snap.Shards == nil {
+						snap.Shards = make(map[uint8]*onchain.LV1XRoundShardAccount)
+					}
+					shCopy := sh
+					snap.Shards[sh.ShardID] = &shCopy
 				}
 			}
 			if pdIdx >= 0 && pdIdx < len(r2) {
 				if auth, known := onchain.DecodeBPFUpgradeAuthority(r2[pdIdx]); known {
 					snap.UpgradeAuthority = auth
 					snap.UpgradeAuthorityKnown = true
+				}
+			}
+			// Fetch all remaining RoundShard[1..ShardCount-1] PDAs in one getMultipleAccounts batch
+			// so active pool SOL (AcceptedStake), entry count, and commit shard selection reflect all shards.
+			if snap.Round != nil && snap.Round.ShardCount > 1 {
+				if snap.Shards == nil {
+					snap.Shards = make(map[uint8]*onchain.LV1XRoundShardAccount, int(snap.Round.ShardCount))
+				}
+				remIDs := make([]uint8, 0, int(snap.Round.ShardCount)-1)
+				remAddrs := make([]string, 0, int(snap.Round.ShardCount)-1)
+				for sid := uint8(1); sid < snap.Round.ShardCount; sid++ {
+					if snap.Round.Stage > 0 && snap.Round.ActiveShardsMask != 0 && (snap.Round.ActiveShardsMask&(1<<sid)) == 0 {
+						continue
+					}
+					if shAddr, sErr := onchain.LV1XShardPDA(prog, rkAddr, sid); sErr == nil {
+						remIDs = append(remIDs, sid)
+						remAddrs = append(remAddrs, shAddr)
+					}
+				}
+				if len(remAddrs) > 0 {
+					if shRaws, _, _, shErr := e.fetchAccounts(rCtx, c, walletID, remAddrs); shErr == nil {
+						for idx, raw := range shRaws {
+							if idx < len(remIDs) && len(raw) == onchain.LV1XSpaceRoundShard {
+								if sh, dErr := onchain.DecodeLV1XRoundShard(raw); dErr == nil {
+									shCopy := sh
+									snap.Shards[sh.ShardID] = &shCopy
+								}
+							}
+						}
+					}
 				}
 			}
 		}
@@ -909,4 +979,60 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 	e.rpcCache[key] = cachedRPCSnapshot{fetchedAt: nowSec, cluster: c, walletID: walletID, data: snap}
 	e.cacheMu.Unlock()
 	return snap
+}
+
+// invalidateRPCCache clears cached RPC snapshots for cluster so reveal/commit sweeps read fresh on-chain state.
+func (e *Engine) invalidateRPCCache(cluster string) {
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	for k, v := range e.rpcCache {
+		if v.cluster == c {
+			delete(e.rpcCache, k)
+		}
+	}
+	e.cacheMu.Unlock()
+}
+
+// readFreshRoundAndShards bypasses rpcCache and reads the latest Round + all RoundShard[0..ShardCount-1] accounts.
+func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID, prog, ledger string, slot uint64) (*onchain.LV1XRoundAccount, map[uint8]*onchain.LV1XRoundShardAccount) {
+	if e.fixture {
+		return nil, nil
+	}
+	rkAddr, err := onchain.LV1XRoundPDA(prog, ledger, slot)
+	if err != nil {
+		return nil, nil
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	raws, _, _, fErr := e.fetchAccounts(rCtx, cluster, walletID, []string{rkAddr})
+	if fErr != nil || len(raws) == 0 || len(raws[0]) != onchain.LV1XSpaceRound {
+		return nil, nil
+	}
+	rk, dErr := onchain.DecodeLV1XRound(raws[0])
+	if dErr != nil {
+		return nil, nil
+	}
+	if rk.ShardCount == 0 {
+		return &rk, nil
+	}
+	shards := make(map[uint8]*onchain.LV1XRoundShardAccount, int(rk.ShardCount))
+	addrs := make([]string, 0, int(rk.ShardCount))
+	for sid := uint8(0); sid < rk.ShardCount; sid++ {
+		if shAddr, sErr := onchain.LV1XShardPDA(prog, rkAddr, sid); sErr == nil {
+			addrs = append(addrs, shAddr)
+		}
+	}
+	if len(addrs) > 0 {
+		if shRaws, _, _, shErr := e.fetchAccounts(rCtx, cluster, walletID, addrs); shErr == nil {
+			for _, raw := range shRaws {
+				if len(raw) == onchain.LV1XSpaceRoundShard {
+					if sh, decErr := onchain.DecodeLV1XRoundShard(raw); decErr == nil {
+						cp := sh
+						shards[sh.ShardID] = &cp
+					}
+				}
+			}
+		}
+	}
+	return &rk, shards
 }

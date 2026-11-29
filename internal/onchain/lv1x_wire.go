@@ -537,23 +537,20 @@ func appendComputeBudgetIxs(specs *[]legacyIxSpec, addKey func([32]byte, bool, b
 	if cuLimit == 0 {
 		cuLimit = 120_000
 	}
-	if microLamports < 1_000 {
-		microLamports = 1_000
-	}
 	cbRaw, _ := Key(Compute)
 	var cb [32]byte
 	copy(cb[:], cbRaw)
 	setCU := make([]byte, 5)
 	setCU[0] = 2
 	binary.LittleEndian.PutUint32(setCU[1:5], cuLimit)
-	setPrice := make([]byte, 9)
-	setPrice[0] = 3
-	binary.LittleEndian.PutUint64(setPrice[1:9], microLamports)
 	_ = addKey(cb, false, false)
-	*specs = append(*specs,
-		legacyIxSpec{program: cb, data: setCU},
-		legacyIxSpec{program: cb, data: setPrice},
-	)
+	*specs = append(*specs, legacyIxSpec{program: cb, data: setCU})
+	if microLamports > 0 {
+		setPrice := make([]byte, 9)
+		setPrice[0] = 3
+		binary.LittleEndian.PutUint64(setPrice[1:9], microLamports)
+		*specs = append(*specs, legacyIxSpec{program: cb, data: setPrice})
+	}
 }
 
 func encodeLegacyMessage(feePayer [32]byte, blockhash [32]byte, keysIn []legacyAccountSpec, ixs []legacyIxSpec) ([]byte, error) {
