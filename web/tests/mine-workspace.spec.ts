@@ -214,8 +214,54 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     exact: true,
   });
   await subnav.getByRole("button", { name: "Assets", exact: true }).click();
-  await expect(page.getByText("Range Hits vs. Crowd Split")).toBeVisible();
+  await expect(page.getByText("Actual hits vs. crowd stake")).toBeVisible();
   await expect(page.getByText("Volume & Hit Rate")).toBeVisible();
+  await expect(page.getByText("Market Regime")).toBeVisible();
+  if (!isMobile) {
+    await expect(
+      page.getByRole("region", { name: "Assets status bar", exact: true }),
+    ).toBeVisible();
+  }
+
+  // Verified Contracts (15) modal
+  await page.getByRole("button", { name: "All 15 →", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Verified Contracts (15)", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+
+  // Miners tab + Miner Details inspector modal
+  const assetViewTabs = page.getByRole("tablist", {
+    name: "Asset views",
+    exact: true,
+  });
+  await assetViewTabs.getByRole("tab", { name: "Miners", exact: true }).click();
+  const minersTable = page.getByRole("table", {
+    name: "Miners leaderboard",
+    exact: true,
+  });
+  await expect(minersTable).toBeVisible();
+  const firstMinerBtn = minersTable.locator("button.wrx-wallet-link").first();
+  if ((await firstMinerBtn.count()) > 0) {
+    await firstMinerBtn.click();
+    await expect(
+      page.getByRole("heading", { name: "Miner details", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText("Observed A–E curve")).toBeVisible();
+    await page.getByRole("button", { name: "Close dialog" }).click();
+  }
+
+  // Rounds tab + Settled rounds table
+  await assetViewTabs.getByRole("tab", { name: "Rounds", exact: true }).click();
+  await expect(
+    page.getByRole("table", { name: "Settled rounds", exact: true }),
+  ).toBeVisible();
+
+  // WCAG AA contrast check directly on #mine/assets
+  const assetsA11y = await auditPageAccessibility(page, {
+    checkContrast: true,
+  });
+  expect(assetsA11y.violations, "assets a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Strategies", exact: true }).click();
   await page

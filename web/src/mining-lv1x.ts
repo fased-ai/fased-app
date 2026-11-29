@@ -128,21 +128,44 @@ export interface SessionRecord {
   updatedAt: number;
 }
 
+export interface LPMarketStats {
+  source?: string;
+  pairAddress?: string;
+  priceUsd?: number;
+  priceNative?: number;
+  tvlUsd?: number;
+  liquidityBase?: number;
+  liquidityQuote?: number;
+  volume24hUsd?: number;
+  priceChange24hPct?: number;
+  txns24h?: number;
+  observedAtMs?: number;
+}
+
 export interface ProtocolStats {
   cluster: string;
   programId: string;
   ledgerId: string;
   runtimeAddress: string;
+  issuanceAddress?: string;
+  upgradeAuthority?: string;
+  upgradeAuthorityKnown?: boolean;
   mintAddress: string;
   btcMintAddress: string;
   poolAddress?: string;
+  lpSolVaultAddress?: string;
+  lpSatVaultAddress?: string;
   stakingAddress: string;
+  stakingVaultAddress?: string;
+  stakingBtcVaultAddress?: string;
   treasuryAddress: string;
+  minerBtcVaultAddress?: string;
   phase: number;
   phaseName: string;
   paused: boolean;
   bootstrapWinddown: boolean;
   mintedSat: number;
+  circulatingSupplySat?: number;
   maxSupplySat: number;
   btcTreasurySat: number;
   totalStakedSat: number;
@@ -152,14 +175,17 @@ export interface ProtocolStats {
   lpSolMin: number;
   lpSat: number;
   lpSatMin: number;
+  lpMarket?: LPMarketStats;
   boostMultiplier: number;
   boostBudgetSat: number;
   boostAwardedSat: number;
   tgeBps: number;
   vestingDurationSec: number;
   graduatedAt: number;
+  epoch?: number;
   roundIntervalSec: number;
   lpBurnedSol?: number;
+  lpBurnedLp?: number;
   treasuryBtcSolPending?: number;
   treasuryLpSolPending?: number;
   feeSplit?: number[];
@@ -172,37 +198,133 @@ export interface LeaderboardMiner {
   shortAddress: string;
   status: "winner" | "active" | "missed";
   rounds: number;
+  entries?: number;
   wins: number;
+  lossRounds?: number;
+  exactHits?: number;
+  hitRateBps?: number;
+  currentStreak?: number;
+  bestStreak?: number;
+  worstLossStreak?: number;
+  committedSol: number;
+  returnedSol: number;
+  exactStakeSol?: number;
+  netSol: number;
+  forfeitedSol?: number;
+  winnerFeesSol?: number;
+  roiBps?: number;
+  earnedSat: number;
+  earnedBtc: number;
+  favoriteRange?: number;
+  bestRoundSlot?: number;
+  bestRoundNetSol?: number;
+  bestRoundSat?: number;
+  worstRoundSlot?: number;
+  worstRoundNetSol?: number;
+  lastRoundSlot: number;
+}
+
+export interface RoundMinerEntry {
+  address: string;
+  shortAddress: string;
+  entries: number;
+  exactHits: number;
   committedSol: number;
   returnedSol: number;
   netSol: number;
+  forfeitedSol?: number;
+  roiBps: number;
   earnedSat: number;
   earnedBtc: number;
-  lastRoundSlot: number;
+  favoriteRange?: number;
 }
 
 export interface LeaderboardRound {
   roundSlot: number;
+  start?: number;
   phase: string;
   winningRange?: number;
   code: string;
   moveBps: number;
+  innerBps?: number;
+  outerBps?: number;
+  openPriceUsd?: number;
+  closePriceUsd?: number;
   poolSol: number;
+  exactWinStakeSol?: number;
+  exactWinRateBps?: number;
+  forfeituresSol?: number;
+  winnerFeesSol?: number;
+  entryCount?: number;
   minerCount: number;
   minerSat: number;
+  minerBtcTotal?: number;
+  rangeStakeSol?: number[];
   crowdShares: number[];
+  miners?: RoundMinerEntry[];
   settledAt: number;
+}
+
+export interface LeaderboardSeriesPoint {
+  startSlot: number;
+  endSlot: number;
+  startSec: number;
+  rounds: number;
+  stakeSol: number;
+  forfeituresSol: number;
+  avgWinRateBps: number;
+  avgMiners: number;
+  minerSat: number;
+  minerBtc: number;
+}
+
+export interface LeaderboardWindowData {
+  window: string;
+  volumeSol: number;
+  roundsCount: number;
+  entriesCount: number;
+  minersCount: number;
+  satAwarded: number;
+  forfeituresSol: number;
+  winnerFeesSol: number;
+  exactWinStakeSol: number;
+  avgWinRateBps: number;
+  rewardRatioBps: number;
+  avgPoolSol: number;
+  avgMinersPerRound: number;
+  minerBtcTotal: number;
+  winningRangeCounts: number[];
+  crowdRangeStakeSol: number[];
+  series: LeaderboardSeriesPoint[];
+  winners: LeaderboardMiner[];
+  active: LeaderboardMiner[];
+  missed: LeaderboardMiner[];
 }
 
 export interface LeaderboardResponse {
   cluster: string;
   window: string;
+  totalRoundCount?: number;
   volumeSol: number;
   roundsCount: number;
+  entriesCount?: number;
   minersCount: number;
   satAwarded: number;
+  forfeituresSol?: number;
+  avgWinRateBps?: number;
+  rewardRatioBps?: number;
+  avgPoolSol?: number;
+  minerBtcTotal?: number;
+  winningRangeCounts?: number[];
+  crowdRangeStakeSol?: number[];
+  series?: LeaderboardSeriesPoint[];
   miners: LeaderboardMiner[];
+  winners?: LeaderboardMiner[];
+  active?: LeaderboardMiner[];
+  missed?: LeaderboardMiner[];
   rounds: LeaderboardRound[];
+  roundsArchive?: LeaderboardRound[];
+  windows?: Record<string, LeaderboardWindowData>;
   source: string;
   observedAt: number;
 }
@@ -273,9 +395,13 @@ export interface StakingOverviewResponse {
   minStakeSat: number;
   totalActiveSat: number;
   totalPendingSat: number;
+  pendingSolForBtc?: number;
   totalBtcDistributed: number;
   streamRemainingBtc: number;
+  streamLastTs?: number;
   streamEndTs: number;
+  treasuryLpBurned?: number;
+  treasuryBtcBought?: number;
   userActiveSat: number;
   userPendingSat: number;
   pendingMatureAt: number;

@@ -34,15 +34,18 @@ type Engine struct {
 	candleProvider       CandleProvider
 	saltKey              []byte
 	manifestURLs         []string
+	protocolStatsURLs    map[string][]string
 	keeperInterval       time.Duration
 	manifestSyncInterval time.Duration
 	fixture              bool
 	httpClient           *http.Client
 	now                  func() time.Time
 
-	cacheMu      sync.RWMutex
-	rpcCache     map[string]cachedRPCSnapshot
-	streakSyncAt map[string]int64
+	cacheMu       sync.RWMutex
+	rpcCache      map[string]cachedRPCSnapshot
+	streakSyncAt  map[string]int64
+	indexerCache  map[string]cachedIndexerPayload
+	lpMarketCache map[string]cachedLPMarket
 
 	keeperMu         sync.Mutex
 	keeperStarted    bool
@@ -104,6 +107,20 @@ CREATE TABLE IF NOT EXISTS lv1x_streak (
 	sat_reward REAL NOT NULL DEFAULT 0,
 	settled_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS lv1x_settled_rounds (
+	cluster TEXT NOT NULL,
+	program_id TEXT NOT NULL,
+	ledger_id TEXT NOT NULL,
+	round_slot INTEGER NOT NULL,
+	stage INTEGER NOT NULL DEFAULT 0,
+	start_sec INTEGER NOT NULL DEFAULT 0,
+	settled_at INTEGER NOT NULL DEFAULT 0,
+	payload_json TEXT NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (cluster, program_id, ledger_id, round_slot)
+);
+CREATE INDEX IF NOT EXISTS idx_lv1x_settled_rounds_lookup
+	ON lv1x_settled_rounds (cluster, program_id, ledger_id, round_slot DESC);
 CREATE TABLE IF NOT EXISTS lv1x_saved_strategies (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
@@ -196,6 +213,13 @@ CREATE TABLE IF NOT EXISTS lv1x_entries (
 	if mInterval <= 0 {
 		mInterval = 6 * time.Hour
 	}
+	var pStatsURLs map[string][]string
+	if len(cfg.ProtocolStatsURLs) > 0 {
+		pStatsURLs = make(map[string][]string, len(cfg.ProtocolStatsURLs))
+		for k, v := range cfg.ProtocolStatsURLs {
+			pStatsURLs[normalizeCluster(k)] = append([]string(nil), v...)
+		}
+	}
 	eng := &Engine{
 		dir:                  dir,
 		db:                   db,
@@ -204,6 +228,7 @@ CREATE TABLE IF NOT EXISTS lv1x_entries (
 		candleProvider:       cfg.CandleProvider,
 		saltKey:              saltKey,
 		manifestURLs:         append([]string(nil), cfg.ManifestURLs...),
+		protocolStatsURLs:    pStatsURLs,
 		keeperInterval:       kInterval,
 		manifestSyncInterval: mInterval,
 		fixture:              cfg.FixtureMode,
@@ -211,6 +236,8 @@ CREATE TABLE IF NOT EXISTS lv1x_entries (
 		now:                  nowFn,
 		rpcCache:             make(map[string]cachedRPCSnapshot),
 		streakSyncAt:         make(map[string]int64),
+		indexerCache:         make(map[string]cachedIndexerPayload),
+		lpMarketCache:        make(map[string]cachedLPMarket),
 		emittedEvents:        make(map[string]int64),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
@@ -476,6 +503,35 @@ func (e *Engine) ListStreak(ctx context.Context, limit int) ([]StreakEntry, erro
 	out := make([]StreakEntry, len(rev))
 	for i := range rev {
 		out[i] = rev[len(rev)-1-i]
+	}
+	return out, rows.Err()
+}
+
+// ListSettledRounds loads full persisted on-chain settled round records for one (cluster, program, ledger),
+// ordered newest-first by round_slot DESC.
+func (e *Engine) ListSettledRounds(ctx context.Context, cluster, programID, ledgerID string, limit int) ([]LeaderboardRound, error) {
+	if limit <= 0 || limit > 2000 {
+		limit = 200
+	}
+	rows, err := e.db.QueryContext(
+		ctx,
+		`SELECT payload_json FROM lv1x_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? ORDER BY round_slot DESC LIMIT ?`,
+		normalizeCluster(cluster), programID, ledgerID, limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]LeaderboardRound, 0, min(limit, 144))
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		var r LeaderboardRound
+		if json.Unmarshal([]byte(raw), &r) == nil {
+			out = append(out, r)
+		}
 	}
 	return out, rows.Err()
 }
@@ -1155,6 +1211,26 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	if execErr != nil {
 		return rev, nil, execErr
 	}
+	var claimedSol, claimedSat, claimedBtc float64
+	if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
+		for _, it := range items {
+			if it.RoundSlot != req.RoundSlot || it.ShardID != req.ShardID || it.Page != req.Page || it.EntryRow != req.EntryRow {
+				continue
+			}
+			switch kind {
+			case "claim_sol":
+				claimedSol = float64(it.SolLamports) / 1e9
+			case "claim_sat":
+				claimedSat = float64(it.VestedAtoms) / 1e9
+				if claimedSat <= 0 {
+					claimedSat = float64(it.SatAtoms) / 1e9
+				}
+			case "claim_btc":
+				claimedBtc = float64(it.BtcAtoms) / 1e8
+			}
+			break
+		}
+	}
 	switch kind {
 	case "claim_sol":
 		_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET sol_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
@@ -1163,7 +1239,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	case "claim_btc":
 		_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET btc_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
 	}
-	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
 	e.publish(MiningEvent{Event: "claim.submitted", Cluster: c, RoundSlot: req.RoundSlot})
 	return rev, &entry, nil
 }

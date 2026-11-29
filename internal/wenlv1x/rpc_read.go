@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -37,25 +39,28 @@ type clusterBinding struct {
 }
 
 type rpcSnapshot struct {
-	Source         string
-	ProgramID      string
-	LedgerID       string
-	Mint           string
-	BTCMint        string
-	MainnetActive  bool
-	RoundSlot      uint64
-	EndsAt         int64
-	Runtime        *onchain.LV1XRuntimeAccount
-	Round          *onchain.LV1XRoundAccount
-	Shard          *onchain.LV1XRoundShardAccount
-	Staking        *onchain.LV1XStakingStateAccount
-	Treasury       *onchain.LV1XTreasuryStateAccount
-	StakePos       *onchain.LV1XStakePositionAccount
-	WalletSol      float64
-	WalletSat      float64
-	WalletBtc      float64
-	ProgramLive    bool
-	ClaimableItems []ClaimableRoundItem
+	Source                string
+	ProgramID             string
+	LedgerID              string
+	Mint                  string
+	BTCMint               string
+	MainnetActive         bool
+	RoundSlot             uint64
+	EndsAt                int64
+	Runtime               *onchain.LV1XRuntimeAccount
+	Round                 *onchain.LV1XRoundAccount
+	Shard                 *onchain.LV1XRoundShardAccount
+	Staking               *onchain.LV1XStakingStateAccount
+	Treasury              *onchain.LV1XTreasuryStateAccount
+	StakePos              *onchain.LV1XStakePositionAccount
+	WalletSol             float64
+	WalletSat             float64
+	WalletBtc             float64
+	SupplyAtoms           uint64
+	UpgradeAuthority      string
+	UpgradeAuthorityKnown bool
+	ProgramLive           bool
+	ClaimableItems        []ClaimableRoundItem
 }
 
 func sanitizeRPCHost(raw string) string {
@@ -367,21 +372,185 @@ func winningBucketFromMoveBps(moveBps, innerBps, outerBps int) uint8 {
 		return 0
 	case moveBps < -innerBps:
 		return 1
-	case moveBps <= innerBps:
+	case moveBps < innerBps:
 		return 2
-	case moveBps <= outerBps:
+	case moveBps < outerBps:
 		return 3
 	default:
 		return 4
 	}
 }
 
+func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, prog, rkAddr string, rk onchain.LV1XRoundAccount) ([5]float64, [5]float64, []RoundMinerEntry, uint32) {
+	var rangeStake [5]float64
+	var shares [5]float64
+	if rk.Count == 0 && rk.TotalStake == 0 {
+		return rangeStake, shares, nil, 0
+	}
+	pageAddrs := make([]string, 0, 16)
+	if rk.ShardCount > 0 {
+		maxPagesPerShard := uint32(4)
+		for sh := uint8(0); sh < rk.ShardCount && len(pageAddrs) < 24; sh++ {
+			if (rk.ActiveShardsMask&(1<<sh)) == 0 && sh > 0 {
+				continue
+			}
+			for pg := uint32(0); pg < maxPagesPerShard && len(pageAddrs) < 24; pg++ {
+				if pAddr, pErr := onchain.LV1XShardPagePDA(prog, rkAddr, sh, pg); pErr == nil {
+					pageAddrs = append(pageAddrs, pAddr)
+				}
+			}
+		}
+	} else {
+		estPages := rk.TotalPages
+		if estPages == 0 && rk.Count > 0 {
+			estPages = (rk.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+		}
+		if estPages == 0 {
+			estPages = 1
+		}
+		if estPages > 16 {
+			estPages = 16
+		}
+		for pg := uint32(0); pg < estPages; pg++ {
+			if pAddr, err := onchain.LV1XPagePDA(prog, rkAddr, pg); err == nil {
+				pageAddrs = append(pageAddrs, pAddr)
+			}
+		}
+	}
+	if len(pageAddrs) == 0 {
+		return rangeStake, shares, nil, 0
+	}
+	raws, _, _, err := e.fetchAccounts(ctx, cluster, walletID, pageAddrs)
+	if err != nil {
+		return rangeStake, shares, nil, 0
+	}
+
+	type perMiner struct {
+		address    string
+		entries    int
+		exactHits  int
+		stake      uint64
+		returned   uint64
+		forfeited  uint64
+		sat        uint64
+		creditWt   *big.Int
+		rangeStake [5]uint64
+	}
+	byOwner := make(map[string]*perMiner)
+	var rangeStakeLamports [5]uint64
+	totalCredit := new(big.Int)
+
+	for _, raw := range raws {
+		if len(raw) != onchain.LV1XSpacePage {
+			continue
+		}
+		page, dErr := onchain.DecodeLV1XPage(raw)
+		if dErr != nil {
+			continue
+		}
+		for _, row := range page.Rows {
+			if row.Owner == "" || row.Amount == 0 {
+				continue
+			}
+			pm, ok := byOwner[row.Owner]
+			if !ok {
+				pm = &perMiner{address: row.Owner, creditWt: new(big.Int)}
+				byOwner[row.Owner] = pm
+			}
+			pm.entries++
+			pm.stake += row.Amount
+			pm.returned += row.Principal + row.StakingRefund
+			pm.forfeited += row.Forfeiture
+			pm.sat += row.Sat
+			if row.Exact {
+				pm.exactHits++
+			}
+			if row.Selection != nil && int(*row.Selection) < 5 {
+				b := int(*row.Selection)
+				pm.rangeStake[b] += row.Amount
+				rangeStakeLamports[b] += row.Amount
+			}
+			if row.CreditPpm > 0 {
+				cw := new(big.Int).Mul(new(big.Int).SetUint64(row.Amount), new(big.Int).SetUint64(row.CreditPpm))
+				pm.creditWt.Add(pm.creditWt, cw)
+				totalCredit.Add(totalCredit, cw)
+			}
+		}
+	}
+
+	var sumStake uint64
+	for b := 0; b < 5; b++ {
+		rangeStake[b] = float64(rangeStakeLamports[b]) / 1e9
+		sumStake += rangeStakeLamports[b]
+	}
+	if sumStake > 0 {
+		for b := 0; b < 5; b++ {
+			shares[b] = float64(rangeStakeLamports[b]) / float64(sumStake)
+		}
+	}
+	btcWeightDenom := rk.CreditWeight
+	if btcWeightDenom == nil || btcWeightDenom.Sign() <= 0 {
+		btcWeightDenom = totalCredit
+	}
+
+	miners := make([]RoundMinerEntry, 0, len(byOwner))
+	for _, pm := range byOwner {
+		var fav *uint8
+		var favMax uint64
+		for b := 0; b < 5; b++ {
+			if pm.rangeStake[b] > favMax {
+				favMax = pm.rangeStake[b]
+				idx := uint8(b)
+				fav = &idx
+			}
+		}
+		netLamports := int64(pm.returned) - int64(pm.stake)
+		roiBps := 0
+		if pm.stake > 0 {
+			roiBps = int(math.Round((float64(netLamports) / float64(pm.stake)) * 10000.0))
+		}
+		var btcAtoms uint64
+		if rk.MinerBtcTotal > 0 && pm.creditWt.Sign() > 0 && btcWeightDenom.Sign() > 0 {
+			num := new(big.Int).Mul(new(big.Int).SetUint64(rk.MinerBtcTotal), pm.creditWt)
+			num.Div(num, btcWeightDenom)
+			if num.IsUint64() {
+				btcAtoms = num.Uint64()
+			}
+		}
+		miners = append(miners, RoundMinerEntry{
+			Address:       pm.address,
+			ShortAddress:  shortB58(pm.address),
+			Entries:       pm.entries,
+			ExactHits:     pm.exactHits,
+			CommittedSOL:  float64(pm.stake) / 1e9,
+			ReturnedSOL:   float64(pm.returned) / 1e9,
+			NetSOL:        float64(netLamports) / 1e9,
+			ForfeitedSOL:  float64(pm.forfeited) / 1e9,
+			ROIBps:        roiBps,
+			EarnedSAT:     float64(pm.sat) / 1e9,
+			EarnedBTC:     float64(btcAtoms) / 1e8,
+			FavoriteRange: fav,
+		})
+	}
+	sort.Slice(miners, func(i, j int) bool {
+		if miners[i].NetSOL != miners[j].NetSOL {
+			return miners[i].NetSOL > miners[j].NetSOL
+		}
+		return miners[i].EarnedSAT > miners[j].EarnedSAT
+	})
+	if len(miners) > 50 {
+		miners = miners[:50]
+	}
+	return rangeStake, shares, miners, uint32(len(byOwner))
+}
+
 func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID, prog, ledger string, currentSlot uint64, limit int) {
 	if e.fixture || currentSlot <= 1 || limit <= 0 {
 		return
 	}
+	c := normalizeCluster(cluster)
 	nowSec := e.now().UTC().Unix()
-	key := "streak:" + cluster + ":" + prog + ":" + ledger
+	key := "streak:" + c + ":" + prog + ":" + ledger
 	e.cacheMu.RLock()
 	lastSync := e.streakSyncAt[key]
 	e.cacheMu.RUnlock()
@@ -392,60 +561,166 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	e.streakSyncAt[key] = nowSec
 	e.cacheMu.Unlock()
 
-	if limit > 24 {
-		limit = 24
+	// Purge stale future/pre-redeploy streak slots >= currentSlot so live Devnet/Mainnet never mixes old fixture slots.
+	_, _ = e.db.ExecContext(ctx, `DELETE FROM lv1x_streak WHERE round_slot >= ?`, int64(currentSlot))
+
+	if limit > 144 {
+		limit = 144
 	}
 	startSlot := uint64(1)
 	if currentSlot > uint64(limit) {
 		startSlot = currentSlot - uint64(limit)
 	}
-	slots := make([]uint64, 0, limit)
-	addrs := make([]string, 0, limit)
-	for s := startSlot; s < currentSlot; s++ {
-		if rkAddr, err := onchain.LV1XRoundPDA(prog, ledger, s); err == nil {
-			slots = append(slots, s)
-			addrs = append(addrs, rkAddr)
+
+	// Skip rounds already finalized (stage >= 3) in lv1x_settled_rounds so steady-state sync is O(1) new rounds.
+	existing := make(map[uint64]bool)
+	if rows, err := e.db.QueryContext(ctx, `SELECT round_slot FROM lv1x_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage >= 3 AND round_slot >= ? AND round_slot < ?`,
+		c, prog, ledger, int64(startSlot), int64(currentSlot)); err == nil {
+		for rows.Next() {
+			var sl uint64
+			if rows.Scan(&sl) == nil {
+				existing[sl] = true
+			}
+		}
+		_ = rows.Close()
+	}
+
+	missingSlots := make([]uint64, 0, limit)
+	missingAddrs := make([]string, 0, limit)
+	// Scan NEWEST-FIRST so live just-settled rounds are captured immediately before keeper CloseRound reclaims them.
+	for s := currentSlot - 1; ; s-- {
+		if !existing[s] {
+			if rkAddr, err := onchain.LV1XRoundPDA(prog, ledger, s); err == nil {
+				missingSlots = append(missingSlots, s)
+				missingAddrs = append(missingAddrs, rkAddr)
+			}
+		}
+		if s <= startSlot {
+			break
 		}
 	}
-	if len(addrs) == 0 {
+	if len(missingAddrs) == 0 {
 		return
 	}
-	raws, _, _, err := e.fetchAccounts(ctx, cluster, walletID, addrs)
-	if err != nil {
-		return
-	}
-	for i := range slots {
-		if i >= len(raws) || len(raws[i]) != onchain.LV1XSpaceRound {
-			continue
+
+	syncCtx, syncCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer syncCancel()
+
+	const batchSize = 50
+	for off := 0; off < len(missingAddrs); off += batchSize {
+		end := min(off+batchSize, len(missingAddrs))
+		batchSlots := missingSlots[off:end]
+		batchAddrs := missingAddrs[off:end]
+		raws, _, _, err := e.fetchAccounts(syncCtx, c, walletID, batchAddrs)
+		if err != nil {
+			return
 		}
-		rk, dErr := onchain.DecodeLV1XRound(raws[i])
-		if dErr != nil || (rk.Stage < 3 && (rk.Open == nil || rk.Close == nil)) {
-			continue
-		}
-		var moveBps int
-		if rk.Open != nil && rk.Close != nil && *rk.Open > 0 {
-			moveBps = int(math.Round(((float64(*rk.Close) - float64(*rk.Open)) / float64(*rk.Open)) * 10000.0))
-		}
-		win := winningBucketFromMoveBps(moveBps, int(rk.RangeInnerBps), int(rk.RangeOuterBps))
-		pool := float64(rk.TotalStake) / 1e9
-		if pool <= 0 {
-			pool = float64(rk.ActiveStake) / 1e9
-		}
-		settledAt := rk.Start + onchain.LV1XRoundIntervalSec
-		if rk.Start <= 0 {
-			settledAt = int64(slots[i]+1) * onchain.LV1XRoundIntervalSec
-		}
-		_, _ = e.db.ExecContext(ctx, `
+		for i := range batchSlots {
+			if i >= len(raws) || len(raws[i]) != onchain.LV1XSpaceRound {
+				continue
+			}
+			rk, dErr := onchain.DecodeLV1XRound(raws[i])
+			if dErr != nil || (rk.Stage < 3 && (rk.Open == nil || rk.Close == nil)) {
+				continue
+			}
+			inner := int(rk.RangeInnerBps)
+			outer := int(rk.RangeOuterBps)
+			if inner < 1 {
+				inner = 5
+			}
+			if outer <= inner {
+				outer = 20
+			}
+			var win uint8 = 2
+			var moveBps int
+			var openUsd, closeUsd float64
+			if rk.Open != nil && rk.Close != nil && *rk.Open > 0 {
+				w, mv, ok := onchain.LV1XClassifyOpenClose(*rk.Open, *rk.Close, uint16(inner), uint16(outer))
+				if ok {
+					win = w
+					moveBps = mv
+				}
+				openUsd = float64(*rk.Open) / 100.0
+				closeUsd = float64(*rk.Close) / 100.0
+			}
+			poolLamports := rk.TotalStake
+			if poolLamports == 0 {
+				poolLamports = rk.ActiveStake
+			}
+			pool := float64(poolLamports) / 1e9
+			settledAt := rk.Start + onchain.LV1XRoundIntervalSec
+			if rk.Start <= 0 {
+				settledAt = int64(batchSlots[i]+1) * onchain.LV1XRoundIntervalSec
+			}
+
+			var rangeStake [5]float64
+			var shares [5]float64
+			var miners []RoundMinerEntry
+			var uniqueMiners uint32
+			if rk.Count > 0 || poolLamports > 0 {
+				rangeStake, shares, miners, uniqueMiners = e.loadSettledRoundPages(ctx, c, walletID, prog, batchAddrs[i], rk)
+			}
+			exactWinRateBps := 0
+			if poolLamports > 0 && rk.ExactWinningStake > 0 {
+				exactWinRateBps = int(math.Round((float64(rk.ExactWinningStake) / float64(poolLamports)) * 10000.0))
+			}
+			phaseName := "normal"
+			if rk.OriginalPhase == 0 {
+				phaseName = "bootstrap"
+			}
+			winCopy := win
+			rec := LeaderboardRound{
+				RoundSlot:        batchSlots[i],
+				Start:            rk.Start,
+				Phase:            phaseName,
+				WinningRange:     &winCopy,
+				Code:             BucketCodes[win],
+				MoveBps:          moveBps,
+				InnerBps:         inner,
+				OuterBps:         outer,
+				OpenPriceUSD:     openUsd,
+				ClosePriceUSD:    closeUsd,
+				PoolSOL:          pool,
+				ExactWinStakeSOL: float64(rk.ExactWinningStake) / 1e9,
+				ExactWinRateBps:  exactWinRateBps,
+				ForfeituresSOL:   float64(rk.Forfeitures) / 1e9,
+				WinnerFeesSOL:    float64(rk.WinnerFees) / 1e9,
+				EntryCount:       rk.Count,
+				MinerCount:       uniqueMiners,
+				MinerSat:         float64(rk.MinerSat) / 1e9,
+				MinerBtcTotal:    float64(rk.MinerBtcTotal) / 1e8,
+				RangeStakeSOL:    rangeStake,
+				CrowdShares:      shares,
+				Miners:           miners,
+				SettledAt:        settledAt,
+			}
+			if payloadBytes, mErr := json.Marshal(rec); mErr == nil {
+				_, _ = e.db.ExecContext(ctx, `
+INSERT INTO lv1x_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
+  stage = excluded.stage,
+  start_sec = excluded.start_sec,
+  settled_at = excluded.settled_at,
+  payload_json = excluded.payload_json,
+  updated_at = excluded.updated_at`,
+					c, prog, ledger, int64(batchSlots[i]), int(rk.Stage), rk.Start, settledAt, string(payloadBytes), nowSec,
+				)
+			}
+
+			_, _ = e.db.ExecContext(ctx, `
 INSERT INTO lv1x_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at)
-VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)
+VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)
 ON CONFLICT(round_slot) DO UPDATE SET
   winning_range = excluded.winning_range,
   code = excluded.code,
   move_bps = excluded.move_bps,
   pool_sol = excluded.pool_sol,
+  sat_reward = excluded.sat_reward,
   settled_at = excluded.settled_at`,
-			int64(slots[i]), int(win), BucketCodes[win], moveBps, pool, settledAt,
-		)
+				int64(batchSlots[i]), int(win), BucketCodes[win], moveBps, pool, float64(rk.MinerSat)/1e9, settledAt,
+			)
+		}
 	}
 }
 
@@ -497,6 +772,11 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 	trAddr, _ := onchain.LV1XTreasuryStatePDA(prog, ledger)
 
 	addrs := []string{prog, rtAddr, stAddr, trAddr}
+	mintIdx := -1
+	if mintAddr != "" {
+		mintIdx = len(addrs)
+		addrs = append(addrs, mintAddr)
+	}
 	posIdx := -1
 	if walletPub != "" {
 		if posAddr, err := onchain.LV1XStakePositionPDA(prog, ledger, walletPub); err == nil {
@@ -557,6 +837,11 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			snap.Treasury = &tr
 		}
 	}
+	if mintIdx >= 0 && mintIdx < len(raws) {
+		if sup, ok := onchain.DecodeSPLMintSupplyLE(raws[mintIdx]); ok {
+			snap.SupplyAtoms = sup
+		}
+	}
 	if posIdx >= 0 && posIdx < len(raws) && len(raws[posIdx]) == onchain.LV1XSpaceStakePosition {
 		if pos, dErr := onchain.DecodeLV1XStakePosition(raws[posIdx]); dErr == nil {
 			snap.StakePos = &pos
@@ -567,11 +852,25 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 	snap.RoundSlot = slot
 	snap.EndsAt = endsAt
 
+	progDataAddr := ""
+	if len(raws) > 0 {
+		if pd, ok := onchain.DecodeBPFProgramDataAddress(raws[0]); ok {
+			progDataAddr = pd
+		}
+	}
+
 	if rkAddr, rkErr := onchain.LV1XRoundPDA(prog, ledger, slot); rkErr == nil {
 		sh0Addr, _ := onchain.LV1XShardPDA(prog, rkAddr, 0)
 		roundAddrs := []string{rkAddr}
+		shIdx := -1
 		if sh0Addr != "" {
+			shIdx = len(roundAddrs)
 			roundAddrs = append(roundAddrs, sh0Addr)
+		}
+		pdIdx := -1
+		if progDataAddr != "" {
+			pdIdx = len(roundAddrs)
+			roundAddrs = append(roundAddrs, progDataAddr)
 		}
 		if r2, _, _, r2Err := e.fetchAccounts(rCtx, c, walletID, roundAddrs); r2Err == nil && len(r2) > 0 {
 			if len(r2[0]) == onchain.LV1XSpaceRound {
@@ -579,15 +878,21 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 					snap.Round = &rk
 				}
 			}
-			if len(r2) > 1 && len(r2[1]) == onchain.LV1XSpaceRoundShard {
-				if sh, dErr := onchain.DecodeLV1XRoundShard(r2[1]); dErr == nil {
+			if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.LV1XSpaceRoundShard {
+				if sh, dErr := onchain.DecodeLV1XRoundShard(r2[shIdx]); dErr == nil {
 					snap.Shard = &sh
+				}
+			}
+			if pdIdx >= 0 && pdIdx < len(r2) {
+				if auth, known := onchain.DecodeBPFUpgradeAuthority(r2[pdIdx]); known {
+					snap.UpgradeAuthority = auth
+					snap.UpgradeAuthorityKnown = true
 				}
 			}
 		}
 	}
 
-	e.syncRecentRoundsOnChain(rCtx, c, walletID, prog, ledger, slot, 24)
+	e.syncRecentRoundsOnChain(ctx, c, walletID, prog, ledger, slot, 144)
 
 	if walletPub != "" {
 		snap.WalletSol, snap.WalletSat, snap.WalletBtc = e.fetchWalletBalances(rCtx, c, walletID, walletPub, snap.Mint, snap.BTCMint)

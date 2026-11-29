@@ -1,0 +1,324 @@
+import { useMemo, useState } from "react";
+import { Dialog } from "../../components/shared";
+
+export interface ShareCardPayload {
+  title?: string;
+  walletShort: string;
+  rank?: number | null;
+  rounds: number;
+  hitPct: string;
+  netSolLabel: string;
+  satLabel: string;
+  btcLabel: string;
+  bestStreak?: number;
+  clusterLabel?: string;
+}
+
+/**
+ * Computes annualized live BTC APY (%) strictly from verified on-chain daily BTC rate
+ * and live USD market prices. Returns null when any required input is absent or non-positive.
+ */
+export function computeLiveBtcApyPct({
+  dailyPoolBtc,
+  activeWensat,
+  btcUsd,
+  wensatUsd,
+}: {
+  dailyPoolBtc: number | null | undefined;
+  activeWensat: number | null | undefined;
+  btcUsd: number | null | undefined;
+  wensatUsd: number | null | undefined;
+}): number | null {
+  const daily = Number(dailyPoolBtc);
+  const active = Number(activeWensat);
+  const btc = Number(btcUsd);
+  const sat = Number(wensatUsd);
+  if (!Number.isFinite(daily) || daily <= 0) return null;
+  if (!Number.isFinite(active) || active <= 0) return null;
+  if (!Number.isFinite(btc) || btc <= 0) return null;
+  if (!Number.isFinite(sat) || sat <= 0) return null;
+  const annualUsd = daily * 365 * btc;
+  const tvlUsd = active * sat;
+  if (tvlUsd <= 0) return null;
+  const pct = (annualUsd / tvlUsd) * 100;
+  return Number.isFinite(pct) && pct > 0 ? Math.min(9999, pct) : null;
+}
+
+export function formatApyPct(pct: number | null | undefined): string {
+  if (pct === null || pct === undefined || !Number.isFinite(Number(pct))) {
+    return "—";
+  }
+  const v = Number(pct);
+  if (v >= 100) return `${v.toFixed(0)}%`;
+  if (v >= 10) return `${v.toFixed(1)}%`;
+  return `${v.toFixed(2)}%`;
+}
+
+export function ShareNetworkIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.85"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="M8.6 13.5l6.8 4" />
+      <path d="M15.4 6.5l-6.8 4" />
+    </svg>
+  );
+}
+
+export function renderMinerPerformanceCardCanvas(
+  opts: Partial<ShareCardPayload> = {},
+): HTMLCanvasElement | null {
+  if (typeof document === "undefined") return null;
+  const {
+    title = "Fased · Satcoin",
+    walletShort = "Miner",
+    rank = null,
+    rounds = 0,
+    hitPct = "—",
+    netSolLabel = "0 SOL",
+    satLabel = "0",
+    btcLabel = "0 BTC",
+    bestStreak = 0,
+    clusterLabel = "Solana",
+  } = opts;
+  const W = 1200;
+  const H = 630;
+  const canvas = document.createElement("canvas");
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#0A0C10";
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = "#0F1218";
+  ctx.fillRect(48, 48, W - 96, H - 96);
+
+  ctx.fillStyle = "#E5476A";
+  ctx.fillRect(48, 48, W - 96, 4);
+
+  ctx.fillStyle = "#E8ECF4";
+  ctx.font = "700 30px ui-sans-serif, system-ui, -apple-system, sans-serif";
+  ctx.fillText(title, 92, 118);
+
+  ctx.fillStyle = "#8F98A8";
+  ctx.font = "500 20px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const metaRight = `${walletShort}${rank ? `  ·  #${rank}` : ""}  ·  ${clusterLabel}`;
+  const metaW = ctx.measureText(metaRight).width;
+  ctx.fillText(metaRight, W - 92 - metaW, 116);
+
+  ctx.fillStyle = "rgba(255,255,255,0.08)";
+  ctx.fillRect(92, 146, W - 184, 1);
+
+  const satDisplay = /WENSAT$/i.test(String(satLabel).trim())
+    ? String(satLabel).trim()
+    : `${satLabel} WENSAT`;
+
+  const cells = [
+    { label: "HIT RATE", value: hitPct, color: "#2FB88C" },
+    { label: "MINED", value: satDisplay, color: "#E8ECF4" },
+    { label: "EARNED", value: btcLabel, color: "#33A9B8" },
+    {
+      label: "NET P&L",
+      value: netSolLabel,
+      color:
+        netSolLabel.startsWith("−") || netSolLabel.startsWith("-")
+          ? "#E5476A"
+          : "#2FB88C",
+    },
+    { label: "ROUNDS", value: String(rounds), color: "#E8ECF4" },
+    { label: "BEST STREAK", value: `${bestStreak}`, color: "#E8ECF4" },
+  ];
+
+  const colW = (W - 184 - 40) / 3;
+  const rowH = 144;
+  cells.forEach((cell, idx) => {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    const x = 92 + col * (colW + 20);
+    const y = 180 + row * (rowH + 20);
+    ctx.fillStyle = "#161A22";
+    ctx.fillRect(x, y, colW, rowH);
+
+    ctx.fillStyle = "#8F98A8";
+    ctx.font = "600 16px ui-sans-serif, system-ui, sans-serif";
+    ctx.fillText(cell.label, x + 24, y + 42);
+
+    ctx.fillStyle = cell.color;
+    ctx.font = "700 38px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillText(cell.value, x + 24, y + 104, colW - 48);
+  });
+
+  ctx.fillStyle = "#8F98A8";
+  ctx.font = "500 20px ui-sans-serif, system-ui, sans-serif";
+  ctx.fillText(
+    "Keep 90%+ of your SOL. Mine Bitcoin & WENSAT every 10 minutes.",
+    92,
+    H - 82,
+  );
+  ctx.fillStyle = "#E5476A";
+  ctx.font = "600 20px ui-monospace, SFMono-Regular, Menlo, monospace";
+  const urlText = "wen.network";
+  ctx.fillText(urlText, W - 92 - ctx.measureText(urlText).width, H - 82);
+
+  return canvas;
+}
+
+export function renderMinerPerformanceCardDataUrl(
+  opts: Partial<ShareCardPayload> = {},
+): string | null {
+  const canvas = renderMinerPerformanceCardCanvas(opts);
+  if (!canvas) return null;
+  try {
+    return canvas.toDataURL("image/png");
+  } catch {
+    return null;
+  }
+}
+
+async function copyMinerPerformanceCard(
+  opts: Partial<ShareCardPayload>,
+): Promise<"copied" | "blocked" | "unavailable"> {
+  const canvas = renderMinerPerformanceCardCanvas(opts);
+  if (!canvas) return "unavailable";
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, "image/png"),
+  );
+  if (!blob) return "unavailable";
+  try {
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.clipboard &&
+      typeof ClipboardItem !== "undefined"
+    ) {
+      await navigator.clipboard.write([
+        new ClipboardItem({ "image/png": blob }),
+      ]);
+      return "copied";
+    }
+  } catch {
+    return "blocked";
+  }
+  return "unavailable";
+}
+
+async function downloadMinerPerformanceCard(
+  opts: Partial<ShareCardPayload>,
+): Promise<"downloaded" | "unavailable"> {
+  const canvas = renderMinerPerformanceCardCanvas(opts);
+  if (!canvas) return "unavailable";
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob(resolve, "image/png"),
+  );
+  if (!blob) return "unavailable";
+  const walletSlug =
+    String(opts.walletShort ?? "card").replace(/[^a-zA-Z0-9]/g, "") || "card";
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `fased-miner-${walletSlug}.png`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return "downloaded";
+}
+
+export function MineShareCardModal({
+  payload,
+  onClose,
+}: {
+  payload: ShareCardPayload;
+  onClose: () => void;
+}) {
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "blocked">(
+    "idle",
+  );
+  const [saved, setSaved] = useState(false);
+
+  const previewUrl = useMemo(
+    () => renderMinerPerformanceCardDataUrl(payload),
+    [payload],
+  );
+
+  const tweetText = `${payload.title ?? "Fased · Satcoin"} — ${payload.hitPct} hit rate · ${payload.satLabel} WENSAT · ${payload.btcLabel} · ${payload.netSolLabel} (${payload.rounds} rounds)${payload.rank ? ` · Rank #${payload.rank}` : ""}\nhttps://wen.network`;
+  const xIntentUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(tweetText)}`;
+
+  const handleCopy = async () => {
+    const status = await copyMinerPerformanceCard(payload);
+    if (status === "copied") {
+      setCopyState("copied");
+      window.setTimeout(() => setCopyState("idle"), 2200);
+    } else {
+      setCopyState("blocked");
+      window.setTimeout(() => setCopyState("idle"), 2600);
+    }
+  };
+
+  const handleDownload = async () => {
+    const status = await downloadMinerPerformanceCard(payload);
+    if (status === "downloaded") {
+      setSaved(true);
+      window.setTimeout(() => setSaved(false), 2200);
+    }
+  };
+
+  return (
+    <Dialog onClose={onClose} title="Share Performance" className="mine-dialog">
+      <div className="wrx-share-modal">
+        <div className="wrx-share-preview-frame">
+          {previewUrl ? (
+            <img
+              className="wrx-share-preview-img"
+              src={previewUrl}
+              alt={`${payload.title ?? "Satcoin"} performance card`}
+              width={600}
+              height={315}
+            />
+          ) : (
+            <p className="wrx-muted-line">Preview unavailable.</p>
+          )}
+        </div>
+        <div className="wrx-share-actions">
+          <button
+            type="button"
+            className="wrx-share-action-btn"
+            onClick={() => void handleCopy()}
+          >
+            {copyState === "copied"
+              ? "Copied ✓"
+              : copyState === "blocked"
+                ? "Copy blocked — download"
+                : "Copy PNG"}
+          </button>
+          <button
+            type="button"
+            className="wrx-primary wrx-share-action-btn"
+            onClick={() => void handleDownload()}
+          >
+            {saved ? "Saved PNG ✓" : "Download PNG"}
+          </button>
+          <a
+            className="wrx-share-action-btn"
+            href={xIntentUrl}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Post on X ↗
+          </a>
+        </div>
+      </div>
+    </Dialog>
+  );
+}

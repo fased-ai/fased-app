@@ -1,353 +1,928 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, Copy, ExternalLink } from "lucide-react";
 import { Dialog } from "../../components/shared";
-import { Check, Copy, ExternalLink } from "../../icons";
 import type {
   LeaderboardMiner,
   LeaderboardResponse,
+  LeaderboardRound,
+  LeaderboardSeriesPoint,
   PortfolioResponse,
   ProtocolStats,
   RoundTelemetry,
   StakingOverviewResponse,
 } from "../../mining-lv1x";
 import { RANGE_LABELS, RANGE_SPECTRUM_COLORS } from "../MineAllocationCurve";
-import { formatBtcCompact, formatCompactNum } from "./MineLeftRail";
+import {
+  exactFloatTip,
+  formatBtcFloat,
+  formatSatFloat,
+  formatSolFloat,
+} from "./mine-format";
+import {
+  computeLiveBtcApyPct,
+  formatApyPct,
+  MineShareCardModal,
+  ShareNetworkIcon,
+  type ShareCardPayload,
+} from "./MineShareCardModal";
 
-const RANGE_TEXT = [
-  "var(--wt-danger)",
-  "var(--wt-warn)",
-  "var(--wt-muted)",
-  "var(--wt-ok)",
-  "var(--wt-cyan-text)",
+const RANGE_TEXT_COLORS = [
+  "var(--wt-range-a)",
+  "var(--mine-range-b-text, var(--wt-range-b))",
+  "var(--wt-text-2)",
+  "var(--wt-range-d)",
+  "var(--wt-range-e)",
 ] as const;
 
-type AssetSubTab = "overview" | "miners" | "rounds";
-type MinerFilter = "winners" | "active" | "missed";
-type SideMinerMode = "winners" | "active";
+type AssetSubTab = "overview" | "miners" | "rounds" | "addresses";
+type MinerListMode = "winners" | "active" | "missed";
+type WindowChoice = "24h" | "7d" | "30d" | "all";
+type PhaseTone = "graduated" | "bootstrap" | "paused";
+
+interface ContractItem {
+  label: string;
+  address: string;
+  revoked?: boolean;
+  kind?: "account" | "token";
+}
+
+interface ContractGroup {
+  title: string;
+  items: ContractItem[];
+}
+
+export function formatSignedSol(v: number): string {
+  if (!Number.isFinite(v) || Math.abs(v) < 1e-9) return "0 SOL";
+  const sign = v < 0 ? "−" : "+";
+  return `${sign}${formatSolFloat(Math.abs(v), { compact: true })} SOL`;
+}
+
+export function formatUsdValue(
+  v: number | null | undefined,
+  maxFrac = 2,
+): string {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "—";
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}k`;
+  if (v >= 1) {
+    return `$${v.toLocaleString("en-US", {
+      minimumFractionDigits: Math.min(2, maxFrac),
+      maximumFractionDigits: Math.min(2, maxFrac),
+    })}`;
+  }
+  return `$${v.toFixed(Math.max(2, maxFrac)).replace(/0+$/, "").replace(/\.$/, "")}`;
+}
+
+export function formatCountdownSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+function formatRoundTimestamp(sec: number | undefined): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "—";
+  const d = new Date(sec * 1000);
+  return d.toLocaleString("en-US", {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
 
 function shortAddr(addr: string): string {
   if (!addr || addr.length <= 10) return addr || "—";
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
-function formatCountdown(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
-}
-
-function normalizeCountsToWeightsBps(counts: readonly number[]): number[] {
-  const nums = [0, 1, 2, 3, 4].map((i) => Math.max(0, Number(counts[i] ?? 0)));
-  const sum = nums.reduce((a, b) => a + b, 0);
+/**
+ * Largest-remainder integer normalization summing strictly to 10,000 bps (100%),
+ * matching WEN's buildNormalizedCurveParam in RetailLeaderboardPage.tsx.
+ */
+export function normalizeLargestRemainderBps(counts: number[]): number[] {
+  const clean = Array.from({ length: 5 }, (_, i) =>
+    Math.max(0, Number(counts[i] ?? 0) || 0),
+  );
+  const sum = clean.reduce((a, b) => a + b, 0);
   if (sum <= 0) return [2000, 2000, 2000, 2000, 2000];
-  const raw = nums.map((v) => Math.round((v / sum) * 100) * 100);
-  let diff = 10000 - raw.reduce((a, b) => a + b, 0);
-  let bestIdx = 0;
-  for (let i = 1; i < 5; i++) if (nums[i] > nums[bestIdx]) bestIdx = i;
-  raw[bestIdx] = Math.max(0, raw[bestIdx] + diff);
-  diff = 10000 - raw.reduce((a, b) => a + b, 0);
-  if (diff !== 0) raw[2] = Math.max(0, raw[2] + diff);
-  return raw;
+  // Work in integer percentage points (0..100), then scale to bps (*100) matching WEN 1% steps.
+  const exact = clean.map((c) => (c / sum) * 100);
+  const floored = exact.map((v) => Math.floor(v));
+  let rem = 100 - floored.reduce((a, b) => a + b, 0);
+  const order = exact
+    .map((v, i) => ({ i, frac: v - floored[i] }))
+    .sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (let k = 0; k < rem && k < order.length; k++) {
+    floored[order[k].i] += 1;
+  }
+  return floored.map((pct) => pct * 100);
 }
 
-function PhaseShieldIcon({ isBootstrap }: { isBootstrap: boolean }) {
+/**
+ * Computes a miner's actual observed A–E allocation curve from their settled round entries,
+ * matching WEN RetailLeaderboardPage.tsx:722-742.
+ */
+export function computeObservedMinerCurveBps(
+  address: string,
+  rounds: LeaderboardRound[],
+  fallbackFavorite?: number,
+): number[] {
+  const rangeStake = [0, 0, 0, 0, 0];
+  let total = 0;
+  for (const r of rounds) {
+    const entry = r.miners?.find((m) => m.address === address);
+    if (!entry) continue;
+    const fav = entry.favoriteRange;
+    if (typeof fav === "number" && fav >= 0 && fav < 5) {
+      const wt = entry.committedSol > 0 ? entry.committedSol : 1;
+      rangeStake[fav] += wt;
+      total += wt;
+    }
+  }
+  if (total > 0) {
+    return normalizeLargestRemainderBps(rangeStake);
+  }
+  if (
+    typeof fallbackFavorite === "number" &&
+    fallbackFavorite >= 0 &&
+    fallbackFavorite < 5
+  ) {
+    const out = [0, 0, 0, 0, 0];
+    out[fallbackFavorite] = 10000;
+    return out;
+  }
+  return [2000, 2000, 2000, 2000, 2000];
+}
+
+/**
+ * Exports all 12 canonical WEN settled-round CSV columns.
+ */
+export function buildRoundsCsv(rounds: LeaderboardRound[]): string {
+  const header =
+    "round,start_utc,winning_range,move_bps,inner_bps,outer_bps,pool_sol,miners,win_rate_pct,reward_pool_sol,wensat_issued,btc_won";
+  const rows = rounds.map((r) => {
+    const startSec = r.start && r.start > 0 ? r.start : r.settledAt - 600;
+    const startIso =
+      startSec > 0 ? new Date(startSec * 1000).toISOString() : "";
+    const winCode =
+      r.code ||
+      (typeof r.winningRange === "number"
+        ? (RANGE_LABELS[r.winningRange] ?? "")
+        : "");
+    const inner = r.innerBps ?? 5;
+    const outer = r.outerBps ?? 20;
+    const winPct =
+      typeof r.exactWinRateBps === "number"
+        ? (r.exactWinRateBps / 100).toFixed(2)
+        : "0.00";
+    const forf = (r.forfeituresSol ?? 0).toFixed(6);
+    const sat = (r.minerSat ?? 0).toFixed(4);
+    const btc = (r.minerBtcTotal ?? 0).toFixed(8);
+    return [
+      r.roundSlot,
+      startIso,
+      winCode,
+      r.moveBps,
+      inner,
+      outer,
+      r.poolSol.toFixed(6),
+      r.minerCount,
+      winPct,
+      forf,
+      sat,
+      btc,
+    ].join(",");
+  });
+  return [header, ...rows].join("\n");
+}
+
+function parseAssetsHashParams(): {
+  tab?: AssetSubTab;
+  roundSlot?: number;
+} {
+  if (typeof window === "undefined") return {};
+  const raw = window.location.hash || "";
+  const qIdx = raw.indexOf("?");
+  if (qIdx < 0) return {};
+  const sp = new URLSearchParams(raw.slice(qIdx + 1));
+  const rawTab = sp.get("tab")?.toLowerCase();
+  const tab: AssetSubTab | undefined =
+    rawTab === "overview" ||
+    rawTab === "miners" ||
+    rawTab === "rounds" ||
+    rawTab === "addresses"
+      ? rawTab
+      : undefined;
+  const rawRound = Number(sp.get("round"));
+  const roundSlot =
+    Number.isFinite(rawRound) && rawRound > 0
+      ? Math.floor(rawRound)
+      : undefined;
+  return { tab, roundSlot };
+}
+
+function AssetPhaseIcon({ tone, title }: { tone: PhaseTone; title: string }) {
+  const path =
+    tone === "graduated"
+      ? "M9 12l2 2 4-4 M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7l7-4z"
+      : tone === "bootstrap"
+        ? "M13 2L4 14h7l-1 8 9-12h-7l1-8z"
+        : "M8 5v14 M16 5v14";
   return (
-    <svg
-      viewBox="0 0 24 24"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.85"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
+    <span
+      className={`wrx-rail-head-ico mine-assets-phase-ico is-${tone}`}
+      title={title}
+      aria-label={title}
     >
-      {isBootstrap ? (
-        <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />
-      ) : (
-        <path d="M9 12l2 2 4-4 M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7l7-4z" />
-      )}
-    </svg>
+      <svg
+        viewBox="0 0 24 24"
+        width="14"
+        height="14"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path d={path} />
+      </svg>
+    </span>
+  );
+}
+
+function RangeLetter({
+  index,
+  code,
+}: {
+  index: number | null | undefined;
+  code?: string;
+}) {
+  if (typeof index !== "number" || index < 0 || index > 4) {
+    return <span className="wrx-lb-muted">—</span>;
+  }
+  const letter = code || RANGE_LABELS[index] || "C";
+  return (
+    <span
+      className="wrx-lb-range-pill"
+      style={{ color: RANGE_TEXT_COLORS[index] }}
+    >
+      {letter}
+    </span>
   );
 }
 
 interface MineAssetsPageProps {
   leaderboard: LeaderboardResponse | null;
   stats: ProtocolStats | null;
-  staking?: StakingOverviewResponse | null;
-  portfolio?: PortfolioResponse | null;
+  staking: StakingOverviewResponse | null;
+  portfolio: PortfolioResponse | null;
   round?: RoundTelemetry;
-  countdownSec?: number;
-  cluster?: string;
-  windowChoice: "24h" | "7d" | "30d" | "all";
-  onWindowChange: (w: "24h" | "7d" | "30d" | "all") => void;
-  onNavigateMine?: () => void;
-  onNavigateStake?: () => void;
-  onUseCurve?: (weightsBps: number[]) => void;
+  countdownSec: number;
+  cluster: "devnet" | "mainnet-beta";
+  online?: boolean;
+  loading?: boolean;
+  windowChoice: WindowChoice;
+  onWindowChange: (w: WindowChoice) => void;
+  onNavigateMine: () => void;
+  onNavigateStake: () => void;
+  onUseCurve: (weightsBps: number[]) => void;
 }
 
 export function MineAssetsPage({
   leaderboard,
   stats,
-  staking = null,
-  portfolio = null,
+  staking,
+  portfolio,
   round,
-  countdownSec = 0,
-  cluster = "devnet",
+  countdownSec,
+  cluster,
+  online = true,
+  loading = false,
   windowChoice,
   onWindowChange,
   onNavigateMine,
   onNavigateStake,
   onUseCurve,
 }: MineAssetsPageProps) {
-  const [tab, setTab] = useState<AssetSubTab>("overview");
-  const [minerFilter, setMinerFilter] = useState<MinerFilter>("winners");
-  const [sideMinerMode, setSideMinerMode] = useState<SideMinerMode>("winners");
-  const [roundRangeFilter, setRoundRangeFilter] = useState<number | null>(null);
+  const initialHash = useMemo(() => parseAssetsHashParams(), []);
+  const [subTab, setSubTab] = useState<AssetSubTab>(
+    () => initialHash.tab ?? "overview",
+  );
+  const [minerMode, setMinerMode] = useState<MinerListMode>("winners");
+  const [sideMinersMode, setSideMinersMode] = useState<"win" | "vol">("win");
+  const [walletFilter, setWalletFilter] = useState("");
+  const [rangeFilter, setRangeFilter] = useState<number | null>(null);
   const [selectedRoundSlot, setSelectedRoundSlot] = useState<number | null>(
+    () => initialHash.roundSlot ?? null,
+  );
+  const [selectedAssetId, setSelectedAssetId] = useState("satcoin");
+  const [assetModalOpen, setAssetModalOpen] = useState(false);
+  const [assetQuery, setAssetQuery] = useState("");
+  const [contractsModalOpen, setContractsModalOpen] = useState(false);
+  const [inspectedWallet, setInspectedWallet] = useState<string | null>(null);
+  const [sharePayload, setSharePayload] = useState<ShareCardPayload | null>(
     null,
   );
-  const [hoveredVolIdx, setHoveredVolIdx] = useState<number | null>(null);
-  const [showAssetModal, setShowAssetModal] = useState(false);
-  const [showAllContracts, setShowAllContracts] = useState(false);
-  const [inspectedMiner, setInspectedMiner] = useState<{
-    miner: LeaderboardMiner;
-    rank: number;
-  } | null>(null);
-  const [assetQuery, setAssetQuery] = useState("");
-  const [walletQuery, setWalletQuery] = useState("");
-  const [copiedKey, setCopiedKey] = useState("");
+  const [copiedAddr, setCopiedAddr] = useState("");
+  const [hoveredSeriesIdx, setHoveredSeriesIdx] = useState<number | null>(null);
 
-  const rounds = leaderboard?.rounds ?? [];
-  const allMiners = leaderboard?.miners ?? [];
-
-  const miners = useMemo(() => {
-    const q = walletQuery.trim().toLowerCase();
-    return allMiners.filter((m) => {
-      const matchesTab =
-        minerFilter === "active"
-          ? true
-          : minerFilter === "winners"
-            ? m.wins > 0
-            : m.wins === 0;
-      if (!matchesTab) return false;
-      if (!q) return true;
-      return (
-        m.address.toLowerCase().includes(q) ||
-        m.shortAddress.toLowerCase().includes(q)
-      );
-    });
-  }, [allMiners, minerFilter, walletQuery]);
-
-  const ownerAddr = portfolio?.walletPublicKey ?? "";
-  const userRankInfo = useMemo(() => {
-    if (!ownerAddr) return null;
-    const idx = allMiners.findIndex((m) => m.address === ownerAddr);
-    return idx >= 0 ? { rank: idx + 1, row: allMiners[idx] } : null;
-  }, [ownerAddr, allMiners]);
-
-  const sideMiners = useMemo(() => {
-    const copy = [...allMiners];
-    if (sideMinerMode === "winners") {
-      copy.sort((a, b) => b.netSol - a.netSol || b.wins - a.wins);
-    } else {
-      copy.sort(
-        (a, b) => b.committedSol - a.committedSol || b.rounds - a.rounds,
-      );
-    }
-    return copy.slice(0, 10);
-  }, [allMiners, sideMinerMode]);
-
-  const filteredRounds = useMemo(() => {
-    if (roundRangeFilter === null) return rounds;
-    return rounds.filter((r) => r.winningRange === roundRangeFilter);
-  }, [rounds, roundRangeFilter]);
-
-  const activeRound = useMemo(() => {
-    if (!rounds.length) return null;
-    if (selectedRoundSlot !== null) {
-      const found = rounds.find((r) => r.roundSlot === selectedRoundSlot);
-      if (found) return found;
-    }
-    return rounds[0];
-  }, [rounds, selectedRoundSlot]);
-
-  function copyAddr(key: string, addr: string) {
-    if (!addr) return;
-    void navigator.clipboard?.writeText(addr);
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey((c) => (c === key ? "" : c)), 1400);
-  }
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseAssetsHashParams();
+      if (parsed.tab) setSubTab(parsed.tab);
+      if (parsed.roundSlot) {
+        setSelectedRoundSlot(parsed.roundSlot);
+        if (!parsed.tab) setSubTab("rounds");
+      }
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
-  const isBootstrap = stats?.phase === 0;
-  const phaseLabel = stats?.phaseName
-    ? stats.phaseName
-    : isBootstrap
-      ? "Bootstrap"
-      : "Graduated";
-  const phaseTone = isBootstrap ? "is-bootstrap" : "is-graduated";
+  const myAddress = portfolio?.walletPublicKey ?? "";
 
+  // 0ms client-side window slice from leaderboard.windows (falls back to flat response fields).
+  const activeWin = useMemo(() => {
+    if (leaderboard?.windows && leaderboard.windows[windowChoice]) {
+      return leaderboard.windows[windowChoice];
+    }
+    if (!leaderboard) return null;
+    return {
+      window: leaderboard.window,
+      volumeSol: leaderboard.volumeSol,
+      roundsCount: leaderboard.roundsCount,
+      entriesCount: leaderboard.entriesCount ?? 0,
+      minersCount: leaderboard.minersCount,
+      satAwarded: leaderboard.satAwarded,
+      forfeituresSol: leaderboard.forfeituresSol ?? 0,
+      winnerFeesSol: 0,
+      exactWinStakeSol: 0,
+      avgWinRateBps: leaderboard.avgWinRateBps ?? 0,
+      rewardRatioBps: leaderboard.rewardRatioBps ?? 0,
+      avgPoolSol: leaderboard.avgPoolSol ?? 0,
+      avgMinersPerRound: 0,
+      minerBtcTotal: leaderboard.minerBtcTotal ?? 0,
+      winningRangeCounts: leaderboard.winningRangeCounts ?? [0, 0, 0, 0, 0],
+      crowdRangeStakeSol: leaderboard.crowdRangeStakeSol ?? [0, 0, 0, 0, 0],
+      series: leaderboard.series ?? [],
+      winners: leaderboard.winners ?? leaderboard.miners ?? [],
+      active: leaderboard.active ?? leaderboard.miners ?? [],
+      missed: leaderboard.missed ?? [],
+    };
+  }, [leaderboard, windowChoice]);
+
+  const recentRounds = useMemo(() => leaderboard?.rounds ?? [], [leaderboard]);
+  const archiveRounds = useMemo(
+    () =>
+      leaderboard?.roundsArchive && leaderboard.roundsArchive.length > 0
+        ? leaderboard.roundsArchive
+        : recentRounds,
+    [leaderboard, recentRounds],
+  );
+
+  // Lifecycle phase (exact 3-tone WEN handling across all 4 phases + paused)
+  const phaseNum = stats?.phase ?? 0;
+  const isPaused = Boolean(
+    stats?.paused || stats?.bootstrapWinddown || phaseNum === 3,
+  );
+  const isDraining = phaseNum === 2;
+  const isBootstrap = phaseNum === 0;
+  const isPreGraduation = isBootstrap || isDraining;
+  const phaseTone: PhaseTone =
+    isPaused || isDraining ? "paused" : isBootstrap ? "bootstrap" : "graduated";
+  const phaseTitle = stats?.paused
+    ? "Paused"
+    : phaseNum === 3 || stats?.bootstrapWinddown
+      ? "Wind-down"
+      : isDraining
+        ? "Draining"
+        : isBootstrap
+          ? "Bootstrap"
+          : `${stats?.phaseName || "Graduated"} · LP Live`;
+
+  // BTC spot with settled-round fallback
+  const btcSpotUsd = useMemo(() => {
+    if (
+      typeof round?.markPriceUsd === "number" &&
+      Number.isFinite(round.markPriceUsd) &&
+      round.markPriceUsd > 0
+    ) {
+      return round.markPriceUsd;
+    }
+    const latestClose = recentRounds[0]?.closePriceUsd;
+    if (
+      typeof latestClose === "number" &&
+      Number.isFinite(latestClose) &&
+      latestClose > 0
+    ) {
+      return latestClose;
+    }
+    return null;
+  }, [round?.markPriceUsd, recentRounds]);
+
+  // Supply & Staking math (1:1 WEN)
+  const maxSupplySat = stats?.maxSupplySat ?? 30_000_000;
   const mintedSat = stats?.mintedSat ?? 0;
-  const maxSupplySat = stats?.maxSupplySat || 30_000_000;
+  const circulatingSupplySat =
+    stats?.circulatingSupplySat && stats.circulatingSupplySat > 0
+      ? stats.circulatingSupplySat
+      : mintedSat;
+  const mintedPct =
+    maxSupplySat > 0 ? Math.min(100, (mintedSat / maxSupplySat) * 100) : 0;
   const remainingSat = Math.max(0, maxSupplySat - mintedSat);
-  const mintedPct = Math.min(100, (mintedSat / maxSupplySat) * 100);
-  const stakedPct = stats?.stakedPct ?? 0;
-  const paidBtc =
-    staking?.totalBtcDistributed ?? (stats?.btcTreasurySat ?? 0) / 1e8;
-  const streamRemBtc = staking?.streamRemainingBtc ?? 0;
-  const lpPriceSol =
-    (stats?.lpSat ?? 0) > 0 && (stats?.lpSol ?? 0) > 0
-      ? (stats?.lpSol ?? 0) / (stats?.lpSat ?? 1)
-      : 0;
+  const totalStakedSat =
+    (staking?.totalActiveSat ?? 0) + (staking?.totalPendingSat ?? 0) ||
+    (stats?.totalStakedSat ?? 0);
+  const stakedPctOfSupply =
+    circulatingSupplySat > 0
+      ? Math.min(100, (totalStakedSat / circulatingSupplySat) * 100)
+      : (stats?.stakedPct ?? 0);
+
+  // Exact WEN BTC APY calculation (streamEndTs-aware + live lpMarket.priceUsd — ZERO hardcoded $150!)
   const liveApyPct = useMemo(() => {
-    const activeWensat = staking?.totalActiveSat ?? stats?.totalStakedSat ?? 0;
-    if (activeWensat <= 0 || streamRemBtc <= 0) return null;
-    const btcUsd = round?.markPriceUsd ?? 0;
-    const wensatUsd = lpPriceSol > 0 ? lpPriceSol * 150 : 0;
-    if (btcUsd <= 0 || wensatUsd <= 0) return null;
-    const annualUsd = streamRemBtc * 365 * btcUsd;
-    const stakedUsd = activeWensat * wensatUsd;
-    return stakedUsd > 0 ? (annualUsd / stakedUsd) * 100 : null;
+    const streamRem = staking?.streamRemainingBtc ?? 0;
+    const activeSat = staking?.totalActiveSat ?? 0;
+    const wensatUsd = stats?.lpMarket?.priceUsd ?? 0;
+    if (streamRem <= 0 || activeSat <= 0 || !btcSpotUsd || wensatUsd <= 0) {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    const remSec = Math.max(0, (staking?.streamEndTs ?? 0) - nowSec);
+    const dailyPoolBtc =
+      remSec >= 60 ? (streamRem * 86_400) / remSec : streamRem;
+    return computeLiveBtcApyPct({
+      dailyPoolBtc,
+      activeWensat: activeSat,
+      btcUsd: btcSpotUsd,
+      wensatUsd,
+    });
   }, [
+    staking?.streamRemainingBtc,
+    staking?.streamEndTs,
     staking?.totalActiveSat,
-    stats?.totalStakedSat,
-    streamRemBtc,
-    round?.markPriceUsd,
-    lpPriceSol,
+    stats?.lpMarket?.priceUsd,
+    btcSpotUsd,
   ]);
 
-  const avgCrowdWinPct = useMemo(() => {
-    if (rounds.length === 0) return 0;
-    return (
-      rounds.reduce(
-        (sum, r) => sum + (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100,
-        0,
-      ) / rounds.length
-    );
-  }, [rounds]);
+  const paidBtc = staking?.totalBtcDistributed ?? 0;
+  const stream24hBtc = staking?.streamRemainingBtc ?? 0;
+  const queuedStakingSol = staking?.pendingSolForBtc ?? 0;
+  const lpBurnedLp =
+    staking?.treasuryLpBurned ?? stats?.lpBurnedLp ?? stats?.lpBurnedSol ?? 0;
 
-  const avgPoolSol = useMemo(() => {
-    if (!rounds.length) return 0;
-    return rounds.reduce((s, r) => s + r.poolSol, 0) / rounds.length;
-  }, [rounds]);
+  // KPI metrics (1:1 WEN)
+  const windowVolumeSol = activeWin?.volumeSol ?? 0;
+  const crowdWinRatePct = (activeWin?.avgWinRateBps ?? 0) / 100;
+  const rewardPoolSol = activeWin?.forfeituresSol ?? 0;
+  const rewardRatioPct = (activeWin?.rewardRatioBps ?? 0) / 100;
+  const avgPoolSol = activeWin?.avgPoolSol ?? 0;
+  const issuedWensat = activeWin?.satAwarded ?? 0;
+  const distributedBtc =
+    windowChoice === "all"
+      ? (activeWin?.minerBtcTotal ?? 0) + paidBtc
+      : (activeWin?.minerBtcTotal ?? 0);
+  const settledRoundsCount =
+    activeWin?.roundsCount ??
+    leaderboard?.totalRoundCount ??
+    archiveRounds.length;
 
-  // Range Hit vs. Crowd Split + Edge delta
-  const rangeCompare = useMemo(() => {
-    const hits = [0, 0, 0, 0, 0];
-    const crowdSums = [0, 0, 0, 0, 0];
-    for (const r of rounds) {
-      const w = r.winningRange ?? 2;
-      if (w >= 0 && w <= 4) hits[w]++;
-      for (let i = 0; i < 5; i++) {
-        crowdSums[i] += (r.crowdShares?.[i] ?? 0.2) * (r.poolSol || 1);
+  // Dynamic bounds label (including historical outer min–max range when varying)
+  const dynamicBoundsLabel = useMemo(() => {
+    const curInner = round?.innerBps ?? 5;
+    const curOuter = round?.outerBps ?? 20;
+    const base = `±${(curInner / 100).toFixed(2)}% / ±${(curOuter / 100).toFixed(2)}%`;
+    let minOut = Infinity;
+    let maxOut = 0;
+    for (const r of archiveRounds) {
+      const o = r.outerBps ?? 0;
+      if (o > 0) {
+        if (o < minOut) minOut = o;
+        if (o > maxOut) maxOut = o;
       }
     }
-    const hitSum = hits.reduce((a, b) => a + b, 0);
-    const crowdSum = crowdSums.reduce((a, b) => a + b, 0);
-    const hitPcts = hits.map((v) => (hitSum > 0 ? (v / hitSum) * 100 : 20));
-    const crowdPcts = crowdSums.map((v) =>
-      crowdSum > 0 ? (v / crowdSum) * 100 : 20,
-    );
-    const maxPct = Math.max(30, ...hitPcts, ...crowdPcts);
-    const hitWeightsBps = normalizeCountsToWeightsBps(hits);
-    return { hits, hitPcts, crowdPcts, maxPct, hitSum, hitWeightsBps };
-  }, [rounds]);
+    if (Number.isFinite(minOut) && maxOut > 0 && minOut !== maxOut) {
+      return `${base} (${(minOut / 100).toFixed(2)}–${(maxOut / 100).toFixed(2)}%)`;
+    }
+    return base;
+  }, [round?.innerBps, round?.outerBps, archiveRounds]);
 
-  // Market Regime & Last-24 Ribbon
-  const regimeStats = useMemo(() => {
-    const sample = rounds.slice(0, 144);
-    const total = sample.length;
-    const avgAbsBps =
-      total > 0
-        ? sample.reduce((s, r) => s + Math.abs(r.moveBps ?? 0), 0) / total
-        : 0;
-    const outerBps = round?.outerBps ?? 20;
-    const ratio = outerBps > 0 ? avgAbsBps / outerBps : 0;
-    const label =
-      total === 0
-        ? "—"
-        : ratio < 0.35
-          ? "Calm"
-          : ratio > 0.85
-            ? "Volatile"
-            : "Normal";
-    const tone =
-      ratio < 0.35 ? "is-calm" : ratio > 0.85 ? "is-volatile" : "is-normal";
-    const tailHits = rangeCompare.hits[0] + rangeCompare.hits[4];
-    const tailPct =
-      rangeCompare.hitSum > 0 ? (tailHits / rangeCompare.hitSum) * 100 : 0;
-    const gateHits = sample.filter((r) => r.poolSol >= 5).length;
+  // Actual hits vs. crowd stake (exact WEN logic — NO fake 20/20 empty bars!)
+  const rangeCompare = useMemo(() => {
+    const counts = activeWin?.winningRangeCounts ?? [0, 0, 0, 0, 0];
+    const stakes = activeWin?.crowdRangeStakeSol ?? [0, 0, 0, 0, 0];
+    const hitSum = counts.reduce((a, b) => a + b, 0);
+    const stakeSum = stakes.reduce((a, b) => a + b, 0);
+    const hitPcts = counts.map((c) => (hitSum > 0 ? (c / hitSum) * 100 : 0));
+    const crowdPcts = stakes.map((s) =>
+      stakeSum > 0 ? (s / stakeSum) * 100 : 0,
+    );
+    const edges = hitPcts.map((h, i) => Math.round(h - crowdPcts[i]));
+    const maxPct = Math.max(10, ...hitPcts, ...crowdPcts);
+    const hitWeightsBps = normalizeLargestRemainderBps(counts);
     return {
-      avgAbsPct: (avgAbsBps / 100).toFixed(2),
-      tailPct: tailPct.toFixed(0),
-      gateHits,
-      gateTotal: total,
-      label,
-      tone,
-      ribbon: rounds.slice(0, 24),
+      hitSum,
+      stakeSum,
+      hitPcts,
+      crowdPcts,
+      edges,
+      maxPct,
+      hitWeightsBps,
     };
-  }, [rounds, round?.outerBps, rangeCompare.hits, rangeCompare.hitSum]);
+  }, [activeWin]);
 
-  // Volume & Hit Rate SVG with instant hover crosshair
-  const chartRounds = useMemo(
-    () => [...rounds.slice(0, 24)].reverse(),
-    [rounds],
-  );
-  const maxVol = Math.max(5, ...chartRounds.map((r) => r.poolSol));
-  const chartW = 540;
-  const chartH = 148;
-  const padL = 8;
-  const padR = 8;
-  const padT = 16;
-  const padB = 22;
-  const plotW = chartW - padL - padR;
-  const plotH = chartH - padT - padB;
-  const gateY = padT + plotH - (5 / maxVol) * plotH;
-  const barSlot = plotW / Math.max(1, chartRounds.length);
-  const barW = Math.max(4, Math.min(18, barSlot * 0.62));
-  const hitLinePts = chartRounds.map((r, i) => {
-    const pct = Math.min(
-      100,
-      Math.max(0, (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100),
+  // Volume & Hit Rate 36-bucket series (windowed!)
+  const chartSeries = useMemo<LeaderboardSeriesPoint[]>(() => {
+    if (activeWin?.series && activeWin.series.length > 0) {
+      return activeWin.series;
+    }
+    return recentRounds
+      .slice(0, 36)
+      .reverse()
+      .map((r) => ({
+        startSlot: r.roundSlot,
+        endSlot: r.roundSlot,
+        startSec: r.start ?? r.settledAt - 600,
+        rounds: 1,
+        stakeSol: r.poolSol,
+        forfeituresSol: r.forfeituresSol ?? 0,
+        avgWinRateBps: r.exactWinRateBps ?? 0,
+        avgMiners: r.minerCount,
+        minerSat: r.minerSat,
+        minerBtc: r.minerBtcTotal ?? 0,
+      }));
+  }, [activeWin?.series, recentRounds]);
+
+  const volChart = useMemo(() => {
+    const W = 540;
+    const H = 148;
+    const padL = 8;
+    const padR = 8;
+    const padT = 16;
+    const padB = 20;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const n = chartSeries.length;
+    const perRoundSol = chartSeries.map((pt) =>
+      pt.rounds > 0 ? pt.stakeSol / pt.rounds : pt.stakeSol,
     );
-    const x = padL + i * barSlot + barSlot / 2;
-    const y = padT + plotH - (pct / 100) * plotH;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  });
-  const hoveredVolRound =
-    hoveredVolIdx !== null && chartRounds[hoveredVolIdx]
-      ? chartRounds[hoveredVolIdx]
-      : null;
-  const hoveredVolX =
-    hoveredVolIdx !== null
-      ? padL + hoveredVolIdx * barSlot + barSlot / 2
-      : null;
+    const maxVol = Math.max(5.5, ...perRoundSol);
+    const gateY = padT + plotH * (1 - 5 / maxVol);
+    const step = n > 0 ? plotW / n : plotW;
+    const barW = Math.max(4, Math.min(18, step * 0.62));
+    const bars = chartSeries.map((pt, i) => {
+      const solR = perRoundSol[i];
+      const cx = padL + i * step + step / 2;
+      const barH = solR > 0 ? Math.max(2, (solR / maxVol) * plotH) : 0;
+      const y = padT + plotH - barH;
+      const winPct = Math.min(100, Math.max(0, pt.avgWinRateBps / 100));
+      const winY = padT + plotH * (1 - winPct / 100);
+      return {
+        pt,
+        solR,
+        cx,
+        x: cx - barW / 2,
+        y,
+        w: barW,
+        h: barH,
+        winPct,
+        winY,
+      };
+    });
+    const polyline = bars
+      .map((b) => `${b.cx.toFixed(1)},${b.winY.toFixed(1)}`)
+      .join(" ");
+    const avgVol =
+      n > 0 ? perRoundSol.reduce((s, v) => s + v, 0) / n : avgPoolSol;
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      padB,
+      plotH,
+      gateY,
+      bars,
+      polyline,
+      avgVol,
+    };
+  }, [chartSeries, avgPoolSol]);
 
+  // Market Regime over 144-round archive (exact WEN formula)
+  const marketRegime = useMemo(() => {
+    const sample = archiveRounds.slice(0, 144);
+    const n = sample.length;
+    if (n === 0) {
+      return {
+        n: 0,
+        avgAbsMovePct: 0,
+        tailPct: 0,
+        gateHits: 0,
+        label: "Normal" as "Calm" | "Normal" | "Volatile",
+        cls: "is-normal",
+      };
+    }
+    const avgAbsBps = sample.reduce((s, r) => s + Math.abs(r.moveBps), 0) / n;
+    const winCounts = activeWin?.winningRangeCounts ?? [0, 0, 0, 0, 0];
+    const winTotal = winCounts.reduce((a, b) => a + (b || 0), 0);
+    const tailPct =
+      winTotal > 0
+        ? Math.round(((winCounts[0] + winCounts[4]) / winTotal) * 100)
+        : Math.round(
+            (sample.filter((r) => r.winningRange === 0 || r.winningRange === 4)
+              .length /
+              n) *
+              100,
+          );
+    const gateHits = sample.filter((r) => r.poolSol >= 5).length;
+    const outerBps = Math.max(10, round?.outerBps ?? 20);
+    const ratio = avgAbsBps / outerBps;
+    const label: "Calm" | "Normal" | "Volatile" =
+      ratio < 0.35 ? "Calm" : ratio > 0.85 ? "Volatile" : "Normal";
+    const cls =
+      label === "Calm"
+        ? "is-calm"
+        : label === "Volatile"
+          ? "is-volatile"
+          : "is-normal";
+    return {
+      n,
+      avgAbsMovePct: avgAbsBps / 100,
+      tailPct,
+      gateHits,
+      label,
+      cls,
+    };
+  }, [archiveRounds, activeWin?.winningRangeCounts, round?.outerBps]);
+
+  // 3 ranked global miner lists
+  const winnersList = useMemo(
+    () => activeWin?.winners ?? [],
+    [activeWin?.winners],
+  );
+  const activeList = useMemo(
+    () => activeWin?.active ?? [],
+    [activeWin?.active],
+  );
+  const missedList = useMemo(
+    () => activeWin?.missed ?? [],
+    [activeWin?.missed],
+  );
+
+  const visibleMiners = useMemo(() => {
+    const base =
+      minerMode === "winners"
+        ? winnersList
+        : minerMode === "active"
+          ? activeList
+          : missedList;
+    const q = walletFilter.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter(
+      (m) =>
+        m.address.toLowerCase().includes(q) ||
+        m.shortAddress.toLowerCase().includes(q),
+    );
+  }, [minerMode, winnersList, activeList, missedList, walletFilter]);
+
+  const sideMiners = useMemo(
+    () => (sideMinersMode === "win" ? winnersList : activeList).slice(0, 10),
+    [sideMinersMode, winnersList, activeList],
+  );
+
+  // User rank strip (checks winners -> #rank, else active -> —)
+  const userRankInfo = useMemo(() => {
+    if (!myAddress) return null;
+    const wIdx = winnersList.findIndex((m) => m.address === myAddress);
+    if (wIdx >= 0) {
+      return { rank: wIdx + 1, miner: winnersList[wIdx] };
+    }
+    const aIdx = activeList.findIndex((m) => m.address === myAddress);
+    if (aIdx >= 0) {
+      return { rank: null as number | null, miner: activeList[aIdx] };
+    }
+    return null;
+  }, [myAddress, winnersList, activeList]);
+
+  // Settled rounds filtering & inspected round
+  const filteredRounds = useMemo(
+    () =>
+      rangeFilter === null
+        ? recentRounds
+        : recentRounds.filter((r) => r.winningRange === rangeFilter),
+    [recentRounds, rangeFilter],
+  );
+
+  const activeRound = useMemo(() => {
+    if (selectedRoundSlot !== null) {
+      const exact =
+        recentRounds.find((r) => r.roundSlot === selectedRoundSlot) ??
+        archiveRounds.find((r) => r.roundSlot === selectedRoundSlot);
+      if (exact) return exact;
+    }
+    return filteredRounds[0] ?? recentRounds[0] ?? null;
+  }, [selectedRoundSlot, recentRounds, archiveRounds, filteredRounds]);
+
+  // Inspected miner across all pools + real observed A–E curve + recent rounds
+  const inspectedMiner = useMemo<LeaderboardMiner | null>(() => {
+    if (!inspectedWallet) return null;
+    const allPools = [...winnersList, ...activeList, ...missedList];
+    const found = allPools.find((m) => m.address === inspectedWallet);
+    if (found) return found;
+    // Construct summary from round miners if clicked from a round detail row outside top 100
+    let roundsCnt = 0;
+    let entriesCnt = 0;
+    let exactHits = 0;
+    let wins = 0;
+    let losses = 0;
+    let committed = 0;
+    let returned = 0;
+    let sat = 0;
+    let btc = 0;
+    let fav: number | undefined;
+    for (const r of recentRounds) {
+      const rm = r.miners?.find((x) => x.address === inspectedWallet);
+      if (!rm) continue;
+      roundsCnt++;
+      entriesCnt += rm.entries;
+      exactHits += rm.exactHits;
+      if (rm.exactHits > 0) wins++;
+      else losses++;
+      committed += rm.committedSol;
+      returned += rm.returnedSol;
+      sat += rm.earnedSat;
+      btc += rm.earnedBtc;
+      if (fav === undefined && rm.favoriteRange !== undefined) {
+        fav = rm.favoriteRange;
+      }
+    }
+    return {
+      address: inspectedWallet,
+      shortAddress: shortAddr(inspectedWallet),
+      status: wins > 0 ? "winner" : "active",
+      rounds: roundsCnt,
+      entries: entriesCnt,
+      wins,
+      lossRounds: losses,
+      exactHits,
+      hitRateBps:
+        entriesCnt > 0 ? Math.round((exactHits / entriesCnt) * 10000) : 0,
+      committedSol: committed,
+      returnedSol: returned,
+      netSol: returned - committed,
+      roiBps:
+        committed > 0
+          ? Math.round(((returned - committed) / committed) * 10000)
+          : 0,
+      earnedSat: sat,
+      earnedBtc: btc,
+      favoriteRange: fav,
+      lastRoundSlot: recentRounds[0]?.roundSlot ?? 0,
+    };
+  }, [inspectedWallet, winnersList, activeList, missedList, recentRounds]);
+
+  const inspectedMinerRank = useMemo(() => {
+    if (!inspectedWallet) return null;
+    const idx = winnersList.findIndex((m) => m.address === inspectedWallet);
+    return idx >= 0 ? idx + 1 : null;
+  }, [inspectedWallet, winnersList]);
+
+  const inspectedCurveWeights = useMemo(
+    () =>
+      inspectedWallet
+        ? computeObservedMinerCurveBps(
+            inspectedWallet,
+            recentRounds,
+            inspectedMiner?.favoriteRange,
+          )
+        : [2000, 2000, 2000, 2000, 2000],
+    [inspectedWallet, recentRounds, inspectedMiner?.favoriteRange],
+  );
+
+  const inspectedRecentRounds = useMemo(() => {
+    if (!inspectedWallet) return [];
+    const list: Array<{
+      round: LeaderboardRound;
+      entry: NonNullable<LeaderboardRound["miners"]>[number];
+    }> = [];
+    for (const r of recentRounds) {
+      const entry = r.miners?.find((m) => m.address === inspectedWallet);
+      if (entry) {
+        list.push({ round: r, entry });
+        if (list.length >= 20) break;
+      }
+    }
+    return list;
+  }, [inspectedWallet, recentRounds]);
+
+  // All 15 Verified Contracts across 3 WEN groups
+  const contractGroups = useMemo<ContractGroup[]>(() => {
+    const authAddr = stats?.upgradeAuthority ?? "";
+    const authRevoked = Boolean(stats?.upgradeAuthorityKnown && !authAddr);
+    return [
+      {
+        title: "Core Program & State",
+        items: [
+          { label: "Mining Program", address: stats?.programId ?? "" },
+          { label: "Ledger Account", address: stats?.ledgerId ?? "" },
+          { label: "Runtime State", address: stats?.runtimeAddress ?? "" },
+          { label: "Issuance State", address: stats?.issuanceAddress ?? "" },
+          {
+            label: "Upgrade Authority",
+            address: authAddr,
+            revoked: authRevoked,
+          },
+        ],
+      },
+      {
+        title: "Tokens & Liquidity",
+        items: [
+          {
+            label: "WENSAT Mint",
+            address: stats?.mintAddress ?? "",
+            kind: "token",
+          },
+          {
+            label: "cbBTC Mint",
+            address: stats?.btcMintAddress ?? "",
+            kind: "token",
+          },
+          { label: "WENSAT / SOL LP", address: stats?.poolAddress ?? "" },
+          {
+            label: "LP SOL Reserve Vault",
+            address: stats?.lpSolVaultAddress ?? "",
+          },
+          {
+            label: "LP WENSAT Reserve Vault",
+            address: stats?.lpSatVaultAddress ?? "",
+          },
+        ],
+      },
+      {
+        title: "Treasury & Staking Vaults",
+        items: [
+          {
+            label: "BTC Treasury State",
+            address: stats?.treasuryAddress ?? "",
+          },
+          {
+            label: "Miner BTC Payout Vault",
+            address: stats?.minerBtcVaultAddress ?? "",
+          },
+          { label: "Staking State", address: stats?.stakingAddress ?? "" },
+          {
+            label: "Staking WENSAT Vault",
+            address: stats?.stakingVaultAddress ?? "",
+          },
+          {
+            label: "Staking BTC Vault",
+            address: stats?.stakingBtcVaultAddress ?? "",
+          },
+        ],
+      },
+    ];
+  }, [stats]);
+
+  const totalContractsCount = useMemo(
+    () => contractGroups.reduce((s, g) => s + g.items.length, 0),
+    [contractGroups],
+  );
+
+  const quickContracts = useMemo<ContractItem[]>(
+    () => [
+      { label: "Program", address: stats?.programId ?? "" },
+      {
+        label: "WENSAT Mint",
+        address: stats?.mintAddress ?? "",
+        kind: "token",
+      },
+      { label: "LP", address: stats?.poolAddress ?? "" },
+      { label: "Treasury", address: stats?.treasuryAddress ?? "" },
+    ],
+    [stats],
+  );
+
+  // Market list for searchable Markets modal (Satcoin live only — no fake upcoming placeholders!)
   const liveAssets = useMemo(
     () => [
       {
         id: "satcoin",
         name: "Satcoin",
-        symbol: "WENSAT",
-        oracle: round?.markPriceUsd
-          ? `BTC $${Math.round(round.markPriceUsd).toLocaleString("en-US")}`
-          : "BTC / USD · 10m",
-        statusLabel: phaseLabel,
-        statusTone: phaseTone,
-        volumeLabel: `${formatCompactNum(leaderboard?.volumeSol ?? stats?.volume24hSol ?? 0, 2)} SOL`,
-        winRateLabel: `${avgCrowdWinPct.toFixed(1)}%`,
+        subtitle: "BTC / USD · 10m",
+        ticker: "WENSAT",
+        priceText:
+          btcSpotUsd !== null
+            ? `$${Math.round(btcSpotUsd).toLocaleString("en-US")}`
+            : "—",
+        volText: `${formatSolFloat(windowVolumeSol, { compact: true })} SOL`,
+        winText: `${crowdWinRatePct.toFixed(1)}%`,
       },
     ],
-    [
-      round?.markPriceUsd,
-      phaseLabel,
-      phaseTone,
-      leaderboard?.volumeSol,
-      stats?.volume24hSol,
-      avgCrowdWinPct,
-    ],
+    [btcSpotUsd, windowVolumeSol, crowdWinRatePct],
   );
 
   const filteredAssets = useMemo(() => {
@@ -356,189 +931,149 @@ export function MineAssetsPage({
     return liveAssets.filter(
       (a) =>
         a.name.toLowerCase().includes(q) ||
-        a.symbol.toLowerCase().includes(q) ||
-        a.oracle.toLowerCase().includes(q),
+        a.ticker.toLowerCase().includes(q) ||
+        a.subtitle.toLowerCase().includes(q),
     );
   }, [liveAssets, assetQuery]);
 
-  const coreContracts = [
-    {
-      key: "program",
-      label: "Program",
-      addr: stats?.programId ?? "",
-      kind: "account" as const,
-    },
-    {
-      key: "mint",
-      label: "WENSAT Mint",
-      addr: stats?.mintAddress ?? "",
-      kind: "token" as const,
-    },
-    {
-      key: "pool",
-      label: "LP",
-      addr: stats?.poolAddress ?? "",
-      kind: "account" as const,
-    },
-    {
-      key: "treasury",
-      label: "Treasury",
-      addr: stats?.treasuryAddress ?? "",
-      kind: "account" as const,
-    },
-  ];
-
-  const addressGroups = [
-    {
-      title: "Core Protocol",
-      rows: [
-        {
-          key: "program",
-          label: "Mining Program",
-          addr: stats?.programId ?? "",
-          kind: "account" as const,
-        },
-        {
-          key: "ledger",
-          label: "Ledger",
-          addr: stats?.ledgerId ?? "",
-          kind: "account" as const,
-        },
-        {
-          key: "runtime",
-          label: "Protocol State",
-          addr: stats?.runtimeAddress ?? "",
-          kind: "account" as const,
-        },
-      ],
-    },
-    {
-      title: "Tokens & Liquidity",
-      rows: [
-        {
-          key: "mint",
-          label: "WENSAT Token",
-          addr: stats?.mintAddress ?? "",
-          kind: "token" as const,
-        },
-        {
-          key: "btcMint",
-          label: "BTC Token",
-          addr: stats?.btcMintAddress ?? "",
-          kind: "token" as const,
-        },
-        {
-          key: "pool",
-          label: "LP Pool",
-          addr: stats?.poolAddress ?? "",
-          kind: "account" as const,
-        },
-      ],
-    },
-    {
-      title: "Vaults & Staking",
-      rows: [
-        {
-          key: "treasury",
-          label: "Treasury",
-          addr: stats?.treasuryAddress ?? "",
-          kind: "account" as const,
-        },
-        {
-          key: "staking",
-          label: "Staking Pool",
-          addr: stats?.stakingAddress ?? "",
-          kind: "account" as const,
-        },
-      ],
-    },
-  ];
+  const copyAddress = (addr: string) => {
+    if (!addr) return;
+    void navigator.clipboard?.writeText(addr);
+    setCopiedAddr(addr);
+    window.setTimeout(
+      () => setCopiedAddr((cur) => (cur === addr ? "" : cur)),
+      1800,
+    );
+  };
 
   const exportRoundsCsv = () => {
-    if (!rounds.length || typeof document === "undefined") return;
-    const header = "round,winning_range,move_bps,pool_sol,miners,wensat_issued";
-    const rows = rounds.map((r) =>
-      [
-        r.roundSlot,
-        r.code,
-        r.moveBps,
-        r.poolSol.toFixed(6),
-        r.minerCount,
-        r.minerSat.toFixed(6),
-      ].join(","),
-    );
-    const blob = new Blob([[header, ...rows].join("\n")], {
-      type: "text/csv;charset=utf-8",
-    });
+    const csv = buildRoundsCsv(filteredRounds);
+    const today = new Date().toISOString().slice(0, 10);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `fased-satcoin-rounds-${windowChoice}.csv`;
-    document.body.appendChild(a);
+    a.download = `fased-satcoin-rounds-${windowChoice}-${today}.csv`;
     a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    URL.revokeObjectURL(url);
   };
 
-  // Observed allocation curve for inspected miner (derived from crowd / hit profile)
-  const inspectedCurveWeights = useMemo(() => {
-    if (!inspectedMiner) return [2000, 2000, 2000, 2000, 2000];
-    return rangeCompare.hitWeightsBps;
-  }, [inspectedMiner, rangeCompare.hitWeightsBps]);
+  const jumpToRound = (slot: number) => {
+    setSelectedRoundSlot(slot);
+    setSubTab("rounds");
+    setInspectedWallet(null);
+  };
 
-  const btcFormatted =
-    round?.markPriceUsd && round.markPriceUsd > 0
-      ? `$${Math.round(round.markPriceUsd).toLocaleString("en-US")}`
+  const openShareCard = (miner: LeaderboardMiner, rank: number | null) => {
+    const hitPctVal =
+      typeof miner.hitRateBps === "number"
+        ? (miner.hitRateBps / 100).toFixed(1)
+        : miner.rounds > 0
+          ? ((miner.wins / miner.rounds) * 100).toFixed(1)
+          : "0.0";
+    setSharePayload({
+      title: "Fased · Satcoin",
+      walletShort: miner.shortAddress || shortAddr(miner.address),
+      rank,
+      rounds: miner.rounds,
+      hitPct: `${hitPctVal}%`,
+      netSolLabel: formatSignedSol(miner.netSol),
+      satLabel: formatSatFloat(miner.earnedSat, { compact: true }),
+      btcLabel: `${formatBtcFloat(miner.earnedBtc)} BTC`,
+      bestStreak: miner.bestStreak ?? 0,
+      clusterLabel: "Solana",
+    });
+  };
+
+  const renderContractRow = (c: ContractItem) => {
+    const isCopied = Boolean(c.address) && copiedAddr === c.address;
+    const solscanHref = c.address
+      ? `https://solscan.io/${c.kind === "token" ? "token" : "account"}/${encodeURIComponent(c.address)}${solscanCluster}`
+      : "";
+    return (
+      <div key={c.label} className="wrx-addr-row">
+        <span className="wrx-addr-label">{c.label}</span>
+        {c.revoked ? (
+          <span className="wrx-addr-revoked">Revoked (immutable)</span>
+        ) : c.address ? (
+          <div className="wrx-addr-actions">
+            <code className="wrx-addr-code mono" title={c.address}>
+              {shortAddr(c.address)}
+            </code>
+            <button
+              type="button"
+              className={`wrx-icon-btn-sm${isCopied ? " is-copied" : ""}`}
+              aria-label={isCopied ? "Copied" : `Copy ${c.label}`}
+              title={isCopied ? "Copied" : `Copy ${c.label}`}
+              onClick={() => copyAddress(c.address)}
+            >
+              {isCopied ? (
+                <Check size={12} aria-hidden="true" />
+              ) : (
+                <Copy size={12} aria-hidden="true" />
+              )}
+            </button>
+            <a
+              className="wrx-icon-btn-sm"
+              href={solscanHref}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`View ${c.label} on Solscan`}
+              title="Solscan"
+            >
+              <ExternalLink size={12} aria-hidden="true" />
+            </a>
+          </div>
+        ) : (
+          <span className="wrx-lb-muted">—</span>
+        )}
+      </div>
+    );
+  };
+
+  const hoveredBar =
+    hoveredSeriesIdx !== null
+      ? (volChart.bars[hoveredSeriesIdx] ?? null)
       : null;
 
   return (
-    <div
-      className="mine-assets-terminal"
-      aria-label="Protocol Assets and Leaderboard"
-    >
-      {/* 1. Slim Pinned Asset Topbar (1:1 WEN) */}
-      <div className="mine-sub-topbar">
+    <div className="mine-assets-terminal wrx-assets-terminal">
+      {/* 1. Compact Asset Topbar (1:1 WEN) */}
+      <header className="mine-sub-topbar wrx-assets-topbar">
         <div className="mine-sub-topbar-left">
           <button
             type="button"
-            className="mine-asset-picker-btn"
+            className="mine-asset-picker-btn wrx-assets-picker-btn"
+            onClick={() => setAssetModalOpen(true)}
             aria-label="Select asset"
-            aria-haspopup="dialog"
-            onClick={() => setShowAssetModal(true)}
           >
             <img
               src="/wen/sat-icon-small.svg"
               alt=""
-              width={20}
-              height={20}
+              width={22}
+              height={22}
               aria-hidden="true"
             />
-            <span>Satcoin</span>
+            <strong>Satcoin</strong>
             <span className="mine-rail-caret" aria-hidden="true">
               ▾
             </span>
           </button>
-          <span
-            className={`mine-phase-ico ${phaseTone}`}
-            aria-label={phaseLabel}
-            title={isBootstrap ? phaseLabel : `${phaseLabel} · LP Live`}
-          >
-            <PhaseShieldIcon isBootstrap={isBootstrap} />
-          </span>
-          {btcFormatted && (
-            <div className="mine-sub-topbar-stats" aria-label="Live oracle">
-              <span title="Oracle BTC / USD">
-                <b>{btcFormatted}</b>
-              </span>
-            </div>
-          )}
+          <AssetPhaseIcon tone={phaseTone} title={phaseTitle} />
+          <div className="mine-sub-topbar-stats wrx-assets-topbar-stats">
+            <b className="mono">
+              {btcSpotUsd !== null
+                ? `$${Math.round(btcSpotUsd).toLocaleString("en-US")}`
+                : "—"}
+            </b>
+          </div>
         </div>
 
-        <div className="mine-sub-topbar-right">
+        <div className="mine-sub-topbar-right wrx-assets-topbar-right">
           <div
-            className="wt-seg"
+            className="wrx-proto-toggle"
             role="group"
-            aria-label="Leaderboard timeframe"
+            aria-label="Timeframe window"
           >
             {(["24h", "7d", "30d", "all"] as const).map((w) => (
               <button
@@ -551,642 +1086,809 @@ export function MineAssetsPage({
               </button>
             ))}
           </div>
-          {onNavigateMine && (
-            <button
-              type="button"
-              className="wt-btn-rose-sm"
-              onClick={onNavigateMine}
-            >
-              Mine →
-            </button>
-          )}
+          <button
+            type="button"
+            className="wrx-primary wrx-asset-mine-cta"
+            onClick={onNavigateMine}
+          >
+            Mine →
+          </button>
         </div>
-      </div>
+      </header>
 
-      {/* 2. 3-Column Independently Scrollable Terminal Deck */}
-      <div className="mine-assets-deck mine-assets-deck-3col">
-        {/* LEFT COLUMN: Supply, Staking, LP, Contracts */}
+      {/* 2. 3-Column Independently Scrollable Terminal Deck (1:1 WEN) */}
+      <div className="mine-assets-deck mine-assets-deck-3col wrx-assets-deck">
+        {/* LEFT COLUMN: Supply | Staking | LP | Contracts + Trust Strip */}
         <aside
-          className="mine-assets-left"
-          aria-label="Asset economics and contracts"
+          className="mine-assets-left wrx-assets-left"
+          aria-label="Asset metrics"
         >
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>Supply</h2>
-              <span className="mine-muted-note">{mintedPct.toFixed(2)}%</span>
+          {/* Supply Card */}
+          <article className="wrx-card wrx-asset-left-card">
+            <div className="wrx-card-head">
+              <h3>Supply</h3>
+              <span className="wrx-lb-muted mono">{mintedPct.toFixed(2)}%</span>
             </div>
-            <div className="mine-asset-block">
-              <div className="mine-asset-block-head">
+            <div className="wrx-asset-block">
+              <div className="wrx-asset-row">
                 <span>Minted</span>
-                <b>{formatCompactNum(mintedSat, 1)} / 30M WENSAT</b>
+                <b
+                  className="mono"
+                  title={exactFloatTip(mintedSat, 9, "WENSAT")}
+                >
+                  {formatSatFloat(mintedSat, { compact: true })} /{" "}
+                  {formatSatFloat(maxSupplySat, { compact: true })} WENSAT
+                </b>
               </div>
-              <div className="mine-asset-meter-track">
+              <div
+                className="wrx-asset-meter-track"
+                role="progressbar"
+                aria-label="Supply minted percentage"
+                aria-valuenow={Number(mintedPct.toFixed(2))}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
                 <i
+                  className="is-minted"
                   style={{
-                    width: `${Math.max(mintedPct > 0 ? 1.5 : 0, mintedPct)}%`,
-                    background: "var(--wt-ok-fill)",
+                    width: `${Math.max(mintedSat > 0 ? 1.5 : 0, mintedPct)}%`,
                   }}
                 />
-                <i
-                  className="is-overlay"
-                  style={{
-                    width: `${Math.min(mintedPct, (mintedPct * stakedPct) / 100)}%`,
-                    background: "var(--wt-cyan)",
-                  }}
-                />
-              </div>
-              <dl className="mine-asset-dl">
-                <div>
-                  <dt>Remaining</dt>
-                  <dd>{formatCompactNum(remainingSat, 1)} WENSAT</dd>
-                </div>
-              </dl>
-              <div className="mine-asset-split-row">
-                <div className="mine-asset-block-head">
-                  <span>Fee Flow</span>
-                  <b>{isBootstrap ? "90 / 10" : "72 / 13 / 10 / 5"}</b>
-                </div>
-                {isBootstrap ? (
-                  <div
-                    className="mine-fee-flow-bar"
-                    role="img"
-                    aria-label="90% LP SOL, 10% Operations"
-                  >
-                    <i
-                      style={{ width: "90%", background: "var(--wt-coral)" }}
-                    />
-                    <i
-                      style={{ width: "10%", background: "var(--wt-muted)" }}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className="mine-fee-flow-bar"
-                    role="img"
-                    aria-label="72% Miners BTC, 13% Stakers BTC, 10% Operations, 5% LP"
-                  >
-                    <i
-                      style={{ width: "72%", background: "var(--wt-ok-fill)" }}
-                    />
-                    <i style={{ width: "13%", background: "var(--wt-cyan)" }} />
-                    <i
-                      style={{ width: "10%", background: "var(--wt-muted)" }}
-                    />
-                    <i style={{ width: "5%", background: "var(--wt-coral)" }} />
-                  </div>
+                {stakedPctOfSupply > 0 && mintedPct > 0 && (
+                  <i
+                    className="is-staked"
+                    style={{
+                      width: `${Math.min(mintedPct, (mintedPct * stakedPctOfSupply) / 100)}%`,
+                    }}
+                  />
                 )}
+              </div>
+              <div className="wrx-asset-row">
+                <span>Remaining</span>
+                <b
+                  className="mono"
+                  title={exactFloatTip(remainingSat, 9, "WENSAT")}
+                >
+                  {formatSatFloat(remainingSat, { compact: true })} WENSAT
+                </b>
+              </div>
+              <div className="wrx-asset-split-row">
+                <div className="wrx-asset-row">
+                  <span>Reward pool split</span>
+                  <b className="mono">
+                    {isPreGraduation ? "90 / 10" : "72 / 13 / 10 / 5"}
+                  </b>
+                </div>
+                <div
+                  className="wrx-fee-flow-bar"
+                  title={
+                    isPreGraduation
+                      ? "Bootstrap / Draining: 90% LP · 10% Operating"
+                      : "Graduated: 72% Miner BTC · 13% Staking · 10% Operating · 5% LP"
+                  }
+                >
+                  {isPreGraduation ? (
+                    <>
+                      <i
+                        style={{
+                          width: "90%",
+                          background: "var(--wt-range-a)",
+                        }}
+                      />
+                      <i
+                        style={{
+                          width: "10%",
+                          background: "var(--wt-range-c)",
+                        }}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <i
+                        style={{
+                          width: "72%",
+                          background: "var(--wt-range-d)",
+                        }}
+                      />
+                      <i
+                        style={{
+                          width: "13%",
+                          background: "var(--wt-range-e)",
+                        }}
+                      />
+                      <i
+                        style={{
+                          width: "10%",
+                          background: "var(--wt-range-c)",
+                        }}
+                      />
+                      <i
+                        style={{
+                          width: "5%",
+                          background: "var(--wt-range-a)",
+                        }}
+                      />
+                    </>
+                  )}
+                </div>
               </div>
             </div>
           </article>
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>Staking</h2>
-              {onNavigateStake && (
-                <button
-                  type="button"
-                  className="mine-link-btn"
-                  onClick={onNavigateStake}
-                >
-                  Stake →
-                </button>
-              )}
+          {/* Staking Card */}
+          <article className="wrx-card wrx-asset-left-card">
+            <div className="wrx-card-head">
+              <h3>Staking</h3>
+              <button
+                type="button"
+                className="wrx-mini-link"
+                onClick={onNavigateStake}
+              >
+                Stake →
+              </button>
             </div>
-            <div className="mine-asset-block">
-              <dl className="mine-asset-dl">
+            <div className="wrx-asset-block">
+              <dl className="wrx-asset-dl">
                 <div>
                   <dt>BTC APY</dt>
-                  <dd className={liveApyPct !== null ? "mine-pnl-pos" : ""}>
-                    {liveApyPct !== null ? `${liveApyPct.toFixed(1)}%` : "—"}
+                  <dd
+                    className={`mono${liveApyPct !== null ? " wrx-lb-pos" : ""}`}
+                  >
+                    {formatApyPct(liveApyPct)}
                   </dd>
                 </div>
                 <div>
                   <dt>Staked</dt>
-                  <dd>
-                    {formatCompactNum(stats?.totalStakedSat ?? 0, 1)} WENSAT (
-                    {stakedPct.toFixed(1)}%)
+                  <dd
+                    className="mono"
+                    title={exactFloatTip(totalStakedSat, 9, "WENSAT")}
+                  >
+                    {formatSatFloat(totalStakedSat, { compact: true })} WENSAT (
+                    {stakedPctOfSupply.toFixed(1)}%)
                   </dd>
                 </div>
                 <div>
                   <dt>Paid</dt>
-                  <dd className="mine-pnl-pos">
-                    {formatBtcCompact(paidBtc)} BTC
+                  <dd
+                    className={`mono${paidBtc > 0 ? " wrx-lb-pos" : ""}`}
+                    title={exactFloatTip(paidBtc, 8, "BTC")}
+                  >
+                    {formatBtcFloat(paidBtc)} BTC
                   </dd>
                 </div>
                 <div>
-                  <dt>24h Stream</dt>
-                  <dd>{formatBtcCompact(streamRemBtc)} BTC</dd>
+                  <dt>24h stream</dt>
+                  <dd
+                    className="mono"
+                    title={exactFloatTip(stream24hBtc, 8, "BTC")}
+                  >
+                    {formatBtcFloat(stream24hBtc)} BTC
+                  </dd>
                 </div>
                 <div>
                   <dt>Queued</dt>
-                  <dd>{(stats?.treasuryBtcSolPending ?? 0).toFixed(3)} SOL</dd>
+                  <dd
+                    className="mono"
+                    title={exactFloatTip(queuedStakingSol, 9, "SOL")}
+                  >
+                    {formatSolFloat(queuedStakingSol, { compact: true })} SOL
+                  </dd>
                 </div>
               </dl>
             </div>
           </article>
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>LP</h2>
-              {stats?.poolAddress && (
-                <a
-                  className="icon-btn"
-                  href={`https://solscan.io/account/${encodeURIComponent(stats.poolAddress)}${solscanCluster}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  aria-label="Open LP on Solscan"
-                  title="Solscan"
-                >
-                  <ExternalLink size={12} aria-hidden="true" />
-                </a>
-              )}
+          {/* LP Card */}
+          <article className="wrx-card wrx-asset-left-card">
+            <div className="wrx-card-head">
+              <h3>LP</h3>
+              <div className="wrx-card-head-tools">
+                {isPreGraduation && (
+                  <span className="wrx-lb-muted">
+                    {isDraining ? "Draining" : "Bootstrap"}
+                  </span>
+                )}
+                {stats?.poolAddress && (
+                  <a
+                    className="wrx-icon-btn-sm"
+                    href={`https://solscan.io/account/${encodeURIComponent(stats.poolAddress)}${solscanCluster}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label="View LP on Solscan"
+                    title="View LP on Solscan"
+                  >
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </a>
+                )}
+              </div>
             </div>
-            <div className="mine-asset-block">
-              <dl className="mine-asset-dl mine-asset-dl-2col">
+            <div className="wrx-asset-block">
+              <dl className="wrx-asset-dl wrx-asset-dl-2col">
                 <div>
                   <dt>Price</dt>
-                  <dd>
-                    {lpPriceSol > 0 ? `${lpPriceSol.toFixed(5)} SOL` : "—"}
+                  <dd className="mono">
+                    {formatUsdValue(stats?.lpMarket?.priceUsd, 4)}
                   </dd>
                 </div>
                 <div>
-                  <dt>Pool TVL</dt>
-                  <dd>{(stats?.lpSol ?? 0).toFixed(2)} SOL</dd>
+                  <dt>TVL</dt>
+                  <dd className="mono">
+                    {formatUsdValue(stats?.lpMarket?.tvlUsd, 0)}
+                  </dd>
                 </div>
                 <div>
-                  <dt>LP WENSAT</dt>
-                  <dd>{formatCompactNum(stats?.lpSat ?? 0, 1)}</dd>
+                  <dt>24h Vol</dt>
+                  <dd className="mono">
+                    {formatUsdValue(stats?.lpMarket?.volume24hUsd, 0)}
+                  </dd>
                 </div>
                 <div>
-                  <dt>LP Deepened</dt>
-                  <dd>{(stats?.lpBurnedSol ?? 0).toFixed(2)} SOL</dd>
+                  <dt>Deepened</dt>
+                  <dd
+                    className="mono"
+                    title={exactFloatTip(lpBurnedLp, 9, "LP")}
+                  >
+                    {formatSolFloat(lpBurnedLp, { compact: true })} LP
+                  </dd>
                 </div>
               </dl>
             </div>
           </article>
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>Contracts</h2>
+          {/* Contracts Card + Trust Strip */}
+          <article className="wrx-card wrx-asset-left-card">
+            <div className="wrx-card-head">
+              <h3>Contracts</h3>
               <button
                 type="button"
-                className="mine-link-btn"
-                onClick={() => setShowAllContracts(true)}
+                className="wrx-mini-link"
+                onClick={() => setContractsModalOpen(true)}
               >
-                All →
+                All {totalContractsCount} →
               </button>
             </div>
-            <div className="mine-addr-list">
-              {coreContracts.map((row) => (
-                <div key={row.key} className="mine-addr-row">
-                  <span className="mine-addr-label">{row.label}</span>
-                  {row.addr ? (
-                    <div className="mine-lp-row">
-                      <code title={row.addr}>{shortAddr(row.addr)}</code>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        aria-label={`Copy ${row.label}`}
-                        onClick={() => copyAddr(row.key, row.addr)}
-                      >
-                        {copiedKey === row.key ? (
-                          <Check size={12} aria-hidden="true" />
-                        ) : (
-                          <Copy size={12} aria-hidden="true" />
-                        )}
-                      </button>
-                      <a
-                        className="icon-btn"
-                        href={`https://solscan.io/${row.kind}/${encodeURIComponent(row.addr)}${solscanCluster}`}
-                        target="_blank"
-                        rel="noreferrer"
-                        aria-label={`Open ${row.label} on Solscan`}
-                      >
-                        <ExternalLink size={12} aria-hidden="true" />
-                      </a>
-                    </div>
-                  ) : (
-                    <span className="mine-muted-note">—</span>
-                  )}
-                </div>
-              ))}
+            <div className="wrx-addr-list">
+              {quickContracts.map(renderContractRow)}
+            </div>
+            <div className="wrx-trust-strip" aria-label="Verification links">
+              {stats?.programId && (
+                <a
+                  href={`https://solscan.io/account/${encodeURIComponent(stats.programId)}${solscanCluster}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Verified Build ↗
+                </a>
+              )}
+              {stats?.poolAddress && (
+                <a
+                  href={`https://solscan.io/account/${encodeURIComponent(stats.poolAddress)}${solscanCluster}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  LP ↗
+                </a>
+              )}
+              <a
+                href="https://docs.wen.network/security"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Timelock ↗
+              </a>
             </div>
           </article>
         </aside>
 
-        {/* MIDDLE COLUMN: Sticky Tab Header + Analytics | Miners | Rounds */}
-        <div className="mine-assets-mid">
-          <div className="mine-assets-mid-head">
-            <div className="wt-seg" role="tablist" aria-label="Assets views">
+        {/* CENTER COLUMN: Sticky Sub-Tabs + Analytics / Miners / Rounds / Addresses */}
+        <section
+          className="mine-assets-mid wrx-assets-mid"
+          aria-label="Asset analytics"
+        >
+          <div className="mine-assets-mid-head wrx-assets-mid-head">
+            <div
+              className="wrx-proto-toggle wrx-assets-tabs"
+              role="tablist"
+              aria-label="Asset views"
+            >
               <button
                 type="button"
                 role="tab"
-                aria-selected={tab === "overview"}
-                aria-pressed={tab === "overview"}
-                onClick={() => setTab("overview")}
+                aria-selected={subTab === "overview"}
+                aria-pressed={subTab === "overview"}
+                onClick={() => setSubTab("overview")}
               >
                 Analytics
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={tab === "miners"}
-                aria-pressed={tab === "miners"}
-                onClick={() => setTab("miners")}
+                aria-selected={subTab === "miners"}
+                aria-pressed={subTab === "miners"}
+                onClick={() => setSubTab("miners")}
               >
-                Miners ({allMiners.length})
+                Miners
               </button>
               <button
                 type="button"
                 role="tab"
-                aria-selected={tab === "rounds"}
-                aria-pressed={tab === "rounds"}
-                onClick={() => setTab("rounds")}
+                aria-selected={subTab === "rounds"}
+                aria-pressed={subTab === "rounds"}
+                onClick={() => setSubTab("rounds")}
               >
-                Rounds ({rounds.length})
+                Rounds
               </button>
+              {subTab === "addresses" && (
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={true}
+                  aria-pressed={true}
+                  onClick={() => setSubTab("addresses")}
+                >
+                  Addresses
+                </button>
+              )}
             </div>
 
-            {tab === "miners" && (
-              <div className="mine-row-actions">
-                <div className="wt-seg" role="group" aria-label="Miner filter">
+            {subTab === "miners" && (
+              <div className="wrx-assets-mid-tools">
+                <div
+                  className="wrx-proto-toggle"
+                  role="group"
+                  aria-label="Miner ranking mode"
+                >
                   {(
                     [
                       ["winners", "Winners"],
                       ["active", "Active"],
-                      ["missed", "Missed"],
+                      ["missed", "Top missed"],
                     ] as const
-                  ).map(([k, lbl]) => (
+                  ).map(([id, label]) => (
                     <button
-                      key={k}
+                      key={id}
                       type="button"
-                      aria-pressed={minerFilter === k}
-                      onClick={() => setMinerFilter(k)}
+                      aria-pressed={minerMode === id}
+                      onClick={() => setMinerMode(id)}
                     >
-                      {lbl}
+                      {label}
                     </button>
                   ))}
                 </div>
                 <input
                   type="search"
-                  className="mine-assets-filter-input"
-                  aria-label="Filter wallets"
-                  placeholder="Wallet…"
-                  value={walletQuery}
-                  onChange={(e) => setWalletQuery(e.target.value)}
+                  name="wallet-filter"
+                  className="wrx-lb-search"
+                  placeholder="Filter wallet…"
+                  aria-label="Filter wallet address"
+                  value={walletFilter}
+                  onChange={(e) => setWalletFilter(e.target.value)}
                 />
               </div>
             )}
 
-            {tab === "rounds" && rounds.length > 0 && (
-              <button
-                type="button"
-                className="mine-link-btn"
-                onClick={exportRoundsCsv}
-                title="Export settled rounds as CSV"
-              >
-                CSV ↓
-              </button>
+            {subTab === "rounds" && (
+              <div className="wrx-assets-mid-tools">
+                <button
+                  type="button"
+                  className="wrx-mini-link"
+                  disabled={filteredRounds.length === 0}
+                  onClick={exportRoundsCsv}
+                >
+                  CSV ↓
+                </button>
+              </div>
             )}
           </div>
 
-          {tab === "overview" && (
-            <div className="mine-assets-overview">
-              <div className="mine-kpi-strip">
-                <div className="wt-kpi-box">
-                  <span>Mined ({windowChoice})</span>
-                  <strong>
-                    {(leaderboard?.volumeSol ?? 0).toFixed(2)} SOL
-                  </strong>
+          {/* ANALYTICS TAB */}
+          {subTab === "overview" && (
+            <div className="wrx-assets-overview">
+              {/* 4 KPI Cards (exact WEN labels, colors & luminance) */}
+              <div className="wrx-assets-kpis-4">
+                <div className="wrx-assets-kpi">
+                  <span>Volume</span>
+                  <b
+                    className="mono"
+                    title={exactFloatTip(windowVolumeSol, 9, "SOL")}
+                  >
+                    {formatSolFloat(windowVolumeSol, { compact: true })} SOL
+                  </b>
                 </div>
-                <div className="wt-kpi-box">
-                  <span>Crowd Win Rate</span>
-                  <strong className="mine-pnl-pos">
-                    {avgCrowdWinPct.toFixed(1)}%
-                  </strong>
+                <div className="wrx-assets-kpi">
+                  <span>Win rate</span>
+                  <b className="mono wrx-lb-pos">
+                    {crowdWinRatePct.toFixed(1)}%
+                  </b>
                 </div>
-                <div className="wt-kpi-box">
-                  <span>Awarded</span>
-                  <strong>
-                    {formatCompactNum(leaderboard?.satAwarded ?? 0, 1)} WENSAT
-                  </strong>
+                <div className="wrx-assets-kpi">
+                  <span>Reward pool</span>
+                  <b
+                    className="mono wrx-kpi-reward"
+                    title={exactFloatTip(rewardPoolSol, 9, "SOL")}
+                  >
+                    {formatSolFloat(rewardPoolSol, { compact: true })} SOL
+                  </b>
                 </div>
-                <div className="wt-kpi-box">
-                  <span>Earned</span>
-                  <strong className="mine-cyan-text">
-                    {formatBtcCompact(paidBtc)} BTC
-                  </strong>
+                <div className="wrx-assets-kpi">
+                  <span>Distributed</span>
+                  <b
+                    className="mono wrx-kpi-btc"
+                    title={exactFloatTip(distributedBtc, 8, "BTC")}
+                  >
+                    {formatBtcFloat(distributedBtc)} BTC
+                  </b>
                 </div>
               </div>
 
-              <article className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
-                  <h2>Range Hits vs. Crowd Split</h2>
-                  {onUseCurve ? (
+              {/* Actual hits vs. crowd stake */}
+              <article className="wrx-card wrx-assets-chart-card">
+                <div className="wrx-card-head">
+                  <h3>Actual hits vs. crowd stake</h3>
+                  {rangeCompare.hitSum > 0 ? (
                     <button
                       type="button"
-                      className="mine-link-btn"
+                      className="wrx-mini-link"
                       onClick={() => onUseCurve(rangeCompare.hitWeightsBps)}
-                      title="Load historical A–E hit distribution into Mine composer"
                     >
                       Mine hit curve →
                     </button>
                   ) : (
-                    <span className="mine-muted-note">
-                      ±{((round?.innerBps ?? 5) / 100).toFixed(2)}% / ±
-                      {((round?.outerBps ?? 20) / 100).toFixed(2)}%
+                    <span
+                      className="wrx-lb-muted mono"
+                      title="Live dynamic A–E range bounds"
+                    >
+                      {dynamicBoundsLabel}
                     </span>
                   )}
                 </div>
-                <div className="mine-chart-legend">
-                  <span>
-                    <i style={{ background: "var(--wt-ok-fill)" }} />
-                    Actual Hits
-                  </span>
-                  <span>
-                    <i
-                      style={{
-                        background: "var(--wt-ok-fill)",
-                        opacity: 0.36,
-                      }}
-                    />
-                    Crowd Split
-                  </span>
-                  <span className="mine-chart-legend-right">
-                    Edge = Hits − Crowd
-                  </span>
-                </div>
-                <div className="mine-range-compare-bars">
-                  {RANGE_LABELS.map((letter, i) => {
-                    const edge = Math.round(
-                      rangeCompare.hitPcts[i] - rangeCompare.crowdPcts[i],
-                    );
-                    const edgeClass =
-                      edge >= 2
-                        ? "mine-pnl-pos"
-                        : edge <= -2
-                          ? "mine-pnl-neg"
-                          : "mine-muted-note";
-                    return (
-                      <div
-                        key={letter}
-                        className="mine-rc-col"
-                        title={`${letter}: Actual ${rangeCompare.hitPcts[i].toFixed(1)}% · Crowd ${rangeCompare.crowdPcts[i].toFixed(1)}% · Edge ${edge >= 0 ? "+" : ""}${edge}%`}
-                      >
-                        <div className="mine-rc-pair">
-                          <div className="mine-rc-track">
-                            <i
-                              style={{
-                                height: `${Math.max(4, (rangeCompare.hitPcts[i] / rangeCompare.maxPct) * 100)}%`,
-                                background: RANGE_SPECTRUM_COLORS[i],
-                              }}
-                            />
+
+                {rangeCompare.hitSum <= 0 && rangeCompare.stakeSum <= 0 ? (
+                  <p className="wrx-muted-line">
+                    No settled rounds in this timeframe yet.
+                  </p>
+                ) : (
+                  <>
+                    <div className="wrx-rc-legend">
+                      <span className="wrx-rc-leg-item">
+                        <i
+                          style={{ background: "var(--wt-range-d)" }}
+                          aria-hidden="true"
+                        />
+                        Actual hits
+                      </span>
+                      <span className="wrx-rc-leg-item">
+                        <i
+                          style={{
+                            background:
+                              "color-mix(in srgb, var(--wt-range-d) 42%, transparent)",
+                          }}
+                          aria-hidden="true"
+                        />
+                        Crowd SOL
+                      </span>
+                      {rangeCompare.stakeSum > 0 && (
+                        <span className="wrx-rc-leg-edge">
+                          Edge = Hits − Crowd
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="wrx-rc-grid">
+                      {RANGE_LABELS.map((code, idx) => {
+                        const hitPct = rangeCompare.hitPcts[idx];
+                        const crowdPct = rangeCompare.crowdPcts[idx];
+                        const edge = rangeCompare.edges[idx];
+                        const hitH =
+                          hitPct > 0
+                            ? Math.max(4, (hitPct / rangeCompare.maxPct) * 100)
+                            : 0;
+                        const crowdH =
+                          crowdPct > 0
+                            ? Math.max(
+                                4,
+                                (crowdPct / rangeCompare.maxPct) * 100,
+                              )
+                            : 0;
+                        const barColor =
+                          RANGE_SPECTRUM_COLORS[idx] ?? "#6F7889";
+                        return (
+                          <div key={code} className="wrx-rc-col">
+                            <div className="wrx-rc-pair">
+                              <div className="wrx-rc-track">
+                                {hitH > 0 && (
+                                  <i
+                                    style={{
+                                      height: `${hitH.toFixed(1)}%`,
+                                      background: barColor,
+                                    }}
+                                    title={`${code} actual hits: ${hitPct.toFixed(1)}%`}
+                                  />
+                                )}
+                              </div>
+                              <div className="wrx-rc-track">
+                                {crowdH > 0 && (
+                                  <i
+                                    style={{
+                                      height: `${crowdH.toFixed(1)}%`,
+                                      background: `color-mix(in srgb, ${barColor} 42%, transparent)`,
+                                    }}
+                                    title={`${code} crowd SOL: ${crowdPct.toFixed(1)}%`}
+                                  />
+                                )}
+                              </div>
+                            </div>
+                            <b
+                              className="wrx-rc-letter"
+                              style={{ color: RANGE_TEXT_COLORS[idx] }}
+                            >
+                              {code}
+                            </b>
+                            <span className="wrx-rc-sub mono">
+                              {Math.round(hitPct)}% / {Math.round(crowdPct)}%
+                            </span>
+                            {rangeCompare.stakeSum > 0 && (
+                              <span
+                                className={`wrx-rc-edge mono${edge > 0 ? " is-pos" : edge < 0 ? " is-neg" : ""}`}
+                              >
+                                {edge > 0
+                                  ? `+${edge}%`
+                                  : edge < 0
+                                    ? `−${Math.abs(edge)}%`
+                                    : "0%"}
+                              </span>
+                            )}
                           </div>
-                          <div className="mine-rc-track">
-                            <i
-                              style={{
-                                height: `${Math.max(4, (rangeCompare.crowdPcts[i] / rangeCompare.maxPct) * 100)}%`,
-                                background: RANGE_SPECTRUM_COLORS[i],
-                                opacity: 0.36,
-                              }}
-                            />
-                          </div>
-                        </div>
-                        <b style={{ color: RANGE_TEXT[i] }}>{letter}</b>
-                        <small className="mine-muted-note">
-                          {Math.round(rangeCompare.hitPcts[i])}% /{" "}
-                          {Math.round(rangeCompare.crowdPcts[i])}%
-                        </small>
-                        <em className={`mine-rc-edge ${edgeClass}`}>
-                          {edge > 0 ? `+${edge}%` : `${edge}%`}
-                        </em>
-                      </div>
-                    );
-                  })}
-                </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </article>
 
-              <article className="wt-wpanel mine-vol-chart-panel">
-                <div className="mine-section-head">
-                  <div className="mine-perf-head-l">
-                    <h2>Volume &amp; Hit Rate</h2>
-                    {hoveredVolRound && (
-                      <span className="mine-perf-hover-readout">
-                        #{hoveredVolRound.roundSlot} ·{" "}
-                        {hoveredVolRound.poolSol.toFixed(2)} SOL ·{" "}
-                        {hoveredVolRound.code} · Hit{" "}
-                        {(
-                          (hoveredVolRound.crowdShares?.[
-                            hoveredVolRound.winningRange ?? 2
-                          ] ?? 0.2) * 100
-                        ).toFixed(0)}
-                        %
+              {/* Volume & Hit Rate (36-bucket windowed SVG + interactive hover crosshair) */}
+              <article className="wrx-card wrx-assets-chart-card">
+                <div className="wrx-card-head">
+                  <h3>Volume &amp; Hit Rate</h3>
+                  <span className="wrx-lb-muted mono">
+                    {hoveredBar
+                      ? `#${hoveredBar.pt.startSlot}${hoveredBar.pt.endSlot > hoveredBar.pt.startSlot ? `–#${hoveredBar.pt.endSlot}` : ""} · ${formatSolFloat(hoveredBar.solR)} SOL/r · Hit ${hoveredBar.winPct.toFixed(0)}%`
+                      : `avg ${formatSolFloat(volChart.avgVol)} SOL/r`}
+                  </span>
+                </div>
+
+                {volChart.bars.length === 0 ? (
+                  <p className="wrx-muted-line">
+                    No volume history in this timeframe yet.
+                  </p>
+                ) : (
+                  <>
+                    <div className="wrx-rc-legend">
+                      <span className="wrx-rc-leg-item">
+                        <i
+                          style={{ background: "var(--wt-range-e)" }}
+                          aria-hidden="true"
+                        />
+                        SOL / round
                       </span>
-                    )}
-                  </div>
-                  <span className="mine-muted-note">
-                    avg {avgPoolSol > 0 ? avgPoolSol.toFixed(2) : "0"} SOL/r
-                  </span>
-                </div>
-                <div className="mine-chart-legend">
-                  <span>
-                    <i
-                      style={{ background: "var(--wt-cyan)", opacity: 0.72 }}
-                    />
-                    SOL / round
-                  </span>
-                  <span>
-                    <i style={{ background: "var(--wt-ok-fill)" }} />
-                    Crowd Win Rate
-                  </span>
-                  <span>
-                    <i style={{ background: "var(--wt-warn)", opacity: 0.7 }} />
-                    5 SOL gate
-                  </span>
-                </div>
-                <svg
-                  className="mine-vol-svg mine-interactive-svg"
-                  viewBox={`0 0 ${chartW} ${chartH}`}
-                  role="img"
-                  aria-label="Volume and hit rate over settled rounds"
-                  onMouseMove={(e) => {
-                    if (!chartRounds.length) return;
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    if (!rect.width) return;
-                    const svgX =
-                      ((e.clientX - rect.left) / rect.width) * chartW;
-                    const idx = Math.max(
-                      0,
-                      Math.min(
-                        chartRounds.length - 1,
-                        Math.floor((svgX - padL) / barSlot),
-                      ),
-                    );
-                    setHoveredVolIdx(idx);
-                  }}
-                  onMouseLeave={() => setHoveredVolIdx(null)}
-                >
-                  <line
-                    x1={padL}
-                    y1={gateY}
-                    x2={chartW - padR}
-                    y2={gateY}
-                    stroke="var(--wt-warn)"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                    opacity="0.65"
-                  />
-                  {hoveredVolX !== null && (
-                    <line
-                      x1={hoveredVolX}
-                      y1={padT}
-                      x2={hoveredVolX}
-                      y2={padT + plotH}
-                      stroke="var(--wt-text)"
-                      strokeWidth="1"
-                      strokeDasharray="2 2"
-                      opacity="0.4"
-                    />
-                  )}
-                  {chartRounds.map((r, i) => {
-                    const h = Math.max(3, (r.poolSol / maxVol) * plotH);
-                    const x = padL + i * barSlot + (barSlot - barW) / 2;
-                    const y = padT + plotH - h;
-                    const hitGate = r.poolSol >= 5;
-                    const isHov = hoveredVolIdx === i;
-                    return (
-                      <rect
-                        key={r.roundSlot}
-                        x={x}
-                        y={y}
-                        width={barW}
-                        height={h}
-                        rx="2.5"
-                        fill={hitGate ? "var(--wt-ok-fill)" : "var(--wt-cyan)"}
-                        opacity={isHov ? 1 : hitGate ? 0.68 : 0.46}
-                      >
-                        <title>
-                          #{r.roundSlot}: {r.poolSol.toFixed(2)} SOL ({r.code})
-                        </title>
-                      </rect>
-                    );
-                  })}
-                  {chartRounds.length > 1 && (
-                    <polyline
-                      fill="none"
-                      stroke="var(--wt-ok-fill)"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      points={hitLinePts.join(" ")}
-                    />
-                  )}
-                  {chartRounds.map((r, i) => {
-                    const pct = Math.min(
-                      100,
-                      Math.max(
-                        0,
-                        (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100,
-                      ),
-                    );
-                    const x = padL + i * barSlot + barSlot / 2;
-                    const y = padT + plotH - (pct / 100) * plotH;
-                    return (
-                      <circle
-                        key={`pt-${r.roundSlot}`}
-                        cx={x}
-                        cy={y}
-                        r={hoveredVolIdx === i ? "4" : "2.4"}
-                        fill="var(--wt-ok-fill)"
+                      <span className="wrx-rc-leg-item">
+                        <i
+                          style={{ background: "var(--wt-range-d)" }}
+                          aria-hidden="true"
+                        />
+                        Win rate
+                      </span>
+                      <span className="wrx-rc-leg-item">
+                        <i
+                          style={{ background: "var(--wt-range-b)" }}
+                          aria-hidden="true"
+                        />
+                        5 SOL gate
+                      </span>
+                    </div>
+
+                    <svg
+                      viewBox={`0 0 ${volChart.W} ${volChart.H}`}
+                      className="wrx-asset-svg"
+                      role="img"
+                      aria-label="Volume and hit rate history"
+                      onMouseLeave={() => setHoveredSeriesIdx(null)}
+                    >
+                      {/* 5 SOL issuance gate dashed line + inline terracotta label */}
+                      <line
+                        x1={volChart.padL}
+                        x2={volChart.W - volChart.padR}
+                        y1={volChart.gateY}
+                        y2={volChart.gateY}
+                        stroke="var(--wt-range-b)"
+                        strokeWidth={1}
+                        strokeDasharray="3 3"
+                        opacity={0.75}
                       />
-                    );
-                  })}
-                  <line
-                    x1={padL}
-                    y1={padT + plotH}
-                    x2={chartW - padR}
-                    y2={padT + plotH}
-                    stroke="var(--wt-border)"
-                    strokeWidth="1"
-                  />
-                  {chartRounds.length > 0 && (
-                    <>
                       <text
-                        x={padL}
-                        y={chartH - 5}
-                        fill="var(--wt-muted)"
+                        x={volChart.W - volChart.padR}
+                        y={Math.max(11, volChart.gateY - 4)}
+                        textAnchor="end"
+                        fill="var(--mine-range-b-text, var(--wt-range-b))"
                         fontSize="9.5"
+                        fontWeight="600"
                       >
-                        #{chartRounds[0].roundSlot}
+                        5 SOL gate
+                      </text>
+
+                      {/* Baseline axis */}
+                      <line
+                        x1={volChart.padL}
+                        x2={volChart.W - volChart.padR}
+                        y1={volChart.padT + volChart.plotH}
+                        y2={volChart.padT + volChart.plotH}
+                        stroke="var(--wt-border)"
+                        strokeWidth={1}
+                      />
+
+                      {/* Hover crosshair */}
+                      {hoveredBar && (
+                        <line
+                          x1={hoveredBar.cx}
+                          x2={hoveredBar.cx}
+                          y1={volChart.padT}
+                          y2={volChart.padT + volChart.plotH}
+                          stroke="var(--wt-border-strong)"
+                          strokeWidth={1}
+                          strokeDasharray="2 2"
+                        />
+                      )}
+
+                      {/* Volume bars */}
+                      {volChart.bars.map((b, i) => {
+                        const isHov = hoveredSeriesIdx === i;
+                        return (
+                          <g
+                            key={`${b.pt.startSlot}-${b.pt.endSlot}`}
+                            onMouseEnter={() => setHoveredSeriesIdx(i)}
+                            onClick={() => jumpToRound(b.pt.endSlot)}
+                            style={{ cursor: "pointer" }}
+                          >
+                            <rect
+                              x={b.x}
+                              y={volChart.padT}
+                              width={b.w}
+                              height={volChart.plotH}
+                              fill="transparent"
+                            />
+                            {b.h > 0 && (
+                              <rect
+                                x={b.x}
+                                y={b.y}
+                                width={b.w}
+                                height={b.h}
+                                rx={2}
+                                fill="var(--wt-range-e)"
+                                opacity={isHov ? 0.95 : 0.45}
+                              />
+                            )}
+                            <title>
+                              {`#${b.pt.startSlot}${b.pt.endSlot > b.pt.startSlot ? `–#${b.pt.endSlot}` : ""} · ${formatSolFloat(b.solR)} SOL/r · Total ${formatSolFloat(b.pt.stakeSol)} SOL · Hit ${b.winPct.toFixed(1)}% · ${b.pt.avgMiners.toFixed(1)} miners`}
+                            </title>
+                          </g>
+                        );
+                      })}
+
+                      {/* Win rate polyline + dots */}
+                      {volChart.bars.length > 1 && (
+                        <polyline
+                          points={volChart.polyline}
+                          fill="none"
+                          stroke="var(--wt-range-d)"
+                          strokeWidth={1.75}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                      )}
+                      {volChart.bars.map((b, i) => (
+                        <circle
+                          key={`dot-${b.pt.startSlot}-${b.pt.endSlot}`}
+                          cx={b.cx}
+                          cy={b.winY}
+                          r={hoveredSeriesIdx === i ? 4 : 2.6}
+                          fill="var(--wt-range-d)"
+                          pointerEvents="none"
+                        />
+                      ))}
+
+                      {/* Edge slot labels */}
+                      <text
+                        x={volChart.padL}
+                        y={volChart.H - 4}
+                        fill="var(--wt-muted)"
+                        fontSize="10"
+                      >
+                        #{volChart.bars[0].pt.startSlot}
                       </text>
                       <text
-                        x={chartW - padR}
-                        y={chartH - 5}
+                        x={volChart.W - volChart.padR}
+                        y={volChart.H - 4}
                         textAnchor="end"
                         fill="var(--wt-muted)"
-                        fontSize="9.5"
+                        fontSize="10"
                       >
-                        #{chartRounds[chartRounds.length - 1].roundSlot}
+                        #{volChart.bars[volChart.bars.length - 1].pt.endSlot}
                       </text>
-                    </>
-                  )}
-                </svg>
+                    </svg>
+                  </>
+                )}
               </article>
 
-              <article className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
-                  <h2>Market Regime</h2>
-                  <span className={`mine-regime-tag ${regimeStats.tone}`}>
-                    {regimeStats.label}
+              {/* Market Regime Card */}
+              <article className="wrx-card wrx-assets-chart-card">
+                <div className="wrx-card-head">
+                  <h3>Market Regime</h3>
+                  <span className={`wrx-regime-tag ${marketRegime.cls}`}>
+                    {marketRegime.label}
                   </span>
                 </div>
-                <div className="mine-regime-stats">
+                <div className="wrx-regime-stats">
                   <div>
                     <span>Avg |10m move|</span>
-                    <b>{regimeStats.avgAbsPct}%</b>
-                  </div>
-                  <div>
-                    <span>Tail rate (A+E)</span>
-                    <b>{regimeStats.tailPct}%</b>
-                  </div>
-                  <div>
-                    <span>5 SOL gate</span>
-                    <b>
-                      {regimeStats.gateHits} / {regimeStats.gateTotal}
+                    <b className="mono">
+                      {marketRegime.avgAbsMovePct.toFixed(2)}%
                     </b>
                   </div>
                   <div>
-                    <span>Active Miners</span>
-                    <b>{leaderboard?.minersCount ?? 0}</b>
+                    <span>Tail rate (A+E)</span>
+                    <b className="mono">{marketRegime.tailPct}%</b>
+                  </div>
+                  <div>
+                    <span>5 SOL gate</span>
+                    <b className="mono">
+                      {marketRegime.gateHits} / {marketRegime.n}
+                    </b>
+                  </div>
+                  <div>
+                    <span>Issued</span>
+                    <b
+                      className="mono"
+                      title={exactFloatTip(issuedWensat, 9, "WENSAT")}
+                    >
+                      {formatSatFloat(issuedWensat, { compact: true })} WENSAT
+                    </b>
                   </div>
                 </div>
-                {regimeStats.ribbon.length > 0 && (
+                {recentRounds.length > 0 && (
                   <div
-                    className="mine-outcome-ribbon"
-                    role="list"
-                    aria-label="Recent settled outcomes"
+                    className="wrx-outcome-ribbon"
+                    role="group"
+                    aria-label="Recent round outcome chips"
                   >
-                    {regimeStats.ribbon.map((r) => {
-                      const idx = r.winningRange ?? 2;
-                      const letter = RANGE_LABELS[idx] ?? r.code ?? "—";
-                      const color = RANGE_SPECTRUM_COLORS[idx] ?? "#6F7889";
+                    {recentRounds.slice(0, 24).map((r) => {
+                      const hasRange =
+                        typeof r.winningRange === "number" &&
+                        r.winningRange >= 0 &&
+                        r.winningRange <= 4;
+                      const idx = hasRange ? r.winningRange! : null;
+                      const accent =
+                        idx !== null ? RANGE_SPECTRUM_COLORS[idx] : undefined;
+                      const textCol =
+                        idx !== null
+                          ? RANGE_TEXT_COLORS[idx]
+                          : "var(--wt-muted)";
                       return (
                         <button
                           key={r.roundSlot}
                           type="button"
-                          role="listitem"
-                          className="mine-outcome-chip"
-                          style={{
-                            color,
-                            background: `${color}1f`,
-                          }}
-                          title={`#${r.roundSlot} · ${letter} (${r.moveBps >= 0 ? "+" : ""}${(r.moveBps / 100).toFixed(2)}%) · ${r.poolSol.toFixed(2)} SOL`}
-                          onClick={() => {
-                            setSelectedRoundSlot(r.roundSlot);
-                            setTab("rounds");
-                          }}
+                          className="wrx-outcome-chip"
+                          style={
+                            accent
+                              ? {
+                                  color: textCol,
+                                  background: `color-mix(in srgb, ${accent} 16%, transparent)`,
+                                }
+                              : undefined
+                          }
+                          title={`Round #${r.roundSlot} · ${idx !== null ? RANGE_LABELS[idx] : "—"} (${r.moveBps >= 0 ? "+" : ""}${(r.moveBps / 100).toFixed(2)}%)`}
+                          onClick={() => jumpToRound(r.roundSlot)}
                         >
-                          {letter}
+                          {idx !== null ? r.code || RANGE_LABELS[idx] : "—"}
                         </button>
                       );
                     })}
@@ -1196,105 +1898,268 @@ export function MineAssetsPage({
             </div>
           )}
 
-          {tab === "miners" && (
-            <div className="mine-assets-overview">
+          {/* MINERS TAB */}
+          {subTab === "miners" && (
+            <div className="wrx-assets-miners-tab">
               {userRankInfo && (
-                <div
-                  className="wt-wpanel mine-subpanel mine-you-rank-strip"
-                  aria-label="Your rank"
-                >
-                  <span>
-                    <b>#{userRankInfo.rank}</b>{" "}
-                    <span className="mine-tab-badge">You</span>{" "}
-                    <code>{userRankInfo.row.shortAddress}</code>
-                  </span>
-                  <span>
-                    {userRankInfo.row.rounds > 0
-                      ? (
-                          (userRankInfo.row.wins / userRankInfo.row.rounds) *
-                          100
-                        ).toFixed(1)
-                      : "0.0"}
-                    % hit ·{" "}
-                    <b
-                      className={
-                        userRankInfo.row.netSol >= 0
-                          ? "mine-pnl-pos"
-                          : "mine-pnl-neg"
+                <div className="wrx-user-rank-strip">
+                  <div className="wrx-user-rank-left">
+                    <b className="mono">
+                      {userRankInfo.rank !== null
+                        ? `#${userRankInfo.rank}`
+                        : "—"}
+                    </b>
+                    <span className="wrx-tab-count">You</span>
+                    <button
+                      type="button"
+                      className="wrx-wallet-link mono"
+                      onClick={() =>
+                        setInspectedWallet(userRankInfo.miner.address)
                       }
                     >
-                      {userRankInfo.row.netSol >= 0 ? "+" : ""}
-                      {userRankInfo.row.netSol.toFixed(3)} SOL
-                    </b>{" "}
-                    · {userRankInfo.row.earnedSat.toFixed(1)} WENSAT
-                  </span>
+                      {userRankInfo.miner.shortAddress}
+                    </button>
+                  </div>
+                  <div className="wrx-user-rank-metrics mono">
+                    <span>
+                      {(
+                        (userRankInfo.miner.hitRateBps ??
+                          (userRankInfo.miner.rounds > 0
+                            ? (userRankInfo.miner.wins /
+                                userRankInfo.miner.rounds) *
+                              10000
+                            : 0)) / 100
+                      ).toFixed(1)}
+                      % hit
+                    </span>
+                    <span>
+                      {userRankInfo.miner.wins}W/
+                      {userRankInfo.miner.lossRounds ??
+                        Math.max(
+                          0,
+                          userRankInfo.miner.rounds - userRankInfo.miner.wins,
+                        )}
+                      L
+                    </span>
+                    <span
+                      className={
+                        userRankInfo.miner.netSol > 0
+                          ? "wrx-lb-pos"
+                          : userRankInfo.miner.netSol < 0
+                            ? "wrx-lb-neg"
+                            : ""
+                      }
+                    >
+                      {formatSignedSol(userRankInfo.miner.netSol)}
+                    </span>
+                    <span>
+                      {formatSatFloat(userRankInfo.miner.earnedSat, {
+                        compact: true,
+                      })}{" "}
+                      WENSAT
+                    </span>
+                    <span>
+                      {formatBtcFloat(userRankInfo.miner.earnedBtc)} BTC
+                    </span>
+                    <button
+                      type="button"
+                      className="wrx-share-trigger-btn"
+                      aria-label="Share performance card"
+                      title="Share performance card"
+                      onClick={() =>
+                        openShareCard(userRankInfo.miner, userRankInfo.rank)
+                      }
+                    >
+                      <ShareNetworkIcon />
+                    </button>
+                  </div>
                 </div>
               )}
-              <div className="wt-wpanel mine-subpanel">
+
+              <article className="wrx-card wrx-table-card">
                 <div className="mine-table-scroll">
-                  <table className="mine-table" aria-label="Miners leaderboard">
+                  <table
+                    className="mine-table wrx-lb-table"
+                    aria-label="Miners leaderboard"
+                  >
                     <thead>
                       <tr>
                         <th>#</th>
                         <th>Miner</th>
-                        <th>Status</th>
-                        <th>Rounds</th>
+                        <th>Focus</th>
+                        <th>Cycles</th>
                         <th>Hit %</th>
+                        <th>
+                          {minerMode === "missed"
+                            ? "Miss Streak"
+                            : "Best Streak"}
+                        </th>
                         <th>Committed</th>
-                        <th>Net SOL</th>
+                        <th>{minerMode === "missed" ? "Deduction" : "Net"}</th>
+                        <th>SOL ROI</th>
                         <th>WENSAT</th>
-                        <th>BTC</th>
+                        <th>BTC won</th>
+                        <th>
+                          {minerMode === "missed"
+                            ? "Worst Round"
+                            : "Best Round"}
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
-                      {miners.length === 0 ? (
+                      {loading ? (
                         <tr>
-                          <td colSpan={9} className="mine-muted-note">
-                            No matching miners in this window.
+                          <td colSpan={12} className="wrx-table-empty">
+                            Loading miner rankings…
+                          </td>
+                        </tr>
+                      ) : !leaderboard ? (
+                        <tr>
+                          <td colSpan={12} className="wrx-table-empty">
+                            Protocol leaderboard feed unavailable.
+                          </td>
+                        </tr>
+                      ) : visibleMiners.length === 0 ? (
+                        <tr>
+                          <td colSpan={12} className="wrx-table-empty">
+                            {walletFilter.trim()
+                              ? "No wallets match that filter."
+                              : "No settled miner stats in this timeframe yet."}
                           </td>
                         </tr>
                       ) : (
-                        miners.map((m, idx) => {
+                        visibleMiners.map((m, idx) => {
+                          const isYou = Boolean(
+                            myAddress && m.address === myAddress,
+                          );
                           const hitPct =
-                            m.rounds > 0 ? (m.wins / m.rounds) * 100 : 0;
+                            typeof m.hitRateBps === "number"
+                              ? m.hitRateBps / 100
+                              : m.rounds > 0
+                                ? (m.wins / m.rounds) * 100
+                                : 0;
+                          const roiPct =
+                            typeof m.roiBps === "number"
+                              ? m.roiBps / 100
+                              : m.committedSol > 0
+                                ? (m.netSol / m.committedSol) * 100
+                                : 0;
+                          const targetRoundSlot =
+                            minerMode === "missed"
+                              ? m.worstRoundSlot || m.lastRoundSlot
+                              : m.bestRoundSlot || m.lastRoundSlot;
                           return (
-                            <tr key={m.address}>
-                              <td>{idx + 1}</td>
+                            <tr
+                              key={m.address}
+                              className={isYou ? "is-selected" : undefined}
+                            >
+                              <th scope="row" className="mono">
+                                {idx + 1}
+                              </th>
                               <td>
-                                <button
-                                  type="button"
-                                  className="mine-wallet-link-btn"
-                                  onClick={() =>
-                                    setInspectedMiner({
-                                      miner: m,
-                                      rank: idx + 1,
-                                    })
-                                  }
-                                  title={m.address}
-                                >
-                                  <code>{m.shortAddress}</code>
-                                </button>
+                                <span className="wrx-miner-cell">
+                                  <button
+                                    type="button"
+                                    className="wrx-wallet-link mono"
+                                    onClick={() =>
+                                      setInspectedWallet(m.address)
+                                    }
+                                  >
+                                    {m.shortAddress || shortAddr(m.address)}
+                                  </button>
+                                  {isYou && (
+                                    <span className="wrx-tab-count">You</span>
+                                  )}
+                                </span>
                               </td>
-                              <td>{m.status}</td>
-                              <td>{m.rounds}</td>
+                              <td>
+                                <RangeLetter index={m.favoriteRange} />
+                              </td>
+                              <td className="mono">
+                                {m.rounds}
+                                {typeof m.entries === "number" &&
+                                  m.entries > 0 && (
+                                    <span className="wrx-lb-muted">
+                                      {" "}
+                                      ({m.entries})
+                                    </span>
+                                  )}
+                              </td>
                               <td
-                                className={hitPct >= 35 ? "mine-pnl-pos" : ""}
+                                className={`mono${hitPct >= 35 ? " wrx-lb-pos" : ""}`}
                               >
                                 {hitPct.toFixed(1)}%
                               </td>
-                              <td>{m.committedSol.toFixed(3)} SOL</td>
-                              <td
-                                className={
-                                  m.netSol >= 0
-                                    ? "mine-pnl-pos"
-                                    : "mine-pnl-neg"
-                                }
-                              >
-                                {m.netSol >= 0 ? "+" : ""}
-                                {m.netSol.toFixed(3)} SOL
+                              <td className="mono">
+                                {minerMode === "missed"
+                                  ? `${m.worstLossStreak ?? m.lossRounds ?? 0} missed`
+                                  : `${m.currentStreak ?? 0} (best ${m.bestStreak ?? 0})`}
                               </td>
-                              <td>{m.earnedSat.toFixed(1)}</td>
-                              <td>{formatBtcCompact(m.earnedBtc)}</td>
+                              <td
+                                className="mono"
+                                title={exactFloatTip(m.committedSol, 9, "SOL")}
+                              >
+                                {formatSolFloat(m.committedSol, {
+                                  compact: true,
+                                })}{" "}
+                                SOL
+                              </td>
+                              <td
+                                className={`mono${
+                                  minerMode === "missed"
+                                    ? " wrx-lb-neg"
+                                    : m.netSol > 0
+                                      ? " wrx-lb-pos"
+                                      : m.netSol < 0
+                                        ? " wrx-lb-neg"
+                                        : ""
+                                }`}
+                                title={exactFloatTip(
+                                  minerMode === "missed"
+                                    ? (m.forfeitedSol ?? Math.abs(m.netSol))
+                                    : m.netSol,
+                                  9,
+                                  "SOL",
+                                )}
+                              >
+                                {minerMode === "missed"
+                                  ? `−${formatSolFloat(m.forfeitedSol ?? Math.abs(m.netSol), { compact: true })} SOL`
+                                  : formatSignedSol(m.netSol)}
+                              </td>
+                              <td
+                                className={`mono${roiPct > 0 ? " wrx-lb-pos" : roiPct < 0 ? " wrx-lb-neg" : ""}`}
+                              >
+                                {roiPct > 0
+                                  ? `+${roiPct.toFixed(2)}%`
+                                  : roiPct < 0
+                                    ? `−${Math.abs(roiPct).toFixed(2)}%`
+                                    : "0.00%"}
+                              </td>
+                              <td
+                                className="mono"
+                                title={exactFloatTip(m.earnedSat, 9, "WENSAT")}
+                              >
+                                {formatSatFloat(m.earnedSat, { compact: true })}
+                              </td>
+                              <td
+                                className="mono"
+                                title={exactFloatTip(m.earnedBtc, 8, "BTC")}
+                              >
+                                {formatBtcFloat(m.earnedBtc)}
+                              </td>
+                              <td className="mono">
+                                {targetRoundSlot > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="wrx-mini-link mono"
+                                    onClick={() => jumpToRound(targetRoundSlot)}
+                                  >
+                                    #{targetRoundSlot}
+                                  </button>
+                                ) : (
+                                  "—"
+                                )}
+                              </td>
                             </tr>
                           );
                         })
@@ -1302,183 +2167,359 @@ export function MineAssetsPage({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </article>
             </div>
           )}
 
-          {tab === "rounds" && (
-            <div className="mine-assets-overview">
+          {/* ROUNDS TAB */}
+          {subTab === "rounds" && (
+            <div className="wrx-assets-rounds-tab">
+              {/* Active Round Detail Card */}
               {activeRound && (
-                <article className="wt-wpanel mine-subpanel">
-                  <div className="mine-section-head">
+                <article className="wrx-card wrx-round-detail-card">
+                  <div className="wrx-card-head">
                     <div>
-                      <h2>Round #{activeRound.roundSlot}</h2>
-                      <span className="mine-muted-note">
-                        Win {activeRound.code} ·{" "}
-                        {activeRound.moveBps >= 0 ? "+" : ""}
-                        {(activeRound.moveBps / 100).toFixed(2)}%
+                      <h3>Round #{activeRound.roundSlot}</h3>
+                      <span className="wrx-lb-muted mono">
+                        {formatRoundTimestamp(
+                          activeRound.start ?? activeRound.settledAt - 600,
+                        )}{" "}
+                        · Range{" "}
+                        {activeRound.code ||
+                          (typeof activeRound.winningRange === "number"
+                            ? RANGE_LABELS[activeRound.winningRange]
+                            : "—")}{" "}
+                        ({activeRound.moveBps >= 0 ? "+" : "−"}
+                        {(Math.abs(activeRound.moveBps) / 100).toFixed(2)}%) · ±
+                        {((activeRound.innerBps ?? 5) / 100).toFixed(2)}% / ±
+                        {((activeRound.outerBps ?? 20) / 100).toFixed(2)}%
                       </span>
                     </div>
-                    <div
-                      className="mine-crowd-bar"
-                      title={RANGE_LABELS.map(
-                        (l, i) =>
-                          `${l} ${Math.round((activeRound.crowdShares?.[i] ?? 0.2) * 100)}%`,
-                      ).join(" · ")}
-                    >
-                      {(
-                        activeRound.crowdShares ?? [0.2, 0.2, 0.2, 0.2, 0.2]
-                      ).map((sh, i) => (
-                        <i
-                          key={i}
-                          style={{
-                            width: `${Math.max(2, sh * 100)}%`,
-                            background: RANGE_SPECTRUM_COLORS[i],
-                          }}
-                        />
-                      ))}
-                    </div>
+                    {(() => {
+                      const shares = activeRound.crowdShares ?? [];
+                      const sum = shares.reduce((a, b) => a + b, 0);
+                      if (sum <= 0) {
+                        return <span className="wrx-lb-muted">—</span>;
+                      }
+                      return (
+                        <div
+                          className="wrx-crowd-microbar"
+                          title={RANGE_LABELS.map(
+                            (l, i) =>
+                              `${l}: ${Math.round(((shares[i] ?? 0) / sum) * 100)}%`,
+                          ).join(" · ")}
+                        >
+                          {shares.map((sh, i) => {
+                            const pct = (sh / sum) * 100;
+                            if (pct <= 0) return null;
+                            return (
+                              <i
+                                key={RANGE_LABELS[i]}
+                                style={{
+                                  width: `${pct.toFixed(1)}%`,
+                                  background: RANGE_SPECTRUM_COLORS[i],
+                                }}
+                              />
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
                   </div>
-                  <div className="mine-kpi-strip">
-                    <div className="wt-kpi-box">
+
+                  {/* Unified 4-column inset strip (1:1 WEN) */}
+                  <div className="wrx-round-detail-strip">
+                    <div>
                       <span>Pool</span>
-                      <strong>{activeRound.poolSol.toFixed(2)} SOL</strong>
+                      <b
+                        className="mono"
+                        title={exactFloatTip(activeRound.poolSol, 9, "SOL")}
+                      >
+                        {formatSolFloat(activeRound.poolSol, { compact: true })}{" "}
+                        SOL
+                      </b>
                     </div>
-                    <div className="wt-kpi-box">
-                      <span>Miners</span>
-                      <strong>{activeRound.minerCount}</strong>
+                    <div>
+                      <span>Reward pool</span>
+                      <b
+                        className="mono"
+                        title={exactFloatTip(
+                          activeRound.forfeituresSol ?? 0,
+                          9,
+                          "SOL",
+                        )}
+                      >
+                        {formatSolFloat(activeRound.forfeituresSol ?? 0, {
+                          compact: true,
+                        })}{" "}
+                        SOL
+                      </b>
                     </div>
-                    <div className="wt-kpi-box">
+                    <div>
                       <span>Mined</span>
-                      <strong>{activeRound.minerSat.toFixed(1)} WENSAT</strong>
+                      <b
+                        className="mono"
+                        title={exactFloatTip(activeRound.minerSat, 9, "WENSAT")}
+                      >
+                        {formatSatFloat(activeRound.minerSat, {
+                          compact: true,
+                        })}{" "}
+                        WENSAT
+                      </b>
                     </div>
-                    <div className="wt-kpi-box">
-                      <span>Win Share</span>
-                      <strong className="mine-pnl-pos">
-                        {(
-                          (activeRound.crowdShares?.[
-                            activeRound.winningRange ?? 2
-                          ] ?? 0.2) * 100
-                        ).toFixed(0)}
-                        %
-                      </strong>
+                    <div>
+                      <span>Earned</span>
+                      <b
+                        className="mono"
+                        title={exactFloatTip(
+                          activeRound.minerBtcTotal ?? 0,
+                          8,
+                          "BTC",
+                        )}
+                      >
+                        {formatBtcFloat(activeRound.minerBtcTotal ?? 0)} BTC
+                      </b>
                     </div>
                   </div>
+
+                  {/* Participating Miners Table (1:1 WEN) */}
+                  {activeRound.miners && activeRound.miners.length > 0 ? (
+                    <div className="mine-table-scroll">
+                      <table
+                        className="mine-table wrx-lb-table"
+                        aria-label={`Round ${activeRound.roundSlot} miners`}
+                      >
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Miner</th>
+                            <th>Focus</th>
+                            <th>Entries</th>
+                            <th>Exact</th>
+                            <th>Committed</th>
+                            <th>Net</th>
+                            <th>ROI</th>
+                            <th>WENSAT</th>
+                            <th>BTC</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {activeRound.miners.map((rm, idx) => {
+                            const isYou = Boolean(
+                              myAddress && rm.address === myAddress,
+                            );
+                            const roiPct = rm.roiBps / 100;
+                            return (
+                              <tr
+                                key={rm.address}
+                                className={isYou ? "is-selected" : undefined}
+                              >
+                                <th scope="row" className="mono">
+                                  {idx + 1}
+                                </th>
+                                <td>
+                                  <span className="wrx-miner-cell">
+                                    <button
+                                      type="button"
+                                      className="wrx-wallet-link mono"
+                                      onClick={() =>
+                                        setInspectedWallet(rm.address)
+                                      }
+                                    >
+                                      {rm.shortAddress || shortAddr(rm.address)}
+                                    </button>
+                                    {isYou && (
+                                      <span className="wrx-tab-count">You</span>
+                                    )}
+                                  </span>
+                                </td>
+                                <td>
+                                  <RangeLetter index={rm.favoriteRange} />
+                                </td>
+                                <td className="mono">{rm.entries}</td>
+                                <td className="mono">{rm.exactHits}</td>
+                                <td
+                                  className="mono"
+                                  title={exactFloatTip(
+                                    rm.committedSol,
+                                    9,
+                                    "SOL",
+                                  )}
+                                >
+                                  {formatSolFloat(rm.committedSol, {
+                                    compact: true,
+                                  })}{" "}
+                                  SOL
+                                </td>
+                                <td
+                                  className={`mono${rm.netSol > 0 ? " wrx-lb-pos" : rm.netSol < 0 ? " wrx-lb-neg" : ""}`}
+                                >
+                                  {formatSignedSol(rm.netSol)}
+                                </td>
+                                <td
+                                  className={`mono${roiPct > 0 ? " wrx-lb-pos" : roiPct < 0 ? " wrx-lb-neg" : ""}`}
+                                >
+                                  {roiPct > 0
+                                    ? `+${roiPct.toFixed(1)}%`
+                                    : roiPct < 0
+                                      ? `−${Math.abs(roiPct).toFixed(1)}%`
+                                      : "0.0%"}
+                                </td>
+                                <td className="mono">
+                                  {formatSatFloat(rm.earnedSat, {
+                                    compact: true,
+                                  })}
+                                </td>
+                                <td className="mono">
+                                  {formatBtcFloat(rm.earnedBtc)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="wrx-muted-line">
+                      No miner entries recorded for this round.
+                    </p>
+                  )}
                 </article>
               )}
 
-              <div className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
-                  <h2>
-                    Settled Rounds{" "}
-                    <span className="mine-muted-note">
+              {/* Settled Rounds Archive Table */}
+              <article className="wrx-card wrx-table-card">
+                <div className="wrx-card-head">
+                  <h3>
+                    Settled rounds{" "}
+                    <span className="wrx-lb-muted mono">
                       ({filteredRounds.length})
                     </span>
-                  </h2>
+                  </h3>
                   <div
-                    className="wt-seg"
+                    className="wrx-proto-toggle wrx-range-filter-pills"
                     role="group"
                     aria-label="Filter rounds by winning range"
                   >
                     <button
                       type="button"
-                      aria-pressed={roundRangeFilter === null}
-                      onClick={() => setRoundRangeFilter(null)}
+                      aria-pressed={rangeFilter === null}
+                      onClick={() => setRangeFilter(null)}
                     >
                       All
                     </button>
-                    {RANGE_LABELS.map((l, idx) => (
+                    {RANGE_LABELS.map((code, idx) => (
                       <button
-                        key={l}
+                        key={code}
                         type="button"
-                        aria-pressed={roundRangeFilter === idx}
-                        style={
-                          roundRangeFilter === idx
-                            ? { color: RANGE_SPECTRUM_COLORS[idx] }
-                            : undefined
+                        aria-pressed={rangeFilter === idx}
+                        onClick={() =>
+                          setRangeFilter((cur) => (cur === idx ? null : idx))
                         }
-                        onClick={() => setRoundRangeFilter(idx)}
                       >
-                        {l}
+                        {code}
                       </button>
                     ))}
                   </div>
                 </div>
+
                 <div className="mine-table-scroll">
-                  <table className="mine-table" aria-label="Settled rounds">
+                  <table
+                    className="mine-table wrx-lb-table"
+                    aria-label="Settled rounds"
+                  >
                     <thead>
                       <tr>
                         <th>Round</th>
                         <th>Win</th>
                         <th>Move</th>
                         <th>Pool</th>
-                        <th>Entries</th>
-                        <th>WENSAT</th>
+                        <th>Miners</th>
+                        <th>Win %</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {round && roundRangeFilter === null && (
+                      {round && round.roundSlot > 0 && rangeFilter === null && (
                         <tr
-                          className="mine-live-round-row"
-                          onClick={() => onNavigateMine?.()}
+                          className="wrx-live-round-row"
+                          onClick={onNavigateMine}
                         >
-                          <td>#{round.roundSlot}</td>
+                          <th scope="row" className="mono">
+                            #{round.roundSlot}
+                          </th>
                           <td>
-                            <span className="mine-live-badge">
+                            <span className="wrx-live-dot-badge">
                               <i aria-hidden="true" />
                               Live
                             </span>
                           </td>
-                          <td className="mine-muted-note">
-                            {formatCountdown(countdownSec)}
+                          <td className="mono wrx-lb-muted">
+                            {formatCountdownSec(countdownSec)}
                           </td>
-                          <td>{round.totalPoolSol.toFixed(2)} SOL</td>
-                          <td>{round.minerCount}</td>
-                          <td className="mine-muted-note">—</td>
+                          <td
+                            className="mono"
+                            title={exactFloatTip(
+                              round.totalPoolSol ?? 0,
+                              9,
+                              "SOL",
+                            )}
+                          >
+                            {formatSolFloat(round.totalPoolSol ?? 0, {
+                              compact: true,
+                            })}{" "}
+                            SOL
+                          </td>
+                          <td className="mono">{round.minerCount ?? 0}</td>
+                          <td className="mono wrx-lb-muted">—</td>
                         </tr>
                       )}
                       {filteredRounds.length === 0 ? (
                         <tr>
-                          <td colSpan={6} className="mine-muted-note">
+                          <td colSpan={6} className="wrx-table-empty">
                             No settled rounds match this filter.
                           </td>
                         </tr>
                       ) : (
                         filteredRounds.map((r) => {
-                          const isSel = activeRound?.roundSlot === r.roundSlot;
-                          const wIdx = r.winningRange ?? 2;
+                          const isSelected =
+                            activeRound?.roundSlot === r.roundSlot;
+                          const winPct =
+                            typeof r.exactWinRateBps === "number"
+                              ? Math.round(r.exactWinRateBps / 100)
+                              : 0;
                           return (
                             <tr
                               key={r.roundSlot}
-                              className={`mine-clickable-row${isSel ? " is-selected" : ""}`}
+                              className={`wrx-lb-round-row${isSelected ? " is-selected" : ""}`}
                               onClick={() => setSelectedRoundSlot(r.roundSlot)}
                             >
-                              <td>#{r.roundSlot}</td>
+                              <th scope="row" className="mono">
+                                #{r.roundSlot}
+                              </th>
                               <td>
-                                <span
-                                  className="mine-range-pill"
-                                  style={{
-                                    color:
-                                      RANGE_SPECTRUM_COLORS[wIdx] ?? "#6F7889",
-                                    borderColor: `${RANGE_SPECTRUM_COLORS[wIdx] ?? "#6F7889"}55`,
-                                  }}
-                                >
-                                  {r.code}
-                                </span>
+                                <RangeLetter
+                                  index={r.winningRange}
+                                  code={r.code}
+                                />
                               </td>
                               <td
-                                className={
-                                  r.moveBps >= 0
-                                    ? "mine-pnl-pos"
-                                    : "mine-pnl-neg"
-                                }
+                                className={`mono${r.moveBps > 0 ? " wrx-lb-pos" : r.moveBps < 0 ? " wrx-lb-neg" : ""}`}
                               >
-                                {r.moveBps >= 0 ? "+" : ""}
-                                {(r.moveBps / 100).toFixed(2)}%
+                                {r.moveBps > 0
+                                  ? `+${(r.moveBps / 100).toFixed(2)}%`
+                                  : r.moveBps < 0
+                                    ? `−${(Math.abs(r.moveBps) / 100).toFixed(2)}%`
+                                    : "+0.00%"}
                               </td>
-                              <td>{r.poolSol.toFixed(2)} SOL</td>
-                              <td>{r.minerCount}</td>
-                              <td>{r.minerSat.toFixed(1)}</td>
+                              <td
+                                className="mono"
+                                title={exactFloatTip(r.poolSol, 9, "SOL")}
+                              >
+                                {formatSolFloat(r.poolSol, { compact: true })}{" "}
+                                SOL
+                              </td>
+                              <td className="mono">{r.minerCount}</td>
+                              <td className="mono">{winPct}%</td>
                             </tr>
                           );
                         })
@@ -1486,383 +2527,555 @@ export function MineAssetsPage({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </article>
             </div>
           )}
-        </div>
 
-        {/* RIGHT COLUMN: Top Miners (Win|Vol) + Recent Rounds */}
+          {/* INLINE ADDRESSES TAB (deep-link #mine/assets?tab=addresses) */}
+          {subTab === "addresses" && (
+            <div className="wrx-addresses-grid">
+              {contractGroups.map((g) => (
+                <article key={g.title} className="wrx-card wrx-addr-card">
+                  <h3>{g.title}</h3>
+                  <div className="wrx-addr-list">
+                    {g.items.map(renderContractRow)}
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* RIGHT COLUMN: Top Miners + Recent Rounds */}
         <aside
-          className="mine-assets-right"
-          aria-label="Live miners and recent rounds"
+          className="mine-assets-right wrx-assets-right"
+          aria-label="Live leaders and rounds"
         >
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>
+          {/* Top Miners Card */}
+          <article className="wrx-card wrx-side-card">
+            <div className="wrx-card-head">
+              <h3>
                 Top Miners{" "}
-                <span className="mine-muted-note">
-                  {leaderboard?.minersCount ?? allMiners.length}
+                <span className="wrx-lb-muted mono">
+                  {activeWin?.minersCount ?? winnersList.length}
                 </span>
-              </h2>
-              <div className="mine-side-head-actions">
+              </h3>
+              <div className="wrx-card-head-tools">
                 <div
-                  className="wt-seg mine-seg-mini"
+                  className="wrx-proto-toggle wrx-side-mini-toggle"
                   role="group"
-                  aria-label="Sort top miners"
+                  aria-label="Top miners sort"
                 >
                   <button
                     type="button"
-                    aria-pressed={sideMinerMode === "winners"}
-                    onClick={() => setSideMinerMode("winners")}
+                    aria-pressed={sideMinersMode === "win"}
+                    onClick={() => setSideMinersMode("win")}
                   >
                     Win
                   </button>
                   <button
                     type="button"
-                    aria-pressed={sideMinerMode === "active"}
-                    onClick={() => setSideMinerMode("active")}
+                    aria-pressed={sideMinersMode === "vol"}
+                    onClick={() => setSideMinersMode("vol")}
                   >
                     Vol
                   </button>
                 </div>
                 <button
                   type="button"
-                  className="mine-link-btn"
-                  onClick={() => setTab("miners")}
+                  className="wrx-mini-link"
+                  onClick={() => setSubTab("miners")}
                 >
                   All →
                 </button>
               </div>
             </div>
+
             {sideMiners.length === 0 ? (
-              <p className="mine-muted-note">No miners in this window.</p>
+              <p className="wrx-muted-line">
+                No settled miner stats in this timeframe yet.
+              </p>
             ) : (
-              <div className="mine-side-list">
+              <div className="wrx-side-list">
                 {sideMiners.map((m, idx) => {
-                  const hitPct = m.rounds > 0 ? (m.wins / m.rounds) * 100 : 0;
+                  const isYou = Boolean(myAddress && m.address === myAddress);
+                  const hitPct =
+                    typeof m.hitRateBps === "number"
+                      ? Math.round(m.hitRateBps / 100)
+                      : m.rounds > 0
+                        ? Math.round((m.wins / m.rounds) * 100)
+                        : 0;
                   return (
-                    <div key={m.address} className="mine-side-row">
-                      <span className="mine-side-rank">#{idx + 1}</span>
-                      <button
-                        type="button"
-                        className="mine-wallet-link-btn mine-side-wallet"
-                        onClick={() =>
-                          setInspectedMiner({ miner: m, rank: idx + 1 })
-                        }
-                        title={m.address}
+                    <button
+                      key={m.address}
+                      type="button"
+                      className={`wrx-side-miner-btn${isYou ? " is-you" : ""}`}
+                      onClick={() => setInspectedWallet(m.address)}
+                    >
+                      <span className="wrx-side-rank mono">#{idx + 1}</span>
+                      <span className="wrx-side-wallet mono">
+                        {m.shortAddress || shortAddr(m.address)}
+                        {isYou && <em className="wrx-tab-count">You</em>}
+                      </span>
+                      <span className="wrx-side-stat mono">
+                        {sideMinersMode === "win"
+                          ? `${hitPct}%`
+                          : `${m.rounds}r`}
+                      </span>
+                      <span
+                        className={`wrx-side-val mono${
+                          sideMinersMode === "win"
+                            ? m.netSol > 0
+                              ? " wrx-lb-pos"
+                              : m.netSol < 0
+                                ? " wrx-lb-neg"
+                                : ""
+                            : ""
+                        }`}
                       >
-                        <code>{m.shortAddress}</code>
-                      </button>
-                      {sideMinerMode === "winners" ? (
-                        <>
-                          <span className="mine-side-hit">
-                            {hitPct.toFixed(0)}%
-                          </span>
-                          <b
-                            className={
-                              m.netSol >= 0 ? "mine-pnl-pos" : "mine-pnl-neg"
-                            }
-                          >
-                            {m.netSol >= 0 ? "+" : ""}
-                            {m.netSol.toFixed(2)} SOL
-                          </b>
-                        </>
-                      ) : (
-                        <>
-                          <span className="mine-side-hit">{m.rounds}r</span>
-                          <b>{m.committedSol.toFixed(2)} SOL</b>
-                        </>
-                      )}
-                    </div>
+                        {sideMinersMode === "win"
+                          ? formatSignedSol(m.netSol)
+                          : `${formatSolFloat(m.committedSol, { compact: true })} SOL`}
+                      </span>
+                    </button>
                   );
                 })}
               </div>
             )}
           </article>
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>Recent Rounds</h2>
+          {/* Recent Rounds Card */}
+          <article className="wrx-card wrx-side-card">
+            <div className="wrx-card-head">
+              <h3>Recent Rounds</h3>
               <button
                 type="button"
-                className="mine-link-btn"
-                onClick={() => setTab("rounds")}
+                className="wrx-mini-link"
+                onClick={() => setSubTab("rounds")}
               >
                 All →
               </button>
             </div>
-            <div className="mine-side-list">
-              {round && (
-                <button
-                  type="button"
-                  className="mine-side-round-btn is-live"
-                  onClick={() => onNavigateMine?.()}
-                >
-                  <span className="mine-side-slot">#{round.roundSlot}</span>
-                  <span className="mine-live-badge">
-                    <i aria-hidden="true" />
-                    Live
-                  </span>
-                  <span className="mine-muted-note">
-                    {formatCountdown(countdownSec)}
-                  </span>
-                  <b>{round.totalPoolSol.toFixed(2)} SOL</b>
-                </button>
-              )}
-              {rounds.slice(0, 15).map((r) => {
-                const isSel =
-                  tab === "rounds" && activeRound?.roundSlot === r.roundSlot;
-                const wIdx = r.winningRange ?? 2;
-                return (
+
+            {loading && recentRounds.length === 0 ? (
+              <p className="wrx-muted-line">Loading settled rounds…</p>
+            ) : (
+              <div className="wrx-side-list">
+                {round && round.roundSlot > 0 && (
+                  <button
+                    type="button"
+                    className="wrx-side-round-btn is-live"
+                    onClick={onNavigateMine}
+                  >
+                    <span className="mono">#{round.roundSlot}</span>
+                    <span className="wrx-live-dot-badge">
+                      <i aria-hidden="true" />
+                      Live
+                    </span>
+                    <span className="wrx-lb-muted mono">
+                      {formatCountdownSec(countdownSec)}
+                    </span>
+                    <span className="mono">
+                      {formatSolFloat(round.totalPoolSol ?? 0, {
+                        compact: true,
+                      })}{" "}
+                      SOL
+                    </span>
+                  </button>
+                )}
+                {recentRounds.slice(0, 15).map((r) => (
                   <button
                     key={r.roundSlot}
                     type="button"
-                    className={`mine-side-round-btn${isSel ? " is-selected" : ""}`}
-                    onClick={() => {
-                      setSelectedRoundSlot(r.roundSlot);
-                      setTab("rounds");
-                    }}
+                    className={`wrx-side-round-btn${activeRound?.roundSlot === r.roundSlot && subTab === "rounds" ? " is-selected" : ""}`}
+                    onClick={() => jumpToRound(r.roundSlot)}
                   >
-                    <span className="mine-side-slot">#{r.roundSlot}</span>
+                    <span className="mono">#{r.roundSlot}</span>
+                    <RangeLetter index={r.winningRange} code={r.code} />
                     <span
-                      className="mine-range-pill"
-                      style={{
-                        color: RANGE_SPECTRUM_COLORS[wIdx] ?? "#6F7889",
-                        borderColor: `${RANGE_SPECTRUM_COLORS[wIdx] ?? "#6F7889"}55`,
-                      }}
+                      className={`mono${r.moveBps > 0 ? " wrx-lb-pos" : r.moveBps < 0 ? " wrx-lb-neg" : ""}`}
                     >
-                      {r.code}
+                      {r.moveBps > 0
+                        ? `+${(r.moveBps / 100).toFixed(2)}%`
+                        : r.moveBps < 0
+                          ? `−${(Math.abs(r.moveBps) / 100).toFixed(2)}%`
+                          : "+0.00%"}
                     </span>
-                    <span
-                      className={
-                        r.moveBps >= 0 ? "mine-pnl-pos" : "mine-pnl-neg"
-                      }
-                    >
-                      {r.moveBps >= 0 ? "+" : ""}
-                      {(r.moveBps / 100).toFixed(2)}%
+                    <span className="mono">
+                      {formatSolFloat(r.poolSol, { compact: true })} SOL
                     </span>
-                    <b>{r.poolSol.toFixed(2)} SOL</b>
                   </button>
-                );
-              })}
-              {!round && rounds.length === 0 && (
-                <p className="mine-muted-note">No settled rounds yet.</p>
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </article>
         </aside>
       </div>
 
-      {/* Searchable Asset Selector Modal */}
-      {showAssetModal && (
-        <Dialog title="Assets" onClose={() => setShowAssetModal(false)}>
-          <div className="mine-modal-form">
-            <div className="mine-assets-list-bar">
+      {/* 3. Pinned Bottom Telemetry Bar (1:1 WEN, hidden <=768px) */}
+      <footer
+        className="wrx-telemetry-bar wrx-assets-telemetry"
+        role="region"
+        aria-label="Assets status bar"
+      >
+        <span className="wrx-tel-item">
+          <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
+          {online ? "Live" : "Offline"}
+        </span>
+        <span className="wrx-tel-item">{settledRoundsCount} rounds</span>
+        <span className="wrx-tel-item wrx-tel-hide-md">
+          Avg pool {avgPoolSol > 0 ? formatSolFloat(avgPoolSol) : "0"} / 5 SOL
+        </span>
+        <span
+          className="wrx-tel-item wrx-tel-hide-lg"
+          title="Live dynamic A–E range bounds"
+        >
+          Bounds {dynamicBoundsLabel}
+        </span>
+        <span className="wrx-tel-group-right">
+          <span className="wrx-tel-item wrx-tel-hide-lg">
+            Reward / Vol {rewardRatioPct.toFixed(1)}%
+          </span>
+          <span className="wrx-tel-item wrx-tel-hide-md">
+            Issued {formatSatFloat(issuedWensat, { compact: true })} WENSAT
+          </span>
+          <span className="wrx-tel-item">
+            Staked {stakedPctOfSupply.toFixed(1)}%
+          </span>
+        </span>
+      </footer>
+
+      {/* Modal 1: Searchable Markets Selector (1:1 WEN) */}
+      {assetModalOpen && (
+        <Dialog
+          onClose={() => setAssetModalOpen(false)}
+          title="Markets"
+          className="mine-dialog"
+        >
+          <section
+            className="wrx-markets-drawer wrx-assets-modal-drawer"
+            aria-label="Select asset"
+          >
+            <div className="wrx-assets-modal-search-row">
               <input
                 type="search"
-                className="mine-assets-filter-input"
+                name="asset-filter"
+                className="wrx-lb-search wrx-assets-modal-search"
                 aria-label="Filter assets"
-                placeholder="Search Satcoin, WENSAT, BTC…"
+                placeholder="Filter assets…"
                 value={assetQuery}
                 onChange={(e) => setAssetQuery(e.target.value)}
-                autoFocus
               />
-              <span className="mine-assets-live-count">
-                {filteredAssets.length} live
+              <span className="wrx-assets-live-count">
+                {liveAssets.length} live
               </span>
             </div>
-            <div className="mine-side-list">
-              {filteredAssets.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="mine-asset-modal-row is-selected"
-                  onClick={() => setShowAssetModal(false)}
-                >
-                  <span className="mine-asset-cell">
-                    <img
-                      src="/wen/sat-icon-small.svg"
-                      alt=""
-                      width={20}
-                      height={20}
-                      aria-hidden="true"
-                    />
-                    <span>
-                      <b>{a.name}</b>
-                      <small className="mine-muted-note">
-                        {" "}
-                        {a.symbol} · {a.oracle}
+
+            {filteredAssets.length === 0 ? (
+              <p className="wrx-muted-line">No matching assets.</p>
+            ) : (
+              <div className="wrx-assets-modal-list">
+                {filteredAssets.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className={`wrx-market-row${selectedAssetId === a.id ? " is-active" : ""}`}
+                    onClick={() => {
+                      setSelectedAssetId(a.id);
+                      setAssetModalOpen(false);
+                    }}
+                  >
+                    <span className="wrx-market-id">
+                      <img
+                        src="/wen/sat-icon-small.svg"
+                        alt=""
+                        width={22}
+                        height={22}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        <strong>{a.name}</strong>
+                        <small>{a.subtitle}</small>
+                      </span>
+                    </span>
+                    <span className="wrx-market-price mono">
+                      <strong>{a.priceText}</strong>
+                      <small className="wrx-lb-pos">
+                        {a.volText} · {a.winText}
                       </small>
                     </span>
-                  </span>
-                  <span className="mine-asset-modal-vals">
-                    <b>{a.volumeLabel}</b>
-                    <small className="mine-pnl-pos">{a.winRateLabel}</small>
-                  </span>
-                </button>
+                    <AssetPhaseIcon tone={phaseTone} title={phaseTitle} />
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        </Dialog>
+      )}
+
+      {/* Modal 2: All 15 Verified Contracts (1:1 WEN) */}
+      {contractsModalOpen && (
+        <Dialog
+          onClose={() => setContractsModalOpen(false)}
+          title={`Verified Contracts (${totalContractsCount})`}
+          className="mine-dialog"
+        >
+          <div className="wrx-contracts-dialog-body">
+            <div className="wrx-addresses-grid">
+              {contractGroups.map((g) => (
+                <article key={g.title} className="wrx-card wrx-addr-card">
+                  <h3>{g.title}</h3>
+                  <div className="wrx-addr-list">
+                    {g.items.map(renderContractRow)}
+                  </div>
+                </article>
               ))}
             </div>
           </div>
         </Dialog>
       )}
 
-      {/* All Protocol Contracts Modal */}
-      {showAllContracts && (
-        <Dialog
-          title="Protocol Contracts"
-          onClose={() => setShowAllContracts(false)}
-        >
-          <div className="mine-addresses-grid">
-            {addressGroups.map((group) => (
-              <div key={group.title} className="mine-asset-block">
-                <div className="mine-asset-block-head">
-                  <b>{group.title}</b>
-                </div>
-                <div className="mine-addr-list">
-                  {group.rows.map((row) => (
-                    <div key={row.key} className="mine-addr-row">
-                      <span className="mine-addr-label">{row.label}</span>
-                      {row.addr ? (
-                        <div className="mine-lp-row">
-                          <code title={row.addr}>{shortAddr(row.addr)}</code>
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`Copy ${row.label}`}
-                            onClick={() => copyAddr(row.key, row.addr)}
-                          >
-                            {copiedKey === row.key ? (
-                              <Check size={12} aria-hidden="true" />
-                            ) : (
-                              <Copy size={12} aria-hidden="true" />
-                            )}
-                          </button>
-                          <a
-                            className="icon-btn"
-                            href={`https://solscan.io/${row.kind}/${encodeURIComponent(row.addr)}${solscanCluster}`}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={`Open ${row.label} on Solscan`}
-                          >
-                            <ExternalLink size={12} aria-hidden="true" />
-                          </a>
-                        </div>
-                      ) : (
-                        <span className="mine-muted-note">—</span>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-        </Dialog>
-      )}
-
-      {/* Miner Inspector Modal with Copy Curve */}
+      {/* Modal 3: Miner Details Inspector (8 KPIs + Real Observed A–E Curve + 20 Recent Rounds) */}
       {inspectedMiner && (
         <Dialog
-          title={`Miner ${inspectedMiner.miner.shortAddress}`}
-          onClose={() => setInspectedMiner(null)}
+          onClose={() => setInspectedWallet(null)}
+          title="Miner details"
+          wide={true}
+          className="mine-dialog"
         >
-          <div className="mine-modal-form">
-            <div className="mine-kpi-strip">
-              <div className="wt-kpi-box">
-                <span>Rank</span>
-                <strong>#{inspectedMiner.rank}</strong>
-              </div>
-              <div className="wt-kpi-box">
-                <span>Hit %</span>
-                <strong className="mine-pnl-pos">
-                  {inspectedMiner.miner.rounds > 0
-                    ? (
-                        (inspectedMiner.miner.wins /
-                          inspectedMiner.miner.rounds) *
-                        100
-                      ).toFixed(1)
-                    : "0.0"}
-                  %
+          <div className="wrx-miner-inspector">
+            <div className="wrx-inspector-head">
+              <div className="wrx-inspector-id">
+                <strong className="mono" title={inspectedMiner.address}>
+                  {inspectedMiner.shortAddress ||
+                    shortAddr(inspectedMiner.address)}
                 </strong>
+                {myAddress && inspectedMiner.address === myAddress && (
+                  <span className="wrx-tab-count">You</span>
+                )}
+                {inspectedMinerRank !== null && (
+                  <span className="wrx-pill mono">#{inspectedMinerRank}</span>
+                )}
               </div>
-              <div className="wt-kpi-box">
-                <span>Net SOL</span>
-                <strong
-                  className={
-                    inspectedMiner.miner.netSol >= 0
-                      ? "mine-pnl-pos"
-                      : "mine-pnl-neg"
+              <div className="wrx-inspector-tools">
+                <button
+                  type="button"
+                  className={`wrx-icon-btn-sm${copiedAddr === inspectedMiner.address ? " is-copied" : ""}`}
+                  aria-label={
+                    copiedAddr === inspectedMiner.address
+                      ? "Copied"
+                      : "Copy wallet address"
                   }
+                  title={
+                    copiedAddr === inspectedMiner.address
+                      ? "Copied"
+                      : "Copy wallet address"
+                  }
+                  onClick={() => copyAddress(inspectedMiner.address)}
                 >
-                  {inspectedMiner.miner.netSol >= 0 ? "+" : ""}
-                  {inspectedMiner.miner.netSol.toFixed(3)} SOL
-                </strong>
-              </div>
-              <div className="wt-kpi-box">
-                <span>Mined</span>
-                <strong>
-                  {inspectedMiner.miner.earnedSat.toFixed(1)} WENSAT
-                </strong>
+                  {copiedAddr === inspectedMiner.address ? (
+                    <Check size={13} aria-hidden="true" />
+                  ) : (
+                    <Copy size={13} aria-hidden="true" />
+                  )}
+                </button>
+                <a
+                  className="wrx-icon-btn-sm"
+                  href={`https://solscan.io/account/${encodeURIComponent(inspectedMiner.address)}${solscanCluster}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  aria-label="View wallet on Solscan"
+                  title="Solscan"
+                >
+                  <ExternalLink size={13} aria-hidden="true" />
+                </a>
               </div>
             </div>
 
-            <div className="mine-inspector-curve">
-              <div className="mine-inspector-curve-head">
-                <span>Empirical Hit Curve (A–E)</span>
-                {onUseCurve && (
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    onClick={() => {
-                      onUseCurve(inspectedCurveWeights);
-                      setInspectedMiner(null);
-                    }}
-                  >
-                    Copy curve →
-                  </button>
-                )}
+            {/* 8 KPIs (4×2) */}
+            {(() => {
+              const hitPct =
+                typeof inspectedMiner.hitRateBps === "number"
+                  ? inspectedMiner.hitRateBps / 100
+                  : inspectedMiner.rounds > 0
+                    ? (inspectedMiner.wins / inspectedMiner.rounds) * 100
+                    : 0;
+              const losses =
+                inspectedMiner.lossRounds ??
+                Math.max(0, inspectedMiner.rounds - inspectedMiner.wins);
+              return (
+                <div className="wrx-inspector-kpis">
+                  <div>
+                    <span>Hit %</span>
+                    <b
+                      className={`mono${hitPct > 0 && hitPct >= crowdWinRatePct ? " wrx-lb-pos" : ""}`}
+                    >
+                      {hitPct.toFixed(1)}%
+                    </b>
+                  </div>
+                  <div>
+                    <span>Net</span>
+                    <b
+                      className={`mono${inspectedMiner.netSol > 0 ? " wrx-lb-pos" : inspectedMiner.netSol < 0 ? " wrx-lb-neg" : ""}`}
+                    >
+                      {formatSignedSol(inspectedMiner.netSol)}
+                    </b>
+                  </div>
+                  <div>
+                    <span>Mined</span>
+                    <b className="mono">
+                      {formatSatFloat(inspectedMiner.earnedSat, {
+                        compact: true,
+                      })}{" "}
+                      WENSAT
+                    </b>
+                  </div>
+                  <div>
+                    <span>Earned</span>
+                    <b className="mono">
+                      {formatBtcFloat(inspectedMiner.earnedBtc)} BTC
+                    </b>
+                  </div>
+                  <div>
+                    <span>Focus</span>
+                    <b>
+                      <RangeLetter index={inspectedMiner.favoriteRange} />
+                    </b>
+                  </div>
+                  <div>
+                    <span>Win / Miss</span>
+                    <b className="mono">
+                      {inspectedMiner.wins}W / {losses}L
+                    </b>
+                  </div>
+                  <div>
+                    <span>Best Streak</span>
+                    <b className="mono">{inspectedMiner.bestStreak ?? 0}</b>
+                  </div>
+                  <div>
+                    <span>Committed</span>
+                    <b className="mono">
+                      {formatSolFloat(inspectedMiner.committedSol, {
+                        compact: true,
+                      })}{" "}
+                      SOL
+                    </b>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Observed A–E Curve (exact WEN horizontal 5-col strip) */}
+            <div className="wrx-inspector-curve">
+              <div className="wrx-card-head">
+                <h4>Observed A–E curve</h4>
+                <button
+                  type="button"
+                  className="wrx-primary wrx-inspector-copy-curve-btn"
+                  onClick={() => {
+                    onUseCurve(inspectedCurveWeights);
+                    setInspectedWallet(null);
+                  }}
+                >
+                  Copy curve → Mine
+                </button>
               </div>
-              <div className="mine-portfolio-range-strip">
-                {RANGE_LABELS.map((letter, i) => {
+              <div
+                className="wrx-inspector-curve-strip"
+                aria-label="Observed miner allocation A through E"
+              >
+                {RANGE_LABELS.map((code, i) => {
                   const pct = Math.round((inspectedCurveWeights[i] ?? 0) / 100);
                   return (
-                    <div key={letter} className="mine-portfolio-range-cell">
-                      <span style={{ color: RANGE_SPECTRUM_COLORS[i] }}>
-                        {letter}
+                    <div
+                      key={code}
+                      className="wrx-inspector-curve-cell"
+                      title={`${code}: ${pct}%`}
+                    >
+                      <span style={{ color: RANGE_TEXT_COLORS[i] }}>
+                        {code}
                       </span>
-                      <div className="mine-portfolio-range-bar">
-                        <i
-                          style={{
-                            width: `${Math.max(pct > 0 ? 6 : 0, pct)}%`,
-                            background: RANGE_SPECTRUM_COLORS[i],
-                          }}
-                        />
+                      <div className="wrx-inspector-curve-bar">
+                        {pct > 0 && (
+                          <i
+                            style={{
+                              width: `${Math.max(6, pct)}%`,
+                              background: RANGE_SPECTRUM_COLORS[i],
+                            }}
+                          />
+                        )}
                       </div>
-                      <b>{pct}%</b>
+                      <b className="mono">{pct}%</b>
                     </div>
                   );
                 })}
               </div>
             </div>
 
-            <div className="mine-modal-actions">
-              <a
-                className="wt-btn-soft"
-                href={`https://solscan.io/account/${encodeURIComponent(inspectedMiner.miner.address)}${solscanCluster}`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Solscan ↗
-              </a>
-              <button
-                type="button"
-                className="wt-btn-soft"
-                onClick={() => setInspectedMiner(null)}
-              >
-                Close
-              </button>
+            {/* Miner's Recent Settled Rounds (up to 20) */}
+            <div className="wrx-inspector-rounds">
+              <h4>Recent rounds ({inspectedRecentRounds.length})</h4>
+              {inspectedRecentRounds.length === 0 ? (
+                <p className="wrx-muted-line">
+                  No recent settled rounds indexed for this wallet.
+                </p>
+              ) : (
+                <div className="mine-table-scroll">
+                  <table className="mine-table wrx-lb-table">
+                    <thead>
+                      <tr>
+                        <th>Round</th>
+                        <th>Win</th>
+                        <th>Focus</th>
+                        <th>Net</th>
+                        <th>WENSAT</th>
+                        <th>BTC</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inspectedRecentRounds.map(({ round: r, entry }) => (
+                        <tr
+                          key={r.roundSlot}
+                          className="wrx-lb-round-row"
+                          onClick={() => jumpToRound(r.roundSlot)}
+                        >
+                          <th scope="row" className="mono">
+                            #{r.roundSlot}
+                          </th>
+                          <td>
+                            <RangeLetter index={r.winningRange} code={r.code} />
+                          </td>
+                          <td>
+                            <RangeLetter index={entry.favoriteRange} />
+                          </td>
+                          <td
+                            className={`mono${entry.netSol > 0 ? " wrx-lb-pos" : entry.netSol < 0 ? " wrx-lb-neg" : ""}`}
+                          >
+                            {formatSignedSol(entry.netSol)}
+                          </td>
+                          <td className="mono">
+                            {formatSatFloat(entry.earnedSat, { compact: true })}
+                          </td>
+                          <td className="mono">
+                            {formatBtcFloat(entry.earnedBtc)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         </Dialog>
+      )}
+
+      {/* Modal 4: Share Performance Card (1:1 WEN) */}
+      {sharePayload && (
+        <MineShareCardModal
+          payload={sharePayload}
+          onClose={() => setSharePayload(null)}
+        />
       )}
     </div>
   );
