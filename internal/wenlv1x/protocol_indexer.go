@@ -198,6 +198,7 @@ type wenProtocolRound struct {
 	MinerBtcTotalAtoms        string                  `json:"minerBtcTotalAtoms"`
 	MinerBtcSolLamports       string                  `json:"minerBtcSolLamports"`
 	StakingSolLamports        string                  `json:"stakingSolLamports"`
+	TotalCreditWeight         string                  `json:"totalCreditWeight"`
 	RangeStakeLamports        []string                `json:"rangeStakeLamports"`
 	Miners                    []wenProtocolRoundMiner `json:"miners"`
 	RecordedAtMs              int64                   `json:"recordedAtMs"`
@@ -582,31 +583,32 @@ func convertIndexerRound(r wenProtocolRound) LeaderboardRound {
 		outer = 20
 	}
 	return LeaderboardRound{
-		RoundSlot:        uint64(r.RoundSlot),
-		Start:            r.Start,
-		Phase:            nonEmptyStr(r.Phase, "settled"),
-		WinningRange:     r.WinningRange,
-		Code:             code,
-		MoveBps:          r.MoveBps,
-		InnerBps:         inner,
-		OuterBps:         outer,
-		OpenPriceUSD:     float64(uint64(r.OpenP2)) / 100.0,
-		ClosePriceUSD:    float64(uint64(r.CloseP2)) / 100.0,
-		PoolSOL:          parseAtomsFloat(r.TotalStakeLamports, 1e9),
-		ExactWinStakeSOL: parseAtomsFloat(r.ExactWinningStakeLamports, 1e9),
-		ExactWinRateBps:  r.ExactWinRateBps,
-		ForfeituresSOL:   parseAtomsFloat(r.ForfeituresLamports, 1e9),
-		WinnerFeesSOL:    parseAtomsFloat(r.WinnerFeesLamports, 1e9),
-		EntryCount:       r.EntryCount,
-		MinerCount:       r.UniqueMiners,
-		MinerSat:         parseAtomsFloat(r.MinerSatAtoms, 1e9),
-		MinerBtcTotal:    parseAtomsFloat(r.MinerBtcTotalAtoms, 1e8),
-		MinerBtcSolSOL:   parseAtomsFloat(r.MinerBtcSolLamports, 1e9),
-		StakingSolSOL:    parseAtomsFloat(r.StakingSolLamports, 1e9),
-		RangeStakeSOL:    rangeStake,
-		CrowdShares:      shares,
-		Miners:           miners,
-		SettledAt:        settledAt,
+		RoundSlot:         uint64(r.RoundSlot),
+		Start:             r.Start,
+		Phase:             nonEmptyStr(r.Phase, "settled"),
+		WinningRange:      r.WinningRange,
+		Code:              code,
+		MoveBps:           r.MoveBps,
+		InnerBps:          inner,
+		OuterBps:          outer,
+		OpenPriceUSD:      float64(uint64(r.OpenP2)) / 100.0,
+		ClosePriceUSD:     float64(uint64(r.CloseP2)) / 100.0,
+		PoolSOL:           parseAtomsFloat(r.TotalStakeLamports, 1e9),
+		ExactWinStakeSOL:  parseAtomsFloat(r.ExactWinningStakeLamports, 1e9),
+		ExactWinRateBps:   r.ExactWinRateBps,
+		ForfeituresSOL:    parseAtomsFloat(r.ForfeituresLamports, 1e9),
+		WinnerFeesSOL:     parseAtomsFloat(r.WinnerFeesLamports, 1e9),
+		EntryCount:        r.EntryCount,
+		MinerCount:        r.UniqueMiners,
+		MinerSat:          parseAtomsFloat(r.MinerSatAtoms, 1e9),
+		MinerBtcTotal:     parseAtomsFloat(r.MinerBtcTotalAtoms, 1e8),
+		MinerBtcSolSOL:    parseAtomsFloat(r.MinerBtcSolLamports, 1e9),
+		StakingSolSOL:     parseAtomsFloat(r.StakingSolLamports, 1e9),
+		TotalCreditWeight: strings.TrimSpace(r.TotalCreditWeight),
+		RangeStakeSOL:     rangeStake,
+		CrowdShares:       shares,
+		Miners:            miners,
+		SettledAt:         settledAt,
 	}
 }
 

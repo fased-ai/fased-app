@@ -261,6 +261,7 @@ export interface LeaderboardRound {
   minerBtcTotal?: number;
   minerBtcSolSol?: number;
   stakingSolSol?: number;
+  totalCreditWeight?: string;
   rangeStakeSol?: number[];
   crowdShares: number[];
   miners?: RoundMinerEntry[];

@@ -346,6 +346,7 @@ func TestConvertIndexerRoundStakingInflows(t *testing.T) {
 		MinerBtcTotalAtoms:  "4500",
 		MinerBtcSolLamports: "55000000",
 		StakingSolLamports:  "10000000",
+		TotalCreditWeight:   "1250000000000000",
 	})
 	if converted.RoundSlot != 56 {
 		t.Fatalf("slot=%d want 56", converted.RoundSlot)
@@ -355,5 +356,8 @@ func TestConvertIndexerRoundStakingInflows(t *testing.T) {
 	}
 	if converted.MinerBtcSolSOL != 0.055 {
 		t.Fatalf("minerBtcSolSol=%v want 0.055", converted.MinerBtcSolSOL)
+	}
+	if converted.TotalCreditWeight != "1250000000000000" {
+		t.Fatalf("totalCreditWeight=%q want 1250000000000000", converted.TotalCreditWeight)
 	}
 }

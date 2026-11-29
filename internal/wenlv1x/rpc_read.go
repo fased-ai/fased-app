@@ -668,33 +668,38 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			if rk.OriginalPhase == 0 {
 				phaseName = "bootstrap"
 			}
+			var creditWeightStr string
+			if rk.CreditWeight != nil && rk.CreditWeight.Sign() > 0 {
+				creditWeightStr = rk.CreditWeight.String()
+			}
 			winCopy := win
 			rec := LeaderboardRound{
-				RoundSlot:        batchSlots[i],
-				Start:            rk.Start,
-				Phase:            phaseName,
-				WinningRange:     &winCopy,
-				Code:             BucketCodes[win],
-				MoveBps:          moveBps,
-				InnerBps:         inner,
-				OuterBps:         outer,
-				OpenPriceUSD:     openUsd,
-				ClosePriceUSD:    closeUsd,
-				PoolSOL:          pool,
-				ExactWinStakeSOL: float64(rk.ExactWinningStake) / 1e9,
-				ExactWinRateBps:  exactWinRateBps,
-				ForfeituresSOL:   float64(rk.Forfeitures) / 1e9,
-				WinnerFeesSOL:    float64(rk.WinnerFees) / 1e9,
-				EntryCount:       rk.Count,
-				MinerCount:       uniqueMiners,
-				MinerSat:         float64(rk.MinerSat) / 1e9,
-				MinerBtcTotal:    float64(rk.MinerBtcTotal) / 1e8,
-				MinerBtcSolSOL:   float64(rk.MinerBtcSol) / 1e9,
-				StakingSolSOL:    float64(rk.StakingSol) / 1e9,
-				RangeStakeSOL:    rangeStake,
-				CrowdShares:      shares,
-				Miners:           miners,
-				SettledAt:        settledAt,
+				RoundSlot:         batchSlots[i],
+				Start:             rk.Start,
+				Phase:             phaseName,
+				WinningRange:      &winCopy,
+				Code:              BucketCodes[win],
+				MoveBps:           moveBps,
+				InnerBps:          inner,
+				OuterBps:          outer,
+				OpenPriceUSD:      openUsd,
+				ClosePriceUSD:     closeUsd,
+				PoolSOL:           pool,
+				ExactWinStakeSOL:  float64(rk.ExactWinningStake) / 1e9,
+				ExactWinRateBps:   exactWinRateBps,
+				ForfeituresSOL:    float64(rk.Forfeitures) / 1e9,
+				WinnerFeesSOL:     float64(rk.WinnerFees) / 1e9,
+				EntryCount:        rk.Count,
+				MinerCount:        uniqueMiners,
+				MinerSat:          float64(rk.MinerSat) / 1e9,
+				MinerBtcTotal:     float64(rk.MinerBtcTotal) / 1e8,
+				MinerBtcSolSOL:    float64(rk.MinerBtcSol) / 1e9,
+				StakingSolSOL:     float64(rk.StakingSol) / 1e9,
+				TotalCreditWeight: creditWeightStr,
+				RangeStakeSOL:     rangeStake,
+				CrowdShares:       shares,
+				Miners:            miners,
+				SettledAt:         settledAt,
 			}
 			if payloadBytes, mErr := json.Marshal(rec); mErr == nil {
 				_, _ = e.db.ExecContext(ctx, `

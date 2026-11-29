@@ -43,7 +43,6 @@ import {
   listSavedMiningStrategies,
   requestMiningStepUpToken,
   saveMiningStrategy,
-  simulateMiningStrategy,
   stopMiningSession,
   submitMiningActivateStake,
   submitMiningClaim,
@@ -2230,7 +2229,19 @@ export function MineWorkspace() {
             presets={presets}
             savedStrategies={savedStrategies}
             currentWeightsBps={weightsBps}
-            rounds={leaderboard?.rounds ?? []}
+            rounds={
+              leaderboard?.roundsArchive?.length
+                ? leaderboard.roundsArchive
+                : (leaderboard?.rounds ?? [])
+            }
+            crowdWinPct={
+              leaderboard?.windows?.all?.avgWinRateBps != null
+                ? leaderboard.windows.all.avgWinRateBps / 100
+                : leaderboard?.avgWinRateBps != null
+                  ? leaderboard.avgWinRateBps / 100
+                  : null
+            }
+            online={telemetryOnline}
             onSaveStrategy={async (inp) => {
               await saveMiningStrategy(core, inp);
               await loadState();
@@ -2239,13 +2250,6 @@ export function MineWorkspace() {
               await deleteMiningStrategy(core, id);
               await loadState();
             }}
-            onSimulate={(b, sol) =>
-              simulateMiningStrategy(core, {
-                bucketsBps: b,
-                perRoundSol: sol,
-                limit: 24,
-              })
-            }
             onUseInMine={(id, weights) => {
               const matched = presets.some((p) => p.id === id);
               setPresetId(matched ? id : "custom");

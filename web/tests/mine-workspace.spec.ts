@@ -264,11 +264,67 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   expect(assetsA11y.violations, "assets a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Strategies", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Simulate", exact: true })
-    .first()
+  const stratLab = page.getByLabel("Live Historical Replay Lab", {
+    exact: true,
+  });
+  await expect(stratLab).toBeVisible();
+  if (!isMobile) {
+    await expect(
+      page.getByRole("region", { name: "Strategies status bar", exact: true }),
+    ).toBeVisible();
+  }
+  await expect(
+    stratLab.getByRole("group", { name: "Replay timeframe", exact: true }),
+  ).toBeVisible();
+  await expect(
+    stratLab.getByRole("group", {
+      name: "Simulated SOL per round",
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  // Tweak live curve sliders open/close
+  await stratLab.getByRole("button", { name: "Tweak", exact: true }).click();
+  await expect(
+    stratLab.getByLabel("Live curve weight sliders", { exact: true }),
+  ).toBeVisible();
+  await stratLab.getByRole("button", { name: "Tweak", exact: true }).click();
+
+  // Compare 2 strategies -> switch to Compare tab -> verify table -> Clear -> back to Built-in
+  const stratCards = page.getByRole("region", {
+    name: "Strategy cards",
+    exact: true,
+  });
+  const checkboxes = stratCards.locator('input[type="checkbox"]');
+  await checkboxes.nth(0).check();
+  await checkboxes.nth(1).check();
+  const stratCollections = page.getByRole("group", {
+    name: "Strategy collections",
+    exact: true,
+  });
+  await stratCollections.getByRole("button", { name: /Compare \(2\)/ }).click();
+  await expect(
+    page.getByRole("table", { name: "Strategy comparison", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await stratCollections
+    .getByRole("button", { name: "Built-in", exact: true })
     .click();
-  await expect(page.getByText(/Simulation Report:/)).toBeVisible();
+
+  // Import strategy modal open & close
+  await page
+    .getByRole("button", { name: "Import strategy", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Import strategy", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  // Direct WCAG AA contrast check on #mine/strategies
+  const strategiesA11y = await auditPageAccessibility(page, {
+    checkContrast: true,
+  });
+  expect(strategiesA11y.violations, "strategies a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Portfolio", exact: true }).click();
   await expect(

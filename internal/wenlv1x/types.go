@@ -274,31 +274,32 @@ type RoundMinerEntry struct {
 
 // LeaderboardRound captures one historical protocol round row.
 type LeaderboardRound struct {
-	RoundSlot        uint64            `json:"roundSlot"`
-	Start            int64             `json:"start,omitempty"`
-	Phase            string            `json:"phase"`
-	WinningRange     *uint8            `json:"winningRange,omitempty"`
-	Code             string            `json:"code"`
-	MoveBps          int               `json:"moveBps"`
-	InnerBps         int               `json:"innerBps,omitempty"`
-	OuterBps         int               `json:"outerBps,omitempty"`
-	OpenPriceUSD     float64           `json:"openPriceUsd,omitempty"`
-	ClosePriceUSD    float64           `json:"closePriceUsd,omitempty"`
-	PoolSOL          float64           `json:"poolSol"`
-	ExactWinStakeSOL float64           `json:"exactWinStakeSol,omitempty"`
-	ExactWinRateBps  int               `json:"exactWinRateBps"`
-	ForfeituresSOL   float64           `json:"forfeituresSol"`
-	WinnerFeesSOL    float64           `json:"winnerFeesSol,omitempty"`
-	EntryCount       uint32            `json:"entryCount"`
-	MinerCount       uint32            `json:"minerCount"`
-	MinerSat         float64           `json:"minerSat"`
-	MinerBtcTotal    float64           `json:"minerBtcTotal"`
-	MinerBtcSolSOL   float64           `json:"minerBtcSolSol,omitempty"`
-	StakingSolSOL    float64           `json:"stakingSolSol,omitempty"`
-	RangeStakeSOL    [5]float64        `json:"rangeStakeSol"`
-	CrowdShares      [5]float64        `json:"crowdShares"`
-	Miners           []RoundMinerEntry `json:"miners,omitempty"`
-	SettledAt        int64             `json:"settledAt"`
+	RoundSlot         uint64            `json:"roundSlot"`
+	Start             int64             `json:"start,omitempty"`
+	Phase             string            `json:"phase"`
+	WinningRange      *uint8            `json:"winningRange,omitempty"`
+	Code              string            `json:"code"`
+	MoveBps           int               `json:"moveBps"`
+	InnerBps          int               `json:"innerBps,omitempty"`
+	OuterBps          int               `json:"outerBps,omitempty"`
+	OpenPriceUSD      float64           `json:"openPriceUsd,omitempty"`
+	ClosePriceUSD     float64           `json:"closePriceUsd,omitempty"`
+	PoolSOL           float64           `json:"poolSol"`
+	ExactWinStakeSOL  float64           `json:"exactWinStakeSol,omitempty"`
+	ExactWinRateBps   int               `json:"exactWinRateBps"`
+	ForfeituresSOL    float64           `json:"forfeituresSol"`
+	WinnerFeesSOL     float64           `json:"winnerFeesSol,omitempty"`
+	EntryCount        uint32            `json:"entryCount"`
+	MinerCount        uint32            `json:"minerCount"`
+	MinerSat          float64           `json:"minerSat"`
+	MinerBtcTotal     float64           `json:"minerBtcTotal"`
+	MinerBtcSolSOL    float64           `json:"minerBtcSolSol,omitempty"`
+	StakingSolSOL     float64           `json:"stakingSolSol,omitempty"`
+	TotalCreditWeight string            `json:"totalCreditWeight,omitempty"`
+	RangeStakeSOL     [5]float64        `json:"rangeStakeSol"`
+	CrowdShares       [5]float64        `json:"crowdShares"`
+	Miners            []RoundMinerEntry `json:"miners,omitempty"`
+	SettledAt         int64             `json:"settledAt"`
 }
 
 // LeaderboardSeriesPoint represents one time-bucketed point for the Volume & Hit Rate chart (up to 36 points).

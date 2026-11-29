@@ -41,6 +41,12 @@ import {
   formatExactSatAtoms,
   parseSatAtoms,
 } from "./pages/mine/MineStakePage";
+import {
+  buildHitCurveWeights,
+  parseCurveUrlOrCsv,
+  simulateStrategyOnRounds,
+  summarizeStrategyWeights,
+} from "./pages/mine/MineStrategiesPage";
 
 const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
@@ -662,5 +668,145 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(yieldRes.recentStakerRounds[0].roundSlot).toBe(56);
     expect(yieldRes.trailing24hStakingBtc).toBeCloseTo(0.00002, 7);
     expect(yieldRes.liveBtcApyPct).toBeNull();
+  });
+
+  it("enforces 1:1 WEN Strategies exact near-miss math, Hit Curve pruning, URL/CSV parsing, and layout invariants", () => {
+    const stratSrc = readFileSync(
+      new URL("./pages/mine/MineStrategiesPage.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(stratSrc).toContain("Strategies status bar");
+    expect(stratSrc).toContain("Avg credit");
+    expect(stratSrc).toContain('className="mine-dialog"');
+    expect(stratSrc).toContain("Live Historical Replay Lab");
+    expect(stratSrc).not.toContain("0.97");
+
+    // Wide [20/20/20/20/20] on a settled round with winningRange=2 (C), innerBps=5, outerBps=20, moveBps=0:
+    // Exact stake-weighted hit rate MUST be 20.0% (NOT 100%).
+    // C spans [-5, +5] (width=10); moveBps=0 is dist 5 from both B and D -> prox = 1 - 5/10 = 0.5 -> nearRet = 0.925
+    // Expected retained = 0.2 * (0.90 + 0.925 + 0.995 + 0.925 + 0.90) = 0.929 -> 92.90%
+    const singleRound = {
+      roundSlot: 300,
+      start: 1700000000,
+      settledAt: 1700000600,
+      phase: "normal",
+      winningRange: 2,
+      code: "C",
+      moveBps: 0,
+      innerBps: 5,
+      outerBps: 20,
+      poolSol: 5,
+      minerCount: 4,
+      minerSat: 28.5,
+      minerBtcTotal: 0.001,
+      totalCreditWeight: "1000000000", // 1.0 SOL effective credit weight
+      crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+    };
+    const singleSim = simulateStrategyOnRounds(
+      [2000, 2000, 2000, 2000, 2000],
+      0.2,
+      [singleRound],
+    );
+    expect(singleSim.rounds).toBe(1);
+    expect(singleSim.exactHitPct).toBeCloseTo(20.0, 2);
+    expect(singleSim.retainedPct).toBeCloseTo(92.9, 2);
+
+    const sim = simulateStrategyOnRounds([2000, 2000, 2000, 2000, 2000], 0.2, [
+      singleRound,
+      {
+        roundSlot: 301,
+        start: 1700000600,
+        settledAt: 1700001200,
+        phase: "void",
+        code: "VOID",
+        moveBps: 0,
+        innerBps: 5,
+        outerBps: 20,
+        poolSol: 2,
+        minerCount: 2,
+        minerSat: 0,
+        minerBtcTotal: 0,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      },
+    ]);
+    expect(sim.rounds).toBe(2);
+    // Across 1 normal (20% exact hit) + 1 void (0% exact hit, 100% refund):
+    expect(sim.exactHitPct).toBeCloseTo(10.0, 2);
+    // Round 300 retains 92.90% and Round 301 (void) retains 100.0% -> avg 96.45%
+    expect(sim.retainedPct).toBeCloseTo(96.45, 2);
+    expect(sim.outcomes).toHaveLength(2);
+    expect(sim.outcomes[1].kind).toBe("void");
+    expect(BigInt(sim.estSatAtoms)).toBeGreaterThan(0n);
+    expect(BigInt(sim.estBtcAtoms)).toBeGreaterThan(0n);
+
+    // Hit Curve drops <5% tail bins and sums strictly to 10,000 bps
+    const hitCurve = buildHitCurveWeights([
+      ...Array.from({ length: 19 }, (_, idx) => ({
+        roundSlot: 400 + idx,
+        settledAt: 1700000600 + idx * 600,
+        phase: "normal",
+        winningRange: 2,
+        code: "C",
+        moveBps: 1,
+        poolSol: 5,
+        minerCount: 3,
+        minerSat: 28.5,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      })),
+      {
+        roundSlot: 419,
+        settledAt: 1700012000,
+        phase: "normal",
+        winningRange: 0,
+        code: "A",
+        moveBps: -40,
+        poolSol: 5,
+        minerCount: 3,
+        minerSat: 28.5,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      },
+    ]);
+    expect(hitCurve).not.toBeNull();
+    expect(hitCurve!.reduce((a, b) => a + b, 0)).toBe(10000);
+    // 1/20 = 5% is kept; test 1/25 = 4% is pruned to 0
+    const prunedCurve = buildHitCurveWeights([
+      ...Array.from({ length: 24 }, (_, idx) => ({
+        roundSlot: 500 + idx,
+        settledAt: 1700000600 + idx * 600,
+        phase: "normal",
+        winningRange: 2,
+        code: "C",
+        moveBps: 1,
+        poolSol: 5,
+        minerCount: 3,
+        minerSat: 28.5,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      })),
+      {
+        roundSlot: 524,
+        settledAt: 1700015000,
+        phase: "normal",
+        winningRange: 0,
+        code: "A",
+        moveBps: -40,
+        poolSol: 5,
+        minerCount: 3,
+        minerSat: 28.5,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      },
+    ]);
+    expect(prunedCurve).toEqual([0, 0, 10000, 0, 0]);
+
+    // URL and CSV curve parsing
+    expect(
+      parseCurveUrlOrCsv("https://wen.network/#/mine?curve=10,20,40,20,10"),
+    ).toEqual([1000, 2000, 4000, 2000, 1000]);
+    expect(parseCurveUrlOrCsv("10, 20, 40, 20, 10")).toEqual([
+      1000, 2000, 4000, 2000, 1000,
+    ]);
+    expect(parseCurveUrlOrCsv("invalid")).toBeNull();
+    expect(summarizeStrategyWeights([1000, 2000, 4000, 2000, 1000])).toContain(
+      "C 40%",
+    );
   });
 });
