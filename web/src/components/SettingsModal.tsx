@@ -299,7 +299,15 @@ export function SettingsModal() {
             <NotificationsPanel />
           )}
 
-          {activeTab === "updates" && <ApplicationUpdatesPanel />}
+          {activeTab === "updates" && (
+            <>
+              <ApplicationUpdatesPanel />
+              <details className="update-settings">
+                <summary>{t("Updates & recovery")}</summary>
+                <UpdateStatusPanel />
+              </details>
+            </>
+          )}
 
           {activeTab === "diagnostics" && core.mode === "ready" && (
             <>
@@ -450,8 +458,6 @@ export function SettingsModal() {
               </div>
 
               <IntegrationsPanel />
-
-              <UpdateStatusPanel />
             </>
           )}
         </div>

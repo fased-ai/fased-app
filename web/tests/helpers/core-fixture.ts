@@ -213,8 +213,13 @@ export async function openUpdateSettings(
   await expect(dialog).toBeVisible();
   await dialog
     .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "System", exact: true })
+    .getByRole("button", { name: "Updates", exact: true })
     .click();
+  const details = dialog.locator(".update-settings");
+  await expect(details).toBeVisible();
+  if ((await details.getAttribute("open")) === null) {
+    await details.locator(":scope > summary").click();
+  }
   const panel = dialog.getByRole("region", { name: "Updates & recovery" });
   await expect(panel).toBeVisible();
 }

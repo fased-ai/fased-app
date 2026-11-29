@@ -1689,11 +1689,13 @@ test("shared Add Provider binds native accounts and latest models across Chat an
     await page.goto(url + "/#agents/settings");
     const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
     await expect(settingsDialog).toBeVisible();
-    await settingsDialog.locator(`[data-profile="${profileId}"]`).click();
+    const profileBtn = settingsDialog.locator(`[data-profile="${profileId}"]`);
+    await profileBtn.click();
+    await expect(profileBtn).toHaveAttribute("aria-pressed", "true");
     const providerSelect = settingsDialog.getByLabel("Provider", {
       exact: true,
     });
-    await expect(providerSelect).toBeVisible();
+    await expect(providerSelect).toBeEnabled();
     await providerSelect.selectOption(provider);
     await expect(
       settingsDialog.getByLabel("Account", { exact: true }),
