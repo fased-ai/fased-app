@@ -221,7 +221,75 @@ export const TASK_GOAL_FILTERS: Array<{ id: "" | GoalDomain; label: string }> =
     { id: "monitoring", label: "Monitoring" },
     { id: "portfolio", label: "Portfolio" },
     { id: "research", label: "Research" },
+    { id: "notifications", label: "Alerts" },
+    { id: "custom", label: "Custom" },
   ];
+
+export const TASK_EVENT_TOPICS: Array<{ value: string; label: string }> = [
+  { value: "world.urgent", label: "Breaking news" },
+  { value: "market.tick", label: "Market update" },
+  { value: "mining.round.opened", label: "Mining round" },
+  { value: "world.prediction", label: "Prediction odds" },
+];
+
+export const TASK_CRON_PRESETS: Array<{ value: string; label: string }> = [
+  { value: "0 1 * * *", label: "Daily at 01:00" },
+  { value: "0 8 * * 1-5", label: "Weekdays at 08:00" },
+  { value: "0 */4 * * *", label: "Every 4 hours" },
+  { value: "*/15 * * * *", label: "Every 15 minutes" },
+  { value: "0 9 * * 1", label: "Weekly Mon 09:00" },
+];
+
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+export function formatCronHuman(expr: string): string {
+  const parts = expr.trim().split(/\s+/);
+  if (parts.length !== 5) return expr.trim() || "Schedule";
+  const [min, hour, dom, mon, dow] = parts;
+  if (
+    min.startsWith("*/") &&
+    hour === "*" &&
+    dom === "*" &&
+    mon === "*" &&
+    dow === "*"
+  ) {
+    return `Every ${min.slice(2)}m`;
+  }
+  if (
+    /^\d+$/.test(min) &&
+    hour.startsWith("*/") &&
+    dom === "*" &&
+    mon === "*" &&
+    dow === "*"
+  ) {
+    return `Every ${hour.slice(2)}h`;
+  }
+  if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === "*" && mon === "*") {
+    const hh = hour.padStart(2, "0");
+    const mm = min.padStart(2, "0");
+    if (dow === "*") return `Daily at ${hh}:${mm}`;
+    if (dow === "1-5") return `Weekdays at ${hh}:${mm}`;
+    if (/^[0-6]$/.test(dow)) {
+      return `Weekly ${WEEKDAYS[Number(dow)]} ${hh}:${mm}`;
+    }
+  }
+  return expr.trim();
+}
+
+export function formatEventTopicLabel(topic?: string): string {
+  const clean = (topic || "").trim();
+  const match = TASK_EVENT_TOPICS.find((item) => item.value === clean);
+  if (match) return match.label;
+  if (
+    clean === "news:catalyst" ||
+    clean === "intel:event" ||
+    clean === "intel:macro"
+  ) {
+    return "Breaking news";
+  }
+  if (clean === "candle:close") return "Market update";
+  return clean || "Event";
+}
 
 export function formatTaskSchedule(
   task: Pick<UniversalTask, "scheduleKind" | "scheduleSpec">,
@@ -229,8 +297,8 @@ export function formatTaskSchedule(
   switch (task.scheduleKind) {
     case "continuous":
       return task.scheduleSpec?.intervalSec
-        ? `Stream · ${task.scheduleSpec.intervalSec}s`
-        : "Stream";
+        ? `Live · ${task.scheduleSpec.intervalSec}s`
+        : "Live";
     case "interval": {
       const s = task.scheduleSpec?.intervalSec || 60;
       if (s >= 3600 && s % 3600 === 0) return `Every ${s / 3600}h`;
@@ -238,13 +306,121 @@ export function formatTaskSchedule(
       return `Every ${s}s`;
     }
     case "cron":
-      return task.scheduleSpec?.cronExpr || "Cron";
+      return formatCronHuman(task.scheduleSpec?.cronExpr || "");
     case "event":
-      return task.scheduleSpec?.eventFilter || "Event";
+      return formatEventTopicLabel(task.scheduleSpec?.eventFilter);
     case "once":
-      return "Once";
+      return "Run once";
     default:
       return task.scheduleKind;
+  }
+}
+
+export function taskStatusLabel(status: TaskStatus | string): string {
+  switch (status) {
+    case "active":
+      return "Active";
+    case "paused":
+      return "Paused";
+    case "draft":
+      return "Draft";
+    case "completed":
+      return "Completed";
+    case "stopped":
+    case "killed":
+      return "Stopped";
+    case "error":
+      return "Error";
+    default:
+      return status;
+  }
+}
+
+export function taskDomainLabel(domain: GoalDomain | string): string {
+  switch (domain) {
+    case "mining":
+      return "Mining";
+    case "trading":
+      return "Trading";
+    case "news":
+      return "News";
+    case "notifications":
+      return "Alerts";
+    case "portfolio":
+      return "Portfolio";
+    case "research":
+      return "Research";
+    case "monitoring":
+      return "Monitoring";
+    case "custom":
+      return "Custom";
+    default:
+      return domain;
+  }
+}
+
+export function taskExecModeLabel(mode: ExecMode | string): string {
+  switch (mode) {
+    case "standalone":
+      return "Rules";
+    case "hybrid":
+      return "Rules + AI";
+    case "ai":
+      return "AI Agent";
+    default:
+      return mode;
+  }
+}
+
+export function taskApprovalLabel(policy: ApprovalPolicy | string): string {
+  switch (policy) {
+    case "manual":
+      return "Manual";
+    case "semi_auto":
+      return "Review first";
+    case "auto":
+      return "Automatic";
+    default:
+      return policy;
+  }
+}
+
+export function taskEdgeConditionLabel(cond: EdgeCondition | string): string {
+  switch (cond) {
+    case "on_signal":
+      return "When signal fires";
+    case "on_success":
+      return "On success";
+    case "on_threshold":
+      return "On threshold";
+    case "on_failure":
+      return "On failure";
+    case "always":
+      return "Always";
+    default:
+      return cond;
+  }
+}
+
+export function defaultDefaultsForDomain(domain: GoalDomain): {
+  personaId: string;
+  strategyId: string;
+} {
+  switch (domain) {
+    case "mining":
+      return { personaId: "miner", strategyId: "wide" };
+    case "trading":
+      return { personaId: "trader", strategyId: "trend" };
+    case "news":
+      return { personaId: "analyst", strategyId: "" };
+    case "portfolio":
+      return { personaId: "portfolio_manager", strategyId: "" };
+    case "monitoring":
+      return { personaId: "risk_officer", strategyId: "" };
+    case "research":
+      return { personaId: "analyst", strategyId: "" };
+    default:
+      return { personaId: "", strategyId: "" };
   }
 }
 
@@ -295,6 +471,13 @@ export async function listTaskLibraries(
   return core.request<TaskLibraries>("tasks/libraries");
 }
 
+export async function listAllTaskEdges(
+  core: AgentV2CoreClient,
+): Promise<TaskEdge[]> {
+  const res = await core.request<{ edges: TaskEdge[] }>("tasks/edges");
+  return res.edges ?? [];
+}
+
 export async function createUniversalTask(
   core: AgentV2CoreClient,
   input: Partial<UniversalTask>,
@@ -303,6 +486,22 @@ export async function createUniversalTask(
   const res = await core.request<{ task: UniversalTask }>(
     "tasks",
     "POST",
+    input,
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+  return res.task;
+}
+
+export async function updateUniversalTask(
+  core: AgentV2CoreClient,
+  id: string,
+  input: Partial<UniversalTask>,
+  stepUpToken?: string,
+): Promise<UniversalTask> {
+  const res = await core.request<{ task: UniversalTask }>(
+    `tasks/${encodeURIComponent(id)}`,
+    "PATCH",
     input,
     undefined,
     stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
@@ -390,6 +589,31 @@ export async function runUniversalTaskNow(
     {},
   );
   return res.run;
+}
+
+export async function addTaskEdge(
+  core: AgentV2CoreClient,
+  parentTaskId: string,
+  childTaskId: string,
+  condition: EdgeCondition,
+): Promise<TaskEdge> {
+  const res = await core.request<{ edge: TaskEdge }>(
+    `tasks/${encodeURIComponent(parentTaskId)}/edges`,
+    "POST",
+    { childTaskId, condition },
+  );
+  return res.edge;
+}
+
+export async function deleteTaskEdge(
+  core: AgentV2CoreClient,
+  taskId: string,
+  edgeId: string,
+): Promise<void> {
+  await core.request(
+    `tasks/${encodeURIComponent(taskId)}/edges/${encodeURIComponent(edgeId)}`,
+    "DELETE",
+  );
 }
 
 export async function killAllUniversalTasks(

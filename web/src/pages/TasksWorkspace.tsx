@@ -1,26 +1,39 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Dialog } from "../components/shared";
 import {
-  Bot,
-  Layers,
-  Pause,
-  Play,
-  Plus,
-  RefreshCw,
-  Shield,
-  SlidersHorizontal,
-  Trash2,
-  Zap,
-} from "../icons";
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import {
+  getAutomationState,
+  listNotifications,
+  setAutomationState,
+  TRIGGER_DRAFT_KEY,
+  type AutomationControlState,
+} from "../automation";
+import {
+  parseTaskDraftMemory,
+  type AgentV2Memory,
+  type ParsedTaskDraft,
+} from "../agents-v2";
+import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
+import { Dialog } from "../components/shared";
+import { StepUpModal } from "../components/wallets/StepUpModal";
+import { Layers, Plus, RefreshCw, Search, Settings, Shield, X } from "../icons";
 import {
   activateUniversalTask,
+  addTaskEdge,
   createTaskSwarm,
   createUniversalTask,
+  deleteTaskEdge,
   deleteUniversalTask,
   formatTaskSchedule,
   getTaskDetail,
   instantiateTaskTemplate,
   killAllUniversalTasks,
+  listAllTaskEdges,
   listTaskLibraries,
   listUniversalTasks,
   needsStepUpToActivate,
@@ -30,6 +43,9 @@ import {
   statusPillTone,
   stopUniversalTask,
   TASK_GOAL_FILTERS,
+  taskDomainLabel,
+  updateUniversalTask,
+  type EdgeCondition,
   type GoalDomain,
   type SwarmRequest,
   type TaskDetail,
@@ -37,49 +53,114 @@ import {
   type TaskLibraries,
   type TaskTemplate,
   type UniversalTask,
-} from "../tasks-v2";
+} from "../tasks";
 import { useUI } from "../ui-preferences";
-import { listWallets, type SolanaWallet } from "../wallets";
+import {
+  listWallets,
+  requestPasskeyStepUpToken,
+  type SolanaWallet,
+  type WalletSecurityPosture,
+} from "../wallets";
 import { useWorkspace } from "../workspace";
-import { TaskComposerModal, type ComposerMode } from "./TaskComposerModal";
-import { TaskDAGView } from "./TaskDAGView";
-import { TaskLibraryDrawer } from "./TaskLibraryDrawer";
+import {
+  TaskComposerModal,
+  type ComposerMode,
+  type TaskComposerDraftSeed,
+} from "./TaskComposerModal";
+import { TaskLibraryModal } from "./TaskLibraryModal";
 import { TaskRunInspector } from "./TaskRunInspector";
+import { TaskWorkflowView } from "./TaskWorkflowView";
 import "./TasksWorkspace.css";
 
-type TasksViewMode = "list" | "dag";
+type TasksTab = "tasks" | "triggers" | "alerts" | "workflows";
+
+function hasPendingTriggerDraft(): boolean {
+  try {
+    return Boolean(
+      typeof sessionStorage !== "undefined" &&
+      sessionStorage.getItem(TRIGGER_DRAFT_KEY),
+    );
+  } catch {
+    return false;
+  }
+}
 
 export function TasksWorkspace() {
   const { t } = useUI();
-  const { core, streamClient } = useWorkspace();
+  const { core, streamClient, openSettingsModal, agents, launchChatPrompt } =
+    useWorkspace();
 
+  const reqCore = useMemo(
+    () => ({
+      mode: core.mode,
+      instanceId: core.instanceId,
+      request: core.request,
+      stream: core.stream,
+    }),
+    [core.mode, core.instanceId, core.request, core.stream],
+  );
+
+  const [activeTab, setActiveTab] = useState<TasksTab>(() =>
+    hasPendingTriggerDraft() ? "triggers" : "tasks",
+  );
   const [tasks, setTasks] = useState<UniversalTask[]>([]);
   const [edges, setEdges] = useState<TaskEdge[]>([]);
   const [libraries, setLibraries] = useState<TaskLibraries | null>(null);
-  const [internalWallets, setInternalWallets] = useState<SolanaWallet[]>([]);
-  const [selectedId, setSelectedId] = useState<string>("");
+  const [wallets, setWallets] = useState<SolanaWallet[]>([]);
+  const [securityPosture, setSecurityPosture] =
+    useState<WalletSecurityPosture | null>(null);
+  const [selectedId, setSelectedId] = useState("");
   const [detail, setDetail] = useState<TaskDetail | null>(null);
+  const [automationState, setAutomationStateLocal] =
+    useState<AutomationControlState | null>(null);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const [chatDrafts, setChatDrafts] = useState<ParsedTaskDraft[]>([]);
 
   const [goalFilter, setGoalFilter] = useState<"" | GoalDomain>("");
-  const [search, setSearch] = useState("");
-  const [viewMode, setViewMode] = useState<TasksViewMode>("list");
-  const [composerMode, setComposerMode] = useState<ComposerMode | null>(null);
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [searchInput, setSearchInput] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+
+  const [composerState, setComposerState] = useState<{
+    mode: ComposerMode;
+    editTask?: UniversalTask | null;
+    draft?: TaskComposerDraftSeed | null;
+    draftMemoryId?: string;
+  } | null>(null);
+  const [libraryOpen, setLibraryOpen] = useState(false);
+  const [triggerCreateOpen, setTriggerCreateOpen] = useState(false);
+  const [killConfirmOpen, setKillConfirmOpen] = useState(false);
 
   const [busyId, setBusyId] = useState("");
   const [busyTemplateId, setBusyTemplateId] = useState("");
   const [error, setError] = useState("");
+
   const [stepUpTarget, setStepUpTarget] = useState<UniversalTask | null>(null);
   const [stepUpPassword, setStepUpPassword] = useState("");
   const [stepUpError, setStepUpError] = useState("");
+  const [stepUpBusy, setStepUpBusy] = useState(false);
 
-  const loadTasksAndLibraries = useCallback(async () => {
-    if (core.mode !== "ready") return;
+  // Debounce search input by 250ms to prevent rapid query bursts.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  // Pick up cross-page TRIGGER_DRAFT_KEY handoff from News / Trade.
+  useEffect(() => {
+    if (hasPendingTriggerDraft()) {
+      setActiveTab("triggers");
+    }
+  }, []);
+
+  const loadTasks = useCallback(async () => {
+    if (reqCore.mode !== "ready") return;
     setError("");
     try {
-      const taskList = await listUniversalTasks(core, {
+      const taskList = await listUniversalTasks(reqCore, {
         goal: goalFilter,
-        q: search.trim(),
+        q: debouncedSearch,
         limit: 200,
       });
       setTasks(taskList);
@@ -90,102 +171,150 @@ export function TasksWorkspace() {
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to load tasks"));
     }
-  }, [core, goalFilter, search, t]);
+  }, [reqCore, goalFilter, debouncedSearch, t]);
+
+  const loadAutomationMeta = useCallback(async () => {
+    if (reqCore.mode !== "ready") return;
+    try {
+      const [st, ntfs] = await Promise.all([
+        getAutomationState(reqCore).catch(() => null),
+        listNotifications(reqCore, { unreadOnly: true, limit: 1 }).catch(
+          () => null,
+        ),
+      ]);
+      if (st) setAutomationStateLocal(st);
+      if (ntfs) setUnreadAlerts(ntfs.unreadCount ?? 0);
+    } catch {}
+  }, [reqCore]);
+
+  const loadChatDrafts = useCallback(async () => {
+    if (reqCore.mode !== "ready") return;
+    const profileId = agents.view?.profileId || "trading-analyst";
+    try {
+      const res = await reqCore.request<{ memories?: AgentV2Memory[] }>(
+        `agents/v2/memories?profileId=${encodeURIComponent(profileId)}&scope=task_draft&limit=20`,
+      );
+      const parsed = (res.memories ?? [])
+        .map(parseTaskDraftMemory)
+        .filter((d): d is ParsedTaskDraft => d !== null);
+      setChatDrafts(parsed);
+    } catch {
+      setChatDrafts([]);
+    }
+  }, [reqCore, agents.view?.profileId]);
 
   useEffect(() => {
-    if (core.mode !== "ready") return;
+    if (reqCore.mode !== "ready") return;
     let cancelled = false;
-    void listTaskLibraries(core)
-      .then((libs) => {
-        if (!cancelled) setLibraries(libs);
-      })
-      .catch(() => {});
-    void listWallets(core)
-      .then((res) => {
-        if (!cancelled) {
-          setInternalWallets(
-            (res.wallets ?? []).filter(
-              (w) =>
-                w.custody === "native_signer" &&
-                w.role !== "vault" &&
-                w.role !== "watch" &&
-                !w.policy.frozen,
-            ),
-          );
-        }
-      })
-      .catch(() => {});
+    void Promise.all([
+      listTaskLibraries(reqCore)
+        .then((libs) => {
+          if (!cancelled) setLibraries(libs);
+        })
+        .catch(() => {}),
+      listWallets(reqCore)
+        .then((res) => {
+          if (cancelled) return;
+          setWallets(res.wallets ?? []);
+          if (res.security) setSecurityPosture(res.security);
+        })
+        .catch(() => {}),
+      loadAutomationMeta(),
+      loadChatDrafts(),
+    ]);
     return () => {
       cancelled = true;
     };
-  }, [core]);
+  }, [reqCore, loadAutomationMeta, loadChatDrafts]);
 
   const loadSelectedDetail = useCallback(async () => {
-    if (core.mode !== "ready" || !selectedId) {
+    if (reqCore.mode !== "ready" || !selectedId) {
       setDetail(null);
       return;
     }
     try {
-      const res = await getTaskDetail(core, selectedId);
+      const res = await getTaskDetail(reqCore, selectedId);
       setDetail(res);
     } catch {
       // Task may have been deleted; list reload resolves cleanly.
     }
-  }, [core, selectedId]);
+  }, [reqCore, selectedId]);
 
   const loadAllEdges = useCallback(async () => {
-    if (core.mode !== "ready" || tasks.length === 0) {
+    if (reqCore.mode !== "ready") {
       setEdges([]);
       return;
     }
-    const edgeSets = await Promise.all(
-      tasks.slice(0, 40).map((item) =>
-        getTaskDetail(core, item.id)
-          .then((d) => d.edges ?? [])
-          .catch(() => [] as TaskEdge[]),
-      ),
-    );
-    const seen = new Map<string, TaskEdge>();
-    for (const set of edgeSets) {
-      for (const edge of set) seen.set(edge.id, edge);
+    try {
+      const list = await listAllTaskEdges(reqCore);
+      setEdges(list);
+    } catch {
+      setEdges([]);
     }
-    setEdges(Array.from(seen.values()));
-  }, [core, tasks]);
+  }, [reqCore]);
 
   useEffect(() => {
-    void loadTasksAndLibraries();
-  }, [loadTasksAndLibraries]);
+    void loadTasks();
+  }, [loadTasks]);
 
   useEffect(() => {
     void loadSelectedDetail();
   }, [loadSelectedDetail]);
 
   useEffect(() => {
-    if (viewMode === "dag") void loadAllEdges();
-  }, [viewMode, loadAllEdges]);
+    if (activeTab === "workflows") void loadAllEdges();
+  }, [activeTab, loadAllEdges, tasks.length]);
 
   const reloadRef = useRef({
-    loadTasksAndLibraries,
+    loadTasks,
     loadSelectedDetail,
+    loadAutomationMeta,
+    loadAllEdges,
+    activeTab,
   });
-  reloadRef.current = { loadTasksAndLibraries, loadSelectedDetail };
+  reloadRef.current = {
+    loadTasks,
+    loadSelectedDetail,
+    loadAutomationMeta,
+    loadAllEdges,
+    activeTab,
+  };
 
   useEffect(() => {
-    if (!streamClient || core.mode !== "ready") return;
+    if (!streamClient || reqCore.mode !== "ready") return;
     let timer: number | undefined;
-    const unsub = streamClient.subscribe("tasks", () => {
+    const schedule = () => {
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
-        void reloadRef.current.loadTasksAndLibraries();
+        void reloadRef.current.loadTasks();
         void reloadRef.current.loadSelectedDetail();
+        void reloadRef.current.loadAutomationMeta();
+        if (reloadRef.current.activeTab === "workflows") {
+          void reloadRef.current.loadAllEdges();
+        }
       }, 200);
-    });
+    };
+    const unsubTasks = streamClient.subscribe("tasks", schedule);
+    const unsubAuto = streamClient.subscribe("automation", schedule);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
-      unsub();
+      unsubTasks();
+      unsubAuto();
     };
-  }, [streamClient, core.mode]);
+  }, [streamClient, reqCore.mode]);
+
+  const internalWallets = useMemo(
+    () =>
+      wallets.filter(
+        (w) =>
+          w.custody === "native_signer" &&
+          w.role !== "vault" &&
+          w.role !== "watch" &&
+          !w.policy.frozen,
+      ),
+    [wallets],
+  );
 
   const selectedTask = useMemo(
     () => tasks.find((item) => item.id === selectedId) ?? detail?.task ?? null,
@@ -194,44 +323,56 @@ export function TasksWorkspace() {
 
   const metrics = useMemo(() => {
     let active = 0;
-    let runs = 0;
-    let errors = 0;
     for (const item of tasks) {
       if (item.status === "active") active++;
-      runs += item.runCount ?? 0;
-      errors += item.errorCount ?? 0;
     }
-    return { total: tasks.length, active, runs, errors };
+    return { total: tasks.length, active };
   }, [tasks]);
 
   async function handleCreateTask(input: Partial<UniversalTask>) {
-    const created = await createUniversalTask(core, input);
-    await loadTasksAndLibraries();
+    const created = await createUniversalTask(reqCore, input);
+    if (composerState?.draftMemoryId) {
+      await reqCore
+        .request(
+          `agents/v2/memories/${encodeURIComponent(composerState.draftMemoryId)}`,
+          "DELETE",
+        )
+        .catch(() => {});
+      void loadChatDrafts();
+    }
+    await loadTasks();
     setSelectedId(created.id);
+    setActiveTab("tasks");
   }
 
-  async function handleCreateSwarm(req: SwarmRequest) {
-    const res = await createTaskSwarm(core, req);
-    await loadTasksAndLibraries();
+  async function handleUpdateTask(id: string, input: Partial<UniversalTask>) {
+    await updateUniversalTask(reqCore, id, input);
+    await loadTasks();
+    await loadSelectedDetail();
+  }
+
+  async function handleCreateWorkflow(req: SwarmRequest) {
+    const res = await createTaskSwarm(reqCore, req);
+    await loadTasks();
+    await loadAllEdges();
     setSelectedId(res.rootTask.id);
-    setViewMode("dag");
+    setActiveTab("workflows");
   }
 
-  async function handleInstantiateTemplate(tpl: TaskTemplate) {
+  async function handleUseTemplate(tpl: TaskTemplate) {
     setBusyTemplateId(tpl.id);
     setError("");
     try {
-      const created = await instantiateTaskTemplate(core, tpl.id, {
+      const created = await instantiateTaskTemplate(reqCore, tpl.id, {
         status: "draft",
       });
-      await loadTasksAndLibraries();
+      await loadTasks();
       setSelectedId(created.id);
-      setDrawerOpen(false);
+      setLibraryOpen(false);
+      setActiveTab("tasks");
     } catch (err) {
       setError(
-        err instanceof Error
-          ? err.message
-          : t("Failed to instantiate template"),
+        err instanceof Error ? err.message : t("Failed to use template"),
       );
     } finally {
       setBusyTemplateId("");
@@ -242,11 +383,12 @@ export function TasksWorkspace() {
     setBusyId(task.id);
     setError("");
     try {
-      await activateUniversalTask(core, task.id, token);
-      await loadTasksAndLibraries();
+      await activateUniversalTask(reqCore, task.id, token);
+      await loadTasks();
       await loadSelectedDetail();
       setStepUpTarget(null);
       setStepUpPassword("");
+      setStepUpError("");
     } catch (err) {
       const msg = err instanceof Error ? err.message : t("Activation refused");
       if (
@@ -265,23 +407,47 @@ export function TasksWorkspace() {
     }
   }
 
-  async function submitStepUpActivation() {
+  async function submitStepUpPassword(e: FormEvent) {
+    e.preventDefault();
     if (!stepUpTarget || !stepUpPassword.trim()) {
       setStepUpError(t("Owner password is required."));
       return;
     }
+    setStepUpBusy(true);
     setStepUpError("");
     try {
       const token = await requestTaskStepUpToken(
-        core,
+        reqCore,
         stepUpPassword,
         stepUpTarget.id,
       );
       await handleActivate(stepUpTarget, token);
     } catch (err) {
       setStepUpError(
-        err instanceof Error ? err.message : t("Step-up verification failed"),
+        err instanceof Error ? err.message : t("Confirmation failed"),
       );
+    } finally {
+      setStepUpBusy(false);
+    }
+  }
+
+  async function submitStepUpPasskey() {
+    if (!stepUpTarget) return;
+    setStepUpBusy(true);
+    setStepUpError("");
+    try {
+      const res = await requestPasskeyStepUpToken(
+        reqCore,
+        "task-activate",
+        stepUpTarget.id,
+      );
+      await handleActivate(stepUpTarget, res.stepUpToken);
+    } catch (err) {
+      setStepUpError(
+        err instanceof Error ? err.message : t("Passkey verification failed"),
+      );
+    } finally {
+      setStepUpBusy(false);
     }
   }
 
@@ -289,8 +455,8 @@ export function TasksWorkspace() {
     setBusyId(task.id);
     setError("");
     try {
-      await pauseUniversalTask(core, task.id, "Paused by owner");
-      await loadTasksAndLibraries();
+      await pauseUniversalTask(reqCore, task.id, "Paused by owner");
+      await loadTasks();
       await loadSelectedDetail();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to pause task"));
@@ -303,8 +469,8 @@ export function TasksWorkspace() {
     setBusyId(task.id);
     setError("");
     try {
-      await stopUniversalTask(core, task.id);
-      await loadTasksAndLibraries();
+      await stopUniversalTask(reqCore, task.id);
+      await loadTasks();
       await loadSelectedDetail();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to stop task"));
@@ -317,8 +483,8 @@ export function TasksWorkspace() {
     setBusyId(task.id);
     setError("");
     try {
-      await runUniversalTaskNow(core, task.id);
-      await loadTasksAndLibraries();
+      await runUniversalTaskNow(reqCore, task.id);
+      await loadTasks();
       await loadSelectedDetail();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Run failed"));
@@ -331,9 +497,10 @@ export function TasksWorkspace() {
     setBusyId(task.id);
     setError("");
     try {
-      await deleteUniversalTask(core, task.id);
+      await deleteUniversalTask(reqCore, task.id);
       if (selectedId === task.id) setSelectedId("");
-      await loadTasksAndLibraries();
+      await loadTasks();
+      if (activeTab === "workflows") await loadAllEdges();
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Delete failed"));
     } finally {
@@ -341,365 +508,589 @@ export function TasksWorkspace() {
     }
   }
 
-  async function handleKillAll() {
+  async function handleAddEdge(
+    parentTaskId: string,
+    childTaskId: string,
+    condition: EdgeCondition,
+  ) {
+    setError("");
+    try {
+      await addTaskEdge(reqCore, parentTaskId, childTaskId, condition);
+      await loadSelectedDetail();
+      if (activeTab === "workflows") await loadAllEdges();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to link step"));
+    }
+  }
+
+  async function handleDeleteEdge(taskId: string, edgeId: string) {
+    setError("");
+    try {
+      await deleteTaskEdge(reqCore, taskId, edgeId);
+      await loadSelectedDetail();
+      if (activeTab === "workflows") await loadAllEdges();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to remove link"));
+    }
+  }
+
+  async function handleEmergencyStopConfirm() {
     setBusyId("__kill_all__");
     setError("");
     try {
-      await killAllUniversalTasks(core);
-      await loadTasksAndLibraries();
-      await loadSelectedDetail();
+      await killAllUniversalTasks(reqCore);
+      setKillConfirmOpen(false);
+      await Promise.all([
+        loadTasks(),
+        loadSelectedDetail(),
+        loadAutomationMeta(),
+      ]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("Kill switch failed"));
+      setError(err instanceof Error ? err.message : t("Emergency stop failed"));
     } finally {
       setBusyId("");
     }
   }
 
-  if (core.mode !== "ready") {
+  async function handleResumeAutomation(action: "unkill" | "resume") {
+    setBusyId("__resume__");
+    setError("");
+    try {
+      const next = await setAutomationState(reqCore, action);
+      setAutomationStateLocal(next);
+      await loadTasks();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to resume automation"),
+      );
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function dismissChatDraft(id: string) {
+    try {
+      await reqCore.request(
+        `agents/v2/memories/${encodeURIComponent(id)}`,
+        "DELETE",
+      );
+      setChatDrafts((prev) => prev.filter((d) => d.id !== id));
+    } catch {}
+  }
+
+  if (reqCore.mode !== "ready") {
     return (
-      <section className="f-panel wt-tasks-shell" aria-label={t("Tasks")}>
-        <div className="wt-tasks-topbar">
+      <section className="wt-pane-shell tsk-shell" aria-label={t("Tasks")}>
+        <div className="f-panel tsk-empty-panel">
           <h1>{t("Tasks")}</h1>
-        </div>
-        <div className="wt-tasks-empty">
-          {t(
-            "Sign in to manage Universal Task Engine tasks, swarms, and libraries.",
-          )}
+          <p>{t("Sign in to manage tasks, event triggers, and alerts.")}</p>
         </div>
       </section>
     );
   }
 
+  const profileId = agents.view?.profileId || "trading-analyst";
+
   return (
-    <section className="wt-tasks-shell" aria-label={t("Tasks")}>
-      <div className="f-panel wt-tasks-topbar">
-        <div className="wt-tasks-title-group">
-          <h1>{t("Tasks")}</h1>
-          <div className="wt-tasks-stats f-mono">
-            <span>
-              {metrics.active}/{metrics.total} {t("Active")}
-            </span>
-            <span>
-              {metrics.runs} {t("Runs")}
-            </span>
-            {metrics.errors > 0 && (
-              <span className="is-danger">
-                {metrics.errors} {t("Errors")}
-              </span>
+    <section className="wt-pane-shell tsk-shell" aria-label={t("Tasks")}>
+      <h1 className="sr-only">{t("Tasks")}</h1>
+
+      <header className="tsk-subbar">
+        <div
+          className="f-tabs tsk-subbar-tabs"
+          role="tablist"
+          aria-label={t("Tasks sections")}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "tasks"}
+            onClick={() => setActiveTab("tasks")}
+          >
+            {t("Tasks")}
+            <span className="f-tab-count">{tasks.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "triggers"}
+            onClick={() => setActiveTab("triggers")}
+          >
+            {t("Triggers")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "alerts"}
+            onClick={() => setActiveTab("alerts")}
+          >
+            {t("Alerts")}
+            {unreadAlerts > 0 && (
+              <span className="f-tab-count is-alert">{unreadAlerts}</span>
             )}
-          </div>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "workflows"}
+            onClick={() => setActiveTab("workflows")}
+          >
+            {t("Workflows")}
+          </button>
         </div>
 
-        <div className="wt-tasks-actions">
-          <div
-            className="f-seg wt-view-seg"
-            role="group"
-            aria-label={t("View mode")}
-          >
-            <button
-              type="button"
-              aria-pressed={viewMode === "list"}
-              onClick={() => setViewMode("list")}
-            >
-              {t("List")}
-            </button>
-            <button
-              type="button"
-              aria-pressed={viewMode === "dag"}
-              onClick={() => setViewMode("dag")}
-            >
-              {t("Swarm DAG")}
-            </button>
-          </div>
+        <div className="tsk-subbar-actions">
+          <span className="tsk-active-stat f-mono">
+            {metrics.active}/{metrics.total} {t("Active")}
+          </span>
 
           <button
             type="button"
             className="f-icon-btn"
-            aria-label={t("Libraries")}
-            title={t("Templates, Personas & Skills")}
-            onClick={() => setDrawerOpen(true)}
+            aria-label={t("Templates")}
+            title={t("Templates, Roles & Skills")}
+            onClick={() => setLibraryOpen(true)}
           >
             <Layers size={14} aria-hidden="true" />
           </button>
+
           <button
             type="button"
             className="f-icon-btn"
             aria-label={t("Refresh")}
             title={t("Refresh")}
-            onClick={() => void loadTasksAndLibraries()}
+            onClick={() => {
+              void loadTasks();
+              void loadSelectedDetail();
+              void loadAutomationMeta();
+              if (activeTab === "workflows") void loadAllEdges();
+            }}
           >
             <RefreshCw size={14} aria-hidden="true" />
           </button>
+
           <button
             type="button"
-            className="wt-btn-soft wt-kill-btn"
+            className="f-icon-btn"
+            aria-label={t("Notification settings")}
+            title={t("Notification settings")}
+            onClick={() => openSettingsModal("notifications")}
+          >
+            <Settings size={14} aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            className="wt-btn-soft tsk-stop-btn"
             disabled={busyId === "__kill_all__"}
-            onClick={() => void handleKillAll()}
+            onClick={() => setKillConfirmOpen(true)}
           >
             <Shield size={13} aria-hidden="true" />
-            <span>{t("Kill All")}</span>
+            <span>{t("Emergency Stop")}</span>
           </button>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            onClick={() => setComposerMode("swarm")}
-          >
-            <Bot size={13} aria-hidden="true" />
-            <span>{t("New Swarm")}</span>
-          </button>
+
           <button
             type="button"
             className="wt-btn-rose-sm"
-            onClick={() => setComposerMode("single")}
+            onClick={() => {
+              if (activeTab === "triggers") {
+                setTriggerCreateOpen(true);
+              } else if (activeTab === "workflows") {
+                setComposerState({ mode: "workflow" });
+              } else {
+                setComposerState({ mode: "single" });
+              }
+            }}
           >
             <Plus size={14} aria-hidden="true" />
-            <span>{t("New Task")}</span>
+            <span>
+              {activeTab === "triggers"
+                ? t("New Trigger")
+                : activeTab === "workflows"
+                  ? t("New Workflow")
+                  : t("New Task")}
+            </span>
           </button>
         </div>
-      </div>
+      </header>
 
-      <div className="f-panel wt-tasks-filterbar">
-        <div
-          className="wt-goal-filters"
-          role="group"
-          aria-label={t("Goal filters")}
-        >
-          {TASK_GOAL_FILTERS.map((f) => (
-            <button
-              key={f.id || "all"}
-              type="button"
-              aria-pressed={goalFilter === f.id}
-              className={`wt-filter-chip ${goalFilter === f.id ? "is-selected" : ""}`}
-              onClick={() => setGoalFilter(f.id)}
-            >
-              {t(f.label)}
-            </button>
-          ))}
+      {automationState?.killSwitchActive ? (
+        <div className="tsk-banner is-danger" role="status">
+          <div className="tsk-banner-text">
+            <Shield size={14} aria-hidden="true" />
+            <span>
+              {t(
+                "Emergency stop active — automated tasks and triggers are halted.",
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busyId === "__resume__"}
+            onClick={() => void handleResumeAutomation("unkill")}
+          >
+            {t("Resume automation")}
+          </button>
         </div>
-        <div className="wt-tasks-search-wrap">
-          <SlidersHorizontal size={13} aria-hidden="true" />
-          <input
-            type="search"
-            className="wt-tasks-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("Filter tasks…")}
-            aria-label={t("Filter tasks")}
-          />
+      ) : automationState?.paused ? (
+        <div className="tsk-banner is-warn" role="status">
+          <div className="tsk-banner-text">
+            <Shield size={14} aria-hidden="true" />
+            <span>{t("Automation paused")}</span>
+          </div>
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busyId === "__resume__"}
+            onClick={() => void handleResumeAutomation("resume")}
+          >
+            {t("Resume")}
+          </button>
         </div>
-      </div>
+      ) : null}
 
       {error && (
-        <div className="wt-tasks-error" role="alert">
+        <div className="tsk-error" role="alert">
           {error}
         </div>
       )}
 
-      <div className="wt-tasks-grid">
-        <div className="f-panel wt-tasks-main">
-          {viewMode === "dag" ? (
-            <TaskDAGView
+      {activeTab === "tasks" && (
+        <div className="tsk-master-detail">
+          <aside className="f-panel tsk-rail" aria-label={t("Tasks list")}>
+            <div className="tsk-rail-controls">
+              <div className="tsk-search-wrap">
+                <Search size={13} aria-hidden="true" />
+                <input
+                  type="search"
+                  className="tsk-search-input"
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
+                  placeholder={t("Search tasks…")}
+                  aria-label={t("Search tasks")}
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    className="tsk-search-clear"
+                    aria-label={t("Clear search")}
+                    onClick={() => setSearchInput("")}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+
+              <div
+                className="f-chip-group tsk-cat-chips"
+                role="group"
+                aria-label={t("Category filters")}
+              >
+                {TASK_GOAL_FILTERS.map((f) => (
+                  <button
+                    key={f.id || "all"}
+                    type="button"
+                    aria-pressed={goalFilter === f.id}
+                    className={`tsk-chip ${goalFilter === f.id ? "is-selected" : ""}`}
+                    onClick={() => setGoalFilter(f.id)}
+                  >
+                    {t(f.label)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="tsk-rail-scroll">
+              {chatDrafts.length > 0 && (
+                <div
+                  className="tsk-drafts-block"
+                  role="region"
+                  aria-label={t("Drafts from Chat")}
+                >
+                  <div className="tsk-drafts-head">
+                    <span>{t("Drafts from Chat")}</span>
+                    <span className="f-pill">{chatDrafts.length}</span>
+                  </div>
+                  {chatDrafts.map((d) => (
+                    <div key={d.id} className="tsk-draft-card">
+                      <strong>{d.name}</strong>
+                      {d.description && <p>{d.description}</p>}
+                      <div className="tsk-draft-actions">
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          onClick={() =>
+                            setComposerState({
+                              mode: "single",
+                              draft: {
+                                name: d.name,
+                                goalObjective: d.description,
+                                intervalSec: d.intervalSeconds,
+                              },
+                              draftMemoryId: d.id,
+                            })
+                          }
+                        >
+                          {t("Schedule")}
+                        </button>
+                        <button
+                          type="button"
+                          className="wt-btn-soft"
+                          onClick={() =>
+                            launchChatPrompt({
+                              profileId,
+                              title: d.name,
+                              prompt: d.description,
+                            })
+                          }
+                        >
+                          {t("Run in Chat")}
+                        </button>
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Dismiss")}
+                          onClick={() => void dismissChatDraft(d.id)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {tasks.length === 0 ? (
+                <div className="tsk-rail-empty">
+                  <p>{t("No tasks matching this filter.")}</p>
+                  <div className="tsk-empty-actions">
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() => setLibraryOpen(true)}
+                    >
+                      {t("Templates")}
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-btn-rose-sm"
+                      onClick={() => setComposerState({ mode: "single" })}
+                    >
+                      {t("New Task")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="tsk-list" role="list" aria-label={t("Tasks")}>
+                  {tasks.map((task) => {
+                    const selected = task.id === selectedId;
+                    return (
+                      <button
+                        key={task.id}
+                        type="button"
+                        role="listitem"
+                        className={`tsk-row ${selected ? "is-selected" : ""}`}
+                        aria-current={selected ? "true" : undefined}
+                        onClick={() => setSelectedId(task.id)}
+                      >
+                        <div className="tsk-row-top">
+                          <span className="tsk-row-name">
+                            <span
+                              className={`tsk-dot ${statusPillTone(task.status)}`}
+                              aria-hidden="true"
+                            />
+                            <span>{task.name}</span>
+                          </span>
+                          <span className="tsk-row-tag">
+                            {t(taskDomainLabel(task.goalDomain))}
+                          </span>
+                        </div>
+                        <div className="tsk-row-meta f-mono">
+                          <span>{formatTaskSchedule(task)}</span>
+                          <span>
+                            {task.runCount}{" "}
+                            {task.runCount === 1 ? t("run") : t("runs")}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <div className="tsk-detail-wrap">
+            <TaskRunInspector
+              task={selectedTask}
+              allTasks={tasks}
+              wallets={wallets}
+              personas={libraries?.personas ?? []}
+              detail={detail}
+              busyId={busyId}
+              onActivate={(item) => void handleActivate(item)}
+              onPause={(item) => void handlePause(item)}
+              onStop={(item) => void handleStop(item)}
+              onRunNow={(item) => void handleRunNow(item)}
+              onEdit={(item) =>
+                setComposerState({ mode: "single", editTask: item })
+              }
+              onDelete={(item) => void handleDelete(item)}
+              onRefresh={() => void loadSelectedDetail()}
+              onSelectTask={(id) => setSelectedId(id)}
+              onAddEdge={handleAddEdge}
+              onDeleteEdge={handleDeleteEdge}
+            />
+          </div>
+        </div>
+      )}
+
+      {activeTab === "triggers" && (
+        <div className="tsk-tab-pane">
+          <EventTriggersPanel
+            section="triggers"
+            embedded
+            createOpen={triggerCreateOpen}
+            onCreateOpenChange={setTriggerCreateOpen}
+            onStateChange={(st, unread) => {
+              if (st) setAutomationStateLocal(st);
+              setUnreadAlerts(unread);
+            }}
+          />
+        </div>
+      )}
+
+      {activeTab === "alerts" && (
+        <div className="tsk-tab-pane">
+          <EventTriggersPanel
+            section="alerts"
+            embedded
+            onStateChange={(st, unread) => {
+              if (st) setAutomationStateLocal(st);
+              setUnreadAlerts(unread);
+            }}
+          />
+        </div>
+      )}
+
+      {activeTab === "workflows" && (
+        <div className="tsk-wf-layout">
+          <div className="f-panel tsk-wf-main">
+            <TaskWorkflowView
               tasks={tasks}
               edges={edges}
               selectedId={selectedId}
-              onSelect={setSelectedId}
+              onSelect={(id) => setSelectedId(id)}
+              onNewWorkflow={() => setComposerState({ mode: "workflow" })}
             />
-          ) : tasks.length === 0 ? (
-            <div className="wt-tasks-empty">
-              <p>{t("No tasks matching this filter.")}</p>
-              <div className="wt-empty-actions">
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  onClick={() => setDrawerOpen(true)}
-                >
-                  {t("Browse Templates")}
-                </button>
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  onClick={() => setComposerMode("single")}
-                >
-                  {t("New Task")}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <div
-              className="f-table wt-task-rows"
-              role="table"
-              aria-label={t("Tasks")}
-            >
-              {tasks.map((task) => {
-                const selected = task.id === selectedId;
-                const rowBusy = busyId === task.id;
-                return (
-                  <div
-                    key={task.id}
-                    role="row"
-                    className={`f-row wt-task-row ${selected ? "is-selected" : ""}`}
-                  >
-                    <button
-                      type="button"
-                      className="wt-task-row-select"
-                      onClick={() => setSelectedId(task.id)}
-                    >
-                      <div className="wt-task-row-head">
-                        <strong className="wt-task-name">{task.name}</strong>
-                        <span
-                          className={`f-pill ${statusPillTone(task.status)}`}
-                        >
-                          {task.status}
-                        </span>
-                        <span className="f-pill">{task.goalDomain}</span>
-                        <span className="f-pill">{task.execMode}</span>
-                        {task.swarmGroupId && (
-                          <span className="f-pill">{t("Swarm")}</span>
-                        )}
-                      </div>
-                      <div className="wt-task-row-sub f-mono">
-                        <span>{formatTaskSchedule(task)}</span>
-                        <span>{task.approvalPolicy}</span>
-                        <span>
-                          {task.runCount} {t("runs")}
-                        </span>
-                        {task.goalObjective && (
-                          <span className="wt-task-obj">
-                            {task.goalObjective}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-
-                    <div className="wt-task-row-controls">
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={`${t("Run now")}: ${task.name}`}
-                        title={t("Run now")}
-                        disabled={rowBusy || task.status === "killed"}
-                        onClick={() => void handleRunNow(task)}
-                      >
-                        <Zap size={13} aria-hidden="true" />
-                      </button>
-                      {task.status === "active" ? (
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          aria-label={`${t("Pause")}: ${task.name}`}
-                          title={t("Pause")}
-                          disabled={rowBusy}
-                          onClick={() => void handlePause(task)}
-                        >
-                          <Pause size={13} aria-hidden="true" />
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          aria-label={`${t("Activate")}: ${task.name}`}
-                          title={t("Activate")}
-                          disabled={rowBusy}
-                          onClick={() => void handleActivate(task)}
-                        >
-                          <Play size={13} aria-hidden="true" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={`${t("Delete")}: ${task.name}`}
-                        title={t("Delete")}
-                        disabled={rowBusy}
-                        onClick={() => void handleDelete(task)}
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          </div>
+          <div className="tsk-detail-wrap">
+            <TaskRunInspector
+              task={selectedTask}
+              allTasks={tasks}
+              wallets={wallets}
+              personas={libraries?.personas ?? []}
+              detail={detail}
+              busyId={busyId}
+              onActivate={(item) => void handleActivate(item)}
+              onPause={(item) => void handlePause(item)}
+              onStop={(item) => void handleStop(item)}
+              onRunNow={(item) => void handleRunNow(item)}
+              onEdit={(item) =>
+                setComposerState({ mode: "single", editTask: item })
+              }
+              onDelete={(item) => void handleDelete(item)}
+              onRefresh={() => {
+                void loadSelectedDetail();
+                void loadAllEdges();
+              }}
+              onSelectTask={(id) => setSelectedId(id)}
+              onAddEdge={handleAddEdge}
+              onDeleteEdge={handleDeleteEdge}
+            />
+          </div>
         </div>
+      )}
 
-        <TaskRunInspector
-          task={selectedTask}
-          detail={detail}
-          busyId={busyId}
-          onActivate={(item) => void handleActivate(item)}
-          onPause={(item) => void handlePause(item)}
-          onStop={(item) => void handleStop(item)}
-          onRunNow={(item) => void handleRunNow(item)}
-          onDelete={(item) => void handleDelete(item)}
-          onRefresh={() => void loadSelectedDetail()}
-          onSelectTask={setSelectedId}
-        />
-      </div>
-
-      {composerMode && (
+      {composerState && (
         <TaskComposerModal
-          initialMode={composerMode}
+          initialMode={composerState.mode}
+          initialTask={composerState.editTask ?? null}
+          initialDraft={composerState.draft ?? null}
           libraries={libraries}
           internalWallets={internalWallets}
-          onClose={() => setComposerMode(null)}
+          onClose={() => setComposerState(null)}
           onCreateTask={handleCreateTask}
-          onCreateSwarm={handleCreateSwarm}
+          onUpdateTask={handleUpdateTask}
+          onCreateWorkflow={handleCreateWorkflow}
         />
       )}
 
-      {drawerOpen && (
-        <TaskLibraryDrawer
+      {libraryOpen && (
+        <TaskLibraryModal
           libraries={libraries}
           busyTemplateId={busyTemplateId}
-          onInstantiate={handleInstantiateTemplate}
-          onClose={() => setDrawerOpen(false)}
+          onUseTemplate={handleUseTemplate}
+          onClose={() => setLibraryOpen(false)}
         />
       )}
 
-      {stepUpTarget && (
+      {killConfirmOpen && (
         <Dialog
-          title={t("Confirm Owner Step-Up")}
-          onClose={() => setStepUpTarget(null)}
+          title={t("Emergency Stop")}
+          onClose={() => setKillConfirmOpen(false)}
         >
-          <form
-            className="wt-task-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitStepUpActivation();
-            }}
-          >
-            <label className="wt-field">
-              <span>
-                {t("Owner password to activate")} {stepUpTarget.name}
-              </span>
-              <input
-                type="password"
-                value={stepUpPassword}
-                onChange={(e) => setStepUpPassword(e.target.value)}
-                autoFocus
-                required
-              />
-            </label>
-            {stepUpError && (
-              <p className="wt-form-error" role="alert">
-                {stepUpError}
-              </p>
-            )}
-            <div className="wt-modal-footer">
+          <div className="wt-form-stack">
+            <p className="tsk-confirm-copy">
+              {t(
+                "This immediately halts all active tasks, trading bots, and event triggers until you manually resume automation.",
+              )}
+            </p>
+            <div className="tsk-modal-foot">
               <button
                 type="button"
                 className="wt-btn-soft"
-                onClick={() => setStepUpTarget(null)}
+                onClick={() => setKillConfirmOpen(false)}
               >
                 {t("Cancel")}
               </button>
-              <button type="submit" className="wt-btn-rose-sm">
-                {t("Authorize & Activate")}
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busyId === "__kill_all__"}
+                onClick={() => void handleEmergencyStopConfirm()}
+              >
+                {t("Stop all automation")}
               </button>
             </div>
-          </form>
+          </div>
         </Dialog>
+      )}
+
+      {stepUpTarget && (
+        <StepUpModal
+          mode="step_up"
+          summary={[
+            { label: t("Task"), value: stepUpTarget.name },
+            { label: t("Action"), value: t("Confirm activation") },
+            ...(stepUpError ? [{ label: t("Error"), value: stepUpError }] : []),
+          ]}
+          password={stepUpPassword}
+          confirmPassword=""
+          securityPosture={securityPosture}
+          busy={stepUpBusy}
+          t={t}
+          onPasswordChange={setStepUpPassword}
+          onConfirmPasswordChange={() => {}}
+          onSubmit={(e) => void submitStepUpPassword(e)}
+          onSubmitPasskey={() => void submitStepUpPasskey()}
+          onClose={() => {
+            setStepUpTarget(null);
+            setStepUpPassword("");
+            setStepUpError("");
+          }}
+        />
       )}
     </section>
   );

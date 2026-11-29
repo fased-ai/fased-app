@@ -1,7 +1,11 @@
+/* WEN Muted Pro Event Triggers & Alerts Panel */
 .auto-panel {
-  display: grid;
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   min-width: 0;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
 .auto-toolbar {
@@ -9,11 +13,12 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
+  gap: 8px;
+  padding: 8px 12px;
   background: var(--wt-surface);
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--radius);
+  flex-shrink: 0;
 }
 
 .auto-status-group,
@@ -21,30 +26,38 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .auto-grid {
   display: grid;
   grid-template-columns: minmax(290px, 1fr) minmax(320px, 1.25fr);
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
   align-items: start;
 }
 
+.auto-single {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
 .auto-card {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 10px;
-  padding: 12px 14px;
-  background: var(--wt-surface);
-  border: 0;
-  border-radius: 12px;
+  flex: 1 1 auto;
+  min-height: 0;
   min-width: 0;
 }
 
 .auto-form {
-  display: grid;
-  gap: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .auto-form-row {
@@ -53,14 +66,23 @@
   gap: 8px;
 }
 
+.auto-form-row.auto-cols-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.auto-span-2 {
+  grid-column: span 2;
+}
+
 .auto-field {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
 
 .auto-field label {
-  font-size: 0.76rem;
+  font-size: 11px;
   font-weight: 600;
   color: var(--wt-muted);
 }
@@ -69,9 +91,13 @@
 .auto-field select {
   width: 100%;
   min-width: 0;
-  height: 32px;
-  padding: 4px 8px;
-  font-size: 0.82rem;
+  height: 34px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12.5px;
 }
 
 .auto-checks {
@@ -79,42 +105,41 @@
   flex-wrap: wrap;
   gap: 12px;
   align-items: center;
+  padding-top: 16px;
 }
 
 .auto-checkbox {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.82rem;
-  color: var(--wt-text);
+  font-size: 12.5px;
+  color: var(--wt-text-2);
   cursor: pointer;
 }
 
 .auto-list {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
-  max-height: 440px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
+  padding-right: 2px;
 }
 
 .auto-item {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
   background: var(--wt-raised);
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-sm);
   min-width: 0;
 }
 
-.auto-item.is-critical,
-.auto-pill.is-critical {
-  color: var(--wt-danger);
-}
-
-.auto-item.is-warn,
-.auto-pill.is-warn {
-  color: var(--wt-warn);
+.auto-item.is-read {
+  opacity: 0.72;
 }
 
 .auto-item-head {
@@ -125,15 +150,22 @@
   gap: 8px;
 }
 
+.auto-item-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .auto-item-title {
-  font-size: 0.86rem;
+  font-size: 13px;
   font-weight: 600;
   color: var(--wt-text);
   overflow-wrap: anywhere;
 }
 
 .auto-item-meta {
-  font-size: 0.78rem;
+  font-size: 12px;
   color: var(--wt-muted);
   overflow-wrap: anywhere;
 }
@@ -145,27 +177,23 @@
   gap: 6px;
 }
 
-.auto-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 6px;
-  border: 0;
-  background: var(--wt-raised);
-  color: var(--wt-text);
-  font-size: 0.74rem;
-  font-weight: 600;
-}
-
 .auto-empty {
-  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 36px 16px;
   text-align: center;
   color: var(--wt-muted);
-  border: 1px dashed var(--wt-border);
-  border-radius: 10px;
-  font-size: 0.82rem;
+  background: var(--wt-raised);
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+.auto-empty p {
+  margin: 0;
 }
 
 @media (max-width: 900px) {
@@ -175,7 +203,12 @@
 }
 
 @media (max-width: 560px) {
-  .auto-form-row {
+  .auto-form-row,
+  .auto-form-row.auto-cols-3 {
     grid-template-columns: 1fr;
+  }
+
+  .auto-span-2 {
+    grid-column: span 1;
   }
 }

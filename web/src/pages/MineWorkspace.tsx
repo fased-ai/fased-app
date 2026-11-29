@@ -25,7 +25,7 @@ import {
   type ExecMode,
   type ScheduleKind,
   type UniversalTask,
-} from "../tasks-v2";
+} from "../tasks";
 import {
   closeMiningSession,
   createMiningSession,

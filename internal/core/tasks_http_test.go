@@ -93,6 +93,21 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	if swarmResp.Code != http.StatusCreated || !strings.Contains(swarmResp.Body.String(), "Downstream Notify") {
 		t.Fatalf("POST /api/v1/tasks/swarm failed (%d): %s", swarmResp.Code, swarmResp.Body.String())
 	}
+	edgesResp := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/tasks/edges", "", token, "", "")
+	if edgesResp.Code != http.StatusOK || !strings.Contains(edgesResp.Body.String(), `"condition":"on_signal"`) {
+		t.Fatalf("GET /api/v1/tasks/edges failed (%d): %s", edgesResp.Code, edgesResp.Body.String())
+	}
+
+	// 4b. PATCH updates task fields while preserving templateId & run counts.
+	patchResp := stage4Req(
+		h, http.MethodPatch, srv.URL,
+		"/api/v1/tasks/"+created.ID,
+		`{"name":"Live Macro Scan Updated","goalDomain":"news","goalObjective":"Updated objective","scheduleKind":"interval","scheduleSpec":{"intervalSec":120},"execMode":"hybrid","approvalPolicy":"manual"}`,
+		token, srv.URL, csrf,
+	)
+	if patchResp.Code != http.StatusOK || !strings.Contains(patchResp.Body.String(), `"name":"Live Macro Scan Updated"`) || !strings.Contains(patchResp.Body.String(), `"templateId":"tpl-news-sentinel"`) {
+		t.Fatalf("PATCH /api/v1/tasks/%s failed (%d): %s", created.ID, patchResp.Code, patchResp.Body.String())
+	}
 
 	// 5. Step-up gate enforced when activating auto+wallet task.
 	autoTaskResp := stage4Req(

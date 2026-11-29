@@ -1,58 +1,163 @@
 import { useState, type FormEvent } from "react";
 import { Dialog } from "../components/shared";
 import { Plus, Trash2 } from "../icons";
-import type {
-  ApprovalPolicy,
-  EdgeCondition,
-  ExecMode,
-  GoalDomain,
-  ScheduleKind,
-  SwarmChildSpec,
-  SwarmRequest,
-  TaskLibraries,
-  UniversalTask,
-} from "../tasks-v2";
+import {
+  defaultDefaultsForDomain,
+  TASK_CRON_PRESETS,
+  TASK_EVENT_TOPICS,
+  type ApprovalPolicy,
+  type EdgeCondition,
+  type ExecMode,
+  type GoalDomain,
+  type ScheduleKind,
+  type SwarmChildSpec,
+  type SwarmRequest,
+  type TaskLibraries,
+  type UniversalTask,
+} from "../tasks";
 import { useUI } from "../ui-preferences";
 import type { SolanaWallet } from "../wallets";
 
-export type ComposerMode = "single" | "swarm";
+export type ComposerMode = "single" | "workflow";
+
+export type TaskComposerDraftSeed = {
+  name?: string;
+  goalDomain?: GoalDomain;
+  goalObjective?: string;
+  intervalSec?: number;
+};
+
+type IntervalUnit = "sec" | "min" | "hr";
+
+function splitInterval(totalSec?: number): {
+  value: string;
+  unit: IntervalUnit;
+} {
+  const s = Math.max(5, totalSec || 60);
+  if (s >= 3600 && s % 3600 === 0)
+    return { value: String(s / 3600), unit: "hr" };
+  if (s >= 60 && s % 60 === 0) return { value: String(s / 60), unit: "min" };
+  return { value: String(s), unit: "sec" };
+}
+
+function toIntervalSeconds(value: string, unit: IntervalUnit): number {
+  const raw = Math.max(1, Number(value) || 1);
+  if (unit === "hr") return Math.max(5, Math.round(raw * 3600));
+  if (unit === "min") return Math.max(5, Math.round(raw * 60));
+  return Math.max(5, Math.round(raw));
+}
+
+function normalizeEventTopic(raw?: string): string {
+  const clean = (raw || "").trim();
+  if (
+    !clean ||
+    clean === "news:catalyst" ||
+    clean === "intel:event" ||
+    clean === "intel:macro"
+  ) {
+    return "world.urgent";
+  }
+  if (clean === "candle:close") return "market.tick";
+  return clean;
+}
 
 export function TaskComposerModal({
   initialMode = "single",
+  initialTask = null,
+  initialDraft = null,
   libraries,
   internalWallets = [],
   onClose,
   onCreateTask,
-  onCreateSwarm,
+  onUpdateTask,
+  onCreateWorkflow,
 }: {
   initialMode?: ComposerMode;
+  initialTask?: UniversalTask | null;
+  initialDraft?: TaskComposerDraftSeed | null;
   libraries: TaskLibraries | null;
   internalWallets?: SolanaWallet[];
   onClose: () => void;
   onCreateTask: (input: Partial<UniversalTask>) => Promise<void>;
-  onCreateSwarm: (input: SwarmRequest) => Promise<void>;
+  onUpdateTask?: (id: string, input: Partial<UniversalTask>) => Promise<void>;
+  onCreateWorkflow: (input: SwarmRequest) => Promise<void>;
 }) {
   const { t } = useUI();
-  const [composerMode, setComposerMode] = useState<ComposerMode>(initialMode);
-  const [name, setName] = useState("");
-  const [goalDomain, setGoalDomain] = useState<GoalDomain>("mining");
-  const [goalObjective, setGoalObjective] = useState("");
-  const [scheduleKind, setScheduleKind] = useState<ScheduleKind>("interval");
-  const [intervalSec, setIntervalSec] = useState("60");
-  const [cronExpr, setCronExpr] = useState("0 */4 * * *");
-  const [eventFilter, setEventFilter] = useState("news:catalyst");
-  const [execMode, setExecMode] = useState<ExecMode>("hybrid");
-  const [approvalPolicy, setApprovalPolicy] =
-    useState<ApprovalPolicy>("semi_auto");
-  const [personaId, setPersonaId] = useState("miner");
-  const [skillIds, setSkillIds] = useState<string[]>([]);
-  const [strategyId, setStrategyId] = useState("wide");
-  const [walletHandle, setWalletHandle] = useState("");
-  const [venue, setVenue] = useState("");
-  const [symbol, setSymbol] = useState("");
-  const [maxRuns, setMaxRuns] = useState("");
-  const [maxSpendUsd, setMaxSpendUsd] = useState("");
-  const [stopOnReversal, setStopOnReversal] = useState(true);
+  const isEdit = Boolean(initialTask);
+
+  const initialInterval = splitInterval(
+    initialTask?.scheduleSpec?.intervalSec ?? initialDraft?.intervalSec ?? 60,
+  );
+  const initialCron = initialTask?.scheduleSpec?.cronExpr || "0 */4 * * *";
+  const initialCronPreset = TASK_CRON_PRESETS.some(
+    (p) => p.value === initialCron,
+  )
+    ? initialCron
+    : "__custom__";
+
+  const [composerMode, setComposerMode] = useState<ComposerMode>(
+    isEdit ? "single" : initialMode,
+  );
+  const [name, setName] = useState(
+    initialTask?.name ?? initialDraft?.name ?? "",
+  );
+  const [goalDomain, setGoalDomain] = useState<GoalDomain>(
+    initialTask?.goalDomain ?? initialDraft?.goalDomain ?? "mining",
+  );
+  const [goalObjective, setGoalObjective] = useState(
+    initialTask?.goalObjective ?? initialDraft?.goalObjective ?? "",
+  );
+  const [scheduleKind, setScheduleKind] = useState<ScheduleKind>(
+    initialTask?.scheduleKind ?? "interval",
+  );
+  const [intervalVal, setIntervalVal] = useState(initialInterval.value);
+  const [intervalUnit, setIntervalUnit] = useState<IntervalUnit>(
+    initialInterval.unit,
+  );
+  const [cronPreset, setCronPreset] = useState(initialCronPreset);
+  const [cronExpr, setCronExpr] = useState(initialCron);
+  const [eventFilter, setEventFilter] = useState(
+    normalizeEventTopic(initialTask?.scheduleSpec?.eventFilter),
+  );
+  const [execMode, setExecMode] = useState<ExecMode>(
+    initialTask?.execMode ?? "hybrid",
+  );
+  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>(
+    initialTask?.approvalPolicy ?? "semi_auto",
+  );
+  const [personaId, setPersonaId] = useState(
+    initialTask?.attachments?.personaId ?? "miner",
+  );
+  const [personaTouched, setPersonaTouched] = useState(Boolean(initialTask));
+  const [skillIds, setSkillIds] = useState<string[]>(
+    initialTask?.attachments?.skillIds ?? [],
+  );
+  const [strategyId, setStrategyId] = useState(
+    initialTask?.attachments?.strategyId ?? (initialTask ? "" : "wide"),
+  );
+  const [strategyTouched, setStrategyTouched] = useState(Boolean(initialTask));
+  const [walletHandle, setWalletHandle] = useState(
+    initialTask?.executionBinding?.walletHandle ?? "",
+  );
+  const [venue, setVenue] = useState(
+    initialTask?.executionBinding?.venue ?? "",
+  );
+  const [symbol, setSymbol] = useState(
+    initialTask?.executionBinding?.symbol ?? "",
+  );
+  const [maxRuns, setMaxRuns] = useState(
+    initialTask?.constraints?.maxRuns
+      ? String(initialTask.constraints.maxRuns)
+      : "",
+  );
+  const [maxSpendUsd, setMaxSpendUsd] = useState(
+    initialTask?.constraints?.maxSpendUsd
+      ? String(initialTask.constraints.maxSpendUsd)
+      : "",
+  );
+  const [stopOnReversal, setStopOnReversal] = useState(
+    initialTask?.constraints?.stopOnReversal ?? true,
+  );
   const [activateNow, setActivateNow] = useState(false);
 
   const [children, setChildren] = useState<SwarmChildSpec[]>([
@@ -62,16 +167,33 @@ export function TaskComposerModal({
       execMode: "standalone",
       personaId: "risk_officer",
       condition: "on_signal",
-      objective: "Pause downstream execution if drawdown threshold breaches",
+      objective: "Pause downstream execution if drawdown limit is reached",
     },
   ]);
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
+  const hasAdvancedValues = Boolean(
+    initialTask &&
+    (initialTask.executionBinding?.walletHandle ||
+      initialTask.executionBinding?.venue ||
+      initialTask.executionBinding?.symbol ||
+      initialTask.constraints?.maxRuns ||
+      initialTask.constraints?.maxSpendUsd ||
+      (initialTask.attachments?.skillIds?.length ?? 0) > 0),
+  );
+
   const availableSkills = (libraries?.skills ?? []).filter(
     (sk) => sk.goalDomain === goalDomain || sk.goalDomain === "monitoring",
   );
+
+  function handleGoalChange(nextGoal: GoalDomain) {
+    setGoalDomain(nextGoal);
+    const defaults = defaultDefaultsForDomain(nextGoal);
+    if (!personaTouched) setPersonaId(defaults.personaId);
+    if (!strategyTouched) setStrategyId(defaults.strategyId);
+  }
 
   function toggleSkill(id: string) {
     setSkillIds((prev) =>
@@ -84,7 +206,7 @@ export function TaskComposerModal({
     setChildren((prev) => [
       ...prev,
       {
-        name: `Stage ${prev.length + 1}`,
+        name: `Step ${prev.length + 2}`,
         goalDomain: "notifications",
         execMode: "standalone",
         condition: "on_signal",
@@ -111,13 +233,18 @@ export function TaskComposerModal({
       setError(t("Task name is required."));
       return;
     }
+
     const scheduleSpec =
       scheduleKind === "interval" || scheduleKind === "continuous"
-        ? { intervalSec: Math.max(5, Number(intervalSec) || 60) }
+        ? { intervalSec: toIntervalSeconds(intervalVal, intervalUnit) }
         : scheduleKind === "cron"
-          ? { cronExpr: cronExpr.trim() || "0 */4 * * *" }
+          ? {
+              cronExpr:
+                (cronPreset === "__custom__" ? cronExpr : cronPreset).trim() ||
+                "0 */4 * * *",
+            }
           : scheduleKind === "event"
-            ? { eventFilter: eventFilter.trim() || "news:catalyst" }
+            ? { eventFilter: eventFilter.trim() || "world.urgent" }
             : {};
 
     setSubmitting(true);
@@ -134,8 +261,31 @@ export function TaskComposerModal({
           : {}),
         stopOnReversal,
       };
-      if (composerMode === "swarm") {
-        await onCreateSwarm({
+      const attachments = {
+        ...(personaId ? { personaId } : {}),
+        ...(skillIds.length ? { skillIds } : {}),
+        ...(strategyId.trim() ? { strategyId: strategyId.trim() } : {}),
+      };
+
+      if (isEdit && initialTask && onUpdateTask) {
+        await onUpdateTask(initialTask.id, {
+          name: trimmedName,
+          goalDomain,
+          goalObjective: goalObjective.trim(),
+          scheduleKind,
+          scheduleSpec,
+          execMode,
+          approvalPolicy,
+          executionBinding,
+          attachments,
+          constraints,
+          status: initialTask.status,
+          parentTaskId: initialTask.parentTaskId,
+          swarmGroupId: initialTask.swarmGroupId,
+          templateId: initialTask.templateId,
+        });
+      } else if (composerMode === "workflow") {
+        await onCreateWorkflow({
           name: trimmedName,
           goalDomain,
           goalObjective: goalObjective.trim(),
@@ -157,11 +307,7 @@ export function TaskComposerModal({
           execMode,
           approvalPolicy,
           executionBinding,
-          attachments: {
-            ...(personaId ? { personaId } : {}),
-            ...(skillIds.length ? { skillIds } : {}),
-            ...(strategyId.trim() ? { strategyId: strategyId.trim() } : {}),
-          },
+          attachments,
           constraints,
           status: activateNow ? "active" : "draft",
           createdVia: "ui",
@@ -175,290 +321,359 @@ export function TaskComposerModal({
     }
   }
 
-  return (
-    <Dialog
-      title={t("New Task")}
-      onClose={onClose}
-      wide
-      className="wt-task-modal"
-    >
-      <form className="wt-task-form" onSubmit={(e) => void handleSubmit(e)}>
-        <div className="f-seg" role="group" aria-label={t("Task kind")}>
-          <button
-            type="button"
-            aria-pressed={composerMode === "single"}
-            onClick={() => setComposerMode("single")}
-          >
-            {t("Single Task")}
-          </button>
-          <button
-            type="button"
-            aria-pressed={composerMode === "swarm"}
-            onClick={() => setComposerMode("swarm")}
-          >
-            {t("Swarm DAG")}
-          </button>
-        </div>
+  const eligibleWallets = internalWallets.filter((w) =>
+    goalDomain === "mining"
+      ? w.role === "mining"
+      : w.role === "trading" || w.role === "agent",
+  );
+  const walletList =
+    eligibleWallets.length > 0 ? eligibleWallets : internalWallets;
 
-        <div className="wt-form-grid">
-          <label className="wt-field wt-span-2">
+  const dialogTitle = isEdit
+    ? t("Edit Task")
+    : composerMode === "workflow"
+      ? t("New Workflow")
+      : t("New Task");
+
+  return (
+    <Dialog title={dialogTitle} onClose={onClose} wide className="tsk-modal">
+      <form className="tsk-form" onSubmit={(e) => void handleSubmit(e)}>
+        {!isEdit && (
+          <div className="f-seg" role="group" aria-label={t("Task kind")}>
+            <button
+              type="button"
+              aria-pressed={composerMode === "single"}
+              onClick={() => setComposerMode("single")}
+            >
+              {t("Single Task")}
+            </button>
+            <button
+              type="button"
+              aria-pressed={composerMode === "workflow"}
+              onClick={() => setComposerMode("workflow")}
+            >
+              {t("Workflow")}
+            </button>
+          </div>
+        )}
+
+        <div className="tsk-form-grid">
+          <label className="tsk-field tsk-span-2">
             <span>{t("Task name")}</span>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={
-                composerMode === "swarm"
-                  ? "Macro News → Miner Guard"
+                composerMode === "workflow"
+                  ? "Macro News → Risk Guard"
                   : "WEN EV Contrarian Loop"
               }
               required
             />
           </label>
 
-          <label className="wt-field">
-            <span>{t("Goal")}</span>
+          <label className="tsk-field">
+            <span>{t("Category")}</span>
             <select
               value={goalDomain}
-              onChange={(e) => setGoalDomain(e.target.value as GoalDomain)}
+              onChange={(e) => handleGoalChange(e.target.value as GoalDomain)}
             >
-              <option value="mining">Mining</option>
-              <option value="trading">Trading</option>
-              <option value="news">News</option>
-              <option value="monitoring">Monitoring</option>
-              <option value="portfolio">Portfolio</option>
-              <option value="research">Research</option>
-              <option value="notifications">Notifications</option>
-              <option value="custom">Custom</option>
+              <option value="mining">{t("Mining")}</option>
+              <option value="trading">{t("Trading")}</option>
+              <option value="news">{t("News")}</option>
+              <option value="monitoring">{t("Monitoring")}</option>
+              <option value="portfolio">{t("Portfolio")}</option>
+              <option value="research">{t("Research")}</option>
+              <option value="notifications">{t("Alerts")}</option>
+              <option value="custom">{t("Custom")}</option>
             </select>
           </label>
 
-          <label className="wt-field">
+          <label className="tsk-field">
             <span>{t("Mode")}</span>
             <select
               value={execMode}
               onChange={(e) => setExecMode(e.target.value as ExecMode)}
-              disabled={composerMode === "swarm"}
+              disabled={composerMode === "workflow"}
             >
-              <option value="standalone">Standalone (No AI)</option>
-              <option value="hybrid">Hybrid (Rules + AI)</option>
-              <option value="ai">AI Agent</option>
+              <option value="standalone">{t("Rules (No AI)")}</option>
+              <option value="hybrid">{t("Rules + AI")}</option>
+              <option value="ai">{t("AI Agent")}</option>
             </select>
           </label>
 
-          <label className="wt-field wt-span-2">
+          <label className="tsk-field tsk-span-2">
             <span>{t("Objective")}</span>
             <input
               type="text"
               value={goalObjective}
               onChange={(e) => setGoalObjective(e.target.value)}
-              placeholder="Stop immediately on trend reversal or daily loss breach"
+              placeholder={t(
+                "Describe what this task should monitor or execute",
+              )}
             />
           </label>
 
-          <label className="wt-field">
+          <label className="tsk-field">
             <span>{t("Schedule")}</span>
             <select
               value={scheduleKind}
               onChange={(e) => setScheduleKind(e.target.value as ScheduleKind)}
             >
-              <option value="interval">Interval</option>
-              <option value="continuous">Continuous</option>
-              <option value="cron">Cron</option>
-              <option value="event">Event Trigger</option>
-              <option value="once">Run Once</option>
+              <option value="interval">{t("Interval")}</option>
+              <option value="continuous">{t("Continuous")}</option>
+              <option value="cron">{t("Scheduled")}</option>
+              <option value="event">{t("On Event")}</option>
+              <option value="once">{t("Run once")}</option>
             </select>
           </label>
 
           {scheduleKind === "cron" ? (
-            <label className="wt-field">
-              <span>{t("Cron expression")}</span>
-              <input
-                type="text"
-                value={cronExpr}
-                onChange={(e) => setCronExpr(e.target.value)}
-              />
+            <label className="tsk-field">
+              <span>{t("Frequency")}</span>
+              <div className="tsk-dual-inputs">
+                <select
+                  aria-label={t("Schedule preset")}
+                  value={cronPreset}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setCronPreset(next);
+                    if (next !== "__custom__") setCronExpr(next);
+                  }}
+                >
+                  {TASK_CRON_PRESETS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                  <option value="__custom__">{t("Custom")}</option>
+                </select>
+                {cronPreset === "__custom__" && (
+                  <input
+                    type="text"
+                    aria-label={t("Cron expression")}
+                    value={cronExpr}
+                    onChange={(e) => setCronExpr(e.target.value)}
+                    placeholder="0 */4 * * *"
+                  />
+                )}
+              </div>
             </label>
           ) : scheduleKind === "event" ? (
-            <label className="wt-field">
-              <span>{t("Event filter")}</span>
-              <input
-                type="text"
+            <label className="tsk-field">
+              <span>{t("Event topic")}</span>
+              <select
                 value={eventFilter}
                 onChange={(e) => setEventFilter(e.target.value)}
-              />
+              >
+                {TASK_EVENT_TOPICS.map((topic) => (
+                  <option key={topic.value} value={topic.value}>
+                    {t(topic.label)}
+                  </option>
+                ))}
+              </select>
             </label>
           ) : (
-            <label className="wt-field">
-              <span>{t("Interval (sec)")}</span>
-              <input
-                type="number"
-                min={5}
-                value={intervalSec}
-                onChange={(e) => setIntervalSec(e.target.value)}
-                disabled={scheduleKind === "once"}
-              />
+            <label className="tsk-field">
+              <span>{t("Every")}</span>
+              <div className="tsk-dual-inputs">
+                <input
+                  type="number"
+                  min={1}
+                  aria-label={t("Interval value")}
+                  value={intervalVal}
+                  onChange={(e) => setIntervalVal(e.target.value)}
+                  disabled={scheduleKind === "once"}
+                />
+                <select
+                  aria-label={t("Interval unit")}
+                  value={intervalUnit}
+                  onChange={(e) =>
+                    setIntervalUnit(e.target.value as IntervalUnit)
+                  }
+                  disabled={scheduleKind === "once"}
+                >
+                  <option value="sec">{t("Seconds")}</option>
+                  <option value="min">{t("Minutes")}</option>
+                  <option value="hr">{t("Hours")}</option>
+                </select>
+              </div>
             </label>
           )}
+        </div>
 
-          <label className="wt-field">
-            <span>{t("Approval")}</span>
-            <select
-              value={approvalPolicy}
-              onChange={(e) =>
-                setApprovalPolicy(e.target.value as ApprovalPolicy)
-              }
-            >
-              <option value="manual">Manual</option>
-              <option value="semi_auto">Semi-Auto</option>
-              <option value="auto">Auto</option>
-            </select>
-          </label>
+        <details className="tsk-disclosure" open={hasAdvancedValues}>
+          <summary>{t("Execution & Limits")}</summary>
+          <div className="tsk-disclosure-body">
+            <div className="tsk-form-grid">
+              <label className="tsk-field">
+                <span>{t("Approval")}</span>
+                <select
+                  value={approvalPolicy}
+                  onChange={(e) =>
+                    setApprovalPolicy(e.target.value as ApprovalPolicy)
+                  }
+                >
+                  <option value="manual">{t("Manual")}</option>
+                  <option value="semi_auto">{t("Review first")}</option>
+                  <option value="auto">{t("Automatic")}</option>
+                </select>
+              </label>
 
-          <label className="wt-field">
-            <span>{t("Persona")}</span>
-            <select
-              value={personaId}
-              onChange={(e) => setPersonaId(e.target.value)}
-            >
-              <option value="">None</option>
-              {(libraries?.personas ?? []).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              <label className="tsk-field">
+                <span>{t("Role")}</span>
+                <select
+                  value={personaId}
+                  onChange={(e) => {
+                    setPersonaTouched(true);
+                    setPersonaId(e.target.value);
+                  }}
+                >
+                  <option value="">{t("None")}</option>
+                  {(libraries?.personas ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
 
-          <label className="wt-field">
-            <span>{t("Wallet handle")}</span>
-            {(() => {
-              const eligible = internalWallets.filter((w) =>
-                goalDomain === "mining"
-                  ? w.role === "mining"
-                  : w.role === "trading" || w.role === "agent",
-              );
-              if (eligible.length > 0) {
-                return (
+              <label className="tsk-field">
+                <span>{t("Wallet")}</span>
+                {walletList.length > 0 ? (
                   <select
                     value={walletHandle}
                     onChange={(e) => setWalletHandle(e.target.value)}
                   >
-                    <option value="">Default wallet</option>
-                    {eligible.map((w) => (
+                    <option value="">{t("Default wallet")}</option>
+                    {walletList.map((w) => (
                       <option key={w.id} value={w.handle}>
                         {w.name} ({w.role})
                       </option>
                     ))}
                   </select>
-                );
-              }
-              return (
+                ) : (
+                  <input
+                    type="text"
+                    value={walletHandle}
+                    onChange={(e) => setWalletHandle(e.target.value)}
+                    placeholder={t("Default wallet")}
+                  />
+                )}
+              </label>
+
+              <label className="tsk-field">
+                <span>{t("Venue / Strategy")}</span>
+                <div className="tsk-dual-inputs">
+                  <input
+                    type="text"
+                    aria-label={t("Venue")}
+                    value={venue}
+                    onChange={(e) => setVenue(e.target.value)}
+                    placeholder="hyperliquid / wen"
+                  />
+                  <input
+                    type="text"
+                    aria-label={t("Strategy")}
+                    value={strategyId}
+                    onChange={(e) => {
+                      setStrategyTouched(true);
+                      setStrategyId(e.target.value);
+                    }}
+                    placeholder="wide / ev"
+                  />
+                </div>
+              </label>
+
+              <label className="tsk-field">
+                <span>{t("Symbol")}</span>
                 <input
                   type="text"
-                  value={walletHandle}
-                  onChange={(e) => setWalletHandle(e.target.value)}
-                  placeholder="@wallet:wlt_..."
+                  value={symbol}
+                  onChange={(e) => setSymbol(e.target.value)}
+                  placeholder="BTC / SOL"
                 />
-              );
-            })()}
-          </label>
+              </label>
 
-          <label className="wt-field">
-            <span>{t("Venue / Strategy")}</span>
-            <div className="wt-dual-inputs">
-              <input
-                type="text"
-                value={venue}
-                onChange={(e) => setVenue(e.target.value)}
-                placeholder="jupiter / wen"
-              />
-              <input
-                type="text"
-                value={strategyId}
-                onChange={(e) => setStrategyId(e.target.value)}
-                placeholder="wide / ev"
-              />
+              <label className="tsk-field">
+                <span>{t("Max runs / USD cap")}</span>
+                <div className="tsk-dual-inputs">
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label={t("Max runs")}
+                    value={maxRuns}
+                    onChange={(e) => setMaxRuns(e.target.value)}
+                    placeholder="0 (∞)"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    aria-label={t("USD cap")}
+                    value={maxSpendUsd}
+                    onChange={(e) => setMaxSpendUsd(e.target.value)}
+                    placeholder="USD"
+                  />
+                </div>
+              </label>
             </div>
-          </label>
 
-          <label className="wt-field">
-            <span>{t("Symbol")}</span>
-            <input
-              type="text"
-              value={symbol}
-              onChange={(e) => setSymbol(e.target.value)}
-              placeholder="BTC / SOL"
-            />
-          </label>
+            {availableSkills.length > 0 && composerMode === "single" && (
+              <div className="tsk-skills-wrap">
+                <span className="tsk-field-label">{t("Skills")}</span>
+                <div className="f-chip-group">
+                  {availableSkills.map((sk) => {
+                    const selected = skillIds.includes(sk.id);
+                    return (
+                      <button
+                        key={sk.id}
+                        type="button"
+                        aria-pressed={selected}
+                        className={`tsk-chip ${selected ? "is-selected" : ""}`}
+                        onClick={() => toggleSkill(sk.id)}
+                      >
+                        {sk.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
-          <label className="wt-field">
-            <span>{t("Max runs / USD cap")}</span>
-            <div className="wt-dual-inputs">
+            <label className="tsk-check">
               <input
-                type="number"
-                min={0}
-                value={maxRuns}
-                onChange={(e) => setMaxRuns(e.target.value)}
-                placeholder="0 (∞)"
+                type="checkbox"
+                checked={stopOnReversal}
+                onChange={(e) => setStopOnReversal(e.target.checked)}
               />
-              <input
-                type="number"
-                min={0}
-                value={maxSpendUsd}
-                onChange={(e) => setMaxSpendUsd(e.target.value)}
-                placeholder="USD cap"
-              />
-            </div>
-          </label>
-        </div>
-
-        {availableSkills.length > 0 && composerMode === "single" && (
-          <div className="wt-modal-skills">
-            <span className="wt-field-label">{t("Skills")}</span>
-            <div className="wt-skill-chips">
-              {availableSkills.map((sk) => {
-                const selected = skillIds.includes(sk.id);
-                return (
-                  <button
-                    key={sk.id}
-                    type="button"
-                    aria-pressed={selected}
-                    className={`wt-filter-chip ${selected ? "is-selected" : ""}`}
-                    onClick={() => toggleSkill(sk.id)}
-                  >
-                    {sk.name}
-                  </button>
-                );
-              })}
-            </div>
+              <span>{t("Stop automatically on trend reversal")}</span>
+            </label>
           </div>
-        )}
+        </details>
 
-        {composerMode === "swarm" && (
-          <div className="wt-swarm-children">
-            <div className="wt-swarm-head">
-              <span className="wt-field-label">
-                {t("Downstream DAG nodes")} ({children.length})
+        {composerMode === "workflow" && !isEdit && (
+          <div className="tsk-wf-builder">
+            <div className="tsk-wf-builder-head">
+              <span className="tsk-field-label">
+                {t("Downstream steps")} ({children.length})
               </span>
-              <button
-                type="button"
-                className="wt-filter-chip"
-                onClick={addChild}
-              >
+              <button type="button" className="tsk-chip" onClick={addChild}>
                 <Plus size={12} aria-hidden="true" />
-                {t("Add child")}
+                {t("Add step")}
               </button>
             </div>
             {children.map((child, idx) => (
-              <div key={idx} className="wt-swarm-child-row">
+              <div key={idx} className="tsk-wf-child-row">
                 <input
                   type="text"
+                  aria-label={t("Step name")}
                   value={child.name}
                   onChange={(e) => updateChild(idx, { name: e.target.value })}
-                  placeholder="Child task name"
+                  placeholder={t("Step name")}
                 />
                 <select
+                  aria-label={t("Step category")}
                   value={child.goalDomain ?? "monitoring"}
                   onChange={(e) =>
                     updateChild(idx, {
@@ -466,13 +681,14 @@ export function TaskComposerModal({
                     })
                   }
                 >
-                  <option value="monitoring">Monitoring</option>
-                  <option value="mining">Mining</option>
-                  <option value="trading">Trading</option>
-                  <option value="notifications">Notifications</option>
-                  <option value="research">Research</option>
+                  <option value="monitoring">{t("Monitoring")}</option>
+                  <option value="mining">{t("Mining")}</option>
+                  <option value="trading">{t("Trading")}</option>
+                  <option value="notifications">{t("Alerts")}</option>
+                  <option value="research">{t("Research")}</option>
                 </select>
                 <select
+                  aria-label={t("Step condition")}
                   value={child.condition ?? "on_signal"}
                   onChange={(e) =>
                     updateChild(idx, {
@@ -480,16 +696,17 @@ export function TaskComposerModal({
                     })
                   }
                 >
-                  <option value="on_signal">on_signal</option>
-                  <option value="on_success">on_success</option>
-                  <option value="on_threshold">on_threshold</option>
-                  <option value="on_failure">on_failure</option>
-                  <option value="always">always</option>
+                  <option value="on_signal">{t("When signal fires")}</option>
+                  <option value="on_success">{t("On success")}</option>
+                  <option value="on_threshold">{t("On threshold")}</option>
+                  <option value="on_failure">{t("On failure")}</option>
+                  <option value="always">{t("Always")}</option>
                 </select>
                 <button
                   type="button"
                   className="f-icon-btn"
-                  aria-label={t("Remove")}
+                  aria-label={t("Remove step")}
+                  disabled={children.length <= 1}
                   onClick={() => removeChild(idx)}
                 >
                   <Trash2 size={13} aria-hidden="true" />
@@ -499,34 +716,24 @@ export function TaskComposerModal({
           </div>
         )}
 
-        <div className="wt-modal-checks">
-          <label className="wt-check-inline">
+        {!isEdit && composerMode === "single" && (
+          <label className="tsk-check">
             <input
               type="checkbox"
-              checked={stopOnReversal}
-              onChange={(e) => setStopOnReversal(e.target.checked)}
+              checked={activateNow}
+              onChange={(e) => setActivateNow(e.target.checked)}
             />
-            <span>{t("Stop on trend reversal")}</span>
+            <span>{t("Activate immediately")}</span>
           </label>
-          {composerMode === "single" && (
-            <label className="wt-check-inline">
-              <input
-                type="checkbox"
-                checked={activateNow}
-                onChange={(e) => setActivateNow(e.target.checked)}
-              />
-              <span>{t("Activate immediately")}</span>
-            </label>
-          )}
-        </div>
-
-        {error && (
-          <p className="wt-form-error" role="alert">
-            {error}
-          </p>
         )}
 
-        <div className="wt-modal-footer">
+        {error && (
+          <div className="tsk-error" role="alert">
+            {error}
+          </div>
+        )}
+
+        <div className="tsk-modal-foot">
           <button type="button" className="wt-btn-soft" onClick={onClose}>
             {t("Cancel")}
           </button>
@@ -537,11 +744,13 @@ export function TaskComposerModal({
           >
             {submitting
               ? t("Saving…")
-              : composerMode === "swarm"
-                ? t("Create Swarm DAG")
-                : activateNow
-                  ? t("Create & Activate")
-                  : t("Save Draft")}
+              : isEdit
+                ? t("Save changes")
+                : composerMode === "workflow"
+                  ? t("Create Workflow")
+                  : activateNow
+                    ? t("Create & Activate")
+                    : t("Save Draft")}
           </button>
         </div>
       </form>

@@ -1,12 +1,37 @@
-import { Pause, Play, RefreshCw, Shield, Square, Trash2, Zap } from "../icons";
+import { useEffect, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Link2,
+  Pause,
+  Pencil,
+  Play,
+  RefreshCw,
+  Shield,
+  Square,
+  Trash2,
+  X,
+  Zap,
+} from "../icons";
 import {
   formatTaskSchedule,
   needsStepUpToActivate,
   statusPillTone,
+  taskApprovalLabel,
+  taskDomainLabel,
+  taskEdgeConditionLabel,
+  taskExecModeLabel,
+  taskStatusLabel,
+  type EdgeCondition,
   type TaskDetail,
+  type TaskPersona,
   type UniversalTask,
-} from "../tasks-v2";
+} from "../tasks";
 import { useUI } from "../ui-preferences";
+import type { SolanaWallet } from "../wallets";
+
+type DetailTab = "overview" | "runs" | "logs";
+type LogFilter = "all" | "warn" | "error";
 
 function fmtTime(epochSec?: number): string {
   if (!epochSec) return "—";
@@ -17,41 +42,87 @@ function fmtTime(epochSec?: number): string {
   });
 }
 
+function fmtUsd(microUsd?: number): string {
+  if (!microUsd) return "";
+  const usd = microUsd / 1_000_000;
+  return `$${usd.toFixed(Math.abs(usd) < 0.01 ? 4 : 2)}`;
+}
+
+function prettyJson(raw?: string): string {
+  if (!raw) return "";
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
 export function TaskRunInspector({
   task,
+  allTasks,
+  wallets,
+  personas,
   detail,
   busyId,
   onActivate,
   onPause,
   onStop,
   onRunNow,
+  onEdit,
   onDelete,
   onRefresh,
   onSelectTask,
+  onAddEdge,
+  onDeleteEdge,
 }: {
   task: UniversalTask | null;
+  allTasks: UniversalTask[];
+  wallets: SolanaWallet[];
+  personas: TaskPersona[];
   detail: TaskDetail | null;
   busyId: string;
   onActivate: (task: UniversalTask) => void;
   onPause: (task: UniversalTask) => void;
   onStop: (task: UniversalTask) => void;
   onRunNow: (task: UniversalTask) => void;
+  onEdit: (task: UniversalTask) => void;
   onDelete: (task: UniversalTask) => void;
   onRefresh: () => void;
   onSelectTask: (id: string) => void;
+  onAddEdge: (
+    parentTaskId: string,
+    childTaskId: string,
+    condition: EdgeCondition,
+  ) => Promise<void>;
+  onDeleteEdge: (taskId: string, edgeId: string) => Promise<void>;
 }) {
   const { t } = useUI();
+  const [tab, setTab] = useState<DetailTab>("overview");
+  const [logFilter, setLogFilter] = useState<LogFilter>("all");
+  const [expandedRunId, setExpandedRunId] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [linking, setLinking] = useState(false);
+  const [linkTargetId, setLinkTargetId] = useState("");
+  const [linkCondition, setLinkCondition] =
+    useState<EdgeCondition>("on_signal");
+  const [linkBusy, setLinkBusy] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    setLinking(false);
+    setExpandedRunId("");
+  }, [task?.id]);
 
   if (!task) {
     return (
-      <aside
-        className="f-panel wt-task-inspector"
-        aria-label={t("Task inspector")}
+      <section
+        className="f-panel tsk-detail tsk-detail-empty"
+        aria-label={t("Task details")}
       >
-        <div className="wt-tasks-empty">
-          {t("Select a task to inspect runs, DAG edges, and telemetry.")}
-        </div>
-      </aside>
+        <p>
+          {t("Select a task to view details, run history, and activity logs.")}
+        </p>
+      </section>
     );
   }
 
@@ -60,37 +131,100 @@ export function TaskRunInspector({
   const logs = detail?.logs ?? [];
   const edges = detail?.edges ?? [];
 
+  const filteredLogs = logs.filter((entry) => {
+    const lvl = (entry.level || "").toLowerCase();
+    if (logFilter === "warn") return lvl === "warn" || lvl === "warning";
+    if (logFilter === "error") return lvl === "error";
+    return true;
+  });
+
+  const taskMap = new Map(allTasks.map((item) => [item.id, item]));
+  const otherTasks = allTasks.filter((item) => item.id !== task.id);
+
+  const walletMatch = task.executionBinding?.walletHandle
+    ? wallets.find(
+        (w) =>
+          w.handle === task.executionBinding.walletHandle ||
+          `@wallet:${w.id}` === task.executionBinding.walletHandle ||
+          w.id === task.executionBinding.walletHandle,
+      )
+    : undefined;
+  const bindingDisplay =
+    walletMatch?.name ||
+    [task.executionBinding?.venue, task.executionBinding?.symbol]
+      .filter(Boolean)
+      .join(" · ") ||
+    task.executionBinding?.walletHandle ||
+    t("Default");
+
+  const personaMatch = task.attachments?.personaId
+    ? personas.find((p) => p.id === task.attachments.personaId)
+    : undefined;
+  const roleStrategyDisplay =
+    [
+      personaMatch?.name || task.attachments?.personaId,
+      task.attachments?.strategyId,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "—";
+
+  async function submitLink() {
+    if (!task || !linkTargetId) return;
+    setLinkBusy(true);
+    try {
+      await onAddEdge(task.id, linkTargetId, linkCondition);
+      setLinking(false);
+      setLinkTargetId("");
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
   return (
-    <aside
-      className="f-panel wt-task-inspector"
-      aria-label={t("Task inspector")}
-    >
-      <div className="wt-inspector-head">
-        <div className="wt-inspector-title-wrap">
-          <h2>{task.name}</h2>
-          <div className="wt-inspector-badges">
+    <section className="f-panel tsk-detail" aria-label={t("Task details")}>
+      <header className="tsk-hero">
+        <div className="tsk-hero-main">
+          <div className="tsk-hero-title-row">
+            <span
+              className={`tsk-dot ${statusPillTone(task.status)}`}
+              aria-hidden="true"
+            />
+            <h2>{task.name}</h2>
+          </div>
+          <div className="tsk-hero-pills">
             <span className={`f-pill ${statusPillTone(task.status)}`}>
-              {task.status}
+              {t(taskStatusLabel(task.status))}
             </span>
-            <span className="f-pill">{task.goalDomain}</span>
-            <span className="f-pill">{task.execMode}</span>
-            <span className="f-pill">{task.approvalPolicy}</span>
+            <span className="f-pill">
+              {t(taskDomainLabel(task.goalDomain))}
+            </span>
+            <span className="f-pill">
+              {t(taskExecModeLabel(task.execMode))}
+            </span>
+            <span className="f-pill">
+              {t(taskApprovalLabel(task.approvalPolicy))}
+            </span>
             {task.tainted && (
-              <span className="f-pill is-warn">{t("Tainted")}</span>
+              <span className="f-pill is-warn">{t("External input")}</span>
             )}
           </div>
+          {task.goalObjective && (
+            <p className="tsk-hero-objective">{task.goalObjective}</p>
+          )}
         </div>
-        <div className="wt-inspector-actions">
+
+        <div className="tsk-hero-actions">
           <button
             type="button"
-            className="f-icon-btn"
+            className="wt-btn-soft"
             aria-label={t("Run now")}
-            title={t("Run now")}
             disabled={busy || task.status === "killed"}
             onClick={() => onRunNow(task)}
           >
-            <Zap size={14} aria-hidden="true" />
+            <Zap size={13} aria-hidden="true" />
+            <span>{t("Run now")}</span>
           </button>
+
           {task.status === "active" ? (
             <button
               type="button"
@@ -109,7 +243,7 @@ export function TaskRunInspector({
               aria-label={t("Activate")}
               title={
                 needsStepUpToActivate(task)
-                  ? t("Activate (requires step-up)")
+                  ? t("Activate (requires confirmation)")
                   : t("Activate")
               }
               disabled={busy}
@@ -118,6 +252,18 @@ export function TaskRunInspector({
               <Play size={14} aria-hidden="true" />
             </button>
           )}
+
+          <button
+            type="button"
+            className="f-icon-btn"
+            aria-label={t("Edit task")}
+            title={t("Edit task")}
+            disabled={busy}
+            onClick={() => onEdit(task)}
+          >
+            <Pencil size={13} aria-hidden="true" />
+          </button>
+
           <button
             type="button"
             className="f-icon-btn"
@@ -128,6 +274,7 @@ export function TaskRunInspector({
           >
             <Square size={13} aria-hidden="true" />
           </button>
+
           <button
             type="button"
             className="f-icon-btn"
@@ -138,140 +285,389 @@ export function TaskRunInspector({
           >
             <RefreshCw size={14} aria-hidden="true" />
           </button>
-          <button
-            type="button"
-            className="f-icon-btn"
-            aria-label={t("Delete task")}
-            title={t("Delete task")}
-            disabled={busy}
-            onClick={() => onDelete(task)}
-          >
-            <Trash2 size={14} aria-hidden="true" />
-          </button>
+
+          {confirmDelete ? (
+            <span className="tsk-inline-confirm">
+              <button
+                type="button"
+                className="wt-btn-soft is-danger"
+                disabled={busy}
+                onClick={() => {
+                  setConfirmDelete(false);
+                  onDelete(task);
+                }}
+              >
+                {t("Confirm delete")}
+              </button>
+              <button
+                type="button"
+                className="f-icon-btn"
+                aria-label={t("Cancel")}
+                onClick={() => setConfirmDelete(false)}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="f-icon-btn"
+              aria-label={t("Delete task")}
+              title={t("Delete task")}
+              disabled={busy}
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2 size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
+      </header>
+
+      <div className="f-tabs tsk-detail-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "overview"}
+          onClick={() => setTab("overview")}
+        >
+          {t("Overview")}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "runs"}
+          onClick={() => setTab("runs")}
+        >
+          {t("Runs")} <span className="f-tab-count">{runs.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "logs"}
+          onClick={() => setTab("logs")}
+        >
+          {t("Activity Log")} <span className="f-tab-count">{logs.length}</span>
+        </button>
       </div>
 
-      {task.goalObjective && (
-        <p className="wt-inspector-objective">{task.goalObjective}</p>
-      )}
-
-      <div className="f-kpi-grid wt-inspector-kpis">
-        <div className="wt-kpi-box">
-          <span>{t("Schedule")}</span>
-          <strong className="f-mono">{formatTaskSchedule(task)}</strong>
-        </div>
-        <div className="wt-kpi-box">
-          <span>{t("Runs / Errors")}</span>
-          <strong className="f-mono">
-            {task.runCount} / {task.errorCount}
-          </strong>
-        </div>
-        <div className="wt-kpi-box">
-          <span>{t("Binding")}</span>
-          <strong className="f-mono">
-            {task.executionBinding?.walletHandle ||
-              [task.executionBinding?.venue, task.executionBinding?.symbol]
-                .filter(Boolean)
-                .join(" ") ||
-              t("Internal")}
-          </strong>
-        </div>
-        <div className="wt-kpi-box">
-          <span>{t("Persona / Strategy")}</span>
-          <strong className="f-mono">
-            {[task.attachments?.personaId, task.attachments?.strategyId]
-              .filter(Boolean)
-              .join(" · ") || "—"}
-          </strong>
-        </div>
-      </div>
-
-      {needsStepUpToActivate(task) && task.status !== "active" && (
-        <div className="wt-stepup-note">
-          <Shield size={13} aria-hidden="true" />
-          <span>{t("Owner step-up required before live activation")}</span>
-        </div>
-      )}
-
-      {edges.length > 0 && (
-        <div className="wt-inspector-section">
-          <h3>{t("DAG Edges")}</h3>
-          <div className="f-table">
-            {edges.map((edge) => {
-              const peer =
-                edge.parentTaskId === task.id
-                  ? edge.childTaskId
-                  : edge.parentTaskId;
-              const dir = edge.parentTaskId === task.id ? "→" : "←";
-              return (
-                <button
-                  key={edge.id}
-                  type="button"
-                  className="f-row wt-edge-row"
-                  onClick={() => onSelectTask(peer)}
-                >
-                  <span className="f-mono">
-                    {dir} {peer}
-                  </span>
-                  <span className="f-pill">{edge.condition}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      <div className="wt-inspector-section">
-        <h3>
-          {t("Recent runs")} ({runs.length})
-        </h3>
-        {runs.length === 0 ? (
-          <div className="wt-tasks-empty-inline">{t("No executions yet.")}</div>
-        ) : (
-          <div className="f-table wt-runs-table">
-            {runs.slice(0, 12).map((run) => (
-              <div key={run.id} className="f-row wt-run-row">
-                <div className="wt-run-main">
-                  <span className={`f-pill ${statusPillTone(run.status)}`}>
-                    {run.status}
-                  </span>
-                  <span className="wt-run-summary">
-                    {run.decisionSummary ||
-                      run.actionTaken ||
-                      run.triggerSource}
-                  </span>
-                </div>
-                <div className="wt-run-meta f-mono">
-                  <span>{run.durationMs}ms</span>
-                  <span>{fmtTime(run.finishedAt || run.startedAt)}</span>
-                </div>
+      <div className="tsk-detail-body">
+        {tab === "overview" && (
+          <div className="tsk-overview-stack">
+            <div className="tsk-kpi-strip">
+              <div className="f-kpi-tile">
+                <span>{t("Schedule")}</span>
+                <strong className="f-mono">{formatTaskSchedule(task)}</strong>
               </div>
-            ))}
-          </div>
-        )}
-      </div>
+              <div className="f-kpi-tile">
+                <span>{t("Runs / Errors")}</span>
+                <strong className="f-mono">
+                  {task.runCount} / {task.errorCount}
+                </strong>
+              </div>
+              <div className="f-kpi-tile">
+                <span>{t("Wallet / Market")}</span>
+                <strong>{bindingDisplay}</strong>
+              </div>
+              <div className="f-kpi-tile">
+                <span>{t("Role / Strategy")}</span>
+                <strong>{roleStrategyDisplay}</strong>
+              </div>
+            </div>
 
-      <div className="wt-inspector-section">
-        <h3>
-          {t("Telemetry logs")} ({logs.length})
-        </h3>
-        {logs.length === 0 ? (
-          <div className="wt-tasks-empty-inline">{t("No log lines yet.")}</div>
-        ) : (
-          <div className="wt-log-stream f-mono">
-            {logs.slice(0, 30).map((entry) => (
-              <div key={entry.id} className="wt-log-line">
-                <span className="wt-log-ts">{fmtTime(entry.timestamp)}</span>
-                <span className={`wt-log-lvl is-${entry.level}`}>
-                  {entry.level}
+            {needsStepUpToActivate(task) && task.status !== "active" && (
+              <div className="tsk-stepup-banner">
+                <Shield size={14} aria-hidden="true" />
+                <span>
+                  {t("Owner confirmation required before live activation")}
                 </span>
-                <span className="wt-log-stage">{entry.stage}</span>
-                <span className="wt-log-msg">{entry.message}</span>
               </div>
-            ))}
+            )}
+
+            {task.lastError && (
+              <div
+                className={
+                  task.status === "paused" || task.status === "stopped"
+                    ? "tsk-note"
+                    : "tsk-error"
+                }
+                role="status"
+              >
+                {task.lastError}
+              </div>
+            )}
+
+            <div className="tsk-section">
+              <div className="tsk-section-head">
+                <h3>{t("Connected Steps")}</h3>
+                {otherTasks.length > 0 && !linking && (
+                  <button
+                    type="button"
+                    className="tsk-chip"
+                    onClick={() => {
+                      setLinkTargetId(otherTasks[0]?.id ?? "");
+                      setLinking(true);
+                    }}
+                  >
+                    <Link2 size={12} aria-hidden="true" />
+                    <span>{t("Link step")}</span>
+                  </button>
+                )}
+              </div>
+
+              {linking && (
+                <div className="tsk-link-form">
+                  <select
+                    aria-label={t("Next task")}
+                    value={linkTargetId}
+                    onChange={(e) => setLinkTargetId(e.target.value)}
+                  >
+                    {otherTasks.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={t("Trigger condition")}
+                    value={linkCondition}
+                    onChange={(e) =>
+                      setLinkCondition(e.target.value as EdgeCondition)
+                    }
+                  >
+                    <option value="on_signal">{t("When signal fires")}</option>
+                    <option value="on_success">{t("On success")}</option>
+                    <option value="on_threshold">{t("On threshold")}</option>
+                    <option value="on_failure">{t("On failure")}</option>
+                    <option value="always">{t("Always")}</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    disabled={linkBusy || !linkTargetId}
+                    onClick={() => void submitLink()}
+                  >
+                    {t("Add")}
+                  </button>
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Cancel")}
+                    onClick={() => setLinking(false)}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              {edges.length === 0 ? (
+                <p className="tsk-muted-empty">
+                  {t("No connected workflow steps.")}
+                </p>
+              ) : (
+                <div className="f-table">
+                  {edges.map((edge) => {
+                    const isOutgoing = edge.parentTaskId === task.id;
+                    const peerId = isOutgoing
+                      ? edge.childTaskId
+                      : edge.parentTaskId;
+                    const peerName = taskMap.get(peerId)?.name ?? peerId;
+                    return (
+                      <div key={edge.id} className="f-row tsk-edge-row">
+                        <button
+                          type="button"
+                          className="tsk-edge-jump"
+                          onClick={() => onSelectTask(peerId)}
+                        >
+                          <span className="tsk-edge-dir">
+                            {isOutgoing ? "→" : "←"}
+                          </span>
+                          <strong>{peerName}</strong>
+                        </button>
+                        <div className="tsk-edge-meta">
+                          <span className="f-pill">
+                            {t(taskEdgeConditionLabel(edge.condition))}
+                          </span>
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            aria-label={`${t("Remove link")}: ${peerName}`}
+                            onClick={() => void onDeleteEdge(task.id, edge.id)}
+                          >
+                            <X size={12} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {runs.length > 0 && (
+              <div className="tsk-section">
+                <div className="tsk-section-head">
+                  <h3>{t("Latest Run")}</h3>
+                  <button
+                    type="button"
+                    className="tsk-text-link"
+                    onClick={() => setTab("runs")}
+                  >
+                    {t("View all")}
+                  </button>
+                </div>
+                <div className="tsk-latest-run">
+                  <span className={`f-pill ${statusPillTone(runs[0].status)}`}>
+                    {t(taskStatusLabel(runs[0].status))}
+                  </span>
+                  <span className="tsk-run-summary">
+                    {runs[0].decisionSummary ||
+                      runs[0].actionTaken ||
+                      runs[0].triggerSource}
+                  </span>
+                  <span className="f-mono tsk-run-time">
+                    {runs[0].durationMs}ms ·{" "}
+                    {fmtTime(runs[0].finishedAt || runs[0].startedAt)}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "runs" && (
+          <div className="tsk-runs-pane">
+            {runs.length === 0 ? (
+              <p className="tsk-muted-empty">{t("No executions yet.")}</p>
+            ) : (
+              <div className="f-table">
+                {runs.slice(0, 25).map((run) => {
+                  const open = expandedRunId === run.id;
+                  const costLabel = fmtUsd(run.costMicroUsd);
+                  const pnlLabel = fmtUsd(run.pnlMicroUsd);
+                  return (
+                    <div key={run.id} className="f-row tsk-run-item">
+                      <button
+                        type="button"
+                        className="tsk-run-toggle"
+                        aria-expanded={open}
+                        onClick={() => setExpandedRunId(open ? "" : run.id)}
+                      >
+                        <div className="tsk-run-top">
+                          {open ? (
+                            <ChevronDown size={13} aria-hidden="true" />
+                          ) : (
+                            <ChevronRight size={13} aria-hidden="true" />
+                          )}
+                          <span
+                            className={`f-pill ${statusPillTone(run.status)}`}
+                          >
+                            {t(taskStatusLabel(run.status))}
+                          </span>
+                          <span className="tsk-run-summary">
+                            {run.decisionSummary ||
+                              run.actionTaken ||
+                              run.triggerSource}
+                          </span>
+                          <span className="f-mono tsk-run-time">
+                            {run.durationMs}ms ·{" "}
+                            {fmtTime(run.finishedAt || run.startedAt)}
+                          </span>
+                        </div>
+                      </button>
+
+                      {open && (
+                        <div className="tsk-run-expand">
+                          {run.decisionSummary && (
+                            <p className="tsk-run-full-summary">
+                              {run.decisionSummary}
+                            </p>
+                          )}
+                          {run.error && (
+                            <div className="tsk-error">{run.error}</div>
+                          )}
+                          <div className="tsk-run-metrics f-mono">
+                            <span>
+                              {t("Trigger")}: {run.triggerSource}
+                            </span>
+                            {(run.tokensIn || run.tokensOut) && (
+                              <span>
+                                {t("Tokens")}: {run.tokensIn ?? 0} in /{" "}
+                                {run.tokensOut ?? 0} out
+                              </span>
+                            )}
+                            {costLabel && (
+                              <span>
+                                {t("Cost")}: {costLabel}
+                              </span>
+                            )}
+                            {pnlLabel && (
+                              <span>
+                                {t("PnL")}: {pnlLabel}
+                              </span>
+                            )}
+                          </div>
+                          {run.resultJson && (
+                            <pre className="tsk-run-json f-mono">
+                              {prettyJson(run.resultJson)}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === "logs" && (
+          <div className="tsk-logs-pane">
+            <div
+              className="f-chip-group tsk-log-filters"
+              role="group"
+              aria-label={t("Log level")}
+            >
+              {(["all", "warn", "error"] as LogFilter[]).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  aria-pressed={logFilter === lvl}
+                  className={`tsk-chip ${logFilter === lvl ? "is-selected" : ""}`}
+                  onClick={() => setLogFilter(lvl)}
+                >
+                  {t(
+                    lvl === "all"
+                      ? "All"
+                      : lvl === "warn"
+                        ? "Warnings"
+                        : "Errors",
+                  )}
+                </button>
+              ))}
+            </div>
+
+            {filteredLogs.length === 0 ? (
+              <p className="tsk-muted-empty">{t("No log entries yet.")}</p>
+            ) : (
+              <div className="tsk-log-stream f-mono">
+                {filteredLogs.slice(0, 60).map((entry) => (
+                  <div key={entry.id} className="tsk-log-line">
+                    <span className="tsk-log-ts">
+                      {fmtTime(entry.timestamp)}
+                    </span>
+                    <span className={`tsk-log-lvl is-${entry.level}`}>
+                      {entry.level}
+                    </span>
+                    <span className="tsk-log-stage">{entry.stage}</span>
+                    <span className="tsk-log-msg">{entry.message}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
-    </aside>
+    </section>
   );
 }
