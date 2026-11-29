@@ -1735,11 +1735,7 @@ test("configured agent joins account Chat task result and memory without partial
   await expect
     .poll(async () => (await readV2Memories(profile.id)).length)
     .toBe(1);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "More pages", exact: true })
-    .getByRole("link", { name: "Memory", exact: true })
-    .click();
+  await page.goto(url + "/#agents/memory");
   await expect(
     page.getByText("Prefer daily SOL risk summaries", { exact: true }),
   ).toBeVisible();

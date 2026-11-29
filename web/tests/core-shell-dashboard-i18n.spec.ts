@@ -62,48 +62,50 @@ test("existing pages localize controls and keep owner drafts records and Meteora
   const cases = [
     [
       "ru",
-      "Интерфейс",
-      "Провайдеры",
+      "Настройки",
+      "ИИ-провайдеры",
       "Нет новостей",
       "В этом профиле нет заметок.",
       "Кошельки",
     ],
     [
       "es",
-      "Preferencias",
-      "Proveedores",
+      "Configuración",
+      "Proveedores de IA",
       "Sin titulares",
       "Este perfil no tiene notas.",
       "Billeteras",
     ],
-    ["zh", "偏好设置", "模型服务", "暂无新闻", "此档案暂无记忆。", "钱包"],
+    ["zh", "设置", "AI 提供商", "暂无新闻", "此档案暂无记忆。", "钱包"],
     [
       "ko",
-      "환경설정",
-      "제공업체",
+      "설정",
+      "AI 공급자",
       "헤드라인 없음",
       "이 프로필에 메모가 없습니다.",
       "지갑",
     ],
     [
       "en",
-      "Preferences",
-      "Providers",
+      "Settings",
+      "AI Providers",
       "No headlines",
       "No notes in this profile.",
       "Wallets",
     ],
   ];
-  let preferences = "Preferences";
+  let settingsBtnName = "Settings";
   for (const [
     locale,
-    nextPreferences,
+    nextSettingsName,
     connection,
     news,
     memory,
     accounts,
   ] of cases) {
-    await page.getByRole("button", { name: preferences, exact: true }).click();
+    await page
+      .getByRole("button", { name: settingsBtnName, exact: true })
+      .click();
     const dialog = page.getByRole("dialog");
     await dialog.locator("select").first().selectOption(locale);
     await dialog
@@ -111,7 +113,7 @@ test("existing pages localize controls and keep owner drafts records and Meteora
       .nth(locale === "es" || locale === "ko" ? 1 : 2)
       .click();
     await page.keyboard.press("Escape");
-    preferences = nextPreferences;
+    settingsBtnName = nextSettingsName;
     await expect(page.locator("html")).toHaveAttribute(
       "lang",
       locale === "zh" ? "zh-Hans" : locale,
@@ -128,11 +130,14 @@ test("existing pages localize controls and keep owner drafts records and Meteora
       await page.evaluate((hash) => {
         location.hash = hash;
       }, route);
-      if (expected) await expect(page.locator("main")).toContainText(expected);
-      if (route === "settings")
-        await expect(page.locator(".settings-primary > section")).toHaveCount(
-          2,
-        );
+      if (route === "settings") {
+        const settingsModal = page.getByRole("dialog");
+        await expect(settingsModal).toBeVisible();
+        await expect(settingsModal).toContainText(connection);
+        await page.keyboard.press("Escape");
+      } else if (expected) {
+        await expect(page.locator("main")).toContainText(expected);
+      }
       if (route === "agents/chat")
         await expect(page.locator(".chat-input textarea")).toHaveValue(
           "Owner draft — 250 SOL",
@@ -194,53 +199,45 @@ test("Meteora shell preserves drafts and records through navigation theme langua
   login.stdin!.end(fixturePassword + "\n");
   expect((await once(login, "exit"))[0]).toBe(0);
   await expect(
-    page.getByRole("button", { name: "Preferences", exact: true }),
+    page.getByRole("button", { name: "Settings", exact: true }),
   ).toBeVisible();
   const message = page.getByLabel("Message", { exact: true });
   await message.fill("Do not translate or discard this unsent draft.");
   const before = await privateCLI(["agents"]);
   await expect(page.locator("#shell-rail")).toHaveCount(0);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  const more = page.getByRole("navigation", {
-    name: "More pages",
-    exact: true,
-  });
-  for (const hidden of ["Onchain", "Hyperliquid"]) {
-    await expect(
-      more.getByRole("link", { name: hidden, exact: true }),
-    ).toHaveCount(0);
-  }
-  await expect(
-    more.getByRole("link", { name: "Data & Feeds", exact: true }),
-  ).toBeVisible();
-  await expect(
-    more.getByRole("link", { name: "Memory", exact: true }),
-  ).toBeVisible();
+  await expect(page.locator(".shell-more-toggle")).toHaveCount(0);
   if (isMobile) {
-    await more.getByRole("link", { name: "Tasks", exact: true }).click();
-    await expect(page.locator(".shell-more-toggle")).toHaveCSS(
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    const mobileMenu = page.locator("#shell-mobile-menu");
+    await mobileMenu.getByRole("link", { name: "Tasks", exact: true }).click();
+    await expect(page.locator(".shell-mobile-menu-toggle")).toHaveCSS(
       "color",
       "rgb(229, 71, 106)",
     );
-    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByRole("button", { name: "Menu", exact: true }),
+    ).toBeFocused();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await mobileMenu.getByRole("link", { name: "Chat", exact: true }).click();
+  } else {
+    const nav = page.getByRole("navigation", {
+      name: "Main navigation",
+      exact: true,
+    });
+    for (const label of ["Mine", "Trade", "Tasks", "News", "Chat"]) {
+      await expect(
+        nav.getByRole("link", { name: label, exact: true }),
+      ).toBeVisible();
+    }
+    await nav.getByRole("link", { name: "Tasks", exact: true }).click();
+    await nav.getByRole("link", { name: "Chat", exact: true }).click();
   }
-  await more.getByRole("link", { name: "Memory", exact: true }).click();
-  await expect(page).toHaveURL(/#agents\/memory$/);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.keyboard.press("Escape");
-  await expect(
-    page.getByRole("button", { name: "More", exact: true }),
-  ).toBeFocused();
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await more.getByRole("link", { name: "Data & Feeds", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Main navigation", exact: true })
-    .getByRole("link", { name: "Chat", exact: true })
-    .click();
   await expect(message).toHaveValue(
     "Do not translate or discard this unsent draft.",
   );
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.getByRole("button", { name: "Light", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -253,7 +250,7 @@ test("Meteora shell preserves drafts and records through navigation theme langua
     path: `.evidence/shell-light-${test.info().project.name}.png`,
     fullPage: false,
   });
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   for (const [code, chat] of [
     ["ru", "Чат"],
     ["es", "Chat"],
@@ -265,9 +262,11 @@ test("Meteora shell preserves drafts and records through navigation theme langua
       "lang",
       code === "zh" ? "zh-Hans" : code,
     );
-    await expect(
-      page.locator('.shell-top-nav > a[href="#agents/chat"]'),
-    ).toHaveText(chat);
+    if (!isMobile) {
+      await expect(
+        page.locator('.shell-top-nav > a[href="#agents/chat"]'),
+      ).toHaveText(chat);
+    }
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth <= innerWidth,
@@ -293,7 +292,10 @@ test("Meteora shell preserves drafts and records through navigation theme langua
     ).toBe(true);
   }
   await dialog.locator("select").first().selectOption("en");
-  await dialog.getByRole("button", { name: "System", exact: true }).click();
+  await dialog
+    .locator(".appearance-segmented")
+    .getByRole("button", { name: "System", exact: true })
+    .click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.emulateMedia({ colorScheme: "light" });
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
@@ -353,7 +355,11 @@ test("R1 workspace uses a compact branded shell and on-demand chat task memory c
     .click();
   await expect(page.locator(".shell-brand img")).toBeVisible();
   await expect(page.getByText("Private core", { exact: true })).toHaveCount(0);
-  await expect(page.getByLabel("Instance location")).toContainText("Local");
+  await expect(page.getByLabel("Instance location")).toHaveAttribute(
+    "data-location",
+    "local",
+  );
+  await expect(page.getByLabel("Instance location")).toHaveText("");
   await expect(page.getByLabel("Agent", { exact: true })).toBeVisible();
   await revealControl(page, page.getByLabel("Agent", { exact: true }), "");
   await page
@@ -644,7 +650,15 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
   );
   await expect(page.locator('[data-widget="mining"]')).toHaveCount(0);
   await checkLayout("dashboard", ".dashboard-grid");
-  await page.locator('.shell-top-nav>a[href="#agents/chat"]').click();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("link", { name: "Chat", exact: true })
+      .click();
+  } else {
+    await page.locator('.shell-top-nav>a[href="#agents/chat"]').click();
+  }
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
   await page.goto(url + "/#wallets/accounts");
   await revealFixtureAccountEntry(page);
@@ -669,20 +683,15 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
     }),
   ).toBeDisabled();
   await checkLayout("wallets", ".wallet-workspace");
-  await page.goto(url + "/#settings");
-  await openUpdateSettings(page);
-  await expect(
-    page
-      .getByRole("region", { name: "Updates & recovery" })
-      .getByRole("button", { name: "Refresh update status" }),
-  ).toBeVisible();
+  await page.goto(url + "/#settings/updates");
+  const updates = page.getByRole("region", { name: "Updates", exact: true });
+  await expect(updates).toBeVisible();
   await expect(
     page.getByRole("button", { name: "Reset prototype", exact: true }),
   ).toHaveCount(0);
   await expect(
     page.getByRole("heading", { name: "Browser demo data", exact: true }),
   ).toHaveCount(0);
-  const updates = page.getByRole("region", { name: "Updates", exact: true });
   const notices = updates.getByLabel("Show in inbox");
   await expect(notices).toBeChecked();
   const checkbox = await notices.evaluate((input) => {
@@ -692,11 +701,16 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
   });
   expect(checkbox.left).toBeLessThan(24);
   expect(checkbox.height).toBeGreaterThanOrEqual(isMobile ? 44 : 36);
-  await checkLayout("settings", ".settings-workspace");
-  await expect(updates).toBeVisible();
   await expect(
     updates.getByRole("button", { name: "Check", exact: true }),
   ).toBeDisabled();
+  await openUpdateSettings(page);
+  await expect(
+    page
+      .getByRole("region", { name: "Updates & recovery" })
+      .getByRole("button", { name: "Refresh update status" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
   if (!isMobile) {
     await page.setViewportSize({ width: 900, height: 1000 });
     expect(
@@ -915,10 +929,12 @@ test("shared WEN remaining agent pages preserve news provenance paper budgets an
   ).toBeDisabled();
   await expect(connection.getByLabel("API key")).toHaveValue("");
   await page
-    .getByRole("region", { name: "Providers", exact: true })
-    .getByRole("button", { name: "Back", exact: true })
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
     .click();
   await layout("settings", ".agent-settings-workspace");
+  await page.keyboard.press("Escape");
   if (!isMobile) {
     await page.setViewportSize({ width: 900, height: 1000 });
     expect(
@@ -951,20 +967,6 @@ test("shared WEN remaining agent pages preserve news provenance paper budgets an
   }
 
   if (!isMobile) await page.setViewportSize({ width: 1280, height: 720 });
-  await page.goto(url + "/#activity");
-  const activity = page.getByRole("region", {
-    name: "Activity records",
-    exact: true,
-  });
-  await expect(
-    activity.getByRole("heading", { name: "Trading Analyst", exact: true }),
-  ).toBeVisible();
-  await expect(
-    activity.getByText("No activity for this profile.", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    activity.getByRole("list", { name: "Activity events", exact: true }),
-  ).toHaveCount(0);
   const login = spawn(binary, ["login", "--data-dir", dir, "--password-stdin"]);
   login.stdin!.end(fixturePassword + "\n");
   expect((await once(login, "exit"))[0]).toBe(0);
@@ -994,15 +996,18 @@ test("shared WEN remaining agent pages preserve news provenance paper budgets an
   await expect(
     page.getByLabel("Agent", { exact: true }).locator("option:checked"),
   ).toHaveText("Trading Analyst");
-  await page.goto(url + "/#activity");
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+  } else {
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+  }
+  const inbox = page.getByRole("dialog", { name: "Notification inbox" });
+  await expect(inbox).toBeVisible();
+  await expect(inbox).toContainText("V3 activity reminder");
   await expect(
-    activity.getByRole("list", { name: "Activity events", exact: true }),
+    inbox.getByRole("button", { name: "Result", exact: true }),
   ).toBeVisible();
-  await expect(activity).toContainText("V3 activity reminder");
-  await expect(
-    activity.getByRole("button", { name: "Result", exact: true }),
-  ).toBeVisible();
-  await expect(activity.getByText("UNREAD", { exact: true })).toBeVisible();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -1012,6 +1017,7 @@ test("shared WEN remaining agent pages preserve news provenance paper budgets an
     path: `.evidence/wen-v3-activity-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
+  await page.keyboard.press("Escape");
   view = await privateCLI(["agents", "--profile", "trading-analyst"]);
   expect(view.bots).toHaveLength(1);
   expect(view.bots[0].spentCents).toBe(0);
@@ -1034,11 +1040,16 @@ test("shared WEN remaining agent pages preserve news provenance paper budgets an
     }),
   );
   await page.reload();
-  await expect(activity.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("alert")).toBeVisible();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+  } else {
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+  }
   await expect(
-    activity.getByRole("list", { name: "Activity events", exact: true }),
-  ).toHaveCount(0);
-  await expect(activity).not.toContainText("V3 activity reminder");
+    page.getByRole("dialog", { name: "Notification inbox" }),
+  ).not.toContainText("V3 activity reminder");
 });
 
 test("Dashboard drag and resize autosave without a duplicate home rail shortcut", async ({
@@ -1121,10 +1132,18 @@ test("Dashboard drag and resize autosave without a duplicate home rail shortcut"
   await expect(tasks).toHaveClass(/size-tall/);
   expect((await privateCLI(["agents"])).revision).toBe(original.revision);
   await expect(page.locator("#shell-rail")).toHaveCount(0);
-  await page
-    .getByRole("navigation", { name: "Main navigation", exact: true })
-    .getByRole("link", { name: "Chat", exact: true })
-    .click();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("link", { name: "Chat", exact: true })
+      .click();
+  } else {
+    await page
+      .getByRole("navigation", { name: "Main navigation", exact: true })
+      .getByRole("link", { name: "Chat", exact: true })
+      .click();
+  }
   await page.getByRole("link", { name: "Fased", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Dashboard", exact: true }),
@@ -1248,7 +1267,11 @@ test("compact agent pages share one provider editor and keep feed settings off t
   await provider
     .getByLabel("API key", { exact: true })
     .fill("fased-test-discarded-editor");
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+  await settingsDialog
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
   await page
     .getByRole("button", { name: "Providers", exact: true })
     .last()
@@ -1260,10 +1283,14 @@ test("compact agent pages share one provider editor and keep feed settings off t
     "",
   );
   await expect(provider.getByLabel("API key", { exact: true })).toHaveValue("");
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await settingsDialog
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
   await expect(instructions).toHaveValue(
     "Preserve these unsaved agent instructions",
   );
+  await page.keyboard.press("Escape");
   await page.goto(url + "/#agents/tasks");
   await expect(
     page
@@ -1400,7 +1427,7 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   const primary = await privateCLI(["ai-connection"]);
   expect(primary.ref).not.toBe("");
   await editor
-    .getByRole("button", { name: "Add provider", exact: true })
+    .getByRole("button", { name: "Add account", exact: true })
     .click();
   await editor.getByRole("button", { name: "API key", exact: true }).click();
   await editor
@@ -1422,19 +1449,15 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   );
   expect(providerAccounts.ref).toBe(primary.ref);
   expect(connection.ref).not.toBe(primary.ref);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await (
-    await openSetup()
-  )
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
     .getByRole("button", { name: "Agents", exact: true })
     .click();
-  await expect(
-    page.getByRole("heading", { name: "Agents", exact: true }),
-  ).toBeVisible();
   await page
-    .locator(".agent-header-actions")
-    .getByRole("combobox", { name: "Agent", exact: true })
-    .selectOption(p);
+    .getByRole("navigation", { name: "Agents", exact: true })
+    .getByRole("button", { name: "Trading Analyst" })
+    .click();
   const provider = page.getByLabel("Provider", { exact: true });
   await revealControl(page, provider);
   const agentModel = page.getByLabel("Model", { exact: true });
@@ -1512,7 +1535,15 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   await expect(
     page.getByRole("heading", { name: "Dashboard", exact: true }),
   ).toBeVisible();
-  await page.locator('.shell-top-nav>a[href="#agents/chat"]').click();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("link", { name: "Chat", exact: true })
+      .click();
+  } else {
+    await page.locator('.shell-top-nav>a[href="#agents/chat"]').click();
+  }
   await page.evaluate(() => {
     window.location.hash = "agents/review";
   });
@@ -1610,11 +1641,7 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
     return (await res.json()).memories;
   };
   await expect.poll(async () => (await readV2Memories()).length).toBe(1);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "More pages", exact: true })
-    .getByRole("link", { name: "Memory", exact: true })
-    .click();
+  await page.goto(url + "/#agents/memory");
   const workspaceIndex = page.getByRole("region", {
     name: "Workspace index",
     exact: true,
@@ -1655,7 +1682,7 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
     page.getByRole("complementary", { name: "Task details", exact: true }),
   ).toContainText("Daily SOL review");
   if (isMobile)
-    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.getByRole("button", { name: /Notifications, \d+ unread/ }).click();
   const inbox = page.getByRole("dialog", {
     name: "Notification inbox",
@@ -1667,23 +1694,6 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
     .last()
     .click();
   await expect(inbox).toBeHidden();
-  await expect(
-    page
-      .getByRole("region", { name: "Run results", exact: true })
-      .getByRole("article", {
-        name: `Run ${reminderRunId}`,
-        exact: true,
-      }),
-  ).toBeVisible();
-  await page.evaluate(() => {
-    location.hash = "activity";
-  });
-  await page
-    .locator("main")
-    .getByRole("button", { name: "Result", exact: true })
-    .last()
-    .click();
-  await expect(page).toHaveURL(/#agents\/tasks$/);
   await expect(
     page
       .getByRole("region", { name: "Run results", exact: true })
@@ -1937,6 +1947,7 @@ test("ordinary customer pages exclude test tools and connect Dashboard accounts"
       fullPage: true,
     });
   }
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByText("Saved account", { exact: true })).toHaveCount(0);
   const after = await read();
@@ -1969,7 +1980,7 @@ test("unified bottom-left Settings modal switches tabs cleanly without overflow"
     "rgb(10, 12, 16)",
   );
 
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const dialog = page.getByRole("dialog", {
     name: /Settings \//,
@@ -1977,10 +1988,11 @@ test("unified bottom-left Settings modal switches tabs cleanly without overflow"
   await expect(dialog).toBeVisible();
 
   for (const tabName of [
-    "Providers",
-    "Instance",
+    "AI Providers",
+    "Agents",
+    "Connection",
     "Updates",
-    "Diagnostics",
+    "System",
     "General",
   ]) {
     await dialog

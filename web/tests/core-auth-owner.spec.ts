@@ -26,6 +26,7 @@ installCoreFixture();
 
 test("Local owner setup opens without a password and keeps logout final", async ({
   page,
+  isMobile,
 }) => {
   await stop();
   await start(false, "127.0.0.1:0", "local", false);
@@ -37,7 +38,15 @@ test("Local owner setup opens without a password and keeps logout final", async 
   await expect(
     page.getByRole("heading", { name: "Dashboard", exact: true }),
   ).toBeVisible();
-  await page.getByRole("link", { name: "Chat", exact: true }).first().click();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("link", { name: "Chat", exact: true })
+      .click();
+  } else {
+    await page.getByRole("link", { name: "Chat", exact: true }).first().click();
+  }
   await expect(
     page.getByRole("heading", { name: "Chat", exact: true }),
   ).toBeVisible();
@@ -300,8 +309,11 @@ test("expired owner access returns to sign-in without replay or stale-session re
     setupDelivered = true;
   });
   try {
-    await page.goto(url + "/#settings");
-    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    await page.goto(url + "/#settings/connection");
+    await page
+      .getByRole("dialog", { name: /Settings/ })
+      .getByRole("button", { name: "Setup", exact: true })
+      .click();
     await page
       .getByRole("dialog", { name: "Instance", exact: true })
       .getByRole("button", { name: "Open Chat", exact: true })
@@ -338,8 +350,7 @@ test("expired owner access returns to sign-in without replay or stale-session re
     ).toBeVisible({ timeout: 12000 });
     await expect(signIn).toBeEnabled();
     await enter();
-    await page.goto(url + "/#settings");
-    await page.getByText("Diagnostics", { exact: true }).click();
+    await page.goto(url + "/#settings/system");
     await expect(page.getByTestId("saved-deployment-preference")).toHaveText(
       "Remote",
     );
@@ -494,12 +505,15 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     walletMode: "watch",
     provider: "anthropic",
   });
-  await page.goto(url + "/#settings");
-  await page.getByText("Diagnostics", { exact: true }).click();
+  await page.goto(url + "/#settings/system");
   await expect(page.getByTestId("saved-deployment-preference")).toHaveText(
     "Remote",
   );
-  await expect(page.getByLabel("Instance location")).toHaveText("Local");
+  await expect(page.getByLabel("Instance location")).toHaveAttribute(
+    "data-location",
+    "local",
+  );
+  await expect(page.getByLabel("Instance location")).toHaveText("");
   const unchangedHealth = await (
     await page.request.get(`${url}/api/v1/health`)
   ).json();
@@ -623,7 +637,10 @@ test("installation connection rejects Remote tunnels without changing Local data
   });
   expect(mutatePreference).toBe(200);
   await page.reload();
-  await expect(page.getByLabel("Instance location")).toHaveText("Local");
+  await expect(page.getByLabel("Instance location")).toHaveAttribute(
+    "data-location",
+    "local",
+  );
   const before = await page.evaluate(async () => {
     const headers = {
       Authorization:
@@ -631,19 +648,24 @@ test("installation connection rejects Remote tunnels without changing Local data
     };
     return (await fetch("/api/v1/setup", { headers })).json();
   });
-  await page.goto(url + "/#settings");
-  await page.getByRole("button", { name: "Setup", exact: true }).click();
+  await page.goto(url + "/#settings/connection");
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "Setup", exact: true })
+    .click();
   const dialog = page.getByRole("dialog", { name: "Instance", exact: true });
   await expect(dialog.getByText("Local", { exact: true })).toBeVisible();
   await expect(dialog.getByLabel("Wallet preference")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Open Chat", exact: true }).click();
   await expect(page).toHaveURL(/#agents\/chat$/);
-  await expect(
-    page
-      .getByRole("navigation", { name: "Main navigation", exact: true })
-      .getByRole("link", { name: "Chat", exact: true }),
-  ).toBeVisible();
-  await page.goto(url + "/#settings");
+  if (!isMobile) {
+    await expect(
+      page
+        .getByRole("navigation", { name: "Main navigation", exact: true })
+        .getByRole("link", { name: "Chat", exact: true }),
+    ).toBeVisible();
+  }
+  await page.goto(url + "/#settings/connection");
   await page.getByText("Connect to Remote", { exact: true }).click();
   const connect = page.getByRole("button", { name: "Connect", exact: true });
   await expect(connect).toHaveCSS("background-color", "rgb(212, 54, 90)");
@@ -704,7 +726,10 @@ test("installation connection rejects Remote tunnels without changing Local data
     expect(after.settings.host).toBe(before.settings.host);
     expect(after.settings.walletMode).toBe(before.settings.walletMode);
     expect(after.settings.provider).toBe(before.settings.provider);
-    await expect(page.getByLabel("Instance location")).toHaveText("Local");
+    await expect(page.getByLabel("Instance location")).toHaveAttribute(
+      "data-location",
+      "local",
+    );
     await captureScreenshot(page, {
       path: `.evidence/installation-local-${isMobile ? "mobile" : "desktop"}.png`,
       fullPage: true,

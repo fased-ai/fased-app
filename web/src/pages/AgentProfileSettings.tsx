@@ -1,5 +1,5 @@
 import type { FormEvent } from "react";
-import { Plug } from "../icons";
+import { Plug, Plus } from "../icons";
 import { AgentRulesMemoryPanel } from "../components/AgentRulesMemoryPanel";
 import { AgentUsagePanel } from "../components/AgentUsagePanel";
 import { useCore } from "../core";
@@ -10,7 +10,13 @@ import { AIModelPicker, useAIConnection } from "./AIConnection";
 import { providerNames, type Provider } from "../state";
 import type { AgentView } from "../agents";
 
-export function AgentProfileSettings({ view: v }: { view: AgentView }) {
+export function AgentProfileSettings({
+  view: v,
+  embedded = false,
+}: {
+  view: AgentView;
+  embedded?: boolean;
+}) {
   const { t: uiText } = useUI();
   const t = uiText;
   const core = useCore();
@@ -18,6 +24,7 @@ export function AgentProfileSettings({ view: v }: { view: AgentView }) {
     agents,
     setProvidersOpen,
     openProvidersWith,
+    setProfileOpen,
     agentSettingsDrafts,
     setAgentSettingsDrafts,
   } = useWorkspace();
@@ -78,12 +85,29 @@ export function AgentProfileSettings({ view: v }: { view: AgentView }) {
   const showModel = provider === "none" || hasAccount || !!model;
 
   return (
-    <div className="agent-settings-workspace">
+    <div
+      className={`agent-settings-workspace ${embedded ? "is-embedded" : ""}`}
+    >
       <nav className="panel agent-profile-list" aria-label={uiText("Agents")}>
+        {embedded && (
+          <div className="agent-profile-list-head">
+            <strong>{uiText("Agents")}</strong>
+            <button
+              type="button"
+              className="f-icon-btn"
+              aria-label={uiText("New agent")}
+              title={uiText("New agent")}
+              onClick={() => setProfileOpen(true)}
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )}
         {v.profiles.map((item) => (
           <button
             key={item.id}
             type="button"
+            data-profile={item.id}
             aria-pressed={item.id === v.profileId}
             onClick={() => void agents.select(item.id)}
             disabled={agents.busy}

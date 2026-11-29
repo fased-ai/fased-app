@@ -32,14 +32,12 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     page.getByRole("heading", { name: "Wallets", level: 1, exact: true }),
   ).toBeVisible();
 
-  // Top nav highlights Wallets pill, not More.
+  // Top nav highlights icon-only Wallets button with zero desktop More dropdown.
   const walletsPill = page.locator(".shell-wallets-pill");
   if (await walletsPill.isVisible()) {
     await expect(walletsPill).toHaveAttribute("data-active", "true");
-    await expect(page.locator(".shell-more-toggle")).toHaveAttribute(
-      "data-active",
-      "false",
-    );
+    await expect(walletsPill).toHaveText("");
+    await expect(page.locator(".shell-more-toggle")).toHaveCount(0);
   }
 
   // Zero legacy Host Signer / developer jargon on a clean workspace.

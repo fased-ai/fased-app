@@ -446,11 +446,11 @@ test("joined agent workspace preserves news chat reminder run memory and reviewe
     await expect(profile.locator("option:checked")).toHaveText(chosen!);
   };
   const open = async (tab: string) => {
-    await page.getByRole("button", { name: "More", exact: true }).click();
-    await page
-      .getByRole("navigation", { name: "More pages", exact: true })
-      .getByRole("link", { name: tab, exact: true })
-      .click();
+    const map: Record<string, string> = {
+      "Data & Feeds": "#agents/news",
+      Memory: "#agents/memory",
+    };
+    await page.goto(url + "/" + (map[tab] ?? "#overview"));
     await expect(
       page.getByLabel("Agent", { exact: true }).locator("option:checked"),
     ).toHaveText("Trading Analyst");
@@ -691,11 +691,7 @@ test("joined agent workspace preserves news chat reminder run memory and reviewe
   expect(noteRes.ok()).toBe(true);
   const note = (await noteRes.json()).memories[0];
   expect(note.content).toBe(noteText);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "More pages", exact: true })
-    .getByRole("link", { name: "Memory", exact: true })
-    .click();
+  await page.goto(url + "/#agents/memory");
   await expect(page).toHaveURL(/#agents\/memory$/);
   await expect(page.locator(".memory-library").first()).toContainText(noteText);
   const v2Search = page
@@ -1568,7 +1564,7 @@ test("news chat shares saved headline UI and CLI capture, reviewed memory, expli
     path: `.evidence/news-journey-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Light", exact: true })
@@ -1584,7 +1580,7 @@ test("news chat shares saved headline UI and CLI capture, reviewed memory, expli
     path: `.evidence/news-light-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await page
     .getByRole("dialog")
     .getByRole("button", { name: "Dark", exact: true })

@@ -79,8 +79,8 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     ).toBeVisible();
     expect(page.url()).not.toContain("#pair=");
 
-    // 3. Settings shows Devices panel and issues a link for a second device.
-    await page.goto(remoteURL + "/#settings");
+    // 3. Settings -> Connection shows Devices panel and issues a link for a second device.
+    await page.goto(remoteURL + "/#settings/connection");
     await expect(
       page.getByRole("heading", { name: "Devices", exact: true }),
     ).toBeVisible();
@@ -105,7 +105,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
       ).toBeVisible();
 
       await page.reload();
-      await page.goto(remoteURL + "/#settings");
+      await page.goto(remoteURL + "/#settings/connection");
       const removeButton = page.getByRole("button", {
         name: "Remove",
         exact: true,
@@ -128,6 +128,7 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     }
 
     // 5. Explicit Sign out persists across reload and rejects already-used code.
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Pair this device", exact: true }),

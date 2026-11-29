@@ -250,7 +250,10 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
     providers.getByRole("region", { name: "Models", exact: true }),
   ).toContainText("Gemini 3.8 Flash", { timeout: 12000 });
 
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
 
   const composerForm = page.locator("form.v2-composer");
   const replyModel = composerForm.getByLabel("Reply model", { exact: true });
@@ -737,14 +740,14 @@ test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and S
     .click();
   await expect(metricsCard.locator(".v2-visual-metrics")).toBeVisible();
 
-  // 3. Settings / Diagnostics -> MCP endpoint & Model manifest import/clear.
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  // 3. Settings / System -> MCP endpoint & Model manifest import/clear.
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: /Settings \// });
   await expect(dialog).toBeVisible();
 
   await dialog
     .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "Diagnostics", exact: true })
+    .getByRole("button", { name: "System", exact: true })
     .click();
 
   await expect(dialog).toContainText("MCP endpoint");

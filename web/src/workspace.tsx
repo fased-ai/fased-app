@@ -11,7 +11,6 @@ import {
   type FormEvent,
 } from "react";
 import { initialState, reducer, restoreState, STORAGE_KEY } from "./state";
-import { useUI } from "./ui-preferences";
 import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
 import { useAgents } from "./agents";
@@ -34,11 +33,42 @@ export type AppUpdateSummary = {
 export type SettingsTab =
   | "general"
   | "providers"
+  | "agents"
   | "data"
-  | "instance"
   | "notifications"
+  | "instance"
   | "updates"
   | "diagnostics";
+
+export function settingsTabFromHash(rawHash: string): SettingsTab | null {
+  const clean = rawHash.replace(/^#/, "").split("?")[0] ?? "";
+  switch (clean) {
+    case "settings":
+    case "settings/general":
+      return "general";
+    case "settings/providers":
+    case "providers":
+      return "providers";
+    case "settings/agents":
+    case "agents/settings":
+    case "agents":
+      return "agents";
+    case "settings/data":
+      return "data";
+    case "settings/notifications":
+      return "notifications";
+    case "settings/instance":
+    case "settings/connection":
+      return "instance";
+    case "settings/updates":
+      return "updates";
+    case "settings/diagnostics":
+    case "settings/system":
+      return "diagnostics";
+    default:
+      return null;
+  }
+}
 export type PendingChatPrompt = {
   id: string;
   profileId: string;
@@ -119,11 +149,10 @@ function defaultLandingRoute() {
 function getRoute() {
   const rawHash = window.location.hash.slice(1);
   const raw = rawHash.split("?")[0] ?? "";
-  if (!raw) return defaultLandingRoute();
+  if (!raw || settingsTabFromHash(raw) !== null) return defaultLandingRoute();
   const aliases: Record<string, string> = {
     dashboard: "overview",
     chat: "agents/chat",
-    agents: "agents/settings",
     news: "intel",
     memory: "agents/memory",
     "agents/bots": "agents/tasks",
@@ -140,8 +169,10 @@ function getRoute() {
     strategies: "lab",
     quantlab: "lab",
     desk: "lab/desk",
-    hub: "network",
-    swarm: "network",
+    hub: "overview",
+    swarm: "overview",
+    network: "overview",
+    activity: "overview",
   };
   const route = aliases[raw] ?? raw;
   if (
@@ -150,14 +181,13 @@ function getRoute() {
     route === "terminals/loss"
   )
     return "mine";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|tasks|intel|lab(\/(scripts|desk|journal))?|network|activity|settings|providers|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory|settings)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|tasks|intel|lab(\/(scripts|desk|journal))?|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )
     ? route
     : defaultLandingRoute();
 }
 function useWorkspaceState() {
-  const { t } = useUI();
   const [prototypeState, localDispatch] = useReducer(
     reducer,
     undefined,
@@ -397,40 +427,49 @@ function useWorkspaceState() {
   );
   const [setupOpen, setSetupOpen] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
-    null,
+    () => settingsTabFromHash(window.location.hash),
   );
   const openSettingsModal = useCallback((tab: SettingsTab = "general") => {
     setSettingsModalTab(tab);
   }, []);
   const closeSettingsModal = useCallback(() => {
     setSettingsModalTab(null);
+    if (settingsTabFromHash(window.location.hash) !== null) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `#${routeRef.current}`,
+      );
+    }
   }, []);
-  const providersOpen = route === "providers";
+  const providersOpen = settingsModalTab === "providers";
   const [providersPreset, setProvidersPreset] =
     useState<ProvidersPreset | null>(null);
-  const [providerReturn, setProviderReturn] = useState("agents/settings");
   const navigate = useCallback((path: string) => {
-    window.location.hash = path;
-    if (path === routeRef.current) {
-      setQuery("");
+    const modalTab = settingsTabFromHash(path);
+    if (modalTab) {
+      setSettingsModalTab(modalTab);
+      return;
     }
+    setSettingsModalTab(null);
+    window.location.hash = path;
   }, []);
   const setProvidersOpen = useCallback(
     (open: boolean) => {
       if (open) {
-        if (routeRef.current !== "providers")
-          setProviderReturn(routeRef.current);
-        navigate("providers");
-      } else navigate(providerReturn);
+        openSettingsModal("providers");
+      } else {
+        closeSettingsModal();
+      }
     },
-    [navigate, providerReturn],
+    [openSettingsModal, closeSettingsModal],
   );
   const openProvidersWith = useCallback(
     (preset?: ProvidersPreset) => {
       setProvidersPreset(preset ?? null);
-      setProvidersOpen(true);
+      openSettingsModal("providers");
     },
-    [setProvidersOpen],
+    [openSettingsModal],
   );
   const clearProvidersPreset = useCallback(() => {
     setProvidersPreset(null);
@@ -438,13 +477,11 @@ function useWorkspaceState() {
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [actionOpen, setActionOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [contextOpen, setContextOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [pendingChatPrompt, setPendingChatPrompt] =
     useState<PendingChatPrompt | null>(null);
   const [pendingChatThread, setPendingChatThread] =
     useState<PendingChatThread | null>(null);
-  const [query, setQuery] = useState("");
   const [storageError, setStorageError] = useState(false);
   const [toast, setToast] = useState("");
   const [messages, setMessages] = useState<{ role: string; text: string }[]>(
@@ -458,6 +495,11 @@ function useWorkspaceState() {
   const unread = state.notices.filter((n) => !n.read).length;
   useEffect(() => {
     const fn = () => {
+      const modalTab = settingsTabFromHash(window.location.hash);
+      if (modalTab) {
+        setSettingsModalTab(modalTab);
+        return;
+      }
       const next = getRoute();
       if (window.location.hash === "#terminals")
         window.history.replaceState(window.history.state, "", `#${next}`);
@@ -471,16 +513,13 @@ function useWorkspaceState() {
         /^#terminals\/(satcoin|asset|loss)$/.test(window.location.hash)
       )
         window.history.replaceState(window.history.state, "", `#${next}`);
+      setSettingsModalTab(null);
       setRoute(next);
-      setQuery("");
     };
     fn();
     window.addEventListener("hashchange", fn);
     return () => window.removeEventListener("hashchange", fn);
   }, []);
-  useEffect(() => {
-    setSettingsModalTab(null);
-  }, [route]);
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(prototypeState));
@@ -569,37 +608,6 @@ function useWorkspaceState() {
     },
     [message],
   );
-  const searchItems = useMemo(
-    () =>
-      [
-        ...[
-          ["Dashboard", "overview"],
-          ["Mine", "mine"],
-          ["Chat", "agents/chat"],
-          ["Tasks", "tasks"],
-          ["Agents", "agents/settings"],
-          ["Trade", "trade"],
-          ["News", "intel"],
-          ["Lab", "lab"],
-          ["Trading Desk", "lab/desk"],
-          ["Data & Feeds", "agents/news"],
-          ["Wallets", "wallets/overview"],
-          ["Settings", "settings"],
-          ["Activity", "activity"],
-        ].map(([title, path]) => ({ title, path })),
-        { title: "Onchain", path: "terminals/jupiter" },
-        { title: "Hyperliquid", path: "terminals/hyperliquid" },
-        { title: "Memory", path: "agents/memory" },
-        { title: "Permissions", path: "wallets/permissions" },
-        { title: "Providers", path: "providers" },
-      ].filter(
-        (item) =>
-          item.title &&
-          t(item.title).toLowerCase().includes(query.toLowerCase()),
-      ),
-    [query, t, core.mode],
-  );
-
   return useMemo(
     () => ({
       core,
@@ -637,12 +645,8 @@ function useWorkspaceState() {
       setActionOpen,
       profileOpen,
       setProfileOpen,
-      contextOpen,
-      setContextOpen,
       resetOpen,
       setResetOpen,
-      query,
-      setQuery,
       storageError,
       toast,
       setToast,
@@ -661,7 +665,6 @@ function useWorkspaceState() {
       navigate,
       notify,
       sendChat,
-      searchItems,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,
@@ -697,9 +700,7 @@ function useWorkspaceState() {
       noticesOpen,
       actionOpen,
       profileOpen,
-      contextOpen,
       resetOpen,
-      query,
       storageError,
       toast,
       messages,
@@ -713,7 +714,6 @@ function useWorkspaceState() {
       navigate,
       notify,
       sendChat,
-      searchItems,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,

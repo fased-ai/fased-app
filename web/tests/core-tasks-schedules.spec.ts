@@ -1811,14 +1811,20 @@ test("activity and notifications open the exact task run", async ({
   expect(notices).toHaveLength(2);
   expect(notices[0].runId).toBe(runs[0].id);
   expect(notices[1].runId).toBe(runs[1].id);
-  await page.goto(url + "/#activity");
-  const activity = page.getByRole("list", { name: "Activity events" });
-  const taskEvents = activity.locator("li").filter({ hasText: task.name });
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+  } else {
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+  }
+  const inbox = page.getByRole("dialog", { name: "Notification inbox" });
+  const taskEvents = inbox.locator("article").filter({ hasText: task.name });
   await expect(taskEvents).toHaveCount(2);
   await taskEvents
     .first()
     .getByRole("button", { name: "Result", exact: true })
     .click();
+  await page.keyboard.press("Escape");
   const results = page.getByRole("region", {
     name: "Run results",
     exact: true,

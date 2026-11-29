@@ -75,8 +75,8 @@
 }
 .wt .provider-account[aria-pressed="true"],
 .wt .provider-brand-button[aria-pressed="true"] {
-  background: var(--shell-active);
-  color: var(--wt-coral);
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 .wt .provider-account[data-disabled="true"] {
   opacity: 0.62;
