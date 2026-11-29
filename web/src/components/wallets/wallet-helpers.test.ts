@@ -1,0 +1,142 @@
+import { describe, expect, it } from "vitest";
+import {
+  approvalModeLabel,
+  auditActionLabel,
+  buildTradingActivationConnections,
+  buildTradingActivationPolicy,
+  defaultRpcState,
+  encodeQrMatrix,
+  isMiningWalletReady,
+  isTradingWalletReady,
+  ledgerStateLabel,
+  resolveRpcUrl,
+  reviewStatusLabel,
+  roleLabel,
+  rpcProviderLabel,
+  validateRpcClusterMatch,
+} from "./wallet-helpers";
+import type { SolanaWallet } from "../../wallets";
+
+function sampleWallet(overrides: Partial<SolanaWallet> = {}): SolanaWallet {
+  return {
+    id: "miner-1",
+    handle: "@wallet:miner-1",
+    name: "Devnet Miner",
+    custody: "native_signer",
+    role: "mining",
+    publicKey: "7SZLdVwW2V8y9n2E6mX4q3P5tK1uR8sL9vN2bC4dFzp",
+    policy: {
+      version: 1,
+      policyHash: "abcdef1234567890",
+      role: "mining",
+      frozen: false,
+      approvalMode: "manual_review",
+      operations: [],
+      programs: [],
+      destinations: [],
+      solCap: {
+        asset: "solana:native",
+        symbol: "SOL",
+        decimals: 9,
+        maxPerTxRaw: "0",
+        maxDailyRaw: "0",
+      },
+      tokenCaps: [],
+      maxSlippageBps: 50,
+    },
+    policyAcknowledged: true,
+    connections: {
+      agentIds: [],
+      defaultAgentWallet: false,
+      allowTradeManual: false,
+      allowTradeBots: false,
+      allowedVenues: [],
+      skillGrants: [],
+    },
+    rpc: {
+      configured: true,
+      host: "https://devnet.helius-rpc.com",
+      cluster: "devnet",
+      version: 1,
+    },
+    dailySpentLamports: "0",
+    dailyReservedLamports: "0",
+    createdAt: 1700000000,
+    updatedAt: 1700000000,
+    ...overrides,
+  };
+}
+
+describe("wallet-helpers", () => {
+  it("maps internal developer enums to plain human labels", () => {
+    expect(roleLabel("agent")).toBe("AI & Bots");
+    expect(roleLabel("mining")).toBe("Mining");
+    expect(approvalModeLabel("manual_review")).toBe("Ask every time");
+    expect(approvalModeLabel("semi_auto", "mining")).toBe("Auto-claim");
+    expect(approvalModeLabel("bounded_auto")).toBe("Auto with limits");
+    expect(reviewStatusLabel("prepared", true)).toBe("Waiting for approval");
+    expect(reviewStatusLabel("prepared", false)).toBe("Simulation failed");
+    expect(ledgerStateLabel("broadcast")).toBe("Submitted");
+    expect(auditActionLabel("policy_updated")).toBe("Limits updated");
+    expect(rpcProviderLabel("https://devnet.helius-rpc.com")).toBe("Helius");
+    expect(rpcProviderLabel("https://api.devnet.solana.com")).toBe(
+      "Public Solana",
+    );
+  });
+
+  it("builds Helius RPC URLs and blocks cross-cluster mismatches", () => {
+    const devHelius = resolveRpcUrl({
+      ...defaultRpcState("devnet", "helius"),
+      heliusInput: "test-key-123",
+    });
+    expect(devHelius).toBe(
+      "https://devnet.helius-rpc.com/?api-key=test-key-123",
+    );
+    expect(validateRpcClusterMatch(devHelius, "devnet")).toBeNull();
+    expect(validateRpcClusterMatch(devHelius, "mainnet-beta")).toContain(
+      "Solana Mainnet",
+    );
+  });
+
+  it("detects mining/trading readiness and builds safe trading defaults", () => {
+    const freshMiner = sampleWallet();
+    expect(isMiningWalletReady(freshMiner)).toBe(false);
+
+    const readyMiner = sampleWallet({
+      policy: {
+        ...freshMiner.policy,
+        operations: ["mining.wen.commit"],
+        mining: {
+          cluster: "devnet",
+          maxSolPerRoundLamports: "500000000",
+          maxDailySolLamports: "5000000000",
+          allowedStrategies: [],
+          autoClaim: true,
+        },
+      },
+    });
+    expect(isMiningWalletReady(readyMiner)).toBe(true);
+
+    const trader = sampleWallet({ role: "trading" });
+    expect(isTradingWalletReady(trader)).toBe(false);
+    const actPol = buildTradingActivationPolicy(trader, "1", "5");
+    const actConn = buildTradingActivationConnections(trader);
+    expect(actPol.operations).toContain("jupiter.swap");
+    expect(actConn.allowTradeManual).toBe(true);
+    expect(actConn.allowedVenues).toContain("solana");
+    expect(
+      isTradingWalletReady({ ...trader, policy: actPol, connections: actConn }),
+    ).toBe(true);
+  });
+
+  it("encodes valid local QR matrices for Solana Base58 addresses", () => {
+    const qr = encodeQrMatrix("7SZLdVwW2V8y9n2E6mX4q3P5tK1uR8sL9vN2bC4dFzp");
+    expect(qr.size).toBe(29);
+    expect(qr.modules).toHaveLength(29 * 29);
+    // Top-left finder pattern corner (0,0) and inner 3x3 center (3,3) must be dark.
+    expect(qr.modules[0]).toBe(true);
+    expect(qr.modules[3 * qr.size + 3]).toBe(true);
+    // Quiet ring around top-left finder (0,7) must be light.
+    expect(qr.modules[7]).toBe(false);
+  });
+});

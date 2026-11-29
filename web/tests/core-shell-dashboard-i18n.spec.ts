@@ -1853,7 +1853,12 @@ test("ordinary customer pages exclude test tools and connect Dashboard accounts"
   await expect(
     page.getByLabel("Disposable public key (64 lowercase hex)"),
   ).toHaveCount(0);
-  await page.getByRole("button", { name: "Add wallet", exact: true }).click();
+  await page
+    .getByRole("button", { name: "More wallet options", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "Add watch account", exact: true })
+    .click();
   const setup = page.getByRole("dialog", { name: "Add wallet", exact: true });
   await expect(
     setup.getByRole("button", { name: "Watch", exact: true }),

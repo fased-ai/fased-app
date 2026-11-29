@@ -8,7 +8,7 @@ import { signWalletStandardTransaction } from "../wallet-standard";
 import {
   executeNativeWalletReview,
   isWebAuthnAvailable,
-  listWalletsV2,
+  listWallets,
   quoteTradeJupiterSwap,
   requestPasskeyStepUpToken,
   requestStepUpToken,
@@ -16,7 +16,7 @@ import {
   submitHardwareSignedReview,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
-} from "../wallets-v2";
+} from "../wallets";
 import { CrosshairBus } from "../stream-store";
 import { fetchIntelEvents, type IntelEvent } from "../world-intel";
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
@@ -208,7 +208,7 @@ export function TradeWorkspace() {
         if (!cancelled) setLabScripts(res.scripts ?? []);
       })
       .catch(() => {});
-    void listWalletsV2(core)
+    void listWallets(core)
       .then((res) => {
         if (!cancelled) {
           setPasskeyEnabled(Boolean(res.security?.passkeyEnabled));

@@ -1,0 +1,623 @@
+import type {
+  ApprovalMode,
+  CustodyMode,
+  SolanaWallet,
+  WalletConnections,
+  WalletPolicy,
+  WalletRole,
+} from "../../wallets";
+
+export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
+export const COMPUTE_PROGRAM_ID = "ComputeBudget111111111111111111111111111111";
+export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+export const JUPITER_V6_PROGRAM_ID =
+  "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+
+export const CORE_SOLANA_PROGRAMS = [
+  SYSTEM_PROGRAM_ID,
+  COMPUTE_PROGRAM_ID,
+  TOKEN_PROGRAM_ID,
+  ATA_PROGRAM_ID,
+] as const;
+
+export const TRADING_DEFAULT_OPERATIONS = [
+  "solana.nativeTransfer",
+  "solana.splTransferChecked",
+  "jupiter.swap",
+  "jupiter.trigger",
+  "trade.order",
+] as const;
+
+export const TRADING_DEFAULT_PROGRAMS = [
+  ...CORE_SOLANA_PROGRAMS,
+  JUPITER_V6_PROGRAM_ID,
+] as const;
+
+export const TRADING_VENUES: readonly { id: string; label: string }[] = [
+  { id: "solana", label: "Solana" },
+  { id: "hyperliquid", label: "Hyperliquid" },
+  { id: "lighter", label: "Lighter" },
+  { id: "polymarket", label: "Polymarket" },
+  { id: "kalshi", label: "Kalshi" },
+];
+
+export type RpcClusterChoice = "mainnet-beta" | "devnet";
+export type RpcProviderChoice = "helius" | "public" | "custom";
+
+export interface RpcFieldState {
+  cluster: RpcClusterChoice;
+  provider: RpcProviderChoice;
+  heliusInput: string;
+  customUrl: string;
+}
+
+export function defaultRpcState(
+  cluster: RpcClusterChoice = "mainnet-beta",
+  provider: RpcProviderChoice = "helius",
+): RpcFieldState {
+  return { cluster, provider, heliusInput: "", customUrl: "" };
+}
+
+export function clearRpcSecrets(state: RpcFieldState): RpcFieldState {
+  return { ...state, heliusInput: "", customUrl: "" };
+}
+
+export function normalizeClusterChoice(cluster?: string): RpcClusterChoice {
+  return (cluster ?? "").toLowerCase().trim() === "devnet"
+    ? "devnet"
+    : "mainnet-beta";
+}
+
+export function detectClusterFromUrl(url: string): RpcClusterChoice | null {
+  const lower = url.trim().toLowerCase();
+  if (!lower) return null;
+  if (
+    lower.includes("devnet.helius-rpc.com") ||
+    lower.includes("api.devnet.solana.com")
+  ) {
+    return "devnet";
+  }
+  if (
+    lower.includes("mainnet.helius-rpc.com") ||
+    lower.includes("api.mainnet-beta.solana.com")
+  ) {
+    return "mainnet-beta";
+  }
+  return null;
+}
+
+export function resolveRpcUrl(state: RpcFieldState): string {
+  if (state.provider === "public") {
+    return state.cluster === "devnet"
+      ? "https://api.devnet.solana.com"
+      : "https://api.mainnet-beta.solana.com";
+  }
+  if (state.provider === "helius") {
+    const raw = state.heliusInput.trim();
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw)) {
+      return raw;
+    }
+    const host =
+      state.cluster === "devnet"
+        ? "devnet.helius-rpc.com"
+        : "mainnet.helius-rpc.com";
+    return `https://${host}/?api-key=${encodeURIComponent(raw)}`;
+  }
+  return state.customUrl.trim();
+}
+
+export function validateRpcClusterMatch(
+  url: string,
+  expectedCluster: RpcClusterChoice,
+): string | null {
+  const detected = detectClusterFromUrl(url);
+  if (!detected || detected === expectedCluster) return null;
+  const expectedName =
+    expectedCluster === "devnet" ? "Solana Devnet" : "Solana Mainnet";
+  const gotName = detected === "devnet" ? "Devnet" : "Mainnet";
+  return `This wallet uses ${expectedName}. Paste a ${expectedCluster === "devnet" ? "Devnet" : "Mainnet"} RPC URL or API key (detected ${gotName}).`;
+}
+
+export function formatSolFromLamports(raw?: string): string {
+  const n = Number(raw || "0");
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  return (n / 1e9).toFixed(4).replace(/\.?0+$/, "");
+}
+
+export function solToLamportsString(solText: string): string {
+  const n = Number(solText);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  return String(Math.round(n * 1e9));
+}
+
+export function shortAddress(pk: string, head = 6, tail = 6): string {
+  if (!pk || pk.length <= head + tail + 3) return pk;
+  return `${pk.slice(0, head)}…${pk.slice(-tail)}`;
+}
+
+export function roleLabel(role: WalletRole): string {
+  switch (role) {
+    case "mining":
+      return "Mining";
+    case "trading":
+      return "Trading";
+    case "agent":
+      return "AI & Bots";
+    case "vault":
+      return "Vault";
+    case "watch":
+      return "Watch";
+    default:
+      return role;
+  }
+}
+
+export function rolePlaceholderName(role: WalletRole): string {
+  switch (role) {
+    case "mining":
+      return "My Mining Wallet";
+    case "trading":
+      return "Main Trading Wallet";
+    case "agent":
+      return "AI Trading Wallet";
+    case "vault":
+      return "Cold Vault";
+    case "watch":
+      return "Watch Wallet";
+  }
+}
+
+export function custodyLabel(custody: CustodyMode): string {
+  switch (custody) {
+    case "hardware_standard":
+      return "Hardware wallet";
+    case "watch_only":
+      return "Watch only";
+    default:
+      return "Fased wallet";
+  }
+}
+
+export function networkLabel(cluster?: string): string {
+  const c = (cluster ?? "").toLowerCase().trim();
+  if (c === "devnet") return "Solana Devnet";
+  if (c === "mainnet-beta" || c === "mainnet") return "Solana Mainnet";
+  if (!c) return "Unverified";
+  return c;
+}
+
+export function networkShortLabel(cluster?: string): string {
+  const c = (cluster ?? "").toLowerCase().trim();
+  if (c === "devnet") return "Devnet";
+  if (c === "mainnet-beta" || c === "mainnet") return "Mainnet";
+  return c || "Custom";
+}
+
+export function rpcProviderLabel(host?: string): string {
+  const clean = (host ?? "").toLowerCase().trim();
+  if (!clean) return "Not configured";
+  if (clean.includes("helius")) return "Helius";
+  if (
+    clean.includes("api.mainnet-beta.solana.com") ||
+    clean.includes("api.devnet.solana.com")
+  ) {
+    return "Public Solana";
+  }
+  return clean.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+}
+
+export function approvalModeLabel(
+  mode: ApprovalMode,
+  role?: WalletRole,
+): string {
+  switch (mode) {
+    case "manual_review":
+      return "Ask every time";
+    case "semi_auto":
+      return role === "mining" ? "Auto-claim" : "Semi-auto";
+    case "bounded_auto":
+      return "Auto with limits";
+  }
+}
+
+export function reviewStatusLabel(
+  status: string,
+  simulationOk: boolean,
+): string {
+  if (!simulationOk) return "Simulation failed";
+  switch (status.toLowerCase()) {
+    case "prepared":
+      return "Waiting for approval";
+    case "executed":
+      return "Approved";
+    case "cancelled":
+      return "Cancelled";
+    case "expired":
+      return "Expired";
+    default:
+      return status;
+  }
+}
+
+export function ledgerStateLabel(state: string): string {
+  switch (state.toLowerCase()) {
+    case "reserved":
+      return "Preparing";
+    case "broadcast":
+      return "Submitted";
+    case "confirmed":
+      return "Confirmed";
+    case "failed":
+      return "Failed";
+    case "unknown":
+      return "Pending check";
+    default:
+      return state;
+  }
+}
+
+export function operationLabel(op: string): string {
+  switch (op) {
+    case "solana.nativeTransfer":
+      return "Send SOL";
+    case "solana.splTransferChecked":
+      return "Send Token";
+    case "jupiter.swap":
+      return "Swap";
+    case "jupiter.trigger":
+      return "Limit Order";
+    case "trade.order":
+      return "Trade";
+    case "mining.wen.commit":
+      return "Mine Round";
+    case "mining.wen.reveal":
+      return "Reveal";
+    case "mining.wen.claim":
+    case "mining.wen.claim_sat":
+    case "mining.wen.claim_sat_batch":
+    case "mining.wen.claim_btc":
+    case "mining.wen.claim_btc_batch":
+      return "Claim Rewards";
+    case "mining.wen.stake":
+      return "Stake WENSAT";
+    case "mining.wen.activate_stake":
+      return "Activate Stake";
+    case "mining.wen.unstake":
+      return "Unstake";
+    case "mining.wen.claim_staking":
+      return "Claim Staking";
+    case "mining.wen.session":
+      return "Mining Session";
+    default:
+      return op;
+  }
+}
+
+export function auditActionLabel(action: string): string {
+  switch (action) {
+    case "wallet_created":
+      return "Wallet created";
+    case "wallet_restored":
+      return "Wallet restored";
+    case "wallet_deleted":
+      return "Wallet removed";
+    case "wallet_frozen":
+      return "Wallet frozen";
+    case "wallet_unfrozen":
+      return "Wallet unfrozen";
+    case "policy_updated":
+    case "policy_tightened":
+      return "Limits updated";
+    case "connections_updated":
+      return "Connections updated";
+    case "rpc_updated":
+      return "RPC updated";
+    case "backup_exported":
+      return "Backup downloaded";
+    case "review_executed":
+      return "Transaction sent";
+    default:
+      return action.replace(/_/g, " ");
+  }
+}
+
+export function isMiningWalletReady(wallet: SolanaWallet): boolean {
+  if (wallet.role !== "mining") return false;
+  const mp = wallet.policy.mining;
+  return Boolean(
+    mp &&
+    Number(mp.maxSolPerRoundLamports || "0") > 0 &&
+    Number(mp.maxDailySolLamports || "0") > 0 &&
+    wallet.policy.operations.length > 0,
+  );
+}
+
+export function isTradingWalletReady(wallet: SolanaWallet): boolean {
+  if (wallet.role !== "trading" && wallet.role !== "agent") return false;
+  return (
+    (wallet.connections.allowTradeManual ||
+      wallet.connections.allowTradeBots) &&
+    wallet.policy.operations.length > 0 &&
+    Number(wallet.policy.solCap.maxDailyRaw || "0") > 0
+  );
+}
+
+export function buildTradingActivationPolicy(
+  wallet: SolanaWallet,
+  perTxSol = "1",
+  dailySol = "5",
+): WalletPolicy {
+  const maxPerTxRaw = solToLamportsString(perTxSol);
+  const maxDailyRaw = solToLamportsString(dailySol);
+  return {
+    ...wallet.policy,
+    operations: [...TRADING_DEFAULT_OPERATIONS],
+    programs: [...TRADING_DEFAULT_PROGRAMS],
+    solCap: {
+      ...wallet.policy.solCap,
+      maxPerTxRaw,
+      maxDailyRaw,
+    },
+  };
+}
+
+export function buildTradingActivationConnections(
+  wallet: SolanaWallet,
+): WalletConnections {
+  const venues = wallet.connections.allowedVenues.includes("solana")
+    ? wallet.connections.allowedVenues
+    : [...wallet.connections.allowedVenues, "solana"];
+  return {
+    ...wallet.connections,
+    allowTradeManual: true,
+    allowTradeBots:
+      wallet.role === "agent" ? true : wallet.connections.allowTradeBots,
+    allowedVenues: venues,
+  };
+}
+
+export function resolveRecipientLabel(
+  dest: string,
+  wallets: SolanaWallet[],
+): string {
+  if (!dest) return "";
+  if (dest.startsWith("@wallet:")) {
+    const match = wallets.find((w) => w.handle === dest);
+    if (match) return match.name;
+  }
+  const byPk = wallets.find((w) => w.publicKey === dest);
+  if (byPk) return byPk.name;
+  return shortAddress(dest, 6, 6);
+}
+
+// ---------------------------------------------------------------------------
+// Zero-dependency ISO/IEC 18004 QR Code encoder (Version 3-L / 4-L, Byte mode)
+// Supports all Solana Base58 addresses (32..44 ASCII chars, capacity up to 78)
+// ---------------------------------------------------------------------------
+
+const QR_GF_EXP = new Uint8Array(512);
+const QR_GF_LOG = new Uint8Array(256);
+(() => {
+  let x = 1;
+  for (let i = 0; i < 255; i++) {
+    QR_GF_EXP[i] = x;
+    QR_GF_LOG[x] = i;
+    x <<= 1;
+    if (x & 0x100) x ^= 0x11d;
+  }
+  for (let i = 255; i < 512; i++) QR_GF_EXP[i] = QR_GF_EXP[i - 255];
+})();
+
+function qrGfMul(a: number, b: number): number {
+  if (a === 0 || b === 0) return 0;
+  return QR_GF_EXP[QR_GF_LOG[a] + QR_GF_LOG[b]];
+}
+
+function qrRsGenerator(ecLen: number): Uint8Array {
+  let poly: number[] = [1];
+  for (let i = 0; i < ecLen; i++) {
+    const next = new Array<number>(poly.length + 1).fill(0);
+    const factor = QR_GF_EXP[i];
+    for (let j = 0; j < poly.length; j++) {
+      next[j] ^= poly[j];
+      next[j + 1] ^= qrGfMul(poly[j], factor);
+    }
+    poly = next;
+  }
+  return Uint8Array.from(poly);
+}
+
+function qrRsRemainder(data: Uint8Array, ecLen: number): Uint8Array {
+  const gen = qrRsGenerator(ecLen);
+  const res = new Uint8Array(ecLen);
+  for (const byte of data) {
+    const factor = byte ^ res[0];
+    res.copyWithin(0, 1);
+    res[ecLen - 1] = 0;
+    for (let j = 0; j < ecLen; j++) {
+      res[j] ^= qrGfMul(gen[j + 1], factor);
+    }
+  }
+  return res;
+}
+
+function qrPlaceFinder(
+  grid: Int8Array,
+  reserved: Uint8Array,
+  size: number,
+  top: number,
+  left: number,
+) {
+  for (let dr = -1; dr <= 7; dr++) {
+    for (let dc = -1; dc <= 7; dc++) {
+      const r = top + dr;
+      const c = left + dc;
+      if (r < 0 || r >= size || c < 0 || c >= size) continue;
+      const idx = r * size + c;
+      reserved[idx] = 1;
+      const inOuter =
+        dr >= 0 &&
+        dr <= 6 &&
+        dc >= 0 &&
+        dc <= 6 &&
+        (dr === 0 || dr === 6 || dc === 0 || dc === 6);
+      const inInner = dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4;
+      grid[idx] = inOuter || inInner ? 1 : 0;
+    }
+  }
+}
+
+function qrPlaceAlignment(
+  grid: Int8Array,
+  reserved: Uint8Array,
+  size: number,
+  centerR: number,
+  centerC: number,
+) {
+  for (let dr = -2; dr <= 2; dr++) {
+    for (let dc = -2; dc <= 2; dc++) {
+      const idx = (centerR + dr) * size + (centerC + dc);
+      reserved[idx] = 1;
+      const d = Math.max(Math.abs(dr), Math.abs(dc));
+      grid[idx] = d === 2 || d === 0 ? 1 : 0;
+    }
+  }
+}
+
+export function encodeQrMatrix(text: string): {
+  size: number;
+  modules: boolean[];
+} {
+  const bytes = new TextEncoder().encode(text);
+  // Version 3-L (size 29, 55 data codewords, 15 EC codewords, max 53 byte payload)
+  // Version 4-L (size 33, 80 data codewords, 20 EC codewords, max 78 byte payload)
+  const useV4 = bytes.length > 53;
+  const size = useV4 ? 33 : 29;
+  const dataCodewords = useV4 ? 80 : 55;
+  const ecCodewords = useV4 ? 20 : 15;
+  const alignPos = useV4 ? 26 : 22;
+
+  // Build bit stream: Mode 0100 (Byte) + 8-bit length + payload + terminator + padding
+  const bits: number[] = [];
+  const pushBits = (val: number, len: number) => {
+    for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1);
+  };
+  pushBits(0b0100, 4);
+  pushBits(bytes.length, 8);
+  for (const b of bytes) pushBits(b, 8);
+  const maxBits = dataCodewords * 8;
+  for (let i = 0; i < 4 && bits.length < maxBits; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+
+  const data = new Uint8Array(dataCodewords);
+  for (let i = 0; i < bits.length / 8 && i < dataCodewords; i++) {
+    let v = 0;
+    for (let j = 0; j < 8; j++) v = (v << 1) | bits[i * 8 + j];
+    data[i] = v;
+  }
+  const padBytes = [0xec, 0x11];
+  for (let i = bits.length / 8, p = 0; i < dataCodewords; i++, p ^= 1) {
+    data[i] = padBytes[p];
+  }
+
+  const ec = qrRsRemainder(data, ecCodewords);
+  const codewords = new Uint8Array(dataCodewords + ecCodewords);
+  codewords.set(data, 0);
+  codewords.set(ec, dataCodewords);
+
+  const grid = new Int8Array(size * size);
+  const reserved = new Uint8Array(size * size);
+
+  qrPlaceFinder(grid, reserved, size, 0, 0);
+  qrPlaceFinder(grid, reserved, size, 0, size - 7);
+  qrPlaceFinder(grid, reserved, size, size - 7, 0);
+  qrPlaceAlignment(grid, reserved, size, alignPos, alignPos);
+
+  // Timing patterns
+  for (let i = 8; i < size - 8; i++) {
+    const bit = i % 2 === 0 ? 1 : 0;
+    if (!reserved[6 * size + i]) {
+      reserved[6 * size + i] = 1;
+      grid[6 * size + i] = bit;
+    }
+    if (!reserved[i * size + 6]) {
+      reserved[i * size + 6] = 1;
+      grid[i * size + 6] = bit;
+    }
+  }
+
+  // Dark module & format areas
+  reserved[(size - 8) * size + 8] = 1;
+  grid[(size - 8) * size + 8] = 1;
+  for (let i = 0; i < 9; i++) {
+    reserved[8 * size + i] = 1;
+    reserved[i * size + 8] = 1;
+  }
+  for (let i = 0; i < 8; i++) {
+    reserved[8 * size + (size - 1 - i)] = 1;
+    reserved[(size - 1 - i) * size + 8] = 1;
+  }
+
+  // Place data bits with mask 0 ((row + col) % 2 === 0)
+  let bitIdx = 0;
+  const totalBits = codewords.length * 8;
+  let upward = true;
+  for (let col = size - 1; col >= 1; col -= 2) {
+    if (col === 6) col--;
+    for (let step = 0; step < size; step++) {
+      const row = upward ? size - 1 - step : step;
+      for (let dx = 0; dx < 2; dx++) {
+        const c = col - dx;
+        const idx = row * size + c;
+        if (reserved[idx]) continue;
+        let bit = 0;
+        if (bitIdx < totalBits) {
+          bit = (codewords[bitIdx >>> 3] >>> (7 - (bitIdx & 7))) & 1;
+          bitIdx++;
+        }
+        if ((row + c) % 2 === 0) bit ^= 1;
+        grid[idx] = bit;
+      }
+    }
+    upward = !upward;
+  }
+
+  // Format string for EC level L (01) + Mask 0 (000) -> 0b111011111000100 (0x77c4)
+  const formatBits = 0x77c4;
+  const fmtBit = (pos: number) => (formatBits >>> pos) & 1;
+  const topLeftCoords: [number, number][] = [
+    [8, 0],
+    [8, 1],
+    [8, 2],
+    [8, 3],
+    [8, 4],
+    [8, 5],
+    [8, 7],
+    [8, 8],
+    [7, 8],
+    [5, 8],
+    [4, 8],
+    [3, 8],
+    [2, 8],
+    [1, 8],
+    [0, 8],
+  ];
+  for (let i = 0; i < 15; i++) {
+    const bit = fmtBit(14 - i);
+    const [r, c] = topLeftCoords[i];
+    grid[r * size + c] = bit;
+  }
+  for (let i = 0; i < 7; i++) {
+    grid[(size - 1 - i) * size + 8] = fmtBit(14 - i);
+  }
+  for (let i = 0; i < 8; i++) {
+    grid[8 * size + (size - 8 + i)] = fmtBit(7 - i);
+  }
+
+  return {
+    size,
+    modules: Array.from(grid, (v) => v === 1),
+  };
+}

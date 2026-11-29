@@ -12,13 +12,13 @@ import {
   Wallet,
 } from "../icons";
 import { useCore } from "../core";
-import { AccountManagement } from "./AccountManagement";
+import { WalletsWorkspace } from "./WalletsWorkspace";
 import { walletNames, type WalletMode } from "../state";
 import { Badge, SectionHead, Empty } from "../components/shared";
 import { useWorkspace } from "../workspace";
 export function Wallets() {
   const core = useCore();
-  return core.mode === "ready" ? <AccountManagement /> : <WalletPreview />;
+  return core.mode === "ready" ? <WalletsWorkspace /> : <WalletPreview />;
 }
 function WalletPreview() {
   const { t: uiText } = useUI();

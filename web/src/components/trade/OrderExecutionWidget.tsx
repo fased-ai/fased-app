@@ -7,7 +7,7 @@ import {
   SOLANA_COMMON_TOKENS,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
-} from "../../wallets-v2";
+} from "../../wallets";
 import type {
   TradeAccountOption,
   TradeMode,

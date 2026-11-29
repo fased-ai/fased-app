@@ -1,0 +1,165 @@
+import type { FormEvent } from "react";
+import { Dialog } from "../shared";
+import {
+  isWebAuthnAvailable,
+  type SolanaWallet,
+  type WalletSecurityPosture,
+} from "../../wallets";
+
+export type StepUpMode = "" | "password_setup" | "step_up" | "passkey_register";
+
+export function StepUpModal({
+  mode,
+  summary,
+  password,
+  confirmPassword,
+  securityPosture,
+  busy,
+  t,
+  onPasswordChange,
+  onConfirmPasswordChange,
+  onSubmit,
+  onSubmitPasskey,
+  onClose,
+}: {
+  mode: StepUpMode;
+  summary: { label: string; value: string; mono?: boolean }[];
+  password: string;
+  confirmPassword: string;
+  securityPosture: WalletSecurityPosture | null;
+  busy: boolean;
+  t: (key: string) => string;
+  onPasswordChange: (val: string) => void;
+  onConfirmPasswordChange: (val: string) => void;
+  onSubmit: (e: FormEvent) => void;
+  onSubmitPasskey: () => void;
+  onClose: () => void;
+}) {
+  if (!mode) return null;
+
+  const title =
+    mode === "password_setup"
+      ? t("Set Owner Password")
+      : mode === "passkey_register"
+        ? t("Add Passkey")
+        : t("Owner Confirmation");
+
+  return (
+    <Dialog title={title} onClose={onClose}>
+      <form className="wt-form-stack" onSubmit={onSubmit}>
+        {summary.length > 0 && (
+          <div className="wt-review-box">
+            {summary.map((row) => (
+              <div key={row.label} className="wt-review-kv">
+                <span>{row.label}</span>
+                {row.mono ? (
+                  <code className="f-mono wt-wbreak">{row.value}</code>
+                ) : (
+                  <strong>{row.value}</strong>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <label className="wt-field">
+          <span>
+            {mode === "password_setup"
+              ? t("Set Owner Password")
+              : t("Owner password")}
+          </span>
+          <input
+            type="password"
+            minLength={6}
+            autoComplete={
+              mode === "password_setup" ? "new-password" : "current-password"
+            }
+            value={password}
+            onChange={(e) => onPasswordChange(e.target.value)}
+            required
+          />
+        </label>
+
+        {mode === "password_setup" && (
+          <label className="wt-field">
+            <span>{t("Confirm Owner Password")}</span>
+            <input
+              type="password"
+              minLength={6}
+              autoComplete="new-password"
+              value={confirmPassword}
+              onChange={(e) => onConfirmPasswordChange(e.target.value)}
+              required
+            />
+          </label>
+        )}
+
+        <button type="submit" className="wt-btn-rose" disabled={busy}>
+          {t(
+            mode === "password_setup"
+              ? "Save"
+              : mode === "passkey_register"
+                ? "Continue"
+                : "Confirm",
+          )}
+        </button>
+
+        {mode === "step_up" &&
+          securityPosture?.passkeyEnabled &&
+          isWebAuthnAvailable() && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={onSubmitPasskey}
+            >
+              {t("Confirm with Passkey")}
+            </button>
+          )}
+      </form>
+    </Dialog>
+  );
+}
+
+export function ConfirmLimitIncreaseModal({
+  wallet,
+  summaryRows,
+  busy,
+  t,
+  onConfirm,
+  onClose,
+}: {
+  wallet: SolanaWallet;
+  summaryRows: { label: string; value: string }[];
+  busy: boolean;
+  t: (key: string) => string;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Dialog title={t("Confirm limit increase")} onClose={onClose}>
+      <div className="wt-form-stack">
+        <div className="wt-review-box">
+          <div className="wt-review-kv">
+            <span>{t("Wallet")}</span>
+            <strong>{wallet.name}</strong>
+          </div>
+          {summaryRows.map((row) => (
+            <div key={row.label} className="wt-review-kv">
+              <span>{row.label}</span>
+              <strong>{row.value}</strong>
+            </div>
+          ))}
+        </div>
+        <button
+          type="button"
+          className="wt-btn-rose"
+          disabled={busy}
+          onClick={onConfirm}
+        >
+          {t("Confirm limit increase")}
+        </button>
+      </div>
+    </Dialog>
+  );
+}

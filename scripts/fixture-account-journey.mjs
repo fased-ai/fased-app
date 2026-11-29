@@ -17,6 +17,26 @@ export async function revealFixtureAccountEntry(page) {
 export async function refreshFixtureAccounts(page) {
   // The page refresh and a wallet's balance refresh have distinct scopes.
   // Retain the historical label for older UI fixtures without this header.
+  const watchHead = page.locator(".wt-watch-section > .wt-wcard-head");
+  if (await watchHead.count()) {
+    await watchHead
+      .getByRole("button", {
+        name: /^(Refresh|Refresh accounts and approvals)$/,
+      })
+      .click();
+    return;
+  }
+  const moreBtn = page.getByRole("button", {
+    name: "More wallet options",
+    exact: true,
+  });
+  if (await moreBtn.count()) {
+    await moreBtn.click();
+    await page
+      .getByRole("menuitem", { name: "Refresh watch accounts", exact: true })
+      .click();
+    return;
+  }
   const header = page.locator(".wallet-workspace > .section-head");
   const scope = (await header.count()) ? header : page;
   await scope

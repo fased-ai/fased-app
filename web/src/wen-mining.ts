@@ -1,5 +1,5 @@
 import type { AgentV2CoreClient } from "./agents-v2";
-import { listWalletsV2, requestStepUpToken, type WalletV2 } from "./wallets-v2";
+import { listWallets, requestStepUpToken, type SolanaWallet } from "./wallets";
 
 type CoreReq = Pick<AgentV2CoreClient, "request">;
 
@@ -920,8 +920,8 @@ export async function closeMiningSession(
 export async function fetchMiningPolicy(
   core: CoreReq,
   walletId: string,
-): Promise<WalletV2> {
-  const res = await core.request<{ wallet: WalletV2 }>(
+): Promise<SolanaWallet> {
+  const res = await core.request<{ wallet: SolanaWallet }>(
     `mining/policy?walletId=${encodeURIComponent(walletId)}`,
   );
   return res.wallet;
@@ -940,8 +940,8 @@ export async function updateMiningPolicy(
     expectedPolicyHash?: string;
   },
   stepUpToken?: string,
-): Promise<WalletV2> {
-  const res = await core.request<{ wallet: WalletV2 }>(
+): Promise<SolanaWallet> {
+  const res = await core.request<{ wallet: SolanaWallet }>(
     "mining/policy",
     "PUT",
     input,
@@ -954,8 +954,8 @@ export async function updateMiningPolicy(
 export async function listRoleMiningWallets(
   core: CoreReq,
   cluster?: string,
-): Promise<WalletV2[]> {
-  const res = await listWalletsV2(core);
+): Promise<SolanaWallet[]> {
+  const res = await listWallets(core);
   const rawWant = (cluster ?? "").toLowerCase().trim();
   const want =
     rawWant === "mainnet-beta" || rawWant === "mainnet"

@@ -182,11 +182,11 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 	}
 }
 
-// walletsV2API exposes hardened custody lifecycle, fail-closed policy management, per-wallet
+// walletsAPI exposes hardened custody lifecycle, fail-closed policy management, per-wallet
 // genesis-pinned RPC, hardware/Wallet-Standard verification, and Argon2id encrypted backup.
 // Plaintext private keys and mnemonics NEVER cross HTTP JSON in either direction.
-func (h *HTTPHandler) walletsV2API(w http.ResponseWriter, r *http.Request, token string) {
-	if !h.allowRate(r, "wallets-v2", 120) {
+func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
+	if !h.allowRate(r, "wallets", 120) {
 		writeError(w, 429, ErrRateLimited.Error())
 		return
 	}
