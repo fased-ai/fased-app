@@ -381,42 +381,54 @@ func decodeLV1XWindowVotes(r *lv1xReader) (LV1XWindowVotes, error) {
 }
 
 type LV1XRoundAccount struct {
-	Ledger        string
-	RentPayer     string
-	Slot          uint64
-	PreviousSlot  *uint64
-	Start         int64
-	OriginalPhase uint8
-	ResSlot       uint64
-	ResCeiling    uint64
-	ResBoosted    bool
-	ResAward      *uint64
-	ActiveStake   uint64
-	Count         uint32
-	AcceptedStake uint64
-	Stage         uint8
-	Open          *uint64
-	Close         *uint64
-	OpenVotes     LV1XWindowVotes
-	CloseVotes    LV1XWindowVotes
-	Scanned       uint32
-	Allocated     uint32
-	ClosedPages   uint32
-	TotalStake    uint64
-	Forfeitures   uint64
-	WinnerFees    uint64
-	GrossSat      uint64
-	MinerSat      uint64
-	LPSat         uint64
-	LPSol         uint64
-	Operating     uint64
-	MinerBtcSol   uint64
-	StakingSol    uint64
-	MinerBtcTotal uint64
-	ShardCount    uint8
-	TotalPages    uint32
-	RangeInnerBps uint16
-	RangeOuterBps uint16
+	Ledger              string
+	RentPayer           string
+	Slot                uint64
+	PreviousSlot        *uint64
+	Start               int64
+	OriginalPhase       uint8
+	ResSlot             uint64
+	ResCeiling          uint64
+	ResBoosted          bool
+	ResAward            *uint64
+	ActiveStake         uint64
+	Count               uint32
+	AcceptedStake       uint64
+	Stage               uint8
+	Open                *uint64
+	Close               *uint64
+	OpenVotes           LV1XWindowVotes
+	CloseVotes          LV1XWindowVotes
+	Scanned             uint32
+	Allocated           uint32
+	ClosedPages         uint32
+	TotalStake          uint64
+	Forfeitures         uint64
+	WinnerFees          uint64
+	CreditWeight        *big.Int
+	MaxCreditPpm        uint64
+	ExactWinningStake   uint64
+	IncorrectStake      uint64
+	GrossSat            uint64
+	MinerSat            uint64
+	LPSat               uint64
+	LPSol               uint64
+	Operating           uint64
+	MinerBtcSol         uint64
+	StakingSol          uint64
+	StakingRefund       uint64
+	TreasuryBtcSol      uint64
+	TreasuryLpSol       uint64
+	MinerBtcTotal       uint64
+	ShardCount          uint8
+	MergedShardsMask    uint32
+	ActiveShardsMask    uint32
+	ScannedShardsMask   uint32
+	AllocatedShardsMask uint32
+	ClosedShardsMask    uint32
+	TotalPages          uint32
+	RangeInnerBps       uint16
+	RangeOuterBps       uint16
 }
 
 func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
@@ -505,13 +517,23 @@ func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
 	if out.WinnerFees, err = r.u64(); err != nil {
 		return out, err
 	}
-	if _, err = r.u128(); err != nil { // creditWeight
+	cwBytes, err := r.u128()
+	if err != nil {
 		return out, err
 	}
-	for range 3 { // maxCreditPpm, exactWinningStake, incorrectStake
-		if _, err = r.u64(); err != nil {
-			return out, err
-		}
+	var cwBE [16]byte
+	for i := range 16 {
+		cwBE[15-i] = cwBytes[i]
+	}
+	out.CreditWeight = new(big.Int).SetBytes(cwBE[:])
+	if out.MaxCreditPpm, err = r.u64(); err != nil {
+		return out, err
+	}
+	if out.ExactWinningStake, err = r.u64(); err != nil {
+		return out, err
+	}
+	if out.IncorrectStake, err = r.u64(); err != nil {
+		return out, err
 	}
 	// Budget
 	if out.GrossSat, err = r.u64(); err != nil {
@@ -535,10 +557,14 @@ func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
 	if out.StakingSol, err = r.u64(); err != nil {
 		return out, err
 	}
-	for range 3 { // stakingRefund, treasuryBtcSol, treasuryLpSol
-		if _, err = r.u64(); err != nil {
-			return out, err
-		}
+	if out.StakingRefund, err = r.u64(); err != nil {
+		return out, err
+	}
+	if out.TreasuryBtcSol, err = r.u64(); err != nil {
+		return out, err
+	}
+	if out.TreasuryLpSol, err = r.u64(); err != nil {
+		return out, err
 	}
 	// Apportion
 	if _, err = r.u32(); err != nil {
@@ -574,10 +600,20 @@ func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
 				return out, errors.New("invalid sharded round shardCount")
 			}
 			out.ShardCount = shardCount
-			for range 5 { // merged/active/scanned/allocated/closed masks
-				if _, err = r.u32(); err != nil {
-					return out, err
-				}
+			if out.MergedShardsMask, err = r.u32(); err != nil {
+				return out, err
+			}
+			if out.ActiveShardsMask, err = r.u32(); err != nil {
+				return out, err
+			}
+			if out.ScannedShardsMask, err = r.u32(); err != nil {
+				return out, err
+			}
+			if out.AllocatedShardsMask, err = r.u32(); err != nil {
+				return out, err
+			}
+			if out.ClosedShardsMask, err = r.u32(); err != nil {
+				return out, err
 			}
 			if out.TotalPages, err = r.u32(); err != nil {
 				return out, err
@@ -1045,6 +1081,86 @@ func LV1XVestedBootstrapSat(totalSat uint64, phase uint8, graduatedAt, nowSec in
 		return vested.Uint64()
 	}
 	return 0
+}
+
+// LV1XClassifyOpenClose classifies an exact integer (openP2, closeP2) pair against dynamic
+// innerBps/outerBps boundaries matching WEN's strict `<` upper-bound rule in mining-protocol-ledger.mjs.
+func LV1XClassifyOpenClose(openP2, closeP2 uint64, innerBps, outerBps uint16) (winningRange uint8, moveBps int, ok bool) {
+	if openP2 == 0 {
+		return 2, 0, false
+	}
+	inner := int64(innerBps)
+	outer := int64(outerBps)
+	if inner < 1 {
+		inner = 5
+	}
+	if outer <= inner {
+		outer = 20
+	}
+	o := new(big.Int).SetUint64(openP2)
+	c := new(big.Int).SetUint64(closeP2)
+	diff := new(big.Int).Sub(c, o)
+	scaled := new(big.Int).Mul(diff, big.NewInt(10_000))
+
+	negOuter := new(big.Int).Mul(big.NewInt(-outer), o)
+	negInner := new(big.Int).Mul(big.NewInt(-inner), o)
+	posInner := new(big.Int).Mul(big.NewInt(inner), o)
+	posOuter := new(big.Int).Mul(big.NewInt(outer), o)
+
+	switch {
+	case scaled.Cmp(negOuter) < 0:
+		winningRange = 0
+	case scaled.Cmp(negInner) < 0:
+		winningRange = 1
+	case scaled.Cmp(posInner) < 0:
+		winningRange = 2
+	case scaled.Cmp(posOuter) < 0:
+		winningRange = 3
+	default:
+		winningRange = 4
+	}
+	// Exact rounded integer bps: (diff * 10000 +/- open/2) / open
+	half := new(big.Int).Rsh(new(big.Int).Set(o), 1)
+	rounded := new(big.Int).Set(scaled)
+	if rounded.Sign() >= 0 {
+		rounded.Add(rounded, half)
+	} else {
+		rounded.Sub(rounded, half)
+	}
+	rounded.Quo(rounded, o)
+	moveBps = int(rounded.Int64())
+	return winningRange, moveBps, true
+}
+
+// DecodeSPLMintSupplyLE extracts the 8-byte little-endian circulating supply at offset 36..44 of an SPL Mint account.
+func DecodeSPLMintSupplyLE(data []byte) (uint64, bool) {
+	if len(data) < 44 {
+		return 0, false
+	}
+	return binary.LittleEndian.Uint64(data[36:44]), true
+}
+
+// DecodeBPFProgramDataAddress extracts the ProgramData pubkey from a BPF Loader Upgradeable Program account.
+func DecodeBPFProgramDataAddress(data []byte) (string, bool) {
+	if len(data) < 36 || binary.LittleEndian.Uint32(data[0:4]) != 2 {
+		return "", false
+	}
+	return Base58(data[4:36]), true
+}
+
+// DecodeBPFUpgradeAuthority extracts the optional upgrade authority pubkey from a BPF ProgramData account.
+// Returns ("", true) when authority is explicitly revoked (immutable), and ("", false) if data is malformed.
+func DecodeBPFUpgradeAuthority(data []byte) (authority string, known bool) {
+	if len(data) < 13 || binary.LittleEndian.Uint32(data[0:4]) != 3 {
+		return "", false
+	}
+	if data[12] == 0 {
+		return "", true
+	}
+	if data[12] == 1 && len(data) >= 45 {
+		return Base58(data[13:45]), true
+	}
+	return "", false
 }
 
 // Unused import safeguard if needed later.

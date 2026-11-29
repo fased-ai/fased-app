@@ -548,7 +548,7 @@ export function MineWorkspace() {
       const [pf, stk, lb, ss, mf, sk] = await Promise.all([
         fetchMiningPortfolio(core, cluster, activeWalletId).catch(() => null),
         fetchMiningStaking(core, cluster, activeWalletId).catch(() => null),
-        fetchMiningLeaderboard(core, cluster, lbWindow).catch(() => null),
+        fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
         listSavedMiningStrategies(core).catch(() => null),
         fetchMiningManifest(core).catch(() => null),
         fetchSelfKeeperStatus(core).catch(() => null),
@@ -564,7 +564,7 @@ export function MineWorkspace() {
         err instanceof Error ? err.message : t("Failed to load mining status"),
       );
     }
-  }, [core, cluster, candleInterval, lbWindow, selectedWalletId, t]);
+  }, [core, cluster, candleInterval, selectedWalletId, t]);
 
   useEffect(() => {
     void loadState();
@@ -2207,6 +2207,8 @@ export function MineWorkspace() {
             round={round}
             countdownSec={countdownSec}
             cluster={cluster}
+            online={telemetryOnline}
+            loading={!leaderboard && core.mode === "ready"}
             windowChoice={lbWindow}
             onWindowChange={setLbWindow}
             onNavigateMine={() => navigate("mine")}

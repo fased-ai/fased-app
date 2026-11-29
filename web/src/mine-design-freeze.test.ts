@@ -19,6 +19,16 @@ import {
   parseDecimalToLamports,
 } from "./pages/mine/mine-format";
 import { aggregatePastRounds } from "./pages/mine/MineRecordsPanel";
+import {
+  buildRoundsCsv,
+  computeObservedMinerCurveBps,
+  formatSignedSol,
+  normalizeLargestRemainderBps,
+} from "./pages/mine/MineAssetsPage";
+import {
+  computeLiveBtcApyPct,
+  formatApyPct,
+} from "./pages/mine/MineShareCardModal";
 
 const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
@@ -33,6 +43,7 @@ const mineFiles = [
   "./pages/mine/MineRecordsPanel.tsx",
   "./pages/mine/MineComposer.tsx",
   "./pages/mine/MineAssetsPage.tsx",
+  "./pages/mine/MineShareCardModal.tsx",
   "./pages/mine/MinePortfolioPage.tsx",
   "./pages/mine/MineStakePage.tsx",
   "./pages/mine/MineStrategiesPage.tsx",
@@ -253,5 +264,140 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(agg[0].committedLamports).toBe(100_000_000n);
     expect(agg[0].satAwardedAtoms).toBe(4_000_000_000n);
     expect(agg[0].curveWeights).toEqual([0, 2500, 7500, 0, 0]);
+  });
+
+  it("enforces 1:1 WEN Assets math, APY formula, 12-column CSV export, and zero fabricated price hacks", () => {
+    const assetsSrc = readFileSync(
+      new URL("./pages/mine/MineAssetsPage.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(assetsSrc).not.toContain("* 150");
+    expect(assetsSrc).toContain("Actual hits vs. crowd stake");
+    expect(assetsSrc).toContain("Reward pool split");
+    expect(assetsSrc).toContain("Assets status bar");
+
+    // Live BTC APY calculation (returns null whenever any market price/rate is absent)
+    expect(
+      computeLiveBtcApyPct({
+        dailyPoolBtc: 0.01,
+        activeWensat: 1_000_000,
+        btcUsd: 90_000,
+        wensatUsd: 0.1,
+      }),
+    ).toBeCloseTo(328.5, 1);
+    expect(
+      computeLiveBtcApyPct({
+        dailyPoolBtc: 0.01,
+        activeWensat: 1_000_000,
+        btcUsd: 90_000,
+        wensatUsd: null,
+      }),
+    ).toBeNull();
+    expect(formatApyPct(null)).toBe("—");
+    expect(formatApyPct(4.256)).toBe("4.26%");
+    expect(formatApyPct(28.44)).toBe("28.4%");
+    expect(formatApyPct(142.8)).toBe("143%");
+
+    // Largest-remainder normalization sums cleanly to 10,000 bps
+    const norm = normalizeLargestRemainderBps([1, 1, 1, 0, 0]);
+    expect(norm.reduce((a, b) => a + b, 0)).toBe(10000);
+    expect(norm).toEqual([3400, 3300, 3300, 0, 0]);
+    expect(normalizeLargestRemainderBps([0, 0, 0, 0, 0])).toEqual([
+      2000, 2000, 2000, 2000, 2000,
+    ]);
+
+    // Observed miner curve weights by committed SOL across settled rounds
+    const observed = computeObservedMinerCurveBps("WalletA", [
+      {
+        roundSlot: 10,
+        phase: "settled",
+        settledAt: 1700000600,
+        winningRange: 2,
+        code: "C",
+        moveBps: 4,
+        poolSol: 6,
+        minerCount: 2,
+        minerSat: 28.5,
+        crowdShares: [0, 0.25, 0.75, 0, 0],
+        miners: [
+          {
+            address: "WalletA",
+            shortAddress: "Wall…letA",
+            entries: 1,
+            exactHits: 1,
+            committedSol: 3,
+            returnedSol: 3,
+            netSol: 0,
+            roiBps: 0,
+            earnedSat: 20,
+            earnedBtc: 0.001,
+            favoriteRange: 2,
+          },
+        ],
+      },
+      {
+        roundSlot: 11,
+        phase: "settled",
+        settledAt: 1700001200,
+        winningRange: 1,
+        code: "B",
+        moveBps: -12,
+        poolSol: 5,
+        minerCount: 1,
+        minerSat: 28.5,
+        crowdShares: [0, 1, 0, 0, 0],
+        miners: [
+          {
+            address: "WalletA",
+            shortAddress: "Wall…letA",
+            entries: 1,
+            exactHits: 1,
+            committedSol: 1,
+            returnedSol: 1,
+            netSol: 0,
+            roiBps: 0,
+            earnedSat: 28.5,
+            earnedBtc: 0.002,
+            favoriteRange: 1,
+          },
+        ],
+      },
+    ]);
+    expect(observed).toEqual([0, 2500, 7500, 0, 0]);
+
+    // Signed SOL formatting uses true Unicode minus
+    expect(formatSignedSol(-0.25)).toBe("−0.25 SOL");
+    expect(formatSignedSol(1.5)).toBe("+1.5 SOL");
+    expect(formatSignedSol(0)).toBe("0 SOL");
+
+    // 12-column canonical WEN CSV export
+    const csv = buildRoundsCsv([
+      {
+        roundSlot: 209,
+        phase: "settled",
+        start: 1700000000,
+        settledAt: 1700000600,
+        winningRange: 2,
+        code: "C",
+        moveBps: 3,
+        innerBps: 5,
+        outerBps: 20,
+        poolSol: 5.5,
+        minerCount: 4,
+        exactWinRateBps: 4250,
+        forfeituresSol: 0.32,
+        minerSat: 28.5,
+        minerBtcTotal: 0.0012,
+        crowdShares: [0.1, 0.2, 0.4, 0.2, 0.1],
+      },
+    ]);
+    const [hdr, row] = csv.split("\n");
+    expect(hdr.split(",")).toHaveLength(12);
+    expect(hdr).toBe(
+      "round,start_utc,winning_range,move_bps,inner_bps,outer_bps,pool_sol,miners,win_rate_pct,reward_pool_sol,wensat_issued,btc_won",
+    );
+    expect(row).toContain(
+      "209,2023-11-14T22:13:20.000Z,C,3,5,20,5.500000,4,42.50,0.320000,28.5000,0.00120000",
+    );
   });
 });

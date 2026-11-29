@@ -19,6 +19,7 @@ type Config struct {
 	CandleProvider       CandleProvider
 	KEKSource            providersecrets.Source // optional protected key source for commit salt sealing
 	ManifestURLs         []string               // optional manifest endpoint override list (tests)
+	ProtocolStatsURLs    map[string][]string    // optional per-cluster WEN protocol-stats indexer URLs
 	KeeperInterval       time.Duration          // optional self-keeper poll cadence (defaults to 10s)
 	ManifestSyncInterval time.Duration          // optional manifest sync interval (defaults to 6h)
 	FixtureMode          bool
@@ -156,87 +157,214 @@ type SessionRecord struct {
 	UpdatedAt       int64     `json:"updatedAt"`
 }
 
-// ProtocolStats summarizes global Lean V1 protocol state and lifecycle phase.
-type ProtocolStats struct {
-	Cluster               string  `json:"cluster"`
-	ProgramID             string  `json:"programId"`
-	LedgerID              string  `json:"ledgerId"`
-	RuntimeAddress        string  `json:"runtimeAddress"`
-	MintAddress           string  `json:"mintAddress"`
-	BTCMintAddress        string  `json:"btcMintAddress"`
-	PoolAddress           string  `json:"poolAddress,omitempty"`
-	StakingAddress        string  `json:"stakingAddress"`
-	TreasuryAddress       string  `json:"treasuryAddress"`
-	Phase                 uint8   `json:"phase"`     // 0=bootstrap,1=normal,2=draining,3=winddown
-	PhaseName             string  `json:"phaseName"` // Bootstrap | Graduated | Draining | Wind-down
-	Paused                bool    `json:"paused"`
-	BootstrapWinddown     bool    `json:"bootstrapWinddown"`
-	MintedSat             float64 `json:"mintedSat"`
-	MaxSupplySat          float64 `json:"maxSupplySat"`
-	BTCTreasurySat        uint64  `json:"btcTreasurySat"`
-	TotalStakedSat        float64 `json:"totalStakedSat"`
-	StakedPct             float64 `json:"stakedPct"`
-	Volume24hSOL          float64 `json:"volume24hSol"`
-	LPSol                 float64 `json:"lpSol"`
-	LPSolMin              float64 `json:"lpSolMin"`
-	LPSat                 float64 `json:"lpSat"`
-	LPSatMin              float64 `json:"lpSatMin"`
-	BoostMultiplier       uint8   `json:"boostMultiplier"`
-	BoostBudgetSat        uint32  `json:"boostBudgetSat"`
-	BoostAwardedSat       float64 `json:"boostAwardedSat"`
-	TGEBps                uint16  `json:"tgeBps"`
-	VestingDurationSec    uint32  `json:"vestingDurationSec"`
-	GraduatedAt           int64   `json:"graduatedAt"`
-	RoundIntervalSec      int64   `json:"roundIntervalSec"`
-	LPBurnedSOL           float64 `json:"lpBurnedSol"`
-	TreasuryBtcSolPending float64 `json:"treasuryBtcSolPending"`
-	TreasuryLpSolPending  float64 `json:"treasuryLpSolPending"`
-	FeeSplit              [4]int  `json:"feeSplit"`
-	Source                string  `json:"source"`
-	ObservedAt            int64   `json:"observedAt"`
+// LPMarketStats captures live Raydium WENSAT/SOL market pricing & liquidity from DexScreener/indexer.
+type LPMarketStats struct {
+	Source            string  `json:"source,omitempty"`
+	PairAddress       string  `json:"pairAddress,omitempty"`
+	PriceUSD          float64 `json:"priceUsd,omitempty"`
+	PriceNative       float64 `json:"priceNative,omitempty"`
+	TVLUSD            float64 `json:"tvlUsd,omitempty"`
+	LiquidityBase     float64 `json:"liquidityBase,omitempty"`
+	LiquidityQuote    float64 `json:"liquidityQuote,omitempty"`
+	Volume24hUSD      float64 `json:"volume24hUsd,omitempty"`
+	PriceChange24hPct float64 `json:"priceChange24hPct,omitempty"`
+	Txns24h           int     `json:"txns24h,omitempty"`
+	ObservedAtMs      int64   `json:"observedAtMs,omitempty"`
 }
 
-// LeaderboardMiner represents a single ranked miner entry.
+// ProtocolStats summarizes global Lean V1 protocol state and lifecycle phase.
+type ProtocolStats struct {
+	Cluster                string         `json:"cluster"`
+	ProgramID              string         `json:"programId"`
+	LedgerID               string         `json:"ledgerId"`
+	RuntimeAddress         string         `json:"runtimeAddress"`
+	IssuanceAddress        string         `json:"issuanceAddress,omitempty"`
+	UpgradeAuthority       string         `json:"upgradeAuthority,omitempty"`
+	UpgradeAuthorityKnown  bool           `json:"upgradeAuthorityKnown,omitempty"`
+	MintAddress            string         `json:"mintAddress"`
+	BTCMintAddress         string         `json:"btcMintAddress"`
+	PoolAddress            string         `json:"poolAddress,omitempty"`
+	LPSolVaultAddress      string         `json:"lpSolVaultAddress,omitempty"`
+	LPSatVaultAddress      string         `json:"lpSatVaultAddress,omitempty"`
+	StakingAddress         string         `json:"stakingAddress"`
+	StakingVaultAddress    string         `json:"stakingVaultAddress,omitempty"`
+	StakingBTCVaultAddress string         `json:"stakingBtcVaultAddress,omitempty"`
+	TreasuryAddress        string         `json:"treasuryAddress"`
+	MinerBTCVaultAddress   string         `json:"minerBtcVaultAddress,omitempty"`
+	Phase                  uint8          `json:"phase"`     // 0=bootstrap,1=normal,2=draining,3=winddown
+	PhaseName              string         `json:"phaseName"` // Bootstrap | Graduated | Draining | Wind-down
+	Paused                 bool           `json:"paused"`
+	BootstrapWinddown      bool           `json:"bootstrapWinddown"`
+	MintedSat              float64        `json:"mintedSat"`
+	CirculatingSupplySat   float64        `json:"circulatingSupplySat,omitempty"`
+	MaxSupplySat           float64        `json:"maxSupplySat"`
+	BTCTreasurySat         uint64         `json:"btcTreasurySat"`
+	TotalStakedSat         float64        `json:"totalStakedSat"`
+	StakedPct              float64        `json:"stakedPct"`
+	Volume24hSOL           float64        `json:"volume24hSol"`
+	LPSol                  float64        `json:"lpSol"`
+	LPSolMin               float64        `json:"lpSolMin"`
+	LPSat                  float64        `json:"lpSat"`
+	LPSatMin               float64        `json:"lpSatMin"`
+	LPMarket               *LPMarketStats `json:"lpMarket,omitempty"`
+	BoostMultiplier        uint8          `json:"boostMultiplier"`
+	BoostBudgetSat         uint32         `json:"boostBudgetSat"`
+	BoostAwardedSat        float64        `json:"boostAwardedSat"`
+	TGEBps                 uint16         `json:"tgeBps"`
+	VestingDurationSec     uint32         `json:"vestingDurationSec"`
+	GraduatedAt            int64          `json:"graduatedAt"`
+	Epoch                  int64          `json:"epoch,omitempty"`
+	RoundIntervalSec       int64          `json:"roundIntervalSec"`
+	LPBurnedSOL            float64        `json:"lpBurnedSol"`
+	LPBurnedLP             float64        `json:"lpBurnedLp"`
+	TreasuryBtcSolPending  float64        `json:"treasuryBtcSolPending"`
+	TreasuryLpSolPending   float64        `json:"treasuryLpSolPending"`
+	FeeSplit               [4]int         `json:"feeSplit"`
+	Source                 string         `json:"source"`
+	ObservedAt             int64          `json:"observedAt"`
+}
+
+// LeaderboardMiner represents a single ranked miner entry matching WEN wen-protocol-stats/1.
 type LeaderboardMiner struct {
+	Address          string  `json:"address"`
+	ShortAddress     string  `json:"shortAddress"`
+	Status           string  `json:"status"` // winner | active | missed
+	Rounds           int     `json:"rounds"`
+	Entries          int     `json:"entries"`
+	Wins             int     `json:"wins"`
+	LossRounds       int     `json:"lossRounds"`
+	ExactHits        int     `json:"exactHits"`
+	HitRateBps       int     `json:"hitRateBps"`
+	CurrentStreak    int     `json:"currentStreak"`
+	BestStreak       int     `json:"bestStreak"`
+	WorstLossStreak  int     `json:"worstLossStreak"`
+	CommittedSOL     float64 `json:"committedSol"`
+	ReturnedSOL      float64 `json:"returnedSol"`
+	ExactStakeSOL    float64 `json:"exactStakeSol,omitempty"`
+	NetSOL           float64 `json:"netSol"`
+	ForfeitedSOL     float64 `json:"forfeitedSol"`
+	WinnerFeesSOL    float64 `json:"winnerFeesSol,omitempty"`
+	ROIBps           int     `json:"roiBps"`
+	EarnedSAT        float64 `json:"earnedSat"`
+	EarnedBTC        float64 `json:"earnedBtc"`
+	FavoriteRange    *uint8  `json:"favoriteRange,omitempty"`
+	BestRoundSlot    uint64  `json:"bestRoundSlot,omitempty"`
+	BestRoundNetSOL  float64 `json:"bestRoundNetSol,omitempty"`
+	BestRoundSat     float64 `json:"bestRoundSat,omitempty"`
+	WorstRoundSlot   uint64  `json:"worstRoundSlot,omitempty"`
+	WorstRoundNetSOL float64 `json:"worstRoundNetSol,omitempty"`
+	LastRoundSlot    uint64  `json:"lastRoundSlot"`
+}
+
+// RoundMinerEntry captures one miner's settled performance inside a specific round.
+type RoundMinerEntry struct {
 	Address       string  `json:"address"`
 	ShortAddress  string  `json:"shortAddress"`
-	Status        string  `json:"status"` // winner | active | missed
-	Rounds        int     `json:"rounds"`
-	Wins          int     `json:"wins"`
+	Entries       int     `json:"entries"`
+	ExactHits     int     `json:"exactHits"`
 	CommittedSOL  float64 `json:"committedSol"`
 	ReturnedSOL   float64 `json:"returnedSol"`
 	NetSOL        float64 `json:"netSol"`
+	ForfeitedSOL  float64 `json:"forfeitedSol,omitempty"`
+	ROIBps        int     `json:"roiBps"`
 	EarnedSAT     float64 `json:"earnedSat"`
 	EarnedBTC     float64 `json:"earnedBtc"`
-	LastRoundSlot uint64  `json:"lastRoundSlot"`
+	FavoriteRange *uint8  `json:"favoriteRange,omitempty"`
 }
 
 // LeaderboardRound captures one historical protocol round row.
 type LeaderboardRound struct {
-	RoundSlot    uint64     `json:"roundSlot"`
-	Phase        string     `json:"phase"`
-	WinningRange *uint8     `json:"winningRange,omitempty"`
-	Code         string     `json:"code"`
-	MoveBps      int        `json:"moveBps"`
-	PoolSOL      float64    `json:"poolSol"`
-	MinerCount   uint32     `json:"minerCount"`
-	MinerSat     float64    `json:"minerSat"`
-	CrowdShares  [5]float64 `json:"crowdShares"`
-	SettledAt    int64      `json:"settledAt"`
+	RoundSlot        uint64            `json:"roundSlot"`
+	Start            int64             `json:"start,omitempty"`
+	Phase            string            `json:"phase"`
+	WinningRange     *uint8            `json:"winningRange,omitempty"`
+	Code             string            `json:"code"`
+	MoveBps          int               `json:"moveBps"`
+	InnerBps         int               `json:"innerBps,omitempty"`
+	OuterBps         int               `json:"outerBps,omitempty"`
+	OpenPriceUSD     float64           `json:"openPriceUsd,omitempty"`
+	ClosePriceUSD    float64           `json:"closePriceUsd,omitempty"`
+	PoolSOL          float64           `json:"poolSol"`
+	ExactWinStakeSOL float64           `json:"exactWinStakeSol,omitempty"`
+	ExactWinRateBps  int               `json:"exactWinRateBps"`
+	ForfeituresSOL   float64           `json:"forfeituresSol"`
+	WinnerFeesSOL    float64           `json:"winnerFeesSol,omitempty"`
+	EntryCount       uint32            `json:"entryCount"`
+	MinerCount       uint32            `json:"minerCount"`
+	MinerSat         float64           `json:"minerSat"`
+	MinerBtcTotal    float64           `json:"minerBtcTotal"`
+	RangeStakeSOL    [5]float64        `json:"rangeStakeSol"`
+	CrowdShares      [5]float64        `json:"crowdShares"`
+	Miners           []RoundMinerEntry `json:"miners,omitempty"`
+	SettledAt        int64             `json:"settledAt"`
 }
 
-// LeaderboardResponse powers #mine/assets (Overview | Miners | Rounds | Addresses).
+// LeaderboardSeriesPoint represents one time-bucketed point for the Volume & Hit Rate chart (up to 36 points).
+type LeaderboardSeriesPoint struct {
+	StartSlot      uint64  `json:"startSlot"`
+	EndSlot        uint64  `json:"endSlot"`
+	StartSec       int64   `json:"startSec"`
+	Rounds         int     `json:"rounds"`
+	StakeSOL       float64 `json:"stakeSol"`
+	ForfeituresSOL float64 `json:"forfeituresSol"`
+	AvgWinRateBps  int     `json:"avgWinRateBps"`
+	AvgMiners      float64 `json:"avgMiners"`
+	MinerSat       float64 `json:"minerSat"`
+	MinerBtc       float64 `json:"minerBtc"`
+}
+
+// LeaderboardWindowData holds one timeframe's precomputed KPIs, series, and ranked miner lists
+// so the frontend can switch 24h | 7d | 30d | all instantaneously client-side (0ms).
+type LeaderboardWindowData struct {
+	Window             string                   `json:"window"`
+	VolumeSOL          float64                  `json:"volumeSol"`
+	RoundsCnt          int                      `json:"roundsCount"`
+	EntriesCnt         int                      `json:"entriesCount"`
+	MinersCnt          int                      `json:"minersCount"`
+	SatAwarded         float64                  `json:"satAwarded"`
+	ForfeituresSOL     float64                  `json:"forfeituresSol"`
+	WinnerFeesSOL      float64                  `json:"winnerFeesSol"`
+	ExactWinStakeSOL   float64                  `json:"exactWinStakeSol"`
+	AvgWinRateBps      int                      `json:"avgWinRateBps"`
+	RewardRatioBps     int                      `json:"rewardRatioBps"`
+	AvgPoolSOL         float64                  `json:"avgPoolSol"`
+	AvgMinersPerRound  float64                  `json:"avgMinersPerRound"`
+	MinerBtcTotal      float64                  `json:"minerBtcTotal"`
+	WinningRangeCounts [5]int                   `json:"winningRangeCounts"`
+	CrowdRangeStakeSOL [5]float64               `json:"crowdRangeStakeSol"`
+	Series             []LeaderboardSeriesPoint `json:"series"`
+	Winners            []LeaderboardMiner       `json:"winners"`
+	Active             []LeaderboardMiner       `json:"active"`
+	Missed             []LeaderboardMiner       `json:"missed"`
+}
+
+// LeaderboardResponse powers #mine/assets (Analytics | Miners | Rounds | Addresses).
 type LeaderboardResponse struct {
-	Cluster    string             `json:"cluster"`
-	Window     string             `json:"window"` // 24h | 7d | 30d | all
-	VolumeSOL  float64            `json:"volumeSol"`
-	RoundsCnt  int                `json:"roundsCount"`
-	MinersCnt  int                `json:"minersCount"`
-	SatAwarded float64            `json:"satAwarded"`
-	Miners     []LeaderboardMiner `json:"miners"`
-	Rounds     []LeaderboardRound `json:"rounds"`
-	Source     string             `json:"source"`
-	ObservedAt int64              `json:"observedAt"`
+	Cluster            string                           `json:"cluster"`
+	Window             string                           `json:"window"` // 24h | 7d | 30d | all
+	TotalRoundCount    int                              `json:"totalRoundCount"`
+	VolumeSOL          float64                          `json:"volumeSol"`
+	RoundsCnt          int                              `json:"roundsCount"`
+	EntriesCnt         int                              `json:"entriesCount"`
+	MinersCnt          int                              `json:"minersCount"`
+	SatAwarded         float64                          `json:"satAwarded"`
+	ForfeituresSOL     float64                          `json:"forfeituresSol"`
+	AvgWinRateBps      int                              `json:"avgWinRateBps"`
+	RewardRatioBps     int                              `json:"rewardRatioBps"`
+	AvgPoolSOL         float64                          `json:"avgPoolSol"`
+	MinerBtcTotal      float64                          `json:"minerBtcTotal"`
+	WinningRangeCounts [5]int                           `json:"winningRangeCounts"`
+	CrowdRangeStakeSOL [5]float64                       `json:"crowdRangeStakeSol"`
+	Series             []LeaderboardSeriesPoint         `json:"series"`
+	Miners             []LeaderboardMiner               `json:"miners"`
+	Winners            []LeaderboardMiner               `json:"winners"`
+	Active             []LeaderboardMiner               `json:"active"`
+	Missed             []LeaderboardMiner               `json:"missed"`
+	Rounds             []LeaderboardRound               `json:"rounds"`
+	RoundsArchive      []LeaderboardRound               `json:"roundsArchive,omitempty"`
+	Windows            map[string]LeaderboardWindowData `json:"windows,omitempty"`
+	Source             string                           `json:"source"`
+	ObservedAt         int64                            `json:"observedAt"`
 }
 
 // ClaimableRoundItem describes unclaimed SOL/SAT/BTC rewards on one round page entry.
@@ -309,9 +437,13 @@ type StakingOverviewResponse struct {
 	MinStakeSat         float64 `json:"minStakeSat"`
 	TotalActiveSat      float64 `json:"totalActiveSat"`
 	TotalPendingSat     float64 `json:"totalPendingSat"`
+	PendingSolForBtc    float64 `json:"pendingSolForBtc"`
 	TotalBtcDistributed float64 `json:"totalBtcDistributed"`
 	StreamRemainingBtc  float64 `json:"streamRemainingBtc"`
+	StreamLastTs        int64   `json:"streamLastTs,omitempty"`
 	StreamEndTs         int64   `json:"streamEndTs"`
+	TreasuryLpBurned    float64 `json:"treasuryLpBurned,omitempty"`
+	TreasuryBtcBought   uint64  `json:"treasuryBtcBought,omitempty"`
 	UserActiveSat       float64 `json:"userActiveSat"`
 	UserPendingSat      float64 `json:"userPendingSat"`
 	PendingMatureAt     int64   `json:"pendingMatureAt"`
