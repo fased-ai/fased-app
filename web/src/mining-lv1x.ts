@@ -341,13 +341,19 @@ export interface ClaimableRoundItem {
   solLamports: string;
   satAtoms: string;
   vestedSatAtoms: string;
+  satAwardedAtoms?: string;
+  satClaimedAtoms?: string;
   btcAtoms: string;
+  btcAwardedAtoms?: string;
   solClaimed: boolean;
   solEscape?: boolean;
   revealed?: boolean;
   nonceClosed?: boolean;
   btcClaimed: boolean;
   stakedSol: number;
+  exact?: boolean;
+  winningRange?: number;
+  isBootstrap?: boolean;
 }
 
 export interface EntryHistoryItem {
@@ -380,6 +386,7 @@ export interface PortfolioResponse {
   vestingProgressPct: number;
   vestingEndsAt: number;
   claimItems: ClaimableRoundItem[];
+  settledItems?: ClaimableRoundItem[];
   history: EntryHistoryItem[];
   sessions: SessionRecord[];
   source: string;

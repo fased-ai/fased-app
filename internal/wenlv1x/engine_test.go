@@ -278,3 +278,56 @@ func TestRuntimeEpochSlotAndLiveCandleSync(t *testing.T) {
 		t.Fatalf("at rem=15 phase=%q want locked", got)
 	}
 }
+
+func TestPortfolioSettledAndClaimableHistory(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Insert one fully claimed+closed round (#102) and one unclaimed round (#103).
+	_, err = eng.db.ExecContext(ctx, `
+		INSERT INTO lv1x_entries (id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, shard_id, page, entry_row, nonce, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed, status, created_at)
+		VALUES
+			('e-claimed', 'w-1', 'devnet', 102, 'commit', 2, 'wide', 0.25, 0, 0, 255, 0, 0, 11, 1, 1, 1, 1, 1, 'confirmed', 1700000100),
+			('e-open',    'w-1', 'devnet', 103, 'commit', 3, 'wide', 0.50, 0, 0, 255, 0, 1, 12, 1, 0, 0, 0, 0, 'confirmed', 1700000700)
+	`)
+	if err != nil {
+		t.Fatalf("seed lv1x_entries failed: %v", err)
+	}
+
+	pf, err := eng.Portfolio(ctx, "devnet", "w-1")
+	if err != nil {
+		t.Fatalf("Portfolio failed: %v", err)
+	}
+	if len(pf.SettledItems) != 2 {
+		t.Fatalf("expected 2 SettledItems (including claimed round), got %d", len(pf.SettledItems))
+	}
+	if len(pf.ClaimItems) != 1 || pf.ClaimItems[0].RoundSlot != 103 {
+		t.Fatalf("expected 1 open ClaimItem (#103), got %+v", pf.ClaimItems)
+	}
+	var claimedRow *ClaimableRoundItem
+	for i := range pf.SettledItems {
+		if pf.SettledItems[i].RoundSlot == 102 {
+			claimedRow = &pf.SettledItems[i]
+		}
+	}
+	if claimedRow == nil {
+		t.Fatalf("missing settled round #102")
+	}
+	if claimedRow.SatAwardedAtoms == 0 || claimedRow.SatClaimedAtoms != claimedRow.SatAwardedAtoms {
+		t.Fatalf("expected claimed round #102 satAwarded=%d == satClaimed=%d > 0", claimedRow.SatAwardedAtoms, claimedRow.SatClaimedAtoms)
+	}
+	if claimedRow.BtcAwardedAtoms == 0 || claimedRow.BtcAtoms != 0 {
+		t.Fatalf("expected claimed round #102 btcAwarded=%d > 0 and unclaimed btcAtoms=0 (got %d)", claimedRow.BtcAwardedAtoms, claimedRow.BtcAtoms)
+	}
+	if !claimedRow.Exact {
+		t.Fatalf("expected round #102 selection=2 (102%%5==2) to be Exact=true")
+	}
+}

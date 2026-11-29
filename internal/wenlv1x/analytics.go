@@ -408,22 +408,29 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	pStats, _ := e.ProtocolStats(ctx, c)
 	sessions, _ := e.ListSessions(ctx)
 	history, _ := e.ListEntries(ctx, walletID, 50)
-	claimItems, _ := e.ListClaimableItemsForCluster(ctx, c, walletID)
+	settledItems, _ := e.ListSettledItemsForCluster(ctx, c, walletID)
 
+	claimItems := make([]ClaimableRoundItem, 0, len(settledItems))
 	var claimSOL, claimSAT, vestedSAT, claimBTC float64
-	for i := range claimItems {
-		it := &claimItems[i]
-		vestedAtoms := onchain.LV1XVestedBootstrapSat(it.SatAtoms, pStats.Phase, pStats.GraduatedAt, nowSec, pStats.VestingDurationSec, pStats.TGEBps)
-		if pStats.Phase == 0 && pStats.GraduatedAt == 0 {
-			// Prior to bootstrap graduation show full claimable estimate gated until TGE unless already claimable.
-			vestedAtoms = it.SatAtoms
+	for i := range settledItems {
+		it := &settledItems[i]
+		if e.fixture {
+			vestedAtoms := onchain.LV1XVestedBootstrapSat(it.SatAtoms, pStats.Phase, pStats.GraduatedAt, nowSec, pStats.VestingDurationSec, pStats.TGEBps)
+			if pStats.Phase == 0 && pStats.GraduatedAt == 0 {
+				vestedAtoms = it.SatAtoms
+			}
+			it.VestedAtoms = vestedAtoms
 		}
-		it.VestedAtoms = vestedAtoms
+		isOpenClaim := !(it.SolClaimed && it.BtcClaimed && it.SatAtoms == 0 && it.VestedAtoms == 0 && it.NonceClosed)
+		if !isOpenClaim {
+			continue
+		}
+		claimItems = append(claimItems, *it)
 		if !it.SolClaimed {
 			claimSOL += float64(it.SolLamports) / 1e9
 		}
 		claimSAT += float64(it.SatAtoms) / 1e9
-		vestedSAT += float64(vestedAtoms) / 1e9
+		vestedSAT += float64(it.VestedAtoms) / 1e9
 		if !it.BtcClaimed {
 			claimBTC += float64(it.BtcAtoms) / 1e8
 		}
@@ -451,6 +458,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 		VestingProgressPct: math.Round(vestPct*10) / 10,
 		VestingEndsAt:      vestEnd,
 		ClaimItems:         claimItems,
+		SettledItems:       settledItems,
 		History:            history,
 		Sessions:           sessions,
 		Source:             snap.Source,
