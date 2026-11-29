@@ -858,3 +858,122 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		t.Fatalf("expected 0.005 SOL/day fallback gas cap denial, got %v", err)
 	}
 }
+
+func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. Bounded priority fees: 0 uncongested, P75 clamped to [5_000, 50_000] congested.
+	makeFeeRT := func(fees []uint64) roundTripFunc {
+		return func(req *http.Request) (*http.Response, error) {
+			rows := make([]map[string]uint64, len(fees))
+			for i, f := range fees {
+				rows[i] = map[string]uint64{"prioritizationFee": f}
+			}
+			body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": rows})
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
+		}
+	}
+	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{0, 0, 0}), "https://api.devnet.solana.com"); fee != 0 {
+		t.Fatalf("expected 0 priority fee when uncongested, got %d", fee)
+	}
+	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{100, 200, 300, 400}), "https://api.devnet.solana.com"); fee != 5_000 {
+		t.Fatalf("expected congested floor 5_000, got %d", fee)
+	}
+	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{10_000, 20_000, 30_000, 40_000}), "https://api.devnet.solana.com"); fee != 30_000 {
+		t.Fatalf("expected P75=30_000, got %d", fee)
+	}
+	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{80_000, 120_000, 500_000}), "https://api.devnet.solana.com"); fee != 50_000 {
+		t.Fatalf("expected congested cap 50_000, got %d", fee)
+	}
+
+	// 2. Decoupled Auto-Reveal (AutoClaim=false + ApprovalManualReview) & batched RevealPageBatch(37).
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	w, err := svc.CreateNativeWallet(ctx, "Batch Reveal Miner", RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := WalletPolicy{
+		Role:              RoleMining,
+		ApprovalMode:      ApprovalManualReview,
+		AutoApproveMaxUSD: 0,
+		Operations:        AllMiningOperations(),
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		SOLCap:            AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 60_000_000, MaxDailyRaw: 200_000_000},
+		Mining: &MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.LV1XDevnetProgramID,
+			LedgerID:              onchain.LV1XDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 50_000_000,
+			MaxDailySOLLamports:   200_000_000,
+			AllowedStrategies:     []string{"wide"},
+			AutoClaim:             false,
+		},
+	}
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	saltHex := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	// Non-ascending RevealItems rejected.
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   MiningOpReveal,
+		IsBotOrAuto: true,
+		MiningLV1X: &MiningLV1XRequest{
+			RoundSlot: 105,
+			ShardID:   0,
+			Page:      0,
+			RevealItems: []MiningLV1XRevealItem{
+				{EntryRow: 2, Selection: 2, SaltHex: saltHex},
+				{EntryRow: 1, Selection: 1, SaltHex: saltHex},
+			},
+		},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied for non-ascending RevealItems, got %v", err)
+	}
+
+	// Valid 4-item batched RevealPageBatch(37) succeeds autonomously even with AutoClaim=false & ManualReview.
+	rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   MiningOpReveal,
+		IsBotOrAuto: true,
+		MiningLV1X: &MiningLV1XRequest{
+			RoundSlot: 105,
+			ShardID:   0,
+			Page:      0,
+			RevealItems: []MiningLV1XRevealItem{
+				{EntryRow: 0, Selection: 1, SaltHex: saltHex},
+				{EntryRow: 1, Selection: 2, SaltHex: saltHex},
+				{EntryRow: 2, Selection: 3, SaltHex: saltHex},
+				{EntryRow: 3, Selection: 4, SaltHex: saltHex},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("batched PrepareReview(MiningOpReveal) failed: %v", err)
+	}
+	if !allowMiningAutonomousExecution(w, rev, "mining-engine") {
+		t.Fatal("expected autonomous reveal allowed even when AutoClaim=false and ApprovalManualReview")
+	}
+	if led, err := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "mining-engine"); err != nil || led.State != LedgerConfirmed {
+		t.Fatalf("batched reveal ExecuteNativeReview failed: led=%+v err=%v", led, err)
+	}
+
+	// Claims remain strictly gated when AutoClaim=false.
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   MiningOpClaim,
+		IsBotOrAuto: true,
+		MiningLV1X:  &MiningLV1XRequest{RoundSlot: 105, ShardID: 0, Page: 0, EntriesMask: 0x01},
+	}); !errors.Is(err, ErrRoleDenied) {
+		t.Fatalf("expected MiningOpClaim still denied on ManualReview/AutoClaim=false, got %v", err)
+	}
+}

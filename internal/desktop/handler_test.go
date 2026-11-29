@@ -909,6 +909,8 @@ func TestNativeLV1XMiningRoutes(t *testing.T) {
 		{http.MethodPost, "http://wails.localhost/api/v1/mining/sessions/msess-1/deposit", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/mining/sessions/msess-1/stop", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/mining/sessions/msess-1/close", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/mining/salts/export", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/mining/salts/import", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/policy?walletId=w1", true},
 		{http.MethodPut, "http://wails.localhost/api/v1/mining/policy", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/manifest", true},

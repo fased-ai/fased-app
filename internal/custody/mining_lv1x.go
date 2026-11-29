@@ -96,39 +96,47 @@ type MiningPolicy struct {
 	AllowMainnet          bool     `json:"allowMainnet,omitempty"`
 }
 
+// MiningLV1XRevealItem represents one commit leg inside a batched RevealPageBatch (37) tx.
+type MiningLV1XRevealItem struct {
+	EntryRow  uint8  `json:"entryRow"`
+	Selection uint8  `json:"selection"`
+	SaltHex   string `json:"saltHex"`
+}
+
 // MiningLV1XRequest parameterizes a mining.lv1x.* review.
 type MiningLV1XRequest struct {
-	Cluster         string  `json:"cluster,omitempty"`
-	ProgramID       string  `json:"programId,omitempty"`
-	LedgerID        string  `json:"ledgerId,omitempty"`
-	RoundSlot       uint64  `json:"roundSlot,string"`
-	ShardID         uint8   `json:"shardId"`
-	Page            uint32  `json:"page"`
-	EntryIndex      uint32  `json:"entryIndex"`
-	EntryRow        uint8   `json:"entryRow"`
-	Nonce           uint64  `json:"nonce,string"`
-	Selection       uint8   `json:"selection"` // 0..4 (A..E bucket)
-	AmountLamports  uint64  `json:"amountLamports,string"`
-	SatAmountAtoms  uint64  `json:"satAmountAtoms,string,omitempty"`
-	SaltHex         string  `json:"saltHex,omitempty"`
-	EntriesMask     uint8   `json:"entriesMask,omitempty"`
-	BtcMint         string  `json:"btcMint,omitempty"`
-	CreateATA       bool    `json:"createAta,omitempty"`
-	SolEscape       bool    `json:"solEscape,omitempty"`
-	FallbackStep    string  `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
-	ShardIDs        []uint8 `json:"shardIds,omitempty"`
-	StartPage       uint32  `json:"startPage,omitempty"`
-	PageCount       uint8   `json:"pageCount,omitempty"`
-	SessionAction   string  `json:"sessionAction,omitempty"` // open | deposit | stop | close
-	SessionRef      uint64  `json:"sessionRef,string,omitempty"`
-	MaxEntry        uint64  `json:"maxEntry,string,omitempty"`
-	MaxTurnover     uint64  `json:"maxTurnover,string,omitempty"`
-	FirstSlot       uint64  `json:"firstSlot,string,omitempty"`
-	LastSlot        uint64  `json:"lastSlot,string,omitempty"`
-	ExpiresAt       int64   `json:"expiresAt,omitempty"`
-	ReturnToBudget  *bool   `json:"returnToBudget,omitempty"`
-	StrategyRootHex string  `json:"strategyRootHex,omitempty"`
-	StrategyID      string  `json:"strategyId,omitempty"`
+	Cluster         string                 `json:"cluster,omitempty"`
+	ProgramID       string                 `json:"programId,omitempty"`
+	LedgerID        string                 `json:"ledgerId,omitempty"`
+	RoundSlot       uint64                 `json:"roundSlot,string"`
+	ShardID         uint8                  `json:"shardId"`
+	Page            uint32                 `json:"page"`
+	EntryIndex      uint32                 `json:"entryIndex"`
+	EntryRow        uint8                  `json:"entryRow"`
+	Nonce           uint64                 `json:"nonce,string"`
+	Selection       uint8                  `json:"selection"` // 0..4 (A..E bucket)
+	AmountLamports  uint64                 `json:"amountLamports,string"`
+	SatAmountAtoms  uint64                 `json:"satAmountAtoms,string,omitempty"`
+	SaltHex         string                 `json:"saltHex,omitempty"`
+	RevealItems     []MiningLV1XRevealItem `json:"revealItems,omitempty"`
+	EntriesMask     uint8                  `json:"entriesMask,omitempty"`
+	BtcMint         string                 `json:"btcMint,omitempty"`
+	CreateATA       bool                   `json:"createAta,omitempty"`
+	SolEscape       bool                   `json:"solEscape,omitempty"`
+	FallbackStep    string                 `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
+	ShardIDs        []uint8                `json:"shardIds,omitempty"`
+	StartPage       uint32                 `json:"startPage,omitempty"`
+	PageCount       uint8                  `json:"pageCount,omitempty"`
+	SessionAction   string                 `json:"sessionAction,omitempty"` // open | deposit | stop | close
+	SessionRef      uint64                 `json:"sessionRef,string,omitempty"`
+	MaxEntry        uint64                 `json:"maxEntry,string,omitempty"`
+	MaxTurnover     uint64                 `json:"maxTurnover,string,omitempty"`
+	FirstSlot       uint64                 `json:"firstSlot,string,omitempty"`
+	LastSlot        uint64                 `json:"lastSlot,string,omitempty"`
+	ExpiresAt       int64                  `json:"expiresAt,omitempty"`
+	ReturnToBudget  *bool                  `json:"returnToBudget,omitempty"`
+	StrategyRootHex string                 `json:"strategyRootHex,omitempty"`
+	StrategyID      string                 `json:"strategyId,omitempty"`
 }
 
 // isMiningOperation returns true when op is one of the LV1X native mining actions.
@@ -144,9 +152,9 @@ func isMiningOperation(op string) bool {
 	}
 }
 
-func isMiningClaimOrRevealOp(op string) bool {
+func isMiningClaimOp(op string) bool {
 	switch op {
-	case MiningOpReveal, MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc,
+	case MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc,
 		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpCloseNonce,
 		MiningOpActivateStake, MiningOpClaimStaking:
 		return true
@@ -303,7 +311,13 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if actorClean != "mining-engine" && !strings.HasPrefix(actorClean, "task:") {
 		return false
 	}
-	// Semi-Auto permits unattended zero-principal reveal/claim/close-nonce/activate-stake txs
+	// Reveal transfers 0 SOL and prevents irreversible 10% unrevealed forfeiture,
+	// so locally sealed commits are ALWAYS auto-revealable across all RoleMining
+	// approval modes independent of AutoClaim.
+	if rev.Operation == MiningOpReveal {
+		return true
+	}
+	// Semi-Auto permits unattended zero-principal claim/close-nonce/activate-stake txs
 	// when AutoClaim is enabled; BoundedAuto adds bounded commits, optional AutoStakeWensat,
 	// and optional Tier 2 fallback cranks within strict daily caps. Unstake stays manual-only.
 	if w.Policy.ApprovalMode == ApprovalManualReview {
@@ -316,12 +330,12 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 		return (w.Policy.ApprovalMode == ApprovalSemiAuto || w.Policy.ApprovalMode == ApprovalBoundedAuto) && normM.AllowFallbackCrank
 	}
 	if w.Policy.ApprovalMode == ApprovalSemiAuto {
-		return isMiningClaimOrRevealOp(rev.Operation) && normM.AutoClaim
+		return isMiningClaimOp(rev.Operation) && normM.AutoClaim
 	}
 	if w.Policy.ApprovalMode != ApprovalBoundedAuto {
 		return false
 	}
-	if isMiningClaimOrRevealOp(rev.Operation) {
+	if isMiningClaimOp(rev.Operation) {
 		return normM.AutoClaim
 	}
 	if rev.Operation == MiningOpStake {
@@ -418,6 +432,7 @@ type preparedMiningDetails struct {
 	Nonce          uint64
 	Selection      uint8
 	Salt           [32]byte
+	RevealItems    []onchain.LV1XRevealItem
 	StrategyRoot   [32]byte
 	AmountLamports uint64
 	SatAmountAtoms uint64
@@ -588,14 +603,45 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.DestAddr = rkAddr
 
 	case MiningOpReveal:
-		if out.Selection > 4 {
-			return out, fmt.Errorf("%w: LV1X reveal selection must be 0..4", ErrPolicyDenied)
+		itemsIn := m.RevealItems
+		if len(itemsIn) == 0 {
+			itemsIn = []MiningLV1XRevealItem{{
+				EntryRow:  out.EntryRow,
+				Selection: out.Selection,
+				SaltHex:   m.SaltHex,
+			}}
 		}
-		rawSalt, err := hex.DecodeString(strings.TrimSpace(m.SaltHex))
-		if err != nil || len(rawSalt) != 32 {
-			return out, fmt.Errorf("%w: reveal saltHex must be 64-char hex", ErrPolicyDenied)
+		if len(itemsIn) > onchain.LV1XPageEntries {
+			return out, fmt.Errorf("%w: LV1X reveal batch exceeds %d items", ErrPolicyDenied, onchain.LV1XPageEntries)
 		}
-		copy(out.Salt[:], rawSalt)
+		out.RevealItems = make([]onchain.LV1XRevealItem, 0, len(itemsIn))
+		var prevRow int = -1
+		for _, it := range itemsIn {
+			if int(it.EntryRow) >= onchain.LV1XPageEntries {
+				return out, fmt.Errorf("%w: LV1X reveal entryRow %d out of range", ErrPolicyDenied, it.EntryRow)
+			}
+			if int(it.EntryRow) <= prevRow {
+				return out, fmt.Errorf("%w: LV1X reveal items must have strictly ascending entryRow", ErrPolicyDenied)
+			}
+			prevRow = int(it.EntryRow)
+			if it.Selection > 4 {
+				return out, fmt.Errorf("%w: LV1X reveal selection must be 0..4", ErrPolicyDenied)
+			}
+			rawSalt, err := hex.DecodeString(strings.TrimSpace(it.SaltHex))
+			if err != nil || len(rawSalt) != 32 {
+				return out, fmt.Errorf("%w: reveal saltHex must be 64-char hex", ErrPolicyDenied)
+			}
+			var salt [32]byte
+			copy(salt[:], rawSalt)
+			out.RevealItems = append(out.RevealItems, onchain.LV1XRevealItem{
+				EntryRow:  it.EntryRow,
+				Selection: it.Selection,
+				Salt:      salt,
+			})
+		}
+		out.EntryRow = out.RevealItems[0].EntryRow
+		out.Selection = out.RevealItems[0].Selection
+		out.Salt = out.RevealItems[0].Salt
 		out.AmountLamports = 0
 		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
 		out.Symbol = "SOL"
@@ -786,6 +832,10 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			MicroLam:   priorityFee,
 		})
 	case MiningOpReveal:
+		items := md.RevealItems
+		if len(items) == 0 {
+			items = []onchain.LV1XRevealItem{{EntryRow: md.EntryRow, Selection: md.Selection, Salt: md.Salt}}
+		}
 		return onchain.BuildLV1XRevealMessage(onchain.LV1XRevealParams{
 			ProgramID: md.ProgramID,
 			LedgerID:  md.LedgerID,
@@ -794,7 +844,7 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			Slot:      md.RoundSlot,
 			ShardID:   md.ShardID,
 			Page:      md.Page,
-			Items:     []onchain.LV1XRevealItem{{EntryRow: md.EntryRow, Selection: md.Selection, Salt: md.Salt}},
+			Items:     items,
 			MicroLam:  priorityFee,
 		})
 	case MiningOpClaim:
@@ -892,12 +942,15 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 		}
 		switch md.FallbackStep {
 		case "merge_shards":
+			fb.ComputeCU = 300_000
 			return onchain.BuildLV1XMergeShardsBatchMessage(fb)
 		case "begin":
 			return onchain.BuildLV1XBeginSettlementMessage(fb)
 		case "scan_pages":
+			fb.ComputeCU = 600_000
 			return onchain.BuildLV1XScanPagesBatchMessage(fb)
 		case "allocate_pages":
+			fb.ComputeCU = 600_000
 			return onchain.BuildLV1XAllocatePagesBatchMessage(fb)
 		case "finish":
 			return onchain.BuildLV1XFinishSettlementMessage(fb)

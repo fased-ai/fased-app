@@ -539,7 +539,7 @@ func allowed(method, route string) bool {
 		switch rel {
 		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper":
 			return method == http.MethodGet
-		case "preview", "commit", "reveal", "claim", "claim-all", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep":
+		case "preview", "commit", "reveal", "claim", "claim-all", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "salts/export", "salts/import":
 			return method == http.MethodPost
 		case "strategies":
 			return method == http.MethodGet || method == http.MethodPost

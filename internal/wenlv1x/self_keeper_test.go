@@ -490,9 +490,9 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 		t.Fatalf("expected 4 split bucket commits, got %d", commitRows)
 	}
 
-	// Verify NextRevealAt == endsAt - 55 before reveal window.
+	// Verify NextRevealAt == endsAt - 58 before reveal window.
 	sk0 := eng.SelfKeeperStatus(ctx)
-	if sk0.NextRevealAt != epoch+22*600-55 || sk0.ActiveRoundCommits != 4 {
+	if sk0.NextRevealAt != epoch+22*600-58 || sk0.ActiveRoundCommits != 4 {
 		t.Fatalf("unexpected SelfKeeperStatus before reveal window: %+v", sk0)
 	}
 
@@ -517,9 +517,20 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 		!strings.Contains(sk1.LastSweepSummary, "closed 1 nonces") ||
 		!strings.Contains(sk1.LastSweepSummary, "activated stake") ||
 		!strings.Contains(sk1.LastSweepSummary, "claimed staking btc") ||
-		!strings.Contains(sk1.LastSweepSummary, "fallback begin #21") ||
+		!strings.Contains(sk1.LastSweepSummary, "fallback merge_shards #21") ||
 		strings.Contains(sk1.LastSweepSummary, "auto-staked") {
 		t.Fatalf("unexpected sweep summary (AutoStakeWensat=false): %q (err=%q)", sk1.LastSweepSummary, sk1.LastError)
+	}
+	// Verify the 4 split commits on the same page were revealed in ONE batched RevealPageBatch(37) tx.
+	_, ledgerEntries, _, _ := custSvc.ListActivity(ctx, w.ID)
+	revealTxCount := 0
+	for _, le := range ledgerEntries {
+		if le.Operation == custody.MiningOpReveal {
+			revealTxCount++
+		}
+	}
+	if revealTxCount != 1 {
+		t.Fatalf("expected 1 batched RevealPageBatch tx for 4 same-page commits, got %d", revealTxCount)
 	}
 	if !sk1.ManifestCompatible || sk1.ManifestSequence != 1 || sk1.ManifestStatus != "pinned" {
 		t.Fatalf("expected pinned manifest on SelfKeeperStatus, got %+v", sk1)
@@ -571,5 +582,205 @@ loop:
 	eng.StopKeeper()
 	if stStop := eng.SelfKeeperStatus(ctx); stStop.Running {
 		t.Fatal("expected SelfKeeper stopped cleanly")
+	}
+}
+
+func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
+	t.Setenv("FASED_FAST_TEST_KDF", "1")
+	ctx := t.Context()
+
+	epoch := int64(1_700_000_000)
+	var curNow atomic.Int64
+	curNow.Store(epoch + 22*600 - 120)
+
+	custSvc, err := custody.NewService(custody.Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+		FastKDF:     true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+
+	w, err := custSvc.CreateNativeWallet(ctx, "Manual Reveal Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Turn OFF AutoClaim AND keep ApprovalManualReview: Auto-Reveal MUST still work!
+	pol := custody.WalletPolicy{
+		Role:              custody.RoleMining,
+		ApprovalMode:      custody.ApprovalManualReview,
+		AutoApproveMaxUSD: 0,
+		Operations:        custody.AllMiningOperations(),
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		SOLCap:            custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 100_000_000, MaxDailyRaw: 500_000_000},
+		Mining: &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.LV1XDevnetProgramID,
+			LedgerID:              onchain.LV1XDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 80_000_000,
+			MaxDailySOLLamports:   300_000_000,
+			AllowedStrategies:     []string{"wide", "center"},
+			AutoClaim:             false,
+		},
+	}
+	w, err = custSvc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		Custody:     custSvc,
+		FixtureMode: true,
+		Now:         func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// 1. DryRunPreview -> ReviewID step-up commit MUST preserve sealed commit salt!
+	dryRev, _, err := eng.SubmitCommit(ctx, CommitRequest{
+		WalletID:      w.ID,
+		Cluster:       "devnet",
+		AmountSOL:     0.02,
+		StrategyID:    "center",
+		DryRunPreview: true,
+	})
+	if err != nil || dryRev.ID == "" {
+		t.Fatalf("DryRunPreview commit failed: rev=%+v err=%v", dryRev, err)
+	}
+	_, led, err := eng.SubmitCommit(ctx, CommitRequest{
+		WalletID:   w.ID,
+		Cluster:    "devnet",
+		AmountSOL:  0.02,
+		StrategyID: "center",
+		ReviewID:   dryRev.ID,
+	})
+	if err != nil || led == nil {
+		t.Fatalf("Step-up ReviewID commit failed: led=%+v err=%v", led, err)
+	}
+
+	var storedSalt string
+	var commitSlot uint64
+	if qErr := eng.db.QueryRowContext(ctx, `SELECT round_slot, salt_hex FROM lv1x_entries WHERE wallet_id = ? AND kind = 'commit' LIMIT 1`, w.ID).Scan(&commitSlot, &storedSalt); qErr != nil {
+		t.Fatalf("expected recorded step-up commit row: %v", qErr)
+	}
+	if !strings.HasPrefix(storedSalt, sealedSaltPrefix) {
+		t.Fatalf("expected preserved sealed salt after ReviewID step-up commit, got %q", storedSalt)
+	}
+
+	// 2. Portable passphrase-encrypted salt backup round-trip to a fresh Engine (different local saltKey!).
+	bundle, err := eng.ExportSaltBackup(ctx, SaltBackupExportRequest{
+		WalletID:   w.ID,
+		Cluster:    "devnet",
+		Passphrase: "correct horse battery staple",
+	})
+	if err != nil || bundle.EntryCount != 1 || bundle.Schema != saltBackupSchemaV1 {
+		t.Fatalf("ExportSaltBackup unexpected: bundle=%+v err=%v", bundle, err)
+	}
+
+	destEng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		Custody:     custSvc,
+		FixtureMode: true,
+		Now:         func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer destEng.Close()
+
+	// Wrong passphrase rejected.
+	if _, err := destEng.ImportSaltBackup(ctx, SaltBackupImportRequest{
+		WalletID:   w.ID,
+		Cluster:    "devnet",
+		Passphrase: "wrong passphrase!",
+		Bundle:     bundle,
+	}); err == nil {
+		t.Fatal("expected wrong passphrase to fail salt backup import")
+	}
+	imp, err := destEng.ImportSaltBackup(ctx, SaltBackupImportRequest{
+		WalletID:   w.ID,
+		Cluster:    "devnet",
+		Passphrase: "correct horse battery staple",
+		Bundle:     bundle,
+	})
+	if err != nil || imp.Imported != 1 || imp.Skipped != 0 {
+		t.Fatalf("ImportSaltBackup failed: res=%+v err=%v", imp, err)
+	}
+	// Re-importing same bundle is idempotent (skipped=1).
+	imp2, err := destEng.ImportSaltBackup(ctx, SaltBackupImportRequest{
+		WalletID:   w.ID,
+		Cluster:    "devnet",
+		Passphrase: "correct horse battery staple",
+		Bundle:     bundle,
+	})
+	if err != nil || imp2.Imported != 0 || imp2.Skipped != 1 {
+		t.Fatalf("expected idempotent re-import skipped=1, got %+v err=%v", imp2, err)
+	}
+
+	// 3. Locked phase (RemainingSec <= 30) MUST NOT attempt reveal!
+	endsAt := int64(commitSlot) * 600
+	curNow.Store(endsAt - 25)
+	skLocked, err := eng.TriggerSelfKeeperSweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(skLocked.LastSweepSummary, "revealed") {
+		t.Fatalf("must NOT reveal during locked phase (rem<=30s), got %q", skLocked.LastSweepSummary)
+	}
+
+	// 4. Inside reveal window (30 < rem <= 58): Auto-Reveal succeeds even with AutoClaim=false & ManualReview!
+	curNow.Store(endsAt - 45)
+	skRev, err := eng.TriggerSelfKeeperSweep(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(skRev.LastSweepSummary, "revealed 1") {
+		t.Fatalf("expected decoupled Auto-Reveal to reveal 1 commit with AutoClaim=false, got %q (err=%q)", skRev.LastSweepSummary, skRev.LastError)
+	}
+
+	// 5. selectBestCommitShard prefers least-loaded shard with single-page fit for multi-leg commit.
+	rk := &onchain.LV1XRoundAccount{ShardCount: 4}
+	shards := map[uint8]*onchain.LV1XRoundShardAccount{
+		0: {ShardID: 0, Count: 6},  // only 2 slots left on page 0 -> cannot fit 4 legs
+		1: {ShardID: 1, Count: 14}, // only 2 slots left on page 1 -> cannot fit 4 legs
+		2: {ShardID: 2, Count: 8},  // 8 slots left on page 1 -> FITS 4 legs!
+		3: {ShardID: 3, Count: 10}, // 6 slots left on page 1 -> fits, higher count than shard 2
+	}
+	picked, baseIdx := selectBestCommitShard(rk, shards, 0, false, 4)
+	if picked != 2 || baseIdx != 8 {
+		t.Fatalf("expected shard 2 (count 8, fits 4 legs on 1 page), got shard=%d baseIdx=%d", picked, baseIdx)
+	}
+
+	// 6. Verify planTier2FallbackStep handles unsharded Stage 1/2 entry counts (NOT page counts!) & predecessor check.
+	prevSlot := uint64(40)
+	rtSettled := uint64(39)
+	unshardedRk := onchain.LV1XRoundAccount{
+		Stage:        1,
+		ShardCount:   0,
+		Count:        12,
+		Scanned:      8, // 8 entries scanned -> next page is 1 (NOT 8!)
+		PreviousSlot: &prevSlot,
+	}
+	reqScan, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.LV1XDevnetProgramID, "", 41, unshardedRk, &onchain.LV1XRuntimeAccount{SettledSlot: &rtSettled})
+	if !ok || reqScan.FallbackStep != "scan_pages" || reqScan.ShardID != onchain.LV1XUnshardedShardID || reqScan.StartPage != 1 || reqScan.PageCount != 1 {
+		t.Fatalf("unexpected unsharded scan plan: ok=%v req=%+v", ok, reqScan)
+	}
+	unshardedRk.Stage = 2
+	unshardedRk.Scanned = 12
+	unshardedRk.Allocated = 12
+	// Predecessor 40 != settled 39 -> must NOT submit finish yet!
+	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.LV1XDevnetProgramID, "", 41, unshardedRk, &onchain.LV1XRuntimeAccount{SettledSlot: &rtSettled}); ok {
+		t.Fatal("expected finish blocked when previous_slot != runtime.settled_slot")
+	}
+	rtSettled = 40
+	reqFin, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.LV1XDevnetProgramID, "", 41, unshardedRk, &onchain.LV1XRuntimeAccount{SettledSlot: &rtSettled})
+	if !ok || reqFin.FallbackStep != "finish" {
+		t.Fatalf("expected finish once predecessor settled: ok=%v req=%+v", ok, reqFin)
 	}
 }

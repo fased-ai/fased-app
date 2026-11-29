@@ -87,6 +87,7 @@ type RoundTelemetry struct {
 	TotalPoolSOL   float64       `json:"totalPoolSol"`
 	MinerCount     uint32        `json:"minerCount"`
 	BTCVaultSat    uint64        `json:"btcVaultSat,omitempty"`
+	CrowdHidden    bool          `json:"crowdHidden,omitempty"`
 	Buckets        []RoundBucket `json:"buckets"`
 	Source         string        `json:"source"` // devnet-rpc | cached | simulation
 	BPFVerified    bool          `json:"bpfVerified"`
@@ -526,6 +527,7 @@ type CommitRequest struct {
 	StrategyID    string     `json:"strategyId,omitempty"`
 	Curve         []float64  `json:"curve,omitempty"` // 80-bar curve if customized
 	ShardID       uint8      `json:"shardId"`
+	ExplicitShard bool       `json:"explicitShard,omitempty"`
 	Nonce         uint64     `json:"nonce,omitempty"`
 	SaltHex       string     `json:"saltHex,omitempty"`
 	SessionRef    uint64     `json:"sessionRef,omitempty"`
@@ -536,20 +538,69 @@ type CommitRequest struct {
 	ReviewID      string     `json:"reviewId,omitempty"`
 }
 
+// RevealItem describes one entry leg inside a batched RevealPageBatch (37) transaction.
+type RevealItem struct {
+	EntryRow  uint8  `json:"entryRow"`
+	Selection uint8  `json:"selection"`
+	SaltHex   string `json:"saltHex"`
+}
+
 // RevealRequest submits an LV1X RevealBatch / RevealPageBatch tx.
 type RevealRequest struct {
-	WalletID      string `json:"walletId"`
-	Cluster       string `json:"cluster,omitempty"`
-	RoundSlot     uint64 `json:"roundSlot"`
-	ShardID       uint8  `json:"shardId"`
-	Page          uint32 `json:"page"`
-	EntryRow      uint8  `json:"entryRow"`
-	Selection     uint8  `json:"selection"`
-	SaltHex       string `json:"saltHex"`
-	Autonomous    bool   `json:"autonomous,omitempty"`
-	TaskID        string `json:"taskId,omitempty"`
-	DryRunPreview bool   `json:"dryRunPreview,omitempty"`
-	ReviewID      string `json:"reviewId,omitempty"`
+	WalletID      string       `json:"walletId"`
+	Cluster       string       `json:"cluster,omitempty"`
+	RoundSlot     uint64       `json:"roundSlot"`
+	ShardID       uint8        `json:"shardId"`
+	Page          uint32       `json:"page"`
+	EntryRow      uint8        `json:"entryRow"`
+	Selection     uint8        `json:"selection"`
+	SaltHex       string       `json:"saltHex"`
+	Items         []RevealItem `json:"items,omitempty"`
+	Autonomous    bool         `json:"autonomous,omitempty"`
+	TaskID        string       `json:"taskId,omitempty"`
+	DryRunPreview bool         `json:"dryRunPreview,omitempty"`
+	ReviewID      string       `json:"reviewId,omitempty"`
+}
+
+// SaltBackupEnvelope is a portable passphrase-encrypted backup of sealed commit salts
+// for disaster recovery across machines (schema: "fased-lv1x-salt-backup/1").
+type SaltBackupEnvelope struct {
+	Schema          string `json:"schema"`
+	WalletID        string `json:"walletId"`
+	WalletPublicKey string `json:"walletPublicKey"`
+	Cluster         string `json:"cluster"`
+	ProgramID       string `json:"programId"`
+	LedgerID        string `json:"ledgerId"`
+	ExportedAt      int64  `json:"exportedAt"`
+	EntryCount      int    `json:"entryCount"`
+	KDF             string `json:"kdf"`
+	KDFTime         uint32 `json:"kdfTime"`
+	KDFMemoryKiB    uint32 `json:"kdfMemoryKiB"`
+	KDFSaltB64      string `json:"kdfSaltB64"`
+	NonceB64        string `json:"nonceB64"`
+	CiphertextB64   string `json:"ciphertextB64"`
+}
+
+// SaltBackupExportRequest requests a portable passphrase-encrypted salt backup.
+type SaltBackupExportRequest struct {
+	WalletID        string `json:"walletId"`
+	Cluster         string `json:"cluster,omitempty"`
+	Passphrase      string `json:"passphrase"`
+	IncludeRevealed bool   `json:"includeRevealed,omitempty"`
+}
+
+// SaltBackupImportRequest restores commit salts from a portable passphrase-encrypted backup.
+type SaltBackupImportRequest struct {
+	WalletID   string             `json:"walletId"`
+	Cluster    string             `json:"cluster,omitempty"`
+	Passphrase string             `json:"passphrase"`
+	Bundle     SaltBackupEnvelope `json:"bundle"`
+}
+
+// SaltBackupImportResult reports how many salts were restored vs already present.
+type SaltBackupImportResult struct {
+	Imported int `json:"imported"`
+	Skipped  int `json:"skipped"`
 }
 
 // ClaimRequest claims settled SOL, SAT, or cbBTC rewards for a wallet & round.

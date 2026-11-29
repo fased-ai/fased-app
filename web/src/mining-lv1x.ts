@@ -51,6 +51,7 @@ export interface RoundTelemetry {
   totalPoolSol: number;
   minerCount: number;
   btcVaultSat?: number;
+  crowdHidden?: boolean;
   buckets: RoundBucket[];
   source: string;
   bpfVerified: boolean;
@@ -998,6 +999,54 @@ export async function triggerSelfKeeperSweep(
   core: CoreReq,
 ): Promise<SelfKeeperStatus> {
   return core.request<SelfKeeperStatus>("mining/self-keeper/sweep", "POST", {});
+}
+
+export interface SaltBackupEnvelope {
+  schema: string;
+  walletId: string;
+  walletPublicKey: string;
+  cluster: string;
+  programId: string;
+  ledgerId: string;
+  exportedAt: number;
+  entryCount: number;
+  kdf: string;
+  kdfTime: number;
+  kdfMemoryKiB: number;
+  kdfSaltB64: string;
+  nonceB64: string;
+  ciphertextB64: string;
+}
+
+export async function exportMiningSaltBackup(
+  core: CoreReq,
+  req: {
+    walletId: string;
+    cluster?: string;
+    passphrase: string;
+    includeRevealed?: boolean;
+  },
+  stepUpToken?: string,
+): Promise<{ bundle: SaltBackupEnvelope }> {
+  return core.request(
+    "mining/salts/export",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function importMiningSaltBackup(
+  core: CoreReq,
+  req: {
+    walletId: string;
+    cluster?: string;
+    passphrase: string;
+    bundle: SaltBackupEnvelope;
+  },
+): Promise<{ imported: number; skipped: number }> {
+  return core.request("mining/salts/import", "POST", req);
 }
 
 export async function submitMiningCloseNonce(

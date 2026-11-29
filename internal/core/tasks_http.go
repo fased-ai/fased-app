@@ -385,18 +385,53 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		switch strategyID {
 		case "contrarian-ev":
 			bestIdx := uint8(2)
-			bestEV := -1.0
-			for _, bk := range round.Buckets {
-				if bk.EVMultiple > bestEV {
-					bestEV = bk.EVMultiple
-					bestIdx = bk.Index
+			bestEV := 0.0
+			evSource := "round"
+			if !round.CrowdHidden {
+				for _, bk := range round.Buckets {
+					if bk.EVMultiple > bestEV {
+						bestEV = bk.EVMultiple
+						bestIdx = bk.Index
+					}
+				}
+			} else if lb, lErr := mEng.Leaderboard(ctx, cluster, "24h"); lErr == nil && len(lb.Rounds) >= 6 {
+				// On live pre-reveal rounds, bucket commitments are cryptographically hidden on-chain.
+				// Derive contrarian edge from real historical settled hit-rate vs crowd stake share.
+				var winCounts [5]float64
+				var crowdSum [5]float64
+				var validRounds float64
+				for _, sr := range lb.Rounds {
+					if sr.WinningRange == nil || *sr.WinningRange > 4 {
+						continue
+					}
+					validRounds++
+					winCounts[*sr.WinningRange]++
+					for i := range 5 {
+						if i < len(sr.CrowdShares) {
+							crowdSum[i] += sr.CrowdShares[i]
+						}
+					}
+				}
+				if validRounds >= 6 {
+					evSource = "settled-24h"
+					for i := range 5 {
+						histHit := winCounts[i] / validRounds
+						histCrowd := crowdSum[i] / validRounds
+						if histCrowd >= 0.05 {
+							edge := histHit / histCrowd
+							if edge > bestEV {
+								bestEV = edge
+								bestIdx = uint8(i)
+							}
+						}
+					}
 				}
 			}
 			if bestEV < 1.15 {
 				return tasks.RunOutput{
 					Status:          "completed",
 					ActionTaken:     "mining_ev_skip",
-					DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (max EV=%.2fx < 1.15x)", round.RoundSlot, bestEV),
+					DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (%s max EV=%.2fx < 1.15x)", round.RoundSlot, evSource, bestEV),
 				}, nil
 			}
 			dec = wenlv1x.TrendDecision{
@@ -404,24 +439,27 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 				SelectedPreset:  "wide",
 				SelectedBucket:  bestIdx,
 				TrendRegime:     "contrarian",
-				Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (EV=%.2fx)", wenlv1x.BucketCodes[bestIdx], bestEV),
+				Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenlv1x.BucketCodes[bestIdx], evSource, bestEV),
 				RecommendedSOL:  baseSOL,
 				SignalTriggered: true,
 			}
 		case "det-band":
 			preset := "wide"
 			bucket := uint8(2)
+			innerThresh := max(5, round.InnerBps)
+			outerThresh := max(20, round.OuterBps)
+			trendThresh := max(innerThresh*2, 10)
 			switch {
-			case volBps <= 8 && round.MoveBps > -10 && round.MoveBps < 10:
+			case volBps <= innerThresh+3 && round.MoveBps > -trendThresh && round.MoveBps < trendThresh:
 				preset = "center"
 				bucket = 2
-			case round.MoveBps >= 10:
+			case round.MoveBps >= trendThresh:
 				preset = "trend-up"
 				bucket = 3
-			case round.MoveBps <= -10:
+			case round.MoveBps <= -trendThresh:
 				preset = "trend-down"
 				bucket = 1
-			case volBps >= 28:
+			case volBps >= outerThresh+8:
 				preset = "tails"
 				bucket = 0
 			}

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -350,10 +351,21 @@ func checkSignatureStatusRPC(ctx context.Context, transport http.RoundTripper, r
 }
 
 const (
-	solanaALTProgramID         = "AddressLookupTab1e1111111111111111111111111"
-	solanaALTHeaderBytes       = 56
-	minPriorityFeeMicroLamport = 1_000
-	maxPriorityFeeMicroLamport = 100_000
+	solanaALTProgramID                  = "AddressLookupTab1e1111111111111111111111111"
+	solanaALTHeaderBytes                = 56
+	minCongestedPriorityFeeMicroLamport = 5_000
+	maxPriorityFeeMicroLamport          = 50_000
+	priorityFeeCacheTTL                 = 15 * time.Second
+)
+
+type cachedPriorityFee struct {
+	microLamports uint64
+	expiresAt     time.Time
+}
+
+var (
+	priorityFeeCacheMu sync.Mutex
+	priorityFeeCache   = map[string]cachedPriorityFee{}
 )
 
 // verifyAddressLookupTablesRPC fetches each referenced Address Lookup Table account from the
@@ -403,14 +415,32 @@ func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripp
 	return nil
 }
 
-// estimatePriorityFeeRPC queries recent prioritization fees and returns a bounded median
-// clamped to [1_000, 100_000] micro-lamports/CU so a malicious RPC cannot force fee drains.
-func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rpcURL string) uint64 {
+// estimatePriorityFeeRPC queries recent prioritization fees matching WEN's bounded fee policy:
+// returns 0 when uncongested/all-zero/error, or P75 clamped to [5_000, 50_000] micro-lamports/CU
+// when congested, cached for 15s per (rpcURL, accounts).
+func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, accounts ...string) uint64 {
+	cleanAccts := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		if t := strings.TrimSpace(a); t != "" {
+			cleanAccts = append(cleanAccts, t)
+		}
+	}
+	cacheKey := rpcURL + "|" + strings.Join(cleanAccts, ",")
+	if transport == nil {
+		now := time.Now()
+		priorityFeeCacheMu.Lock()
+		if hit, ok := priorityFeeCache[cacheKey]; ok && now.Before(hit.expiresAt) {
+			priorityFeeCacheMu.Unlock()
+			return hit.microLamports
+		}
+		priorityFeeCacheMu.Unlock()
+	}
+
 	var fees []struct {
 		PrioritizationFee uint64 `json:"prioritizationFee"`
 	}
-	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getRecentPrioritizationFees", []any{[]string{}}, &fees); err != nil || len(fees) == 0 {
-		return minPriorityFeeMicroLamport
+	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getRecentPrioritizationFees", []any{cleanAccts}, &fees); err != nil || len(fees) == 0 {
+		return 0
 	}
 	vals := make([]uint64, 0, len(fees))
 	for _, f := range fees {
@@ -418,18 +448,30 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 			vals = append(vals, f.PrioritizationFee)
 		}
 	}
-	if len(vals) == 0 {
-		return minPriorityFeeMicroLamport
+	var result uint64
+	if len(vals) > 0 {
+		slices.Sort(vals)
+		p75 := vals[((len(vals)-1)*3)/4]
+		if p75 < minCongestedPriorityFeeMicroLamport {
+			result = minCongestedPriorityFeeMicroLamport
+		} else if p75 > maxPriorityFeeMicroLamport {
+			result = maxPriorityFeeMicroLamport
+		} else {
+			result = p75
+		}
 	}
-	slices.Sort(vals)
-	med := vals[len(vals)/2]
-	if med < minPriorityFeeMicroLamport {
-		return minPriorityFeeMicroLamport
+	if transport == nil {
+		priorityFeeCacheMu.Lock()
+		if len(priorityFeeCache) > 64 {
+			clear(priorityFeeCache)
+		}
+		priorityFeeCache[cacheKey] = cachedPriorityFee{
+			microLamports: result,
+			expiresAt:     time.Now().Add(priorityFeeCacheTTL),
+		}
+		priorityFeeCacheMu.Unlock()
 	}
-	if med > maxPriorityFeeMicroLamport {
-		return maxPriorityFeeMicroLamport
-	}
-	return med
+	return result
 }
 
 // fetchSPLBalancesRPC queries non-zero SPL token balances for ownerPubkey via the wallet's pinned RPC.

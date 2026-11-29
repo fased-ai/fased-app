@@ -227,13 +227,15 @@ func EvaluateTrendDecision(currentStrategy string, stopOnReversal bool, moveBps 
 		}
 	}
 
-	// Contrarian crowd-skew optimization: pick bucket with highest model EV when strategy is wide/custom.
+	// Contrarian crowd-skew optimization: only use live bucket EV when crowd shares are revealed (never on hidden pre-reveal rounds).
 	bestIdx := uint8(2)
-	bestEV := -1.0
-	for _, b := range round.Buckets {
-		if b.EVMultiple > bestEV {
-			bestEV = b.EVMultiple
-			bestIdx = b.Index
+	bestEV := 0.0
+	if !round.CrowdHidden {
+		for _, b := range round.Buckets {
+			if b.EVMultiple > bestEV {
+				bestEV = b.EVMultiple
+				bestIdx = b.Index
+			}
 		}
 	}
 	chosenPreset := canon

@@ -1569,21 +1569,30 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	}
 	if req.IsBotOrAuto {
 		if isMiningOperation(op) {
-			if w.Role != RoleMining || w.Policy.ApprovalMode == ApprovalManualReview || w.Policy.Mining == nil {
+			if w.Role != RoleMining || w.Policy.Mining == nil {
 				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: mining wallet requires Semi-Auto or Auto policy", ErrRoleDenied)
+				return WalletReview{}, fmt.Errorf("%w: mining wallet requires MiningPolicy", ErrRoleDenied)
 			}
-			if w.Policy.ApprovalMode == ApprovalSemiAuto && !((isMiningClaimOrRevealOp(op) && w.Policy.Mining.AutoClaim) || (op == MiningOpFallbackSettle && w.Policy.Mining.AllowFallbackCrank)) {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: Semi-Auto mining prohibits unattended commit, stake, or session operations", ErrRoleDenied)
-			}
-			if op == MiningOpStake && !w.Policy.Mining.AutoStakeWensat {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: unattended stake requires AutoStakeWensat enabled on MiningPolicy", ErrRoleDenied)
-			}
-			if op == MiningOpUnstake {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: unstake requires manual owner authorization", ErrRoleDenied)
+			// MiningOpReveal moves 0 SOL and strictly prevents irreversible 10% unrevealed
+			// forfeiture, so locally sealed commits are ALWAYS auto-revealable across all
+			// RoleMining approval modes independent of AutoClaim.
+			if op != MiningOpReveal {
+				if w.Policy.ApprovalMode == ApprovalManualReview {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: mining wallet requires Semi-Auto or Auto policy", ErrRoleDenied)
+				}
+				if w.Policy.ApprovalMode == ApprovalSemiAuto && !((isMiningClaimOp(op) && w.Policy.Mining.AutoClaim) || (op == MiningOpFallbackSettle && w.Policy.Mining.AllowFallbackCrank)) {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: Semi-Auto mining prohibits unattended commit, stake, or session operations", ErrRoleDenied)
+				}
+				if op == MiningOpStake && !w.Policy.Mining.AutoStakeWensat {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: unattended stake requires AutoStakeWensat enabled on MiningPolicy", ErrRoleDenied)
+				}
+				if op == MiningOpUnstake {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: unstake requires manual owner authorization", ErrRoleDenied)
+				}
 			}
 		} else {
 			if w.Role == RoleVault || w.Role == RoleMining || w.Policy.ApprovalMode == ApprovalManualReview || !w.Connections.AllowTradeBots {
@@ -1929,11 +1938,15 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 
-	priorityFeeMicro := uint64(1_000)
+	priorityFeeMicro := uint64(0)
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap" {
-		if est := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL); est >= 1_000 {
-			priorityFeeMicro = est
+		var feeAccts []string
+		if isMiningOperation(op) && miningDetails.ProgramID != "" && miningDetails.LedgerID != "" {
+			if rtAddr, rErr := onchain.LV1XRuntimePDA(miningDetails.ProgramID, miningDetails.LedgerID); rErr == nil && rtAddr != "" {
+				feeAccts = append(feeAccts, rtAddr)
+			}
 		}
+		priorityFeeMicro = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
 	}
 
 	var msgBytes []byte
