@@ -23,7 +23,7 @@ export const shellPages = [
   { name: "Mine", path: "mine", icon: Pickaxe },
   { name: "Trade", path: "trade", icon: CandlestickChart },
   { name: "Tasks", path: "tasks", icon: Clock3 },
-  { name: "News", path: "intel", icon: Newspaper },
+  { name: "News", path: "news", icon: Newspaper },
   { name: "Chat", path: "agents/chat", icon: MessageSquare },
 ] as const;
 

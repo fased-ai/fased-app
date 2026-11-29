@@ -52,7 +52,7 @@ import {
   formatProbPct,
   type IntelEvent,
   type PredictionList,
-} from "../world-intel";
+} from "../news";
 
 const ROLE_LABELS: Record<string, string> = {
   mining: "Mining",
@@ -862,7 +862,7 @@ export function Overview() {
               <button
                 type="button"
                 className="text-button"
-                onClick={() => navigate("intel")}
+                onClick={() => navigate("news")}
               >
                 <span>{t("News")}</span>
                 <ArrowRight size={13} aria-hidden="true" />
@@ -873,7 +873,7 @@ export function Overview() {
                 <button
                   type="button"
                   className="dash-row"
-                  onClick={() => navigate("intel")}
+                  onClick={() => navigate("news")}
                 >
                   <span className="dash-row-main">
                     <span className="dash-row-title-line">
@@ -890,7 +890,7 @@ export function Overview() {
                     key={ev.id}
                     type="button"
                     className="dash-row is-headline"
-                    onClick={() => navigate("intel")}
+                    onClick={() => navigate("news")}
                   >
                     <span
                       className={`dash-dot ${ev.urgency >= 0.75 ? "is-danger" : ev.urgency >= 0.5 ? "is-warn" : ""}`}

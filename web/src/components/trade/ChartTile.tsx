@@ -37,7 +37,7 @@ import {
   buildChartEventPins,
   matchEventsForSymbol,
   type IntelEvent,
-} from "../../world-intel";
+} from "../../news";
 import type { TradeOrderPlan } from "../../trade-engine";
 import {
   FasedChartAdapter,

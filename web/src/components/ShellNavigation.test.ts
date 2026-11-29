@@ -9,7 +9,7 @@ describe("ShellNavigation consolidated top bar", () => {
       false,
     );
     const paths = visible.map((p) => p.path);
-    expect(paths).toEqual(["mine", "trade", "tasks", "intel", "agents/chat"]);
+    expect(paths).toEqual(["mine", "trade", "tasks", "news", "agents/chat"]);
     expect(shellPages.map((p) => p.name)).toEqual([
       "Mine",
       "Trade",

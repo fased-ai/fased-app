@@ -14,7 +14,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import type { ChartEventPin } from "../../world-intel";
+import type { ChartEventPin } from "../../news";
 import type { TradeOrderPlan } from "../../trade-engine";
 import type { CrosshairBus } from "../../stream-store";
 import type {

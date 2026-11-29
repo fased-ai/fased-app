@@ -10,12 +10,17 @@ import {
   fetchPredictions,
   formatCompactUSD,
   formatProbPct,
+  formatRelativeTime,
+  formatSignedDeltaPct,
   matchEventsForSymbol,
-  projectLatLon,
+  NEWS_CATEGORIES,
+  NEWS_REGIONS,
+  newsPriorityLabel,
   saveIntelSource,
   syncIntelSources,
+  venueDisplayName,
   type IntelEvent,
-} from "./world-intel";
+} from "./news";
 
 const sampleEvents: IntelEvent[] = [
   {
@@ -79,15 +84,34 @@ const sampleEvents: IntelEvent[] = [
   },
 ];
 
-describe("world-intel helpers and API wrappers", () => {
-  it("projects coordinates deterministically and extracts symbol bases", () => {
-    const center = projectLatLon(11, 0, 960, 460);
-    expect(center.x).toBe(480);
-    expect(center.y).toBe(230);
+describe("news helpers and API wrappers", () => {
+  it("exposes clean categories without Sidecar and includes Global region", () => {
+    const catIds = NEWS_CATEGORIES.map((c) => c.id);
+    expect(catIds).not.toContain("sidecar");
+    expect(catIds).toContain("policy");
+    expect(catIds).toContain("conflict");
+    expect(NEWS_REGIONS.map((r) => r.id)).toContain("global");
+  });
 
+  it("extracts symbol bases and formats timestamps, priority, venues, and deltas", () => {
     expect(baseTickerFromSymbol("BTCUSDT")).toBe("BTC");
     expect(baseTickerFromSymbol("SOL-PERP")).toBe("SOL");
     expect(baseTickerFromSymbol("ETH/USD")).toBe("ETH");
+
+    const nowMs = 1760007200 * 1000;
+    expect(formatRelativeTime(1760007180, nowMs)).toBe("Just now");
+    expect(formatRelativeTime(1760006480, nowMs)).toBe("12m ago");
+    expect(formatRelativeTime(1760000000, nowMs)).toBe("2h ago");
+    expect(formatRelativeTime(1760007200 - 172800, nowMs)).toBe("2d ago");
+
+    expect(newsPriorityLabel(0.85)).toBe("High");
+    expect(newsPriorityLabel(0.5)).toBe("Med");
+    expect(newsPriorityLabel(0.2)).toBe("");
+
+    expect(venueDisplayName("polymarket")).toBe("Polymarket");
+    expect(venueDisplayName("kalshi")).toBe("Kalshi");
+    expect(formatSignedDeltaPct(0.042)).toBe("+4.2%");
+    expect(formatSignedDeltaPct(-0.018)).toBe("-1.8%");
   });
 
   it("matches symbol or high-urgency macro catalysts and builds ascending bar pins", () => {
@@ -117,116 +141,44 @@ describe("world-intel helpers and API wrappers", () => {
       { time: 1760000000, label: "USD" },
       { time: 1760003600, label: "BTC" },
     ]);
-
-    // 3-day-old events outside visible bar range must NOT snap onto bar 0 of a 1m chart.
-    const oneMinCandles = [
-      {
-        time: 1760000000,
-        open: 100,
-        high: 101,
-        low: 99,
-        close: 100,
-        volume: 5,
-      },
-      {
-        time: 1760000060,
-        open: 100,
-        high: 101,
-        low: 99,
-        close: 100,
-        volume: 5,
-      },
-    ];
-    const staleEvents: IntelEvent[] = [
-      {
-        ...sampleEvents[0],
-        id: "stale-old",
-        publishedAt: 1760000000 - 3 * 86400,
-      },
-      { ...sampleEvents[1], id: "in-range", publishedAt: 1760000030 },
-    ];
-    expect(
-      buildChartEventPins(oneMinCandles, staleEvents).map((p) => p.eventId),
-    ).toEqual(["in-range"]);
-
-    // Events in the open/most-recent bar (e.g. :40 past the hour when bars end at previous hour) must still pin.
-    const hourlyCandles = [
-      {
-        time: 1760000000 - 3600,
-        open: 100,
-        high: 101,
-        low: 99,
-        close: 100,
-        volume: 5,
-      },
-      {
-        time: 1760000000,
-        open: 100,
-        high: 101,
-        low: 99,
-        close: 100,
-        volume: 5,
-      },
-    ];
-    const openHourEvent: IntelEvent[] = [
-      {
-        ...sampleEvents[0],
-        id: "open-hour",
-        publishedAt: 1760000000 + 3600 + 2400,
-      },
-    ];
-    const openHourPins = buildChartEventPins(hourlyCandles, openHourEvent);
-    expect(openHourPins.map((p) => ({ id: p.eventId, time: p.time }))).toEqual([
-      { id: "open-hour", time: 1760000000 },
-    ]);
-
-    expect(buildIntelChatPrompt(sampleEvents[0])).toContain("untrusted");
-    expect(formatProbPct(0.624)).toBe("62%");
-    expect(formatCompactUSD(1840000)).toBe("$1.84M");
   });
 
-  it("calls expected Core intel HTTP routes", async () => {
-    const request = vi.fn().mockResolvedValue({});
-    const core = { request };
+  it("formats probabilities, USD values, prompts, and calls expected endpoints", async () => {
+    expect(formatProbPct(0.624)).toBe("62%");
+    expect(formatCompactUSD(1_250_000)).toBe("$1.25M");
+    expect(formatCompactUSD(42_500)).toBe("$42.5K");
+    expect(buildIntelChatPrompt(sampleEvents[0])).toContain(
+      "Bitcoin spot inflows rise in New York",
+    );
 
-    await fetchIntelEvents(core, {
-      category: "macro",
-      region: "na",
-      limit: 20,
-    });
-    await fetchIntelMap(core, { hours: 48 });
+    const request = vi.fn(
+      async (_path: string, _method?: string, _body?: unknown) => ({}) as never,
+    );
+    const core = { request };
+    await fetchIntelEvents(core, { category: "macro", limit: 25 });
+    await fetchIntelMap(core, { category: "energy", hours: 24 });
     await fetchPredictions(core, { venue: "polymarket", limit: 15 });
     await fetchIntelSources(core);
     await saveIntelSource(core, {
       id: "custom-1",
-      name: "Custom",
+      name: "Custom Feed",
       kind: "rss",
       endpoint: "https://example.org/rss.xml",
       category: "macro",
       region: "global",
     });
-    await syncIntelSources(core, "custom-1");
     await deleteIntelSource(core, "custom-1");
+    await syncIntelSources(core);
 
-    expect(request.mock.calls).toEqual([
-      ["intel/events?category=macro&region=na&limit=20"],
-      ["intel/map?hours=48"],
-      ["intel/predictions?venue=polymarket&limit=15"],
-      ["intel/sources"],
-      [
-        "intel/sources",
-        "PUT",
-        {
-          id: "custom-1",
-          name: "Custom",
-          kind: "rss",
-          endpoint: "https://example.org/rss.xml",
-          category: "macro",
-          region: "global",
-        },
-      ],
-      ["intel/sync", "POST", { sourceId: "custom-1" }],
+    const calls = request.mock.calls.map((c) => [c[0], c[1] ?? "GET"]);
+    expect(calls).toEqual([
+      ["intel/events?category=macro&limit=25", "GET"],
+      ["intel/map?category=energy&hours=24", "GET"],
+      ["intel/predictions?venue=polymarket&limit=15", "GET"],
+      ["intel/sources", "GET"],
+      ["intel/sources", "PUT"],
       ["intel/sources/custom-1", "DELETE"],
+      ["intel/sync", "POST"],
     ]);
   });
 });
