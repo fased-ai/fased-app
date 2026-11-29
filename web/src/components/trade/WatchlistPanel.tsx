@@ -1,18 +1,30 @@
 import { useEffect, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
-import { Plus, Trash2 } from "../../icons";
+import { Database, Plus, Trash2 } from "../../icons";
+import { Dialog } from "../shared";
 import {
+  CHART_INTERVALS,
   CHART_VENUES,
   fetchCustomFeeds,
   fetchWatchlists,
   ingestCustomCandles,
   saveWatchlist,
+  venueDisplayName,
   type CustomFeedSummary,
+  type Interval,
   type Venue,
   type Watchlist,
   type WatchlistItem,
 } from "../../market-data";
+
+const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "hyperliquid", label: "Hyperliquid" },
+  { id: "binance", label: "Binance" },
+  { id: "kraken", label: "Kraken" },
+  { id: "solana", label: "Solana" },
+];
 
 export function WatchlistPanel({
   activeVenue,
@@ -32,8 +44,11 @@ export function WatchlistPanel({
   const { t } = useUI();
   const core = useCore();
   const [lists, setLists] = useState<Watchlist[]>([]);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [venue, setVenue] = useState<Venue>("hyperliquid");
   const [symbol, setSymbol] = useState("");
+  const [interval, setInterval] = useState<Interval>("1h");
   const [filterQuery, setFilterQuery] = useState("");
   const [venueFilter, setVenueFilter] = useState<"all" | Venue>("all");
   const [saving, setSaving] = useState(false);
@@ -67,13 +82,15 @@ export function WatchlistPanel({
     name: "Core Desk",
     items: [],
   };
+
   const visibleItems = current.items.filter((item) => {
     if (venueFilter !== "all" && item.venue !== venueFilter) return false;
     const q = filterQuery.trim().toLowerCase();
     if (
       q &&
       !item.symbol.toLowerCase().includes(q) &&
-      !item.venue.toLowerCase().includes(q)
+      !item.venue.toLowerCase().includes(q) &&
+      !venueDisplayName(item.venue).toLowerCase().includes(q)
     ) {
       return false;
     }
@@ -82,7 +99,7 @@ export function WatchlistPanel({
 
   async function addItem(e: React.FormEvent) {
     e.preventDefault();
-    const sym = symbol.trim();
+    const sym = symbol.trim().toUpperCase();
     if (!sym || saving) return;
     setSaving(true);
     try {
@@ -92,12 +109,13 @@ export function WatchlistPanel({
           ...current.items.filter(
             (x) => !(x.venue === venue && x.symbol === sym),
           ),
-          { venue, symbol: sym, interval: "1h", style: "standard" },
+          { venue, symbol: sym, interval, style: "standard" },
         ],
       };
       const saved = await saveWatchlist(core, next);
       setLists([saved, ...lists.slice(1)]);
       setSymbol("");
+      setAddModalOpen(false);
     } finally {
       setSaving(false);
     }
@@ -122,7 +140,7 @@ export function WatchlistPanel({
 
   async function importCsvFeed(e: React.FormEvent) {
     e.preventDefault();
-    const sym = csvSymbol.trim();
+    const sym = csvSymbol.trim().toUpperCase();
     const raw = csvText.trim();
     if (!sym || !raw || saving) return;
     setSaving(true);
@@ -138,6 +156,7 @@ export function WatchlistPanel({
       setCustomFeeds(feeds);
       setCsvText("");
       setCsvStatus(`${summary.symbol} (${summary.barCount})`);
+      setCsvModalOpen(false);
       onSelectItem({
         venue: "custom",
         symbol: summary.symbol,
@@ -152,83 +171,65 @@ export function WatchlistPanel({
   }
 
   return (
-    <aside className="wt-wpanel trade-watchlist" aria-label={t("Watchlist")}>
-      <div className="trade-pane-head">
-        <h2>{t("Watchlist")}</h2>
-        <span className="trade-source-pill mono">{current.items.length}</span>
-      </div>
-
-      <form className="trade-watchlist-form" onSubmit={(e) => void addItem(e)}>
-        <div
-          className="trade-venue-filter-row"
-          role="group"
-          aria-label={t("Watchlist venue")}
-        >
-          {venueOptions.map((v) => (
-            <button
-              key={v}
-              type="button"
-              className={`trade-venue-filter-btn ${venue === v ? "is-selected" : ""}`}
-              onClick={() => setVenue(v as Venue)}
-            >
-              {v === "hyperliquid" ? "HL" : v}
-            </button>
-          ))}
+    <aside className="trd-watchlist" aria-label={t("Watchlist")}>
+      <div className="trd-pane-head">
+        <div className="trd-pane-title-row">
+          <h2>{t("Watchlist")}</h2>
+          <span className="f-tab-count mono">{current.items.length}</span>
         </div>
-        <div className="trade-watchlist-addrow">
-          <input
-            aria-label={t("Add ticker")}
-            placeholder={t("Ticker")}
-            value={symbol}
-            onChange={(e) => setSymbol(e.target.value)}
-          />
+        <div className="trd-pane-actions">
           <button
-            type="submit"
-            className="trade-mini-btn"
-            disabled={saving}
+            type="button"
+            className="icon-button"
             aria-label={t("Add to watchlist")}
+            title={t("Add to watchlist")}
+            onClick={() => setAddModalOpen(true)}
           >
-            <Plus size={14} />
+            <Plus size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={t("Import CSV")}
+            title={t("Import CSV")}
+            onClick={() => {
+              setCsvStatus("");
+              setCsvModalOpen(true);
+            }}
+          >
+            <Database size={14} aria-hidden="true" />
           </button>
         </div>
-      </form>
+      </div>
 
-      <div className="trade-watchlist-filter">
+      <div className="trd-watchlist-filter">
         <input
           type="search"
           aria-label={t("Filter markets")}
-          placeholder={t("Filter markets")}
+          placeholder={t("Search")}
           value={filterQuery}
           onChange={(e) => setFilterQuery(e.target.value)}
         />
         <div
-          className="trade-venue-filter-row"
+          className="trd-chip-row"
           role="group"
           aria-label={t("Filter markets")}
         >
-          {(
-            [
-              { id: "all", label: t("All") },
-              { id: "hyperliquid", label: "HL" },
-              { id: "binance", label: "Binance" },
-              { id: "kraken", label: "Kraken" },
-              { id: "solana", label: "Solana" },
-            ] as const
-          ).map((chip) => (
+          {FILTER_VENUES.map((chip) => (
             <button
               key={chip.id}
               type="button"
-              className={`trade-venue-filter-btn ${venueFilter === chip.id ? "is-selected" : ""}`}
+              className={`trd-chip ${venueFilter === chip.id ? "is-selected" : ""}`}
               aria-pressed={venueFilter === chip.id}
               onClick={() => setVenueFilter(chip.id)}
             >
-              {chip.label}
+              {chip.id === "all" ? t("All") : chip.label}
             </button>
           ))}
         </div>
       </div>
 
-      <ul className="trade-watchlist-items">
+      <ul className="trd-watchlist-items">
         {visibleItems.map((item) => {
           const isActive =
             item.venue === activeVenue && item.symbol === activeSymbol;
@@ -244,94 +245,166 @@ export function WatchlistPanel({
               >
                 <strong>{item.symbol}</strong>
                 <span>
-                  {item.venue} · {item.interval || "1h"}
+                  {venueDisplayName(item.venue)} · {item.interval || "1h"}
                 </span>
               </button>
               <button
                 type="button"
-                className="trade-mini-btn"
+                className="icon-button trd-watch-del"
                 aria-label={`${t("Remove")} ${item.symbol}`}
                 onClick={() => void removeItem(item)}
               >
-                <Trash2 size={13} />
+                <Trash2 size={13} aria-hidden="true" />
               </button>
             </li>
           );
         })}
+        {visibleItems.length === 0 && (
+          <li className="trd-watch-empty">
+            <span className="subtle">{t("None")}</span>
+          </li>
+        )}
       </ul>
 
-      <details className="trade-csv-import" data-testid="custom-csv-import">
-        <summary>{t("Import CSV")}</summary>
-        <form
-          className="trade-csv-form"
-          onSubmit={(e) => void importCsvFeed(e)}
-        >
-          <div className="trade-csv-row">
-            <input
-              aria-label={t("Symbol")}
-              placeholder="CUSTOM1"
-              value={csvSymbol}
-              onChange={(e) => setCsvSymbol(e.target.value)}
-            />
-            <div
-              className="trade-venue-filter-row"
-              role="group"
-              aria-label={t("Interval")}
-            >
-              {["1m", "5m", "15m", "1h", "4h", "1d"].map((iv) => (
-                <button
-                  key={iv}
-                  type="button"
-                  className={`trade-venue-filter-btn ${csvInterval === iv ? "is-selected" : ""}`}
-                  onClick={() => setCsvInterval(iv)}
-                >
-                  {iv}
-                </button>
-              ))}
-            </div>
-          </div>
-          <textarea
-            aria-label={t("CSV data")}
-            placeholder="time,open,high,low,close,volume"
-            rows={3}
-            value={csvText}
-            onChange={(e) => setCsvText(e.target.value)}
-          />
-          <button
-            type="submit"
-            className="primary"
-            disabled={core.mode !== "ready" || saving || !csvText.trim()}
-          >
-            {t("Import")}
-          </button>
-          {csvStatus && <span className="trade-source-pill">{csvStatus}</span>}
-        </form>
-        {customFeeds.length > 0 && (
-          <ul className="trade-watchlist-items">
-            {customFeeds.map((f) => (
-              <li key={`${f.symbol}:${f.interval}`}>
+      {customFeeds.length > 0 && (
+        <div className="trd-custom-feeds">
+          <span className="trd-section-label">{t("Custom feeds")}</span>
+          <ul className="trd-watchlist-items">
+            {customFeeds.map((feed) => (
+              <li key={`${feed.symbol}:${feed.interval}`}>
                 <button
                   type="button"
                   className="trade-watchlist-pick"
                   onClick={() =>
                     onSelectItem({
                       venue: "custom",
-                      symbol: f.symbol,
-                      interval: f.interval,
+                      symbol: feed.symbol,
+                      interval: feed.interval,
                       style: "standard",
                     })
                   }
                 >
-                  <strong>{f.symbol}</strong>
+                  <strong>{feed.symbol}</strong>
                   <span>
-                    custom · {f.interval} · {f.barCount}
+                    {t("Custom")} · {feed.interval} · {feed.barCount}
                   </span>
                 </button>
               </li>
             ))}
           </ul>
-        )}
-      </details>
+        </div>
+      )}
+
+      {addModalOpen && (
+        <Dialog
+          title={t("Add to watchlist")}
+          onClose={() => setAddModalOpen(false)}
+        >
+          <form className="wt-form-stack" onSubmit={(e) => void addItem(e)}>
+            <div className="wt-field">
+              <span>{t("Venue")}</span>
+              <div
+                className="trd-chip-row"
+                role="group"
+                aria-label={t("Watchlist venue")}
+              >
+                {venueOptions.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`trd-chip ${venue === v ? "is-selected" : ""}`}
+                    aria-pressed={venue === v}
+                    onClick={() => setVenue(v as Venue)}
+                  >
+                    {venueDisplayName(v)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <label className="wt-field">
+              <span>{t("Symbol")}</span>
+              <input
+                aria-label={t("Add ticker")}
+                placeholder="BTC"
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value)}
+                autoFocus
+                required
+              />
+            </label>
+            <label className="wt-field">
+              <span>{t("Interval")}</span>
+              <select
+                aria-label={t("Interval")}
+                value={interval}
+                onChange={(e) => setInterval(e.target.value as Interval)}
+              >
+                {CHART_INTERVALS.map((iv) => (
+                  <option key={iv} value={iv}>
+                    {iv}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="submit"
+              className="wt-btn-rose"
+              disabled={saving || !symbol.trim()}
+            >
+              {t("Add")}
+            </button>
+          </form>
+        </Dialog>
+      )}
+
+      {csvModalOpen && (
+        <Dialog title={t("Import CSV")} onClose={() => setCsvModalOpen(false)}>
+          <form
+            className="wt-form-stack"
+            onSubmit={(e) => void importCsvFeed(e)}
+          >
+            <div className="trade-ticket-pair">
+              <label className="wt-field">
+                <span>{t("Symbol")}</span>
+                <input
+                  aria-label={t("Symbol")}
+                  value={csvSymbol}
+                  onChange={(e) => setCsvSymbol(e.target.value)}
+                  required
+                />
+              </label>
+              <label className="wt-field">
+                <span>{t("Interval")}</span>
+                <input
+                  aria-label={t("Interval")}
+                  value={csvInterval}
+                  onChange={(e) => setCsvInterval(e.target.value)}
+                  required
+                />
+              </label>
+            </div>
+            <label className="wt-field">
+              <span>{t("CSV OHLCV")}</span>
+              <textarea
+                aria-label={t("CSV OHLCV")}
+                rows={5}
+                placeholder="time,open,high,low,close,volume"
+                value={csvText}
+                onChange={(e) => setCsvText(e.target.value)}
+                required
+              />
+            </label>
+            {csvStatus && <span className="subtle">{csvStatus}</span>}
+            <button
+              type="submit"
+              className="wt-btn-rose"
+              disabled={saving || !csvText.trim()}
+            >
+              {t("Import")}
+            </button>
+          </form>
+        </Dialog>
+      )}
     </aside>
   );
 }

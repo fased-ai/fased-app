@@ -97,6 +97,10 @@ type OrderRequest struct {
 	GridLevels      int     `json:"gridLevels,omitempty"`
 	Slices          int     `json:"slices,omitempty"`
 	IntervalSeconds int     `json:"intervalSeconds,omitempty"`
+	Leverage        uint32  `json:"leverage,omitempty"`
+	TimeInForce     string  `json:"timeInForce,omitempty"`
+	ReduceOnly      bool    `json:"reduceOnly,omitempty"`
+	MarginMode      string  `json:"marginMode,omitempty"`
 	AgentNote       string  `json:"agentNote,omitempty"`
 }
 

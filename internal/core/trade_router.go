@@ -189,7 +189,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 
 	switch strings.ToLower(strings.TrimSpace(req.Venue)) {
 	case marketdata.VenueHyperliquid:
-		rec, err = s.executeLiveHyperliquidOrder(ctx, req, refPrice)
+		rec, err = s.executeLiveHyperliquidOrder(ctx, req, effPrice)
 
 	case marketdata.VenueSolana, "onchain":
 		if resolvedWallet != nil && custodyBackend != nil {
@@ -412,7 +412,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	return rec, nil
 }
 
-func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, refPrice float64) (trade.LiveExecReceipt, error) {
+func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
 	s.ensureHyperliquidIPC(ctx)
 	hlRT := s.hyperliquidRuntime()
 	if hlRT == nil {
@@ -436,12 +436,35 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 	if req.Strategy == trade.StrategyMarket {
 		tif = "Ioc"
 	}
+	switch strings.ToLower(strings.TrimSpace(req.TimeInForce)) {
+	case "gtc":
+		tif = "Gtc"
+	case "ioc":
+		tif = "Ioc"
+	case "alo":
+		tif = "Alo"
+	}
+	lev := req.Leverage
+	if lev == 0 {
+		lev = 1
+	}
+	var isCross *bool
+	switch strings.ToLower(strings.TrimSpace(req.MarginMode)) {
+	case "cross":
+		v := true
+		isCross = &v
+	case "isolated":
+		v := false
+		isCross = &v
+	}
 	draft := hyperliquid.OrderDraft{
 		Asset:         strings.ToUpper(strings.TrimSuffix(req.Symbol, "-PERP")),
 		IsBuy:         req.Side == trade.SideBuy,
-		LimitPrice:    strconv.FormatFloat(refPrice, 'g', 5, 64),
+		IsCross:       isCross,
+		LimitPrice:    strconv.FormatFloat(effPrice, 'g', 5, 64),
 		Size:          strconv.FormatFloat(req.Quantity, 'f', -1, 64),
-		Leverage:      1,
+		Leverage:      lev,
+		ReduceOnly:    req.ReduceOnly,
 		TimeInForce:   tif,
 		ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
 	}
@@ -491,7 +514,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 	if res.State != "" && res.State != "ok" && res.State != "resting" && res.State != "filled" {
 		return trade.LiveExecReceipt{}, fmt.Errorf("hyperliquid rejected order (%s): %s", res.State, res.Message)
 	}
-	filledPx := refPrice
+	filledPx := effPrice
 	if res.AvgPrice != "" {
 		if parsed, pErr := strconv.ParseFloat(res.AvgPrice, 64); pErr == nil && parsed > 0 {
 			filledPx = parsed

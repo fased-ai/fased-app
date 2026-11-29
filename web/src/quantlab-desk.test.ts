@@ -3,8 +3,12 @@ import {
   buildEquityPolyline,
   deskStatusLabel,
   formatCurrencyUSD,
+  formatDecayStatus,
+  formatDeskOutcome,
+  formatLessonCategory,
   formatPrice,
   formatRMultiple,
+  formatScriptCategory,
   formatSignedPct,
   normalizeHistogramHeights,
   slugifyScriptId,
@@ -48,14 +52,22 @@ describe("quantlab-desk helpers", () => {
         killSwitchActive: true,
         externalKillActive: false,
       }),
-    ).toBe("Kill switch");
+    ).toBe("Emergency stop");
     expect(
       deskStatusLabel({
         paused: false,
         killSwitchActive: false,
         externalKillActive: true,
       }),
-    ).toBe("Kill switch");
+    ).toBe("Emergency stop");
+
+    expect(formatDecayStatus("WARMING_UP")).toBe("Warming up");
+    expect(formatDecayStatus("DECAYING")).toBe("Decaying");
+    expect(formatDeskOutcome("KILLED_BY_SKEPTIC")).toBe("Blocked by risk");
+    expect(formatDeskOutcome("PENDING_PM")).toBe("Pending review");
+    expect(formatDeskOutcome("SHADOWED")).toBe("Simulated");
+    expect(formatScriptCategory("mean_reversion")).toBe("Mean reversion");
+    expect(formatLessonCategory("skeptic")).toBe("Risk review");
   });
 
   it("computes histogram heights and SVG equity polyline coordinates safely", () => {

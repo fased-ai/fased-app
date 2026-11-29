@@ -16,6 +16,7 @@ import {
   formatCompactVolume,
   formatMarketPrice,
   TAPE_SUPPORTED_VENUES,
+  venueDisplayName,
   type CohortSnapshot,
   type FootprintBar,
   type FootprintSeries,
@@ -339,7 +340,7 @@ export function OrderflowPane({
     { id: "dom", label: "DOM" },
     { id: "tape", label: "Tape" },
     { id: "footprint", label: "Footprint" },
-    { id: "intel", label: "Intel" },
+    { id: "intel", label: "Macro" },
   ];
   const effectiveTab: OrderflowTab =
     tab === "ticket" || tab === "desk" ? "dom" : tab;
@@ -373,7 +374,7 @@ export function OrderflowPane({
             setPaneError(err instanceof Error ? err.message : t("Error"));
           });
       }
-    } else if (tab === "tape") {
+    } else if (effectiveTab === "tape") {
       if (!tapeSupported) {
         setTrades([]);
       } else {
@@ -395,7 +396,8 @@ export function OrderflowPane({
   }, [
     core.mode,
     core.request,
-    tab,
+    effectiveTab,
+    candleVenue,
     venue,
     symbol,
     interval,
@@ -405,10 +407,10 @@ export function OrderflowPane({
     t,
   ]);
 
-  // Independent Intel tab fetches (Cohorts, FRED Macro, SEC EDGAR) so changing CIK or
+  // Independent Macro tab fetches (Cohorts, FRED Macro, SEC EDGAR) so changing CIK or
   // FRED series never refetches unaffected upstreams.
   useEffect(() => {
-    if (tab !== "intel") return;
+    if (effectiveTab !== "intel") return;
     const controller = new AbortController();
     let mounted = true;
     setPaneError("");
@@ -426,10 +428,10 @@ export function OrderflowPane({
       mounted = false;
       controller.abort();
     };
-  }, [core.mode, core.request, tab, reloadNonce, t]);
+  }, [core.mode, core.request, effectiveTab, reloadNonce, t]);
 
   useEffect(() => {
-    if (tab !== "intel") return;
+    if (effectiveTab !== "intel") return;
     const controller = new AbortController();
     let mounted = true;
 
@@ -446,10 +448,10 @@ export function OrderflowPane({
       mounted = false;
       controller.abort();
     };
-  }, [core.mode, core.request, tab, seriesId, reloadNonce, t]);
+  }, [core.mode, core.request, effectiveTab, seriesId, reloadNonce, t]);
 
   useEffect(() => {
-    if (tab !== "intel" || !/^\d{1,10}$/.test(cik)) return;
+    if (effectiveTab !== "intel" || !/^\d{1,10}$/.test(cik)) return;
     const controller = new AbortController();
     let mounted = true;
 
@@ -466,12 +468,12 @@ export function OrderflowPane({
       mounted = false;
       controller.abort();
     };
-  }, [core.mode, core.request, tab, cik, reloadNonce, t]);
+  }, [core.mode, core.request, effectiveTab, cik, reloadNonce, t]);
 
   // Live WS/SSE stream subscriptions for active Orderflow tab.
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
-    if (tab === "footprint") {
+    if (effectiveTab === "footprint") {
       return streamClient.subscribe(
         `footprint:${venue}:${symbol}:${interval}`,
         (msg) => {
@@ -497,7 +499,7 @@ export function OrderflowPane({
         },
       );
     }
-    if (tab === "dom" && domSupported) {
+    if (effectiveTab === "dom" && domSupported) {
       return streamClient.subscribe(`orderbook:${venue}:${symbol}`, (msg) => {
         const snap = msg.payload as OrderBookSnapshot | undefined;
         if (!snap || !Array.isArray(snap.bids) || !Array.isArray(snap.asks)) {
@@ -506,7 +508,7 @@ export function OrderflowPane({
         setBook(snap);
       });
     }
-    if (tab === "tape" && tapeSupported) {
+    if (effectiveTab === "tape" && tapeSupported) {
       return streamClient.subscribe(`trade:${venue}:${symbol}`, (msg) => {
         const tick = msg.payload as TradeTick | undefined;
         if (!tick || typeof tick.price !== "number") return;
@@ -529,7 +531,7 @@ export function OrderflowPane({
   }, [
     streamClient,
     core.mode,
-    tab,
+    effectiveTab,
     venue,
     symbol,
     interval,
@@ -574,12 +576,12 @@ export function OrderflowPane({
   }
 
   return (
-    <aside className="panel trade-orderflow" aria-label={t("Orderflow")}>
+    <aside className="trade-orderflow" aria-label={t("Orderflow")}>
       <div className="trade-pane-head">
         <div>
           <h2>{t("Orderflow")}</h2>
           <small className="subtle">
-            {venue} · {symbol} · {interval}
+            {venueDisplayName(venue)} · {symbol} · {interval}
           </small>
         </div>
         <button

@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CoreError, useCore } from "../core";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
-import { ChevronDown, Crosshair, Pin, Settings, Shield } from "../icons";
+import {
+  CandlestickChart,
+  ChevronDown,
+  Crosshair,
+  Newspaper,
+  Settings,
+  Shield,
+} from "../icons";
 import { Dialog } from "../components/shared";
 import { signWalletStandardTransaction } from "../wallet-standard";
 import {
@@ -40,8 +47,10 @@ import {
   saveDrawing,
   symbolOverlayKey,
   TRADE_STORAGE_KEY,
+  venueDisplayName,
   type ChartDrawing,
   type ChartTileConfig,
+  type Interval,
   type OrderflowTab,
   type PaperOrderPreview,
   type TradeLayoutMode,
@@ -69,6 +78,9 @@ import { WatchlistPanel } from "../components/trade/WatchlistPanel";
 import { OrderExecutionWidget } from "../components/trade/OrderExecutionWidget";
 import { PositionsWidget } from "../components/trade/PositionsWidget";
 import { BotAgentWidget } from "../components/trade/BotAgentWidget";
+import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
+import { TradeDeskTab } from "../components/trade/TradeDeskTab";
+import { TradeJournalTab } from "../components/trade/TradeJournalTab";
 import "./TradeWorkspace.css";
 
 const LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
@@ -77,12 +89,32 @@ const LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
   { id: "2x2", label: "2×2" },
 ];
 
+type TradeSubTab = "terminal" | "strategies" | "desk" | "journal";
 type ComposerTab = "manual" | "semi_auto" | "bot";
+type SummaryRow = { label: string; value: string; mono?: boolean };
+
+function subTabFromRoute(route: string): TradeSubTab {
+  if (route === "trade/strategies") return "strategies";
+  if (route === "trade/desk") return "desk";
+  if (route === "trade/journal") return "journal";
+  return "terminal";
+}
+
+function routeForSubTab(tab: TradeSubTab): string {
+  if (tab === "strategies") return "trade/strategies";
+  if (tab === "desk") return "trade/desk";
+  if (tab === "journal") return "trade/journal";
+  return "trade";
+}
 
 export function TradeWorkspace() {
   const { t } = useUI();
   const core = useCore();
-  const { streamClient, agents, navigate, openSettingsModal } = useWorkspace();
+  const { route, streamClient, agents, navigate, openSettingsModal } =
+    useWorkspace();
+
+  const subTab = subTabFromRoute(route);
+
   const [config, setConfig] = useState<TradeWorkspaceConfig>(() => {
     try {
       return parseTradeWorkspaceConfig(localStorage.getItem(TRADE_STORAGE_KEY));
@@ -115,21 +147,40 @@ export function TradeWorkspace() {
   >("");
   const [stepUpPassword, setStepUpPassword] = useState("");
   const [stepUpPasswordConfirm, setStepUpPasswordConfirm] = useState("");
-  const [stepUpSummary, setStepUpSummary] = useState<
-    { label: string; value: string; mono?: boolean }[]
-  >([]);
+  const [stepUpSummary, setStepUpSummary] = useState<SummaryRow[]>([]);
+  const [stepUpTechDetails, setStepUpTechDetails] = useState<SummaryRow[]>([]);
   const pendingStepUpRef = useRef<{
     action: string;
     walletId: string;
     bindingDigest?: string;
-    summary?: { label: string; value: string; mono?: boolean }[];
+    summary?: SummaryRow[];
+    technical?: SummaryRow[];
     fn: (stepUpToken?: string) => Promise<void>;
   } | null>(null);
 
+  const marketPickerRef = useRef<HTMLDivElement | null>(null);
   const crosshairBusRef = useRef<CrosshairBus | null>(null);
   if (!crosshairBusRef.current) {
     crosshairBusRef.current = new CrosshairBus();
   }
+
+  useEffect(() => {
+    if (!marketPickerOpen) return;
+    const onDown = (e: Event) => {
+      if (!marketPickerRef.current?.contains(e.target as Node)) {
+        setMarketPickerOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMarketPickerOpen(false);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [marketPickerOpen]);
 
   const refreshPlugins = useCallback(async () => {
     if (core.mode !== "ready") {
@@ -388,9 +439,42 @@ export function TradeWorkspace() {
     });
   }
 
+  function handlePlotStrategyOnChart(
+    venue: string,
+    symbol: string,
+    interval: string,
+    scriptId: string,
+  ) {
+    setConfig((prev) => ({
+      ...prev,
+      tiles: prev.tiles.map((tile) =>
+        tile.id === prev.activeTileId
+          ? {
+              ...tile,
+              venue,
+              symbol,
+              interval: interval as Interval,
+              scriptId,
+            }
+          : tile,
+      ),
+    }));
+    navigate("trade");
+  }
+
   const openDeskPositions = useMemo(
     () => (desk?.positions ?? []).filter((p) => p.status === "OPEN"),
     [desk],
+  );
+  const activeOrdersCount = useMemo(
+    () =>
+      (trade?.plans ?? []).filter(
+        (p) =>
+          p.status === "active" ||
+          p.status === "pending" ||
+          p.status === "queued",
+      ).length,
+    [trade],
   );
 
   async function runTradeWithStepUp(
@@ -399,7 +483,8 @@ export function TradeWorkspace() {
     fn: (stepUpToken?: string) => Promise<void>,
     initialToken?: string,
     bindingDigest?: string,
-    summary?: { label: string; value: string; mono?: boolean }[],
+    summary?: SummaryRow[],
+    technical?: SummaryRow[],
   ): Promise<void> {
     try {
       await fn(initialToken || undefined);
@@ -410,23 +495,30 @@ export function TradeWorkspace() {
           err.code === "step_up_required")
       ) {
         const effectiveDigest = err.bindingDigest || bindingDigest;
-        const rows = [...(summary ?? [])];
+        const mainRows = [...(summary ?? [])];
+        const techRows = [...(technical ?? [])];
         if (
           effectiveDigest &&
-          !rows.some((r) => r.label === "Digest" || r.label === "Tx Digest")
+          !techRows.some((r) => r.label === "Digest" || r.label === "Tx Digest")
         ) {
-          rows.push({ label: "Digest", value: effectiveDigest, mono: true });
+          techRows.push({
+            label: "Tx Digest",
+            value: effectiveDigest,
+            mono: true,
+          });
         }
         pendingStepUpRef.current = {
           action,
           walletId,
           bindingDigest: effectiveDigest,
-          summary: rows,
+          summary: mainRows,
+          technical: techRows,
           fn,
         };
         setStepUpPassword("");
         setStepUpPasswordConfirm("");
-        setStepUpSummary(rows);
+        setStepUpSummary(mainRows);
+        setStepUpTechDetails(techRows);
         setStepUpMode(
           err.code === "owner_password_required" ? "password_setup" : "step_up",
         );
@@ -442,7 +534,7 @@ export function TradeWorkspace() {
     const pw = stepUpPassword;
     const mode = stepUpMode;
     if (mode === "password_setup" && pw !== stepUpPasswordConfirm) {
-      setTradeError("Passwords do not match");
+      setTradeError(t("Passwords do not match"));
       return;
     }
     setTradeBusy(true);
@@ -466,6 +558,7 @@ export function TradeWorkspace() {
       pendingStepUpRef.current = null;
       setStepUpMode("");
       setStepUpSummary([]);
+      setStepUpTechDetails([]);
       if (pending) {
         await runTradeWithStepUp(
           pending.action,
@@ -474,11 +567,12 @@ export function TradeWorkspace() {
           tok,
           pending.bindingDigest,
           pending.summary,
+          pending.technical,
         );
       }
     } catch (err) {
       setTradeError(
-        err instanceof Error ? err.message : "Authorization failed",
+        err instanceof Error ? err.message : t("Authorization failed"),
       );
     } finally {
       setStepUpPassword("");
@@ -503,6 +597,7 @@ export function TradeWorkspace() {
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
       setStepUpSummary([]);
+      setStepUpTechDetails([]);
       setStepUpMode("");
       await runTradeWithStepUp(
         pending.action,
@@ -511,10 +606,11 @@ export function TradeWorkspace() {
         res.stepUpToken,
         pending.bindingDigest,
         pending.summary,
+        pending.technical,
       );
     } catch (err) {
       setTradeError(
-        err instanceof Error ? err.message : "Passkey authorization failed",
+        err instanceof Error ? err.message : t("Passkey authorization failed"),
       );
     } finally {
       setTradeBusy(false);
@@ -536,7 +632,7 @@ export function TradeWorkspace() {
       });
     } catch (err) {
       setTradeError(
-        err instanceof Error ? err.message : "Trade submission failed",
+        err instanceof Error ? err.message : t("Trade submission failed"),
       );
     } finally {
       setTradeBusy(false);
@@ -557,7 +653,7 @@ export function TradeWorkspace() {
     } catch (err) {
       setJupiterQuote(null);
       setTradeError(
-        err instanceof Error ? err.message : "Jupiter quote failed",
+        err instanceof Error ? err.message : t("Swap quote failed"),
       );
     } finally {
       setTradeBusy(false);
@@ -577,29 +673,37 @@ export function TradeWorkspace() {
       setJupiterQuote(res);
       const rev = res.review;
       if (!rev) {
-        throw new Error("Signer review unavailable for Jupiter swap");
+        throw new Error(t("Signer review unavailable for swap"));
       }
       if (!rev.simulationOk) {
         throw new Error(
-          rev.simulationError || "Swap simulation failed; execution blocked",
+          rev.simulationError || t("Swap simulation failed; execution blocked"),
         );
       }
-      const summary: { label: string; value: string; mono?: boolean }[] = [
-        { label: "Wallet", value: res.walletHandle, mono: true },
+      const feeSol = (Number(rev.estimatedFeeLamports || 0) / 1e9).toFixed(6);
+      const summary: SummaryRow[] = [
+        { label: t("Wallet"), value: res.walletHandle, mono: true },
         {
-          label: "Swap",
+          label: t("Swap"),
           value: `${res.amountHuman} ${res.inputSymbol} → ${res.outAmountHuman} ${res.outputSymbol}`,
           mono: true,
         },
-        { label: "Input Mint", value: res.inputMint, mono: true },
-        { label: "Output Mint", value: res.outputMint, mono: true },
         {
-          label: "Min Out",
-          value: `${res.minOutAmountHuman} ${res.outputSymbol} (${res.slippageBps} bps)`,
+          label: t("Minimum received"),
+          value: `${res.minOutAmountHuman} ${res.outputSymbol} (${(res.slippageBps / 100).toFixed(2)}%)`,
           mono: true,
         },
         {
-          label: "Fee",
+          label: t("Network fee"),
+          value: `${feeSol} SOL`,
+          mono: true,
+        },
+      ];
+      const technical: SummaryRow[] = [
+        { label: "Input Mint", value: res.inputMint, mono: true },
+        { label: "Output Mint", value: res.outputMint, mono: true },
+        {
+          label: "Estimated fee",
           value: `${rev.estimatedFeeLamports} lamports`,
           mono: true,
         },
@@ -609,7 +713,7 @@ export function TradeWorkspace() {
         const acct = accounts.find((a) => a.id === res.walletHandle);
         if (!acct?.address) {
           throw new Error(
-            "Hardware wallet public address unavailable; refresh accounts before signing",
+            t("Hardware wallet address unavailable; refresh accounts first"),
           );
         }
         const signedB64 = await signWalletStandardTransaction({
@@ -623,9 +727,7 @@ export function TradeWorkspace() {
           rev.id,
           signedB64,
         );
-        setTradeNotice(
-          `Swap ${out.entry.state} · sig=${out.entry.txSignature ?? ""}`,
-        );
+        setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
         await refreshTrade();
       } else {
         await runTradeWithStepUp(
@@ -638,18 +740,17 @@ export function TradeWorkspace() {
               rev.id,
               stepUp,
             );
-            setTradeNotice(
-              `Swap ${out.entry.state} · sig=${out.entry.txSignature ?? ""}`,
-            );
+            setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
             await refreshTrade();
           },
           undefined,
           rev.txDigest,
           summary,
+          technical,
         );
       }
     } catch (err) {
-      setTradeError(err instanceof Error ? err.message : "Jupiter swap failed");
+      setTradeError(err instanceof Error ? err.message : t("Swap failed"));
     } finally {
       setTradeBusy(false);
     }
@@ -663,7 +764,7 @@ export function TradeWorkspace() {
       await cancelTradeOrder(core, id);
       await refreshTrade();
     } catch (err) {
-      setTradeError(err instanceof Error ? err.message : "Cancel failed");
+      setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {
       setTradeBusy(false);
     }
@@ -677,7 +778,9 @@ export function TradeWorkspace() {
       await evaluateTradeOrders(core);
       await refreshTrade();
     } catch (err) {
-      setTradeError(err instanceof Error ? err.message : "Evaluation failed");
+      setTradeError(
+        err instanceof Error ? err.message : t("Evaluation failed"),
+      );
     } finally {
       setTradeBusy(false);
     }
@@ -691,11 +794,13 @@ export function TradeWorkspace() {
       await setGlobalKillSwitch(
         core,
         active,
-        active ? "Owner halted trading in #trade" : "Owner cleared kill switch",
+        active ? "Owner halted trading in #trade" : "Owner resumed trading",
       );
       await Promise.all([refreshTrade(), refreshDesk()]);
     } catch (err) {
-      setTradeError(err instanceof Error ? err.message : "Kill switch failed");
+      setTradeError(
+        err instanceof Error ? err.message : t("Emergency stop failed"),
+      );
     } finally {
       setTradeBusy(false);
     }
@@ -716,7 +821,7 @@ export function TradeWorkspace() {
     if (core.mode !== "ready" || deskBusy) return;
     setDeskBusy(true);
     try {
-      await rejectDeskTicket(core, id, "PM rejected in Trade");
+      await rejectDeskTicket(core, id, "Rejected in Trade");
       await refreshDesk();
     } finally {
       setDeskBusy(false);
@@ -727,7 +832,7 @@ export function TradeWorkspace() {
     if (core.mode !== "ready" || deskBusy) return;
     setDeskBusy(true);
     try {
-      await closeDeskPosition(core, id, { reason: "PM_MANUAL_CLOSE" });
+      await closeDeskPosition(core, id, { reason: "MANUAL_CLOSE" });
       await refreshDesk();
     } finally {
       setDeskBusy(false);
@@ -752,7 +857,9 @@ export function TradeWorkspace() {
       await createTradeBot(core, req);
       await refreshTrade();
     } catch (err) {
-      setTradeError(err instanceof Error ? err.message : "Create bot failed");
+      setTradeError(
+        err instanceof Error ? err.message : t("Create bot failed"),
+      );
     } finally {
       setTradeBusy(false);
     }
@@ -783,7 +890,17 @@ export function TradeWorkspace() {
     }
   }
 
-  const isZeroState = core.mode === "ready" && enabledExchanges?.length === 0;
+  const isFixtureDemo = Boolean(agents.view?.aiFixtureAvailable);
+  const feedsChecking =
+    core.mode === "ready" &&
+    !isFixtureDemo &&
+    (enabledExchanges === null ||
+      (enabledExchanges.length === 0 && !agents.view));
+  const isZeroState =
+    core.mode === "ready" &&
+    !isFixtureDemo &&
+    Boolean(agents.view) &&
+    enabledExchanges?.length === 0;
   const venueChoices =
     enabledExchanges && enabledExchanges.length > 0
       ? enabledExchanges
@@ -791,158 +908,89 @@ export function TradeWorkspace() {
   const hasLiveAccount = accounts.some((a) => a.executionMode === "live");
 
   return (
-    <section className="trade-workspace wt-trade-shell" aria-label={t("Trade")}>
-      <h1 className="sr-only">{t("Trade")}</h1>
-      <div className="wt-trade-grid">
-        <aside className="wt-trade-left">
-          {activeTile && (
-            <div className="wt-wpanel">
-              <div className="trade-tile-menu-anchor">
-                <button
-                  type="button"
-                  className="wt-market-trigger"
-                  onClick={() => {
-                    setSymbolDraft(activeTile.symbol);
-                    setMarketPickerOpen((o) => !o);
-                  }}
-                >
-                  <span className="wt-dot-ok" aria-hidden="true" />
-                  <strong>{activeTile.symbol}</strong>
-                  <span className="wt-muted-mini mono">
-                    {activeTile.venue.toUpperCase()}
-                  </span>
-                  <ChevronDown size={13} aria-hidden="true" />
-                </button>
-                {marketPickerOpen && (
-                  <form
-                    className="trade-tile-popover wt-market-popover"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (symbolDraft.trim()) {
-                        updateTile({
-                          ...activeTile,
-                          symbol: symbolDraft.trim().toUpperCase(),
-                        });
-                      }
-                      setMarketPickerOpen(false);
-                    }}
-                  >
-                    <div className="wt-venue-chips">
-                      {venueChoices.map((v) => (
-                        <button
-                          key={v}
-                          type="button"
-                          className={`trade-mini-btn ${activeTile.venue === v ? "is-selected" : ""}`}
-                          onClick={() =>
-                            updateTile({ ...activeTile, venue: v })
-                          }
-                        >
-                          {v}
-                        </button>
-                      ))}
-                    </div>
-                    <input
-                      aria-label={t("Symbol")}
-                      value={symbolDraft}
-                      onChange={(e) => setSymbolDraft(e.target.value)}
-                    />
-                    <button type="submit" className="wt-btn-rose-sm">
-                      {t("Open")}
-                    </button>
-                  </form>
-                )}
-              </div>
-
-              <div className="wt-status-line">
-                <span
-                  className={
-                    trade?.killSwitchActive ? "wt-dot-danger" : "wt-dot-ok"
-                  }
-                  aria-hidden="true"
-                />
-                <span className={trade?.killSwitchActive ? "wt-neg" : "wt-pos"}>
-                  {t(
-                    trade?.killSwitchActive
-                      ? "Kill switch"
-                      : hasLiveAccount
-                        ? "Live"
-                        : "Paper",
-                  )}
-                </span>
-                <span className="wt-muted-mini mono">
-                  {activeTile.interval}
-                </span>
-              </div>
-
-              <div className="wt-kpi-grid">
-                <div>
-                  <span>{t("Equity")}</span>
-                  <strong className="mono">
-                    {formatCurrencyUSD(desk?.account.equityUsd ?? 100000)}
-                  </strong>
-                </div>
-                <div>
-                  <span>{t("Open positions")}</span>
-                  <strong className="mono">{openDeskPositions.length}</strong>
-                </div>
-                <div>
-                  <span>{t("Open plans")}</span>
-                  <strong className="mono">{trade?.activeCount ?? 0}</strong>
-                </div>
-                <div>
-                  <span>{t("Bots")}</span>
-                  <strong className="mono">{bots.length}</strong>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {activeTile && (
-            <WatchlistPanel
-              activeVenue={activeTile.venue}
-              activeSymbol={activeTile.symbol}
-              enabledVenues={enabledExchanges ?? undefined}
-              onSelectItem={loadWatchlistItem}
-            />
-          )}
-        </aside>
-
-        <div className="wt-trade-center">
-          <div className="wt-chart-controls">
-            <div
-              className="trade-layout-group"
-              role="group"
-              aria-label={t("Chart layout")}
+    <section className="wt wt-pane-shell trd-shell" aria-label={t("Trade")}>
+      <header className="trd-subbar">
+        <div className="trd-subbar-left">
+          <div className="trd-title-cluster">
+            <h1>{t("Trade")}</h1>
+            <span
+              className={`trd-mode-pill ${hasLiveAccount ? "is-live" : ""}`}
             >
-              {LAYOUTS.map((l) => (
-                <button
-                  key={l.id}
-                  type="button"
-                  aria-pressed={config.layout === l.id}
-                  className={config.layout === l.id ? "is-selected" : ""}
-                  onClick={() => setLayout(l.id)}
-                >
-                  {l.label}
-                </button>
-              ))}
-            </div>
+              <i aria-hidden="true" />
+              <span>{t(hasLiveAccount ? "Live" : "Paper")}</span>
+            </span>
+          </div>
 
-            <div className="trade-controls">
-              {isZeroState && (
-                <button
-                  type="button"
-                  className="trade-mini-btn"
-                  onClick={() => openSettingsModal("data")}
-                >
-                  <Settings size={13} aria-hidden="true" />
-                  <span>{t("Data & Feeds")}</span>
-                </button>
-              )}
+          <div
+            className="wt-tabs-underline trd-nav-tabs"
+            role="tablist"
+            aria-label={t("Trade views")}
+          >
+            {(
+              [
+                {
+                  id: "terminal",
+                  label: "Terminal",
+                  testId: "trade-tab-terminal",
+                },
+                {
+                  id: "strategies",
+                  label: "Strategies",
+                  testId: "lab-tab-scripts",
+                },
+                {
+                  id: "desk",
+                  label: "Paper Desk",
+                  testId: "lab-tab-desk",
+                },
+                {
+                  id: "journal",
+                  label: "Journal",
+                  testId: "lab-tab-journal",
+                },
+              ] as const
+            ).map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                data-testid={item.testId}
+                aria-selected={subTab === item.id}
+                className={subTab === item.id ? "is-selected" : ""}
+                onClick={() => navigate(routeForSubTab(item.id))}
+              >
+                {t(item.label)}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="trd-subbar-right">
+          {subTab === "terminal" && (
+            <>
+              <div
+                className="trd-layout-seg"
+                role="group"
+                aria-label={t("Grid layout")}
+              >
+                {LAYOUTS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={config.layout === item.id ? "is-selected" : ""}
+                    aria-pressed={config.layout === item.id}
+                    onClick={() => setLayout(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+
               <button
                 type="button"
                 className={`icon-button ${config.syncCrosshair ? "is-selected" : ""}`}
-                aria-pressed={config.syncCrosshair}
                 aria-label={t("Sync crosshairs")}
+                aria-pressed={config.syncCrosshair}
                 title={t("Sync crosshairs")}
                 onClick={() =>
                   setConfig((prev) => ({
@@ -957,198 +1005,347 @@ export function TradeWorkspace() {
               <button
                 type="button"
                 className={`icon-button ${showEvents ? "is-selected" : ""}`}
-                aria-pressed={showEvents}
                 aria-label={t("Events")}
+                aria-pressed={showEvents}
                 title={t("Events")}
-                onClick={() => setShowEvents((prev) => !prev)}
+                onClick={() => setShowEvents((v) => !v)}
               >
-                <Pin size={14} aria-hidden="true" />
+                <Newspaper size={14} aria-hidden="true" />
               </button>
-
-              <button
-                type="button"
-                className={`trade-mini-btn ${trade?.killSwitchActive ? "trade-danger-btn" : ""}`}
-                aria-label={t(
-                  trade?.killSwitchActive ? "Clear kill switch" : "Kill switch",
-                )}
-                disabled={tradeBusy || core.mode !== "ready"}
-                onClick={() => void handleToggleKill(!trade?.killSwitchActive)}
-              >
-                <Shield size={13} aria-hidden="true" />
-                <span>
-                  {t(
-                    trade?.killSwitchActive
-                      ? "Clear kill switch"
-                      : "Kill switch",
-                  )}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="icon-button"
-                aria-label={t("Data & Feeds")}
-                title={t("Data & Feeds")}
-                onClick={() => openSettingsModal("data")}
-              >
-                <Settings size={14} aria-hidden="true" />
-              </button>
-            </div>
-          </div>
-
-          <div
-            className={`trade-grid layout-${config.layout}`}
-            data-testid="trade-chart-grid"
-          >
-            {visibleTiles.map((tile) => {
-              const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
-              const drawings =
-                config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
-              const paperOrders =
-                config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
-              const matchingPositions = openDeskPositions.filter(
-                (p) =>
-                  (!p.venue || p.venue === tile.venue) &&
-                  p.symbol.toUpperCase() === tile.symbol.toUpperCase(),
-              );
-              const matchingPlans = (trade?.plans ?? []).filter(
-                (pl) =>
-                  (pl.status === "active" || pl.status === "filled") &&
-                  pl.venue === tile.venue &&
-                  pl.symbol.toUpperCase() === tile.symbol.toUpperCase(),
-              );
-              return (
-                <ChartTile
-                  key={tile.id}
-                  tile={tile}
-                  active={tile.id === activeTile?.id}
-                  enabledVenues={enabledExchanges ?? undefined}
-                  drawings={drawings}
-                  paperOrders={paperOrders}
-                  streamClient={streamClient}
-                  crosshairBus={crosshairBusRef.current ?? undefined}
-                  syncCrosshair={config.syncCrosshair}
-                  labScripts={labScripts}
-                  deskPositions={matchingPositions}
-                  tradePlans={matchingPlans}
-                  intelEvents={intelEvents}
-                  showEvents={showEvents}
-                  onSelect={() =>
-                    setConfig((prev) =>
-                      prev.activeTileId === tile.id
-                        ? prev
-                        : { ...prev, activeTileId: tile.id },
-                    )
-                  }
-                  onChangeTile={updateTile}
-                  onAddDrawing={(d) => addDrawing(tile, d)}
-                  onAddPaperOrder={(o) => addPaperOrder(tile, o)}
-                  onClearOverlays={() => clearOverlays(tile)}
-                />
-              );
-            })}
-          </div>
-
-          <div className="wt-wpanel">
-            <PositionsWidget
-              venue={activeTile?.venue}
-              symbol={activeTile?.symbol}
-              interval={activeTile?.interval}
-              trade={trade}
-              desk={desk}
-              bots={bots}
-              scripts={labScripts}
-              accounts={accounts}
-              agentProfiles={(agents.view?.profiles ?? []).map((p) => ({
-                id: p.id,
-                name: p.name,
-              }))}
-              orderflowTab={config.orderflowTab}
-              streamClient={streamClient}
-              crosshairBus={crosshairBusRef.current ?? undefined}
-              syncCrosshair={config.syncCrosshair}
-              tradeBusy={tradeBusy}
-              deskBusy={deskBusy}
-              onChangeOrderflowTab={(nextTab: OrderflowTab) =>
-                setConfig((prev) => ({ ...prev, orderflowTab: nextTab }))
-              }
-              onEvaluateTrades={() => void handleEvaluateTrades()}
-              onCancelTrade={(plId) => void handleCancelTrade(plId)}
-              onApproveTicket={(tkId) => void handleApproveTicket(tkId)}
-              onRejectTicket={(tkId) => void handleRejectTicket(tkId)}
-              onClosePosition={(posId) => void handleClosePosition(posId)}
-              onCreateBot={(req) => void handleCreateBot(req)}
-              onBotAction={(bId, act) => void handleBotAction(bId, act)}
-              onDeleteBot={(bId) => void handleDeleteBot(bId)}
-              onOpenLab={() => navigate("lab/desk")}
-            />
-          </div>
-        </div>
-
-        <aside className="wt-trade-right">
-          {activeTile && (
-            <div className="wt-wpanel wt-composer-pane">
-              <div className="wt-tabs-underline" role="tablist">
-                {(
-                  [
-                    { id: "manual", label: "Manual" },
-                    { id: "semi_auto", label: "Semi-Auto" },
-                    { id: "bot", label: "Bot" },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={composerTab === tab.id}
-                    className={composerTab === tab.id ? "is-selected" : ""}
-                    onClick={() => setComposerTab(tab.id)}
-                  >
-                    {t(tab.label)}
-                  </button>
-                ))}
-              </div>
-
-              {composerTab === "bot" ? (
-                <BotAgentWidget
-                  venue={activeTile.venue}
-                  symbol={activeTile.symbol}
-                  interval={activeTile.interval}
-                  scripts={labScripts}
-                  bots={bots}
-                  accounts={accounts}
-                  agentProfiles={(agents.view?.profiles ?? []).map((p) => ({
-                    id: p.id,
-                    name: p.name,
-                  }))}
-                  busy={tradeBusy}
-                  compactComposer={true}
-                  onCreateBot={(req) => void handleCreateBot(req)}
-                />
-              ) : (
-                <OrderExecutionWidget
-                  venue={activeTile.venue}
-                  symbol={activeTile.symbol}
-                  interval={activeTile.interval}
-                  trade={trade}
-                  accounts={accounts}
-                  busy={tradeBusy}
-                  error={tradeError}
-                  notice={tradeNotice}
-                  initialMode={composerTab}
-                  jupiterQuote={jupiterQuote}
-                  onClearJupiterQuote={() => setJupiterQuote(null)}
-                  onSubmitTrade={(req) => void handleSubmitTrade(req)}
-                  onQuoteJupiterSwap={(req) => void handleQuoteJupiterSwap(req)}
-                  onExecuteJupiterSwap={(req) =>
-                    void handleExecuteJupiterSwap(req)
-                  }
-                />
-              )}
-            </div>
+            </>
           )}
-        </aside>
-      </div>
+
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={t("Data & Feeds")}
+            title={t("Data & Feeds")}
+            onClick={() => openSettingsModal("data")}
+          >
+            <Settings size={14} aria-hidden="true" />
+          </button>
+
+          {trade?.killSwitchActive ? (
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              disabled={tradeBusy}
+              onClick={() => void handleToggleKill(false)}
+            >
+              <Shield size={13} aria-hidden="true" />
+              <span>{t("Resume trading")}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="trade-mini-btn trade-danger-btn"
+              disabled={tradeBusy || core.mode !== "ready"}
+              onClick={() => void handleToggleKill(true)}
+            >
+              <Shield size={13} aria-hidden="true" />
+              <span>{t("Emergency stop")}</span>
+            </button>
+          )}
+        </div>
+      </header>
+
+      {trade?.killSwitchActive && (
+        <div className="trd-halt-banner" role="status">
+          <span>{t("Trading paused by emergency stop")}</span>
+          <button
+            type="button"
+            className="wt-btn-rose-sm"
+            disabled={tradeBusy}
+            onClick={() => void handleToggleKill(false)}
+          >
+            {t("Resume trading")}
+          </button>
+        </div>
+      )}
+
+      {subTab === "terminal" && (
+        <div className="trd-grid">
+          <aside className="trd-rail">
+            {activeTile && (
+              <div className="trd-rail-card">
+                <div className="trade-tile-menu-anchor" ref={marketPickerRef}>
+                  <button
+                    type="button"
+                    className="wt-market-trigger"
+                    aria-expanded={marketPickerOpen}
+                    onClick={() => {
+                      setSymbolDraft(activeTile.symbol);
+                      setMarketPickerOpen((o) => !o);
+                    }}
+                  >
+                    <span className="wt-dot-ok" aria-hidden="true" />
+                    <strong>{activeTile.symbol}</strong>
+                    <span className="wt-venue-tag">
+                      {venueDisplayName(activeTile.venue)}
+                    </span>
+                    <ChevronDown size={13} aria-hidden="true" />
+                  </button>
+                  {marketPickerOpen && (
+                    <form
+                      className="trade-tile-popover trd-market-popover"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const clean = symbolDraft.trim().toUpperCase();
+                        if (clean) {
+                          updateTile({ ...activeTile, symbol: clean });
+                        }
+                        setMarketPickerOpen(false);
+                      }}
+                    >
+                      <div
+                        className="trd-chip-row"
+                        role="group"
+                        aria-label={t("Venue")}
+                      >
+                        {venueChoices.map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            className={`trd-chip ${activeTile.venue === v ? "is-selected" : ""}`}
+                            onClick={() =>
+                              updateTile({ ...activeTile, venue: v })
+                            }
+                          >
+                            {venueDisplayName(v)}
+                          </button>
+                        ))}
+                      </div>
+                      <input
+                        aria-label={t("Symbol")}
+                        value={symbolDraft}
+                        onChange={(e) => setSymbolDraft(e.target.value)}
+                        autoFocus
+                      />
+                      <button type="submit" className="wt-btn-rose-sm">
+                        {t("Open")}
+                      </button>
+                    </form>
+                  )}
+                </div>
+
+                <div className="trd-account-kpis">
+                  <div className="trd-account-row">
+                    <span>{t("Equity")}</span>
+                    <strong className="mono">
+                      {desk ? formatCurrencyUSD(desk.account.equityUsd) : "—"}
+                    </strong>
+                  </div>
+                  <div className="trd-account-row">
+                    <span>{t("Open positions")}</span>
+                    <strong className="mono">{openDeskPositions.length}</strong>
+                  </div>
+                  <div className="trd-account-row">
+                    <span>{t("Orders")}</span>
+                    <strong className="mono">{activeOrdersCount}</strong>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="trd-rail-card trd-watchlist-wrap">
+              <WatchlistPanel
+                activeVenue={activeTile?.venue ?? "hyperliquid"}
+                activeSymbol={activeTile?.symbol ?? "BTC"}
+                enabledVenues={enabledExchanges ?? undefined}
+                onSelectItem={loadWatchlistItem}
+              />
+            </div>
+          </aside>
+
+          <div className="trd-center">
+            {isZeroState ? (
+              <div className="trd-zero-state" data-testid="trade-zero-feeds">
+                <CandlestickChart size={28} aria-hidden="true" />
+                <h2>{t("No market data feeds enabled")}</h2>
+                <button
+                  type="button"
+                  className="wt-btn-rose trd-zero-cta"
+                  onClick={() => openSettingsModal("data")}
+                >
+                  {t("Enable Data Feeds in Settings")}
+                </button>
+              </div>
+            ) : feedsChecking ? (
+              <div className="trd-zero-state">
+                <span className="subtle">{t("Loading")}</span>
+              </div>
+            ) : (
+              <div
+                className={`trade-grid layout-${config.layout}`}
+                data-testid="trade-chart-grid"
+              >
+                {visibleTiles.map((tile) => {
+                  const ovKey = symbolOverlayKey(tile.venue, tile.symbol);
+                  const tileDrawings =
+                    config.drawingsBySymbol?.[ovKey] ?? tile.drawings;
+                  const tileOrders =
+                    config.paperOrdersBySymbol?.[ovKey] ?? tile.paperOrders;
+                  return (
+                    <ChartTile
+                      key={tile.id}
+                      tile={tile}
+                      active={tile.id === activeTile?.id}
+                      enabledVenues={enabledExchanges ?? undefined}
+                      drawings={tileDrawings}
+                      paperOrders={tileOrders}
+                      streamClient={streamClient}
+                      crosshairBus={crosshairBusRef.current ?? undefined}
+                      syncCrosshair={config.syncCrosshair}
+                      labScripts={labScripts}
+                      deskPositions={openDeskPositions}
+                      tradePlans={trade?.plans ?? []}
+                      intelEvents={intelEvents}
+                      showEvents={showEvents}
+                      onSelect={() =>
+                        setConfig((prev) =>
+                          prev.activeTileId === tile.id
+                            ? prev
+                            : { ...prev, activeTileId: tile.id },
+                        )
+                      }
+                      onChangeTile={updateTile}
+                      onAddDrawing={(d) => addDrawing(tile, d)}
+                      onAddPaperOrder={(o) => addPaperOrder(tile, o)}
+                      onClearOverlays={() => clearOverlays(tile)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="trd-dock-card">
+              <PositionsWidget
+                venue={activeTile?.venue}
+                symbol={activeTile?.symbol}
+                interval={activeTile?.interval}
+                trade={trade}
+                desk={desk}
+                bots={bots}
+                orderflowTab={config.orderflowTab}
+                streamClient={streamClient}
+                crosshairBus={crosshairBusRef.current ?? undefined}
+                syncCrosshair={config.syncCrosshair}
+                tradeBusy={tradeBusy}
+                deskBusy={deskBusy}
+                onChangeOrderflowTab={(nextTab: OrderflowTab) =>
+                  setConfig((prev) => ({ ...prev, orderflowTab: nextTab }))
+                }
+                onEvaluateTrades={() => void handleEvaluateTrades()}
+                onCancelTrade={(plId) => void handleCancelTrade(plId)}
+                onApproveTicket={(tkId) => void handleApproveTicket(tkId)}
+                onRejectTicket={(tkId) => void handleRejectTicket(tkId)}
+                onClosePosition={(posId) => void handleClosePosition(posId)}
+                onBotAction={(bId, act) => void handleBotAction(bId, act)}
+                onDeleteBot={(bId) => void handleDeleteBot(bId)}
+                onOpenBotComposer={() => setComposerTab("bot")}
+                onOpenStrategies={() => navigate("trade/strategies")}
+              />
+            </div>
+          </div>
+
+          <aside className="trd-composer">
+            {activeTile && (
+              <div className="trd-composer-shell">
+                <div className="trd-composer-tabs">
+                  <div
+                    className="wt-tabs-underline trd-tabs-flush"
+                    role="tablist"
+                  >
+                    {(
+                      [
+                        { id: "manual", label: "Manual" },
+                        { id: "semi_auto", label: "Semi-Auto" },
+                        { id: "bot", label: "Bot" },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={composerTab === tab.id}
+                        className={composerTab === tab.id ? "is-selected" : ""}
+                        onClick={() => setComposerTab(tab.id)}
+                      >
+                        {t(tab.label)}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {composerTab === "bot" ? (
+                  <BotAgentWidget
+                    venue={activeTile.venue}
+                    symbol={activeTile.symbol}
+                    interval={activeTile.interval}
+                    scripts={labScripts}
+                    bots={bots}
+                    accounts={accounts}
+                    agentProfiles={(agents.view?.profiles ?? []).map((p) => ({
+                      id: p.id,
+                      name: p.name,
+                    }))}
+                    busy={tradeBusy}
+                    compactComposer={true}
+                    onCreateBot={(req) => void handleCreateBot(req)}
+                  />
+                ) : (
+                  <OrderExecutionWidget
+                    venue={activeTile.venue}
+                    symbol={activeTile.symbol}
+                    interval={activeTile.interval}
+                    trade={trade}
+                    accounts={accounts}
+                    busy={tradeBusy}
+                    error={tradeError}
+                    notice={tradeNotice}
+                    initialMode={composerTab}
+                    jupiterQuote={jupiterQuote}
+                    onClearJupiterQuote={() => setJupiterQuote(null)}
+                    onSubmitTrade={(req) => void handleSubmitTrade(req)}
+                    onQuoteJupiterSwap={(req) =>
+                      void handleQuoteJupiterSwap(req)
+                    }
+                    onExecuteJupiterSwap={(req) =>
+                      void handleExecuteJupiterSwap(req)
+                    }
+                  />
+                )}
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
+
+      {subTab === "strategies" && (
+        <TradeStrategiesTab
+          defaultVenue={activeTile?.venue ?? "hyperliquid"}
+          defaultSymbol={activeTile?.symbol ?? "BTC"}
+          defaultInterval={activeTile?.interval ?? "1h"}
+          onScriptsChanged={setLabScripts}
+          onPlotOnChart={handlePlotStrategyOnChart}
+          onOpenTasksTrigger={() => navigate("tasks")}
+        />
+      )}
+
+      {subTab === "desk" && (
+        <TradeDeskTab
+          defaultVenue={activeTile?.venue ?? "hyperliquid"}
+          defaultSymbol={activeTile?.symbol ?? "BTC"}
+          defaultInterval={activeTile?.interval ?? "1h"}
+          scripts={labScripts}
+          onDeskChanged={setDesk}
+        />
+      )}
+
+      {subTab === "journal" && (
+        <TradeJournalTab defaultSymbol={activeTile?.symbol ?? "BTC"} />
+      )}
+
       {stepUpMode !== "" && (
         <Dialog
           title={t(
@@ -1161,6 +1358,7 @@ export function TradeWorkspace() {
             setStepUpPassword("");
             setStepUpPasswordConfirm("");
             setStepUpSummary([]);
+            setStepUpTechDetails([]);
             setStepUpMode("");
           }}
         >
@@ -1171,15 +1369,26 @@ export function TradeWorkspace() {
                   <div key={row.label} className="wt-review-kv">
                     <span>{row.label}</span>
                     {row.mono ? (
-                      <code style={{ wordBreak: "break-all" }}>
-                        {row.value}
-                      </code>
+                      <code className="trd-break-all">{row.value}</code>
                     ) : (
                       <strong>{row.value}</strong>
                     )}
                   </div>
                 ))}
               </div>
+            )}
+            {stepUpTechDetails.length > 0 && (
+              <details className="trd-tech-details">
+                <summary>{t("Technical details")}</summary>
+                <div className="wt-review-box">
+                  {stepUpTechDetails.map((row) => (
+                    <div key={row.label} className="wt-review-kv">
+                      <span>{row.label}</span>
+                      <code className="trd-break-all">{row.value}</code>
+                    </div>
+                  ))}
+                </div>
+              </details>
             )}
             <label className="wt-field">
               <span>
@@ -1216,7 +1425,9 @@ export function TradeWorkspace() {
               </label>
             )}
             <button type="submit" className="wt-btn-rose" disabled={tradeBusy}>
-              {`${t(stepUpMode === "password_setup" ? "Save" : "Approve & Execute")} →`}
+              {t(
+                stepUpMode === "password_setup" ? "Save" : "Approve & Execute",
+              )}
             </button>
             {stepUpMode === "step_up" &&
               passkeyEnabled &&
@@ -1227,7 +1438,7 @@ export function TradeWorkspace() {
                   disabled={tradeBusy}
                   onClick={() => void onSubmitTradePasskeyStepUp()}
                 >
-                  {`${t("Confirm with Passkey")} →`}
+                  {t("Confirm with Passkey")}
                 </button>
               )}
           </form>

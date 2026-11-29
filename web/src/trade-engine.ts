@@ -28,7 +28,74 @@ export interface TradeOrderRequest {
   gridLevels?: number;
   slices?: number;
   intervalSeconds?: number;
+  leverage?: number;
+  timeInForce?: "Gtc" | "Ioc" | "Alo";
+  reduceOnly?: boolean;
+  marginMode?: "isolated" | "cross";
   agentNote?: string;
+}
+
+export function strategyDisplayName(strategy: string): string {
+  switch (strategy.trim().toLowerCase()) {
+    case "market":
+      return "Market";
+    case "limit":
+      return "Limit";
+    case "bracket":
+      return "Bracket";
+    case "trailing_atr":
+      return "Trailing ATR";
+    case "grid":
+      return "Grid";
+    case "dca":
+      return "DCA";
+    case "twap":
+      return "TWAP";
+    default:
+      return strategy;
+  }
+}
+
+export function tradeSourceDisplayName(source: string): string {
+  switch (source.trim().toLowerCase()) {
+    case "manual":
+      return "Manual";
+    case "semi_auto":
+      return "Semi-Auto";
+    case "bot":
+      return "Bot";
+    case "ai_agent":
+      return "AI";
+    case "desk":
+      return "Paper Desk";
+    case "trade":
+      return "Terminal";
+    default:
+      return source || "Manual";
+  }
+}
+
+export function orderStatusDisplayName(status: string): string {
+  switch (status.trim().toLowerCase()) {
+    case "active":
+      return "Active";
+    case "pending":
+      return "Pending";
+    case "queued":
+      return "Queued";
+    case "filled":
+      return "Filled";
+    case "triggered":
+      return "Triggered";
+    case "completed":
+      return "Completed";
+    case "cancelled":
+      return "Cancelled";
+    case "killed":
+      return "Stopped";
+    default:
+      return status;
+  }
 }
 
 export interface TradeOrderPlan {

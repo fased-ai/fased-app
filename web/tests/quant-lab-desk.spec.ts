@@ -46,14 +46,17 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     }
   });
 
-  // 1. Navigate #strategies alias -> resolves cleanly to #lab ("Quant Lab") with Paper/Shadow badge.
+  // 1. Navigate #strategies alias -> resolves cleanly to #trade/strategies ("Trade") with Strategies tab active.
   await page.goto(`${url}/#strategies`);
   await expect(
-    page.getByRole("heading", { name: "Quant Lab", exact: true, level: 1 }),
+    page.getByRole("heading", { name: "Trade", exact: true, level: 1 }),
   ).toBeVisible();
-  await expect(page.getByText("Paper / Shadow", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("lab-tab-scripts")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
 
-  // 2. Reject look-ahead shift(close, -1) on backtest, save custom FasedScript, run backtest + 4-Gate, then delete custom script.
+  // 2. Reject look-ahead shift(close, -1) on backtest, save custom FasedScript, run backtest + Validate strategy, then delete custom script.
   await page.getByLabel("Script ID", { exact: true }).fill("ui-ema-cross");
   await page.getByLabel("Name", { exact: true }).fill("UI EMA Cross");
   await page
@@ -79,7 +82,9 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     page.getByTestId("lab-backtest-metrics").locator(".lab-equity-line"),
   ).toBeVisible();
 
-  await page.getByRole("button", { name: "Run 4-Gate", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Validate strategy", exact: true })
+    .click();
   await expect(page.getByTestId("lab-four-gate")).toBeVisible();
   await expect(page.getByTestId("lab-four-gate")).toContainText(
     "Gate 1: Plateau",
@@ -95,7 +100,7 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     page.getByRole("button", { name: "UI EMA Cross", exact: true }),
   ).toHaveCount(0);
 
-  // 3. Switch to Trading Desk tab: verify 8-seat roster, Shadow cycle, Paper PM approval + Close, Kill switch CONFIRM gate.
+  // 3. Switch to Paper Desk tab: verify 8-seat roster, Shadow cycle, Paper approval + Close, Emergency stop CONFIRM gate.
   await page.getByTestId("lab-tab-desk").click();
   const roster = page.getByTestId("desk-seat-roster");
   await expect(roster).toContainText("Chief of Staff");
@@ -106,7 +111,7 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
   await page
     .getByRole("button", { name: "Run 8-Seat Cycle", exact: true })
     .click();
-  await expect(roster).toContainText("SHADOWED");
+  await expect(roster).toContainText("Simulated");
 
   // Switch limits & cycle mode to paper -> cycle -> Approve -> Close position.
   await page.getByLabel("Mode", { exact: true }).selectOption("paper");
@@ -132,24 +137,24 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     .click();
   await expect(positionsList).toContainText("No open positions");
 
-  // Kill switch requires CONFIRM to clear.
+  // Emergency stop requires CONFIRM to clear.
   const killBar = page.getByTestId("desk-kill-bar");
   await killBar
-    .getByRole("button", { name: "Kill switch", exact: true })
+    .getByRole("button", { name: "Emergency stop", exact: true })
     .click();
-  await expect(killBar).toContainText("Kill switch");
+  await expect(killBar).toContainText("Emergency stop");
   allowNextBadRequest++;
   await killBar
-    .getByRole("button", { name: "Clear kill switch", exact: true })
+    .getByRole("button", { name: "Resume trading", exact: true })
     .click();
-  await expect(page.getByRole("alert")).toContainText("CONFIRM");
+  await expect(page.getByRole("alert").first()).toContainText("CONFIRM");
   await killBar.getByLabel("Confirm", { exact: true }).fill("CONFIRM");
   await killBar
-    .getByRole("button", { name: "Clear kill switch", exact: true })
+    .getByRole("button", { name: "Resume trading", exact: true })
     .click();
   await expect(killBar).toContainText("Active");
 
-  // 4. Switch to Journal & Lessons tab: verify journal entries + custom lesson add/delete.
+  // 4. Switch to Journal tab: verify journal entries + custom lesson add/delete.
   await page.getByTestId("lab-tab-journal").click();
   await expect(page.getByTestId("desk-journal-list")).toContainText("BTC");
   await page
@@ -166,8 +171,12 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
     .click();
   await expect(lessonsList).not.toContainText("Stay flat during FOMC window");
 
-  // 5. Verify #desk deep-link opens Trading Desk tab directly, and add Trading Desk widget on #overview cleanly.
+  // 5. Verify #desk deep-link opens Paper Desk tab directly (#trade/desk).
   await page.goto(`${url}/#desk`);
+  await expect(page.getByTestId("lab-tab-desk")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(page.getByTestId("desk-seat-roster")).toBeVisible();
 
   // Plot on chart jumps straight to #trade with active script selected on tile-1.

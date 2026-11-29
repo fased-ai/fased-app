@@ -1,18 +1,23 @@
 import { useState } from "react";
+import { Plus, RefreshCw } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import {
   formatCurrencyUSD,
   formatPrice,
   type DeskSnapshot,
 } from "../../quantlab-desk";
-import type { LabScript } from "../../quantlab-desk";
-import type { Interval } from "../../market-data";
-import type {
-  TradeAccountOption,
-  TradeBot,
-  TradeSnapshot,
+import {
+  venueDisplayName,
+  type Interval,
+  type OrderflowTab,
+} from "../../market-data";
+import {
+  orderStatusDisplayName,
+  strategyDisplayName,
+  tradeSourceDisplayName,
+  type TradeBot,
+  type TradeSnapshot,
 } from "../../trade-engine";
-import type { OrderflowTab } from "../../market-data";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import { BotAgentWidget } from "./BotAgentWidget";
 import { OrderflowPane } from "./OrderflowPane";
@@ -26,9 +31,6 @@ export function PositionsWidget({
   trade,
   desk,
   bots = [],
-  scripts = [],
-  accounts = [],
-  agentProfiles = [],
   orderflowTab = "dom",
   streamClient,
   crosshairBus,
@@ -41,10 +43,10 @@ export function PositionsWidget({
   onApproveTicket,
   onRejectTicket,
   onClosePosition,
-  onCreateBot,
   onBotAction,
   onDeleteBot,
-  onOpenLab,
+  onOpenBotComposer,
+  onOpenStrategies,
 }: {
   venue?: string;
   symbol?: string;
@@ -52,9 +54,6 @@ export function PositionsWidget({
   trade: TradeSnapshot | null;
   desk: DeskSnapshot | null;
   bots?: TradeBot[];
-  scripts?: LabScript[];
-  accounts?: TradeAccountOption[];
-  agentProfiles?: { id: string; name: string }[];
   orderflowTab?: OrderflowTab;
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
@@ -67,20 +66,10 @@ export function PositionsWidget({
   onApproveTicket: (id: string) => void;
   onRejectTicket: (id: string) => void;
   onClosePosition: (id: string) => void;
-  onCreateBot?: (req: {
-    name: string;
-    kind: "fasedscript" | "ai_agent";
-    accountId: string;
-    venue: string;
-    symbol: string;
-    interval: string;
-    scriptId?: string;
-    agentId?: string;
-    maxNotionalUsd: number;
-  }) => void;
   onBotAction?: (id: string, action: "start" | "pause" | "stop") => void;
   onDeleteBot?: (id: string) => void;
-  onOpenLab: () => void;
+  onOpenBotComposer?: () => void;
+  onOpenStrategies?: () => void;
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<DockTab>("positions");
@@ -107,7 +96,7 @@ export function PositionsWidget({
       data-testid="trade-bottom-dock"
     >
       <div className="wt-dock-top">
-        <div className="wt-tabs-underline" role="tablist">
+        <div className="wt-tabs-underline trd-tabs-flush" role="tablist">
           {(
             [
               {
@@ -115,9 +104,9 @@ export function PositionsWidget({
                 label: "Positions",
                 count: openPositions.length + pendingTickets.length,
               },
-              { id: "plans", label: "Open Orders", count: activePlans.length },
+              { id: "plans", label: "Orders", count: activePlans.length },
               { id: "bots", label: "Bots", count: bots.length },
-              { id: "orderflow", label: "DOM & Tape" },
+              { id: "orderflow", label: "Book & Tape" },
               { id: "history", label: "History", count: historyPlans.length },
             ] as const
           ).map((item) => (
@@ -131,24 +120,43 @@ export function PositionsWidget({
             >
               <span>{t(item.label)}</span>
               {"count" in item && item.count > 0 && (
-                <span className="wt-tab-count mono">{item.count}</span>
+                <span className="f-tab-count mono">{item.count}</span>
               )}
             </button>
           ))}
         </div>
 
         <div className="trade-desk-actions">
+          {tab === "bots" && onOpenBotComposer && (
+            <button
+              type="button"
+              className="icon-button"
+              aria-label={t("Add bot")}
+              title={t("Add bot")}
+              onClick={onOpenBotComposer}
+            >
+              <Plus size={14} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
-            className="trade-mini-btn"
+            className="icon-button"
+            aria-label={t("Refresh orders")}
+            title={t("Refresh orders")}
             disabled={tradeBusy}
             onClick={onEvaluateTrades}
           >
-            {t("Evaluate plans")}
+            <RefreshCw size={14} aria-hidden="true" />
           </button>
-          <button type="button" className="trade-mini-btn" onClick={onOpenLab}>
-            {t("Open Lab")}
-          </button>
+          {onOpenStrategies && (
+            <button
+              type="button"
+              className="trade-mini-btn"
+              onClick={onOpenStrategies}
+            >
+              {t("Strategies")}
+            </button>
+          )}
         </div>
       </div>
 
@@ -157,8 +165,8 @@ export function PositionsWidget({
           {pendingTickets.map((tk) => (
             <div className="wt-hairline-row" key={tk.id}>
               <span>
-                <span className="trade-source-pill">DESK</span>{" "}
-                {`${tk.symbol} ${tk.side.toUpperCase()} @ ${formatPrice(tk.entryPrice)} · R:R ${tk.riskReward.toFixed(2)}`}
+                <span className="trade-source-pill">{t("Pending review")}</span>{" "}
+                {`${tk.symbol} ${t(tk.side === "buy" ? "Buy" : "Sell")} @ ${formatPrice(tk.entryPrice)} · ${t("Risk/Reward")} ${tk.riskReward.toFixed(2)}x`}
               </span>
               <div className="trade-desk-actions">
                 <button
@@ -183,7 +191,7 @@ export function PositionsWidget({
           {openPositions.map((pos) => (
             <div className="wt-hairline-row" key={pos.id}>
               <span className="mono">
-                {`${pos.symbol} ${pos.side.toUpperCase()} · ${pos.quantity} @ ${formatPrice(pos.entryPrice)}`}
+                {`${pos.symbol} ${t(pos.side === "buy" ? "Buy" : "Sell")} · ${pos.quantity} @ ${formatPrice(pos.entryPrice)}`}
               </span>
               <div className="trade-desk-actions">
                 <span
@@ -203,7 +211,7 @@ export function PositionsWidget({
             </div>
           ))}
           {openPositions.length === 0 && pendingTickets.length === 0 && (
-            <p className="subtle">{t("None")}</p>
+            <p className="subtle">{t("No open positions")}</p>
           )}
         </div>
       )}
@@ -214,9 +222,9 @@ export function PositionsWidget({
             <div className="wt-hairline-row" key={pl.id}>
               <span className="mono">
                 <span className="trade-source-pill">
-                  {(pl.source || pl.mode || "manual").toUpperCase()}
+                  {t(tradeSourceDisplayName(pl.source || pl.mode || "manual"))}
                 </span>{" "}
-                {`${pl.venue.toUpperCase()} ${pl.symbol} ${pl.strategy.toUpperCase()} ${pl.side.toUpperCase()} · ${pl.quantity}`}
+                {`${venueDisplayName(pl.venue)} ${pl.symbol} · ${t(strategyDisplayName(pl.strategy))} ${t(pl.side === "buy" ? "Buy" : "Sell")} · ${pl.quantity}`}
               </span>
               <button
                 type="button"
@@ -224,11 +232,13 @@ export function PositionsWidget({
                 disabled={tradeBusy}
                 onClick={() => onCancelTrade(pl.id)}
               >
-                {t("Cancel plan")}
+                {t("Cancel")}
               </button>
             </div>
           ))}
-          {activePlans.length === 0 && <p className="subtle">{t("None")}</p>}
+          {activePlans.length === 0 && (
+            <p className="subtle">{t("No active orders")}</p>
+          )}
         </div>
       )}
 
@@ -237,14 +247,13 @@ export function PositionsWidget({
           venue={venue}
           symbol={symbol}
           interval={interval}
-          scripts={scripts}
+          scripts={[]}
           bots={bots}
-          accounts={accounts}
-          agentProfiles={agentProfiles}
           busy={tradeBusy}
-          onCreateBot={onCreateBot}
+          compactComposer={false}
           onBotAction={onBotAction}
           onDeleteBot={onDeleteBot}
+          onOpenBotComposer={onOpenBotComposer}
         />
       )}
 
@@ -266,12 +275,12 @@ export function PositionsWidget({
           {historyPlans.slice(0, 20).map((pl) => (
             <div className="wt-hairline-row" key={pl.id}>
               <span className="mono">
-                {`${pl.venue.toUpperCase()} ${pl.symbol} ${pl.strategy.toUpperCase()} ${pl.side.toUpperCase()} · ${pl.quantity}`}
+                {`${venueDisplayName(pl.venue)} ${pl.symbol} · ${t(strategyDisplayName(pl.strategy))} ${t(pl.side === "buy" ? "Buy" : "Sell")} · ${pl.quantity}`}
               </span>
               <span
                 className={`mono ${pl.status === "filled" ? "wt-pos" : "subtle"}`}
               >
-                {pl.status.toUpperCase()}
+                {t(orderStatusDisplayName(pl.status))}
               </span>
             </div>
           ))}

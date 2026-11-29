@@ -116,7 +116,7 @@ function resolveThemePalette(): ChartPalette {
     chartCross: read("--wt-chart-cross", "rgba(134, 143, 162, 0.45)"),
     cyan: read("--wt-ok-fill", read("--wt-cyan", "#2FB88C")),
     coral: read("--wt-danger-fill", read("--wt-coral", "#E0566F")),
-    violet: read("--wt-violet", "#9B8AE0"),
+    violet: read("--wt-warn-fill", read("--wt-coral", "#E5476A")),
   };
 }
 

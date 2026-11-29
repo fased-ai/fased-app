@@ -113,8 +113,14 @@ describe("UI translation catalog hygiene", () => {
       "pages/TaskWorkflowView.tsx",
       "pages/TradeWorkspace.tsx",
       "pages/NewsWorkspace.tsx",
+      "components/trade/BotAgentWidget.tsx",
       "components/trade/ChartTile.tsx",
+      "components/trade/OrderExecutionWidget.tsx",
       "components/trade/OrderflowPane.tsx",
+      "components/trade/PositionsWidget.tsx",
+      "components/trade/TradeDeskTab.tsx",
+      "components/trade/TradeJournalTab.tsx",
+      "components/trade/TradeStrategiesTab.tsx",
       "components/trade/WatchlistPanel.tsx",
     ];
     const missing: string[] = [];

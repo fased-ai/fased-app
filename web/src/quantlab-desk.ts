@@ -500,10 +500,97 @@ export function deskStatusLabel(
     DeskControlState,
     "killSwitchActive" | "externalKillActive" | "paused"
   > | null,
-): "Kill switch" | "Paused" | "Active" {
-  if (ctrl?.killSwitchActive || ctrl?.externalKillActive) return "Kill switch";
+): "Emergency stop" | "Paused" | "Active" {
+  if (ctrl?.killSwitchActive || ctrl?.externalKillActive)
+    return "Emergency stop";
   if (ctrl?.paused) return "Paused";
   return "Active";
+}
+
+export function formatDecayStatus(status?: string): string {
+  switch ((status || "").trim().toUpperCase()) {
+    case "":
+    case "WARMING_UP":
+      return "Warming up";
+    case "HEALTHY":
+    case "NOMINAL":
+      return "Healthy";
+    case "WARNING":
+    case "WATCH":
+      return "Watch";
+    case "DECAYING":
+    case "DEGRADED":
+      return "Decaying";
+    default:
+      return status || "Warming up";
+  }
+}
+
+export function formatDeskOutcome(outcome?: string): string {
+  switch ((outcome || "").trim().toUpperCase()) {
+    case "SHADOWED":
+      return "Simulated";
+    case "PENDING_PM":
+      return "Pending review";
+    case "APPROVED":
+      return "Approved";
+    case "REJECTED_PM":
+      return "Rejected";
+    case "KILLED_BY_SKEPTIC":
+      return "Blocked by risk";
+    case "RISK_REJECTED":
+      return "Risk rejected";
+    case "BENCHED":
+      return "Benched";
+    case "CLOSED_WIN":
+      return "Closed (Win)";
+    case "CLOSED_LOSS":
+      return "Closed (Loss)";
+    case "CLOSED_FLAT":
+      return "Closed (Flat)";
+    default:
+      return outcome || "Recorded";
+  }
+}
+
+export function formatScriptCategory(category?: string): string {
+  switch ((category || "").trim().toLowerCase()) {
+    case "trend":
+      return "Trend";
+    case "mean_reversion":
+      return "Mean reversion";
+    case "breakout":
+      return "Breakout";
+    case "volatility":
+      return "Volatility";
+    case "indicator":
+      return "Indicator";
+    default:
+      return category
+        ? category.charAt(0).toUpperCase() + category.slice(1)
+        : "Strategy";
+  }
+}
+
+export function formatLessonCategory(category?: string): string {
+  switch ((category || "").trim().toLowerCase()) {
+    case "risk":
+      return "Risk";
+    case "entry":
+      return "Entry";
+    case "exit":
+      return "Exit";
+    case "skeptic":
+      return "Risk review";
+    case "quant":
+      return "Strategy";
+    case "macro":
+      return "Macro";
+    default:
+      return category
+        ? category.charAt(0).toUpperCase() + category.slice(1)
+        : "Risk";
+  }
 }
 
 export function normalizeHistogramHeights(
