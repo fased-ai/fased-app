@@ -669,6 +669,18 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		}
 		writeJSON(w, 200, libs)
 
+	case rel == "edges":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		edges, err := eng.Store().ListEdges(ctx, "")
+		if err != nil {
+			writeError(w, 500, "failed to list task edges")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"edges": edges})
+
 	case rel == "from-template":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

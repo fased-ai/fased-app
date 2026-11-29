@@ -344,6 +344,15 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	if in.Status == "" {
 		in.Status = cur.Status
 	}
+	if in.ParentTaskID == "" {
+		in.ParentTaskID = cur.ParentTaskID
+	}
+	if in.SwarmGroupID == "" {
+		in.SwarmGroupID = cur.SwarmGroupID
+	}
+	if in.TemplateID == "" {
+		in.TemplateID = cur.TemplateID
+	}
 	in.RunCount = cur.RunCount
 	in.ErrorCount = cur.ErrorCount
 	in.LastRunAt = cur.LastRunAt
@@ -354,6 +363,9 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	}
 	if err := NormalizeAndValidate(&in); err != nil {
 		return Task{}, err
+	}
+	if in.Status == StatusActive && in.NextRunAt == 0 {
+		in.NextRunAt = computeNextRunAt(in, in.UpdatedAt, true)
 	}
 	if in.ParentTaskID != "" {
 		parent, pErr := s.getTaskLocked(ctx, in.ParentTaskID)

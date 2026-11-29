@@ -38,7 +38,7 @@ import {
   getDeskState,
   type DeskSnapshot,
 } from "../quantlab-desk";
-import { listUniversalTasks, type UniversalTask } from "../tasks-v2";
+import { listUniversalTasks, type UniversalTask } from "../tasks";
 import {
   automationStateLabel,
   getAutomationState,

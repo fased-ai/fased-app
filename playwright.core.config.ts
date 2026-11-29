@@ -13,7 +13,7 @@ export default defineConfig({
     "core-news-playbooks.spec.ts",
     "core-updates-custody.spec.ts",
     "core-shell-dashboard-i18n.spec.ts",
-    "tasks-v2.spec.ts",
+    "tasks-workspace.spec.ts",
     "mine-workspace.spec.ts",
     "wallets-workspace.spec.ts",
     "core-integrations.spec.ts",

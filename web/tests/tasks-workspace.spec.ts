@@ -1,0 +1,215 @@
+import { expect, test } from "@playwright/test";
+import { auditPageAccessibility } from "./helpers/a11y-audit.ts";
+import {
+  installCoreFixture,
+  ownedFixtureOrigins,
+  start,
+  stop,
+  url,
+} from "./helpers/core-fixture.ts";
+
+installCoreFixture();
+
+test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, workflows, trigger handoff & Dark/Light a11y", async ({
+  page,
+  isMobile,
+}) => {
+  test.setTimeout(120000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const external: string[] = [];
+  page.on("request", (r) => {
+    const parsed = new URL(r.url());
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      !ownedFixtureOrigins.has(parsed.origin)
+    ) {
+      external.push(r.url());
+    }
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+
+  // 1. Navigate to #tasks and verify viewport shell without horizontal overflow.
+  await page.goto(`${url}/#tasks`);
+  await expect(
+    page.getByRole("heading", { name: "Tasks", exact: true, level: 1 }),
+  ).toBeVisible();
+  expect(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+    "initial #tasks fits viewport without horizontal scroll",
+  ).toBe(true);
+
+  // 2. Open Templates dialog, inspect Roles & Skills, use a template.
+  await page
+    .getByRole("button", { name: "Templates", exact: true })
+    .first()
+    .click();
+  const templatesDlg = page.getByRole("dialog", {
+    name: "Task Templates",
+    exact: true,
+  });
+  await expect(templatesDlg).toBeVisible();
+  await templatesDlg.getByRole("tab", { name: /Roles/ }).click();
+  await expect(templatesDlg).toContainText("Quant Miner");
+  await templatesDlg.getByRole("tab", { name: /Skills/ }).click();
+  await expect(templatesDlg).toContainText("BTC 10m Regime Classifier");
+  await templatesDlg.getByRole("tab", { name: /Templates/ }).click();
+  await templatesDlg
+    .getByRole("button", {
+      name: "Use template: Breaking News & Sentiment Sentinel",
+      exact: true,
+    })
+    .click();
+  await expect(templatesDlg).toHaveCount(0);
+
+  const tasksList = page.getByRole("list", { name: "Tasks", exact: true });
+  await expect(tasksList).toContainText("Breaking News & Sentiment Sentinel");
+
+  // 3. Create a custom Mining task via modal, run immediately, inspect runs & edit via PATCH.
+  await page.getByRole("button", { name: "New Task", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "New Task", exact: true });
+  await expect(modal).toBeVisible();
+  await modal.getByLabel("Task name", { exact: true }).fill("Miner Alpha Loop");
+  await modal
+    .getByLabel("Objective", { exact: true })
+    .fill("Track BTC 10m trend and pause on whipsaw");
+  await modal.getByRole("button", { name: "Save Draft", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+
+  await expect(tasksList).toContainText("Miner Alpha Loop");
+  const detail = page.getByRole("region", {
+    name: "Task details",
+    exact: true,
+  });
+  await expect(detail).toContainText("Miner Alpha Loop");
+  await detail.getByRole("button", { name: "Run now", exact: true }).click();
+  await detail.getByRole("tab", { name: /Runs/ }).click();
+  await expect(detail.getByRole("tab", { name: /Runs/ })).toContainText("1");
+
+  // Edit task name via PATCH.
+  await detail.getByRole("button", { name: "Edit task", exact: true }).click();
+  const editModal = page.getByRole("dialog", {
+    name: "Edit Task",
+    exact: true,
+  });
+  await expect(editModal).toBeVisible();
+  await editModal
+    .getByLabel("Task name", { exact: true })
+    .fill("Miner Alpha Loop v2");
+  await editModal
+    .getByRole("button", { name: "Save changes", exact: true })
+    .click();
+  await expect(editModal).toHaveCount(0);
+  await expect(detail).toContainText("Miner Alpha Loop v2");
+
+  // 4. Switch to Workflows tab and create a 2-step workflow.
+  await page.getByRole("tab", { name: "Workflows", exact: true }).click();
+  await page
+    .getByRole("button", { name: "New Workflow", exact: true })
+    .first()
+    .click();
+  const wfModal = page.getByRole("dialog", {
+    name: "New Workflow",
+    exact: true,
+  });
+  await expect(wfModal).toBeVisible();
+  await wfModal
+    .getByLabel("Task name", { exact: true })
+    .fill("Macro Catalyst Root");
+  await wfModal
+    .getByRole("button", { name: "Create Workflow", exact: true })
+    .click();
+  await expect(wfModal).toHaveCount(0);
+
+  const graph = page.getByLabel("Workflow graph", { exact: true });
+  await expect(graph).toBeVisible();
+  await expect(graph).toContainText("Macro Catalyst Root");
+  await expect(graph).toContainText("Risk Breaker");
+  await expect(graph).toContainText("When signal fires");
+
+  // 5. Switch back to Tasks tab, filter by Mining, and inline-confirm Delete.
+  await page.getByRole("tab", { name: /Tasks/ }).first().click();
+  const filters = page.getByRole("group", {
+    name: "Category filters",
+    exact: true,
+  });
+  await filters.getByRole("button", { name: "Mining", exact: true }).click();
+  await expect(tasksList).toContainText("Miner Alpha Loop v2");
+  await tasksList
+    .getByRole("listitem")
+    .filter({ hasText: "Miner Alpha Loop v2" })
+    .click();
+  await detail
+    .getByRole("button", { name: "Delete task", exact: true })
+    .click();
+  await detail
+    .getByRole("button", { name: "Confirm delete", exact: true })
+    .click();
+  await expect(tasksList).not.toContainText("Miner Alpha Loop v2");
+  await filters.getByRole("button", { name: "All", exact: true }).click();
+
+  // 6. Verify TRIGGER_DRAFT_KEY handoff from News opens #tasks Triggers modal pre-filled.
+  await page.evaluate(() => {
+    sessionStorage.setItem(
+      "fased.trigger.draft.v1",
+      JSON.stringify({
+        kind: "news",
+        name: "Hormuz Oil Alert",
+        category: "energy",
+        region: "mena",
+        ticker: "BTC",
+        minUrgency: 0.75,
+      }),
+    );
+  });
+  await page.goto(`${url}/#overview`);
+  await page.goto(`${url}/#tasks`);
+  const triggerDlg = page.getByRole("dialog", {
+    name: "New Trigger",
+    exact: true,
+  });
+  await expect(triggerDlg).toBeVisible();
+  await expect(
+    triggerDlg.getByLabel("Trigger name", { exact: true }),
+  ).toHaveValue("Hormuz Oil Alert");
+  await expect(
+    triggerDlg.getByLabel("Min priority (%)", { exact: true }),
+  ).toHaveValue("75");
+  await page.keyboard.press("Escape");
+  await expect(triggerDlg).toHaveCount(0);
+
+  // 7. Dark + Light WCAG AA contrast & overflow check.
+  for (const theme of ["dark", "light"] as const) {
+    await page.evaluate((chosenTheme) => {
+      localStorage.setItem(
+        "fased.ui-preferences.v1",
+        JSON.stringify({ theme: chosenTheme, language: "en", rail: true }),
+      );
+    }, theme);
+    await page.reload();
+    await page.goto(`${url}/#tasks`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const report = await auditPageAccessibility(page, { checkContrast: true });
+    expect(
+      report.violations,
+      `[${theme}] #tasks a11y violations:\n${JSON.stringify(report.violations, null, 2)}`,
+    ).toEqual([]);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      `[${theme}] ${isMobile ? "mobile" : "desktop"} #tasks overflow check`,
+    ).toBe(true);
+  }
+
+  expect(external, "zero external network requests").toEqual([]);
+  expect(errors, "zero console/page errors").toEqual([]);
+});

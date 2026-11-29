@@ -35,12 +35,9 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     if (m.type() === "error") errors.push(m.text());
   });
 
-  // 1. Navigate to #agents/tasks -> Event triggers tab, create News & Price triggers, evaluate, toggle pause/kill.
-  await page.goto(`${url}/#agents/tasks`);
-  await page
-    .locator(".task-views")
-    .getByRole("button", { name: "Event triggers", exact: true })
-    .click();
+  // 1. Navigate to #tasks -> Triggers tab, create News & Price triggers via modal, evaluate, check Alerts, toggle pause/kill.
+  await page.goto(`${url}/#tasks`);
+  await page.getByRole("tab", { name: "Triggers", exact: true }).click();
 
   const panel = page.getByTestId("event-triggers-panel");
   await expect(panel).toBeVisible();
@@ -49,62 +46,69 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
   );
 
   // Create a News trigger (matches energy fixture event).
-  await panel
+  await page.getByRole("button", { name: "New Trigger", exact: true }).click();
+  let dlg = page.getByRole("dialog", { name: "New Trigger", exact: true });
+  await expect(dlg).toBeVisible();
+  await dlg
     .getByLabel("Trigger name", { exact: true })
     .fill("Energy Shock Monitor");
-  await panel.getByLabel("Trigger kind", { exact: true }).selectOption("news");
-  await panel.getByLabel("Category", { exact: true }).selectOption("energy");
-  await panel.getByLabel("Min urgency", { exact: true }).fill("0.5");
-  await panel
-    .getByRole("button", { name: "Save trigger", exact: true })
-    .click();
+  await dlg.getByLabel("Trigger kind", { exact: true }).selectOption("news");
+  await dlg.getByLabel("Category", { exact: true }).selectOption("energy");
+  await dlg.getByLabel("Min priority (%)", { exact: true }).fill("50");
+  await dlg.getByRole("button", { name: "Save trigger", exact: true }).click();
+  await expect(dlg).toHaveCount(0);
   await expect(panel.getByTestId("triggers-list")).toContainText(
     "Energy Shock Monitor",
   );
 
   // Create a Price trigger (Hyperliquid BTC above 10).
-  await panel
-    .getByLabel("Trigger name", { exact: true })
-    .fill("BTC Floor Guard");
-  await panel.getByLabel("Trigger kind", { exact: true }).selectOption("price");
-  await panel.getByLabel("Threshold", { exact: true }).fill("10");
-  await panel
-    .getByRole("button", { name: "Save trigger", exact: true })
-    .click();
+  await page.getByRole("button", { name: "New Trigger", exact: true }).click();
+  dlg = page.getByRole("dialog", { name: "New Trigger", exact: true });
+  await expect(dlg).toBeVisible();
+  await dlg.getByLabel("Trigger name", { exact: true }).fill("BTC Floor Guard");
+  await dlg.getByLabel("Trigger kind", { exact: true }).selectOption("price");
+  await dlg.getByLabel("Threshold", { exact: true }).fill("10");
+  await dlg.getByRole("button", { name: "Save trigger", exact: true }).click();
+  await expect(dlg).toHaveCount(0);
   await expect(panel.getByTestId("triggers-list")).toContainText(
     "BTC Floor Guard",
   );
 
-  // Evaluate now and verify alerts + unread counter.
+  // Evaluate now and verify unread counter + Alerts tab.
   await panel
     .getByRole("button", { name: "Evaluate now", exact: true })
     .click();
-  await expect(panel.getByTestId("notifications-list")).toContainText(
-    "Energy Shock Monitor",
-  );
   await expect(panel.getByTestId("automation-unread-badge")).not.toContainText(
     "0 unread",
   );
 
-  await panel
+  await page.getByRole("tab", { name: /Alerts/ }).click();
+  const alertsPanel = page.getByTestId("event-triggers-panel");
+  await expect(alertsPanel.getByTestId("notifications-list")).toContainText(
+    "Energy Shock Monitor",
+  );
+  await alertsPanel
     .getByRole("button", { name: "Mark all read", exact: true })
     .click();
-  await expect(panel.getByTestId("automation-unread-badge")).toContainText(
-    "0 unread",
-  );
+  await expect(
+    alertsPanel.getByTestId("automation-unread-badge"),
+  ).toContainText("0 unread");
 
-  // Create a FasedScript trigger with safe dry-run Test (must not increment notifications or fire outbound).
-  await panel
+  // Return to Triggers tab and create a FasedScript trigger with safe dry-run Test.
+  await page.getByRole("tab", { name: "Triggers", exact: true }).click();
+  await page.getByRole("button", { name: "New Trigger", exact: true }).click();
+  dlg = page.getByRole("dialog", { name: "New Trigger", exact: true });
+  await dlg
     .getByLabel("Trigger name", { exact: true })
     .fill("EMA Script Desk Watch");
-  await panel
+  await dlg
     .getByLabel("Trigger kind", { exact: true })
     .selectOption("fasedscript");
-  await panel.getByLabel("Action", { exact: true }).selectOption("desk_cycle");
-  await panel.getByLabel("Interval", { exact: true }).selectOption("1h");
-  await panel
-    .getByRole("button", { name: "Save trigger", exact: true })
-    .click();
+  await dlg.getByLabel("Action", { exact: true }).selectOption("desk_cycle");
+  await dlg.getByLabel("Interval", { exact: true }).selectOption("1h");
+  await dlg.getByRole("button", { name: "Save trigger", exact: true }).click();
+  await expect(dlg).toHaveCount(0);
+
   const scriptRow = panel.getByTestId("trigger-row-ema-script-desk-watch");
   await expect(scriptRow).toBeVisible();
   await scriptRow.getByRole("button", { name: "Test", exact: true }).click();
@@ -224,7 +228,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     .click();
   await expect(alertsWidget).toContainText("Active");
 
-  // 4. Dark + Light WCAG AA audit & zero overflow across Event triggers & Notifications tabs.
+  // 4. Dark + Light WCAG AA audit & zero overflow across #tasks Triggers & Notifications tabs.
   for (const theme of ["dark", "light"] as const) {
     await page.evaluate((chosenTheme) => {
       localStorage.setItem(
@@ -235,11 +239,8 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
-    await page.goto(`${url}/#agents/tasks`);
-    await page
-      .locator(".task-views")
-      .getByRole("button", { name: "Event triggers", exact: true })
-      .click();
+    await page.goto(`${url}/#tasks`);
+    await page.getByRole("tab", { name: "Triggers", exact: true }).click();
     await expect(page.getByTestId("event-triggers-panel")).toBeVisible();
 
     const pageReport = await auditPageAccessibility(page, {
@@ -247,7 +248,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     });
     expect(
       pageReport.violations,
-      `[${theme}] Event triggers a11y violations:\n${JSON.stringify(pageReport.violations, null, 2)}`,
+      `[${theme}] Triggers a11y violations:\n${JSON.stringify(pageReport.violations, null, 2)}`,
     ).toEqual([]);
     const pageOverflow = await page.evaluate(
       () =>
@@ -256,7 +257,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     );
     expect(
       pageOverflow,
-      `[${theme}] Event triggers overflow on mobile=${isMobile}`,
+      `[${theme}] Triggers overflow on mobile=${isMobile}`,
     ).toBeLessThanOrEqual(1);
 
     dialog = await openNotificationsTab();

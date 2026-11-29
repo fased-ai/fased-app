@@ -1,22 +1,28 @@
-import { ChevronRight } from "../icons";
+import { ChevronRight, Plus } from "../icons";
 import {
   formatTaskSchedule,
   statusPillTone,
+  taskDomainLabel,
+  taskEdgeConditionLabel,
+  taskExecModeLabel,
+  taskStatusLabel,
   type TaskEdge,
   type UniversalTask,
-} from "../tasks-v2";
+} from "../tasks";
 import { useUI } from "../ui-preferences";
 
-export function TaskDAGView({
+export function TaskWorkflowView({
   tasks,
   edges,
   selectedId,
   onSelect,
+  onNewWorkflow,
 }: {
   tasks: UniversalTask[];
   edges: TaskEdge[];
   selectedId: string;
   onSelect: (id: string) => void;
+  onNewWorkflow: () => void;
 }) {
   const { t } = useUI();
   const taskMap = new Map(tasks.map((item) => [item.id, item]));
@@ -60,21 +66,41 @@ export function TaskDAGView({
 
   if (tasks.length === 0) {
     return (
-      <div className="wt-tasks-empty">
-        {t("No task graphs yet. Create a Swarm DAG or instantiate a template.")}
+      <div className="tsk-empty-panel">
+        <p>
+          {t("No workflows yet. Connect tasks to run multi-step automations.")}
+        </p>
+        <button
+          type="button"
+          className="wt-btn-rose-sm"
+          onClick={onNewWorkflow}
+        >
+          <Plus size={14} aria-hidden="true" />
+          <span>{t("New Workflow")}</span>
+        </button>
       </div>
     );
   }
 
   return (
-    <div className="wt-dag-canvas" aria-label={t("Task DAG Topology")}>
-      <div className="wt-dag-columns">
+    <div className="tsk-wf-shell" aria-label={t("Workflow graph")}>
+      <div className="tsk-wf-bar">
+        <span className="tsk-wf-summary">
+          {tasks.length} {t("Tasks")} · {edges.length} {t("Links")}
+        </span>
+        <button type="button" className="wt-btn-soft" onClick={onNewWorkflow}>
+          <Plus size={13} aria-hidden="true" />
+          <span>{t("New Workflow")}</span>
+        </button>
+      </div>
+
+      <div className="tsk-wf-columns">
         {layers.map((layer, depth) => (
-          <div key={depth} className="wt-dag-column">
-            <div className="wt-dag-stage-label">
-              {depth === 0 ? t("Roots") : `${t("Stage")} ${depth}`}
+          <div key={depth} className="tsk-wf-col">
+            <div className="tsk-wf-stage">
+              {depth === 0 ? t("Start") : `${t("Step")} ${depth + 1}`}
             </div>
-            <div className="wt-dag-nodes">
+            <div className="tsk-wf-nodes">
               {layer.map((node) => {
                 const parentEdges = edges.filter(
                   (e) => e.childTaskId === node.id,
@@ -84,30 +110,36 @@ export function TaskDAGView({
                   <button
                     key={node.id}
                     type="button"
-                    className={`wt-dag-node ${selected ? "is-selected" : ""}`}
+                    className={`tsk-wf-node ${selected ? "is-selected" : ""}`}
                     onClick={() => onSelect(node.id)}
                   >
-                    <div className="wt-dag-node-top">
-                      <strong className="wt-dag-node-title">{node.name}</strong>
+                    <div className="tsk-wf-node-head">
+                      <span
+                        className={`tsk-dot ${statusPillTone(node.status)}`}
+                        aria-hidden="true"
+                      />
+                      <strong className="tsk-wf-node-title">{node.name}</strong>
                       <span className={`f-pill ${statusPillTone(node.status)}`}>
-                        {node.status}
+                        {t(taskStatusLabel(node.status))}
                       </span>
                     </div>
-                    <div className="wt-dag-node-meta f-mono">
-                      <span>{node.goalDomain}</span>
-                      <span>{node.execMode}</span>
-                      <span>{formatTaskSchedule(node)}</span>
+                    <div className="tsk-wf-node-meta">
+                      <span>{t(taskDomainLabel(node.goalDomain))}</span>
+                      <span>{t(taskExecModeLabel(node.execMode))}</span>
+                      <span className="f-mono">{formatTaskSchedule(node)}</span>
                     </div>
                     {parentEdges.length > 0 && (
-                      <div className="wt-dag-edge-tags">
+                      <div className="tsk-wf-edges">
                         {parentEdges.map((edge) => (
-                          <span key={edge.id} className="wt-dag-edge-tag">
+                          <span key={edge.id} className="tsk-wf-edge-chip">
                             <ChevronRight size={11} aria-hidden="true" />
                             <span>
                               {taskMap.get(edge.parentTaskId)?.name ??
                                 edge.parentTaskId}
                             </span>
-                            <code>{edge.condition}</code>
+                            <span className="f-pill">
+                              {t(taskEdgeConditionLabel(edge.condition))}
+                            </span>
                           </span>
                         ))}
                       </div>
