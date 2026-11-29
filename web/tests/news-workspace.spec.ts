@@ -10,7 +10,7 @@ import {
 
 installCoreFixture();
 
-test("News 3-pane terminal, prediction arbitrage, chart event pins, Overview widgets, and Dark/Light AA contrast", async ({
+test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert handoff to #tasks, chart pins & Dark/Light AA contrast", async ({
   page,
   isMobile,
 }) => {
@@ -35,17 +35,26 @@ test("News 3-pane terminal, prediction arbitrage, chart event pins, Overview wid
     if (m.type() === "error") errors.push(m.text());
   });
 
-  // 1. Navigate #news, verify Sentiment Pulse, MENA region filter, and event inspector.
-  await page.goto(`${url}/#news`);
+  // 1. Navigate to #intel legacy alias and verify canonical News 3-pane terminal renders.
+  await page.goto(`${url}/#intel`);
   await expect(
     page.getByRole("heading", { name: "News", exact: true, level: 1 }),
   ).toBeVisible();
   await expect(page.getByTestId("news-sentiment-pulse")).toBeVisible();
 
-  const regionGroup = page.getByRole("group", {
-    name: "Regions",
-    exact: true,
-  });
+  // Auto-selected reader is populated immediately without requiring a click.
+  await expect(page.getByTestId("intel-inspector")).not.toContainText(
+    "Select a headline to inspect details.",
+  );
+
+  // Verify Sidecar is gone and Policy + Conflict + Global exist.
+  const catGroup = page.getByRole("group", { name: "Category", exact: true });
+  await expect(catGroup).not.toContainText("Sidecar");
+  await expect(catGroup).toContainText("Policy");
+  await expect(catGroup).toContainText("Conflict");
+
+  const regionGroup = page.getByRole("group", { name: "Regions", exact: true });
+  await expect(regionGroup).toContainText("Global");
   await regionGroup.getByRole("button", { name: /^MENA/ }).click();
   await page
     .getByTestId("intel-events-list")
@@ -53,23 +62,58 @@ test("News 3-pane terminal, prediction arbitrage, chart event pins, Overview wid
     .first()
     .click();
   await expect(page.getByTestId("intel-inspector")).toContainText("Hormuz");
+
+  // Toggle Window (24h/72h) & Sort (Priority/Latest).
+  const sortGroup = page.getByRole("group", {
+    name: "Sort order",
+    exact: true,
+  });
+  await sortGroup
+    .getByRole("button", { name: "Priority", exact: true })
+    .click();
+  await sortGroup.getByRole("button", { name: "Latest", exact: true }).click();
   await regionGroup.getByRole("button", { name: /^All/ }).click();
 
-  // 2. Verify right-rail Prediction Markets arbitrage spread renders.
+  // 2. Verify right-rail Prediction Markets spread & venue filter.
   const predList = page.getByTestId("intel-predictions-list");
   await expect(predList).toContainText("Polymarket 62%");
   await expect(predList).toContainText("Kalshi 48%");
+  const venueGroup = page.getByRole("group", {
+    name: "Prediction venue",
+    exact: true,
+  });
+  await venueGroup
+    .getByRole("button", { name: "Polymarket", exact: true })
+    .click();
+  await venueGroup.getByRole("button", { name: "All", exact: true }).click();
 
   // 3. Switch News Wire -> Macro & Filings tab and open Data & Feeds settings modal.
   await page.getByRole("tab", { name: /Macro & Filings/ }).click();
   await page.getByRole("tab", { name: /News Wire/ }).click();
   await expect(page.getByTestId("intel-events-list")).toBeVisible();
   await page.getByRole("button", { name: "Data & Feeds", exact: true }).click();
-  const settingsDialog = page.getByRole("dialog", { name: "Settings" });
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
   await expect(settingsDialog).toBeVisible();
   await page.keyboard.press("Escape");
+  await expect(settingsDialog).toHaveCount(0);
 
-  // 4. Verify Chart Event Pins in #trade and toggle Events button.
+  // 4. Verify live "Create Alert" handoff from News reader into #tasks New Trigger modal.
+  await page
+    .getByTestId("intel-inspector")
+    .getByRole("button", { name: "Create Alert", exact: true })
+    .click();
+  const triggerDlg = page.getByRole("dialog", {
+    name: "New Trigger",
+    exact: true,
+  });
+  await expect(triggerDlg).toBeVisible();
+  await expect(
+    triggerDlg.getByLabel("Trigger name", { exact: true }),
+  ).not.toHaveValue("");
+  await page.keyboard.press("Escape");
+  await expect(triggerDlg).toHaveCount(0);
+
+  // 5. Verify Chart Event Pins in #trade and toggle Events button.
   await page.goto(`${url}/#trade`);
   const eventsBtn = page.getByRole("button", { name: "Events", exact: true });
   await expect(eventsBtn).toHaveAttribute("aria-pressed", "true");
@@ -79,13 +123,13 @@ test("News 3-pane terminal, prediction arbitrage, chart event pins, Overview wid
   await eventsBtn.click();
   await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
 
-  // 5. Verify live News & Arbitrage highlights directly on #overview.
+  // 6. Verify live News & Arbitrage highlights directly on #overview.
   await page.goto(`${url}/#overview`);
   const newsCard = page.locator('[data-section="news"]');
   await expect(newsCard).toContainText("Federal Reserve");
   await expect(newsCard).toContainText("Arbitrage:");
 
-  // 6. Dark & Light WCAG AA contrast + zero overflow across #news and #overview.
+  // 7. Dark & Light WCAG AA contrast + zero overflow across #news and #overview.
   for (const theme of ["dark", "light"] as const) {
     await page.evaluate((chosenTheme) => {
       localStorage.setItem(
@@ -114,11 +158,11 @@ test("News 3-pane terminal, prediction arbitrage, chart event pins, Overview wid
         `[${theme}] ${hash} horizontal overflow on mobile=${isMobile}`,
       ).toBeLessThanOrEqual(0);
       if (hash === "#news") {
-        await expect(page.locator(".intel-card-title").first()).toBeVisible();
+        await expect(page.locator(".nws-card-title").first()).toBeVisible();
         const wrapCheck = await page.evaluate(() => {
-          const list = document.querySelector(".intel-list");
+          const list = document.querySelector(".nws-wire-scroll");
           const titles = Array.from(
-            document.querySelectorAll(".intel-card-title"),
+            document.querySelectorAll(".nws-card-title"),
           ).map((el) => ({
             text: (el.textContent || "").slice(0, 60),
             whiteSpace: getComputedStyle(el).whiteSpace,

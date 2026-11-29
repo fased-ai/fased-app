@@ -9,11 +9,10 @@ export type IntelCategory =
   | "energy"
   | "seismic"
   | "policy"
-  | "prediction"
-  | "sidecar";
+  | "prediction";
 
 export type IntelRegion =
-  "na" | "eu" | "apac" | "mena" | "latam" | "africa" | "global";
+  "global" | "na" | "eu" | "apac" | "mena" | "latam" | "africa";
 
 export type IntelSource = {
   id: string;
@@ -29,8 +28,8 @@ export type IntelSource = {
     | "sec_form4"
     | "worldmonitor_sidecar";
   endpoint: string;
-  category: IntelCategory;
-  region: IntelRegion;
+  category: IntelCategory | string;
+  region: IntelRegion | string;
   enabled: boolean;
   allowLocalhost: boolean;
   builtIn: boolean;
@@ -45,8 +44,8 @@ export type IntelSourceInput = {
   name: string;
   kind: IntelSource["kind"];
   endpoint: string;
-  category: IntelCategory;
-  region: IntelRegion;
+  category: IntelCategory | string;
+  region: IntelRegion | string;
   enabled?: boolean;
   allowLocalhost?: boolean;
 };
@@ -155,18 +154,20 @@ export type ChartEventPin = {
 
 type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
 
-export const INTEL_CATEGORIES: { id: string; label: string }[] = [
+export const NEWS_CATEGORIES: { id: string; label: string }[] = [
   { id: "", label: "All" },
   { id: "macro", label: "Macro" },
   { id: "crypto", label: "Crypto" },
+  { id: "policy", label: "Policy" },
   { id: "geopolitics", label: "Geopolitics" },
   { id: "energy", label: "Energy" },
+  { id: "conflict", label: "Conflict" },
   { id: "seismic", label: "Seismic" },
-  { id: "sidecar", label: "Sidecar" },
 ];
 
-export const INTEL_REGIONS: { id: string; label: string }[] = [
+export const NEWS_REGIONS: { id: string; label: string }[] = [
   { id: "", label: "All" },
+  { id: "global", label: "Global" },
   { id: "na", label: "NA" },
   { id: "eu", label: "EU" },
   { id: "apac", label: "APAC" },
@@ -174,22 +175,6 @@ export const INTEL_REGIONS: { id: string; label: string }[] = [
   { id: "latam", label: "LATAM" },
   { id: "africa", label: "Africa" },
 ];
-
-export function projectLatLon(
-  lat: number,
-  lon: number,
-  width = 960,
-  height = 460,
-): { x: number; y: number } {
-  const safeLon = Number.isFinite(lon) ? Math.max(-180, Math.min(180, lon)) : 0;
-  const safeLat = Number.isFinite(lat) ? Math.max(-60, Math.min(82, lat)) : 20;
-  const x = ((safeLon + 180) / 360) * width;
-  const y = ((82 - safeLat) / 142) * height;
-  return {
-    x: Math.round(x * 10) / 10,
-    y: Math.round(y * 10) / 10,
-  };
-}
 
 export function baseTickerFromSymbol(symbol: string): string {
   const upper = symbol.trim().toUpperCase();
@@ -270,41 +255,62 @@ export function formatCompactUSD(v: number): string {
   return `$${val.toFixed(0)}`;
 }
 
-export type InfraNode = {
-  id: string;
-  label: string;
-  kind: "chokepoint" | "hub";
-  lat: number;
-  lon: number;
-};
-
-export const INFRA_OVERLAY_NODES: InfraNode[] = [
-  { id: "hormuz", label: "Hormuz", kind: "chokepoint", lat: 26.56, lon: 56.25 },
-  { id: "suez", label: "Suez", kind: "chokepoint", lat: 30.0, lon: 32.55 },
-  { id: "malacca", label: "Malacca", kind: "chokepoint", lat: 2.5, lon: 101.2 },
-  { id: "panama", label: "Panama", kind: "chokepoint", lat: 9.08, lon: -79.68 },
-  { id: "nyse", label: "NYSE", kind: "hub", lat: 40.71, lon: -74.01 },
-  { id: "cme", label: "CME", kind: "hub", lat: 41.88, lon: -87.63 },
-  { id: "ecb", label: "Frankfurt", kind: "hub", lat: 50.11, lon: 8.68 },
-  { id: "tse", label: "Tokyo", kind: "hub", lat: 35.68, lon: 139.77 },
-  { id: "sgx", label: "Singapore", kind: "hub", lat: 1.28, lon: 103.85 },
-];
-
-export const INFRA_CORRIDORS: [string, string][] = [
-  ["nyse", "ecb"],
-  ["ecb", "suez"],
-  ["suez", "hormuz"],
-  ["hormuz", "sgx"],
-  ["sgx", "malacca"],
-  ["sgx", "tse"],
-  ["nyse", "panama"],
-];
-
 export function formatAgeSeconds(sec?: number): string {
   if (sec === undefined || sec <= 0) return "";
   if (sec < 60) return `${sec}s`;
   if (sec < 3600) return `${Math.floor(sec / 60)}m`;
   return `${Math.floor(sec / 3600)}h`;
+}
+
+export function formatRelativeTime(
+  epochSec?: number,
+  nowMs = Date.now(),
+): string {
+  if (!epochSec || !Number.isFinite(epochSec)) return "";
+  const deltaSec = Math.max(0, Math.floor(nowMs / 1000 - epochSec));
+  if (deltaSec < 60) return "Just now";
+  if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m ago`;
+  if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h ago`;
+  return `${Math.floor(deltaSec / 86400)}d ago`;
+}
+
+export function newsPriorityLabel(urgency: number): "High" | "Med" | "" {
+  if (!Number.isFinite(urgency)) return "";
+  if (urgency >= 0.7) return "High";
+  if (urgency >= 0.45) return "Med";
+  return "";
+}
+
+export function venueDisplayName(venue: string): string {
+  const clean = venue.trim().toLowerCase();
+  if (clean === "polymarket") return "Polymarket";
+  if (clean === "kalshi") return "Kalshi";
+  if (!clean) return "";
+  return clean.charAt(0).toUpperCase() + clean.slice(1);
+}
+
+export function formatSignedDeltaPct(change24h?: number): string {
+  if (
+    change24h === undefined ||
+    !Number.isFinite(change24h) ||
+    Math.abs(change24h) < 0.0005
+  ) {
+    return "";
+  }
+  const pct = Math.abs(change24h) <= 1 ? change24h * 100 : change24h;
+  const sign = pct > 0 ? "+" : "";
+  return `${sign}${pct.toFixed(1)}%`;
+}
+
+export function formatMarketEndDate(endDate?: string): string {
+  const clean = (endDate || "").trim();
+  if (!clean) return "";
+  const parsed = new Date(clean);
+  if (Number.isNaN(parsed.getTime())) return clean.slice(0, 10);
+  return parsed.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+  });
 }
 
 export function buildIntelChatPrompt(ev: IntelEvent): string {

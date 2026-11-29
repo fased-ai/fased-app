@@ -18,7 +18,7 @@ import {
   type JupiterSwapQuoteResponse,
 } from "../wallets";
 import { CrosshairBus } from "../stream-store";
-import { fetchIntelEvents, type IntelEvent } from "../world-intel";
+import { fetchIntelEvents, type IntelEvent } from "../news";
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
 import {
   approveDeskTicket,

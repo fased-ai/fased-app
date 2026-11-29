@@ -152,7 +152,7 @@ function getRoute() {
   const aliases: Record<string, string> = {
     dashboard: "overview",
     chat: "agents/chat",
-    news: "intel",
+    intel: "news",
     memory: "agents/memory",
     "agents/bots": "agents/tasks",
     terminals: "terminals/jupiter",
@@ -163,8 +163,8 @@ function getRoute() {
     hyperliquid: "terminals/hyperliquid",
     charts: "trade",
     markets: "trade",
-    worldmap: "intel",
-    predictions: "intel",
+    worldmap: "news",
+    predictions: "news",
     strategies: "lab",
     quantlab: "lab",
     desk: "lab/desk",
@@ -180,7 +180,7 @@ function getRoute() {
     route === "terminals/loss"
   )
     return "mine";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|tasks|intel|lab(\/(scripts|desk|journal))?|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|tasks|news|lab(\/(scripts|desk|journal))?|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )
     ? route

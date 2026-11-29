@@ -112,7 +112,7 @@ describe("UI translation catalog hygiene", () => {
       "pages/TasksWorkspace.tsx",
       "pages/TaskWorkflowView.tsx",
       "pages/TradeWorkspace.tsx",
-      "pages/WorldIntelWorkspace.tsx",
+      "pages/NewsWorkspace.tsx",
       "components/trade/ChartTile.tsx",
       "components/trade/OrderflowPane.tsx",
       "components/trade/WatchlistPanel.tsx",
