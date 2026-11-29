@@ -20,6 +20,79 @@ const RANGE_COLORS = [
   ["#2B8F9C", "#2E98A6", "#33A9B8", "#36B2C2", "#3CB9C9", "#46BDCC"],
 ] as const;
 
+export const RANGE_SPECTRUM_COLORS = [
+  "#E0566F",
+  "#D98466",
+  "#6F7889",
+  "#2FB88C",
+  "#33A9B8",
+] as const;
+
+/** Exact WEN smooth continuous microbar profile for 5-range distributions (0..100%). */
+export function distributionMicrobarHeights(
+  sharesPct: readonly number[],
+  barsPerRange = 16,
+  sharedPeak?: number,
+): number[][] {
+  const values = [0, 1, 2, 3, 4].map((i) => {
+    const v = Number(sharesPct?.[i] ?? 0);
+    return Number.isFinite(v) && v > 0 ? Math.min(100, v) : 0;
+  });
+  const uniform = values.every((w) => Math.abs(w - values[0]) < 1e-6);
+  const groups = values.map((weight, i) => {
+    if (weight <= 0) return Array<number>(barsPerRange).fill(0);
+    const left =
+      i === 0
+        ? uniform
+          ? weight
+          : weight * 0.45
+        : (values[i - 1] + weight) / 2;
+    const right =
+      i === 4
+        ? uniform
+          ? weight
+          : weight * 0.45
+        : (weight + values[i + 1]) / 2;
+    const remainder = weight - (left + right) / 2;
+    const samples = Array.from({ length: barsPerRange }, (_, j) => {
+      const t = (j + 0.5) / barsPerRange;
+      const blend = t * t * (3 - 2 * t);
+      return Math.max(
+        0.01,
+        left * (1 - blend) +
+          right * blend +
+          remainder * 18 * t * t * (1 - t) * (1 - t),
+      );
+    });
+    const avg = samples.reduce((a, b) => a + b, 0) / barsPerRange;
+    return samples.map((v) => (avg > 0 ? (v / avg) * weight : 0));
+  });
+  const peak = Math.max(sharedPeak ?? 0, ...groups.flat(), 1);
+  return groups.map((group) =>
+    group.map((v) => Math.min(100, (v / peak) * 100)),
+  );
+}
+
+/** Exact WEN 6-stop interpolated microbar color per bucket and bar index. */
+export function rangeMicrobarColor(
+  range: number,
+  bar: number,
+  barsPerRange = 16,
+): string {
+  const colors = RANGE_COLORS[Math.max(0, Math.min(4, range))];
+  const denom = Math.max(1, barsPerRange - 1);
+  const position = (bar * (colors.length - 1)) / denom;
+  const index = Math.min(Math.floor(position), colors.length - 2);
+  const fraction = position - index;
+  const channels = [1, 3, 5].map((offset) =>
+    Math.round(
+      parseInt(colors[index].slice(offset, offset + 2), 16) * (1 - fraction) +
+        parseInt(colors[index + 1].slice(offset, offset + 2), 16) * fraction,
+    ),
+  );
+  return `rgb(${channels.join(" ")})`;
+}
+
 export function formatBoundaryTicks(
   innerBps = 5,
   outerBps = 20,

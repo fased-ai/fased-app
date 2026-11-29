@@ -233,6 +233,7 @@ export function MineWorkspace() {
   // Modals
   const [marketsOpen, setMarketsOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [allocModalOpen, setAllocModalOpen] = useState(false);
   const [saveStratOpen, setSaveStratOpen] = useState(false);
@@ -1081,6 +1082,137 @@ export function MineWorkspace() {
     }
   }
 
+  // Sync ?curve=... query params on hash navigation (e.g. from Assets / Portfolio / Strategies)
+  useEffect(() => {
+    const applyFromHash = () => {
+      const parsed = parseSharedCurveFromHash();
+      if (parsed) {
+        setPresetId("custom");
+        setSelectedBucket(null);
+        setWeightsBps(parsed);
+        setNotice("Loaded shared allocation curve.");
+      }
+    };
+    window.addEventListener("hashchange", applyFromHash);
+    return () => window.removeEventListener("hashchange", applyFromHash);
+  }, []);
+
+  // Live browser tab countdown timer ("04:12 · C · Fased" or "[00:24 REVEAL] Fased")
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const baseTitle = "Fased";
+    const r = status?.round;
+    if (!r || !r.roundSlot) {
+      if (document.title !== baseTitle) document.title = baseTitle;
+      return;
+    }
+    const mins = Math.floor(Math.max(0, countdownSec) / 60);
+    const secs = Math.floor(Math.max(0, countdownSec) % 60);
+    const cd = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+    const isReveal = (r.phase ?? "").toUpperCase() === "REVEAL";
+    const mv =
+      r.openPriceUsd > 0 && r.markPriceUsd > 0
+        ? ((r.markPriceUsd - r.openPriceUsd) / r.openPriceUsd) * 10_000
+        : 0;
+    const inBps = r.innerBps || 5;
+    const outBps = r.outerBps || 20;
+    const rIdx =
+      mv < -outBps ? 0 : mv < -inBps ? 1 : mv < inBps ? 2 : mv < outBps ? 3 : 4;
+    const rangeLetter = String.fromCharCode(65 + rIdx);
+    const next = isReveal
+      ? `[${cd} REVEAL] Fased`
+      : `${cd} · ${rangeLetter} · Fased`;
+    if (document.title !== next) document.title = next;
+    return () => {
+      document.title = baseTitle;
+    };
+  }, [status?.round, countdownSec]);
+
+  // Global power-user keyboard shortcuts (1–5 subroutes, / search focus, ? shortcuts modal, Esc closes modals)
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const anyModalOpen =
+      marketsOpen ||
+      rulesOpen ||
+      shortcutsOpen ||
+      scheduleOpen ||
+      allocModalOpen ||
+      saveStratOpen ||
+      walletPolicyOpen ||
+      automationModalOpen ||
+      automateOpen ||
+      Boolean(stepUpPending);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === "Escape") {
+        setShortcutsOpen(false);
+        setMarketsOpen(false);
+        setRulesOpen(false);
+        return;
+      }
+      if (anyModalOpen) return;
+      if (e.key === "1") {
+        navigate("mine");
+        return;
+      }
+      if (e.key === "2") {
+        navigate("mine/assets");
+        return;
+      }
+      if (e.key === "3") {
+        navigate("mine/portfolio");
+        return;
+      }
+      if (e.key === "4") {
+        navigate("mine/stake");
+        return;
+      }
+      if (e.key === "5") {
+        navigate("mine/strategies");
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (e.key === "/") {
+        const searchEl = document.querySelector<HTMLInputElement>(
+          '.fased-mine-root input[type="search"]',
+        );
+        if (searchEl) {
+          e.preventDefault();
+          searchEl.focus();
+          searchEl.select();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    navigate,
+    marketsOpen,
+    rulesOpen,
+    shortcutsOpen,
+    scheduleOpen,
+    allocModalOpen,
+    saveStratOpen,
+    walletPolicyOpen,
+    automationModalOpen,
+    automateOpen,
+    stepUpPending,
+  ]);
+
   const mainnetLocked =
     cluster === "mainnet-beta" && !(status?.mainnetEnabled ?? false);
   const activeMiningTaskCount = miningTasks.filter(
@@ -1109,7 +1241,7 @@ export function MineWorkspace() {
 
   return (
     <section
-      className={`wrx fased-mine-root mine-shell${subRoute === "mine" ? " is-mine-terminal" : ""}`}
+      className="wrx fased-mine-root mine-shell is-mine-terminal"
       aria-label={t("Mine")}
     >
       <h1 className="sr-only">{t("Mine")}</h1>
@@ -1489,69 +1621,38 @@ export function MineWorkspace() {
         </>
       )}
 
-      {subRoute === "mine" && (
-        <footer
-          className="mine-telemetry-bar"
-          role="region"
-          aria-label="Mining status bar"
-        >
-          <div className="mine-telemetry-left">
-            <span className="mine-telemetry-live">
-              <i aria-hidden="true" />
-              <span>Live</span>
-            </span>
-            <button
-              type="button"
-              className="mine-telemetry-link"
-              onClick={() => setRulesOpen(true)}
-            >
-              Rules
-            </button>
-            <button
-              type="button"
-              className="mine-telemetry-link"
-              onClick={() => setAutomationModalOpen(true)}
-            >
-              Tasks
-            </button>
-            {currentWallet && (
-              <button
-                type="button"
-                className="mine-telemetry-link"
-                onClick={openWalletPolicyModal}
-              >
-                Policy
-              </button>
-            )}
-          </div>
-          <div className="mine-telemetry-right">
-            <span>Round #{round?.roundSlot ?? "—"}</span>
-          </div>
-        </footer>
-      )}
-
       {subRoute === "assets" && (
-        <div className="mine-subpage-scroll">
+        <div className="mine-subpage-terminal">
           <MineAssetsPage
             leaderboard={leaderboard}
             stats={protoStats}
             staking={staking}
             portfolio={portfolio}
             round={round}
+            countdownSec={countdownSec}
             cluster={cluster}
             windowChoice={lbWindow}
             onWindowChange={setLbWindow}
             onNavigateMine={() => navigate("mine")}
             onNavigateStake={() => navigate("mine/stake")}
+            onUseCurve={(weights) => {
+              setPresetId("custom");
+              setSelectedBucket(null);
+              setWeightsBps(weights);
+              navigate("mine");
+              setNotice("Loaded curve into Mine composer.");
+            }}
           />
         </div>
       )}
 
       {subRoute === "strategies" && (
-        <div className="mine-subpage-scroll">
+        <div className="mine-subpage-terminal">
           <MineStrategiesPage
             presets={presets}
             savedStrategies={savedStrategies}
+            currentWeightsBps={weightsBps}
+            rounds={leaderboard?.rounds ?? []}
             onSaveStrategy={async (inp) => {
               await saveMiningStrategy(core, inp);
               await loadState();
@@ -1573,30 +1674,58 @@ export function MineWorkspace() {
               setSelectedBucket(null);
               setWeightsBps([...weights]);
               navigate("mine");
+              setNotice("Applied strategy to Mine composer.");
             }}
             onLaunchTask={openAutomateDialog}
+            onNavigateMine={() => navigate("mine")}
+            onRefresh={() => void loadState()}
           />
         </div>
       )}
 
       {subRoute === "portfolio" && (
-        <div className="mine-subpage-scroll">
+        <div className="mine-subpage-terminal">
           <MinePortfolioPage
             portfolio={portfolio}
+            staking={staking}
+            sessions={status?.sessions ?? []}
+            round={round}
+            protocolRounds={leaderboard?.rounds ?? []}
             wallet={currentWallet ?? undefined}
+            cluster={cluster}
             busy={busy}
+            onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
             onClaimAll={() => void handleClaimAll()}
+            onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
+            onCloseNonce={(it) => void handleCloseNonce(it)}
+            onStopSession={(id) =>
+              void stopMiningSession(core, id).then(loadState)
+            }
+            onCloseSession={(id) =>
+              void closeMiningSession(core, id).then(loadState)
+            }
             onOpenPolicy={openWalletPolicyModal}
+            onNavigateMine={() => navigate("mine")}
+            onNavigateStake={() => navigate("mine/stake")}
+            onReplayCurve={(weights) => {
+              setPresetId("custom");
+              setSelectedBucket(null);
+              setWeightsBps(weights);
+              navigate("mine");
+              setNotice("Loaded round allocation into Mine composer.");
+            }}
           />
         </div>
       )}
 
       {subRoute === "stake" && (
-        <div className="mine-subpage-scroll">
+        <div className="mine-subpage-terminal">
           <MineStakePage
             staking={staking}
+            stats={protoStats}
             rounds={leaderboard?.rounds ?? []}
             btcUsd={round?.markPriceUsd}
+            cluster={cluster}
             selectedWalletId={selectedWalletId}
             mainnetLocked={mainnetLocked}
             busy={busy}
@@ -1604,9 +1733,72 @@ export function MineWorkspace() {
             onUnstake={(sat) => void handleStakeAction("unstake", sat)}
             onActivate={() => void handleStakeAction("activate")}
             onClaimBtc={() => void handleStakeAction("claim_btc")}
+            onNavigateMine={() => navigate("mine")}
           />
         </div>
       )}
+
+      <footer
+        className="mine-telemetry-bar"
+        role="region"
+        aria-label="Mining status bar"
+      >
+        <div className="mine-telemetry-left">
+          <span className="mine-telemetry-live">
+            <i aria-hidden="true" />
+            <span>Live</span>
+          </span>
+          <button
+            type="button"
+            className="mine-telemetry-link"
+            onClick={() => setRulesOpen(true)}
+          >
+            Rules
+          </button>
+          <button
+            type="button"
+            className="mine-telemetry-link"
+            onClick={() => setAutomationModalOpen(true)}
+          >
+            Tasks
+          </button>
+          <button
+            type="button"
+            className="mine-telemetry-link"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            Shortcuts
+          </button>
+          {currentWallet && (
+            <button
+              type="button"
+              className="mine-telemetry-link"
+              onClick={openWalletPolicyModal}
+            >
+              Policy
+            </button>
+          )}
+        </div>
+        <div className="mine-telemetry-right">
+          {claimBadgeCount > 0 && (
+            <button
+              type="button"
+              className="mine-tel-action"
+              onClick={() => {
+                if (subRoute === "mine") {
+                  setComposerTab("claim");
+                  setRecordsTab("claims");
+                } else {
+                  navigate("mine/portfolio");
+                }
+              }}
+            >
+              Claim ({claimBadgeCount})
+            </button>
+          )}
+          <span>Round #{round?.roundSlot ?? "—"}</span>
+        </div>
+      </footer>
 
       {scheduleOpen && (
         <MineScheduleGrid
@@ -1689,6 +1881,64 @@ export function MineWorkspace() {
               </span>
             </div>
           </div>
+        </Dialog>
+      )}
+
+      {shortcutsOpen && (
+        <Dialog
+          title="Keyboard Shortcuts"
+          onClose={() => setShortcutsOpen(false)}
+        >
+          <dl className="mine-shortcuts-dl">
+            <div>
+              <dt>Mine</dt>
+              <dd>
+                <kbd>1</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Assets</dt>
+              <dd>
+                <kbd>2</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Portfolio</dt>
+              <dd>
+                <kbd>3</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Stake</dt>
+              <dd>
+                <kbd>4</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Strategies</dt>
+              <dd>
+                <kbd>5</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Focus search filter</dt>
+              <dd>
+                <kbd>/</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Shortcuts</dt>
+              <dd>
+                <kbd>?</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Close modal</dt>
+              <dd>
+                <kbd>Esc</kbd>
+              </dd>
+            </div>
+          </dl>
         </Dialog>
       )}
 

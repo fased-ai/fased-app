@@ -19,6 +19,11 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { CandleBar, RoundTelemetry, StreakEntry } from "../../mining-lv1x";
+import {
+  distributionMicrobarHeights,
+  formatBoundaryTicks,
+  rangeMicrobarColor,
+} from "../MineAllocationCurve";
 import { MineTechnicalsView } from "./MineTechnicalsView";
 
 export type ChartInterval = "10s" | "1m" | "5m" | "10m" | "1h" | "1d";
@@ -1352,17 +1357,22 @@ export function MineMarketChart({
     userWeightsBps && userWeightsBps.length === 5
       ? userWeightsBps
       : [2000, 2000, 2000, 2000, 2000];
+  const innerBps = round?.innerBps ?? 5;
+  const outerBps = round?.outerBps ?? 20;
   const winIdx =
-    moveBps < -(round?.outerBps ?? 20)
+    moveBps < -outerBps
       ? 0
-      : moveBps < -(round?.innerBps ?? 5)
+      : moveBps < -innerBps
         ? 1
-        : moveBps < (round?.innerBps ?? 5)
+        : moveBps < innerBps
           ? 2
-          : moveBps < (round?.outerBps ?? 20)
+          : moveBps < outerBps
             ? 3
             : 4;
-  const pulseNeedlePct = ((winIdx + 0.5) / 5) * 100;
+  const gaugeSpan = Math.max(35, Math.round(outerBps * 1.75));
+  const clampedMoveBps = Math.max(-gaugeSpan, Math.min(gaugeSpan, moveBps));
+  const pulseNeedlePct =
+    Math.round(((clampedMoveBps + gaugeSpan) / (gaugeSpan * 2)) * 1000) / 10;
 
   // Derive historical range hit distribution from streak (fallback to crowdWeights).
   const pulseBucketPcts = useMemo(() => {
@@ -1379,11 +1389,44 @@ export function MineMarketChart({
     return crowdWeights.map((w) => w / 100);
   }, [streak, crowdWeights]);
 
+  const userCurvePcts = useMemo(
+    () => pulseWeights.map((w) => Math.round((w / 100) * 10) / 10),
+    [pulseWeights],
+  );
+  const maxPulseShare = useMemo(
+    () => Math.max(25, ...pulseBucketPcts, ...userCurvePcts),
+    [pulseBucketPcts, userCurvePcts],
+  );
+  const pulseHitBars = useMemo(
+    () => distributionMicrobarHeights(pulseBucketPcts, 16, maxPulseShare),
+    [pulseBucketPcts, maxPulseShare],
+  );
+  const pulseCurveBars = useMemo(
+    () => distributionMicrobarHeights(userCurvePcts, 16, maxPulseShare),
+    [userCurvePcts, maxPulseShare],
+  );
+  const inlinePulseBars = useMemo(
+    () => distributionMicrobarHeights(pulseBucketPcts, 6),
+    [pulseBucketPcts],
+  );
+  const boundaryTicks = useMemo(
+    () => formatBoundaryTicks(innerBps, outerBps),
+    [innerBps, outerBps],
+  );
+  const hoveredMarker = useMemo(() => {
+    if (!hoverBar || !userMarkers.length) return null;
+    const tSec = hoverBar.time;
+    return (
+      userMarkers.find((m) => tSec >= m.time - 60 && tSec < m.time + 600) ??
+      null
+    );
+  }, [hoverBar, userMarkers]);
+
   const pulseSkew = useMemo(() => {
     const bull = pulseBucketPcts[3] + pulseBucketPcts[4];
     const bear = pulseBucketPcts[0] + pulseBucketPcts[1];
-    if (bull - bear > 6) return "Bullish";
-    if (bear - bull > 6) return "Bearish";
+    if (bull - bear >= 14) return "Bullish";
+    if (bear - bull >= 14) return "Bearish";
     return "Balanced";
   }, [pulseBucketPcts]);
 
@@ -1631,15 +1674,24 @@ export function MineMarketChart({
                 <span>Your curve</span>
               </span>
             </div>
-            {onApplyPresetFromTechnicals && (
-              <button
-                type="button"
-                className="rmc-pulse-apply"
-                onClick={() => onApplyPresetFromTechnicals(pulseToWeights())}
-              >
-                Apply
-              </button>
-            )}
+            <div className="rmc-pulse-actions">
+              <span className="rmc-muted">
+                Move{" "}
+                <b style={{ color: RANGE_TEXT_COLORS[winIdx] }}>
+                  {moveBps >= 0 ? "+" : ""}
+                  {(moveBps / 100).toFixed(2)}% · {RANGE_LETTERS[winIdx]}
+                </b>
+              </span>
+              {onApplyPresetFromTechnicals && (
+                <button
+                  type="button"
+                  className="rmc-pulse-apply"
+                  onClick={() => onApplyPresetFromTechnicals(pulseToWeights())}
+                >
+                  Apply
+                </button>
+              )}
+            </div>
           </div>
           <div className="rmc-meter-stage">
             <div className="rmc-meter-grid" aria-hidden="true">
@@ -1647,9 +1699,23 @@ export function MineMarketChart({
               <span />
               <span />
             </div>
+            <div className="rmc-meter-bounds" aria-hidden="true">
+              <i style={{ left: "20%" }}>
+                <span>{boundaryTicks[0]}</span>
+              </i>
+              <i style={{ left: "40%" }}>
+                <span>{boundaryTicks[1]}</span>
+              </i>
+              <i style={{ left: "60%" }}>
+                <span>{boundaryTicks[2]}</span>
+              </i>
+              <i style={{ left: "80%" }}>
+                <span>{boundaryTicks[3]}</span>
+              </i>
+            </div>
             <div
               className="rmc-meter-marker"
-              style={{ left: `${pulseNeedlePct}%` }}
+              style={{ left: `${Math.max(3, Math.min(97, pulseNeedlePct))}%` }}
             >
               <span className="rmc-meter-tag">
                 {moveBps >= 0 ? "+" : ""}
@@ -1660,30 +1726,28 @@ export function MineMarketChart({
             <div className="rmc-meter-bars">
               {RANGE_LETTERS.map((code, rIdx) => {
                 const hitPct = pulseBucketPcts[rIdx] ?? 20;
-                const userPct = (pulseWeights[rIdx] ?? 2000) / 100;
-                const fillH = Math.min(100, Math.max(6, hitPct * 2.2));
-                const ghostH = Math.min(100, Math.max(4, userPct * 2.2));
+                const userPct = userCurvePcts[rIdx] ?? 20;
                 return (
                   <div
                     key={code}
                     className={`rmc-meter-group${rIdx === winIdx ? " is-current" : ""}`}
+                    title={`${code}: Hit ${hitPct.toFixed(1)}% · Your curve ${userPct.toFixed(1)}%`}
                   >
-                    {Array.from({ length: 16 }, (_, sIdx) => {
-                      const taper =
-                        0.82 + 0.3 * Math.sin(((sIdx + 0.5) / 16) * Math.PI);
+                    {pulseHitBars[rIdx].map((hitH, sIdx) => {
+                      const curveH = pulseCurveBars[rIdx]?.[sIdx] ?? 0;
                       return (
                         <div key={sIdx} className="rmc-meter-slot">
-                          <span
-                            className="rmc-meter-ghost"
-                            style={{
-                              height: `${Math.min(100, ghostH * taper)}%`,
-                            }}
-                          />
+                          {curveH > 0 && (
+                            <span
+                              className="rmc-meter-ghost"
+                              style={{ height: `${Math.max(3, curveH)}%` }}
+                            />
+                          )}
                           <i
-                            className="rmc-meter-fill has-fill"
+                            className={`rmc-meter-fill${hitH > 0 ? " has-fill" : ""}`}
                             style={{
-                              height: `${Math.min(100, fillH * taper)}%`,
-                              background: RANGE_COLORS[rIdx],
+                              height: `${Math.max(hitH > 0 ? 4 : 0, hitH)}%`,
+                              background: rangeMicrobarColor(rIdx, sIdx, 16),
                             }}
                           />
                         </div>
@@ -1849,6 +1913,20 @@ export function MineMarketChart({
                   RSI {rsi14.toFixed(1)}
                 </span>
               )}
+              {hoveredMarker && (
+                <span
+                  className={`rmc-user-badge${hoveredMarker.hasUnclaimed ? " is-claim" : hoveredMarker.kind === "planned" ? " is-planned" : ""}`}
+                >
+                  {hoveredMarker.hasUnclaimed
+                    ? "★ "
+                    : hoveredMarker.kind === "planned"
+                      ? "→ "
+                      : "● "}
+                  {hoveredMarker.kind === "planned"
+                    ? `Planned #${hoveredMarker.roundSlot}`
+                    : `Mined #${hoveredMarker.roundSlot}`}
+                </span>
+              )}
             </div>
           )}
           {activeFocusRound && (
@@ -1918,28 +1996,21 @@ export function MineMarketChart({
             <div className="rmc-inline-bars">
               {RANGE_LETTERS.map((letter, rIdx) => {
                 const pct = pulseBucketPcts[rIdx] ?? 0;
-                const maxP = Math.max(...pulseBucketPcts, 1);
-                const baseH = (pct / maxP) * 100;
                 return (
                   <div
                     key={letter}
                     className={`rmc-inline-group${winIdx === rIdx ? " is-current" : ""}`}
                     title={`${letter} ${pct.toFixed(1)}%`}
                   >
-                    {Array.from({ length: 6 }, (_, bIdx) => {
-                      const taper =
-                        0.78 + 0.32 * Math.sin(((bIdx + 0.5) / 6) * Math.PI);
-                      const h = Math.min(100, baseH * taper);
-                      return (
-                        <i
-                          key={bIdx}
-                          style={{
-                            height: `${Math.max(h > 0 ? 10 : 0, h)}%`,
-                            background: RANGE_COLORS[rIdx],
-                          }}
-                        />
-                      );
-                    })}
+                    {inlinePulseBars[rIdx].map((h, bIdx) => (
+                      <i
+                        key={bIdx}
+                        style={{
+                          height: `${Math.max(h > 0 ? 10 : 0, h)}%`,
+                          background: rangeMicrobarColor(rIdx, bIdx, 6),
+                        }}
+                      />
+                    ))}
                   </div>
                 );
               })}
