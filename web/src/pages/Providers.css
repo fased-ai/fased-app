@@ -97,8 +97,9 @@
   margin-bottom: 12px;
 }
 .wt .provider-methods button[aria-pressed="true"] {
-  border-color: var(--wt-coral);
-  color: var(--wt-coral);
+  background: var(--wt-raised-2);
+  border-color: var(--wt-border-hi);
+  color: var(--wt-text);
 }
 .wt .provider-models {
   border-top: 1px solid var(--wt-border);

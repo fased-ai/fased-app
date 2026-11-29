@@ -325,11 +325,14 @@ test("profiles keep separate model preferences and memories", async ({
   page,
 }) => {
   await page.goto("/#agents/settings");
-  await page.getByLabel("Provider", { exact: true }).selectOption("openai");
-  await page.getByRole("button", { name: /TA Trading Analyst/ }).click();
-  await expect(page.getByLabel("Provider", { exact: true })).toHaveValue(
-    "none",
-  );
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+  await settingsDialog
+    .getByLabel("Provider", { exact: true })
+    .selectOption("openai");
+  await settingsDialog.getByRole("button", { name: /Trading Analyst/ }).click();
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toHaveValue("none");
   await page.evaluate(() => {
     window.location.hash = "agents/memory";
   });
@@ -456,6 +459,8 @@ test("chat creates an explicit local review preview without financial authority"
   await expect(page.getByText("Not granted", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Record preview" }).click();
   await expect(page.getByRole("status")).toHaveText(/Action preview recorded/);
+  if (isMobile)
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.getByRole("button", { name: /Notifications, \d+ unread/ }).click();
   await expect(
     page.getByText("An illustrative read-only review was recorded.", {
@@ -464,6 +469,8 @@ test("chat creates an explicit local review preview without financial authority"
   ).toBeVisible();
   await page.getByRole("button", { name: "Mark all read" }).click();
   await page.getByRole("button", { name: "Close dialog" }).click();
+  if (isMobile)
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Notifications, 0 unread" }),
   ).toBeVisible();
@@ -481,14 +488,16 @@ test("mobile navigation, keyboard escape and unknown routes are usable", async (
   ).toBeVisible();
   if (isMobile) {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
-    await expect(
-      page
-        .locator("#shell-mobile-menu")
-        .getByRole("link", { name: "Mine", exact: true }),
-    ).toBeVisible();
-    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("link", { name: "Wallets", exact: true })
+      .click();
+  } else {
+    await page
+      .getByRole("banner")
+      .getByRole("button", { name: "Wallets", exact: true })
+      .click();
   }
-  await page.getByRole("button", { name: "Wallets", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true }),
   ).toBeVisible();
@@ -531,6 +540,9 @@ test("Notification inbox distinguishes browser demo notices", async ({
     if (!["GET", "HEAD"].includes(request.method()))
       mutations.push(request.url());
   });
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+  }
   await page.getByRole("button", { name: /^Notifications,/ }).click();
   const inbox = page.getByRole("dialog", { name: "Notification inbox" });
   await expect(inbox).toBeVisible();

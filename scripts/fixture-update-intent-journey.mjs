@@ -156,7 +156,7 @@ export async function fixtureUpdateIntentJourney({
       const page = await browser.newPage({
         viewport: { width: 1400, height: 1100 },
       });
-      await page.goto(url + "/#settings");
+      await page.goto(url + "/#settings/updates");
       await page
         .getByLabel("Owner password", { exact: true })
         .fill(appPassword);
@@ -290,7 +290,7 @@ export async function fixtureUpdateIntentJourney({
       const page = await browser.newPage({
         viewport: { width: 1400, height: 1100 },
       });
-      await page.goto(url + "/#settings");
+      await page.goto(url + "/#settings/updates");
       await page
         .getByLabel("Owner password", { exact: true })
         .fill(appPassword);
