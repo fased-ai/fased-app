@@ -809,4 +809,20 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       "C 40%",
     );
   });
+
+  it("keeps Mine chart header free of Kraken venue clutter and pins global sticky top/bottom bar with red update alert", () => {
+    const chartSrc = readFileSync(
+      new URL("./pages/mine/MineMarketChart.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(chartSrc).not.toContain('"Kraken"');
+    expect(chartSrc).not.toContain("feedVenueLabel");
+
+    expect(shellCss).toMatch(
+      /\.wt\s+\.shell-footer\s*\{[^}]*height:\s*30px[^}]*position:\s*sticky[^}]*bottom:\s*0/s,
+    );
+    expect(shellCss).toMatch(
+      /\.wt\s+button\.shell-update-alert\s*\{[^}]*color:\s*var\(--wt-danger\)/s,
+    );
+  });
 });

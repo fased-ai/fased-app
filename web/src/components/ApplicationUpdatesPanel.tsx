@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { safeHttpsHref } from "../agents-v2";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
+import { useWorkspace } from "../workspace";
 import { Clock3 } from "../icons";
 import { Badge, Disclosure, ToggleSwitch } from "./shared";
 import {
@@ -19,6 +20,7 @@ import "../updates.css";
 export function ApplicationUpdatesPanel() {
   const { t } = useUI();
   const core = useCore();
+  const { setAppUpdate } = useWorkspace();
   const request = core.request;
   const [view, setView] = useState<ApplicationUpdateView | null>(null);
   const [error, setError] = useState("");
@@ -40,6 +42,15 @@ export function ApplicationUpdatesPanel() {
       if (n === epoch.current) {
         setView(v);
         setError("");
+        if (v.controllerAvailable) {
+          const avail =
+            v.operation.phase === "available" ||
+            Boolean(v.notice && !v.notice.read);
+          setAppUpdate({
+            available: avail,
+            latestVersion: avail ? (v.operation.release?.version ?? "") : "",
+          });
+        }
       }
     } catch {
       if (n === epoch.current) {
@@ -67,6 +78,10 @@ export function ApplicationUpdatesPanel() {
         await request("updates/desktop-release"),
       );
       setDesktopRelease(checked);
+      setAppUpdate({
+        available: checked.updateAvailable,
+        latestVersion: checked.updateAvailable ? checked.latestVersion : "",
+      });
     } catch (e) {
       setDesktopRelease(null);
       setDesktopReleaseError(

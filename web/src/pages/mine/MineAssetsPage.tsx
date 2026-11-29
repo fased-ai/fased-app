@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { Dialog } from "../../components/shared";
+import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import type {
   LeaderboardMiner,
   LeaderboardResponse,
@@ -2742,6 +2743,7 @@ export function MineAssetsPage({
           <span className="wrx-tel-item">
             Staked {stakedPctOfSupply.toFixed(1)}%
           </span>
+          <ShellFooterVersion />
         </span>
       </footer>
 

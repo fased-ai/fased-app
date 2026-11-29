@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -57,11 +58,96 @@ type desktopReleaseCache struct {
 	mu           sync.Mutex
 	cached       *DesktopReleaseCheckView
 	cachedAt     time.Time
+	lastErrAt    time.Time
 	now          func() time.Time
 	transport    http.RoundTripper
 	latestURL    string
 	downloadBase string
 	fetcher      func(context.Context) (DesktopReleaseCheckView, error)
+}
+
+// UpdateSummaryView is the lightweight, always-200 status summary used by the
+// persistent bottom status bar across every Fased workspace.
+type UpdateSummaryView struct {
+	Available        bool   `json:"available"`
+	InstalledVersion string `json:"installedVersion"`
+	LatestVersion    string `json:"latestVersion,omitempty"`
+	Source           string `json:"source"`
+}
+
+const desktopReleaseSummaryErrorCooldown = 5 * time.Minute
+
+func (h *HTTPHandler) updateSummaryAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if len(r.URL.Query()) != 0 {
+		writeError(w, 400, "unexpected query parameters")
+		return
+	}
+	out := UpdateSummaryView{
+		InstalledVersion: Version,
+		Source:           "none",
+	}
+	controllerManaged := false
+	if h.store != nil {
+		if appView, err := h.store.ApplicationUpdates(r.Context()); err == nil {
+			if appView.InstalledVersion != "" {
+				out.InstalledVersion = appView.InstalledVersion
+			}
+			controllerManaged = appView.ControllerAvailable
+			if appView.Operation.Phase == "available" && appView.Operation.Release != nil && strings.TrimSpace(appView.Operation.Release.Version) != "" {
+				out.Available = true
+				out.LatestVersion = strings.TrimSpace(appView.Operation.Release.Version)
+				out.Source = "controller"
+				writeJSON(w, 200, out)
+				return
+			}
+			if appView.Notice != nil && !appView.Notice.Read {
+				out.Available = true
+				if appView.Operation.Release != nil {
+					out.LatestVersion = strings.TrimSpace(appView.Operation.Release.Version)
+				}
+				out.Source = "controller"
+				writeJSON(w, 200, out)
+				return
+			}
+		}
+	}
+	if controllerManaged {
+		out.Source = "controller"
+		writeJSON(w, 200, out)
+		return
+	}
+	if (h.store != nil && h.store.providerFixture && h.desktopRelease.fetcher == nil) || os.Getenv("FASED_DISABLE_UPDATE_CHECK") == "1" {
+		writeJSON(w, 200, out)
+		return
+	}
+	now := h.desktopRelease.clockNow()
+	h.desktopRelease.mu.Lock()
+	recentErr := !h.desktopRelease.lastErrAt.IsZero() && now.Sub(h.desktopRelease.lastErrAt) < desktopReleaseSummaryErrorCooldown
+	h.desktopRelease.mu.Unlock()
+	if recentErr {
+		writeJSON(w, 200, out)
+		return
+	}
+	checkCtx, cancel := context.WithTimeout(r.Context(), 3500*time.Millisecond)
+	defer cancel()
+	view, err := h.checkDesktopRelease(checkCtx)
+	if err != nil {
+		h.desktopRelease.mu.Lock()
+		h.desktopRelease.lastErrAt = h.desktopRelease.clockNow()
+		h.desktopRelease.mu.Unlock()
+		writeJSON(w, 200, out)
+		return
+	}
+	out.Source = "desktop-release"
+	if view.UpdateAvailable {
+		out.Available = true
+		out.LatestVersion = view.LatestVersion
+	}
+	writeJSON(w, 200, out)
 }
 
 func (c *desktopReleaseCache) clockNow() time.Time {

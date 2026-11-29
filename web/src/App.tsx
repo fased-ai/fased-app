@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { NoticeResult } from "./components/NoticeResult";
+import { ShellFooterVersion } from "./components/ShellFooterVersion";
 import { ShellNavigation } from "./components/ShellNavigation";
 import { UIProvider, useUI } from "./ui-preferences";
 import { BookOpen, Check, CheckCheck, MessageSquare, X } from "./icons";
@@ -238,25 +239,22 @@ function WorkspaceShell() {
           </main>
           <footer className="shell-footer" aria-label={uiText("Status")}>
             <span className="shell-footer-meta">
-              <span
-                className="shell-status-dot"
-                data-ready={core.mode === "ready" ? "true" : "false"}
+              <i
+                className={`shell-status-dot ${!online ? "is-offline" : core.mode === "ready" ? "is-live" : "is-warn"}`}
+                data-ready={online && core.mode === "ready" ? "true" : "false"}
                 aria-hidden="true"
               />
               <span>
                 {uiText(
-                  core.connection
-                    ? core.connection.location === "local"
-                      ? "Local"
-                      : "Remote"
-                    : "Preview",
+                  !online
+                    ? "Offline"
+                    : core.mode === "ready"
+                      ? "Live"
+                      : "Preview",
                 )}
               </span>
-              {core.connection?.transport && (
-                <span>· {core.connection.transport}</span>
-              )}
             </span>
-            {core.version && <span>v{core.version}</span>}
+            <ShellFooterVersion />
           </footer>
         </div>
         {contextOpen && (

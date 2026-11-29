@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CoreError } from "../core";
 import { Dialog } from "../components/shared";
+import { ShellFooterVersion } from "../components/ShellFooterVersion";
 import { setLocalOwnerPassword } from "../wallets-v2";
 import {
   ArrowUpRight,
@@ -2704,6 +2705,7 @@ export function MineWorkspace() {
                 Unclaimed {claimBadgeCount}
               </button>
             )}
+            <ShellFooterVersion />
           </span>
         </footer>
       )}

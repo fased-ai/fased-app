@@ -392,7 +392,9 @@
 .wt .agent-chat {
   display: grid;
   grid-template-columns: 225px minmax(0, 1fr);
-  height: max(480px, calc(100dvh - 108px));
+  flex: 1 1 auto;
+  min-height: 420px;
+  height: 100%;
   overflow: hidden;
   gap: 0;
 }
