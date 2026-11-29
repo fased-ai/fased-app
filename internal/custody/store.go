@@ -282,9 +282,10 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_reason TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_by TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_at INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN lv1x_manifest_json TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN lv1x_manifest_seq INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN lv1x_manifest_verified_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_seq INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_verified_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `UPDATE signer_meta SET wen_mining_manifest_json = lv1x_manifest_json, wen_mining_manifest_seq = lv1x_manifest_seq, wen_mining_manifest_verified_at = lv1x_manifest_verified_at WHERE id = 1 AND wen_mining_manifest_json = '' AND lv1x_manifest_json != ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mining_round_usage (
 		wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
 		cluster TEXT NOT NULL,
@@ -683,6 +684,7 @@ FROM wallets WHERE id = ? OR handle = ?`, cleanID, clean).Scan(
 	}
 	w.PolicyAcknowledged = ackInt != 0
 	_ = json.Unmarshal([]byte(polRaw), &w.Policy)
+	w.Policy.Operations = normalizeMiningOps(w.Policy.Operations)
 	_ = json.Unmarshal([]byte(conRaw), &w.Connections)
 	_ = json.Unmarshal([]byte(rpcRaw), &w.RPC)
 
@@ -1000,6 +1002,7 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 	if next.MaxSlippageBps > 5000 {
 		return WalletPublic{}, errors.New("maxSlippageBps cannot exceed 5000 (50%)")
 	}
+	next.Operations = normalizeMiningOps(next.Operations)
 	seenMints := map[string]bool{}
 	for _, tc := range next.TokenCaps {
 		mint := strings.TrimSpace(tc.Mint)
@@ -1033,7 +1036,7 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 		if cur.Role != RoleMining {
 			return WalletPublic{}, fmt.Errorf("%w: MiningPolicy requires role=mining", ErrRoleDenied)
 		}
-		var vm *onchain.LV1XVerifiedManifest
+		var vm *onchain.WENMiningVerifiedManifest
 		if m, mErr := s.getVerifiedMiningManifestLocked(ctx); mErr == nil {
 			vm = m
 		}
@@ -1047,7 +1050,7 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 			}
 			cl := vm.Payload.Clusters["mainnet-beta"]
 			if bErr := s.verifyMiningProgramOnChain(ctx, rpcCreds.PrimaryURL, next.Mining, cl); bErr != nil {
-				return WalletPublic{}, fmt.Errorf("%w: Mainnet LV1X on-chain verification failed: %v", ErrPolicyDenied, bErr)
+				return WalletPublic{}, fmt.Errorf("%w: Mainnet WEN mining on-chain verification failed: %v", ErrPolicyDenied, bErr)
 			}
 		}
 	}
@@ -1508,7 +1511,7 @@ func findTokenCap(caps []AssetCap, mint string) (AssetCap, bool) {
 // PrepareReview validates signer policy fail-closed, constructs a canonical unsigned Solana transaction
 // message, simulates it on the wallet's execution RPC, and persists an immutable review.
 func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (WalletReview, error) {
-	op := strings.TrimSpace(req.Operation)
+	op := normalizeMiningOp(req.Operation)
 	if op == "" {
 		op = "solana.nativeTransfer"
 	}
@@ -1942,7 +1945,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap" {
 		var feeAccts []string
 		if isMiningOperation(op) && miningDetails.ProgramID != "" && miningDetails.LedgerID != "" {
-			if rtAddr, rErr := onchain.LV1XRuntimePDA(miningDetails.ProgramID, miningDetails.LedgerID); rErr == nil && rtAddr != "" {
+			if rtAddr, rErr := onchain.WENMiningRuntimePDA(miningDetails.ProgramID, miningDetails.LedgerID); rErr == nil && rtAddr != "" {
 				feeAccts = append(feeAccts, rtAddr)
 			}
 		}
@@ -2139,12 +2142,12 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		vm, vmErr := s.getVerifiedMiningManifestLocked(ctx)
 		if vmErr != nil || vm == nil || !vm.Compatible || mPol == nil || !mPol.AllowMainnet {
 			s.mu.Unlock()
-			return LedgerEntry{}, fmt.Errorf("%w: Mainnet LV1X execution requires verified compatible manifest and AllowMainnet policy", ErrPolicyDenied)
+			return LedgerEntry{}, fmt.Errorf("%w: Mainnet WEN mining execution requires verified compatible manifest and AllowMainnet policy", ErrPolicyDenied)
 		}
 		cl, ok := vm.Payload.Clusters["mainnet-beta"]
 		if !ok || cl.Status != "active" || mPol.ProgramID != cl.ProgramID || mPol.LedgerID != cl.LedgerID {
 			s.mu.Unlock()
-			return LedgerEntry{}, fmt.Errorf("%w: Mainnet LV1X execution rejected by manifest gate", ErrPolicyDenied)
+			return LedgerEntry{}, fmt.Errorf("%w: Mainnet WEN mining execution rejected by manifest gate", ErrPolicyDenied)
 		}
 		rpcCredsCheck, rErr := s.unsealRPCLocked(ctx, w.ID)
 		if rErr != nil {

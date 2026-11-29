@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"fmt"

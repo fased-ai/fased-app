@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"bytes"
@@ -85,14 +85,14 @@ func buildTestRuntimeFrame(ledger, mint, btcMint string, epoch int64, phase uint
 	writeU64(&b, 0)
 	writeKey(&b, ledger)
 	writeKey(&b, ledger)
-	writeU64(&b, onchain.LV1XDefaultLPSolMin)
-	writeU64(&b, onchain.LV1XDefaultLPSatMin)
-	writeU16(&b, onchain.LV1XDefaultTGEBps)
-	writeU32(&b, onchain.LV1XBootstrapVestingSec)
-	writeU32(&b, uint32(onchain.LV1XDefaultBoostBudget))
-	b.WriteByte(uint8(onchain.LV1XDefaultBoostMult))
+	writeU64(&b, onchain.WENMiningDefaultLPSolMin)
+	writeU64(&b, onchain.WENMiningDefaultLPSatMin)
+	writeU16(&b, onchain.WENMiningDefaultTGEBps)
+	writeU32(&b, onchain.WENMiningBootstrapVestingSec)
+	writeU32(&b, uint32(onchain.WENMiningDefaultBoostBudget))
+	b.WriteByte(uint8(onchain.WENMiningDefaultBoostMult))
 	b.WriteByte(0)
-	return encodeFrame(onchain.LV1XMagicRuntime, onchain.LV1XSpaceRuntime, b.Bytes())
+	return encodeFrame(onchain.WENMiningMagicRuntime, onchain.WENMiningSpaceRuntime, b.Bytes())
 }
 
 func buildTestRoundFrame(ledger string, slot uint64, start int64, stage uint8, totalStake, minerSat, minerBtcSol, minerBtcTotal uint64, openP, closeP uint64) []byte {
@@ -162,7 +162,7 @@ func buildTestRoundFrame(ledger string, slot uint64, start int64, stage uint8, t
 	writeU32(&b, 1) // totalPages=1
 	writeU16(&b, 5)
 	writeU16(&b, 20)
-	return encodeFrame(onchain.LV1XMagicRound, onchain.LV1XSpaceRound, b.Bytes())
+	return encodeFrame(onchain.WENMiningMagicRound, onchain.WENMiningSpaceRound, b.Bytes())
 }
 
 func buildTestPageFrame(ledger, rkAddr, owner string, slot, nonce, amount, principal, sat uint64) []byte {
@@ -190,7 +190,7 @@ func buildTestPageFrame(ledger, rkAddr, owner string, slot, nonce, amount, princ
 	writeU64(&b, 0)
 	writeU64(&b, 0)
 	b.Write([]byte{0, 0, 0}) // solClaimed, btcClaimed, lpReclaimed
-	return encodeFrame(onchain.LV1XMagicPage, onchain.LV1XSpacePage, b.Bytes())
+	return encodeFrame(onchain.WENMiningMagicPage, onchain.WENMiningSpacePage, b.Bytes())
 }
 
 func buildTestStakingFrame(ledger string) []byte {
@@ -204,7 +204,7 @@ func buildTestStakingFrame(ledger string) []byte {
 	writeU64(&b, 50_000)
 	writeU64(&b, 1_795_800_000)
 	writeU64(&b, 1_795_814_400)
-	return encodeFrame(onchain.LV1XMagicStakingState, onchain.LV1XSpaceStakingState, b.Bytes())
+	return encodeFrame(onchain.WENMiningMagicStakingState, onchain.WENMiningSpaceStakingState, b.Bytes())
 }
 
 func buildTestStakePosFrame(ledger, owner string, active, pending uint64, matureAt int64, unclaimedBtc uint64) []byte {
@@ -216,7 +216,7 @@ func buildTestStakePosFrame(ledger, owner string, active, pending uint64, mature
 	writeU64(&b, uint64(matureAt))
 	b.Write(make([]byte, 16))
 	writeU64(&b, unclaimedBtc)
-	return encodeFrame(onchain.LV1XMagicStakePosition, onchain.LV1XSpaceStakePosition, b.Bytes())
+	return encodeFrame(onchain.WENMiningMagicStakePosition, onchain.WENMiningSpaceStakePosition, b.Bytes())
 }
 
 func buildTestTreasuryFrame(ledger string, btcBought, lpBurned uint64) []byte {
@@ -226,7 +226,7 @@ func buildTestTreasuryFrame(ledger string, btcBought, lpBurned uint64) []byte {
 	writeU64(&b, 2_000_000)
 	writeU64(&b, btcBought)
 	writeU64(&b, lpBurned)
-	return encodeFrame(onchain.LV1XMagicTreasuryState, onchain.LV1XSpaceTreasuryState, b.Bytes())
+	return encodeFrame(onchain.WENMiningMagicTreasuryState, onchain.WENMiningSpaceTreasuryState, b.Bytes())
 }
 
 func buildTestSPLAccount(amount uint64) []byte {
@@ -250,13 +250,13 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 	kh := sha256.Sum256(pub)
 	keyID := hex.EncodeToString(kh[:])
 
-	progID := onchain.LV1XDevnetProgramID
-	ledgerID := onchain.LV1XDevnetLedgerID
-	mintID, _ := onchain.LV1XMintPDA(progID, ledgerID)
-	btcMint := onchain.LV1XDevnetBTCMint
-	rtAddr, _ := onchain.LV1XRuntimePDA(progID, ledgerID)
-	stAddr, _ := onchain.LV1XStakingStatePDA(progID, ledgerID)
-	trAddr, _ := onchain.LV1XTreasuryStatePDA(progID, ledgerID)
+	progID := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, _ := onchain.WENMiningMintPDA(progID, ledgerID)
+	btcMint := onchain.WENMiningDevnetBTCMint
+	rtAddr, _ := onchain.WENMiningRuntimePDA(progID, ledgerID)
+	stAddr, _ := onchain.WENMiningStakingStatePDA(progID, ledgerID)
+	trAddr, _ := onchain.WENMiningTreasuryStatePDA(progID, ledgerID)
 	bh := custody.Base58Encode([]byte{9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5, 4, 3, 2, 1, 9, 8, 7, 6, 5})
 
 	var sendCount atomic.Int32
@@ -264,9 +264,9 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 	var posAddr, satATA, btcATA string
 	settledSlot := uint64(20)
 	stalledSlot := uint64(21)
-	settledRkAddr, _ := onchain.LV1XRoundPDA(progID, ledgerID, settledSlot)
-	settledPageAddr, _ := onchain.LV1XShardPagePDA(progID, settledRkAddr, 0, 0)
-	stalledRkAddr, _ := onchain.LV1XRoundPDA(progID, ledgerID, stalledSlot)
+	settledRkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, settledSlot)
+	settledPageAddr, _ := onchain.WENMiningShardPagePDA(progID, settledRkAddr, 0, 0)
+	stalledRkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, stalledSlot)
 
 	transport := testRT(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
@@ -356,14 +356,14 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 		}, nil
 	})
 
-	payloadBytes, _ := json.Marshal(onchain.LV1XManifestPayload{
-		Schema:             onchain.LV1XManifestSchema,
+	payloadBytes, _ := json.Marshal(onchain.WENMiningManifestPayload{
+		Schema:             onchain.WENMiningManifestSchema,
 		Sequence:           "1",
 		IssuedAt:           curNow.Load() - 60,
 		ExpiresAt:          curNow.Load() + 86400,
 		MinFasedVersion:    "0.5.0",
-		ProtocolSchemaHash: onchain.LV1XProtocolSchemaHash,
-		Clusters: map[string]onchain.LV1XManifestCluster{
+		ProtocolSchemaHash: onchain.WENMiningProtocolSchemaHash,
+		Clusters: map[string]onchain.WENMiningManifestCluster{
 			"devnet": {
 				Status:            "active",
 				GenesisHash:       custody.SolanaDevnetGenesis,
@@ -371,13 +371,13 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 				LedgerID:          ledgerID,
 				Mint:              mintID,
 				BTCMint:           btcMint,
-				ExpectedELFBytes:  onchain.LV1XDevnetELFBytes,
-				ExpectedELFSHA256: onchain.LV1XDevnetELFSHA256,
+				ExpectedELFBytes:  onchain.WENMiningDevnetELFBytes,
+				ExpectedELFSHA256: onchain.WENMiningDevnetELFSHA256,
 			},
 		},
 	})
-	msg := append([]byte(onchain.LV1XManifestDomain), payloadBytes...)
-	envBytes, _ := json.Marshal(onchain.LV1XManifestEnvelope{
+	msg := append([]byte(onchain.WENMiningManifestDomain), payloadBytes...)
+	envBytes, _ := json.Marshal(onchain.WENMiningManifestEnvelope{
 		Version:   1,
 		KeyID:     keyID,
 		Payload:   json.RawMessage(payloadBytes),
@@ -405,9 +405,9 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	walletPub = w.PublicKey
-	posAddr, _ = onchain.LV1XStakePositionPDA(progID, ledgerID, walletPub)
-	satATA, _ = onchain.LV1XAssociatedTokenAddress(walletPub, mintID)
-	btcATA, _ = onchain.LV1XAssociatedTokenAddress(walletPub, btcMint)
+	posAddr, _ = onchain.WENMiningStakePositionPDA(progID, ledgerID, walletPub)
+	satATA, _ = onchain.WENMiningAssociatedTokenAddress(walletPub, mintID)
+	btcATA, _ = onchain.WENMiningAssociatedTokenAddress(walletPub, btcMint)
 
 	pol := custody.WalletPolicy{
 		Role:              custody.RoleMining,
@@ -426,7 +426,7 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 			Cluster:               "devnet",
 			ProgramID:             progID,
 			LedgerID:              ledgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 200_000_000,
 			MaxDailySOLLamports:   500_000_000,
 			AllowedStrategies:     []string{"wide", "center"},
@@ -473,7 +473,7 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 
 	// Verify salts in SQLite use FASED-SEALED-V1: (zero raw plaintext hex).
 	var commitRows int
-	rows, err := eng.db.QueryContext(ctx, `SELECT salt_hex FROM lv1x_entries WHERE wallet_id = ? AND kind = 'commit' AND round_slot = 22`, w.ID)
+	rows, err := eng.db.QueryContext(ctx, `SELECT salt_hex FROM mining_entries WHERE wallet_id = ? AND kind = 'commit' AND round_slot = 22`, w.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,13 +613,13 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 		ApprovalMode:      custody.ApprovalManualReview,
 		AutoApproveMaxUSD: 0,
 		Operations:        custody.AllMiningOperations(),
-		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
 		SOLCap:            custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 100_000_000, MaxDailyRaw: 500_000_000},
 		Mining: &custody.MiningPolicy{
 			Cluster:               "devnet",
-			ProgramID:             onchain.LV1XDevnetProgramID,
-			LedgerID:              onchain.LV1XDevnetLedgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 80_000_000,
 			MaxDailySOLLamports:   300_000_000,
 			AllowedStrategies:     []string{"wide", "center"},
@@ -666,7 +666,7 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 
 	var storedSalt string
 	var commitSlot uint64
-	if qErr := eng.db.QueryRowContext(ctx, `SELECT round_slot, salt_hex FROM lv1x_entries WHERE wallet_id = ? AND kind = 'commit' LIMIT 1`, w.ID).Scan(&commitSlot, &storedSalt); qErr != nil {
+	if qErr := eng.db.QueryRowContext(ctx, `SELECT round_slot, salt_hex FROM mining_entries WHERE wallet_id = ? AND kind = 'commit' LIMIT 1`, w.ID).Scan(&commitSlot, &storedSalt); qErr != nil {
 		t.Fatalf("expected recorded step-up commit row: %v", qErr)
 	}
 	if !strings.HasPrefix(storedSalt, sealedSaltPrefix) {
@@ -745,8 +745,8 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 	}
 
 	// 5. selectBestCommitShard prefers least-loaded shard with single-page fit for multi-leg commit.
-	rk := &onchain.LV1XRoundAccount{ShardCount: 4}
-	shards := map[uint8]*onchain.LV1XRoundShardAccount{
+	rk := &onchain.WENMiningRoundAccount{ShardCount: 4}
+	shards := map[uint8]*onchain.WENMiningRoundShardAccount{
 		0: {ShardID: 0, Count: 6},  // only 2 slots left on page 0 -> cannot fit 4 legs
 		1: {ShardID: 1, Count: 14}, // only 2 slots left on page 1 -> cannot fit 4 legs
 		2: {ShardID: 2, Count: 8},  // 8 slots left on page 1 -> FITS 4 legs!
@@ -760,26 +760,26 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 	// 6. Verify planTier2FallbackStep handles unsharded Stage 1/2 entry counts (NOT page counts!) & predecessor check.
 	prevSlot := uint64(40)
 	rtSettled := uint64(39)
-	unshardedRk := onchain.LV1XRoundAccount{
+	unshardedRk := onchain.WENMiningRoundAccount{
 		Stage:        1,
 		ShardCount:   0,
 		Count:        12,
 		Scanned:      8, // 8 entries scanned -> next page is 1 (NOT 8!)
 		PreviousSlot: &prevSlot,
 	}
-	reqScan, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.LV1XDevnetProgramID, "", 41, unshardedRk, &onchain.LV1XRuntimeAccount{SettledSlot: &rtSettled})
-	if !ok || reqScan.FallbackStep != "scan_pages" || reqScan.ShardID != onchain.LV1XUnshardedShardID || reqScan.StartPage != 1 || reqScan.PageCount != 1 {
+	reqScan, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled})
+	if !ok || reqScan.FallbackStep != "scan_pages" || reqScan.ShardID != onchain.WENMiningUnshardedShardID || reqScan.StartPage != 1 || reqScan.PageCount != 1 {
 		t.Fatalf("unexpected unsharded scan plan: ok=%v req=%+v", ok, reqScan)
 	}
 	unshardedRk.Stage = 2
 	unshardedRk.Scanned = 12
 	unshardedRk.Allocated = 12
 	// Predecessor 40 != settled 39 -> must NOT submit finish yet!
-	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.LV1XDevnetProgramID, "", 41, unshardedRk, &onchain.LV1XRuntimeAccount{SettledSlot: &rtSettled}); ok {
+	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled}); ok {
 		t.Fatal("expected finish blocked when previous_slot != runtime.settled_slot")
 	}
 	rtSettled = 40
-	reqFin, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.LV1XDevnetProgramID, "", 41, unshardedRk, &onchain.LV1XRuntimeAccount{SettledSlot: &rtSettled})
+	reqFin, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled})
 	if !ok || reqFin.FallbackStep != "finish" {
 		t.Fatalf("expected finish once predecessor settled: ok=%v req=%+v", ok, reqFin)
 	}

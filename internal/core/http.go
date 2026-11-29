@@ -831,7 +831,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if r.URL.Path == "/api/v1/mining" || strings.HasPrefix(r.URL.Path, "/api/v1/mining/") {
-			h.miningLV1XAPI(w, r, token)
+			h.wenMiningAPI(w, r, token)
 			return
 		}
 		if stage5RouteHook != nil && stage5RouteHook(h, w, r, token) {

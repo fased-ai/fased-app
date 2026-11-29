@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -17,7 +17,7 @@ import (
 
 const (
 	sealedSaltPrefix      = "FASED-SEALED-V1:"
-	saltBackupSchemaV1    = "fased-lv1x-salt-backup/1"
+	saltBackupSchemaV1    = "fased-wen-mining-salt-backup/1"
 	saltBackupMinPassLen  = 8
 	saltBackupMaxEntries  = 1024
 	saltBackupKDFName     = "argon2id-v19"
@@ -125,7 +125,7 @@ func (e *Engine) ExportSaltBackup(ctx context.Context, req SaltBackupExportReque
 	bind := e.resolveClusterBinding(ctx, c)
 
 	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), strategy_id, amount_sol, revealed, salt_hex
-		FROM lv1x_entries
+		FROM mining_entries
 		WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND salt_hex != ''`
 	if !req.IncludeRevealed {
 		query += ` AND revealed = 0`
@@ -224,7 +224,7 @@ func (e *Engine) ExportSaltBackup(ctx context.Context, req SaltBackupExportReque
 // re-seals every salt with the destination machine's local saltKey, and upserts missing commit rows.
 func (e *Engine) ImportSaltBackup(ctx context.Context, req SaltBackupImportRequest) (SaltBackupImportResult, error) {
 	b := req.Bundle
-	if b.Schema != saltBackupSchemaV1 {
+	if b.Schema != saltBackupSchemaV1 && b.Schema != "fased-lv1x-salt-backup/1" {
 		return SaltBackupImportResult{}, fmt.Errorf("unsupported salt backup schema %q", b.Schema)
 	}
 	if b.KDF != saltBackupKDFName || b.KDFTime == 0 || b.KDFTime > 10 || b.KDFMemoryKiB < 1024 || b.KDFMemoryKiB > 256*1024 {
@@ -289,7 +289,7 @@ func (e *Engine) ImportSaltBackup(ctx context.Context, req SaltBackupImportReque
 		var existingID, existingSalt string
 		err := e.db.QueryRowContext(
 			ctx,
-			`SELECT id, salt_hex FROM lv1x_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND nonce = ? AND kind = 'commit' LIMIT 1`,
+			`SELECT id, salt_hex FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND nonce = ? AND kind = 'commit' LIMIT 1`,
 			w.ID, c, int64(it.RoundSlot), int64(it.Nonce),
 		).Scan(&existingID, &existingSalt)
 		if err == nil && existingID != "" {
@@ -302,7 +302,7 @@ func (e *Engine) ImportSaltBackup(ctx context.Context, req SaltBackupImportReque
 				res.Skipped++
 				continue
 			}
-			_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET salt_hex = ? WHERE id = ?`, sealed, existingID)
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET salt_hex = ? WHERE id = ?`, sealed, existingID)
 			res.Imported++
 			continue
 		}

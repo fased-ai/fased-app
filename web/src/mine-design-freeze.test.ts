@@ -125,13 +125,13 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
   });
 
   it("uses WENSAT ticker (never bare SAT) and arrow labels for Trend ↑ / Trend ↓", () => {
-    const lv1x = readFileSync(
-      new URL("./mining-lv1x.ts", import.meta.url),
+    const wenMining = readFileSync(
+      new URL("./wen-mining.ts", import.meta.url),
       "utf8",
     );
-    expect(lv1x).toContain('name: "Trend ↑"');
-    expect(lv1x).toContain('name: "Trend ↓"');
-    expect(lv1x).not.toMatch(/name:\s*"Trend (?:up|down)"/i);
+    expect(wenMining).toContain('name: "Trend ↑"');
+    expect(wenMining).toContain('name: "Trend ↓"');
+    expect(wenMining).not.toMatch(/name:\s*"Trend (?:up|down)"/i);
 
     for (const rel of mineFiles) {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");

@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 )
 
 func (e *Engine) ListSavedStrategies(ctx context.Context) ([]SavedStrategy, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT id, name, description, mode, buckets_json, curve_json, source, created_at, updated_at FROM lv1x_saved_strategies ORDER BY updated_at DESC LIMIT 100`)
+	rows, err := e.db.QueryContext(ctx, `SELECT id, name, description, mode, buckets_json, curve_json, source, created_at, updated_at FROM mining_saved_strategies ORDER BY updated_at DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (e *Engine) SaveStrategy(ctx context.Context, in SavedStrategy) (SavedStrat
 	bRaw, _ := json.Marshal(out.Buckets)
 	cRaw, _ := json.Marshal(out.Curve)
 	if _, err := e.db.ExecContext(ctx, `
-INSERT INTO lv1x_saved_strategies(id, name, description, mode, buckets_json, curve_json, source, created_at, updated_at)
+INSERT INTO mining_saved_strategies(id, name, description, mode, buckets_json, curve_json, source, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, mode=excluded.mode, buckets_json=excluded.buckets_json, curve_json=excluded.curve_json, source=excluded.source, updated_at=excluded.updated_at`,
 		out.ID, out.Name, out.Description, out.Mode, string(bRaw), string(cRaw), out.Source, out.CreatedAt, out.UpdatedAt,
@@ -95,7 +95,7 @@ func (e *Engine) DeleteStrategy(ctx context.Context, id string) error {
 	if clean == "" {
 		return errors.New("strategy id required")
 	}
-	res, err := e.db.ExecContext(ctx, `DELETE FROM lv1x_saved_strategies WHERE id = ?`, clean)
+	res, err := e.db.ExecContext(ctx, `DELETE FROM mining_saved_strategies WHERE id = ?`, clean)
 	if err != nil {
 		return err
 	}

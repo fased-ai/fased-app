@@ -5,7 +5,7 @@ import type {
   LeaderboardRound,
   SavedStrategy,
   StrategyPreset,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import {
   distributionMicrobarHeights,
   RANGE_LABELS,

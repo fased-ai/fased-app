@@ -15,7 +15,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
-func TestLV1XMiningCoreRoutesAndMainnetGate(t *testing.T) {
+func TestWENMiningMiningCoreRoutesAndMainnetGate(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
 	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
@@ -123,7 +123,7 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 		ApprovalMode:      custody.ApprovalBoundedAuto,
 		AutoApproveMaxUSD: 50.0,
 		Operations:        custody.AllMiningOperations(),
-		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
 		SOLCap: custody.AssetCap{
 			Asset:       "solana:native",
 			Symbol:      "SOL",
@@ -133,9 +133,9 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 		},
 		Mining: &custody.MiningPolicy{
 			Cluster:               "devnet",
-			ProgramID:             onchain.LV1XDevnetProgramID,
-			LedgerID:              onchain.LV1XDevnetLedgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 50_000_000,
 			MaxDailySOLLamports:   200_000_000,
 			AllowedStrategies:     []string{"wide", "center", "trend-up", "trend-down", "tails"},
@@ -186,7 +186,7 @@ func TestGoalMiningStrategiesAndIdempotentSlotGuard(t *testing.T) {
 	}
 }
 
-func TestLV1XSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
+func TestWENMiningSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
 	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
@@ -209,10 +209,10 @@ func TestLV1XSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 	if _, wErr := cust.CreateNativeWallet(t.Context(), "Keeper Deferred", custody.RoleMining, "https://api.devnet.solana.com"); wErr != nil {
 		t.Fatal(wErr)
 	}
-	srv.Store.startWENLV1XSelfKeeper(t.Context())
-	eng, eErr := srv.Store.wenLV1XEngine()
+	srv.Store.startWENMiningSelfKeeper(t.Context())
+	eng, eErr := srv.Store.wenMiningEngine()
 	if eErr != nil || eng == nil {
-		t.Fatalf("wenLV1XEngine failed: %v", eErr)
+		t.Fatalf("wenMiningEngine failed: %v", eErr)
 	}
 	if sk := eng.SelfKeeperStatus(t.Context()); !sk.Running {
 		t.Fatalf("expected SelfKeeper Running=true once custody state exists, got %+v", sk)

@@ -16,6 +16,6 @@ Fased uses WEN's **Muted Pro** design language (`web/src/vendor/wen-design/style
 
 The single `56px` top navigation bar organizes **Mine (`#mine`), Trade (`#trade`), Tasks (`#tasks`), News (`#news`), Chat (`#agents/chat`), and More (`Lab`, `Overview`, `Agents`, `Network`, `Activity`)**, with right-side **Wallets (`#wallets`)**, notifications, theme toggle, **Settings** gear opening `<SettingsModal>`, and instance badge. Legacy highlighter washes, box-in-box borders, form walls, and redundant navigation rails are replaced by neutral luminance steps, compact `28×28px` icon buttons, and on-demand modal dialogs (`AGENTS.md`).
 
-## WEN Lean V1 (`LV1X`) Mining Alignment
+## WEN Mining Alignment
 
-The `#mine` terminal mirrors WEN's 3-pane Lean V1 workspace (`Mine`, `Claim`, `Stake`, `Auto Task`) backed by isolated `fased-signer` `RoleMining` custody (Devnet enabled; Mainnet gated until official Mainnet `LV1X` program IDs and verified ELF hashes are published and explicitly enabled by the owner), while legacy fixture code (`internal/wenpm1`) remains untouched and deprecated (`miningActivationEnabled: false`).
+The `#mine` terminal mirrors WEN's 3-pane mining workspace (`Mine`, `Claim`, `Stake`, `Auto Task`) backed by isolated `fased-signer` `RoleMining` custody (Devnet enabled; Mainnet gated until official Mainnet program IDs and verified ELF hashes are published and explicitly enabled by the owner), while legacy fixture code (`internal/wenpm1`) remains untouched and deprecated (`miningActivationEnabled: false`).

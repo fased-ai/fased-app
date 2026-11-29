@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
+func TestWENMiningAccountCodecsAndBootstrapVesting(t *testing.T) {
 	t.Parallel()
 
 	var k1, k2, k3 [32]byte
@@ -26,13 +26,13 @@ func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
 	stBody = append(stBody, u64LEBytes(120_000)...)
 	stBody = append(stBody, i64LEBytes(1750000000)...)
 	stBody = append(stBody, i64LEBytes(1750086400)...)
-	stFrame, err := writeLV1XFrame(LV1XMagicStakingState, stBody, LV1XSpaceStakingState)
+	stFrame, err := writeWENMiningFrame(WENMiningMagicStakingState, stBody, WENMiningSpaceStakingState)
 	if err != nil {
 		t.Fatalf("write StakingState: %v", err)
 	}
-	stDec, err := DecodeLV1XStakingState(stFrame)
+	stDec, err := DecodeWENMiningStakingState(stFrame)
 	if err != nil {
-		t.Fatalf("DecodeLV1XStakingState: %v", err)
+		t.Fatalf("DecodeWENMiningStakingState: %v", err)
 	}
 	wantAcc := new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 64), big.NewInt(42))
 	if stDec.TotalActiveStake != 500_000_000_000 || stDec.StreamRemainingBtc != 120_000 || stDec.AccBtcPerSatE18.Cmp(wantAcc) != 0 {
@@ -42,7 +42,7 @@ func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
 	// Non-canonical zero padding MUST fail.
 	badPad := append([]byte(nil), stFrame...)
 	badPad[len(badPad)-1] = 1
-	if _, err := DecodeLV1XStakingState(badPad); err == nil {
+	if _, err := DecodeWENMiningStakingState(badPad); err == nil {
 		t.Fatal("expected noncanonical zero padding failure")
 	}
 
@@ -55,10 +55,10 @@ func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
 	posBody = append(posBody, i64LEBytes(1750001000)...)
 	posBody = append(posBody, make([]byte, 16)...)
 	posBody = append(posBody, u64LEBytes(55_000)...)
-	posFrame, _ := writeLV1XFrame(LV1XMagicStakePosition, posBody, LV1XSpaceStakePosition)
-	posDec, err := DecodeLV1XStakePosition(posFrame)
+	posFrame, _ := writeWENMiningFrame(WENMiningMagicStakePosition, posBody, WENMiningSpaceStakePosition)
+	posDec, err := DecodeWENMiningStakePosition(posFrame)
 	if err != nil || posDec.UnclaimedBtc != 55_000 || posDec.ActiveStake != 20_000_000_000 {
-		t.Fatalf("DecodeLV1XStakePosition: %+v err=%v", posDec, err)
+		t.Fatalf("DecodeWENMiningStakePosition: %+v err=%v", posDec, err)
 	}
 
 	// 3. TreasuryState & SessionState decode.
@@ -68,10 +68,10 @@ func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
 	trBody = append(trBody, u64LEBytes(2_000)...)
 	trBody = append(trBody, u64LEBytes(3_000_000)...)
 	trBody = append(trBody, u64LEBytes(4_000)...)
-	trFrame, _ := writeLV1XFrame(LV1XMagicTreasuryState, trBody, LV1XSpaceTreasuryState)
-	trDec, err := DecodeLV1XTreasuryState(trFrame)
+	trFrame, _ := writeWENMiningFrame(WENMiningMagicTreasuryState, trBody, WENMiningSpaceTreasuryState)
+	trDec, err := DecodeWENMiningTreasuryState(trFrame)
 	if err != nil || trDec.TotalBtcBought != 3_000_000 {
-		t.Fatalf("DecodeLV1XTreasuryState: %+v err=%v", trDec, err)
+		t.Fatalf("DecodeWENMiningTreasuryState: %+v err=%v", trDec, err)
 	}
 
 	var seBody []byte
@@ -88,20 +88,20 @@ func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
 	seBody = append(seBody, u64LEBytes(100_000_000)...)
 	seBody = append(seBody, u64LEBytes(0)...)
 	seBody = append(seBody, 1, 0)
-	seFrame, _ := writeLV1XFrame(LV1XMagicSessionState, seBody, LV1XSpaceSessionState)
-	seDec, err := DecodeLV1XSessionState(seFrame)
+	seFrame, _ := writeWENMiningFrame(WENMiningMagicSessionState, seBody, WENMiningSpaceSessionState)
+	seDec, err := DecodeWENMiningSessionState(seFrame)
 	if err != nil || seDec.Reference != 77 || !seDec.ReturnToBudget || seDec.Stopped {
-		t.Fatalf("DecodeLV1XSessionState: %+v err=%v", seDec, err)
+		t.Fatalf("DecodeWENMiningSessionState: %+v err=%v", seDec, err)
 	}
 
 	// 4. Bootstrap vesting curve: TGE 25% + linear remainder over vestingDuration.
-	if got := LV1XVestedBootstrapSat(10_000, 0, 1000, 2000, 1000, 2500); got != 0 {
+	if got := WENMiningVestedBootstrapSat(10_000, 0, 1000, 2000, 1000, 2500); got != 0 {
 		t.Fatalf("phase 0 vesting expected 0, got %d", got)
 	}
-	if got := LV1XVestedBootstrapSat(10_000, 1, 1000, 1500, 1000, 2500); got != 6250 {
+	if got := WENMiningVestedBootstrapSat(10_000, 1, 1000, 1500, 1000, 2500); got != 6250 {
 		t.Fatalf("50%% elapsed vesting expected 6250, got %d", got)
 	}
-	if got := LV1XVestedBootstrapSat(10_000, 3, 1000, 1000, 1000, 2500); got != 10_000 {
+	if got := WENMiningVestedBootstrapSat(10_000, 3, 1000, 1000, 1000, 2500); got != 10_000 {
 		t.Fatalf("draining phase vesting expected 10000, got %d", got)
 	}
 
@@ -118,9 +118,9 @@ func TestLV1XAccountCodecsAndBootstrapVesting(t *testing.T) {
 	shBody = append(shBody, u32LEBytes(0)...)
 	shBody = append(shBody, u32LEBytes(0)...)
 	shBody = append(shBody, u32LEBytes(0)...)
-	shFrame, _ := writeLV1XFrame(LV1XMagicRoundShard, shBody, LV1XSpaceRoundShard)
-	shDec, err := DecodeLV1XRoundShard(shFrame)
+	shFrame, _ := writeWENMiningFrame(WENMiningMagicRoundShard, shBody, WENMiningSpaceRoundShard)
+	shDec, err := DecodeWENMiningRoundShard(shFrame)
 	if err != nil || shDec.Slot != 21 || shDec.ShardID != 2 || shDec.Count != 7 || shDec.AcceptedStake != 50_000_000 {
-		t.Fatalf("DecodeLV1XRoundShard: %+v err=%v", shDec, err)
+		t.Fatalf("DecodeWENMiningRoundShard: %+v err=%v", shDec, err)
 	}
 }

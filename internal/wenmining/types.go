@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -18,7 +18,7 @@ type FeedProvider interface {
 	LiveQuote(ctx context.Context) (open10m float64, mark float64, moveBps int, stale bool, ok bool)
 }
 
-// Config initializes the Lean V1 (LV1X) mining engine.
+// Config initializes the Lean V1 (WEN mining) mining engine.
 type Config struct {
 	DataDir              string
 	Custody              custody.Backend
@@ -58,7 +58,7 @@ type SavedStrategy struct {
 	UpdatedAt   int64     `json:"updatedAt"`
 }
 
-// RoundBucket summarizes pooled SOL and implied EV for one of the 5 LV1X settlement ranges (A..E).
+// RoundBucket summarizes pooled SOL and implied EV for one of the 5 WEN mining settlement ranges (A..E).
 type RoundBucket struct {
 	Index      uint8   `json:"index"` // 0..4
 	Code       string  `json:"code"`  // A..E
@@ -69,7 +69,7 @@ type RoundBucket struct {
 	EVMultiple float64 `json:"evMultiple"`
 }
 
-// RoundTelemetry captures the current or historical LV1X round window.
+// RoundTelemetry captures the current or historical WEN mining round window.
 type RoundTelemetry struct {
 	Cluster        string        `json:"cluster"`
 	ProgramID      string        `json:"programId"`
@@ -147,7 +147,7 @@ type CandleResponse struct {
 	Candles           []CandleBar `json:"candles"`
 }
 
-// SessionRecord tracks an active or closed local/managed LV1X mining session.
+// SessionRecord tracks an active or closed local/managed WEN mining session.
 type SessionRecord struct {
 	ID              string    `json:"id"`
 	WalletID        string    `json:"walletId"`
@@ -460,7 +460,7 @@ type PortfolioResponse struct {
 	ObservedAt         int64                `json:"observedAt"`
 }
 
-// StakingOverviewResponse aggregates protocol LV1X staking + user StakePosition.
+// StakingOverviewResponse aggregates protocol WEN mining staking + user StakePosition.
 type StakingOverviewResponse struct {
 	Cluster             string  `json:"cluster"`
 	StakingAddress      string  `json:"stakingAddress"`
@@ -517,7 +517,7 @@ type SimulateResponse struct {
 	Outcomes       []SimulateOutcome `json:"outcomes"`
 }
 
-// CommitRequest submits or simulates a commit into the active LV1X round.
+// CommitRequest submits or simulates a commit into the active WEN mining round.
 type CommitRequest struct {
 	WalletID      string     `json:"walletId"`
 	Cluster       string     `json:"cluster,omitempty"`
@@ -545,7 +545,7 @@ type RevealItem struct {
 	SaltHex   string `json:"saltHex"`
 }
 
-// RevealRequest submits an LV1X RevealBatch / RevealPageBatch tx.
+// RevealRequest submits an WEN mining RevealBatch / RevealPageBatch tx.
 type RevealRequest struct {
 	WalletID      string       `json:"walletId"`
 	Cluster       string       `json:"cluster,omitempty"`
@@ -563,7 +563,7 @@ type RevealRequest struct {
 }
 
 // SaltBackupEnvelope is a portable passphrase-encrypted backup of sealed commit salts
-// for disaster recovery across machines (schema: "fased-lv1x-salt-backup/1").
+// for disaster recovery across machines (schema: "fased-wen-mining-salt-backup/1").
 type SaltBackupEnvelope struct {
 	Schema          string `json:"schema"`
 	WalletID        string `json:"walletId"`
@@ -646,7 +646,7 @@ type FallbackSettleRequest struct {
 	TaskID       string  `json:"taskId,omitempty"`
 }
 
-// ManifestStatus summarizes the pinned offline-signed WEN LV1X manifest inside fased-signer.
+// ManifestStatus summarizes the pinned offline-signed WEN WEN mining manifest inside fased-signer.
 type ManifestStatus struct {
 	Pinned             bool   `json:"pinned"`
 	KeyID              string `json:"keyId,omitempty"`
@@ -664,7 +664,7 @@ type ManifestStatus struct {
 	DevnetProgramID    string `json:"devnetProgramId"`
 }
 
-// SelfKeeperStatus reports live state for Fased's autonomous personal LV1X Self-Keeper.
+// SelfKeeperStatus reports live state for Fased's autonomous personal WEN mining Self-Keeper.
 type SelfKeeperStatus struct {
 	Running                 bool   `json:"running"`
 	Cluster                 string `json:"cluster"`

@@ -6,7 +6,7 @@ Fased is the self-hosted agent, research, charting, intelligence, and paper-stra
 
 The active shell navigation covers **Mine, Trade, Tasks, News, Chat**, and **More** (`Lab`, `Overview`, `Agents`, `Network`, `Activity`), plus top-right **Wallets**, notifications, theme toggle, **Settings** gear (`<SettingsModal>`), and instance badge.
 
-- **Mine:** WEN-aligned 3-pane Lean V1 (`LV1X`) terminal (`#mine`) with 5-range allocation curve, `RoleMining` wallet binding, `Manual`/`Semi-Auto`/`Auto` task templates, and Claim/Stake panels (Devnet active; Mainnet gated).
+- **Mine:** WEN-aligned 3-pane mining terminal (`#mine`) with 5-range allocation curve, `RoleMining` wallet binding, `Manual`/`Semi-Auto`/`Auto` task templates, and Claim/Stake panels (Devnet active; Mainnet gated).
 - **Trade:** Borderless 3-pane terminal with synchronized `1×1`–`4×4` multi-asset charts, 9 candle styles + Footprint (Orderflow) chart mode, separated Order Execution ticket, DOM/Tape, Positions/Orders, and Bots routing.
 - **Tasks:** Universal Task Engine Command Center (`#tasks`) supporting `continuous`, `interval`, `cron`, `once`, and `event` cadences across `standalone`, `ai`, and `hybrid` modes, Task Chain DAGs, Persona/Skill/Strategy/Template libraries, and live log streaming.
 - **News:** Clean 3-pane global News wire (`#news`), Macro & SEC Form 4 filings, Polymarket↔Kalshi prediction odds, and chart event pins (all sources opt-in from `Settings -> Data & Feeds`).

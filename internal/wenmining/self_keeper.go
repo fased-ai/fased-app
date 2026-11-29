@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -117,11 +117,11 @@ func (e *Engine) SyncManifest(ctx context.Context) (ManifestStatus, error) {
 	}
 	urls := e.manifestURLs
 	if len(urls) == 0 {
-		urls = []string{onchain.LV1XManifestDefaultURL, onchain.LV1XManifestMirrorURL}
+		urls = []string{onchain.WENMiningManifestDefaultURL, onchain.WENMiningManifestMirrorURL}
 	}
 	cli := e.manifestHTTPClient()
 	var lastErr error
-	var verified *onchain.LV1XVerifiedManifest
+	var verified *onchain.WENMiningVerifiedManifest
 	for _, rawURL := range urls {
 		clean := strings.TrimSpace(rawURL)
 		if clean == "" {
@@ -185,7 +185,7 @@ func (e *Engine) SyncManifest(ctx context.Context) (ManifestStatus, error) {
 	return st, nil
 }
 
-// GetManifestStatus returns the custody-pinned LV1X deployment manifest state.
+// GetManifestStatus returns the custody-pinned WEN mining deployment manifest state.
 func (e *Engine) GetManifestStatus(ctx context.Context) ManifestStatus {
 	out := ManifestStatus{
 		DevnetProgramID: custody.EffectiveDevnetProgramID(),
@@ -287,7 +287,7 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 		if st.WalletID != "" {
 			_ = e.db.QueryRowContext(
 				ctx,
-				`SELECT COUNT(1) FROM lv1x_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
+				`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
 				st.WalletID, int64(rt.RoundSlot),
 			).Scan(&unrevealed)
 		}
@@ -361,9 +361,9 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	}
 	if round.RoundSlot > 1 && !e.fixture {
 		prevSlot := round.RoundSlot - 1
-		if rkAddr, err := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, prevSlot); err == nil {
-			if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr}); fErr == nil && len(raws) > 0 && len(raws[0]) == onchain.LV1XSpaceRound {
-				if prevRk, dErr := onchain.DecodeLV1XRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
+		if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, prevSlot); err == nil {
+			if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr}); fErr == nil && len(raws) > 0 && len(raws[0]) == onchain.WENMiningSpaceRound {
+				if prevRk, dErr := onchain.DecodeWENMiningRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
 					e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, prevSlot), MiningEvent{
 						Event:     "round.settled",
 						Cluster:   cluster,
@@ -389,7 +389,7 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		mPol := wallet.Policy.Mining
 		_ = e.db.QueryRowContext(
 			ctx,
-			`SELECT COUNT(1) FROM lv1x_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
+			`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
 			wid, int64(round.RoundSlot),
 		).Scan(&activeCommits)
 		if activeCommits > 0 && round.EndsAt > revealWindowStartRemSec {
@@ -403,7 +403,7 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 			e.invalidateRPCCache(cluster)
 			rows, qErr := e.db.QueryContext(ctx, `
 SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex
-FROM lv1x_entries
+FROM mining_entries
 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
 				wid, cluster, int64(round.RoundSlot),
 			)
@@ -429,9 +429,9 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					shard uint8
 					page  uint32
 				}
-				onchainPages := make(map[pageKey]*onchain.LV1XPageAccount)
+				onchainPages := make(map[pageKey]*onchain.WENMiningPageAccount)
 				if !e.fixture && wallet.PublicKey != "" && len(jobs) > 0 {
-					if rkAddr, rkErr := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, round.RoundSlot); rkErr == nil {
+					if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, round.RoundSlot); rkErr == nil {
 						var keys []pageKey
 						var addrs []string
 						seenPK := make(map[pageKey]bool)
@@ -444,10 +444,10 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 								seenPK[pk] = true
 								var pAddr string
 								var pErr error
-								if j.shard == onchain.LV1XUnshardedShardID {
-									pAddr, pErr = onchain.LV1XPagePDA(bind.ProgramID, rkAddr, pgCand)
+								if j.shard == onchain.WENMiningUnshardedShardID {
+									pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, pgCand)
 								} else {
-									pAddr, pErr = onchain.LV1XShardPagePDA(bind.ProgramID, rkAddr, j.shard, pgCand)
+									pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, j.shard, pgCand)
 								}
 								if pErr == nil && pAddr != "" {
 									keys = append(keys, pk)
@@ -458,8 +458,8 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 						if len(addrs) > 0 {
 							if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, addrs); fErr == nil {
 								for idx, raw := range raws {
-									if idx < len(keys) && len(raw) == onchain.LV1XSpacePage {
-										if dec, dErr := onchain.DecodeLV1XPage(raw); dErr == nil {
+									if idx < len(keys) && len(raw) == onchain.WENMiningSpacePage {
+										if dec, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
 											cp := dec
 											onchainPages[keys[idx]] = &cp
 										}
@@ -496,7 +496,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 						}
 					}
 					if matchedRevealed {
-						_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
+						_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
 						alreadyRevealedCnt++
 						continue
 					}
@@ -552,7 +552,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 						lastErr = rErr.Error()
 					} else {
 						for _, j := range batchJobs {
-							_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
+							_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
 						}
 						revealedCnt += len(batchJobs)
 						if !e.fixture {
@@ -590,7 +590,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				}
 				if it.VestedAtoms > 0 {
 					var satDone int
-					_ = e.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sat_claimed), 0) FROM lv1x_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit'`, wid, int64(it.RoundSlot)).Scan(&satDone)
+					_ = e.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sat_claimed), 0) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit'`, wid, int64(it.RoundSlot)).Scan(&satDone)
 					if satDone == 0 {
 						if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
 							WalletID: wid, Cluster: cluster, Asset: "sat",
@@ -681,7 +681,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		// per-shard ScanPagesBatch(40) -> per-shard AllocatePagesBatch(41) -> FinishSettlement(12).
 		if mPol.AllowFallbackCrank {
 			rows, fErr := e.db.QueryContext(ctx, `
-SELECT DISTINCT round_slot FROM lv1x_entries
+SELECT DISTINCT round_slot FROM mining_entries
 WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND round_slot < ?
 ORDER BY round_slot DESC LIMIT 4`,
 				wid, cluster, int64(round.RoundSlot),
@@ -696,19 +696,19 @@ ORDER BY round_slot DESC LIMIT 4`,
 				}
 				_ = rows.Close()
 				for _, candSlot := range slots {
-					rkAddr, err := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, candSlot)
+					rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, candSlot)
 					if err != nil {
 						continue
 					}
 					raws, _, _, rErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr})
-					if rErr != nil || len(raws) == 0 || len(raws[0]) != onchain.LV1XSpaceRound {
+					if rErr != nil || len(raws) == 0 || len(raws[0]) != onchain.WENMiningSpaceRound {
 						continue
 					}
-					rk, dErr := onchain.DecodeLV1XRound(raws[0])
+					rk, dErr := onchain.DecodeWENMiningRound(raws[0])
 					if dErr != nil || rk.Stage >= 3 {
 						continue
 					}
-					expectedEnd := rk.Start + onchain.LV1XRoundIntervalSec
+					expectedEnd := rk.Start + onchain.WENMiningRoundIntervalSec
 					if expectedEnd <= 0 || nowSec-expectedEnd <= 180 {
 						continue
 					}
@@ -786,14 +786,14 @@ func (e *Engine) planTier2FallbackStep(
 	ctx context.Context,
 	cluster, walletID, prog, rkAddr string,
 	slot uint64,
-	rk onchain.LV1XRoundAccount,
-	rt *onchain.LV1XRuntimeAccount,
+	rk onchain.WENMiningRoundAccount,
+	rt *onchain.WENMiningRuntimeAccount,
 ) (FallbackSettleRequest, bool) {
 	base := FallbackSettleRequest{
 		WalletID:   walletID,
 		Cluster:    cluster,
 		RoundSlot:  slot,
-		ShardID:    onchain.LV1XUnshardedShardID,
+		ShardID:    onchain.WENMiningUnshardedShardID,
 		Autonomous: true,
 	}
 
@@ -842,13 +842,13 @@ func (e *Engine) planTier2FallbackStep(
 		if rk.Scanned >= rk.Count {
 			return FallbackSettleRequest{}, false
 		}
-		totalPages := (rk.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
-		startPg := rk.Scanned / uint32(onchain.LV1XPageEntries)
+		totalPages := (rk.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
+		startPg := rk.Scanned / uint32(onchain.WENMiningPageEntries)
 		if startPg >= totalPages {
 			return FallbackSettleRequest{}, false
 		}
 		base.FallbackStep = "scan_pages"
-		base.ShardID = onchain.LV1XUnshardedShardID
+		base.ShardID = onchain.WENMiningUnshardedShardID
 		base.StartPage = startPg
 		base.PageCount = min(uint32(8), totalPages-startPg)
 		return base, true
@@ -867,13 +867,13 @@ func (e *Engine) planTier2FallbackStep(
 				return base, true
 			}
 		} else if rk.Allocated < rk.Count {
-			totalPages := (rk.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
-			startPg := rk.Allocated / uint32(onchain.LV1XPageEntries)
+			totalPages := (rk.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
+			startPg := rk.Allocated / uint32(onchain.WENMiningPageEntries)
 			if startPg >= totalPages {
 				return FallbackSettleRequest{}, false
 			}
 			base.FallbackStep = "allocate_pages"
-			base.ShardID = onchain.LV1XUnshardedShardID
+			base.ShardID = onchain.WENMiningUnshardedShardID
 			base.StartPage = startPg
 			base.PageCount = min(uint32(8), totalPages-startPg)
 			return base, true
@@ -895,7 +895,7 @@ func (e *Engine) planTier2FallbackStep(
 func (e *Engine) nextPendingShardPageBatch(
 	ctx context.Context,
 	cluster, walletID, prog, rkAddr string,
-	rk onchain.LV1XRoundAccount,
+	rk onchain.WENMiningRoundAccount,
 	allocate bool,
 ) (uint8, uint32, uint32, bool) {
 	doneMask := rk.ScannedShardsMask
@@ -912,7 +912,7 @@ func (e *Engine) nextPendingShardPageBatch(
 		if (pendingMask & (uint32(1) << sid)) == 0 {
 			continue
 		}
-		if shAddr, err := onchain.LV1XShardPDA(prog, rkAddr, sid); err == nil {
+		if shAddr, err := onchain.WENMiningShardPDA(prog, rkAddr, sid); err == nil {
 			sids = append(sids, sid)
 			addrs = append(addrs, shAddr)
 		}
@@ -925,14 +925,14 @@ func (e *Engine) nextPendingShardPageBatch(
 		return 0, 0, 0, false
 	}
 	for idx, raw := range raws {
-		if idx >= len(sids) || len(raw) != onchain.LV1XSpaceRoundShard {
+		if idx >= len(sids) || len(raw) != onchain.WENMiningSpaceRoundShard {
 			continue
 		}
-		sh, dErr := onchain.DecodeLV1XRoundShard(raw)
+		sh, dErr := onchain.DecodeWENMiningRoundShard(raw)
 		if dErr != nil || sh.Count == 0 {
 			continue
 		}
-		totalPages := (sh.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+		totalPages := (sh.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
 		startPg := sh.ScannedPages
 		if allocate {
 			startPg = sh.AllocatedPages

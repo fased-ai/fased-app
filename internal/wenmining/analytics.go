@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -75,16 +75,16 @@ func (e *Engine) ProtocolStats(ctx context.Context, cluster string) (ProtocolSta
 	snap := e.readSnapshot(ctx, c, "")
 	prog := snap.ProgramID
 	ledger := snap.LedgerID
-	rtAddr, _ := onchain.LV1XRuntimePDA(prog, ledger)
-	issAddr, _ := onchain.LV1XIssuancePDA(prog, ledger)
-	mintAddr := nonEmptyStr(snap.Mint, func() string { m, _ := onchain.LV1XMintPDA(prog, ledger); return m }())
-	lpSolAddr, _ := onchain.LV1XLPSolPDA(prog, ledger)
-	lpSatAddr, _ := onchain.LV1XLPSatPDA(prog, ledger)
-	stAddr, _ := onchain.LV1XStakingStatePDA(prog, ledger)
-	stVaultAddr, _ := onchain.LV1XStakingVaultPDA(prog, ledger)
-	stBtcVaultAddr, _ := onchain.LV1XStakingBTCVaultPDA(prog, ledger)
-	trAddr, _ := onchain.LV1XTreasuryStatePDA(prog, ledger)
-	minerBtcVaultAddr, _ := onchain.LV1XMinerBTCVaultPDA(prog, ledger)
+	rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
+	issAddr, _ := onchain.WENMiningIssuancePDA(prog, ledger)
+	mintAddr := nonEmptyStr(snap.Mint, func() string { m, _ := onchain.WENMiningMintPDA(prog, ledger); return m }())
+	lpSolAddr, _ := onchain.WENMiningLPSolPDA(prog, ledger)
+	lpSatAddr, _ := onchain.WENMiningLPSatPDA(prog, ledger)
+	stAddr, _ := onchain.WENMiningStakingStatePDA(prog, ledger)
+	stVaultAddr, _ := onchain.WENMiningStakingVaultPDA(prog, ledger)
+	stBtcVaultAddr, _ := onchain.WENMiningStakingBTCVaultPDA(prog, ledger)
+	trAddr, _ := onchain.WENMiningTreasuryStatePDA(prog, ledger)
+	minerBtcVaultAddr, _ := onchain.WENMiningMinerBTCVaultPDA(prog, ledger)
 
 	out := ProtocolStats{
 		Cluster:                c,
@@ -95,7 +95,7 @@ func (e *Engine) ProtocolStats(ctx context.Context, cluster string) (ProtocolSta
 		UpgradeAuthority:       snap.UpgradeAuthority,
 		UpgradeAuthorityKnown:  snap.UpgradeAuthorityKnown,
 		MintAddress:            mintAddr,
-		BTCMintAddress:         nonEmptyStr(snap.BTCMint, onchain.LV1XDevnetBTCMint),
+		BTCMintAddress:         nonEmptyStr(snap.BTCMint, onchain.WENMiningDevnetBTCMint),
 		LPSolVaultAddress:      lpSolAddr,
 		LPSatVaultAddress:      lpSatAddr,
 		StakingAddress:         stAddr,
@@ -105,14 +105,14 @@ func (e *Engine) ProtocolStats(ctx context.Context, cluster string) (ProtocolSta
 		MinerBTCVaultAddress:   minerBtcVaultAddr,
 		Phase:                  0,
 		PhaseName:              phaseLabel(0),
-		MaxSupplySat:           float64(onchain.LV1XLifetimeSatAtoms) / 1e9,
-		LPSolMin:               float64(onchain.LV1XDefaultLPSolMin) / 1e9,
-		LPSatMin:               float64(onchain.LV1XDefaultLPSatMin) / 1e9,
-		BoostMultiplier:        uint8(onchain.LV1XDefaultBoostMult),
-		BoostBudgetSat:         uint32(onchain.LV1XDefaultBoostBudget),
-		TGEBps:                 onchain.LV1XDefaultTGEBps,
-		VestingDurationSec:     onchain.LV1XBootstrapVestingSec,
-		RoundIntervalSec:       onchain.LV1XRoundIntervalSec,
+		MaxSupplySat:           float64(onchain.WENMiningLifetimeSatAtoms) / 1e9,
+		LPSolMin:               float64(onchain.WENMiningDefaultLPSolMin) / 1e9,
+		LPSatMin:               float64(onchain.WENMiningDefaultLPSatMin) / 1e9,
+		BoostMultiplier:        uint8(onchain.WENMiningDefaultBoostMult),
+		BoostBudgetSat:         uint32(onchain.WENMiningDefaultBoostBudget),
+		TGEBps:                 onchain.WENMiningDefaultTGEBps,
+		VestingDurationSec:     onchain.WENMiningBootstrapVestingSec,
+		RoundIntervalSec:       onchain.WENMiningRoundIntervalSec,
 		FeeSplit:               feeSplitForPhase(0),
 		Source:                 snap.Source,
 		ObservedAt:             nowSec,
@@ -343,7 +343,7 @@ func (e *Engine) buildFixtureLeaderboard(ctx context.Context, cluster, window st
 		}
 		roundsDesc = append(roundsDesc, LeaderboardRound{
 			RoundSlot:        s.RoundSlot,
-			Start:            s.SettledAt - onchain.LV1XRoundIntervalSec,
+			Start:            s.SettledAt - onchain.WENMiningRoundIntervalSec,
 			Phase:            "bootstrap",
 			WinningRange:     &w,
 			Code:             s.Code,
@@ -417,7 +417,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	for i := range settledItems {
 		it := &settledItems[i]
 		if e.fixture {
-			vestedAtoms := onchain.LV1XVestedBootstrapSat(it.SatAtoms, pStats.Phase, pStats.GraduatedAt, nowSec, pStats.VestingDurationSec, pStats.TGEBps)
+			vestedAtoms := onchain.WENMiningVestedBootstrapSat(it.SatAtoms, pStats.Phase, pStats.GraduatedAt, nowSec, pStats.VestingDurationSec, pStats.TGEBps)
 			if pStats.Phase == 0 && pStats.GraduatedAt == 0 {
 				vestedAtoms = it.SatAtoms
 			}
@@ -468,25 +468,25 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	}, nil
 }
 
-// StakingOverview aggregates LV1X StakingState (with live BTC stream projection) and the user's StakePosition.
+// StakingOverview aggregates WEN mining StakingState (with live BTC stream projection) and the user's StakePosition.
 func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) (StakingOverviewResponse, error) {
 	c := normalizeCluster(cluster)
 	nowSec := e.now().UTC().Unix()
 	snap := e.readSnapshot(ctx, c, walletID)
 	prog := snap.ProgramID
 	ledger := snap.LedgerID
-	stAddr, _ := onchain.LV1XStakingStatePDA(prog, ledger)
+	stAddr, _ := onchain.WENMiningStakingStatePDA(prog, ledger)
 	pub := e.resolveWalletPublicKey(ctx, walletID)
 	var posAddr string
 	if pub != "" {
-		posAddr, _ = onchain.LV1XStakePositionPDA(prog, ledger, pub)
+		posAddr, _ = onchain.WENMiningStakePositionPDA(prog, ledger, pub)
 	}
 
 	out := StakingOverviewResponse{
 		Cluster:          c,
 		StakingAddress:   stAddr,
 		PositionAddress:  posAddr,
-		MinStakeSat:      float64(onchain.LV1XMinStakeAtoms) / 1e9,
+		MinStakeSat:      float64(onchain.WENMiningMinStakeAtoms) / 1e9,
 		WalletSatBalance: snap.WalletSat,
 		WalletBtcBalance: snap.WalletBtc,
 		Source:           snap.Source,

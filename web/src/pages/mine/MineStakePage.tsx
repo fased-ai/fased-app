@@ -5,7 +5,7 @@ import type {
   LeaderboardRound,
   ProtocolStats,
   StakingOverviewResponse,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import { computeLiveBtcApyPct, formatApyPct } from "./MineShareCardModal";
 import {
   exactTip,

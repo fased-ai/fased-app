@@ -252,23 +252,23 @@ type WalletSelector struct {
 
 // PrepareReviewRequest builds and validates a transaction against wallet policy.
 type PrepareReviewRequest struct {
-	WalletID      string             `json:"walletId"`
-	Operation     string             `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | jupiter.swap | trade.order
-	Destination   string             `json:"destination"` // recipient Base58 or @wallet:<id>
-	Mint          string             `json:"mint,omitempty"`
-	OutputMint    string             `json:"outputMint,omitempty"`
-	Decimals      uint8              `json:"decimals,omitempty"`
-	SlippageBps   uint32             `json:"slippageBps,omitempty"`
-	CreateDestATA bool               `json:"createDestAta,omitempty"`
-	AmountHuman   string             `json:"amountHuman,omitempty"`
-	AmountRaw     uint64             `json:"amountRaw,string,omitempty"`
-	MinOutputRaw  uint64             `json:"minOutputRaw,string,omitempty"`
-	IsBotOrAuto   bool               `json:"isBotOrAuto,omitempty"`
-	AgentID       string             `json:"agentId,omitempty"`
-	SkillGrantID  string             `json:"skillGrantId,omitempty"`
-	Venue         string             `json:"venue,omitempty"`
-	JupiterQuote  *onchain.Quote     `json:"jupiterQuote,omitempty"`
-	MiningLV1X    *MiningLV1XRequest `json:"miningLv1x,omitempty"`
+	WalletID      string            `json:"walletId"`
+	Operation     string            `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | jupiter.swap | trade.order
+	Destination   string            `json:"destination"` // recipient Base58 or @wallet:<id>
+	Mint          string            `json:"mint,omitempty"`
+	OutputMint    string            `json:"outputMint,omitempty"`
+	Decimals      uint8             `json:"decimals,omitempty"`
+	SlippageBps   uint32            `json:"slippageBps,omitempty"`
+	CreateDestATA bool              `json:"createDestAta,omitempty"`
+	AmountHuman   string            `json:"amountHuman,omitempty"`
+	AmountRaw     uint64            `json:"amountRaw,string,omitempty"`
+	MinOutputRaw  uint64            `json:"minOutputRaw,string,omitempty"`
+	IsBotOrAuto   bool              `json:"isBotOrAuto,omitempty"`
+	AgentID       string            `json:"agentId,omitempty"`
+	SkillGrantID  string            `json:"skillGrantId,omitempty"`
+	Venue         string            `json:"venue,omitempty"`
+	JupiterQuote  *onchain.Quote    `json:"jupiterQuote,omitempty"`
+	WENMining     *WENMiningRequest `json:"wenMining,omitempty"`
 }
 
 // TokenBalance holds a single SPL token account balance queried via signer RPC.

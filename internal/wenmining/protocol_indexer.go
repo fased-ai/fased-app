@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -389,13 +389,13 @@ func (e *Engine) persistIndexerRounds(ctx context.Context, cluster string, bind 
 			continue
 		}
 		_, _ = e.db.ExecContext(ctx, `
-INSERT INTO lv1x_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
+INSERT INTO mining_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
 VALUES (?, ?, ?, ?, 3, ?, ?, ?, ?)
 ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
   stage = 3,
   start_sec = excluded.start_sec,
   settled_at = excluded.settled_at,
-  payload_json = CASE WHEN length(excluded.payload_json) >= length(lv1x_settled_rounds.payload_json) THEN excluded.payload_json ELSE lv1x_settled_rounds.payload_json END,
+  payload_json = CASE WHEN length(excluded.payload_json) >= length(mining_settled_rounds.payload_json) THEN excluded.payload_json ELSE mining_settled_rounds.payload_json END,
   updated_at = excluded.updated_at`,
 			cluster, bind.ProgramID, bind.LedgerID, int64(rec.RoundSlot), rec.Start, rec.SettledAt, string(raw), nowSec,
 		)
@@ -570,7 +570,7 @@ func convertIndexerRound(r wenProtocolRound) LeaderboardRound {
 			FavoriteRange: rm.FavoriteRange,
 		})
 	}
-	settledAt := r.Start + onchain.LV1XRoundIntervalSec
+	settledAt := r.Start + onchain.WENMiningRoundIntervalSec
 	if r.Start <= 0 && r.RecordedAtMs > 0 {
 		settledAt = r.RecordedAtMs / 1000
 	}
@@ -738,7 +738,7 @@ func buildLeaderboardWindowFromRounds(win string, allRounds []LeaderboardRound, 
 	for _, r := range allRounds {
 		ts := r.Start
 		if ts <= 0 {
-			ts = r.SettledAt - onchain.LV1XRoundIntervalSec
+			ts = r.SettledAt - onchain.WENMiningRoundIntervalSec
 		}
 		if cutoff == 0 || ts >= cutoff {
 			filtered = append(filtered, r)
@@ -889,7 +889,7 @@ func buildLeaderboardWindowFromRounds(win string, allRounds []LeaderboardRound, 
 			}
 			startSec := asc[lo].Start
 			if startSec <= 0 {
-				startSec = asc[lo].SettledAt - onchain.LV1XRoundIntervalSec
+				startSec = asc[lo].SettledAt - onchain.WENMiningRoundIntervalSec
 			}
 			wd.Series = append(wd.Series, LeaderboardSeriesPoint{
 				StartSlot:      asc[lo].RoundSlot,

@@ -588,7 +588,7 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 				}
 			}()
 		case "mining":
-			mEng, mErr := h.store.wenLV1XEngine()
+			mEng, mErr := h.store.wenMiningEngine()
 			if mErr != nil {
 				stopEntry()
 				return errors.New("mining engine unavailable")

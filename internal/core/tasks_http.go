@@ -16,7 +16,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/tasks"
-	"github.com/fased-ai/fased-app/internal/wenlv1x"
+	"github.com/fased-ai/fased-app/internal/wenmining"
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
@@ -100,8 +100,8 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 		var mdUnsub func()
 		var wiCh <-chan worldintel.StreamEvent
 		var wiUnsub func()
-		var lv1xCh <-chan wenlv1x.MiningEvent
-		var lv1xUnsub func()
+		var miningCh <-chan wenmining.MiningEvent
+		var miningUnsub func()
 
 		defer func() {
 			if mdUnsub != nil {
@@ -110,8 +110,8 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			if wiUnsub != nil {
 				wiUnsub()
 			}
-			if lv1xUnsub != nil {
-				lv1xUnsub()
+			if miningUnsub != nil {
+				miningUnsub()
 			}
 		}()
 
@@ -126,9 +126,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					wiCh, wiUnsub = wi.Subscribe(worldintel.StreamFilter{})
 				}
 			}
-			if lv1xCh == nil {
-				if lv := s.loadedWENLV1XEngine(); lv != nil {
-					lv1xCh, lv1xUnsub = lv.Subscribe()
+			if miningCh == nil {
+				if lv := s.loadedWENMiningEngine(); lv != nil {
+					miningCh, miningUnsub = lv.Subscribe()
 				}
 			}
 		}
@@ -190,9 +190,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 						eng.EmitEvent(ctx, "world.prediction", string(b))
 					}
 				}
-			case ev, ok := <-lv1xCh:
+			case ev, ok := <-miningCh:
 				if !ok {
-					lv1xCh = nil
+					miningCh = nil
 					continue
 				}
 				if b, err := json.Marshal(ev); err == nil {
@@ -281,7 +281,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		}, nil
 
 	case tasks.GoalMining:
-		mEng, err := s.wenLV1XEngine()
+		mEng, err := s.wenMiningEngine()
 		if err != nil {
 			return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
 		}
@@ -308,7 +308,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		if strategyID == "auto-claim" {
 			skSt, _ := mEng.TriggerSelfKeeperSweep(ctx)
 			if walletID != "" && task.ApprovalPolicy != tasks.ApprovalManual {
-				if claimed, cErr := mEng.SubmitClaimAll(ctx, wenlv1x.ClaimAllRequest{
+				if claimed, cErr := mEng.SubmitClaimAll(ctx, wenmining.ClaimAllRequest{
 					WalletID: walletID,
 					Cluster:  cluster,
 					Assets:   []string{"sol", "sat", "btc"},
@@ -316,7 +316,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 					return tasks.RunOutput{
 						Status:          "completed",
 						ActionTaken:     "mining_auto_claim",
-						DecisionSummary: fmt.Sprintf("Auto-claimed %d LV1X reward txs (%s)", len(claimed), nonEmpty(skSt.LastSweepSummary, "settled")),
+						DecisionSummary: fmt.Sprintf("Auto-claimed %d WEN mining reward txs (%s)", len(claimed), nonEmpty(skSt.LastSweepSummary, "settled")),
 						SignalEmitted:   true,
 					}, nil
 				}
@@ -381,7 +381,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 			baseSOL = math.Max(0.01, task.Constraints.MaxSpendUSD/250.0)
 		}
 
-		var dec wenlv1x.TrendDecision
+		var dec wenmining.TrendDecision
 		switch strategyID {
 		case "contrarian-ev":
 			bestIdx := uint8(2)
@@ -434,12 +434,12 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 					DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (%s max EV=%.2fx < 1.15x)", round.RoundSlot, evSource, bestEV),
 				}, nil
 			}
-			dec = wenlv1x.TrendDecision{
+			dec = wenmining.TrendDecision{
 				Action:          "commit",
 				SelectedPreset:  "wide",
 				SelectedBucket:  bestIdx,
 				TrendRegime:     "contrarian",
-				Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenlv1x.BucketCodes[bestIdx], evSource, bestEV),
+				Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenmining.BucketCodes[bestIdx], evSource, bestEV),
 				RecommendedSOL:  baseSOL,
 				SignalTriggered: true,
 			}
@@ -463,7 +463,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 				preset = "tails"
 				bucket = 0
 			}
-			dec = wenlv1x.TrendDecision{
+			dec = wenmining.TrendDecision{
 				Action:          "commit",
 				SelectedPreset:  preset,
 				SelectedBucket:  bucket,
@@ -477,7 +477,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 			if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
 				evalStrat = "wide"
 			}
-			dec = wenlv1x.EvaluateTrendDecision(evalStrat, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
+			dec = wenmining.EvaluateTrendDecision(evalStrat, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
 		}
 
 		if dec.Action == "pause" {
@@ -507,7 +507,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 				}, nil
 			}
 			selCopy := dec.SelectedBucket
-			_, led, cErr := mEng.SubmitCommit(ctx, wenlv1x.CommitRequest{
+			_, led, cErr := mEng.SubmitCommit(ctx, wenmining.CommitRequest{
 				WalletID:   walletID,
 				Cluster:    cluster,
 				AmountSOL:  dec.RecommendedSOL,

@@ -8,35 +8,35 @@ import (
 	"math/big"
 )
 
-// Exact LV1X framed account spaces & magics matching wen/vendor/satcoin-mining-v2/lean-v1-pda.mjs.
+// Exact WEN mining framed account spaces & magics matching wen/vendor/satcoin-mining-v2/lean-v1-pda.mjs.
 const (
-	LV1XSpaceRuntime       = 512
-	LV1XSpaceYear          = 128
-	LV1XSpaceRound         = 768
-	LV1XSpaceRoundShard    = 192
-	LV1XSpacePage          = 1792
-	LV1XSpaceNonce         = 160
-	LV1XSpaceStakingState  = 192
-	LV1XSpaceStakePosition = 160
-	LV1XSpaceTreasuryState = 128
-	LV1XSpaceSessionState  = 256
+	WENMiningSpaceRuntime       = 512
+	WENMiningSpaceYear          = 128
+	WENMiningSpaceRound         = 768
+	WENMiningSpaceRoundShard    = 192
+	WENMiningSpacePage          = 1792
+	WENMiningSpaceNonce         = 160
+	WENMiningSpaceStakingState  = 192
+	WENMiningSpaceStakePosition = 160
+	WENMiningSpaceTreasuryState = 128
+	WENMiningSpaceSessionState  = 256
 
-	LV1XMagicRuntime       = "LV1RUNTM"
-	LV1XMagicRound         = "LV1ROUND"
-	LV1XMagicRoundShard    = "LV1SHRD!"
-	LV1XMagicPage          = "LV1PAGE!"
-	LV1XMagicStakingState  = "LV1STAK!"
-	LV1XMagicStakePosition = "LV1SPOS!"
-	LV1XMagicTreasuryState = "LV1TREAS"
-	LV1XMagicSessionState  = "LV1SESS!"
+	WENMiningMagicRuntime       = "LV1RUNTM"
+	WENMiningMagicRound         = "LV1ROUND"
+	WENMiningMagicRoundShard    = "LV1SHRD!"
+	WENMiningMagicPage          = "LV1PAGE!"
+	WENMiningMagicStakingState  = "LV1STAK!"
+	WENMiningMagicStakePosition = "LV1SPOS!"
+	WENMiningMagicTreasuryState = "LV1TREAS"
+	WENMiningMagicSessionState  = "LV1SESS!"
 )
 
-type lv1xReader struct {
+type wenMiningReader struct {
 	b   []byte
 	off int
 }
 
-func readLV1XFrame(data []byte, magic string, space int) (*lv1xReader, error) {
+func readWENMiningFrame(data []byte, magic string, space int) (*wenMiningReader, error) {
 	if len(data) != space {
 		return nil, fmt.Errorf("wrong %s account size %d != %d", magic, len(data), space)
 	}
@@ -52,10 +52,10 @@ func readLV1XFrame(data []byte, magic string, space int) (*lv1xReader, error) {
 			return nil, fmt.Errorf("%s noncanonical zero padding at byte %d", magic, i)
 		}
 	}
-	return &lv1xReader{b: data[12 : 12+bodyLen]}, nil
+	return &wenMiningReader{b: data[12 : 12+bodyLen]}, nil
 }
 
-func writeLV1XFrame(magic string, body []byte, space int) ([]byte, error) {
+func writeWENMiningFrame(magic string, body []byte, space int) ([]byte, error) {
 	if len(body)+12 > space {
 		return nil, fmt.Errorf("%s frame %d exceeds space %d", magic, len(body)+12, space)
 	}
@@ -66,16 +66,16 @@ func writeLV1XFrame(magic string, body []byte, space int) ([]byte, error) {
 	return out, nil
 }
 
-func (r *lv1xReader) take(n int) ([]byte, error) {
+func (r *wenMiningReader) take(n int) ([]byte, error) {
 	if n < 0 || r.off+n > len(r.b) {
-		return nil, errors.New("lv1x unexpected EOF")
+		return nil, errors.New("WEN mining unexpected EOF")
 	}
 	s := r.b[r.off : r.off+n]
 	r.off += n
 	return s, nil
 }
 
-func (r *lv1xReader) u8() (uint8, error) {
+func (r *wenMiningReader) u8() (uint8, error) {
 	s, err := r.take(1)
 	if err != nil {
 		return 0, err
@@ -83,18 +83,18 @@ func (r *lv1xReader) u8() (uint8, error) {
 	return s[0], nil
 }
 
-func (r *lv1xReader) bool() (bool, error) {
+func (r *wenMiningReader) bool() (bool, error) {
 	v, err := r.u8()
 	if err != nil {
 		return false, err
 	}
 	if v > 1 {
-		return false, errors.New("lv1x invalid bool")
+		return false, errors.New("WEN mining invalid bool")
 	}
 	return v == 1, nil
 }
 
-func (r *lv1xReader) u16() (uint16, error) {
+func (r *wenMiningReader) u16() (uint16, error) {
 	s, err := r.take(2)
 	if err != nil {
 		return 0, err
@@ -102,7 +102,7 @@ func (r *lv1xReader) u16() (uint16, error) {
 	return binary.LittleEndian.Uint16(s), nil
 }
 
-func (r *lv1xReader) u32() (uint32, error) {
+func (r *wenMiningReader) u32() (uint32, error) {
 	s, err := r.take(4)
 	if err != nil {
 		return 0, err
@@ -110,7 +110,7 @@ func (r *lv1xReader) u32() (uint32, error) {
 	return binary.LittleEndian.Uint32(s), nil
 }
 
-func (r *lv1xReader) u64() (uint64, error) {
+func (r *wenMiningReader) u64() (uint64, error) {
 	s, err := r.take(8)
 	if err != nil {
 		return 0, err
@@ -118,12 +118,12 @@ func (r *lv1xReader) u64() (uint64, error) {
 	return binary.LittleEndian.Uint64(s), nil
 }
 
-func (r *lv1xReader) i64() (int64, error) {
+func (r *wenMiningReader) i64() (int64, error) {
 	u, err := r.u64()
 	return int64(u), err
 }
 
-func (r *lv1xReader) u128() ([16]byte, error) {
+func (r *wenMiningReader) u128() ([16]byte, error) {
 	var out [16]byte
 	s, err := r.take(16)
 	if err != nil {
@@ -133,7 +133,7 @@ func (r *lv1xReader) u128() ([16]byte, error) {
 	return out, nil
 }
 
-func (r *lv1xReader) key() ([32]byte, error) {
+func (r *wenMiningReader) key() ([32]byte, error) {
 	var out [32]byte
 	s, err := r.take(32)
 	if err != nil {
@@ -143,7 +143,7 @@ func (r *lv1xReader) key() ([32]byte, error) {
 	return out, nil
 }
 
-func (r *lv1xReader) optU8() (*uint8, error) {
+func (r *wenMiningReader) optU8() (*uint8, error) {
 	tag, err := r.u8()
 	if err != nil {
 		return nil, err
@@ -152,7 +152,7 @@ func (r *lv1xReader) optU8() (*uint8, error) {
 		return nil, nil
 	}
 	if tag != 1 {
-		return nil, errors.New("lv1x invalid optU8 tag")
+		return nil, errors.New("WEN mining invalid optU8 tag")
 	}
 	v, err := r.u8()
 	if err != nil {
@@ -161,7 +161,7 @@ func (r *lv1xReader) optU8() (*uint8, error) {
 	return &v, nil
 }
 
-func (r *lv1xReader) optU64() (*uint64, error) {
+func (r *wenMiningReader) optU64() (*uint64, error) {
 	tag, err := r.u8()
 	if err != nil {
 		return nil, err
@@ -170,7 +170,7 @@ func (r *lv1xReader) optU64() (*uint64, error) {
 		return nil, nil
 	}
 	if tag != 1 {
-		return nil, errors.New("lv1x invalid optU64 tag")
+		return nil, errors.New("WEN mining invalid optU64 tag")
 	}
 	v, err := r.u64()
 	if err != nil {
@@ -179,16 +179,16 @@ func (r *lv1xReader) optU64() (*uint64, error) {
 	return &v, nil
 }
 
-func (r *lv1xReader) remaining() int { return len(r.b) - r.off }
+func (r *wenMiningReader) remaining() int { return len(r.b) - r.off }
 
-func (r *lv1xReader) done() error {
+func (r *wenMiningReader) done() error {
 	if r.off != len(r.b) {
-		return fmt.Errorf("lv1x trailing unparsed bytes: %d", len(r.b)-r.off)
+		return fmt.Errorf("WEN mining trailing unparsed bytes: %d", len(r.b)-r.off)
 	}
 	return nil
 }
 
-type LV1XIssuanceAccount struct {
+type WENMiningIssuanceAccount struct {
 	Awarded      uint64
 	Pending      uint64
 	BoostAwarded uint64
@@ -197,7 +197,7 @@ type LV1XIssuanceAccount struct {
 	LatestSlot   *uint64
 }
 
-type LV1XRuntimeAccount struct {
+type WENMiningRuntimeAccount struct {
 	Ledger            string
 	Epoch             int64
 	Admins            [3]string
@@ -208,7 +208,7 @@ type LV1XRuntimeAccount struct {
 	Phase             uint8
 	Paused            bool
 	BootstrapWinddown bool
-	Issuance          LV1XIssuanceAccount
+	Issuance          WENMiningIssuanceAccount
 	SettledSlot       *uint64
 	BootstrapGross    uint64
 	LPSol             uint64
@@ -227,16 +227,16 @@ type LV1XRuntimeAccount struct {
 	HasGovConfig      bool
 }
 
-func DecodeLV1XRuntime(data []byte) (LV1XRuntimeAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicRuntime, LV1XSpaceRuntime)
+func DecodeWENMiningRuntime(data []byte) (WENMiningRuntimeAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicRuntime, WENMiningSpaceRuntime)
 	if err != nil {
-		return LV1XRuntimeAccount{}, err
+		return WENMiningRuntimeAccount{}, err
 	}
-	out := LV1XRuntimeAccount{
-		TGEBps:          LV1XDefaultTGEBps,
-		VestingDuration: LV1XBootstrapVestingSec,
-		BoostBudgetSat:  uint32(LV1XDefaultBoostBudget),
-		BoostMultiplier: uint8(LV1XDefaultBoostMult),
+	out := WENMiningRuntimeAccount{
+		TGEBps:          WENMiningDefaultTGEBps,
+		VestingDuration: WENMiningBootstrapVestingSec,
+		BoostBudgetSat:  uint32(WENMiningDefaultBoostBudget),
+		BoostMultiplier: uint8(WENMiningDefaultBoostMult),
 	}
 	readKey := func() (string, error) {
 		k, e := r.key()
@@ -350,14 +350,14 @@ func DecodeLV1XRuntime(data []byte) (LV1XRuntimeAccount, error) {
 	return out, r.done()
 }
 
-type LV1XWindowVotes struct {
+type WENMiningWindowVotes struct {
 	VotedMask      uint8
 	Medians        [3]uint64
 	FinalizedPrice *uint64
 }
 
-func decodeLV1XWindowVotes(r *lv1xReader) (LV1XWindowVotes, error) {
-	var out LV1XWindowVotes
+func decodeWENMiningWindowVotes(r *wenMiningReader) (WENMiningWindowVotes, error) {
+	var out WENMiningWindowVotes
 	mask, err := r.u8()
 	if err != nil {
 		return out, err
@@ -380,7 +380,7 @@ func decodeLV1XWindowVotes(r *lv1xReader) (LV1XWindowVotes, error) {
 	return out, err
 }
 
-type LV1XRoundAccount struct {
+type WENMiningRoundAccount struct {
 	Ledger              string
 	RentPayer           string
 	Slot                uint64
@@ -397,8 +397,8 @@ type LV1XRoundAccount struct {
 	Stage               uint8
 	Open                *uint64
 	Close               *uint64
-	OpenVotes           LV1XWindowVotes
-	CloseVotes          LV1XWindowVotes
+	OpenVotes           WENMiningWindowVotes
+	CloseVotes          WENMiningWindowVotes
 	Scanned             uint32
 	Allocated           uint32
 	ClosedPages         uint32
@@ -431,12 +431,12 @@ type LV1XRoundAccount struct {
 	RangeOuterBps       uint16
 }
 
-func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicRound, LV1XSpaceRound)
+func DecodeWENMiningRound(data []byte) (WENMiningRoundAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicRound, WENMiningSpaceRound)
 	if err != nil {
-		return LV1XRoundAccount{}, err
+		return WENMiningRoundAccount{}, err
 	}
-	var out LV1XRoundAccount
+	var out WENMiningRoundAccount
 	readKey := func() (string, error) {
 		k, e := r.key()
 		if e != nil {
@@ -492,10 +492,10 @@ func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
 	if out.Close, err = r.optU64(); err != nil {
 		return out, err
 	}
-	if out.OpenVotes, err = decodeLV1XWindowVotes(r); err != nil {
+	if out.OpenVotes, err = decodeWENMiningWindowVotes(r); err != nil {
 		return out, err
 	}
-	if out.CloseVotes, err = decodeLV1XWindowVotes(r); err != nil {
+	if out.CloseVotes, err = decodeWENMiningWindowVotes(r); err != nil {
 		return out, err
 	}
 	if out.Scanned, err = r.u32(); err != nil {
@@ -596,7 +596,7 @@ func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
 			return out, err
 		}
 		if shardCount > 0 {
-			if int(shardCount) > LV1XMaxShards {
+			if int(shardCount) > WENMiningMaxShards {
 				return out, errors.New("invalid sharded round shardCount")
 			}
 			out.ShardCount = shardCount
@@ -631,8 +631,8 @@ func DecodeLV1XRound(data []byte) (LV1XRoundAccount, error) {
 	return out, r.done()
 }
 
-// LV1XRoundShardAccount represents a sharded round shard PDA (192 bytes, magic "LV1SHRD!").
-type LV1XRoundShardAccount struct {
+// WENMiningRoundShardAccount represents a sharded round shard PDA (192 bytes, magic "LV1SHRD!").
+type WENMiningRoundShardAccount struct {
 	Ledger         string
 	RentPayer      string
 	Round          string
@@ -646,13 +646,13 @@ type LV1XRoundShardAccount struct {
 	ClosedPages    uint32
 }
 
-// DecodeLV1XRoundShard decodes a canonical LV1X RoundShard frame.
-func DecodeLV1XRoundShard(data []byte) (LV1XRoundShardAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicRoundShard, LV1XSpaceRoundShard)
+// DecodeWENMiningRoundShard decodes a canonical WEN mining RoundShard frame.
+func DecodeWENMiningRoundShard(data []byte) (WENMiningRoundShardAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicRoundShard, WENMiningSpaceRoundShard)
 	if err != nil {
-		return LV1XRoundShardAccount{}, err
+		return WENMiningRoundShardAccount{}, err
 	}
-	var out LV1XRoundShardAccount
+	var out WENMiningRoundShardAccount
 	readKey := func() (string, error) {
 		k, e := r.key()
 		if e != nil {
@@ -675,7 +675,7 @@ func DecodeLV1XRoundShard(data []byte) (LV1XRoundShardAccount, error) {
 	if out.ShardID, err = r.u8(); err != nil {
 		return out, err
 	}
-	if int(out.ShardID) >= LV1XMaxShards {
+	if int(out.ShardID) >= WENMiningMaxShards {
 		return out, errors.New("invalid RoundShard shardId")
 	}
 	if out.Count, err = r.u32(); err != nil {
@@ -699,7 +699,7 @@ func DecodeLV1XRoundShard(data []byte) (LV1XRoundShardAccount, error) {
 	return out, r.done()
 }
 
-type LV1XPageRow struct {
+type WENMiningPageRow struct {
 	Owner             string
 	Nonce             uint64
 	Amount            uint64
@@ -721,20 +721,20 @@ type LV1XPageRow struct {
 	LpReclaimed       bool
 }
 
-type LV1XPageAccount struct {
+type WENMiningPageAccount struct {
 	Ledger    string
 	RentPayer string
 	Slot      uint64
 	Index     uint32
-	Rows      []LV1XPageRow
+	Rows      []WENMiningPageRow
 }
 
-func DecodeLV1XPage(data []byte) (LV1XPageAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicPage, LV1XSpacePage)
+func DecodeWENMiningPage(data []byte) (WENMiningPageAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicPage, WENMiningSpacePage)
 	if err != nil {
-		return LV1XPageAccount{}, err
+		return WENMiningPageAccount{}, err
 	}
-	var out LV1XPageAccount
+	var out WENMiningPageAccount
 	lk, err := r.key()
 	if err != nil {
 		return out, err
@@ -755,12 +755,12 @@ func DecodeLV1XPage(data []byte) (LV1XPageAccount, error) {
 	if err != nil {
 		return out, err
 	}
-	if int(cnt) > LV1XPageEntries {
+	if int(cnt) > WENMiningPageEntries {
 		return out, errors.New("page row count exceeds 8")
 	}
-	out.Rows = make([]LV1XPageRow, 0, cnt)
+	out.Rows = make([]WENMiningPageRow, 0, cnt)
 	for range cnt {
-		var row LV1XPageRow
+		var row WENMiningPageRow
 		ok, e := r.key()
 		if e != nil {
 			return out, e
@@ -827,7 +827,7 @@ func DecodeLV1XPage(data []byte) (LV1XPageAccount, error) {
 	return out, r.done()
 }
 
-type LV1XStakingStateAccount struct {
+type WENMiningStakingStateAccount struct {
 	Ledger              string
 	TotalActiveStake    uint64
 	TotalPendingStake   uint64
@@ -848,12 +848,12 @@ func u128LEToBigInt(raw [16]byte) *big.Int {
 	return out
 }
 
-func DecodeLV1XStakingState(data []byte) (LV1XStakingStateAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicStakingState, LV1XSpaceStakingState)
+func DecodeWENMiningStakingState(data []byte) (WENMiningStakingStateAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicStakingState, WENMiningSpaceStakingState)
 	if err != nil {
-		return LV1XStakingStateAccount{}, err
+		return WENMiningStakingStateAccount{}, err
 	}
-	var out LV1XStakingStateAccount
+	var out WENMiningStakingStateAccount
 	lk, err := r.key()
 	if err != nil {
 		return out, err
@@ -890,7 +890,7 @@ func DecodeLV1XStakingState(data []byte) (LV1XStakingStateAccount, error) {
 	return out, r.done()
 }
 
-type LV1XStakePositionAccount struct {
+type WENMiningStakePositionAccount struct {
 	Ledger          string
 	Owner           string
 	ActiveStake     uint64
@@ -900,12 +900,12 @@ type LV1XStakePositionAccount struct {
 	UnclaimedBtc    uint64
 }
 
-func DecodeLV1XStakePosition(data []byte) (LV1XStakePositionAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicStakePosition, LV1XSpaceStakePosition)
+func DecodeWENMiningStakePosition(data []byte) (WENMiningStakePositionAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicStakePosition, WENMiningSpaceStakePosition)
 	if err != nil {
-		return LV1XStakePositionAccount{}, err
+		return WENMiningStakePositionAccount{}, err
 	}
-	var out LV1XStakePositionAccount
+	var out WENMiningStakePositionAccount
 	lk, err := r.key()
 	if err != nil {
 		return out, err
@@ -936,7 +936,7 @@ func DecodeLV1XStakePosition(data []byte) (LV1XStakePositionAccount, error) {
 	return out, r.done()
 }
 
-type LV1XTreasuryStateAccount struct {
+type WENMiningTreasuryStateAccount struct {
 	Ledger         string
 	BtcSolPending  uint64
 	LpSolPending   uint64
@@ -944,12 +944,12 @@ type LV1XTreasuryStateAccount struct {
 	TotalLpBurned  uint64
 }
 
-func DecodeLV1XTreasuryState(data []byte) (LV1XTreasuryStateAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicTreasuryState, LV1XSpaceTreasuryState)
+func DecodeWENMiningTreasuryState(data []byte) (WENMiningTreasuryStateAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicTreasuryState, WENMiningSpaceTreasuryState)
 	if err != nil {
-		return LV1XTreasuryStateAccount{}, err
+		return WENMiningTreasuryStateAccount{}, err
 	}
-	var out LV1XTreasuryStateAccount
+	var out WENMiningTreasuryStateAccount
 	lk, err := r.key()
 	if err != nil {
 		return out, err
@@ -970,7 +970,7 @@ func DecodeLV1XTreasuryState(data []byte) (LV1XTreasuryStateAccount, error) {
 	return out, r.done()
 }
 
-type LV1XSessionStateAccount struct {
+type WENMiningSessionStateAccount struct {
 	Ledger         string
 	Owner          string
 	Reference      uint64
@@ -987,12 +987,12 @@ type LV1XSessionStateAccount struct {
 	Stopped        bool
 }
 
-func DecodeLV1XSessionState(data []byte) (LV1XSessionStateAccount, error) {
-	r, err := readLV1XFrame(data, LV1XMagicSessionState, LV1XSpaceSessionState)
+func DecodeWENMiningSessionState(data []byte) (WENMiningSessionStateAccount, error) {
+	r, err := readWENMiningFrame(data, WENMiningMagicSessionState, WENMiningSpaceSessionState)
 	if err != nil {
-		return LV1XSessionStateAccount{}, err
+		return WENMiningSessionStateAccount{}, err
 	}
-	var out LV1XSessionStateAccount
+	var out WENMiningSessionStateAccount
 	lk, err := r.key()
 	if err != nil {
 		return out, err
@@ -1044,8 +1044,8 @@ func DecodeLV1XSessionState(data []byte) (LV1XSessionStateAccount, error) {
 	return out, r.done()
 }
 
-// LV1XVestedBootstrapSat computes vested SAT matching leanVestedBootstrapSat in lean-v1-pda.mjs.
-func LV1XVestedBootstrapSat(totalSat uint64, phase uint8, graduatedAt, nowSec int64, vestingDuration uint32, tgeBps uint16) uint64 {
+// WENMiningVestedBootstrapSat computes vested SAT matching leanVestedBootstrapSat in lean-v1-pda.mjs.
+func WENMiningVestedBootstrapSat(totalSat uint64, phase uint8, graduatedAt, nowSec int64, vestingDuration uint32, tgeBps uint16) uint64 {
 	if totalSat == 0 {
 		return 0
 	}
@@ -1083,9 +1083,9 @@ func LV1XVestedBootstrapSat(totalSat uint64, phase uint8, graduatedAt, nowSec in
 	return 0
 }
 
-// LV1XClassifyOpenClose classifies an exact integer (openP2, closeP2) pair against dynamic
+// WENMiningClassifyOpenClose classifies an exact integer (openP2, closeP2) pair against dynamic
 // innerBps/outerBps boundaries matching WEN's strict `<` upper-bound rule in mining-protocol-ledger.mjs.
-func LV1XClassifyOpenClose(openP2, closeP2 uint64, innerBps, outerBps uint16) (winningRange uint8, moveBps int, ok bool) {
+func WENMiningClassifyOpenClose(openP2, closeP2 uint64, innerBps, outerBps uint16) (winningRange uint8, moveBps int, ok bool) {
 	if openP2 == 0 {
 		return 2, 0, false
 	}
