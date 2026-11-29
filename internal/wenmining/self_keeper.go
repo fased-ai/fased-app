@@ -360,15 +360,31 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		})
 	}
 	if round.RoundSlot > 1 && !e.fixture {
-		prevSlot := round.RoundSlot - 1
-		if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, prevSlot); err == nil {
-			if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr}); fErr == nil && len(raws) > 0 && len(raws[0]) == onchain.WENMiningSpaceRound {
-				if prevRk, dErr := onchain.DecodeWENMiningRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
-					e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, prevSlot), MiningEvent{
-						Event:     "round.settled",
-						Cluster:   cluster,
-						RoundSlot: prevSlot,
-					})
+		// RoundSlot is currently in its commit window; RoundSlot-1 is observing and RoundSlot-2 just settled.
+		checkSlots := []uint64{round.RoundSlot - 1}
+		if round.RoundSlot > 2 {
+			checkSlots = append(checkSlots, round.RoundSlot-2)
+		}
+		checkAddrs := make([]string, 0, len(checkSlots))
+		validSlots := make([]uint64, 0, len(checkSlots))
+		for _, s := range checkSlots {
+			if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, s); err == nil {
+				checkAddrs = append(checkAddrs, rkAddr)
+				validSlots = append(validSlots, s)
+			}
+		}
+		if len(checkAddrs) > 0 {
+			if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, checkAddrs); fErr == nil {
+				for idx, s := range validSlots {
+					if idx < len(raws) && len(raws[idx]) == onchain.WENMiningSpaceRound {
+						if prevRk, dErr := onchain.DecodeWENMiningRound(raws[idx]); dErr == nil && prevRk.Stage >= 3 {
+							e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, s), MiningEvent{
+								Event:     "round.settled",
+								Cluster:   cluster,
+								RoundSlot: s,
+							})
+						}
+					}
 				}
 			}
 		}
@@ -573,6 +589,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		if mPol.AutoClaim && len(items) > 0 {
 			claimedCnt := 0
 			closedNonces := 0
+			closedGroups := make(map[string]bool)
 			for _, it := range items {
 				if !it.SolClaimed && it.SolLamports > 0 {
 					if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
@@ -589,28 +606,25 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					}
 				}
 				if it.VestedAtoms > 0 {
-					var satDone int
-					_ = e.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(sat_claimed), 0) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit'`, wid, int64(it.RoundSlot)).Scan(&satDone)
-					if satDone == 0 {
-						if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
-							WalletID: wid, Cluster: cluster, Asset: "sat",
-							RoundSlot: it.RoundSlot, ShardID: it.ShardID, Page: it.Page, EntryRow: it.EntryRow, EntriesMask: it.EntriesMask, Batch: true, CreateATA: true,
-							Autonomous: true,
-						}); cErr == nil {
-							claimedCnt++
-							if !e.fixture {
-								e.reconcileWalletPending(ctx, wid)
-							}
-						} else {
-							lastErr = cErr.Error()
+					if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
+						WalletID: wid, Cluster: cluster, Asset: "sat",
+						RoundSlot: it.RoundSlot, ShardID: it.ShardID, Page: it.Page, EntryRow: it.EntryRow, EntriesMask: it.EntriesMask, Batch: true, CreateATA: true,
+						Autonomous: true,
+					}); cErr == nil {
+						claimedCnt++
+						if !e.fixture {
+							e.reconcileWalletPending(ctx, wid)
 						}
+					} else {
+						lastErr = cErr.Error()
 					}
 				}
-				if !it.BtcClaimed && (it.BtcAtoms > 0 || it.SolEscape) {
+				if !it.BtcClaimed && (it.BtcAtoms > 0 || it.EscapeSolLamports > 0) {
 					if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
 						WalletID: wid, Cluster: cluster, Asset: "btc",
 						RoundSlot: it.RoundSlot, ShardID: it.ShardID, Page: it.Page, EntryRow: it.EntryRow, EntriesMask: it.EntriesMask,
-						Batch: true, SolEscape: it.SolEscape, CreateATA: !it.SolEscape,
+						Batch: true, SolEscape: it.SolEscape, PartialDualEscape: it.PartialDualEscape,
+						CreateATA:  !it.SolEscape || it.PartialDualEscape,
 						Autonomous: true,
 					}); cErr == nil {
 						claimedCnt++
@@ -622,15 +636,19 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					}
 				}
 				if !it.NonceClosed && it.Nonce > 0 {
-					if _, _, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{
-						WalletID: wid, Cluster: cluster, RoundSlot: it.RoundSlot, Nonce: it.Nonce, Autonomous: true,
-					}); nErr == nil {
-						closedNonces++
-						if !e.fixture {
-							e.reconcileWalletPending(ctx, wid)
+					gk := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce/64)
+					if !closedGroups[gk] {
+						closedGroups[gk] = true
+						if _, _, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{
+							WalletID: wid, Cluster: cluster, RoundSlot: it.RoundSlot, Nonce: it.Nonce, Autonomous: true,
+						}); nErr == nil {
+							closedNonces++
+							if !e.fixture {
+								e.reconcileWalletPending(ctx, wid)
+							}
+						} else {
+							lastErr = nErr.Error()
 						}
-					} else {
-						lastErr = nErr.Error()
 					}
 				}
 			}
@@ -654,7 +672,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					lastErr = sErr.Error()
 				}
 			}
-			if snap.StakePos.UnclaimedBtc > 0 {
+			if computeClaimableStakingBtcAtoms(snap.Staking, snap.StakePos, nowSec) > 0 {
 				if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, CreateATA: true}, custody.MiningOpClaimStaking, "claim_staking", true, ""); sErr == nil {
 					summaryParts = append(summaryParts, "claimed staking btc")
 					if !e.fixture {
@@ -828,9 +846,16 @@ func (e *Engine) planTier2FallbackStep(
 		return base, true
 
 	case 1:
+		// Bootstrap rounds enforce previous_slot == rt.settled_slot on the final ScanPagesBatch (settlement.rs:100).
+		predecessorSettled := rk.PreviousSlot == nil || (rt != nil && rt.SettledSlot != nil && *rk.PreviousSlot == *rt.SettledSlot)
 		if rk.ShardCount > 0 {
 			sid, startPg, pgCnt, ok := e.nextPendingShardPageBatch(ctx, cluster, walletID, prog, rkAddr, rk, false)
 			if !ok {
+				return FallbackSettleRequest{}, false
+			}
+			pendingShards := rk.ActiveShardsMask &^ rk.ScannedShardsMask
+			isLastShard := pendingShards == (uint32(1) << sid)
+			if rk.OriginalPhase == 0 && isLastShard && !predecessorSettled {
 				return FallbackSettleRequest{}, false
 			}
 			base.FallbackStep = "scan_pages"
@@ -847,10 +872,14 @@ func (e *Engine) planTier2FallbackStep(
 		if startPg >= totalPages {
 			return FallbackSettleRequest{}, false
 		}
+		pgCnt := min(uint32(8), totalPages-startPg)
+		if rk.OriginalPhase == 0 && startPg+pgCnt >= totalPages && !predecessorSettled {
+			return FallbackSettleRequest{}, false
+		}
 		base.FallbackStep = "scan_pages"
 		base.ShardID = onchain.WENMiningUnshardedShardID
 		base.StartPage = startPg
-		base.PageCount = min(uint32(8), totalPages-startPg)
+		base.PageCount = pgCnt
 		return base, true
 
 	case 2:

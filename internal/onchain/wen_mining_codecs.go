@@ -381,54 +381,58 @@ func decodeWENMiningWindowVotes(r *wenMiningReader) (WENMiningWindowVotes, error
 }
 
 type WENMiningRoundAccount struct {
-	Ledger              string
-	RentPayer           string
-	Slot                uint64
-	PreviousSlot        *uint64
-	Start               int64
-	OriginalPhase       uint8
-	ResSlot             uint64
-	ResCeiling          uint64
-	ResBoosted          bool
-	ResAward            *uint64
-	ActiveStake         uint64
-	Count               uint32
-	AcceptedStake       uint64
-	Stage               uint8
-	Open                *uint64
-	Close               *uint64
-	OpenVotes           WENMiningWindowVotes
-	CloseVotes          WENMiningWindowVotes
-	Scanned             uint32
-	Allocated           uint32
-	ClosedPages         uint32
-	TotalStake          uint64
-	Forfeitures         uint64
-	WinnerFees          uint64
-	CreditWeight        *big.Int
-	MaxCreditPpm        uint64
-	ExactWinningStake   uint64
-	IncorrectStake      uint64
-	GrossSat            uint64
-	MinerSat            uint64
-	LPSat               uint64
-	LPSol               uint64
-	Operating           uint64
-	MinerBtcSol         uint64
-	StakingSol          uint64
-	StakingRefund       uint64
-	TreasuryBtcSol      uint64
-	TreasuryLpSol       uint64
-	MinerBtcTotal       uint64
-	ShardCount          uint8
-	MergedShardsMask    uint32
-	ActiveShardsMask    uint32
-	ScannedShardsMask   uint32
-	AllocatedShardsMask uint32
-	ClosedShardsMask    uint32
-	TotalPages          uint32
-	RangeInnerBps       uint16
-	RangeOuterBps       uint16
+	Ledger                  string
+	RentPayer               string
+	Slot                    uint64
+	PreviousSlot            *uint64
+	Start                   int64
+	OriginalPhase           uint8
+	ResSlot                 uint64
+	ResCeiling              uint64
+	ResBoosted              bool
+	ResAward                *uint64
+	ActiveStake             uint64
+	Count                   uint32
+	AcceptedStake           uint64
+	Stage                   uint8
+	Open                    *uint64
+	Close                   *uint64
+	OpenVotes               WENMiningWindowVotes
+	CloseVotes              WENMiningWindowVotes
+	Scanned                 uint32
+	Allocated               uint32
+	ClosedPages             uint32
+	TotalStake              uint64
+	Forfeitures             uint64
+	WinnerFees              uint64
+	CreditWeight            *big.Int
+	MaxCreditPpm            uint64
+	ExactWinningStake       uint64
+	IncorrectStake          uint64
+	GrossSat                uint64
+	MinerSat                uint64
+	LPSat                   uint64
+	LPSol                   uint64
+	Operating               uint64
+	MinerBtcSol             uint64
+	StakingSol              uint64
+	StakingRefund           uint64
+	TreasuryBtcSol          uint64
+	TreasuryLpSol           uint64
+	MinerBtcRemaining       uint64
+	MinerBtcTotal           uint64
+	MinerBtcUnclaimed       uint64
+	MinerBtcAllocatedWeight *big.Int
+	MinerBtcAllocatedOut    uint64
+	ShardCount              uint8
+	MergedShardsMask        uint32
+	ActiveShardsMask        uint32
+	ScannedShardsMask       uint32
+	AllocatedShardsMask     uint32
+	ClosedShardsMask        uint32
+	TotalPages              uint32
+	RangeInnerBps           uint16
+	RangeOuterBps           uint16
 }
 
 func DecodeWENMiningRound(data []byte) (WENMiningRoundAccount, error) {
@@ -566,28 +570,37 @@ func DecodeWENMiningRound(data []byte) (WENMiningRoundAccount, error) {
 	if out.TreasuryLpSol, err = r.u64(); err != nil {
 		return out, err
 	}
-	// Apportion
+	// Apportion (nextOrdinal u32, weight u128, 6x u64) + principalPaid + refundPaid = 8 u64s before minerBtcRemaining.
 	if _, err = r.u32(); err != nil {
 		return out, err
 	}
 	if _, err = r.u128(); err != nil {
 		return out, err
 	}
-	for range 10 { // sat, forfeitures, deductions, refund, lpSol, lpSat, principalPaid, refundPaid, minerBtcRemaining
+	for range 8 { // apportion.{sat, forfeitures, deductions, refund, lpSol, lpSat}, principalPaid, refundPaid
 		if _, err = r.u64(); err != nil {
 			return out, err
 		}
 	}
+	if out.MinerBtcRemaining, err = r.u64(); err != nil {
+		return out, err
+	}
 	if out.MinerBtcTotal, err = r.u64(); err != nil {
 		return out, err
 	}
-	if _, err = r.u64(); err != nil { // minerBtcUnclaimed
+	if out.MinerBtcUnclaimed, err = r.u64(); err != nil {
 		return out, err
 	}
-	if _, err = r.u128(); err != nil { // minerBtcAllocatedWeight
+	allocWBytes, err := r.u128()
+	if err != nil {
 		return out, err
 	}
-	if _, err = r.u64(); err != nil { // minerBtcAllocatedOut
+	var allocWBE [16]byte
+	for i := range 16 {
+		allocWBE[15-i] = allocWBytes[i]
+	}
+	out.MinerBtcAllocatedWeight = new(big.Int).SetBytes(allocWBE[:])
+	if out.MinerBtcAllocatedOut, err = r.u64(); err != nil {
 		return out, err
 	}
 	if r.remaining() > 0 {
@@ -618,17 +631,37 @@ func DecodeWENMiningRound(data []byte) (WENMiningRoundAccount, error) {
 			if out.TotalPages, err = r.u32(); err != nil {
 				return out, err
 			}
-		}
-		if r.remaining() > 0 {
+			if r.remaining() > 0 {
+				if out.RangeInnerBps, err = r.u16(); err != nil {
+					return out, err
+				}
+				if out.RangeOuterBps, err = r.u16(); err != nil {
+					return out, err
+				}
+				if err = validateWENMiningRangeBounds(out.RangeInnerBps, out.RangeOuterBps); err != nil {
+					return out, err
+				}
+			}
+		} else {
 			if out.RangeInnerBps, err = r.u16(); err != nil {
 				return out, err
 			}
 			if out.RangeOuterBps, err = r.u16(); err != nil {
 				return out, err
 			}
+			if err = validateWENMiningRangeBounds(out.RangeInnerBps, out.RangeOuterBps); err != nil {
+				return out, err
+			}
 		}
 	}
 	return out, r.done()
+}
+
+func validateWENMiningRangeBounds(innerBps, outerBps uint16) error {
+	if innerBps < 4 || innerBps > 50 || outerBps < 8 || outerBps > 200 || outerBps < innerBps*2 {
+		return fmt.Errorf("invalid dynamic range bounds (%d/%d bps)", innerBps, outerBps)
+	}
+	return nil
 }
 
 // WENMiningRoundShardAccount represents a sharded round shard PDA (192 bytes, magic "LV1SHRD!").

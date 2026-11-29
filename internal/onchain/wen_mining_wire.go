@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 
 	"filippo.io/edwards25519"
@@ -63,6 +64,7 @@ const (
 	WENMiningTagClaimSolBatch            uint8 = 13
 	WENMiningTagClaimSat                 uint8 = 14
 	WENMiningTagClaimBtc                 uint8 = 16
+	WENMiningTagReclaimLp                uint8 = 17
 	WENMiningTagCloseNonce               uint8 = 18
 	WENMiningTagStake                    uint8 = 21
 	WENMiningTagActivateStake            uint8 = 22
@@ -81,6 +83,7 @@ const (
 	WENMiningTagClaimShardSolBatch       uint8 = 42
 	WENMiningTagClaimShardSat            uint8 = 43
 	WENMiningTagClaimShardBtc            uint8 = 44
+	WENMiningTagReclaimShardLp           uint8 = 45
 	WENMiningTagClaimSatBatch            uint8 = 52
 	WENMiningTagClaimBtcBatch            uint8 = 53
 )
@@ -342,6 +345,16 @@ func WENMiningLPSatPDA(programID, ledgerID string) (string, error) {
 	return addr, err
 }
 
+// WENMiningLPOwnerPDA derives findProgramAddress(["lv1-lp-owner", ledger], program).
+func WENMiningLPOwnerPDA(programID, ledgerID string) (string, error) {
+	l, err := Key(ledgerID)
+	if err != nil {
+		return "", err
+	}
+	addr, _, err := FindProgramAddress(programID, []byte("lv1-lp-owner"), l)
+	return addr, err
+}
+
 // WENMiningAssociatedTokenAddress derives the SPL Associated Token Account PDA for (owner, mint).
 func WENMiningAssociatedTokenAddress(owner, mint string) (string, error) {
 	return TokenAccount(owner, mint)
@@ -488,17 +501,18 @@ type WENMiningCommitParams struct {
 
 // WENMiningClaimSolParams claims settled SOL winnings from a single round page.
 type WENMiningClaimSolParams struct {
-	ProgramID   string
-	LedgerID    string
-	FeePayer    [32]byte
-	Destination [32]byte
-	Blockhash   [32]byte
-	Slot        uint64
-	ShardID     uint8
-	Page        uint32
-	EntriesMask uint8
-	ComputeCU   uint32
-	MicroLam    uint64
+	ProgramID    string
+	LedgerID     string
+	FeePayer     [32]byte
+	Destination  [32]byte
+	Destinations [][32]byte // Optional per-bit destinations matching popcount(EntriesMask); defaults to repeating Destination
+	Blockhash    [32]byte
+	Slot         uint64
+	ShardID      uint8
+	Page         uint32
+	EntriesMask  uint8
+	ComputeCU    uint32
+	MicroLam     uint64
 }
 
 // WENMiningSessionParams creates, stops, or closes an on-chain session PDA.
@@ -535,7 +549,7 @@ type legacyIxSpec struct {
 
 func appendComputeBudgetIxs(specs *[]legacyIxSpec, addKey func([32]byte, bool, bool) int, cuLimit uint32, microLamports uint64) {
 	if cuLimit == 0 {
-		cuLimit = 120_000
+		cuLimit = 200_000
 	}
 	cbRaw, _ := Key(Compute)
 	var cb [32]byte
@@ -790,7 +804,21 @@ func BuildWENMiningClaimSolBatchMessage(p WENMiningClaimSolParams) ([]byte, erro
 
 	iRT := addKey(rtPK, false, false)
 	iRK := addKey(rkPK, false, true)
-	iDest := addKey(p.Destination, false, true)
+	destCount := bits.OnesCount8(p.EntriesMask)
+	destIdxs := make([]int, 0, destCount)
+	if len(p.Destinations) > 0 {
+		if len(p.Destinations) != destCount {
+			return nil, fmt.Errorf("destinations count %d must match entries mask popcount %d", len(p.Destinations), destCount)
+		}
+		for _, d := range p.Destinations {
+			destIdxs = append(destIdxs, addKey(d, false, true))
+		}
+	} else {
+		iDest := addKey(p.Destination, false, true)
+		for range destCount {
+			destIdxs = append(destIdxs, iDest)
+		}
+	}
 	_ = addKey(progPK, false, false)
 
 	if p.ShardID == WENMiningUnshardedShardID {
@@ -804,9 +832,12 @@ func BuildWENMiningClaimSolBatchMessage(p WENMiningClaimSolParams) ([]byte, erro
 		data = append(data, u64LEBytes(p.Slot)...)
 		data = append(data, u32LEBytes(p.Page)...)
 		data = append(data, p.EntriesMask)
+		accts := make([]int, 0, 3+len(destIdxs))
+		accts = append(accts, iRT, iRK, iPK)
+		accts = append(accts, destIdxs...)
 		ixs = append(ixs, legacyIxSpec{
 			program:  progPK,
-			accounts: []int{iRT, iRK, iPK, iDest},
+			accounts: accts,
 			data:     data,
 		})
 	} else {
@@ -821,9 +852,12 @@ func BuildWENMiningClaimSolBatchMessage(p WENMiningClaimSolParams) ([]byte, erro
 		data = append(data, p.ShardID)
 		data = append(data, u32LEBytes(p.Page)...)
 		data = append(data, p.EntriesMask)
+		accts := make([]int, 0, 3+len(destIdxs))
+		accts = append(accts, iRT, iRK, iPK)
+		accts = append(accts, destIdxs...)
 		ixs = append(ixs, legacyIxSpec{
 			program:  progPK,
-			accounts: []int{iRT, iRK, iPK, iDest},
+			accounts: accts,
 			data:     data,
 		})
 	}
@@ -851,22 +885,23 @@ type WENMiningRevealParams struct {
 	MicroLam  uint64
 }
 
-// WENMiningClaimTokenParams builds ClaimSat / ClaimShardSat or ClaimBtc / ClaimShardBtc (or Batch variants).
+// WENMiningClaimTokenParams builds ClaimSat / ClaimShardSat, ClaimBtc / ClaimShardBtc (or Batch variants), or ReclaimLp.
 type WENMiningClaimTokenParams struct {
-	ProgramID   string
-	LedgerID    string
-	Owner       [32]byte
-	Blockhash   [32]byte
-	Slot        uint64
-	ShardID     uint8
-	Page        uint32
-	EntryRow    uint8
-	EntriesMask uint8
-	BTCMint     string // Required when Claiming BTC
-	CreateATA   bool
-	SolEscape   bool // Escape BTC claim directly to owner SOL lamports when frozen
-	ComputeCU   uint32
-	MicroLam    uint64
+	ProgramID         string
+	LedgerID          string
+	Owner             [32]byte
+	Blockhash         [32]byte
+	Slot              uint64
+	ShardID           uint8
+	Page              uint32
+	EntryRow          uint8
+	EntriesMask       uint8
+	BTCMint           string // Required when claiming cbBTC (normal or PartialDualEscape)
+	CreateATA         bool
+	SolEscape         bool // Full SOL escape (miner_btc_total == 0): 6 accounts with a[4] = owner
+	PartialDualEscape bool // Dual escape (miner_btc_total > 0 && miner_btc_remaining > 0): 7 accounts with a[4] = ownerBtcAta, a[6] = owner
+	ComputeCU         uint32
+	MicroLam          uint64
 }
 
 // WENMiningCloseNonceParams builds CloseNonce (Tag 18) to reclaim owner's nonce PDA rent.
@@ -875,9 +910,10 @@ type WENMiningCloseNonceParams struct {
 	LedgerID  string
 	FeePayer  [32]byte
 	Owner     [32]byte
+	RentPayer [32]byte // Optional; defaults to FeePayer when zero
 	Blockhash [32]byte
 	Slot      uint64
-	Nonce     uint64 // Group is derived as Nonce / 64 unless Group is set explicitly via SetGroup
+	Nonce     uint64 // Group is derived as Nonce / 64 unless Group is set explicitly via UseGroup
 	Group     uint64
 	UseGroup  bool
 	ComputeCU uint32
@@ -1130,20 +1166,16 @@ func BuildWENMiningClaimSatMessage(p WENMiningClaimTokenParams) ([]byte, error) 
 }
 
 // BuildWENMiningClaimBtcMessage builds ClaimBtc (Tag 16) or ClaimShardBtc (Tag 44).
+// Matches on-chain claims.rs:416-441:
+// - Full SolEscape (miner_btc_total == 0): 6 accounts [rt, rk, pk, vault, owner(W), tok], no ATA creation.
+// - PartialDualEscape (miner_btc_total > 0 && remaining > 0): 7 accounts [rt, rk, pk, vault, ownerBtcAta(W), tok, owner(W)].
+// - Normal BTC claim: 6 accounts [rt, rk, pk, vault, ownerBtcAta(W), tok].
 func BuildWENMiningClaimBtcMessage(p WENMiningClaimTokenParams) ([]byte, error) {
 	if int(p.EntryRow) >= WENMiningPageEntries {
 		return nil, errors.New("entry row must be 0..7")
 	}
 	if p.ShardID != WENMiningUnshardedShardID && int(p.ShardID) >= WENMiningMaxShards {
 		return nil, errors.New("invalid WEN mining shard id")
-	}
-	btcMint := strings.TrimSpace(p.BTCMint)
-	if btcMint == "" {
-		return nil, errors.New("btcMint required")
-	}
-	btcMintPK, err := mustKey32(btcMint)
-	if err != nil {
-		return nil, err
 	}
 	progPK, err := mustKey32(p.ProgramID)
 	if err != nil {
@@ -1161,11 +1193,6 @@ func BuildWENMiningClaimBtcMessage(p WENMiningClaimTokenParams) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	ownerB58 := Base58(p.Owner[:])
-	ataAddr, err := WENMiningAssociatedTokenAddress(ownerB58, btcMint)
-	if err != nil {
-		return nil, err
-	}
 	var pkAddr string
 	if p.ShardID == WENMiningUnshardedShardID {
 		pkAddr, err = WENMiningPagePDA(p.ProgramID, rkAddr, p.Page)
@@ -1176,27 +1203,46 @@ func BuildWENMiningClaimBtcMessage(p WENMiningClaimTokenParams) ([]byte, error) 
 		return nil, err
 	}
 
+	b, iPayer := newWENMiningMsgBuilder(p.Owner, p.ComputeCU, p.MicroLam)
+	fullSolEscape := p.SolEscape && !p.PartialDualEscape
+	var destPK [32]byte
+	if fullSolEscape {
+		destPK = p.Owner
+	} else {
+		btcMint := strings.TrimSpace(p.BTCMint)
+		if btcMint == "" {
+			return nil, errors.New("btcMint required unless full solEscape is set")
+		}
+		btcMintPK, mErr := mustKey32(btcMint)
+		if mErr != nil {
+			return nil, mErr
+		}
+		ataAddr, aErr := WENMiningAssociatedTokenAddress(Base58(p.Owner[:]), btcMint)
+		if aErr != nil {
+			return nil, aErr
+		}
+		destPK, _ = mustKey32(ataAddr)
+		if p.CreateATA {
+			if err := b.appendCreateATAIdempotent(iPayer, destPK, p.Owner, btcMintPK); err != nil {
+				return nil, err
+			}
+		}
+	}
+
 	rtPK, _ := mustKey32(rtAddr)
 	rkPK, _ := mustKey32(rkAddr)
 	pkPK, _ := mustKey32(pkAddr)
 	vaultPK, _ := mustKey32(vaultAddr)
-	ataPK, _ := mustKey32(ataAddr)
 	tokPK, _ := mustKey32(Token)
 
-	b, iPayer := newWENMiningMsgBuilder(p.Owner, p.ComputeCU, p.MicroLam)
-	if p.CreateATA {
-		if err := b.appendCreateATAIdempotent(iPayer, ataPK, p.Owner, btcMintPK); err != nil {
-			return nil, err
-		}
-	}
 	iRT := b.addKey(rtPK, false, false)
 	iRK := b.addKey(rkPK, false, true)
 	iPK := b.addKey(pkPK, false, true)
 	iVault := b.addKey(vaultPK, false, true)
-	iATA := b.addKey(ataPK, false, true)
+	iDest := b.addKey(destPK, false, true)
 	iTok := b.addKey(tokPK, false, false)
-	accounts := []int{iRT, iRK, iPK, iVault, iATA, iTok}
-	if p.SolEscape {
+	accounts := []int{iRT, iRK, iPK, iVault, iDest, iTok}
+	if p.PartialDualEscape {
 		iEscape := b.addKey(p.Owner, false, true)
 		accounts = append(accounts, iEscape)
 	}
@@ -1337,13 +1383,14 @@ func BuildWENMiningClaimBtcBatchMessage(p WENMiningClaimTokenParams) ([]byte, er
 	}
 
 	b, iPayer := newWENMiningMsgBuilder(p.Owner, p.ComputeCU, p.MicroLam)
+	fullSolEscape := p.SolEscape && !p.PartialDualEscape
 	var destPK [32]byte
-	if p.SolEscape {
+	if fullSolEscape {
 		destPK = p.Owner
 	} else {
 		btcMint := strings.TrimSpace(p.BTCMint)
 		if btcMint == "" {
-			return nil, errors.New("btcMint required unless solEscape is set")
+			return nil, errors.New("btcMint required unless full solEscape is set")
 		}
 		btcMintPK, mErr := mustKey32(btcMint)
 		if mErr != nil {
@@ -1373,6 +1420,11 @@ func BuildWENMiningClaimBtcBatchMessage(p WENMiningClaimTokenParams) ([]byte, er
 	iVault := b.addKey(vaultPK, false, true)
 	iDest := b.addKey(destPK, false, true)
 	iTok := b.addKey(tokPK, false, false)
+	accounts := []int{iRT, iRK, iPK, iVault, iDest, iTok}
+	if p.PartialDualEscape {
+		iEscape := b.addKey(p.Owner, false, true)
+		accounts = append(accounts, iEscape)
+	}
 	_ = b.addKey(progPK, false, false)
 
 	data := wenMiningIxPrefix(WENMiningTagClaimBtcBatch, 8+1+4+1)
@@ -1382,7 +1434,106 @@ func BuildWENMiningClaimBtcBatchMessage(p WENMiningClaimTokenParams) ([]byte, er
 	data = append(data, p.EntriesMask)
 	b.ixs = append(b.ixs, legacyIxSpec{
 		program:  progPK,
-		accounts: []int{iRT, iRK, iPK, iVault, iDest, iTok},
+		accounts: accounts,
+		data:     data,
+	})
+	return encodeLegacyMessage(p.Owner, p.Blockhash, b.specs, b.ixs)
+}
+
+// BuildWENMiningReclaimLpMessage builds ReclaimLp (Tag 17) or ReclaimShardLp (Tag 45) for bootstrap wind-down recovery.
+// Matches wen/vendor/satcoin-mining-v2/lean-v1-builders.mjs buildLeanReclaimLpIx / buildLeanReclaimShardLpIx.
+func BuildWENMiningReclaimLpMessage(p WENMiningClaimTokenParams) ([]byte, error) {
+	if int(p.EntryRow) >= WENMiningPageEntries {
+		return nil, errors.New("entry row must be 0..7")
+	}
+	if p.ShardID != WENMiningUnshardedShardID && int(p.ShardID) >= WENMiningMaxShards {
+		return nil, errors.New("invalid WEN mining shard id")
+	}
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, p.Slot)
+	if err != nil {
+		return nil, err
+	}
+	lpSolAddr, err := WENMiningLPSolPDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	lpSatAddr, err := WENMiningLPSatPDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	lpOwnerAddr, err := WENMiningLPOwnerPDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	mintAddr, err := WENMiningMintPDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	ataAddr, err := WENMiningAssociatedTokenAddress(Base58(p.Owner[:]), mintAddr)
+	if err != nil {
+		return nil, err
+	}
+	var pkAddr string
+	if p.ShardID == WENMiningUnshardedShardID {
+		pkAddr, err = WENMiningPagePDA(p.ProgramID, rkAddr, p.Page)
+	} else {
+		pkAddr, err = WENMiningShardPagePDA(p.ProgramID, rkAddr, p.ShardID, p.Page)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	pkPK, _ := mustKey32(pkAddr)
+	lpSolPK, _ := mustKey32(lpSolAddr)
+	lpSatPK, _ := mustKey32(lpSatAddr)
+	lpOwnerPK, _ := mustKey32(lpOwnerAddr)
+	mintPK, _ := mustKey32(mintAddr)
+	ataPK, _ := mustKey32(ataAddr)
+	tokPK, _ := mustKey32(Token)
+
+	b, iPayer := newWENMiningMsgBuilder(p.Owner, p.ComputeCU, p.MicroLam)
+	if p.CreateATA {
+		if err := b.appendCreateATAIdempotent(iPayer, ataPK, p.Owner, mintPK); err != nil {
+			return nil, err
+		}
+	}
+	iRT := b.addKey(rtPK, false, true)
+	iRK := b.addKey(rkPK, false, false)
+	iPK := b.addKey(pkPK, false, true)
+	iLpSol := b.addKey(lpSolPK, false, true)
+	iLpSat := b.addKey(lpSatPK, false, true)
+	iLpOwner := b.addKey(lpOwnerPK, false, false)
+	iOwner := b.addKey(p.Owner, false, true)
+	iATA := b.addKey(ataPK, false, true)
+	iTok := b.addKey(tokPK, false, false)
+	_ = b.addKey(progPK, false, false)
+
+	var data []byte
+	if p.ShardID == WENMiningUnshardedShardID {
+		data = wenMiningIxPrefix(WENMiningTagReclaimLp, 8+4+1)
+		data = append(data, u64LEBytes(p.Slot)...)
+		data = append(data, u32LEBytes(p.Page)...)
+		data = append(data, p.EntryRow)
+	} else {
+		data = wenMiningIxPrefix(WENMiningTagReclaimShardLp, 8+1+4+1)
+		data = append(data, u64LEBytes(p.Slot)...)
+		data = append(data, p.ShardID)
+		data = append(data, u32LEBytes(p.Page)...)
+		data = append(data, p.EntryRow)
+	}
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: []int{iRT, iRK, iPK, iLpSol, iLpSat, iLpOwner, iOwner, iATA, iTok},
 		data:     data,
 	})
 	return encodeLegacyMessage(p.Owner, p.Blockhash, b.specs, b.ixs)
@@ -1414,11 +1565,17 @@ func BuildWENMiningCloseNonceMessage(p WENMiningCloseNonceParams) ([]byte, error
 	rtPK, _ := mustKey32(rtAddr)
 	rkPK, _ := mustKey32(rkAddr)
 	nkPK, _ := mustKey32(nkAddr)
+	rentPayer := p.RentPayer
+	var zeroKey [32]byte
+	if rentPayer == zeroKey {
+		rentPayer = p.FeePayer
+	}
 
-	b, iPayer := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
+	b, _ := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
 	iRT := b.addKey(rtPK, false, false)
 	iRK := b.addKey(rkPK, false, false)
 	iNK := b.addKey(nkPK, false, true)
+	iRent := b.addKey(rentPayer, false, true)
 	_ = b.addKey(progPK, false, false)
 
 	data := wenMiningIxPrefix(WENMiningTagCloseNonce, 8+32+8)
@@ -1427,7 +1584,7 @@ func BuildWENMiningCloseNonceMessage(p WENMiningCloseNonceParams) ([]byte, error
 	data = append(data, u64LEBytes(group)...)
 	b.ixs = append(b.ixs, legacyIxSpec{
 		program:  progPK,
-		accounts: []int{iRT, iRK, iNK, iPayer},
+		accounts: []int{iRT, iRK, iNK, iRent},
 		data:     data,
 	})
 	return encodeLegacyMessage(p.FeePayer, p.Blockhash, b.specs, b.ixs)

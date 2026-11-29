@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -47,6 +48,7 @@ const (
 	MiningOpClaimBtc       = "mining.wen.claim_btc"
 	MiningOpClaimSatBatch  = "mining.wen.claim_sat_batch"
 	MiningOpClaimBtcBatch  = "mining.wen.claim_btc_batch"
+	MiningOpReclaimLp      = "mining.wen.reclaim_lp"
 	MiningOpCloseNonce     = "mining.wen.close_nonce"
 	MiningOpSession        = "mining.wen.session"
 	MiningOpStake          = "mining.wen.stake"
@@ -69,6 +71,7 @@ func AllMiningOperations() []string {
 		MiningOpClaimBtc,
 		MiningOpClaimSatBatch,
 		MiningOpClaimBtcBatch,
+		MiningOpReclaimLp,
 		MiningOpCloseNonce,
 		MiningOpSession,
 		MiningOpStake,
@@ -128,45 +131,46 @@ type WENMiningRevealItem struct {
 
 // WENMiningRequest parameterizes a mining.wen.* review.
 type WENMiningRequest struct {
-	Cluster         string                `json:"cluster,omitempty"`
-	ProgramID       string                `json:"programId,omitempty"`
-	LedgerID        string                `json:"ledgerId,omitempty"`
-	RoundSlot       uint64                `json:"roundSlot,string"`
-	ShardID         uint8                 `json:"shardId"`
-	Page            uint32                `json:"page"`
-	EntryIndex      uint32                `json:"entryIndex"`
-	EntryRow        uint8                 `json:"entryRow"`
-	Nonce           uint64                `json:"nonce,string"`
-	Selection       uint8                 `json:"selection"` // 0..4 (A..E bucket)
-	AmountLamports  uint64                `json:"amountLamports,string"`
-	SatAmountAtoms  uint64                `json:"satAmountAtoms,string,omitempty"`
-	SaltHex         string                `json:"saltHex,omitempty"`
-	RevealItems     []WENMiningRevealItem `json:"revealItems,omitempty"`
-	EntriesMask     uint8                 `json:"entriesMask,omitempty"`
-	BtcMint         string                `json:"btcMint,omitempty"`
-	CreateATA       bool                  `json:"createAta,omitempty"`
-	SolEscape       bool                  `json:"solEscape,omitempty"`
-	FallbackStep    string                `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
-	ShardIDs        []uint8               `json:"shardIds,omitempty"`
-	StartPage       uint32                `json:"startPage,omitempty"`
-	PageCount       uint8                 `json:"pageCount,omitempty"`
-	SessionAction   string                `json:"sessionAction,omitempty"` // open | deposit | stop | close
-	SessionRef      uint64                `json:"sessionRef,string,omitempty"`
-	MaxEntry        uint64                `json:"maxEntry,string,omitempty"`
-	MaxTurnover     uint64                `json:"maxTurnover,string,omitempty"`
-	FirstSlot       uint64                `json:"firstSlot,string,omitempty"`
-	LastSlot        uint64                `json:"lastSlot,string,omitempty"`
-	ExpiresAt       int64                 `json:"expiresAt,omitempty"`
-	ReturnToBudget  *bool                 `json:"returnToBudget,omitempty"`
-	StrategyRootHex string                `json:"strategyRootHex,omitempty"`
-	StrategyID      string                `json:"strategyId,omitempty"`
+	Cluster           string                `json:"cluster,omitempty"`
+	ProgramID         string                `json:"programId,omitempty"`
+	LedgerID          string                `json:"ledgerId,omitempty"`
+	RoundSlot         uint64                `json:"roundSlot,string"`
+	ShardID           uint8                 `json:"shardId"`
+	Page              uint32                `json:"page"`
+	EntryIndex        uint32                `json:"entryIndex"`
+	EntryRow          uint8                 `json:"entryRow"`
+	Nonce             uint64                `json:"nonce,string"`
+	Selection         uint8                 `json:"selection"` // 0..4 (A..E bucket)
+	AmountLamports    uint64                `json:"amountLamports,string"`
+	SatAmountAtoms    uint64                `json:"satAmountAtoms,string,omitempty"`
+	SaltHex           string                `json:"saltHex,omitempty"`
+	RevealItems       []WENMiningRevealItem `json:"revealItems,omitempty"`
+	EntriesMask       uint8                 `json:"entriesMask,omitempty"`
+	BtcMint           string                `json:"btcMint,omitempty"`
+	CreateATA         bool                  `json:"createAta,omitempty"`
+	SolEscape         bool                  `json:"solEscape,omitempty"`
+	PartialDualEscape bool                  `json:"partialDualEscape,omitempty"`
+	FallbackStep      string                `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
+	ShardIDs          []uint8               `json:"shardIds,omitempty"`
+	StartPage         uint32                `json:"startPage,omitempty"`
+	PageCount         uint8                 `json:"pageCount,omitempty"`
+	SessionAction     string                `json:"sessionAction,omitempty"` // open | deposit | stop | close
+	SessionRef        uint64                `json:"sessionRef,string,omitempty"`
+	MaxEntry          uint64                `json:"maxEntry,string,omitempty"`
+	MaxTurnover       uint64                `json:"maxTurnover,string,omitempty"`
+	FirstSlot         uint64                `json:"firstSlot,string,omitempty"`
+	LastSlot          uint64                `json:"lastSlot,string,omitempty"`
+	ExpiresAt         int64                 `json:"expiresAt,omitempty"`
+	ReturnToBudget    *bool                 `json:"returnToBudget,omitempty"`
+	StrategyRootHex   string                `json:"strategyRootHex,omitempty"`
+	StrategyID        string                `json:"strategyId,omitempty"`
 }
 
 // isMiningOperation returns true when op is one of the WEN mining native mining actions.
 func isMiningOperation(op string) bool {
 	switch op {
 	case MiningOpCommit, MiningOpReveal, MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc,
-		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpCloseNonce,
+		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpReclaimLp, MiningOpCloseNonce,
 		MiningOpSession, MiningOpStake, MiningOpActivateStake, MiningOpUnstake, MiningOpClaimStaking,
 		MiningOpFallbackSettle:
 		return true
@@ -178,7 +182,7 @@ func isMiningOperation(op string) bool {
 func isMiningClaimOp(op string) bool {
 	switch op {
 	case MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc,
-		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpCloseNonce,
+		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpReclaimLp, MiningOpCloseNonce,
 		MiningOpActivateStake, MiningOpClaimStaking:
 		return true
 	default:
@@ -444,43 +448,44 @@ func (s *Service) settleMiningRoundTxLocked(ctx context.Context, tx *sql.Tx, wal
 }
 
 type preparedMiningDetails struct {
-	Cluster        string
-	ProgramID      string
-	LedgerID       string
-	RoundSlot      uint64
-	ShardID        uint8
-	Page           uint32
-	EntryIndex     uint32
-	EntryRow       uint8
-	Nonce          uint64
-	Selection      uint8
-	Salt           [32]byte
-	RevealItems    []onchain.WENMiningRevealItem
-	StrategyRoot   [32]byte
-	AmountLamports uint64
-	SatAmountAtoms uint64
-	EntriesMask    uint8
-	BTCMint        string
-	CreateATA      bool
-	SolEscape      bool
-	FallbackStep   string
-	ShardIDs       []uint8
-	StartPage      uint32
-	PageCount      uint8
-	SessionAction  string
-	SessionRef     uint64
-	FirstSlot      uint64
-	LastSlot       uint64
-	ExpiresAt      int64
-	MaxEntry       uint64
-	MaxTurnover    uint64
-	ReturnToBudget bool
-	EstFeeLamports uint64
-	EstimatedUSD   float64
-	DestAddr       string
-	Symbol         string
-	HumanAmount    string
-	Programs       []string
+	Cluster           string
+	ProgramID         string
+	LedgerID          string
+	RoundSlot         uint64
+	ShardID           uint8
+	Page              uint32
+	EntryIndex        uint32
+	EntryRow          uint8
+	Nonce             uint64
+	Selection         uint8
+	Salt              [32]byte
+	RevealItems       []onchain.WENMiningRevealItem
+	StrategyRoot      [32]byte
+	AmountLamports    uint64
+	SatAmountAtoms    uint64
+	EntriesMask       uint8
+	BTCMint           string
+	CreateATA         bool
+	SolEscape         bool
+	PartialDualEscape bool
+	FallbackStep      string
+	ShardIDs          []uint8
+	StartPage         uint32
+	PageCount         uint8
+	SessionAction     string
+	SessionRef        uint64
+	FirstSlot         uint64
+	LastSlot          uint64
+	ExpiresAt         int64
+	MaxEntry          uint64
+	MaxTurnover       uint64
+	ReturnToBudget    bool
+	EstFeeLamports    uint64
+	EstimatedUSD      float64
+	DestAddr          string
+	Symbol            string
+	HumanAmount       string
+	Programs          []string
 }
 
 func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPublic, op string, req PrepareReviewRequest) (preparedMiningDetails, error) {
@@ -682,7 +687,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		out.DestAddr = w.PublicKey
 
-	case MiningOpClaimSat, MiningOpClaimSatBatch:
+	case MiningOpClaimSat, MiningOpClaimSatBatch, MiningOpReclaimLp:
 		if err := requireTokenProgram(out.CreateATA); err != nil {
 			return out, err
 		}
@@ -691,12 +696,18 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		}
 		out.AmountLamports = 0
 		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
-		out.Symbol = "SAT"
+		if op == MiningOpReclaimLp {
+			out.Symbol = "SOL"
+		} else {
+			out.Symbol = "SAT"
+		}
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		out.DestAddr = w.PublicKey
 
 	case MiningOpClaimBtc, MiningOpClaimBtcBatch, MiningOpClaimStaking:
-		if err := requireTokenProgram(out.CreateATA && !out.SolEscape); err != nil {
+		out.PartialDualEscape = m.PartialDualEscape
+		fullSolEscape := out.SolEscape && !out.PartialDualEscape && op != MiningOpClaimStaking
+		if err := requireTokenProgram(out.CreateATA && !fullSolEscape); err != nil {
 			return out, err
 		}
 		if op == MiningOpClaimBtcBatch && out.EntriesMask == 0 {
@@ -712,7 +723,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			}
 		}
 		btcMint := strings.TrimSpace(m.BtcMint)
-		if btcMint == "" && (!out.SolEscape || op == MiningOpClaimBtc || op == MiningOpClaimStaking) {
+		if btcMint == "" && !fullSolEscape {
 			btcMint = defaultBtcMint
 		}
 		if btcMint != "" {
@@ -723,7 +734,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.BTCMint = btcMint
 		out.AmountLamports = 0
 		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
-		if out.SolEscape {
+		if fullSolEscape {
 			out.Symbol = "SOL"
 		} else {
 			out.Symbol = "cbBTC"
@@ -898,18 +909,19 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 		})
 	case MiningOpClaimBtc:
 		return onchain.BuildWENMiningClaimBtcMessage(onchain.WENMiningClaimTokenParams{
-			ProgramID: md.ProgramID,
-			LedgerID:  md.LedgerID,
-			Owner:     feePayer,
-			Blockhash: bh,
-			Slot:      md.RoundSlot,
-			ShardID:   md.ShardID,
-			Page:      md.Page,
-			EntryRow:  md.EntryRow,
-			BTCMint:   md.BTCMint,
-			CreateATA: md.CreateATA,
-			SolEscape: md.SolEscape,
-			MicroLam:  priorityFee,
+			ProgramID:         md.ProgramID,
+			LedgerID:          md.LedgerID,
+			Owner:             feePayer,
+			Blockhash:         bh,
+			Slot:              md.RoundSlot,
+			ShardID:           md.ShardID,
+			Page:              md.Page,
+			EntryRow:          md.EntryRow,
+			BTCMint:           md.BTCMint,
+			CreateATA:         md.CreateATA,
+			SolEscape:         md.SolEscape,
+			PartialDualEscape: md.PartialDualEscape,
+			MicroLam:          priorityFee,
 		})
 	case MiningOpClaimSatBatch:
 		return onchain.BuildWENMiningClaimSatBatchMessage(onchain.WENMiningClaimTokenParams{
@@ -926,18 +938,32 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 		})
 	case MiningOpClaimBtcBatch:
 		return onchain.BuildWENMiningClaimBtcBatchMessage(onchain.WENMiningClaimTokenParams{
-			ProgramID:   md.ProgramID,
-			LedgerID:    md.LedgerID,
-			Owner:       feePayer,
-			Blockhash:   bh,
-			Slot:        md.RoundSlot,
-			ShardID:     md.ShardID,
-			Page:        md.Page,
-			EntriesMask: md.EntriesMask,
-			BTCMint:     md.BTCMint,
-			CreateATA:   md.CreateATA,
-			SolEscape:   md.SolEscape,
-			MicroLam:    priorityFee,
+			ProgramID:         md.ProgramID,
+			LedgerID:          md.LedgerID,
+			Owner:             feePayer,
+			Blockhash:         bh,
+			Slot:              md.RoundSlot,
+			ShardID:           md.ShardID,
+			Page:              md.Page,
+			EntriesMask:       md.EntriesMask,
+			BTCMint:           md.BTCMint,
+			CreateATA:         md.CreateATA,
+			SolEscape:         md.SolEscape,
+			PartialDualEscape: md.PartialDualEscape,
+			MicroLam:          priorityFee,
+		})
+	case MiningOpReclaimLp:
+		return onchain.BuildWENMiningReclaimLpMessage(onchain.WENMiningClaimTokenParams{
+			ProgramID: md.ProgramID,
+			LedgerID:  md.LedgerID,
+			Owner:     feePayer,
+			Blockhash: bh,
+			Slot:      md.RoundSlot,
+			ShardID:   md.ShardID,
+			Page:      md.Page,
+			EntryRow:  md.EntryRow,
+			CreateATA: md.CreateATA,
+			MicroLam:  priorityFee,
 		})
 	case MiningOpCloseNonce:
 		return onchain.BuildWENMiningCloseNonceMessage(onchain.WENMiningCloseNonceParams{
@@ -1179,6 +1205,9 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(cl.ProgramDataAddress) != "" && progDataAddr != strings.TrimSpace(cl.ProgramDataAddress) {
+		return fmt.Errorf("programData PDA mismatch: derived %s want %s", progDataAddr, cl.ProgramDataAddress)
+	}
 	rtAddr, err := onchain.WENMiningRuntimePDA(pol.ProgramID, pol.LedgerID)
 	if err != nil {
 		return err
@@ -1190,12 +1219,18 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	if strings.TrimSpace(genesisHash) != strings.TrimSpace(cl.GenesisHash) {
 		return fmt.Errorf("genesisHash mismatch: got %s want %s", genesisHash, cl.GenesisHash)
 	}
-	accts, owners, _, err := fetchMultipleAccountsRPC(ctx, s.cfg.RPCTransport, rpcURL, []string{pol.ProgramID, progDataAddr, rtAddr})
+	accts, owners, _, execs, err := fetchMultipleAccountsWithExecRPC(ctx, s.cfg.RPCTransport, rpcURL, []string{pol.ProgramID, progDataAddr, rtAddr})
 	if err != nil {
 		return err
 	}
 	if len(accts) != 3 || len(accts[0]) == 0 || len(accts[1]) == 0 || len(accts[2]) == 0 {
 		return errors.New("missing on-chain WEN mining program/programdata/runtime account")
+	}
+	if !execs[0] {
+		return errors.New("on-chain WEN mining program account is not executable")
+	}
+	if execs[1] {
+		return errors.New("on-chain WEN mining programData account must not be executable")
 	}
 	progOwner, _ := ValidateSolanaPublicAddressOnly(owners[0])
 	pdOwner, _ := ValidateSolanaPublicAddressOnly(owners[1])
@@ -1205,6 +1240,11 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	)
 	if err != nil {
 		return err
+	}
+	if depSlotStr := strings.TrimSpace(cl.DeploymentSlot); depSlotStr != "" {
+		if depSlot, pErr := strconv.ParseUint(depSlotStr, 10, 64); pErr == nil && depSlot > 0 && slot < depSlot {
+			return fmt.Errorf("programData deployment slot %d regressed below pinned manifest slot %d", slot, depSlot)
+		}
 	}
 	rt, err := onchain.DecodeWENMiningRuntime(accts[2])
 	if err != nil {
@@ -1239,19 +1279,26 @@ func ValidateSolanaPublicAddressOnly(raw string) ([]byte, error) {
 }
 
 func fetchMultipleAccountsRPC(ctx context.Context, tr http.RoundTripper, rpcURL string, addrs []string) ([][]byte, []string, []uint64, error) {
+	accts, owners, lamps, _, err := fetchMultipleAccountsWithExecRPC(ctx, tr, rpcURL, addrs)
+	return accts, owners, lamps, err
+}
+
+func fetchMultipleAccountsWithExecRPC(ctx context.Context, tr http.RoundTripper, rpcURL string, addrs []string) ([][]byte, []string, []uint64, []bool, error) {
 	var rpcOut struct {
 		Value []*struct {
-			Owner    string   `json:"owner"`
-			Lamports uint64   `json:"lamports"`
-			Data     []string `json:"data"`
+			Owner      string   `json:"owner"`
+			Lamports   uint64   `json:"lamports"`
+			Executable bool     `json:"executable"`
+			Data       []string `json:"data"`
 		} `json:"value"`
 	}
 	if _, err := rpcJSONCall(ctx, tr, rpcURL, "getMultipleAccounts", []any{addrs, map[string]any{"encoding": "base64", "commitment": "confirmed"}}, &rpcOut); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	accts := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
 	lamps := make([]uint64, len(addrs))
+	execs := make([]bool, len(addrs))
 	for i := range addrs {
 		if i >= len(rpcOut.Value) || rpcOut.Value[i] == nil {
 			continue
@@ -1259,13 +1306,14 @@ func fetchMultipleAccountsRPC(ctx context.Context, tr http.RoundTripper, rpcURL 
 		v := rpcOut.Value[i]
 		owners[i] = strings.TrimSpace(v.Owner)
 		lamps[i] = v.Lamports
+		execs[i] = v.Executable
 		if len(v.Data) > 0 && v.Data[0] != "" {
 			if raw, dErr := base64.StdEncoding.DecodeString(v.Data[0]); dErr == nil {
 				accts[i] = raw
 			}
 		}
 	}
-	return accts, owners, lamps, nil
+	return accts, owners, lamps, execs, nil
 }
 
 // ReadWalletAccountsRPC reads read-only Solana account frames through the specified wallet's

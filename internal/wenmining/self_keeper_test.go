@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,7 +134,13 @@ func buildTestRoundFrame(ledger string, slot uint64, start int64, stage uint8, t
 	writeU64(&b, totalStake)
 	writeU64(&b, 0)
 	writeU64(&b, 0)
-	b.Write(make([]byte, 16)) // creditWeight u128
+	cw := new(big.Int).Mul(new(big.Int).SetUint64(totalStake), big.NewInt(1_000_000))
+	var cwLE [16]byte
+	cwBytes := cw.Bytes()
+	for i := 0; i < len(cwBytes) && i < 16; i++ {
+		cwLE[i] = cwBytes[len(cwBytes)-1-i]
+	}
+	b.Write(cwLE[:]) // creditWeight u128 LE
 	for range 3 {
 		writeU64(&b, 0)
 	}
@@ -148,9 +155,14 @@ func buildTestRoundFrame(ledger string, slot uint64, start int64, stage uint8, t
 	}
 	writeU32(&b, 0)
 	b.Write(make([]byte, 16))
-	for range 10 {
+	for range 8 { // apportion.{sat, forfeitures, deductions, refund, lpSol, lpSat}, principalPaid, refundPaid
 		writeU64(&b, 0)
 	}
+	minerBtcRemaining := uint64(0)
+	if minerBtcTotal == 0 && minerBtcSol > 0 {
+		minerBtcRemaining = minerBtcSol
+	}
+	writeU64(&b, minerBtcRemaining) // minerBtcRemaining
 	writeU64(&b, minerBtcTotal)
 	writeU64(&b, 0)
 	b.Write(make([]byte, 16))
@@ -325,8 +337,8 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 					owner = custody.SolanaTokenProgram
 					acct = buildTestSPLAccount(5_000)
 				case settledRkAddr:
-					// Settled round with sol_escape (MinerBtcTotal=0, MinerBtcSol>0) and +15bps win.
-					acct = buildTestRoundFrame(ledgerID, settledSlot, epoch+19*600, 3, 2_000_000_000, 50_000_000_000, 100_000_000, 0, 6_000_000, 6_009_000)
+					// Settled round past 24h grace window with sol_escape (MinerBtcTotal=0, MinerBtcRemaining>0) and +15bps win.
+					acct = buildTestRoundFrame(ledgerID, settledSlot, epoch-90_000, 3, 2_000_000_000, 50_000_000_000, 100_000_000, 0, 6_000_000, 6_009_000)
 				case settledPageAddr:
 					if walletPub != "" {
 						acct = buildTestPageFrame(ledgerID, settledRkAddr, walletPub, settledSlot, 9, 40_000_000, 38_000_000, 4_000_000_000)
@@ -757,16 +769,21 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 		t.Fatalf("expected shard 2 (count 8, fits 4 legs on 1 page), got shard=%d baseIdx=%d", picked, baseIdx)
 	}
 
-	// 6. Verify planTier2FallbackStep handles unsharded Stage 1/2 entry counts (NOT page counts!) & predecessor check.
+	// 6. Verify planTier2FallbackStep handles unsharded Stage 1/2 entry counts (NOT page counts!) & predecessor checks.
 	prevSlot := uint64(40)
 	rtSettled := uint64(39)
 	unshardedRk := onchain.WENMiningRoundAccount{
-		Stage:        1,
-		ShardCount:   0,
-		Count:        12,
-		Scanned:      8, // 8 entries scanned -> next page is 1 (NOT 8!)
-		PreviousSlot: &prevSlot,
+		OriginalPhase: 0, // Bootstrap round: final ScanPagesBatch must wait for PreviousSlot == rt.SettledSlot!
+		Stage:         1,
+		ShardCount:    0,
+		Count:         12,
+		Scanned:       8, // 8 entries scanned -> next page is 1 (final page)
+		PreviousSlot:  &prevSlot,
 	}
+	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled}); ok {
+		t.Fatal("expected bootstrap final scan_pages blocked when previous_slot != runtime.settled_slot")
+	}
+	unshardedRk.OriginalPhase = 1
 	reqScan, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled})
 	if !ok || reqScan.FallbackStep != "scan_pages" || reqScan.ShardID != onchain.WENMiningUnshardedShardID || reqScan.StartPage != 1 || reqScan.PageCount != 1 {
 		t.Fatalf("unexpected unsharded scan plan: ok=%v req=%+v", ok, reqScan)
@@ -782,5 +799,37 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 	reqFin, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled})
 	if !ok || reqFin.FallbackStep != "finish" {
 		t.Fatalf("expected finish once predecessor settled: ok=%v req=%+v", ok, reqFin)
+	}
+
+	// 7. Verify MasterChef pending staking BTC computation (even when UnclaimedBtc == 0).
+	st := &onchain.WENMiningStakingStateAccount{
+		TotalActiveStake:    100_000_000_000, // 100 WENSAT
+		AccBtcPerSatE18:     big.NewInt(1_000_000_000_000),
+		TotalBtcDistributed: 100_000,
+		StreamRemainingBtc:  50_000,
+		StreamLastTs:        1000,
+		StreamEndTs:         2000,
+	}
+	pos := &onchain.WENMiningStakePositionAccount{
+		ActiveStake:   50_000_000_000, // 50 WENSAT (50% share)
+		RewardDebtBtc: new(big.Int).Mul(big.NewInt(50_000_000_000), big.NewInt(1_000_000_000_000)),
+		UnclaimedBtc:  0,
+	}
+	// At t=1500 (50% of stream elapsed): 25,000 BTC atoms released -> 50% share = 12,500 BTC atoms claimable.
+	if got := computeClaimableStakingBtcAtoms(st, pos, 1500); got != 12_500 {
+		t.Fatalf("expected 12500 MasterChef pending BTC atoms, got %d", got)
+	}
+	// Zero totalActiveStake must NOT release stream.
+	stZero := *st
+	stZero.TotalActiveStake = 0
+	if projDist, projRem := projectStakingStreamWithActive(stZero.TotalBtcDistributed, stZero.StreamRemainingBtc, 0, stZero.StreamLastTs, stZero.StreamEndTs, 1500); projDist != 100_000 || projRem != 50_000 {
+		t.Fatalf("zero totalActiveStake must freeze stream, got dist=%d rem=%d", projDist, projRem)
+	}
+	// Verify weightedShareU64 zero for loser (CreditPpm == 0) and exact for winner.
+	if got := weightedShareU64(1_000_000, big.NewInt(0), big.NewInt(500_000_000)); got != 0 {
+		t.Fatalf("loser must get 0 BTC, got %d", got)
+	}
+	if got := weightedShareU64(1_000_000, big.NewInt(250_000_000), big.NewInt(1_000_000_000)); got != 250_000 {
+		t.Fatalf("expected 250000 weighted BTC share, got %d", got)
 	}
 }
