@@ -29,7 +29,7 @@ func normalizeCandleInterval(raw string) (string, int64) {
 // marketdata provider when available and falling back cleanly to deterministic candles.
 func (e *Engine) GetCandles(ctx context.Context, rawInterval string, limit int) (CandleResponse, error) {
 	interval, stepSec := normalizeCandleInterval(rawInterval)
-	if limit <= 0 || limit > 480 {
+	if limit <= 0 || limit > 720 {
 		limit = 120
 	}
 

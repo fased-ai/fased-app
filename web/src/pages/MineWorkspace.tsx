@@ -72,16 +72,38 @@ import { useUI } from "../ui-preferences";
 import type { WalletV2 } from "../wallets-v2";
 import { useWorkspace } from "../workspace";
 import {
+  MineAllocationCurve,
   RANGE_LABELS,
   RANGE_NAMES,
   rebalanceBucketsBps,
   weightsBpsToCurve80,
 } from "./MineAllocationCurve";
 import { MineAssetsPage } from "./mine/MineAssetsPage";
-import { MineComposer, type ComposerTab } from "./mine/MineComposer";
+import {
+  classifyVolatilityRegime,
+  computeMiningBudget,
+  fitAllocationWeightsToBudget,
+  hasConsecutiveSlots,
+  parseDecimalToLamports,
+  parseSharedCurveParam,
+} from "./mine/mine-budget";
+import {
+  exactTip,
+  formatSatFloat,
+  formatSolFloat,
+  formatSolHuman,
+  solToLamportsBig,
+} from "./mine/mine-format";
+import {
+  formatMobilePerRound,
+  MineComposer,
+  type ComposerTab,
+} from "./mine/MineComposer";
 import { LivePriceTick, MineLeftRail } from "./mine/MineLeftRail";
 import {
   MineMarketChart,
+  MineRoundHeaderPill,
+  RANGE_SPECTRUM_COLORS,
   type ChartInterval,
   type FocusedMarketRound,
   type UserChartMarker,
@@ -93,7 +115,10 @@ import {
   type RecordsTab,
 } from "./mine/MineRecordsPanel";
 import {
+  computeScheduledOffsets,
   computeScheduledSlots,
+  createRandomSeed,
+  describeSchedulePattern,
   MineScheduleGrid,
   type ScheduleDraft,
 } from "./mine/MineScheduleGrid";
@@ -104,6 +129,10 @@ import "./MineWorkspace.css";
 
 type ClusterChoice = "devnet" | "mainnet-beta";
 type MineSubRoute = "mine" | "assets" | "strategies" | "portfolio" | "stake";
+
+const DRAFT_STORAGE_KEY = "fased:mine:draft-v1";
+const UI_STORAGE_KEY = "fased:mine:ui-v1";
+const REVEAL_ALERT_KEY = "fased:mine:reveal-alert-v1";
 
 function formatRevealTime(unixSec?: number): string {
   if (!unixSec || unixSec <= 0) return "";
@@ -122,20 +151,99 @@ function parseSharedCurveFromHash(): number[] | null {
     const qIdx = hash.indexOf("?");
     if (qIdx < 0) return null;
     const raw = new URLSearchParams(hash.slice(qIdx + 1)).get("curve");
-    if (!raw) return null;
-    const parts = raw.split(",").map((x) => Number(x.trim()));
-    if (parts.length !== 5 || parts.some((n) => !Number.isFinite(n) || n < 0)) {
-      return null;
-    }
-    const sum = parts.reduce((a, b) => a + b, 0);
-    if (sum <= 0) return null;
-    const bps = parts.map((n) => Math.round((n / sum) * 10000));
-    const diff = 10000 - bps.reduce((a, b) => a + b, 0);
-    if (diff !== 0) bps[2] = Math.max(0, bps[2] + diff);
-    return bps;
+    return parseSharedCurveParam(raw);
   } catch {
     return null;
   }
+}
+
+function loadStoredDraft(): {
+  weightsBps?: number[];
+  amountStr?: string;
+  roundsCount?: number;
+} {
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(DRAFT_STORAGE_KEY)
+        : null;
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function loadStoredUi(): {
+  composerTab?: ComposerTab;
+  recordsTab?: RecordsTab;
+  mobileView?: "mine" | "chart" | "activity";
+} {
+  try {
+    const raw =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem(UI_STORAGE_KEY)
+        : null;
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function playRevealChime() {
+  try {
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(660, ctx.currentTime);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.36);
+    window.setTimeout(() => {
+      void ctx.close().catch(() => {});
+    }, 450);
+  } catch {}
+}
+
+function formatRangeBoundLabels(
+  innerBps = 5,
+  outerBps = 20,
+): readonly string[] {
+  const inner = (innerBps / 100).toFixed(2);
+  const outer = (outerBps / 100).toFixed(2);
+  return [
+    `< −${outer}%`,
+    `−${outer}% to −${inner}%`,
+    `−${inner}% to +${inner}%`,
+    `+${inner}% to +${outer}%`,
+    `≥ +${outer}%`,
+  ];
+}
+
+function humanizeExecMode(mode: string): string {
+  if (mode === "standalone") return "Standalone";
+  if (mode === "hybrid") return "Hybrid";
+  if (mode === "ai") return "AI Strategist";
+  return mode;
+}
+
+function humanizeScheduleKind(kind: string): string {
+  if (kind === "interval") return "Interval";
+  if (kind === "continuous") return "Continuous";
+  if (kind === "event") return "Round event";
+  return kind;
 }
 
 export function MineWorkspace() {
@@ -154,6 +262,10 @@ export function MineWorkspace() {
   const [status, setStatus] = useState<MiningStatus | null>(null);
   const [protoStats, setProtoStats] = useState<ProtocolStats | null>(null);
   const [candles, setCandles] = useState<CandleBar[]>([]);
+  const [tenMinCandles, setTenMinCandles] = useState<CandleBar[]>([]);
+  const [candlesObservedAtMs, setCandlesObservedAtMs] = useState<number | null>(
+    null,
+  );
   const [candleInterval, setCandleInterval] = useState<ChartInterval>(() => {
     try {
       const saved =
@@ -180,6 +292,11 @@ export function MineWorkspace() {
       }
     } catch {}
   }, [candleInterval]);
+
+  const initialSharedCurve = useMemo(() => parseSharedCurveFromHash(), []);
+  const initialDraft = useMemo(() => loadStoredDraft(), []);
+  const initialUi = useMemo(() => loadStoredUi(), []);
+
   const [settledToast, setSettledToast] = useState<{
     roundSlot: number;
     sol: number;
@@ -196,24 +313,62 @@ export function MineWorkspace() {
 
   const [wallets, setWallets] = useState<WalletV2[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
-  const [composerTab, setComposerTab] = useState<ComposerTab>("mine");
-  const [recordsTab, setRecordsTab] = useState<RecordsTab>("active");
-  const [mobileView, setMobileView] = useState<"mine" | "chart" | "activity">(
-    "mine",
+  const [composerTab, setComposerTab] = useState<ComposerTab>(
+    () => initialUi.composerTab ?? "mine",
   );
+  const [recordsTab, setRecordsTab] = useState<RecordsTab>(
+    () => initialUi.recordsTab ?? "active",
+  );
+  const [mobileView, setMobileView] = useState<"mine" | "chart" | "activity">(
+    () => initialUi.mobileView ?? "mine",
+  );
+  const [revealAlertEnabled, setRevealAlertEnabled] = useState<boolean>(() => {
+    try {
+      return (
+        typeof localStorage !== "undefined" &&
+        localStorage.getItem(REVEAL_ALERT_KEY) === "1"
+      );
+    } catch {
+      return false;
+    }
+  });
+  const lastAlertedRevealSlotRef = useRef<number | null>(null);
   const [highlightRange, setHighlightRange] = useState<number | null>(null);
   const [chartExpanded, setChartExpanded] = useState(false);
   const [inspectedMarketRound, setInspectedMarketRound] =
     useState<FocusedMarketRound | null>(null);
   const [change24hPct, setChange24hPct] = useState<number | null>(null);
-  const [presetId, setPresetId] = useState<string>("wide");
-  const [weightsBps, setWeightsBps] = useState<number[]>(
-    () => parseSharedCurveFromHash() ?? [2000, 2000, 2000, 2000, 2000],
-  );
+  const [weightsBps, setWeightsBps] = useState<number[]>(() => {
+    if (initialSharedCurve) return initialSharedCurve;
+    if (
+      Array.isArray(initialDraft.weightsBps) &&
+      initialDraft.weightsBps.length === 5 &&
+      initialDraft.weightsBps.reduce((a, b) => a + b, 0) === 10000
+    ) {
+      return initialDraft.weightsBps;
+    }
+    return [2000, 2000, 2000, 2000, 2000];
+  });
+  const [presetId, setPresetId] = useState<string>(() => {
+    const startW = initialSharedCurve ?? initialDraft.weightsBps;
+    if (!startW || startW.length !== 5) return "wide";
+    const match = DEFAULT_PRESETS.find(
+      (p) =>
+        p.id !== "custom" && p.bucketsBps.every((v, idx) => v === startW[idx]),
+    );
+    return match ? match.id : "custom";
+  });
   const [selectedBucket, setSelectedBucket] = useState<number | null>(null);
-  const [amountStr, setAmountStr] = useState("0.1");
-  const [roundsCount, setRoundsCount] = useState(1);
-  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>({
+  const [amountStr, setAmountStr] = useState(
+    () => initialDraft.amountStr || "0.1",
+  );
+  const [roundsCount, setRoundsCount] = useState(() =>
+    typeof initialDraft.roundsCount === "number" &&
+    initialDraft.roundsCount >= 1
+      ? initialDraft.roundsCount
+      : 1,
+  );
+  const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>(() => ({
     horizonLabel: "4h",
     scheduleMode: "every",
     startMode: "now",
@@ -222,17 +377,56 @@ export function MineWorkspace() {
     cycleOn: 3,
     cycleOff: 1,
     randomCount: 6,
+    randomSeed: createRandomSeed(),
+    maxRounds:
+      typeof initialDraft.roundsCount === "number" &&
+      initialDraft.roundsCount >= 1
+        ? initialDraft.roundsCount
+        : 1,
     rollingBudget: true,
-  });
+  }));
   const [countdownSec, setCountdownSec] = useState(0);
 
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState(() =>
+    initialSharedCurve ? "Loaded shared allocation curve." : "",
+  );
   const [error, setError] = useState("");
+
+  // Persist composer draft & tab prefs
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(
+          DRAFT_STORAGE_KEY,
+          JSON.stringify({ weightsBps, amountStr, roundsCount }),
+        );
+      }
+    } catch {}
+  }, [weightsBps, amountStr, roundsCount]);
+
+  useEffect(() => {
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(
+          UI_STORAGE_KEY,
+          JSON.stringify({ composerTab, recordsTab, mobileView }),
+        );
+      }
+    } catch {}
+  }, [composerTab, recordsTab, mobileView]);
+
+  // Auto-dismiss floating action toast after 3.5s (1:1 with WEN)
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(""), 3500);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   // Modals
   const [marketsOpen, setMarketsOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [curveInfoOpen, setCurveInfoOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [allocModalOpen, setAllocModalOpen] = useState(false);
@@ -292,6 +486,11 @@ export function MineWorkspace() {
     return raw;
   }, [status]);
 
+  const selectedSlotOffsets = useMemo(
+    () => computeScheduledOffsets(scheduleDraft),
+    [scheduleDraft],
+  );
+
   const plannedSlots = useMemo(() => {
     const cur = status?.round?.roundSlot ?? 0;
     if (cur <= 0) return [];
@@ -302,23 +501,23 @@ export function MineWorkspace() {
           ? 1
           : 2;
     if (roundsCount <= 1) {
-      return offset > 0 ? [cur + offset] : [cur];
+      return offset > 0 ? [cur + offset] : [];
     }
-    return computeScheduledSlots(scheduleDraft, cur).slice(
-      0,
-      Math.max(1, roundsCount),
-    );
+    return computeScheduledSlots(scheduleDraft, cur);
   }, [status?.round?.roundSlot, scheduleDraft, roundsCount]);
 
   const loadState = useCallback(async () => {
     if (core.mode !== "ready") return;
     setError("");
     try {
-      const [st, miningWallets, ps, cd, mTasks] = await Promise.all([
+      const [st, miningWallets, ps, cd, cd10m, mTasks] = await Promise.all([
         fetchMiningStatus(core, cluster),
         listRoleMiningWallets(core).catch(() => [] as WalletV2[]),
         fetchMiningProtocolStats(core, cluster).catch(() => null),
-        fetchMiningCandles(core, candleInterval, 120).catch(() => null),
+        fetchMiningCandles(core, candleInterval, 300).catch(() => null),
+        candleInterval === "10m"
+          ? Promise.resolve(null)
+          : fetchMiningCandles(core, "10m", 144).catch(() => null),
         listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
           () => [] as UniversalTask[],
         ),
@@ -328,7 +527,16 @@ export function MineWorkspace() {
       setWallets(miningWallets);
       setMiningTasks(mTasks);
       if (ps) setProtoStats(ps);
-      if (cd?.candles) setCandles(cd.candles);
+      if (cd?.candles) {
+        setCandles(cd.candles);
+        setCandlesObservedAtMs(Date.now());
+        if (candleInterval === "10m") {
+          setTenMinCandles(cd.candles);
+        }
+      }
+      if (cd10m?.candles) {
+        setTenMinCandles(cd10m.candles);
+      }
       if (st.savedStrategies) setSavedStrategies(st.savedStrategies);
 
       const activeWalletId =
@@ -391,6 +599,16 @@ export function MineWorkspace() {
     return () => window.clearInterval(id);
   }, []);
 
+  // Periodic live candle & telemetry refresh so chart never goes stale on quiet rounds
+  useEffect(() => {
+    if (core.mode !== "ready") return;
+    const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void reloadRef.current();
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, [core.mode]);
+
   // Detect newly settled rounds in portfolio claims and show a toast banner.
   useEffect(() => {
     const items = portfolio?.claimItems;
@@ -403,19 +621,24 @@ export function MineWorkspace() {
     const newlySettled = items.find((c) => !seen.has(c.roundSlot));
     for (const c of items) seen.add(c.roundSlot);
     if (newlySettled) {
+      const slotItems = items.filter(
+        (c) => c.roundSlot === newlySettled.roundSlot,
+      );
+      const totalSol = slotItems.reduce(
+        (acc, c) => acc + Number(c.solLamports) / 1e9,
+        0,
+      );
+      const totalSat = slotItems.reduce(
+        (acc, c) => acc + Number(c.vestedSatAtoms) / 1e9,
+        0,
+      );
       setSettledToast({
         roundSlot: newlySettled.roundSlot,
-        sol: Number(newlySettled.solLamports) / 1e9,
-        sat: Number(newlySettled.vestedSatAtoms) / 1e9,
+        sol: totalSol,
+        sat: totalSat,
       });
     }
   }, [portfolio?.claimItems]);
-
-  useEffect(() => {
-    if (!settledToast) return;
-    const timer = window.setTimeout(() => setSettledToast(null), 8000);
-    return () => window.clearTimeout(timer);
-  }, [settledToast]);
 
   const userChartMarkers = useMemo<UserChartMarker[]>(() => {
     const curSlot = status?.round?.roundSlot ?? 0;
@@ -424,20 +647,37 @@ export function MineWorkspace() {
     const slotToTime = (slot: number, fallbackTs?: number) => {
       if (fallbackTs && fallbackTs > 0) return fallbackTs;
       if (curSlot > 0 && curEndsAt > 0) {
-        return curEndsAt - (curSlot - slot) * 600 - 300;
+        return curEndsAt - (curSlot - slot) * 600 - 600;
       }
       return Math.floor(Date.now() / 1000);
     };
+    const claimBySlot = new Map<number, ClaimableRoundItem[]>();
     for (const c of portfolio?.claimItems ?? []) {
-      const unclaimed =
-        (!c.solClaimed && Number(c.solLamports) > 0) ||
-        Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed && Number(c.btcAtoms) > 0);
-      bySlot.set(c.roundSlot, {
-        time: slotToTime(c.roundSlot),
-        roundSlot: c.roundSlot,
+      const arr = claimBySlot.get(c.roundSlot) ?? [];
+      arr.push(c);
+      claimBySlot.set(c.roundSlot, arr);
+    }
+    for (const [slot, list] of claimBySlot.entries()) {
+      const unclaimed = list.some(
+        (c) =>
+          (!c.solClaimed && Number(c.solLamports) > 0) ||
+          Number(c.vestedSatAtoms) > 0 ||
+          (!c.btcClaimed && Number(c.btcAtoms) > 0),
+      );
+      const totalCommitted = list.reduce((s, c) => s + (c.stakedSol || 0), 0);
+      const totalSat = list.reduce(
+        (s, c) => s + Number(c.satAtoms || c.vestedSatAtoms) / 1e9,
+        0,
+      );
+      bySlot.set(slot, {
+        time: slotToTime(slot),
+        roundSlot: slot,
         kind: "settled",
+        settled: true,
         hasUnclaimed: unclaimed,
+        committedSol:
+          totalCommitted > 0 ? formatSolFloat(totalCommitted) : null,
+        satAwarded: totalSat > 0 ? formatSatFloat(totalSat) : null,
       });
     }
     for (const h of portfolio?.history ?? []) {
@@ -446,10 +686,13 @@ export function MineWorkspace() {
         time: slotToTime(h.roundSlot, h.createdAt),
         roundSlot: h.roundSlot,
         kind: h.roundSlot === curSlot ? "active" : "settled",
+        settled: h.roundSlot !== curSlot,
+        committedSol: h.amountSol ? formatSolFloat(h.amountSol) : null,
+        satAwarded: h.amountSat ? formatSatFloat(h.amountSat) : null,
       });
     }
     for (const slot of plannedSlots) {
-      if (slot > 0 && !bySlot.has(slot)) {
+      if (slot > curSlot && !bySlot.has(slot)) {
         bySlot.set(slot, {
           time: slotToTime(slot),
           roundSlot: slot,
@@ -926,10 +1169,59 @@ export function MineWorkspace() {
   }
 
   function handleShareCurve() {
-    const pcts = weightsBps.map((w) => Math.round(w / 100)).join(",");
-    const link = `${window.location.origin}/#mine?curve=${pcts}`;
-    void navigator.clipboard?.writeText(link);
-    setNotice(`Copied shared curve URL (?curve=${pcts}).`);
+    const pcts = weightsBps.map((w) => +(w / 100).toFixed(2)).join(",");
+    const link = `${window.location.origin}${window.location.pathname}#mine?curve=${pcts}`;
+    if (!navigator.clipboard?.writeText) {
+      setNotice(link);
+      return;
+    }
+    void navigator.clipboard
+      .writeText(link)
+      .then(() => setNotice("Share curve link copied."))
+      .catch(() => setNotice("Copy failed — copy the URL from the bar."));
+  }
+
+  function applyFittedWeights(rawWeights: number[], sourceLabel?: string) {
+    const depLamports = parseDecimalToLamports(amountStr);
+    const budgetLamports =
+      depLamports && depLamports > 0n
+        ? depLamports / BigInt(Math.max(1, roundsCount))
+        : 0n;
+    const fitted =
+      budgetLamports > 0n
+        ? fitAllocationWeightsToBudget(rawWeights, budgetLamports)
+        : rawWeights;
+    const matched = presets.find(
+      (p) => p.id !== "custom" && p.bucketsBps.every((v, i) => v === fitted[i]),
+    );
+    setPresetId(matched ? matched.id : "custom");
+    setSelectedBucket(null);
+    setWeightsBps(fitted);
+    setNotice(
+      sourceLabel
+        ? `Applied ${sourceLabel} curve.`
+        : "Applied distribution curve.",
+    );
+  }
+
+  function toggleRevealAlert() {
+    setRevealAlertEnabled((prev) => {
+      const next = !prev;
+      try {
+        if (typeof localStorage !== "undefined") {
+          localStorage.setItem(REVEAL_ALERT_KEY, next ? "1" : "0");
+        }
+      } catch {}
+      if (
+        next &&
+        typeof Notification !== "undefined" &&
+        Notification.permission === "default"
+      ) {
+        void Notification.requestPermission().catch(() => {});
+      }
+      setNotice(next ? "Reveal alert enabled." : "Reveal alert muted.");
+      return next;
+    });
   }
 
   async function handleSaveCurrentStrategy() {
@@ -1087,7 +1379,11 @@ export function MineWorkspace() {
     const applyFromHash = () => {
       const parsed = parseSharedCurveFromHash();
       if (parsed) {
-        setPresetId("custom");
+        const matched = presets.find(
+          (p) =>
+            p.id !== "custom" && p.bucketsBps.every((v, i) => v === parsed[i]),
+        );
+        setPresetId(matched ? matched.id : "custom");
         setSelectedBucket(null);
         setWeightsBps(parsed);
         setNotice("Loaded shared allocation curve.");
@@ -1095,9 +1391,56 @@ export function MineWorkspace() {
     };
     window.addEventListener("hashchange", applyFromHash);
     return () => window.removeEventListener("hashchange", applyFromHash);
-  }, []);
+  }, [presets]);
 
-  // Live browser tab countdown timer ("04:12 · C · Fased" or "[00:24 REVEAL] Fased")
+  // Accurate check for whether the user actually has unrevealed direct entries in the current round
+  const hasUnrevealedDirect = useMemo(() => {
+    const curSlot = status?.round?.roundSlot ?? 0;
+    if (!curSlot) return false;
+    const hist = portfolio?.history ?? [];
+    const hasCommit = hist.some(
+      (h) => h.roundSlot === curSlot && h.kind.toLowerCase().includes("commit"),
+    );
+    if (!hasCommit) return false;
+    const hasReveal = hist.some(
+      (h) => h.roundSlot === curSlot && h.kind.toLowerCase().includes("reveal"),
+    );
+    return !hasReveal;
+  }, [status?.round?.roundSlot, portfolio?.history]);
+
+  // Trigger optional 660Hz chime + Desktop notification when entering REVEAL with unrevealed entries
+  useEffect(() => {
+    const curSlot = status?.round?.roundSlot ?? 0;
+    const isReveal = (status?.round?.phase ?? "").toUpperCase() === "REVEAL";
+    if (
+      !revealAlertEnabled ||
+      !isReveal ||
+      !hasUnrevealedDirect ||
+      curSlot <= 0 ||
+      lastAlertedRevealSlotRef.current === curSlot
+    ) {
+      return;
+    }
+    lastAlertedRevealSlotRef.current = curSlot;
+    playRevealChime();
+    try {
+      if (
+        typeof Notification !== "undefined" &&
+        Notification.permission === "granted"
+      ) {
+        new Notification(`Round #${curSlot} Reveal Open`, {
+          body: "Your committed mining entry is ready to reveal.",
+        });
+      }
+    } catch {}
+  }, [
+    revealAlertEnabled,
+    status?.round?.roundSlot,
+    status?.round?.phase,
+    hasUnrevealedDirect,
+  ]);
+
+  // Live browser tab countdown timer ("04:12 · C · Fased" or "[00:24 REVEAL] Fased" ONLY when user has unrevealed entries)
   useEffect(() => {
     if (typeof document === "undefined") return;
     const baseTitle = "Fased";
@@ -1119,14 +1462,15 @@ export function MineWorkspace() {
     const rIdx =
       mv < -outBps ? 0 : mv < -inBps ? 1 : mv < inBps ? 2 : mv < outBps ? 3 : 4;
     const rangeLetter = String.fromCharCode(65 + rIdx);
-    const next = isReveal
-      ? `[${cd} REVEAL] Fased`
-      : `${cd} · ${rangeLetter} · Fased`;
+    const next =
+      isReveal && hasUnrevealedDirect
+        ? `[${cd} REVEAL] Fased`
+        : `${cd} · ${rangeLetter} · Fased`;
     if (document.title !== next) document.title = next;
     return () => {
       document.title = baseTitle;
     };
-  }, [status?.round, countdownSec]);
+  }, [status?.round, countdownSec, hasUnrevealedDirect]);
 
   // Global power-user keyboard shortcuts (1–5 subroutes, / search focus, ? shortcuts modal, Esc closes modals)
   useEffect(() => {
@@ -1134,6 +1478,7 @@ export function MineWorkspace() {
     const anyModalOpen =
       marketsOpen ||
       rulesOpen ||
+      curveInfoOpen ||
       shortcutsOpen ||
       scheduleOpen ||
       allocModalOpen ||
@@ -1158,6 +1503,7 @@ export function MineWorkspace() {
         setShortcutsOpen(false);
         setMarketsOpen(false);
         setRulesOpen(false);
+        setCurveInfoOpen(false);
         return;
       }
       if (anyModalOpen) return;
@@ -1203,6 +1549,7 @@ export function MineWorkspace() {
     navigate,
     marketsOpen,
     rulesOpen,
+    curveInfoOpen,
     shortcutsOpen,
     scheduleOpen,
     allocModalOpen,
@@ -1223,21 +1570,146 @@ export function MineWorkspace() {
   const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
   const stakedSat =
     (staking?.userActiveSat ?? 0) + (staking?.userPendingSat ?? 0);
-  const claimBadgeCount =
-    (portfolio?.claimItems ?? []).filter(
-      (c) =>
+
+  // Distinct claimable rounds + staking BTC (accurate badge count matching WEN)
+  const claimBadgeCount = useMemo(() => {
+    const slots = new Set<number>();
+    for (const c of portfolio?.claimItems ?? []) {
+      if (
         (!c.solClaimed && Number(c.solLamports) > 0) ||
         Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed && Number(c.btcAtoms) > 0),
-    ).length + ((staking?.claimableBtc ?? 0) > 0 ? 1 : 0);
+        (!c.btcClaimed && Number(c.btcAtoms) > 0)
+      ) {
+        slots.add(c.roundSlot);
+      }
+    }
+    return slots.size + ((staking?.claimableBtc ?? 0) > 0 ? 1 : 0);
+  }, [portfolio?.claimItems, staking?.claimableBtc]);
 
+  const isCustomSchedule =
+    scheduleDraft.scheduleMode !== "every" ||
+    scheduleDraft.everyN > 1 ||
+    ![1, 2, 6, 12].includes(roundsCount);
+  const schedulePatternLabel = describeSchedulePattern(
+    scheduleDraft,
+    roundsCount,
+  );
+  const scheduleHasConsecutive = useMemo(
+    () =>
+      roundsCount > 1 &&
+      (selectedSlotOffsets.length > 1
+        ? hasConsecutiveSlots(selectedSlotOffsets)
+        : scheduleDraft.scheduleMode === "every" && scheduleDraft.everyN === 1),
+    [roundsCount, selectedSlotOffsets, scheduleDraft],
+  );
+
+  // Live telemetry bar calculations (1:1 with WEN)
+  const telemetryOnline = core.mode === "ready" && Boolean(round);
+  const poolSol = round?.totalPoolSol ?? 0;
+  const liveMiners = round?.minerCount ?? 0;
+  const activeInnerBps = round?.innerBps ?? 5;
+  const activeOuterBps = round?.outerBps ?? 20;
+  const win24hPct = useMemo(() => {
+    const list = leaderboard?.rounds ?? [];
+    if (list.length === 0) return null;
+    const avg =
+      list.reduce(
+        (s, r) => s + (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100,
+        0,
+      ) / list.length;
+    return avg;
+  }, [leaderboard?.rounds]);
+  const liveBoostMult =
+    protoStats &&
+    protoStats.phase === 0 &&
+    protoStats.boostMultiplier > 1 &&
+    protoStats.boostAwardedSat < protoStats.boostBudgetSat
+      ? protoStats.boostMultiplier
+      : 1;
+  const liveEstSatPerRound =
+    poolSol > 0
+      ? 28.5 * liveBoostMult * Math.min(1, poolSol / 5)
+      : 28.5 * liveBoostMult;
+
+  const openAddMiningWallet = () => {
+    try {
+      sessionStorage.setItem("fased:wallets:presetRole", "mining");
+    } catch {}
+    navigate("wallets/accounts");
+  };
+
+  // Reordered 1:1 with WEN so keyboard shortcuts 1–5 align left-to-right!
   const navSubTabs: Array<{ id: MineSubRoute; label: string }> = [
     { id: "mine", label: "Mine" },
     { id: "assets", label: "Assets" },
-    { id: "stake", label: "Stake" },
     { id: "portfolio", label: "Portfolio" },
+    { id: "stake", label: "Stake" },
     { id: "strategies", label: "Strategies" },
   ];
+
+  // Shared modal budget preview for Allocation & Save Strategy modals
+  const modalBudget = useMemo(
+    () =>
+      computeMiningBudget({
+        depositInput: amountStr,
+        weightsBps,
+        roundsCount: Math.max(1, roundsCount),
+        consecutive: scheduleHasConsecutive,
+      }),
+    [amountStr, weightsBps, roundsCount, scheduleHasConsecutive],
+  );
+  const mobilePerRoundText = useMemo(
+    () =>
+      formatMobilePerRound(
+        amountStr,
+        weightsBps,
+        Math.max(1, roundsCount),
+        scheduleHasConsecutive,
+      ),
+    [amountStr, weightsBps, roundsCount, scheduleHasConsecutive],
+  );
+  const mobileBalanceLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
+  const mobileDepositLamports = parseDecimalToLamports(amountStr);
+  const mobileInsufficient =
+    Boolean(selectedWalletId) &&
+    mobileDepositLamports !== null &&
+    mobileDepositLamports > 0n &&
+    mobileDepositLamports + 10_000_000n > mobileBalanceLamports;
+  const mobileNeedsWallet = !selectedWalletId && roundsCount <= 1;
+  const mobileCtaDisabled =
+    busy ||
+    Boolean(protoStats?.paused) ||
+    mainnetLocked ||
+    (!mobileNeedsWallet &&
+      (!modalBudget.valid ||
+        mobileInsufficient ||
+        !mobileDepositLamports ||
+        mobileDepositLamports <= 0n));
+  const mobileCtaLabel = busy
+    ? "Confirming…"
+    : protoStats?.paused
+      ? "Protocol paused"
+      : mainnetLocked
+        ? "Mainnet Gated"
+        : mobileNeedsWallet
+          ? "+ Add Wallet"
+          : mobileInsufficient
+            ? "Insufficient SOL"
+            : roundsCount > 1
+              ? `Mine · ${roundsCount}r · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`
+              : `Mine · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`;
+
+  const isBootstrap = protoStats?.phase === 0;
+  const bootstrapSolPct =
+    protoStats && protoStats.lpSolMin > 0
+      ? Math.min(100, (protoStats.lpSol / protoStats.lpSolMin) * 100)
+      : 0;
+  const bootstrapSatPct =
+    protoStats && protoStats.lpSatMin > 0
+      ? Math.min(100, (protoStats.lpSat / protoStats.lpSatMin) * 100)
+      : 0;
+  const candlesAreStale =
+    candlesObservedAtMs !== null && Date.now() - candlesObservedAtMs > 90_000;
 
   return (
     <section
@@ -1329,6 +1801,18 @@ export function MineWorkspace() {
           <button
             type="button"
             className="icon-btn"
+            aria-label="Keyboard shortcuts"
+            title="Shortcuts (?)"
+            onClick={() => setShortcutsOpen(true)}
+          >
+            <span className="mine-shortcut-glyph" aria-hidden="true">
+              ?
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn"
             aria-label="Refresh round telemetry"
             title="Refresh"
             onClick={() => void loadState()}
@@ -1360,7 +1844,7 @@ export function MineWorkspace() {
               </span>
             </button>
             <strong>
-              <LivePriceTick value={round?.markPriceUsd ?? 94265} />
+              <LivePriceTick value={round?.markPriceUsd} />
             </strong>
             {change24hPct !== null && Number.isFinite(change24hPct) && (
               <span
@@ -1370,9 +1854,16 @@ export function MineWorkspace() {
                 {change24hPct.toFixed(2)}%
               </span>
             )}
+            <MineRoundHeaderPill
+              round={round}
+              countdownSec={countdownSec}
+              compact={true}
+            />
             <button
               type="button"
-              className="mine-chip"
+              className={`mine-mobile-swap-btn${mobileView === "mine" && composerTab === "swap" ? " is-active" : ""}`}
+              aria-label="Swap WENSAT"
+              title="Swap WENSAT"
               aria-pressed={mobileView === "mine" && composerTab === "swap"}
               onClick={() => {
                 if (mobileView === "mine" && composerTab === "swap") {
@@ -1383,7 +1874,20 @@ export function MineWorkspace() {
                 }
               }}
             >
-              Swap
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M7 16V4M7 4L3 8M7 4l4 4" />
+                <path d="M17 8v12m0 0 4-4m-4 4-4-4" />
+              </svg>
             </button>
           </div>
           <div
@@ -1433,6 +1937,7 @@ export function MineWorkspace() {
             <MineLeftRail
               round={round}
               stats={protoStats}
+              staking={staking}
               portfolio={portfolio}
               stakedSat={stakedSat}
               userPoolSharePct={staking?.sharePct ?? null}
@@ -1451,43 +1956,47 @@ export function MineWorkspace() {
             <div
               className={`mine-center-col${chartExpanded ? " is-chart-expanded" : ""}`}
             >
-              {settledToast && (
-                <div className="mine-settled-toast" role="status">
-                  <span>
-                    Round #{settledToast.roundSlot} settled · +
-                    {settledToast.sol.toFixed(3)} SOL · +
-                    {settledToast.sat.toFixed(1)} WENSAT
-                  </span>
-                  <div className="mine-settled-toast-actions">
-                    <button
-                      type="button"
-                      className="mine-link-btn"
-                      onClick={() => {
-                        setRecordsTab("claims");
-                        setComposerTab("claim");
-                        setSettledToast(null);
-                      }}
-                    >
-                      Claim →
-                    </button>
-                    <button
-                      type="button"
-                      className="mine-chip"
-                      aria-label="Dismiss settlement notice"
-                      onClick={() => setSettledToast(null)}
-                    >
-                      ×
-                    </button>
+              {isBootstrap && protoStats && (
+                <div
+                  className="wrx-bootstrap-banner"
+                  role="status"
+                  aria-label="LP bootstrap progress"
+                >
+                  <div className="wrx-bootstrap-banner-copy">
+                    <strong>LP Bootstrap</strong>
+                    <span>
+                      SOL{" "}
+                      <b>
+                        {formatSolFloat(protoStats.lpSol)} /{" "}
+                        {formatSolFloat(protoStats.lpSolMin)}
+                      </b>{" "}
+                      ({bootstrapSolPct.toFixed(0)}%) · WENSAT{" "}
+                      <b>
+                        {formatSatFloat(protoStats.lpSat, { compact: true })} /{" "}
+                        {formatSatFloat(protoStats.lpSatMin, { compact: true })}
+                      </b>{" "}
+                      ({bootstrapSatPct.toFixed(0)}%)
+                    </span>
                   </div>
+                  <button
+                    type="button"
+                    className="mine-link-btn"
+                    onClick={() => setRulesOpen(true)}
+                  >
+                    Rules
+                  </button>
                 </div>
               )}
 
               <MineMarketChart
                 candles={candles}
+                tenMinCandles={tenMinCandles}
                 interval={candleInterval}
                 onIntervalChange={setCandleInterval}
                 round={round}
                 countdownSec={countdownSec}
+                observedAtMs={candlesObservedAtMs}
+                isStale={candlesAreStale}
                 streak={status?.streak ?? []}
                 crowdWeights={crowdWeightsBps}
                 userWeightsBps={weightsBps}
@@ -1500,19 +2009,22 @@ export function MineWorkspace() {
                 externalFocusRound={inspectedMarketRound}
                 onClearExternalFocus={() => setInspectedMarketRound(null)}
                 onChange24hPct={setChange24hPct}
-                onApplyPresetFromTechnicals={(w) => {
-                  setPresetId("custom");
-                  setWeightsBps(w);
-                  setNotice("Applied distribution curve.");
-                }}
+                onApplyPresetFromTechnicals={applyFittedWeights}
               />
 
-              {recordsTab !== "active" && (
+              {recordsTab !== "active" && !chartExpanded && (
                 <MineActiveSessionsStrip
                   sessions={status?.sessions ?? []}
+                  currentSlot={round?.roundSlot ?? 0}
                   busy={busy}
+                  onDepositSession={(id, sol) =>
+                    void depositMiningSession(core, id, sol).then(loadState)
+                  }
                   onStopSession={(id) =>
                     void stopMiningSession(core, id).then(loadState)
+                  }
+                  onCloseSession={(id) =>
+                    void closeMiningSession(core, id).then(loadState)
                   }
                   onOpenActive={() => setRecordsTab("active")}
                 />
@@ -1532,7 +2044,13 @@ export function MineWorkspace() {
                 cluster={cluster}
                 selectedWalletId={selectedWalletId}
                 busy={busy}
+                error={error}
                 inspectedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
+                revealAlertEnabled={revealAlertEnabled}
+                onToggleRevealAlert={toggleRevealAlert}
+                onRevealRound={() => void handleTriggerSweep()}
+                onRefresh={() => void loadState()}
+                onAddWallet={openAddMiningWallet}
                 onInspectMarketRound={setInspectedMarketRound}
                 onDepositSession={(id, sol) =>
                   void depositMiningSession(core, id, sol).then(loadState)
@@ -1549,10 +2067,23 @@ export function MineWorkspace() {
                 onClaimAll={() => void handleClaimAll()}
                 onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
                 onCloseNonce={(it) => void handleCloseNonce(it)}
+                onLoadCurveWeights={(weights) => {
+                  const matched = presets.find(
+                    (p) =>
+                      p.id !== "custom" &&
+                      p.bucketsBps.every((v, i) => v === weights[i]),
+                  );
+                  setPresetId(matched ? matched.id : "custom");
+                  setSelectedBucket(null);
+                  setWeightsBps(weights);
+                  setMobileView("mine");
+                  setNotice("Loaded round allocation into Mine.");
+                }}
                 onLoadCurveFromSlot={(sel) => {
                   const next = [500, 500, 500, 500, 500];
                   next[Math.max(0, Math.min(4, sel))] = 8000;
                   setPresetId("custom");
+                  setSelectedBucket(null);
                   setWeightsBps(next);
                   setMobileView("mine");
                   setNotice(
@@ -1572,12 +2103,24 @@ export function MineWorkspace() {
               selectedBucket={selectedBucket}
               highlightRange={highlightRange}
               round={round}
+              stats={protoStats}
               roundsCount={roundsCount}
+              schedulePatternLabel={schedulePatternLabel}
+              isCustomSchedule={isCustomSchedule}
+              selectedSlotOffsets={selectedSlotOffsets}
               startMode={scheduleDraft.startMode}
               onStartModeChange={(m) =>
                 setScheduleDraft((d) => ({ ...d, startMode: m }))
               }
-              onQuickRounds={(n) => setRoundsCount(n)}
+              onQuickRounds={(n) => {
+                setRoundsCount(n);
+                setScheduleDraft((d) => ({
+                  ...d,
+                  scheduleMode: "every",
+                  everyN: 1,
+                  maxRounds: n,
+                }));
+              }}
               onOpenScheduleGrid={() => setScheduleOpen(true)}
               amountStr={amountStr}
               onAmountChange={setAmountStr}
@@ -1591,8 +2134,13 @@ export function MineWorkspace() {
               }}
               onShareCurve={handleShareCurve}
               onOpenSaveStrategy={() => setSaveStratOpen(true)}
+              onOpenStrategies={() => navigate("mine/strategies")}
+              onOpenCurveInfo={() => setCurveInfoOpen(true)}
               onOpenRules={() => setRulesOpen(true)}
               onPrimarySubmit={() => void runPrimaryAction()}
+              onAddWallet={openAddMiningWallet}
+              hasUnrevealedEntries={hasUnrevealedDirect}
+              onRevealRound={() => void handleTriggerSweep()}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
               onClaimAll={() => void handleClaimAll()}
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
@@ -1609,7 +2157,7 @@ export function MineWorkspace() {
               cluster={cluster}
               mainnetLocked={mainnetLocked}
               mainnetGateNote={status?.mainnetGateNote}
-              mintAddress={protoStats?.mintAddress ?? round?.ledgerId ?? ""}
+              mintAddress={protoStats?.mintAddress ?? ""}
               poolAddress={protoStats?.poolAddress ?? ""}
               lpSol={protoStats?.lpSol ?? 0}
               lpSat={protoStats?.lpSat ?? 0}
@@ -1618,6 +2166,34 @@ export function MineWorkspace() {
               error={error}
             />
           </div>
+
+          {composerTab === "mine" && (
+            <div
+              className="mine-mobile-action"
+              role="region"
+              aria-label="Quick mine action"
+            >
+              <span>
+                <small>
+                  {roundsCount > 1 ? `${roundsCount} rounds` : "Per round"}
+                </small>
+                <b>
+                  {mobilePerRoundText} SOL{roundsCount > 1 ? " / r" : ""}
+                </b>
+              </span>
+              <button
+                type="button"
+                className="wrx-primary"
+                disabled={mobileCtaDisabled}
+                onClick={() => {
+                  if (mobileNeedsWallet) openAddMiningWallet();
+                  else void runPrimaryAction();
+                }}
+              >
+                {mobileCtaLabel}
+              </button>
+            </div>
+          )}
         </>
       )}
 
@@ -1738,81 +2314,115 @@ export function MineWorkspace() {
         </div>
       )}
 
-      <footer
-        className="mine-telemetry-bar"
-        role="region"
-        aria-label="Mining status bar"
-      >
-        <div className="mine-telemetry-left">
-          <span className="mine-telemetry-live">
-            <i aria-hidden="true" />
-            <span>Live</span>
+      {subRoute === "mine" && (
+        <footer
+          className="mine-telemetry-bar wrx-telemetry-bar"
+          role="region"
+          aria-label="Mining status bar"
+        >
+          <span className="wrx-tel-item">
+            <i
+              className={`wrx-tel-dot ${telemetryOnline ? "is-ok" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            {telemetryOnline ? "Live" : "Offline"}
+          </span>
+          <span
+            className="wrx-tel-item"
+            title="Live round SOL pool vs. 5 SOL full-issuance gate"
+          >
+            Pool {formatSolFloat(poolSol, { compact: true })} / 5 SOL
+          </span>
+          <span className="wrx-tel-item wrx-tel-hide-md">
+            {liveMiners} {liveMiners === 1 ? "miner" : "miners"}
+          </span>
+          <span
+            className="wrx-tel-item wrx-tel-hide-lg"
+            title="Live dynamic A–E range bounds"
+          >
+            Bounds ±{(activeInnerBps / 100).toFixed(2)}% / ±
+            {(activeOuterBps / 100).toFixed(2)}%
+          </span>
+          <span className="wrx-tel-group-right">
+            {win24hPct !== null && (
+              <span
+                className="wrx-tel-item wrx-tel-hide-lg"
+                title="24h global crowd win rate"
+              >
+                24h Win {win24hPct.toFixed(1)}%
+              </span>
+            )}
+            <span
+              className="wrx-tel-item wrx-tel-hide-md"
+              title="Current round WENSAT issuance rate"
+            >
+              ~{formatSatFloat(liveEstSatPerRound, { compact: true })} WENSAT/r
+            </span>
+            {selectedWalletId && claimBadgeCount > 0 && (
+              <button
+                type="button"
+                className="wrx-tel-action mine-tel-action"
+                onClick={() => {
+                  setComposerTab("claim");
+                  setRecordsTab("claims");
+                }}
+              >
+                Unclaimed {claimBadgeCount}
+              </button>
+            )}
+          </span>
+        </footer>
+      )}
+
+      {notice && (
+        <p className="wrx-toast mine-floating-toast" role="status">
+          {notice}
+        </p>
+      )}
+
+      {settledToast && (
+        <div
+          className="wrx-settled-toast mine-settled-toast-fixed"
+          role="status"
+        >
+          <span>
+            <b>Round #{settledToast.roundSlot} settled</b> · +
+            {formatSolFloat(settledToast.sol)} SOL · +
+            {formatSatFloat(settledToast.sat)} WENSAT
           </span>
           <button
             type="button"
-            className="mine-telemetry-link"
-            onClick={() => setRulesOpen(true)}
+            className="wrx-primary"
+            onClick={() => {
+              navigate("mine");
+              setRecordsTab("claims");
+              setComposerTab("claim");
+              setSettledToast(null);
+            }}
           >
-            Rules
+            Claim →
           </button>
           <button
             type="button"
-            className="mine-telemetry-link"
-            onClick={() => setAutomationModalOpen(true)}
+            className="wrx-icon"
+            aria-label="Dismiss settlement notice"
+            onClick={() => setSettledToast(null)}
           >
-            Tasks
+            ×
           </button>
-          <button
-            type="button"
-            className="mine-telemetry-link"
-            onClick={() => setShortcutsOpen(true)}
-          >
-            Shortcuts
-          </button>
-          {currentWallet && (
-            <button
-              type="button"
-              className="mine-telemetry-link"
-              onClick={openWalletPolicyModal}
-            >
-              Policy
-            </button>
-          )}
         </div>
-        <div className="mine-telemetry-right">
-          {claimBadgeCount > 0 && (
-            <button
-              type="button"
-              className="mine-tel-action"
-              onClick={() => {
-                if (subRoute === "mine") {
-                  setComposerTab("claim");
-                  setRecordsTab("claims");
-                } else {
-                  navigate("mine/portfolio");
-                }
-              }}
-            >
-              Claim ({claimBadgeCount})
-            </button>
-          )}
-          <span>Round #{round?.roundSlot ?? "—"}</span>
-        </div>
-      </footer>
+      )}
 
       {scheduleOpen && (
         <MineScheduleGrid
           draft={scheduleDraft}
           currentSlot={round?.roundSlot ?? 0}
-          perRoundSol={parsedAmount / Math.max(1, roundsCount)}
-          depositSol={parsedAmount}
+          amountStr={amountStr}
+          weightsBps={weightsBps}
           onChange={(next) => {
             setScheduleDraft(next);
-            const cnt = computeScheduledSlots(
-              next,
-              round?.roundSlot ?? 0,
-            ).length;
-            setRoundsCount(Math.max(1, cnt));
+            const cnt = computeScheduledOffsets(next).length;
+            setRoundsCount(cnt);
           }}
           onClose={() => setScheduleOpen(false)}
         />
@@ -1820,76 +2430,218 @@ export function MineWorkspace() {
 
       {allocModalOpen && (
         <Dialog
-          title="Fine-Tune Allocation"
+          title="Allocation"
+          className="mine-dialog"
           onClose={() => setAllocModalOpen(false)}
         >
-          <div className="mine-modal-form">
+          <div className="wrx-custom-allocation">
+            <div className="wrx-modal-distribution">
+              <MineAllocationCurve
+                weightsBps={weightsBps}
+                innerBps={activeInnerBps}
+                outerBps={activeOuterBps}
+                onRebalance={handleCurveRebalance}
+              />
+            </div>
             {RANGE_LABELS.map((code, idx) => {
-              const pct = Math.round((weightsBps[idx] ?? 0) / 100);
+              const pctVal = (weightsBps[idx] ?? 0) / 100;
+              const boundsLabels = formatRangeBoundLabels(
+                activeInnerBps,
+                activeOuterBps,
+              );
+              const bucketLamports = modalBudget.allocationsLamports
+                ? modalBudget.allocationsLamports[idx]
+                : null;
               return (
-                <div key={code} className="mine-alloc-slider-row">
-                  <div className="mine-alloc-slider-label">
-                    <strong>{code}</strong>
-                    <span className="mine-muted-note">{RANGE_NAMES[idx]}</span>
+                <label
+                  key={code}
+                  className="wrx-allocation-row"
+                  style={
+                    {
+                      "--range-color": RANGE_SPECTRUM_COLORS[idx],
+                    } as React.CSSProperties
+                  }
+                >
+                  <div className="wrx-range-heading">
+                    <span className="wrx-range-letter">{code}</span>
+                    <span className="wrx-range-copy">
+                      <b>{RANGE_NAMES[idx]}</b>
+                      <small>{boundsLabels[idx]}</small>
+                    </span>
+                    <span className="wrx-range-value">
+                      <b>{Number(pctVal.toFixed(2))}%</b>
+                      <small
+                        title={
+                          bucketLamports !== null
+                            ? exactTip(bucketLamports.toString(), 9, "SOL")
+                            : "Unavailable"
+                        }
+                      >
+                        {bucketLamports !== null
+                          ? formatSolHuman(bucketLamports.toString())
+                          : "—"}{" "}
+                        <img
+                          src="/wen/sol-icon.svg"
+                          alt="SOL"
+                          width={12}
+                          height={12}
+                        />
+                      </small>
+                    </span>
                   </div>
                   <input
                     type="range"
                     min={0}
-                    max={100}
-                    step={2}
-                    aria-label={`Range ${code} allocation percent`}
-                    value={pct}
+                    max={10000}
+                    step={1}
+                    aria-label={`${RANGE_NAMES[idx]} weight`}
+                    aria-valuetext={`${Number(pctVal.toFixed(2))}%`}
+                    value={weightsBps[idx] ?? 0}
                     onChange={(e) =>
-                      handleCurveRebalance(idx, Number(e.target.value) * 100)
+                      handleCurveRebalance(idx, Number(e.target.value))
                     }
                   />
-                  <span className="mine-alloc-slider-pct">{pct}%</span>
-                </div>
+                </label>
               );
             })}
-            <div className="mine-modal-actions">
-              <button
-                type="button"
-                className="wt-btn-soft"
-                onClick={() => applyPreset(presets[0])}
-              >
-                Reset Wide
-              </button>
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                onClick={() => setAllocModalOpen(false)}
-              >
-                Done
-              </button>
-            </div>
+            {modalBudget.error && (
+              <p className="mine-error" role="alert">
+                {modalBudget.error}
+              </p>
+            )}
+            <footer className="wrx-allocation-footer">
+              <span>
+                Total:{" "}
+                {Number(
+                  (weightsBps.reduce((s, w) => s + w, 0) / 100).toFixed(2),
+                )}
+                %
+              </span>
+              <div className="mine-modal-actions">
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  onClick={() => applyPreset(presets[0])}
+                >
+                  Reset Wide
+                </button>
+                <button
+                  type="button"
+                  className="wrx-primary wrx-dialog-done-sm"
+                  onClick={() => setAllocModalOpen(false)}
+                >
+                  Done
+                </button>
+              </div>
+            </footer>
           </div>
         </Dialog>
       )}
 
       {marketsOpen && (
-        <Dialog title="Mining Markets" onClose={() => setMarketsOpen(false)}>
-          <div className="wt-hairline-table">
-            <div className="wt-hairline-row">
-              <strong>WEN Satcoin · BTC/USD</strong>
-              <span>10m rounds</span>
-            </div>
-            <div className="wt-hairline-row">
-              <span>Range Bounds</span>
-              <span>
-                ±{round?.innerBps ?? 5} bps / ±{round?.outerBps ?? 20} bps
+        <Dialog
+          title="Mining markets"
+          className="mine-dialog"
+          onClose={() => setMarketsOpen(false)}
+        >
+          <section
+            className="wrx-markets-drawer"
+            aria-label="Available mining markets"
+          >
+            <button
+              type="button"
+              className="wrx-market-row is-active"
+              onClick={() => {
+                setMobileView("mine");
+                setMarketsOpen(false);
+              }}
+            >
+              <span className="wrx-market-id">
+                <img
+                  src="/wen/sat-icon-small.svg"
+                  width={22}
+                  height={22}
+                  alt=""
+                />
+                <span>
+                  <b>Satcoin</b>
+                  <small>WENSAT · BTC / USD · 10m</small>
+                </span>
               </span>
-            </div>
-          </div>
+              <span className="wrx-market-price">
+                <b>
+                  {round?.markPriceUsd
+                    ? new Intl.NumberFormat("en-US", {
+                        style: "currency",
+                        currency: "USD",
+                        maximumFractionDigits: 2,
+                      }).format(round.markPriceUsd)
+                    : "—"}
+                </b>
+                <small
+                  className={
+                    typeof round?.moveBps === "number"
+                      ? round.moveBps >= 0
+                        ? "is-up"
+                        : "is-down"
+                      : ""
+                  }
+                >
+                  {typeof round?.moveBps === "number" &&
+                  (round?.openPriceUsd ?? 0) > 0
+                    ? `${round.moveBps >= 0 ? "+" : ""}${(round.moveBps / 100).toFixed(2)}%`
+                    : isBootstrap
+                      ? "Bootstrap"
+                      : "Live"}
+                </small>
+              </span>
+              <span className="wrx-market-badge is-live">
+                {protoStats?.paused
+                  ? "Paused"
+                  : isBootstrap
+                    ? "Bootstrap"
+                    : "Live"}
+              </span>
+            </button>
+            {(
+              [
+                ["Solana", "SOL / USD · 10m"],
+                ["Ethereum", "ETH / USD · 10m"],
+                ["Gold", "XAU / USD · 10m"],
+              ] as const
+            ).map(([name, sub]) => (
+              <div
+                key={sub}
+                className="wrx-market-row is-upcoming"
+                aria-disabled="true"
+              >
+                <span className="wrx-market-id">
+                  <span className="wrx-market-monogram">
+                    {name.slice(0, 1)}
+                  </span>
+                  <span>
+                    <b>{name}</b>
+                    <small>{sub}</small>
+                  </span>
+                </span>
+                <span className="wrx-market-price">
+                  <b>—</b>
+                  <small>Isolated pool</small>
+                </span>
+                <span className="wrx-market-badge">Upcoming</span>
+              </div>
+            ))}
+          </section>
         </Dialog>
       )}
 
       {shortcutsOpen && (
         <Dialog
-          title="Keyboard Shortcuts"
+          title="Keyboard shortcuts"
+          className="mine-dialog"
           onClose={() => setShortcutsOpen(false)}
         >
-          <dl className="mine-shortcuts-dl">
+          <dl className="wrx-shortcuts-dl mine-shortcuts-dl">
             <div>
               <dt>Mine</dt>
               <dd>
@@ -1933,7 +2685,7 @@ export function MineWorkspace() {
               </dd>
             </div>
             <div>
-              <dt>Close modal</dt>
+              <dt>Close modal / menu</dt>
               <dd>
                 <kbd>Esc</kbd>
               </dd>
@@ -1942,44 +2694,170 @@ export function MineWorkspace() {
         </Dialog>
       )}
 
-      {rulesOpen && (
-        <Dialog title="WEN Mining Rules" onClose={() => setRulesOpen(false)}>
-          <div className="mine-modal-form">
-            <p className="mine-muted-note">
-              Each 10-minute round settles BTC/USD move into five buckets (A–E)
-              at ±{round?.innerBps ?? 5} / ±{round?.outerBps ?? 20} bps. Exact
-              hits retain 99.5% SOL and earn max credit weight toward WENSAT and
-              BTC yield; adjacent near-misses earn pro-rata credit; misses
-              return 90% SOL and fund winner forfeitures.
+      {curveInfoOpen && (
+        <Dialog
+          title="Curve strategies"
+          className="mine-dialog"
+          onClose={() => setCurveInfoOpen(false)}
+        >
+          <div className="wrx-info-dialog">
+            <p>
+              Curve presets distribute your per-round SOL across BTC&apos;s five
+              10-minute move ranges (A–E). Drag any bar directly or open
+              Allocation to fine-tune weights to 0.01%.
             </p>
-            <div className="mine-modal-actions">
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                onClick={() => setRulesOpen(false)}
-              >
-                Got it
-              </button>
-            </div>
+            <dl className="wrx-info-dl">
+              <div>
+                <dt>Wide</dt>
+                <dd>
+                  Even 20% split across all five ranges for steady returns.
+                </dd>
+              </div>
+              <div>
+                <dt>Tight</dt>
+                <dd>
+                  Concentrates weight in Center (C) and adjacent B/D bands.
+                </dd>
+              </div>
+              <div>
+                <dt>Trend ↑ / ↓</dt>
+                <dd>
+                  Skews exposure toward bullish (D–E) or bearish (A–B) moves.
+                </dd>
+              </div>
+              <div>
+                <dt>Tails</dt>
+                <dd>
+                  Targets high-volatility breakouts in outer A and E ranges.
+                </dd>
+              </div>
+              <div>
+                <dt>Custom</dt>
+                <dd>Any user-tuned weight profile summing strictly to 100%.</dd>
+              </div>
+            </dl>
+            <p className="mine-muted-note">
+              Every active range with weight above 0% must receive at least 0.01
+              SOL per round.
+            </p>
+          </div>
+        </Dialog>
+      )}
+
+      {rulesOpen && (
+        <Dialog
+          title="Mining rules"
+          className="mine-dialog"
+          onClose={() => setRulesOpen(false)}
+        >
+          <div className="wrx-info-dialog">
+            {(() => {
+              const reg = classifyVolatilityRegime(
+                activeInnerBps,
+                activeOuterBps,
+              );
+              return (
+                <dl className="wrx-info-dl">
+                  <div>
+                    <dt>Volatility Regime</dt>
+                    <dd>
+                      <strong>{reg.label}</strong> ({reg.boundsText})
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Dynamic Tiers</dt>
+                    <dd>
+                      Calm ±0.04/0.15% · Std ±0.05/0.20% · Elev ±0.08/0.30% ·
+                      High ±0.12/0.45%
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Cadence</dt>
+                    <dd>
+                      10-minute UTC rounds (8m Entry · 30s Reveal · Settle)
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Exact hit</dt>
+                    <dd>Retains 99.5% SOL + full WENSAT &amp; BTC weight</dd>
+                  </div>
+                  <div>
+                    <dt>Incorrect range</dt>
+                    <dd>
+                      Adjacent near-miss keeps pro-rata credit; miss retains 90%
+                      SOL
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Reward weight</dt>
+                    <dd>Proportional to stake and range accuracy</dd>
+                  </div>
+                  <div>
+                    <dt>Minimum entry</dt>
+                    <dd>0.01 SOL per active range</dd>
+                  </div>
+                  <div>
+                    <dt>LP</dt>
+                    <dd>Protocol-owned SOL / WENSAT liquidity pool</dd>
+                  </div>
+                </dl>
+              );
+            })()}
+            <p>
+              Each 10-minute round settles the BTC/USD price move into five
+              ranges (A–E). Range boundaries automatically adapt across
+              volatility regimes before every round opens.
+            </p>
+            <p>
+              Full round WENSAT issuance scales linearly up to the 5 SOL round
+              pool gate. Claim SOL returns, WENSAT emissions, and BTC rewards
+              anytime after settlement.
+            </p>
+            <a
+              className="mine-link-btn"
+              href="https://docs.wen.network/mining"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Read full mining documentation ↗
+            </a>
           </div>
         </Dialog>
       )}
 
       {saveStratOpen && (
         <Dialog
-          title="Save Mining Strategy"
+          title="Save allocation"
+          className="mine-dialog"
           onClose={() => setSaveStratOpen(false)}
         >
           <div className="mine-modal-form">
             <div className="mine-field">
-              <label htmlFor="save-strat-name">Strategy Name</label>
+              <label htmlFor="save-strat-name">Strategy name</label>
               <input
                 id="save-strat-name"
                 className="mine-modal-input"
+                maxLength={60}
                 value={saveStratName}
                 onChange={(e) => setSaveStratName(e.target.value)}
               />
             </div>
+            {modalBudget.allocationsLamports && (
+              <div className="wrx-review-amounts">
+                {modalBudget.allocationsLamports.map((lamports, i) => (
+                  <div key={RANGE_LABELS[i]}>
+                    <b style={{ color: RANGE_SPECTRUM_COLORS[i] }}>
+                      {RANGE_LABELS[i]}
+                    </b>
+                    <span>{formatSolHuman(lamports.toString())} SOL</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p className="mine-muted-note">
+              Saves your 5-range allocation curve to your Strategies library so
+              you can replay or simulate it anytime.
+            </p>
             <div className="mine-modal-actions">
               <button
                 type="button"
@@ -1990,7 +2868,7 @@ export function MineWorkspace() {
               </button>
               <button
                 type="button"
-                className="wt-btn-rose-sm"
+                className="wrx-primary wrx-dialog-done-sm"
                 disabled={busy}
                 onClick={() => void handleSaveCurrentStrategy()}
               >
@@ -2004,6 +2882,7 @@ export function MineWorkspace() {
       {walletPolicyOpen && (
         <Dialog
           title="Mining Wallet & Policy"
+          className="mine-dialog"
           onClose={() => setWalletPolicyOpen(false)}
         >
           <div className="mine-modal-form">
@@ -2017,7 +2896,9 @@ export function MineWorkspace() {
                 </div>
                 <div className="wt-hairline-row">
                   <span>Balance</span>
-                  <span>{(portfolio?.solBalanceSol ?? 0).toFixed(4)} SOL</span>
+                  <span>
+                    {formatSolFloat(portfolio?.solBalanceSol ?? 0)} SOL
+                  </span>
                 </div>
               </div>
             )}
@@ -2114,7 +2995,7 @@ export function MineWorkspace() {
               </button>
               <button
                 type="button"
-                className="wt-btn-rose-sm"
+                className="wrx-primary wrx-dialog-done-sm"
                 disabled={busy || !selectedWalletId}
                 onClick={() => void savePolicy()}
               >
@@ -2128,6 +3009,7 @@ export function MineWorkspace() {
       {automationModalOpen && (
         <Dialog
           title="Mining Tasks & Automation"
+          className="mine-dialog"
           onClose={() => setAutomationModalOpen(false)}
         >
           <div className="mine-modal-form">
@@ -2207,7 +3089,9 @@ export function MineWorkspace() {
                     <div className="mine-task-meta">
                       <span className="mine-task-title">{tk.name}</span>
                       <span className="mine-muted-note">
-                        {tk.execMode} · {tk.scheduleKind} · {tk.runCount} runs
+                        {humanizeExecMode(tk.execMode)} ·{" "}
+                        {humanizeScheduleKind(tk.scheduleKind)} · {tk.runCount}{" "}
+                        runs
                       </span>
                     </div>
                     <div className="mine-task-actions">
@@ -2259,7 +3143,7 @@ export function MineWorkspace() {
               </button>
               <button
                 type="button"
-                className="wt-btn-rose-sm"
+                className="wrx-primary wrx-dialog-done-sm"
                 disabled={busy}
                 onClick={() => void handleTriggerSweep()}
               >
@@ -2271,7 +3155,11 @@ export function MineWorkspace() {
       )}
 
       {automateOpen && (
-        <Dialog title="New Mining Task" onClose={() => setAutomateOpen(false)}>
+        <Dialog
+          title="New Mining Task"
+          className="mine-dialog"
+          onClose={() => setAutomateOpen(false)}
+        >
           <div className="mine-modal-form">
             <div className="mine-field">
               <label htmlFor="mine-auto-name">Task Name</label>
@@ -2323,7 +3211,7 @@ export function MineWorkspace() {
                 >
                   <option value="interval">Interval</option>
                   <option value="continuous">Continuous + Event</option>
-                  <option value="event">Event Push Only</option>
+                  <option value="event">Round Event</option>
                 </select>
               </div>
               {autoSchedule === "interval" ? (
@@ -2340,19 +3228,26 @@ export function MineWorkspace() {
                 </div>
               ) : (
                 <div className="mine-field">
-                  <label htmlFor="mine-auto-event">Event Filter</label>
-                  <input
+                  <label htmlFor="mine-auto-event">Round Trigger</label>
+                  <select
                     id="mine-auto-event"
                     className="mine-modal-input"
                     value={autoEventFilter}
                     onChange={(e) => setAutoEventFilter(e.target.value)}
-                  />
+                  >
+                    <option value="mining.round.opened">New round opens</option>
+                    <option value="mining.round.settled">Round settles</option>
+                  </select>
                 </div>
               )}
             </div>
             <div className="mine-muted-note">
-              Binding: {currentWallet?.handle || "default mining"} · {cluster} ·{" "}
-              {presetId} ({amountStr} SOL)
+              Wallet:{" "}
+              {currentWallet
+                ? shortAddr(currentWallet.publicKey)
+                : "Default mining"}{" "}
+              · {presets.find((p) => p.id === presetId)?.name ?? "Custom"} (
+              {amountStr} SOL)
             </div>
             <div className="mine-modal-actions">
               <button
@@ -2364,7 +3259,7 @@ export function MineWorkspace() {
               </button>
               <button
                 type="button"
-                className="wt-btn-rose-sm"
+                className="wrx-primary wrx-dialog-done-sm"
                 disabled={busy}
                 onClick={() => void submitAutomateTask()}
               >
@@ -2380,16 +3275,17 @@ export function MineWorkspace() {
           title={
             stepUpPending.mode === "password_setup"
               ? "Set Owner Password"
-              : "Owner Step-Up Confirmation"
+              : "Confirm with Password"
           }
+          className="mine-dialog"
           onClose={() => setStepUpPending(null)}
         >
           <div className="mine-modal-form">
             {stepUpPending.bindingDigest && (
               <div className="mine-field">
-                <span>Digest</span>
+                <span>Verification ID</span>
                 <code className="mine-mono">
-                  {stepUpPending.bindingDigest.slice(0, 16)}…
+                  {stepUpPending.bindingDigest.slice(0, 12)}…
                 </code>
               </div>
             )}
@@ -2428,7 +3324,7 @@ export function MineWorkspace() {
               </button>
               <button
                 type="button"
-                className="wt-btn-rose-sm"
+                className="wrx-primary wrx-dialog-done-sm"
                 disabled={busy}
                 onClick={() => void submitStepUp()}
               >

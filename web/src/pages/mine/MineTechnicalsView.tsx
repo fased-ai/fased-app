@@ -83,7 +83,7 @@ function TechnicalGauge({
             y1="0"
             x2="0"
             y2={-needleLen}
-            style={{ stroke: "var(--text)" }}
+            style={{ stroke: "var(--wt-text)" }}
             strokeWidth={large ? 3 : 2.4}
             strokeLinecap="round"
           />
@@ -91,13 +91,13 @@ function TechnicalGauge({
             cx="0"
             cy="0"
             r={large ? 5.5 : 4.5}
-            style={{ fill: "var(--text)" }}
+            style={{ fill: "var(--wt-text)" }}
           />
           <circle
             cx="0"
             cy="0"
             r={large ? 2.2 : 1.8}
-            style={{ fill: "var(--panel)" }}
+            style={{ fill: "var(--wt-surface)" }}
           />
         </g>
       </svg>
@@ -137,8 +137,7 @@ export function MineTechnicalsView({
   if (!tech.ready) {
     return (
       <div className="rmc-empty" role="status">
-        Collecting {intervalLabel} bars for technical gauges ({tech.barCount} /
-        15).
+        Collecting enough {intervalLabel} bars for technical gauges…
       </div>
     );
   }
@@ -147,7 +146,7 @@ export function MineTechnicalsView({
     <div
       className="rmc-tech-view"
       role="region"
-      aria-label="Technical indicators summary"
+      aria-label="Technical sentiment gauges"
     >
       <div className="rmc-tech-bar">
         <span className="rmc-tech-meta">
@@ -159,7 +158,7 @@ export function MineTechnicalsView({
             className="rmc-pulse-apply"
             onClick={() => onApplyCurve(tech.summary.suggestedWeights)}
           >
-            Apply Technical Bias
+            Apply
           </button>
         )}
       </div>

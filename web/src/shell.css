@@ -1118,12 +1118,14 @@
     padding: 0;
   }
 }
-.wt * {
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-.wt *:hover {
-  scrollbar-color: var(--wt-border-strong) transparent;
+@supports not selector(::-webkit-scrollbar) {
+  .wt * {
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  .wt *:hover {
+    scrollbar-color: var(--wt-border-strong) transparent;
+  }
 }
 .wt ::-webkit-scrollbar {
   width: 6px;
