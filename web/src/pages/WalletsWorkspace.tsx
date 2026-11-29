@@ -1,0 +1,1558 @@
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { CoreError, useCore } from "../core";
+import { useUI } from "../ui-preferences";
+import { useWorkspace } from "../workspace";
+import {
+  ArrowDownLeft,
+  ArrowLeftRight,
+  ArrowUpRight,
+  Check,
+  Copy,
+  Download,
+  Globe2,
+  LockKeyhole,
+  Plus,
+  RefreshCw,
+  Wallet,
+} from "../icons";
+import { signWalletStandardTransaction } from "../wallet-standard";
+import { updateMiningPolicy } from "../wen-mining";
+import {
+  attachExternalWallet,
+  createNativeWallet,
+  deleteWallet,
+  executeNativeWalletReview,
+  exportEncryptedBackup,
+  fetchWalletBalance,
+  isWebAuthnAvailable,
+  listWalletActivity,
+  listWallets,
+  prepareWalletReview,
+  quoteWalletJupiterSwap,
+  reconcileWalletLedger,
+  registerOwnerPasskey,
+  requestPasskeyStepUpToken,
+  requestStepUpToken,
+  restoreEncryptedBackup,
+  setLocalOwnerPassword,
+  setWalletFreeze,
+  submitHardwareSignedReview,
+  updateWalletConnections,
+  updateWalletPolicy,
+  updateWalletRPC,
+  type AuditEntry,
+  type LedgerEntry,
+  type SolanaWallet,
+  type WalletBalanceResult,
+  type WalletConnections,
+  type WalletPolicy,
+  type WalletReview,
+  type WalletRole,
+  type WalletSecurityPosture,
+} from "../wallets";
+import { BackupModal } from "../components/wallets/BackupModal";
+import {
+  CreateWalletModal,
+  type CreateModalTab,
+} from "../components/wallets/CreateWalletModal";
+import { ReceiveModal } from "../components/wallets/ReceiveModal";
+import {
+  SendSwapModal,
+  type SendSwapMode,
+} from "../components/wallets/SendSwapModal";
+import {
+  ConfirmLimitIncreaseModal,
+  StepUpModal,
+  type StepUpMode,
+} from "../components/wallets/StepUpModal";
+import { WalletActivityTab } from "../components/wallets/WalletActivityTab";
+import { WalletLimitsTab } from "../components/wallets/WalletLimitsTab";
+import {
+  WalletOverviewTab,
+  type MiningDraft,
+} from "../components/wallets/WalletOverviewTab";
+import { WalletRpcTab } from "../components/wallets/WalletRpcTab";
+import { WalletSidebar } from "../components/wallets/WalletSidebar";
+import { WatchAccountsSection } from "../components/wallets/WatchAccountsSection";
+import {
+  buildTradingActivationConnections,
+  buildTradingActivationPolicy,
+  custodyLabel,
+  formatSolFromLamports,
+  networkShortLabel,
+  normalizeClusterChoice,
+  operationLabel,
+  resolveRecipientLabel,
+  roleLabel,
+  rpcProviderLabel,
+  shortAddress,
+  solToLamportsString,
+} from "../components/wallets/wallet-helpers";
+import "../accounts.css";
+
+type WalletDetailTab = "overview" | "limits" | "rpc" | "activity";
+
+export function WalletsWorkspace() {
+  const { t } = useUI();
+  const core = useCore();
+  const { agents, navigate } = useWorkspace();
+
+  const [wallets, setWallets] = useState<SolanaWallet[]>([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [activeTab, setActiveTab] = useState<WalletDetailTab>("overview");
+  const [balances, setBalances] = useState<Record<string, WalletBalanceResult>>(
+    {},
+  );
+  const [reviews, setReviews] = useState<WalletReview[]>([]);
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
+  const [audit, setAudit] = useState<AuditEntry[]>([]);
+
+  const [securityPosture, setSecurityPosture] =
+    useState<WalletSecurityPosture | null>(null);
+  const [ownerPasswordSet, setOwnerPasswordSet] = useState(true);
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [copiedAddress, setCopiedAddress] = useState(false);
+  const [detectedProvider, setDetectedProvider] = useState("");
+
+  // Modals
+  const [createModal, setCreateModal] = useState<{
+    open: boolean;
+    tab: CreateModalTab;
+    role: WalletRole;
+    createdWallet: SolanaWallet | null;
+  }>(() => {
+    try {
+      const preset = sessionStorage.getItem("fased:wallets:presetRole");
+      if (preset) sessionStorage.removeItem("fased:wallets:presetRole");
+      if (
+        preset === "mining" ||
+        preset === "trading" ||
+        preset === "vault" ||
+        preset === "agent"
+      ) {
+        return { open: true, tab: "create", role: preset, createdWallet: null };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { open: false, tab: "create", role: "mining", createdWallet: null };
+  });
+
+  const [receiveOpen, setReceiveOpen] = useState(false);
+  const [sendModal, setSendModal] = useState<{
+    open: boolean;
+    mode: SendSwapMode;
+    mint: string;
+    decimals: string;
+  }>({ open: false, mode: "sol", mint: "", decimals: "6" });
+  const [backupOpen, setBackupOpen] = useState(false);
+  const [backupResult, setBackupResult] = useState<{
+    fingerprint: string;
+    filename: string;
+  } | null>(null);
+
+  // Portable watch-account modals (kept out of primary workspace unless opened)
+  const [watchAddOpen, setWatchAddOpen] = useState(false);
+  const [watchBackupOpen, setWatchBackupOpen] = useState(false);
+  const [watchRefreshSignal, setWatchRefreshSignal] = useState(0);
+
+  // Limit increase confirmation state
+  const [pendingLoosen, setPendingLoosen] = useState<{
+    summaryRows: { label: string; value: string }[];
+    run: () => Promise<void>;
+  } | null>(null);
+
+  // Step-up auth modal state
+  const [stepUpMode, setStepUpMode] = useState<StepUpMode>("");
+  const [stepUpPassword, setStepUpPassword] = useState("");
+  const [stepUpPasswordConfirm, setStepUpPasswordConfirm] = useState("");
+  const [stepUpSummary, setStepUpSummary] = useState<
+    { label: string; value: string; mono?: boolean }[]
+  >([]);
+  const pendingStepUpRef = useRef<{
+    action: string;
+    walletId: string;
+    bindingDigest?: string;
+    summary?: { label: string; value: string; mono?: boolean }[];
+    fn: (stepUpToken?: string) => Promise<void>;
+  } | null>(null);
+
+  const selected =
+    wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null;
+
+  const balanceFetchedRef = useRef<Set<string>>(new Set());
+
+  const loadWallets = useCallback(async () => {
+    if (core.mode !== "ready") return [];
+    try {
+      const res = await listWallets(core);
+      const list = res.wallets ?? [];
+      setWallets(list);
+      if (res.security) setSecurityPosture(res.security);
+      if (typeof res.ownerPasswordSet === "boolean") {
+        setOwnerPasswordSet(res.ownerPasswordSet);
+      }
+      if (list.length > 0) {
+        setSelectedId((prev) =>
+          list.some((w) => w.id === prev) ? prev : list[0].id,
+        );
+      } else {
+        setSelectedId("");
+      }
+      return list;
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Failed to load wallets");
+      return [];
+    }
+  }, [core.mode, core.request]);
+
+  const loadActivity = useCallback(
+    async (walletId: string) => {
+      if (!walletId || core.mode !== "ready") return;
+      try {
+        const res = await listWalletActivity(core, walletId);
+        setReviews(res.reviews ?? []);
+        setLedger(res.ledger ?? []);
+        setAudit(res.audit ?? []);
+      } catch {
+        setReviews([]);
+        setLedger([]);
+        setAudit([]);
+      }
+    },
+    [core.mode, core.request],
+  );
+
+  const refreshWalletBalance = useCallback(
+    async (w: SolanaWallet, silent = false) => {
+      if (!silent) {
+        setBusy(true);
+        setError("");
+      }
+      try {
+        const bal = await fetchWalletBalance(core, w.id);
+        setBalances((prev) => ({ ...prev, [w.id]: bal }));
+      } catch (e) {
+        if (!silent) {
+          setError(e instanceof Error ? e.message : "Balance check failed");
+        }
+      } finally {
+        if (!silent) setBusy(false);
+      }
+    },
+    [core],
+  );
+
+  useEffect(() => {
+    void loadWallets();
+  }, [loadWallets]);
+
+  // Auto-load balances when wallets list appears so users never stare at "SOL —".
+  useEffect(() => {
+    if (core.mode !== "ready" || wallets.length === 0) return;
+    let active = true;
+    const toFetch = wallets.filter(
+      (w) => w.rpc.configured && !balanceFetchedRef.current.has(w.id),
+    );
+    if (toFetch.length === 0) return;
+    for (const w of toFetch) {
+      balanceFetchedRef.current.add(w.id);
+      void fetchWalletBalance(core, w.id)
+        .then((bal) => {
+          if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
+        })
+        .catch(() => {
+          // keep silent on initial background fetch
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [core, core.mode, wallets]);
+
+  useEffect(() => {
+    if (!selected) {
+      setReviews([]);
+      setLedger([]);
+      setAudit([]);
+      return;
+    }
+    void loadActivity(selected.id);
+  }, [selected?.id, selected?.updatedAt, loadActivity]);
+
+  async function refreshAllBalances() {
+    setBusy(true);
+    setError("");
+    try {
+      const list = await loadWallets();
+      await Promise.all(
+        list
+          .filter((w) => w.rpc.configured)
+          .map((w) =>
+            fetchWalletBalance(core, w.id)
+              .then((bal) => setBalances((prev) => ({ ...prev, [w.id]: bal })))
+              .catch(() => {}),
+          ),
+      );
+      if (selected) await loadActivity(selected.id);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runWithStepUp(
+    action: string,
+    walletId: string,
+    fn: (stepUpToken?: string) => Promise<void>,
+    initialToken?: string,
+    bindingDigest?: string,
+    summary?: { label: string; value: string; mono?: boolean }[],
+  ): Promise<boolean> {
+    try {
+      await fn(initialToken || undefined);
+      return true;
+    } catch (err) {
+      if (
+        err instanceof CoreError &&
+        (err.code === "owner_password_required" ||
+          err.code === "step_up_required")
+      ) {
+        const effectiveDigest = err.bindingDigest || bindingDigest;
+        const rows = [...(summary ?? [])];
+        if (
+          effectiveDigest &&
+          !rows.some((r) => r.label === "Digest" || r.label === "Tx Digest")
+        ) {
+          rows.push({
+            label: "Digest",
+            value: shortAddress(effectiveDigest, 8, 8),
+            mono: true,
+          });
+        }
+        pendingStepUpRef.current = {
+          action,
+          walletId,
+          bindingDigest: effectiveDigest,
+          summary: rows,
+          fn,
+        };
+        setStepUpPassword("");
+        setStepUpPasswordConfirm("");
+        setStepUpSummary(rows);
+        setStepUpMode(
+          err.code === "owner_password_required" ? "password_setup" : "step_up",
+        );
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  async function handleSubmitPasskeyStepUp() {
+    const pending = pendingStepUpRef.current;
+    if (!pending) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await requestPasskeyStepUpToken(
+        core,
+        pending.action,
+        pending.walletId,
+        pending.bindingDigest ?? "",
+      );
+      pendingStepUpRef.current = null;
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setStepUpSummary([]);
+      setStepUpMode("");
+      await runWithStepUp(
+        pending.action,
+        pending.walletId,
+        pending.fn,
+        res.stepUpToken,
+        pending.bindingDigest,
+        pending.summary,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Passkey confirmation failed",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function completePasskeyRegistration(password?: string) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      let beginTok: string | undefined;
+      let finishTok: string | undefined;
+      if (ownerPasswordSet && password) {
+        beginTok = (
+          await requestStepUpToken(core, password, "passkey-register", "*")
+        ).stepUpToken;
+        finishTok = (
+          await requestStepUpToken(core, password, "passkey-register", "*")
+        ).stepUpToken;
+      }
+      const res = await registerOwnerPasskey(
+        core,
+        `Passkey ${new Date().toISOString().slice(0, 10)}`,
+        beginTok,
+        finishTok,
+      );
+      setNotice(`Passkey added (${res.passkey.label})`);
+      await loadWallets();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Passkey setup failed");
+    } finally {
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setBusy(false);
+    }
+  }
+
+  async function handleRegisterPasskey() {
+    if (!isWebAuthnAvailable()) {
+      setError("Passkeys require localhost or HTTPS");
+      return;
+    }
+    if (ownerPasswordSet) {
+      pendingStepUpRef.current = null;
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setStepUpSummary([{ label: t("Action"), value: t("Add Passkey") }]);
+      setStepUpMode("passkey_register");
+      return;
+    }
+    await completePasskeyRegistration();
+  }
+
+  async function handleSubmitStepUp(e: FormEvent) {
+    e.preventDefault();
+    const pw = stepUpPassword;
+    const mode = stepUpMode;
+    if (mode === "password_setup" && pw !== stepUpPasswordConfirm) {
+      setError("Passwords do not match");
+      return;
+    }
+    if (mode === "passkey_register") {
+      setStepUpPassword("");
+      setStepUpMode("");
+      setStepUpSummary([]);
+      await completePasskeyRegistration(pw);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      const pending = pendingStepUpRef.current;
+      if (mode === "password_setup") {
+        await setLocalOwnerPassword(core, pw);
+        setOwnerPasswordSet(true);
+      }
+      let stepUpToken = "";
+      if (pending) {
+        const res = await requestStepUpToken(
+          core,
+          pw,
+          pending.action,
+          pending.walletId,
+          pending.bindingDigest ?? "",
+        );
+        stepUpToken = res.stepUpToken;
+      }
+      pendingStepUpRef.current = null;
+      setStepUpMode("");
+      setStepUpSummary([]);
+      if (pending) {
+        await runWithStepUp(
+          pending.action,
+          pending.walletId,
+          pending.fn,
+          stepUpToken,
+          pending.bindingDigest,
+          pending.summary,
+        );
+      } else {
+        setNotice("Owner password saved");
+        await loadWallets();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Confirmation failed");
+    } finally {
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setBusy(false);
+    }
+  }
+
+  // ---- Wallet lifecycle actions ----
+
+  async function handleCreateNative(req: {
+    name: string;
+    role: WalletRole;
+    rpcUrl: string;
+  }): Promise<SolanaWallet | null> {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let created: SolanaWallet | null = null;
+    try {
+      await runWithStepUp(
+        "wallet-create",
+        "*",
+        async (stepUp) => {
+          const res = await createNativeWallet(core, req, stepUp);
+          created = res.wallet;
+          setSelectedId(res.wallet.id);
+          setActiveTab("overview");
+          setNotice(`${res.wallet.name} created`);
+          if (
+            res.wallet.role === "mining" ||
+            res.wallet.role === "trading" ||
+            res.wallet.role === "agent"
+          ) {
+            setCreateModal((p) => ({ ...p, createdWallet: res.wallet }));
+          } else {
+            setCreateModal((p) => ({
+              ...p,
+              open: false,
+              createdWallet: null,
+            }));
+          }
+          await loadWallets();
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: req.name },
+          { label: t("Purpose"), value: t(roleLabel(req.role)) },
+        ],
+      );
+      return created;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create wallet");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAttachExternal(req: {
+    custody: "hardware_standard" | "watch_only";
+    name: string;
+    role: WalletRole;
+    publicKey: string;
+    rpcUrl: string;
+  }): Promise<SolanaWallet | null> {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await attachExternalWallet(core, req);
+      setSelectedId(res.wallet.id);
+      setActiveTab("overview");
+      setNotice(`${res.wallet.name} added`);
+      await loadWallets();
+      return res.wallet;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not attach wallet");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRestoreBackup(req: {
+    archive: unknown;
+    passphrase: string;
+    name: string;
+    rpcUrl: string;
+  }): Promise<SolanaWallet | null> {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let restored: SolanaWallet | null = null;
+    try {
+      await runWithStepUp("restore", "*", async (stepUp) => {
+        const res = await restoreEncryptedBackup(core, req, stepUp);
+        restored = res.wallet;
+        setSelectedId(res.wallet.id);
+        setActiveTab("overview");
+        setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
+        setNotice(`${res.wallet.name} restored`);
+        await loadWallets();
+      });
+      return restored;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Restore failed");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveMiningSettings(
+    target: SolanaWallet,
+    draft: MiningDraft,
+    confirmLoosen = false,
+  ) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const cluster = normalizeClusterChoice(target.rpc.cluster);
+    const perRoundLamports = solToLamportsString(draft.maxPerRoundSol || "0.5");
+    const dailyLamports = solToLamportsString(draft.maxDailySol || "5");
+    const approvalMode =
+      draft.autoClaim && target.policy.approvalMode === "manual_review"
+        ? "semi_auto"
+        : target.policy.approvalMode;
+    try {
+      await runWithStepUp(
+        "policy",
+        target.id,
+        async (stepUp) => {
+          await updateMiningPolicy(
+            core,
+            {
+              walletId: target.id,
+              approvalMode,
+              maxPerTxLamports: perRoundLamports,
+              maxDailyLamports: dailyLamports,
+              mining: {
+                cluster,
+                maxSolPerRoundLamports: perRoundLamports,
+                maxDailySolLamports: dailyLamports,
+                allowedStrategies:
+                  target.policy.mining?.allowedStrategies ?? [],
+                autoClaim: draft.autoClaim,
+                autoStakeWensat: draft.autoStakeWensat,
+                allowFallbackCrank: draft.allowFallbackCrank,
+                allowMainnet:
+                  cluster === "mainnet-beta"
+                    ? Boolean(target.policy.mining?.allowMainnet)
+                    : false,
+              },
+              confirmLoosen,
+              expectedPolicyHash: target.policy.policyHash,
+            },
+            stepUp,
+          );
+          setPendingLoosen(null);
+          setCreateModal((p) =>
+            p.createdWallet?.id === target.id
+              ? { ...p, open: false, createdWallet: null }
+              : p,
+          );
+          setNotice("Mining settings saved");
+          await loadWallets();
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: target.name },
+          {
+            label: t("Limits"),
+            value: `${draft.maxPerRoundSol} SOL / round · ${draft.maxDailySol} SOL / day`,
+          },
+        ],
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not update mining settings";
+      if (!confirmLoosen && msg.toLowerCase().includes("confirmation")) {
+        setPendingLoosen({
+          summaryRows: [
+            {
+              label: t("Max per round (SOL)"),
+              value: `${draft.maxPerRoundSol} SOL`,
+            },
+            {
+              label: t("Daily mining limit (SOL)"),
+              value: `${draft.maxDailySol} SOL`,
+            },
+          ],
+          run: () => saveMiningSettings(target, draft, true),
+        });
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function activateMiningDefaults(target: SolanaWallet) {
+    await saveMiningSettings(
+      target,
+      {
+        maxPerRoundSol: "0.5",
+        maxDailySol: "5",
+        autoClaim: true,
+        autoStakeWensat: false,
+        allowFallbackCrank: false,
+      },
+      true,
+    );
+  }
+
+  async function savePolicy(
+    target: SolanaWallet,
+    nextPolicy: WalletPolicy,
+    confirmLoosen = false,
+  ) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await runWithStepUp(
+        "policy",
+        target.id,
+        async (stepUp) => {
+          await updateWalletPolicy(
+            core,
+            target.id,
+            {
+              policy: nextPolicy,
+              confirmLoosen,
+              expectedPolicyHash: target.policy.policyHash,
+            },
+            stepUp,
+          );
+          setPendingLoosen(null);
+          setNotice("Limits saved");
+          await loadWallets();
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: target.name },
+          {
+            label: t("Limits"),
+            value: `${formatSolFromLamports(nextPolicy.solCap.maxPerTxRaw)} / ${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
+          },
+        ],
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Could not save limits";
+      if (!confirmLoosen && msg.toLowerCase().includes("confirmation")) {
+        setPendingLoosen({
+          summaryRows: [
+            {
+              label: t("Max per trade (SOL)"),
+              value: `${formatSolFromLamports(nextPolicy.solCap.maxPerTxRaw)} SOL`,
+            },
+            {
+              label: t("Daily limit (SOL)"),
+              value: `${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
+            },
+          ],
+          run: () => savePolicy(target, nextPolicy, true),
+        });
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveConnections(
+    target: SolanaWallet,
+    nextConnections: WalletConnections,
+  ) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await runWithStepUp("connections", target.id, async (stepUp) => {
+        await updateWalletConnections(core, target.id, nextConnections, stepUp);
+        setCreateModal((p) =>
+          p.createdWallet?.id === target.id
+            ? { ...p, open: false, createdWallet: null }
+            : p,
+        );
+        setNotice("Connections saved");
+        await loadWallets();
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not save connections",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function activateTradingDefaults(
+    target: SolanaWallet,
+    perTxSol = "1",
+    dailySol = "5",
+  ) {
+    const nextPolicy = buildTradingActivationPolicy(target, perTxSol, dailySol);
+    const nextConns = buildTradingActivationConnections(target);
+    await savePolicy(target, nextPolicy, true);
+    await saveConnections(target, nextConns);
+  }
+
+  async function handleSaveRpc(primaryUrl: string, fallbackUrl: string) {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await runWithStepUp("rpc", selected.id, async (stepUp) => {
+        const res = await updateWalletRPC(
+          core,
+          selected.id,
+          primaryUrl,
+          fallbackUrl,
+          stepUp,
+        );
+        setNotice(`RPC updated (${rpcProviderLabel(res.wallet.rpc.host)})`);
+        await loadWallets();
+        await refreshWalletBalance(res.wallet, true);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update RPC");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleFreeze() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const willFreeze = !selected.policy.frozen;
+    try {
+      if (willFreeze) {
+        await setWalletFreeze(core, selected.id, true, "Owner freeze");
+        setNotice(`${selected.name} frozen`);
+        await loadWallets();
+      } else {
+        await runWithStepUp("unfreeze", selected.id, async (stepUp) => {
+          await setWalletFreeze(core, selected.id, false, "", stepUp);
+          setNotice(`${selected.name} unfrozen`);
+          await loadWallets();
+        });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update freeze");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteWallet() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await runWithStepUp("delete", selected.id, async (stepUp) => {
+        await deleteWallet(core, selected.id, stepUp);
+        setNotice(`${selected.name} removed`);
+        await loadWallets();
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove wallet");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExportBackup(passphrase: string) {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      await runWithStepUp("backup", selected.id, async (stepUp) => {
+        const res = await exportEncryptedBackup(
+          core,
+          selected.id,
+          passphrase,
+          stepUp,
+        );
+        const blob = new Blob([JSON.stringify(res.archive, null, 2)], {
+          type: "application/json",
+        });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        setBackupResult({
+          fingerprint: res.fingerprint,
+          filename: res.filename,
+        });
+        await loadActivity(selected.id);
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Backup failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleExecuteReview(rev: WalletReview): Promise<boolean> {
+    if (!selected) return false;
+    if (!rev.simulationOk) {
+      setError(rev.simulationError || "Simulation failed");
+      return false;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    const summary: { label: string; value: string; mono?: boolean }[] = [
+      { label: t("Wallet"), value: selected.name },
+      { label: t("Action"), value: operationLabel(rev.operation) },
+      {
+        label: t("Recipient"),
+        value: resolveRecipientLabel(rev.destination, wallets),
+      },
+      {
+        label: t("Amount"),
+        value: `${rev.amountHuman} ${rev.symbol || "SOL"}`,
+      },
+      {
+        label: t("Network fee"),
+        value: `~${formatSolFromLamports(rev.estimatedFeeLamports)} SOL`,
+        mono: true,
+      },
+    ];
+    try {
+      if (rev.custody === "hardware_standard") {
+        const signedB64 = await signWalletStandardTransaction({
+          unsignedTxBase64: rev.unsignedTxBase64,
+          expectedAddress: selected.publicKey,
+          cluster: selected.rpc.cluster,
+          preferredWalletName: detectedProvider || undefined,
+        });
+        await submitHardwareSignedReview(core, selected.id, rev.id, signedB64);
+        setNotice("Transaction submitted");
+        await Promise.all([loadWallets(), loadActivity(selected.id)]);
+        return true;
+      }
+      const completed = await runWithStepUp(
+        "execute",
+        selected.id,
+        async (stepUp) => {
+          await executeNativeWalletReview(core, selected.id, rev.id, stepUp);
+          setNotice("Transaction submitted");
+          await Promise.all([loadWallets(), loadActivity(selected.id)]);
+        },
+        undefined,
+        rev.txDigest,
+        summary,
+      );
+      return completed;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Transaction failed");
+      await loadActivity(selected.id);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCheckStatus(entry: LedgerEntry) {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      const out = await reconcileWalletLedger(core, selected.id, entry.id);
+      setNotice(`Status updated: ${out.entry.state}`);
+      await Promise.all([loadWallets(), loadActivity(selected.id)]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Status check failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyAddress() {
+    if (!selected) return;
+    try {
+      await navigator.clipboard.writeText(selected.publicKey);
+      setCopiedAddress(true);
+      window.setTimeout(() => setCopiedAddress(false), 1400);
+    } catch {
+      setError(t("Copy failed"));
+    }
+  }
+
+  const selBalance = selected ? balances[selected.id] : undefined;
+  const pendingCount = reviews.filter((r) => r.status === "prepared").length;
+  const dailyUsedSol = selected
+    ? Number(selected.dailySpentLamports || "0") / 1e9
+    : 0;
+  const dailyCapSol = selected
+    ? Number(
+        (selected.role === "mining" &&
+          selected.policy.mining?.maxDailySolLamports) ||
+          selected.policy.solCap.maxDailyRaw ||
+          "0",
+      ) / 1e9
+    : 0;
+  const dailyPct =
+    dailyCapSol > 0 ? Math.min(100, (dailyUsedSol / dailyCapSol) * 100) : 0;
+  const canSendOrSwap = Boolean(
+    selected && selected.role !== "watch" && !selected.policy.frozen,
+  );
+
+  return (
+    <div className="wallet-workspace">
+      <div className="wt-wallets-root">
+        {error && (
+          <div className="wt-notice-err" role="alert">
+            {error}
+          </div>
+        )}
+        {notice && (
+          <div className="wt-notice-ok" role="status">
+            {notice}
+          </div>
+        )}
+
+        <div className="wt-wlayout">
+          <WalletSidebar
+            wallets={wallets}
+            selectedId={selected?.id ?? ""}
+            balances={balances}
+            busy={busy}
+            securityPosture={securityPosture}
+            ownerPasswordSet={ownerPasswordSet}
+            t={t}
+            onSelect={(id) => {
+              setSelectedId(id);
+              setError("");
+              setNotice("");
+            }}
+            onOpenNew={() =>
+              setCreateModal({
+                open: true,
+                tab: "create",
+                role: "mining",
+                createdWallet: null,
+              })
+            }
+            onOpenRestore={() =>
+              setCreateModal({
+                open: true,
+                tab: "restore",
+                role: "mining",
+                createdWallet: null,
+              })
+            }
+            onRefreshAll={() => void refreshAllBalances()}
+            onRegisterPasskey={() => void handleRegisterPasskey()}
+            onOpenPasswordSetup={() => {
+              pendingStepUpRef.current = null;
+              setStepUpPassword("");
+              setStepUpPasswordConfirm("");
+              setStepUpMode("password_setup");
+            }}
+            onOpenWatchAdd={() => setWatchAddOpen(true)}
+            onOpenWatchBackup={() => setWatchBackupOpen(true)}
+            onRefreshWatch={() => setWatchRefreshSignal((n) => n + 1)}
+          />
+
+          <section className="wt-wmain" aria-label={t("Selected wallet")}>
+            {!selected ? (
+              <div className="wt-wpanel wt-wempty-hero">
+                <Wallet size={28} aria-hidden="true" />
+                <h2>{t("Create your first wallet")}</h2>
+                <div className="wt-wempty-actions">
+                  <button
+                    type="button"
+                    className="wt-btn-rose-sm"
+                    onClick={() =>
+                      setCreateModal({
+                        open: true,
+                        tab: "create",
+                        role: "mining",
+                        createdWallet: null,
+                      })
+                    }
+                  >
+                    <Plus size={14} aria-hidden="true" />
+                    <span>{t("Create Wallet")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() =>
+                      setCreateModal({
+                        open: true,
+                        tab: "hardware",
+                        role: "vault",
+                        createdWallet: null,
+                      })
+                    }
+                  >
+                    {t("Connect Hardware")}
+                  </button>
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    onClick={() =>
+                      setCreateModal({
+                        open: true,
+                        tab: "watch",
+                        role: "watch",
+                        createdWallet: null,
+                      })
+                    }
+                  >
+                    {t("Watch Address")}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Hero Header & Balance Card */}
+                <div className="wt-wpanel wt-whero">
+                  <div className="wt-whero-top">
+                    <div className="wt-whero-id">
+                      <h2>{selected.name}</h2>
+                      <span
+                        className={`wt-role-pill${selected.policy.frozen ? " is-frozen" : selected.role === "vault" ? " is-vault" : selected.role === "agent" ? " is-agent" : selected.role === "mining" ? " is-mining" : ""}`}
+                      >
+                        {selected.policy.frozen
+                          ? t("Frozen")
+                          : t(roleLabel(selected.role))}
+                      </span>
+                      <span className="f-pill">
+                        {networkShortLabel(selected.rpc.cluster)}
+                      </span>
+                      <span className="wt-wmeta-note">
+                        {t(custodyLabel(selected.custody))}
+                      </span>
+                    </div>
+
+                    <div className="wt-whero-actions">
+                      <button
+                        type="button"
+                        className="wt-btn-soft wt-wrpc-chip"
+                        title={selected.rpc.host || t("Change RPC")}
+                        onClick={() => setActiveTab("rpc")}
+                      >
+                        <Globe2 size={12} aria-hidden="true" />
+                        <span>{rpcProviderLabel(selected.rpc.host)}</span>
+                        {selBalance?.latencyMs ? (
+                          <span className="f-mono">{`${selBalance.latencyMs}ms`}</span>
+                        ) : null}
+                      </button>
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={t("Refresh balance")}
+                        title={t("Refresh balance")}
+                        disabled={busy}
+                        onClick={() => void refreshWalletBalance(selected)}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                      </button>
+                      {selected.custody === "native_signer" && (
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={t("Encrypted backup")}
+                          title={t("Encrypted backup")}
+                          disabled={busy}
+                          onClick={() => {
+                            setBackupResult(null);
+                            setBackupOpen(true);
+                          }}
+                        >
+                          <Download size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className={`f-icon-btn${selected.policy.frozen ? " is-active-danger" : ""}`}
+                        aria-label={t(
+                          selected.policy.frozen
+                            ? "Unfreeze wallet"
+                            : "Freeze wallet",
+                        )}
+                        title={t(
+                          selected.policy.frozen
+                            ? "Unfreeze wallet"
+                            : "Freeze wallet",
+                        )}
+                        disabled={busy}
+                        onClick={() => void handleToggleFreeze()}
+                      >
+                        <LockKeyhole size={14} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="wt-whero-mid">
+                    <div className="wt-whero-bal">
+                      <strong className="f-mono">
+                        {selBalance ? `${selBalance.sol} SOL` : "— SOL"}
+                      </strong>
+                      <button
+                        type="button"
+                        className="wt-waddr-btn f-mono"
+                        title={selected.publicKey}
+                        onClick={() => void copyAddress()}
+                      >
+                        <span>{shortAddress(selected.publicKey, 8, 8)}</span>
+                        {copiedAddress ? (
+                          <Check size={12} aria-hidden="true" />
+                        ) : (
+                          <Copy size={12} aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="wt-whero-cta">
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        onClick={() => setReceiveOpen(true)}
+                      >
+                        <ArrowDownLeft size={14} aria-hidden="true" />
+                        <span>{t("Receive")}</span>
+                      </button>
+                      {canSendOrSwap && (
+                        <>
+                          <button
+                            type="button"
+                            className="wt-btn-soft"
+                            onClick={() =>
+                              setSendModal({
+                                open: true,
+                                mode: "sol",
+                                mint: "",
+                                decimals: "6",
+                              })
+                            }
+                          >
+                            <ArrowUpRight size={14} aria-hidden="true" />
+                            <span>{t("Send")}</span>
+                          </button>
+                          {selected.role !== "mining" && (
+                            <button
+                              type="button"
+                              className="wt-btn-soft"
+                              onClick={() =>
+                                setSendModal({
+                                  open: true,
+                                  mode: "swap",
+                                  mint: "",
+                                  decimals: "6",
+                                })
+                              }
+                            >
+                              <ArrowLeftRight size={14} aria-hidden="true" />
+                              <span>{t("Swap")}</span>
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {dailyCapSol > 0 && (
+                    <div className="wt-wusage">
+                      <div className="wt-wusage-labels">
+                        <span>{t("Daily usage")}</span>
+                        <span className="f-mono">
+                          {`${formatSolFromLamports(selected.dailySpentLamports)} / ${dailyCapSol.toFixed(2).replace(/\.?0+$/, "")} SOL`}
+                        </span>
+                      </div>
+                      <div className="wt-wusage-track" aria-hidden="true">
+                        <div
+                          className="wt-wusage-fill"
+                          style={{ width: `${dailyPct}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div
+                    className="wt-tabs-underline wt-whero-tabs"
+                    role="tablist"
+                  >
+                    {(
+                      [
+                        { id: "overview", label: t("Overview") },
+                        { id: "limits", label: t("Limits & Safety") },
+                        { id: "rpc", label: t("Network & RPC") },
+                        {
+                          id: "activity",
+                          label:
+                            pendingCount > 0
+                              ? `${t("Activity")} (${pendingCount})`
+                              : t("Activity"),
+                        },
+                      ] as const
+                    ).map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === item.id}
+                        onClick={() => setActiveTab(item.id)}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Active Tab Content */}
+                {activeTab === "overview" ? (
+                  <WalletOverviewTab
+                    wallet={selected}
+                    balance={selBalance}
+                    agents={(agents.view?.profiles ?? []).map((p) => ({
+                      id: p.id,
+                      name: p.name,
+                    }))}
+                    busy={busy}
+                    t={t}
+                    onSaveMining={(draft) =>
+                      saveMiningSettings(selected, draft)
+                    }
+                    onActivateMining={() => activateMiningDefaults(selected)}
+                    onActivateTrading={(perTx, daily) =>
+                      activateTradingDefaults(selected, perTx, daily)
+                    }
+                    onSaveConnections={(next) =>
+                      saveConnections(selected, next)
+                    }
+                    onOpenMine={() => navigate("mine")}
+                    onOpenTrade={() => navigate("trade")}
+                    onQuickSendToken={(mint, decimals) =>
+                      setSendModal({
+                        open: true,
+                        mode: "spl",
+                        mint,
+                        decimals: String(decimals),
+                      })
+                    }
+                    onQuickSwapToken={(mint) =>
+                      setSendModal({
+                        open: true,
+                        mode: "swap",
+                        mint,
+                        decimals: "6",
+                      })
+                    }
+                  />
+                ) : activeTab === "limits" ? (
+                  <WalletLimitsTab
+                    wallet={selected}
+                    wallets={wallets}
+                    busy={busy}
+                    t={t}
+                    onSavePolicy={(pol) => savePolicy(selected, pol)}
+                    onToggleFreeze={handleToggleFreeze}
+                    onOpenBackup={() => {
+                      setBackupResult(null);
+                      setBackupOpen(true);
+                    }}
+                    onDeleteWallet={handleDeleteWallet}
+                  />
+                ) : activeTab === "rpc" ? (
+                  <WalletRpcTab
+                    wallet={selected}
+                    balance={selBalance}
+                    busy={busy}
+                    t={t}
+                    onSaveRpc={handleSaveRpc}
+                    onTestConnection={() => refreshWalletBalance(selected)}
+                  />
+                ) : (
+                  <WalletActivityTab
+                    wallets={wallets}
+                    reviews={reviews}
+                    ledger={ledger}
+                    audit={audit}
+                    busy={busy}
+                    t={t}
+                    onExecuteReview={async (rv) => {
+                      await handleExecuteReview(rv);
+                    }}
+                    onCheckStatus={handleCheckStatus}
+                  />
+                )}
+              </>
+            )}
+
+            <WatchAccountsSection
+              addOpen={watchAddOpen}
+              backupOpen={watchBackupOpen}
+              refreshSignal={watchRefreshSignal}
+              onCloseAdd={() => setWatchAddOpen(false)}
+              onCloseBackup={() => setWatchBackupOpen(false)}
+            />
+          </section>
+        </div>
+
+        {/* On-Demand Modals */}
+        {createModal.open && (
+          <CreateWalletModal
+            initialTab={createModal.tab}
+            initialRole={createModal.role}
+            createdWallet={createModal.createdWallet}
+            busy={busy}
+            t={t}
+            onClose={() =>
+              setCreateModal((p) => ({
+                ...p,
+                open: false,
+                createdWallet: null,
+              }))
+            }
+            onCreateNative={handleCreateNative}
+            onAttachExternal={handleAttachExternal}
+            onRestoreBackup={handleRestoreBackup}
+            onActivateMining={activateMiningDefaults}
+            onActivateTrading={(w) => activateTradingDefaults(w)}
+            onDetectedProvider={setDetectedProvider}
+          />
+        )}
+
+        {receiveOpen && selected && (
+          <ReceiveModal
+            wallet={selected}
+            t={t}
+            onClose={() => setReceiveOpen(false)}
+          />
+        )}
+
+        {sendModal.open && selected && (
+          <SendSwapModal
+            wallet={selected}
+            wallets={wallets}
+            initialMode={sendModal.mode}
+            initialMint={sendModal.mint}
+            initialDecimals={sendModal.decimals}
+            busy={busy}
+            t={t}
+            onClose={() => setSendModal((p) => ({ ...p, open: false }))}
+            onPrepareSend={async (req) => {
+              setBusy(true);
+              setError("");
+              try {
+                const res = await prepareWalletReview(core, selected.id, req);
+                await loadActivity(selected.id);
+                return res.review;
+              } catch (err) {
+                setError(
+                  err instanceof Error
+                    ? err.message
+                    : "Could not prepare transfer",
+                );
+                return null;
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onFetchSwapQuote={async (req) => {
+              setBusy(true);
+              setError("");
+              try {
+                return await quoteWalletJupiterSwap(core, selected.id, {
+                  ...req,
+                  prepareReview: false,
+                });
+              } catch (err) {
+                setError(
+                  err instanceof Error ? err.message : "Could not fetch quote",
+                );
+                return null;
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onPrepareSwap={async (req) => {
+              setBusy(true);
+              setError("");
+              try {
+                const res = await quoteWalletJupiterSwap(core, selected.id, {
+                  ...req,
+                  prepareReview: true,
+                });
+                await loadActivity(selected.id);
+                return res;
+              } catch (err) {
+                setError(
+                  err instanceof Error ? err.message : "Could not prepare swap",
+                );
+                return null;
+              } finally {
+                setBusy(false);
+              }
+            }}
+            onExecuteReview={handleExecuteReview}
+          />
+        )}
+
+        {backupOpen && selected && (
+          <BackupModal
+            wallet={selected}
+            busy={busy}
+            result={backupResult}
+            t={t}
+            onExport={handleExportBackup}
+            onClose={() => setBackupOpen(false)}
+          />
+        )}
+
+        {pendingLoosen && selected && (
+          <ConfirmLimitIncreaseModal
+            wallet={selected}
+            summaryRows={pendingLoosen.summaryRows}
+            busy={busy}
+            t={t}
+            onConfirm={() => void pendingLoosen.run()}
+            onClose={() => setPendingLoosen(null)}
+          />
+        )}
+
+        <StepUpModal
+          mode={stepUpMode}
+          summary={stepUpSummary}
+          password={stepUpPassword}
+          confirmPassword={stepUpPasswordConfirm}
+          securityPosture={securityPosture}
+          busy={busy}
+          t={t}
+          onPasswordChange={setStepUpPassword}
+          onConfirmPasswordChange={setStepUpPasswordConfirm}
+          onSubmit={(e) => void handleSubmitStepUp(e)}
+          onSubmitPasskey={() => void handleSubmitPasskeyStepUp()}
+          onClose={() => {
+            pendingStepUpRef.current = null;
+            setStepUpPassword("");
+            setStepUpPasswordConfirm("");
+            setStepUpSummary([]);
+            setStepUpMode("");
+          }}
+        />
+      </div>
+    </div>
+  );
+}

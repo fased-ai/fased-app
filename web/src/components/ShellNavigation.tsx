@@ -184,8 +184,7 @@ export function ShellNavigation() {
               className="shell-more-toggle"
               data-active={
                 visiblePages.slice(5).some((p) => p.path === route) ||
-                ["activity", "settings", "providers"].includes(route) ||
-                route.startsWith("wallets/")
+                ["activity", "settings", "providers"].includes(route)
               }
               onClick={() => setMore(!more)}
             >
@@ -259,6 +258,8 @@ export function ShellNavigation() {
             <button
               type="button"
               className="shell-wallets-pill"
+              data-active={route.startsWith("wallets/")}
+              aria-current={route.startsWith("wallets/") ? "page" : undefined}
               aria-label={t("Wallets")}
               onClick={() => navigate("wallets/overview")}
             >

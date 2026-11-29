@@ -109,7 +109,12 @@ test("portable wallet config and v3 RPC credential restore across fresh instance
       page.getByRole("button", { name: "Sign out", exact: true }),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Add wallet", exact: true }).click();
+    await page
+      .getByRole("button", { name: "More wallet options", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Add watch account", exact: true })
+      .click();
     const addDialog = page.getByRole("dialog", {
       name: "Add wallet",
       exact: true,
@@ -192,7 +197,12 @@ test("portable wallet config and v3 RPC credential restore across fresh instance
       .click();
 
     // Download portable wallet + RPC config JSON.
-    await page.getByRole("button", { name: "Backup", exact: true }).click();
+    await page
+      .getByRole("button", { name: "More wallet options", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Watch list backup", exact: true })
+      .click();
     const walletDialogA = page.getByRole("dialog", {
       name: "Wallet backup",
       exact: true,
@@ -244,7 +254,12 @@ test("portable wallet config and v3 RPC credential restore across fresh instance
       page.getByRole("button", { name: "Sign out", exact: true }),
     ).toBeVisible();
 
-    await page.getByRole("button", { name: "Backup", exact: true }).click();
+    await page
+      .getByRole("button", { name: "More wallet options", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Watch list backup", exact: true })
+      .click();
     const walletDialogB = page.getByRole("dialog", {
       name: "Wallet backup",
       exact: true,

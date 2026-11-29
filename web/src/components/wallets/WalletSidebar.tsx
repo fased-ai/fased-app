@@ -1,0 +1,240 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  KeyRound,
+  MoreHorizontal,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Wallet,
+} from "../../icons";
+import {
+  isWebAuthnAvailable,
+  type SolanaWallet,
+  type WalletBalanceResult,
+  type WalletSecurityPosture,
+} from "../../wallets";
+import { networkShortLabel, roleLabel } from "./wallet-helpers";
+
+export function WalletSidebar({
+  wallets,
+  selectedId,
+  balances,
+  busy,
+  securityPosture,
+  ownerPasswordSet,
+  t,
+  onSelect,
+  onOpenNew,
+  onOpenRestore,
+  onRefreshAll,
+  onRegisterPasskey,
+  onOpenPasswordSetup,
+  onOpenWatchAdd,
+  onOpenWatchBackup,
+  onRefreshWatch,
+}: {
+  wallets: SolanaWallet[];
+  selectedId: string;
+  balances: Record<string, WalletBalanceResult>;
+  busy: boolean;
+  securityPosture: WalletSecurityPosture | null;
+  ownerPasswordSet: boolean;
+  t: (key: string) => string;
+  onSelect: (id: string) => void;
+  onOpenNew: () => void;
+  onOpenRestore: () => void;
+  onRefreshAll: () => void;
+  onRegisterPasskey: () => void;
+  onOpenPasswordSetup: () => void;
+  onOpenWatchAdd: () => void;
+  onOpenWatchBackup: () => void;
+  onRefreshWatch: () => void;
+}) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
+  return (
+    <aside className="wt-wpanel wt-wsiderail" aria-label={t("Wallets")}>
+      <div className="wt-wsiderail-head">
+        <h1>{t("Wallets")}</h1>
+        <div className="wt-wsiderail-tools">
+          <button
+            type="button"
+            className="f-icon-btn"
+            aria-label={t("Refresh balances")}
+            title={t("Refresh balances")}
+            disabled={busy}
+            onClick={onRefreshAll}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
+            aria-label={t("Restore wallet")}
+            title={t("Restore wallet")}
+            disabled={busy}
+            onClick={onOpenRestore}
+          >
+            <RotateCcw size={14} aria-hidden="true" />
+          </button>
+          <div className="wt-wmenu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="f-icon-btn"
+              aria-label={t("More wallet options")}
+              title={t("More wallet options")}
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal size={14} aria-hidden="true" />
+            </button>
+            {menuOpen && (
+              <div className="wt-wmenu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenWatchAdd();
+                  }}
+                >
+                  {t("Add watch account")}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onOpenWatchBackup();
+                  }}
+                >
+                  {t("Watch list backup")}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRefreshWatch();
+                  }}
+                >
+                  {t("Refresh watch accounts")}
+                </button>
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="wt-btn-rose-sm"
+            disabled={busy}
+            onClick={onOpenNew}
+          >
+            <Plus size={14} aria-hidden="true" />
+            <span>{t("New")}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="wt-wlist">
+        {wallets.length === 0 ? (
+          <div className="wt-wlist-empty">
+            <Wallet size={20} aria-hidden="true" />
+            <span>{t("No wallets yet")}</span>
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              onClick={onOpenNew}
+            >
+              <Plus size={13} aria-hidden="true" />
+              <span>{t("Create Wallet")}</span>
+            </button>
+          </div>
+        ) : (
+          wallets.map((w) => {
+            const bal = balances[w.id];
+            const selected = w.id === selectedId;
+            return (
+              <button
+                key={w.id}
+                type="button"
+                className={`wt-wrow${selected ? " is-selected" : ""}`}
+                aria-current={selected ? "true" : undefined}
+                onClick={() => onSelect(w.id)}
+              >
+                <div className="wt-wrow-top">
+                  <span className="wt-wrow-name">
+                    <span
+                      className={`wt-dot${w.policy.frozen ? " is-danger" : ""}`}
+                      aria-hidden="true"
+                    />
+                    <span>{w.name}</span>
+                  </span>
+                  <span
+                    className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
+                  >
+                    {w.policy.frozen ? t("Frozen") : t(roleLabel(w.role))}
+                  </span>
+                </div>
+                <div className="wt-wrow-meta">
+                  <span className="f-mono">{bal ? `${bal.sol} SOL` : "—"}</span>
+                  <span>{networkShortLabel(w.rpc.cluster)}</span>
+                </div>
+              </button>
+            );
+          })
+        )}
+      </div>
+
+      {(securityPosture?.passkeyEnabled ||
+        isWebAuthnAvailable() ||
+        !ownerPasswordSet) && (
+        <div className="wt-wsiderail-foot">
+          {securityPosture?.passkeyEnabled ? (
+            <span className="wt-posture-pill is-ok">
+              <KeyRound size={12} aria-hidden="true" />
+              <span>{`${t("Passkey")} (${securityPosture.passkeyCount ?? 1})`}</span>
+            </span>
+          ) : (
+            isWebAuthnAvailable() && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={onRegisterPasskey}
+              >
+                <KeyRound size={12} aria-hidden="true" />
+                <span>{t("Add Passkey")}</span>
+              </button>
+            )
+          )}
+          {!ownerPasswordSet && (
+            <button
+              type="button"
+              className="wt-btn-soft"
+              onClick={onOpenPasswordSetup}
+            >
+              {t("Set Owner Password")}
+            </button>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}

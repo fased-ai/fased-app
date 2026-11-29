@@ -1382,7 +1382,10 @@ for (const method of ["create", "import"] as const) {
         page.getByRole("heading", { name: "Wallets", exact: true }),
       ).toBeVisible();
       await page
-        .getByRole("button", { name: "Add wallet", exact: true })
+        .getByRole("button", { name: "More wallet options", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Add watch account", exact: true })
         .click();
       let dialog = page.getByRole("dialog", {
         name: "Add wallet",
@@ -1405,7 +1408,10 @@ for (const method of ["create", "import"] as const) {
       expect(original.version).toBe(2);
       expect(original.mode).toBe("watch");
       await page
-        .getByRole("button", { name: "Add wallet", exact: true })
+        .getByRole("button", { name: "More wallet options", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Add watch account", exact: true })
         .click();
       dialog = page.getByRole("dialog", { name: "Add wallet", exact: true });
       const methods = dialog.getByRole("group", {
@@ -1442,7 +1448,10 @@ for (const method of ["create", "import"] as const) {
       expect(ownerOutput).not.toContain("42".repeat(32));
       await refreshFixtureAccounts(page);
       await page
-        .getByRole("button", { name: "Add wallet", exact: true })
+        .getByRole("button", { name: "More wallet options", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Add watch account", exact: true })
         .click();
       dialog = page.getByRole("dialog", { name: "Add wallet", exact: true });
       await dialog
@@ -1577,7 +1586,10 @@ for (const method of ["create", "import"] as const) {
           .getByText("Reconnect", { exact: true }),
       ).toBeVisible();
       await page
-        .getByRole("button", { name: "Add wallet", exact: true })
+        .getByRole("button", { name: "More wallet options", exact: true })
+        .click();
+      await page
+        .getByRole("menuitem", { name: "Add watch account", exact: true })
         .click();
       const recoveryDialog = page.getByRole("dialog", {
         name: "Add wallet",
@@ -1784,7 +1796,12 @@ test("live read-only Solana RPC presets and OS-protected RPC keys work without p
   });
 
   await page.goto(url + "/#wallets/accounts");
-  await page.getByRole("button", { name: "Add wallet", exact: true }).click();
+  await page
+    .getByRole("button", { name: "More wallet options", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "Add watch account", exact: true })
+    .click();
   const addDialog = page.getByRole("dialog", {
     name: "Add wallet",
     exact: true,

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CoreError } from "../core";
 import { Dialog } from "../components/shared";
 import { ShellFooterVersion } from "../components/ShellFooterVersion";
-import { setLocalOwnerPassword } from "../wallets-v2";
+import { setLocalOwnerPassword } from "../wallets";
 import {
   ArrowUpRight,
   Clock3,
@@ -72,7 +72,7 @@ import {
   type StrategyPreset,
 } from "../wen-mining";
 import { useUI } from "../ui-preferences";
-import type { WalletV2 } from "../wallets-v2";
+import type { SolanaWallet } from "../wallets";
 import { useWorkspace } from "../workspace";
 import {
   MineAllocationCurve,
@@ -342,7 +342,7 @@ export function MineWorkspace() {
   const [staking, setStaking] = useState<StakingOverviewResponse | null>(null);
   const [savedStrategies, setSavedStrategies] = useState<SavedStrategy[]>([]);
 
-  const [wallets, setWallets] = useState<WalletV2[]>([]);
+  const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
   const [composerTab, setComposerTab] = useState<ComposerTab>(
     () => initialUi.composerTab ?? "mine",
@@ -574,7 +574,7 @@ export function MineWorkspace() {
     try {
       const [st, miningWallets, ps, cd, cd10m, mTasks] = await Promise.all([
         fetchMiningStatus(core, cluster),
-        listRoleMiningWallets(core, cluster).catch(() => [] as WalletV2[]),
+        listRoleMiningWallets(core, cluster).catch(() => [] as SolanaWallet[]),
         fetchMiningProtocolStats(core, cluster).catch(() => null),
         fetchMiningCandles(core, candleInterval, 300).catch(() => null),
         candleInterval === "10m"

@@ -14,7 +14,7 @@ import type {
   SessionRecord,
   StakingOverviewResponse,
 } from "../../wen-mining";
-import type { WalletV2 } from "../../wallets-v2";
+import type { SolanaWallet } from "../../wallets";
 import { RANGE_LABELS } from "../MineAllocationCurve";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
 import { MineClaimsPanel } from "./MineRecordsPanel";
@@ -106,7 +106,7 @@ export interface MinePortfolioPageProps {
   leaderboard?: LeaderboardResponse | null;
   sessions?: SessionRecord[];
   round?: RoundTelemetry;
-  wallet: WalletV2 | undefined;
+  wallet: SolanaWallet | undefined;
   cluster?: string;
   online?: boolean;
   busy: boolean;

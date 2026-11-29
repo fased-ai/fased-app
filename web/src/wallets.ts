@@ -24,6 +24,20 @@ export interface SkillGrant {
   scheduledAllowed: boolean;
 }
 
+export interface WalletMiningPolicy {
+  cluster: string;
+  programId?: string;
+  ledgerId?: string;
+  expectedElfSha256?: string;
+  maxSolPerRoundLamports: string;
+  maxDailySolLamports: string;
+  allowedStrategies: string[];
+  autoClaim: boolean;
+  autoStakeWensat?: boolean;
+  allowFallbackCrank?: boolean;
+  allowMainnet?: boolean;
+}
+
 export interface WalletPolicy {
   version: number;
   policyHash: string;
@@ -40,19 +54,7 @@ export interface WalletPolicy {
   maxSlippageBps: number;
   dailyLossCapUsd?: number;
   expiresAt?: number;
-  mining?: {
-    cluster: string;
-    programId?: string;
-    ledgerId?: string;
-    expectedElfSha256?: string;
-    maxSolPerRoundLamports: string;
-    maxDailySolLamports: string;
-    allowedStrategies: string[];
-    autoClaim: boolean;
-    autoStakeWensat?: boolean;
-    allowFallbackCrank?: boolean;
-    allowMainnet?: boolean;
-  };
+  mining?: WalletMiningPolicy;
 }
 
 export interface WalletConnections {
@@ -77,7 +79,7 @@ export interface WalletRPCStatus {
   version: number;
 }
 
-export interface WalletV2 {
+export interface SolanaWallet {
   id: string;
   handle: string;
   name: string;
@@ -211,8 +213,8 @@ export interface PasskeyAssertOptions {
   expiresAt: number;
 }
 
-export interface WalletsV2ListResponse {
-  wallets: WalletV2[];
+export interface WalletsListResponse {
+  wallets: SolanaWallet[];
   count: number;
   socketReady?: boolean;
   signerPresent?: boolean;
@@ -278,7 +280,6 @@ export function isWebAuthnAvailable(): boolean {
   const host = (loc.hostname || "").toLowerCase();
   if (!host) return false;
   if (host === "wails" || host === "wails.localhost") return false;
-  // WebAuthn RP IDs cannot be IP literals (IPv4 or bracketed IPv6).
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.includes(":")) {
     return false;
   }
@@ -298,7 +299,7 @@ export async function registerOwnerPasskey(
   finishStepUpToken?: string,
 ): Promise<{ passkey: OwnerPasskey }> {
   if (!isWebAuthnAvailable()) {
-    throw new Error("WebAuthn passkeys are not available in this browser");
+    throw new Error("Passkeys are not available in this browser");
   }
   const opts = await core.request<PasskeyRegisterOptions>(
     "auth/passkeys/register/begin",
@@ -332,7 +333,7 @@ export async function registerOwnerPasskey(
     },
   })) as PublicKeyCredential | null;
   if (!cred) {
-    throw new Error("Passkey creation was cancelled");
+    throw new Error("Passkey setup was cancelled");
   }
   const resp = cred.response as AuthenticatorAttestationResponse;
   return core.request<{ passkey: OwnerPasskey }>(
@@ -378,7 +379,7 @@ export async function requestPasskeyStepUpToken(
   expiresAt: number;
 }> {
   if (!isWebAuthnAvailable()) {
-    throw new Error("WebAuthn passkeys are not available in this browser");
+    throw new Error("Passkeys are not available in this browser");
   }
   const opts = await core.request<PasskeyAssertOptions>(
     "auth/step-up/passkey/begin",
@@ -511,17 +512,24 @@ export async function quoteTradeJupiterSwap(
   );
 }
 
-export async function listWalletsV2(
+export async function listWallets(
   core: CoreRequestOnly,
-): Promise<WalletsV2ListResponse> {
-  return core.request<WalletsV2ListResponse>("wallets");
+): Promise<WalletsListResponse> {
+  return core.request<WalletsListResponse>("wallets");
 }
 
 export async function createNativeWallet(
   core: CoreRequestOnly,
   req: { name: string; role: WalletRole; rpcUrl: string },
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>("wallets/create", "POST", req);
+  stepUpToken?: string,
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
+    "wallets/create",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }
 
 export async function attachExternalWallet(
@@ -533,8 +541,8 @@ export async function attachExternalWallet(
     publicKey: string;
     rpcUrl: string;
   },
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>("wallets/attach", "POST", req);
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>("wallets/attach", "POST", req);
 }
 
 export async function updateWalletPolicy(
@@ -546,8 +554,8 @@ export async function updateWalletPolicy(
     expectedPolicyHash?: string;
   },
   stepUpToken?: string,
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>(
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
     `wallets/${encodeURIComponent(walletId)}/policy`,
     "PUT",
     req,
@@ -562,8 +570,8 @@ export async function setWalletFreeze(
   frozen: boolean,
   reason = "",
   stepUpToken?: string,
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>(
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
     `wallets/${encodeURIComponent(walletId)}/freeze`,
     "POST",
     { frozen, reason },
@@ -577,8 +585,8 @@ export async function updateWalletConnections(
   walletId: string,
   connections: WalletConnections,
   stepUpToken?: string,
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>(
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
     `wallets/${encodeURIComponent(walletId)}/connections`,
     "PUT",
     connections,
@@ -593,8 +601,8 @@ export async function updateWalletRPC(
   primaryRpcUrl: string,
   fallbackRpcUrl = "",
   stepUpToken?: string,
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>(
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
     `wallets/${encodeURIComponent(walletId)}/rpc`,
     "PUT",
     { primaryRpcUrl, fallbackRpcUrl },
@@ -603,7 +611,7 @@ export async function updateWalletRPC(
   );
 }
 
-export async function checkWalletBalanceV2(
+export async function fetchWalletBalance(
   core: CoreRequestOnly,
   walletId: string,
 ): Promise<WalletBalanceResult> {
@@ -614,7 +622,7 @@ export async function checkWalletBalanceV2(
   );
 }
 
-export async function exportEncryptedBackupV2(
+export async function exportEncryptedBackup(
   core: CoreRequestOnly,
   walletId: string,
   passphrase: string,
@@ -633,7 +641,7 @@ export async function exportEncryptedBackupV2(
   );
 }
 
-export async function restoreEncryptedBackupV2(
+export async function restoreEncryptedBackup(
   core: CoreRequestOnly,
   req: {
     archive: unknown;
@@ -643,8 +651,8 @@ export async function restoreEncryptedBackupV2(
     rpcUrl: string;
   },
   stepUpToken?: string,
-): Promise<{ wallet: WalletV2 }> {
-  return core.request<{ wallet: WalletV2 }>(
+): Promise<{ wallet: SolanaWallet }> {
+  return core.request<{ wallet: SolanaWallet }>(
     "wallets/restore",
     "POST",
     req,
@@ -724,7 +732,7 @@ export async function reconcileWalletLedger(
   );
 }
 
-export async function deleteWalletV2(
+export async function deleteWallet(
   core: CoreRequestOnly,
   walletId: string,
   stepUpToken?: string,

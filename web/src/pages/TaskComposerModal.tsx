@@ -13,7 +13,7 @@ import type {
   UniversalTask,
 } from "../tasks-v2";
 import { useUI } from "../ui-preferences";
-import type { WalletV2 } from "../wallets-v2";
+import type { SolanaWallet } from "../wallets";
 
 export type ComposerMode = "single" | "swarm";
 
@@ -27,7 +27,7 @@ export function TaskComposerModal({
 }: {
   initialMode?: ComposerMode;
   libraries: TaskLibraries | null;
-  internalWallets?: WalletV2[];
+  internalWallets?: SolanaWallet[];
   onClose: () => void;
   onCreateTask: (input: Partial<UniversalTask>) => Promise<void>;
   onCreateSwarm: (input: SwarmRequest) => Promise<void>;
