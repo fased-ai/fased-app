@@ -415,15 +415,17 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 				switch a {
 				case progID:
 					vals = append(vals, map[string]any{
-						"owner":    onchain.BPFLoaderUpgradeableID,
-						"lamports": 1_000_000,
-						"data":     []string{base64.StdEncoding.EncodeToString(progAcct), "base64"},
+						"owner":      onchain.BPFLoaderUpgradeableID,
+						"lamports":   1_000_000,
+						"executable": true,
+						"data":       []string{base64.StdEncoding.EncodeToString(progAcct), "base64"},
 					})
 				case progDataAddr:
 					vals = append(vals, map[string]any{
-						"owner":    onchain.BPFLoaderUpgradeableID,
-						"lamports": 1_000_000,
-						"data":     []string{base64.StdEncoding.EncodeToString(pdAcct), "base64"},
+						"owner":      onchain.BPFLoaderUpgradeableID,
+						"lamports":   1_000_000,
+						"executable": false,
+						"data":       []string{base64.StdEncoding.EncodeToString(pdAcct), "base64"},
 					})
 				case rtAddr:
 					vals = append(vals, map[string]any{

@@ -416,4 +416,100 @@ func TestVerifyBPFLoaderProgramDataZeroPaddedTailAndBatchCloseFallbackWire(t *te
 			t.Fatalf("%s failed: err=%v", tc.name, fErr)
 		}
 	}
+
+	// Verify ClaimSolBatch emits 3 + popcount(EntriesMask) accounts (6 for 3 bits set).
+	solBatchMsg, err := BuildWENMiningClaimSolBatchMessage(WENMiningClaimSolParams{
+		ProgramID:   WENMiningDevnetProgramID,
+		LedgerID:    WENMiningDevnetLedgerID,
+		FeePayer:    owner,
+		Destination: owner,
+		Blockhash:   bh,
+		Slot:        42,
+		ShardID:     0,
+		Page:        0,
+		EntriesMask: 0x15, // bits 0, 2, 4 -> 3 destinations
+	})
+	if err != nil {
+		t.Fatalf("ClaimSolBatch multi-bit failed: %v", err)
+	}
+	// Last instruction in compiled message is ClaimShardSolBatch: check account index slice length == 6 (3 + 3).
+	prefix := []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagClaimShardSolBatch}
+	idx := bytes.Index(solBatchMsg, prefix)
+	if idx < 8 || solBatchMsg[idx-8] != 6 {
+		t.Fatalf("ClaimShardSolBatch with 3 bits set must have 6 instruction accounts, got byte=%d", solBatchMsg[idx-8])
+	}
+
+	// Verify single-row ClaimBtc full SolEscape requires no BTCMint, creates no ATA, and uses 6 accounts.
+	btcFullEsc, err := BuildWENMiningClaimBtcMessage(WENMiningClaimTokenParams{
+		ProgramID: WENMiningDevnetProgramID,
+		LedgerID:  WENMiningDevnetLedgerID,
+		Owner:     owner,
+		Blockhash: bh,
+		Slot:      42,
+		ShardID:   0,
+		Page:      0,
+		EntryRow:  0,
+		CreateATA: true,
+		SolEscape: true,
+	})
+	if err != nil {
+		t.Fatalf("ClaimShardBtc full SolEscape failed: %v", err)
+	}
+	escIdx := bytes.Index(btcFullEsc, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagClaimShardBtc})
+	if escIdx < 8 || btcFullEsc[escIdx-8] != 6 {
+		t.Fatalf("ClaimShardBtc full SolEscape must use 6 accounts, got %d", btcFullEsc[escIdx-8])
+	}
+
+	// Verify PartialDualEscape uses 7 accounts.
+	btcDualEsc, err := BuildWENMiningClaimBtcMessage(WENMiningClaimTokenParams{
+		ProgramID:         WENMiningDevnetProgramID,
+		LedgerID:          WENMiningDevnetLedgerID,
+		Owner:             owner,
+		Blockhash:         bh,
+		Slot:              42,
+		ShardID:           0,
+		Page:              0,
+		EntryRow:          0,
+		BTCMint:           WENMiningDevnetBTCMint,
+		PartialDualEscape: true,
+	})
+	if err != nil {
+		t.Fatalf("ClaimShardBtc PartialDualEscape failed: %v", err)
+	}
+	dualIdx := bytes.Index(btcDualEsc, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagClaimShardBtc})
+	if dualIdx < 9 || btcDualEsc[dualIdx-9] != 7 {
+		t.Fatalf("ClaimShardBtc PartialDualEscape must use 7 accounts, got %d", btcDualEsc[dualIdx-9])
+	}
+
+	// Verify ReclaimLp (17) and ReclaimShardLp (45) emit exact 9-account layout with LP_OWNER PDA.
+	if lpOwner, err := WENMiningLPOwnerPDA(WENMiningDevnetProgramID, WENMiningDevnetLedgerID); err != nil || lpOwner == "" {
+		t.Fatalf("WENMiningLPOwnerPDA failed: %v", err)
+	}
+	reclaimUnsh, err := BuildWENMiningReclaimLpMessage(WENMiningClaimTokenParams{
+		ProgramID: WENMiningDevnetProgramID,
+		LedgerID:  WENMiningDevnetLedgerID,
+		Owner:     owner,
+		Blockhash: bh,
+		Slot:      42,
+		ShardID:   WENMiningUnshardedShardID,
+		Page:      0,
+		EntryRow:  1,
+		CreateATA: true,
+	})
+	if err != nil || !bytes.Contains(reclaimUnsh, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagReclaimLp}) {
+		t.Fatalf("ReclaimLp failed: err=%v", err)
+	}
+	reclaimSh, err := BuildWENMiningReclaimLpMessage(WENMiningClaimTokenParams{
+		ProgramID: WENMiningDevnetProgramID,
+		LedgerID:  WENMiningDevnetLedgerID,
+		Owner:     owner,
+		Blockhash: bh,
+		Slot:      42,
+		ShardID:   0,
+		Page:      0,
+		EntryRow:  1,
+	})
+	if err != nil || !bytes.Contains(reclaimSh, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagReclaimShardLp}) {
+		t.Fatalf("ReclaimShardLp failed: err=%v", err)
+	}
 }

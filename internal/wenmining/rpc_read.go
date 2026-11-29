@@ -413,8 +413,9 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 				}
 			}
 		}
+		const maxSettledPages = 100
 		for _, sh := range activeShards {
-			if len(pageAddrs) >= 32 {
+			if len(pageAddrs) >= maxSettledPages {
 				break
 			}
 			pages := uint32(1)
@@ -424,10 +425,7 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 				}
 				pages = (cnt + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
 			}
-			if pages > 8 {
-				pages = 8
-			}
-			for pg := uint32(0); pg < pages && len(pageAddrs) < 32; pg++ {
+			for pg := uint32(0); pg < pages && len(pageAddrs) < maxSettledPages; pg++ {
 				if pAddr, pErr := onchain.WENMiningShardPagePDA(prog, rkAddr, sh, pg); pErr == nil {
 					pageAddrs = append(pageAddrs, pAddr)
 				}
@@ -441,8 +439,8 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 		if estPages == 0 {
 			estPages = 1
 		}
-		if estPages > 16 {
-			estPages = 16
+		if estPages > 100 {
+			estPages = 100
 		}
 		for pg := uint32(0); pg < estPages; pg++ {
 			if pAddr, err := onchain.WENMiningPagePDA(prog, rkAddr, pg); err == nil {
