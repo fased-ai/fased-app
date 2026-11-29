@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import {
+  distributionMicrobarHeights,
+  rangeMicrobarColor,
+} from "./pages/MineAllocationCurve";
 
 const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
@@ -88,5 +92,31 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       const src = readFileSync(new URL(rel, import.meta.url), "utf8");
       expect(src, `${rel} contains bare SAT ticker`).not.toMatch(/\bSAT\b/);
     }
+  });
+
+  it("uses WEN smooth Hermite micro-histogram math across Mine chart and Strategies", () => {
+    const chartSrc = readFileSync(
+      new URL("./pages/mine/MineMarketChart.tsx", import.meta.url),
+      "utf8",
+    );
+    const stratSrc = readFileSync(
+      new URL("./pages/mine/MineStrategiesPage.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(chartSrc).toContain("distributionMicrobarHeights");
+    expect(chartSrc).toContain("rangeMicrobarColor");
+    expect(chartSrc).not.toMatch(/Math\.sin\(/);
+    expect(stratSrc).toContain("distributionMicrobarHeights");
+    expect(stratSrc).toContain("rangeMicrobarColor");
+
+    const bell = distributionMicrobarHeights([8, 21, 42, 21, 8], 6);
+    expect(bell).toHaveLength(5);
+    expect(bell[2]).toHaveLength(6);
+    // Peak should sit smoothly in the center bucket C and taper monotonically across neighbors
+    expect(Math.max(...bell[2])).toBeCloseTo(100, 1);
+    expect(bell[1][5]).toBeGreaterThan(bell[1][0]);
+    expect(bell[3][0]).toBeGreaterThan(bell[3][5]);
+    expect(rangeMicrobarColor(2, 0, 6)).toMatch(/^rgb\(\d+ \d+ \d+\)$/);
+    expect(rangeMicrobarColor(2, 0, 6)).not.toBe(rangeMicrobarColor(2, 5, 6));
   });
 });
