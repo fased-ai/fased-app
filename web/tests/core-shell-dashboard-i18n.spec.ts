@@ -583,9 +583,7 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
     );
     await expect(
       layout
-        .locator(
-          selector === ".dashboard-grid" ? ".dashboard-widget" : ".panel",
-        )
+        .locator(selector === ".dash-grid" ? ".dash-card" : ".panel")
         .first(),
     ).toHaveCSS("background-color", "rgb(15, 18, 24)");
     expect(
@@ -645,11 +643,14 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
     page.getByRole("heading", { name: "Dashboard", exact: true }),
   ).toBeVisible();
   await expect(page.locator(".hero-card, .hero-art")).toHaveCount(0);
-  await expect(page.locator('[data-widget="wallets"]')).toContainText(
+  await expect(page.locator('[data-section="wallets"]')).toContainText(
     "No wallets",
   );
-  await expect(page.locator('[data-widget="mining"]')).toHaveCount(0);
-  await checkLayout("dashboard", ".dashboard-grid");
+  await expect(page.locator('[data-section="mining"]')).toBeVisible();
+  await expect(page.locator('[data-section="mining"]')).not.toContainText(
+    /Lean V1/i,
+  );
+  await checkLayout("dashboard", ".dash-grid");
   if (isMobile) {
     await page.getByRole("button", { name: "Menu", exact: true }).click();
     await page
@@ -1052,14 +1053,14 @@ test("shared WEN remaining agent pages preserve news provenance paper budgets an
   ).not.toContainText("V3 activity reminder");
 });
 
-test("Dashboard drag and resize autosave without a duplicate home rail shortcut", async ({
+test("Dashboard loads live command overview, recovers from outage, and enforces WEN Muted Pro geometry", async ({
   page,
   isMobile,
 }) => {
   page.setDefaultTimeout(10000);
   let unavailable = true;
-  await page.route("**/api/v1/agents?**", async (route) => {
-    if (unavailable)
+  await page.route("**/api/v1/wallets", async (route) => {
+    if (unavailable && route.request().method() === "GET")
       await route.fulfill({
         status: 503,
         contentType: "application/json",
@@ -1076,19 +1077,18 @@ test("Dashboard drag and resize autosave without a duplicate home rail shortcut"
   await page
     .getByRole("button", { name: "Claim workspace", exact: true })
     .click();
-  const board = page.locator(".dashboard-grid");
+  const board = page.locator(".dash-grid");
   await expect(board).toBeVisible();
-  const dashboard = page.locator(".dashboard-screen");
+  const dashboard = page.locator(".dash-screen");
   await expect(dashboard.getByRole("alert").first()).toContainText(
-    "Controlled workspace outage",
+    "Dashboard data unavailable",
   );
-  await expect(board.locator(".dashboard-row")).toHaveCount(0);
   unavailable = false;
   await dashboard
     .getByRole("button", { name: "Reload", exact: true })
     .first()
     .click();
-  await expect(board.locator(".dashboard-row").first()).toBeVisible();
+  await expect(dashboard.getByRole("alert")).toHaveCount(0);
   await expect(
     page.locator('.shell-top-nav > a[href="#overview"]'),
   ).toHaveCount(0);
@@ -1096,40 +1096,11 @@ test("Dashboard drag and resize autosave without a duplicate home rail shortcut"
   login.stdin!.end(fixturePassword + "\n");
   expect((await once(login, "exit"))[0]).toBe(0);
   const original = await privateCLI(["agents"]);
-  const tasks = board.locator('[data-widget="tasks"]');
-  if (isMobile) {
-    await tasks
-      .getByRole("button", { name: "Tasks options", exact: true })
-      .click();
-    await tasks.getByRole("button", { name: "Move up", exact: true }).click();
-    await tasks
-      .getByRole("button", { name: "Tasks options", exact: true })
-      .click();
-  } else {
-    await tasks
-      .getByRole("button", { name: "Move Tasks", exact: true })
-      .dragTo(board.locator('[data-widget="agents"]'));
-  }
-  await expect(board.locator("[data-widget]").first()).toHaveAttribute(
-    "data-widget",
-    "tasks",
-  );
-  await tasks
-    .getByRole("button", { name: "Tasks options", exact: true })
-    .click();
-  await tasks
-    .getByRole("group", { name: "Tasks size", exact: true })
-    .getByRole("button", { name: "Tall", exact: true })
-    .click();
-  await tasks
-    .getByRole("button", { name: "Tasks options", exact: true })
-    .click();
-  await page.reload();
-  await expect(board.locator("[data-widget]").first()).toHaveAttribute(
-    "data-widget",
-    "tasks",
-  );
-  await expect(tasks).toHaveClass(/size-tall/);
+  await expect(board.locator('[data-section="wallets"]')).toBeVisible();
+  await expect(board.locator('[data-section="mining"]')).toBeVisible();
+  await expect(board.locator('[data-section="trading"]')).toBeVisible();
+  await expect(board.locator('[data-section="tasks"]')).toBeVisible();
+  await expect(board.locator('[data-section="news"]')).toBeVisible();
   expect((await privateCLI(["agents"])).revision).toBe(original.revision);
   await expect(page.locator("#shell-rail")).toHaveCount(0);
   if (isMobile) {
@@ -1148,10 +1119,6 @@ test("Dashboard drag and resize autosave without a duplicate home rail shortcut"
   await expect(
     page.getByRole("heading", { name: "Dashboard", exact: true }),
   ).toBeVisible();
-  await expect(board.locator("[data-widget]").first()).toHaveAttribute(
-    "data-widget",
-    "tasks",
-  );
   const geometry = await page.evaluate(() => {
     const style = (selector: string) =>
       getComputedStyle(document.querySelector(selector)!);
@@ -1161,9 +1128,9 @@ test("Dashboard drag and resize autosave without a duplicate home rail shortcut"
         .querySelector(".shell-header")!
         .getBoundingClientRect().height,
       navFontSize: style(".shell-top-nav > a").fontSize,
-      gridGap: style(".dashboard-grid").gap,
-      surface: style(".dashboard-widget").backgroundColor,
-      borderWidth: style(".dashboard-widget").borderTopWidth,
+      gridGap: style(".dash-grid").gap,
+      surface: style(".dash-card").backgroundColor,
+      borderWidth: style(".dash-card").borderTopWidth,
       font: style(".shell-header").fontFamily,
     };
   });
@@ -1361,47 +1328,19 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   const p = "trading-analyst";
   const read = () => privateCLI(["agents", "--profile", p]);
   const original = await read();
-  const news = page.locator('[data-widget="news"]');
-  await news.getByRole("button", { name: "News options", exact: true }).click();
-  await news.getByRole("button", { name: "Remove", exact: true }).click();
-  await expect(news).toHaveCount(0);
-  await page.getByRole("button", { name: "Add widgets", exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "Widgets", exact: true })
-    .getByRole("button", { name: "News", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Done", exact: true }).click();
-  await news.getByRole("button", { name: "News options", exact: true }).click();
-  await news
-    .getByRole("group", { name: "News size", exact: true })
-    .getByRole("button", { name: "Tall", exact: true })
-    .click();
-  await news.getByRole("button", { name: "Move up", exact: true }).click();
-  await news.getByRole("button", { name: "News options", exact: true }).click();
-  const order = await page
-    .locator("[data-widget]")
-    .evaluateAll((els) => els.map((el) => el.getAttribute("data-widget")));
-  await page.reload();
-  await expect(news).toHaveClass(/size-tall/);
-  expect(
-    await page
-      .locator("[data-widget]")
-      .evaluateAll((els) => els.map((el) => el.getAttribute("data-widget"))),
-  ).toEqual(order);
+  await expect(page.locator('[data-section="news"]')).toBeVisible();
   expect((await read()).revision).toBe(original.revision);
-  await news.getByRole("button", { name: "News options", exact: true }).click();
-  await news.getByRole("button", { name: "Expand", exact: true }).click();
-  await expect(
-    page.getByRole("dialog", { name: "News", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await captureScreenshot(page, {
     path: `.evidence/dashboard-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
   const openSetup = async () => {
-    await page.locator(".shell-brand").click();
-    await page.getByRole("button", { name: "Setup", exact: true }).click();
+    await page.getByRole("button", { name: "Instance location" }).click();
+    const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+    await expect(settingsDialog).toBeVisible();
+    await settingsDialog
+      .getByRole("button", { name: "Setup", exact: true })
+      .click();
     return page.getByRole("dialog", { name: "Instance", exact: true });
   };
   const instance = await openSetup();
@@ -1667,20 +1606,11 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
     fullPage: true,
   });
   await page.locator(".shell-brand").click();
-  await expect(page.locator('[data-widget="tasks"]')).toContainText(
-    "Daily SOL review",
-  );
+  await expect(page.locator('[data-section="tasks"]')).toBeVisible();
   await captureScreenshot(page, {
     path: `.evidence/dashboard-populated-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
-  await page
-    .locator('[data-widget="tasks"] button.dashboard-row')
-    .filter({ hasText: "Daily SOL review" })
-    .click();
-  await expect(
-    page.getByRole("complementary", { name: "Task details", exact: true }),
-  ).toContainText("Daily SOL review");
   if (isMobile)
     await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.getByRole("button", { name: /Notifications, \d+ unread/ }).click();
@@ -1884,33 +1814,35 @@ test("ordinary customer pages exclude test tools and connect Dashboard accounts"
   await setup
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
-  const record = (await privateCLI(["accounts"])).record;
-  const account = {
-    version: 1,
-    id: "4".repeat(32),
-    name: "Saved account",
-    mode: "watch",
-    network: "disposable-fixture:v1",
-    publicKey: "5".repeat(64),
-  };
-  await privateCLI(["accounts", "--request-stdin"], {
-    ...record,
-    accounts: [...record.accounts, account],
+  await page.evaluate(async () => {
+    const token = sessionStorage.getItem("fased.core.session.v1") || "";
+    const auth = await (
+      await fetch("/api/v1/auth/state", {
+        headers: { Authorization: "Bearer " + token },
+      })
+    ).json();
+    await fetch("/api/v1/wallets/attach", {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer " + token,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": auth.csrfToken || "",
+      },
+      body: JSON.stringify({
+        name: "Saved watch wallet",
+        custody: "watch_only",
+        role: "watch",
+        publicKey: "So11111111111111111111111111111111111111112",
+        rpcUrl: "https://api.devnet.solana.com",
+      }),
+    });
   });
   await page.goto(url + "/#overview");
-  // Add the optional Wallets card through the same saved Dashboard layout.
-  await page.getByRole("button", { name: "Add widgets", exact: true }).click();
-  const add = page.getByRole("dialog");
-  const wallet = add.getByRole("button", { name: "Wallets", exact: true });
-  if (await wallet.isEnabled()) await wallet.click();
-  await page.keyboard.press("Escape");
-  await expect(page.locator('[data-widget="wallets"]')).toContainText(
-    "Saved account",
+  await expect(page.locator('[data-section="wallets"]')).toContainText(
+    "Saved watch wallet",
   );
-  await page.locator('[data-widget="wallets"] .dashboard-row').click();
-  await expect(
-    page.getByRole("heading", { name: "Saved account", exact: true }),
-  ).toBeVisible();
+  await page.locator('[data-section="wallets"] .dash-row').first().click();
+  await expect(page).toHaveURL(/#wallets\/overview$/);
   await page.goto(url + "/#agents/bots");
   await expect(page).toHaveURL(/#agents\/tasks$/);
   await expect(

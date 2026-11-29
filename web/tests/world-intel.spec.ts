@@ -79,19 +79,11 @@ test("News 3-pane terminal, prediction arbitrage, chart event pins, Overview wid
   await eventsBtn.click();
   await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
 
-  // 5. Add News Wire & Predictions widgets to #overview and verify live summaries.
+  // 5. Verify live News & Arbitrage highlights directly on #overview.
   await page.goto(`${url}/#overview`);
-  await page.getByRole("button", { name: "Add widgets", exact: true }).click();
-  const dlg = page.getByRole("dialog", { name: "Widgets", exact: true });
-  await dlg.getByRole("button", { name: "News Wire", exact: true }).click();
-  await dlg.getByRole("button", { name: "Predictions", exact: true }).click();
-  await dlg.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(page.locator('[data-widget="intel"]')).toContainText(
-    "Federal Reserve",
-  );
-  await expect(page.locator('[data-widget="predictions"]')).toContainText(
-    "Arbitrage:",
-  );
+  const newsCard = page.locator('[data-section="news"]');
+  await expect(newsCard).toContainText("Federal Reserve");
+  await expect(newsCard).toContainText("Arbitrage:");
 
   // 6. Dark & Light WCAG AA contrast + zero overflow across #news and #overview.
   for (const theme of ["dark", "light"] as const) {

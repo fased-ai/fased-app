@@ -105,6 +105,9 @@ test("Local owner setup opens without a password and keeps logout final", async 
     page.getByRole("button", { name: "Sign out", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Open Fased", exact: true }),
+  ).toBeVisible();
 
   const { stdout } = await exec(binary, ["setup-link", "--data-dir", dir]);
   const link = stdout.trim(),
@@ -434,8 +437,8 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
   ).toBe(false);
   expect(output).not.toContain(claim.code);
   expect(output).not.toContain(fixturePassword);
-  await page.getByRole("button", { name: "Setup", exact: true }).click();
-  const instance = page.getByRole("dialog", { name: "Instance", exact: true });
+  await page.getByRole("button", { name: "Instance location" }).click();
+  const instance = page.getByRole("dialog", { name: /Settings \/ Connection/ });
   await expect(instance.getByText("Local", { exact: true })).toBeVisible();
   await expect(
     instance.getByRole("button", { name: /Remote Always-on/ }),
@@ -444,7 +447,7 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
   await expect(
     instance.getByText(health.instanceId, { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Close dialog" }).click();
+  await instance.getByRole("button", { name: "Close dialog" }).click();
   await page.reload();
   await expect(
     page.getByRole("button", { name: "Sign out", exact: true }),
@@ -481,13 +484,21 @@ test("claim, UI/CLI setup, restart and logout preserve one Local instance", asyn
     "watch",
   ]);
   await page.reload();
-  await page.getByRole("button", { name: "Setup", exact: true }).click();
-  await expect(instance.getByText("Local", { exact: true })).toBeVisible();
-  const saveSetup = instance.getByRole("button", { name: /Open chat/i });
+  await page.getByRole("button", { name: "Instance location" }).click();
+  await page
+    .getByRole("dialog", { name: /Settings \/ Connection/ })
+    .getByRole("button", { name: "Setup", exact: true })
+    .click();
+  const setupDialog = page.getByRole("dialog", {
+    name: "Instance",
+    exact: true,
+  });
+  await expect(setupDialog.getByText("Local", { exact: true })).toBeVisible();
+  const saveSetup = setupDialog.getByRole("button", { name: /Open chat/i });
   // Preserve the existing stale-review contract through the compact setup UI.
   await exec(binary, ["setup", "--data-dir", dir, "--provider", "anthropic"]);
   await saveSetup.click();
-  await expect(instance.getByRole("alert")).toHaveText(
+  await expect(setupDialog.getByRole("alert")).toHaveText(
     /settings changed in another client/,
   );
   expect(
@@ -604,11 +615,13 @@ test("installation connection rejects Remote tunnels without changing Local data
   ).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   await expect(page.locator("html")).toHaveCSS("font-family", /Fased Inter/);
-  const rows = page.locator('[data-widget="agents"] .dashboard-row');
-  await expect(rows.first()).toHaveCSS("display", "flex");
-  const name = await rows.first().locator("strong").boundingBox();
-  const card = await page.locator('[data-widget="agents"]').boundingBox();
-  expect(name!.x + name!.width).toBeLessThanOrEqual(card!.x + card!.width);
+  const kpis = page.locator(".dash-kpi");
+  await expect(kpis.first()).toHaveCSS("display", "flex");
+  const firstKpi = await kpis.first().boundingBox();
+  const strip = await page.locator(".dash-kpis").boundingBox();
+  expect(firstKpi!.x + firstKpi!.width).toBeLessThanOrEqual(
+    strip!.x + strip!.width + 1,
+  );
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,

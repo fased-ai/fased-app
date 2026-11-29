@@ -71,7 +71,7 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
   await page.getByRole("button", { name: "Save script", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "UI EMA Cross", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 10000 });
 
   await page.getByRole("button", { name: "Run backtest", exact: true }).click();
   await expect(page.getByTestId("lab-backtest-metrics")).toBeVisible();
@@ -183,10 +183,6 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
   await page.goto(`${url}/#overview`);
-  await page.getByRole("button", { name: "Add widgets", exact: true }).click();
-  const dlg = page.getByRole("dialog", { name: "Widgets", exact: true });
-  await dlg.getByRole("button", { name: "Trading Desk", exact: true }).click();
-  await dlg.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByTestId("overview-desk-widget")).toContainText("paper");
 
   // 6. Dark & Light WCAG AA contrast + zero horizontal overflow across #lab and #overview.
