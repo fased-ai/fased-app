@@ -321,7 +321,50 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   expect(portfolioA11y.violations, "portfolio a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Stake", exact: true }).click();
-  await expect(page.getByText("Active Staked Pool")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Position", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "BTC Rewards", exact: true }),
+  ).toBeVisible();
+  if (!isMobile) {
+    await expect(
+      page.getByRole("region", { name: "Staking status bar", exact: true }),
+    ).toBeVisible();
+  }
+
+  // Stake Asset modal + Stake/Unstake composer mode + Inflows/Contracts tabs
+  await page
+    .getByRole("button", { name: "Select staking asset", exact: true })
+    .click();
+  await expect(page.getByRole("dialog", { name: "Stake" })).toBeVisible();
+  await page.getByRole("button", { name: "Close dialog" }).click();
+
+  const stakeModeTabs = page.getByRole("group", {
+    name: "Staking mode",
+    exact: true,
+  });
+  await stakeModeTabs
+    .getByRole("button", { name: "Unstake", exact: true })
+    .click();
+  await stakeModeTabs
+    .getByRole("button", { name: "Stake", exact: true })
+    .click();
+
+  const stakeDetails = page.getByRole("group", {
+    name: "Staking details",
+    exact: true,
+  });
+  await stakeDetails
+    .getByRole("button", { name: "Contracts", exact: true })
+    .click();
+  await stakeDetails.getByRole("button", { name: /Inflows/ }).click();
+
+  // Direct WCAG AA contrast check on #mine/stake
+  const stakeA11y = await auditPageAccessibility(page, {
+    checkContrast: true,
+  });
+  expect(stakeA11y.violations, "stake a11y violations").toEqual([]);
 
   // 5. Back to #mine: verify Tasks & Automation icon modal (no "Personal Self-Keeper" label) & Single Wallet Policy modal.
   await subnav.getByRole("button", { name: "Mine", exact: true }).click();

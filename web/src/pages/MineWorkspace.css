@@ -10719,3 +10719,1124 @@ dialog.mine-dialog .wrx-portfolio-all-badge {
     display: none !important;
   }
 }
+
+/* ============================================================================
+ * 1:1 WEN #/stake EXACT PARITY OVERRIDES
+ * Scoped strictly to .mine-stake-terminal.
+ * Zero hardcoded hex/rgb values; 100% --wt-* / --shell-* tokens + color-mix().
+ * ============================================================================ */
+
+.wrx.fased-mine-root .mine-stake-terminal.wrx-stake-page {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  gap: 0;
+  background: var(--wt-bg);
+}
+
+/* Slim Pinned Staking Topbar */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar {
+  position: relative;
+  top: auto;
+  z-index: 12;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 14px;
+  background: var(--wt-surface);
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-left,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-right {
+  gap: 8px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 11px 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-picker-btn:hover {
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-logo {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-caret {
+  font-size: 10px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-lifecycle-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-lifecycle-badge.is-bootstrap {
+  background: color-mix(in srgb, var(--wt-text) 10%, transparent);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-lifecycle-badge.is-paused {
+  background: color-mix(in srgb, var(--wt-danger) 14%, transparent);
+  color: var(--wt-danger);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-topbar-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding-left: 12px;
+  border-left: 1px solid var(--wt-border);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-ticker-pair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-ticker-pair b {
+  font-weight: 620;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-ticker-pair b.wrx-lb-pos {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-topbar-ico-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  text-decoration: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-topbar-ico-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-mine-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--shell-primary);
+  background-image: linear-gradient(
+    180deg,
+    var(--wt-coral) 0%,
+    var(--shell-primary) 100%
+  );
+  color: var(--shell-primary-text);
+  font-size: 12.5px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-mine-cta:hover {
+  filter: brightness(1.06);
+}
+
+/* 3-Column Independently Scrollable Staking Deck */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-deck {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr) 316px;
+  gap: 10px;
+  padding: 10px 12px;
+  overflow: hidden;
+  align-items: stretch;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 3px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left > *,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mid > * {
+  flex: 0 0 auto;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-right {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--wt-surface);
+  border: 0;
+  border-radius: 10px;
+}
+
+/* Cards, Side Headers, Two-Tone Position Bar & Trust Strip */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-card {
+  background: var(--wt-surface);
+  border: 0;
+  border-radius: 10px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-left-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+  align-content: start;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-side-head h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--wt-text);
+  letter-spacing: -0.01em;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-mini-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 580;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-mini-link:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-mini-cta.wrx-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background-color: var(--shell-primary);
+  background-image: linear-gradient(
+    180deg,
+    var(--wt-coral) 0%,
+    var(--shell-primary) 100%
+  );
+  color: var(--shell-primary-text);
+  font-size: 11.5px;
+  font-weight: 640;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-position-bar {
+  display: flex;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-position-bar i.is-active {
+  background: var(--wt-range-e);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-position-bar i.is-pending {
+  background: var(--wt-text-2);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-block {
+  display: grid;
+  gap: 8px;
+  padding: 10px 11px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-dl {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  padding: 0;
+  border: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-dl dt {
+  color: var(--wt-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-dl dd {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wt-text);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-dl dd.wrx-lb-pos {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-icon-btn-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  text-decoration: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-icon-btn-sm:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-icon-btn-sm.is-copied {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-trust-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--wt-border);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-trust-strip a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 560;
+  text-decoration: none;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-trust-strip a:hover {
+  color: var(--wt-text);
+  background: var(--wt-raised-2);
+}
+
+/* Middle 4 KPIs + BTC Rewards Card + Stream Bar + Real Inflows Chart */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-kpis-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-proto-kpi {
+  display: grid;
+  gap: 4px;
+  padding: 11px 13px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--wt-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-proto-kpi span {
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-proto-kpi b {
+  font-size: 15px;
+  font-weight: 680;
+  color: var(--wt-text);
+  letter-spacing: -0.015em;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-lb-pos {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-lb-neg {
+  color: var(--wt-danger);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-chart-card {
+  display: grid;
+  gap: 10px;
+  padding: 13px 14px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-chart-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-perf-head-l {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-perf-head-l h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 640;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-perf-hover-readout {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--wt-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-chart-sub-meta {
+  font-size: 11.5px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stream-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--wt-range-e) 12%, transparent);
+  color: var(--wt-cyan-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-reward-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-big-num {
+  display: block;
+  font-size: 24px;
+  font-weight: 620;
+  letter-spacing: -0.03em;
+  color: var(--wt-cyan-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-big-num small {
+  font-size: 12px;
+  color: var(--wt-muted);
+  font-weight: 500;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-sub-metric {
+  font-size: 12px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-claim-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  min-height: 36px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 640;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-claim-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-claim-btn.wrx-primary {
+  background-color: var(--shell-primary);
+  background-image: linear-gradient(
+    180deg,
+    var(--wt-coral) 0%,
+    var(--shell-primary) 100%
+  );
+  color: var(--shell-primary-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stream-progress {
+  display: grid;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stream-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stream-progress-head b {
+  color: var(--wt-text);
+  font-weight: 620;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-meter-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--wt-raised);
+  overflow: hidden;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-meter-track > i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-econ-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-econ-strip > span {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-econ-strip em {
+  font-style: normal;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-econ-strip b {
+  font-weight: 640;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 116px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-interactive-svg {
+  cursor: crosshair;
+}
+
+/* Sticky Inflows | Contracts Toolbar & Records Card */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-mid-head {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 0 6px;
+  background: var(--wt-bg);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-proto-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--wt-surface);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-proto-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wt-muted);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 580;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-proto-toggle button:hover {
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-proto-toggle
+  button[aria-pressed="true"] {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  font-weight: 640;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-tab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+  font-size: 10.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-records {
+  padding: 12px 14px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-muted-line {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table-scroll {
+  overflow-x: auto;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table th,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table td {
+  padding: 8px 6px;
+  border-bottom: 1px solid var(--wt-border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table th:last-child,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table td:last-child {
+  text-align: right;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-entry-table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-entry-table
+  tbody
+  tr:last-child
+  th,
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-entry-table
+  tbody
+  tr:last-child
+  td {
+  border-bottom: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-addr-list {
+  display: grid;
+  gap: 7px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-addr-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px solid var(--wt-border);
+  font-size: 12px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-addr-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-addr-label {
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-addr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-addr-code {
+  font-size: 11.5px;
+  color: var(--wt-text);
+  background: transparent;
+  padding: 0;
+}
+
+/* Right Sticky Stake | Unstake Composer (Mirrors #/mine) */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-right .wrx-composer-tabs {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  flex-shrink: 0;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--wt-border);
+  background: var(--wt-surface);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-right
+  .wrx-composer-tabs
+  button {
+  height: 40px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--wt-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-right
+  .wrx-composer-tabs
+  button[aria-pressed="true"] {
+  color: var(--wt-text);
+  border-bottom-color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-composer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px;
+  min-width: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-amount-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-amount-meta b {
+  color: var(--wt-text);
+  font-weight: 620;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-amount {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas:
+    "label label"
+    "input unit";
+  align-items: center;
+  gap: 6px 8px;
+  font-size: 11.5px;
+  font-weight: 560;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-amount input {
+  grid-area: input;
+  width: 100%;
+  height: 42px;
+  padding: 0 72px 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-family: inherit;
+  font-size: 17px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-amount input:focus {
+  outline: 1px solid var(--wt-border-strong);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-amount > span {
+  grid-area: input;
+  justify-self: end;
+  padding-right: 12px;
+  font-size: 11.5px;
+  font-weight: 640;
+  color: var(--wt-muted);
+  pointer-events: none;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-pct-chips {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-pct-chips button {
+  flex: 1 1 auto;
+  min-width: 52px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-pct-chips
+  button:hover:not(:disabled) {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-pct-chips button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-dense-dl {
+  margin: 0;
+  display: grid;
+  gap: 7px;
+  padding-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-dense-dl > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-dense-dl dt {
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-dense-dl dd {
+  margin: 0;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-right .wrx-composer-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  flex-shrink: 0;
+  padding: 12px 14px;
+  border-top: 1px solid var(--wt-border);
+  background: var(--wt-surface);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-right
+  .wrx-composer-foot
+  .wrx-primary {
+  width: 100%;
+  min-height: 42px;
+  border: 0;
+  border-radius: 8px;
+  background-color: var(--shell-primary);
+  background-image: linear-gradient(
+    180deg,
+    var(--wt-coral) 0%,
+    var(--shell-primary) 100%
+  );
+  color: var(--shell-primary-text);
+  font-size: 13.5px;
+  font-weight: 660;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-right
+  .wrx-composer-foot
+  .wrx-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* Pinned Bottom Telemetry Bar (1:1 WEN Staking Footer) */
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-telemetry-bar.wrx-stake-telemetry {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 28px;
+  padding: 0 14px;
+  background: var(--wt-surface);
+  border-top: 1px solid var(--wt-border);
+  font-size: 11.5px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-telemetry .wrx-tel-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-telemetry .wrx-tel-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--wt-muted);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-telemetry
+  .wrx-tel-dot.is-ok {
+  background: var(--wt-ok);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-telemetry
+  .wrx-tel-dot.is-warn {
+  background: var(--wt-warn);
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-telemetry
+  .wrx-tel-group-right {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+}
+
+/* Staking Responsive Collapse (1:1 WEN retail-theme.css:3796-3849) */
+@media (max-width: 1180px) {
+  .wrx.fased-mine-root.mine-shell.is-mine-terminal:has(.mine-stake-terminal),
+  .wrx.fased-mine-root .mine-stake-terminal.wrx-stake-page,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-deck,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mid,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-right,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-composer-body {
+    height: auto;
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-deck {
+    grid-template-columns: 260px minmax(0, 1fr);
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-right {
+    grid-column: 1 / -1;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-assets-stat-hide-lg,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-tel-hide-lg {
+    display: none;
+  }
+}
+
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar {
+    padding: 8px 10px;
+    gap: 8px;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-assets-topbar-stats,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-assets-stat-hide-md,
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-tel-hide-md {
+    display: none;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-right {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-deck {
+    grid-template-columns: 1fr;
+    padding: 10px;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-right {
+    order: -1;
+    grid-column: auto;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-mid-head {
+    position: static;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-assets-kpis-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wrx.fased-mine-root
+    .mine-stake-terminal
+    .wrx-telemetry-bar.wrx-stake-telemetry {
+    display: none !important;
+  }
+}

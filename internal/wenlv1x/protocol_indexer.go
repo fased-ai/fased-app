@@ -196,6 +196,8 @@ type wenProtocolRound struct {
 	WinnerFeesLamports        string                  `json:"winnerFeesLamports"`
 	MinerSatAtoms             string                  `json:"minerSatAtoms"`
 	MinerBtcTotalAtoms        string                  `json:"minerBtcTotalAtoms"`
+	MinerBtcSolLamports       string                  `json:"minerBtcSolLamports"`
+	StakingSolLamports        string                  `json:"stakingSolLamports"`
 	RangeStakeLamports        []string                `json:"rangeStakeLamports"`
 	Miners                    []wenProtocolRoundMiner `json:"miners"`
 	RecordedAtMs              int64                   `json:"recordedAtMs"`
@@ -599,6 +601,8 @@ func convertIndexerRound(r wenProtocolRound) LeaderboardRound {
 		MinerCount:       r.UniqueMiners,
 		MinerSat:         parseAtomsFloat(r.MinerSatAtoms, 1e9),
 		MinerBtcTotal:    parseAtomsFloat(r.MinerBtcTotalAtoms, 1e8),
+		MinerBtcSolSOL:   parseAtomsFloat(r.MinerBtcSolLamports, 1e9),
+		StakingSolSOL:    parseAtomsFloat(r.StakingSolLamports, 1e9),
 		RangeStakeSOL:    rangeStake,
 		CrowdShares:      shares,
 		Miners:           miners,

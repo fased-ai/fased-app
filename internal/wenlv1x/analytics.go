@@ -358,6 +358,8 @@ func (e *Engine) buildFixtureLeaderboard(ctx context.Context, cluster, window st
 			MinerCount:       uint32(len(miners)),
 			MinerSat:         msat,
 			MinerBtcTotal:    roundBtc,
+			MinerBtcSolSOL:   math.Round(forf*0.72*1e6) / 1e6,
+			StakingSolSOL:    math.Round(forf*0.13*1e6) / 1e6,
 			RangeStakeSOL:    rangeStake,
 			CrowdShares:      pat,
 			Miners:           miners,

@@ -2313,16 +2313,22 @@ export function MineWorkspace() {
           <MineStakePage
             staking={staking}
             stats={protoStats}
-            rounds={leaderboard?.rounds ?? []}
-            btcUsd={round?.markPriceUsd}
+            rounds={
+              leaderboard?.roundsArchive?.length
+                ? leaderboard.roundsArchive
+                : (leaderboard?.rounds ?? [])
+            }
+            btcUsd={round?.markPriceUsd ?? null}
             cluster={cluster}
             selectedWalletId={selectedWalletId}
+            online={telemetryOnline}
             mainnetLocked={mainnetLocked}
             busy={busy}
             onStake={(sat) => void handleStakeAction("stake", sat)}
             onUnstake={(sat) => void handleStakeAction("unstake", sat)}
             onActivate={() => void handleStakeAction("activate")}
             onClaimBtc={() => void handleStakeAction("claim_btc")}
+            onAddWallet={openAddMiningWallet}
             onNavigateMine={() => navigate("mine")}
           />
         </div>
