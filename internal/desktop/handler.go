@@ -338,7 +338,7 @@ func validPathSegment(seg string) bool {
 // StreamingRoute reports whether route may return a long-lived text/event-stream
 // response from the core.
 func StreamingRoute(route string) bool {
-	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" {
+	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/mining/stream" {
 		return true
 	}
 	if !strings.HasPrefix(route, "/api/v1/agents/v2/") {
@@ -537,7 +537,7 @@ func allowed(method, route string) bool {
 		rel := strings.TrimPrefix(route, "/api/v1/mining")
 		rel = strings.TrimPrefix(rel, "/")
 		switch rel {
-		case "", "status", "round", "presets", "history", "candles", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper":
+		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper":
 			return method == http.MethodGet
 		case "preview", "commit", "reveal", "claim", "claim-all", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep":
 			return method == http.MethodPost
@@ -1029,6 +1029,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/candles":
 		for key := range q {
 			if key != "interval" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/stream":
+		for key := range q {
+			if key != "mode" {
 				return false
 			}
 		}

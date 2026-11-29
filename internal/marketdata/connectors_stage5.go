@@ -245,6 +245,70 @@ func ParseCoinbaseCandles(raw []byte) ([]Candle, error) {
 	return sanitizeCandles(out)
 }
 
+func bitstampStepParam(iv string) int {
+	switch iv {
+	case "1m":
+		return 60
+	case "5m":
+		return 300
+	case "15m":
+		return 900
+	case "1h":
+		return 3600
+	case "4h":
+		return 14400
+	case "1d":
+		return 86400
+	default:
+		return 60
+	}
+}
+
+// ParseBitstampOHLC parses Bitstamp /api/v2/ohlc/{pair}/ payloads:
+// {"data":{"ohlc":[{"timestamp":"...","open":"...","high":"...","low":"...","close":"...","volume":"..."}]}}.
+func ParseBitstampOHLC(raw []byte) ([]Candle, error) {
+	var payload struct {
+		Data struct {
+			OHLC []struct {
+				Timestamp string `json:"timestamp"`
+				Open      string `json:"open"`
+				High      string `json:"high"`
+				Low       string `json:"low"`
+				Close     string `json:"close"`
+				Volume    string `json:"volume"`
+			} `json:"ohlc"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return nil, fmt.Errorf("decode bitstamp ohlc: %w", err)
+	}
+	out := make([]Candle, 0, len(payload.Data.OHLC))
+	for _, r := range payload.Data.OHLC {
+		ts, okT := parseFloatStrict(r.Timestamp)
+		o, okO := parseFloatStrict(r.Open)
+		h, okH := parseFloatStrict(r.High)
+		l, okL := parseFloatStrict(r.Low)
+		c, okC := parseFloatStrict(r.Close)
+		vol, okV := parseFloatStrict(r.Volume)
+		if !okT || !okO || !okH || !okL || !okC || !okV || o <= 0 || h <= 0 || l <= 0 || c <= 0 {
+			continue
+		}
+		tsSec := int64(ts)
+		if tsSec >= 1_000_000_000_000 {
+			tsSec /= 1000
+		}
+		out = append(out, Candle{
+			Time:   tsSec,
+			Open:   o,
+			High:   h,
+			Low:    l,
+			Close:  c,
+			Volume: vol,
+		})
+	}
+	return sanitizeCandles(out)
+}
+
 func parseAnyPairs(pairs [][]any) [][]string {
 	out := make([][]string, 0, len(pairs))
 	for _, row := range pairs {

@@ -46,6 +46,8 @@ func (h *FeedHub) endpointsForVenue(venue string) ([]string, bool) {
 		return []string{"wss://stream.bybit.com/v5/public/linear"}, false
 	case VenueKraken:
 		return []string{"wss://ws.kraken.com/v2"}, false
+	case VenueCoinbase:
+		return []string{"wss://ws-feed.exchange.coinbase.com"}, false
 	default:
 		return nil, false
 	}
@@ -161,6 +163,10 @@ func newVenueAdapter(venue string, nowFn func() time.Time) wsVenueAdapter {
 		return &krakenWSAdapter{
 			books: make(map[string]*l2BookState),
 			now:   nowFn,
+		}
+	case VenueCoinbase:
+		return &coinbaseWSAdapter{
+			now: nowFn,
 		}
 	default:
 		return nil
@@ -871,5 +877,98 @@ func (a *krakenWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTi
 			state.applyPairs(bidsPairs, asksPairs)
 			emitBook(canon, state.snapshot(VenueKraken, canon, parseKrakenTimestampMs(r.Timestamp, nowMs), 25))
 		}
+	}
+}
+
+// ---- Coinbase Exchange WebSocket adapter (wss://ws-feed.exchange.coinbase.com) ----
+
+type coinbaseWSAdapter struct {
+	now func() time.Time
+}
+
+func (a *coinbaseWSAdapter) subscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("subscribe", canonSyms)
+}
+
+func (a *coinbaseWSAdapter) unsubscribePayloads(canonSyms []string) [][]byte {
+	return a.opPayloads("unsubscribe", canonSyms)
+}
+
+func (a *coinbaseWSAdapter) opPayloads(op string, canonSyms []string) [][]byte {
+	if len(canonSyms) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(map[string]any{
+		"type":        op,
+		"product_ids": canonSyms,
+		"channels":    []string{"ticker"},
+	})
+	if err != nil {
+		return nil
+	}
+	return [][]byte{b}
+}
+
+func (a *coinbaseWSAdapter) pingPayload() []byte         { return nil }
+func (a *coinbaseWSAdapter) pingInterval() time.Duration { return 25 * time.Second }
+
+func (a *coinbaseWSAdapter) handleFrame(raw []byte, emitTrade func(string, TradeTick), emitBook func(string, OrderBookSnapshot)) {
+	var msg struct {
+		Type      string `json:"type"`
+		ProductID string `json:"product_id"`
+		Price     string `json:"price"`
+		BestBid   string `json:"best_bid"`
+		BestAsk   string `json:"best_ask"`
+		LastSize  string `json:"last_size"`
+		Side      string `json:"side"`
+		TradeID   int64  `json:"trade_id"`
+		Time      string `json:"time"`
+	}
+	if json.Unmarshal(raw, &msg) != nil || msg.Type != "ticker" || msg.ProductID == "" {
+		return
+	}
+	nowMs := a.now().UTC().UnixMilli()
+	tsMs := parseKrakenTimestampMs(msg.Time, nowMs)
+	if tsMs > nowMs+1000 {
+		tsMs = nowMs
+	}
+	px, okP := parseFloatStrict(msg.Price)
+	if !okP || !isFinitePositive(px) {
+		bid, okB := parseFloatStrict(msg.BestBid)
+		ask, okA := parseFloatStrict(msg.BestAsk)
+		if okB && okA && bid > 0 && ask >= bid {
+			px = (bid + ask) / 2
+		}
+	}
+	if isFinitePositive(px) {
+		sz, okS := parseFloatStrict(msg.LastSize)
+		if !okS || !isFiniteNonNeg(sz) {
+			sz = 0
+		}
+		side := "buy"
+		if strings.EqualFold(msg.Side, "sell") {
+			side = "sell"
+		}
+		emitTrade(msg.ProductID, TradeTick{
+			ID:    strconv.FormatInt(msg.TradeID, 10),
+			Time:  tsMs,
+			Price: px,
+			Size:  sz,
+			Side:  side,
+		})
+	}
+	bid, okB := parseFloatStrict(msg.BestBid)
+	ask, okA := parseFloatStrict(msg.BestAsk)
+	if okB && okA && isFinitePositive(bid) && isFinitePositive(ask) && ask >= bid {
+		emitBook(msg.ProductID, OrderBookSnapshot{
+			Venue:    VenueCoinbase,
+			Symbol:   msg.ProductID,
+			Time:     tsMs,
+			Bids:     []OrderBookLevel{{Price: bid, Size: 1, Total: 1}},
+			Asks:     []OrderBookLevel{{Price: ask, Size: 1, Total: 1}},
+			Spread:   ask - bid,
+			MidPrice: (bid + ask) / 2,
+			Source:   "live-ws",
+		})
 	}
 }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"math"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,13 +16,13 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/wenlv1x"
 )
 
 var (
 	wenLV1XMu          sync.RWMutex
 	wenLV1XEngines     = map[*Store]*wenlv1x.Engine{}
+	wenLV1XUSDFeeds    = map[*Store]*marketdata.BTCUSDFeed{}
 	wenLV1XKeeperCtx   = map[*Store]context.Context{}
 	miningReviewMu     sync.Mutex
 	miningReviewByTxDg = map[string]string{}
@@ -104,9 +104,15 @@ func init() {
 	registerStoreCloseHook(func(s *Store) {
 		wenLV1XMu.Lock()
 		eng := wenLV1XEngines[s]
+		feed := wenLV1XUSDFeeds[s]
 		delete(wenLV1XEngines, s)
+		delete(wenLV1XUSDFeeds, s)
 		delete(wenLV1XKeeperCtx, s)
 		wenLV1XMu.Unlock()
+		// Close USD feed BEFORE closing mining.sqlite so final dirty bars flush cleanly.
+		if feed != nil {
+			feed.Close()
+		}
 		if eng != nil {
 			_ = eng.Close()
 		}
@@ -123,113 +129,115 @@ func (s *Store) loadedWENLV1XEngine() *wenlv1x.Engine {
 	return eng
 }
 
-func (s *Store) wenLV1XCandleProvider() wenlv1x.CandleProvider {
-	return func(ctx context.Context, interval string, limit int) ([]wenlv1x.CandleBar, string, error) {
-		svc, err := s.marketDataService()
-		if err != nil || svc == nil {
-			return nil, "", errors.New("marketdata unavailable")
-		}
-		if interval == "10m" {
-			rawLimit := min(1800, max(60, limit*10))
-			series, gErr := svc.GetCandles(ctx, marketdata.VenueBinance, "BTCUSDT", "1m", marketdata.TransformOptions{Style: marketdata.StyleStandard}, rawLimit)
-			if gErr != nil || len(series.Candles) == 0 {
-				return nil, "", gErr
-			}
-			grouped := aggregate1mTo10m(series.Candles, limit)
-			return grouped, series.Source, nil
-		}
-		if interval == "10s" {
-			series, gErr := svc.GetCandles(ctx, marketdata.VenueBinance, "BTCUSDT", "1m", marketdata.TransformOptions{Style: marketdata.StyleStandard}, max(20, limit/6+2))
-			if gErr != nil || len(series.Candles) == 0 {
-				return nil, "", gErr
-			}
-			out := make([]wenlv1x.CandleBar, 0, len(series.Candles)*6)
-			for _, c := range series.Candles {
-				stepDelta := (c.Close - c.Open) / 6.0
-				for k := range 6 {
-					o := c.Open + stepDelta*float64(k)
-					cl := c.Open + stepDelta*float64(k+1)
-					hi := math.Max(o, cl) + (c.High-math.Max(c.Open, c.Close))/6.0
-					lo := math.Min(o, cl) - (math.Min(c.Open, c.Close)-c.Low)/6.0
-					out = append(out, wenlv1x.CandleBar{
-						Time:   c.Time + int64(k*10),
-						Open:   o,
-						High:   hi,
-						Low:    lo,
-						Close:  cl,
-						Volume: c.Volume / 6.0,
-					})
-				}
-			}
-			if len(out) > limit {
-				out = out[len(out)-limit:]
-			}
-			return out, series.Source, nil
-		}
-		series, gErr := svc.GetCandles(ctx, marketdata.VenueBinance, "BTCUSDT", interval, marketdata.TransformOptions{Style: marketdata.StyleStandard}, limit)
-		if gErr != nil || len(series.Candles) == 0 {
-			return nil, "", gErr
-		}
-		out := make([]wenlv1x.CandleBar, len(series.Candles))
-		for i, c := range series.Candles {
-			out[i] = wenlv1x.CandleBar{
-				Time:   c.Time,
-				Open:   c.Open,
-				High:   c.High,
-				Low:    c.Low,
-				Close:  c.Close,
-				Volume: c.Volume,
-			}
-		}
-		return out, series.Source, nil
-	}
+type miningUSDFeedAdapter struct {
+	feed *marketdata.BTCUSDFeed
 }
 
-func aggregate1mTo10m(bars []marketdata.Candle, limit int) []wenlv1x.CandleBar {
-	if len(bars) == 0 {
-		return nil
+func (a *miningUSDFeedAdapter) GetCandles(ctx context.Context, interval string, limit int) (wenlv1x.CandleResponse, error) {
+	if a == nil || a.feed == nil {
+		return wenlv1x.CandleResponse{}, errors.New("mining USD feed unavailable")
 	}
-	var out []wenlv1x.CandleBar
-	var cur *wenlv1x.CandleBar
-	var curSlot int64 = -1
-	for _, b := range bars {
-		slot := b.Time / onchain.LV1XRoundIntervalSec
-		slotTs := slot * onchain.LV1XRoundIntervalSec
-		if cur == nil || slot != curSlot {
-			if cur != nil {
-				out = append(out, *cur)
-			}
-			curSlot = slot
-			cur = &wenlv1x.CandleBar{
-				Time:      slotTs,
-				Open:      b.Open,
-				High:      b.High,
-				Low:       b.Low,
-				Close:     b.Close,
-				Volume:    b.Volume,
-				RoundSlot: uint64(slot),
-			}
-		} else {
-			if b.High > cur.High {
-				cur.High = b.High
-			}
-			if b.Low < cur.Low {
-				cur.Low = b.Low
-			}
-			cur.Close = b.Close
-			cur.Volume += b.Volume
-		}
-		if cur.Open > 0 {
-			cur.MoveBps = int(math.Round(((cur.Close - cur.Open) / cur.Open) * 10000.0))
+	bars, snap := a.feed.GetBars(ctx, interval, limit)
+	out := make([]wenlv1x.CandleBar, len(bars))
+	for i, c := range bars {
+		out[i] = wenlv1x.CandleBar{
+			Time:   c.Time,
+			Open:   c.Open,
+			High:   c.High,
+			Low:    c.Low,
+			Close:  c.Close,
+			Volume: c.Volume,
 		}
 	}
-	if cur != nil {
-		out = append(out, *cur)
+	return wenlv1x.CandleResponse{
+		Interval:          interval,
+		Symbol:            "BTC/USD",
+		Source:            snap.Source,
+		ActiveFeed:        snap.ActiveFeed,
+		Connection:        snap.Connection,
+		Stale:             snap.Stale,
+		Fixture:           snap.Fixture,
+		ObservedAtMs:      snap.ObservedAtMs,
+		LivePrice:         snap.LivePrice,
+		Bid:               snap.Bid,
+		Ask:               snap.Ask,
+		Change24hPct:      snap.Change24hPct,
+		Volume24h:         snap.Volume24h,
+		High24h:           snap.High24h,
+		Low24h:            snap.Low24h,
+		OracleRefPriceUSD: snap.OracleRefPriceUSD,
+		OracleAgreeing:    snap.OracleAgreeing,
+		Candles:           out,
+	}, nil
+}
+
+func (a *miningUSDFeedAdapter) LiveQuote(_ context.Context) (float64, float64, int, bool, bool) {
+	if a == nil || a.feed == nil {
+		return 0, 0, 0, true, false
 	}
-	if len(out) > limit {
-		out = out[len(out)-limit:]
+	snap := a.feed.Snapshot()
+	if snap.Stale || snap.LivePrice <= 0 {
+		return snap.Open10m, snap.LivePrice, snap.MoveBps10m, true, false
 	}
-	return out
+	openP := snap.Open10m
+	if openP <= 0 {
+		openP = snap.LivePrice
+	}
+	return openP, snap.LivePrice, snap.MoveBps10m, false, true
+}
+
+func newMiningUSDFeedForEngine(eng *wenlv1x.Engine, fixtureMode bool) *marketdata.BTCUSDFeed {
+	return marketdata.NewBTCUSDFeed(marketdata.BTCUSDFeedConfig{
+		FixtureMode: fixtureMode,
+		LoadBars: func(ctx context.Context, interval string, limit int) ([]marketdata.Candle, error) {
+			bars, err := eng.LoadPersistedBars(ctx, interval, limit)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]marketdata.Candle, len(bars))
+			for i, b := range bars {
+				out[i] = marketdata.Candle{
+					Time:   b.Time,
+					Open:   b.Open,
+					High:   b.High,
+					Low:    b.Low,
+					Close:  b.Close,
+					Volume: b.Volume,
+				}
+			}
+			return out, nil
+		},
+		UpsertBars: func(ctx context.Context, interval string, bars []marketdata.Candle, source string) error {
+			in := make([]wenlv1x.CandleBar, len(bars))
+			for i, b := range bars {
+				in[i] = wenlv1x.CandleBar{
+					Time:   b.Time,
+					Open:   b.Open,
+					High:   b.High,
+					Low:    b.Low,
+					Close:  b.Close,
+					Volume: b.Volume,
+				}
+			}
+			return eng.UpsertPersistedBars(ctx, interval, in, source)
+		},
+		PruneBars: func(ctx context.Context, interval string, cutoffTsSec int64) error {
+			return eng.PrunePersistedBars(ctx, interval, cutoffTsSec)
+		},
+	})
+}
+
+func (s *Store) miningUSDFeed() (*marketdata.BTCUSDFeed, error) {
+	if _, err := s.wenLV1XEngine(); err != nil {
+		return nil, err
+	}
+	wenLV1XMu.RLock()
+	feed := wenLV1XUSDFeeds[s]
+	wenLV1XMu.RUnlock()
+	if feed == nil {
+		return nil, errors.New("mining USD feed unavailable")
+	}
+	return feed, nil
 }
 
 func (s *Store) hasCustodyState() bool {
@@ -258,23 +266,25 @@ func (s *Store) wenLV1XEngine() (*wenlv1x.Engine, error) {
 		return existing, nil
 	}
 	cust, _ := s.custodyBackend()
-	candleFn := s.wenLV1XCandleProvider()
+	isFixture := s.fixture != nil || !s.rpcAdmission
 	wenLV1XMu.Lock()
 	if existing := wenLV1XEngines[s]; existing != nil {
 		wenLV1XMu.Unlock()
 		return existing, nil
 	}
 	eng, err := wenlv1x.NewEngine(wenlv1x.Config{
-		DataDir:        s.dir,
-		Custody:        cust,
-		CandleProvider: candleFn,
-		FixtureMode:    s.fixture != nil || !s.rpcAdmission,
+		DataDir:     s.dir,
+		Custody:     cust,
+		FixtureMode: isFixture,
 	})
 	if err != nil {
 		wenLV1XMu.Unlock()
 		return nil, err
 	}
+	feed := newMiningUSDFeedForEngine(eng, isFixture)
+	eng.SetFeedProvider(&miningUSDFeedAdapter{feed: feed})
 	wenLV1XEngines[s] = eng
+	wenLV1XUSDFeeds[s] = feed
 	keeperCtx := wenLV1XKeeperCtx[s]
 	wenLV1XMu.Unlock()
 	if keeperCtx != nil {
@@ -401,6 +411,13 @@ func (h *HTTPHandler) miningLV1XAPI(w http.ResponseWriter, r *http.Request, toke
 			return
 		}
 		writeJSON(w, 200, resp)
+
+	case rel == "stream":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		h.miningStreamSSE(w, r, eng)
 
 	case rel == "protocol-stats":
 		if r.Method != http.MethodGet {
@@ -885,5 +902,95 @@ func (h *HTTPHandler) miningLV1XAPI(w http.ResponseWriter, r *http.Request, toke
 
 	default:
 		writeError(w, 404, "not found")
+	}
+}
+
+func (h *HTTPHandler) miningStreamSSE(w http.ResponseWriter, r *http.Request, eng *wenlv1x.Engine) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, 500, "streaming unsupported")
+		return
+	}
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
+
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	if mode == "" {
+		mode = "price"
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	writeSSE := func(event string, payload any) bool {
+		b, err := json.Marshal(payload)
+		if err != nil {
+			return true
+		}
+		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, b); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
+	hb := time.NewTicker(20 * time.Second)
+	defer hb.Stop()
+
+	if mode == "events" {
+		if !writeSSE("ready", map[string]any{"mode": "events", "timestamp": time.Now().UTC().UnixMilli()}) {
+			return
+		}
+		ch, unsub := eng.Subscribe()
+		defer unsub()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-hb.C:
+				if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
+					return
+				}
+			case evt, ok := <-ch:
+				if !ok {
+					return
+				}
+				if !writeSSE(nonEmpty(evt.Event, "mining"), evt) {
+					return
+				}
+			}
+		}
+	}
+
+	feed, err := h.store.miningUSDFeed()
+	if err != nil {
+		_ = writeSSE("ready", map[string]any{"mode": "price", "stale": true, "timestamp": time.Now().UTC().UnixMilli()})
+		return
+	}
+	snap := feed.Snapshot()
+	if !writeSSE("ready", map[string]any{"mode": "price", "activeFeed": snap.ActiveFeed, "stale": snap.Stale, "timestamp": time.Now().UTC().UnixMilli()}) {
+		return
+	}
+	ch, unsub := feed.Subscribe()
+	defer unsub()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-hb.C:
+			if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
+				return
+			}
+		case tick, ok := <-ch:
+			if !ok {
+				return
+			}
+			if !writeSSE("tick", tick) {
+				return
+			}
+		}
 	}
 }

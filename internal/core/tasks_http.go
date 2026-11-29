@@ -330,9 +330,19 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 			}, nil
 		}
 
-		// Estimate realized 10m BTC volatility in bps from recent candles.
+		// Estimate realized 10m BTC volatility in bps from recent candles, and
+		// fail closed on live nodes if the BTC/USD feed is stale or unavailable.
 		volBps := 10
-		if cResp, cErr := mEng.GetCandles(ctx, "10m", 12); cErr == nil && len(cResp.Candles) >= 3 {
+		cResp, cErr := mEng.GetCandles(ctx, "10m", 12)
+		isFixture := s.fixture != nil || !s.rpcAdmission
+		if !isFixture && (cErr != nil || cResp.Stale || len(cResp.Candles) == 0 || round.OpenPriceUSD <= 0 || round.MarkPriceUSD <= 0) {
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "mining_stale_feed_skip",
+				DecisionSummary: fmt.Sprintf("Skipped round #%d (%s): BTC/USD price feed is stale or unavailable (%s)", round.RoundSlot, cluster, nonEmpty(cResp.ActiveFeed, "unavailable")),
+			}, nil
+		}
+		if cErr == nil && len(cResp.Candles) >= 3 {
 			var sumAbs float64
 			for _, bar := range cResp.Candles {
 				if bar.Open > 0 {

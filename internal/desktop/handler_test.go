@@ -825,6 +825,9 @@ func TestNativeDeskRoutes(t *testing.T) {
 	if !StreamingRoute("/api/v1/desk/stream") {
 		t.Fatal("expected /api/v1/desk/stream to be a StreamingRoute")
 	}
+	if !StreamingRoute("/api/v1/mining/stream") {
+		t.Fatal("expected /api/v1/mining/stream to be a StreamingRoute")
+	}
 	if RequestBodyLimit("/api/v1/desk/cycle") != 64*1024 || responseLimit("/api/v1/desk/state") != 1*1024*1024 {
 		t.Fatal("expected 64 KiB request limit and 1 MiB response limit on /api/v1/desk routes")
 	}
@@ -881,6 +884,9 @@ func TestNativeLV1XMiningRoutes(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/history?limit=24", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/candles?interval=10m&limit=120", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/candles?bad=1", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/mining/stream?mode=price", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/mining/stream?mode=events", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/mining/stream?bad=1", false},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/protocol-stats?cluster=devnet", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/leaderboard?cluster=devnet&window=24h", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/portfolio?cluster=devnet&walletId=w1", true},

@@ -361,3 +361,65 @@ func TestConvertIndexerRoundStakingInflows(t *testing.T) {
 		t.Fatalf("totalCreditWeight=%q want 1250000000000000", converted.TotalCreditWeight)
 	}
 }
+
+func TestBTCBarsSQLitePersistenceAndFailClosedCandles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	// 1. Live mode (FixtureMode=false) with no connected feed MUST fail closed (stale=true, zero synthetic $94,250).
+	liveEng, err := NewEngine(Config{
+		DataDir:     dir,
+		FixtureMode: false,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine live failed: %v", err)
+	}
+	defer liveEng.Close()
+
+	resp, err := liveEng.GetCandles(context.Background(), "10m", 24)
+	if err != nil {
+		t.Fatalf("GetCandles failed: %v", err)
+	}
+	if !resp.Stale || resp.Source != "unavailable" || len(resp.Candles) != 0 {
+		t.Fatalf("expected fail-closed stale empty candles in live mode, got %+v", resp)
+	}
+
+	// 2. Persist real 10s & 10m bars into mining.sqlite, reload, and verify pruning.
+	bars := []CandleBar{
+		{Time: 1700000000, Open: 95000, High: 95100, Low: 94950, Close: 95050, Volume: 1.25},
+		{Time: 1700000600, Open: 95050, High: 95200, Low: 95010, Close: 95180, Volume: 2.50},
+	}
+	if err := liveEng.UpsertPersistedBars(context.Background(), "10m", bars, "kraken"); err != nil {
+		t.Fatalf("UpsertPersistedBars failed: %v", err)
+	}
+	loaded, err := liveEng.LoadPersistedBars(context.Background(), "10m", 10)
+	if err != nil || len(loaded) != 2 || loaded[1].Close != 95180 {
+		t.Fatalf("LoadPersistedBars unexpected: loaded=%+v err=%v", loaded, err)
+	}
+	// When live feed drops after bars were persisted, GetCandles returns persisted bars marked stale=true.
+	staleCached, err := liveEng.GetCandles(context.Background(), "10m", 10)
+	if err != nil || !staleCached.Stale || len(staleCached.Candles) != 2 || staleCached.Candles[0].Open != 95000 {
+		t.Fatalf("expected persisted bars flagged stale=true, got %+v err=%v", staleCached, err)
+	}
+	if err := liveEng.PrunePersistedBars(context.Background(), "10m", 1700000500); err != nil {
+		t.Fatalf("PrunePersistedBars failed: %v", err)
+	}
+	afterPrune, err := liveEng.LoadPersistedBars(context.Background(), "10m", 10)
+	if err != nil || len(afterPrune) != 1 || afterPrune[0].Time != 1700000600 {
+		t.Fatalf("expected 1 bar remaining after prune, got %+v err=%v", afterPrune, err)
+	}
+
+	// 3. Fixture mode still serves deterministic bars cleanly with Fixture=true.
+	fixEng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine fixture failed: %v", err)
+	}
+	defer fixEng.Close()
+	fixResp, err := fixEng.GetCandles(context.Background(), "10m", 12)
+	if err != nil || !fixResp.Fixture || fixResp.Stale || len(fixResp.Candles) != 12 {
+		t.Fatalf("expected 12 fixture candles, got %+v err=%v", fixResp, err)
+	}
+}

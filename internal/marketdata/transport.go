@@ -31,6 +31,8 @@ var allowedUpstreamHosts = map[string]bool{
 	"api.kraken.com":              true,
 	"www.okx.com":                 true,
 	"api.exchange.coinbase.com":   true,
+	"www.bitstamp.net":            true,
+	"api.gemini.com":              true,
 	"www.deribit.com":             true,
 	"data.alpaca.markets":         true,
 	"api.geckoterminal.com":       true,
@@ -43,11 +45,12 @@ var allowedUpstreamHosts = map[string]bool{
 }
 
 var allowedUpstreamWSHosts = map[string]bool{
-	"api.hyperliquid.xyz":        true,
-	"data-stream.binance.vision": true,
-	"stream.binance.com":         true,
-	"stream.bybit.com":           true,
-	"ws.kraken.com":              true,
+	"api.hyperliquid.xyz":           true,
+	"data-stream.binance.vision":    true,
+	"stream.binance.com":            true,
+	"stream.bybit.com":              true,
+	"ws.kraken.com":                 true,
+	"ws-feed.exchange.coinbase.com": true,
 }
 
 var cgnatPrefix = mustParseCIDR("100.64.0.0/10")

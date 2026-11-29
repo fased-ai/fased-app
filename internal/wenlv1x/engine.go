@@ -32,6 +32,7 @@ type Engine struct {
 	custody              custody.Backend
 	devnetRPC            string
 	candleProvider       CandleProvider
+	feedProvider         FeedProvider
 	saltKey              []byte
 	manifestURLs         []string
 	protocolStatsURLs    map[string][]string
@@ -157,7 +158,21 @@ CREATE TABLE IF NOT EXISTS lv1x_entries (
 	tx_signature TEXT NOT NULL DEFAULT '',
 	status TEXT NOT NULL,
 	created_at INTEGER NOT NULL
-);`
+);
+CREATE TABLE IF NOT EXISTS lv1x_btc_bars (
+	interval TEXT NOT NULL,
+	ts_sec INTEGER NOT NULL,
+	open REAL NOT NULL,
+	high REAL NOT NULL,
+	low REAL NOT NULL,
+	close REAL NOT NULL,
+	volume REAL NOT NULL DEFAULT 0,
+	source TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (interval, ts_sec)
+);
+CREATE INDEX IF NOT EXISTS idx_lv1x_btc_bars_lookup
+	ON lv1x_btc_bars (interval, ts_sec DESC);`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -226,6 +241,7 @@ CREATE TABLE IF NOT EXISTS lv1x_entries (
 		custody:              cfg.Custody,
 		devnetRPC:            rpcURL,
 		candleProvider:       cfg.CandleProvider,
+		feedProvider:         cfg.FeedProvider,
 		saltKey:              saltKey,
 		manifestURLs:         append([]string(nil), cfg.ManifestURLs...),
 		protocolStatsURLs:    pStatsURLs,
@@ -330,8 +346,32 @@ func (e *Engine) seedInitialStreakIfEmpty(ctx context.Context) {
 	}
 }
 
+// SetFeedProvider attaches or swaps the live USD FeedProvider after Engine construction.
+func (e *Engine) SetFeedProvider(p FeedProvider) {
+	e.mu.Lock()
+	e.feedProvider = p
+	e.mu.Unlock()
+}
+
+func (e *Engine) getFeedProvider() FeedProvider {
+	e.mu.RLock()
+	p := e.feedProvider
+	e.mu.RUnlock()
+	return p
+}
+
 func (e *Engine) liveBTCPrices(ctx context.Context) (openPrice float64, markPrice float64, moveBps int, ok bool) {
-	if e.candleProvider == nil || e.fixture {
+	if e.fixture {
+		return 0, 0, 0, false
+	}
+	if fp := e.getFeedProvider(); fp != nil {
+		openP, markP, bps, stale, liveOK := fp.LiveQuote(ctx)
+		if stale || !liveOK || openP <= 0 || markP <= 0 {
+			return 0, 0, 0, false
+		}
+		return math.Round(openP*100) / 100, math.Round(markP*100) / 100, bps, true
+	}
+	if e.candleProvider == nil {
 		return 0, 0, 0, false
 	}
 	bars, _, err := e.candleProvider(ctx, "10m", 2)

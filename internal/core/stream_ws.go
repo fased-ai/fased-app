@@ -271,7 +271,7 @@ type parsedStreamTopic struct {
 func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 	trimmed := strings.TrimSpace(raw)
 	switch trimmed {
-	case "intel", "automation", "desk", "swarm", "tasks", "mining":
+	case "intel", "automation", "desk", "swarm", "tasks", "mining", "mining:price":
 		return parsedStreamTopic{raw: trimmed, kind: trimmed}, nil
 	}
 	if strings.HasPrefix(trimmed, "task:") {
@@ -612,6 +612,35 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 							Event:     evt.Event,
 							Timestamp: evt.Timestamp,
 							Payload:   evt,
+						})
+					}
+				}
+			}()
+		case "mining:price":
+			feed, fErr := h.store.miningUSDFeed()
+			if fErr != nil {
+				stopEntry()
+				return errors.New("mining USD feed unavailable")
+			}
+			ch, unsub := feed.Subscribe()
+			subWG.Add(1)
+			go func() {
+				defer subWG.Done()
+				defer unsub()
+				for {
+					select {
+					case <-subCtx.Done():
+						return
+					case tick, ok := <-ch:
+						if !ok {
+							return
+						}
+						enqueue(streamOutboundFrame{
+							Type:      "event",
+							Topic:     parsed.raw,
+							Event:     "tick",
+							Timestamp: tick.QuoteAtMs,
+							Payload:   tick,
 						})
 					}
 				}

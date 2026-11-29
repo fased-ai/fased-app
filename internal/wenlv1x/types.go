@@ -11,12 +11,20 @@ import (
 // CandleProvider supplies external BTC OHLCV candles from Fased's marketdata engine.
 type CandleProvider func(ctx context.Context, interval string, limit int) ([]CandleBar, string, error)
 
+// FeedProvider supplies live free-USD BTC/USD candles and quote telemetry
+// (Kraken WS v2 primary -> Coinbase WS failover -> Bitstamp REST backfill).
+type FeedProvider interface {
+	GetCandles(ctx context.Context, interval string, limit int) (CandleResponse, error)
+	LiveQuote(ctx context.Context) (open10m float64, mark float64, moveBps int, stale bool, ok bool)
+}
+
 // Config initializes the Lean V1 (LV1X) mining engine.
 type Config struct {
 	DataDir              string
 	Custody              custody.Backend
 	DevnetRPCURL         string
 	CandleProvider       CandleProvider
+	FeedProvider         FeedProvider
 	KEKSource            providersecrets.Source // optional protected key source for commit salt sealing
 	ManifestURLs         []string               // optional manifest endpoint override list (tests)
 	ProtocolStatsURLs    map[string][]string    // optional per-cluster WEN protocol-stats indexer URLs
@@ -116,12 +124,26 @@ type CandleBar struct {
 	WinningRange *uint8  `json:"winningRange,omitempty"`
 }
 
-// CandleResponse bundles chart candles and feed source metadata.
+// CandleResponse bundles chart candles and live USD feed health/quote metadata.
 type CandleResponse struct {
-	Interval string      `json:"interval"`
-	Symbol   string      `json:"symbol"`
-	Source   string      `json:"source"`
-	Candles  []CandleBar `json:"candles"`
+	Interval          string      `json:"interval"`
+	Symbol            string      `json:"symbol"`
+	Source            string      `json:"source"`
+	ActiveFeed        string      `json:"activeFeed,omitempty"`
+	Connection        string      `json:"connection,omitempty"`
+	Stale             bool        `json:"stale,omitempty"`
+	Fixture           bool        `json:"fixture,omitempty"`
+	ObservedAtMs      int64       `json:"observedAtMs,omitempty"`
+	LivePrice         float64     `json:"livePrice,omitempty"`
+	Bid               float64     `json:"bid,omitempty"`
+	Ask               float64     `json:"ask,omitempty"`
+	Change24hPct      *float64    `json:"change24hPct,omitempty"`
+	Volume24h         *float64    `json:"volume24h,omitempty"`
+	High24h           *float64    `json:"high24h,omitempty"`
+	Low24h            *float64    `json:"low24h,omitempty"`
+	OracleRefPriceUSD float64     `json:"oracleRefPriceUsd,omitempty"`
+	OracleAgreeing    int         `json:"oracleAgreeing,omitempty"`
+	Candles           []CandleBar `json:"candles"`
 }
 
 // SessionRecord tracks an active or closed local/managed LV1X mining session.
