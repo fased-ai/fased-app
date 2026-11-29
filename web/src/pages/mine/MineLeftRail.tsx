@@ -4,7 +4,7 @@ import type {
   ProtocolStats,
   RoundTelemetry,
   StakingOverviewResponse,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import { RANGE_LABELS } from "../MineAllocationCurve";
 import {
   exactFloatTip,

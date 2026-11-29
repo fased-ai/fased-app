@@ -10,7 +10,7 @@ import type {
   ProtocolStats,
   RoundTelemetry,
   StakingOverviewResponse,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import { RANGE_LABELS, RANGE_SPECTRUM_COLORS } from "../MineAllocationCurve";
 import {
   exactFloatTip,

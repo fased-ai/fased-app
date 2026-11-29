@@ -19,7 +19,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import type { CandleBar, RoundTelemetry, StreakEntry } from "../../mining-lv1x";
+import type { CandleBar, RoundTelemetry, StreakEntry } from "../../wen-mining";
 import {
   distributionMicrobarHeights,
   formatBoundaryTicks,

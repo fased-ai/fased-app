@@ -12,7 +12,7 @@ import type {
   RoundTelemetry,
   SessionRecord,
   StakingOverviewResponse,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import type { WalletV2 } from "../../wallets-v2";
 import { RANGE_LABELS } from "../MineAllocationCurve";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";

@@ -19,7 +19,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
-func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
+func TestRoleWENMiningPolicyCapsAndApprovalModes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
@@ -33,13 +33,13 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Configure bounded_auto with Devnet LV1X policy (0.05 SOL/round, 0.15 SOL/day).
+	// Configure bounded_auto with Devnet WEN mining policy (0.05 SOL/round, 0.15 SOL/day).
 	miningPol := WalletPolicy{
 		Role:              RoleMining,
 		ApprovalMode:      ApprovalBoundedAuto,
 		AutoApproveMaxUSD: 25.0,
 		Operations:        AllMiningOperations(),
-		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.WENMiningDevnetProgramID},
 		SOLCap: AssetCap{
 			Asset:       "solana:native",
 			Symbol:      "SOL",
@@ -49,9 +49,9 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		},
 		Mining: &MiningPolicy{
 			Cluster:               "devnet",
-			ProgramID:             onchain.LV1XDevnetProgramID,
-			LedgerID:              onchain.LV1XDevnetLedgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 50_000_000,
 			MaxDailySOLLamports:   150_000_000,
 			AllowedStrategies:     []string{"wide", "center"},
@@ -63,18 +63,18 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		t.Fatalf("UpdatePolicy RoleMining: %v", err)
 	}
 
-	// Mainnet LV1X policy update MUST be hard-rejected while LV1XMainnetProgramID is empty.
+	// Mainnet WEN mining policy update MUST be hard-rejected while WENMiningMainnetProgramID is empty.
 	badMainnet := mineWallet.Policy
 	badMainnet.Mining = &MiningPolicy{
 		Cluster:               "mainnet-beta",
-		ProgramID:             onchain.LV1XDevnetProgramID,
-		LedgerID:              onchain.LV1XDevnetLedgerID,
-		ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+		ProgramID:             onchain.WENMiningDevnetProgramID,
+		LedgerID:              onchain.WENMiningDevnetLedgerID,
+		ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 		MaxSOLPerRoundLamport: 20_000_000,
 		AllowMainnet:          true,
 	}
 	if _, err := svc.UpdatePolicy(ctx, mineWallet.ID, badMainnet, true, mineWallet.Policy.PolicyHash, "owner"); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("expected ErrPolicyDenied for Mainnet LV1X policy, got %v", err)
+		t.Fatalf("expected ErrPolicyDenied for Mainnet WEN mining policy, got %v", err)
 	}
 
 	// Generic trading bots CANNOT use RoleMining wallets even with Auto policy.
@@ -96,7 +96,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:  vaultW.ID,
 		Operation: MiningOpCommit,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot:      101,
 			ShardID:        0,
 			Selection:      2,
@@ -110,7 +110,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:  mineWallet.ID,
 		Operation: MiningOpCommit,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot:      101,
 			ShardID:        0,
 			Selection:      2,
@@ -126,7 +126,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		WalletID:    mineWallet.ID,
 		Operation:   MiningOpCommit,
 		IsBotOrAuto: true,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot:      101,
 			ShardID:        0,
 			Selection:      2,
@@ -135,7 +135,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		},
 	})
 	if err != nil {
-		t.Fatalf("PrepareReview mining.lv1x.commit failed: %v", err)
+		t.Fatalf("PrepareReview mining.wen.commit failed: %v", err)
 	}
 	if !allowMiningAutonomousExecution(mineWallet, rev1, "task:tsk-mine-1") {
 		t.Fatal("expected allowMiningAutonomousExecution=true for RoleMining bounded_auto")
@@ -149,7 +149,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:  mineWallet.ID,
 		Operation: MiningOpCommit,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot:      101,
 			ShardID:        0,
 			Selection:      1,
@@ -171,7 +171,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		WalletID:    semiWallet.ID,
 		Operation:   MiningOpCommit,
 		IsBotOrAuto: true,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot:      102,
 			ShardID:        0,
 			Selection:      2,
@@ -184,7 +184,7 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		WalletID:    semiWallet.ID,
 		Operation:   MiningOpClaim,
 		IsBotOrAuto: true,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot:   101,
 			ShardID:     0,
 			Page:        0,
@@ -203,23 +203,23 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		op   string
-		req  MiningLV1XRequest
+		req  WENMiningRequest
 		auto bool
 	}{
-		{"reveal", MiningOpReveal, MiningLV1XRequest{RoundSlot: 101, ShardID: 0, Page: 0, EntryRow: 0, Selection: 2, SaltHex: saltHex}, true},
-		{"claim_sat", MiningOpClaimSat, MiningLV1XRequest{RoundSlot: 101, ShardID: 0, Page: 0, EntryRow: 0, CreateATA: true}, true},
-		{"claim_btc", MiningOpClaimBtc, MiningLV1XRequest{RoundSlot: 101, ShardID: 0, Page: 0, EntryRow: 0, BtcMint: onchain.LV1XDevnetBTCMint, CreateATA: true}, true},
-		{"claim_staking", MiningOpClaimStaking, MiningLV1XRequest{BtcMint: onchain.LV1XDevnetBTCMint, CreateATA: true}, true},
-		{"stake", MiningOpStake, MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms}, false},
-		{"activate", MiningOpActivateStake, MiningLV1XRequest{}, false},
-		{"unstake", MiningOpUnstake, MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms, CreateATA: true}, false},
-		{"sess_deposit", MiningOpSession, MiningLV1XRequest{SessionAction: "deposit", SessionRef: 7, AmountLamports: 15_000_000}, false},
+		{"reveal", MiningOpReveal, WENMiningRequest{RoundSlot: 101, ShardID: 0, Page: 0, EntryRow: 0, Selection: 2, SaltHex: saltHex}, true},
+		{"claim_sat", MiningOpClaimSat, WENMiningRequest{RoundSlot: 101, ShardID: 0, Page: 0, EntryRow: 0, CreateATA: true}, true},
+		{"claim_btc", MiningOpClaimBtc, WENMiningRequest{RoundSlot: 101, ShardID: 0, Page: 0, EntryRow: 0, BtcMint: onchain.WENMiningDevnetBTCMint, CreateATA: true}, true},
+		{"claim_staking", MiningOpClaimStaking, WENMiningRequest{BtcMint: onchain.WENMiningDevnetBTCMint, CreateATA: true}, true},
+		{"stake", MiningOpStake, WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms}, false},
+		{"activate", MiningOpActivateStake, WENMiningRequest{}, false},
+		{"unstake", MiningOpUnstake, WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms, CreateATA: true}, false},
+		{"sess_deposit", MiningOpSession, WENMiningRequest{SessionAction: "deposit", SessionRef: 7, AmountLamports: 15_000_000}, false},
 	} {
 		rev, pErr := svc.PrepareReview(ctx, PrepareReviewRequest{
 			WalletID:    semiWallet.ID,
 			Operation:   tc.op,
 			IsBotOrAuto: tc.auto,
-			MiningLV1X:  &tc.req,
+			WENMining:   &tc.req,
 		})
 		if pErr != nil {
 			t.Fatalf("%s PrepareReview failed: %v", tc.name, pErr)
@@ -239,23 +239,23 @@ func TestRoleMiningLV1XPolicyCapsAndApprovalModes(t *testing.T) {
 		WalletID:    semiWallet.ID,
 		Operation:   MiningOpStake,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms},
+		WENMining:   &WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms},
 	}); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected ErrRoleDenied for autonomous stake, got %v", err)
 	}
 }
 
-func buildTestLV1XManifestEnvelope(t *testing.T, priv ed25519.PrivateKey, _ ed25519.PublicKey, keyID string, payload onchain.LV1XManifestPayload) []byte {
+func buildTestWENMiningManifestEnvelope(t *testing.T, priv ed25519.PrivateKey, _ ed25519.PublicKey, keyID string, payload onchain.WENMiningManifestPayload) []byte {
 	t.Helper()
 	payloadRaw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := make([]byte, 0, len(onchain.LV1XManifestDomain)+len(payloadRaw))
-	msg = append(msg, []byte(onchain.LV1XManifestDomain)...)
+	msg := make([]byte, 0, len(onchain.WENMiningManifestDomain)+len(payloadRaw))
+	msg = append(msg, []byte(onchain.WENMiningManifestDomain)...)
 	msg = append(msg, payloadRaw...)
 	sig := ed25519.Sign(priv, msg)
-	env := onchain.LV1XManifestEnvelope{
+	env := onchain.WENMiningManifestEnvelope{
 		Version:   1,
 		KeyID:     keyID,
 		Payload:   json.RawMessage(payloadRaw),
@@ -268,7 +268,7 @@ func buildTestLV1XManifestEnvelope(t *testing.T, priv ed25519.PrivateKey, _ ed25
 	return raw
 }
 
-func buildTestLV1XRuntimeAccount(t *testing.T, ledgerID, mintID, btcMintID string) []byte {
+func buildTestWENMiningRuntimeAccount(t *testing.T, ledgerID, mintID, btcMintID string) []byte {
 	t.Helper()
 	var body bytes.Buffer
 	writeKey := func(b58 string) {
@@ -311,11 +311,11 @@ func buildTestLV1XRuntimeAccount(t *testing.T, ledgerID, mintID, btcMintID strin
 	writeU64(0)              // graduatedAt
 	writeKey(ledgerID)       // pool
 	writeKey(ledgerID)       // btcPool
-	writeU64(onchain.LV1XDefaultLPSolMin)
-	writeU64(onchain.LV1XDefaultLPSatMin)
+	writeU64(onchain.WENMiningDefaultLPSolMin)
+	writeU64(onchain.WENMiningDefaultLPSatMin)
 
-	out := make([]byte, onchain.LV1XSpaceRuntime)
-	copy(out[:8], onchain.LV1XMagicRuntime)
+	out := make([]byte, onchain.WENMiningSpaceRuntime)
+	copy(out[:8], onchain.WENMiningMagicRuntime)
 	binary.LittleEndian.PutUint32(out[8:12], uint32(body.Len()))
 	copy(out[12:], body.Bytes())
 	return out
@@ -338,25 +338,25 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 	elfSum := sha256.Sum256(elf)
 	elfHex := hex.EncodeToString(elfSum[:])
 
-	authPub := onchain.LV1XDevnetLedgerID
+	authPub := onchain.WENMiningDevnetLedgerID
 	authPK, err := onchain.Key(authPub)
 	if err != nil {
 		t.Fatal(err)
 	}
-	progID := onchain.LV1XDevnetProgramID
-	ledgerID := onchain.LV1XDevnetLedgerID
-	mintID, err := onchain.LV1XMintPDA(progID, ledgerID)
+	progID := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, err := onchain.WENMiningMintPDA(progID, ledgerID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	btcMintID := onchain.LV1XMainnetBTCMint
+	btcMintID := onchain.WENMiningMainnetBTCMint
 
 	progDataAddr, err := onchain.BPFLoaderProgramDataPDA(progID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	progDataPK, _ := onchain.Key(progDataAddr)
-	rtAddr, err := onchain.LV1XRuntimePDA(progID, ledgerID)
+	rtAddr, err := onchain.WENMiningRuntimePDA(progID, ledgerID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 		case "simulateTransaction":
 			res = map[string]any{"value": map[string]any{"err": nil}}
 		case "sendTransaction":
-			res = "5xMainnetLV1XSig11111111111111111111111111111"
+			res = "5xMainnetWENSig11111111111111111111111111111"
 		case "getSignatureStatuses":
 			res = map[string]any{"value": []any{map[string]any{"confirmationStatus": "finalized", "err": nil}}}
 		case "getMultipleAccounts":
@@ -409,7 +409,7 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 			}
 			pdAcct[len(pdAcct)-1] = trailingByte
 
-			rtAcct := buildTestLV1XRuntimeAccount(t, runtimeLedger, mintID, btcMintID)
+			rtAcct := buildTestWENMiningRuntimeAccount(t, runtimeLedger, mintID, btcMintID)
 			vals := make([]any, 0, len(addrs))
 			for _, a := range addrs {
 				switch a {
@@ -493,14 +493,14 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 	}
 
 	// 2. Signed pending manifest accepted by custody store, still refuses mainnet activation.
-	pendingEnv := buildTestLV1XManifestEnvelope(t, priv, pub, keyID, onchain.LV1XManifestPayload{
-		Schema:             onchain.LV1XManifestSchema,
+	pendingEnv := buildTestWENMiningManifestEnvelope(t, priv, pub, keyID, onchain.WENMiningManifestPayload{
+		Schema:             onchain.WENMiningManifestSchema,
 		Sequence:           "1",
 		IssuedAt:           now.Unix() - 60,
 		ExpiresAt:          now.Unix() + 86400,
 		MinFasedVersion:    "0.5.0",
-		ProtocolSchemaHash: onchain.LV1XProtocolSchemaHash,
-		Clusters: map[string]onchain.LV1XManifestCluster{
+		ProtocolSchemaHash: onchain.WENMiningProtocolSchemaHash,
+		Clusters: map[string]onchain.WENMiningManifestCluster{
 			"mainnet-beta": {
 				Status:            "pending",
 				GenesisHash:       SolanaMainnetGenesis,
@@ -524,14 +524,14 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 	}
 
 	// 4. Signed active manifest seq 2 accepted cleanly.
-	activeEnv := buildTestLV1XManifestEnvelope(t, priv, pub, keyID, onchain.LV1XManifestPayload{
-		Schema:             onchain.LV1XManifestSchema,
+	activeEnv := buildTestWENMiningManifestEnvelope(t, priv, pub, keyID, onchain.WENMiningManifestPayload{
+		Schema:             onchain.WENMiningManifestSchema,
 		Sequence:           "2",
 		IssuedAt:           now.Unix() - 60,
 		ExpiresAt:          now.Unix() + 86400,
 		MinFasedVersion:    "0.5.0",
-		ProtocolSchemaHash: onchain.LV1XProtocolSchemaHash,
-		Clusters: map[string]onchain.LV1XManifestCluster{
+		ProtocolSchemaHash: onchain.WENMiningProtocolSchemaHash,
+		Clusters: map[string]onchain.WENMiningManifestCluster{
 			"mainnet-beta": {
 				Status:                    "active",
 				GenesisHash:               SolanaMainnetGenesis,
@@ -598,7 +598,7 @@ func TestCustodyMainnetUnlockRequiresManifestPlusLiveBPFPlusOwnerStepUp(t *testi
 		WalletID:    w.ID,
 		Operation:   MiningOpCommit,
 		IsBotOrAuto: true,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			Cluster:        "mainnet-beta",
 			RoundSlot:      501,
 			ShardID:        0,
@@ -657,7 +657,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 			}
 		case "getMultipleAccounts":
 			res = map[string]any{"value": []any{map[string]any{
-				"owner":    onchain.LV1XDevnetProgramID,
+				"owner":    onchain.WENMiningDevnetProgramID,
 				"lamports": 1_234_567,
 				"data":     []string{fallbackAcct, "base64"},
 			}}}
@@ -691,7 +691,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 	}
 
 	// ReadWalletAccountsRPC fails over cleanly to fallback without exposing URLs.
-	acctRes, err := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{onchain.LV1XDevnetLedgerID})
+	acctRes, err := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{onchain.WENMiningDevnetLedgerID})
 	if err != nil {
 		t.Fatalf("ReadWalletAccountsRPC: %v", err)
 	}
@@ -705,7 +705,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		ApprovalMode:      ApprovalBoundedAuto,
 		AutoApproveMaxUSD: 25.0,
 		Operations:        AllMiningOperations(),
-		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, onchain.LV1XDevnetProgramID},
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, onchain.WENMiningDevnetProgramID},
 		SOLCap: AssetCap{
 			Asset:       "solana:native",
 			Symbol:      "SOL",
@@ -715,9 +715,9 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		},
 		Mining: &MiningPolicy{
 			Cluster:               "devnet",
-			ProgramID:             onchain.LV1XDevnetProgramID,
-			LedgerID:              onchain.LV1XDevnetLedgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 30_000_000,
 			MaxDailySOLLamports:   200_000_000,
 			AutoClaim:             true,
@@ -735,7 +735,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpStake,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms},
+		WENMining:   &WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms},
 	}); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected ErrRoleDenied for unattended stake when AutoStakeWensat=false, got %v", err)
 	}
@@ -744,7 +744,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpFallbackSettle,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{RoundSlot: 90, FallbackStep: "begin"},
+		WENMining:   &WENMiningRequest{RoundSlot: 90, FallbackStep: "begin"},
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("expected ErrPolicyDenied when AllowFallbackCrank=false, got %v", err)
 	}
@@ -766,7 +766,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpStake,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms - 1},
+		WENMining:   &WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms - 1},
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("expected <1 WENSAT stake rejection, got %v", err)
 	}
@@ -774,7 +774,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpStake,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms},
+		WENMining:   &WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms},
 	})
 	if err != nil {
 		t.Fatalf("unattended 1 WENSAT stake failed: %v", err)
@@ -790,7 +790,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpUnstake,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{SatAmountAtoms: onchain.LV1XMinStakeAtoms},
+		WENMining:   &WENMiningRequest{SatAmountAtoms: onchain.WENMiningMinStakeAtoms},
 	}); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected ErrRoleDenied for unattended unstake, got %v", err)
 	}
@@ -798,17 +798,17 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 	// ClaimBtcBatch(solEscape=true), ClaimSatBatch, CloseNonce prepare & execute cleanly.
 	for _, tc := range []struct {
 		op  string
-		req *MiningLV1XRequest
+		req *WENMiningRequest
 	}{
-		{MiningOpClaimBtcBatch, &MiningLV1XRequest{RoundSlot: 90, ShardID: 0, Page: 0, EntriesMask: 0x05, SolEscape: true}},
-		{MiningOpClaimSatBatch, &MiningLV1XRequest{RoundSlot: 90, ShardID: 0, Page: 0, EntriesMask: 0x03}},
-		{MiningOpCloseNonce, &MiningLV1XRequest{RoundSlot: 90, Nonce: 7}},
+		{MiningOpClaimBtcBatch, &WENMiningRequest{RoundSlot: 90, ShardID: 0, Page: 0, EntriesMask: 0x05, SolEscape: true}},
+		{MiningOpClaimSatBatch, &WENMiningRequest{RoundSlot: 90, ShardID: 0, Page: 0, EntriesMask: 0x03}},
+		{MiningOpCloseNonce, &WENMiningRequest{RoundSlot: 90, Nonce: 7}},
 	} {
 		rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 			WalletID:    w.ID,
 			Operation:   tc.op,
 			IsBotOrAuto: true,
-			MiningLV1X:  tc.req,
+			WENMining:   tc.req,
 		})
 		if err != nil {
 			t.Fatalf("PrepareReview(%s) failed: %v", tc.op, err)
@@ -835,7 +835,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpFallbackSettle,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{RoundSlot: 90, FallbackStep: "finish"},
+		WENMining:   &WENMiningRequest{RoundSlot: 90, FallbackStep: "finish"},
 	})
 	if err != nil {
 		t.Fatalf("PrepareReview final allowed fallback step failed: %v", err)
@@ -853,7 +853,7 @@ func TestCustodyAutoStakeWensatFallbackCrankBatchClaimsAndRPCAccounts(t *testing
 		WalletID:    w.ID,
 		Operation:   MiningOpFallbackSettle,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{RoundSlot: 91, FallbackStep: "begin"},
+		WENMining:   &WENMiningRequest{RoundSlot: 91, FallbackStep: "begin"},
 	}); !errors.Is(err, ErrPolicyDenied) {
 		t.Fatalf("expected 0.005 SOL/day fallback gas cap denial, got %v", err)
 	}
@@ -903,13 +903,13 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 		ApprovalMode:      ApprovalManualReview,
 		AutoApproveMaxUSD: 0,
 		Operations:        AllMiningOperations(),
-		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.WENMiningDevnetProgramID},
 		SOLCap:            AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 60_000_000, MaxDailyRaw: 200_000_000},
 		Mining: &MiningPolicy{
 			Cluster:               "devnet",
-			ProgramID:             onchain.LV1XDevnetProgramID,
-			LedgerID:              onchain.LV1XDevnetLedgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 50_000_000,
 			MaxDailySOLLamports:   200_000_000,
 			AllowedStrategies:     []string{"wide"},
@@ -927,11 +927,11 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 		WalletID:    w.ID,
 		Operation:   MiningOpReveal,
 		IsBotOrAuto: true,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot: 105,
 			ShardID:   0,
 			Page:      0,
-			RevealItems: []MiningLV1XRevealItem{
+			RevealItems: []WENMiningRevealItem{
 				{EntryRow: 2, Selection: 2, SaltHex: saltHex},
 				{EntryRow: 1, Selection: 1, SaltHex: saltHex},
 			},
@@ -945,11 +945,11 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 		WalletID:    w.ID,
 		Operation:   MiningOpReveal,
 		IsBotOrAuto: true,
-		MiningLV1X: &MiningLV1XRequest{
+		WENMining: &WENMiningRequest{
 			RoundSlot: 105,
 			ShardID:   0,
 			Page:      0,
-			RevealItems: []MiningLV1XRevealItem{
+			RevealItems: []WENMiningRevealItem{
 				{EntryRow: 0, Selection: 1, SaltHex: saltHex},
 				{EntryRow: 1, Selection: 2, SaltHex: saltHex},
 				{EntryRow: 2, Selection: 3, SaltHex: saltHex},
@@ -972,7 +972,7 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 		WalletID:    w.ID,
 		Operation:   MiningOpClaim,
 		IsBotOrAuto: true,
-		MiningLV1X:  &MiningLV1XRequest{RoundSlot: 105, ShardID: 0, Page: 0, EntriesMask: 0x01},
+		WENMining:   &WENMiningRequest{RoundSlot: 105, ShardID: 0, Page: 0, EntriesMask: 0x01},
 	}); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected MiningOpClaim still denied on ManualReview/AutoClaim=false, got %v", err)
 	}

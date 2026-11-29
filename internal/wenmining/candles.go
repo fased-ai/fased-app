@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -22,11 +22,11 @@ func normalizeCandleInterval(raw string) (string, int64) {
 	case "1d":
 		return "1d", 86400
 	default:
-		return "10m", onchain.LV1XRoundIntervalSec
+		return "10m", onchain.WENMiningRoundIntervalSec
 	}
 }
 
-// GetCandles returns BTC/USD candles synced to 10m LV1X round slots.
+// GetCandles returns BTC/USD candles synced to 10m WEN mining round slots.
 // In live mode, it strictly fails closed (stale=true, zero fabricated prices)
 // whenever free public USD feeds are unavailable; deterministic fixture bars
 // are emitted ONLY when e.fixture is true.
@@ -66,7 +66,7 @@ func (e *Engine) GetCandles(ctx context.Context, rawInterval string, limit int) 
 				resp.Candles = []CandleBar{}
 			}
 			for i := range resp.Candles {
-				resp.Candles[i].RoundSlot = uint64(resp.Candles[i].Time / onchain.LV1XRoundIntervalSec)
+				resp.Candles[i].RoundSlot = uint64(resp.Candles[i].Time / onchain.WENMiningRoundIntervalSec)
 			}
 			if resp.Source == "" {
 				if resp.Stale {
@@ -84,7 +84,7 @@ func (e *Engine) GetCandles(ctx context.Context, rawInterval string, limit int) 
 	if e.candleProvider != nil {
 		if live, src, err := e.candleProvider(ctx, interval, limit); err == nil && len(live) > 0 {
 			for i := range live {
-				live[i].RoundSlot = uint64(live[i].Time / onchain.LV1XRoundIntervalSec)
+				live[i].RoundSlot = uint64(live[i].Time / onchain.WENMiningRoundIntervalSec)
 			}
 			if src == "" {
 				src = "marketdata"
@@ -111,7 +111,7 @@ func (e *Engine) GetCandles(ctx context.Context, rawInterval string, limit int) 
 		cached = []CandleBar{}
 	}
 	for i := range cached {
-		cached[i].RoundSlot = uint64(cached[i].Time / onchain.LV1XRoundIntervalSec)
+		cached[i].RoundSlot = uint64(cached[i].Time / onchain.WENMiningRoundIntervalSec)
 	}
 	return CandleResponse{
 		Interval:   interval,
@@ -140,7 +140,7 @@ func (e *Engine) LoadPersistedBars(ctx context.Context, rawInterval string, limi
 	rows, err := e.db.QueryContext(
 		ctx,
 		`SELECT ts_sec, open, high, low, close, volume
-		 FROM lv1x_btc_bars
+		 FROM mining_btc_bars
 		 WHERE interval = ?
 		 ORDER BY ts_sec DESC
 		 LIMIT ?`,
@@ -174,14 +174,14 @@ func (e *Engine) UpsertPersistedBars(ctx context.Context, rawInterval string, ba
 	}
 	stmt, err := tx.PrepareContext(
 		ctx,
-		`INSERT INTO lv1x_btc_bars (interval, ts_sec, open, high, low, close, volume, source, updated_at)
+		`INSERT INTO mining_btc_bars (interval, ts_sec, open, high, low, close, volume, source, updated_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(interval, ts_sec) DO UPDATE SET
 			open = excluded.open,
-			high = CASE WHEN excluded.high > lv1x_btc_bars.high THEN excluded.high ELSE lv1x_btc_bars.high END,
-			low = CASE WHEN excluded.low > 0 AND (lv1x_btc_bars.low <= 0 OR excluded.low < lv1x_btc_bars.low) THEN excluded.low ELSE lv1x_btc_bars.low END,
+			high = CASE WHEN excluded.high > mining_btc_bars.high THEN excluded.high ELSE mining_btc_bars.high END,
+			low = CASE WHEN excluded.low > 0 AND (mining_btc_bars.low <= 0 OR excluded.low < mining_btc_bars.low) THEN excluded.low ELSE mining_btc_bars.low END,
 			close = excluded.close,
-			volume = CASE WHEN excluded.volume > lv1x_btc_bars.volume THEN excluded.volume ELSE lv1x_btc_bars.volume END,
+			volume = CASE WHEN excluded.volume > mining_btc_bars.volume THEN excluded.volume ELSE mining_btc_bars.volume END,
 			source = excluded.source,
 			updated_at = excluded.updated_at`,
 	)
@@ -208,7 +208,7 @@ func (e *Engine) PrunePersistedBars(ctx context.Context, rawInterval string, cut
 		return nil
 	}
 	iv, _ := normalizeCandleInterval(rawInterval)
-	_, err := e.db.ExecContext(ctx, `DELETE FROM lv1x_btc_bars WHERE interval = ? AND ts_sec < ?`, iv, cutoffTsSec)
+	_, err := e.db.ExecContext(ctx, `DELETE FROM mining_btc_bars WHERE interval = ? AND ts_sec < ?`, iv, cutoffTsSec)
 	return err
 }
 
@@ -225,7 +225,7 @@ func (e *Engine) deterministicCandles(ctx context.Context, stepSec int64, limit 
 	price := 94250.0
 	for i := limit - 1; i >= 0; i-- {
 		ts := alignedEnd - int64(i)*stepSec
-		slot := uint64(ts / onchain.LV1XRoundIntervalSec)
+		slot := uint64(ts / onchain.WENMiningRoundIntervalSec)
 		wave := math.Sin(float64(ts)/900.0)*42.0 + math.Cos(float64(ts)/310.0)*18.0
 		open := math.Round((price+wave)*100) / 100
 		delta := math.Sin(float64(ts+stepSec)/420.0)*36.0 + math.Cos(float64(i)*0.7)*14.0

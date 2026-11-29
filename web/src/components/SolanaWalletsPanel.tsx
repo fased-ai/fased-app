@@ -1199,20 +1199,20 @@ export function SolanaWalletsPanel() {
                 <div className="wt-preset-chips">
                   {(selected.role === "mining"
                     ? [
-                        { id: "mining.lv1x.commit", label: "Mine" },
-                        { id: "mining.lv1x.reveal", label: "Reveal" },
-                        { id: "mining.lv1x.claim", label: "Claim SOL" },
-                        { id: "mining.lv1x.claim_sat", label: "Claim SAT" },
-                        { id: "mining.lv1x.claim_btc", label: "Claim BTC" },
-                        { id: "mining.lv1x.session", label: "Auto Sessions" },
-                        { id: "mining.lv1x.stake", label: "Stake" },
+                        { id: "mining.wen.commit", label: "Mine" },
+                        { id: "mining.wen.reveal", label: "Reveal" },
+                        { id: "mining.wen.claim", label: "Claim SOL" },
+                        { id: "mining.wen.claim_sat", label: "Claim SAT" },
+                        { id: "mining.wen.claim_btc", label: "Claim BTC" },
+                        { id: "mining.wen.session", label: "Auto Sessions" },
+                        { id: "mining.wen.stake", label: "Stake" },
                         {
-                          id: "mining.lv1x.activate_stake",
+                          id: "mining.wen.activate_stake",
                           label: "Activate Stake",
                         },
-                        { id: "mining.lv1x.unstake", label: "Unstake" },
+                        { id: "mining.wen.unstake", label: "Unstake" },
                         {
-                          id: "mining.lv1x.claim_staking",
+                          id: "mining.wen.claim_staking",
                           label: "Claim Staking",
                         },
                       ]

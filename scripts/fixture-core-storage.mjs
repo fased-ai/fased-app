@@ -173,7 +173,8 @@ export async function currentStorageFixture(archivedRoot) {
         name.startsWith("wen_") &&
         name.endsWith(".go") &&
         !name.endsWith("_test.go") &&
-        name !== "wen_paper.go",
+        name !== "wen_paper.go" &&
+        name !== "wen_mining_http.go",
     ),
   ]) {
     // Exact current sources are composed without copying their routers or

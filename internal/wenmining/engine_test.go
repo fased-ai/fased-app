@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -75,7 +75,7 @@ func TestPresetsCurveReversalAndEngineLifecycle(t *testing.T) {
 		ApprovalMode:      custody.ApprovalBoundedAuto,
 		AutoApproveMaxUSD: 25.0,
 		Operations:        custody.AllMiningOperations(),
-		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.LV1XDevnetProgramID},
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
 		SOLCap: custody.AssetCap{
 			Asset:       "solana:native",
 			Symbol:      "SOL",
@@ -85,9 +85,9 @@ func TestPresetsCurveReversalAndEngineLifecycle(t *testing.T) {
 		},
 		Mining: &custody.MiningPolicy{
 			Cluster:               "devnet",
-			ProgramID:             onchain.LV1XDevnetProgramID,
-			LedgerID:              onchain.LV1XDevnetLedgerID,
-			ExpectedELFSHA256:     onchain.LV1XDevnetELFSHA256,
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
 			MaxSOLPerRoundLamport: 50_000_000,
 			MaxDailySOLLamports:   200_000_000,
 			AllowedStrategies:     []string{"wide", "center", "trend-up"},
@@ -169,7 +169,7 @@ func TestPresetsCurveReversalAndEngineLifecycle(t *testing.T) {
 		t.Fatalf("GetCandles failed: len=%d err=%v", len(candles.Candles), err)
 	}
 	pStats, err := eng.ProtocolStats(ctx, "devnet")
-	if err != nil || pStats.ProgramID != onchain.LV1XDevnetProgramID {
+	if err != nil || pStats.ProgramID != onchain.WENMiningDevnetProgramID {
 		t.Fatalf("ProtocolStats failed: %+v err=%v", pStats, err)
 	}
 	lb, err := eng.Leaderboard(ctx, "devnet", "24h")
@@ -237,12 +237,12 @@ func TestRuntimeEpochSlotAndLiveCandleSync(t *testing.T) {
 
 	epoch := int64(1795794600)
 	nowSec := epoch + 21*600 + 123
-	slot, endsAt := deriveLV1XSlot(nowSec, &onchain.LV1XRuntimeAccount{Epoch: epoch})
+	slot, endsAt := deriveWENMiningSlot(nowSec, &onchain.WENMiningRuntimeAccount{Epoch: epoch})
 	if slot != 22 || endsAt != epoch+22*600 {
-		t.Fatalf("deriveLV1XSlot got (%d,%d), want (22,%d)", slot, endsAt, epoch+22*600)
+		t.Fatalf("deriveWENMiningSlot got (%d,%d), want (22,%d)", slot, endsAt, epoch+22*600)
 	}
-	if nowSec < endsAt-onchain.LV1XRoundIntervalSec || nowSec >= endsAt-60 {
-		t.Fatalf("nowSec=%d outside on-chain commit window [%d, %d)", nowSec, endsAt-onchain.LV1XRoundIntervalSec, endsAt-60)
+	if nowSec < endsAt-onchain.WENMiningRoundIntervalSec || nowSec >= endsAt-60 {
+		t.Fatalf("nowSec=%d outside on-chain commit window [%d, %d)", nowSec, endsAt-onchain.WENMiningRoundIntervalSec, endsAt-60)
 	}
 
 	curUnix := nowSec
@@ -264,7 +264,7 @@ func TestRuntimeEpochSlotAndLiveCandleSync(t *testing.T) {
 		t.Fatalf("expected live BTC candle sync in CurrentRound, got open=%.2f mark=%.2f bps=%d", rt.OpenPriceUSD, rt.MarkPriceUSD, rt.MoveBps)
 	}
 	// Derive fallback slot endsAt and verify phase transitions at rem=120, rem=45, rem=15.
-	_, baseEnd := deriveLV1XSlot(epoch, nil)
+	_, baseEnd := deriveWENMiningSlot(epoch, nil)
 	curUnix = baseEnd - 120
 	if got := eng.CurrentRound(ctx, "devnet").Phase; got != "commit" {
 		t.Fatalf("at rem=120 phase=%q want commit", got)
@@ -293,13 +293,13 @@ func TestPortfolioSettledAndClaimableHistory(t *testing.T) {
 
 	// Insert one fully claimed+closed round (#102) and one unclaimed round (#103).
 	_, err = eng.db.ExecContext(ctx, `
-		INSERT INTO lv1x_entries (id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, shard_id, page, entry_row, nonce, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed, status, created_at)
+		INSERT INTO mining_entries (id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, shard_id, page, entry_row, nonce, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed, status, created_at)
 		VALUES
 			('e-claimed', 'w-1', 'devnet', 102, 'commit', 2, 'wide', 0.25, 0, 0, 255, 0, 0, 11, 1, 1, 1, 1, 1, 'confirmed', 1700000100),
 			('e-open',    'w-1', 'devnet', 103, 'commit', 3, 'wide', 0.50, 0, 0, 255, 0, 1, 12, 1, 0, 0, 0, 0, 'confirmed', 1700000700)
 	`)
 	if err != nil {
-		t.Fatalf("seed lv1x_entries failed: %v", err)
+		t.Fatalf("seed mining_entries failed: %v", err)
 	}
 
 	pf, err := eng.Portfolio(ctx, "devnet", "w-1")

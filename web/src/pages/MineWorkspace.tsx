@@ -69,7 +69,7 @@ import {
   type SelfKeeperStatus,
   type StakingOverviewResponse,
   type StrategyPreset,
-} from "../mining-lv1x";
+} from "../wen-mining";
 import { useUI } from "../ui-preferences";
 import type { WalletV2 } from "../wallets-v2";
 import { useWorkspace } from "../workspace";
@@ -1547,7 +1547,7 @@ export function MineWorkspace() {
           executionBinding: {
             walletHandle:
               currentWallet?.handle || currentWallet?.id || selectedWalletId,
-            venue: "wen_lv1x",
+            venue: "wen_mining",
             cluster,
           },
           attachments: {

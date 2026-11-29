@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"bytes"
@@ -35,7 +35,7 @@ type clusterBinding struct {
 	Mint      string
 	BTCMint   string
 	Enabled   bool
-	Manifest  *onchain.LV1XVerifiedManifest
+	Manifest  *onchain.WENMiningVerifiedManifest
 }
 
 type rpcSnapshot struct {
@@ -47,13 +47,13 @@ type rpcSnapshot struct {
 	MainnetActive         bool
 	RoundSlot             uint64
 	EndsAt                int64
-	Runtime               *onchain.LV1XRuntimeAccount
-	Round                 *onchain.LV1XRoundAccount
-	Shard                 *onchain.LV1XRoundShardAccount
-	Shards                map[uint8]*onchain.LV1XRoundShardAccount
-	Staking               *onchain.LV1XStakingStateAccount
-	Treasury              *onchain.LV1XTreasuryStateAccount
-	StakePos              *onchain.LV1XStakePositionAccount
+	Runtime               *onchain.WENMiningRuntimeAccount
+	Round                 *onchain.WENMiningRoundAccount
+	Shard                 *onchain.WENMiningRoundShardAccount
+	Shards                map[uint8]*onchain.WENMiningRoundShardAccount
+	Staking               *onchain.WENMiningStakingStateAccount
+	Treasury              *onchain.WENMiningTreasuryStateAccount
+	StakePos              *onchain.WENMiningStakePositionAccount
 	WalletSol             float64
 	WalletSat             float64
 	WalletBtc             float64
@@ -76,13 +76,13 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 	c := normalizeCluster(cluster)
 	devProg := custody.EffectiveDevnetProgramID()
 	devLedger := custody.EffectiveDevnetLedgerID()
-	devMint, _ := onchain.LV1XMintPDA(devProg, devLedger)
+	devMint, _ := onchain.WENMiningMintPDA(devProg, devLedger)
 	out := clusterBinding{
 		Cluster:   c,
 		ProgramID: devProg,
 		LedgerID:  devLedger,
 		Mint:      devMint,
-		BTCMint:   onchain.LV1XDevnetBTCMint,
+		BTCMint:   onchain.WENMiningDevnetBTCMint,
 		Enabled:   c == "devnet",
 	}
 	if e.custody == nil {
@@ -102,9 +102,9 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 				if strings.TrimSpace(cl.Mint) != "" {
 					out.Mint = strings.TrimSpace(cl.Mint)
 				} else {
-					out.Mint, _ = onchain.LV1XMintPDA(out.ProgramID, out.LedgerID)
+					out.Mint, _ = onchain.WENMiningMintPDA(out.ProgramID, out.LedgerID)
 				}
-				out.BTCMint = nonEmptyStr(cl.BTCMint, onchain.LV1XMainnetBTCMint)
+				out.BTCMint = nonEmptyStr(cl.BTCMint, onchain.WENMiningMainnetBTCMint)
 				out.Enabled = true
 			}
 		}
@@ -112,11 +112,11 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 	}
 	if cl, ok := vm.Payload.Clusters["devnet"]; ok && cl.Status == "active" && strings.TrimSpace(cl.ProgramID) != "" && strings.TrimSpace(cl.LedgerID) != "" {
 		// Honor explicit env override when set; otherwise prefer active verified manifest.
-		if strings.TrimSpace(custody.EffectiveDevnetProgramID()) == onchain.LV1XDevnetProgramID {
+		if strings.TrimSpace(custody.EffectiveDevnetProgramID()) == onchain.WENMiningDevnetProgramID {
 			out.ProgramID = strings.TrimSpace(cl.ProgramID)
 			out.LedgerID = strings.TrimSpace(cl.LedgerID)
 			out.Mint = nonEmptyStr(cl.Mint, devMint)
-			out.BTCMint = nonEmptyStr(cl.BTCMint, onchain.LV1XDevnetBTCMint)
+			out.BTCMint = nonEmptyStr(cl.BTCMint, onchain.WENMiningDevnetBTCMint)
 		}
 	}
 	return out
@@ -287,13 +287,13 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 	addrs := []string{owner}
 	satIdx, btcIdx := -1, -1
 	if satMint != "" {
-		if ata, err := onchain.LV1XAssociatedTokenAddress(owner, satMint); err == nil {
+		if ata, err := onchain.WENMiningAssociatedTokenAddress(owner, satMint); err == nil {
 			satIdx = len(addrs)
 			addrs = append(addrs, ata)
 		}
 	}
 	if btcMint != "" {
-		if ata, err := onchain.LV1XAssociatedTokenAddress(owner, btcMint); err == nil {
+		if ata, err := onchain.WENMiningAssociatedTokenAddress(owner, btcMint); err == nil {
 			btcIdx = len(addrs)
 			addrs = append(addrs, ata)
 		}
@@ -325,7 +325,7 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 		if mint == "" {
 			return 0
 		}
-		ata, aErr := onchain.LV1XAssociatedTokenAddress(owner, mint)
+		ata, aErr := onchain.WENMiningAssociatedTokenAddress(owner, mint)
 		if aErr != nil {
 			return 0
 		}
@@ -350,14 +350,14 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 	return sol, sat, btc
 }
 
-func deriveLV1XSlot(nowSec int64, rt *onchain.LV1XRuntimeAccount) (uint64, int64) {
-	if rt != nil && rt.Epoch > 0 && nowSec+onchain.LV1XRoundIntervalSec >= rt.Epoch {
-		slot := uint64((nowSec - rt.Epoch + onchain.LV1XRoundIntervalSec) / onchain.LV1XRoundIntervalSec)
-		endsAt := rt.Epoch + int64(slot)*onchain.LV1XRoundIntervalSec
+func deriveWENMiningSlot(nowSec int64, rt *onchain.WENMiningRuntimeAccount) (uint64, int64) {
+	if rt != nil && rt.Epoch > 0 && nowSec+onchain.WENMiningRoundIntervalSec >= rt.Epoch {
+		slot := uint64((nowSec - rt.Epoch + onchain.WENMiningRoundIntervalSec) / onchain.WENMiningRoundIntervalSec)
+		endsAt := rt.Epoch + int64(slot)*onchain.WENMiningRoundIntervalSec
 		return slot, endsAt
 	}
-	slot := uint64((nowSec + onchain.LV1XRoundIntervalSec) / onchain.LV1XRoundIntervalSec)
-	endsAt := int64(slot) * onchain.LV1XRoundIntervalSec
+	slot := uint64((nowSec + onchain.WENMiningRoundIntervalSec) / onchain.WENMiningRoundIntervalSec)
+	endsAt := int64(slot) * onchain.WENMiningRoundIntervalSec
 	return slot, endsAt
 }
 
@@ -382,7 +382,7 @@ func winningBucketFromMoveBps(moveBps, innerBps, outerBps int) uint8 {
 	}
 }
 
-func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, prog, rkAddr string, rk onchain.LV1XRoundAccount) ([5]float64, [5]float64, []RoundMinerEntry, uint32) {
+func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, prog, rkAddr string, rk onchain.WENMiningRoundAccount) ([5]float64, [5]float64, []RoundMinerEntry, uint32) {
 	var rangeStake [5]float64
 	var shares [5]float64
 	if rk.Count == 0 && rk.TotalStake == 0 {
@@ -396,7 +396,7 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 			if rk.ActiveShardsMask != 0 && (rk.ActiveShardsMask&(1<<sh)) == 0 {
 				continue
 			}
-			if shAddr, sErr := onchain.LV1XShardPDA(prog, rkAddr, sh); sErr == nil {
+			if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sh); sErr == nil {
 				activeShards = append(activeShards, sh)
 				shardAddrs = append(shardAddrs, shAddr)
 			}
@@ -405,8 +405,8 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 		if len(shardAddrs) > 0 {
 			if shRaws, _, _, shErr := e.fetchAccounts(ctx, cluster, walletID, shardAddrs); shErr == nil {
 				for idx, raw := range shRaws {
-					if idx < len(activeShards) && len(raw) == onchain.LV1XSpaceRoundShard {
-						if sh, dErr := onchain.DecodeLV1XRoundShard(raw); dErr == nil {
+					if idx < len(activeShards) && len(raw) == onchain.WENMiningSpaceRoundShard {
+						if sh, dErr := onchain.DecodeWENMiningRoundShard(raw); dErr == nil {
 							shardCounts[sh.ShardID] = sh.Count
 						}
 					}
@@ -422,13 +422,13 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 				if cnt == 0 {
 					continue
 				}
-				pages = (cnt + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+				pages = (cnt + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
 			}
 			if pages > 8 {
 				pages = 8
 			}
 			for pg := uint32(0); pg < pages && len(pageAddrs) < 32; pg++ {
-				if pAddr, pErr := onchain.LV1XShardPagePDA(prog, rkAddr, sh, pg); pErr == nil {
+				if pAddr, pErr := onchain.WENMiningShardPagePDA(prog, rkAddr, sh, pg); pErr == nil {
 					pageAddrs = append(pageAddrs, pAddr)
 				}
 			}
@@ -436,7 +436,7 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 	} else {
 		estPages := rk.TotalPages
 		if estPages == 0 && rk.Count > 0 {
-			estPages = (rk.Count + uint32(onchain.LV1XPageEntries) - 1) / uint32(onchain.LV1XPageEntries)
+			estPages = (rk.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
 		}
 		if estPages == 0 {
 			estPages = 1
@@ -445,7 +445,7 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 			estPages = 16
 		}
 		for pg := uint32(0); pg < estPages; pg++ {
-			if pAddr, err := onchain.LV1XPagePDA(prog, rkAddr, pg); err == nil {
+			if pAddr, err := onchain.WENMiningPagePDA(prog, rkAddr, pg); err == nil {
 				pageAddrs = append(pageAddrs, pAddr)
 			}
 		}
@@ -474,10 +474,10 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 	totalCredit := new(big.Int)
 
 	for _, raw := range raws {
-		if len(raw) != onchain.LV1XSpacePage {
+		if len(raw) != onchain.WENMiningSpacePage {
 			continue
 		}
-		page, dErr := onchain.DecodeLV1XPage(raw)
+		page, dErr := onchain.DecodeWENMiningPage(raw)
 		if dErr != nil {
 			continue
 		}
@@ -595,7 +595,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	e.cacheMu.Unlock()
 
 	// Purge stale future/pre-redeploy streak slots >= currentSlot so live Devnet/Mainnet never mixes old fixture slots.
-	_, _ = e.db.ExecContext(ctx, `DELETE FROM lv1x_streak WHERE round_slot >= ?`, int64(currentSlot))
+	_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_streak WHERE round_slot >= ?`, int64(currentSlot))
 
 	if limit > 144 {
 		limit = 144
@@ -605,9 +605,9 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 		startSlot = currentSlot - uint64(limit)
 	}
 
-	// Skip rounds already finalized (stage >= 3) in lv1x_settled_rounds so steady-state sync is O(1) new rounds.
+	// Skip rounds already finalized (stage >= 3) in mining_settled_rounds so steady-state sync is O(1) new rounds.
 	existing := make(map[uint64]bool)
-	if rows, err := e.db.QueryContext(ctx, `SELECT round_slot FROM lv1x_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage >= 3 AND round_slot >= ? AND round_slot < ?`,
+	if rows, err := e.db.QueryContext(ctx, `SELECT round_slot FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage >= 3 AND round_slot >= ? AND round_slot < ?`,
 		c, prog, ledger, int64(startSlot), int64(currentSlot)); err == nil {
 		for rows.Next() {
 			var sl uint64
@@ -623,7 +623,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	// Scan NEWEST-FIRST so live just-settled rounds are captured immediately before keeper CloseRound reclaims them.
 	for s := currentSlot - 1; ; s-- {
 		if !existing[s] {
-			if rkAddr, err := onchain.LV1XRoundPDA(prog, ledger, s); err == nil {
+			if rkAddr, err := onchain.WENMiningRoundPDA(prog, ledger, s); err == nil {
 				missingSlots = append(missingSlots, s)
 				missingAddrs = append(missingAddrs, rkAddr)
 			}
@@ -649,10 +649,10 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			return
 		}
 		for i := range batchSlots {
-			if i >= len(raws) || len(raws[i]) != onchain.LV1XSpaceRound {
+			if i >= len(raws) || len(raws[i]) != onchain.WENMiningSpaceRound {
 				continue
 			}
-			rk, dErr := onchain.DecodeLV1XRound(raws[i])
+			rk, dErr := onchain.DecodeWENMiningRound(raws[i])
 			if dErr != nil || (rk.Stage < 3 && (rk.Open == nil || rk.Close == nil)) {
 				continue
 			}
@@ -668,7 +668,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			var moveBps int
 			var openUsd, closeUsd float64
 			if rk.Open != nil && rk.Close != nil && *rk.Open > 0 {
-				w, mv, ok := onchain.LV1XClassifyOpenClose(*rk.Open, *rk.Close, uint16(inner), uint16(outer))
+				w, mv, ok := onchain.WENMiningClassifyOpenClose(*rk.Open, *rk.Close, uint16(inner), uint16(outer))
 				if ok {
 					win = w
 					moveBps = mv
@@ -681,9 +681,9 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 				poolLamports = rk.AcceptedStake
 			}
 			pool := float64(poolLamports) / 1e9
-			settledAt := rk.Start + onchain.LV1XRoundIntervalSec
+			settledAt := rk.Start + onchain.WENMiningRoundIntervalSec
 			if rk.Start <= 0 {
-				settledAt = int64(batchSlots[i]+1) * onchain.LV1XRoundIntervalSec
+				settledAt = int64(batchSlots[i]+1) * onchain.WENMiningRoundIntervalSec
 			}
 
 			var rangeStake [5]float64
@@ -736,7 +736,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			}
 			if payloadBytes, mErr := json.Marshal(rec); mErr == nil {
 				_, _ = e.db.ExecContext(ctx, `
-INSERT INTO lv1x_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
+INSERT INTO mining_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
   stage = excluded.stage,
@@ -749,7 +749,7 @@ ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
 			}
 
 			_, _ = e.db.ExecContext(ctx, `
-INSERT INTO lv1x_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, inner_bps, outer_bps)
+INSERT INTO mining_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, inner_bps, outer_bps)
 VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
 ON CONFLICT(round_slot) DO UPDATE SET
   winning_range = excluded.winning_range,
@@ -779,7 +779,7 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		return rpcSnapshot{Source: "gated", ProgramID: prog, LedgerID: ledger, Mint: mintAddr, BTCMint: btcMint}
 	}
 	if e.fixture {
-		slot, endsAt := deriveLV1XSlot(nowSec, nil)
+		slot, endsAt := deriveWENMiningSlot(nowSec, nil)
 		return rpcSnapshot{
 			Source:        "simulation",
 			ProgramID:     prog,
@@ -809,9 +809,9 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		return cached.data
 	}
 
-	rtAddr, _ := onchain.LV1XRuntimePDA(prog, ledger)
-	stAddr, _ := onchain.LV1XStakingStatePDA(prog, ledger)
-	trAddr, _ := onchain.LV1XTreasuryStatePDA(prog, ledger)
+	rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
+	stAddr, _ := onchain.WENMiningStakingStatePDA(prog, ledger)
+	trAddr, _ := onchain.WENMiningTreasuryStatePDA(prog, ledger)
 
 	addrs := []string{prog, rtAddr, stAddr, trAddr}
 	mintIdx := -1
@@ -821,7 +821,7 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 	}
 	posIdx := -1
 	if walletPub != "" {
-		if posAddr, err := onchain.LV1XStakePositionPDA(prog, ledger, walletPub); err == nil {
+		if posAddr, err := onchain.WENMiningStakePositionPDA(prog, ledger, walletPub); err == nil {
 			posIdx = len(addrs)
 			addrs = append(addrs, posAddr)
 		}
@@ -836,7 +836,7 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			out.Source = "cached"
 			return out
 		}
-		slot, endsAt := deriveLV1XSlot(nowSec, nil)
+		slot, endsAt := deriveWENMiningSlot(nowSec, nil)
 		return rpcSnapshot{
 			Source:        "cached",
 			ProgramID:     prog,
@@ -858,8 +858,8 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		MainnetActive: bind.Enabled && c == "mainnet-beta",
 		ProgramLive:   len(raws) > 0 && len(raws[0]) > 0,
 	}
-	if len(raws) > 1 && len(raws[1]) == onchain.LV1XSpaceRuntime {
-		if rt, dErr := onchain.DecodeLV1XRuntime(raws[1]); dErr == nil {
+	if len(raws) > 1 && len(raws[1]) == onchain.WENMiningSpaceRuntime {
+		if rt, dErr := onchain.DecodeWENMiningRuntime(raws[1]); dErr == nil {
 			snap.Runtime = &rt
 			if strings.TrimSpace(rt.BTCMint) != "" {
 				snap.BTCMint = rt.BTCMint
@@ -869,13 +869,13 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			}
 		}
 	}
-	if len(raws) > 2 && len(raws[2]) == onchain.LV1XSpaceStakingState {
-		if st, dErr := onchain.DecodeLV1XStakingState(raws[2]); dErr == nil {
+	if len(raws) > 2 && len(raws[2]) == onchain.WENMiningSpaceStakingState {
+		if st, dErr := onchain.DecodeWENMiningStakingState(raws[2]); dErr == nil {
 			snap.Staking = &st
 		}
 	}
-	if len(raws) > 3 && len(raws[3]) == onchain.LV1XSpaceTreasuryState {
-		if tr, dErr := onchain.DecodeLV1XTreasuryState(raws[3]); dErr == nil {
+	if len(raws) > 3 && len(raws[3]) == onchain.WENMiningSpaceTreasuryState {
+		if tr, dErr := onchain.DecodeWENMiningTreasuryState(raws[3]); dErr == nil {
 			snap.Treasury = &tr
 		}
 	}
@@ -884,13 +884,13 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			snap.SupplyAtoms = sup
 		}
 	}
-	if posIdx >= 0 && posIdx < len(raws) && len(raws[posIdx]) == onchain.LV1XSpaceStakePosition {
-		if pos, dErr := onchain.DecodeLV1XStakePosition(raws[posIdx]); dErr == nil {
+	if posIdx >= 0 && posIdx < len(raws) && len(raws[posIdx]) == onchain.WENMiningSpaceStakePosition {
+		if pos, dErr := onchain.DecodeWENMiningStakePosition(raws[posIdx]); dErr == nil {
 			snap.StakePos = &pos
 		}
 	}
 
-	slot, endsAt := deriveLV1XSlot(nowSec, snap.Runtime)
+	slot, endsAt := deriveWENMiningSlot(nowSec, snap.Runtime)
 	snap.RoundSlot = slot
 	snap.EndsAt = endsAt
 
@@ -901,8 +901,8 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		}
 	}
 
-	if rkAddr, rkErr := onchain.LV1XRoundPDA(prog, ledger, slot); rkErr == nil {
-		sh0Addr, _ := onchain.LV1XShardPDA(prog, rkAddr, 0)
+	if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, slot); rkErr == nil {
+		sh0Addr, _ := onchain.WENMiningShardPDA(prog, rkAddr, 0)
 		roundAddrs := []string{rkAddr}
 		shIdx := -1
 		if sh0Addr != "" {
@@ -915,16 +915,16 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			roundAddrs = append(roundAddrs, progDataAddr)
 		}
 		if r2, _, _, r2Err := e.fetchAccounts(rCtx, c, walletID, roundAddrs); r2Err == nil && len(r2) > 0 {
-			if len(r2[0]) == onchain.LV1XSpaceRound {
-				if rk, dErr := onchain.DecodeLV1XRound(r2[0]); dErr == nil {
+			if len(r2[0]) == onchain.WENMiningSpaceRound {
+				if rk, dErr := onchain.DecodeWENMiningRound(r2[0]); dErr == nil {
 					snap.Round = &rk
 				}
 			}
-			if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.LV1XSpaceRoundShard {
-				if sh, dErr := onchain.DecodeLV1XRoundShard(r2[shIdx]); dErr == nil {
+			if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.WENMiningSpaceRoundShard {
+				if sh, dErr := onchain.DecodeWENMiningRoundShard(r2[shIdx]); dErr == nil {
 					snap.Shard = &sh
 					if snap.Shards == nil {
-						snap.Shards = make(map[uint8]*onchain.LV1XRoundShardAccount)
+						snap.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount)
 					}
 					shCopy := sh
 					snap.Shards[sh.ShardID] = &shCopy
@@ -940,7 +940,7 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			// so active pool SOL (AcceptedStake), entry count, and commit shard selection reflect all shards.
 			if snap.Round != nil && snap.Round.ShardCount > 1 {
 				if snap.Shards == nil {
-					snap.Shards = make(map[uint8]*onchain.LV1XRoundShardAccount, int(snap.Round.ShardCount))
+					snap.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount, int(snap.Round.ShardCount))
 				}
 				remIDs := make([]uint8, 0, int(snap.Round.ShardCount)-1)
 				remAddrs := make([]string, 0, int(snap.Round.ShardCount)-1)
@@ -948,7 +948,7 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 					if snap.Round.Stage > 0 && snap.Round.ActiveShardsMask != 0 && (snap.Round.ActiveShardsMask&(1<<sid)) == 0 {
 						continue
 					}
-					if shAddr, sErr := onchain.LV1XShardPDA(prog, rkAddr, sid); sErr == nil {
+					if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil {
 						remIDs = append(remIDs, sid)
 						remAddrs = append(remAddrs, shAddr)
 					}
@@ -956,8 +956,8 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 				if len(remAddrs) > 0 {
 					if shRaws, _, _, shErr := e.fetchAccounts(rCtx, c, walletID, remAddrs); shErr == nil {
 						for idx, raw := range shRaws {
-							if idx < len(remIDs) && len(raw) == onchain.LV1XSpaceRoundShard {
-								if sh, dErr := onchain.DecodeLV1XRoundShard(raw); dErr == nil {
+							if idx < len(remIDs) && len(raw) == onchain.WENMiningSpaceRoundShard {
+								if sh, dErr := onchain.DecodeWENMiningRoundShard(raw); dErr == nil {
 									shCopy := sh
 									snap.Shards[sh.ShardID] = &shCopy
 								}
@@ -994,39 +994,39 @@ func (e *Engine) invalidateRPCCache(cluster string) {
 }
 
 // readFreshRoundAndShards bypasses rpcCache and reads the latest Round + all RoundShard[0..ShardCount-1] accounts.
-func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID, prog, ledger string, slot uint64) (*onchain.LV1XRoundAccount, map[uint8]*onchain.LV1XRoundShardAccount) {
+func (e *Engine) readFreshRoundAndShards(ctx context.Context, cluster, walletID, prog, ledger string, slot uint64) (*onchain.WENMiningRoundAccount, map[uint8]*onchain.WENMiningRoundShardAccount) {
 	if e.fixture {
 		return nil, nil
 	}
-	rkAddr, err := onchain.LV1XRoundPDA(prog, ledger, slot)
+	rkAddr, err := onchain.WENMiningRoundPDA(prog, ledger, slot)
 	if err != nil {
 		return nil, nil
 	}
 	rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	raws, _, _, fErr := e.fetchAccounts(rCtx, cluster, walletID, []string{rkAddr})
-	if fErr != nil || len(raws) == 0 || len(raws[0]) != onchain.LV1XSpaceRound {
+	if fErr != nil || len(raws) == 0 || len(raws[0]) != onchain.WENMiningSpaceRound {
 		return nil, nil
 	}
-	rk, dErr := onchain.DecodeLV1XRound(raws[0])
+	rk, dErr := onchain.DecodeWENMiningRound(raws[0])
 	if dErr != nil {
 		return nil, nil
 	}
 	if rk.ShardCount == 0 {
 		return &rk, nil
 	}
-	shards := make(map[uint8]*onchain.LV1XRoundShardAccount, int(rk.ShardCount))
+	shards := make(map[uint8]*onchain.WENMiningRoundShardAccount, int(rk.ShardCount))
 	addrs := make([]string, 0, int(rk.ShardCount))
 	for sid := uint8(0); sid < rk.ShardCount; sid++ {
-		if shAddr, sErr := onchain.LV1XShardPDA(prog, rkAddr, sid); sErr == nil {
+		if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil {
 			addrs = append(addrs, shAddr)
 		}
 	}
 	if len(addrs) > 0 {
 		if shRaws, _, _, shErr := e.fetchAccounts(rCtx, cluster, walletID, addrs); shErr == nil {
 			for _, raw := range shRaws {
-				if len(raw) == onchain.LV1XSpaceRoundShard {
-					if sh, decErr := onchain.DecodeLV1XRoundShard(raw); decErr == nil {
+				if len(raw) == onchain.WENMiningSpaceRoundShard {
+					if sh, decErr := onchain.DecodeWENMiningRoundShard(raw); decErr == nil {
 						cp := sh
 						shards[sh.ShardID] = &cp
 					}

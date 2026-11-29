@@ -191,7 +191,7 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 	server.startAgentTasks()
 	server.Store.startTasksEngine(serverCtx)
 	if !fixture {
-		server.Store.startWENLV1XSelfKeeper(serverCtx)
+		server.Store.startWENMiningSelfKeeper(serverCtx)
 	}
 	failed = false
 	return server, nil

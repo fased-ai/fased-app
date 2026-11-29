@@ -870,7 +870,7 @@ func TestNativeUniversalTaskRoutes(t *testing.T) {
 	}
 }
 
-func TestNativeLV1XMiningRoutes(t *testing.T) {
+func TestNativeWENMiningMiningRoutes(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		method string

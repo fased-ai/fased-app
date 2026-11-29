@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
-func TestLV1XClassifyOpenCloseExactBoundaries(t *testing.T) {
+func TestWENMiningClassifyOpenCloseExactBoundaries(t *testing.T) {
 	open := uint64(10_000_000) // $100,000.00
 	cases := []struct {
 		name      string
@@ -32,7 +32,7 @@ func TestLV1XClassifyOpenCloseExactBoundaries(t *testing.T) {
 		{"exact +20bps -> E (strict <)", open + 20_000, 4, 20},
 	}
 	for _, tc := range cases {
-		gotRange, gotBps, ok := onchain.LV1XClassifyOpenClose(open, tc.closeP2, 5, 20)
+		gotRange, gotBps, ok := onchain.WENMiningClassifyOpenClose(open, tc.closeP2, 5, 20)
 		if !ok {
 			t.Fatalf("%s: expected ok=true", tc.name)
 		}
@@ -84,11 +84,11 @@ func TestProjectStakingStream(t *testing.T) {
 }
 
 func TestPinnedProtocolStatsBindingAndFallback(t *testing.T) {
-	progKey, err := onchain.Key(onchain.LV1XDevnetProgramID)
+	progKey, err := onchain.Key(onchain.WENMiningDevnetProgramID)
 	if err != nil {
 		t.Fatalf("program key: %v", err)
 	}
-	ledgerKey, err := onchain.Key(onchain.LV1XDevnetLedgerID)
+	ledgerKey, err := onchain.Key(onchain.WENMiningDevnetLedgerID)
 	if err != nil {
 		t.Fatalf("ledger key: %v", err)
 	}
@@ -111,8 +111,8 @@ func TestPinnedProtocolStatsBindingAndFallback(t *testing.T) {
 			},
 		},
 		"addresses": map[string]any{
-			"program":          onchain.LV1XDevnetProgramID,
-			"ledger":           onchain.LV1XDevnetLedgerID,
+			"program":          onchain.WENMiningDevnetProgramID,
+			"ledger":           onchain.WENMiningDevnetLedgerID,
 			"upgradeAuthority": nil,
 		},
 		"totals24h": map[string]any{

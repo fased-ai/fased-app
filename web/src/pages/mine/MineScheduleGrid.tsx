@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
-import type { ScheduleMode } from "../../mining-lv1x";
+import type { ScheduleMode } from "../../wen-mining";
 import { computeMiningBudget, hasConsecutiveSlots } from "./mine-budget";
 import { formatSolHuman } from "./mine-format";
 

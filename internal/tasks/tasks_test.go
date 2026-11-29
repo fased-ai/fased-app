@@ -232,7 +232,7 @@ func TestEmitEventSubSecondPushCooldownAndKillSwitch(t *testing.T) {
 	eventTask, err := eng.CreateTask(ctx, Task{
 		Name:           "Round Opened Listener",
 		GoalDomain:     GoalMining,
-		GoalObjective:  "React immediately to LV1X round transitions",
+		GoalObjective:  "React immediately to WEN mining round transitions",
 		ScheduleKind:   ScheduleEvent,
 		ScheduleSpec:   ScheduleSpec{EventFilter: "mining.round.opened"},
 		ExecMode:       ExecStandalone,

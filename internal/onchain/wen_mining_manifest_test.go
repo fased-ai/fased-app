@@ -19,9 +19,9 @@ const realPhase1ManifestJSON = `{
 
 func signTestManifest(t *testing.T, priv ed25519.PrivateKey, keyID string, payload []byte) []byte {
 	t.Helper()
-	msg := append([]byte(LV1XManifestDomain), payload...)
+	msg := append([]byte(WENMiningManifestDomain), payload...)
 	sig := ed25519.Sign(priv, msg)
-	raw, err := json.Marshal(LV1XManifestEnvelope{
+	raw, err := json.Marshal(WENMiningManifestEnvelope{
 		Version:   1,
 		KeyID:     keyID,
 		Payload:   payload,
@@ -33,17 +33,17 @@ func signTestManifest(t *testing.T, priv ed25519.PrivateKey, keyID string, paylo
 	return raw
 }
 
-func TestLV1XManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
+func TestWENMiningManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 	t.Parallel()
 
 	now := int64(1795915000)
-	vm, err := VerifyLV1XManifest([]byte(realPhase1ManifestJSON), LV1XManifestVerifyOptions{
+	vm, err := VerifyWENMiningManifest([]byte(realPhase1ManifestJSON), WENMiningManifestVerifyOptions{
 		NowUnix:       now,
 		MinSequence:   2,
 		ClientVersion: "0.0.0-core.1",
 	})
 	if err != nil {
-		t.Fatalf("VerifyLV1XManifest(real manifest) failed: %v", err)
+		t.Fatalf("VerifyWENMiningManifest(real manifest) failed: %v", err)
 	}
 	if !vm.Compatible || vm.SequenceNum != 2 {
 		t.Fatalf("expected compatible seq=2, got %+v", vm)
@@ -57,22 +57,22 @@ func TestLV1XManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 
 	// Tampered payload rejected.
 	tampered := strings.Replace(realPhase1ManifestJSON, `"sequence":"2"`, `"sequence":"3"`, 1)
-	if _, err := VerifyLV1XManifest([]byte(tampered), LV1XManifestVerifyOptions{NowUnix: now}); err == nil {
+	if _, err := VerifyWENMiningManifest([]byte(tampered), WENMiningManifestVerifyOptions{NowUnix: now}); err == nil {
 		t.Fatal("expected tampered manifest failure")
 	}
 
 	// Sequence rollback rejected.
-	if _, err := VerifyLV1XManifest([]byte(realPhase1ManifestJSON), LV1XManifestVerifyOptions{NowUnix: now, MinSequence: 3}); err == nil {
+	if _, err := VerifyWENMiningManifest([]byte(realPhase1ManifestJSON), WENMiningManifestVerifyOptions{NowUnix: now, MinSequence: 3}); err == nil {
 		t.Fatal("expected rollback rejection")
 	}
 
 	// Expired manifest rejected.
-	if _, err := VerifyLV1XManifest([]byte(realPhase1ManifestJSON), LV1XManifestVerifyOptions{NowUnix: 1827450418}); err == nil {
+	if _, err := VerifyWENMiningManifest([]byte(realPhase1ManifestJSON), WENMiningManifestVerifyOptions{NowUnix: 1827450418}); err == nil {
 		t.Fatal("expected expiration rejection")
 	}
 
 	// Old binary (< 0.5.0) triggers fail-closed Compatible=false gate without signature error.
-	vmOld, err := VerifyLV1XManifest([]byte(realPhase1ManifestJSON), LV1XManifestVerifyOptions{NowUnix: now, ClientVersion: "0.4.9"})
+	vmOld, err := VerifyWENMiningManifest([]byte(realPhase1ManifestJSON), WENMiningManifestVerifyOptions{NowUnix: now, ClientVersion: "0.4.9"})
 	if err != nil || vmOld.Compatible || !strings.Contains(vmOld.CompatibilityError, "Update Required") {
 		t.Fatalf("expected Update Required for v0.4.9, got compat=%v err=%q %v", vmOld.Compatible, vmOld.CompatibilityError, err)
 	}
@@ -82,8 +82,8 @@ func TestLV1XManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 	sum := sha256.Sum256(pub)
 	keyID := hex.EncodeToString(sum[:])
 	extra := map[string]string{keyID: hex.EncodeToString(pub)}
-	changedSchema := LV1XManifestPayload{
-		Schema:             LV1XManifestSchema,
+	changedSchema := WENMiningManifestPayload{
+		Schema:             WENMiningManifestSchema,
 		Sequence:           "3",
 		IssuedAt:           now - 10,
 		ExpiresAt:          now + 3600,
@@ -93,7 +93,7 @@ func TestLV1XManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 	}
 	pBytes, _ := json.Marshal(changedSchema)
 	signedBadSchema := signTestManifest(t, priv, keyID, pBytes)
-	vmSchema, err := VerifyLV1XManifest(signedBadSchema, LV1XManifestVerifyOptions{
+	vmSchema, err := VerifyWENMiningManifest(signedBadSchema, WENMiningManifestVerifyOptions{
 		NowUnix:      now,
 		ExtraKeysHex: extra,
 	})
@@ -102,10 +102,10 @@ func TestLV1XManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 	}
 }
 
-func FuzzVerifyLV1XManifest(f *testing.F) {
+func FuzzVerifyWENMiningManifest(f *testing.F) {
 	f.Add([]byte(realPhase1ManifestJSON))
 	f.Add([]byte(`{"version":1,"keyId":"bad"}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_, _ = VerifyLV1XManifest(data, LV1XManifestVerifyOptions{NowUnix: 1795836000})
+		_, _ = VerifyWENMiningManifest(data, WENMiningManifestVerifyOptions{NowUnix: 1795836000})
 	})
 }

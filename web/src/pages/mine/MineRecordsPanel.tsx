@@ -10,7 +10,7 @@ import type {
   SessionRecord,
   StakingOverviewResponse,
   StreakEntry,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import { RANGE_LABELS, RANGE_NAMES } from "../MineAllocationCurve";
 import {
   exactFloatTip,

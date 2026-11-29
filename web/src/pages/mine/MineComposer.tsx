@@ -7,7 +7,7 @@ import type {
   RoundTelemetry,
   StakingOverviewResponse,
   StrategyPreset,
-} from "../../mining-lv1x";
+} from "../../wen-mining";
 import {
   MineAllocationCurve,
   MinePresetIcon,

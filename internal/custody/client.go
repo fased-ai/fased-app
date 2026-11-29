@@ -360,17 +360,17 @@ func (c *SocketClient) ReadWalletAccountsRPC(ctx context.Context, walletID strin
 	return out, err
 }
 
-func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.LV1XVerifiedManifest, error) {
-	var out onchain.LV1XVerifiedManifest
+func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error) {
+	var out onchain.WENMiningVerifiedManifest
 	err := c.do(ctx, http.MethodPost, "/v1/mining/manifest", map[string]any{
 		"rawEnvelope": json.RawMessage(rawEnvelope),
 	}, &out)
 	return out, err
 }
 
-func (c *SocketClient) GetVerifiedMiningManifest(ctx context.Context) (*onchain.LV1XVerifiedManifest, error) {
+func (c *SocketClient) GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error) {
 	var resp struct {
-		Manifest *onchain.LV1XVerifiedManifest `json:"manifest"`
+		Manifest *onchain.WENMiningVerifiedManifest `json:"manifest"`
 	}
 	err := c.do(ctx, http.MethodGet, "/v1/mining/manifest", nil, &resp)
 	return resp.Manifest, err

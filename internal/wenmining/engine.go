@@ -1,4 +1,4 @@
-package wenlv1x
+package wenmining
 
 import (
 	"context"
@@ -22,9 +22,9 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const MainnetGateMessage = "Mainnet LV1X mining is strictly gated off until official Mainnet LV1X program/mint IDs are published, signed manifest is verified active, BPF Loader ELF SHA-256 verified, and explicitly enabled by owner policy."
+const MainnetGateMessage = "Mainnet WEN mining is strictly gated off until official Mainnet WEN mining program/mint IDs are published, signed manifest is verified active, BPF Loader ELF SHA-256 verified, and explicitly enabled by owner policy."
 
-// Engine manages LV1X round telemetry, streak history, local/managed sessions,
+// Engine manages WEN mining round telemetry, streak history, local/managed sessions,
 // staking, saved strategies, candles, autonomous Self-Keeper, and Custody RoleMining execution.
 type Engine struct {
 	dir                  string
@@ -73,7 +73,7 @@ type MiningEvent struct {
 
 func NewEngine(cfg Config) (*Engine, error) {
 	if strings.TrimSpace(cfg.DataDir) == "" {
-		return nil, errors.New("wenlv1x DataDir required")
+		return nil, errors.New("wenmining DataDir required")
 	}
 	dir := filepath.Join(cfg.DataDir, "mining")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -84,8 +84,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := migrateLegacyMiningTables(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	schema := `
-CREATE TABLE IF NOT EXISTS lv1x_sessions (
+CREATE TABLE IF NOT EXISTS mining_sessions (
 	id TEXT PRIMARY KEY,
 	wallet_id TEXT NOT NULL,
 	wallet_handle TEXT NOT NULL,
@@ -97,7 +101,7 @@ CREATE TABLE IF NOT EXISTS lv1x_sessions (
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS lv1x_streak (
+CREATE TABLE IF NOT EXISTS mining_streak (
 	round_slot INTEGER PRIMARY KEY,
 	winning_range INTEGER NOT NULL,
 	code TEXT NOT NULL,
@@ -108,7 +112,7 @@ CREATE TABLE IF NOT EXISTS lv1x_streak (
 	sat_reward REAL NOT NULL DEFAULT 0,
 	settled_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS lv1x_settled_rounds (
+CREATE TABLE IF NOT EXISTS mining_settled_rounds (
 	cluster TEXT NOT NULL,
 	program_id TEXT NOT NULL,
 	ledger_id TEXT NOT NULL,
@@ -120,9 +124,9 @@ CREATE TABLE IF NOT EXISTS lv1x_settled_rounds (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (cluster, program_id, ledger_id, round_slot)
 );
-CREATE INDEX IF NOT EXISTS idx_lv1x_settled_rounds_lookup
-	ON lv1x_settled_rounds (cluster, program_id, ledger_id, round_slot DESC);
-CREATE TABLE IF NOT EXISTS lv1x_saved_strategies (
+CREATE INDEX IF NOT EXISTS idx_mining_settled_rounds_lookup
+	ON mining_settled_rounds (cluster, program_id, ledger_id, round_slot DESC);
+CREATE TABLE IF NOT EXISTS mining_saved_strategies (
 	id TEXT PRIMARY KEY,
 	name TEXT NOT NULL,
 	description TEXT NOT NULL,
@@ -133,7 +137,7 @@ CREATE TABLE IF NOT EXISTS lv1x_saved_strategies (
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS lv1x_entries (
+CREATE TABLE IF NOT EXISTS mining_entries (
 	id TEXT PRIMARY KEY,
 	wallet_id TEXT NOT NULL,
 	cluster TEXT NOT NULL,
@@ -159,7 +163,7 @@ CREATE TABLE IF NOT EXISTS lv1x_entries (
 	status TEXT NOT NULL,
 	created_at INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS lv1x_btc_bars (
+CREATE TABLE IF NOT EXISTS mining_btc_bars (
 	interval TEXT NOT NULL,
 	ts_sec INTEGER NOT NULL,
 	open REAL NOT NULL,
@@ -171,9 +175,9 @@ CREATE TABLE IF NOT EXISTS lv1x_btc_bars (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (interval, ts_sec)
 );
-CREATE INDEX IF NOT EXISTS idx_lv1x_btc_bars_lookup
-	ON lv1x_btc_bars (interval, ts_sec DESC);
-CREATE TABLE IF NOT EXISTS lv1x_pending_commits (
+CREATE INDEX IF NOT EXISTS idx_mining_btc_bars_lookup
+	ON mining_btc_bars (interval, ts_sec DESC);
+CREATE TABLE IF NOT EXISTS mining_pending_commits (
 	review_id TEXT PRIMARY KEY,
 	wallet_id TEXT NOT NULL,
 	cluster TEXT NOT NULL,
@@ -193,13 +197,13 @@ CREATE TABLE IF NOT EXISTS lv1x_pending_commits (
 		return nil, err
 	}
 	for _, ddl := range []string{
-		`ALTER TABLE lv1x_entries ADD COLUMN nonce INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE lv1x_entries ADD COLUMN revealed INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE lv1x_entries ADD COLUMN nonce_closed INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE lv1x_entries ADD COLUMN sat_claimed INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE lv1x_entries ADD COLUMN sol_escape INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE lv1x_streak ADD COLUMN inner_bps INTEGER NOT NULL DEFAULT 5`,
-		`ALTER TABLE lv1x_streak ADD COLUMN outer_bps INTEGER NOT NULL DEFAULT 20`,
+		`ALTER TABLE mining_entries ADD COLUMN nonce INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_entries ADD COLUMN revealed INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_entries ADD COLUMN nonce_closed INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_entries ADD COLUMN sat_claimed INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_entries ADD COLUMN sol_escape INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mining_streak ADD COLUMN inner_bps INTEGER NOT NULL DEFAULT 5`,
+		`ALTER TABLE mining_streak ADD COLUMN outer_bps INTEGER NOT NULL DEFAULT 20`,
 	} {
 		if _, aErr := db.Exec(ddl); aErr != nil && !strings.Contains(strings.ToLower(aErr.Error()), "duplicate column") {
 			_ = db.Close()
@@ -335,11 +339,11 @@ func (e *Engine) publish(ev MiningEvent) {
 
 func (e *Engine) seedInitialStreakIfEmpty(ctx context.Context) {
 	var cnt int
-	if e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM lv1x_streak`).Scan(&cnt) != nil || cnt > 0 {
+	if e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_streak`).Scan(&cnt) != nil || cnt > 0 {
 		return
 	}
 	now := e.now().UTC().Unix()
-	currentSlot := uint64(now / onchain.LV1XRoundIntervalSec)
+	currentSlot := uint64(now / onchain.WENMiningRoundIntervalSec)
 	pattern := []struct {
 		r    uint8
 		move int
@@ -354,10 +358,10 @@ func (e *Engine) seedInitialStreakIfEmpty(ctx context.Context) {
 	}
 	for i, item := range pattern {
 		slot := currentSlot - uint64(len(pattern)-i)
-		settledAt := int64(slot+1) * onchain.LV1XRoundIntervalSec
+		settledAt := int64(slot+1) * onchain.WENMiningRoundIntervalSec
 		_, _ = e.db.ExecContext(
 			ctx,
-			`INSERT OR IGNORE INTO lv1x_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)`,
+			`INSERT OR IGNORE INTO mining_streak(round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)`,
 			int64(slot), int(item.r), BucketCodes[item.r], item.move, item.pool, settledAt,
 		)
 	}
@@ -418,7 +422,7 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 	slot := snap.RoundSlot
 	endsAt := snap.EndsAt
 	if endsAt == 0 {
-		slot, endsAt = deriveLV1XSlot(now, snap.Runtime)
+		slot, endsAt = deriveWENMiningSlot(now, snap.Runtime)
 	}
 	rem := max(0, endsAt-now)
 
@@ -503,9 +507,9 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 	}
 
 	bpfVerified = snap.ProgramLive && (c == "devnet" || snap.MainnetActive)
-	deployedSHA := onchain.LV1XDevnetELFSHA256
+	deployedSHA := onchain.WENMiningDevnetELFSHA256
 	if c == "mainnet-beta" {
-		deployedSHA = onchain.LV1XMainnetELFSHA256
+		deployedSHA = onchain.WENMiningMainnetELFSHA256
 	}
 
 	dynamicLabels := [5]string{
@@ -569,7 +573,7 @@ func (e *Engine) ListStreak(ctx context.Context, limit int) ([]StreakEntry, erro
 	}
 	rows, err := e.db.QueryContext(
 		ctx,
-		`SELECT round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, COALESCE(inner_bps, 5), COALESCE(outer_bps, 20) FROM lv1x_streak ORDER BY round_slot DESC LIMIT ?`,
+		`SELECT round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, COALESCE(inner_bps, 5), COALESCE(outer_bps, 20) FROM mining_streak ORDER BY round_slot DESC LIMIT ?`,
 		limit,
 	)
 	if err != nil {
@@ -608,7 +612,7 @@ func (e *Engine) ListSettledRounds(ctx context.Context, cluster, programID, ledg
 	}
 	rows, err := e.db.QueryContext(
 		ctx,
-		`SELECT payload_json FROM lv1x_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? ORDER BY round_slot DESC LIMIT ?`,
+		`SELECT payload_json FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? ORDER BY round_slot DESC LIMIT ?`,
 		normalizeCluster(cluster), programID, ledgerID, limit,
 	)
 	if err != nil {
@@ -629,9 +633,38 @@ func (e *Engine) ListSettledRounds(ctx context.Context, cluster, programID, ledg
 	return out, rows.Err()
 }
 
-// IsMainnetEnabled reports whether signed manifest + policy gates permit Mainnet LV1X mining.
+// migrateLegacyMiningTables losslessly renames pre-rename mining tables when upgrading an existing mining.sqlite.
+func migrateLegacyMiningTables(db *sql.DB) error {
+	renames := [][2]string{
+		{"lv1x_sessions", "mining_sessions"},
+		{"lv1x_streak", "mining_streak"},
+		{"lv1x_settled_rounds", "mining_settled_rounds"},
+		{"lv1x_saved_strategies", "mining_saved_strategies"},
+		{"lv1x_entries", "mining_entries"},
+		{"lv1x_btc_bars", "mining_btc_bars"},
+		{"lv1x_pending_commits", "mining_pending_commits"},
+	}
+	tableExists := func(name string) bool {
+		var found string
+		err := db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&found)
+		return err == nil && found == name
+	}
+	for _, pair := range renames {
+		oldName, newName := pair[0], pair[1]
+		if tableExists(oldName) && !tableExists(newName) {
+			if _, err := db.Exec(`ALTER TABLE ` + oldName + ` RENAME TO ` + newName); err != nil {
+				return fmt.Errorf("migrate %s -> %s: %w", oldName, newName, err)
+			}
+		}
+	}
+	_, _ = db.Exec(`DROP INDEX IF EXISTS idx_lv1x_settled_rounds_lookup`)
+	_, _ = db.Exec(`DROP INDEX IF EXISTS idx_lv1x_btc_bars_lookup`)
+	return nil
+}
+
+// IsMainnetEnabled reports whether signed manifest + policy gates permit Mainnet WEN mining.
 func (e *Engine) IsMainnetEnabled(ctx context.Context) bool {
-	if onchain.LV1XMainnetProgramID != "" {
+	if onchain.WENMiningMainnetProgramID != "" {
 		return true
 	}
 	return e.resolveClusterBinding(ctx, "mainnet-beta").Enabled
@@ -675,8 +708,8 @@ func (e *Engine) PreviewCommit(ctx context.Context, req CommitRequest) CommitPre
 		dom = *req.Selection
 	}
 	lamports := uint64(req.AmountSOL * 1e9)
-	if lamports < onchain.LV1XMinCommitLamports {
-		lamports = onchain.LV1XMinCommitLamports
+	if lamports < onchain.WENMiningMinCommitLamports {
+		lamports = onchain.WENMiningMinCommitLamports
 	}
 	prev := CommitPreview{
 		Cluster:        c,
@@ -731,7 +764,7 @@ func (e *Engine) recordEntry(ctx context.Context, walletID, cluster string, slot
 		escInt = 1
 	}
 	_, _ = e.db.ExecContext(ctx, `
-INSERT INTO lv1x_entries(id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, revealed, sol_escape, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, salt_hex, tx_signature, status, created_at)
+INSERT INTO mining_entries(id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, revealed, sol_escape, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, salt_hex, tx_signature, status, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, walletID, cluster, int64(slot), int(shardID), int(page), int(row), int64(nonce), revInt, escInt, kind, selVal, strat, sol, sat, btc, sealedSalt, sig, status, nowSec,
 	)
@@ -741,7 +774,7 @@ func (e *Engine) ListEntries(ctx context.Context, walletID string, limit int) ([
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at FROM lv1x_entries`
+	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at FROM mining_entries`
 	var args []any
 	if clean := strings.TrimSpace(walletID); clean != "" {
 		query += ` WHERE wallet_id = ?`
@@ -784,7 +817,7 @@ func (e *Engine) ListSettledItemsForCluster(ctx context.Context, cluster, wallet
 
 func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
 	c := normalizeCluster(cluster)
-	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM lv1x_entries WHERE kind = 'commit'`
+	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM mining_entries WHERE kind = 'commit'`
 	var args []any
 	if clean := strings.TrimSpace(walletID); clean != "" {
 		query += ` AND wallet_id = ?`
@@ -904,7 +937,7 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 		return fmt.Sprintf("%d:%d:%d", slot, shard, pg)
 	}
 	for _, r := range locals {
-		rkAddr, rkErr := onchain.LV1XRoundPDA(bind.ProgramID, bind.LedgerID, r.slot)
+		rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, r.slot)
 		if rkErr != nil {
 			continue
 		}
@@ -916,10 +949,10 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 		if _, ok := pageSet[pk]; !ok {
 			var pAddr string
 			var pErr error
-			if r.shardID == onchain.LV1XUnshardedShardID {
-				pAddr, pErr = onchain.LV1XPagePDA(bind.ProgramID, rkAddr, r.page)
+			if r.shardID == onchain.WENMiningUnshardedShardID {
+				pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, r.page)
 			} else {
-				pAddr, pErr = onchain.LV1XShardPagePDA(bind.ProgramID, rkAddr, r.shardID, r.page)
+				pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, r.shardID, r.page)
 			}
 			if pErr == nil && pAddr != "" {
 				pageSet[pk] = pAddr
@@ -943,18 +976,18 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 		}
 	}
 
-	roundsBySlot := make(map[uint64]onchain.LV1XRoundAccount, len(roundSet))
+	roundsBySlot := make(map[uint64]onchain.WENMiningRoundAccount, len(roundSet))
 	for slot, addr := range roundSet {
-		if raw, ok := acctData[addr]; ok && len(raw) == onchain.LV1XSpaceRound {
-			if rk, dErr := onchain.DecodeLV1XRound(raw); dErr == nil {
+		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpaceRound {
+			if rk, dErr := onchain.DecodeWENMiningRound(raw); dErr == nil {
 				roundsBySlot[slot] = rk
 			}
 		}
 	}
-	pagesByKey := make(map[string]onchain.LV1XPageAccount, len(pageSet))
+	pagesByKey := make(map[string]onchain.WENMiningPageAccount, len(pageSet))
 	for pk, addr := range pageSet {
-		if raw, ok := acctData[addr]; ok && len(raw) == onchain.LV1XSpacePage {
-			if pg, dErr := onchain.DecodeLV1XPage(raw); dErr == nil {
+		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpacePage {
+			if pg, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
 				pagesByKey[pk] = pg
 			}
 		}
@@ -970,7 +1003,7 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 		if !hasPage {
 			continue
 		}
-		var matched *onchain.LV1XPageRow
+		var matched *onchain.WENMiningPageRow
 		var rowIdx uint8
 		if int(r.entryRow) < len(pg.Rows) && pg.Rows[r.entryRow].Owner == pub && (r.nonce == 0 || pg.Rows[r.entryRow].Nonce == r.nonce) {
 			matched = &pg.Rows[r.entryRow]
@@ -995,7 +1028,7 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 		}
 		vestedAtoms := satTotal
 		if rk.OriginalPhase == 0 && snap.Runtime != nil {
-			vestedTotal := onchain.LV1XVestedBootstrapSat(matched.Sat, snap.Runtime.Phase, snap.Runtime.GraduatedAt, nowSec, snap.Runtime.VestingDuration, snap.Runtime.TGEBps)
+			vestedTotal := onchain.WENMiningVestedBootstrapSat(matched.Sat, snap.Runtime.Phase, snap.Runtime.GraduatedAt, nowSec, snap.Runtime.VestingDuration, snap.Runtime.TGEBps)
 			if vestedTotal > matched.SatClaimedAmount {
 				vestedAtoms = vestedTotal - matched.SatClaimedAmount
 			} else {
@@ -1029,7 +1062,7 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 			if outer <= inner {
 				outer = 20
 			}
-			if w, _, ok := onchain.LV1XClassifyOpenClose(*rk.Open, *rk.Close, inner, outer); ok {
+			if w, _, ok := onchain.WENMiningClassifyOpenClose(*rk.Open, *rk.Close, inner, outer); ok {
 				wCopy := w
 				winPtr = &wCopy
 			}
@@ -1078,7 +1111,7 @@ func computeCommitLegs(req CommitRequest, preview CommitPreview) []commitLeg {
 		weights = *req.BucketWeights
 	}
 	total := preview.AmountLamports
-	if total < 2*onchain.LV1XMinCommitLamports {
+	if total < 2*onchain.WENMiningMinCommitLamports {
 		return []commitLeg{{Selection: preview.DominantBucket, AmountLamports: total}}
 	}
 	legs := make([]commitLeg, 0, 5)
@@ -1091,7 +1124,7 @@ func computeCommitLegs(req CommitRequest, preview CommitPreview) []commitLeg {
 			continue
 		}
 		amt := (total * uint64(w)) / 10_000
-		if amt < onchain.LV1XMinCommitLamports {
+		if amt < onchain.WENMiningMinCommitLamports {
 			continue
 		}
 		if maxWeightIdx == -1 || w > maxWeight {
@@ -1110,12 +1143,12 @@ func computeCommitLegs(req CommitRequest, preview CommitPreview) []commitLeg {
 	return legs
 }
 
-func selectBestCommitShard(rk *onchain.LV1XRoundAccount, shards map[uint8]*onchain.LV1XRoundShardAccount, reqShard uint8, explicit bool, legCount int) (uint8, uint32) {
+func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, reqShard uint8, explicit bool, legCount int) (uint8, uint32) {
 	if rk == nil {
 		return reqShard, 0
 	}
 	if rk.ShardCount == 0 {
-		return onchain.LV1XUnshardedShardID, rk.Count
+		return onchain.WENMiningUnshardedShardID, rk.Count
 	}
 	if explicit || reqShard != 0 {
 		sid := reqShard % rk.ShardCount
@@ -1139,7 +1172,7 @@ func selectBestCommitShard(rk *onchain.LV1XRoundAccount, shards map[uint8]*oncha
 		if sh := shards[sid]; sh != nil {
 			cnt = sh.Count
 		}
-		remOnPage := int(onchain.LV1XPageEntries) - int(cnt%uint32(onchain.LV1XPageEntries))
+		remOnPage := int(onchain.WENMiningPageEntries) - int(cnt%uint32(onchain.WENMiningPageEntries))
 		fits := legCount <= remOnPage
 		if (fits && !bestFits) || (fits == bestFits && cnt < bestCount) {
 			bestFits = fits
@@ -1173,7 +1206,7 @@ func isCommitPageCollisionErr(err error) bool {
 		strings.Contains(msg, "account")
 }
 
-// SubmitCommit prepares and (when owner/auto-authorized) executes a RoleMining LV1X commit,
+// SubmitCommit prepares and (when owner/auto-authorized) executes a RoleMining WEN mining commit,
 // splitting multi-bucket strategy distributions cleanly into per-bucket commits with sealed salts.
 func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(req.Cluster)
@@ -1211,16 +1244,16 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		if qErr := e.db.QueryRowContext(
 			ctx,
 			`SELECT round_slot, shard_id, page, entry_row, nonce, selection, strategy_id, amount_sol, salt_hex
-			 FROM lv1x_pending_commits WHERE review_id = ? AND wallet_id = ?`,
+			 FROM mining_pending_commits WHERE review_id = ? AND wallet_id = ?`,
 			rev.ID, req.WalletID,
 		).Scan(&pSlot, &pShard, &pPage, &pRow, &pNonce, &pSel, &pStrat, &pAmt, &pSaltSealed); qErr == nil && pSaltSealed != "" {
-			_, _ = e.db.ExecContext(ctx, `DELETE FROM lv1x_pending_commits WHERE review_id = ?`, rev.ID)
-			_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_streak SET user_staked = 1 WHERE round_slot = ?`, pSlot)
+			_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE review_id = ?`, rev.ID)
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, pSlot)
 			plainSalt, _ := e.openSalt(req.WalletID, c, uint64(pSlot), uint64(pNonce), pSaltSealed)
 			sel := uint8(pSel)
 			e.recordEntry(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), pPage, uint8(pRow), uint64(pNonce), false, false, "commit", &sel, pStrat, pAmt, 0, 0, plainSalt, entry.TxSignature, entry.State)
 		} else {
-			_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
 			sel := preview.DominantBucket
 			e.recordEntry(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, entry.TxSignature, entry.State)
 		}
@@ -1230,8 +1263,8 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	}
 
 	// Read fresh non-cached Round + Shards before committing to pick least-loaded shard & accurate page index.
-	var rk *onchain.LV1XRoundAccount
-	var shards map[uint8]*onchain.LV1XRoundShardAccount
+	var rk *onchain.WENMiningRoundAccount
+	var shards map[uint8]*onchain.WENMiningRoundShardAccount
 	if !e.fixture {
 		rk, shards = e.readFreshRoundAndShards(ctx, c, req.WalletID, round.ProgramID, round.LedgerID, round.RoundSlot)
 	}
@@ -1247,7 +1280,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		var seq int64
 		_ = e.db.QueryRowContext(
 			ctx,
-			`SELECT COUNT(*) FROM lv1x_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit'`,
+			`SELECT COUNT(*) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit'`,
 			req.WalletID, int64(round.RoundSlot),
 		).Scan(&seq)
 		baseNonce = uint64(seq + 1)
@@ -1273,15 +1306,15 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 				AmountRaw:   leg.AmountLamports,
 				IsBotOrAuto: req.Autonomous,
 				Venue:       "wen-mining",
-				MiningLV1X: &custody.MiningLV1XRequest{
+				WENMining: &custody.WENMiningRequest{
 					Cluster:        c,
 					ProgramID:      round.ProgramID,
 					LedgerID:       round.LedgerID,
 					RoundSlot:      round.RoundSlot,
 					ShardID:        shardID,
 					EntryIndex:     curEntryIdx,
-					Page:           curEntryIdx / onchain.LV1XPageEntries,
-					EntryRow:       uint8(curEntryIdx % onchain.LV1XPageEntries),
+					Page:           curEntryIdx / onchain.WENMiningPageEntries,
+					EntryRow:       uint8(curEntryIdx % onchain.WENMiningPageEntries),
 					Nonce:          nonce,
 					Selection:      leg.Selection,
 					AmountLamports: leg.AmountLamports,
@@ -1296,14 +1329,14 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 				// Seal and persist pending commit salt keyed by reviewID for owner step-up execution.
 				if sealed, sErr := e.sealSalt(req.WalletID, c, round.RoundSlot, nonce, saltHex); sErr == nil && sealed != "" {
 					nowSec := e.now().UTC().Unix()
-					_, _ = e.db.ExecContext(ctx, `DELETE FROM lv1x_pending_commits WHERE created_at < ?`, nowSec-1800)
+					_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE created_at < ?`, nowSec-1800)
 					_, _ = e.db.ExecContext(
 						ctx,
-						`INSERT OR REPLACE INTO lv1x_pending_commits
+						`INSERT OR REPLACE INTO mining_pending_commits
 						 (review_id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, selection, strategy_id, amount_sol, salt_hex, created_at)
 						 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-						rev.ID, req.WalletID, c, int64(round.RoundSlot), int(shardID), int(curEntryIdx/onchain.LV1XPageEntries),
-						int(curEntryIdx%onchain.LV1XPageEntries), int64(nonce), int(leg.Selection), CanonicalPresetID(req.StrategyID),
+						rev.ID, req.WalletID, c, int64(round.RoundSlot), int(shardID), int(curEntryIdx/onchain.WENMiningPageEntries),
+						int(curEntryIdx%onchain.WENMiningPageEntries), int64(nonce), int(leg.Selection), CanonicalPresetID(req.StrategyID),
 						float64(leg.AmountLamports)/1e9, sealed, nowSec,
 					)
 				}
@@ -1346,9 +1379,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			return rev, nil, nil
 		}
 		lastEntry = entryPtr
-		_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
 		sel := leg.Selection
-		e.recordEntry(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.LV1XPageEntries, uint8(entryIndex%onchain.LV1XPageEntries), nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), float64(leg.AmountLamports)/1e9, 0, 0, saltHex, entryPtr.TxSignature, entryPtr.State)
+		e.recordEntry(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), float64(leg.AmountLamports)/1e9, 0, 0, saltHex, entryPtr.TxSignature, entryPtr.State)
 		if !e.fixture && entryPtr.State == custody.LedgerBroadcast {
 			_, _ = e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entryPtr.ID)
 		}
@@ -1358,7 +1391,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	return firstRev, lastEntry, nil
 }
 
-// SubmitReveal prepares and executes an LV1X RevealBatch (7) or batched RevealPageBatch (37) transaction.
+// SubmitReveal prepares and executes an WEN mining RevealBatch (7) or batched RevealPageBatch (37) transaction.
 func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(req.Cluster)
 	bind := e.resolveClusterBinding(ctx, c)
@@ -1377,9 +1410,9 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 			SaltHex:   req.SaltHex,
 		}}
 	}
-	custItems := make([]custody.MiningLV1XRevealItem, len(items))
+	custItems := make([]custody.WENMiningRevealItem, len(items))
 	for i, it := range items {
-		custItems[i] = custody.MiningLV1XRevealItem{
+		custItems[i] = custody.WENMiningRevealItem{
 			EntryRow:  it.EntryRow,
 			Selection: it.Selection,
 			SaltHex:   it.SaltHex,
@@ -1396,7 +1429,7 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 			Operation:   custody.MiningOpReveal,
 			IsBotOrAuto: req.Autonomous,
 			Venue:       "wen-mining",
-			MiningLV1X: &custody.MiningLV1XRequest{
+			WENMining: &custody.WENMiningRequest{
 				Cluster:     c,
 				ProgramID:   bind.ProgramID,
 				LedgerID:    bind.LedgerID,
@@ -1423,7 +1456,7 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 	for _, it := range items {
 		_, _ = e.db.ExecContext(
 			ctx,
-			`UPDATE lv1x_entries SET revealed = 1
+			`UPDATE mining_entries SET revealed = 1
 			 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`,
 			req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(it.EntryRow),
 		)
@@ -1434,7 +1467,7 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 	return rev, &entry, nil
 }
 
-// SubmitClaim prepares and executes an LV1X SOL, SAT, or cbBTC claim transaction via Custody V2.
+// SubmitClaim prepares and executes an WEN mining SOL, SAT, or cbBTC claim transaction via Custody V2.
 func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(req.Cluster)
 	bind := e.resolveClusterBinding(ctx, c)
@@ -1477,7 +1510,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 			Operation:   op,
 			IsBotOrAuto: req.Autonomous,
 			Venue:       "wen-mining",
-			MiningLV1X: &custody.MiningLV1XRequest{
+			WENMining: &custody.WENMiningRequest{
 				Cluster:     c,
 				ProgramID:   bind.ProgramID,
 				LedgerID:    bind.LedgerID,
@@ -1524,11 +1557,11 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	switch kind {
 	case "claim_sol":
-		_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET sol_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sol_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
 	case "claim_sat":
-		_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET sat_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sat_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
 	case "claim_btc":
-		_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET btc_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET btc_claimed = 1 WHERE wallet_id = ? AND round_slot = ?`, req.WalletID, int64(req.RoundSlot))
 	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
 	e.publish(MiningEvent{Event: "claim.submitted", Cluster: c, RoundSlot: req.RoundSlot})
@@ -1550,7 +1583,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 		Operation:   custody.MiningOpCloseNonce,
 		IsBotOrAuto: req.Autonomous,
 		Venue:       "wen-mining",
-		MiningLV1X: &custody.MiningLV1XRequest{
+		WENMining: &custody.WENMiningRequest{
 			Cluster:   c,
 			ProgramID: bind.ProgramID,
 			LedgerID:  bind.LedgerID,
@@ -1565,7 +1598,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	if execErr != nil {
 		return rev, nil, execErr
 	}
-	_, _ = e.db.ExecContext(ctx, `UPDATE lv1x_entries SET nonce_closed = 1 WHERE wallet_id = ? AND round_slot = ? AND nonce = ?`, req.WalletID, int64(req.RoundSlot), int64(req.Nonce))
+	_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND round_slot = ? AND nonce = ?`, req.WalletID, int64(req.RoundSlot), int64(req.Nonce))
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 	return rev, &entry, nil
 }
@@ -1585,7 +1618,7 @@ func (e *Engine) SubmitFallbackSettle(ctx context.Context, req FallbackSettleReq
 		Operation:   custody.MiningOpFallbackSettle,
 		IsBotOrAuto: req.Autonomous,
 		Venue:       "wen-mining",
-		MiningLV1X: &custody.MiningLV1XRequest{
+		WENMining: &custody.WENMiningRequest{
 			Cluster:      c,
 			ProgramID:    bind.ProgramID,
 			LedgerID:     bind.LedgerID,
@@ -1692,7 +1725,7 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 			Operation:   op,
 			IsBotOrAuto: autonomous,
 			Venue:       "wen-mining",
-			MiningLV1X: &custody.MiningLV1XRequest{
+			WENMining: &custody.WENMiningRequest{
 				Cluster:        c,
 				ProgramID:      bind.ProgramID,
 				LedgerID:       bind.LedgerID,
@@ -1717,7 +1750,7 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 	return rev, &entry, nil
 }
 
-// CreateSession opens and persists a local or managed LV1X mining session.
+// CreateSession opens and persists a local or managed WEN mining session.
 func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRecord, error) {
 	c := normalizeCluster(in.Cluster)
 	if c == "mainnet-beta" && !e.IsMainnetEnabled(ctx) {
@@ -1770,7 +1803,7 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	raw, _ := json.Marshal(rec)
 	if _, err := e.db.ExecContext(
 		ctx,
-		`INSERT INTO lv1x_sessions(id, wallet_id, wallet_handle, cluster, strategy_id, mode, status, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO mining_sessions(id, wallet_id, wallet_handle, cluster, strategy_id, mode, status, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		rec.ID, rec.WalletID, rec.WalletHandle, rec.Cluster, rec.StrategyID, rec.Mode, rec.Status, string(raw), rec.CreatedAt, rec.UpdatedAt,
 	); err != nil {
 		return SessionRecord{}, err
@@ -1779,13 +1812,13 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	return rec, nil
 }
 
-// DepositSession tops up an existing managed LV1X mining session budget.
+// DepositSession tops up an existing managed WEN mining session budget.
 func (e *Engine) DepositSession(ctx context.Context, id string, depositSOL float64) (SessionRecord, error) {
 	if depositSOL <= 0 {
 		return SessionRecord{}, errors.New("depositSol must be positive")
 	}
 	var raw string
-	if err := e.db.QueryRowContext(ctx, `SELECT payload_json FROM lv1x_sessions WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT payload_json FROM mining_sessions WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw); err != nil {
 		return SessionRecord{}, errors.New("mining session not found")
 	}
 	var rec SessionRecord
@@ -1796,7 +1829,7 @@ func (e *Engine) DepositSession(ctx context.Context, id string, depositSOL float
 	rec.SkipRiskWarning = ""
 	rec.UpdatedAt = e.now().UTC().Unix()
 	up, _ := json.Marshal(rec)
-	if _, err := e.db.ExecContext(ctx, `UPDATE lv1x_sessions SET payload_json = ?, updated_at = ? WHERE id = ?`, string(up), rec.UpdatedAt, rec.ID); err != nil {
+	if _, err := e.db.ExecContext(ctx, `UPDATE mining_sessions SET payload_json = ?, updated_at = ? WHERE id = ?`, string(up), rec.UpdatedAt, rec.ID); err != nil {
 		return SessionRecord{}, err
 	}
 	e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID})
@@ -1804,7 +1837,7 @@ func (e *Engine) DepositSession(ctx context.Context, id string, depositSOL float
 }
 
 func (e *Engine) ListSessions(ctx context.Context) ([]SessionRecord, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT payload_json FROM lv1x_sessions ORDER BY created_at DESC LIMIT 50`)
+	rows, err := e.db.QueryContext(ctx, `SELECT payload_json FROM mining_sessions ORDER BY created_at DESC LIMIT 50`)
 	if err != nil {
 		return nil, err
 	}
@@ -1825,7 +1858,7 @@ func (e *Engine) ListSessions(ctx context.Context) ([]SessionRecord, error) {
 
 func (e *Engine) SetSessionStatus(ctx context.Context, id, nextStatus string) (SessionRecord, error) {
 	var raw string
-	if err := e.db.QueryRowContext(ctx, `SELECT payload_json FROM lv1x_sessions WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw); err != nil {
+	if err := e.db.QueryRowContext(ctx, `SELECT payload_json FROM mining_sessions WHERE id = ?`, strings.TrimSpace(id)).Scan(&raw); err != nil {
 		return SessionRecord{}, errors.New("mining session not found")
 	}
 	var rec SessionRecord
@@ -1835,14 +1868,14 @@ func (e *Engine) SetSessionStatus(ctx context.Context, id, nextStatus string) (S
 	rec.Status = nextStatus
 	rec.UpdatedAt = e.now().UTC().Unix()
 	up, _ := json.Marshal(rec)
-	if _, err := e.db.ExecContext(ctx, `UPDATE lv1x_sessions SET status = ?, payload_json = ?, updated_at = ? WHERE id = ?`, rec.Status, string(up), rec.UpdatedAt, rec.ID); err != nil {
+	if _, err := e.db.ExecContext(ctx, `UPDATE mining_sessions SET status = ?, payload_json = ?, updated_at = ? WHERE id = ?`, rec.Status, string(up), rec.UpdatedAt, rec.ID); err != nil {
 		return SessionRecord{}, err
 	}
 	e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID})
 	return rec, nil
 }
 
-// SubmitSessionOp prepares and executes an on-chain LV1X SessionState lifecycle tx
+// SubmitSessionOp prepares and executes an on-chain WEN mining SessionState lifecycle tx
 // (open, deposit, stop, or close) through Custody V2 RoleMining enforcement.
 func (e *Engine) SubmitSessionOp(ctx context.Context, walletID, cluster, action string, ref, firstSlot, lastSlot uint64, expiresAt int64, maxEntry, maxTurnover, depositLamports uint64, strategyRootHex string, returnToBudget, autonomous bool) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(cluster)
@@ -1860,7 +1893,7 @@ func (e *Engine) SubmitSessionOp(ctx context.Context, walletID, cluster, action 
 		AmountRaw:   depositLamports,
 		IsBotOrAuto: autonomous,
 		Venue:       "wen-mining",
-		MiningLV1X: &custody.MiningLV1XRequest{
+		WENMining: &custody.WENMiningRequest{
 			Cluster:         c,
 			ProgramID:       bind.ProgramID,
 			LedgerID:        bind.LedgerID,

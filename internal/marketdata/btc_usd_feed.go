@@ -127,7 +127,7 @@ type BTCUSDFeedConfig struct {
 	WSFreshnessWindow time.Duration
 	RESTFreshnessWin  time.Duration
 
-	// Optional persistence callbacks (wired by core/wenlv1x to mining/mining.sqlite).
+	// Optional persistence callbacks (wired by core/wenmining to mining/mining.sqlite).
 	LoadBars   func(ctx context.Context, interval string, limit int) ([]Candle, error)
 	UpsertBars func(ctx context.Context, interval string, bars []Candle, source string) error
 	PruneBars  func(ctx context.Context, interval string, cutoffTsSec int64) error
