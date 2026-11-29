@@ -289,6 +289,55 @@ describe("FasedStreamClient and CrosshairBus", () => {
     wailsClient.dispose();
   });
 
+  it("wires mining and mining:price over SSE on Wails desktop", async () => {
+    const handlers = new Map<string, (frame: SSEFrame) => void>();
+    const streamGet = vi
+      .fn()
+      .mockImplementation(
+        (
+          route: string,
+          opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
+        ) => {
+          handlers.set(route, opts.onEvent);
+          return new Promise<void>((resolve) => {
+            opts.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      );
+    const wailsClient = new FasedStreamClient({
+      isWails: () => true,
+      createWebSocket: () => {
+        throw new Error("should not dial WS on Wails");
+      },
+    });
+    wailsClient.setCore({ mode: "ready", request: vi.fn(), streamGet });
+
+    const ticks: unknown[] = [];
+    const unsub = wailsClient.subscribe("mining:price", (m) =>
+      ticks.push(m.payload),
+    );
+    await vi.runAllTicks();
+    await Promise.resolve();
+
+    expect(handlers.has("mining/stream?mode=price")).toBe(true);
+    handlers.get("mining/stream?mode=price")?.({
+      event: "tick",
+      data: JSON.stringify({
+        quote: 95123.5,
+        activeFeed: "kraken",
+        stale: false,
+      }),
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(ticks).toEqual([
+      { quote: 95123.5, activeFeed: "kraken", stale: false },
+    ]);
+    unsub();
+    wailsClient.dispose();
+  });
+
   it("delivers CrosshairBus updates synchronously to listeners outside React", () => {
     const bus = new CrosshairBus();
     const got: unknown[] = [];

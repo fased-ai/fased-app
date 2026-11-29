@@ -59,6 +59,7 @@ import {
   type ClaimableRoundItem,
   type LeaderboardResponse,
   type ManifestStatus,
+  type MiningPriceTick,
   type MiningStatus,
   type PortfolioResponse,
   type ProtocolStats,
@@ -265,6 +266,34 @@ export function MineWorkspace() {
   const [candlesObservedAtMs, setCandlesObservedAtMs] = useState<number | null>(
     null,
   );
+  const [feedClockMs, setFeedClockMs] = useState<number>(() => Date.now());
+  const [candleFeedMeta, setCandleFeedMeta] = useState<{
+    activeFeed: string;
+    source: string;
+    connection: string;
+    stale: boolean;
+    fixture: boolean;
+    livePrice: number;
+    open10m: number;
+    moveBps10m: number;
+    change24hPct: number | null;
+    volume24h: number | null;
+    high24h: number | null;
+    low24h: number | null;
+  }>({
+    activeFeed: "",
+    source: "",
+    connection: "disconnected",
+    stale: false,
+    fixture: false,
+    livePrice: 0,
+    open10m: 0,
+    moveBps10m: 0,
+    change24hPct: null,
+    volume24h: null,
+    high24h: null,
+    low24h: null,
+  });
   const [candleInterval, setCandleInterval] = useState<ChartInterval>(() => {
     try {
       const saved =
@@ -526,12 +555,53 @@ export function MineWorkspace() {
       setWallets(miningWallets);
       setMiningTasks(mTasks);
       if (ps) setProtoStats(ps);
-      if (cd?.candles) {
-        setCandles(cd.candles);
-        setCandlesObservedAtMs(Date.now());
-        if (candleInterval === "10m") {
-          setTenMinCandles(cd.candles);
+      if (cd) {
+        if (Array.isArray(cd.candles)) {
+          setCandles(cd.candles);
+          if (candleInterval === "10m") {
+            setTenMinCandles(cd.candles);
+          }
         }
+        const obsMs =
+          typeof cd.observedAtMs === "number" && cd.observedAtMs > 0
+            ? cd.observedAtMs
+            : cd.stale
+              ? null
+              : Date.now();
+        if (obsMs !== null) {
+          setCandlesObservedAtMs(obsMs);
+        }
+        setCandleFeedMeta((prev) => ({
+          activeFeed: cd.activeFeed ?? cd.source ?? prev.activeFeed,
+          source: cd.source ?? prev.source,
+          connection:
+            cd.connection ?? (cd.stale ? "disconnected" : "connected"),
+          stale: Boolean(cd.stale),
+          fixture: Boolean(cd.fixture || cd.source === "fixture"),
+          livePrice:
+            typeof cd.livePrice === "number" && cd.livePrice > 0
+              ? cd.livePrice
+              : prev.livePrice,
+          open10m: prev.open10m,
+          moveBps10m: prev.moveBps10m,
+          change24hPct:
+            typeof cd.change24hPct === "number" &&
+            Number.isFinite(cd.change24hPct)
+              ? cd.change24hPct
+              : prev.change24hPct,
+          volume24h:
+            typeof cd.volume24h === "number" && Number.isFinite(cd.volume24h)
+              ? cd.volume24h
+              : prev.volume24h,
+          high24h:
+            typeof cd.high24h === "number" && Number.isFinite(cd.high24h)
+              ? cd.high24h
+              : prev.high24h,
+          low24h:
+            typeof cd.low24h === "number" && Number.isFinite(cd.low24h)
+              ? cd.low24h
+              : prev.low24h,
+        }));
       }
       if (cd10m?.candles) {
         setTenMinCandles(cd10m.candles);
@@ -572,6 +642,9 @@ export function MineWorkspace() {
   const reloadRef = useRef(loadState);
   reloadRef.current = loadState;
 
+  const candleIntervalRef = useRef(candleInterval);
+  candleIntervalRef.current = candleInterval;
+
   useEffect(() => {
     if (!streamClient || core.mode !== "ready") return;
     let timer: number | undefined;
@@ -582,11 +655,137 @@ export function MineWorkspace() {
         void reloadRef.current();
       }, 250);
     };
+    const patchTipBar = (
+      prev: CandleBar[],
+      stepSec: number,
+      tick: MiningPriceTick,
+    ): CandleBar[] => {
+      if (!Number.isFinite(tick.quote) || tick.quote <= 0) return prev;
+      const tsSec = Math.floor(
+        (tick.quoteAtMs > 0 ? tick.quoteAtMs : Date.now()) / 1000,
+      );
+      const slotSec = Math.floor(tsSec / stepSec) * stepSec;
+      const incoming10s =
+        stepSec === 10 && tick.bar10s && tick.bar10s.time > 0
+          ? tick.bar10s
+          : null;
+      if (prev.length === 0) {
+        if (incoming10s) return [incoming10s];
+        return [
+          {
+            time: slotSec,
+            open: tick.quote,
+            high: tick.quote,
+            low: tick.quote,
+            close: tick.quote,
+            volume: 0,
+            roundSlot: Math.floor(slotSec / 600),
+          },
+        ];
+      }
+      const next = prev.slice();
+      const last = next[next.length - 1];
+      if (incoming10s && incoming10s.time === last.time) {
+        next[next.length - 1] = {
+          ...last,
+          ...incoming10s,
+          roundSlot: Math.floor(incoming10s.time / 600),
+        };
+        return next;
+      }
+      if (incoming10s && incoming10s.time > last.time) {
+        next.push({
+          ...incoming10s,
+          roundSlot: Math.floor(incoming10s.time / 600),
+        });
+        return next.length > 720 ? next.slice(-720) : next;
+      }
+      if (slotSec > last.time) {
+        next.push({
+          time: slotSec,
+          open: tick.quote,
+          high: tick.quote,
+          low: tick.quote,
+          close: tick.quote,
+          volume: 0,
+          roundSlot: Math.floor(slotSec / 600),
+        });
+        return next.length > 720 ? next.slice(-720) : next;
+      }
+      if (slotSec === last.time) {
+        next[next.length - 1] = {
+          ...last,
+          high: Math.max(last.high, tick.quote),
+          low: Math.min(last.low, tick.quote),
+          close: tick.quote,
+        };
+        return next;
+      }
+      return prev;
+    };
+
+    const stepByInterval: Record<ChartInterval, number> = {
+      "10s": 10,
+      "1m": 60,
+      "5m": 300,
+      "10m": 600,
+      "1h": 3600,
+      "1d": 86400,
+    };
+
+    const onPriceTick = (frame: { payload?: unknown }) => {
+      const tick = frame.payload as MiningPriceTick | undefined;
+      if (!tick || typeof tick.quote !== "number" || tick.quote <= 0) return;
+      const obsMs = tick.quoteAtMs > 0 ? tick.quoteAtMs : Date.now();
+      setCandlesObservedAtMs(obsMs);
+      setFeedClockMs(Date.now());
+      setCandleFeedMeta((prev) => ({
+        activeFeed: tick.activeFeed || prev.activeFeed,
+        source: tick.activeFeed || prev.source,
+        connection: tick.connection || "connected",
+        stale: Boolean(tick.stale),
+        fixture: false,
+        livePrice: tick.quote,
+        open10m:
+          typeof tick.open10m === "number" && tick.open10m > 0
+            ? tick.open10m
+            : prev.open10m,
+        moveBps10m:
+          typeof tick.moveBps10m === "number"
+            ? tick.moveBps10m
+            : prev.moveBps10m,
+        change24hPct:
+          typeof tick.change24hPct === "number" &&
+          Number.isFinite(tick.change24hPct)
+            ? tick.change24hPct
+            : prev.change24hPct,
+        volume24h:
+          typeof tick.volume24h === "number" && Number.isFinite(tick.volume24h)
+            ? tick.volume24h
+            : prev.volume24h,
+        high24h:
+          typeof tick.high24h === "number" && Number.isFinite(tick.high24h)
+            ? tick.high24h
+            : prev.high24h,
+        low24h:
+          typeof tick.low24h === "number" && Number.isFinite(tick.low24h)
+            ? tick.low24h
+            : prev.low24h,
+      }));
+      if (!tick.stale) {
+        const activeStep = stepByInterval[candleIntervalRef.current] ?? 60;
+        setCandles((prev) => patchTipBar(prev, activeStep, tick));
+        setTenMinCandles((prev) => patchTipBar(prev, 600, tick));
+      }
+    };
+
     const unsubMining = streamClient.subscribe("mining", scheduleReload);
+    const unsubPrice = streamClient.subscribe("mining:price", onPriceTick);
     const unsubTasks = streamClient.subscribe("tasks", scheduleReload);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
       unsubMining();
+      unsubPrice();
       unsubTasks();
     };
   }, [streamClient, core.mode]);
@@ -594,19 +793,55 @@ export function MineWorkspace() {
   useEffect(() => {
     const id = window.setInterval(() => {
       setCountdownSec((prev) => (prev > 0 ? prev - 1 : 0));
+      setFeedClockMs(Date.now());
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
 
-  // Periodic live candle & telemetry refresh so chart never goes stale on quiet rounds
+  // Periodic protocol/round refresh + 3s candle HTTP fallback ONLY when stream is disconnected
   useEffect(() => {
     if (core.mode !== "ready") return;
     const id = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
       void reloadRef.current();
     }, 15_000);
-    return () => window.clearInterval(id);
-  }, [core.mode]);
+    const fallbackId = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      const st = streamClient?.getStatus?.();
+      if (st === "ws" || st === "sse") return;
+      void fetchMiningCandles(core, candleIntervalRef.current, 300)
+        .then((cd) => {
+          if (!cd) return;
+          if (Array.isArray(cd.candles)) {
+            setCandles(cd.candles);
+            if (candleIntervalRef.current === "10m") {
+              setTenMinCandles(cd.candles);
+            }
+          }
+          if (typeof cd.observedAtMs === "number" && cd.observedAtMs > 0) {
+            setCandlesObservedAtMs(cd.observedAtMs);
+          }
+          setCandleFeedMeta((prev) => ({
+            ...prev,
+            activeFeed: cd.activeFeed ?? cd.source ?? prev.activeFeed,
+            source: cd.source ?? prev.source,
+            connection:
+              cd.connection ?? (cd.stale ? "disconnected" : "connected"),
+            stale: Boolean(cd.stale),
+            fixture: Boolean(cd.fixture || cd.source === "fixture"),
+            livePrice:
+              typeof cd.livePrice === "number" && cd.livePrice > 0
+                ? cd.livePrice
+                : prev.livePrice,
+          }));
+        })
+        .catch(() => {});
+    }, 3_000);
+    return () => {
+      window.clearInterval(id);
+      window.clearInterval(fallbackId);
+    };
+  }, [core, streamClient]);
 
   // Detect newly settled rounds in portfolio claims and show a toast banner.
   useEffect(() => {
@@ -1564,7 +1799,42 @@ export function MineWorkspace() {
   const activeMiningTaskCount = miningTasks.filter(
     (tk) => tk.status === "active",
   ).length;
-  const round = status?.round;
+  const candlesAreStale = candleFeedMeta.fixture
+    ? false
+    : Boolean(candleFeedMeta.stale) ||
+      (candlesObservedAtMs !== null &&
+        feedClockMs - candlesObservedAtMs > 12_000);
+
+  const round = useMemo(() => {
+    const base = status?.round;
+    if (!base) return undefined;
+    if (candleFeedMeta.fixture) return base;
+    if (candlesAreStale) {
+      return {
+        ...base,
+        markPriceUsd: 0,
+      };
+    }
+    if (candleFeedMeta.livePrice > 0) {
+      const openP =
+        candleFeedMeta.open10m > 0
+          ? candleFeedMeta.open10m
+          : base.openPriceUsd > 0
+            ? base.openPriceUsd
+            : candleFeedMeta.livePrice;
+      const moveBps =
+        openP > 0
+          ? Math.round(((candleFeedMeta.livePrice - openP) / openP) * 10_000)
+          : candleFeedMeta.moveBps10m;
+      return {
+        ...base,
+        openPriceUsd: openP,
+        markPriceUsd: candleFeedMeta.livePrice,
+        moveBps,
+      };
+    }
+    return base;
+  }, [status?.round, candleFeedMeta, candlesAreStale]);
   const currentWallet = wallets.find((w) => w.id === selectedWalletId) ?? null;
   const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
   const stakedSat =
@@ -1707,8 +1977,6 @@ export function MineWorkspace() {
     protoStats && protoStats.lpSatMin > 0
       ? Math.min(100, (protoStats.lpSat / protoStats.lpSatMin) * 100)
       : 0;
-  const candlesAreStale =
-    candlesObservedAtMs !== null && Date.now() - candlesObservedAtMs > 90_000;
 
   return (
     <section
@@ -1996,6 +2264,15 @@ export function MineWorkspace() {
                 countdownSec={countdownSec}
                 observedAtMs={candlesObservedAtMs}
                 isStale={candlesAreStale}
+                source={
+                  candleFeedMeta.fixture
+                    ? "fixture"
+                    : candlesAreStale
+                      ? "unavailable"
+                      : "live"
+                }
+                activeFeed={candleFeedMeta.activeFeed}
+                tickerChange24hPct={candleFeedMeta.change24hPct}
                 streak={status?.streak ?? []}
                 crowdWeights={crowdWeightsBps}
                 userWeightsBps={weightsBps}

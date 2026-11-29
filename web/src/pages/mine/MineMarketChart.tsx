@@ -137,6 +137,8 @@ export interface MineMarketChartProps {
   observedAtMs?: number | null;
   isStale?: boolean;
   source?: "live" | "fixture" | "unavailable";
+  activeFeed?: string | null;
+  tickerChange24hPct?: number | null;
   loading?: boolean;
   error?: string | null;
   streak: StreakEntry[];
@@ -2247,6 +2249,8 @@ export function MineMarketChart({
   observedAtMs = null,
   isStale = false,
   source,
+  activeFeed = null,
+  tickerChange24hPct = null,
   loading = false,
   error = null,
   streak,
@@ -2423,6 +2427,7 @@ export function MineMarketChart({
         ? dedupBars(tenMinCandles)
         : dedupBars(candles);
     if (!base.length) return [];
+    if (isStale || source === "unavailable") return base;
     const livePx = round?.markPriceUsd;
     if (!livePx || !Number.isFinite(livePx) || livePx <= 0) return base;
     const stepSec = INTERVAL_SECONDS[effectiveBarInterval] ?? 60;
@@ -2456,6 +2461,8 @@ export function MineMarketChart({
     candles,
     tenMinCandles,
     styleMode,
+    isStale,
+    source,
     round?.markPriceUsd,
     observedAtMs,
     effectiveBarInterval,
@@ -2466,9 +2473,16 @@ export function MineMarketChart({
     [tenMinCandles],
   );
 
-  // True 24h % change: prefer full 24h 10m bars (independent of active 10s/1m/5m interval)
+  // True 24h % change: prefer live exchange ticker change_pct, else 24h 10m bars
   useEffect(() => {
     if (!onChange24hPct) return;
+    if (
+      typeof tickerChange24hPct === "number" &&
+      Number.isFinite(tickerChange24hPct)
+    ) {
+      onChange24hPct(tickerChange24hPct);
+      return;
+    }
     const src = preparedTenMin.length >= 2 ? preparedTenMin : prepared;
     if (src.length < 2) {
       onChange24hPct(null);
@@ -2476,7 +2490,9 @@ export function MineMarketChart({
     }
     const latest = src[src.length - 1];
     const liveClose =
-      typeof round?.markPriceUsd === "number" && round.markPriceUsd > 0
+      !isStale &&
+      typeof round?.markPriceUsd === "number" &&
+      round.markPriceUsd > 0
         ? round.markPriceUsd
         : latest.close;
     const cutoff = latest.time - 86400;
@@ -2492,7 +2508,14 @@ export function MineMarketChart({
     } else {
       onChange24hPct(null);
     }
-  }, [preparedTenMin, prepared, round?.markPriceUsd, onChange24hPct]);
+  }, [
+    tickerChange24hPct,
+    preparedTenMin,
+    prepared,
+    isStale,
+    round?.markPriceUsd,
+    onChange24hPct,
+  ]);
 
   // All closed 10m round outcomes (up to 144 = 24h) for chart markers & Pulse
   const chartRoundOutcomes = useMemo<TenMinOutcome[]>(() => {
@@ -2919,6 +2942,13 @@ export function MineMarketChart({
     effectiveObservedMs !== null ? formatClockTime(effectiveObservedMs) : null;
   const resolvedSource =
     source ?? (prepared.length > 0 ? "live" : "unavailable");
+  const feedVenueLabel = useMemo(() => {
+    const f = (activeFeed ?? "").toLowerCase();
+    if (f === "kraken") return "Kraken";
+    if (f === "coinbase" || f === "coinbase-rest") return "Coinbase";
+    if (f === "bitstamp" || f === "bitstamp-rest") return "Bitstamp";
+    return null;
+  }, [activeFeed]);
 
   const showTip = (outcome: TenMinOutcome, el: HTMLElement) => {
     const strip = streakStripRef.current;
@@ -3280,7 +3310,9 @@ export function MineMarketChart({
               observedLabel && (
                 <span className="rmc-live">
                   <i aria-hidden="true" />
-                  {observedLabel}
+                  {feedVenueLabel
+                    ? `${feedVenueLabel} · ${observedLabel}`
+                    : observedLabel}
                 </span>
               )
             )}

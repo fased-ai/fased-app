@@ -91,6 +91,9 @@ func venueQuerySymbol(venue, symbol string) string {
 	case VenueCoinbase:
 		base := normalizeCoinBase(s)
 		return base + "-USD"
+	case VenueBitstamp, VenueGemini:
+		base := strings.ToLower(normalizeCoinBase(s))
+		return base + "usd"
 	case VenueDeribit:
 		base := normalizeCoinBase(s)
 		return base + "-PERPETUAL"
@@ -782,6 +785,15 @@ func (c *upstreamClient) fetchCandles(ctx context.Context, venue, symbol, interv
 			return nil, err
 		}
 		return ParseCoinbaseCandles(raw)
+
+	case VenueBitstamp:
+		u := fmt.Sprintf("https://www.bitstamp.net/api/v2/ohlc/%s/?step=%d&limit=%d",
+			url.PathEscape(qSym), bitstampStepParam(interval), minInt(limit, 1000))
+		raw, err := c.get(ctx, u)
+		if err != nil {
+			return nil, err
+		}
+		return ParseBitstampOHLC(raw)
 
 	case VenueDeribit:
 		if endSec <= 0 {

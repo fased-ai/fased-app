@@ -87,9 +87,12 @@ func TestLV1XMiningCoreRoutesAndMainnetGate(t *testing.T) {
 		t.Fatalf("POST /api/v1/mining/strategies/simulate failed (%d): %s", simStrat.Code, simStrat.Body.String())
 	}
 
-	// 5. Stream WS topic "mining" parses cleanly.
+	// 5. Stream WS topics "mining" and "mining:price" parse cleanly.
 	if p, err := parseStreamTopic("mining"); err != nil || p.kind != "mining" {
 		t.Fatalf("parseStreamTopic(mining) failed: %+v err=%v", p, err)
+	}
+	if p, err := parseStreamTopic("mining:price"); err != nil || p.kind != "mining:price" {
+		t.Fatalf("parseStreamTopic(mining:price) failed: %+v err=%v", p, err)
 	}
 
 	// 6. Unbound policy update fails closed with 403 step_up_required/owner_password_required when loosening policy.

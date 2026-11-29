@@ -90,7 +90,40 @@ export interface CandleResponse {
   interval: string;
   symbol: string;
   source: string;
+  activeFeed?: string;
+  connection?: "connected" | "degraded" | "disconnected" | string;
+  stale?: boolean;
+  fixture?: boolean;
+  observedAtMs?: number;
+  livePrice?: number;
+  bid?: number;
+  ask?: number;
+  change24hPct?: number;
+  volume24h?: number;
+  high24h?: number;
+  low24h?: number;
+  oracleRefPriceUsd?: number;
+  oracleAgreeing?: number;
   candles: CandleBar[];
+}
+
+export interface MiningPriceTick {
+  quote: number;
+  bid?: number;
+  ask?: number;
+  quoteAtMs: number;
+  activeFeed: string;
+  connection: "connected" | "degraded" | "disconnected" | string;
+  stale: boolean;
+  change24hPct?: number;
+  volume24h?: number;
+  high24h?: number;
+  low24h?: number;
+  bar10s?: CandleBar;
+  open10m?: number;
+  moveBps10m?: number;
+  oracleRefPriceUsd?: number;
+  oracleAgreeing?: number;
 }
 
 export type MiningMode = "manual" | "semi_auto" | "auto";

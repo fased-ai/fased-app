@@ -105,7 +105,7 @@ func newFeedHub(opts hubOptions) *FeedHub {
 
 func supportsWSFeed(venue string) bool {
 	switch venue {
-	case VenueHyperliquid, VenueBinance, VenueBybit, VenueKraken:
+	case VenueHyperliquid, VenueBinance, VenueBybit, VenueKraken, VenueCoinbase:
 		return true
 	default:
 		return false

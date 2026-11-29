@@ -18,6 +18,8 @@ const (
 	VenueOKX         = "okx"
 	VenueKraken      = "kraken"
 	VenueCoinbase    = "coinbase"
+	VenueBitstamp    = "bitstamp"
+	VenueGemini      = "gemini"
 	VenueDeribit     = "deribit"
 	VenueSolana      = "solana"
 	VenueLighter     = "lighter"
@@ -55,8 +57,10 @@ const (
 
 var (
 	validIntervals = map[string]int64{
+		"10s": 10,
 		"1m":  60,
 		"5m":  300,
+		"10m": 600,
 		"15m": 900,
 		"1h":  3600,
 		"4h":  14400,
@@ -82,6 +86,8 @@ var (
 		VenueOKX:         true,
 		VenueKraken:      true,
 		VenueCoinbase:    true,
+		VenueBitstamp:    true,
+		VenueGemini:      true,
 		VenueDeribit:     true,
 		VenueSolana:      true,
 		VenueLighter:     true,

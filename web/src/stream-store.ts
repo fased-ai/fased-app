@@ -471,7 +471,13 @@ export class FasedStreamClient {
 
   private getActiveSSETopics(): string[] {
     const out: string[] = [];
-    for (const topic of ["intel", "desk", "automation"]) {
+    for (const topic of [
+      "intel",
+      "desk",
+      "automation",
+      "mining",
+      "mining:price",
+    ]) {
       if (this.topics.has(topic)) out.push(topic);
     }
     return out;
@@ -539,6 +545,8 @@ export class FasedStreamClient {
       intel: "intel/stream",
       desk: "desk/stream",
       automation: "automation/stream",
+      mining: "mining/stream?mode=events",
+      "mining:price": "mining/stream?mode=price",
     };
     for (const topic of auxTopics) {
       const route = auxRoutes[topic];
