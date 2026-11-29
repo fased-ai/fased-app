@@ -271,7 +271,54 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByText(/Simulation Report:/)).toBeVisible();
 
   await subnav.getByRole("button", { name: "Portfolio", exact: true }).click();
-  await expect(page.getByText("Wallet WENSAT")).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Wallet", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Claim", exact: true }),
+  ).toHaveCount(1);
+  if (!isMobile) {
+    await expect(
+      page.getByRole("region", { name: "Portfolio status bar", exact: true }),
+    ).toBeVisible();
+  }
+
+  // Portfolio Scope modal: All Assets -> Satcoin -> All Assets
+  await page
+    .getByRole("button", { name: "Select portfolio asset scope", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Portfolio Scope", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("dialog", { name: "Portfolio Scope" })
+    .getByRole("button", { name: /Satcoin/ })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Staking position", exact: true }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Select portfolio asset scope", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "Portfolio Scope" })
+    .getByRole("button", { name: /All Assets/ })
+    .click();
+
+  // Middle History | Sessions | Activity tabs
+  const portfolioSections = page.getByRole("group", {
+    name: "Portfolio sections",
+    exact: true,
+  });
+  await portfolioSections.getByRole("button", { name: /Sessions/ }).click();
+  await portfolioSections.getByRole("button", { name: /Activity/ }).click();
+  await portfolioSections.getByRole("button", { name: /History/ }).click();
+
+  // Direct WCAG AA contrast check on #mine/portfolio
+  const portfolioA11y = await auditPageAccessibility(page, {
+    checkContrast: true,
+  });
+  expect(portfolioA11y.violations, "portfolio a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Stake", exact: true }).click();
   await expect(page.getByText("Active Staked Pool")).toBeVisible();

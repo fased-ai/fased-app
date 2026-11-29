@@ -26,6 +26,11 @@ import {
   normalizeLargestRemainderBps,
 } from "./pages/mine/MineAssetsPage";
 import {
+  buildPortfolioCsv,
+  computePortfolioPerformance,
+  summarizePortfolioRounds,
+} from "./pages/mine/MinePortfolioPage";
+import {
   computeLiveBtcApyPct,
   formatApyPct,
 } from "./pages/mine/MineShareCardModal";
@@ -398,6 +403,154 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     );
     expect(row).toContain(
       "209,2023-11-14T22:13:20.000Z,C,3,5,20,5.500000,4,42.50,0.320000,28.5000,0.00120000",
+    );
+  });
+
+  it("enforces 1:1 WEN Portfolio math, deduplicated claims desk, zero fake 0.05 SOL fallback, and 10-column CSV export", () => {
+    const portfolioSrc = readFileSync(
+      new URL("./pages/mine/MinePortfolioPage.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(portfolioSrc).not.toContain("Math.max(solRet, 0.05)");
+    expect(portfolioSrc).toContain("hideTitle={true}");
+    expect(portfolioSrc).toContain("Portfolio status bar");
+    expect(portfolioSrc).toContain("Lifetime claimed");
+    expect(portfolioSrc).toContain("Portfolio Scope");
+
+    const protoBySlot = new Map([
+      [
+        215,
+        {
+          roundSlot: 215,
+          start: 1700000000,
+          settledAt: 1700000600,
+          phase: "settled",
+          winningRange: 2,
+          code: "C",
+          moveBps: 2,
+          poolSol: 4.5,
+          minerCount: 3,
+          minerSat: 28.5,
+          crowdShares: [0.1, 0.2, 0.4, 0.2, 0.1],
+        },
+      ],
+    ]);
+
+    const rounds = summarizePortfolioRounds(
+      [
+        {
+          roundSlot: 215,
+          shardId: 255,
+          page: 0,
+          entryRow: 0,
+          entriesMask: 1,
+          selection: 2,
+          selectionCode: "C",
+          solLamports: "99500000",
+          satAtoms: "0",
+          vestedSatAtoms: "0",
+          satAwardedAtoms: "5000000000",
+          satClaimedAtoms: "5000000000",
+          btcAtoms: "0",
+          btcAwardedAtoms: "1500",
+          solClaimed: true,
+          btcClaimed: true,
+          stakedSol: 0.1,
+          exact: true,
+          winningRange: 2,
+        },
+        {
+          roundSlot: 216,
+          shardId: 255,
+          page: 0,
+          entryRow: 1,
+          entriesMask: 2,
+          selection: 0,
+          selectionCode: "A",
+          solLamports: "90000000",
+          satAtoms: "0",
+          vestedSatAtoms: "0",
+          satAwardedAtoms: "0",
+          satClaimedAtoms: "0",
+          btcAtoms: "0",
+          btcAwardedAtoms: "0",
+          solClaimed: false,
+          btcClaimed: false,
+          stakedSol: 0.1,
+          exact: false,
+          winningRange: 3,
+        },
+      ],
+      [],
+      [],
+      protoBySlot,
+      218,
+    );
+
+    expect(rounds).toHaveLength(2);
+    expect(rounds[0].roundSlot).toBe(216);
+    expect(rounds[0].hasUnclaimed).toBe(true);
+    expect(rounds[1].roundSlot).toBe(215);
+    expect(rounds[1].hasUnclaimed).toBe(false);
+    expect(rounds[1].solClaimedLamports).toBe(99_500_000n);
+    expect(rounds[1].satClaimedAtoms).toBe(5_000_000_000n);
+    expect(rounds[1].btcClaimedAtoms).toBe(1500n);
+    expect(rounds[1].exactStakeLamports).toBe(100_000_000n);
+
+    // Performance computation: exact 50% stake-weighted hit rate, negative net SOL -> Cost/WENSAT
+    const perf = computePortfolioPerformance(
+      rounds,
+      {
+        cluster: "devnet",
+        window: "all",
+        volumeSol: 20,
+        roundsCount: 10,
+        minersCount: 2,
+        satAwarded: 285,
+        avgWinRateBps: 2500,
+        miners: [],
+        winners: [
+          {
+            address: "WalletMine11111111111111111111111111111111",
+            shortAddress: "Wall…1111",
+            status: "winner",
+            rounds: 2,
+            wins: 1,
+            hitRateBps: 5000,
+            bestStreak: 3,
+            committedSol: 0.2,
+            returnedSol: 0.1895,
+            netSol: -0.0105,
+            earnedSat: 5,
+            earnedBtc: 0.000015,
+            lastRoundSlot: 216,
+          },
+        ],
+        rounds: [],
+        source: "test",
+        observedAt: 1700000600,
+      },
+      "WalletMine11111111111111111111111111111111",
+      500n,
+    );
+    expect(perf.rank).toBe(1);
+    expect(perf.hitNum).toBeCloseTo(50.0, 1);
+    expect(perf.hitDelta).toBeCloseTo(25.0, 1);
+    expect(perf.bestStreak).toBe(3);
+    expect(perf.totalBtcEarned).toBe(2000n);
+    expect(perf.costSolPerSat).toBeCloseTo(0.0105 / 5, 5);
+    expect(perf.rangeAvgPcts).toEqual([50, 0, 50, 0, 0]);
+
+    // 10-column WEN Portfolio CSV export
+    const csv = buildPortfolioCsv(rounds, protoBySlot);
+    const lines = csv.split("\n");
+    expect(lines).toHaveLength(3);
+    expect(lines[0]).toBe(
+      "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed",
+    );
+    expect(lines[0].split(",")).toHaveLength(10);
+    expect(lines[2]).toContain(
+      "Satcoin,215,2023-11-14T22:13:20.000Z,1,0.100000,0.099500,-0.000500,5.000000,0.00001500,no",
     );
   });
 });

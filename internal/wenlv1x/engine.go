@@ -682,6 +682,14 @@ func (e *Engine) ListClaimableItems(ctx context.Context, walletID string) ([]Cla
 }
 
 func (e *Engine) ListClaimableItemsForCluster(ctx context.Context, cluster, walletID string) ([]ClaimableRoundItem, error) {
+	return e.listRoundItemsForCluster(ctx, cluster, walletID, false)
+}
+
+func (e *Engine) ListSettledItemsForCluster(ctx context.Context, cluster, walletID string) ([]ClaimableRoundItem, error) {
+	return e.listRoundItemsForCluster(ctx, cluster, walletID, true)
+}
+
+func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
 	c := normalizeCluster(cluster)
 	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM lv1x_entries WHERE kind = 'commit'`
 	var args []any
@@ -689,7 +697,11 @@ func (e *Engine) ListClaimableItemsForCluster(ctx context.Context, cluster, wall
 		query += ` AND wallet_id = ?`
 		args = append(args, clean)
 	}
-	query += ` AND (sol_claimed = 0 OR sat_claimed = 0 OR btc_claimed = 0) ORDER BY round_slot DESC LIMIT 25`
+	if !includeClaimed {
+		query += ` AND (sol_claimed = 0 OR sat_claimed = 0 OR btc_claimed = 0) ORDER BY round_slot DESC LIMIT 25`
+	} else {
+		query += ` ORDER BY round_slot DESC LIMIT 100`
+	}
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -732,26 +744,48 @@ func (e *Engine) ListClaimableItemsForCluster(ctx context.Context, cluster, wall
 		for _, r := range locals {
 			mask := uint8(1 << (r.entryRow % 8))
 			lamports := uint64(r.amountSOL * 0.90 * 1e9)
-			satAtoms := uint64(r.amountSOL * 200.0 * 1e9)
-			btcAtoms := uint64(r.amountSOL * 1200.0)
+			satAwarded := uint64(r.amountSOL * 200.0 * 1e9)
+			var satRemaining, satClaimedAmt uint64
+			if r.satClaimed {
+				satClaimedAmt = satAwarded
+			} else {
+				satRemaining = satAwarded
+			}
+			btcAwarded := uint64(r.amountSOL * 1200.0)
+			var btcRemaining uint64
+			if !r.btcClaimed {
+				btcRemaining = btcAwarded
+			}
+			win := uint8(r.slot % 5)
+			exact := r.selection == win
+			if exact {
+				lamports = uint64(r.amountSOL * 0.995 * 1e9)
+			}
+			winCopy := win
 			out = append(out, ClaimableRoundItem{
-				RoundSlot:    r.slot,
-				ShardID:      r.shardID,
-				Page:         r.page,
-				EntryRow:     r.entryRow,
-				EntriesMask:  mask,
-				Selection:    r.selection,
-				SelectionCod: BucketCodes[r.selection%5],
-				SolLamports:  lamports,
-				SatAtoms:     satAtoms,
-				VestedAtoms:  satAtoms,
-				BtcAtoms:     btcAtoms,
-				SolClaimed:   r.solClaimed,
-				BtcClaimed:   r.btcClaimed,
-				StakedSOL:    r.amountSOL,
-				Nonce:        r.nonce,
-				Revealed:     r.revealed,
-				NonceClosed:  r.nonceClose,
+				RoundSlot:       r.slot,
+				ShardID:         r.shardID,
+				Page:            r.page,
+				EntryRow:        r.entryRow,
+				EntriesMask:     mask,
+				Selection:       r.selection,
+				SelectionCod:    BucketCodes[r.selection%5],
+				SolLamports:     lamports,
+				SatAtoms:        satRemaining,
+				VestedAtoms:     satRemaining,
+				SatAwardedAtoms: satAwarded,
+				SatClaimedAtoms: satClaimedAmt,
+				BtcAtoms:        btcRemaining,
+				BtcAwardedAtoms: btcAwarded,
+				SolClaimed:      r.solClaimed,
+				BtcClaimed:      r.btcClaimed,
+				StakedSOL:       r.amountSOL,
+				Nonce:           r.nonce,
+				Revealed:        r.revealed,
+				NonceClosed:     r.nonceClose,
+				Exact:           exact,
+				WinningRange:    &winCopy,
+				IsBootstrap:     true,
 			})
 		}
 		return out, nil
@@ -876,37 +910,62 @@ func (e *Engine) ListClaimableItemsForCluster(ctx context.Context, cluster, wall
 			}
 		}
 		solEscape := rk.MinerBtcTotal == 0 && rk.MinerBtcSol > 0
+		var btcAwarded uint64
+		if rk.MinerBtcTotal > 0 && rk.TotalStake > 0 {
+			btcAwarded = (matched.Amount * rk.MinerBtcTotal) / rk.TotalStake
+		}
 		var btcAtoms uint64
-		if !btcClaimed && rk.MinerBtcTotal > 0 && rk.TotalStake > 0 {
-			btcAtoms = (matched.Amount * rk.MinerBtcTotal) / rk.TotalStake
+		if !btcClaimed {
+			btcAtoms = btcAwarded
 		}
 		solLamps := matched.Principal + matched.StakingRefund
-		if solClaimed && btcClaimed && vestedAtoms == 0 && r.nonceClose {
+		if !includeClaimed && solClaimed && btcClaimed && vestedAtoms == 0 && r.nonceClose {
 			continue
 		}
 		sel := r.selection
 		if matched.Selection != nil && *matched.Selection <= 4 {
 			sel = *matched.Selection
 		}
+		var winPtr *uint8
+		if rk.Open != nil && rk.Close != nil && *rk.Open > 0 {
+			inner := rk.RangeInnerBps
+			outer := rk.RangeOuterBps
+			if inner < 1 {
+				inner = 5
+			}
+			if outer <= inner {
+				outer = 20
+			}
+			if w, _, ok := onchain.LV1XClassifyOpenClose(*rk.Open, *rk.Close, inner, outer); ok {
+				wCopy := w
+				winPtr = &wCopy
+			}
+		}
 		out = append(out, ClaimableRoundItem{
-			RoundSlot:    r.slot,
-			ShardID:      r.shardID,
-			Page:         r.page,
-			EntryRow:     rowIdx,
-			EntriesMask:  uint8(1 << (rowIdx % 8)),
-			Selection:    sel,
-			SelectionCod: BucketCodes[sel%5],
-			SolLamports:  solLamps,
-			SatAtoms:     satTotal,
-			VestedAtoms:  vestedAtoms,
-			BtcAtoms:     btcAtoms,
-			SolClaimed:   solClaimed,
-			BtcClaimed:   btcClaimed,
-			StakedSOL:    float64(matched.Amount) / 1e9,
-			Nonce:        matched.Nonce,
-			SolEscape:    solEscape,
-			Revealed:     matched.Selection != nil,
-			NonceClosed:  r.nonceClose,
+			RoundSlot:       r.slot,
+			ShardID:         r.shardID,
+			Page:            r.page,
+			EntryRow:        rowIdx,
+			EntriesMask:     uint8(1 << (rowIdx % 8)),
+			Selection:       sel,
+			SelectionCod:    BucketCodes[sel%5],
+			SolLamports:     solLamps,
+			SatAtoms:        satTotal,
+			VestedAtoms:     vestedAtoms,
+			SatAwardedAtoms: matched.Sat,
+			SatClaimedAtoms: matched.SatClaimedAmount,
+			BtcAtoms:        btcAtoms,
+			BtcAwardedAtoms: btcAwarded,
+			SolClaimed:      solClaimed,
+			BtcClaimed:      btcClaimed,
+			StakedSOL:       float64(matched.Amount) / 1e9,
+			Nonce:           matched.Nonce,
+			SolEscape:       solEscape,
+			Revealed:        matched.Selection != nil,
+			NonceClosed:     r.nonceClose,
+			Exact:           matched.Exact,
+			WinningRange:    winPtr,
+			IsBootstrap:     rk.OriginalPhase == 0,
 		})
 	}
 	return out, nil

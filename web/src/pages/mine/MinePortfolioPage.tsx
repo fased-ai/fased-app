@@ -3,29 +3,111 @@ import { Dialog } from "../../components/shared";
 import { ExternalLink, SlidersHorizontal } from "../../icons";
 import type {
   ClaimableRoundItem,
+  EntryHistoryItem,
+  LeaderboardMiner,
+  LeaderboardResponse,
   LeaderboardRound,
   PortfolioResponse,
+  ProtocolStats,
   RoundTelemetry,
   SessionRecord,
   StakingOverviewResponse,
 } from "../../mining-lv1x";
 import type { WalletV2 } from "../../wallets-v2";
-import { RANGE_LABELS, RANGE_SPECTRUM_COLORS } from "../MineAllocationCurve";
-import { formatBtcCompact, formatCompactNum } from "./MineLeftRail";
+import { RANGE_LABELS } from "../MineAllocationCurve";
+import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
 import { MineClaimsPanel } from "./MineRecordsPanel";
+import {
+  MineShareCardModal,
+  ShareNetworkIcon,
+  type ShareCardPayload,
+} from "./MineShareCardModal";
+import {
+  exactFloatTip,
+  exactTip,
+  formatBtcHuman,
+  formatRetailAmount,
+  formatSatHuman,
+  formatSolFloat,
+  formatSolHuman,
+  solToLamportsBig,
+} from "./mine-format";
 
 type PortfolioMidTab = "history" | "sessions" | "activity";
 type PerfMode = "sat" | "sol" | "bars";
 type HistoryFilter = "all" | "unclaimed" | "wins";
+type SessionsFilter = "all" | "active" | "closed";
 
-interface MinePortfolioPageProps {
+export interface PortfolioRoundEntry {
+  key: string;
+  selection: number;
+  committedLamports: bigint;
+  returnedLamports: bigint;
+  satAwardedAtoms: bigint;
+  exact: boolean;
+  near: boolean;
+}
+
+export interface PortfolioRoundSummary {
+  roundSlot: number;
+  entryCount: number;
+  committedLamports: bigint;
+  exactStakeLamports: bigint;
+  solReturnLamports: bigint;
+  solUnclaimedLamports: bigint;
+  solClaimedLamports: bigint;
+  satAwardedAtoms: bigint;
+  satVestedAtoms: bigint;
+  satClaimedAtoms: bigint;
+  satUnclaimedAtoms: bigint;
+  btcAcquiredAtoms: bigint;
+  btcUnclaimedAtoms: bigint;
+  btcClaimedAtoms: bigint;
+  btcEscapeLamports: bigint;
+  hasUnclaimed: boolean;
+  winningRange: number | null;
+  curveWeights: number[] | null;
+  entries: PortfolioRoundEntry[];
+}
+
+export interface PortfolioPerfPoint {
+  slot: number;
+  cumSat: number;
+  cumNetSol: number;
+  roundNetSol: number;
+  isHit: boolean;
+}
+
+export interface PortfolioPerformanceSummary {
+  pts: PortfolioPerfPoint[];
+  totCommitted: bigint;
+  totExactStake: bigint;
+  totReturned: bigint;
+  totSat: bigint;
+  totBtc: bigint;
+  totalBtcEarned: bigint;
+  netSolTotal: bigint;
+  rank: number | null;
+  lbRow: LeaderboardMiner | null;
+  hitNum: number | null;
+  crowdHit: number | null;
+  hitDelta: number | null;
+  rangeAvgPcts: number[] | null;
+  costSolPerSat: number | null;
+  bestStreak: number;
+  winRounds: number;
+}
+
+export interface MinePortfolioPageProps {
   portfolio: PortfolioResponse | null;
   staking?: StakingOverviewResponse | null;
+  stats?: ProtocolStats | null;
+  leaderboard?: LeaderboardResponse | null;
   sessions?: SessionRecord[];
   round?: RoundTelemetry;
-  protocolRounds?: LeaderboardRound[];
   wallet: WalletV2 | undefined;
   cluster?: string;
+  online?: boolean;
   busy: boolean;
   onClaimAsset?: (
     asset: "sol" | "sat" | "btc",
@@ -34,20 +116,590 @@ interface MinePortfolioPageProps {
   onClaimAll: () => void;
   onClaimStakingBtc?: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
+  onDepositSession?: (id: string, amountSol: number) => void;
   onStopSession?: (id: string) => void;
   onCloseSession?: (id: string) => void;
   onOpenPolicy: () => void;
+  onAddWallet?: () => void;
+  onRefresh?: () => void;
   onNavigateMine?: () => void;
   onNavigateStake?: () => void;
   onReplayCurve?: (weightsBps: number[]) => void;
+  onOpenRound?: (slot: number) => void;
+}
+
+function bigStr(v?: string | null): bigint {
+  return typeof v === "string" && /^[0-9]+$/.test(v) ? BigInt(v) : 0n;
+}
+
+function btcToAtomsBig(btc?: number | null): bigint {
+  if (typeof btc !== "number" || !Number.isFinite(btc) || btc <= 0) return 0n;
+  return BigInt(Math.round(btc * 1e8));
+}
+
+function satToAtomsBig(sat?: number | null): bigint {
+  if (typeof sat !== "number" || !Number.isFinite(sat) || sat <= 0) return 0n;
+  return BigInt(Math.round(sat * 1e9));
+}
+
+function formatSignedSolLamports(netLamports: bigint): string {
+  if (netLamports === 0n) return "0";
+  const sign = netLamports > 0n ? "+" : "−";
+  const abs = netLamports < 0n ? -netLamports : netLamports;
+  return `${sign}${formatSolHuman(abs.toString())} SOL`;
+}
+
+function formatSignedSolWithUnit(netLamports: bigint): string {
+  const sign = netLamports >= 0n ? "+" : "−";
+  const abs = netLamports < 0n ? -netLamports : netLamports;
+  return `${sign}${formatSolHuman(abs.toString())} SOL`;
+}
+
+function humanizeApprovalMode(mode?: string): string {
+  const m = (mode || "").toLowerCase();
+  if (m === "bounded_auto") return "Bounded auto";
+  if (m === "auto" || m === "autonomous") return "Autonomous";
+  if (m === "semi_auto" || m === "semi-auto") return "Semi-auto";
+  if (m === "manual_review" || m === "manual") return "Manual review";
+  return m ? m.replace(/[_-]+/g, " ") : "Manual review";
+}
+
+function humanizeActivityKind(kind: string): string {
+  const k = kind.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (k.includes("sessioninit") || k.includes("sessionstart")) {
+    return "Start session";
+  }
+  if (k.includes("sessionstop")) return "Stop session";
+  if (k.includes("sessionclose")) return "Close session";
+  if (k.includes("sessiondeposit")) return "Session deposit";
+  if (k.includes("claimsol")) return "Claim SOL";
+  if (k.includes("claimsat") || k.includes("claimwensat")) {
+    return "Claim WENSAT";
+  }
+  if (k.includes("claimstaking")) return "Claim staking BTC";
+  if (k.includes("claimbtc")) return "Claim BTC";
+  if (k.includes("closenonce") || k.includes("reclaim")) return "Reclaim rent";
+  if (k.includes("reveal")) return "Reveal";
+  if (k.includes("commit") || k.includes("mine")) return "Mine";
+  if (k.includes("activatestake")) return "Activate stake";
+  if (k.includes("unstake")) return "Unstake";
+  if (k.includes("stake")) return "Stake";
+  return kind.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function humanizeTxStatus(status: string): { label: string; isFail: boolean } {
+  const s = status.toLowerCase();
+  if (s.includes("fail") || s.includes("err") || s.includes("reject")) {
+    return { label: "Failed", isFail: true };
+  }
+  if (s.includes("final")) return { label: "Finalized", isFail: false };
+  if (s.includes("confirm") || s.includes("ok") || s.includes("success")) {
+    return { label: "Confirmed", isFail: false };
+  }
+  if (s.includes("pending") || s.includes("submit")) {
+    return { label: "Pending", isFail: false };
+  }
+  return {
+    label: status.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()),
+    isFail: false,
+  };
+}
+
+function humanizeSessionState(status: string): { label: string; cls: string } {
+  const s = status.toLowerCase();
+  if (s === "active" || s === "running") {
+    return { label: "Active", cls: "is-active" };
+  }
+  if (s === "stopping") return { label: "Stopping", cls: "is-stopping" };
+  if (s === "stopped" || s === "paused") {
+    return { label: "Stopped", cls: "is-stopped" };
+  }
+  if (s === "pending" || s === "pending_funding") {
+    return { label: "Pending", cls: "is-pending-funding" };
+  }
+  if (s === "closed") return { label: "Closed", cls: "is-closed" };
+  return {
+    label: status.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()),
+    cls: "is-stopped",
+  };
+}
+
+function formatTxTime(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "—";
+  return new Date(sec * 1000).toLocaleTimeString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+function shortRef(id: string, ref?: number): string {
+  if (typeof ref === "number" && ref > 0) {
+    const s = String(ref);
+    return s.length > 6 ? `…${s.slice(-4)}` : s;
+  }
+  return id.length > 6 ? `…${id.slice(-4)}` : id;
+}
+
+function shortSig(sig: string): string {
+  if (sig.length <= 14) return sig;
+  return `${sig.slice(0, 6)}…${sig.slice(-6)}`;
+}
+
+/**
+ * Aggregates settled round items + claimable items + history into per-round summaries
+ * matching WEN RetailWalletRound.summarizeHistoryItems without fabricating committed SOL.
+ */
+export function summarizePortfolioRounds(
+  settledItems: readonly ClaimableRoundItem[],
+  claimItems: readonly ClaimableRoundItem[],
+  history: readonly EntryHistoryItem[],
+  protoRoundBySlot: ReadonlyMap<number, LeaderboardRound>,
+  currentSlot = 0,
+): PortfolioRoundSummary[] {
+  const sourceItems = settledItems.length > 0 ? settledItems : claimItems;
+  const bySlot = new Map<
+    number,
+    {
+      roundSlot: number;
+      entryCount: number;
+      rangeLamports: [bigint, bigint, bigint, bigint, bigint];
+      committedLamports: bigint;
+      exactStakeLamports: bigint;
+      solReturnLamports: bigint;
+      solUnclaimedLamports: bigint;
+      solClaimedLamports: bigint;
+      satAwardedAtoms: bigint;
+      satVestedAtoms: bigint;
+      satClaimedAtoms: bigint;
+      satUnclaimedAtoms: bigint;
+      btcAcquiredAtoms: bigint;
+      btcUnclaimedAtoms: bigint;
+      btcClaimedAtoms: bigint;
+      btcEscapeLamports: bigint;
+      winningRange: number | null;
+      entries: PortfolioRoundEntry[];
+    }
+  >();
+
+  for (const item of sourceItems) {
+    let acc = bySlot.get(item.roundSlot);
+    if (!acc) {
+      const pr = protoRoundBySlot.get(item.roundSlot);
+      const winR =
+        typeof item.winningRange === "number" &&
+        item.winningRange >= 0 &&
+        item.winningRange < 5
+          ? item.winningRange
+          : typeof pr?.winningRange === "number" &&
+              pr.winningRange >= 0 &&
+              pr.winningRange < 5
+            ? pr.winningRange
+            : null;
+      acc = {
+        roundSlot: item.roundSlot,
+        entryCount: 0,
+        rangeLamports: [0n, 0n, 0n, 0n, 0n],
+        committedLamports: 0n,
+        exactStakeLamports: 0n,
+        solReturnLamports: 0n,
+        solUnclaimedLamports: 0n,
+        solClaimedLamports: 0n,
+        satAwardedAtoms: 0n,
+        satVestedAtoms: 0n,
+        satClaimedAtoms: 0n,
+        satUnclaimedAtoms: 0n,
+        btcAcquiredAtoms: 0n,
+        btcUnclaimedAtoms: 0n,
+        btcClaimedAtoms: 0n,
+        btcEscapeLamports: 0n,
+        winningRange: winR,
+        entries: [],
+      };
+      bySlot.set(item.roundSlot, acc);
+    }
+
+    const comm = solToLamportsBig(item.stakedSol);
+    const solRet = bigStr(item.solLamports);
+    const satRemaining = bigStr(item.satAtoms);
+    const satVested = bigStr(item.vestedSatAtoms);
+    const satClaimed = bigStr(item.satClaimedAtoms);
+    const satAwardedExplicit = bigStr(item.satAwardedAtoms);
+    const satAwarded =
+      satAwardedExplicit > 0n ? satAwardedExplicit : satRemaining + satClaimed;
+    const btcUnclaimed = item.btcClaimed ? 0n : bigStr(item.btcAtoms);
+    const btcAwardedExplicit = bigStr(item.btcAwardedAtoms);
+    const btcAcquired =
+      btcAwardedExplicit > 0n ? btcAwardedExplicit : bigStr(item.btcAtoms);
+    const btcClaimed =
+      item.btcClaimed && btcAcquired > 0n
+        ? btcAcquired
+        : btcAcquired > btcUnclaimed
+          ? btcAcquired - btcUnclaimed
+          : 0n;
+
+    const isExact =
+      item.exact === true ||
+      (acc.winningRange !== null && item.selection === acc.winningRange) ||
+      (satAwarded > 0n && comm > 0n && solRet * 1000n >= comm * 994n);
+    const isNear = !isExact && satAwarded > 0n;
+
+    acc.entryCount += 1;
+    acc.committedLamports += comm;
+    if (isExact && comm > 0n) {
+      acc.exactStakeLamports += comm;
+    }
+    if (item.selection >= 0 && item.selection < 5) {
+      acc.rangeLamports[item.selection] += comm > 0n ? comm : 1n;
+    }
+
+    acc.solReturnLamports += solRet;
+    if (item.solClaimed) {
+      acc.solClaimedLamports += solRet;
+    } else if (solRet > 0n) {
+      if (item.solEscape && btcAcquired === 0n) {
+        acc.btcEscapeLamports += solRet;
+      } else {
+        acc.solUnclaimedLamports += solRet;
+      }
+    }
+
+    acc.satAwardedAtoms += satAwarded;
+    acc.satVestedAtoms += satVested;
+    acc.satClaimedAtoms += satClaimed;
+    if (satVested > 0n) {
+      acc.satUnclaimedAtoms += satVested;
+    }
+
+    acc.btcAcquiredAtoms += btcAcquired;
+    acc.btcUnclaimedAtoms += btcUnclaimed;
+    acc.btcClaimedAtoms += btcClaimed;
+
+    acc.entries.push({
+      key: `${item.roundSlot}-${item.shardId}-${item.page}-${item.entryRow}-${acc.entryCount}`,
+      selection: item.selection,
+      committedLamports: comm,
+      returnedLamports: solRet,
+      satAwardedAtoms: satAwarded,
+      exact: isExact,
+      near: isNear,
+    });
+  }
+
+  // Merge history-only settled rounds (never include active currentSlot; never fabricate 0.05 SOL)
+  for (const h of history) {
+    if (h.roundSlot <= 0 || (currentSlot > 0 && h.roundSlot === currentSlot)) {
+      continue;
+    }
+    const kind = h.kind.toLowerCase();
+    const existing = bySlot.get(h.roundSlot);
+    if (existing) {
+      // If local history recorded claims that weren't reflected in settledItems, keep them accurate.
+      if (
+        kind.includes("claim_sol") &&
+        existing.solClaimedLamports === 0n &&
+        (h.amountSol ?? 0) > 0
+      ) {
+        existing.solClaimedLamports += solToLamportsBig(h.amountSol);
+      }
+      if (
+        kind.includes("claim_sat") &&
+        existing.satClaimedAtoms === 0n &&
+        (h.amountSat ?? 0) > 0
+      ) {
+        existing.satClaimedAtoms += satToAtomsBig(h.amountSat);
+      }
+      if (
+        kind.includes("claim_btc") &&
+        existing.btcClaimedAtoms === 0n &&
+        (h.amountBtc ?? 0) > 0
+      ) {
+        existing.btcClaimedAtoms += btcToAtomsBig(h.amountBtc);
+      }
+      continue;
+    }
+
+    const isCommit = kind.includes("commit");
+    const isClaim =
+      kind.includes("claim_sol") ||
+      kind.includes("claim_sat") ||
+      kind.includes("claim_btc");
+    if (!isCommit && !isClaim) continue;
+
+    const comm = isCommit ? solToLamportsBig(h.amountSol) : 0n;
+    const solClaimed = kind.includes("claim_sol")
+      ? solToLamportsBig(h.amountSol)
+      : 0n;
+    const satAmt = satToAtomsBig(h.amountSat);
+    const btcAmt = btcToAtomsBig(h.amountBtc);
+    const pr = protoRoundBySlot.get(h.roundSlot);
+    const winR =
+      typeof pr?.winningRange === "number" &&
+      pr.winningRange >= 0 &&
+      pr.winningRange < 5
+        ? pr.winningRange
+        : null;
+    const sel =
+      typeof h.selection === "number" && h.selection >= 0 && h.selection < 5
+        ? h.selection
+        : -1;
+    const isExact = sel >= 0 && winR !== null && sel === winR;
+    const rangeLamports: [bigint, bigint, bigint, bigint, bigint] = [
+      0n,
+      0n,
+      0n,
+      0n,
+      0n,
+    ];
+    if (sel >= 0) {
+      rangeLamports[sel] = comm > 0n ? comm : 1n;
+    }
+
+    bySlot.set(h.roundSlot, {
+      roundSlot: h.roundSlot,
+      entryCount: 1,
+      rangeLamports,
+      committedLamports: comm,
+      exactStakeLamports: isExact ? comm : 0n,
+      solReturnLamports: solClaimed,
+      solUnclaimedLamports: 0n,
+      solClaimedLamports: solClaimed,
+      satAwardedAtoms: satAmt,
+      satVestedAtoms: satAmt,
+      satClaimedAtoms: kind.includes("claim_sat") ? satAmt : 0n,
+      satUnclaimedAtoms: 0n,
+      btcAcquiredAtoms: btcAmt,
+      btcUnclaimedAtoms: 0n,
+      btcClaimedAtoms: kind.includes("claim_btc") ? btcAmt : 0n,
+      btcEscapeLamports: 0n,
+      winningRange: winR,
+      entries:
+        sel >= 0
+          ? [
+              {
+                key: `hist-${h.id}`,
+                selection: sel,
+                committedLamports: comm,
+                returnedLamports: solClaimed,
+                satAwardedAtoms: satAmt,
+                exact: isExact,
+                near: !isExact && satAmt > 0n,
+              },
+            ]
+          : [],
+    });
+  }
+
+  return Array.from(bySlot.values())
+    .map((acc): PortfolioRoundSummary => {
+      const rSum = acc.rangeLamports.reduce((a, b) => a + b, 0n);
+      let curveWeights: number[] | null = null;
+      if (rSum > 0n) {
+        const bps = acc.rangeLamports.map((v) =>
+          Math.round((Number(v) / Number(rSum)) * 10000),
+        );
+        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
+        if (diff !== 0) {
+          let maxI = 0;
+          for (let i = 1; i < 5; i++) {
+            if (bps[i] > bps[maxI]) maxI = i;
+          }
+          bps[maxI] = Math.max(0, bps[maxI] + diff);
+        }
+        if (bps.reduce((a, b) => a + b, 0) === 10000) {
+          curveWeights = bps;
+        }
+      }
+      const hasUnclaimed =
+        acc.solUnclaimedLamports > 0n ||
+        acc.satUnclaimedAtoms > 0n ||
+        acc.btcUnclaimedAtoms > 0n ||
+        acc.btcEscapeLamports > 0n;
+      return {
+        roundSlot: acc.roundSlot,
+        entryCount: acc.entryCount,
+        committedLamports: acc.committedLamports,
+        exactStakeLamports: acc.exactStakeLamports,
+        solReturnLamports: acc.solReturnLamports,
+        solUnclaimedLamports: acc.solUnclaimedLamports,
+        solClaimedLamports: acc.solClaimedLamports,
+        satAwardedAtoms: acc.satAwardedAtoms,
+        satVestedAtoms: acc.satVestedAtoms,
+        satClaimedAtoms: acc.satClaimedAtoms,
+        satUnclaimedAtoms: acc.satUnclaimedAtoms,
+        btcAcquiredAtoms: acc.btcAcquiredAtoms,
+        btcUnclaimedAtoms: acc.btcUnclaimedAtoms,
+        btcClaimedAtoms: acc.btcClaimedAtoms,
+        btcEscapeLamports: acc.btcEscapeLamports,
+        hasUnclaimed,
+        winningRange: acc.winningRange,
+        curveWeights,
+        entries: acc.entries,
+      };
+    })
+    .sort((a, b) => b.roundSlot - a.roundSlot);
+}
+
+/**
+ * Computes portfolio performance KPIs, cumulative series, crowd hit delta, rank,
+ * effective Cost/WENSAT, and average A–E allocation weights matching WEN 1:1.
+ */
+export function computePortfolioPerformance(
+  pastRounds: readonly PortfolioRoundSummary[],
+  leaderboard: LeaderboardResponse | null | undefined,
+  walletPublicKey: string | undefined,
+  claimableStakingBtcAtoms: bigint,
+): PortfolioPerformanceSummary {
+  const asc = [...pastRounds].reverse();
+  let cumSat = 0;
+  let cumNetSol = 0;
+  let totCommitted = 0n;
+  let totExactStake = 0n;
+  let totReturned = 0n;
+  let totSat = 0n;
+  let totBtc = 0n;
+  let winRounds = 0;
+  const rangeWeightSum = [0, 0, 0, 0, 0];
+  let rangeWeightCount = 0;
+
+  const pts: PortfolioPerfPoint[] = asc.map((r) => {
+    const sat = Number(r.satAwardedAtoms) / 1e9;
+    const comm = r.committedLamports;
+    const ret = r.solReturnLamports;
+    totCommitted += comm;
+    totExactStake += r.exactStakeLamports;
+    totReturned += ret;
+    totSat += r.satAwardedAtoms;
+    totBtc += r.btcAcquiredAtoms;
+    cumSat += sat;
+    const roundNetSol = Number(ret - comm) / 1e9;
+    cumNetSol += roundNetSol;
+    if (Array.isArray(r.curveWeights) && r.curveWeights.length === 5) {
+      for (let i = 0; i < 5; i++) {
+        rangeWeightSum[i] += Number(r.curveWeights[i] || 0);
+      }
+      rangeWeightCount += 1;
+    }
+    const isHit =
+      r.exactStakeLamports > 0n ||
+      (comm > 0n && (ret * 100n >= comm * 99n || r.satAwardedAtoms > 0n));
+    if (isHit) winRounds += 1;
+    return {
+      slot: r.roundSlot,
+      cumSat,
+      cumNetSol,
+      roundNetSol,
+      isHit,
+    };
+  });
+
+  const netSolTotal = totReturned - totCommitted;
+  const allWindow = leaderboard?.windows?.all;
+  const winnersList: LeaderboardMiner[] =
+    allWindow?.winners ?? leaderboard?.winners ?? leaderboard?.miners ?? [];
+  const activeList: LeaderboardMiner[] =
+    allWindow?.active ?? leaderboard?.active ?? [];
+  const missedList: LeaderboardMiner[] =
+    allWindow?.missed ?? leaderboard?.missed ?? [];
+
+  const owner = walletPublicKey?.trim() || "";
+  const lbIdx = owner ? winnersList.findIndex((m) => m.address === owner) : -1;
+  const lbRow: LeaderboardMiner | null =
+    lbIdx >= 0
+      ? winnersList[lbIdx]
+      : owner
+        ? (activeList.find((m) => m.address === owner) ??
+          missedList.find((m) => m.address === owner) ??
+          null)
+        : null;
+  const rank = lbIdx >= 0 ? lbIdx + 1 : null;
+
+  const hitNum =
+    totCommitted > 0n
+      ? Number((totExactStake * 1000n) / totCommitted) / 10
+      : lbRow && typeof lbRow.hitRateBps === "number"
+        ? lbRow.hitRateBps / 100
+        : null;
+  const avgWinBps = allWindow?.avgWinRateBps ?? leaderboard?.avgWinRateBps;
+  const crowdHit =
+    typeof avgWinBps === "number" && avgWinBps > 0 ? avgWinBps / 100 : null;
+  const hitDelta =
+    hitNum !== null && crowdHit !== null ? hitNum - crowdHit : null;
+
+  const rangeAvgPcts =
+    rangeWeightCount > 0
+      ? rangeWeightSum.map((v) => Math.round(v / rangeWeightCount / 100))
+      : null;
+
+  const satNum = Number(totSat) / 1e9;
+  const costSolPerSat =
+    satNum > 0 && netSolTotal < 0n ? Number(-netSolTotal) / 1e9 / satNum : null;
+
+  const bestStreak = Number(lbRow?.bestStreak ?? 0);
+  const totalBtcEarned = totBtc + claimableStakingBtcAtoms;
+
+  return {
+    pts,
+    totCommitted,
+    totExactStake,
+    totReturned,
+    totSat,
+    totBtc,
+    totalBtcEarned,
+    netSolTotal,
+    rank,
+    lbRow,
+    hitNum,
+    crowdHit,
+    hitDelta,
+    rangeAvgPcts,
+    costSolPerSat,
+    bestStreak,
+    winRounds,
+  };
+}
+
+/**
+ * Generates WEN-compatible CSV export for settled portfolio rounds.
+ */
+export function buildPortfolioCsv(
+  pastRounds: readonly PortfolioRoundSummary[],
+  protoRoundBySlot: ReadonlyMap<number, LeaderboardRound>,
+): string {
+  const header =
+    "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed";
+  const fSol = (v: bigint) => (Number(v) / 1e9).toFixed(6);
+  const fBtc = (v: bigint) => (Number(v) / 1e8).toFixed(8);
+  const rows = pastRounds.map((s) => {
+    const pr = protoRoundBySlot.get(s.roundSlot);
+    const startSec = pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : 0);
+    const startIso =
+      startSec > 0 ? new Date(startSec * 1000).toISOString() : "";
+    const net = s.solReturnLamports - s.committedLamports;
+    return [
+      "Satcoin",
+      String(s.roundSlot),
+      startIso,
+      String(s.entryCount),
+      fSol(s.committedLamports),
+      fSol(s.solReturnLamports),
+      fSol(net),
+      fSol(s.satAwardedAtoms),
+      fBtc(s.btcAcquiredAtoms),
+      s.hasUnclaimed ? "yes" : "no",
+    ].join(",");
+  });
+  return [header, ...rows].join("\n");
 }
 
 function AllAssetsGridIcon() {
   return (
     <svg
       viewBox="0 0 24 24"
-      width="15"
-      height="15"
+      width="16"
+      height="16"
       fill="none"
       stroke="currentColor"
       strokeWidth="1.9"
@@ -59,6 +711,26 @@ function AllAssetsGridIcon() {
       <rect x="14" y="3" width="7" height="7" rx="1.5" />
       <rect x="3" y="14" width="7" height="7" rx="1.5" />
       <rect x="14" y="14" width="7" height="7" rx="1.5" />
+    </svg>
+  );
+}
+
+function RecoverIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
     </svg>
   );
 }
@@ -85,22 +757,28 @@ function ReplayIcon() {
 export function MinePortfolioPage({
   portfolio,
   staking = null,
+  stats = null,
+  leaderboard = null,
   sessions = [],
   round,
-  protocolRounds = [],
   wallet,
   cluster = "devnet",
+  online = true,
   busy,
   onClaimAsset,
   onClaimAll,
   onClaimStakingBtc,
   onCloseNonce,
+  onDepositSession,
   onStopSession,
   onCloseSession,
   onOpenPolicy,
+  onAddWallet,
+  onRefresh,
   onNavigateMine,
   onNavigateStake,
   onReplayCurve,
+  onOpenRound,
 }: MinePortfolioPageProps) {
   const [assetScope, setAssetScope] = useState<"all" | "satcoin">("all");
   const [showAssetModal, setShowAssetModal] = useState(false);
@@ -109,175 +787,208 @@ export function MinePortfolioPage({
   const [hoveredPerfIdx, setHoveredPerfIdx] = useState<number | null>(null);
   const [midTab, setMidTab] = useState<PortfolioMidTab>("history");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
+  const [sessionsFilter, setSessionsFilter] = useState<SessionsFilter>("all");
+  const [sessionDeposits, setSessionDeposits] = useState<
+    Record<string, string>
+  >({});
   const [expandedSlot, setExpandedSlot] = useState<number | null>(null);
+  const [roundLookupInput, setRoundLookupInput] = useState("");
+  const [sharePayload, setSharePayload] = useState<ShareCardPayload | null>(
+    null,
+  );
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
+  const clusterShort = cluster === "mainnet-beta" ? "Solana" : "Devnet";
+  const currentSlot = round?.roundSlot ?? 0;
+
   const claimItems = portfolio?.claimItems ?? [];
+  const settledItems = portfolio?.settledItems ?? [];
   const history = portfolio?.history ?? [];
   const allSessions =
     sessions.length > 0 ? sessions : (portfolio?.sessions ?? []);
-  const activeSessions = allSessions.filter(
-    (s) => s.status === "active" || s.status === "running",
+  const activeSessions = useMemo(
+    () => allSessions.filter((s) => s.status !== "closed"),
+    [allSessions],
   );
-
-  const liquidSol = portfolio?.solBalanceSol ?? 0;
-  const liquidSat = portfolio?.satBalance ?? 0;
-  const liquidBtc = portfolio?.btcBalance ?? 0;
-  const activeStakedSat = staking?.userActiveSat ?? 0;
-  const pendingStakedSat = staking?.userPendingSat ?? 0;
-  const totalStakedSat = activeStakedSat + pendingStakedSat;
-  const unclaimedSol = portfolio?.claimableSol ?? 0;
-  const unclaimedSat = portfolio?.vestedSat ?? 0;
-  const unclaimedMiningBtc = portfolio?.claimableBtc ?? 0;
-  const stakingClaimableBtc = staking?.claimableBtc ?? 0;
-
-  const sessionAvailSol = activeSessions.reduce(
-    (s, it) => s + (it.depositSol || 0),
-    0,
-  );
-  const totalSolAll = liquidSol + sessionAvailSol + unclaimedSol;
-  const totalSatAll = liquidSat + totalStakedSat + unclaimedSat;
-  const totalBtcAll = liquidBtc + unclaimedMiningBtc + stakingClaimableBtc;
+  const closedSessionsCount = allSessions.length - activeSessions.length;
 
   const protoRoundBySlot = useMemo(() => {
     const map = new Map<number, LeaderboardRound>();
-    for (const r of protocolRounds) map.set(r.roundSlot, r);
+    for (const r of leaderboard?.rounds ?? []) map.set(r.roundSlot, r);
+    for (const r of leaderboard?.roundsArchive ?? []) {
+      if (!map.has(r.roundSlot)) map.set(r.roundSlot, r);
+    }
     return map;
-  }, [protocolRounds]);
+  }, [leaderboard?.rounds, leaderboard?.roundsArchive]);
 
-  // Aggregate claimItems by roundSlot for rich round history + performance chart
-  const roundSummaries = useMemo(() => {
-    const map = new Map<
-      number,
-      {
-        roundSlot: number;
-        entries: ClaimableRoundItem[];
-        committedSol: number;
-        returnedSol: number;
-        satAwarded: number;
-        btcAwarded: number;
-        hasUnclaimed: boolean;
-        rangeCounts: number[];
-      }
-    >();
-    for (const item of claimItems) {
-      const slot = item.roundSlot;
-      const cur = map.get(slot) ?? {
-        roundSlot: slot,
-        entries: [],
-        committedSol: 0,
-        returnedSol: 0,
-        satAwarded: 0,
-        btcAwarded: 0,
-        hasUnclaimed: false,
-        rangeCounts: [0, 0, 0, 0, 0],
-      };
-      const solRet = Number(item.solLamports || 0) / 1e9;
-      const satTotal = Number(item.satAtoms || item.vestedSatAtoms || 0) / 1e9;
-      const btcAmt = Number(item.btcAtoms || 0) / 1e8;
-      cur.entries.push(item);
-      cur.returnedSol += solRet;
-      cur.committedSol +=
-        item.stakedSol > 0 ? item.stakedSol : Math.max(solRet, 0.05);
-      cur.satAwarded += satTotal;
-      cur.btcAwarded += btcAmt;
-      const isUncl =
-        (!item.solClaimed && Number(item.solLamports) > 0) ||
-        Number(item.vestedSatAtoms) > 0 ||
-        (!item.btcClaimed && Number(item.btcAtoms) > 0);
-      if (isUncl) cur.hasUnclaimed = true;
-      if (item.selection >= 0 && item.selection < 5) {
-        cur.rangeCounts[item.selection] += 1;
-      }
-      map.set(slot, cur);
+  const pastRounds = useMemo(
+    () =>
+      summarizePortfolioRounds(
+        settledItems,
+        claimItems,
+        history,
+        protoRoundBySlot,
+        currentSlot,
+      ),
+    [settledItems, claimItems, history, protoRoundBySlot, currentSlot],
+  );
+
+  const unclaimedRoundsCount = useMemo(
+    () => pastRounds.filter((r) => r.hasUnclaimed).length,
+    [pastRounds],
+  );
+  const unclaimedSolTotal = useMemo(
+    () =>
+      pastRounds.reduce(
+        (acc, r) => acc + r.solUnclaimedLamports + r.btcEscapeLamports,
+        0n,
+      ),
+    [pastRounds],
+  );
+  const unclaimedSatTotal = useMemo(
+    () => pastRounds.reduce((acc, r) => acc + r.satUnclaimedAtoms, 0n),
+    [pastRounds],
+  );
+  const unclaimedMiningBtcTotal = useMemo(
+    () => pastRounds.reduce((acc, r) => acc + r.btcUnclaimedAtoms, 0n),
+    [pastRounds],
+  );
+
+  // Active sessions available vs in-round SOL (exact lamports)
+  const { sessionAvailLamports, sessionInRoundLamports } = useMemo(() => {
+    let avail = 0n;
+    let inRound = 0n;
+    for (const s of activeSessions) {
+      const total = solToLamportsBig(s.depositSol ?? s.perRoundSol);
+      const isStopped = s.status === "stopped" || s.status === "paused";
+      const activeCommit = !isStopped
+        ? solToLamportsBig(
+            Math.min(s.depositSol ?? s.perRoundSol, s.perRoundSol),
+          )
+        : 0n;
+      inRound += activeCommit;
+      avail += total > activeCommit ? total - activeCommit : 0n;
     }
-    return [...map.values()].sort((a, b) => b.roundSlot - a.roundSlot);
-  }, [claimItems]);
+    return { sessionAvailLamports: avail, sessionInRoundLamports: inRound };
+  }, [activeSessions]);
 
-  const perfData = useMemo(() => {
-    const asc = [...roundSummaries].reverse();
-    let cumSat = 0;
-    let cumNetSol = 0;
-    let totSat = 0;
-    let totBtc = 0;
-    let totNetSol = 0;
-    let winRounds = 0;
-    const rangeCounts = [0, 0, 0, 0, 0];
-    const pts = asc.map((r) => {
-      const roundNetSol = r.returnedSol - r.committedSol;
-      cumSat += r.satAwarded;
-      cumNetSol += roundNetSol;
-      totSat += r.satAwarded;
-      totBtc += r.btcAwarded;
-      totNetSol += roundNetSol;
-      const isHit = r.satAwarded > 0 || r.returnedSol >= r.committedSol * 0.99;
-      if (isHit) winRounds += 1;
-      for (let i = 0; i < 5; i++) rangeCounts[i] += r.rangeCounts[i];
-      return {
-        slot: r.roundSlot,
-        cumSat,
-        cumNetSol,
-        roundNetSol,
-        isHit,
-      };
-    });
-    const rangeSum = rangeCounts.reduce((a, b) => a + b, 0);
-    const rangeAvgPcts =
-      rangeSum > 0
-        ? rangeCounts.map((c) => Math.round((c / rangeSum) * 100))
+  // Wallet & Staking balances in exact atomic units
+  const hasBalances = Boolean(portfolio);
+  const liquidSolLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
+  const liquidSatAtoms = satToAtomsBig(portfolio?.satBalance ?? 0);
+  const liquidBtcAtoms = btcToAtomsBig(portfolio?.btcBalance ?? 0);
+
+  const activeStakedSatAtoms = satToAtomsBig(staking?.userActiveSat ?? 0);
+  const pendingStakedSatAtoms = satToAtomsBig(staking?.userPendingSat ?? 0);
+  const totalStakedSatAtoms = activeStakedSatAtoms + pendingStakedSatAtoms;
+  const poolActiveSatAtoms = satToAtomsBig(staking?.totalActiveSat ?? 0);
+  const stakingSharePct =
+    poolActiveSatAtoms > 0n && activeStakedSatAtoms > 0n
+      ? (
+          (Number(activeStakedSatAtoms) / Number(poolActiveSatAtoms)) *
+          100
+        ).toFixed(1)
+      : staking && staking.sharePct > 0
+        ? staking.sharePct.toFixed(1)
         : null;
-    const hitPct =
-      roundSummaries.length > 0
-        ? (winRounds / roundSummaries.length) * 100
-        : null;
-    const costSolPerSat =
-      totSat > 0 && totNetSol < 0 ? Math.abs(totNetSol) / totSat : null;
-    return {
-      pts,
-      totSat,
-      totalBtcEarned: totBtc + stakingClaimableBtc,
-      totNetSol,
-      winRounds,
-      hitPct,
-      rangeAvgPcts,
-      costSolPerSat,
-    };
-  }, [roundSummaries, stakingClaimableBtc]);
+  const claimableStakingBtcAtoms = btcToAtomsBig(staking?.claimableBtc ?? 0);
 
-  const lifetimeClaimed = useMemo(() => {
-    let sol = 0;
-    let sat = 0;
-    let btc = 0;
-    for (const c of claimItems) {
-      if (c.solClaimed) sol += Number(c.solLamports || 0) / 1e9;
-      const totalAtoms = Number(c.satAtoms || 0);
-      const vestedAtoms = Number(c.vestedSatAtoms || 0);
-      if (totalAtoms > vestedAtoms) sat += (totalAtoms - vestedAtoms) / 1e9;
-      if (c.btcClaimed) btc += Number(c.btcAtoms || 0) / 1e8;
+  const estDailyBtcAtoms = useMemo(() => {
+    const streamRem = btcToAtomsBig(staking?.streamRemainingBtc ?? 0);
+    if (
+      streamRem <= 0n ||
+      poolActiveSatAtoms <= 0n ||
+      activeStakedSatAtoms <= 0n
+    ) {
+      return 0n;
     }
-    return { sol, sat, btc };
-  }, [claimItems]);
-
-  const filteredRounds = useMemo(() => {
-    if (historyFilter === "all") return roundSummaries;
-    if (historyFilter === "unclaimed") {
-      return roundSummaries.filter((r) => r.hasUnclaimed);
-    }
-    return roundSummaries.filter((r) => r.satAwarded > 0);
-  }, [roundSummaries, historyFilter]);
+    const endTs = Number(staking?.streamEndTs ?? 0);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const remSec = endTs > nowSec ? endTs - nowSec : 0;
+    const dailyPool =
+      remSec >= 60 ? (streamRem * 86400n) / BigInt(remSec) : streamRem;
+    return (dailyPool * activeStakedSatAtoms) / poolActiveSatAtoms;
+  }, [
+    staking?.streamRemainingBtc,
+    staking?.streamEndTs,
+    poolActiveSatAtoms,
+    activeStakedSatAtoms,
+  ]);
 
   const unclaimedBadgeCount =
-    claimItems.filter(
-      (c) =>
-        (!c.solClaimed && Number(c.solLamports) > 0) ||
-        Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed && Number(c.btcAtoms) > 0),
-    ).length + (stakingClaimableBtc > 0 ? 1 : 0);
+    unclaimedRoundsCount + (claimableStakingBtcAtoms > 0n ? 1 : 0);
 
-  const isAllScope = assetScope === "all";
-  const effectivePerfMode: PerfMode =
-    isAllScope && perfMode === "sat" ? "sol" : perfMode;
+  const totalSolAllLamports =
+    liquidSolLamports +
+    sessionAvailLamports +
+    sessionInRoundLamports +
+    unclaimedSolTotal;
+  const totalSatAllAtoms =
+    liquidSatAtoms + totalStakedSatAtoms + unclaimedSatTotal;
+  const totalBtcAllAtoms =
+    liquidBtcAtoms + unclaimedMiningBtcTotal + claimableStakingBtcAtoms;
 
+  // Lifetime claimed across settled rounds
+  const lifetimeClaimed = useMemo(() => {
+    let sol = 0n;
+    let sat = 0n;
+    let btc = 0n;
+    for (const r of pastRounds) {
+      sol += r.solClaimedLamports;
+      sat += r.satClaimedAtoms;
+      btc += r.btcClaimedAtoms;
+    }
+    return { sol, sat, btc };
+  }, [pastRounds]);
+
+  const perfData = useMemo(
+    () =>
+      computePortfolioPerformance(
+        pastRounds,
+        leaderboard,
+        wallet?.publicKey,
+        claimableStakingBtcAtoms,
+      ),
+    [pastRounds, leaderboard, wallet?.publicKey, claimableStakingBtcAtoms],
+  );
+
+  // Current round entries for Left Rail card
+  const currentRoundEntries = useMemo(() => {
+    if (!currentSlot) return [];
+    const fromClaims = claimItems
+      .filter((c) => c.roundSlot === currentSlot)
+      .map((c) => ({
+        key: `c-${c.shardId}-${c.page}-${c.entryRow}`,
+        rangeLabel: c.selectionCode || RANGE_LABELS[c.selection] || "—",
+        statusLabel: c.solClaimed
+          ? "SOL returned"
+          : round?.phase === "SETTLED"
+            ? "Return claimable"
+            : "Awaiting settlement",
+        lamports: solToLamportsBig(c.stakedSol),
+      }));
+    if (fromClaims.length > 0) return fromClaims;
+    return history
+      .filter(
+        (h) =>
+          h.roundSlot === currentSlot &&
+          h.kind.toLowerCase().includes("commit"),
+      )
+      .map((h) => ({
+        key: `h-${h.id}`,
+        rangeLabel:
+          typeof h.selection === "number" && h.selection >= 0 && h.selection < 5
+            ? (RANGE_LABELS[h.selection] ?? "—")
+            : "Sealed",
+        statusLabel:
+          round?.phase === "SETTLED"
+            ? "Return claimable"
+            : "Awaiting settlement",
+        lamports: solToLamportsBig(h.amountSol),
+      }));
+  }, [currentSlot, claimItems, history, round?.phase]);
+
+  // Multi-asset registry (scales as additional WEN assets launch)
   const portfolioAssets = useMemo(
     () => [
       {
@@ -285,15 +996,35 @@ export function MinePortfolioPage({
         name: "Satcoin",
         symbol: "WENSAT",
         pair: "BTC / USD · 10m",
-        liquidNum: formatCompactNum(liquidSat, 2),
-        stakedNum: formatCompactNum(totalStakedSat, 2),
-        totalLabel: `${formatCompactNum(totalSatAll, 2)} WENSAT`,
+        icon: "/wen/sat-icon-small.svg",
+        liquidNum: hasBalances
+          ? formatSatHuman(liquidSatAtoms.toString())
+          : "—",
+        liquidTitle: exactTip(liquidSatAtoms.toString(), 9, "WENSAT"),
+        stakedNum: staking
+          ? formatSatHuman(totalStakedSatAtoms.toString())
+          : "—",
+        totalLabel: hasBalances
+          ? `${formatSatHuman(totalSatAllAtoms.toString())} WENSAT`
+          : "—",
+        totalTitle: exactTip(totalSatAllAtoms.toString(), 9, "WENSAT"),
+        netSolLabel: formatSignedSolWithUnit(perfData.netSolTotal),
+        hitLabel:
+          perfData.hitNum !== null ? `${perfData.hitNum.toFixed(1)}%` : "—",
       },
     ],
-    [liquidSat, totalStakedSat, totalSatAll],
+    [
+      hasBalances,
+      liquidSatAtoms,
+      staking,
+      totalStakedSatAtoms,
+      totalSatAllAtoms,
+      perfData.netSolTotal,
+      perfData.hitNum,
+    ],
   );
 
-  const filteredAssets = useMemo(() => {
+  const filteredPortfolioAssets = useMemo(() => {
     const q = assetQuery.trim().toLowerCase();
     if (!q) return portfolioAssets;
     return portfolioAssets.filter(
@@ -304,53 +1035,89 @@ export function MinePortfolioPage({
     );
   }, [portfolioAssets, assetQuery]);
 
-  function exportHistoryCsv() {
-    if (typeof document === "undefined") return;
-    const header =
-      "asset,round,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_awarded,unclaimed";
-    const rows = roundSummaries.map((r) =>
-      [
-        "Satcoin",
-        r.roundSlot,
-        r.entries.length,
-        r.committedSol.toFixed(6),
-        r.returnedSol.toFixed(6),
-        (r.returnedSol - r.committedSol).toFixed(6),
-        r.satAwarded.toFixed(6),
-        r.btcAwarded.toFixed(8),
-        r.hasUnclaimed ? "yes" : "no",
-      ].join(","),
+  const isAllScope = assetScope === "all";
+  const effectivePerfMode: PerfMode =
+    isAllScope && perfMode === "sat" ? "sol" : perfMode;
+
+  const filteredRounds = useMemo(() => {
+    if (historyFilter === "all") return pastRounds;
+    if (historyFilter === "unclaimed") {
+      return pastRounds.filter((r) => r.hasUnclaimed);
+    }
+    return pastRounds.filter(
+      (r) => r.satAwardedAtoms > 0n || r.exactStakeLamports > 0n,
     );
-    const blob = new Blob([[header, ...rows].join("\n")], {
-      type: "text/csv;charset=utf-8",
-    });
+  }, [pastRounds, historyFilter]);
+
+  const visibleSessions = useMemo(() => {
+    if (sessionsFilter === "active") return activeSessions;
+    if (sessionsFilter === "closed") {
+      return allSessions.filter((s) => s.status === "closed");
+    }
+    return allSessions;
+  }, [allSessions, activeSessions, sessionsFilter]);
+
+  const exportHistoryCsv = () => {
+    if (!pastRounds.length || typeof document === "undefined") return;
+    const csv = buildPortfolioCsv(pastRounds, protoRoundBySlot);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `fased-portfolio-${assetScope}.csv`;
+    a.download = `wen-portfolio-${assetScope}-${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+  };
 
-  function curveFromRangeCounts(counts: readonly number[]): number[] {
-    const sum = counts.reduce((a, b) => a + b, 0);
-    if (sum <= 0) return [2000, 2000, 2000, 2000, 2000];
-    const raw = counts.map((c) => Math.round((c / sum) * 100) * 100);
-    const diff = 10000 - raw.reduce((a, b) => a + b, 0);
-    raw[2] = Math.max(0, raw[2] + diff);
-    return raw;
-  }
+  const openShareModal = () => {
+    if (!wallet?.publicKey || !pastRounds.length) return;
+    setSharePayload({
+      title: isAllScope ? "Fased · All Assets" : "Fased · Satcoin",
+      walletShort: `${wallet.publicKey.slice(0, 4)}…${wallet.publicKey.slice(-4)}`,
+      rank: perfData.rank,
+      rounds: pastRounds.length,
+      hitPct: perfData.hitNum !== null ? `${perfData.hitNum.toFixed(1)}%` : "—",
+      netSolLabel: formatSignedSolWithUnit(perfData.netSolTotal),
+      satLabel: formatSatHuman(perfData.totSat.toString()),
+      btcLabel: `${formatBtcHuman(perfData.totalBtcEarned.toString())} BTC`,
+      bestStreak: perfData.bestStreak,
+      clusterLabel: clusterShort,
+    });
+  };
+
+  const trimmedLookup = roundLookupInput.trim();
+  const validLookup = /^(0|[1-9][0-9]*)$/.test(trimmedLookup);
+  const handleLookupSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!validLookup) return;
+    const targetSlot = Number(trimmedLookup);
+    const existsInHistory = pastRounds.some((r) => r.roundSlot === targetSlot);
+    if (existsInHistory) {
+      setHistoryFilter("all");
+      setExpandedSlot(targetSlot);
+    } else if (onOpenRound) {
+      onOpenRound(targetSlot);
+    } else if (onNavigateMine) {
+      onNavigateMine();
+    }
+    setRoundLookupInput("");
+  };
+
+  const activityCount = history.length;
 
   return (
-    <div className="mine-portfolio-terminal" aria-label="Mining Portfolio">
-      {/* 1. Slim Pinned Multi-Asset Topbar (1:1 WEN) */}
-      <div className="mine-sub-topbar">
-        <div className="mine-sub-topbar-left">
+    <section
+      className="wrx-page wrx-portfolio-page mine-portfolio-terminal"
+      aria-label="Portfolio"
+    >
+      {/* 1. Slim Pinned Multi-Asset Top Bar */}
+      <div className="wrx-portfolio-topbar">
+        <div className="wrx-portfolio-topbar-left">
           <button
             type="button"
-            className="mine-asset-picker-btn"
+            className="wrx-asset-select wrx-assets-picker-btn"
             aria-label="Select portfolio asset scope"
             aria-haspopup="dialog"
             onClick={() => setShowAssetModal(true)}
@@ -359,87 +1126,141 @@ export function MinePortfolioPage({
               <AllAssetsGridIcon />
             ) : (
               <img
+                className="wrx-asset-logo"
                 src="/wen/sat-icon-small.svg"
                 alt=""
                 width={20}
                 height={20}
-                aria-hidden="true"
               />
             )}
             <span>{isAllScope ? "All Assets" : "Satcoin"}</span>
-            <span className="mine-rail-caret" aria-hidden="true">
+            <span className="wrx-caret" aria-hidden="true">
               ▾
             </span>
           </button>
 
           <div
-            className="mine-sub-topbar-stats"
+            className="wrx-assets-topbar-stats"
             aria-label={
               isAllScope ? "Total wallet holdings" : "Satcoin summary"
             }
           >
             {isAllScope ? (
               <>
-                <span title="Total SOL (wallet + sessions + unclaimed)">
-                  <b>{totalSolAll.toFixed(3)} SOL</b>
+                <span
+                  className="wrx-ticker-pair"
+                  title="Total SOL (wallet + sessions + unclaimed)"
+                >
+                  <b>
+                    {hasBalances
+                      ? `${formatSolHuman(totalSolAllLamports.toString())} SOL`
+                      : "—"}
+                  </b>
                 </span>
                 <span
-                  className="mine-hide-md"
-                  title="Total BTC (wallet + unclaimed)"
+                  className="wrx-ticker-pair wrx-assets-stat-hide-md"
+                  title="Total BTC (wallet + unclaimed mining & staking)"
                 >
-                  <b>{formatBtcCompact(totalBtcAll)} BTC</b>
+                  <b>
+                    {hasBalances
+                      ? `${formatBtcHuman(totalBtcAllAtoms.toString())} BTC`
+                      : "—"}
+                  </b>
                 </span>
-                <span className="mine-hide-lg">
-                  <b>{portfolioAssets.length} asset</b>
+                <span
+                  className="wrx-ticker-pair wrx-assets-stat-hide-lg"
+                  title="Active WEN assets in portfolio"
+                >
+                  <b>
+                    {portfolioAssets.length}{" "}
+                    {portfolioAssets.length === 1 ? "asset" : "assets"}
+                  </b>
                 </span>
               </>
             ) : (
               <>
-                <span title="Total WENSAT (liquid + staked + unclaimed)">
-                  <b>{formatCompactNum(totalSatAll, 2)} WENSAT</b>
-                </span>
-                <span className="mine-hide-md" title="Satcoin Net SOL">
-                  <b
-                    className={
-                      perfData.totNetSol >= 0 ? "mine-pnl-pos" : "mine-pnl-neg"
-                    }
-                  >
-                    {perfData.totNetSol >= 0 ? "+" : "−"}
-                    {Math.abs(perfData.totNetSol).toFixed(3)} SOL
+                <span
+                  className="wrx-ticker-pair"
+                  title="Total Satcoin (wallet + staked + unclaimed)"
+                >
+                  <b>
+                    {hasBalances
+                      ? `${formatSatHuman(totalSatAllAtoms.toString())} WENSAT`
+                      : "—"}
                   </b>
                 </span>
+                <span
+                  className="wrx-ticker-pair wrx-assets-stat-hide-md"
+                  title="Satcoin Net SOL"
+                >
+                  <b
+                    className={
+                      perfData.netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"
+                    }
+                  >
+                    {formatSignedSolWithUnit(perfData.netSolTotal)}
+                  </b>
+                </span>
+                {perfData.rank !== null && (
+                  <span
+                    className="wrx-ticker-pair wrx-assets-stat-hide-lg"
+                    title="Satcoin global miner rank"
+                  >
+                    <b className="wrx-lb-pos">#{perfData.rank}</b>
+                  </span>
+                )}
               </>
             )}
           </div>
         </div>
 
-        <div className="mine-sub-topbar-right">
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={!wallet}
-            aria-label="Edit Wallet Policy"
-            title="Edit Policy"
-            onClick={onOpenPolicy}
-          >
-            <SlidersHorizontal size={14} aria-hidden="true" />
-          </button>
+        <div className="wrx-portfolio-topbar-right">
+          {wallet && pastRounds.length > 0 && (
+            <button
+              type="button"
+              className="wrx-icon-btn wrx-topbar-ico-btn"
+              aria-label="Share performance card"
+              title="Share performance card"
+              onClick={openShareModal}
+            >
+              <ShareNetworkIcon />
+            </button>
+          )}
+          {wallet && (
+            <button
+              type="button"
+              className="wrx-icon-btn wrx-topbar-ico-btn"
+              aria-label="Wallet limits and policy"
+              title="Wallet limits & policy"
+              onClick={onOpenPolicy}
+            >
+              <SlidersHorizontal size={14} aria-hidden="true" />
+            </button>
+          )}
           {wallet?.publicKey && (
             <a
-              className="icon-btn"
-              href={`https://solscan.io/account/${encodeURIComponent(wallet.publicKey)}${solscanCluster}`}
+              className="wrx-icon-btn wrx-topbar-ico-btn"
+              href={`https://solscan.io/account/${wallet.publicKey}${solscanCluster}`}
               target="_blank"
               rel="noreferrer"
-              aria-label="Open wallet on Solscan"
-              title="Solscan"
+              aria-label="Solscan"
+              title="View on Solscan"
             >
               <ExternalLink size={14} aria-hidden="true" />
             </a>
           )}
-          {onNavigateMine && (
+          {!wallet ? (
             <button
               type="button"
-              className="wt-btn-rose-sm"
+              className="wrx-primary wrx-asset-mine-cta"
+              onClick={onAddWallet ?? onOpenPolicy}
+            >
+              + Add Wallet
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="wrx-primary wrx-asset-mine-cta"
               onClick={onNavigateMine}
             >
               Mine →
@@ -448,71 +1269,73 @@ export function MinePortfolioPage({
         </div>
       </div>
 
-      {/* 2. 3-Column Independently Scrollable Portfolio Deck */}
-      <div className="mine-portfolio-deck">
-        {/* LEFT COLUMN: Wallet / Satcoin Holdings + Sessions + Policy */}
+      {/* 2. 3-Column Independently Scrollable Portfolio Terminal Deck */}
+      <div className="wrx-portfolio-deck mine-portfolio-deck">
+        {/* LEFT COLUMN: Wallet-Wide Capital OR Selected Asset Holdings */}
         <aside
-          className="mine-portfolio-left"
-          aria-label="Wallet balances and positions"
+          className="wrx-portfolio-left mine-portfolio-left"
+          aria-label="Wallet balances and active positions"
         >
           {isAllScope ? (
             <>
-              <article className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
+              <article className="wrx-card wrx-asset-left-card">
+                <header className="wrx-asset-side-head">
                   <h2>Wallet</h2>
-                </div>
-                <div className="mine-asset-block">
-                  <dl className="mine-asset-dl">
+                </header>
+                <div className="wrx-asset-block">
+                  <dl className="wrx-asset-dl">
                     <div>
-                      <dt>Wallet SOL</dt>
-                      <dd>{liquidSol.toFixed(4)} SOL</dd>
+                      <dt>SOL</dt>
+                      <dd
+                        title={exactTip(liquidSolLamports.toString(), 9, "SOL")}
+                      >
+                        {hasBalances
+                          ? formatSolHuman(liquidSolLamports.toString())
+                          : "—"}
+                      </dd>
                     </div>
                     <div>
-                      <dt>Wallet WENSAT</dt>
-                      <dd>{liquidSat.toFixed(2)} WENSAT</dd>
-                    </div>
-                    <div>
-                      <dt>Wallet BTC</dt>
-                      <dd>{formatBtcCompact(liquidBtc)} BTC</dd>
+                      <dt>BTC</dt>
+                      <dd title={exactTip(liquidBtcAtoms.toString(), 8, "BTC")}>
+                        {hasBalances
+                          ? formatBtcHuman(liquidBtcAtoms.toString())
+                          : "—"}
+                      </dd>
                     </div>
                   </dl>
                 </div>
               </article>
 
-              <article className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
+              <article className="wrx-card wrx-asset-left-card">
+                <header className="wrx-asset-side-head">
                   <h2>
                     Assets{" "}
-                    <span className="mine-muted-note">
+                    <span className="wrx-asset-head-val">
                       {portfolioAssets.length}
                     </span>
                   </h2>
-                </div>
-                <div className="mine-side-list">
-                  {portfolioAssets.map((a) => (
+                </header>
+                <div className="wrx-side-list">
+                  {portfolioAssets.map((asset) => (
                     <button
-                      key={a.id}
+                      key={asset.id}
                       type="button"
-                      className="mine-portfolio-asset-row"
-                      onClick={() => setAssetScope("satcoin")}
-                      title={`Filter portfolio to ${a.name}`}
+                      className="wrx-portfolio-asset-row"
+                      onClick={() => setAssetScope(asset.id)}
+                      title={`Filter portfolio to ${asset.name}`}
                     >
-                      <span className="mine-portfolio-asset-id">
-                        <img
-                          src="/wen/sat-icon-small.svg"
-                          alt=""
-                          width={18}
-                          height={18}
-                          aria-hidden="true"
-                        />
+                      <span className="wrx-portfolio-asset-id">
+                        <img src={asset.icon} alt="" width={18} height={18} />
                         <span>
-                          <b>{a.name}</b>
-                          <small>{a.stakedNum} staked</small>
+                          <b>{asset.name}</b>
+                          <small>{asset.stakedNum} staked</small>
                         </span>
                       </span>
-                      <span className="mine-portfolio-asset-vals">
-                        <b>{a.totalLabel}</b>
-                        <small>{a.liquidNum} liquid</small>
+                      <span className="wrx-portfolio-asset-vals">
+                        <b title={asset.totalTitle}>{asset.totalLabel}</b>
+                        <small title={asset.liquidTitle}>
+                          {asset.liquidNum} liquid
+                        </small>
                       </span>
                     </button>
                   ))}
@@ -521,80 +1344,151 @@ export function MinePortfolioPage({
             </>
           ) : (
             <>
-              <article className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
+              <article className="wrx-card wrx-asset-left-card">
+                <header className="wrx-asset-side-head">
                   <h2>Satcoin</h2>
-                  {liquidSat > 0 && onNavigateStake && (
+                  {liquidSatAtoms > 0n && onNavigateStake && (
                     <button
                       type="button"
-                      className="mine-link-btn"
+                      className="wrx-mini-link"
                       onClick={onNavigateStake}
+                      title="Stake idle wallet Satcoin for BTC rewards"
                     >
-                      Stake {formatCompactNum(liquidSat, 1)} →
+                      Stake {formatSatHuman(liquidSatAtoms.toString())} →
                     </button>
                   )}
-                </div>
-                <div className="mine-asset-block">
-                  <dl className="mine-asset-dl">
+                </header>
+                <div className="wrx-asset-block">
+                  <dl className="wrx-asset-dl">
                     <div>
-                      <dt>Wallet WENSAT</dt>
-                      <dd>{liquidSat.toFixed(2)} WENSAT</dd>
+                      <dt>Liquid</dt>
+                      <dd
+                        title={exactTip(liquidSatAtoms.toString(), 9, "WENSAT")}
+                      >
+                        {hasBalances
+                          ? `${formatSatHuman(liquidSatAtoms.toString())} WENSAT`
+                          : "—"}
+                      </dd>
                     </div>
                     <div>
                       <dt>Staked</dt>
-                      <dd>{totalStakedSat.toFixed(2)} WENSAT</dd>
+                      <dd
+                        title={exactTip(
+                          totalStakedSatAtoms.toString(),
+                          9,
+                          "WENSAT",
+                        )}
+                      >
+                        {staking
+                          ? `${formatSatHuman(totalStakedSatAtoms.toString())} WENSAT`
+                          : "—"}
+                      </dd>
                     </div>
                     <div>
                       <dt>Unclaimed</dt>
-                      <dd>{unclaimedSat.toFixed(2)} WENSAT</dd>
+                      <dd
+                        title={exactTip(
+                          unclaimedSatTotal.toString(),
+                          9,
+                          "WENSAT",
+                        )}
+                      >
+                        {formatSatHuman(unclaimedSatTotal.toString())} WENSAT
+                      </dd>
                     </div>
                     <div>
                       <dt>Total</dt>
-                      <dd className="mine-pnl-pos">
-                        {totalSatAll.toFixed(2)} WENSAT
+                      <dd
+                        className="wrx-lb-pos"
+                        title={exactTip(
+                          totalSatAllAtoms.toString(),
+                          9,
+                          "WENSAT",
+                        )}
+                      >
+                        {hasBalances
+                          ? `${formatSatHuman(totalSatAllAtoms.toString())} WENSAT`
+                          : "—"}
                       </dd>
                     </div>
                   </dl>
                 </div>
               </article>
 
-              <article className="wt-wpanel mine-subpanel">
-                <div className="mine-section-head">
-                  <h2>Staking</h2>
+              <article className="wrx-card wrx-asset-left-card">
+                <header className="wrx-asset-side-head">
+                  <h2>Staking position</h2>
                   {onNavigateStake && (
                     <button
                       type="button"
-                      className="mine-link-btn"
+                      className="wrx-mini-link"
                       onClick={onNavigateStake}
                     >
                       Manage →
                     </button>
                   )}
-                </div>
-                <div className="mine-asset-block">
-                  <dl className="mine-asset-dl">
+                </header>
+                <div className="wrx-asset-block">
+                  <dl className="wrx-asset-dl">
                     <div>
                       <dt>Active</dt>
-                      <dd>{activeStakedSat.toFixed(2)} WENSAT</dd>
+                      <dd
+                        title={exactTip(
+                          activeStakedSatAtoms.toString(),
+                          9,
+                          "WENSAT",
+                        )}
+                      >
+                        {staking
+                          ? `${formatSatHuman(activeStakedSatAtoms.toString())} WENSAT`
+                          : "—"}
+                      </dd>
                     </div>
-                    {pendingStakedSat > 0 && (
+                    {pendingStakedSatAtoms > 0n && (
                       <div>
                         <dt>Pending</dt>
-                        <dd>{pendingStakedSat.toFixed(2)} WENSAT</dd>
+                        <dd
+                          title={exactTip(
+                            pendingStakedSatAtoms.toString(),
+                            9,
+                            "WENSAT",
+                          )}
+                        >
+                          {formatSatHuman(pendingStakedSatAtoms.toString())}{" "}
+                          WENSAT
+                        </dd>
+                      </div>
+                    )}
+                    {stakingSharePct !== null && (
+                      <div>
+                        <dt>Pool share</dt>
+                        <dd>{stakingSharePct}%</dd>
                       </div>
                     )}
                     <div>
-                      <dt>Pool Share</dt>
-                      <dd>{(staking?.sharePct ?? 0).toFixed(2)}%</dd>
+                      <dt>Est. 24h</dt>
+                      <dd>
+                        {estDailyBtcAtoms > 0n
+                          ? `${formatBtcHuman(estDailyBtcAtoms.toString())} BTC`
+                          : "—"}
+                      </dd>
                     </div>
                     <div>
                       <dt>Claimable</dt>
                       <dd
                         className={
-                          stakingClaimableBtc > 0 ? "mine-pnl-pos" : ""
+                          claimableStakingBtcAtoms > 0n
+                            ? "wrx-lb-pos"
+                            : undefined
                         }
+                        title={exactTip(
+                          claimableStakingBtcAtoms.toString(),
+                          8,
+                          "BTC",
+                        )}
                       >
-                        {formatBtcCompact(stakingClaimableBtc)} BTC
+                        {formatBtcHuman(claimableStakingBtcAtoms.toString())}{" "}
+                        BTC
                       </dd>
                     </div>
                   </dl>
@@ -603,133 +1497,163 @@ export function MinePortfolioPage({
             </>
           )}
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
+          <article className="wrx-card wrx-asset-left-card">
+            <header className="wrx-asset-side-head">
               <h2>
-                Active Sessions{" "}
+                Sessions{" "}
                 {activeSessions.length > 0 && (
-                  <span className="mine-tab-badge">
-                    {activeSessions.length}
-                  </span>
+                  <span className="wrx-tab-count">{activeSessions.length}</span>
                 )}
               </h2>
-              <button
-                type="button"
-                className="mine-link-btn"
-                onClick={() => setMidTab("sessions")}
-              >
-                All →
-              </button>
-            </div>
-            <div className="mine-asset-block">
-              <dl className="mine-asset-dl">
+              <div className="wrx-side-head-actions">
+                {wallet && onRefresh && (
+                  <button
+                    type="button"
+                    className="wrx-icon-btn wrx-icon-btn-sm"
+                    aria-label="Refresh sessions"
+                    title="Refresh sessions"
+                    disabled={busy}
+                    onClick={onRefresh}
+                  >
+                    <RecoverIcon />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="wrx-mini-link"
+                  onClick={() => setMidTab("sessions")}
+                >
+                  All →
+                </button>
+              </div>
+            </header>
+            <div className="wrx-asset-block">
+              <dl className="wrx-asset-dl">
                 <div>
-                  <dt>Budget</dt>
-                  <dd>{sessionAvailSol.toFixed(3)} SOL</dd>
+                  <dt>Available</dt>
+                  <dd
+                    title={exactTip(sessionAvailLamports.toString(), 9, "SOL")}
+                  >
+                    {formatSolHuman(sessionAvailLamports.toString())} SOL
+                  </dd>
                 </div>
                 <div>
-                  <dt>Vesting</dt>
-                  <dd>
-                    {(portfolio?.vestingProgressPct ?? 100).toFixed(0)}%
-                    unlocked
+                  <dt>In round</dt>
+                  <dd
+                    title={exactTip(
+                      sessionInRoundLamports.toString(),
+                      9,
+                      "SOL",
+                    )}
+                  >
+                    {formatSolHuman(sessionInRoundLamports.toString())} SOL
                   </dd>
                 </div>
               </dl>
             </div>
           </article>
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>Wallet Limits</h2>
-              <button
-                type="button"
-                className="mine-link-btn"
-                disabled={!wallet}
-                onClick={onOpenPolicy}
-              >
-                Edit →
-              </button>
-            </div>
-            <div className="mine-asset-block">
-              <dl className="mine-asset-dl">
-                <div>
-                  <dt>Approval</dt>
-                  <dd>{wallet?.policy.approvalMode ?? "—"}</dd>
-                </div>
-                <div>
-                  <dt>Per-Round</dt>
-                  <dd>
-                    {wallet
-                      ? `${(Number(wallet.policy.solCap.maxPerTxRaw) / 1e9).toFixed(2)} SOL`
-                      : "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Daily Cap</dt>
-                  <dd>
-                    {wallet
-                      ? `${(Number(wallet.policy.solCap.maxDailyRaw) / 1e9).toFixed(2)} SOL`
-                      : "—"}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          </article>
-        </aside>
-
-        {/* MIDDLE COLUMN: KPIs + Performance Chart w/ Crosshair + Sticky History | Sessions | Activity */}
-        <div className="mine-portfolio-mid">
-          <div className="mine-kpi-strip">
-            <div className="wt-kpi-box">
-              <span>{isAllScope ? "Total Rounds" : "Rounds"}</span>
-              <strong>{roundSummaries.length}</strong>
-            </div>
-            {isAllScope ? (
-              <div className="wt-kpi-box">
-                <span>Earned</span>
-                <strong className="mine-cyan-text">
-                  {formatBtcCompact(perfData.totalBtcEarned)} BTC
-                </strong>
+          <article className="wrx-card wrx-asset-left-card">
+            <header className="wrx-asset-side-head">
+              <h2>Current round #{currentSlot > 0 ? currentSlot : "—"}</h2>
+              {onNavigateMine && (
+                <button
+                  type="button"
+                  className="wrx-mini-link"
+                  onClick={onNavigateMine}
+                >
+                  Open Mine →
+                </button>
+              )}
+            </header>
+            {currentRoundEntries.length > 0 ? (
+              <div className="wrx-side-list">
+                {currentRoundEntries.map((entry) => (
+                  <div className="wrx-side-row" key={entry.key}>
+                    <span className="wrx-side-rank">{entry.rangeLabel}</span>
+                    <span className="wrx-side-hit">{entry.statusLabel}</span>
+                    <span />
+                    <b title={exactTip(entry.lamports.toString(), 9, "SOL")}>
+                      {formatSolHuman(entry.lamports.toString())} SOL
+                    </b>
+                  </div>
+                ))}
               </div>
             ) : (
-              <div className="wt-kpi-box">
-                <span>Mined</span>
-                <strong className="mine-pnl-pos">
-                  {formatCompactNum(perfData.totSat, 2)} WENSAT
-                </strong>
-              </div>
+              <p className="wrx-muted-line">No active entries in this round.</p>
             )}
-            <div className="wt-kpi-box">
-              <span>Net SOL</span>
-              <strong
-                className={
-                  perfData.totNetSol >= 0 ? "mine-pnl-pos" : "mine-pnl-neg"
-                }
-              >
-                {perfData.totNetSol >= 0 ? "+" : "−"}
-                {Math.abs(perfData.totNetSol).toFixed(3)} SOL
-              </strong>
-            </div>
-            <div className="wt-kpi-box">
-              <span>Hit %</span>
-              <strong>
-                {perfData.hitPct !== null
-                  ? `${perfData.hitPct.toFixed(1)}%`
-                  : "—"}
-              </strong>
-            </div>
-          </div>
+          </article>
 
-          {perfData.pts.length > 0 &&
+          {wallet &&
+            (() => {
+              const perRoundLamports =
+                wallet.policy.mining?.maxSolPerRoundLamports ??
+                wallet.policy.solCap?.maxPerTxRaw ??
+                "0";
+              const dailyLamports =
+                wallet.policy.mining?.maxDailySolLamports ??
+                wallet.policy.solCap?.maxDailyRaw ??
+                "0";
+              const autoClaimOn = Boolean(wallet.policy.mining?.autoClaim);
+              return (
+                <article className="wrx-card wrx-asset-left-card">
+                  <header className="wrx-asset-side-head">
+                    <h2>Wallet limits</h2>
+                    <button
+                      type="button"
+                      className="wrx-mini-link"
+                      onClick={onOpenPolicy}
+                    >
+                      Edit →
+                    </button>
+                  </header>
+                  <div className="wrx-asset-block">
+                    <dl className="wrx-asset-dl">
+                      <div>
+                        <dt>Approval</dt>
+                        <dd>
+                          {humanizeApprovalMode(wallet.policy.approvalMode)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Per round</dt>
+                        <dd title={exactTip(perRoundLamports, 9, "SOL")}>
+                          {formatSolHuman(perRoundLamports)} SOL
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Daily</dt>
+                        <dd title={exactTip(dailyLamports, 9, "SOL")}>
+                          {formatSolHuman(dailyLamports)} SOL
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Auto-claim</dt>
+                        <dd>{autoClaimOn ? "On" : "Off"}</dd>
+                      </div>
+                    </dl>
+                  </div>
+                </article>
+              );
+            })()}
+        </aside>
+
+        {/* MIDDLE COLUMN: Wallet-Wide OR Per-Asset Analytics + Sticky History | Sessions | Activity */}
+        <div className="wrx-portfolio-mid mine-portfolio-mid">
+          {wallet &&
+            pastRounds.length > 0 &&
             (() => {
               const {
                 pts,
                 totSat,
                 totalBtcEarned,
-                totNetSol,
-                costSolPerSat,
-                winRounds,
+                netSolTotal,
+                hitNum,
+                hitDelta,
                 rangeAvgPcts,
+                costSolPerSat,
+                bestStreak,
+                winRounds,
               } = perfData;
               const W = 520;
               const H = 124;
@@ -759,9 +1683,11 @@ export function MinePortfolioPage({
                   `${(padL + (pts.length > 1 ? i * stepX : plotW / 2)).toFixed(1)},${toY(effectivePerfMode === "sat" ? p.cumSat : p.cumNetSol).toFixed(1)}`,
               );
               const strokeColor =
-                effectivePerfMode === "sat" || totNetSol >= 0
-                  ? "var(--wt-ok-fill)"
-                  : "var(--wt-danger)";
+                effectivePerfMode === "sat"
+                  ? "var(--wt-ok)"
+                  : netSolTotal >= 0n
+                    ? "var(--wt-ok)"
+                    : "var(--wt-danger)";
               const barSlot = plotW / Math.max(1, pts.length);
               const barW = Math.max(6, Math.min(26, barSlot * 0.58));
               const hoveredPt =
@@ -782,730 +1708,1198 @@ export function MinePortfolioPage({
                     : hoveredPt.roundNetSol
                 : null;
 
-              return (
-                <article className="wt-wpanel mine-subpanel">
-                  <div className="mine-section-head">
-                    <div className="mine-perf-head-l">
-                      <h2>
-                        {isAllScope
-                          ? "Wallet Performance"
-                          : "Satcoin Performance"}
-                      </h2>
-                      {hoveredPt && hoveredVal !== null && (
-                        <span className="mine-perf-hover-readout">
-                          #{hoveredPt.slot} ·{" "}
-                          {effectivePerfMode === "sat"
-                            ? `${hoveredVal.toFixed(2)} WENSAT`
-                            : `${hoveredVal >= 0 ? "+" : "−"}${Math.abs(hoveredVal).toFixed(4)} SOL`}
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      className="wt-seg mine-seg-mini"
-                      role="group"
-                      aria-label="Performance metric"
-                    >
-                      {!isAllScope && (
-                        <button
-                          type="button"
-                          aria-pressed={effectivePerfMode === "sat"}
-                          onClick={() => setPerfMode("sat")}
-                        >
-                          WENSAT
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        aria-pressed={effectivePerfMode === "sol"}
-                        onClick={() => setPerfMode("sol")}
-                      >
-                        Net SOL
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={effectivePerfMode === "bars"}
-                        onClick={() => setPerfMode("bars")}
-                      >
-                        Per-Round
-                      </button>
-                    </div>
-                  </div>
+              const onPerfSvgMove = (e: React.MouseEvent<SVGSVGElement>) => {
+                if (!pts.length) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (!rect.width) return;
+                const svgX = ((e.clientX - rect.left) / rect.width) * W;
+                const idx =
+                  effectivePerfMode === "bars"
+                    ? Math.max(
+                        0,
+                        Math.min(
+                          pts.length - 1,
+                          Math.floor((svgX - padL) / barSlot),
+                        ),
+                      )
+                    : pts.length > 1
+                      ? Math.max(
+                          0,
+                          Math.min(
+                            pts.length - 1,
+                            Math.round((svgX - padL) / stepX),
+                          ),
+                        )
+                      : 0;
+                setHoveredPerfIdx(idx);
+              };
 
-                  <div className="mine-econ-strip">
-                    <span>
-                      <em>Cost / WENSAT</em>
+              return (
+                <>
+                  <div className="wrx-assets-kpis-4">
+                    <div className="wrx-proto-kpi">
+                      <span>{isAllScope ? "Total rounds" : "Rounds"}</span>
+                      <b>{pastRounds.length}</b>
+                    </div>
+                    {isAllScope ? (
+                      <div className="wrx-proto-kpi">
+                        <span>Earned</span>
+                        <b
+                          className="wrx-kpi-btc"
+                          title={exactTip(totalBtcEarned.toString(), 8, "BTC")}
+                        >
+                          {formatBtcHuman(totalBtcEarned.toString())} BTC
+                        </b>
+                      </div>
+                    ) : (
+                      <div className="wrx-proto-kpi">
+                        <span>Mined</span>
+                        <b
+                          className="wrx-lb-pos"
+                          title={exactTip(totSat.toString(), 9, "WENSAT")}
+                        >
+                          {formatSatHuman(totSat.toString())} WENSAT
+                        </b>
+                      </div>
+                    )}
+                    <div className="wrx-proto-kpi">
+                      <span>{isAllScope ? "Net P&L" : "Net SOL"}</span>
                       <b
                         className={
-                          costSolPerSat === null && totSat > 0
-                            ? "mine-pnl-pos"
-                            : ""
+                          netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"
                         }
+                        title={exactTip(netSolTotal.toString(), 9, "SOL")}
                       >
-                        {totSat > 0
-                          ? costSolPerSat !== null
-                            ? `${costSolPerSat.toFixed(4)} SOL`
-                            : "Net +SOL"
-                          : "—"}
+                        {formatSignedSolWithUnit(netSolTotal)}
                       </b>
-                    </span>
-                    <span>
-                      <em>Earned</em>
-                      <b className="mine-cyan-text">
-                        {formatBtcCompact(totalBtcEarned)} BTC
-                      </b>
-                    </span>
-                    <span>
-                      <em>Hit Rounds</em>
+                    </div>
+                    <div className="wrx-proto-kpi">
+                      <span>{isAllScope ? "Overall hit %" : "Hit %"}</span>
                       <b>
-                        {winRounds} / {roundSummaries.length}
+                        {hitNum !== null ? `${hitNum.toFixed(1)}%` : "—"}
+                        {!isAllScope &&
+                          hitDelta !== null &&
+                          Math.abs(hitDelta) >= 0.5 && (
+                            <small
+                              className={`wrx-kpi-delta ${hitDelta >= 0 ? "wrx-lb-pos" : "wrx-lb-neg"}`}
+                              title="Compared to Satcoin global crowd win rate"
+                            >
+                              {hitDelta >= 0 ? "+" : "−"}
+                              {Math.abs(hitDelta).toFixed(1)}%
+                            </small>
+                          )}
                       </b>
-                    </span>
+                    </div>
                   </div>
 
-                  <svg
-                    className="mine-vol-svg mine-interactive-svg"
-                    viewBox={`0 0 ${W} ${H}`}
-                    role="img"
-                    aria-label="Mining performance over rounds"
-                    onMouseMove={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      if (!rect.width) return;
-                      const svgX = ((e.clientX - rect.left) / rect.width) * W;
-                      const idx =
-                        effectivePerfMode === "bars"
-                          ? Math.max(
-                              0,
-                              Math.min(
-                                pts.length - 1,
-                                Math.floor((svgX - padL) / barSlot),
-                              ),
-                            )
-                          : pts.length > 1
-                            ? Math.max(
-                                0,
-                                Math.min(
-                                  pts.length - 1,
-                                  Math.round((svgX - padL) / stepX),
-                                ),
-                              )
-                            : 0;
-                      setHoveredPerfIdx(idx);
-                    }}
-                    onMouseLeave={() => setHoveredPerfIdx(null)}
-                  >
-                    {effectivePerfMode !== "sat" && (
+                  <article className="wrx-card wrx-chart-card">
+                    <header>
+                      <div className="wrx-perf-head-l">
+                        <h2>
+                          {isAllScope
+                            ? "Wallet performance"
+                            : "Satcoin performance"}
+                        </h2>
+                        {hoveredPt && hoveredVal !== null && (
+                          <span className="wrx-perf-hover-readout">
+                            #{hoveredPt.slot} ·{" "}
+                            {effectivePerfMode === "sat"
+                              ? `${hoveredVal.toFixed(2)} WENSAT`
+                              : `${hoveredVal >= 0 ? "+" : "−"}${Math.abs(hoveredVal).toFixed(4)} SOL`}
+                          </span>
+                        )}
+                      </div>
+                      <div
+                        className="wrx-proto-toggle wrx-side-mini-toggle"
+                        role="group"
+                        aria-label="Performance metric"
+                      >
+                        {!isAllScope && (
+                          <button
+                            type="button"
+                            aria-pressed={effectivePerfMode === "sat"}
+                            onClick={() => setPerfMode("sat")}
+                          >
+                            WENSAT
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          aria-pressed={effectivePerfMode === "sol"}
+                          onClick={() => setPerfMode("sol")}
+                        >
+                          Net SOL
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={effectivePerfMode === "bars"}
+                          onClick={() => setPerfMode("bars")}
+                        >
+                          Per-Round
+                        </button>
+                      </div>
+                    </header>
+
+                    <div className="wrx-portfolio-econ-strip">
+                      {isAllScope ? (
+                        <>
+                          <span>
+                            <em>Assets mined</em>
+                            <b>{portfolioAssets.length}</b>
+                          </span>
+                          <span>
+                            <em>Hit rounds</em>
+                            <b>
+                              {winRounds} / {pastRounds.length}
+                            </b>
+                          </span>
+                          <span>
+                            <em>Best streak</em>
+                            <b>{bestStreak}</b>
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span title="Effective SOL cost per WENSAT mined">
+                            <em>Cost / WENSAT</em>
+                            <b
+                              className={
+                                costSolPerSat === null && totSat > 0n
+                                  ? "wrx-lb-pos"
+                                  : undefined
+                              }
+                            >
+                              {totSat > 0n
+                                ? costSolPerSat !== null
+                                  ? `${costSolPerSat.toFixed(4)} SOL`
+                                  : "Net +SOL"
+                                : "—"}
+                            </b>
+                          </span>
+                          <span title="Total BTC earned from Satcoin mining + staking">
+                            <em>Earned</em>
+                            <b className="wrx-kpi-btc">
+                              {formatBtcHuman(totalBtcEarned.toString())} BTC
+                            </b>
+                          </span>
+                          <span>
+                            <em>
+                              {bestStreak > 0 ? "Best streak" : "Hit rounds"}
+                            </em>
+                            <b>
+                              {bestStreak > 0
+                                ? bestStreak
+                                : `${winRounds} / ${pastRounds.length}`}
+                            </b>
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    <svg
+                      className="wrx-asset-svg wrx-interactive-svg"
+                      viewBox={`0 0 ${W} ${H}`}
+                      role="img"
+                      aria-label={
+                        isAllScope
+                          ? "Wallet performance chart"
+                          : "Satcoin performance chart"
+                      }
+                      onMouseMove={onPerfSvgMove}
+                      onMouseLeave={() => setHoveredPerfIdx(null)}
+                    >
+                      {effectivePerfMode !== "sat" && (
+                        <line
+                          x1={padL}
+                          y1={zeroY}
+                          x2={W - padR}
+                          y2={zeroY}
+                          stroke="var(--wt-muted)"
+                          strokeWidth="1"
+                          strokeDasharray="3 3"
+                          opacity="0.5"
+                        />
+                      )}
+                      {hoveredX !== null && (
+                        <line
+                          x1={hoveredX}
+                          y1={padT}
+                          x2={hoveredX}
+                          y2={padT + plotH}
+                          stroke="var(--wt-text)"
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                          opacity="0.4"
+                        />
+                      )}
+                      {effectivePerfMode === "bars" ? (
+                        pts.map((p, i) => {
+                          const v = p.roundNetSol;
+                          const x = padL + i * barSlot + (barSlot - barW) / 2;
+                          const yVal = toY(v);
+                          const y = Math.min(zeroY, yVal);
+                          const h = Math.max(2, Math.abs(yVal - zeroY));
+                          return (
+                            <rect
+                              key={p.slot}
+                              x={x}
+                              y={y}
+                              width={barW}
+                              height={h}
+                              rx="2.5"
+                              fill={
+                                v >= 0 ? "var(--wt-ok)" : "var(--wt-danger)"
+                              }
+                              opacity={hoveredPerfIdx === i ? "1" : "0.82"}
+                            >
+                              <title>{`#${p.slot}: ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(4)} SOL`}</title>
+                            </rect>
+                          );
+                        })
+                      ) : (
+                        <>
+                          {pts.length > 1 && (
+                            <polyline
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth="2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              points={linePts.join(" ")}
+                            />
+                          )}
+                          {pts.map((p, i) => {
+                            const cx =
+                              padL + (pts.length > 1 ? i * stepX : plotW / 2);
+                            const cy = toY(
+                              effectivePerfMode === "sat"
+                                ? p.cumSat
+                                : p.cumNetSol,
+                            );
+                            return (
+                              <circle
+                                key={p.slot}
+                                cx={cx}
+                                cy={cy}
+                                r={hoveredPerfIdx === i ? "4.5" : "2.8"}
+                                fill={
+                                  p.isHit ? "var(--wt-ok)" : "var(--wt-range-b)"
+                                }
+                              >
+                                <title>{`#${p.slot}: ${p.cumSat.toFixed(2)} WENSAT · ${p.cumNetSol >= 0 ? "+" : "−"}${Math.abs(p.cumNetSol).toFixed(4)} SOL`}</title>
+                              </circle>
+                            );
+                          })}
+                        </>
+                      )}
                       <line
                         x1={padL}
-                        y1={zeroY}
+                        y1={padT + plotH}
                         x2={W - padR}
-                        y2={zeroY}
-                        stroke="var(--wt-muted)"
-                        strokeWidth="1"
-                        strokeDasharray="3 3"
-                        opacity="0.5"
-                      />
-                    )}
-                    {hoveredX !== null && (
-                      <line
-                        x1={hoveredX}
-                        y1={padT}
-                        x2={hoveredX}
                         y2={padT + plotH}
-                        stroke="var(--wt-text)"
+                        stroke="var(--wt-border)"
                         strokeWidth="1"
-                        strokeDasharray="2 2"
-                        opacity="0.4"
                       />
-                    )}
-                    {effectivePerfMode === "bars" ? (
-                      pts.map((p, i) => {
-                        const v = p.roundNetSol;
-                        const x = padL + i * barSlot + (barSlot - barW) / 2;
-                        const yVal = toY(v);
-                        const y = Math.min(zeroY, yVal);
-                        const h = Math.max(2, Math.abs(yVal - zeroY));
-                        return (
-                          <rect
-                            key={p.slot}
-                            x={x}
-                            y={y}
-                            width={barW}
-                            height={h}
-                            rx="2.5"
-                            fill={
-                              v >= 0 ? "var(--wt-ok-fill)" : "var(--wt-danger)"
-                            }
-                            opacity={hoveredPerfIdx === i ? 1 : 0.82}
-                          />
-                        );
-                      })
-                    ) : (
-                      <>
-                        {pts.length > 1 && (
-                          <polyline
-                            fill="none"
-                            stroke={strokeColor}
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            points={linePts.join(" ")}
-                          />
-                        )}
-                        {pts.map((p, i) => {
-                          const cx =
-                            padL + (pts.length > 1 ? i * stepX : plotW / 2);
-                          const cy = toY(
-                            effectivePerfMode === "sat"
-                              ? p.cumSat
-                              : p.cumNetSol,
-                          );
-                          return (
-                            <circle
-                              key={p.slot}
-                              cx={cx}
-                              cy={cy}
-                              r={hoveredPerfIdx === i ? "4.5" : "2.8"}
-                              fill={
-                                p.isHit ? "var(--wt-ok-fill)" : "var(--wt-warn)"
-                              }
-                            />
-                          );
-                        })}
-                      </>
-                    )}
-                    <line
-                      x1={padL}
-                      y1={padT + plotH}
-                      x2={W - padR}
-                      y2={padT + plotH}
-                      stroke="var(--wt-border)"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={padL}
-                      y={H - 4}
-                      fill="var(--wt-muted)"
-                      fontSize="9.5"
-                    >
-                      #{pts[0].slot}
-                    </text>
-                    <text
-                      x={W - padR}
-                      y={H - 4}
-                      textAnchor="end"
-                      fill="var(--wt-muted)"
-                      fontSize="9.5"
-                    >
-                      #{pts[pts.length - 1].slot}
-                    </text>
-                  </svg>
+                      <text
+                        x={padL}
+                        y={H - 4}
+                        fill="var(--wt-muted)"
+                        fontSize="9.5"
+                      >
+                        #{pts[0].slot}
+                      </text>
+                      <text
+                        x={W - padR}
+                        y={H - 4}
+                        textAnchor="end"
+                        fill="var(--wt-muted)"
+                        fontSize="9.5"
+                      >
+                        #{pts[pts.length - 1].slot}
+                      </text>
+                    </svg>
 
-                  {!isAllScope && rangeAvgPcts && (
-                    <div
-                      className="mine-portfolio-range-strip"
-                      aria-label="Average allocation A through E"
-                    >
-                      {RANGE_LABELS.map((letter, i) => (
-                        <div key={letter} className="mine-portfolio-range-cell">
-                          <span style={{ color: RANGE_SPECTRUM_COLORS[i] }}>
-                            {letter}
-                          </span>
-                          <div className="mine-portfolio-range-bar">
-                            <i
-                              style={{
-                                width: `${Math.max(rangeAvgPcts[i] > 0 ? 6 : 0, rangeAvgPcts[i])}%`,
-                                background: RANGE_SPECTRUM_COLORS[i],
-                              }}
-                            />
-                          </div>
-                          <b>{rangeAvgPcts[i]}%</b>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </article>
+                    {!isAllScope && rangeAvgPcts && (
+                      <div
+                        className="wrx-portfolio-range-strip"
+                        aria-label="Your average allocation A through E"
+                      >
+                        {(["A", "B", "C", "D", "E"] as const).map(
+                          (letter, i) => (
+                            <div
+                              key={letter}
+                              className="wrx-portfolio-range-cell"
+                              title={`Avg allocation ${letter}: ${rangeAvgPcts[i]}%`}
+                            >
+                              <span style={{ color: RANGE_SPECTRUM_COLORS[i] }}>
+                                {letter}
+                              </span>
+                              <div className="wrx-portfolio-range-bar">
+                                <i
+                                  style={{
+                                    width: `${Math.max(rangeAvgPcts[i] > 0 ? 6 : 0, rangeAvgPcts[i])}%`,
+                                    background: RANGE_SPECTRUM_COLORS[i],
+                                  }}
+                                />
+                              </div>
+                              <b>{rangeAvgPcts[i]}%</b>
+                            </div>
+                          ),
+                        )}
+                      </div>
+                    )}
+                  </article>
+                </>
               );
             })()}
 
-          <div className="mine-assets-mid-head">
-            <div className="wt-seg" role="tablist" aria-label="Portfolio tabs">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={midTab === "history"}
-                aria-pressed={midTab === "history"}
-                onClick={() => setMidTab("history")}
-              >
-                History{" "}
-                {roundSummaries.length > 0 && (
-                  <span className="mine-tab-badge">
-                    {roundSummaries.length}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={midTab === "sessions"}
-                aria-pressed={midTab === "sessions"}
-                onClick={() => setMidTab("sessions")}
-              >
-                Sessions{" "}
-                {allSessions.length > 0 && (
-                  <span className="mine-tab-badge">{allSessions.length}</span>
-                )}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={midTab === "activity"}
-                aria-pressed={midTab === "activity"}
-                onClick={() => setMidTab("activity")}
-              >
-                Activity{" "}
-                {history.length > 0 && (
-                  <span className="mine-tab-badge">{history.length}</span>
-                )}
-              </button>
+          {/* Sticky Middle Navigation Toolbar */}
+          <div className="wrx-portfolio-mid-head">
+            <div
+              className="wrx-proto-toggle wrx-assets-tabs"
+              role="group"
+              aria-label="Portfolio sections"
+            >
+              {(["history", "sessions", "activity"] as const).map((tabId) => (
+                <button
+                  key={tabId}
+                  type="button"
+                  aria-pressed={midTab === tabId}
+                  onClick={() => setMidTab(tabId)}
+                >
+                  {tabId === "history"
+                    ? "History"
+                    : tabId === "sessions"
+                      ? "Sessions"
+                      : "Activity"}
+                  {tabId === "history" && pastRounds.length > 0 && (
+                    <span className="wrx-tab-count">{pastRounds.length}</span>
+                  )}
+                  {tabId === "sessions" && activeSessions.length > 0 && (
+                    <span className="wrx-tab-count">
+                      {activeSessions.length}
+                    </span>
+                  )}
+                  {tabId === "activity" && activityCount > 0 && (
+                    <span className="wrx-tab-count">{activityCount}</span>
+                  )}
+                </button>
+              ))}
             </div>
 
-            {midTab === "history" && (
-              <div className="mine-row-actions">
+            {midTab === "history" && wallet && (
+              <div className="wrx-portfolio-hist-tools">
                 <div
-                  className="wt-seg mine-seg-mini"
+                  className="wrx-proto-toggle wrx-side-mini-toggle"
                   role="group"
                   aria-label="Filter history"
                 >
-                  {(
-                    [
-                      ["all", "All"],
-                      ["unclaimed", "Unclaimed"],
-                      ["wins", "Wins"],
-                    ] as const
-                  ).map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      aria-pressed={historyFilter === k}
-                      onClick={() => setHistoryFilter(k)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-                {roundSummaries.length > 0 && (
                   <button
                     type="button"
-                    className="mine-link-btn"
+                    aria-pressed={historyFilter === "all"}
+                    onClick={() => setHistoryFilter("all")}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={historyFilter === "unclaimed"}
+                    onClick={() => setHistoryFilter("unclaimed")}
+                  >
+                    Unclaimed
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={historyFilter === "wins"}
+                    onClick={() => setHistoryFilter("wins")}
+                  >
+                    Wins
+                  </button>
+                </div>
+                {pastRounds.length > 0 && (
+                  <button
+                    type="button"
+                    className="wrx-share-card-btn"
                     onClick={exportHistoryCsv}
-                    title="Download rounds as CSV"
+                    title="Download settled rounds as CSV"
                   >
                     CSV ↓
                   </button>
                 )}
+                <form className="wrx-inline-form" onSubmit={handleLookupSubmit}>
+                  <label>
+                    Round #
+                    <input
+                      name="roundSlot"
+                      inputMode="numeric"
+                      value={roundLookupInput}
+                      placeholder={currentSlot > 0 ? String(currentSlot) : "0"}
+                      onChange={(e) => setRoundLookupInput(e.target.value)}
+                    />
+                  </label>
+                  <button type="submit" disabled={!validLookup || busy}>
+                    Open round #
+                  </button>
+                </form>
               </div>
+            )}
+
+            {midTab === "sessions" && wallet && onRefresh && (
+              <button
+                type="button"
+                className="wrx-icon-btn wrx-topbar-ico-btn"
+                aria-label="Refresh sessions"
+                title="Refresh sessions"
+                disabled={busy}
+                onClick={onRefresh}
+              >
+                <RecoverIcon />
+              </button>
             )}
           </div>
 
-          <div className="wt-wpanel mine-subpanel">
-            {midTab === "history" && (
-              <div className="mine-table-scroll">
-                {filteredRounds.length === 0 ? (
-                  <p className="mine-muted-note">
-                    {historyFilter === "all"
-                      ? "No settled rounds yet."
-                      : "No rounds match this filter."}
-                  </p>
-                ) : (
-                  <table className="mine-table" aria-label="Round history">
-                    <thead>
-                      <tr>
-                        {isAllScope && <th>Asset</th>}
-                        <th>Round</th>
-                        <th>Entries</th>
-                        <th>Returned</th>
-                        <th>Net SOL</th>
-                        <th>WENSAT</th>
-                        <th>BTC</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredRounds.map((r) => {
-                        const isExp = expandedSlot === r.roundSlot;
-                        const net = r.returnedSol - r.committedSol;
-                        const pr = protoRoundBySlot.get(r.roundSlot);
-                        return (
-                          <React.Fragment key={r.roundSlot}>
-                            <tr
-                              className={`mine-clickable-row${isExp ? " is-selected" : ""}`}
-                              onClick={() =>
-                                setExpandedSlot((cur) =>
-                                  cur === r.roundSlot ? null : r.roundSlot,
-                                )
-                              }
-                              title="Click to expand round entries"
-                            >
-                              {isAllScope && (
-                                <td>
-                                  <span className="mine-asset-cell">
-                                    <img
-                                      src="/wen/sat-icon-small.svg"
-                                      alt=""
-                                      width={14}
-                                      height={14}
-                                      aria-hidden="true"
-                                    />
-                                    <span>Satcoin</span>
+          {/* Records Container Card */}
+          <div className="wrx-card wrx-portfolio-records">
+            {!wallet ? (
+              <div className="wrx-empty">
+                <h2>No mining wallet selected</h2>
+                <button
+                  type="button"
+                  className="wrx-primary"
+                  onClick={onAddWallet ?? onOpenPolicy}
+                >
+                  + Add Mining Wallet
+                </button>
+              </div>
+            ) : midTab === "history" ? (
+              <section className="wrx-history-section">
+                {filteredRounds.length > 0 ? (
+                  <div className="wrx-entry-table-scroll">
+                    <table
+                      className="wrx-entry-table wrx-proto-table"
+                      aria-label="Mining history"
+                    >
+                      <thead>
+                        <tr>
+                          {isAllScope && <th>Asset</th>}
+                          <th>Round</th>
+                          <th>Entries</th>
+                          <th>Committed</th>
+                          <th>Net SOL</th>
+                          <th>WENSAT</th>
+                          <th>BTC</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredRounds.map((r) => {
+                          const isExpanded = expandedSlot === r.roundSlot;
+                          const net = r.solReturnLamports - r.committedLamports;
+                          const netCls =
+                            net > 0n
+                              ? "wrx-pnl-pos"
+                              : net < 0n
+                                ? "wrx-pnl-neg"
+                                : "wrx-pnl-flat";
+                          const winR = r.winningRange;
+                          return (
+                            <React.Fragment key={r.roundSlot}>
+                              <tr
+                                className={`wrx-lb-round-row${isExpanded ? " is-selected" : ""}`}
+                                onClick={() =>
+                                  setExpandedSlot((prev) =>
+                                    prev === r.roundSlot ? null : r.roundSlot,
+                                  )
+                                }
+                                title="Click to expand round entries"
+                              >
+                                {isAllScope && (
+                                  <td>
+                                    <span className="wrx-hist-asset-cell">
+                                      <img
+                                        src="/wen/sat-icon-small.svg"
+                                        alt=""
+                                        width={14}
+                                        height={14}
+                                      />
+                                      <span>Satcoin</span>
+                                    </span>
+                                  </td>
+                                )}
+                                <th scope="row">
+                                  <span className="wrx-hist-slot-cell">
+                                    <span>#{r.roundSlot}</span>
+                                    {winR !== null && winR >= 0 && winR < 5 && (
+                                      <span
+                                        className="wrx-lb-range-pill"
+                                        style={{
+                                          color: RANGE_SPECTRUM_COLORS[winR],
+                                          borderColor: `color-mix(in srgb, ${RANGE_SPECTRUM_COLORS[winR]} 35%, transparent)`,
+                                        }}
+                                      >
+                                        {RANGE_LABELS[winR]}
+                                      </span>
+                                    )}
                                   </span>
+                                </th>
+                                <td>{r.entryCount}</td>
+                                <td
+                                  title={exactTip(
+                                    r.committedLamports.toString(),
+                                    9,
+                                    "SOL",
+                                  )}
+                                >
+                                  {r.committedLamports > 0n
+                                    ? `${formatSolHuman(r.committedLamports.toString())} SOL`
+                                    : "—"}
                                 </td>
-                              )}
-                              <td>
-                                <span className="mine-hist-slot-cell">
-                                  <span>#{r.roundSlot}</span>
-                                  {pr && (
-                                    <span
-                                      className="mine-range-pill"
-                                      style={{
-                                        color:
-                                          RANGE_SPECTRUM_COLORS[
-                                            pr.winningRange ?? 2
-                                          ] ?? "#6F7889",
-                                        borderColor: `${RANGE_SPECTRUM_COLORS[pr.winningRange ?? 2] ?? "#6F7889"}55`,
+                                <td
+                                  className={netCls}
+                                  title={`Returned ${formatRetailAmount(r.solReturnLamports.toString(), 9) ?? "0"} SOL`}
+                                >
+                                  {formatSignedSolLamports(net)}
+                                </td>
+                                <td
+                                  title={exactTip(
+                                    r.satAwardedAtoms.toString(),
+                                    9,
+                                    "WENSAT",
+                                  )}
+                                >
+                                  {formatSatHuman(r.satAwardedAtoms.toString())}
+                                </td>
+                                <td
+                                  title={exactTip(
+                                    r.btcAcquiredAtoms.toString(),
+                                    8,
+                                    "BTC",
+                                  )}
+                                >
+                                  {r.btcAcquiredAtoms > 0n
+                                    ? formatBtcHuman(
+                                        r.btcAcquiredAtoms.toString(),
+                                      )
+                                    : "—"}
+                                </td>
+                                <td onClick={(ev) => ev.stopPropagation()}>
+                                  <div className="wrx-past-row-actions">
+                                    <button
+                                      type="button"
+                                      className={
+                                        r.hasUnclaimed
+                                          ? "wrx-table-cta is-claim"
+                                          : "wrx-table-cta"
+                                      }
+                                      disabled={busy}
+                                      onClick={() => {
+                                        if (r.hasUnclaimed) {
+                                          onClaimAll();
+                                        } else if (onOpenRound) {
+                                          onOpenRound(r.roundSlot);
+                                        } else if (onNavigateMine) {
+                                          onNavigateMine();
+                                        }
                                       }}
                                     >
-                                      {pr.code}
-                                    </span>
-                                  )}
-                                </span>
-                              </td>
-                              <td>{r.entries.length}</td>
-                              <td>{r.returnedSol.toFixed(3)} SOL</td>
-                              <td
-                                className={
-                                  net >= 0 ? "mine-pnl-pos" : "mine-pnl-neg"
-                                }
-                              >
-                                {net >= 0 ? "+" : "−"}
-                                {Math.abs(net).toFixed(3)} SOL
-                              </td>
-                              <td>{r.satAwarded.toFixed(2)}</td>
-                              <td>
-                                {r.btcAwarded > 0
-                                  ? formatBtcCompact(r.btcAwarded)
-                                  : "—"}
-                              </td>
-                              <td onClick={(e) => e.stopPropagation()}>
-                                {onReplayCurve && (
-                                  <button
-                                    type="button"
-                                    className="icon-btn"
-                                    aria-label={`Replay #${r.roundSlot}`}
-                                    title={`Replay #${r.roundSlot} allocation in Mine`}
-                                    onClick={() =>
-                                      onReplayCurve(
-                                        curveFromRangeCounts(r.rangeCounts),
-                                      )
-                                    }
-                                  >
-                                    <ReplayIcon />
-                                  </button>
-                                )}
-                              </td>
-                            </tr>
-                            {isExp && (
-                              <tr className="mine-history-expand-row">
-                                <td colSpan={isAllScope ? 8 : 7}>
-                                  <div className="mine-history-entries-sub">
-                                    {r.entries.map((e) => {
-                                      const sel = Math.max(
-                                        0,
-                                        Math.min(4, e.selection),
-                                      );
-                                      const sat =
-                                        Number(
-                                          e.satAtoms || e.vestedSatAtoms || 0,
-                                        ) / 1e9;
-                                      const solRet =
-                                        Number(e.solLamports || 0) / 1e9;
-                                      return (
-                                        <div
-                                          key={`${e.roundSlot}-${e.entryRow}`}
-                                          className="mine-history-sub-row"
-                                        >
-                                          <span
-                                            className="mine-range-pill"
-                                            style={{
-                                              color: RANGE_SPECTRUM_COLORS[sel],
-                                              borderColor: `${RANGE_SPECTRUM_COLORS[sel]}55`,
-                                            }}
-                                          >
-                                            {e.selectionCode ||
-                                              RANGE_LABELS[sel]}
-                                          </span>
-                                          <span
-                                            className={
-                                              sat > 0
-                                                ? "mine-pnl-pos"
-                                                : "mine-muted-note"
-                                            }
-                                          >
-                                            {sat > 0 ? "Hit" : "Settled"}
-                                          </span>
-                                          <span>→ {solRet.toFixed(4)} SOL</span>
-                                          <b>
-                                            {sat > 0
-                                              ? `${sat.toFixed(2)} WENSAT`
-                                              : "—"}
-                                          </b>
-                                        </div>
-                                      );
-                                    })}
+                                      {r.hasUnclaimed ? "Claim" : "Open round"}
+                                    </button>
+                                    {onReplayCurve && r.curveWeights && (
+                                      <button
+                                        type="button"
+                                        className="wrx-icon-btn wrx-icon-btn-sm"
+                                        title={`Replay #${r.roundSlot} allocation in Mine`}
+                                        aria-label={`Replay #${r.roundSlot}`}
+                                        onClick={() =>
+                                          onReplayCurve(r.curveWeights!)
+                                        }
+                                      >
+                                        <ReplayIcon />
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
-
-            {midTab === "sessions" && (
-              <div className="mine-table-scroll">
-                {allSessions.length === 0 ? (
-                  <p className="mine-muted-note">No mining sessions yet.</p>
-                ) : (
-                  <table className="mine-table" aria-label="Mining sessions">
-                    <thead>
-                      <tr>
-                        <th>ID</th>
-                        <th>Strategy</th>
-                        <th>Mode</th>
-                        <th>Per Round</th>
-                        <th>Status</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {allSessions.map((s) => (
-                        <tr key={s.id}>
-                          <td className="f-mono">{s.id.slice(0, 8)}</td>
-                          <td>{s.strategyId}</td>
-                          <td>{s.mode}</td>
-                          <td>{s.perRoundSol.toFixed(2)} SOL</td>
-                          <td>{s.status}</td>
-                          <td>
-                            <div className="mine-row-actions">
-                              {s.status === "active" && onStopSession && (
-                                <button
-                                  type="button"
-                                  className="mine-chip"
-                                  disabled={busy}
-                                  onClick={() => onStopSession(s.id)}
-                                >
-                                  Stop
-                                </button>
+                              {isExpanded && r.entries.length > 0 && (
+                                <tr className="wrx-history-expand-row">
+                                  <td colSpan={isAllScope ? 8 : 7}>
+                                    <div className="wrx-history-entries-sub">
+                                      {r.entries.map((entry) => {
+                                        const validR =
+                                          entry.selection >= 0 &&
+                                          entry.selection < 5;
+                                        return (
+                                          <div
+                                            key={entry.key}
+                                            className="wrx-history-sub-row"
+                                          >
+                                            <span
+                                              className="wrx-lb-range-pill"
+                                              style={
+                                                validR
+                                                  ? {
+                                                      color:
+                                                        RANGE_SPECTRUM_COLORS[
+                                                          entry.selection
+                                                        ],
+                                                      borderColor: `color-mix(in srgb, ${RANGE_SPECTRUM_COLORS[entry.selection]} 35%, transparent)`,
+                                                    }
+                                                  : undefined
+                                              }
+                                            >
+                                              {validR
+                                                ? RANGE_LABELS[entry.selection]
+                                                : "—"}
+                                            </span>
+                                            <span
+                                              className={
+                                                entry.exact
+                                                  ? "wrx-lb-pos"
+                                                  : entry.near
+                                                    ? "wrx-near-label"
+                                                    : "wrx-proto-muted"
+                                              }
+                                            >
+                                              {entry.exact
+                                                ? "Hit"
+                                                : entry.near
+                                                  ? "Near"
+                                                  : "Miss"}
+                                            </span>
+                                            <span>
+                                              {formatSolHuman(
+                                                entry.committedLamports.toString(),
+                                              )}{" "}
+                                              SOL
+                                            </span>
+                                            <span>
+                                              →{" "}
+                                              {formatSolHuman(
+                                                entry.returnedLamports.toString(),
+                                              )}{" "}
+                                              SOL
+                                            </span>
+                                            <b>
+                                              {entry.satAwardedAtoms > 0n
+                                                ? `${formatSatHuman(entry.satAwardedAtoms.toString())} WENSAT`
+                                                : "—"}
+                                            </b>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </td>
+                                </tr>
                               )}
-                              {s.status === "stopped" && onCloseSession && (
-                                <button
-                                  type="button"
-                                  className="mine-chip"
-                                  disabled={busy}
-                                  onClick={() => onCloseSession(s.id)}
-                                >
-                                  Close
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            )}
-
-            {midTab === "activity" && (
-              <div className="mine-table-scroll">
-                {history.length === 0 ? (
-                  <p className="mine-muted-note">No receipts recorded yet.</p>
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 ) : (
-                  <table className="mine-table" aria-label="Activity receipts">
-                    <thead>
-                      <tr>
-                        <th>Action</th>
-                        <th>Round</th>
-                        <th>Status</th>
-                        <th>Transaction</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {history.map((h) => (
-                        <tr key={h.id}>
-                          <td>{h.kind}</td>
-                          <td>
-                            {h.roundSlot > 0 ? `#${h.roundSlot}` : "Staking"}
-                          </td>
-                          <td>{h.status}</td>
-                          <td className="f-mono">
-                            {h.txSignature ? (
-                              <a
-                                href={`https://solscan.io/tx/${encodeURIComponent(h.txSignature)}${solscanCluster}`}
-                                target="_blank"
-                                rel="noreferrer"
-                                className="mine-link-btn"
-                              >
-                                {h.txSignature.slice(0, 6)}…
-                                {h.txSignature.slice(-6)} ↗
-                              </a>
-                            ) : (
-                              "—"
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <p className="wrx-muted-line">
+                    {historyFilter === "all"
+                      ? "No mining history yet."
+                      : "No rounds match this filter."}
+                  </p>
                 )}
+              </section>
+            ) : midTab === "sessions" ? (
+              <div className="wrx-portfolio-sessions">
+                <section
+                  className="wrx-active-sessions"
+                  aria-label="Mining sessions"
+                >
+                  {activeSessions.length > 0 && closedSessionsCount > 0 && (
+                    <header className="wrx-active-sessions-head">
+                      <h3>Sessions</h3>
+                      <div
+                        className="wrx-proto-toggle wrx-side-mini-toggle"
+                        role="group"
+                        aria-label="Filter sessions"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={sessionsFilter === "all"}
+                          onClick={() => setSessionsFilter("all")}
+                        >
+                          All ({allSessions.length})
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={sessionsFilter === "active"}
+                          onClick={() => setSessionsFilter("active")}
+                        >
+                          Active ({activeSessions.length})
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={sessionsFilter === "closed"}
+                          onClick={() => setSessionsFilter("closed")}
+                        >
+                          Closed ({closedSessionsCount})
+                        </button>
+                      </div>
+                    </header>
+                  )}
+
+                  {visibleSessions.length === 0 ? (
+                    <p className="wrx-active-sessions-empty">
+                      No mining sessions yet.
+                    </p>
+                  ) : (
+                    <div className="wrx-entry-table-scroll" tabIndex={0}>
+                      <table
+                        className="wrx-entry-table wrx-jobs-table"
+                        aria-label="Mining sessions"
+                      >
+                        <thead>
+                          <tr>
+                            <th>Strategy</th>
+                            <th>State</th>
+                            <th>Available</th>
+                            <th>Committed</th>
+                            <th>Earned</th>
+                            <th>Next</th>
+                            <th>Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {visibleSessions.map((sess) => {
+                            const st = humanizeSessionState(sess.status);
+                            const isStopped =
+                              sess.status === "stopped" ||
+                              sess.status === "paused" ||
+                              sess.status === "closed";
+                            const isClosed = sess.status === "closed";
+                            const totalSol =
+                              sess.depositSol ?? sess.perRoundSol;
+                            const inRoundSol = !isStopped
+                              ? Math.min(totalSol, sess.perRoundSol)
+                              : 0;
+                            const availSol = Math.max(0, totalSol - inRoundSol);
+                            const earnedSat = sess.totalClaimedSat ?? 0;
+                            const nextSlot =
+                              sess.selectedSlots?.find(
+                                (sl) => sl >= currentSlot,
+                              ) ??
+                              (sess.lastRoundSlot && !isStopped
+                                ? sess.lastRoundSlot + 1
+                                : currentSlot > 0 && !isStopped
+                                  ? currentSlot
+                                  : null);
+                            const depositVal =
+                              sessionDeposits[sess.id] ?? "0.05";
+                            const parsedDep = Number(depositVal);
+                            return (
+                              <tr key={sess.id}>
+                                <th scope="row">
+                                  {sess.strategyId || "Session"} #
+                                  {shortRef(sess.id, sess.sessionRef)}
+                                </th>
+                                <td>
+                                  <span className={`wrx-job-state ${st.cls}`}>
+                                    {st.label}
+                                  </span>
+                                </td>
+                                <td title={exactFloatTip(availSol, 9, "SOL")}>
+                                  {formatSolFloat(availSol)} SOL
+                                </td>
+                                <td title={exactFloatTip(inRoundSol, 9, "SOL")}>
+                                  {formatSolFloat(inRoundSol)} SOL
+                                </td>
+                                <td>
+                                  {earnedSat > 0
+                                    ? `+${formatSatHuman(satToAtomsBig(earnedSat).toString())} WENSAT`
+                                    : "—"}
+                                </td>
+                                <td>{nextSlot ? `#${nextSlot}` : "—"}</td>
+                                <td className="wrx-job-actions">
+                                  {isClosed ? (
+                                    "—"
+                                  ) : !isStopped ? (
+                                    <>
+                                      {onStopSession && (
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => onStopSession(sess.id)}
+                                        >
+                                          Stop
+                                        </button>
+                                      )}
+                                      {onDepositSession && (
+                                        <>
+                                          <input
+                                            name={`sessionDeposit-${sess.id}`}
+                                            aria-label={`Deposit SOL into session ${shortRef(sess.id, sess.sessionRef)}`}
+                                            inputMode="decimal"
+                                            value={depositVal}
+                                            disabled={busy}
+                                            onChange={(e) =>
+                                              setSessionDeposits((prev) => ({
+                                                ...prev,
+                                                [sess.id]: e.target.value,
+                                              }))
+                                            }
+                                          />
+                                          <button
+                                            type="button"
+                                            disabled={
+                                              busy ||
+                                              !Number.isFinite(parsedDep) ||
+                                              parsedDep <= 0
+                                            }
+                                            onClick={() =>
+                                              onDepositSession(
+                                                sess.id,
+                                                parsedDep,
+                                              )
+                                            }
+                                          >
+                                            Deposit
+                                          </button>
+                                        </>
+                                      )}
+                                    </>
+                                  ) : onCloseSession ? (
+                                    <button
+                                      type="button"
+                                      disabled={busy}
+                                      onClick={() => onCloseSession(sess.id)}
+                                    >
+                                      Close
+                                    </button>
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </section>
               </div>
+            ) : (
+              <section className="wrx-history-section">
+                {history.length > 0 ? (
+                  <div className="wrx-verified-ops">
+                    <div className="wrx-activity-header">
+                      <h3>On-chain activity</h3>
+                      {wallet.publicKey && (
+                        <a
+                          className="wrx-icon-btn wrx-icon-btn-sm"
+                          href={`https://solscan.io/account/${wallet.publicKey}${solscanCluster}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          aria-label="Solscan"
+                          title="View wallet on Solscan"
+                        >
+                          <ExternalLink size={13} aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                    <div className="wrx-entry-table-scroll">
+                      <table
+                        className="wrx-entry-table"
+                        aria-label="Portfolio activity"
+                      >
+                        <thead>
+                          <tr>
+                            <th>Time</th>
+                            <th>Action</th>
+                            <th>Round</th>
+                            <th>Status</th>
+                            <th>Transaction</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {history.map((h) => {
+                            const st = humanizeTxStatus(h.status);
+                            return (
+                              <tr key={h.id}>
+                                <th scope="row">{formatTxTime(h.createdAt)}</th>
+                                <td>{humanizeActivityKind(h.kind)}</td>
+                                <td>
+                                  {h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}
+                                </td>
+                                <td>
+                                  <span
+                                    className={
+                                      st.isFail
+                                        ? "wrx-tx-status is-fail"
+                                        : "wrx-tx-status is-ok"
+                                    }
+                                  >
+                                    {st.label}
+                                  </span>
+                                </td>
+                                <td>
+                                  {h.txSignature ? (
+                                    <a
+                                      href={`https://solscan.io/tx/${h.txSignature}${solscanCluster}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                    >
+                                      {shortSig(h.txSignature)} ↗
+                                    </a>
+                                  ) : (
+                                    "—"
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="wrx-muted-line">No recent activity yet.</p>
+                )}
+              </section>
             )}
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Dedicated Claims Desk + Lifetime Claimed */}
+        {/* RIGHT COLUMN: Always-Visible Dedicated Claims Desk + Lifetime Claimed Summary */}
         <aside
-          className="mine-portfolio-right"
+          className="wrx-portfolio-right mine-portfolio-right"
           aria-label="Claimable rewards desk"
         >
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
+          <article className="wrx-card wrx-portfolio-claims-card">
+            <header className="wrx-asset-side-head">
               <h2>
-                Claims{" "}
+                Claim
                 {unclaimedBadgeCount > 0 && (
-                  <span className="mine-tab-badge is-alert">
+                  <span className="wrx-tab-count is-alert">
                     {unclaimedBadgeCount}
                   </span>
                 )}
               </h2>
-              <span className="mine-muted-note">
+              <span className="wrx-asset-head-val">
                 {isAllScope ? "All" : "Satcoin"}
               </span>
-            </div>
+            </header>
             <MineClaimsPanel
               portfolio={portfolio}
               staking={staking}
-              currentSlot={round?.roundSlot ?? 0}
+              stats={stats}
+              round={round}
+              currentSlot={currentSlot}
               selectedWalletId={wallet?.id ?? ""}
               busy={busy}
               compact={true}
+              hideTitle={true}
               onClaimAsset={(asset, item) => onClaimAsset?.(asset, item)}
               onClaimAll={onClaimAll}
               onClaimStakingBtc={() => onClaimStakingBtc?.()}
               onCloseNonce={onCloseNonce}
+              onSelectRound={(slot) => {
+                if (slot !== null) {
+                  if (onOpenRound) onOpenRound(slot);
+                  else onNavigateMine?.();
+                }
+              }}
+              onAddWallet={onAddWallet}
             />
           </article>
 
-          <article className="wt-wpanel mine-subpanel">
-            <div className="mine-section-head">
-              <h2>Lifetime Claimed</h2>
-              <span className="mine-muted-note">{roundSummaries.length}r</span>
-            </div>
-            <div className="mine-asset-block">
-              <dl className="mine-asset-dl">
-                <div>
-                  <dt>SOL</dt>
-                  <dd>{lifetimeClaimed.sol.toFixed(4)} SOL</dd>
-                </div>
-                <div>
-                  <dt>WENSAT</dt>
-                  <dd>{lifetimeClaimed.sat.toFixed(2)} WENSAT</dd>
-                </div>
-                <div>
-                  <dt>BTC</dt>
-                  <dd>{formatBtcCompact(lifetimeClaimed.btc)} BTC</dd>
-                </div>
-              </dl>
-            </div>
-          </article>
+          {wallet && (
+            <article className="wrx-card wrx-asset-left-card">
+              <header className="wrx-asset-side-head">
+                <h2>Lifetime claimed</h2>
+                <span className="wrx-asset-head-val">
+                  {isAllScope ? "All" : "Satcoin"} · {pastRounds.length}r
+                </span>
+              </header>
+              <div className="wrx-asset-block">
+                <dl className="wrx-asset-dl">
+                  <div>
+                    <dt>SOL</dt>
+                    <dd
+                      title={exactTip(lifetimeClaimed.sol.toString(), 9, "SOL")}
+                    >
+                      {formatSolHuman(lifetimeClaimed.sol.toString())}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>WENSAT</dt>
+                    <dd
+                      title={exactTip(
+                        lifetimeClaimed.sat.toString(),
+                        9,
+                        "WENSAT",
+                      )}
+                    >
+                      {formatSatHuman(lifetimeClaimed.sat.toString())}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>BTC</dt>
+                    <dd
+                      title={exactTip(lifetimeClaimed.btc.toString(), 8, "BTC")}
+                    >
+                      {formatBtcHuman(lifetimeClaimed.btc.toString())}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+            </article>
+          )}
         </aside>
       </div>
 
-      {/* Multi-Asset Scope Modal */}
+      {/* 3. Pinned Bottom Telemetry Bar */}
+      <footer
+        className="wrx-telemetry-bar wrx-assets-telemetry wrx-portfolio-telemetry"
+        role="region"
+        aria-label="Portfolio status bar"
+      >
+        <span className="wrx-tel-item">
+          <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
+          {online ? "Live" : "Offline"}
+        </span>
+        <span className="wrx-tel-item">
+          {pastRounds.length} {pastRounds.length === 1 ? "round" : "rounds"}
+        </span>
+        <span className="wrx-tel-item wrx-tel-hide-md">
+          {unclaimedBadgeCount} unclaimed
+        </span>
+        <span className="wrx-tel-item wrx-tel-hide-lg">
+          Sessions{" "}
+          {formatSolHuman(
+            (sessionAvailLamports + sessionInRoundLamports).toString(),
+          )}{" "}
+          SOL
+        </span>
+        <span className="wrx-tel-group-right">
+          {perfData.rank !== null && (
+            <span className="wrx-tel-item wrx-tel-hide-md">
+              Rank #{perfData.rank}
+            </span>
+          )}
+          {perfData.hitNum !== null && (
+            <span className="wrx-tel-item wrx-tel-hide-lg">
+              Hit {perfData.hitNum.toFixed(1)}%
+            </span>
+          )}
+          {pastRounds.length > 0 && (
+            <span
+              className={`wrx-tel-item ${perfData.netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"}`}
+            >
+              Net {formatSignedSolWithUnit(perfData.netSolTotal)}
+            </span>
+          )}
+        </span>
+      </footer>
+
+      {/* Searchable Multi-Asset Portfolio Scope Modal */}
       {showAssetModal && (
         <Dialog
           title="Portfolio Scope"
+          className="mine-dialog"
           onClose={() => setShowAssetModal(false)}
         >
-          <div className="mine-modal-form">
-            <input
-              type="search"
-              className="mine-assets-filter-input"
-              aria-label="Filter portfolio assets"
-              placeholder="Search assets…"
-              value={assetQuery}
-              onChange={(e) => setAssetQuery(e.target.value)}
-              autoFocus
-            />
-            <div className="mine-side-list">
+          <section
+            className="wrx-markets-drawer wrx-assets-modal-drawer"
+            aria-label="Select portfolio asset scope"
+          >
+            <div className="wrx-assets-modal-search-row">
+              <input
+                type="search"
+                name="portfolio-asset-filter"
+                className="wrx-lb-search wrx-assets-modal-search"
+                aria-label="Filter portfolio assets"
+                placeholder="Filter assets…"
+                value={assetQuery}
+                onChange={(e) => setAssetQuery(e.target.value)}
+              />
+              <span className="wrx-assets-live-count">
+                {filteredPortfolioAssets.length} live
+              </span>
+            </div>
+
+            {!assetQuery.trim() && (
               <button
                 type="button"
-                className={`mine-asset-modal-row${isAllScope ? " is-selected" : ""}`}
+                className={`wrx-market-row${isAllScope ? " is-active" : ""}`}
                 onClick={() => {
                   setAssetScope("all");
                   setShowAssetModal(false);
                 }}
               >
-                <span className="mine-asset-cell">
-                  <AllAssetsGridIcon />
-                  <b>All Assets</b>
+                <span className="wrx-market-id">
+                  <span className="wrx-portfolio-all-badge" aria-hidden="true">
+                    <AllAssetsGridIcon />
+                  </span>
+                  <span>
+                    <b>All Assets</b>
+                    <small>
+                      Total wallet · SOL + BTC + {portfolioAssets.length}{" "}
+                      {portfolioAssets.length === 1 ? "asset" : "assets"}
+                    </small>
+                  </span>
                 </span>
-                <span className="mine-asset-modal-vals">
-                  <b>{totalSolAll.toFixed(3)} SOL</b>
-                  <small className="mine-muted-note">
-                    {portfolioAssets.length} asset
+                <span className="wrx-market-price">
+                  <b>
+                    {hasBalances
+                      ? `${formatSolHuman(totalSolAllLamports.toString())} SOL`
+                      : "—"}
+                  </b>
+                  <small>
+                    {hasBalances
+                      ? `${formatBtcHuman(totalBtcAllAtoms.toString())} BTC`
+                      : "—"}
                   </small>
                 </span>
               </button>
-              {filteredAssets.map((a) => (
+            )}
+
+            {filteredPortfolioAssets.length === 0 ? (
+              <p className="wrx-muted-line">No matching assets.</p>
+            ) : (
+              filteredPortfolioAssets.map((asset) => (
                 <button
-                  key={a.id}
+                  key={asset.id}
                   type="button"
-                  className={`mine-asset-modal-row${!isAllScope ? " is-selected" : ""}`}
+                  className={`wrx-market-row${assetScope === asset.id ? " is-active" : ""}`}
                   onClick={() => {
-                    setAssetScope("satcoin");
+                    setAssetScope(asset.id);
                     setShowAssetModal(false);
                   }}
                 >
-                  <span className="mine-asset-cell">
-                    <img
-                      src="/wen/sat-icon-small.svg"
-                      alt=""
-                      width={20}
-                      height={20}
-                      aria-hidden="true"
-                    />
+                  <span className="wrx-market-id">
+                    <img src={asset.icon} width={22} height={22} alt="" />
                     <span>
-                      <b>{a.name}</b>
-                      <small className="mine-muted-note"> {a.symbol}</small>
+                      <b>{asset.name}</b>
+                      <small>{asset.pair}</small>
                     </span>
                   </span>
-                  <span className="mine-asset-modal-vals">
-                    <b>{a.totalLabel}</b>
-                    <small className="mine-muted-note">
-                      {a.stakedNum} staked
+                  <span className="wrx-market-price">
+                    <b>{asset.totalLabel}</b>
+                    <small>
+                      {asset.netSolLabel} · {asset.hitLabel}
                     </small>
                   </span>
                 </button>
-              ))}
-            </div>
-          </div>
+              ))
+            )}
+          </section>
         </Dialog>
       )}
-    </div>
+
+      {/* Share Performance Preview Modal */}
+      {sharePayload && (
+        <MineShareCardModal
+          payload={sharePayload}
+          onClose={() => setSharePayload(null)}
+        />
+      )}
+    </section>
   );
 }

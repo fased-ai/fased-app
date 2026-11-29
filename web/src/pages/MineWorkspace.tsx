@@ -2266,16 +2266,21 @@ export function MineWorkspace() {
           <MinePortfolioPage
             portfolio={portfolio}
             staking={staking}
+            stats={protoStats}
+            leaderboard={leaderboard}
             sessions={status?.sessions ?? []}
             round={round}
-            protocolRounds={leaderboard?.rounds ?? []}
             wallet={currentWallet ?? undefined}
             cluster={cluster}
+            online={telemetryOnline}
             busy={busy}
             onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
             onClaimAll={() => void handleClaimAll()}
             onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
             onCloseNonce={(it) => void handleCloseNonce(it)}
+            onDepositSession={(id, sol) =>
+              void depositMiningSession(core, id, sol).then(loadState)
+            }
             onStopSession={(id) =>
               void stopMiningSession(core, id).then(loadState)
             }
@@ -2283,8 +2288,15 @@ export function MineWorkspace() {
               void closeMiningSession(core, id).then(loadState)
             }
             onOpenPolicy={openWalletPolicyModal}
+            onAddWallet={openAddMiningWallet}
+            onRefresh={() => void loadState()}
             onNavigateMine={() => navigate("mine")}
             onNavigateStake={() => navigate("mine/stake")}
+            onOpenRound={(slot) => {
+              setRecordsTab("rounds");
+              navigate("mine");
+              setNotice(`Opened Round #${slot} in Mine.`);
+            }}
             onReplayCurve={(weights) => {
               setPresetId("custom");
               setSelectedBucket(null);

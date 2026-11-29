@@ -369,24 +369,30 @@ type LeaderboardResponse struct {
 
 // ClaimableRoundItem describes unclaimed SOL/SAT/BTC rewards on one round page entry.
 type ClaimableRoundItem struct {
-	RoundSlot    uint64  `json:"roundSlot"`
-	ShardID      uint8   `json:"shardId"`
-	Page         uint32  `json:"page"`
-	EntryRow     uint8   `json:"entryRow"`
-	EntriesMask  uint8   `json:"entriesMask"`
-	Selection    uint8   `json:"selection"`
-	SelectionCod string  `json:"selectionCode"`
-	SolLamports  uint64  `json:"solLamports,string"`
-	SatAtoms     uint64  `json:"satAtoms,string"`
-	VestedAtoms  uint64  `json:"vestedSatAtoms,string"`
-	BtcAtoms     uint64  `json:"btcAtoms,string"`
-	SolClaimed   bool    `json:"solClaimed"`
-	BtcClaimed   bool    `json:"btcClaimed"`
-	StakedSOL    float64 `json:"stakedSol"`
-	Nonce        uint64  `json:"nonce,omitempty"`
-	SolEscape    bool    `json:"solEscape,omitempty"`
-	Revealed     bool    `json:"revealed,omitempty"`
-	NonceClosed  bool    `json:"nonceClosed,omitempty"`
+	RoundSlot       uint64  `json:"roundSlot"`
+	ShardID         uint8   `json:"shardId"`
+	Page            uint32  `json:"page"`
+	EntryRow        uint8   `json:"entryRow"`
+	EntriesMask     uint8   `json:"entriesMask"`
+	Selection       uint8   `json:"selection"`
+	SelectionCod    string  `json:"selectionCode"`
+	SolLamports     uint64  `json:"solLamports,string"`
+	SatAtoms        uint64  `json:"satAtoms,string"`
+	VestedAtoms     uint64  `json:"vestedSatAtoms,string"`
+	SatAwardedAtoms uint64  `json:"satAwardedAtoms,string,omitempty"`
+	SatClaimedAtoms uint64  `json:"satClaimedAtoms,string,omitempty"`
+	BtcAtoms        uint64  `json:"btcAtoms,string"`
+	BtcAwardedAtoms uint64  `json:"btcAwardedAtoms,string,omitempty"`
+	SolClaimed      bool    `json:"solClaimed"`
+	BtcClaimed      bool    `json:"btcClaimed"`
+	StakedSOL       float64 `json:"stakedSol"`
+	Nonce           uint64  `json:"nonce,omitempty"`
+	SolEscape       bool    `json:"solEscape,omitempty"`
+	Revealed        bool    `json:"revealed,omitempty"`
+	NonceClosed     bool    `json:"nonceClosed,omitempty"`
+	Exact           bool    `json:"exact,omitempty"`
+	WinningRange    *uint8  `json:"winningRange,omitempty"`
+	IsBootstrap     bool    `json:"isBootstrap,omitempty"`
 }
 
 // EntryHistoryItem records one commit/claim/stake action in local mining history.
@@ -421,6 +427,7 @@ type PortfolioResponse struct {
 	VestingProgressPct float64              `json:"vestingProgressPct"`
 	VestingEndsAt      int64                `json:"vestingEndsAt"`
 	ClaimItems         []ClaimableRoundItem `json:"claimItems"`
+	SettledItems       []ClaimableRoundItem `json:"settledItems,omitempty"`
 	History            []EntryHistoryItem   `json:"history"`
 	Sessions           []SessionRecord      `json:"sessions"`
 	Source             string               `json:"source"`
