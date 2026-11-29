@@ -184,6 +184,8 @@ type WalletReview struct {
 	Venue                string   `json:"venue,omitempty"`
 	MiningCluster        string   `json:"miningCluster,omitempty"`
 	MiningRoundSlot      uint64   `json:"miningRoundSlot,string,omitempty"`
+	Blockhash            string   `json:"blockhash,omitempty"`
+	LastValidBlockHeight uint64   `json:"lastValidBlockHeight,string,omitempty"`
 	ExpiresAt            int64    `json:"expiresAt"`
 	Status               string   `json:"status"`
 	CreatedAt            int64    `json:"createdAt"`
@@ -191,19 +193,21 @@ type WalletReview struct {
 
 // LedgerEntry records every durable pre-sign reservation and broadcast state.
 type LedgerEntry struct {
-	ID          string `json:"id"`
-	ReviewID    string `json:"reviewId"`
-	WalletID    string `json:"walletId"`
-	Operation   string `json:"operation"`
-	Destination string `json:"destination"`
-	Asset       string `json:"asset"`
-	AmountRaw   uint64 `json:"amountRaw,string"`
-	State       string `json:"state"`
-	TxSignature string `json:"txSignature,omitempty"`
-	PolicyHash  string `json:"policyHash"`
-	Error       string `json:"error,omitempty"`
-	CreatedAt   int64  `json:"createdAt"`
-	UpdatedAt   int64  `json:"updatedAt"`
+	ID                   string `json:"id"`
+	ReviewID             string `json:"reviewId"`
+	WalletID             string `json:"walletId"`
+	Operation            string `json:"operation"`
+	Destination          string `json:"destination"`
+	Asset                string `json:"asset"`
+	AmountRaw            uint64 `json:"amountRaw,string"`
+	State                string `json:"state"`
+	TxSignature          string `json:"txSignature,omitempty"`
+	Blockhash            string `json:"blockhash,omitempty"`
+	LastValidBlockHeight uint64 `json:"lastValidBlockHeight,string,omitempty"`
+	PolicyHash           string `json:"policyHash"`
+	Error                string `json:"error,omitempty"`
+	CreatedAt            int64  `json:"createdAt"`
+	UpdatedAt            int64  `json:"updatedAt"`
 }
 
 // AuditEntry records tamper-evident hash-chained custody and policy lifecycle changes.

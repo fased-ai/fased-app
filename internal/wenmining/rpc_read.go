@@ -164,29 +164,32 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	return out.Result, nil
 }
 
-func (e *Engine) getMultipleAccountsRaw(ctx context.Context, addrs []string) ([][]byte, []uint64, error) {
+func (e *Engine) getMultipleAccountsRaw(ctx context.Context, addrs []string) ([][]byte, []string, []uint64, error) {
 	raw, err := e.callSolanaRPC(ctx, "getMultipleAccounts", []any{
 		addrs,
 		map[string]any{"encoding": "base64", "commitment": "confirmed"},
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	var res struct {
 		Value []*struct {
+			Owner    string    `json:"owner"`
 			Lamports uint64    `json:"lamports"`
 			Data     [2]string `json:"data"`
 		} `json:"value"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	out := make([][]byte, len(addrs))
+	owners := make([]string, len(addrs))
 	lamps := make([]uint64, len(addrs))
 	for i := 0; i < len(addrs) && i < len(res.Value); i++ {
 		if res.Value[i] == nil {
 			continue
 		}
+		owners[i] = strings.TrimSpace(res.Value[i].Owner)
 		lamps[i] = res.Value[i].Lamports
 		if res.Value[i].Data[0] != "" {
 			if b, dErr := base64.StdEncoding.DecodeString(res.Value[i].Data[0]); dErr == nil {
@@ -194,7 +197,30 @@ func (e *Engine) getMultipleAccountsRaw(ctx context.Context, addrs []string) ([]
 			}
 		}
 	}
-	return out, lamps, nil
+	return out, owners, lamps, nil
+}
+
+func walletMatchesCluster(w custody.WalletPublic, targetCluster string) bool {
+	want := normalizeCluster(targetCluster)
+	rawRPC := strings.ToLower(strings.TrimSpace(w.RPC.Cluster))
+	policyCluster := ""
+	if w.Policy.Mining != nil {
+		policyCluster = strings.TrimSpace(w.Policy.Mining.Cluster)
+	}
+	if policyCluster != "" {
+		if normalizeCluster(policyCluster) != want {
+			return false
+		}
+		// Reject misconfigured wallets whose RPC cluster contradicts their mining policy cluster.
+		if rawRPC != "" && rawRPC != "custom" && normalizeCluster(rawRPC) != want {
+			return false
+		}
+		return true
+	}
+	if rawRPC == "custom" || rawRPC == "" {
+		return true
+	}
+	return normalizeCluster(rawRPC) == want
 }
 
 func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID string) *custody.WalletPublic {
@@ -203,7 +229,7 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 	}
 	c := normalizeCluster(cluster)
 	if clean := strings.TrimSpace(preferredID); clean != "" {
-		if w, err := e.custody.GetWallet(ctx, clean); err == nil && w.Role == custody.RoleMining && w.Custody == custody.CustodyNativeSigner {
+		if w, err := e.custody.GetWallet(ctx, clean); err == nil && w.Role == custody.RoleMining && w.Custody == custody.CustodyNativeSigner && walletMatchesCluster(w, c) {
 			return &w
 		}
 	}
@@ -211,33 +237,29 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 	if err != nil {
 		return nil
 	}
-	var firstMining *custody.WalletPublic
 	for i := range wallets {
 		w := wallets[i]
 		if w.Role != custody.RoleMining || w.Custody != custody.CustodyNativeSigner {
 			continue
 		}
-		if firstMining == nil {
-			cp := w
-			firstMining = &cp
-		}
-		wCluster := normalizeCluster(w.RPC.Cluster)
-		if w.Policy.Mining != nil && strings.TrimSpace(w.Policy.Mining.Cluster) != "" {
-			wCluster = normalizeCluster(w.Policy.Mining.Cluster)
-		}
-		if wCluster == c {
+		if walletMatchesCluster(w, c) {
 			cp := w
 			return &cp
 		}
 	}
-	return firstMining
+	return nil
 }
 
 // fetchAccounts routes on-chain RPC reads through the custody daemon's encrypted wallet RPC
 // whenever a mining wallet is bound, ensuring Mainnet/Devnet API keys never leave fased-signer.
 func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, string, error) {
+	accts, _, lamps, src, err := e.fetchAccountsWithOwners(ctx, cluster, walletID, addrs)
+	return accts, lamps, src, err
+}
+
+func (e *Engine) fetchAccountsWithOwners(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []string, []uint64, string, error) {
 	if len(addrs) == 0 {
-		return nil, nil, normalizeCluster(cluster), nil
+		return nil, nil, nil, normalizeCluster(cluster), nil
 	}
 	c := normalizeCluster(cluster)
 	if !e.fixture && e.custody != nil {
@@ -250,31 +272,51 @@ func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, ad
 		if wid != "" {
 			res, err := e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
 			if err == nil {
+				rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
+				if rawResCluster != "" && rawResCluster != "custom" && normalizeCluster(rawResCluster) != c {
+					return nil, nil, nil, c + "-rpc", fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", res.Cluster, c)
+				}
 				src := "devnet-rpc"
-				if normalizeCluster(res.Cluster) == "mainnet-beta" || c == "mainnet-beta" {
+				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
 					src = "mainnet-rpc"
 				}
-				return res.Accounts, res.Lamports, src, nil
+				return res.Accounts, res.Owners, res.Lamports, src, nil
 			}
 			// Do not fall back from mainnet to public devnet RPC on mainnet cluster.
 			if c == "mainnet-beta" {
-				return nil, nil, "mainnet-rpc", err
+				return nil, nil, nil, "mainnet-rpc", err
 			}
 		}
 	}
 	if e.fixture {
-		return nil, nil, "simulation", errors.New("fixture mode")
+		return nil, nil, nil, "simulation", errors.New("fixture mode")
 	}
 	if c == "mainnet-beta" {
-		return nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet")
+		return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet")
 	}
-	accts, lamps, err := e.getMultipleAccountsRaw(ctx, addrs)
-	return accts, lamps, "devnet-rpc", err
+	accts, owners, lamps, err := e.getMultipleAccountsRaw(ctx, addrs)
+	return accts, owners, lamps, "devnet-rpc", err
 }
 
-func parseSPLTokenAmountLE(data []byte) uint64 {
-	// Standard SPL Token Account layout: mint[32] + owner[32] + amount[8] (offsets 64..72).
-	if len(data) < 72 {
+// parseVerifiedSPLTokenAmount validates a 165-byte SPL Token Account owned by the SPL Token
+// program and confirms mint, owner, and initialized/frozen account state before reading amount.
+func parseVerifiedSPLTokenAmount(data []byte, accountOwner, expectedMint, expectedOwner string) uint64 {
+	if len(data) != 165 {
+		return 0
+	}
+	if strings.TrimSpace(accountOwner) != custody.SolanaTokenProgram {
+		return 0
+	}
+	_, mintBytes, mErr := custody.ValidateSolanaPublicAddress(expectedMint)
+	if mErr != nil || !bytes.Equal(data[0:32], mintBytes[:]) {
+		return 0
+	}
+	_, ownerBytes, oErr := custody.ValidateSolanaPublicAddress(expectedOwner)
+	if oErr != nil || !bytes.Equal(data[32:64], ownerBytes[:]) {
+		return 0
+	}
+	// SPL Token AccountState at offset 108: 0=Uninitialized, 1=Initialized, 2=Frozen.
+	if data[108] != 1 && data[108] != 2 {
 		return 0
 	}
 	return binary.LittleEndian.Uint64(data[64:72])
@@ -298,14 +340,14 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 			addrs = append(addrs, ata)
 		}
 	}
-	accts, lamps, _, err := e.fetchAccounts(ctx, cluster, walletID, addrs)
+	accts, owners, lamps, _, err := e.fetchAccountsWithOwners(ctx, cluster, walletID, addrs)
 	if err == nil && len(lamps) > 0 {
 		sol = float64(lamps[0]) / 1e9
-		if satIdx > 0 && satIdx < len(accts) {
-			sat = float64(parseSPLTokenAmountLE(accts[satIdx])) / 1e9
+		if satIdx > 0 && satIdx < len(accts) && satIdx < len(owners) {
+			sat = float64(parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, owner)) / 1e9
 		}
-		if btcIdx > 0 && btcIdx < len(accts) {
-			btc = float64(parseSPLTokenAmountLE(accts[btcIdx])) / 1e8
+		if btcIdx > 0 && btcIdx < len(accts) && btcIdx < len(owners) {
+			btc = float64(parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, owner)) / 1e8
 		}
 		return sol, sat, btc
 	}

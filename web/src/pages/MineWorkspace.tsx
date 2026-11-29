@@ -573,7 +573,7 @@ export function MineWorkspace() {
     try {
       const [st, miningWallets, ps, cd, cd10m, mTasks] = await Promise.all([
         fetchMiningStatus(core, cluster),
-        listRoleMiningWallets(core).catch(() => [] as WalletV2[]),
+        listRoleMiningWallets(core, cluster).catch(() => [] as WalletV2[]),
         fetchMiningProtocolStats(core, cluster).catch(() => null),
         fetchMiningCandles(core, candleInterval, 300).catch(() => null),
         candleInterval === "10m"

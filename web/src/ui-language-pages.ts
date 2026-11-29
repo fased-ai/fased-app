@@ -7050,6 +7050,36 @@ export const pageCopy = {
     "硬件设备签名",
     "하드웨어 서명",
   ],
+  "Helius (Preferred)": [
+    "Helius (Рекомендуется)",
+    "Helius (Preferido)",
+    "Helius（推荐）",
+    "Helius (권장)",
+  ],
+  "Public Solana": [
+    "Публичный Solana",
+    "Solana público",
+    "公共 Solana",
+    "공용 Solana",
+  ],
+  "Custom URL": [
+    "Свой URL",
+    "URL personalizada",
+    "自定义 URL",
+    "사용자 지정 URL",
+  ],
+  "Helius API Key": [
+    "API-ключ Helius",
+    "Clave API de Helius",
+    "Helius API 密钥",
+    "Helius API 키",
+  ],
+  "RPC Provider": [
+    "Провайдер RPC",
+    "Proveedor RPC",
+    "RPC 提供商",
+    "RPC 제공자",
+  ],
   "Open Orders": [
     "Открытые ордера",
     "Órdenes abiertas",

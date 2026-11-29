@@ -127,3 +127,83 @@ func TestDataPluginsHTTPAndZeroByDefaultGating(t *testing.T) {
 		t.Fatalf("POST data-plugins test expected 200, got %d", testResp.StatusCode)
 	}
 }
+
+func TestDataPluginsStripsEmbeddedHeliusKeyAndProtectsRedactedResave(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	// 1. Pasting a full Helius URL with ?api-key=... strips plaintext from disk and seals key in SealedAPIKey.
+	embeddedSecret := "embedded-helius-secret-9999"
+	putResp := doV2JSONRequest(
+		t,
+		http.MethodPut,
+		ts.URL+"/api/v1/data-plugins/solana-mainnet",
+		ts.URL,
+		token,
+		csrf,
+		`{"enabled":true,"endpoint":"https://mainnet.helius-rpc.com/?api-key=`+embeddedSecret+`"}`,
+		"application/json",
+	)
+	rawPut, _ := io.ReadAll(putResp.Body)
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT solana-mainnet expected 200, got %d: %s", putResp.StatusCode, rawPut)
+	}
+	if strings.Contains(string(rawPut), embeddedSecret) || !strings.Contains(string(rawPut), `"hasApiKey":true`) || !strings.Contains(string(rawPut), `"maskedApiKey":"****9999"`) {
+		t.Fatalf("embedded Helius key was not stripped & sealed cleanly: %s", rawPut)
+	}
+	onDisk, err := os.ReadFile(filepath.Join(s.dir, "data-plugins.json"))
+	if err != nil || strings.Contains(string(onDisk), embeddedSecret) {
+		t.Fatalf("embedded Helius key leaked to data-plugins.json (err=%v)", err)
+	}
+	rawRPC, hostOnly, ok := s.resolveSolanaRPC("mainnet-beta")
+	if !ok || !strings.Contains(rawRPC, "api-key="+embeddedSecret) || strings.Contains(hostOnly, embeddedSecret) {
+		t.Fatalf("unexpected resolveSolanaRPC after embedded key seal: raw=%q host=%q ok=%v", rawRPC, hostOnly, ok)
+	}
+
+	// 2. Re-saving an endpoint carrying literal REDACTED must NOT corrupt the sealed key.
+	resaveResp := doV2JSONRequest(
+		t,
+		http.MethodPut,
+		ts.URL+"/api/v1/data-plugins/solana-mainnet",
+		ts.URL,
+		token,
+		csrf,
+		`{"enabled":true,"endpoint":"https://mainnet.helius-rpc.com/?api-key=REDACTED"}`,
+		"application/json",
+	)
+	resaveResp.Body.Close()
+	if resaveResp.StatusCode != http.StatusOK {
+		t.Fatalf("re-save with REDACTED expected 200, got %d", resaveResp.StatusCode)
+	}
+	rawRPCAfter, _, okAfter := s.resolveSolanaRPC("mainnet-beta")
+	if !okAfter || !strings.Contains(rawRPCAfter, "api-key="+embeddedSecret) || strings.Contains(rawRPCAfter, "REDACTED") {
+		t.Fatalf("re-save with REDACTED corrupted stored RPC: raw=%q ok=%v", rawRPCAfter, okAfter)
+	}
+
+	// 3. Custom RPC plugin creation also strips & seals embedded Helius ?api-key=.
+	customSecret := "custom-helius-devnet-key-7777"
+	customResp := doV2JSONRequest(
+		t,
+		http.MethodPost,
+		ts.URL+"/api/v1/data-plugins/custom",
+		ts.URL,
+		token,
+		csrf,
+		`{"name":"Helius Devnet Custom","category":"rpcs","kind":"solana","cluster":"devnet","endpoint":"https://devnet.helius-rpc.com/?api-key=`+customSecret+`"}`,
+		"application/json",
+	)
+	rawCustom, _ := io.ReadAll(customResp.Body)
+	customResp.Body.Close()
+	if customResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST custom Helius RPC expected 200, got %d: %s", customResp.StatusCode, rawCustom)
+	}
+	if strings.Contains(string(rawCustom), customSecret) || !strings.Contains(string(rawCustom), `"hasApiKey":true`) {
+		t.Fatalf("custom Helius key was not stripped & sealed: %s", rawCustom)
+	}
+	onDisk2, err := os.ReadFile(filepath.Join(s.dir, "data-plugins.json"))
+	if err != nil || strings.Contains(string(onDisk2), customSecret) {
+		t.Fatalf("custom Helius key leaked to data-plugins.json (err=%v)", err)
+	}
+}

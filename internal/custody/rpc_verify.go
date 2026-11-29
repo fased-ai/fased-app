@@ -2,8 +2,10 @@ package custody
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,7 +34,39 @@ const (
 	OfficialTestnetRPC = "https://api.testnet.solana.com"
 
 	maxWitnessSlotSkew = 250
+
+	// maxSolanaRPCResponseBytes matches WEN's 4 MiB RPC transport cap so full BPF ProgramData
+	// ELFs (641-644 KiB raw / ~860 KiB base64) and 100-account batches never truncate.
+	maxSolanaRPCResponseBytes = 4 * 1024 * 1024
 )
+
+var (
+	rpcSecretRedactRe     = regexp.MustCompile(`(?i)((?:api[-_]?key|token|secret|auth|password)=)[^\s&"';]+`)
+	rpcPathSecretRedactRe = regexp.MustCompile(`(?i)(/(?:v2|v3|apikey|token)/)[A-Za-z0-9_-]{12,}`)
+
+	pooledTransportOnce     sync.Once
+	pooledPublicTransport   *http.Transport
+	pooledLoopbackTransport *http.Transport
+)
+
+func getPooledRPCTransport(rpcURL string) *http.Transport {
+	pooledTransportOnce.Do(func() {
+		pooledPublicTransport = NewSafeTransport(false)
+		pooledLoopbackTransport = NewSafeTransport(true)
+	})
+	if isLoopbackURL(rpcURL) {
+		return pooledLoopbackTransport
+	}
+	return pooledPublicTransport
+}
+
+func scrubRPCSecrets(msg string) string {
+	if msg == "" {
+		return msg
+	}
+	redacted := rpcSecretRedactRe.ReplaceAllString(msg, "${1}REDACTED")
+	return rpcPathSecretRedactRe.ReplaceAllString(redacted, "${1}REDACTED")
+}
 
 // ValidateSolanaRPCURL enforces strict HTTPS/SSRF rules (allowing loopback HTTP for local testing only).
 func ValidateSolanaRPCURL(raw string) (canonicalURL string, hostOnly string, err error) {
@@ -116,9 +151,27 @@ func sanitizeRPCError(err error, rpcURL string) error {
 	return err
 }
 
+func parseRetryAfter(val string, fallback time.Duration) time.Duration {
+	raw := strings.TrimSpace(val)
+	if raw == "" {
+		return fallback
+	}
+	if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+		d := time.Duration(secs) * time.Second
+		if d < 150*time.Millisecond {
+			return 150 * time.Millisecond
+		}
+		if d > 1500*time.Millisecond {
+			return 1500 * time.Millisecond
+		}
+		return d
+	}
+	return fallback
+}
+
 func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, method string, params any, resultOut any) (int64, error) {
 	if transport == nil {
-		transport = NewSafeTransport(isLoopbackURL(rpcURL))
+		transport = getPooledRPCTransport(rpcURL)
 	}
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -131,46 +184,90 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   10 * time.Second,
+		Timeout:   12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("RPC redirects blocked")
 		},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, strings.NewReader(string(payload)))
-	if err != nil {
-		return 0, sanitizeRPCError(err, rpcURL)
+	// Bounded retry on 429/503 or JSON-RPC rate-limit (-32016/-32005) for read/prepare calls only (never sendTransaction).
+	maxAttempts := 3
+	if method == "sendTransaction" {
+		maxAttempts = 1
 	}
-	req.Header.Set("Content-Type", "application/json")
-	start := time.Now()
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, sanitizeRPCError(err, rpcURL)
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	latency := time.Since(start).Milliseconds()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return latency, fmt.Errorf("RPC HTTP %d", resp.StatusCode)
-	}
-	var env struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
-		return latency, errors.New("invalid JSON-RPC response")
-	}
-	if env.Error != nil {
-		return latency, fmt.Errorf("RPC error %d: %s", env.Error.Code, env.Error.Message)
-	}
-	if resultOut != nil {
-		if err := json.Unmarshal(env.Result, resultOut); err != nil {
-			return latency, fmt.Errorf("decode RPC result: %w", err)
+	backoffs := []time.Duration{250 * time.Millisecond, 600 * time.Millisecond}
+	var lastLatency int64
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, rErr := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, strings.NewReader(string(payload)))
+		if rErr != nil {
+			return 0, sanitizeRPCError(rErr, rpcURL)
 		}
+		req.Header.Set("Content-Type", "application/json")
+		start := time.Now()
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			lastErr = sanitizeRPCError(doErr, rpcURL)
+			if attempt+1 < maxAttempts && ctx.Err() == nil {
+				wait := backoffs[min(attempt, len(backoffs)-1)]
+				select {
+				case <-time.After(wait):
+					continue
+				case <-ctx.Done():
+					return lastLatency, ctx.Err()
+				}
+			}
+			return lastLatency, lastErr
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxSolanaRPCResponseBytes))
+		_ = resp.Body.Close()
+		lastLatency = time.Since(start).Milliseconds()
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
+			lastErr = fmt.Errorf("RPC HTTP %d", resp.StatusCode)
+			if attempt+1 < maxAttempts && ctx.Err() == nil {
+				wait := parseRetryAfter(resp.Header.Get("Retry-After"), backoffs[min(attempt, len(backoffs)-1)])
+				select {
+				case <-time.After(wait):
+					continue
+				case <-ctx.Done():
+					return lastLatency, ctx.Err()
+				}
+			}
+			return lastLatency, lastErr
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return lastLatency, fmt.Errorf("RPC HTTP %d", resp.StatusCode)
+		}
+		var env struct {
+			Result json.RawMessage `json:"result"`
+			Error  *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if uErr := json.Unmarshal(raw, &env); uErr != nil {
+			return lastLatency, errors.New("invalid JSON-RPC response")
+		}
+		if env.Error != nil {
+			lastErr = fmt.Errorf("RPC error %d: %s", env.Error.Code, scrubRPCSecrets(env.Error.Message))
+			if (env.Error.Code == -32016 || env.Error.Code == -32005) && attempt+1 < maxAttempts && ctx.Err() == nil {
+				wait := backoffs[min(attempt, len(backoffs)-1)]
+				select {
+				case <-time.After(wait):
+					continue
+				case <-ctx.Done():
+					return lastLatency, ctx.Err()
+				}
+			}
+			return lastLatency, lastErr
+		}
+		if resultOut != nil {
+			if dErr := json.Unmarshal(env.Result, resultOut); dErr != nil {
+				return lastLatency, fmt.Errorf("decode RPC result: %w", dErr)
+			}
+		}
+		return lastLatency, nil
 	}
-	return latency, nil
+	return lastLatency, lastErr
 }
 
 // VerifyAndPinRPC verifies genesis hash and slot freshness against an independent witness RPC
@@ -328,16 +425,19 @@ func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL st
 
 func checkSignatureStatusRPC(ctx context.Context, transport http.RoundTripper, rpcURL, sig string) (string, string, error) {
 	var out struct {
-		Value []struct {
+		Value []*struct {
 			ConfirmationStatus string `json:"confirmationStatus"`
 			Err                any    `json:"err"`
 		} `json:"value"`
 	}
-	_, err := rpcJSONCall(ctx, transport, rpcURL, "getSignatureStatuses", []any{[]string{sig}}, &out)
+	_, err := rpcJSONCall(ctx, transport, rpcURL, "getSignatureStatuses", []any{
+		[]string{sig},
+		map[string]any{"searchTransactionHistory": true},
+	}, &out)
 	if err != nil {
 		return LedgerUnknown, err.Error(), err
 	}
-	if len(out.Value) == 0 || (out.Value[0].ConfirmationStatus == "" && out.Value[0].Err == nil) {
+	if len(out.Value) == 0 || out.Value[0] == nil || (out.Value[0].ConfirmationStatus == "" && out.Value[0].Err == nil) {
 		return LedgerUnknown, "transaction not yet observed on chain", nil
 	}
 	if out.Value[0].Err != nil {
@@ -348,6 +448,28 @@ func checkSignatureStatusRPC(ctx context.Context, transport http.RoundTripper, r
 		return LedgerConfirmed, "", nil
 	}
 	return LedgerBroadcast, "", nil
+}
+
+// checkBlockhashExpiredRPC returns true only when finalized block height has passed
+// lastValidBlockHeight AND isBlockhashValid(finalized) confirms the blockhash is expired.
+func checkBlockhashExpiredRPC(ctx context.Context, transport http.RoundTripper, rpcURL, blockhash string, lastValidBlockHeight uint64) (bool, error) {
+	if strings.TrimSpace(blockhash) == "" || lastValidBlockHeight == 0 {
+		return false, nil
+	}
+	var height uint64
+	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getBlockHeight", []any{map[string]string{"commitment": "finalized"}}, &height); err != nil {
+		return false, err
+	}
+	if height <= lastValidBlockHeight {
+		return false, nil
+	}
+	var validResp struct {
+		Value bool `json:"value"`
+	}
+	if _, err := rpcJSONCall(ctx, transport, rpcURL, "isBlockhashValid", []any{blockhash, map[string]string{"commitment": "finalized"}}, &validResp); err != nil {
+		return false, err
+	}
+	return !validResp.Value, nil
 }
 
 const (
@@ -425,8 +547,10 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 			cleanAccts = append(cleanAccts, t)
 		}
 	}
-	cacheKey := rpcURL + "|" + strings.Join(cleanAccts, ",")
-	if transport == nil {
+	urlSum := sha256.Sum256([]byte(rpcURL))
+	cacheKey := hex.EncodeToString(urlSum[:8]) + "|" + strings.Join(cleanAccts, ",")
+	useCache := transport == nil || transport == pooledPublicTransport || transport == pooledLoopbackTransport
+	if useCache {
 		now := time.Now()
 		priorityFeeCacheMu.Lock()
 		if hit, ok := priorityFeeCache[cacheKey]; ok && now.Before(hit.expiresAt) {
@@ -460,7 +584,7 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 			result = p75
 		}
 	}
-	if transport == nil {
+	if useCache {
 		priorityFeeCacheMu.Lock()
 		if len(priorityFeeCache) > 64 {
 			clear(priorityFeeCache)

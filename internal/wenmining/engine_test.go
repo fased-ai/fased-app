@@ -423,3 +423,70 @@ func TestBTCBarsSQLitePersistenceAndFailClosedCandles(t *testing.T) {
 		t.Fatalf("expected 12 fixture candles, got %+v err=%v", fixResp, err)
 	}
 }
+
+func TestResolveMiningWalletClusterIsolationAndVerifiedSPLBalance(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	custSvc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+
+	devWallet, err := custSvc.CreateNativeWallet(ctx, "Devnet Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), Custody: custSvc, FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// R5: Devnet mining wallet resolves on devnet, NEVER on mainnet-beta (even if passed as preferredID).
+	if w := eng.resolveMiningWallet(ctx, "devnet", ""); w == nil || w.ID != devWallet.ID {
+		t.Fatalf("expected devnet wallet on devnet, got %+v", w)
+	}
+	if w := eng.resolveMiningWallet(ctx, "mainnet-beta", ""); w != nil {
+		t.Fatalf("expected nil wallet on mainnet-beta when only devnet wallet exists, got %+v", w)
+	}
+	if w := eng.resolveMiningWallet(ctx, "mainnet-beta", devWallet.ID); w != nil {
+		t.Fatalf("expected nil wallet when devnet preferredID requested on mainnet-beta, got %+v", w)
+	}
+
+	// R6: Strict 165-byte SPL Token Account verification.
+	mint := onchain.WENMiningDevnetBTCMint
+	owner := devWallet.PublicKey
+	validAcct := buildTestSPLAccount(mint, owner, 987_654_321)
+	if got := parseVerifiedSPLTokenAmount(validAcct, custody.SolanaTokenProgram, mint, owner); got != 987_654_321 {
+		t.Fatalf("expected valid SPL amount 987654321, got %d", got)
+	}
+	frozenAcct := append([]byte(nil), validAcct...)
+	frozenAcct[108] = 2 // Frozen is still a valid balance-holding SPL account.
+	if got := parseVerifiedSPLTokenAmount(frozenAcct, custody.SolanaTokenProgram, mint, owner); got != 987_654_321 {
+		t.Fatalf("expected frozen SPL amount 987654321, got %d", got)
+	}
+	// Wrong program owner rejected.
+	if got := parseVerifiedSPLTokenAmount(validAcct, custody.SolanaSystemProgram, mint, owner); got != 0 {
+		t.Fatalf("expected wrong program owner to return 0, got %d", got)
+	}
+	// Uninitialized state (0) rejected.
+	uninitAcct := append([]byte(nil), validAcct...)
+	uninitAcct[108] = 0
+	if got := parseVerifiedSPLTokenAmount(uninitAcct, custody.SolanaTokenProgram, mint, owner); got != 0 {
+		t.Fatalf("expected uninitialized SPL account to return 0, got %d", got)
+	}
+	// Truncated buffer rejected.
+	if got := parseVerifiedSPLTokenAmount(validAcct[:100], custody.SolanaTokenProgram, mint, owner); got != 0 {
+		t.Fatalf("expected truncated SPL buffer to return 0, got %d", got)
+	}
+	// Wrong mint rejected.
+	if got := parseVerifiedSPLTokenAmount(validAcct, custody.SolanaTokenProgram, onchain.WENMiningDevnetLedgerID, owner); got != 0 {
+		t.Fatalf("expected mismatched mint to return 0, got %d", got)
+	}
+	// Wrong owner rejected.
+	if got := parseVerifiedSPLTokenAmount(validAcct, custody.SolanaTokenProgram, mint, onchain.WENMiningDevnetLedgerID); got != 0 {
+		t.Fatalf("expected mismatched owner to return 0, got %d", got)
+	}
+}
