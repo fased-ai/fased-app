@@ -1,6 +1,8 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
 import type { ScheduleMode } from "../../mining-lv1x";
+import { computeMiningBudget, hasConsecutiveSlots } from "./mine-budget";
+import { formatSolHuman } from "./mine-format";
 
 export interface ScheduleDraft {
   horizonLabel: "4h" | "12h" | "24h" | "7d" | "30d";
@@ -11,16 +13,135 @@ export interface ScheduleDraft {
   cycleOn: number;
   cycleOff: number;
   randomCount: number;
+  randomSeed: number;
+  maxRounds: number;
   rollingBudget: boolean;
 }
 
-const HORIZON_ROUNDS: Record<ScheduleDraft["horizonLabel"], number> = {
-  "4h": 24,
-  "12h": 72,
-  "24h": 144,
-  "7d": 1008,
-  "30d": 4320,
+const ROUND_MS = 600_000;
+const ENTRY_CUTOFF_MS = 60_000;
+
+export const HORIZON_HOURS: Record<ScheduleDraft["horizonLabel"], number> = {
+  "4h": 4,
+  "12h": 12,
+  "24h": 24,
+  "7d": 168,
+  "30d": 720,
 };
+
+export function createRandomSeed(): number {
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return arr[0] || 1;
+  }
+  return Math.floor(Math.random() * 0x7fffffff) + 1;
+}
+
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+export function openScheduleStartMs(nowMs = Date.now()): number {
+  const floor = Math.floor(nowMs / ROUND_MS) * ROUND_MS;
+  const elapsed = nowMs - floor;
+  return elapsed >= ROUND_MS - ENTRY_CUTOFF_MS ? floor + ROUND_MS : floor;
+}
+
+function formatHm(ms: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(ms);
+}
+
+function formatDateKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function formatDateLabel(ms: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(ms);
+}
+
+function localTz(ms: number): string {
+  try {
+    return (
+      new Intl.DateTimeFormat("en-US", { timeZoneName: "short" })
+        .formatToParts(ms)
+        .find((p) => p.type === "timeZoneName")?.value ?? ""
+    );
+  } catch {
+    return "";
+  }
+}
+
+export function computeScheduledOffsets(draft: ScheduleDraft): number[] {
+  const totalSlots = HORIZON_HOURS[draft.horizonLabel] * 6;
+  const maxR = Math.max(1, Math.min(totalSlots, draft.maxRounds || 1));
+
+  if (draft.scheduleMode === "choose") {
+    const clean = [
+      ...new Set(
+        draft.selectedOffsets.filter(
+          (o) => Number.isInteger(o) && o >= 0 && o < totalSlots,
+        ),
+      ),
+    ].sort((a, b) => a - b);
+    return clean.slice(0, maxR);
+  }
+
+  if (maxR === 1) return [0];
+
+  const out: number[] = [];
+  if (draft.scheduleMode === "cycle") {
+    const on = Math.max(1, draft.cycleOn);
+    const off = Math.max(1, draft.cycleOff);
+    const period = on + off;
+    for (let i = 0; i < totalSlots && out.length < maxR; i++) {
+      if (i % period < on) out.push(i);
+    }
+    return out;
+  }
+
+  if (draft.scheduleMode === "random") {
+    const days = Math.ceil(totalSlots / 144);
+    const perDay = Math.max(1, Math.min(144, draft.randomCount));
+    const rng = mulberry32(draft.randomSeed || 1337);
+    for (let d = 0; d < days && out.length < maxR; d++) {
+      const first = d * 144;
+      const last = Math.min(first + 144, totalSlots);
+      const pool: number[] = [];
+      for (let i = first; i < last; i++) pool.push(i);
+      for (let i = pool.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      const picks = pool.slice(0, Math.min(perDay, maxR - out.length));
+      out.push(...picks);
+    }
+    return out.sort((a, b) => a - b);
+  }
+
+  const every = Math.max(1, draft.everyN);
+  for (let i = 0; i < totalSlots && out.length < maxR; i += every) {
+    out.push(i);
+  }
+  return out;
+}
 
 export function computeScheduledSlots(
   draft: ScheduleDraft,
@@ -28,197 +149,467 @@ export function computeScheduledSlots(
 ): number[] {
   const startOffset =
     draft.startMode === "plus2" ? 2 : draft.startMode === "next" ? 1 : 0;
-  const totalWindow = Math.min(144, HORIZON_ROUNDS[draft.horizonLabel]);
-  const slots: number[] = [];
+  return computeScheduledOffsets(draft).map(
+    (o) => currentSlot + startOffset + o,
+  );
+}
 
-  if (draft.scheduleMode === "choose") {
-    const picked =
-      draft.selectedOffsets.length > 0 ? draft.selectedOffsets : [0];
-    return picked.map((o) => currentSlot + startOffset + o);
-  }
+export function describeSchedulePattern(
+  draft: ScheduleDraft,
+  roundsCount: number,
+): string | null {
+  if (draft.scheduleMode === "choose") return "Custom";
   if (draft.scheduleMode === "cycle") {
-    const on = Math.max(1, draft.cycleOn);
-    const off = Math.max(1, draft.cycleOff);
-    const period = on + off;
-    for (let i = 0; i < totalWindow; i++) {
-      if (i % period < on) slots.push(currentSlot + startOffset + i);
-    }
-    return slots;
+    return `Cycle ${draft.cycleOn}/${draft.cycleOff}`;
   }
-  if (draft.scheduleMode === "random") {
-    const target = Math.max(1, Math.min(totalWindow, draft.randomCount));
-    const step = Math.max(1, Math.floor(totalWindow / target));
-    for (let i = 0; i < totalWindow && slots.length < target; i += step) {
-      slots.push(currentSlot + startOffset + i);
-    }
-    return slots;
-  }
-  const every = Math.max(1, draft.everyN);
-  for (let i = 0; i < totalWindow; i += every) {
-    slots.push(currentSlot + startOffset + i);
-  }
-  return slots;
+  if (draft.scheduleMode === "random") return "Random";
+  if (draft.everyN > 1 && roundsCount > 1) return `Every ${draft.everyN}`;
+  return null;
 }
 
 interface MineScheduleGridProps {
   draft: ScheduleDraft;
   currentSlot: number;
-  perRoundSol: number;
-  depositSol: number;
+  amountStr: string;
+  weightsBps: readonly number[];
   onChange: (next: ScheduleDraft) => void;
   onClose: () => void;
 }
 
 export function MineScheduleGrid({
   draft,
-  currentSlot,
-  perRoundSol,
-  depositSol,
+  amountStr,
+  weightsBps,
   onChange,
   onClose,
 }: MineScheduleGridProps) {
+  const [day, setDay] = useState(0);
+
+  const totalSlots = HORIZON_HOURS[draft.horizonLabel] * 6;
+  const days = Math.max(1, Math.ceil(totalSlots / 144));
+  const currentDay = Math.min(day, days - 1);
+  const first = currentDay * 144;
+  const last = Math.min(first + 144, totalSlots);
+
   const startOffset =
     draft.startMode === "plus2" ? 2 : draft.startMode === "next" ? 1 : 0;
-  const visibleSlots = Math.min(48, HORIZON_ROUNDS[draft.horizonLabel]);
-  const planned = useMemo(
-    () => computeScheduledSlots(draft, currentSlot),
-    [draft, currentSlot],
-  );
-  const plannedSet = useMemo(() => new Set(planned), [planned]);
-  const totalRequiredSol = planned.length * Math.max(0.01, perRoundSol);
-  const skipRisk = depositSol > 0 && depositSol < totalRequiredSol;
+  const startMs = openScheduleStartMs() + startOffset * ROUND_MS;
+  const nowMs = Date.now();
 
-  function toggleCell(offset: number) {
+  const isMulti = draft.maxRounds > 1 || draft.scheduleMode === "choose";
+  const selectedOffsets = useMemo(
+    () => computeScheduledOffsets(draft),
+    [draft],
+  );
+  const activeSet = useMemo(() => new Set(selectedOffsets), [selectedOffsets]);
+
+  const budget = useMemo(
+    () =>
+      computeMiningBudget({
+        depositInput: amountStr,
+        weightsBps,
+        roundsCount: Math.max(1, selectedOffsets.length),
+        consecutive: hasConsecutiveSlots(selectedOffsets),
+      }),
+    [amountStr, weightsBps, selectedOffsets],
+  );
+
+  const integer = (raw: string, fallback: number, max: number) => {
+    const v = Number(raw);
+    return Number.isSafeInteger(v) ? Math.max(1, Math.min(v, max)) : fallback;
+  };
+
+  const setHorizon = (h: ScheduleDraft["horizonLabel"]) => {
+    setDay(0);
+    const nextSlots = HORIZON_HOURS[h] * 6;
+    const nextOn = Math.min(draft.cycleOn, nextSlots - 1);
+    onChange({
+      ...draft,
+      horizonLabel: h,
+      maxRounds: Math.min(draft.maxRounds, nextSlots),
+      everyN: Math.min(draft.everyN, nextSlots),
+      cycleOn: nextOn,
+      cycleOff: Math.min(draft.cycleOff, Math.max(1, nextSlots - nextOn)),
+      selectedOffsets: draft.selectedOffsets.filter((o) => o < nextSlots),
+    });
+  };
+
+  const selectPattern = (mode: ScheduleMode) => {
+    if (mode === "choose") {
+      const seedSelected =
+        draft.scheduleMode !== "choose" &&
+        draft.selectedOffsets.length <= 1 &&
+        selectedOffsets.length > 1
+          ? selectedOffsets
+          : draft.selectedOffsets.length > 0
+            ? draft.selectedOffsets
+            : [0];
+      onChange({
+        ...draft,
+        scheduleMode: "choose",
+        maxRounds: Math.max(draft.maxRounds, seedSelected.length),
+        selectedOffsets: seedSelected,
+      });
+    } else {
+      onChange({ ...draft, scheduleMode: mode });
+    }
+  };
+
+  const toggleCell = (offset: number) => {
     const exists = draft.selectedOffsets.includes(offset);
-    const next = exists
+    const chosen = exists
       ? draft.selectedOffsets.filter((o) => o !== offset)
       : [...draft.selectedOffsets, offset].sort((a, b) => a - b);
     onChange({
       ...draft,
       scheduleMode: "choose",
-      selectedOffsets: next.length > 0 ? next : [offset],
+      maxRounds: Math.max(draft.maxRounds, chosen.length),
+      selectedOffsets: chosen,
     });
-  }
+  };
+
+  const toggleStartNext = () => {
+    setDay(0);
+    const nextStart: ScheduleDraft["startMode"] =
+      draft.startMode === "now" ? "next" : "now";
+    onChange({ ...draft, startMode: nextStart });
+  };
 
   return (
-    <Dialog title="Mining Schedule Grid" onClose={onClose} wide>
-      <div className="mine-sched-modal">
-        <div className="mine-sched-row">
-          <div className="mine-field">
-            <label>Horizon</label>
-            <div className="wt-seg" role="group" aria-label="Schedule horizon">
+    <Dialog title="Schedule" className="mine-dialog" onClose={onClose} wide>
+      <section className="wrx-schedule-dialog" aria-label="Schedule settings">
+        <h3>Rounds</h3>
+        <div
+          className="wrx-segments"
+          role="group"
+          aria-label="Single or multiple rounds"
+        >
+          <button
+            type="button"
+            aria-pressed={!isMulti}
+            onClick={() =>
+              onChange({
+                ...draft,
+                scheduleMode: "every",
+                everyN: 1,
+                maxRounds: 1,
+              })
+            }
+          >
+            One round
+          </button>
+          <button
+            type="button"
+            aria-pressed={isMulti}
+            onClick={() =>
+              onChange({
+                ...draft,
+                maxRounds: Math.max(
+                  2,
+                  draft.scheduleMode === "choose"
+                    ? Math.max(2, draft.selectedOffsets.length)
+                    : Math.min(6, totalSlots),
+                ),
+              })
+            }
+          >
+            Multiple rounds
+          </button>
+        </div>
+
+        {isMulti && (
+          <section className="wrx-round-editor" aria-label="Round editor">
+            <h3>Duration</h3>
+            <div
+              className="wrx-segments wrx-round-segments"
+              role="group"
+              aria-label="Schedule duration"
+            >
               {(["4h", "12h", "24h", "7d", "30d"] as const).map((h) => (
                 <button
                   key={h}
                   type="button"
                   aria-pressed={draft.horizonLabel === h}
-                  onClick={() => onChange({ ...draft, horizonLabel: h })}
+                  onClick={() => setHorizon(h)}
                 >
                   {h}
                 </button>
               ))}
             </div>
-          </div>
 
-          <div className="mine-field">
-            <label>Start Slot</label>
-            <div className="wt-seg" role="group" aria-label="Schedule start">
+            <h3>Pattern</h3>
+            <div
+              className="wrx-segments wrx-round-segments"
+              role="group"
+              aria-label="Schedule pattern"
+            >
               {(
                 [
-                  ["now", "Now"],
-                  ["next", "Next"],
-                  ["plus2", "+2"],
+                  ["every", "Every"],
+                  ["choose", "Choose"],
+                  ["random", "Random"],
+                  ["cycle", "Cycle"],
                 ] as const
               ).map(([k, lbl]) => (
                 <button
                   key={k}
                   type="button"
-                  aria-pressed={draft.startMode === k}
-                  onClick={() => onChange({ ...draft, startMode: k })}
+                  aria-pressed={draft.scheduleMode === k}
+                  onClick={() => selectPattern(k)}
                 >
                   {lbl}
                 </button>
               ))}
             </div>
-          </div>
-        </div>
 
-        <div className="mine-field">
-          <label>Cadence Pattern</label>
-          <div className="wt-seg" role="group" aria-label="Schedule pattern">
-            {(
-              [
-                ["every", "Every"],
-                ["choose", "Choose"],
-                ["cycle", "Cycle"],
-                ["random", "Random"],
-              ] as const
-            ).map(([k, lbl]) => (
+            <div className="wrx-round-settings">
+              {draft.scheduleMode === "every" && (
+                <label>
+                  Every{" "}
+                  <input
+                    type="number"
+                    min={1}
+                    max={totalSlots}
+                    value={draft.everyN}
+                    onChange={(e) =>
+                      onChange({
+                        ...draft,
+                        everyN: integer(e.target.value, 1, totalSlots),
+                      })
+                    }
+                  />{" "}
+                  rounds
+                </label>
+              )}
+              {draft.scheduleMode === "cycle" && (
+                <>
+                  <label>
+                    Mine{" "}
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, totalSlots - 1)}
+                      value={draft.cycleOn}
+                      onChange={(e) =>
+                        onChange({
+                          ...draft,
+                          cycleOn: integer(
+                            e.target.value,
+                            1,
+                            Math.max(1, totalSlots - draft.cycleOff),
+                          ),
+                        })
+                      }
+                    />{" "}
+                    rounds
+                  </label>
+                  <label>
+                    Skip{" "}
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, totalSlots - 1)}
+                      value={draft.cycleOff}
+                      onChange={(e) =>
+                        onChange({
+                          ...draft,
+                          cycleOff: integer(
+                            e.target.value,
+                            1,
+                            Math.max(1, totalSlots - draft.cycleOn),
+                          ),
+                        })
+                      }
+                    />{" "}
+                    rounds
+                  </label>
+                </>
+              )}
+              {draft.scheduleMode === "random" && (
+                <>
+                  <label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={144}
+                      value={draft.randomCount}
+                      onChange={(e) =>
+                        onChange({
+                          ...draft,
+                          randomCount: integer(e.target.value, 1, 144),
+                        })
+                      }
+                    />{" "}
+                    per day
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onChange({ ...draft, randomSeed: createRandomSeed() })
+                    }
+                  >
+                    Shuffle
+                  </button>
+                </>
+              )}
+              <label>
+                Max{" "}
+                <input
+                  type="number"
+                  min={2}
+                  max={totalSlots}
+                  value={draft.maxRounds}
+                  onChange={(e) =>
+                    onChange({
+                      ...draft,
+                      maxRounds: Math.max(
+                        2,
+                        draft.scheduleMode === "choose"
+                          ? draft.selectedOffsets.length
+                          : 0,
+                        integer(e.target.value, 2, totalSlots),
+                      ),
+                    })
+                  }
+                />{" "}
+                rounds
+              </label>
+            </div>
+
+            <div className="wrx-round-calendar-head">
               <button
-                key={k}
                 type="button"
-                aria-pressed={draft.scheduleMode === k}
-                onClick={() => onChange({ ...draft, scheduleMode: k })}
+                aria-label="Previous day"
+                disabled={currentDay === 0}
+                onClick={() => setDay((d) => Math.max(0, d - 1))}
               >
-                {lbl}
+                ‹
               </button>
-            ))}
-          </div>
-        </div>
+              <b>
+                Day {currentDay + 1} of {days}
+              </b>
+              <button
+                type="button"
+                aria-label="Next day"
+                disabled={currentDay + 1 >= days}
+                onClick={() => setDay((d) => Math.min(days - 1, d + 1))}
+              >
+                ›
+              </button>
+              <span>
+                {formatDateKey(startMs + first * ROUND_MS)} ·{" "}
+                {localTz(startMs + first * ROUND_MS)}
+              </span>
+            </div>
 
-        <div
-          className="mine-sched-grid"
-          role="group"
-          aria-label="10-minute slot calendar"
+            {days > 1 && (
+              <div
+                className="wrx-round-days"
+                role="group"
+                aria-label="Select day"
+              >
+                {Array.from({ length: days }, (_, idx) => {
+                  const count = selectedOffsets.filter(
+                    (o) => Math.floor(o / 144) === idx,
+                  ).length;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      aria-label={`Day ${idx + 1} (${count} rounds)`}
+                      aria-pressed={idx === currentDay}
+                      onClick={() => setDay(idx)}
+                    >
+                      {idx + 1}
+                      {count > 0 && <i aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div
+              className="wrx-round-calendar"
+              role="group"
+              aria-label={`Day ${currentDay + 1} 10-minute rounds`}
+            >
+              {Array.from(
+                { length: Math.ceil((last - first) / 6) },
+                (_, row) => {
+                  const base = first + row * 6;
+                  return (
+                    <div className="wrx-round-calendar-row" key={base}>
+                      <time>{formatHm(startMs + base * ROUND_MS)}</time>
+                      {Array.from(
+                        { length: Math.min(6, last - base) },
+                        (_, col) => {
+                          const offset = base + col;
+                          const slotMs = startMs + offset * ROUND_MS;
+                          const label = formatDateLabel(slotMs);
+                          const isSelected = activeSet.has(offset);
+                          const closed =
+                            slotMs + ROUND_MS - ENTRY_CUTOFF_MS <= nowMs;
+                          return draft.scheduleMode === "choose" ? (
+                            <button
+                              key={offset}
+                              type="button"
+                              className="wrx-round-cell"
+                              aria-label={label}
+                              title={label}
+                              aria-pressed={isSelected}
+                              disabled={!isSelected && closed}
+                              onClick={() => toggleCell(offset)}
+                            />
+                          ) : (
+                            <span
+                              key={offset}
+                              className={`wrx-round-cell${isSelected ? " is-selected" : ""}`}
+                              title={label}
+                              aria-label={`${label}: ${isSelected ? "selected" : "skipped"}`}
+                            />
+                          );
+                        },
+                      )}
+                    </div>
+                  );
+                },
+              )}
+            </div>
+
+            <div className="wrx-round-summary">
+              <span>{selectedOffsets.length} selected</span>
+              <button type="button" onClick={toggleStartNext}>
+                {draft.startMode === "now"
+                  ? "Start next round"
+                  : "Start current round"}
+              </button>
+            </div>
+          </section>
+        )}
+
+        <dl className="wrx-schedule-summary-dl">
+          <div>
+            <dt>Rounds</dt>
+            <dd>{selectedOffsets.length}</dd>
+          </div>
+          <div>
+            <dt>Per round</dt>
+            <dd>
+              {budget.valid
+                ? `${formatSolHuman(budget.perRoundLamports.toString())} SOL`
+                : "—"}
+            </dd>
+          </div>
+        </dl>
+
+        <button
+          type="button"
+          className="wrx-primary wrx-dialog-done-btn"
+          onClick={onClose}
         >
-          {Array.from({ length: visibleSlots }, (_, idx) => {
-            const slot = currentSlot + startOffset + idx;
-            const active = plannedSet.has(slot);
-            return (
-              <button
-                key={slot}
-                type="button"
-                className={`mine-sched-cell${active ? " is-active" : ""}`}
-                aria-pressed={active}
-                onClick={() => toggleCell(idx)}
-              >
-                #{slot % 1000}
-              </button>
-            );
-          })}
-        </div>
-
-        <label className="mine-toggle-row">
-          <input
-            type="checkbox"
-            checked={draft.rollingBudget}
-            onChange={(e) =>
-              onChange({ ...draft, rollingBudget: e.target.checked })
-            }
-          />
-          <span>Rolling Budget (recycle returned SOL into next rounds)</span>
-        </label>
-
-        <div className="mine-sched-summary">
-          <span>
-            {planned.length} rounds · est. {totalRequiredSol.toFixed(2)} SOL
-            total
-          </span>
-          {skipRisk && (
-            <span className="mine-warn-text">
-              Deposit {depositSol.toFixed(2)} SOL &lt;{" "}
-              {totalRequiredSol.toFixed(2)} SOL — later rounds may skip if prior
-              rounds miss.
-            </span>
-          )}
-        </div>
-
-        <div className="mine-modal-actions">
-          <button type="button" className="wt-btn-rose-sm" onClick={onClose}>
-            Apply Schedule ({planned.length}r)
-          </button>
-        </div>
-      </div>
+          Done
+        </button>
+      </section>
     </Dialog>
   );
 }

@@ -1,13 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
-import {
-  ExternalLink,
-  Pause,
-  Plus,
-  RotateCcw,
-  Search,
-  Trash2,
-} from "../../icons";
 import type {
   ClaimableRoundItem,
   EntryHistoryItem,
@@ -20,12 +12,26 @@ import type {
   StreakEntry,
 } from "../../mining-lv1x";
 import { RANGE_LABELS, RANGE_NAMES } from "../MineAllocationCurve";
-import { formatBtcCompact, formatCompactNum } from "./MineLeftRail";
-import type { FocusedMarketRound } from "./MineMarketChart";
+import {
+  exactFloatTip,
+  exactTip,
+  formatBtcFloat,
+  formatBtcHuman,
+  formatRetailAmount,
+  formatSatFloat,
+  formatSatHuman,
+  formatSolFloat,
+  formatSolHuman,
+  solToLamportsBig,
+} from "./mine-format";
+import {
+  RANGE_SPECTRUM_COLORS,
+  type FocusedMarketRound,
+} from "./MineMarketChart";
 
 const RANGE_TEXT = [
   "var(--wt-danger)",
-  "var(--wt-warn)",
+  "var(--wt-range-b)",
   "var(--wt-muted)",
   "var(--wt-ok)",
   "var(--wt-cyan-text)",
@@ -33,17 +39,22 @@ const RANGE_TEXT = [
 
 export type RecordsTab = "active" | "rounds" | "claims" | "activity" | "market";
 
-function shortSig(sig?: string): string {
-  if (!sig) return "—";
-  if (sig.length <= 12) return sig;
-  return `${sig.slice(0, 5)}…${sig.slice(-5)}`;
+function bigStr(v?: string | null): bigint {
+  return typeof v === "string" && /^[0-9]+$/.test(v) ? BigInt(v) : 0n;
 }
 
-function trimSol(v: number): string {
-  if (!Number.isFinite(v) || v <= 0) return "0";
-  if (v >= 10) return v.toFixed(2).replace(/\.?0+$/, "");
-  if (v >= 1) return v.toFixed(3).replace(/\.?0+$/, "");
-  return v.toFixed(4).replace(/\.?0+$/, "");
+function shortSig6(sig?: string): string {
+  if (!sig) return "—";
+  if (sig.length <= 14) return sig;
+  return `${sig.slice(0, 6)}…${sig.slice(-6)}`;
+}
+
+function shortSessionRef(id: string, ref?: number): string {
+  if (typeof ref === "number" && ref > 0) {
+    const s = String(ref);
+    return s.length > 6 ? `…${s.slice(-4)}` : s;
+  }
+  return id.length > 6 ? `…${id.slice(-4)}` : id;
 }
 
 function formatHmSec(sec?: number): string {
@@ -55,14 +66,419 @@ function formatHmSec(sec?: number): string {
   }).format(sec * 1000);
 }
 
+function formatTxDateTime(sec?: number): string {
+  if (!sec || !Number.isFinite(sec) || sec <= 0) return "—";
+  return new Date(sec * 1000).toLocaleTimeString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+}
+
+export function formatVestingRemaining(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s >= 86400) {
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  }
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return m > 0 ? `${m}m ${String(rem).padStart(2, "0")}s` : `${rem}s`;
+}
+
+function humanizeAction(kind: string): string {
+  const k = kind.toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (k.includes("sessioninit") || k.includes("sessionstart"))
+    return "Start session";
+  if (k.includes("sessionstop")) return "Stop session";
+  if (k.includes("sessionclose")) return "Close session";
+  if (k.includes("sessiondeposit")) return "Session deposit";
+  if (k.includes("claimsol")) return "Claim SOL";
+  if (k.includes("claimsat") || k.includes("claimwensat"))
+    return "Claim WENSAT";
+  if (k.includes("claimstaking")) return "Claim staking BTC";
+  if (k.includes("claimbtc")) return "Claim BTC";
+  if (k.includes("closenonce") || k.includes("reclaim")) return "Reclaim rent";
+  if (k.includes("reveal")) return "Reveal";
+  if (k.includes("commit") || k.includes("mine")) return "Mine";
+  if (k.includes("activatestake")) return "Activate stake";
+  if (k.includes("unstake")) return "Unstake";
+  if (k.includes("stake")) return "Stake";
+  return kind.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase());
+}
+
+function humanizeStatus(status: string): { label: string; isFail: boolean } {
+  const s = status.toLowerCase();
+  if (s.includes("fail") || s.includes("err") || s.includes("reject")) {
+    return { label: "Failed", isFail: true };
+  }
+  if (s.includes("final")) return { label: "Finalized", isFail: false };
+  if (s.includes("confirm") || s.includes("ok") || s.includes("success")) {
+    return { label: "Confirmed", isFail: false };
+  }
+  if (s.includes("pending") || s.includes("submit")) {
+    return { label: "Pending", isFail: false };
+  }
+  if (s.includes("settled") || s.includes("complete")) {
+    return { label: "Settled", isFail: false };
+  }
+  return {
+    label: status.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()),
+    isFail: false,
+  };
+}
+
+function humanizeSessionState(status: string): {
+  label: string;
+  cls: string;
+} {
+  const s = status.toLowerCase();
+  if (s === "active" || s === "running") {
+    return { label: "Active", cls: "is-active" };
+  }
+  if (s === "stopping") {
+    return { label: "Stopping", cls: "is-stopping" };
+  }
+  if (s === "stopped" || s === "paused") {
+    return { label: "Stopped", cls: "is-stopped" };
+  }
+  if (s === "pending" || s === "pending_funding") {
+    return { label: "Pending", cls: "is-pending-funding" };
+  }
+  if (s === "closed") {
+    return { label: "Closed", cls: "is-closed" };
+  }
+  return {
+    label: status.replace(/[_-]+/g, " ").replace(/^\w/, (c) => c.toUpperCase()),
+    cls: "is-stopped",
+  };
+}
+
+function ExtLinkIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M14 4h6v6" />
+      <path d="M10 14L20 4" />
+      <path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" />
+    </svg>
+  );
+}
+
+function LookupIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="7" />
+      <path d="m20 20-3.5-3.5" />
+    </svg>
+  );
+}
+
+function ReplayIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="13"
+      height="13"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M4 10a8 8 0 1 1 2 8" />
+      <path d="M4 4v6h6" />
+    </svg>
+  );
+}
+
+function BellIcon() {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      width="13"
+      height="13"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </svg>
+  );
+}
+
+export interface AggregatedPastRound {
+  roundSlot: number;
+  entryCount: number;
+  primarySelection: number;
+  selectionCode: string;
+  committedLamports: bigint;
+  solReturnLamports: bigint;
+  solUnclaimedLamports: bigint;
+  satAwardedAtoms: bigint;
+  satVestedAtoms: bigint;
+  satUnclaimedAtoms: bigint;
+  btcAcquiredAtoms: bigint;
+  btcUnclaimedAtoms: bigint;
+  btcEscapeLamports: bigint;
+  hasUnclaimed: boolean;
+  curveWeights: number[] | null;
+  items: ClaimableRoundItem[];
+}
+
+export function aggregatePastRounds(
+  claimItems: readonly ClaimableRoundItem[],
+  history: readonly EntryHistoryItem[],
+  currentSlot: number,
+): AggregatedPastRound[] {
+  const bySlot = new Map<
+    number,
+    {
+      roundSlot: number;
+      entryCount: number;
+      rangeLamports: [bigint, bigint, bigint, bigint, bigint];
+      primarySelection: number;
+      primaryCode: string;
+      committedLamports: bigint;
+      solReturnLamports: bigint;
+      solUnclaimedLamports: bigint;
+      satAwardedAtoms: bigint;
+      satVestedAtoms: bigint;
+      satUnclaimedAtoms: bigint;
+      btcAcquiredAtoms: bigint;
+      btcUnclaimedAtoms: bigint;
+      btcEscapeLamports: bigint;
+      items: ClaimableRoundItem[];
+    }
+  >();
+
+  for (const c of claimItems) {
+    let acc = bySlot.get(c.roundSlot);
+    if (!acc) {
+      acc = {
+        roundSlot: c.roundSlot,
+        entryCount: 0,
+        rangeLamports: [0n, 0n, 0n, 0n, 0n],
+        primarySelection: c.selection,
+        primaryCode: c.selectionCode || RANGE_LABELS[c.selection] || "C",
+        committedLamports: 0n,
+        solReturnLamports: 0n,
+        solUnclaimedLamports: 0n,
+        satAwardedAtoms: 0n,
+        satVestedAtoms: 0n,
+        satUnclaimedAtoms: 0n,
+        btcAcquiredAtoms: 0n,
+        btcUnclaimedAtoms: 0n,
+        btcEscapeLamports: 0n,
+        items: [],
+      };
+      bySlot.set(c.roundSlot, acc);
+    }
+    const committed = solToLamportsBig(c.stakedSol);
+    const solRet = bigStr(c.solLamports);
+    const satAwarded = bigStr(c.satAtoms);
+    const satVested = bigStr(c.vestedSatAtoms);
+    const btcAtoms = bigStr(c.btcAtoms);
+
+    acc.entryCount += 1;
+    acc.items.push(c);
+    acc.committedLamports += committed;
+    if (c.selection >= 0 && c.selection < 5) {
+      acc.rangeLamports[c.selection] += committed > 0n ? committed : 1n;
+    }
+    if (c.solEscape && solRet > 0n && btcAtoms === 0n) {
+      if (!c.solClaimed) acc.btcEscapeLamports += solRet;
+      acc.solReturnLamports += solRet;
+    } else {
+      acc.solReturnLamports += solRet;
+      if (!c.solClaimed && solRet > 0n) acc.solUnclaimedLamports += solRet;
+    }
+    acc.satAwardedAtoms += satAwarded > 0n ? satAwarded : satVested;
+    acc.satVestedAtoms += satVested;
+    if (satVested > 0n) acc.satUnclaimedAtoms += satVested;
+    acc.btcAcquiredAtoms += btcAtoms;
+    if (!c.btcClaimed && btcAtoms > 0n) acc.btcUnclaimedAtoms += btcAtoms;
+  }
+
+  // Merge history-only settled rounds (e.g. already closed or before claimItems)
+  for (const h of history) {
+    if (h.roundSlot <= 0 || h.roundSlot === currentSlot) continue;
+    const isCommit = h.kind.toLowerCase().includes("commit");
+    const existing = bySlot.get(h.roundSlot);
+    if (existing) {
+      if (
+        isCommit &&
+        existing.committedLamports === 0n &&
+        (h.amountSol ?? 0) > 0
+      ) {
+        const comm = solToLamportsBig(h.amountSol);
+        existing.committedLamports += comm;
+        if (
+          typeof h.selection === "number" &&
+          h.selection >= 0 &&
+          h.selection < 5
+        ) {
+          existing.rangeLamports[h.selection] += comm;
+        }
+      }
+      continue;
+    }
+    if (!isCommit && !(h.amountSat ?? 0) && !(h.amountBtc ?? 0)) continue;
+    const comm = isCommit ? solToLamportsBig(h.amountSol) : 0n;
+    const sat = solToLamportsBig(h.amountSat);
+    const btc = BigInt(Math.max(0, Math.round((h.amountBtc ?? 0) * 1e8)));
+    const sel =
+      typeof h.selection === "number" && h.selection >= 0 && h.selection < 5
+        ? h.selection
+        : 2;
+    const rangeLamports: [bigint, bigint, bigint, bigint, bigint] = [
+      0n,
+      0n,
+      0n,
+      0n,
+      0n,
+    ];
+    if (
+      typeof h.selection === "number" &&
+      h.selection >= 0 &&
+      h.selection < 5
+    ) {
+      rangeLamports[h.selection] = comm > 0n ? comm : 1n;
+    }
+    bySlot.set(h.roundSlot, {
+      roundSlot: h.roundSlot,
+      entryCount: 1,
+      rangeLamports,
+      primarySelection: sel,
+      primaryCode:
+        typeof h.selection === "number" ? (RANGE_LABELS[sel] ?? "C") : "—",
+      committedLamports: comm,
+      solReturnLamports: 0n,
+      solUnclaimedLamports: 0n,
+      satAwardedAtoms: sat,
+      satVestedAtoms: sat,
+      satUnclaimedAtoms: 0n,
+      btcAcquiredAtoms: btc,
+      btcUnclaimedAtoms: 0n,
+      btcEscapeLamports: 0n,
+      items: [],
+    });
+  }
+
+  return Array.from(bySlot.values())
+    .map((acc): AggregatedPastRound => {
+      const rSum = acc.rangeLamports.reduce((a, b) => a + b, 0n);
+      let curveWeights: number[] | null = null;
+      let primarySel = acc.primarySelection;
+      if (rSum > 0n) {
+        const bps = acc.rangeLamports.map((v) =>
+          Math.round((Number(v) / Number(rSum)) * 10000),
+        );
+        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
+        let maxI = 0;
+        for (let i = 1; i < 5; i++) {
+          if (bps[i] > bps[maxI]) maxI = i;
+        }
+        if (diff !== 0) bps[maxI] = Math.max(0, bps[maxI] + diff);
+        if (bps.reduce((a, b) => a + b, 0) === 10000) {
+          curveWeights = bps;
+          primarySel = maxI;
+        }
+      }
+      const hasUnclaimed =
+        acc.solUnclaimedLamports > 0n ||
+        acc.satUnclaimedAtoms > 0n ||
+        acc.btcUnclaimedAtoms > 0n ||
+        acc.btcEscapeLamports > 0n;
+      return {
+        roundSlot: acc.roundSlot,
+        entryCount: acc.entryCount,
+        primarySelection: primarySel,
+        selectionCode:
+          acc.entryCount > 1
+            ? `${acc.entryCount} ranges`
+            : (RANGE_LABELS[primarySel] ?? acc.primaryCode),
+        committedLamports: acc.committedLamports,
+        solReturnLamports: acc.solReturnLamports,
+        solUnclaimedLamports: acc.solUnclaimedLamports,
+        satAwardedAtoms: acc.satAwardedAtoms,
+        satVestedAtoms: acc.satVestedAtoms,
+        satUnclaimedAtoms: acc.satUnclaimedAtoms,
+        btcAcquiredAtoms: acc.btcAcquiredAtoms,
+        btcUnclaimedAtoms: acc.btcUnclaimedAtoms,
+        btcEscapeLamports: acc.btcEscapeLamports,
+        hasUnclaimed,
+        curveWeights,
+        items: acc.items,
+      };
+    })
+    .sort((a, b) => b.roundSlot - a.roundSlot);
+}
+
+function itemHasUnclaimedSol(item: ClaimableRoundItem): boolean {
+  return !item.solClaimed && bigStr(item.solLamports) > 0n;
+}
+
+function itemHasUnclaimedSat(item: ClaimableRoundItem): boolean {
+  return bigStr(item.vestedSatAtoms) > 0n;
+}
+
+function itemHasUnclaimedBtc(item: ClaimableRoundItem): boolean {
+  return !item.btcClaimed && bigStr(item.btcAtoms) > 0n;
+}
+
+function itemIsComplete(item: ClaimableRoundItem): boolean {
+  const solDone = item.solClaimed || bigStr(item.solLamports) === 0n;
+  const satDone =
+    bigStr(item.vestedSatAtoms) === 0n && bigStr(item.satAtoms) === 0n;
+  const btcDone = item.btcClaimed || bigStr(item.btcAtoms) === 0n;
+  return solDone && satDone && btcDone;
+}
+
 export interface MineClaimsPanelProps {
   portfolio: PortfolioResponse | null;
   staking: StakingOverviewResponse | null;
+  stats?: ProtocolStats | null;
+  round?: RoundTelemetry;
   currentSlot: number;
   focusedSlot?: number | null;
   selectedWalletId: string;
   busy: boolean;
   compact?: boolean;
+  hideTitle?: boolean;
+  claimProgress?: { current: number; total: number } | null;
   onClaimAsset: (
     asset: "sol" | "sat" | "btc",
     item?: ClaimableRoundItem,
@@ -72,323 +488,871 @@ export interface MineClaimsPanelProps {
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onSelectRound?: (slot: number | null) => void;
   onOpenLookup?: () => void;
+  onAddWallet?: () => void;
 }
 
 export function MineClaimsPanel({
   portfolio,
   staking,
+  stats = null,
+  round,
   currentSlot,
   focusedSlot = null,
   selectedWalletId,
   busy,
   compact = false,
+  hideTitle = false,
+  claimProgress = null,
   onClaimAsset,
   onClaimAll,
   onClaimStakingBtc,
   onCloseNonce,
   onSelectRound,
   onOpenLookup,
+  onAddWallet,
 }: MineClaimsPanelProps) {
+  const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const claimItems = portfolio?.claimItems ?? [];
+  const history = portfolio?.history ?? [];
   const viewedSlot = focusedSlot ?? currentSlot;
-  const focusedItem = useMemo(
-    () => claimItems.find((c) => c.roundSlot === viewedSlot) ?? null,
-    [claimItems, viewedSlot],
+
+  const pastRounds = useMemo(
+    () => aggregatePastRounds(claimItems, history, currentSlot),
+    [claimItems, history, currentSlot],
   );
 
-  const solReady = focusedItem
-    ? focusedItem.solClaimed
-      ? 0
-      : Number(focusedItem.solLamports) / 1e9
-    : (portfolio?.claimableSol ?? 0);
-  const satReady = focusedItem
-    ? Number(focusedItem.vestedSatAtoms) / 1e9
-    : (portfolio?.vestedSat ?? portfolio?.claimableSat ?? 0);
-  const btcReady = focusedItem
-    ? focusedItem.btcClaimed
-      ? 0
-      : Number(focusedItem.btcAtoms) / 1e8
-    : (portfolio?.claimableBtc ?? 0);
-  const stakingBtcReady = staking?.claimableBtc ?? 0;
-  const vestingPct = portfolio?.vestingProgressPct ?? 100;
+  // ALL entries for the viewed round (fixes single-entry .find() bug!)
+  const viewedEntries = useMemo(
+    () => claimItems.filter((c) => c.roundSlot === viewedSlot),
+    [claimItems, viewedSlot],
+  );
+  const otherUnclaimed = useMemo(
+    () =>
+      pastRounds.filter((r) => r.hasUnclaimed && r.roundSlot !== viewedSlot),
+    [pastRounds, viewedSlot],
+  );
 
-  const claimableRoundCount = claimItems.filter(
-    (c) =>
-      (!c.solClaimed && Number(c.solLamports) > 0) ||
-      Number(c.vestedSatAtoms) > 0 ||
-      (!c.btcClaimed && Number(c.btcAtoms) > 0),
-  ).length;
-  const totalActions = claimableRoundCount + (stakingBtcReady > 0 ? 1 : 0);
+  // Live Bootstrap Vesting calculations (1s ticking when actively vesting)
+  const vesting = useMemo(() => {
+    const phaseNum = typeof stats?.phase === "number" ? stats.phase : null;
+    const graduatedAt =
+      typeof stats?.graduatedAt === "number" && stats.graduatedAt > 0
+        ? stats.graduatedAt
+        : 0;
+    const tgeBps =
+      typeof stats?.tgeBps === "number" &&
+      stats.tgeBps >= 0 &&
+      stats.tgeBps <= 10000
+        ? BigInt(stats.tgeBps)
+        : 1000n;
+    const vestingDuration =
+      typeof stats?.vestingDurationSec === "number" &&
+      stats.vestingDurationSec >= 0
+        ? stats.vestingDurationSec
+        : 2_592_000;
+    const isGraduated =
+      graduatedAt > 0 &&
+      (phaseNum === null || phaseNum === 1 || phaseNum === 3);
+
+    let totalAwarded = 0n;
+    let totalVested = 0n;
+    let currentRoundClaimable = 0n;
+    let firstOtherClaimableSlot: number | null = null;
+
+    for (const c of claimItems) {
+      const awarded = bigStr(c.satAtoms);
+      const serverVested = bigStr(c.vestedSatAtoms);
+      const isBootstrapRow =
+        awarded > 0n &&
+        (serverVested < awarded || phaseNum === 0 || phaseNum === 2);
+      if (!isBootstrapRow) continue;
+
+      let liveVested = serverVested;
+      if (isGraduated && vestingDuration > 0 && awarded > 0n) {
+        if (nowSec >= graduatedAt + vestingDuration) {
+          liveVested = awarded;
+        } else {
+          const elapsed = BigInt(Math.max(0, nowSec - graduatedAt));
+          const tge = (awarded * tgeBps) / 10_000n;
+          const linear = ((awarded - tge) * elapsed) / BigInt(vestingDuration);
+          const computed = tge + linear;
+          const bounded = computed > awarded ? awarded : computed;
+          if (bounded > liveVested) liveVested = bounded;
+        }
+      }
+
+      totalAwarded += awarded;
+      totalVested += liveVested;
+      if (liveVested > 0n) {
+        if (c.roundSlot === viewedSlot) {
+          currentRoundClaimable += liveVested;
+        } else if (firstOtherClaimableSlot === null) {
+          firstOtherClaimableSlot = c.roundSlot;
+        }
+      }
+    }
+
+    const locked = totalAwarded > totalVested ? totalAwarded - totalVested : 0n;
+    const pct = portfolio?.vestingProgressPct ?? 100;
+    const unlockedBps =
+      totalAwarded > 0n
+        ? Math.min(10000, Number((totalVested * 10000n) / totalAwarded))
+        : Math.min(10000, Math.max(0, Math.round(pct * 100)));
+    const remainingSec =
+      isGraduated && vestingDuration > 0
+        ? Math.max(0, graduatedAt + vestingDuration - nowSec)
+        : typeof portfolio?.vestingEndsAt === "number" &&
+            portfolio.vestingEndsAt > nowSec
+          ? portfolio.vestingEndsAt - nowSec
+          : 0;
+
+    return {
+      totalAwarded,
+      totalVested,
+      claimable: totalVested,
+      locked,
+      unlockedBps,
+      isGraduated,
+      remainingSec,
+      showCard:
+        (totalAwarded > 0n && locked > 0n) ||
+        (pct < 100 && (portfolio?.claimableSat ?? 0) > 0),
+      isActivelyVesting:
+        totalAwarded > 0n && locked > 0n && isGraduated && remainingSec > 0,
+      currentRoundClaimable,
+      firstOtherClaimableSlot,
+    };
+  }, [claimItems, stats, portfolio, viewedSlot, nowSec]);
+
+  useEffect(() => {
+    if (!vesting.isActivelyVesting) return;
+    setNowSec(Math.floor(Date.now() / 1000));
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        setNowSec(Math.floor(Date.now() / 1000));
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [vesting.isActivelyVesting]);
+
+  // Exact BigInt totals across viewed round + all other unclaimed rounds + staking BTC
+  const currentReadySol = viewedEntries.filter(itemHasUnclaimedSol);
+  const currentReadySat = viewedEntries.filter(itemHasUnclaimedSat);
+  const currentReadyBtc = viewedEntries.filter(itemHasUnclaimedBtc);
+
+  const totalSolReadyLamports =
+    currentReadySol.reduce((acc, e) => acc + bigStr(e.solLamports), 0n) +
+    otherUnclaimed.reduce(
+      (acc, r) => acc + r.solUnclaimedLamports + r.btcEscapeLamports,
+      0n,
+    );
+  const totalSatReadyAtoms =
+    currentReadySat.reduce((acc, e) => acc + bigStr(e.vestedSatAtoms), 0n) +
+    otherUnclaimed.reduce((acc, r) => acc + r.satUnclaimedAtoms, 0n);
+  const stakingBtcAtoms = BigInt(
+    Math.max(0, Math.round((staking?.claimableBtc ?? 0) * 1e8)),
+  );
+  const totalBtcReadyAtoms =
+    currentReadyBtc.reduce((acc, e) => acc + bigStr(e.btcAtoms), 0n) +
+    otherUnclaimed.reduce((acc, r) => acc + r.btcUnclaimedAtoms, 0n) +
+    stakingBtcAtoms;
+
+  const hasCurrentReady =
+    currentReadySol.length > 0 ||
+    currentReadySat.length > 0 ||
+    currentReadyBtc.length > 0;
+  const canClaimStakingBtc = stakingBtcAtoms > 0n;
+  const hasHeaderCta =
+    hasCurrentReady || otherUnclaimed.length > 0 || canClaimStakingBtc;
+
+  const readyKindsCount =
+    (currentReadySol.length > 0 ? 1 : 0) +
+    (currentReadySat.length > 0 ? 1 : 0) +
+    (currentReadyBtc.length > 0 ? 1 : 0);
+  const allUnclaimedSlots = [
+    ...new Set([
+      ...(hasCurrentReady && viewedSlot > 0 ? [viewedSlot] : []),
+      ...otherUnclaimed.map((r) => r.roundSlot),
+    ]),
+  ];
+  const totalClaimSteps =
+    allUnclaimedSlots.length + (canClaimStakingBtc ? 1 : 0);
+
+  const claimAllLabel = claimProgress
+    ? `Claiming ${claimProgress.current}/${claimProgress.total}…`
+    : busy
+      ? "Claiming…"
+      : totalClaimSteps >= 2
+        ? `Claim all (${totalClaimSteps})`
+        : readyKindsCount >= 2
+          ? "Claim all"
+          : currentReadySol.length > 0
+            ? "Claim SOL"
+            : currentReadySat.length > 0
+              ? "Claim WENSAT"
+              : currentReadyBtc.length > 0
+                ? "Claim BTC"
+                : otherUnclaimed.length > 0
+                  ? `Open Round #${otherUnclaimed[0].roundSlot}`
+                  : canClaimStakingBtc
+                    ? "Claim BTC"
+                    : "Claim all";
+
+  const triggerClaimAll = () => {
+    if (totalClaimSteps >= 2 || readyKindsCount >= 2) {
+      onClaimAll();
+      return;
+    }
+    if (currentReadySol.length > 0) {
+      onClaimAsset("sol", currentReadySol[0]);
+      return;
+    }
+    if (currentReadySat.length > 0) {
+      onClaimAsset("sat", currentReadySat[0]);
+      return;
+    }
+    if (currentReadyBtc.length > 0) {
+      onClaimAsset("btc", currentReadyBtc[0]);
+      return;
+    }
+    if (otherUnclaimed.length > 0 && onSelectRound) {
+      onSelectRound(otherUnclaimed[0].roundSlot);
+      return;
+    }
+    if (canClaimStakingBtc) {
+      onClaimStakingBtc();
+    }
+  };
+
+  const viewedIsLive = viewedSlot === currentSlot;
+  const viewedSettled = !viewedIsLive || round?.phase === "SETTLED";
+
+  const entrySatText = (e: ClaimableRoundItem) => {
+    const awarded = bigStr(e.satAtoms);
+    const vested = bigStr(e.vestedSatAtoms);
+    if (awarded > 0n && vested < awarded) {
+      return `${formatSatHuman(vested.toString())} / ${formatSatHuman(awarded.toString())}`;
+    }
+    return formatSatHuman((awarded > 0n ? awarded : vested).toString());
+  };
+
+  const entrySatTitle = (e: ClaimableRoundItem) => {
+    const awarded = bigStr(e.satAtoms);
+    const vested = bigStr(e.vestedSatAtoms);
+    if (awarded > 0n && vested < awarded) {
+      const locked = awarded - vested;
+      return `${formatRetailAmount(vested.toString(), 9) ?? "0"} claimable · ${formatRetailAmount(locked.toString(), 9) ?? "0"} locked / ${formatRetailAmount(awarded.toString(), 9) ?? "0"} WENSAT`;
+    }
+    return exactTip((awarded > 0n ? awarded : vested).toString(), 9, "WENSAT");
+  };
+
+  const entryBtcText = (e: ClaimableRoundItem) => {
+    const btc = bigStr(e.btcAtoms);
+    const sol = bigStr(e.solLamports);
+    if (e.solEscape && sol > 0n && btc === 0n) {
+      return `${formatSolHuman(sol.toString())} SOL`;
+    }
+    if (e.btcClaimed && btc > 0n) {
+      return `${formatBtcHuman(btc.toString())} BTC claimed`;
+    }
+    return `${formatBtcHuman(btc.toString())} BTC`;
+  };
 
   return (
-    <div className="mine-claims-wrap">
-      {!compact && (
-        <div className="mine-claims-toolbar">
-          <span className="mine-claims-round-tag">
-            Round #{viewedSlot > 0 ? viewedSlot : "—"}
-          </span>
-          {focusedSlot !== null &&
-            focusedSlot !== currentSlot &&
-            onSelectRound && (
-              <button
-                type="button"
-                className="mine-claims-tool-btn"
-                onClick={() => onSelectRound(null)}
-              >
-                Live
-              </button>
-            )}
-          {onOpenLookup && (
-            <button
-              type="button"
-              className="mine-claims-tool-btn"
-              onClick={onOpenLookup}
-            >
-              <Search size={12} aria-hidden="true" />
-              <span>Lookup</span>
+    <section
+      className={`wrx-claims wrx-unified-claims mine-claims-wrap${compact ? " is-compact" : ""}`}
+      aria-label="Claims"
+    >
+      {!hideTitle && (
+        <header className="wrx-claims-head">
+          <h2>Claims</h2>
+          {selectedWalletId && (
+            <div className="wrx-claims-head-tools">
+              {viewedSlot > 0 && (
+                <span className="wrx-pill">Round #{viewedSlot}</span>
+              )}
+              {focusedSlot !== null &&
+                focusedSlot !== currentSlot &&
+                onSelectRound && (
+                  <button
+                    type="button"
+                    className="wrx-mini-link"
+                    disabled={busy}
+                    onClick={() => onSelectRound(null)}
+                  >
+                    Live
+                  </button>
+                )}
+              {onOpenLookup && (
+                <button
+                  type="button"
+                  className="wrx-lookup-btn"
+                  aria-label="Look up a round"
+                  onClick={onOpenLookup}
+                >
+                  <LookupIcon />
+                  <span>Lookup</span>
+                </button>
+              )}
+            </div>
+          )}
+        </header>
+      )}
+
+      {!selectedWalletId ? (
+        <div className="wrx-claims-empty">
+          {onAddWallet ? (
+            <button type="button" className="wrx-primary" onClick={onAddWallet}>
+              + Add Mining Wallet
             </button>
+          ) : (
+            <p className="wrx-muted-line">
+              Select a mining wallet to inspect claimable rewards.
+            </p>
           )}
         </div>
-      )}
-
-      <div className="mine-claims-summary">
-        <dl className="mine-claims-metrics">
-          <div>
-            <dt>SOL ready</dt>
-            <dd>{trimSol(solReady)}</dd>
-          </div>
-          <div>
-            <dt>WENSAT ready</dt>
-            <dd>{formatCompactNum(satReady, 1)}</dd>
-          </div>
-          <div>
-            <dt>BTC ready</dt>
-            <dd>{formatBtcCompact(btcReady)}</dd>
-          </div>
-        </dl>
-
-        <button
-          type="button"
-          className="wt-btn-rose mine-claims-cta"
-          disabled={
-            busy ||
-            !selectedWalletId ||
-            (claimableRoundCount === 0 &&
-              solReady <= 0 &&
-              satReady <= 0 &&
-              btcReady <= 0)
-          }
-          onClick={onClaimAll}
-        >
-          {busy
-            ? "Claiming…"
-            : claimableRoundCount > 1
-              ? `Claim All (${claimableRoundCount} rounds)`
-              : claimableRoundCount === 1
-                ? `Claim Round #${claimItems[0].roundSlot}`
-                : "Claim Rewards"}
-        </button>
-
-        {!compact && (
-          <div className="mine-secondary-actions">
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selectedWalletId || solReady <= 0}
-              onClick={() => onClaimAsset("sol", focusedItem ?? undefined)}
-            >
-              Claim SOL
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selectedWalletId || satReady <= 0}
-              onClick={() => onClaimAsset("sat", focusedItem ?? undefined)}
-            >
-              Claim WENSAT
-            </button>
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy || !selectedWalletId || btcReady <= 0}
-              onClick={() => onClaimAsset("btc", focusedItem ?? undefined)}
-            >
-              Claim BTC
-            </button>
-          </div>
-        )}
-
-        {vestingPct < 100 && (
-          <div className="mine-vesting-bar-wrap">
-            <div className="mine-prog-row">
-              <span>WENSAT vesting progress</span>
-              <span>{vestingPct.toFixed(0)}%</span>
+      ) : (
+        <>
+          <div className="wrx-claims-summary">
+            <div>
+              <span>SOL ready</span>
+              <b title={exactTip(totalSolReadyLamports.toString(), 9, "SOL")}>
+                {formatSolHuman(totalSolReadyLamports.toString())}
+              </b>
             </div>
-            <div className="mine-prog-track">
-              <div
-                className="mine-prog-fill"
-                style={{ width: `${Math.min(100, Math.max(0, vestingPct))}%` }}
-              />
+            <div>
+              <span>WENSAT ready</span>
+              <b title={exactTip(totalSatReadyAtoms.toString(), 9, "WENSAT")}>
+                {formatSatHuman(totalSatReadyAtoms.toString())}
+              </b>
             </div>
-          </div>
-        )}
-
-        {totalActions === 0 && (
-          <p className="mine-claims-caption">
-            {currentSlot > 0
-              ? `Round #${currentSlot} settles before claims open.`
-              : "No unclaimed rewards ready yet."}
-          </p>
-        )}
-      </div>
-
-      {claimItems.length > 0 && (
-        <div className="mine-claims-rounds-list" aria-label="Claimable rounds">
-          {claimItems.slice(0, compact ? 5 : 12).map((item) => {
-            const rSol = item.solClaimed ? 0 : Number(item.solLamports) / 1e9;
-            const rSat = Number(item.vestedSatAtoms) / 1e9;
-            const rBtc = item.btcClaimed ? 0 : Number(item.btcAtoms) / 1e8;
-            const canReclaimRent =
-              item.solClaimed &&
-              item.btcClaimed &&
-              rSat <= 0 &&
-              !item.nonceClosed &&
-              Boolean(onCloseNonce);
-            return (
-              <div
-                key={`${item.roundSlot}-${item.entryRow}`}
-                className="mine-claims-round-row"
+            <div>
+              <span>BTC ready</span>
+              <b title={exactTip(totalBtcReadyAtoms.toString(), 8, "BTC")}>
+                {formatBtcHuman(totalBtcReadyAtoms.toString())}
+              </b>
+            </div>
+            {hasHeaderCta && (
+              <button
+                type="button"
+                className="wrx-primary wrx-claim-all-btn"
+                disabled={busy || !selectedWalletId}
+                onClick={triggerClaimAll}
               >
-                <div className="mine-claims-round-meta">
-                  <strong>#{item.roundSlot}</strong>
-                  <span
-                    style={{
-                      color: RANGE_TEXT[item.selection] ?? "var(--wt-muted)",
-                      fontWeight: 700,
-                    }}
+                {claimAllLabel}
+              </button>
+            )}
+          </div>
+
+          {vesting.showCard && (
+            <div
+              className="wrx-vesting-card"
+              role="region"
+              aria-label="Bootstrap vesting"
+            >
+              <div className="wrx-vesting-head">
+                <strong>Bootstrap vesting</strong>
+                <span className="wrx-vesting-time">
+                  {!vesting.isGraduated
+                    ? "Unlocks at graduation"
+                    : vesting.remainingSec > 0
+                      ? `${formatVestingRemaining(vesting.remainingSec)} left`
+                      : "Fully unlocked"}
+                </span>
+              </div>
+              <progress
+                className="wrx-vesting-bar"
+                max={10000}
+                value={vesting.unlockedBps}
+                aria-label="Bootstrap vesting"
+              />
+              <div className="wrx-vesting-stats">
+                <div>
+                  <span>Claimable</span>
+                  <b
+                    title={exactTip(vesting.claimable.toString(), 9, "WENSAT")}
                   >
-                    {item.selectionCode || RANGE_LABELS[item.selection] || "C"}
-                  </span>
-                  <span className="mine-claims-round-vals">
-                    {rSol > 0 && <span>{trimSol(rSol)} SOL</span>}
-                    {rSat > 0 && (
-                      <span>{formatCompactNum(rSat, 1)} WENSAT</span>
-                    )}
-                    {rBtc > 0 && <span>{formatBtcCompact(rBtc)} BTC</span>}
-                  </span>
+                    {formatSatHuman(vesting.claimable.toString())}
+                  </b>
                 </div>
-                <div className="mine-row-actions">
-                  {rSol > 0 && (
-                    <button
-                      type="button"
-                      className="mine-chip"
-                      disabled={busy || !selectedWalletId}
-                      onClick={() => onClaimAsset("sol", item)}
-                    >
-                      SOL
-                    </button>
-                  )}
-                  {rSat > 0 && (
-                    <button
-                      type="button"
-                      className="mine-chip"
-                      disabled={busy || !selectedWalletId}
-                      onClick={() => onClaimAsset("sat", item)}
-                    >
-                      WENSAT
-                    </button>
-                  )}
-                  {rBtc > 0 && (
-                    <button
-                      type="button"
-                      className="mine-chip"
-                      disabled={busy || !selectedWalletId}
-                      onClick={() => onClaimAsset("btc", item)}
-                    >
-                      BTC
-                    </button>
-                  )}
-                  {canReclaimRent && onCloseNonce && (
-                    <button
-                      type="button"
-                      className="mine-chip"
-                      disabled={busy}
-                      onClick={() => onCloseNonce(item)}
-                    >
-                      Reclaim Rent
-                    </button>
-                  )}
+                <div>
+                  <span>Locked</span>
+                  <b title={exactTip(vesting.locked.toString(), 9, "WENSAT")}>
+                    {formatSatHuman(vesting.locked.toString())}
+                  </b>
+                </div>
+                <div>
+                  <span>Vested</span>
+                  <b
+                    title={exactTip(
+                      vesting.totalAwarded.toString(),
+                      9,
+                      "WENSAT",
+                    )}
+                  >
+                    {formatSatHuman(vesting.totalVested.toString())} /{" "}
+                    {formatSatHuman(vesting.totalAwarded.toString())}
+                  </b>
                 </div>
               </div>
-            );
-          })}
+              {vesting.claimable > 0n && (
+                <div className="wrx-vesting-action">
+                  {vesting.currentRoundClaimable > 0n ? (
+                    <button
+                      type="button"
+                      className="wrx-primary"
+                      disabled={busy || !selectedWalletId}
+                      onClick={() =>
+                        onClaimAsset("sat", currentReadySat[0] ?? undefined)
+                      }
+                    >
+                      Claim WENSAT
+                    </button>
+                  ) : vesting.firstOtherClaimableSlot !== null &&
+                    onSelectRound ? (
+                    <button
+                      type="button"
+                      className="wrx-primary"
+                      disabled={busy}
+                      onClick={() =>
+                        onSelectRound(vesting.firstOtherClaimableSlot)
+                      }
+                    >
+                      Open Round #{vesting.firstOtherClaimableSlot}
+                    </button>
+                  ) : null}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!viewedSettled ? (
+            otherUnclaimed.length === 0 && !canClaimStakingBtc ? (
+              <p className="wrx-muted-line">
+                {viewedSlot > 0
+                  ? `Round #${viewedSlot} settles before claims open.`
+                  : "No unclaimed rewards ready yet."}
+              </p>
+            ) : null
+          ) : viewedEntries.length === 0 ? (
+            <p className="wrx-muted-line">
+              {otherUnclaimed.length > 0
+                ? `Nothing to claim in Round #${viewedSlot}. ${otherUnclaimed.length} other ${otherUnclaimed.length === 1 ? "round is" : "rounds are"} ready below.`
+                : viewedSlot > 0
+                  ? `No claimable entries in Round #${viewedSlot}.`
+                  : "No unclaimed rewards ready yet."}
+            </p>
+          ) : (
+            <div className="wrx-claim-cards">
+              {viewedEntries.map((item) => {
+                const complete = itemIsComplete(item);
+                const solReady = itemHasUnclaimedSol(item);
+                const satReady = itemHasUnclaimedSat(item);
+                const btcReady = itemHasUnclaimedBtc(item);
+                const canReclaimRent =
+                  complete && !item.nonceClosed && Boolean(onCloseNonce);
+                const rLbl =
+                  item.selectionCode || RANGE_LABELS[item.selection] || "C";
+                const solReason = solReady
+                  ? undefined
+                  : item.solClaimed
+                    ? "SOL already claimed"
+                    : "No SOL return on this entry";
+                const satReason = satReady
+                  ? undefined
+                  : bigStr(item.satAtoms) > 0n
+                    ? "WENSAT vesting locked"
+                    : "No WENSAT awarded on this entry";
+                const btcReason = btcReady
+                  ? undefined
+                  : item.btcClaimed
+                    ? "BTC already claimed"
+                    : "No BTC reward on this entry";
+
+                return (
+                  <div
+                    key={`${item.roundSlot}-${item.shardId}-${item.page}-${item.entryRow}`}
+                    className={`wrx-claim-card${complete ? " is-complete" : ""}`}
+                    role="group"
+                    aria-label={`Range ${rLbl} claims`}
+                  >
+                    <div className="wrx-claim-card-head">
+                      <strong>Range {rLbl}</strong>
+                      <span
+                        className={`wrx-claim-badge ${complete ? "is-done" : "is-ready"}`}
+                      >
+                        {complete ? "Complete" : "Settled"}
+                      </span>
+                    </div>
+                    <div className="wrx-claim-amounts">
+                      <span title={entrySatTitle(item)}>
+                        {formatSolHuman(item.solLamports)} SOL ·{" "}
+                        {entrySatText(item)} WENSAT · {entryBtcText(item)}
+                      </span>
+                    </div>
+                    <div className="wrx-round-actions">
+                      <button
+                        type="button"
+                        disabled={busy || !selectedWalletId || !solReady}
+                        title={solReason}
+                        onClick={() => onClaimAsset("sol", item)}
+                      >
+                        Claim SOL
+                      </button>
+                      <button
+                        type="button"
+                        className={satReady ? "wrx-primary" : ""}
+                        disabled={busy || !selectedWalletId || !satReady}
+                        title={satReason}
+                        onClick={() => onClaimAsset("sat", item)}
+                      >
+                        Claim WENSAT
+                      </button>
+                      <button
+                        type="button"
+                        className={btcReady ? "wrx-primary" : ""}
+                        disabled={busy || !selectedWalletId || !btcReady}
+                        title={btcReason}
+                        onClick={() => onClaimAsset("btc", item)}
+                      >
+                        Claim BTC
+                      </button>
+                      {canReclaimRent && onCloseNonce && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => onCloseNonce(item)}
+                        >
+                          Reclaim Rent
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {canClaimStakingBtc && (
+            <div
+              className="wrx-cross-claims wrx-staking-claim-row"
+              aria-label="Staking BTC rewards"
+            >
+              <div className="wrx-cross-claim-row">
+                <span>
+                  <b>Staking BTC</b> ·{" "}
+                  {formatBtcHuman(stakingBtcAtoms.toString())} BTC
+                </span>
+                <button
+                  type="button"
+                  className="wrx-primary"
+                  disabled={busy || !selectedWalletId}
+                  onClick={onClaimStakingBtc}
+                >
+                  Claim BTC
+                </button>
+              </div>
+            </div>
+          )}
+
+          {otherUnclaimed.length > 0 && (
+            <div
+              className="wrx-cross-claims"
+              aria-label="Other rounds ready to claim"
+            >
+              <h3>Other rounds ready to claim</h3>
+              {otherUnclaimed.map((r) => {
+                const parts: string[] = [];
+                if (r.solUnclaimedLamports > 0n) {
+                  parts.push(
+                    `${formatSolHuman(r.solUnclaimedLamports.toString())} SOL`,
+                  );
+                }
+                if (r.satUnclaimedAtoms > 0n) {
+                  parts.push(
+                    `${formatSatHuman(r.satUnclaimedAtoms.toString())} WENSAT`,
+                  );
+                }
+                if (r.btcUnclaimedAtoms > 0n) {
+                  parts.push(
+                    `${formatBtcHuman(r.btcUnclaimedAtoms.toString())} BTC`,
+                  );
+                }
+                if (r.btcEscapeLamports > 0n) {
+                  parts.push(
+                    `+${formatSolHuman(r.btcEscapeLamports.toString())} SOL`,
+                  );
+                }
+                return (
+                  <div className="wrx-cross-claim-row" key={r.roundSlot}>
+                    <span>
+                      <b>#{r.roundSlot}</b>
+                      {parts.length ? ` · ${parts.join(" · ")}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        if (onSelectRound) onSelectRound(r.roundSlot);
+                        else onClaimAll();
+                      }}
+                    >
+                      Claim
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
+function MineSessionsTable({
+  sessions,
+  currentSlot,
+  busy,
+  compact = true,
+  hideHeading = false,
+  onDepositSession,
+  onStopSession,
+  onCloseSession,
+}: {
+  sessions: SessionRecord[];
+  currentSlot: number;
+  busy: boolean;
+  compact?: boolean;
+  hideHeading?: boolean;
+  onDepositSession?: (id: string, amountSol: number) => void;
+  onStopSession: (id: string) => void;
+  onCloseSession?: (id: string) => void;
+}) {
+  const [deposits, setDeposits] = useState<Record<string, string>>({});
+  const [depositOpenId, setDepositOpenId] = useState<string | null>(null);
+  const [showClosedInline, setShowClosedInline] = useState(false);
+
+  const active = useMemo(
+    () => sessions.filter((s) => s.status !== "closed"),
+    [sessions],
+  );
+  const closedCount = sessions.length - active.length;
+  const visible = showClosedInline ? sessions : active;
+
+  if (!visible.length && closedCount === 0) return null;
+
+  return (
+    <section
+      className={`wrx-active-sessions${compact ? " is-compact" : ""}`}
+      aria-label="Mining sessions"
+    >
+      {(!hideHeading || closedCount > 0) && (
+        <header className="wrx-active-sessions-head">
+          <span className="wrx-sessions-subhead">
+            Sessions ({active.length})
+          </span>
+          {closedCount > 0 && (
+            <button
+              type="button"
+              className="wrx-mini-link"
+              onClick={() => setShowClosedInline((v) => !v)}
+            >
+              {showClosedInline ? "Hide closed" : `Closed (${closedCount})`}
+            </button>
+          )}
+        </header>
+      )}
+      {visible.length > 0 && (
+        <div className="wrx-entry-table-scroll" tabIndex={0}>
+          <table
+            className="wrx-entry-table wrx-jobs-table"
+            aria-label="Mining sessions"
+          >
+            <thead>
+              <tr>
+                <th>Strategy</th>
+                <th>State</th>
+                <th>Balance</th>
+                <th>Earned</th>
+                <th>Next</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visible.map((sess) => {
+                const st = humanizeSessionState(sess.status);
+                const isStopped =
+                  sess.status === "stopped" ||
+                  sess.status === "paused" ||
+                  sess.status === "closed";
+                const isClosed = sess.status === "closed";
+                const totalSol = sess.depositSol ?? sess.perRoundSol;
+                const inRoundSol = !isStopped
+                  ? Math.min(totalSol, sess.perRoundSol)
+                  : 0;
+                const availSol = Math.max(0, totalSol - inRoundSol);
+                const earnedSat = sess.totalClaimedSat ?? 0;
+                const nextSlot =
+                  sess.selectedSlots?.find((sl) => sl >= currentSlot) ??
+                  (sess.lastRoundSlot && !isStopped
+                    ? sess.lastRoundSlot + 1
+                    : currentSlot > 0 && !isStopped
+                      ? currentSlot + 1
+                      : null);
+                const depositValue = deposits[sess.id] ?? "0.05";
+                const isDepositOpen = depositOpenId === sess.id;
+                const parsedDeposit = Number(depositValue);
+                const depositValid =
+                  Number.isFinite(parsedDeposit) && parsedDeposit > 0;
+
+                return (
+                  <tr
+                    key={sess.id}
+                    data-session-ref={sess.id}
+                    data-session-state={sess.status}
+                  >
+                    <th scope="row">
+                      {sess.strategyId || "Session"} #
+                      {shortSessionRef(sess.id, sess.sessionRef)}
+                    </th>
+                    <td>
+                      <span className={`wrx-job-state ${st.cls}`}>
+                        {st.label}
+                      </span>
+                    </td>
+                    <td
+                      title={`Available: ${formatSolFloat(availSol)} SOL · In round: ${formatSolFloat(inRoundSol)} SOL`}
+                    >
+                      {formatSolFloat(totalSol)} SOL
+                    </td>
+                    <td
+                      title={
+                        earnedSat > 0
+                          ? exactFloatTip(earnedSat, 9, "WENSAT")
+                          : undefined
+                      }
+                    >
+                      {earnedSat > 0
+                        ? `+${formatSatFloat(earnedSat)} WENSAT`
+                        : "—"}
+                    </td>
+                    <td>{nextSlot ? `#${nextSlot}` : "—"}</td>
+                    <td className="wrx-job-actions">
+                      {isClosed ? (
+                        "—"
+                      ) : !isStopped ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onStopSession(sess.id)}
+                          >
+                            Stop
+                          </button>
+                          {onDepositSession &&
+                            (!isDepositOpen ? (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => setDepositOpenId(sess.id)}
+                              >
+                                +Deposit
+                              </button>
+                            ) : (
+                              <>
+                                <input
+                                  name={`sessionDeposit-${sess.id}`}
+                                  aria-label={`Deposit SOL to session ${sess.id}`}
+                                  inputMode="decimal"
+                                  value={depositValue}
+                                  disabled={busy}
+                                  onChange={(e) =>
+                                    setDeposits((prev) => ({
+                                      ...prev,
+                                      [sess.id]: e.target.value,
+                                    }))
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busy || !depositValid}
+                                  onClick={() => {
+                                    if (!depositValid) return;
+                                    onDepositSession(sess.id, parsedDeposit);
+                                    setDepositOpenId(null);
+                                  }}
+                                >
+                                  Deposit
+                                </button>
+                              </>
+                            ))}
+                        </>
+                      ) : (
+                        onCloseSession && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            title="Close stopped session and return remaining SOL"
+                            onClick={() => onCloseSession(sess.id)}
+                          >
+                            Close
+                          </button>
+                        )
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       )}
-
-      <div className="mine-claims-staking-row">
-        <span>
-          Staking · <strong>{formatBtcCompact(stakingBtcReady)} BTC</strong>
-        </span>
-        <button
-          type="button"
-          className="mine-claims-btc-btn"
-          disabled={busy || !selectedWalletId || stakingBtcReady <= 0}
-          onClick={onClaimStakingBtc}
-        >
-          Claim BTC
-        </button>
-      </div>
-    </div>
+    </section>
   );
 }
 
 export function MineActiveSessionsStrip({
   sessions,
+  currentSlot = 0,
   busy,
+  onDepositSession,
   onStopSession,
+  onCloseSession,
   onOpenActive,
 }: {
   sessions: SessionRecord[];
+  currentSlot?: number;
   busy: boolean;
+  onDepositSession?: (id: string, amountSol: number) => void;
   onStopSession: (id: string) => void;
+  onCloseSession?: (id: string) => void;
   onOpenActive: () => void;
 }) {
   const active = sessions.filter((s) => s.status !== "closed");
   if (active.length === 0) return null;
-  const first = active[0];
   return (
     <div
-      className="mine-floating-sessions"
+      className="mine-floating-sessions wrx-jobs-card"
       role="region"
-      aria-label="Active mining sessions summary"
+      aria-label="Active mining sessions"
     >
-      <div className="mine-floating-sessions-left">
-        <i className="mine-icon-dot" aria-hidden="true" />
-        <strong>
-          {active.length} active {active.length === 1 ? "session" : "sessions"}
-        </strong>
-        <span>
-          {first.strategyId} · {trimSol(first.depositSol ?? first.perRoundSol)}{" "}
-          SOL ({trimSol(first.perRoundSol)}/r)
-        </span>
-      </div>
-      <div className="mine-row-actions">
-        {first.status === "active" && (
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={`Stop active session ${first.id}`}
-            title="Stop session"
-            disabled={busy}
-            onClick={() => onStopSession(first.id)}
-          >
-            <Pause size={12} aria-hidden="true" />
-          </button>
-        )}
-        <button type="button" className="mine-link-btn" onClick={onOpenActive}>
+      <div className="wrx-jobs-card-head">
+        <span className="wrx-sessions-subhead">Sessions ({active.length})</span>
+        <button type="button" className="wrx-mini-link" onClick={onOpenActive}>
           Manage →
         </button>
       </div>
+      <MineSessionsTable
+        sessions={active}
+        currentSlot={currentSlot}
+        busy={busy}
+        compact={true}
+        hideHeading={true}
+        onDepositSession={onDepositSession}
+        onStopSession={onStopSession}
+        onCloseSession={onCloseSession}
+      />
     </div>
   );
 }
@@ -407,7 +1371,13 @@ interface MineRecordsPanelProps {
   cluster: string;
   selectedWalletId: string;
   busy: boolean;
+  error?: string | null;
   inspectedRoundSlot?: number | null;
+  revealAlertEnabled?: boolean;
+  onToggleRevealAlert?: () => void;
+  onRevealRound?: () => void;
+  onRefresh?: () => void;
+  onAddWallet?: () => void;
   onInspectMarketRound?: (round: FocusedMarketRound | null) => void;
   onDepositSession: (id: string, amountSol: number) => void;
   onStopSession: (id: string) => void;
@@ -420,7 +1390,9 @@ interface MineRecordsPanelProps {
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onLoadCurveFromSlot: (selection: number) => void;
+  onLoadCurveWeights?: (weightsBps: number[]) => void;
   onNavigateSub: (sub: "assets" | "stake" | "portfolio") => void;
+  claimProgress?: { current: number; total: number } | null;
 }
 
 export function MineRecordsPanel({
@@ -433,11 +1405,16 @@ export function MineRecordsPanel({
   portfolio,
   protocolRounds,
   streak,
-  userWeightsBps,
   cluster,
   selectedWalletId,
   busy,
+  error = null,
   inspectedRoundSlot = null,
+  revealAlertEnabled,
+  onToggleRevealAlert,
+  onRevealRound,
+  onRefresh,
+  onAddWallet,
   onInspectMarketRound,
   onDepositSession,
   onStopSession,
@@ -447,18 +1424,21 @@ export function MineRecordsPanel({
   onClaimStakingBtc,
   onCloseNonce,
   onLoadCurveFromSlot,
+  onLoadCurveWeights,
   onNavigateSub,
+  claimProgress = null,
 }: MineRecordsPanelProps) {
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupInput, setLookupInput] = useState("");
   const [focusedSlot, setFocusedSlot] = useState<number | null>(null);
-  const [showClosedSessions, setShowClosedSessions] = useState(false);
-  const [depositSessionId, setDepositSessionId] = useState<string | null>(null);
 
   const currentSlot = round?.roundSlot ?? 0;
+  const phase = (round?.phase ?? "COMMIT").toUpperCase();
   const moveBps = round?.moveBps ?? 0;
   const innerBps = round?.innerBps ?? 5;
   const outerBps = round?.outerBps ?? 20;
+  const hasLiveMove =
+    typeof round?.openPriceUsd === "number" && round.openPriceUsd > 0;
   const liveRange =
     moveBps < -outerBps
       ? 0
@@ -477,117 +1457,115 @@ export function MineRecordsPanel({
     () => sessions.filter((s) => s.status !== "closed"),
     [sessions],
   );
-  const closedSessions = useMemo(
-    () => sessions.filter((s) => s.status === "closed"),
-    [sessions],
+
+  const viewedSlot = focusedSlot ?? currentSlot;
+  const isPinnedRound = focusedSlot !== null && focusedSlot !== currentSlot;
+  const viewedSettled = isPinnedRound || phase === "SETTLED";
+
+  // Build Active tab entries from claimItems (for settled/viewed) OR commit history for live round
+  const activeEntries = useMemo(() => {
+    const slotClaims = claimItems.filter((c) => c.roundSlot === viewedSlot);
+    if (slotClaims.length > 0) {
+      return slotClaims.map((c) => ({
+        key: `${c.roundSlot}-${c.shardId}-${c.page}-${c.entryRow}`,
+        selection: c.selection,
+        amountLamports: solToLamportsBig(c.stakedSol),
+        revealed: c.revealed !== false,
+        solReturnLamports: bigStr(c.solLamports),
+        satAtoms: bigStr(c.satAtoms),
+        vestedSatAtoms: bigStr(c.vestedSatAtoms),
+        btcAtoms: bigStr(c.btcAtoms),
+        btcClaimed: c.btcClaimed,
+        solEscape: Boolean(c.solEscape),
+        claimItem: c,
+      }));
+    }
+    if (!viewedSlot) return [];
+    const commits = history.filter(
+      (h) =>
+        h.roundSlot === viewedSlot && h.kind.toLowerCase().includes("commit"),
+    );
+    const hasReveal = history.some(
+      (h) =>
+        h.roundSlot === viewedSlot && h.kind.toLowerCase().includes("reveal"),
+    );
+    return commits.map((h) => ({
+      key: h.id,
+      selection:
+        typeof h.selection === "number" && h.selection >= 0 && h.selection < 5
+          ? h.selection
+          : null,
+      amountLamports: solToLamportsBig(h.amountSol),
+      revealed: hasReveal,
+      solReturnLamports: 0n,
+      satAtoms: 0n,
+      vestedSatAtoms: 0n,
+      btcAtoms: 0n,
+      btcClaimed: false,
+      solEscape: false,
+      claimItem: undefined as ClaimableRoundItem | undefined,
+    }));
+  }, [claimItems, history, viewedSlot]);
+
+  const hasEntryBtc = useMemo(
+    () => activeEntries.some((e) => e.btcAtoms > 0n || e.solEscape),
+    [activeEntries],
   );
 
-  const activeRoundEntries = useMemo(() => {
-    if (!currentSlot) return [];
-    return history.filter(
-      (h) =>
-        h.roundSlot === currentSlot && h.kind.toLowerCase().includes("commit"),
-    );
-  }, [history, currentSlot]);
+  const activeBadgeCount = activeEntries.length + activeSessions.length;
 
-  const activeBadgeCount = activeRoundEntries.length + activeSessions.length;
+  const pastRounds = useMemo(
+    () => aggregatePastRounds(claimItems, history, currentSlot),
+    [claimItems, history, currentSlot],
+  );
 
-  const pastRounds = useMemo(() => {
-    const map = new Map<
-      number,
-      {
-        roundSlot: number;
-        selection: number;
-        selectionCode: string;
-        committedSol: number;
-        solReturned: number;
-        netSol: number;
-        satVested: number;
-        btcReady: number;
-        hasUnclaimed: boolean;
-        claimItem?: ClaimableRoundItem;
-      }
-    >();
-    for (const c of claimItems) {
-      const committed = c.stakedSol || 0;
-      const returned = Number(c.solLamports) / 1e9;
-      const hasUnclaimed =
-        (!c.solClaimed && returned > 0) ||
-        Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed && Number(c.btcAtoms) > 0);
-      map.set(c.roundSlot, {
-        roundSlot: c.roundSlot,
-        selection: c.selection,
-        selectionCode: c.selectionCode || RANGE_LABELS[c.selection] || "C",
-        committedSol: committed,
-        solReturned: returned,
-        netSol: returned - committed,
-        satVested: Number(c.vestedSatAtoms) / 1e9,
-        btcReady: c.btcClaimed ? 0 : Number(c.btcAtoms) / 1e8,
-        hasUnclaimed,
-        claimItem: c,
-      });
-    }
-    for (const h of history) {
-      if (
-        h.roundSlot > 0 &&
-        h.roundSlot !== currentSlot &&
-        !map.has(h.roundSlot)
-      ) {
-        const comm = h.amountSol ?? 0;
-        map.set(h.roundSlot, {
-          roundSlot: h.roundSlot,
-          selection: h.selection ?? 2,
-          selectionCode:
-            typeof h.selection === "number"
-              ? (RANGE_LABELS[h.selection] ?? "C")
-              : "—",
-          committedSol: comm,
-          solReturned: 0,
-          netSol: -comm,
-          satVested: h.amountSat ?? 0,
-          btcReady: h.amountBtc ?? 0,
-          hasUnclaimed: false,
-        });
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => b.roundSlot - a.roundSlot);
-  }, [claimItems, history, currentSlot]);
+  // User-only win pill (NEVER fall back to global protocolRounds[0]!)
+  const latestUnclaimedWin = useMemo(() => {
+    const first = pastRounds[0];
+    if (!first || !first.hasUnclaimed) return null;
+    const sat =
+      first.satAwardedAtoms > 0n ? first.satAwardedAtoms : first.satVestedAtoms;
+    return {
+      slot: first.roundSlot,
+      satAtoms: sat.toString(),
+    };
+  }, [pastRounds]);
 
-  const latestWinBadge = useMemo(() => {
-    const firstClaim = claimItems.find((c) => Number(c.vestedSatAtoms) > 0);
-    if (firstClaim) {
-      return {
-        slot: firstClaim.roundSlot,
-        sat: Number(firstClaim.vestedSatAtoms) / 1e9,
-      };
-    }
-    const firstHist = history.find(
-      (h) => h.roundSlot > 0 && (h.amountSat ?? 0) > 0,
-    );
-    if (firstHist) {
-      return { slot: firstHist.roundSlot, sat: firstHist.amountSat ?? 0 };
-    }
-    const firstProto = protocolRounds[0];
-    if (firstProto && firstProto.minerSat > 0) {
-      return { slot: firstProto.roundSlot, sat: firstProto.minerSat };
-    }
-    return null;
-  }, [claimItems, history, protocolRounds]);
-
-  const firstPendingClaim = claimItems[0];
+  // Accurate Claims badge: current-round ready entries + distinct other unclaimed rounds + staking BTC
   const stakingBtcReady = staking?.claimableBtc ?? 0;
-  const claimBadgeCount =
-    claimItems.filter(
+  const currentReadyEntryCount = useMemo(() => {
+    if (!viewedSettled) return 0;
+    return claimItems.filter(
       (c) =>
-        (!c.solClaimed && Number(c.solLamports) > 0) ||
-        Number(c.vestedSatAtoms) > 0 ||
-        (!c.btcClaimed && Number(c.btcAtoms) > 0),
-    ).length + (stakingBtcReady > 0 ? 1 : 0);
+        c.roundSlot === viewedSlot &&
+        (itemHasUnclaimedSol(c) ||
+          itemHasUnclaimedSat(c) ||
+          itemHasUnclaimedBtc(c)),
+    ).length;
+  }, [claimItems, viewedSlot, viewedSettled]);
+  const otherUnclaimedRoundsCount = useMemo(
+    () =>
+      pastRounds.filter((r) => r.hasUnclaimed && r.roundSlot !== viewedSlot)
+        .length,
+    [pastRounds, viewedSlot],
+  );
+  const claimBadgeCount =
+    currentReadyEntryCount +
+    otherUnclaimedRoundsCount +
+    (stakingBtcReady > 0 ? 1 : 0);
+
+  const hasUnrevealedDirect =
+    !isPinnedRound &&
+    phase === "REVEAL" &&
+    activeEntries.some((e) => !e.revealed);
+  const hasDirectUnrevealedCommitted =
+    !isPinnedRound &&
+    (phase === "COMMIT" || phase === "REVEAL") &&
+    activeEntries.some((e) => !e.revealed);
 
   const visibleTapeRounds = protocolRounds.slice(0, 12);
   const tapeKpis = useMemo(() => {
-    const list = visibleTapeRounds;
+    const list = protocolRounds;
     const totalSol =
       stats?.volume24hSol ?? list.reduce((s, r) => s + (r.poolSol || 0), 0);
     const avgCrowdWin =
@@ -597,9 +1575,9 @@ export function MineRecordsPanel({
             0,
           ) / list.length
         : 0;
-    const paidBtc = (stats?.btcTreasurySat ?? 0) / 1e8;
-    return { totalSol, avgCrowdWin, paidBtc };
-  }, [visibleTapeRounds, stats]);
+    const minerBtc24h = staking?.totalBtcDistributed ?? 0;
+    return { totalSol, avgCrowdWin, minerBtc24h };
+  }, [protocolRounds, stats, staking]);
 
   const streakBySlot = useMemo(() => {
     const m = new Map<number, StreakEntry>();
@@ -608,42 +1586,59 @@ export function MineRecordsPanel({
   }, [streak]);
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
-  const viewedSlot = focusedSlot ?? currentSlot;
 
+  // Live In range / Out of range status line (hidden on SETTLED, no composer-weight fallback!)
+  const activeRangeStatus = useMemo(() => {
+    if (activeEntries.length === 0 || viewedSettled || !hasLiveMove)
+      return null;
+    const knownSelections = activeEntries
+      .map((e) => e.selection)
+      .filter((s): s is number => typeof s === "number" && s >= 0 && s <= 4);
+    const hasAnyKnown = knownSelections.length > 0;
+    const inMoney = hasAnyKnown && knownSelections.includes(liveRange);
+    const letter = RANGE_LABELS[liveRange] ?? "C";
+    const moveText = `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}%`;
+    return {
+      hasAnyKnown,
+      inMoney,
+      letter,
+      liveRange,
+      moveText,
+      text: hasAnyKnown
+        ? inMoney
+          ? `In range · ${letter}`
+          : `Out of range · ${letter}`
+        : `Live · ${letter}`,
+    };
+  }, [activeEntries, viewedSettled, hasLiveMove, liveRange, moveBps]);
+
+  const trimmedLookup = lookupInput.trim();
+  const lookupValid = /^(0|[1-9][0-9]*)$/.test(trimmedLookup);
   const applyLookupSlot = (slotNum: number) => {
-    if (!Number.isFinite(slotNum) || slotNum <= 0) return;
+    if (!Number.isFinite(slotNum) || slotNum < 0) return;
     setFocusedSlot(Math.floor(slotNum));
     setLookupOpen(false);
     onTabChange("claims");
   };
 
-  // Determine live In range / Out of range status for active round entries
-  const activeRangeStatus = useMemo(() => {
-    if (activeRoundEntries.length === 0) return null;
-    const knownSelections = activeRoundEntries
-      .map((e) => e.selection)
-      .filter((s): s is number => typeof s === "number" && s >= 0 && s <= 4);
-    const inMoney =
-      knownSelections.length > 0
-        ? knownSelections.includes(liveRange)
-        : (userWeightsBps[liveRange] ?? 0) > 0;
-    return {
-      inMoney,
-      letter: RANGE_LABELS[liveRange] ?? "C",
-      moveText: `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}%`,
-    };
-  }, [activeRoundEntries, liveRange, userWeightsBps, moveBps]);
-
-  const displayedSessions = showClosedSessions ? sessions : activeSessions;
+  const canClaimViewedSol =
+    viewedSettled &&
+    activeEntries.some((e) => e.claimItem && itemHasUnclaimedSol(e.claimItem));
+  const canClaimViewedSat =
+    viewedSettled &&
+    activeEntries.some((e) => e.claimItem && itemHasUnclaimedSat(e.claimItem));
+  const canClaimViewedBtc =
+    viewedSettled &&
+    activeEntries.some((e) => e.claimItem && itemHasUnclaimedBtc(e.claimItem));
 
   return (
     <section
-      className="wt-wpanel mine-records-panel"
+      className="wt-wpanel mine-records-panel wrx-round wrx-user-round"
       aria-label="Round details"
     >
-      <header className="mine-round-topbar">
+      <header className="mine-round-topbar wrx-round-topbar">
         <div
-          className="wt-tabs-underline mine-round-tabs"
+          className="wt-tabs-underline mine-round-tabs wrx-activity-tabs"
           role="tablist"
           aria-label="Mining records and claims"
         >
@@ -651,6 +1646,7 @@ export function MineRecordsPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === "active"}
+            aria-pressed={activeTab === "active"}
             onClick={() => onTabChange("active")}
           >
             <span>Active</span>
@@ -662,6 +1658,7 @@ export function MineRecordsPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === "rounds"}
+            aria-pressed={activeTab === "rounds"}
             onClick={() => onTabChange("rounds")}
           >
             <span>Rounds</span>
@@ -673,6 +1670,7 @@ export function MineRecordsPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === "claims"}
+            aria-pressed={activeTab === "claims"}
             onClick={() => onTabChange("claims")}
           >
             <span>Claims</span>
@@ -684,6 +1682,7 @@ export function MineRecordsPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === "activity"}
+            aria-pressed={activeTab === "activity"}
             onClick={() => onTabChange("activity")}
           >
             <span>Activity</span>
@@ -692,6 +1691,7 @@ export function MineRecordsPanel({
             type="button"
             role="tab"
             aria-selected={activeTab === "market"}
+            aria-pressed={activeTab === "market"}
             onClick={() => onTabChange("market")}
           >
             <span>Market</span>
@@ -699,110 +1699,218 @@ export function MineRecordsPanel({
         </div>
 
         <div className="mine-round-head-tools">
-          {latestWinBadge && (
+          {latestUnclaimedWin && (
             <button
               type="button"
               className="mine-round-win-pill"
-              title={`Inspect Round #${latestWinBadge.slot}`}
+              title="Open latest unclaimed round"
               onClick={() => {
-                setFocusedSlot(latestWinBadge.slot);
+                setFocusedSlot(latestUnclaimedWin.slot);
                 onTabChange("claims");
               }}
             >
-              #{latestWinBadge.slot} · +
-              {formatCompactNum(latestWinBadge.sat, 1)} WENSAT
+              #{latestUnclaimedWin.slot} · +
+              {formatSatHuman(latestUnclaimedWin.satAtoms)} WENSAT
             </button>
           )}
-          {focusedSlot !== null && focusedSlot !== currentSlot && (
+          {isPinnedRound && (
             <button
               type="button"
               className="mine-live-return-pill"
+              disabled={busy}
               onClick={() => setFocusedSlot(null)}
             >
-              Live →
+              Live round →
             </button>
           )}
           <span className="mine-round-slot-pill">
-            Round {currentSlot > 0 ? currentSlot : "—"}
+            {viewedSlot > 0 ? `Round ${viewedSlot}` : "Awaiting round"}
           </span>
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label="Lookup round"
-            title="Lookup round"
-            onClick={() => {
-              setLookupInput(String(viewedSlot || currentSlot || ""));
-              setLookupOpen(true);
-            }}
-          >
-            <Search size={13} aria-hidden="true" />
-          </button>
+          {selectedWalletId && (
+            <button
+              type="button"
+              className="wrx-icon-btn wrx-round-lookup-icon"
+              aria-label="Look up a round"
+              title="Look up a round"
+              onClick={() => {
+                setLookupInput(String(viewedSlot || currentSlot || ""));
+                setLookupOpen(true);
+              }}
+            >
+              <LookupIcon />
+            </button>
+          )}
+          {hasDirectUnrevealedCommitted && onToggleRevealAlert && (
+            <button
+              type="button"
+              className={`wrx-icon-btn wrx-alert-toggle${revealAlertEnabled ? " is-active" : ""}`}
+              aria-pressed={Boolean(revealAlertEnabled)}
+              aria-label={
+                revealAlertEnabled ? "Reveal alert on" : "Reveal alert off"
+              }
+              title={
+                revealAlertEnabled ? "Reveal alert on" : "Reveal alert off"
+              }
+              onClick={onToggleRevealAlert}
+            >
+              <BellIcon />
+            </button>
+          )}
+          {hasUnrevealedDirect && onRevealRound && (
+            <button
+              type="button"
+              className="wrx-reveal-pill"
+              disabled={busy || !selectedWalletId}
+              onClick={onRevealRound}
+            >
+              Reveal Round {currentSlot}
+            </button>
+          )}
         </div>
       </header>
 
       {activeTab === "active" && (
-        <div className="mine-active-dock">
+        <div className="mine-active-dock" aria-label="Active round entries">
           {activeRangeStatus && (
             <div
-              className={`mine-active-live-status ${activeRangeStatus.inMoney ? "is-winning" : "is-losing"}`}
+              className={`mine-active-live-status${activeRangeStatus.inMoney ? " is-winning" : activeRangeStatus.hasAnyKnown ? " is-losing" : ""}`}
               role="status"
             >
-              <i className="mine-active-live-dot" aria-hidden="true" />
+              <i
+                className="mine-active-live-dot"
+                style={{
+                  background: activeRangeStatus.inMoney
+                    ? "var(--wt-ok)"
+                    : activeRangeStatus.hasAnyKnown
+                      ? "var(--wt-danger)"
+                      : RANGE_SPECTRUM_COLORS[activeRangeStatus.liveRange],
+                }}
+                aria-hidden="true"
+              />
               <span>
-                {activeRangeStatus.inMoney ? "In range" : "Out of range"} ·{" "}
-                {activeRangeStatus.letter} ({activeRangeStatus.moveText})
+                {activeRangeStatus.text} ({activeRangeStatus.moveText})
               </span>
             </div>
           )}
 
-          {activeRoundEntries.length > 0 && (
-            <div className="mine-table-scroll">
+          {activeEntries.length > 0 && (
+            <div className="mine-table-scroll" tabIndex={0}>
               <table className="mine-table" aria-label="Active round entries">
                 <thead>
                   <tr>
                     <th>Range</th>
-                    <th>Committed</th>
+                    <th>Committed (SOL)</th>
                     <th>Stage</th>
-                    <th>Status</th>
-                    <th>Tx</th>
+                    <th>SOL returned</th>
+                    <th>WENSAT</th>
+                    {hasEntryBtc && <th>BTC</th>}
                   </tr>
                 </thead>
                 <tbody>
-                  {activeRoundEntries.map((entry) => {
-                    const sel =
-                      typeof entry.selection === "number"
-                        ? RANGE_LABELS[entry.selection]
-                        : "—";
+                  {activeEntries.map((entry) => {
+                    const isLiveMatch =
+                      !viewedSettled &&
+                      hasLiveMove &&
+                      entry.selection !== null &&
+                      entry.selection === liveRange;
+                    const rangeLabel =
+                      entry.selection !== null
+                        ? (RANGE_LABELS[entry.selection] ?? "C")
+                        : "Sealed";
+                    const stageLabel = entry.revealed
+                      ? "Revealed"
+                      : viewedSettled
+                        ? "Not revealed"
+                        : "Committed";
                     return (
-                      <tr key={entry.id}>
-                        <td>
+                      <tr
+                        key={entry.key}
+                        className={isLiveMatch ? "is-live-winning" : undefined}
+                      >
+                        <th scope="row">
+                          {isLiveMatch && (
+                            <i
+                              className="wrx-active-range-dot"
+                              aria-hidden="true"
+                            />
+                          )}
                           <strong
                             style={{
                               color:
-                                typeof entry.selection === "number"
+                                entry.selection !== null
                                   ? RANGE_TEXT[entry.selection]
                                   : "var(--wt-text)",
                             }}
                           >
-                            {sel}
+                            {rangeLabel}
                           </strong>
-                        </td>
-                        <td>{trimSol(entry.amountSol ?? 0)} SOL</td>
-                        <td>{entry.kind}</td>
-                        <td>{entry.status}</td>
-                        <td className="f-mono">
-                          {entry.txSignature ? (
-                            <a
-                              href={`https://solscan.io/tx/${encodeURIComponent(entry.txSignature)}${solscanCluster}`}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              {shortSig(entry.txSignature)}
-                            </a>
-                          ) : (
-                            "—"
+                        </th>
+                        <td
+                          title={exactTip(
+                            entry.amountLamports.toString(),
+                            9,
+                            "SOL",
                           )}
+                        >
+                          {formatSolHuman(entry.amountLamports.toString())}
                         </td>
+                        <td>{stageLabel}</td>
+                        <td
+                          title={
+                            viewedSettled
+                              ? exactTip(
+                                  entry.solReturnLamports.toString(),
+                                  9,
+                                  "SOL",
+                                )
+                              : undefined
+                          }
+                        >
+                          {viewedSettled
+                            ? formatSolHuman(entry.solReturnLamports.toString())
+                            : "—"}
+                        </td>
+                        <td
+                          title={
+                            viewedSettled
+                              ? exactTip(
+                                  (entry.satAtoms > 0n
+                                    ? entry.satAtoms
+                                    : entry.vestedSatAtoms
+                                  ).toString(),
+                                  9,
+                                  "WENSAT",
+                                )
+                              : undefined
+                          }
+                        >
+                          {viewedSettled
+                            ? entry.satAtoms > 0n &&
+                              entry.vestedSatAtoms < entry.satAtoms
+                              ? `${formatSatHuman(entry.vestedSatAtoms.toString())}/${formatSatHuman(entry.satAtoms.toString())}`
+                              : formatSatHuman(
+                                  (entry.satAtoms > 0n
+                                    ? entry.satAtoms
+                                    : entry.vestedSatAtoms
+                                  ).toString(),
+                                )
+                            : "—"}
+                        </td>
+                        {hasEntryBtc && (
+                          <td
+                            title={
+                              viewedSettled
+                                ? exactTip(entry.btcAtoms.toString(), 8, "BTC")
+                                : undefined
+                            }
+                          >
+                            {viewedSettled
+                              ? entry.solEscape && entry.btcAtoms === 0n
+                                ? `${formatSolHuman(entry.solReturnLamports.toString())} SOL`
+                                : formatBtcHuman(entry.btcAtoms.toString())
+                              : "—"}
+                          </td>
+                        )}
                       </tr>
                     );
                   })}
@@ -812,378 +1920,457 @@ export function MineRecordsPanel({
           )}
 
           {sessions.length > 0 && (
-            <div className="mine-sessions-compact">
-              <div className="mine-sessions-compact-head">
-                <span>Active Sessions ({activeSessions.length})</span>
-                {closedSessions.length > 0 && (
-                  <button
-                    type="button"
-                    className="mine-link-btn"
-                    onClick={() => setShowClosedSessions((v) => !v)}
-                  >
-                    {showClosedSessions
-                      ? "Hide closed"
-                      : `Closed (${closedSessions.length})`}
-                  </button>
-                )}
-              </div>
-
-              {displayedSessions.length > 0 && (
-                <div className="mine-table-scroll">
-                  <table className="mine-table" aria-label="Mining sessions">
-                    <thead>
-                      <tr>
-                        <th>Strategy</th>
-                        <th>Schedule</th>
-                        <th>Balance</th>
-                        <th>Status</th>
-                        <th>Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {displayedSessions.map((sess) => {
-                        const isDepositing = depositSessionId === sess.id;
-                        return (
-                          <tr key={sess.id}>
-                            <td>{sess.strategyId}</td>
-                            <td>
-                              {sess.scheduleMode ?? "every"} ·{" "}
-                              {sess.roundsCount ??
-                                Math.max(1, sess.roundsPlayed)}
-                              r
-                            </td>
-                            <td>
-                              {trimSol(sess.depositSol ?? sess.perRoundSol)} SOL{" "}
-                              <span className="mine-muted-note">
-                                ({trimSol(sess.perRoundSol)}/r)
-                              </span>
-                            </td>
-                            <td>{sess.status}</td>
-                            <td className="mine-row-actions">
-                              {sess.status === "active" &&
-                                (isDepositing ? (
-                                  <span className="mine-deposit-inline">
-                                    {[0.05, 0.1, 0.25].map((amt) => (
-                                      <button
-                                        key={amt}
-                                        type="button"
-                                        className="mine-chip"
-                                        disabled={busy}
-                                        onClick={() => {
-                                          onDepositSession(sess.id, amt);
-                                          setDepositSessionId(null);
-                                        }}
-                                      >
-                                        +{amt}
-                                      </button>
-                                    ))}
-                                    <button
-                                      type="button"
-                                      className="mine-chip"
-                                      onClick={() => setDepositSessionId(null)}
-                                    >
-                                      ×
-                                    </button>
-                                  </span>
-                                ) : (
-                                  <>
-                                    <button
-                                      type="button"
-                                      className="icon-btn"
-                                      aria-label={`Deposit session ${sess.id}`}
-                                      title="Top up session"
-                                      disabled={busy}
-                                      onClick={() =>
-                                        setDepositSessionId(sess.id)
-                                      }
-                                    >
-                                      <Plus size={13} aria-hidden="true" />
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="icon-btn"
-                                      aria-label={`Stop session ${sess.id}`}
-                                      title="Stop session"
-                                      disabled={busy}
-                                      onClick={() => onStopSession(sess.id)}
-                                    >
-                                      <Pause size={13} aria-hidden="true" />
-                                    </button>
-                                  </>
-                                ))}
-                              {sess.status !== "closed" && (
-                                <button
-                                  type="button"
-                                  className="icon-btn"
-                                  aria-label={`Close session ${sess.id}`}
-                                  title="Close session"
-                                  disabled={busy}
-                                  onClick={() => onCloseSession(sess.id)}
-                                >
-                                  <Trash2 size={13} aria-hidden="true" />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+            <MineSessionsTable
+              sessions={sessions}
+              currentSlot={currentSlot}
+              busy={busy}
+              compact={true}
+              hideHeading={true}
+              onDepositSession={onDepositSession}
+              onStopSession={onStopSession}
+              onCloseSession={onCloseSession}
+            />
           )}
 
-          {activeRoundEntries.length === 0 && activeSessions.length === 0 && (
+          {!selectedWalletId ? (
             <div className="mine-empty-row">
               <span>
-                No active entries in Round #
-                {currentSlot > 0 ? currentSlot : "—"} yet.
+                No active entries in Round #{viewedSlot > 0 ? viewedSlot : "—"}.
               </span>
-              {firstPendingClaim ? (
+              {onAddWallet && (
+                <button
+                  type="button"
+                  className="mine-link-btn"
+                  onClick={onAddWallet}
+                >
+                  + Add Wallet
+                </button>
+              )}
+            </div>
+          ) : !round ? (
+            <div className="mine-empty-row">
+              <span>Round telemetry unavailable.</span>
+              {onRefresh && (
+                <button
+                  type="button"
+                  className="mine-link-btn"
+                  disabled={busy}
+                  onClick={onRefresh}
+                >
+                  Load round
+                </button>
+              )}
+            </div>
+          ) : activeEntries.length === 0 && activeSessions.length === 0 ? (
+            <div className="mine-empty-row">
+              <span>
+                No entries in Round {viewedSlot > 0 ? viewedSlot : "—"} yet.
+              </span>
+              {pastRounds.length > 0 ? (
                 <button
                   type="button"
                   className="mine-link-btn"
                   onClick={() => {
-                    setFocusedSlot(firstPendingClaim.roundSlot);
-                    onTabChange("claims");
+                    setFocusedSlot(pastRounds[0].roundSlot);
+                    onTabChange(
+                      pastRounds[0].hasUnclaimed ? "claims" : "active",
+                    );
                   }}
                 >
-                  Claim #{firstPendingClaim.roundSlot} →
+                  {pastRounds[0].hasUnclaimed
+                    ? `Claim #${pastRounds[0].roundSlot} →`
+                    : `Last #${pastRounds[0].roundSlot} →`}
                 </button>
-              ) : pastRounds.length > 0 ? (
+              ) : (
                 <button
                   type="button"
                   className="mine-link-btn"
-                  onClick={() => onTabChange("rounds")}
+                  onClick={() =>
+                    onTabChange(history.length > 0 ? "activity" : "rounds")
+                  }
                 >
-                  Last #{pastRounds[0].roundSlot} →
+                  View history →
                 </button>
-              ) : null}
+              )}
             </div>
-          )}
+          ) : activeEntries.length > 0 ? (
+            <div className="wrx-user-actions">
+              {phase === "REVEAL" && !isPinnedRound && onRevealRound && (
+                <button
+                  type="button"
+                  className="wrx-primary"
+                  disabled={busy || !hasUnrevealedDirect}
+                  onClick={onRevealRound}
+                >
+                  Review reveal
+                </button>
+              )}
+              {phase === "COMMIT" && !isPinnedRound && (
+                <span>Entries committed</span>
+              )}
+              {viewedSettled && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busy || !canClaimViewedSol}
+                    onClick={() =>
+                      onClaimAsset(
+                        "sol",
+                        activeEntries.find(
+                          (e) =>
+                            e.claimItem && itemHasUnclaimedSol(e.claimItem),
+                        )?.claimItem,
+                      )
+                    }
+                  >
+                    Claim SOL
+                  </button>
+                  <button
+                    type="button"
+                    className="wrx-primary"
+                    disabled={busy || !canClaimViewedSat}
+                    onClick={() =>
+                      onClaimAsset(
+                        "sat",
+                        activeEntries.find(
+                          (e) =>
+                            e.claimItem && itemHasUnclaimedSat(e.claimItem),
+                        )?.claimItem,
+                      )
+                    }
+                  >
+                    Claim WENSAT
+                  </button>
+                  {canClaimViewedBtc && (
+                    <button
+                      type="button"
+                      className="wrx-primary"
+                      disabled={busy}
+                      onClick={() =>
+                        onClaimAsset(
+                          "btc",
+                          activeEntries.find(
+                            (e) =>
+                              e.claimItem && itemHasUnclaimedBtc(e.claimItem),
+                          )?.claimItem,
+                        )
+                      }
+                    >
+                      Claim BTC
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="mine-link-btn"
+                    onClick={() => onNavigateSub("portfolio")}
+                  >
+                    Portfolio
+                  </button>
+                </>
+              )}
+            </div>
+          ) : null}
         </div>
       )}
 
       {activeTab === "rounds" && (
-        <div className="mine-table-scroll">
-          <table className="mine-table" aria-label="Past rounds">
-            <thead>
-              <tr>
-                <th>Round</th>
-                <th>Committed</th>
-                <th>Net</th>
-                <th>Earned</th>
-                <th>Yield</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {pastRounds.length === 0 ? (
+        <div className="mine-table-scroll" aria-label="Past rounds">
+          {!selectedWalletId ? (
+            <p className="wrx-muted-line">
+              Select a wallet to view your settled rounds.
+            </p>
+          ) : pastRounds.length === 0 ? (
+            <p className="wrx-muted-line">
+              No settled rounds for this wallet yet.
+            </p>
+          ) : (
+            <table className="mine-table" aria-label="Past rounds">
+              <thead>
                 <tr>
-                  <td colSpan={6} className="mine-muted-note">
-                    No settled rounds for this wallet yet.
-                  </td>
+                  <th>Round</th>
+                  <th>Committed</th>
+                  <th>Net</th>
+                  <th>WENSAT</th>
+                  <th>BTC</th>
+                  <th>Action</th>
                 </tr>
-              ) : (
-                pastRounds.map((pr) => {
+              </thead>
+              <tbody>
+                {pastRounds.map((pr) => {
+                  const net = pr.solReturnLamports - pr.committedLamports;
+                  const netAbs = (net < 0n ? -net : net).toString();
                   const netCls =
-                    pr.netSol > 0.00001
+                    net > 0n
                       ? "mine-pnl-pos"
-                      : pr.netSol < -0.00001
+                      : net < 0n
                         ? "mine-pnl-neg"
                         : "mine-pnl-flat";
                   const netText =
-                    Math.abs(pr.netSol) < 0.00001
+                    net === 0n
                       ? "0"
-                      : `${pr.netSol > 0 ? "+" : "−"}${trimSol(Math.abs(pr.netSol))} SOL`;
+                      : `${net > 0n ? "+" : "−"}${formatSolHuman(netAbs)} SOL`;
+                  const isSelected = viewedSlot === pr.roundSlot;
                   return (
-                    <tr key={pr.roundSlot}>
-                      <td>
-                        #{pr.roundSlot}{" "}
-                        <strong
-                          style={{
-                            color:
-                              RANGE_TEXT[pr.selection] ?? "var(--wt-muted)",
-                          }}
-                        >
-                          {pr.selectionCode}
-                        </strong>
+                    <tr
+                      key={pr.roundSlot}
+                      className={isSelected ? "is-selected" : undefined}
+                    >
+                      <th scope="row">#{pr.roundSlot}</th>
+                      <td
+                        title={exactTip(
+                          pr.committedLamports.toString(),
+                          9,
+                          "SOL",
+                        )}
+                      >
+                        {formatSolHuman(pr.committedLamports.toString())} SOL
                       </td>
-                      <td>{trimSol(pr.committedSol)} SOL</td>
-                      <td className={netCls}>{netText}</td>
-                      <td>{formatCompactNum(pr.satVested, 1)} WENSAT</td>
-                      <td>
-                        {pr.btcReady > 0
-                          ? `${formatBtcCompact(pr.btcReady)} BTC`
+                      <td
+                        className={netCls}
+                        title={`Returned ${formatRetailAmount(pr.solReturnLamports.toString(), 9) ?? "0"} SOL`}
+                      >
+                        {netText}
+                      </td>
+                      <td
+                        title={exactTip(
+                          pr.satAwardedAtoms.toString(),
+                          9,
+                          "WENSAT",
+                        )}
+                      >
+                        {formatSatHuman(pr.satAwardedAtoms.toString())}
+                      </td>
+                      <td
+                        title={exactTip(
+                          pr.btcAcquiredAtoms.toString(),
+                          8,
+                          "BTC",
+                        )}
+                      >
+                        {pr.btcAcquiredAtoms > 0n
+                          ? formatBtcHuman(pr.btcAcquiredAtoms.toString())
                           : "—"}
                       </td>
-                      <td className="mine-row-actions">
-                        <button
-                          type="button"
-                          className="mine-link-btn"
-                          onClick={() => {
-                            setFocusedSlot(pr.roundSlot);
-                            onTabChange("claims");
-                          }}
-                        >
-                          {pr.hasUnclaimed ? "Claim" : "Open"}
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn"
-                          title={`Load #${pr.roundSlot} (${RANGE_NAMES[pr.selection] ?? "Center"}) into Mine`}
-                          aria-label={`Load curve from round ${pr.roundSlot}`}
-                          onClick={() => onLoadCurveFromSlot(pr.selection)}
-                        >
-                          <RotateCcw size={12} aria-hidden="true" />
-                        </button>
+                      <td>
+                        <div className="wrx-past-row-actions">
+                          <button
+                            type="button"
+                            className={`wrx-table-cta${pr.hasUnclaimed ? " is-claim" : ""}`}
+                            disabled={busy}
+                            onClick={() => {
+                              setFocusedSlot(pr.roundSlot);
+                              onTabChange(
+                                pr.hasUnclaimed ? "claims" : "active",
+                              );
+                            }}
+                          >
+                            {pr.hasUnclaimed ? "Claim" : "Open"}
+                          </button>
+                          <button
+                            type="button"
+                            className="wrx-icon-btn wrx-replay-btn"
+                            title={`Load #${pr.roundSlot} allocation into Mine`}
+                            aria-label={`Re-mine Round #${pr.roundSlot} curve`}
+                            onClick={() => {
+                              if (onLoadCurveWeights && pr.curveWeights) {
+                                onLoadCurveWeights(pr.curveWeights);
+                              } else {
+                                onLoadCurveFromSlot(pr.primarySelection);
+                              }
+                            }}
+                          >
+                            <ReplayIcon />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
-                })
-              )}
-            </tbody>
-          </table>
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 
       {activeTab === "claims" && (
-        <MineClaimsPanel
-          portfolio={portfolio}
-          staking={staking}
-          currentSlot={currentSlot}
-          focusedSlot={focusedSlot}
-          selectedWalletId={selectedWalletId}
-          busy={busy}
-          onClaimAsset={onClaimAsset}
-          onClaimAll={onClaimAll}
-          onClaimStakingBtc={onClaimStakingBtc}
-          onCloseNonce={onCloseNonce}
-          onSelectRound={setFocusedSlot}
-          onOpenLookup={() => {
-            setLookupInput(String(viewedSlot || currentSlot || ""));
-            setLookupOpen(true);
-          }}
-        />
+        <div className="wrx-round-claims-wrap">
+          <MineClaimsPanel
+            portfolio={portfolio}
+            staking={staking}
+            stats={stats}
+            round={round}
+            currentSlot={currentSlot}
+            focusedSlot={focusedSlot}
+            selectedWalletId={selectedWalletId}
+            busy={busy}
+            hideTitle={true}
+            claimProgress={claimProgress}
+            onClaimAsset={onClaimAsset}
+            onClaimAll={onClaimAll}
+            onClaimStakingBtc={onClaimStakingBtc}
+            onCloseNonce={onCloseNonce}
+            onSelectRound={setFocusedSlot}
+            onAddWallet={onAddWallet}
+          />
+        </div>
       )}
 
       {activeTab === "activity" && (
-        <div className="mine-table-scroll">
-          <table className="mine-table" aria-label="Mining activity log">
-            <thead>
-              <tr>
-                <th>Time</th>
-                <th>Action</th>
-                <th>Round</th>
-                <th>Amount</th>
-                <th>Status</th>
-                <th>Tx</th>
-              </tr>
-            </thead>
-            <tbody>
-              {history.length === 0 ? (
+        <div className="mine-table-scroll" aria-label="Activity">
+          <div className="wrx-activity-header">
+            <h3>On-chain activity</h3>
+            {portfolio?.walletPublicKey && (
+              <a
+                className="wrx-icon-btn"
+                href={`https://solscan.io/account/${encodeURIComponent(portfolio.walletPublicKey)}${solscanCluster}`}
+                target="_blank"
+                rel="noreferrer"
+                aria-label="Solscan"
+                title="Solscan"
+              >
+                <ExtLinkIcon />
+              </a>
+            )}
+          </div>
+          {!selectedWalletId ? (
+            <p className="wrx-muted-line">
+              Select a wallet to view mining transactions.
+            </p>
+          ) : history.length === 0 ? (
+            <p className="wrx-muted-line">
+              No mining transactions recorded yet.
+            </p>
+          ) : (
+            <table className="mine-table" aria-label="Mining activity log">
+              <thead>
                 <tr>
-                  <td colSpan={6} className="mine-muted-note">
-                    No mining transactions recorded yet.
-                  </td>
+                  <th>Time</th>
+                  <th>Action</th>
+                  <th>Round</th>
+                  <th>Status</th>
+                  <th>Transaction</th>
                 </tr>
-              ) : (
-                history.slice(0, 16).map((h) => (
-                  <tr key={h.id}>
-                    <td>{formatHmSec(h.createdAt)}</td>
-                    <td>{h.kind}</td>
-                    <td>{h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}</td>
-                    <td>
-                      {h.amountSol
-                        ? `${trimSol(h.amountSol)} SOL`
-                        : h.amountSat
-                          ? `${formatCompactNum(h.amountSat, 1)} WENSAT`
-                          : h.amountBtc
-                            ? `${formatBtcCompact(h.amountBtc)} BTC`
-                            : "—"}
-                    </td>
-                    <td>{h.status}</td>
-                    <td className="f-mono">
-                      {h.txSignature ? (
-                        <a
-                          href={`https://solscan.io/tx/${encodeURIComponent(h.txSignature)}${solscanCluster}`}
-                          target="_blank"
-                          rel="noreferrer"
+              </thead>
+              <tbody>
+                {history.slice(0, 16).map((h) => {
+                  const st = humanizeStatus(h.status);
+                  return (
+                    <tr key={h.id}>
+                      <th scope="row">{formatTxDateTime(h.createdAt)}</th>
+                      <td>
+                        {humanizeAction(h.kind)}
+                        {h.amountSol ? (
+                          <span className="mine-muted-note">
+                            {" "}
+                            · {formatSolFloat(h.amountSol)} SOL
+                          </span>
+                        ) : h.amountSat ? (
+                          <span className="mine-muted-note">
+                            {" "}
+                            · {formatSatFloat(h.amountSat)} WENSAT
+                          </span>
+                        ) : h.amountBtc ? (
+                          <span className="mine-muted-note">
+                            {" "}
+                            · {formatBtcFloat(h.amountBtc)} BTC
+                          </span>
+                        ) : null}
+                      </td>
+                      <td>{h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}</td>
+                      <td>
+                        <span
+                          className={`wrx-tx-status ${st.isFail ? "is-fail" : "is-ok"}`}
                         >
-                          {shortSig(h.txSignature)}{" "}
-                          <ExternalLink size={11} aria-hidden="true" />
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                  </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                          {st.label}
+                        </span>
+                      </td>
+                      <td className="f-mono">
+                        {h.txSignature ? (
+                          <a
+                            href={`https://solscan.io/tx/${encodeURIComponent(h.txSignature)}${solscanCluster}`}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {shortSig6(h.txSignature)} ↗
+                          </a>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
         </div>
       )}
 
       {activeTab === "market" && (
-        <div className="mine-proto-wrap">
-          <div className="mine-tape-head">
-            <div className="mine-tape-summary">
+        <div
+          className="mine-proto-wrap wrx-proto-panel is-compact-tape"
+          aria-label="Global settled rounds"
+        >
+          <div className="mine-tape-head wrx-tape-head">
+            <span className="mine-tape-summary wrx-tape-summary">
               <span>
-                24h <b>{formatCompactNum(tapeKpis.totalSol, 1)} SOL</b>
+                24h{" "}
+                <b>
+                  {formatSolFloat(tapeKpis.totalSol, { compact: true })} SOL
+                </b>
               </span>
-              <span>·</span>
+              <i aria-hidden="true">·</i>
               <span>
-                Win <b>{tapeKpis.avgCrowdWin.toFixed(0)}%</b>
+                Win <b>{tapeKpis.avgCrowdWin.toFixed(1)}%</b>
               </span>
-              <span>·</span>
+              <i aria-hidden="true">·</i>
               <span>
-                BTC <b>{formatBtcCompact(tapeKpis.paidBtc)}</b>
+                BTC <b>{formatBtcFloat(tapeKpis.minerBtc24h)}</b>
               </span>
-            </div>
+            </span>
             <button
               type="button"
-              className="mine-link-btn"
+              className="wrx-mini-link mine-link-btn"
               onClick={() => onNavigateSub("assets")}
             >
-              Full Assets →
+              Assets &amp; Leaderboard ↗
             </button>
           </div>
 
-          <div className="mine-table-scroll">
-            <table
-              className="mine-table"
-              aria-label="Market tape settled rounds"
-            >
-              <thead>
-                <tr>
-                  <th>Round</th>
-                  <th>Time</th>
-                  <th>Win</th>
-                  <th>Move</th>
-                  <th>Pool SOL</th>
-                  <th>Miners</th>
-                  <th>WENSAT</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleTapeRounds.length === 0 ? (
+          {visibleTapeRounds.length === 0 ? (
+            <p className="wrx-muted-line">No settled rounds indexed yet.</p>
+          ) : (
+            <div className="mine-table-scroll">
+              <table
+                className="mine-table wrx-tape-table"
+                aria-label="Market tape settled rounds"
+              >
+                <thead>
                   <tr>
-                    <td colSpan={7} className="mine-muted-note">
-                      No settled rounds indexed yet.
-                    </td>
+                    <th>Round</th>
+                    <th>Time</th>
+                    <th>Win</th>
+                    <th>Move</th>
+                    <th>Pool</th>
+                    <th>Miners</th>
+                    <th>WENSAT</th>
                   </tr>
-                ) : (
-                  visibleTapeRounds.map((r) => {
+                </thead>
+                <tbody>
+                  {visibleTapeRounds.map((r) => {
                     const isSelected = inspectedRoundSlot === r.roundSlot;
                     const streakMatch = streakBySlot.get(r.roundSlot);
                     const winIdx = r.winningRange ?? 2;
+                    const accent = RANGE_SPECTRUM_COLORS[winIdx] ?? "#6F7889";
+                    const textAccent =
+                      winIdx === 2 ? "var(--wt-text-2)" : accent;
+                    const startSec =
+                      r.settledAt > 600 ? r.settledAt - 600 : r.settledAt;
                     return (
                       <tr
                         key={r.roundSlot}
-                        className={`mine-tape-row${isSelected ? " is-selected" : ""}`}
-                        title="Click to inspect this round on the BTC chart"
+                        className={`mine-tape-row wrx-lb-round-row${isSelected ? " is-selected" : ""}`}
+                        title={`Inspect Round #${r.roundSlot} on chart`}
                         onClick={() => {
                           if (!onInspectMarketRound) return;
                           if (isSelected) {
@@ -1192,6 +2379,8 @@ export function MineRecordsPanel({
                           }
                           onInspectMarketRound({
                             roundSlot: r.roundSlot,
+                            startSec,
+                            endSec: r.settledAt || startSec + 600,
                             openPriceUsd: streakMatch?.openPriceUsd,
                             closePriceUsd: streakMatch?.closePriceUsd,
                             moveBps: r.moveBps,
@@ -1201,58 +2390,102 @@ export function MineRecordsPanel({
                           });
                         }}
                       >
-                        <td>#{r.roundSlot}</td>
-                        <td>{formatHmSec(r.settledAt)}</td>
+                        <th scope="row">#{r.roundSlot}</th>
+                        <td>{formatHmSec(startSec)}</td>
                         <td>
-                          <strong
+                          <span
+                            className="wrx-proto-win-badge"
                             style={{
-                              color: RANGE_TEXT[winIdx] ?? "var(--wt-muted)",
+                              color: textAccent,
+                              borderColor: `${accent}55`,
+                              background: `${accent}18`,
                             }}
                           >
                             {r.code || RANGE_LABELS[winIdx]}
-                          </strong>
+                          </span>
                         </td>
-                        <td>
+                        <td style={{ color: textAccent }}>
                           {r.moveBps >= 0 ? "+" : ""}
                           {(r.moveBps / 100).toFixed(2)}%
                         </td>
-                        <td>{trimSol(r.poolSol)}</td>
+                        <td>
+                          {formatSolFloat(r.poolSol, { compact: true })} SOL
+                        </td>
                         <td>{r.minerCount}</td>
-                        <td>{formatCompactNum(r.minerSat, 1)}</td>
+                        <td>{formatSatFloat(r.minerSat, { compact: true })}</td>
                       </tr>
                     );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
+      {busy && (
+        <p role="status" className="wrx-muted-line">
+          Confirming…
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="wrx-error">
+          {error}
+        </p>
+      )}
+
       {lookupOpen && (
-        <Dialog title="Round Lookup" onClose={() => setLookupOpen(false)}>
-          <div className="mine-modal-form">
-            <div className="mine-field">
-              <label htmlFor="mine-lookup-slot">Round Number</label>
-              <input
-                id="mine-lookup-slot"
-                className="mine-modal-input"
-                inputMode="numeric"
-                placeholder="e.g. 145"
-                value={lookupInput}
-                onChange={(e) => setLookupInput(e.target.value)}
-              />
+        <Dialog
+          title="Look up a round"
+          className="mine-dialog"
+          onClose={() => setLookupOpen(false)}
+        >
+          <div className="wrx-lookup-modal">
+            <div className="wrx-round-stepper">
+              <button
+                type="button"
+                disabled={busy || viewedSlot <= 0}
+                onClick={() => {
+                  if (viewedSlot > 0) applyLookupSlot(viewedSlot - 1);
+                }}
+              >
+                ← Prev
+              </button>
+              <span className="wrx-stepper-label">
+                {viewedSlot > 0 ? `Round #${viewedSlot}` : "Live round"}
+              </span>
+              <button
+                type="button"
+                disabled={busy || viewedSlot <= 0}
+                onClick={() => {
+                  if (viewedSlot > 0) applyLookupSlot(viewedSlot + 1);
+                }}
+              >
+                Next →
+              </button>
+              <button
+                type="button"
+                className="wrx-stepper-live"
+                disabled={busy || !isPinnedRound}
+                onClick={() => {
+                  setFocusedSlot(null);
+                  setLookupOpen(false);
+                }}
+              >
+                Live round
+              </button>
             </div>
 
             {pastRounds.length > 0 && (
-              <div className="mine-field">
-                <label>Recent Rounds</label>
-                <div className="mine-quick-chips">
-                  {pastRounds.slice(0, 10).map((pr) => (
+              <div className="wrx-lookup-recent">
+                <span className="wrx-lookup-label">Recent rounds</span>
+                <div className="wrx-lookup-chips">
+                  {pastRounds.slice(0, 12).map((pr) => (
                     <button
                       key={pr.roundSlot}
                       type="button"
-                      className="mine-chip"
+                      className={`wrx-lookup-chip${viewedSlot === pr.roundSlot ? " is-active" : ""}${pr.hasUnclaimed ? " is-unclaimed" : ""}`}
+                      disabled={busy}
                       onClick={() => applyLookupSlot(pr.roundSlot)}
                     >
                       #{pr.roundSlot}
@@ -1263,25 +2496,55 @@ export function MineRecordsPanel({
               </div>
             )}
 
-            <div className="mine-modal-actions">
-              <button
-                type="button"
-                className="wt-btn-soft"
-                onClick={() => {
-                  setFocusedSlot(null);
-                  setLookupOpen(false);
-                }}
-              >
-                Live Round
+            <form
+              className="wrx-inline-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!lookupValid) return;
+                applyLookupSlot(Number(trimmedLookup));
+              }}
+            >
+              <label htmlFor="mine-lookup-slot">
+                Round{" "}
+                <input
+                  id="mine-lookup-slot"
+                  name="roundSlot"
+                  inputMode="numeric"
+                  placeholder={String(viewedSlot || currentSlot || 0)}
+                  value={lookupInput}
+                  onChange={(e) => setLookupInput(e.target.value)}
+                />
+              </label>
+              <button type="submit" disabled={!lookupValid || busy}>
+                Open
               </button>
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                onClick={() => applyLookupSlot(Number(lookupInput))}
-              >
-                Inspect Round
-              </button>
-            </div>
+            </form>
+
+            {activeSessions.length > 0 && (
+              <div className="wrx-lookup-recent">
+                <span className="wrx-lookup-label">Active sessions</span>
+                <div className="wrx-lookup-chips">
+                  {activeSessions.map((sess) => (
+                    <button
+                      key={sess.id}
+                      type="button"
+                      className="wrx-lookup-chip"
+                      onClick={() => {
+                        setLookupOpen(false);
+                        onTabChange("active");
+                      }}
+                    >
+                      {sess.strategyId || "Session"} #
+                      {shortSessionRef(sess.id, sess.sessionRef)} (
+                      {RANGE_NAMES[
+                        sess.curve.indexOf(Math.max(...sess.curve))
+                      ] ?? "Custom"}
+                      )
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </Dialog>
       )}

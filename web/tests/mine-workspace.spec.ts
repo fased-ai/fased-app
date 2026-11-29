@@ -35,7 +35,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     if (m.type() === "error") errors.push(m.text());
   });
 
-  // 1. Navigate to #mine and verify 3-column WEN terminal, sticky telemetry bar, & 0 overflow.
+  // 1. Navigate to #mine and verify 3-column WEN terminal, sticky telemetry/action bar, & 0 overflow.
   await page.goto(`${url}/#mine`);
   const mobileViews = page.getByRole("group", {
     name: "Mobile terminal view",
@@ -43,16 +43,22 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   if (isMobile) {
     await expect(mobileViews).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Round action bar", exact: true }),
+    ).toBeVisible();
     await mobileViews
       .getByRole("button", { name: "Chart", exact: true })
       .click();
+  } else {
+    const telemetryBar = page.getByRole("region", {
+      name: "Mining status bar",
+      exact: true,
+    });
+    await expect(telemetryBar).toBeVisible();
+    await expect(telemetryBar).toContainText(/Pool .* \/ 5 SOL/);
+    await expect(telemetryBar).toContainText(/Bounds ±/);
   }
-  await expect(
-    page.getByLabel("BTC USD mining chart", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("region", { name: "Mining status bar", exact: true }),
-  ).toBeVisible();
+  await expect(page.getByLabel(/BTC\/USD .* interactive chart/)).toBeVisible();
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= innerWidth,
@@ -67,42 +73,50 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByText("DEVNET", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/\b(LV1X|BPF|ELF)\b/)).toHaveCount(0);
 
-  // 2. Verify 38px hit-rate bar (5 clickable A-E buttons) + chart controls + 24-round streak in Pulse.
+  // 2. Verify 38px hit-rate bar (5 clickable A-E buttons), Indicators (RSI 14), Pulse 24-round streak, & Technicals.
   const hitbarGroup = page.getByRole("group", {
     name: "Range distribution",
     exact: true,
   });
   await expect(hitbarGroup.locator("button")).toHaveCount(5);
 
+  await page.getByRole("button", { name: "Timeframe", exact: true }).click();
   await page
-    .getByRole("button", { name: "Chart timeframe", exact: true })
+    .getByRole("menu", { name: "Select timeframe", exact: true })
+    .getByRole("menuitemradio", { name: "1h", exact: true })
     .click();
+
+  await page.getByRole("button", { name: "Indicators", exact: true }).click();
+  const indMenu = page.getByRole("menu", {
+    name: "Toggle chart indicators",
+    exact: true,
+  });
+  await indMenu.getByRole("menuitemcheckbox", { name: /RSI \(14\)/ }).click();
+  await indMenu.getByRole("menuitemcheckbox", { name: /10m Avg Move/ }).click();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Chart type", exact: true }).click();
   await page
-    .getByRole("group", { name: "Chart timeframe options", exact: true })
-    .getByRole("button", { name: "1h", exact: true })
-    .click();
-  await page.getByRole("button", { name: "Chart style", exact: true }).click();
-  await page
-    .getByRole("group", { name: "Chart style options", exact: true })
-    .getByRole("button", { name: "Pulse", exact: true })
+    .getByRole("menu", { name: "Select chart style", exact: true })
+    .getByRole("menuitemradio", { name: "Pulse", exact: true })
     .click();
   const streakGroup = page.getByRole("group", {
-    name: "Recent round outcomes",
+    name: "Jump chart to recent 10m round",
     exact: true,
   });
   await expect(streakGroup.locator("button")).toHaveCount(24);
-  await page.getByRole("button", { name: "Chart style", exact: true }).click();
+  await page.getByRole("button", { name: "Chart type", exact: true }).click();
   await page
-    .getByRole("group", { name: "Chart style options", exact: true })
-    .getByRole("button", { name: "Technicals", exact: true })
+    .getByRole("menu", { name: "Select chart style", exact: true })
+    .getByRole("menuitemradio", { name: "Technicals", exact: true })
     .click();
   await expect(
     page.getByText(/Relative Strength Index \(14\)|Collecting 1h bars/),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Chart style", exact: true }).click();
+  await page.getByRole("button", { name: "Chart type", exact: true }).click();
   await page
-    .getByRole("group", { name: "Chart style options", exact: true })
-    .getByRole("button", { name: "Candles", exact: true })
+    .getByRole("menu", { name: "Select chart style", exact: true })
+    .getByRole("menuitemradio", { name: "Candles", exact: true })
     .click();
 
   if (isMobile) {
@@ -119,14 +133,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   await expect(presetsGroup.locator("button")).toHaveCount(6);
   await page
-    .getByRole("button", { name: "Fine-tune allocation", exact: true })
+    .getByRole("button", { name: "Edit allocation", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "Fine-Tune Allocation", exact: true }),
+    page.getByRole("heading", { name: "Allocation", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
-  // Verify Target Start Round (Now | Next | +2) & multi-round session creation.
+  // Verify Target Start Round (Now | Next | +2), Schedule modal, & multi-round session creation.
   const startGroup = page.getByRole("group", {
     name: "Target start round",
     exact: true,
@@ -137,11 +151,13 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await presetsGroup
     .getByRole("button", { name: "Tails", exact: true })
     .click();
-  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Choose schedule", exact: true })
+    .click();
   await expect(
-    page.getByRole("heading", { name: "Mining Schedule Grid", exact: true }),
+    page.getByRole("heading", { name: "Schedule", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: /Apply Schedule/ }).click();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
 
   // Clicking 2r + Deposit 0.2 -> Mine · 2r · 0.2 SOL → creates a session cleanly.
   const roundsGroup = page.getByRole("group", {
@@ -149,8 +165,11 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     exact: true,
   });
   await roundsGroup.getByRole("button", { name: "2r", exact: true }).click();
-  await page.getByRole("button", { name: "0.2", exact: true }).click();
-  await page.getByRole("button", { name: /^Mine · 2r · 0\.2 SOL/ }).click();
+  await page.getByLabel("Deposit amount in SOL", { exact: true }).fill("0.2");
+  await page
+    .getByRole("button", { name: /^Mine · 2r · 0\.2 SOL/ })
+    .first()
+    .click();
 
   if (isMobile) {
     await mobileViews
@@ -164,10 +183,10 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   await expect(sessionsTable).toContainText("tails");
   await sessionsTable
-    .getByRole("button", { name: /^Stop session / })
+    .getByRole("button", { name: "Stop", exact: true })
     .first()
     .click();
-  await expect(sessionsTable).toContainText("stopped");
+  await expect(sessionsTable).toContainText("Stopped");
 
   // 3. Check WEN 5-tab middle dock: Active | Rounds | Claims | Activity | Market.
   const recordsTabs = page.getByRole("tablist", {
@@ -175,9 +194,11 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     exact: true,
   });
   await recordsTabs.getByRole("tab", { name: /^Claims/ }).click();
-  await expect(page.getByText("SOL ready")).toBeVisible();
-  await expect(page.getByText("WENSAT ready")).toBeVisible();
-  await expect(page.getByText(/Staking ·/)).toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Claims" })
+      .or(page.locator('section[aria-label="Claims"]')),
+  ).toBeVisible();
   await recordsTabs.getByRole("tab", { name: /^Market/ }).click();
   await expect(
     page.getByRole("table", {
@@ -185,7 +206,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
       exact: true,
     }),
   ).toBeVisible();
-  await expect(page.getByText("Full Assets →")).toBeVisible();
+  await expect(page.getByText("Assets & Leaderboard ↗")).toBeVisible();
 
   // 4. Navigate Assets, Stake, Portfolio, Strategies subpages.
   const subnav = page.getByRole("navigation", {

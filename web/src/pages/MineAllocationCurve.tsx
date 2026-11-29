@@ -158,15 +158,17 @@ export function weightsBpsToCurve80(weightsBps: readonly number[]): number[] {
   return raw.map((v) => v / sum);
 }
 
-/** Rebalances a single bucket in 200-bps steps while keeping total = 10000 bps. */
+/** Rebalances a single bucket while strictly preserving total === 10000 bps. */
 export function rebalanceBucketsBps(
   current: readonly number[],
   targetIndex: number,
   nextWeight: number,
+  step = 1,
 ): number[] {
+  const safeStep = Math.max(1, Math.round(step));
   const clamped = Math.max(
     0,
-    Math.min(10000, Math.round(nextWeight / 200) * 200),
+    Math.min(10000, Math.round(nextWeight / safeStep) * safeStep),
   );
   const next = RANGE_LABELS.map((_, i) =>
     Math.max(0, Math.round(Number(current[i] ?? 0))),
@@ -184,16 +186,23 @@ export function rebalanceBucketsBps(
     }
     return next;
   }
+  const scaled = othersIdx.map((idx) => ({
+    idx,
+    exact: (next[idx] / othersSum) * remainingTarget,
+  }));
   let assigned = 0;
-  for (let k = 0; k < othersIdx.length; k++) {
-    const idx = othersIdx[k];
-    if (k === othersIdx.length - 1) {
-      next[idx] = Math.max(0, remainingTarget - assigned);
-    } else {
-      const share = Math.round((next[idx] / othersSum) * remainingTarget);
-      next[idx] = Math.max(0, share);
-      assigned += next[idx];
-    }
+  for (const s of scaled) {
+    const flo = Math.floor(s.exact);
+    next[s.idx] = flo;
+    assigned += flo;
+  }
+  let rem = remainingTarget - assigned;
+  scaled.sort(
+    (a, b) => b.exact - Math.floor(b.exact) - (a.exact - Math.floor(a.exact)),
+  );
+  for (let k = 0; k < scaled.length && rem > 0; k++) {
+    next[scaled[k].idx] += 1;
+    rem--;
   }
   return next;
 }
@@ -216,17 +225,20 @@ export function MinePresetIcon({ weights }: { weights: readonly number[] }) {
   const maximum = Math.max(...weights, 1);
   return (
     <svg viewBox="0 0 24 16" aria-hidden="true" focusable="false">
-      {weights.slice(0, 5).map((w, i) => (
-        <rect
-          key={i}
-          x={i * 5}
-          y={16 - (w / maximum) * 14}
-          width="3"
-          height={Math.max(1, (w / maximum) * 14)}
-          rx=".6"
-          fill="currentColor"
-        />
-      ))}
+      {weights.slice(0, 5).map((w, i) => {
+        const h = w > 0 ? Math.max(1.2, (w / maximum) * 14) : 0;
+        return (
+          <rect
+            key={i}
+            x={i * 5}
+            y={16 - h}
+            width="3"
+            height={h}
+            rx=".6"
+            fill="currentColor"
+          />
+        );
+      })}
     </svg>
   );
 }
@@ -283,6 +295,11 @@ export function MineAllocationCurve({
       ref={hostRef}
       className={`mine-allocation-chart${onRebalance ? " is-interactive" : ""}${typeof focusedRange === "number" ? " has-focus" : ""}`}
       role={onRebalance ? "group" : "img"}
+      title={
+        onRebalance
+          ? "Click or drag any range bar to adjust allocation"
+          : undefined
+      }
       aria-label={`Allocation curve: ${values.map((w, i) => `${RANGE_LABELS[i]} ${(w / 100).toFixed(0)}%`).join(", ")}`}
       onPointerDown={
         onRebalance
