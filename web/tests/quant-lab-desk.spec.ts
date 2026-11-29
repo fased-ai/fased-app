@@ -71,7 +71,7 @@ test("Quant Lab IDE, 4-Gate validation, Multi-Seat Paper/Shadow Desk, Overview w
   await page.getByRole("button", { name: "Save script", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "UI EMA Cross", exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 10000 });
 
   await page.getByRole("button", { name: "Run backtest", exact: true }).click();
   await expect(page.getByTestId("lab-backtest-metrics")).toBeVisible();

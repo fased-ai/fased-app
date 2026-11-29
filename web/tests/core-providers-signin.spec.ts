@@ -934,11 +934,7 @@ test("provider editor follows core credential admission without enabling live ca
       },
     });
   });
-  await page.getByRole("button", { name: "Setup", exact: true }).click();
-  await page
-    .getByRole("dialog", { name: "Instance", exact: true })
-    .getByRole("button", { name: "Providers", exact: true })
-    .click();
+  await openProviders(page);
   const editor = page.getByRole("region", { name: "Providers", exact: true });
   await editor.getByRole("button", { name: "API key", exact: true }).click();
   await revealControl(
