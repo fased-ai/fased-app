@@ -331,3 +331,29 @@ func TestPortfolioSettledAndClaimableHistory(t *testing.T) {
 		t.Fatalf("expected round #102 selection=2 (102%%5==2) to be Exact=true")
 	}
 }
+
+func TestConvertIndexerRoundStakingInflows(t *testing.T) {
+	t.Parallel()
+	w := uint8(2)
+	converted := convertIndexerRound(wenProtocolRound{
+		RoundSlot:           flexUint64(56),
+		Start:               1700000000,
+		Phase:               "normal",
+		WinningRange:        &w,
+		WinningLetter:       "C",
+		TotalStakeLamports:  "1500000000",
+		MinerSatAtoms:       "28500000000",
+		MinerBtcTotalAtoms:  "4500",
+		MinerBtcSolLamports: "55000000",
+		StakingSolLamports:  "10000000",
+	})
+	if converted.RoundSlot != 56 {
+		t.Fatalf("slot=%d want 56", converted.RoundSlot)
+	}
+	if converted.StakingSolSOL != 0.01 {
+		t.Fatalf("stakingSolSol=%v want 0.01", converted.StakingSolSOL)
+	}
+	if converted.MinerBtcSolSOL != 0.055 {
+		t.Fatalf("minerBtcSolSol=%v want 0.055", converted.MinerBtcSolSOL)
+	}
+}

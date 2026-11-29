@@ -293,6 +293,8 @@ type LeaderboardRound struct {
 	MinerCount       uint32            `json:"minerCount"`
 	MinerSat         float64           `json:"minerSat"`
 	MinerBtcTotal    float64           `json:"minerBtcTotal"`
+	MinerBtcSolSOL   float64           `json:"minerBtcSolSol,omitempty"`
+	StakingSolSOL    float64           `json:"stakingSolSol,omitempty"`
 	RangeStakeSOL    [5]float64        `json:"rangeStakeSol"`
 	CrowdShares      [5]float64        `json:"crowdShares"`
 	Miners           []RoundMinerEntry `json:"miners,omitempty"`

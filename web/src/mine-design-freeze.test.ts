@@ -34,6 +34,13 @@ import {
   computeLiveBtcApyPct,
   formatApyPct,
 } from "./pages/mine/MineShareCardModal";
+import {
+  applyStakePercent,
+  computeStakeProjection,
+  computeStakingYieldSummary,
+  formatExactSatAtoms,
+  parseSatAtoms,
+} from "./pages/mine/MineStakePage";
 
 const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
@@ -552,5 +559,108 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(lines[2]).toContain(
       "Satcoin,215,2023-11-14T22:13:20.000Z,1,0.100000,0.099500,-0.000500,5.000000,0.00001500,no",
     );
+  });
+
+  it("enforces 1:1 WEN Stake math, dust-protected unstake, real inflows filtering, and zero fabricated APY hacks", () => {
+    const stakeSrc = readFileSync(
+      new URL("./pages/mine/MineStakePage.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(stakeSrc).not.toContain("94250");
+    expect(stakeSrc).not.toContain("* 0.013");
+    expect(stakeSrc).toContain("Staking status bar");
+    expect(stakeSrc).toContain("BTC Rewards");
+    expect(stakeSrc).toContain('className="mine-dialog"');
+
+    // Exact BigInt WENSAT parser / formatter
+    expect(parseSatAtoms("12.5")).toBe(12_500_000_000n);
+    expect(parseSatAtoms("0.000000001")).toBe(1n);
+    expect(parseSatAtoms("-5")).toBeNull();
+    expect(formatExactSatAtoms(12_500_000_000n)).toBe("12.5");
+    expect(formatExactSatAtoms(100_000_000_000n)).toBe("100");
+
+    // Percentage chips enforce min 1 WENSAT on stake & dust protection on unstake
+    expect(applyStakePercent(2_000_000_000n, 25, "stake")).toBe(1_000_000_000n);
+    expect(applyStakePercent(1_500_000_000n, 50, "unstake")).toBe(500_000_000n);
+    expect(applyStakePercent(1_000_000_000n, 50, "unstake")).toBe(
+      1_000_000_000n,
+    );
+
+    // Unstake deducts pending_stake before active_stake and rejects dust remainder
+    const dustProj = computeStakeProjection({
+      mode: "unstake",
+      parsedAtoms: 9_500_000_000n,
+      activeBig: 8_000_000_000n,
+      pendingBig: 2_000_000_000n,
+      poolActiveBig: 100_000_000_000n,
+      canActivate: false,
+      walletSatBig: 50_000_000_000n,
+      hasStakingState: true,
+      paused: false,
+      phase: 1,
+    });
+    expect(dustProj.validUnstakeAmount).toBe(false);
+
+    const pendingFirstProj = computeStakeProjection({
+      mode: "unstake",
+      parsedAtoms: 2_000_000_000n,
+      activeBig: 8_000_000_000n,
+      pendingBig: 2_000_000_000n,
+      poolActiveBig: 100_000_000_000n,
+      canActivate: false,
+      walletSatBig: 50_000_000_000n,
+      hasStakingState: true,
+      paused: false,
+      phase: 1,
+    });
+    expect(pendingFirstProj.validUnstakeAmount).toBe(true);
+    // Deducting 2 from pending leaves active=8 unchanged -> 8.00% share
+    expect(pendingFirstProj.projectedSharePct).toBe("8.00");
+
+    // Staking inflows filter strictly on real stakingSolSol > 0 and return null APY when wensatUsd missing
+    const yieldRes = computeStakingYieldSummary({
+      rounds: [
+        {
+          roundSlot: 57,
+          start: 1700000000,
+          settledAt: 1700000600,
+          phase: "bootstrap",
+          code: "C",
+          moveBps: 2,
+          poolSol: 5,
+          minerCount: 3,
+          minerSat: 28.5,
+          stakingSolSol: 0,
+          crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+        },
+        {
+          roundSlot: 56,
+          start: 1699999400,
+          settledAt: 1700000000,
+          phase: "normal",
+          code: "D",
+          moveBps: 8,
+          poolSol: 1.5,
+          minerCount: 2,
+          minerSat: 28.5,
+          minerBtcTotal: 0.0001,
+          minerBtcSolSol: 0.05,
+          stakingSolSol: 0.01,
+          crowdShares: [0.1, 0.2, 0.3, 0.3, 0.1],
+        },
+      ],
+      streamRemainingBtcAtoms: 0n,
+      streamEndTs: 0,
+      nowSec: 1700001000,
+      poolActiveBig: 100_000_000_000n,
+      activeBig: 100_000_000_000n,
+      addedActiveBig: 0n,
+      btcUsd: 90000,
+      wensatUsd: null,
+    });
+    expect(yieldRes.recentStakerRounds).toHaveLength(1);
+    expect(yieldRes.recentStakerRounds[0].roundSlot).toBe(56);
+    expect(yieldRes.trailing24hStakingBtc).toBeCloseTo(0.00002, 7);
+    expect(yieldRes.liveBtcApyPct).toBeNull();
   });
 });
