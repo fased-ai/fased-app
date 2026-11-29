@@ -32,7 +32,7 @@ describe("market-data workspace config and helpers", () => {
 
   it("parses malformed workspace JSON safely and migrates legacy per-tile overlays into symbol-scoped storage", () => {
     const bad = parseTradeWorkspaceConfig("{not json");
-    expect(bad.layout).toBe("2x2");
+    expect(bad.layout).toBe("1x1");
     expect(bad.tiles.length).toBeGreaterThanOrEqual(4);
 
     const weird = parseTradeWorkspaceConfig(
@@ -43,7 +43,7 @@ describe("market-data workspace config and helpers", () => {
         tiles: [],
       }),
     );
-    expect(weird.layout).toBe("2x2");
+    expect(weird.layout).toBe("1x1");
     expect(weird.orderflowTab).toBe("footprint");
 
     const migrated = parseTradeWorkspaceConfig(

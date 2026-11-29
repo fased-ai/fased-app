@@ -43,24 +43,26 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(page.getByText("Paper", { exact: true }).first()).toBeVisible();
 
   const grid = page.getByTestId("trade-chart-grid");
-  await expect(grid.locator("article.trade-tile")).toHaveCount(4);
+  await expect(grid.locator("article.trade-tile")).toHaveCount(1);
 
   // Verify Lightweight Charts v5 canvas mounted inside tile-1.
   await expect(
     page.getByTestId("chart-tile-tile-1").locator("canvas").first(),
   ).toBeVisible();
 
-  // Switch grid 2x2 -> 1x2 (2 tiles) -> 1x1 (1 tile).
+  // Switch grid 1x1 -> 1x2 (2 tiles) -> 2x2 (4 tiles) -> 1x1 (1 tile).
   await page.getByRole("button", { name: "1×2", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(2);
+  await page.getByRole("button", { name: "2×2", exact: true }).click();
+  await expect(grid.locator("article.trade-tile")).toHaveCount(4);
   await page.getByRole("button", { name: "1×1", exact: true }).click();
   await expect(grid.locator("article.trade-tile")).toHaveCount(1);
 
-  // Switch chart style to Renko on tile-1 via Style popover.
+  // Switch chart style to Renko on tile-1 via Style popover (never shows raw "fixture" badge).
   const tile1 = page.getByTestId("chart-tile-tile-1");
   await tile1.getByRole("button", { name: "Style", exact: true }).click();
   await tile1.getByRole("button", { name: "Renko", exact: true }).click();
-  await expect(tile1.locator(".trade-ohlc-strip")).toContainText("fixture");
+  await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("fixture");
 
   // Place a horizontal line & clear drawings via Drawing tool popover.
   await tile1
@@ -70,13 +72,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   const chartHost = tile1.locator(".trade-chart-host");
   await chartHost.scrollIntoViewIfNeeded();
   await chartHost.click({ position: { x: 90, y: 70 } });
-  await expect(tile1.locator(".trade-ohlc-strip")).toContainText("1 overlays");
+  await expect(tile1.locator(".trade-ohlc-strip")).toContainText("1 overlay");
   await tile1
     .getByRole("button", { name: "Clear drawings", exact: true })
     .click();
-  await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText(
-    "overlays",
-  );
+  await expect(tile1.locator(".trade-ohlc-strip")).not.toContainText("overlay");
 
   // Select FasedScript overlay on tile-1 via Indicator script popover.
   await tile1
@@ -91,9 +91,9 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
     tile1.getByRole("button", { name: "Indicator script", exact: true }),
   ).toHaveAttribute("data-script-id", "ema-rsi-trend");
 
-  // Bottom dock tabs: DOM & Tape (Footprint -> DOM -> Tape -> Intel).
+  // Bottom dock tabs: Book & Tape (DOM -> Tape -> Macro).
   const bottomDock = page.getByTestId("trade-bottom-dock");
-  await bottomDock.getByRole("tab", { name: "DOM & Tape" }).click();
+  await bottomDock.getByRole("tab", { name: "Book & Tape" }).click();
   const orderflow = bottomDock.getByRole("complementary", {
     name: "Orderflow",
     exact: true,
@@ -103,8 +103,11 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await expect(orderflow).toContainText("Spread:");
   await orderflow.getByRole("tab", { name: "Tape", exact: true }).click();
   await expect(orderflow.locator(".trade-tape-row").first()).toBeVisible();
+  await expect(
+    orderflow.getByRole("tab", { name: "Macro", exact: true }),
+  ).toBeVisible();
 
-  // Unified Execution Ticket (right panel): submit paper Bracket order and verify Open Orders.
+  // Unified Execution Ticket (right panel): submit paper Bracket order and verify Orders tab.
   const ticketPane = page.getByTestId("trade-ticket-pane");
   await expect(ticketPane).toBeVisible();
   await ticketPane.getByRole("button", { name: "Bracket" }).click();
@@ -113,30 +116,39 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await ticketPane.getByLabel("Target price", { exact: true }).fill("115");
   await ticketPane.locator('button[type="submit"]').click();
 
-  await bottomDock.getByRole("tab", { name: /Open Orders/ }).click();
-  await expect(bottomDock).toContainText("BRACKET");
+  await bottomDock.getByRole("tab", { name: /Orders/ }).click();
+  await expect(bottomDock).toContainText("Bracket");
 
-  // Exercise Kill switch from toolbar.
-  await page.getByRole("button", { name: "Kill switch", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Clear kill switch", exact: true }),
-  ).toBeVisible();
+  // Exercise Emergency stop from toolbar.
   await page
-    .getByRole("button", { name: "Clear kill switch", exact: true })
+    .getByRole("button", { name: "Emergency stop", exact: true })
     .click();
   await expect(
-    page.getByRole("button", { name: "Kill switch", exact: true }),
+    page.getByRole("button", { name: "Resume trading", exact: true }).first(),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Resume trading", exact: true })
+    .first()
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Emergency stop", exact: true }),
   ).toBeVisible();
 
-  // Persistent Watchlist add -> reload -> click picks symbol into active tile.
+  // Persistent Watchlist modal add -> reload -> click picks symbol into active tile.
   const watchlist = page.getByRole("complementary", {
     name: "Watchlist",
     exact: true,
   });
-  await watchlist.getByLabel("Add ticker", { exact: true }).fill("DOGE");
   await watchlist
     .getByRole("button", { name: "Add to watchlist", exact: true })
     .click();
+  const addDialog = page.getByRole("dialog", {
+    name: "Add to watchlist",
+    exact: true,
+  });
+  await addDialog.getByLabel("Add ticker", { exact: true }).fill("DOGE");
+  await addDialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(addDialog).toHaveCount(0);
   await expect(watchlist).toContainText("DOGE");
 
   await page.reload();

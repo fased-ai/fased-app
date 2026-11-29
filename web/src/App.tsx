@@ -26,11 +26,6 @@ const NewsWorkspace = lazy(() =>
     default: m.NewsWorkspace,
   })),
 );
-const QuantLabWorkspace = lazy(() =>
-  import("./pages/QuantLabWorkspace").then((m) => ({
-    default: m.QuantLabWorkspace,
-  })),
-);
 const TasksWorkspace = lazy(() =>
   import("./pages/TasksWorkspace").then((m) => ({
     default: m.TasksWorkspace,
@@ -69,7 +64,6 @@ function WorkspaceShell() {
       trade: t("Trade"),
       tasks: t("Tasks"),
       news: t("News"),
-      lab: t("Quant Lab"),
       agents: t("Chat"),
       wallets: t("Wallets"),
       terminals: t("Terminals"),
@@ -133,10 +127,6 @@ function WorkspaceShell() {
             ) : section === "news" ? (
               <Suspense fallback={<p role="status">{t("Loading")}</p>}>
                 <NewsWorkspace />
-              </Suspense>
-            ) : section === "lab" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
-                <QuantLabWorkspace />
               </Suspense>
             ) : section === "wallets" ? (
               <Wallets />

@@ -348,10 +348,35 @@ export function ensureTilesForLayout(
   return next;
 }
 
+export function venueDisplayName(venue: string): string {
+  switch (venue.trim().toLowerCase()) {
+    case "hyperliquid":
+      return "Hyperliquid";
+    case "binance":
+      return "Binance";
+    case "coinbase":
+      return "Coinbase";
+    case "kraken":
+      return "Kraken";
+    case "bybit":
+      return "Bybit";
+    case "okx":
+      return "OKX";
+    case "solana":
+      return "Solana";
+    case "equities":
+      return "Stocks";
+    case "custom":
+      return "Custom";
+    default:
+      return venue ? venue.charAt(0).toUpperCase() + venue.slice(1) : "Market";
+  }
+}
+
 export function defaultTradeWorkspaceConfig(): TradeWorkspaceConfig {
   return {
     version: 1,
-    layout: "2x2",
+    layout: "1x1",
     syncCrosshair: true,
     activeTileId: "tile-1",
     showWatchlist: true,

@@ -24,6 +24,7 @@ import {
   fetchFootprint,
   formatCompactVolume,
   formatMarketPrice,
+  venueDisplayName,
   type Candle,
   type CandleStyle,
   type ChartDrawing,
@@ -156,7 +157,7 @@ export function ChartTile({
         .then((res) => {
           if (!mounted) return;
           setFootprint(res);
-          setSourceLabel(res.fixture ? res.source : tile.venue);
+          setSourceLabel(res.fixture ? "" : venueDisplayName(tile.venue));
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
@@ -177,7 +178,7 @@ export function ChartTile({
         .then((res) => {
           if (!mounted) return;
           setCandles(res.candles);
-          setSourceLabel(res.fixture ? `${res.source}` : `${tile.venue}`);
+          setSourceLabel(res.fixture ? "" : venueDisplayName(tile.venue));
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
@@ -336,7 +337,7 @@ export function ChartTile({
             }
           >
             <strong>{tile.symbol}</strong>
-            <span>{tile.venue}</span>
+            <span>{venueDisplayName(tile.venue)}</span>
             <ChevronDown size={12} aria-hidden="true" />
           </button>
           {openMenu === "symbol" && (
@@ -353,7 +354,7 @@ export function ChartTile({
                     className={`trade-mini-btn ${venueDraft === v ? "is-selected" : ""}`}
                     onClick={() => setVenueDraft(v)}
                   >
-                    {v}
+                    {venueDisplayName(v)}
                   </button>
                 ))}
               </div>
@@ -440,8 +441,6 @@ export function ChartTile({
                     { id: "hline", label: "H-Line" },
                     { id: "trendline", label: "Trendline" },
                     { id: "fib", label: "Fibonacci" },
-                    { id: "paper_buy", label: "Paper buy" },
-                    { id: "paper_sell", label: "Paper sell" },
                   ] as const
                 ).map((item) => (
                   <button
@@ -532,13 +531,17 @@ export function ChartTile({
             <span ref={volTextRef}>
               {t("Vol")} {formatCompactVolume(latest.volume)}
             </span>
-            <span className="trade-source-pill">{sourceLabel}</span>
+            {sourceLabel && (
+              <span className="trade-source-pill">{sourceLabel}</span>
+            )}
             {isFootprint && (
               <span className="trade-source-pill">{t("Footprint")}</span>
             )}
             {overlayCount > 0 && (
               <span>
-                {overlayCount} {t("overlays")}
+                {overlayCount === 1
+                  ? t("1 overlay")
+                  : `${overlayCount} ${t("overlays")}`}
               </span>
             )}
             {matchedPins.length > 0 && (

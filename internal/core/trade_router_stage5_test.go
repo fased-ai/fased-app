@@ -156,3 +156,94 @@ func TestStage4TradeRouterCEXAndEquitiesExecutionProfilesAndKillSwitch(t *testin
 		t.Fatal("expected kill switch to block equities live routing")
 	}
 }
+
+func TestTradeRouterHyperliquidUsesEffPriceAndPerpParams(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := fixtureDir(t)
+	server, err := Start(ctx, dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Close(c)
+	}()
+	claimFixture(t, server.Store)
+	server.Store.providerFixture = true
+
+	client, vault, policy, mockRT := setupHyperliquidControlledDeps(t, fixtureDir(t))
+	defer func() {
+		_ = vault.ConfigureHyperliquidControlled(false)
+		_ = vault.Close()
+	}()
+	if err := server.ConfigureHyperliquidControlled(client, vault, policy); err != nil {
+		t.Fatal(err)
+	}
+	testnetSigner := func(_ context.Context, req signer.Request) (signer.Response, error) {
+		if req.Action == "hyperliquid-status" {
+			return signer.Response{}, signer.ErrUnavailable
+		}
+		return signer.Response{Status: signer.Status{
+			TestnetExecution: true,
+			Account:          &signer.AccountRef{Network: "devnet", PublicKey: "11111111111111111111111111111111"},
+		}}, nil
+	}
+	if err := server.Store.ConfigureTestnetExecution(ctx, TestnetExecutionConfig{
+		Profile:      signer.ExecutionProfileTestnet,
+		AgentVaultID: "0123456789abcdef0123456789abcdef",
+		SignerCall:   testnetSigner,
+	}); err != nil {
+		t.Fatalf("ConfigureTestnetExecution: %v", err)
+	}
+	defer server.Store.clearStage4Runtime()
+
+	// Limit order with explicit EntryPrice (3250.5) differing from refPrice (3200.0) + perp controls.
+	rec, err := server.Store.executeLiveTradeRoute(ctx, trade.OrderRequest{
+		Venue:       "hyperliquid",
+		Symbol:      "ETH-PERP",
+		Side:        trade.SideBuy,
+		Quantity:    0.5,
+		Strategy:    trade.StrategyLimit,
+		EntryPrice:  3250.5,
+		Leverage:    5,
+		TimeInForce: "Alo",
+		ReduceOnly:  true,
+		MarginMode:  "isolated",
+		Mode:        trade.ModeManual,
+		AccountID:   "plugin:hyperliquid",
+	}, 3200.0)
+	if err != nil {
+		t.Fatalf("executeLiveTradeRoute(hyperliquid limit): %v", err)
+	}
+	if rec.FilledPrice != 3250.5 {
+		t.Fatalf("expected FilledPrice 3250.5 (effPrice), got %v", rec.FilledPrice)
+	}
+	if rec.VenueOrderID == "" {
+		t.Fatalf("expected non-empty VenueOrderID, got %+v", rec)
+	}
+	mockRT.mu.Lock()
+	submitted := mockRT.lastSubmitted
+	mockRT.mu.Unlock()
+	if submitted == nil {
+		t.Fatalf("expected submitted Hyperliquid exchange payload")
+	}
+	act, _ := submitted["action"].(map[string]any)
+	orders, _ := act["orders"].([]any)
+	if len(orders) != 1 {
+		t.Fatalf("expected 1 order in Hyperliquid action, got %+v", act)
+	}
+	first, _ := orders[0].(map[string]any)
+	if gotPx := first["p"]; gotPx != "3250.5" {
+		t.Fatalf("expected Hyperliquid limit price p=3250.5 (effPrice), got %v", gotPx)
+	}
+	if gotRO, _ := first["r"].(bool); !gotRO {
+		t.Fatalf("expected reduceOnly r=true, got %v", first["r"])
+	}
+	orderType, _ := first["t"].(map[string]any)
+	limitObj, _ := orderType["limit"].(map[string]any)
+	if gotTIF := limitObj["tif"]; gotTIF != "Alo" {
+		t.Fatalf("expected tif=Alo, got %v", gotTIF)
+	}
+}

@@ -165,9 +165,13 @@ function getRoute() {
     markets: "trade",
     worldmap: "news",
     predictions: "news",
-    strategies: "lab",
-    quantlab: "lab",
-    desk: "lab/desk",
+    lab: "trade/strategies",
+    "lab/scripts": "trade/strategies",
+    "lab/desk": "trade/desk",
+    "lab/journal": "trade/journal",
+    strategies: "trade/strategies",
+    quantlab: "trade/strategies",
+    desk: "trade/desk",
     hub: "overview",
     swarm: "overview",
     network: "overview",
@@ -180,7 +184,7 @@ function getRoute() {
     route === "terminals/loss"
   )
     return "mine";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade|tasks|news|lab(\/(scripts|desk|journal))?|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|desk|journal))?|tasks|news|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )
     ? route

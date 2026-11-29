@@ -39,8 +39,7 @@ export function visibleShellPaths(
 function isRouteActive(route: string, path: string): boolean {
   if (route === path) return true;
   if (path === "mine" && route.startsWith("mine/")) return true;
-  if (path === "trade" && (route.startsWith("lab") || route === "trade"))
-    return true;
+  if (path === "trade" && route.startsWith("trade/")) return true;
   return false;
 }
 
