@@ -275,7 +275,10 @@ export async function start(
     );
     throw Error(`Fixture core startup failed:\n${output}\n${String(error)}`);
   }
-  url = JSON.parse(output.trim().split("\n")[0]).url;
+  const listenLine =
+    output.split("\n").find((line) => line.includes('"event":"listening"')) ??
+    output.trim().split("\n")[0];
+  url = JSON.parse(listenLine).url;
   ownedFixtureOrigins.add(new URL(url).origin);
 }
 export async function stop() {

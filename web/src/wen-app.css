@@ -1435,8 +1435,8 @@
   background: var(--shell-hover);
 }
 .wt .segmented-control button[aria-pressed="true"] {
-  background: var(--wt-raised);
-  color: var(--wt-coral);
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
   font-weight: 600;
 }
 .wt label.wt-switch {

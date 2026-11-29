@@ -673,14 +673,6 @@ export function Overview() {
               ) : (
                 <div className="dash-empty">
                   <span>{t("WEN Mining")}</span>
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => navigate("mine")}
-                  >
-                    <span>{t("Open Mine")}</span>
-                    <ArrowRight size={13} aria-hidden="true" />
-                  </button>
                 </div>
               )}
             </div>
