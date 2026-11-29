@@ -930,8 +930,10 @@ export function MineComposer({
                       color:
                         previewIdx === 2
                           ? "var(--wt-text-2)"
-                          : (RANGE_SPECTRUM_COLORS[previewIdx] ??
-                            "var(--wt-text-2)"),
+                          : previewIdx === 1
+                            ? "var(--mine-range-b-text, var(--wt-range-b))"
+                            : (RANGE_SPECTRUM_COLORS[previewIdx] ??
+                              "var(--wt-text-2)"),
                     }}
                   >
                     {RANGE_LABELS[previewIdx]}

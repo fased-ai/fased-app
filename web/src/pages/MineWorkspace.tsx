@@ -2171,7 +2171,7 @@ export function MineWorkspace() {
             <div
               className="mine-mobile-action"
               role="region"
-              aria-label="Quick mine action"
+              aria-label="Round action bar"
             >
               <span>
                 <small>

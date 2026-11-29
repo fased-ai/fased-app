@@ -207,8 +207,8 @@ export const RANGE_SPECTRUM_COLORS = [
 
 const RANGE_TEXT_COLORS = [
   "var(--wt-danger)",
-  "var(--wt-range-b)",
-  "var(--wt-muted)",
+  "var(--mine-range-b-text, var(--wt-range-b))",
+  "var(--wt-text-2)",
   "var(--wt-ok)",
   "var(--wt-cyan-text)",
 ] as const;

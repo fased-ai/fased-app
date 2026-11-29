@@ -44,7 +44,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   if (isMobile) {
     await expect(mobileViews).toBeVisible();
     await expect(
-      page.getByRole("region", { name: "Quick mine action", exact: true }),
+      page.getByRole("region", { name: "Round action bar", exact: true }),
     ).toBeVisible();
     await mobileViews
       .getByRole("button", { name: "Chart", exact: true })

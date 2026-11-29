@@ -55,7 +55,7 @@ export function LivePriceTick({
 
 const RANGE_TEXT = [
   "var(--wt-range-a)",
-  "var(--wt-range-b)",
+  "var(--mine-range-b-text, var(--wt-range-b))",
   "var(--wt-text-2)",
   "var(--wt-range-d)",
   "var(--wt-range-e)",

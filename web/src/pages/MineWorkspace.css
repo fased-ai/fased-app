@@ -5084,6 +5084,18 @@
   line-height: 1;
 }
 
+.wrx.fased-mine-root {
+  --mine-range-b-text: var(--wt-range-b);
+}
+
+:root[data-theme="light"] .wrx.fased-mine-root {
+  --mine-range-b-text: color-mix(
+    in srgb,
+    var(--wt-range-b) 88%,
+    var(--wt-text)
+  );
+}
+
 .wrx.fased-mine-root button.wrx-primary,
 .wrx.fased-mine-root a.wrx-primary,
 dialog.mine-dialog button.wrx-primary {
@@ -5095,12 +5107,13 @@ dialog.mine-dialog button.wrx-primary {
   padding: 0 16px;
   border: 0;
   border-radius: 10px;
-  background: linear-gradient(
+  background-color: var(--shell-primary);
+  background-image: linear-gradient(
     180deg,
-    var(--wt-coral-hover) 0%,
-    var(--wt-coral) 100%
+    var(--wt-coral) 0%,
+    var(--shell-primary) 100%
   );
-  color: var(--wt-on-accent);
+  color: var(--shell-primary-text);
   font-size: 15px;
   font-weight: 600;
   letter-spacing: -0.01em;
