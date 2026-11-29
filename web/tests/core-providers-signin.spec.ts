@@ -371,7 +371,11 @@ test("optional provider fixture requires scoped disclosure and budgets, preserve
   await page.evaluate(() => {
     window.location.hash = "agents/settings";
   });
-  await revealControl(page, page.getByLabel("Provider", { exact: true }), "");
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+  await expect(settingsDialog).toBeVisible();
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toBeVisible();
   // Switch the current model preference without changing retained history.
   const beforeProvider = await privateCLI([
     "agents",
@@ -387,15 +391,16 @@ test("optional provider fixture requires scoped disclosure and budgets, preserve
     model: "gpt-6.2-sol",
   });
   await page.reload();
-  await revealControl(page, page.getByLabel("Provider", { exact: true }), "");
-  await expect(page.getByLabel("Provider", { exact: true })).toHaveValue(
-    "openai",
-  );
-  await revealControl(page, page.getByLabel("Model", { exact: true }), "");
-  await expect(page.getByLabel("Model", { exact: true })).toHaveValue(
+  await expect(settingsDialog).toBeVisible();
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toHaveValue("openai");
+  await expect(settingsDialog.getByLabel("Model", { exact: true })).toHaveValue(
     "gpt-6.2-sol",
   );
-  await page.getByRole("button", { name: "Save agent", exact: true }).click();
+  await settingsDialog
+    .getByRole("button", { name: "Save agent", exact: true })
+    .click();
   await expect
     .poll(async () => {
       const current = await privateCLI([
@@ -799,6 +804,7 @@ test("reviewed task credential allowance is scoped, finite and revocable in Prov
   expect(
     (await privateCLI(["ai-connection"])).taskAccess.continueOnSignOut,
   ).toBe(true);
+  await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await page.getByRole("button", { name: "Use password", exact: true }).click();
   await expect(
@@ -951,7 +957,7 @@ test("provider editor follows core credential admission without enabling live ca
   await expect(editor.getByLabel("API key", { exact: true })).toHaveValue("");
   await page.unrouteAll({ behavior: "wait" });
   await page.reload();
-  await expect(page).toHaveURL(/#providers$/);
+  await openProviders(page);
   await expect(editor).toBeVisible();
   await editor.getByRole("button", { name: "API key", exact: true }).click();
   await revealControl(page, editor.getByLabel("API key", { exact: true }), "");
@@ -1156,7 +1162,7 @@ for (const location of ["local", "remote"]) {
       .click();
     const editor = page.getByRole("region", { name: "Providers", exact: true });
     await editor
-      .getByRole("button", { name: "Add provider", exact: true })
+      .getByRole("button", { name: "Add account", exact: true })
       .click();
     await editor.getByRole("button", { name: "Sign in", exact: true }).click();
     await editor
@@ -1208,7 +1214,10 @@ for (const location of ["local", "remote"]) {
       editor.locator(`[data-account="${account.ref}"] small`),
     ).toHaveText("Sign in");
     expect((await privateCLI(["agents"])).revision).toBe(before.revision);
-    await page.getByRole("button", { name: "Back", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: /Settings/ })
+      .getByRole("button", { name: "Close dialog" })
+      .click();
     await expect(creation).toBeVisible();
     await expect(creation.getByLabel("Name", { exact: true })).toHaveValue(
       "Plan researcher",
@@ -1380,7 +1389,10 @@ for (const location of ["local", "remote"]) {
             )?.taskAccess?.budgetMicrousd,
         )
         .toBe(0);
-      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page
+        .getByRole("dialog", { name: /Settings/ })
+        .getByRole("button", { name: "Close dialog" })
+        .click();
       await page.goto(url + "/#agents/tasks");
       await openAISchedules(page);
       await schedule
@@ -1594,7 +1606,7 @@ test("shared Add Provider binds native accounts and latest models across Chat an
   const editor = page.getByRole("region", { name: "Providers", exact: true });
   for (const provider of ["anthropic", "xai"]) {
     await editor
-      .getByRole("button", { name: "Add provider", exact: true })
+      .getByRole("button", { name: "Add account", exact: true })
       .click();
     await editor.locator(`[data-provider=${provider}] > button`).click();
     await expect(editor.getByLabel("API key", { exact: true })).toBeVisible();
@@ -1659,7 +1671,10 @@ test("shared Add Provider binds native accounts and latest models across Chat an
   await captureScreenshot(page, {
     path: `.evidence/provider-adapters/add-provider-${isMobile ? "mobile" : "desktop"}.png`,
   });
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
   const profileId = "trading-analyst",
     read = () => privateCLI(["agents", "--profile", profileId]);
   const command = async (c: Record<string, unknown>) =>
@@ -1671,18 +1686,27 @@ test("shared Add Provider binds native accounts and latest models across Chat an
   await command({ action: "session-create", name: "Native providers" });
   const retained: any[] = [];
   for (const provider of ["anthropic", "xai"]) {
-    await page.goto(url + "/#agents");
-    await page
-      .locator(".agent-header-actions")
-      .getByRole("combobox", { name: "Agent", exact: true })
-      .selectOption(profileId);
-    const providerSelect = page.getByLabel("Provider", { exact: true });
-    await revealControl(page, providerSelect);
+    await page.goto(url + "/#agents/settings");
+    const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+    await expect(settingsDialog).toBeVisible();
+    const profileBtn = settingsDialog.locator(`[data-profile="${profileId}"]`);
+    await profileBtn.click();
+    await expect(profileBtn).toHaveAttribute("aria-pressed", "true");
+    const providerSelect = settingsDialog.getByLabel("Provider", {
+      exact: true,
+    });
+    await expect(providerSelect).toBeEnabled();
     await providerSelect.selectOption(provider);
-    await expect(page.getByLabel("Account", { exact: true })).toHaveCount(0);
+    await expect(
+      settingsDialog.getByLabel("Account", { exact: true }),
+    ).toHaveCount(0);
     const model = provider === "anthropic" ? "claude-sonnet-5-5" : "grok-4.7";
-    await page.getByLabel("Model", { exact: true }).selectOption(model);
-    await page.getByRole("button", { name: "Save agent", exact: true }).click();
+    await settingsDialog
+      .getByLabel("Model", { exact: true })
+      .selectOption(model);
+    await settingsDialog
+      .getByRole("button", { name: "Save agent", exact: true })
+      .click();
     await expect
       .poll(
         async () =>
@@ -1867,7 +1891,7 @@ test("scoped pilot controls keep review allow and revoke exact while ordinary co
     window.dispatchEvent(new Event("ai-connection-changed")),
   );
   await expect(
-    editor.getByRole("button", { name: "Add provider", exact: true }),
+    editor.getByRole("button", { name: "Add account", exact: true }),
   ).toBeDisabled();
   await editor.getByRole("button", { name: "Edit", exact: true }).click();
   const credentials = editor.getByRole("dialog", { name: "Edit", exact: true });
@@ -1971,8 +1995,15 @@ test("local provider connects in UI and shares configured agent Chat without API
   expect(
     account.catalog.models.find((m: any) => m.id === "gemma4:e2b")?.selectable,
   ).toBe(true);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation
     .getByLabel("Name", { exact: true })
@@ -1998,20 +2029,19 @@ test("local provider connects in UI and shares configured agent Chat without API
     connectionRef: account.ref,
     model: "gemma4:e2b",
   });
-  if (isMobile)
-    await page.getByRole("button", { name: "More", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Providers", exact: true })
-    .first()
-    .click();
+  await openProviders(page);
   await page.reload();
+  await openProviders(page);
   await expect(
     editor.locator(`[data-account="${account.ref}"]`),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(
     editor.getByRole("heading", { name: "Local server", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
   await page.evaluate(() => {
     window.location.hash = "agents/review";
   });
@@ -2105,17 +2135,10 @@ test("Providers page preserves agent drafts and shares account models without ge
     name: "Providers",
     exact: true,
   });
-  await expect(page).toHaveURL(/#providers$/);
   await expect(
-    page.getByRole("dialog", { name: "Providers", exact: true }),
-  ).toHaveCount(0);
-  await expect(
-    providers.getByRole("heading", {
-      name: "Providers",
-      level: 1,
-      exact: true,
-    }),
+    page.getByRole("dialog", { name: /Settings \/ AI Providers/ }),
   ).toBeVisible();
+  await expect(providers).toBeVisible();
   const connectionError = providers.locator(".providers-list [role=alert]");
   await expect(connectionError).toContainText("Connection unavailable");
   await expect(connectionError).not.toContainText("preserve the vault");
@@ -2129,7 +2152,7 @@ test("Providers page preserves agent drafts and shares account models without ge
   await page.unroute(providerReads);
   await expect(providers.locator(".provider-editor")).toHaveCSS(
     "background-color",
-    "rgb(15, 18, 24)",
+    "rgb(22, 26, 34)",
   );
   await expect(providers.locator(".provider-editor")).toHaveCSS(
     "border-radius",
@@ -2170,7 +2193,10 @@ test("Providers page preserves agent drafts and shares account models without ge
     path: `.evidence/b02-agent-use/providers-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "Close dialog" })
+    .click();
   await expect(creation).toBeVisible();
   await expect(creation.getByLabel("Name", { exact: true })).toHaveValue(
     "Research account draft",
@@ -2184,54 +2210,68 @@ test("Providers page preserves agent drafts and shares account models without ge
   await creation
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
   await expect(
-    page.getByRole("textbox", { name: "Instructions", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Instructions", exact: true }),
   ).toHaveValue("Preserve this unsaved agent draft");
-  const selectedAgent = page.getByLabel("Agent", { exact: true });
-  const originalAgent = await selectedAgent.inputValue();
+  const originalAgent = (await settingsDialog
+    .locator('.agent-profile-list button[aria-pressed="true"]')
+    .getAttribute("data-profile"))!;
   const otherAgent =
     originalAgent === "news-researcher" ? "trading-analyst" : "news-researcher";
+  const selectAgent = (id: string) =>
+    settingsDialog
+      .locator(`.agent-profile-list button[data-profile="${id}"]`)
+      .click();
   const draftName = "Unsaved account research agent";
-  await page
+  await settingsDialog
     .getByRole("textbox", { name: "Name", exact: true })
     .fill(draftName);
-  await expect(page.getByLabel("Provider", { exact: true })).toBeVisible();
-  await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
-  await page
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toBeVisible();
+  await settingsDialog
+    .getByLabel("Provider", { exact: true })
+    .selectOption("anthropic");
+  await settingsDialog
     .getByLabel("Model", { exact: true })
     .selectOption(
       account.catalog.models.find((m: any) => m.recommended && m.selectable).id,
     );
-  const draftModel = await page
+  const draftModel = await settingsDialog
     .getByLabel("Model", { exact: true })
     .inputValue();
-  await selectedAgent.selectOption(otherAgent);
+  await selectAgent(otherAgent);
   await expect(
-    page.getByRole("textbox", { name: "Name", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Name", exact: true }),
   ).not.toHaveValue(draftName);
-  await page
+  await settingsDialog
     .getByRole("textbox", { name: "Instructions", exact: true })
     .fill("Separate unsaved news instructions");
-  await selectedAgent.selectOption(originalAgent);
+  await selectAgent(originalAgent);
   await expect(
-    page.getByRole("textbox", { name: "Name", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Name", exact: true }),
   ).toHaveValue(draftName);
   await expect(
-    page.getByRole("textbox", { name: "Instructions", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Instructions", exact: true }),
   ).toHaveValue("Preserve this unsaved agent draft");
-  await expect(page.getByLabel("Provider", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Provider", { exact: true })).toHaveValue(
-    "anthropic",
-  );
-  await expect(page.getByLabel("Account", { exact: true })).toHaveCount(0);
-  await expect(page.getByLabel("Model", { exact: true })).toHaveValue(
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toBeVisible();
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toHaveValue("anthropic");
+  await expect(
+    settingsDialog.getByLabel("Account", { exact: true }),
+  ).toHaveCount(0);
+  await expect(settingsDialog.getByLabel("Model", { exact: true })).toHaveValue(
     draftModel,
   );
-  await selectedAgent.selectOption(otherAgent);
+  await selectAgent(otherAgent);
   await expect(
-    page.getByRole("textbox", { name: "Instructions", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Instructions", exact: true }),
   ).toHaveValue("Separate unsaved news instructions");
-  await selectedAgent.selectOption(originalAgent);
+  await selectAgent(originalAgent);
 
   const readOriginal = () => privateCLI(["agents", "--profile", originalAgent]);
   const beforeConcurrentEdit = await readOriginal();
@@ -2249,34 +2289,42 @@ test("Providers page preserves agent drafts and shares account models without ge
     model: savedOriginal.model,
     accountRef: savedOriginal.connectionRef || "",
   });
-  await page.getByRole("button", { name: "Save agent", exact: true }).click();
-  await expect(page.locator(".storage-warning[role=alert]")).toContainText(
-    /changed|reload|review/i,
-  );
+  await settingsDialog
+    .getByRole("button", { name: "Save agent", exact: true })
+    .click();
   await expect(
-    page.getByRole("textbox", { name: "Name", exact: true }),
+    settingsDialog.locator(".storage-warning[role=alert]"),
+  ).toContainText(/changed|reload|review/i);
+  await expect(
+    settingsDialog.getByRole("textbox", { name: "Name", exact: true }),
   ).toHaveValue(draftName);
   expect(
     (await readOriginal()).profiles.find((p: any) => p.id === originalAgent)
       .name,
   ).toBe("Saved in another window");
-  await page
+  await settingsDialog
     .getByRole("button", { name: "Refresh records", exact: true })
     .click();
   await expect(
-    page.getByRole("textbox", { name: "Name", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Name", exact: true }),
   ).toHaveValue("Saved in another window");
-  await page
+  await settingsDialog
     .getByRole("textbox", { name: "Name", exact: true })
     .fill("Saved research agent");
-  await expect(page.getByLabel("Provider", { exact: true })).toBeVisible();
-  await page.getByLabel("Provider", { exact: true }).selectOption("anthropic");
-  await page
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toBeVisible();
+  await settingsDialog
+    .getByLabel("Provider", { exact: true })
+    .selectOption("anthropic");
+  await settingsDialog
     .getByLabel("Model", { exact: true })
     .selectOption(
       account.catalog.models.find((m: any) => m.recommended && m.selectable).id,
     );
-  await page.getByRole("button", { name: "Save agent", exact: true }).click();
+  await settingsDialog
+    .getByRole("button", { name: "Save agent", exact: true })
+    .click();
   await expect
     .poll(
       async () =>
@@ -2290,13 +2338,13 @@ test("Providers page preserves agent drafts and shares account models without ge
   ).toBe(
     account.catalog.models.find((m: any) => m.recommended && m.selectable).id,
   );
-  await selectedAgent.selectOption(otherAgent);
+  await selectAgent(otherAgent);
   await expect(
-    page.getByRole("textbox", { name: "Instructions", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Instructions", exact: true }),
   ).toHaveValue("Separate unsaved news instructions");
-  await selectedAgent.selectOption(originalAgent);
+  await selectAgent(originalAgent);
   await expect(
-    page.getByRole("textbox", { name: "Name", exact: true }),
+    settingsDialog.getByRole("textbox", { name: "Name", exact: true }),
   ).toHaveValue("Saved research agent");
   await captureScreenshot(page, {
     path: `.evidence/b02-agent-use/agent-${isMobile ? "mobile" : "desktop"}.png`,
@@ -2328,8 +2376,8 @@ test("Providers page preserves agent drafts and shares account models without ge
     page.getByRole("region", { name: "Providers", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("region", { name: "Providers", exact: true })
-    .getByRole("button", { name: "Back", exact: true })
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "Close dialog" })
     .click();
   await page.evaluate(() => {
     window.location.hash = "agents/review";
@@ -2422,8 +2470,15 @@ test("New cloud accounts use the Providers page and shared agent Chat without ge
     } else expect(account.catalog.models[0].selectable).toBe(true);
     expect((await privateCLI(["agents"])).aiRequests).toHaveLength(0);
   }
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation
     .getByLabel("Name", { exact: true })
@@ -2689,8 +2744,15 @@ test("Named local servers share setup models and agent Chat without retargeting 
   await editor
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation.getByLabel("Name", { exact: true }).fill("LM Studio analyst");
   await creation
@@ -2830,8 +2892,15 @@ test("Qwen API keeps its region and model through Providers, agent and Chat", as
   await expect(
     providers.getByText("ModelStudio · Singapore", { exact: true }),
   ).toBeVisible();
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation
     .getByLabel("Name", { exact: true })
@@ -3005,8 +3074,15 @@ test("Kimi regional USD account shares agent Chat and preserves mainland records
   await expect(providers.locator(".provider-route")).toHaveText(
     "International · USD",
   );
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation
     .getByLabel("Name", { exact: true })
@@ -3187,8 +3263,15 @@ test("Google API sign-in uses project models in agent Chat and preserves its API
   await expect(providers.locator(".provider-route")).toHaveText(
     "fased-fixture-project",
   );
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation
     .getByLabel("Name", { exact: true })
@@ -3363,8 +3446,15 @@ test("Kimi Code membership connects models agent and normal Chat without task au
   await expect(providers.locator(".provider-route")).toHaveText(
     "Code · Interactive",
   );
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation
     .getByLabel("Name", { exact: true })
@@ -3542,8 +3632,15 @@ test("Anthropic workspace account joins models agent Chat and preserves existing
   // No agent is assigned yet; inspect the saved account rather than assuming
   // that account creation silently changed the workspace's default account.
   await providers.locator(`[data-account="${account.ref}"]`).click();
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation.getByLabel("Name", { exact: true }).fill("Workspace analyst");
   await creation
@@ -3710,8 +3807,15 @@ test("Ollama Cloud key joins models agent Chat and task access without an invent
   // No agent is assigned yet; inspect the saved account rather than assuming
   // that account creation silently changed the workspace's default account.
   await providers.locator(`[data-account="${account.ref}"]`).click();
-  await providers.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("button", { name: "New agent", exact: true }).click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Agents", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: /Settings/ })
+    .getByRole("button", { name: "New agent", exact: true })
+    .click();
   const creation = page.getByRole("dialog", { name: "New agent", exact: true });
   await creation.getByLabel("Name", { exact: true }).fill("Cloud analyst");
   await creation
@@ -3791,8 +3895,15 @@ test("Ollama Cloud key joins models agent Chat and task access without an invent
   ).toBe(true);
   await page.goto(url + "/#providers");
   {
-    await providers.getByRole("button", { name: "Back", exact: true }).click();
-    await page.getByRole("button", { name: "New agent", exact: true }).click();
+    await page
+      .getByRole("dialog", { name: /Settings/ })
+      .locator(".settings-modal-tabs")
+      .getByRole("button", { name: "Agents", exact: true })
+      .click();
+    await page
+      .getByRole("dialog", { name: /Settings/ })
+      .getByRole("button", { name: "New agent", exact: true })
+      .click();
     const creation = page.getByRole("dialog", {
       name: "New agent",
       exact: true,
@@ -4175,7 +4286,7 @@ test("passwordless OS-protected providers and task access work without a vault p
   // Switch to adding a passwordless API key account with catalog refresh in Models header and 1-click Remove.
   savedAccount = undefined;
   await editor
-    .getByRole("button", { name: "Add provider", exact: true })
+    .getByRole("button", { name: "Add account", exact: true })
     .click();
   await editor.getByRole("button", { name: "API key", exact: true }).click();
   await expect(editor.getByLabel("Vault passphrase")).toHaveCount(0);
@@ -4540,7 +4651,7 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
   await expect(editor.getByRole("status")).toContainText("Unlocked");
 
   await editor
-    .getByRole("button", { name: "Add provider", exact: true })
+    .getByRole("button", { name: "Add account", exact: true })
     .click();
   await page.getByRole("button", { name: /^Anthropic$/ }).click();
   await editor.getByRole("button", { name: "CLI", exact: true }).click();
@@ -4589,7 +4700,10 @@ test("Host CLI subscription detection, connect, and device-code auth modal", asy
     .toBe(true);
 
   await editor.locator('[data-account="acct-cli-openai-1"]').click();
-  const enabledSwitch = editor.getByRole("checkbox", { name: "Enabled" });
+  const enabledSwitch = editor.getByRole("checkbox", {
+    name: "Enabled",
+    exact: true,
+  });
   await expect(enabledSwitch).toBeChecked();
   await enabledSwitch.uncheck();
   await expect
@@ -4699,12 +4813,12 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
     await route.fulfill({ json: rootPayload() });
   });
 
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const settingsDialog = page.getByRole("dialog", { name: /Settings \// });
   await settingsDialog
     .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "AI Providers", exact: true })
     .click();
   await settingsDialog
     .getByRole("button", { name: "Add provider", exact: true })
@@ -4868,12 +4982,12 @@ test("Add provider wizard Step 3 renders Codex shadowHome and launchArgs and sho
     await route.fulfill({ json: rootPayload() });
   });
 
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const settingsDialog = page.getByRole("dialog", { name: /Settings \// });
   await settingsDialog
     .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "AI Providers", exact: true })
     .click();
   await settingsDialog
     .getByRole("button", { name: "Add provider", exact: true })
@@ -5001,12 +5115,12 @@ test("AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-i
     });
   });
 
-  await page.getByRole("button", { name: "Preferences", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
 
   const settingsDialog = page.getByRole("dialog", { name: /Settings \// });
   await settingsDialog
     .locator(".settings-modal-tabs")
-    .getByRole("button", { name: "Providers", exact: true })
+    .getByRole("button", { name: "AI Providers", exact: true })
     .click();
   await settingsDialog
     .getByRole("button", { name: "Add provider", exact: true })

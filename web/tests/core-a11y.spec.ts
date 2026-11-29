@@ -57,10 +57,10 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
       expect(report.contrastChecked).toBeGreaterThan(3);
     }
 
-    // Open Settings modal -> Providers -> Add provider wizard in current theme
+    // Open Settings modal -> AI Providers -> Add provider wizard in current theme
     await page.goto(`${url}/#overview`);
     const settingsBtn = page
-      .getByRole("button", { name: "Preferences", exact: true })
+      .getByRole("button", { name: "Settings", exact: true })
       .first();
     await expect(settingsBtn).toBeVisible();
     await settingsBtn.click();
@@ -77,7 +77,7 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
     ).toEqual([]);
 
     await settingsDialog
-      .getByRole("button", { name: "Providers", exact: true })
+      .getByRole("button", { name: "AI Providers", exact: true })
       .click();
     await expect(
       settingsDialog.getByRole("button", { name: "Add provider", exact: true }),
@@ -113,7 +113,7 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
   // Verify keyboard activation + Escape focus restoration on Settings trigger.
   await page.goto(`${url}/#overview`);
   const trigger = page
-    .getByRole("button", { name: "Preferences", exact: true })
+    .getByRole("button", { name: "Settings", exact: true })
     .first();
   await trigger.focus();
   await page.keyboard.press("Enter");

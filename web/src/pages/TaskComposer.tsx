@@ -122,7 +122,7 @@ export function TaskComposer({
   const { t: uiText } = useUI();
   const tr = uiText;
   const core = useCore();
-  const { agents, setProvidersOpen } = useWorkspace();
+  const { agents, setProvidersOpen, settingsModalTab } = useWorkspace();
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const freshDraft = () => ({
     name: "",
@@ -360,7 +360,7 @@ export function TaskComposer({
     generation.current++;
     setReview(undefined);
     setError("");
-  }, [mode, connectionRef, model, policy?.id]);
+  }, [mode, connectionRef, model, policy?.id, settingsModalTab]);
   const stale =
     !!review &&
     (review.revision !== v.revision ||

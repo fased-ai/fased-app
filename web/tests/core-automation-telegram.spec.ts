@@ -133,9 +133,7 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
 
   // 2. Settings -> Notifications: save Telegram token (masked), test ping, command simulator, clear token.
   const openNotificationsTab = async () => {
-    await page
-      .getByRole("button", { name: "Preferences", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: /Settings \// });
     await expect(dialog).toBeVisible();
     await dialog

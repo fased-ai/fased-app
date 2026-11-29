@@ -30,13 +30,28 @@
   overflow-wrap: anywhere;
   font-size: 0.75rem;
 }
+.settings-body .row.spread {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+.settings-body .row.spread > span:first-child {
+  color: var(--wt-muted);
+}
+.settings-body .row.spread > span:last-child {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--wt-text);
+}
 .desktop-release {
   display: grid;
   gap: 0.75rem;
   padding: 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--wt-surface);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--wt-raised);
 }
 .desktop-release-head {
   display: flex;
@@ -64,10 +79,10 @@
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.45rem 0.6rem;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--wt-raised);
+  padding: 0.5rem 0.7rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
   font-size: 0.85rem;
 }
 .desktop-release-asset a {

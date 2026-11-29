@@ -1,5 +1,5 @@
-/* Shared Fased shell. Meteora reference geometry; original Fased identity.
-   This owns shell layout and theme tokens; page layouts stay in wen-app.css. */
+/* Shared Fased shell. WEN Muted Pro geometry & borderless luminance hierarchy.
+   This owns shell layout and theme tokens; page layouts stay in page stylesheets. */
 @font-face {
   font-family: "Fased Inter";
   src: url("./assets/fonts/InterVariable.woff2") format("woff2");
@@ -150,16 +150,17 @@
   color: var(--wt-text);
   background: transparent;
 }
-/* Selected destinations stay visible when the icon rail is hidden. */
+/* Selected top-nav destinations stay clearly highlighted. */
 .wt .shell-top-nav > a[aria-current="page"],
-.wt .shell-more-toggle[data-active="true"] {
+.wt .shell-mobile-menu-toggle[data-active="true"] {
   color: var(--wt-coral);
 }
 .wt .shell-more a[aria-current="page"] {
   color: var(--wt-coral);
   background: var(--shell-active);
 }
-.wt .shell-more-wrap {
+.wt .shell-mobile-menu-wrap {
+  display: none;
   position: relative;
 }
 .wt .shell-more {
@@ -203,31 +204,6 @@
   border: 0;
   margin: 5px 8px;
 }
-.wt .shell-more .shell-overflow-route,
-.wt .shell-more .shell-wide-overflow-route,
-.wt .shell-more .shell-mobile-utility {
-  display: none;
-}
-.wt .shell-search {
-  margin-left: auto;
-  flex: 1;
-  max-width: 450px;
-  min-width: 90px;
-  height: 34px;
-  display: flex;
-  gap: 9px;
-  align-items: center;
-  justify-content: flex-start;
-  padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: 999px;
-  background: var(--shell-input);
-  color: var(--wt-muted);
-}
-.wt .shell-search:is(:hover, :focus-visible) {
-  border-color: var(--wt-border-strong);
-  color: var(--wt-text);
-}
 .wt .shell-tools {
   display: flex;
   align-items: center;
@@ -266,36 +242,39 @@
   background: var(--shell-hover);
 }
 .wt .shell-instance {
-  display: flex;
+  position: relative;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 8px;
   color: var(--wt-text-2);
   background: var(--wt-raised);
   border: 0;
   border-radius: var(--radius-sm);
-  padding: 6px 10px;
-  font-size: 12px;
-  font-weight: 500;
-}
-.wt .shell-wallets-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: var(--wt-raised);
-  color: var(--wt-text);
-  font-size: 12px;
-  font-weight: 600;
   cursor: pointer;
 }
-.wt .shell-wallets-pill:hover,
-.wt .shell-wallets-pill[data-active="true"] {
+.wt .shell-instance:hover {
   background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
-.wt .shell-wallets-pill[data-active="true"] {
+.wt button.shell-wallets-pill {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+}
+.wt button.shell-wallets-pill:hover {
+  background: var(--shell-hover);
+  color: var(--wt-text);
+}
+.wt button.shell-wallets-pill[data-active="true"] {
+  background: var(--wt-raised-2);
   color: var(--wt-coral);
 }
 .wt .shell-status-dot {
@@ -359,20 +338,6 @@
   left: auto;
   right: 0;
   transform: none;
-}
-.wt .shell-search-field {
-  margin: 16px 0;
-}
-.wt .shell-search-results {
-  display: grid;
-  gap: 4px;
-}
-.wt .shell-search-results a {
-  padding: 10px 12px;
-  border-radius: 6px;
-}
-.wt .shell-search-results a:hover {
-  background: var(--shell-hover);
 }
 .wt .appearance-settings {
   padding: 18px;
@@ -499,64 +464,32 @@
   border-radius: var(--radius);
   border: 0;
 }
-.wt .context-panel {
-  background: var(--wt-surface);
-  color: var(--wt-text);
-  border-color: var(--wt-border);
-  z-index: 44;
-  top: 56px;
-}
 @media (max-width: 1100px) {
   .wt .shell-header {
-    gap: 6px;
-    padding: 0 8px;
+    gap: 8px;
+    padding: 0 12px;
   }
   .wt .shell-top-nav > a {
     padding: 8px;
   }
-  .wt .shell-search {
-    display: none;
-  }
 }
-@media (max-width: 1180px) {
-  .wt .shell-top-nav > .shell-top-wide {
-    display: none;
-  }
-  .wt
-    .shell-top-nav:has(> .shell-top-wide[aria-current="page"])
-    .shell-more-toggle {
-    color: var(--wt-coral);
-  }
-  .wt .shell-more .shell-wide-overflow-route {
-    display: flex;
-  }
-}
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .wt .workspace-shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
   }
   .wt .shell-header {
-    flex-wrap: wrap;
-    height: auto;
-    min-height: 56px;
-    padding: 4px 6px;
-    gap: 3px;
+    flex-wrap: nowrap;
+    height: 56px;
+    padding: 4px 8px;
+    gap: 4px;
   }
-  .wt
-    .shell-top-nav:has(> .shell-top-extra[aria-current="page"])
-    .shell-more-toggle {
-    color: var(--wt-coral);
-  }
-  .wt .shell-top-nav > .shell-top-extra,
+  .wt .shell-top-nav > .shell-nav-link,
   .wt .shell-desktop-utility {
     display: none;
   }
-  .wt .shell-more .shell-overflow-route,
-  .wt .shell-more .shell-mobile-utility {
+  .wt .shell-mobile-menu-wrap {
     display: flex;
-  }
-  .wt .shell-more-wrap {
     position: static;
   }
   .wt .shell-more {
@@ -567,22 +500,13 @@
   }
   .wt .shell-brand {
     font-size: 16px;
-    gap: 4px;
-  }
-  .wt .shell-top-nav > a,
-  .wt .shell-more-toggle {
-    font-size: 13px;
-    padding: 6px;
+    gap: 5px;
   }
   .wt .shell-instance {
-    padding: 5px;
-    font-size: 12px;
-  }
-  .wt .shell-instance svg {
-    display: none;
+    padding: 0 7px;
   }
   .wt .shell-body .main-content {
-    padding: 4px;
+    padding: 6px;
   }
   .wt .appearance-settings {
     grid-template-columns: minmax(0, 1fr);
@@ -772,30 +696,6 @@
   }
 }
 
-@media (max-width: 480px) {
-  .wt .shell-top-nav > a[href="#overview"] {
-    display: none;
-  }
-}
-
-/* Compact agent utilities share the existing Meteora surfaces and controls. */
-.wt .provider-entry {
-  display: flex;
-  min-height: 44px;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: space-between;
-  width: 100%;
-  padding: 14px 18px;
-  color: var(--wt-text);
-  text-align: left;
-}
-.wt .provider-entry-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
 .wt .news-toolbar {
   gap: 8px;
 }
@@ -1187,7 +1087,8 @@
     min-height: 0;
   }
   .wt .shell-body:has(.fased-mine-root.is-mine-terminal),
-  .wt .main-content:has(.fased-mine-root.is-mine-terminal) {
+  .wt .main-content:has(.fased-mine-root.is-mine-terminal),
+  .wt .main-content:has(.wt-pane-shell) {
     display: flex;
     flex-direction: column;
     flex: 1;

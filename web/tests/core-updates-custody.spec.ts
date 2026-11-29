@@ -48,7 +48,7 @@ test("Updates keeps manual and automatic preferences without activating releases
   const login = spawn(binary, ["login", "--data-dir", dir, "--password-stdin"]);
   login.stdin!.end(fixturePassword + "\n");
   expect((await once(login, "exit"))[0]).toBe(0);
-  await page.goto(url + "/#settings");
+  await page.goto(url + "/#settings/updates");
   const panel = page.getByRole("region", { name: "Updates", exact: true });
   await expect(panel.getByLabel("Update mode")).toHaveValue("manual");
   await expect(
@@ -81,7 +81,7 @@ test("Updates keeps manual and automatic preferences without activating releases
   expect(v.operation.phase).toBe("idle");
   await stop();
   await start();
-  await page.goto(url + "/#settings");
+  await page.goto(url + "/#settings/updates");
   await revealControl(
     page,
     page.getByLabel("Owner password", { exact: true }),
@@ -143,7 +143,7 @@ test("Updates checks read-only desktop release manifest when controller is unava
     });
   });
 
-  await page.goto(url + "/#settings");
+  await page.goto(url + "/#settings/updates");
   const panel = page.getByRole("region", { name: "Updates", exact: true });
   await expect(panel).toContainText("Release channel unavailable");
   await panel
@@ -264,7 +264,7 @@ test("update status shares UI and private CLI observations across pause, release
   ).toBe(405);
   await stop();
   await start();
-  await page.goto(url + "/#settings");
+  await page.goto(url + "/#settings/updates");
   await revealControl(
     page,
     page.getByLabel("Owner password", { exact: true }),

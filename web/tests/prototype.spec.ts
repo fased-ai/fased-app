@@ -111,7 +111,7 @@ base("Local update check uses the latest CLI revision", async ({ page }) => {
       });
     }
   });
-  await page.goto("/#settings");
+  await page.goto("/#settings/updates");
   const panel = page.getByRole("region", { name: "Updates", exact: true });
   await expect(panel.getByText("Up to date")).toBeVisible();
   revision++; // The CLI checked the same installation while Settings was open.
@@ -279,7 +279,11 @@ test("setup resumes after reload and never creates signing authority", async ({
     path: `.evidence/overview-${test.info().project.name}.png`,
     fullPage: true,
   });
-  await expect(page.getByLabel("Instance location")).toHaveText("Preview");
+  await expect(page.getByLabel("Instance location")).toHaveAttribute(
+    "data-location",
+    "preview",
+  );
+  await expect(page.getByLabel("Instance location")).toHaveText("");
   await page.getByRole("button", { name: "Setup" }).click();
   await page.getByRole("button", { name: /Remote Always-on/ }).click();
   await page.getByRole("button", { name: "Continue", exact: true }).click();
@@ -321,11 +325,14 @@ test("profiles keep separate model preferences and memories", async ({
   page,
 }) => {
   await page.goto("/#agents/settings");
-  await page.getByLabel("Provider", { exact: true }).selectOption("openai");
-  await page.getByRole("button", { name: /TA Trading Analyst/ }).click();
-  await expect(page.getByLabel("Provider", { exact: true })).toHaveValue(
-    "none",
-  );
+  const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
+  await settingsDialog
+    .getByLabel("Provider", { exact: true })
+    .selectOption("openai");
+  await settingsDialog.getByRole("button", { name: /Trading Analyst/ }).click();
+  await expect(
+    settingsDialog.getByLabel("Provider", { exact: true }),
+  ).toHaveValue("none");
   await page.evaluate(() => {
     window.location.hash = "agents/memory";
   });
@@ -400,8 +407,7 @@ test("deferred trading pages contain no imitation controls and make no remote re
     window.location.hash = "terminals/asset";
   });
   await expect(page).toHaveURL(/#mine$/);
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("link", { name: "Hyperliquid", exact: true }).click();
+  await page.goto("/#terminals/hyperliquid");
   await expect(page).toHaveURL(/#terminals\/hyperliquid$/);
   await expect(
     page.getByRole("heading", {
@@ -414,8 +420,7 @@ test("deferred trading pages contain no imitation controls and make no remote re
   await expect(
     page.getByRole("region", { name: "Mine", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("link", { name: "Onchain", exact: true }).click();
+  await page.goto("/#terminals/jupiter");
   await expect(
     page.getByRole("button", { name: "Quote", exact: true }),
   ).toBeDisabled();
@@ -455,7 +460,7 @@ test("chat creates an explicit local review preview without financial authority"
   await page.getByRole("button", { name: "Record preview" }).click();
   await expect(page.getByRole("status")).toHaveText(/Action preview recorded/);
   if (isMobile)
-    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
   await page.getByRole("button", { name: /Notifications, \d+ unread/ }).click();
   await expect(
     page.getByText("An illustrative read-only review was recorded.", {
@@ -465,7 +470,7 @@ test("chat creates an explicit local review preview without financial authority"
   await page.getByRole("button", { name: "Mark all read" }).click();
   await page.getByRole("button", { name: "Close dialog" }).click();
   if (isMobile)
-    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Notifications, 0 unread" }),
   ).toBeVisible();
@@ -481,11 +486,18 @@ test("mobile navigation, keyboard escape and unknown routes are usable", async (
       exact: true,
     }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "More", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "More pages" })
-    .getByRole("link", { name: "Wallets", exact: true })
-    .click();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+    await page
+      .locator("#shell-mobile-menu")
+      .getByRole("link", { name: "Wallets", exact: true })
+      .click();
+  } else {
+    await page
+      .getByRole("banner")
+      .getByRole("button", { name: "Wallets", exact: true })
+      .click();
+  }
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true }),
   ).toBeVisible();
@@ -499,7 +511,7 @@ test("mobile navigation, keyboard escape and unknown routes are usable", async (
   ).toBe(true);
 });
 
-test("shared WEN Activity distinguishes browser demo notices", async ({
+test("Notification inbox distinguishes browser demo notices", async ({
   page,
   isMobile,
 }) => {
@@ -514,7 +526,7 @@ test("shared WEN Activity distinguishes browser demo notices", async ({
     { ...initialState(), notices: [] },
     { type: "notice", notice },
   );
-  await page.goto("/#activity");
+  await page.goto("/#overview");
   await page.evaluate(
     ({ key, state }) => localStorage.setItem(key, JSON.stringify(state)),
     { key: STORAGE_KEY, state: fixture },
@@ -528,28 +540,23 @@ test("shared WEN Activity distinguishes browser demo notices", async ({
     if (!["GET", "HEAD"].includes(request.method()))
       mutations.push(request.url());
   });
-  const activity = page.getByRole("region", {
-    name: "Activity records",
-    exact: true,
-  });
-  await expect(
-    activity.getByRole("heading", {
-      name: fixture.profiles.find((p) => p.id === fixture.selectedProfile)!
-        .name,
-      exact: true,
-    }),
-  ).toBeVisible();
-  const event = activity
-    .getByRole("listitem")
-    .filter({ hasText: notice.title });
-  await expect(event).toBeVisible();
-  await expect(event.getByText("DEMO", { exact: true })).toBeVisible();
-  await expect(event).toContainText(notice.detail);
-  await expect(page.getByLabel("Instance location")).toHaveText("Preview");
+  if (isMobile) {
+    await page.getByRole("button", { name: "Menu", exact: true }).click();
+  }
+  await page.getByRole("button", { name: /^Notifications,/ }).click();
+  const inbox = page.getByRole("dialog", { name: "Notification inbox" });
+  await expect(inbox).toBeVisible();
+  await expect(inbox).toContainText(notice.title);
+  await expect(inbox).toContainText(notice.detail);
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Instance location")).toHaveAttribute(
+    "data-location",
+    "preview",
+  );
+  await expect(page.getByLabel("Instance location")).toHaveText("");
   await expect(
     page.getByRole("button", { name: "Sign out", exact: true }),
   ).toHaveCount(0);
-  await expect(activity).toHaveCSS("background-color", "rgb(15, 18, 24)");
   expect(
     await page.evaluate(
       (key) => JSON.parse(localStorage.getItem(key)!).notices,

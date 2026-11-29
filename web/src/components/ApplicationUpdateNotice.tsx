@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
+import { useWorkspace } from "../workspace";
 import {
   readApplicationUpdates,
   type ApplicationUpdateView,
@@ -8,6 +9,7 @@ import {
 export function ApplicationUpdateNotice({ readEpoch }: { readEpoch: number }) {
   const core = useCore();
   const { t } = useUI();
+  const { openSettingsModal, setNoticesOpen } = useWorkspace();
   const [view, setView] = useState<ApplicationUpdateView | null>(null);
   useEffect(() => {
     let current = true;
@@ -48,7 +50,16 @@ export function ApplicationUpdateNotice({ readEpoch }: { readEpoch: number }) {
       <div>
         <strong>{t(view.notice.title)}</strong>
         <p>
-          <a href="#settings">{t("Updates")}</a>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => {
+              setNoticesOpen(false);
+              openSettingsModal("updates");
+            }}
+          >
+            {t("Updates")}
+          </button>
         </p>
       </div>
     </article>

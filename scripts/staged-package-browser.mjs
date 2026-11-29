@@ -769,7 +769,7 @@ export async function openExactNoticeResult(
   { index, runId, otherRunId, noticeText, isMobile = false },
 ) {
   if (isMobile) {
-    const more = page.getByRole("button", { name: "More", exact: true });
+    const more = page.getByRole("button", { name: "Menu", exact: true });
     if ((await more.getAttribute("aria-expanded")) !== "true")
       await more.click();
   }
@@ -1623,7 +1623,7 @@ export async function runStagedBrowser(config, { chromium, expect }) {
       config.action === "check" ||
       config.action === "failed-check"
     ) {
-      await page.goto(address.origin + "/#settings");
+      await page.goto(address.origin + "/#settings/updates");
       let updates = page.getByRole("region", {
         name: "Updates",
         exact: true,
@@ -1750,7 +1750,7 @@ export async function runStagedBrowser(config, { chromium, expect }) {
         if (config.closeForAutomatic) {
           page = await context.newPage();
           detachedRequest = undefined;
-          await page.goto(address.origin + "/#settings");
+          await page.goto(address.origin + "/#settings/updates");
           updates = page.getByRole("region", { name: "Updates", exact: true });
         } else await page.reload();
         await waitAuthenticated();
@@ -1964,7 +1964,7 @@ export async function runStagedBrowser(config, { chromium, expect }) {
         if (page.isClosed()) {
           page = await context.newPage();
           detachedRequest = undefined;
-          await page.goto(address.origin + "/#settings");
+          await page.goto(address.origin + "/#settings/updates");
         }
         await waitAuthenticated();
         await restoreFixtureManualPolicy(request);

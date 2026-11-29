@@ -12,22 +12,34 @@ export async function openProviders(page: import("@playwright/test").Page) {
     exact: true,
   });
   if (!(await providers.isVisible())) {
-    let opened = false;
-    for (const button of await page
-      .getByRole("button", { name: "Providers", exact: true })
-      .all()) {
-      if (await button.isVisible()) {
-        await button.click();
-        opened = true;
-        break;
+    const settingsDialog = page.getByRole("dialog", { name: /Settings/i });
+    const hash = await page.evaluate(() => window.location.hash);
+    const hashOpensSettings = /^#(settings|providers|agents\/settings)/.test(
+      hash,
+    );
+    if (!hashOpensSettings && !(await settingsDialog.isVisible())) {
+      let opened = false;
+      for (const button of await page
+        .getByRole("button", { name: "Providers", exact: true })
+        .all()) {
+        if (await button.isVisible()) {
+          await button.click();
+          opened = true;
+          break;
+        }
+      }
+      if (!opened) {
+        await page
+          .getByRole("button", { name: "Settings", exact: true })
+          .click();
       }
     }
-    if (!opened) {
-      await page.getByRole("button", { name: "More", exact: true }).click();
-      await page
-        .getByRole("navigation", { name: "More pages", exact: true })
-        .getByRole("button", { name: "Providers", exact: true })
-        .click();
+    await expect(settingsDialog).toBeVisible();
+    const tab = settingsDialog
+      .locator(".settings-modal-tabs")
+      .getByRole("button", { name: "AI Providers", exact: true });
+    if (await tab.isVisible()) {
+      await tab.click();
     }
   }
   await expect(providers).toBeVisible();
@@ -191,16 +203,25 @@ export async function openEvidence(page: import("@playwright/test").Page) {
 export async function openUpdateSettings(
   page: import("@playwright/test").Page,
 ) {
-  const section = page.locator(".update-settings");
-  await expect(section).toBeVisible();
-  const disclosure = section.locator(".settings-advanced-disclosure > button");
-  if (await disclosure.count()) {
-    if ((await disclosure.getAttribute("aria-expanded")) !== "true")
-      await disclosure.click();
-    return;
+  const dialog = page.getByRole("dialog", { name: /Settings/i });
+  const hash = await page.evaluate(() => window.location.hash);
+  if (!/^#(settings|providers|agents\/settings)/.test(hash)) {
+    if (!(await dialog.isVisible())) {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+    }
   }
-  if ((await section.getAttribute("open")) === null)
-    await section.locator(":scope > summary").click();
+  await expect(dialog).toBeVisible();
+  await dialog
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Updates", exact: true })
+    .click();
+  const details = dialog.locator(".update-settings");
+  await expect(details).toBeVisible();
+  if ((await details.getAttribute("open")) === null) {
+    await details.locator(":scope > summary").click();
+  }
+  const panel = dialog.getByRole("region", { name: "Updates & recovery" });
+  await expect(panel).toBeVisible();
 }
 
 export async function openAISchedules(page: import("@playwright/test").Page) {

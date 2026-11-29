@@ -48,7 +48,8 @@ export {
 
 export function AIConnectionSettings({
   startNew = false,
-}: { startNew?: boolean } = {}) {
+  embedded = false,
+}: { startNew?: boolean; embedded?: boolean } = {}) {
   const { t: uiText } = useUI();
   const {
     view: root,
@@ -1059,26 +1060,54 @@ export function AIConnectionSettings({
     .map((x) => x.provider);
 
   return (
-    <section className="providers-page" aria-label={uiText("Providers")}>
-      <header className="providers-heading">
-        <button
-          type="button"
-          className="shell-icon"
-          aria-label={uiText("Back")}
-          data-tooltip={uiText("Back")}
-          onClick={() => setProvidersOpen(false)}
-        >
-          <ArrowLeft size={18} />
-        </button>
-        <h1 ref={pageHeading} tabIndex={-1}>
-          {uiText("Providers")}
-        </h1>
-      </header>
+    <section
+      className={`providers-page ${embedded ? "is-embedded" : ""}`}
+      aria-label={uiText("Providers")}
+    >
+      {!embedded && (
+        <header className="providers-heading">
+          <button
+            type="button"
+            className="shell-icon"
+            aria-label={uiText("Back")}
+            data-tooltip={uiText("Back")}
+            onClick={() => setProvidersOpen(false)}
+          >
+            <ArrowLeft size={18} />
+          </button>
+          <h1 ref={pageHeading} tabIndex={-1}>
+            {uiText("Providers")}
+          </h1>
+        </header>
+      )}
       <div className="providers-layout">
         <aside
-          className="panel providers-list"
+          className={`panel providers-list ${embedded ? "settings-providers-list" : ""}`}
           aria-label={uiText("Providers")}
         >
+          {embedded && (
+            <div className="providers-list-head">
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy || !!signIn || root?.pilotEnrollment}
+                onClick={() => setWizardOpen(true)}
+              >
+                <Plus size={14} aria-hidden="true" />
+                <span>{uiText("Add provider")}</span>
+              </button>
+              <button
+                type="button"
+                className="f-icon-btn"
+                aria-label={uiText("Refresh")}
+                title={uiText("Refresh")}
+                disabled={busy || !!signIn}
+                onClick={() => void change("cli-probe")}
+              >
+                <RefreshCw size={14} className={busy ? "spin" : ""} />
+              </button>
+            </div>
+          )}
           <label className="providers-search">
             <Search size={16} />
             <input
@@ -1149,54 +1178,78 @@ export function AIConnectionSettings({
                     root?.catalog?.providers.find((x) => x.id === a.provider)
                       ?.family === p.id,
                 )
-                .map((a) => (
-                  <button
-                    key={a.ref}
-                    data-account={a.ref}
-                    data-disabled={a.disabled ? "true" : undefined}
-                    type="button"
-                    className="provider-account"
-                    aria-pressed={view?.ref === a.ref}
-                    disabled={busy || !!signIn}
-                    onClick={() => {
-                      selectionChosen.current = true;
-                      setSelected(a.ref);
-                      setKey("");
-                      setPassphrase("");
-                      setCallback("");
-                    }}
-                  >
-                    {a.accentColor && (
-                      <i
-                        className="provider-accent-dot"
-                        style={{ backgroundColor: a.accentColor }}
-                        aria-hidden="true"
+                .map((a) => {
+                  const accountLabel = a.name || p.name;
+                  const accountButton = (
+                    <button
+                      key={a.ref}
+                      data-account={a.ref}
+                      data-disabled={a.disabled ? "true" : undefined}
+                      type="button"
+                      className="provider-account"
+                      aria-pressed={view?.ref === a.ref}
+                      disabled={busy || !!signIn}
+                      onClick={() => {
+                        selectionChosen.current = true;
+                        setSelected(a.ref);
+                        setKey("");
+                        setPassphrase("");
+                        setCallback("");
+                      }}
+                    >
+                      {a.accentColor && (
+                        <i
+                          className="provider-accent-dot"
+                          style={{ backgroundColor: a.accentColor }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="provider-account-copy">
+                        {accountLabel}
+                        <small>
+                          {p.family &&
+                            `${uiText(root?.catalog?.providers.find((x) => x.id === a.provider)?.route || "")} · `}
+                          {uiText(
+                            a.authMethod === "oauth" ||
+                              a.authMethod === "sign-in"
+                              ? "Sign in"
+                              : a.authMethod === "cli"
+                                ? "CLI"
+                                : a.authMethod === "local"
+                                  ? "Server"
+                                  : "API key",
+                          )}
+                          {a.cliVersion ? ` · v${a.cliVersion}` : ""}
+                          {a.disabled ? ` · ${uiText("Disabled")}` : ""}
+                        </small>
+                      </span>
+                      {a.locked && <LockKeyhole size={14} />}
+                    </button>
+                  );
+                  if (!embedded) return accountButton;
+                  return (
+                    <div
+                      key={a.ref}
+                      className="settings-provider-row"
+                      data-active={view?.ref === a.ref}
+                      data-disabled={a.disabled ? "true" : undefined}
+                    >
+                      {accountButton}
+                      <ToggleSwitch
+                        checked={!a.disabled}
+                        disabled={busy || !!signIn}
+                        hideLabel
+                        label={`${uiText("Enabled")} ${accountLabel}`}
+                        onChange={(checked) =>
+                          void toggleAccountEnabled(a.ref, !checked)
+                        }
                       />
-                    )}
-                    <span className="provider-account-copy">
-                      {a.name || p.name}
-                      <small>
-                        {p.family &&
-                          `${uiText(root?.catalog?.providers.find((x) => x.id === a.provider)?.route || "")} · `}
-                        {uiText(
-                          a.authMethod === "oauth" || a.authMethod === "sign-in"
-                            ? "Sign in"
-                            : a.authMethod === "cli"
-                              ? "CLI"
-                              : a.authMethod === "local"
-                                ? "Server"
-                                : "API key",
-                        )}
-                        {a.cliVersion ? ` · v${a.cliVersion}` : ""}
-                        {a.disabled ? ` · ${uiText("Disabled")}` : ""}
-                      </small>
-                    </span>
-                    {a.locked && <LockKeyhole size={14} />}
-                  </button>
-                ))}
+                    </div>
+                  );
+                })}
             </div>
           ))}
-          {root && (
+          {!embedded && root && (
             <button
               type="button"
               className="secondary providers-guided-btn"
@@ -1206,9 +1259,45 @@ export function AIConnectionSettings({
               {uiText("Guided setup")}
             </button>
           )}
+          {embedded && (root?.hostClis ?? []).some((c) => c.installed) && (
+            <div className="settings-runtimes-group">
+              <span className="settings-runtimes-label">
+                {uiText("Available runtimes")}
+              </span>
+              {(root?.hostClis ?? [])
+                .filter((c) => c.installed)
+                .map((c) => (
+                  <button
+                    key={`${c.provider}:${c.binary}`}
+                    type="button"
+                    className="settings-runtime-chip"
+                    onClick={() => {
+                      chooseProvider(c.provider);
+                      setWizardOpen(true);
+                    }}
+                  >
+                    <span>
+                      <span
+                        className="cli-status-dot"
+                        data-state={c.authenticated ? "ready" : "installed"}
+                        aria-hidden="true"
+                      />
+                      <span>{c.label}</span>
+                    </span>
+                    <span className="provider-model-pill cli-version-pill">
+                      {c.version
+                        ? `v${c.version}`
+                        : c.authenticated
+                          ? uiText("Connected")
+                          : uiText("Sign in required")}
+                    </span>
+                  </button>
+                ))}
+            </div>
+          )}
         </aside>
         <section
-          className="panel ai-connection provider-editor"
+          className={`panel ai-connection provider-editor ${embedded ? "settings-providers-detail" : ""}`}
           aria-label={uiText("Connection")}
         >
           <div className="panel-heading">
@@ -1226,8 +1315,8 @@ export function AIConnectionSettings({
                 <button
                   className="shell-icon"
                   type="button"
-                  aria-label={uiText("Add provider")}
-                  title={uiText("Add provider")}
+                  aria-label={uiText(embedded ? "Add account" : "Add provider")}
+                  title={uiText(embedded ? "Add account" : "Add provider")}
                   disabled={busy || !!signIn || root?.pilotEnrollment}
                   onClick={() => {
                     methodChosen.current = false;
@@ -1400,6 +1489,38 @@ export function AIConnectionSettings({
                 />
               </div>
             )}
+            {view?.ref &&
+              (view.binaryPath ||
+                view.configDir ||
+                view.shadowHome ||
+                view.launchArgs) && (
+                <dl className="settings-detail-kv">
+                  {view.binaryPath && (
+                    <div>
+                      <dt>{uiText("Binary path")}</dt>
+                      <dd>{view.binaryPath}</dd>
+                    </div>
+                  )}
+                  {view.configDir && (
+                    <div>
+                      <dt>{uiText("Config directory")}</dt>
+                      <dd>{view.configDir}</dd>
+                    </div>
+                  )}
+                  {view.shadowHome && (
+                    <div>
+                      <dt>{uiText("Shadow home path")}</dt>
+                      <dd>{view.shadowHome}</dd>
+                    </div>
+                  )}
+                  {view.launchArgs && (
+                    <div>
+                      <dt>{uiText("Launch arguments")}</dt>
+                      <dd>{view.launchArgs}</dd>
+                    </div>
+                  )}
+                </dl>
+              )}
             {view?.planFailure && !editOpen && !signIn && (
               <p role="alert">{pausedFailure?.details || view.planFailure}</p>
             )}

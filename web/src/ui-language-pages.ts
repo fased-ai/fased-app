@@ -7775,6 +7775,13 @@ export const pageCopy = {
     "观察账户",
     "관찰 계정",
   ],
+  "AI Providers": [
+    "ИИ-провайдеры",
+    "Proveedores de IA",
+    "AI 提供商",
+    "AI 공급자",
+  ],
+  Menu: ["Меню", "Menú", "菜单", "메뉴"],
   "Watch list backup": [
     "Копия списка наблюдения",
     "Copia de lista de observación",

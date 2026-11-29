@@ -36,14 +36,12 @@ test("Settings Diagnostics TypeSafe Jev & External MCP client flows, zero secret
   });
 
   const openDiagnostics = async () => {
-    await page
-      .getByRole("button", { name: "Preferences", exact: true })
-      .click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: /Settings \// });
     await expect(dialog).toBeVisible();
     await dialog
       .locator(".settings-modal-tabs")
-      .getByRole("button", { name: "Diagnostics", exact: true })
+      .getByRole("button", { name: "System", exact: true })
       .click();
     return dialog;
   };

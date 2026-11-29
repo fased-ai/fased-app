@@ -37,6 +37,9 @@ export function WorkspaceDialogs() {
     route,
     setupOpen,
     setSetupOpen,
+    settingsModalTab,
+    openSettingsModal,
+    closeSettingsModal,
     providersOpen,
     setProvidersOpen,
     noticesOpen,
@@ -61,6 +64,7 @@ export function WorkspaceDialogs() {
   const [newModel, setNewModel] = useState("");
   const [instructions, setInstructions] = useState("");
   const [resumeAgent, setResumeAgent] = useState(false);
+  const [resumeAgentsTab, setResumeAgentsTab] = useState(false);
   const [creationReady, setCreationReady] = useState(false);
   const accounts =
     connections?.connections ?? (connections?.ref ? [connections] : []);
@@ -101,11 +105,22 @@ export function WorkspaceDialogs() {
       visitedProviders.current = false;
       if (resumeAgent) {
         setResumeAgent(false);
+        if (resumeAgentsTab) {
+          setResumeAgentsTab(false);
+          openSettingsModal("agents");
+        }
         setProfileOpen(true);
         void refreshConnections();
       }
     }
-  }, [providersOpen, resumeAgent, refreshConnections, setProfileOpen]);
+  }, [
+    providersOpen,
+    resumeAgent,
+    resumeAgentsTab,
+    openSettingsModal,
+    refreshConnections,
+    setProfileOpen,
+  ]);
   return (
     <>
       <SettingsModal />
@@ -589,6 +604,7 @@ export function WorkspaceDialogs() {
                   setNewModel("");
                   setInstructions("");
                   setProfileOpen(false);
+                  closeSettingsModal();
                   if (route !== "agents/review") navigate("agents/chat");
                 }
                 return;
@@ -694,6 +710,7 @@ export function WorkspaceDialogs() {
                     disabled={agents.busy}
                     onClick={() => {
                       setResumeAgent(true);
+                      setResumeAgentsTab(settingsModalTab === "agents");
                       setProfileOpen(false);
                       setProvidersOpen(true);
                     }}
