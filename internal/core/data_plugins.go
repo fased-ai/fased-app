@@ -501,6 +501,83 @@ func redactedPluginEndpoint(raw string) string {
 	return u.String()
 }
 
+func extractAndStripEndpointSecret(raw string) (cleanURL string, extractedKey string, hasRedacted bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return trimmed, "", false
+	}
+	changed := false
+	if isTrustedHeliusHost(u) && u.RawQuery != "" {
+		q := u.Query()
+		for k, vals := range q {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if lk == "api-key" || lk == "apikey" {
+				if len(vals) > 0 {
+					v := strings.TrimSpace(vals[0])
+					if strings.EqualFold(v, "REDACTED") {
+						hasRedacted = true
+					} else if v != "" && extractedKey == "" {
+						extractedKey = v
+					}
+				}
+				q.Del(k)
+				changed = true
+			}
+		}
+		if changed {
+			u.RawQuery = q.Encode()
+		}
+	} else if u.RawQuery != "" {
+		q := u.Query()
+		for k, vals := range q {
+			lk := strings.ToLower(strings.TrimSpace(k))
+			if strings.Contains(lk, "key") || strings.Contains(lk, "token") || strings.Contains(lk, "secret") || strings.Contains(lk, "auth") || strings.Contains(lk, "pass") {
+				for _, v := range vals {
+					if strings.EqualFold(strings.TrimSpace(v), "REDACTED") {
+						hasRedacted = true
+					}
+				}
+			}
+		}
+	}
+	if isTrustedAlchemyHost(u) && u.Path != "" && u.Path != "/" {
+		segs := strings.Split(u.Path, "/")
+		for i := 1; i < len(segs); i++ {
+			prev := strings.ToLower(segs[i-1])
+			seg := strings.TrimSpace(segs[i])
+			if (prev == "v2" || prev == "v3") && seg != "" {
+				if strings.EqualFold(seg, "REDACTED") {
+					hasRedacted = true
+					segs = segs[:i-1]
+					changed = true
+					break
+				}
+				if len(seg) >= 16 {
+					if extractedKey == "" {
+						extractedKey = seg
+					}
+					segs = segs[:i-1]
+					changed = true
+					break
+				}
+			}
+		}
+		if changed {
+			u.Path = strings.Join(segs, "/")
+		}
+	} else if strings.Contains(u.Path, "/REDACTED") {
+		hasRedacted = true
+	}
+	if !changed {
+		return trimmed, extractedKey, hasRedacted
+	}
+	return u.String(), extractedKey, hasRedacted
+}
+
 func isTokenLikePathSegment(seg string) bool {
 	hasDigit := false
 	hasAlpha := false
@@ -619,13 +696,26 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 			}
 		}
 	}
+	var extractedEndpointKey string
 	if patch.Endpoint != nil {
-		validated, err := validatePluginEndpointURL(*patch.Endpoint, rec.AllowLocalhost)
-		if err != nil {
-			s.pluginsMu.Unlock()
-			return DataPluginView{}, err
+		rawEP := strings.TrimSpace(*patch.Endpoint)
+		if rawEP != "" && rec.Endpoint != "" && rawEP == redactedPluginEndpoint(rec.Endpoint) {
+			// Re-saving an already-redacted UI view must not overwrite stored credentials with REDACTED.
+		} else {
+			validated, err := validatePluginEndpointURL(rawEP, rec.AllowLocalhost)
+			if err != nil {
+				s.pluginsMu.Unlock()
+				return DataPluginView{}, err
+			}
+			cleanEP, extKey, hasRedacted := extractAndStripEndpointSecret(validated)
+			if hasRedacted && patch.APIKey == nil {
+				// Strip literal REDACTED placeholder without corrupting the sealed API key.
+				rec.Endpoint = cleanEP
+			} else {
+				rec.Endpoint = cleanEP
+				extractedEndpointKey = extKey
+			}
 		}
-		rec.Endpoint = validated
 	}
 	if patch.Enabled != nil {
 		rec.Enabled = *patch.Enabled
@@ -678,6 +768,13 @@ func (s *Store) UpdateDataPlugin(ctx context.Context, id string, patch DataPlugi
 			}
 			rec.SealedAPIKey = sealed
 		}
+	} else if extractedEndpointKey != "" {
+		sealed, sErr := s.sealPluginValue(rec.ID, "apiKey", extractedEndpointKey)
+		if sErr != nil {
+			s.pluginsMu.Unlock()
+			return DataPluginView{}, sErr
+		}
+		rec.SealedAPIKey = sealed
 	}
 	if patch.APISecret != nil {
 		if strings.TrimSpace(*patch.APISecret) == "" {
@@ -723,9 +820,10 @@ func (s *Store) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginInpu
 	if validatedURL == "" {
 		return DataPluginView{}, errors.New("endpoint URL is required")
 	}
+	cleanURL, extractedKey, _ := extractAndStripEndpointSecret(validatedURL)
 	id := strings.TrimSpace(in.ID)
 	if id == "" {
-		sum := sha256.Sum256([]byte(cat + ":" + name + ":" + validatedURL + ":" + s.now().String()))
+		sum := sha256.Sum256([]byte(cat + ":" + name + ":" + cleanURL + ":" + s.now().String()))
 		id = "custom-" + hex.EncodeToString(sum[:6])
 	}
 	enabled := true
@@ -751,7 +849,7 @@ func (s *Store) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginInpu
 		Kind:            kind,
 		Region:          region,
 		Cluster:         strings.TrimSpace(in.Cluster),
-		Endpoint:        validatedURL,
+		Endpoint:        cleanURL,
 		Enabled:         enabled,
 		DataFeedEnabled: enabled,
 		SupportsFeed:    true,
@@ -760,8 +858,12 @@ func (s *Store) AddCustomDataPlugin(ctx context.Context, in CustomDataPluginInpu
 		Custom:          true,
 		AllowLocalhost:  in.AllowLocalhost,
 	}
-	if strings.TrimSpace(in.APIKey) != "" {
-		sealed, sErr := s.sealPluginValue(rec.ID, "apiKey", in.APIKey)
+	effectiveAPIKey := strings.TrimSpace(in.APIKey)
+	if effectiveAPIKey == "" {
+		effectiveAPIKey = extractedKey
+	}
+	if effectiveAPIKey != "" {
+		sealed, sErr := s.sealPluginValue(rec.ID, "apiKey", effectiveAPIKey)
 		if sErr != nil {
 			return DataPluginView{}, sErr
 		}

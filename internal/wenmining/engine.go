@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	_ "modernc.org/sqlite"
@@ -231,7 +232,7 @@ CREATE TABLE IF NOT EXISTS mining_pending_commits (
 	if fn, ok := cfg.Now.(func() time.Time); ok && fn != nil {
 		nowFn = fn
 	}
-	hc := &http.Client{Timeout: 6 * time.Second}
+	hc := netguard.NewSafeClient(6*time.Second, netguard.Options{AllowLoopback: false})
 	if customHC, ok := cfg.HTTPClient.(*http.Client); ok && customHC != nil {
 		hc = customHC
 	}

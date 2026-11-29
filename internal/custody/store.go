@@ -1043,6 +1043,10 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 		if mErr := ValidateMiningPolicyWithManifest(next.Mining, vm); mErr != nil {
 			return WalletPublic{}, mErr
 		}
+		normM := NormalizeMiningPolicy(next.Mining)
+		if cur.RPC.Cluster != "" && cur.RPC.Cluster != "custom" && normM != nil && normM.Cluster != cur.RPC.Cluster {
+			return WalletPublic{}, fmt.Errorf("%w: mining cluster %q does not match wallet pinned RPC cluster %q", ErrPolicyDenied, normM.Cluster, cur.RPC.Cluster)
+		}
 		if next.Mining.Cluster == "mainnet-beta" && next.Mining.AllowMainnet {
 			rpcCreds, rErr := s.unsealRPCLocked(ctx, cur.ID)
 			if rErr != nil {
@@ -1310,14 +1314,25 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 		var out struct {
 			Value uint64 `json:"value"`
 		}
-		lat, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &out)
+		activeURL := rpcCreds.PrimaryURL
+		lat, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getBalance", []any{w.PublicKey}, &out)
+		if rErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+			if fbLat, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &out); fbErr == nil {
+				activeURL = rpcCreds.FallbackURL
+				lat, rErr = fbLat, nil
+			}
+		}
 		if rErr != nil {
 			return BalanceResult{}, rErr
 		}
 		lamports = out.Value
 		latency = lat
-		if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey); sErr == nil {
+		if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); sErr == nil {
 			tokens = splTokens
+		} else if activeURL == rpcCreds.PrimaryURL && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+			if splTokens, fbErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); fbErr == nil {
+				tokens = splTokens
+			}
 		}
 	}
 	return BalanceResult{
@@ -1444,25 +1459,33 @@ func (s *Service) hasUnresolvedBroadcastLocked(ctx context.Context, walletID str
 	return cnt > 0
 }
 
-func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, rpcURL string) ([32]byte, error) {
+func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, primaryURL, fallbackURL string) ([32]byte, uint64, error) {
 	var bh [32]byte
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
-		return sha256.Sum256([]byte("fixture-blockhash-" + walletID + "-" + fmt.Sprintf("%d", s.now().UnixNano()))), nil
+		return sha256.Sum256([]byte("fixture-blockhash-" + walletID + "-" + fmt.Sprintf("%d", s.now().UnixNano()))), 0, nil
 	}
 	var bhResp struct {
 		Value struct {
-			Blockhash string `json:"blockhash"`
+			Blockhash            string `json:"blockhash"`
+			LastValidBlockHeight uint64 `json:"lastValidBlockHeight"`
 		} `json:"value"`
 	}
-	if _, err := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcURL, "getLatestBlockhash", []any{map[string]string{"commitment": "finalized"}}, &bhResp); err != nil {
-		return bh, fmt.Errorf("fetch blockhash failed: %w", err)
+	_, err := rpcJSONCall(ctx, s.cfg.RPCTransport, primaryURL, "getLatestBlockhash", []any{map[string]string{"commitment": "finalized"}}, &bhResp)
+	if err != nil && strings.TrimSpace(fallbackURL) != "" {
+		_, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, fallbackURL, "getLatestBlockhash", []any{map[string]string{"commitment": "finalized"}}, &bhResp)
+		if fbErr == nil {
+			err = nil
+		}
+	}
+	if err != nil {
+		return bh, 0, fmt.Errorf("fetch blockhash failed: %w", err)
 	}
 	rawBH, err := Base58Decode(bhResp.Value.Blockhash)
 	if err != nil || len(rawBH) != 32 {
-		return bh, errors.New("invalid recent blockhash from RPC")
+		return bh, 0, errors.New("invalid recent blockhash from RPC")
 	}
 	copy(bh[:], rawBH)
-	return bh, nil
+	return bh, bhResp.Value.LastValidBlockHeight, nil
 }
 
 func reviewSOLDebit(rev WalletReview) (uint64, error) {
@@ -1950,43 +1973,56 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 		priorityFeeMicro = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
+		if priorityFeeMicro == 0 && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+			priorityFeeMicro = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, feeAccts...)
+		}
 	}
 
 	var msgBytes []byte
+	var bhBytes [32]byte
+	var lastValidBlockHeight uint64
 	switch op {
 	case "solana.nativeTransfer":
-		bh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL)
+		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 		if bErr != nil {
 			return WalletReview{}, bErr
 		}
+		bhBytes, lastValidBlockHeight = bh, lvh
 		msgBytes, err = onchain.BuildSolanaTransferMessage(feePayerPK, destPK, bh, amountRaw, 50_000, priorityFeeMicro)
 	case "solana.splTransferChecked":
-		bh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL)
+		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 		if bErr != nil {
 			return WalletReview{}, bErr
 		}
+		bhBytes, lastValidBlockHeight = bh, lvh
 		msgBytes, err = onchain.BuildSPLTransferMessage(feePayerPK, destPK, mintPK, bh, amountRaw, decimals, req.CreateDestATA, 100_000, priorityFeeMicro)
 	case "jupiter.swap":
 		q := *req.JupiterQuote
 		q.Owner = w.PublicKey
 		if len(q.AddressLookupTables) > 0 && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-			if altErr := verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, q.AddressLookupTables); altErr != nil {
+			altErr := verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, q.AddressLookupTables)
+			if altErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				altErr = verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, q.AddressLookupTables)
+			}
+			if altErr != nil {
 				return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, altErr)
 			}
 		}
 		// Always populate recent blockhash from the signer's pinned RPC instead of trusting caller input.
-		bh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL)
+		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 		if bErr != nil {
 			return WalletReview{}, bErr
 		}
+		bhBytes, lastValidBlockHeight = bh, lvh
 		q.Blockhash = Base58Encode(bh[:])
 		msgBytes, err = onchain.Message(q)
 	default:
 		if isMiningOperation(op) {
-			bh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL)
+			bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 			if bErr != nil {
 				return WalletReview{}, bErr
 			}
+			bhBytes, lastValidBlockHeight = bh, lvh
 			msgBytes, err = buildMiningReviewMessage(feePayerPK, bh, priorityFeeMicro, op, miningDetails)
 		}
 	}
@@ -1998,6 +2034,11 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	simErr := ""
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
 		simOK, simErr = simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, unsignedPkt)
+		if !simOK && strings.Contains(simErr, "RPC ") && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+			if fbOK, fbErr := simulateRPCMessage(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, unsignedPkt); fbOK || !strings.Contains(fbErr, "RPC ") {
+				simOK, simErr = fbOK, fbErr
+			}
+		}
 	}
 	digestBytes := sha256.Sum256(msgBytes)
 	revID, err := randomHexID("rev", 8)
@@ -2005,6 +2046,10 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 	nowSec := s.now().UTC().Unix()
+	blockhashStr := ""
+	if lastValidBlockHeight > 0 {
+		blockhashStr = Base58Encode(bhBytes[:])
+	}
 	review := WalletReview{
 		ID:                   revID,
 		WalletID:             w.ID,
@@ -2037,6 +2082,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		Venue:                reqVenue,
 		MiningCluster:        miningDetails.Cluster,
 		MiningRoundSlot:      miningDetails.RoundSlot,
+		Blockhash:            blockhashStr,
+		LastValidBlockHeight: lastValidBlockHeight,
 		ExpiresAt:            nowSec + 90,
 		Status:               ReviewStatusPrepared,
 		CreatedAt:            nowSec,
@@ -2237,18 +2284,20 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		return LedgerEntry{}, err
 	}
 	entry := LedgerEntry{
-		ID:          ledID,
-		ReviewID:    review.ID,
-		WalletID:    w.ID,
-		Operation:   review.Operation,
-		Destination: review.Destination,
-		Asset:       review.Symbol,
-		AmountRaw:   review.AmountRaw,
-		State:       LedgerReserved,
-		TxSignature: sigStr,
-		PolicyHash:  review.PolicyHash,
-		CreatedAt:   nowSec,
-		UpdatedAt:   nowSec,
+		ID:                   ledID,
+		ReviewID:             review.ID,
+		WalletID:             w.ID,
+		Operation:            review.Operation,
+		Destination:          review.Destination,
+		Asset:                review.Symbol,
+		AmountRaw:            review.AmountRaw,
+		State:                LedgerReserved,
+		TxSignature:          sigStr,
+		Blockhash:            review.Blockhash,
+		LastValidBlockHeight: review.LastValidBlockHeight,
+		PolicyHash:           review.PolicyHash,
+		CreatedAt:            nowSec,
+		UpdatedAt:            nowSec,
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -2454,6 +2503,20 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 		s.mu.Unlock()
 		return entry, nil
 	}
+	if entry.Blockhash == "" || entry.LastValidBlockHeight == 0 {
+		var revRaw string
+		if s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, entry.ReviewID, w.ID).Scan(&revRaw) == nil {
+			var rev WalletReview
+			if json.Unmarshal([]byte(revRaw), &rev) == nil {
+				if entry.Blockhash == "" {
+					entry.Blockhash = rev.Blockhash
+				}
+				if entry.LastValidBlockHeight == 0 {
+					entry.LastValidBlockHeight = rev.LastValidBlockHeight
+				}
+			}
+		}
+	}
 	rpcCreds, err := s.unsealRPCLocked(ctx, w.ID)
 	s.mu.Unlock()
 	if err != nil {
@@ -2473,6 +2536,18 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 		if checkErr != nil {
 			return entry, checkErr
 		}
+		expiredDropped := false
+		if nextState == LedgerUnknown && entry.LastValidBlockHeight > 0 && entry.Blockhash != "" {
+			exp, expErr := checkBlockhashExpiredRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, entry.Blockhash, entry.LastValidBlockHeight)
+			if expErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				exp, expErr = checkBlockhashExpiredRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, entry.Blockhash, entry.LastValidBlockHeight)
+			}
+			if expErr == nil && exp {
+				nextState = LedgerFailed
+				statusErr = "transaction blockhash expired without landing on chain"
+				expiredDropped = true
+			}
+		}
 		if nextState == LedgerFailed {
 			witnessURL := strings.TrimSpace(rpcCreds.FallbackURL)
 			if witnessURL == "" {
@@ -2491,6 +2566,11 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 				// Witness confirms the tx actually landed on-chain; treat as confirmed & spent!
 				nextState = LedgerConfirmed
 				statusErr = wStatusErr
+			} else if expiredDropped && wState == LedgerUnknown {
+				wExp, wExpErr := checkBlockhashExpiredRPC(ctx, s.cfg.RPCTransport, witnessURL, entry.Blockhash, entry.LastValidBlockHeight)
+				if wExpErr != nil || !wExp {
+					return entry, errors.New("independent witness RPC did not corroborate blockhash expiry; keeping reservation")
+				}
 			} else if wState != LedgerFailed {
 				return entry, errors.New("independent witness RPC did not corroborate transaction failure; keeping reservation")
 			}
@@ -2559,6 +2639,15 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 		}
 		if splMint != "" && splReservedAmount > 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, w.ID, "spl:"+splMint, day); err != nil {
+				return entry, err
+			}
+		}
+	}
+	if entry.Operation == MiningOpCommit && (nextState == LedgerConfirmed || nextState == LedgerFailed) && revPayloadRaw != "" {
+		var rev WalletReview
+		if json.Unmarshal([]byte(revPayloadRaw), &rev) == nil && rev.AmountRaw > 0 {
+			cluster := firstStr(rev.MiningCluster, "devnet")
+			if err := s.settleMiningRoundTxLocked(ctx, tx, w.ID, cluster, rev.MiningRoundSlot, rev.AmountRaw, nextState == LedgerConfirmed); err != nil {
 				return entry, err
 			}
 		}

@@ -513,6 +513,9 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	if cluster != mPol.Cluster {
 		return out, fmt.Errorf("%w: cluster %q does not match pinned wallet mining cluster %q", ErrPolicyDenied, cluster, mPol.Cluster)
 	}
+	if w.RPC.Cluster != "" && w.RPC.Cluster != "custom" && w.RPC.Cluster != cluster {
+		return out, fmt.Errorf("%w: wallet pinned RPC cluster %q does not match mining cluster %q", ErrPolicyDenied, w.RPC.Cluster, cluster)
+	}
 	if cluster == "mainnet-beta" {
 		if vm == nil || !vm.Compatible {
 			return out, fmt.Errorf("%w: signed compatible manifest required for Mainnet WEN mining", ErrPolicyDenied)

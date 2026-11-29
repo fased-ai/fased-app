@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -977,5 +978,283 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 		WENMining:   &WENMiningRequest{RoundSlot: 105, ShardID: 0, Page: 0, EntriesMask: 0x01},
 	}); !errors.Is(err, ErrRoleDenied) {
 		t.Fatalf("expected MiningOpClaim still denied on ManualReview/AutoClaim=false, got %v", err)
+	}
+}
+
+func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// 1. R1: 641,664-byte ELF (~855 KiB base64 > old 256 KiB cap) verifies cleanly under 4 MiB limit.
+	largeELF := make([]byte, onchain.WENMiningDevnetELFBytes)
+	for i := range largeELF {
+		largeELF[i] = byte((i*31 + 7) & 0xff)
+	}
+	elfSum := sha256.Sum256(largeELF)
+	expectedHash := hex.EncodeToString(elfSum[:])
+
+	progAddr := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, err := onchain.WENMiningMintPDA(progAddr, ledgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtAddr, err := onchain.WENMiningRuntimePDA(progAddr, ledgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progDataAddr, err := onchain.BPFLoaderProgramDataPDA(progAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progAcct := make([]byte, 36)
+	binary.LittleEndian.PutUint32(progAcct[0:4], 2) // Program
+	_, pdBytes, err := ValidateSolanaPublicAddress(progDataAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copy(progAcct[4:36], pdBytes[:])
+
+	pdAcct := make([]byte, 45+len(largeELF))
+	binary.LittleEndian.PutUint32(pdAcct[0:4], 3) // ProgramData
+	binary.LittleEndian.PutUint64(pdAcct[4:12], 420000)
+	pdAcct[12] = 0 // immutable / none
+	copy(pdAcct[45:], largeELF)
+	rtAcct := buildTestWENMiningRuntimeAccount(t, ledgerID, mintID, onchain.WENMiningDevnetBTCMint)
+
+	var genesisAttempts atomic.Int32
+	var sendAttempts atomic.Int32
+	var seenSearchHistory atomic.Bool
+	blockhash := Base58Encode(bytes.Repeat([]byte{9}, 32))
+
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		isPrimary := strings.Contains(req.URL.Host, "primary")
+
+		// R4: return 429 once on getGenesisHash to prove bounded retry works.
+		if body.Method == "getGenesisHash" && isPrimary && genesisAttempts.Add(1) == 1 {
+			h := make(http.Header)
+			h.Set("Retry-After", "0")
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: io.NopCloser(strings.NewReader("rate limited"))}, nil
+		}
+		// R4: simulate primary down on getBalance so FallbackURL handles it.
+		if body.Method == "getBalance" && isPrimary {
+			return &http.Response{StatusCode: http.StatusInternalServerError, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("primary error"))}, nil
+		}
+		// R4: sendTransaction must NEVER retry on 429; return 429 to produce LedgerUnknown.
+		if body.Method == "sendTransaction" {
+			sendAttempts.Add(1)
+			h := make(http.Header)
+			h.Set("Retry-After", "0")
+			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: io.NopCloser(strings.NewReader("rate limited"))}, nil
+		}
+
+		var res any
+		switch body.Method {
+		case "getGenesisHash":
+			res = SolanaDevnetGenesis
+		case "getHealth":
+			res = "ok"
+		case "getBalance":
+			res = map[string]any{"value": uint64(3_500_000_000)}
+		case "getTokenAccountsByOwner":
+			res = map[string]any{"value": []any{}}
+		case "getRecentPrioritizationFees":
+			res = []any{}
+		case "getLatestBlockhash":
+			res = map[string]any{"value": map[string]any{"blockhash": blockhash, "lastValidBlockHeight": uint64(1000)}}
+		case "simulateTransaction":
+			res = map[string]any{"value": map[string]any{"err": nil, "unitsConsumed": uint64(45_000)}}
+		case "getSignatureStatuses":
+			if len(body.Params) > 1 && strings.Contains(string(body.Params[1]), `"searchTransactionHistory":true`) {
+				seenSearchHistory.Store(true)
+			}
+			res = map[string]any{"value": []any{nil}}
+		case "getBlockHeight":
+			res = uint64(1205) // past lastValidBlockHeight 1000
+		case "isBlockhashValid":
+			res = map[string]any{"value": false}
+		case "getMultipleAccounts":
+			var addrs []string
+			if len(body.Params) > 0 {
+				_ = json.Unmarshal(body.Params[0], &addrs)
+			}
+			vals := make([]any, 0, len(addrs))
+			for _, a := range addrs {
+				switch a {
+				case progAddr:
+					vals = append(vals, map[string]any{
+						"owner":      onchain.BPFLoaderUpgradeableID,
+						"executable": true,
+						"lamports":   1_000_000,
+						"data":       []string{base64.StdEncoding.EncodeToString(progAcct), "base64"},
+					})
+				case progDataAddr:
+					vals = append(vals, map[string]any{
+						"owner":      onchain.BPFLoaderUpgradeableID,
+						"executable": false,
+						"lamports":   5_000_000,
+						"data":       []string{base64.StdEncoding.EncodeToString(pdAcct), "base64"},
+					})
+				case rtAddr:
+					vals = append(vals, map[string]any{
+						"owner":      progAddr,
+						"executable": false,
+						"lamports":   1_000_000,
+						"data":       []string{base64.StdEncoding.EncodeToString(rtAcct), "base64"},
+					})
+				default:
+					vals = append(vals, nil)
+				}
+			}
+			res = map[string]any{"value": vals}
+		}
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(out))}, nil
+	})
+
+	// R6: Scrub secret URLs from RPC error messages.
+	if scrubbed := scrubRPCSecrets("failed calling https://mainnet.helius-rpc.com/?api-key=super-secret-123 and /v2/alchemySuperSecret123456"); strings.Contains(scrubbed, "super-secret-123") || strings.Contains(scrubbed, "alchemySuperSecret123456") {
+		t.Fatalf("scrubRPCSecrets leaked secret: %q", scrubbed)
+	}
+
+	svc, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, RPCTransport: rt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	// R1: Verify 641,664-byte ELF (~855 KiB base64 > old 256 KiB cap) passes under 4 MiB cap.
+	if err := svc.verifyMiningProgramOnChain(
+		ctx,
+		"https://primary.helius-rpc.com/?api-key=secret-1",
+		&MiningPolicy{Cluster: "devnet", ProgramID: progAddr, LedgerID: ledgerID, ExpectedELFSHA256: expectedHash},
+		onchain.WENMiningManifestCluster{
+			Status:             "active",
+			GenesisHash:        SolanaDevnetGenesis,
+			ProgramID:          progAddr,
+			ProgramDataAddress: progDataAddr,
+			DeploymentSlot:     "420000",
+			LedgerID:           ledgerID,
+			Mint:               mintID,
+			BTCMint:            onchain.WENMiningDevnetBTCMint,
+			ExpectedELFBytes:   onchain.WENMiningDevnetELFBytes,
+			ExpectedELFSHA256:  expectedHash,
+			AllowImmutable:     true,
+		},
+	); err != nil {
+		t.Fatalf("verifyMiningProgramOnChain 641KiB ELF failed: %v", err)
+	}
+
+	w, err := svc.CreateNativeWallet(ctx, "Helius Devnet Miner", RoleMining, "https://primary.helius-rpc.com/?api-key=secret-primary")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
+	if genesisAttempts.Load() < 2 {
+		t.Fatalf("expected getGenesisHash 429 retry to run >=2 attempts, got %d", genesisAttempts.Load())
+	}
+	w, err = svc.SetWalletRPC(ctx, w.ID, "https://primary.helius-rpc.com/?api-key=secret-primary", "https://fallback.helius-rpc.com/?api-key=secret-fb", "owner")
+	if err != nil {
+		t.Fatalf("SetWalletRPC with fallback: %v", err)
+	}
+
+	// R4: FetchBalance fails over from primary 500 to FallbackURL.
+	bal, err := svc.FetchBalance(ctx, w.ID)
+	if err != nil || bal.Lamports != 3_500_000_000 {
+		t.Fatalf("FetchBalance fallback failed: bal=%+v err=%v", bal, err)
+	}
+
+	// R5: Cross-cluster policy mismatch (devnet RPC wallet with mainnet-beta mining policy) rejected.
+	badPol := w.Policy
+	badPol.Mining = &MiningPolicy{
+		Cluster:               "mainnet-beta",
+		ProgramID:             progAddr,
+		LedgerID:              onchain.WENMiningDevnetLedgerID,
+		ExpectedELFSHA256:     expectedHash,
+		MaxSOLPerRoundLamport: 100_000_000,
+		MaxDailySOLLamports:   500_000_000,
+		AllowedStrategies:     []string{"wide"},
+	}
+	if _, err := svc.UpdatePolicy(ctx, w.ID, badPol, true, w.Policy.PolicyHash, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied for cross-cluster UpdatePolicy, got %v", err)
+	}
+
+	// Enable valid devnet mining policy.
+	goodPol := WalletPolicy{
+		Role:              RoleMining,
+		ApprovalMode:      ApprovalBoundedAuto,
+		AutoApproveMaxUSD: 50.0,
+		Operations:        AllMiningOperations(),
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, progAddr},
+		SOLCap:            AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 100_000_000, MaxDailyRaw: 500_000_000},
+		Mining: &MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             progAddr,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     expectedHash,
+			MaxSOLPerRoundLamport: 100_000_000,
+			MaxDailySOLLamports:   500_000_000,
+			AllowedStrategies:     []string{"wide"},
+		},
+	}
+	w, err = svc.UpdatePolicy(ctx, w.ID, goodPol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy devnet: %v", err)
+	}
+
+	// R2: Commit broadcast returns 429 -> sendTransaction NOT retried -> LedgerUnknown with Blockhash+LastValidBlockHeight.
+	rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   MiningOpCommit,
+		IsBotOrAuto: true,
+		WENMining: &WENMiningRequest{
+			Cluster:        "devnet",
+			RoundSlot:      555,
+			Nonce:          0,
+			Selection:      2,
+			AmountLamports: 50_000_000,
+			StrategyID:     "wide",
+		},
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview commit: %v", err)
+	}
+	if rev.Blockhash != blockhash || rev.LastValidBlockHeight != 1000 {
+		t.Fatalf("expected review blockhash=%s lvbh=1000, got bh=%s lvbh=%d", blockhash, rev.Blockhash, rev.LastValidBlockHeight)
+	}
+	led, err := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "mining-engine")
+	if err == nil || led.State != LedgerUnknown {
+		t.Fatalf("expected sendTransaction 429 -> LedgerUnknown, got state=%s err=%v", led.State, err)
+	}
+	if sendAttempts.Load() != 1 {
+		t.Fatalf("sendTransaction must NOT retry on 429, got %d attempts", sendAttempts.Load())
+	}
+	if led.Blockhash != blockhash || led.LastValidBlockHeight != 1000 {
+		t.Fatalf("expected ledger entry to preserve blockhash & lvbh, got %+v", led)
+	}
+
+	// Verify round reservation is held while LedgerUnknown.
+	var resBefore uint64
+	_ = svc.db.QueryRowContext(ctx, `SELECT reserved_lamports FROM mining_round_usage WHERE wallet_id = ? AND cluster = 'devnet' AND round_slot = 555`, w.ID).Scan(&resBefore)
+	if resBefore != 50_000_000 {
+		t.Fatalf("expected 50_000_000 reserved while unknown, got %d", resBefore)
+	}
+
+	// Reconcile resolves expired dropped tx -> LedgerFailed and releases mining_round_usage reservation!
+	rec, err := svc.ReconcileLedgerEntry(ctx, w.ID, led.ID)
+	if err != nil || rec.State != LedgerFailed {
+		t.Fatalf("ReconcileLedgerEntry blockhash expiry failed: state=%s err=%v", rec.State, err)
+	}
+	if !seenSearchHistory.Load() {
+		t.Fatal("expected getSignatureStatuses to pass searchTransactionHistory:true")
+	}
+	var resAfter uint64
+	_ = svc.db.QueryRowContext(ctx, `SELECT reserved_lamports FROM mining_round_usage WHERE wallet_id = ? AND cluster = 'devnet' AND round_slot = 555`, w.ID).Scan(&resAfter)
+	if resAfter != 0 {
+		t.Fatalf("expected reserved_lamports released to 0 after expired-blockhash reconcile, got %d", resAfter)
 	}
 }

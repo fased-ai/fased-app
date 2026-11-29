@@ -241,9 +241,16 @@ func buildTestTreasuryFrame(ledger string, btcBought, lpBurned uint64) []byte {
 	return encodeFrame(onchain.WENMiningMagicTreasuryState, onchain.WENMiningSpaceTreasuryState, b.Bytes())
 }
 
-func buildTestSPLAccount(amount uint64) []byte {
+func buildTestSPLAccount(mint, owner string, amount uint64) []byte {
 	out := make([]byte, 165)
+	if _, rawMint, err := custody.ValidateSolanaPublicAddress(mint); err == nil {
+		copy(out[0:32], rawMint[:])
+	}
+	if _, rawOwner, err := custody.ValidateSolanaPublicAddress(owner); err == nil {
+		copy(out[32:64], rawOwner[:])
+	}
 	binary.LittleEndian.PutUint64(out[64:72], amount)
+	out[108] = 1 // Initialized
 	return out
 }
 
@@ -332,10 +339,10 @@ func TestSelfKeeperCommitRevealClaimCloseNonceLifecycle(t *testing.T) {
 					acct = []byte{0}
 				case satATA:
 					owner = custody.SolanaTokenProgram
-					acct = buildTestSPLAccount(2_500_000_000) // 2.5 WENSAT
+					acct = buildTestSPLAccount(mintID, walletPub, 2_500_000_000) // 2.5 WENSAT
 				case btcATA:
 					owner = custody.SolanaTokenProgram
-					acct = buildTestSPLAccount(5_000)
+					acct = buildTestSPLAccount(btcMint, walletPub, 5_000)
 				case settledRkAddr:
 					// Settled round past 24h grace window with sol_escape (MinerBtcTotal=0, MinerBtcRemaining>0) and +15bps win.
 					acct = buildTestRoundFrame(ledgerID, settledSlot, epoch-90_000, 3, 2_000_000_000, 50_000_000_000, 100_000_000, 0, 6_000_000, 6_009_000)

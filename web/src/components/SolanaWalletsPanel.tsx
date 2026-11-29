@@ -59,13 +59,157 @@ import { Dialog } from "./shared";
 type CenterTopTab = "policy" | "connections" | "rpc";
 type CenterBottomTab = "reviews" | "ledger" | "audit";
 type RightTab = "create" | "hardware" | "send";
+type RpcClusterChoice = "mainnet-beta" | "devnet";
+type RpcProviderChoice = "helius" | "public" | "custom";
 
-const RPC_PRESETS = [
-  { label: "Mainnet", url: "https://api.mainnet-beta.solana.com" },
-  { label: "Devnet", url: "https://api.devnet.solana.com" },
-  { label: "Helius", url: "https://mainnet.helius-rpc.com/?api-key=" },
-  { label: "QuickNode", url: "https://example.solana-mainnet.quiknode.pro/" },
-] as const;
+interface RpcFieldState {
+  cluster: RpcClusterChoice;
+  provider: RpcProviderChoice;
+  heliusInput: string;
+  customUrl: string;
+}
+
+function defaultRpcState(
+  cluster: RpcClusterChoice = "mainnet-beta",
+  provider: RpcProviderChoice = "helius",
+): RpcFieldState {
+  return { cluster, provider, heliusInput: "", customUrl: "" };
+}
+
+function clearRpcSecrets(state: RpcFieldState): RpcFieldState {
+  return { ...state, heliusInput: "", customUrl: "" };
+}
+
+function resolveRpcUrl(state: RpcFieldState): string {
+  if (state.provider === "public") {
+    return state.cluster === "devnet"
+      ? "https://api.devnet.solana.com"
+      : "https://api.mainnet-beta.solana.com";
+  }
+  if (state.provider === "helius") {
+    const raw = state.heliusInput.trim();
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw)) {
+      return raw;
+    }
+    const host =
+      state.cluster === "devnet"
+        ? "devnet.helius-rpc.com"
+        : "mainnet.helius-rpc.com";
+    return `https://${host}/?api-key=${encodeURIComponent(raw)}`;
+  }
+  return state.customUrl.trim();
+}
+
+function SolanaRpcField({
+  state,
+  onChange,
+  t,
+  urlLabel = "Solana RPC URL",
+}: {
+  state: RpcFieldState;
+  onChange: (next: RpcFieldState) => void;
+  t: (key: string) => string;
+  urlLabel?: string;
+}) {
+  const heliusHost =
+    state.cluster === "devnet"
+      ? "devnet.helius-rpc.com"
+      : "mainnet.helius-rpc.com";
+
+  function handleHeliusInput(val: string) {
+    let nextCluster = state.cluster;
+    const lower = val.trim().toLowerCase();
+    if (lower.startsWith("https://devnet.helius-rpc.com")) {
+      nextCluster = "devnet";
+    } else if (lower.startsWith("https://mainnet.helius-rpc.com")) {
+      nextCluster = "mainnet-beta";
+    }
+    onChange({ ...state, cluster: nextCluster, heliusInput: val });
+  }
+
+  return (
+    <>
+      <div className="wt-seg" role="group" aria-label={t("Network")}>
+        <button
+          type="button"
+          aria-pressed={state.cluster === "mainnet-beta"}
+          onClick={() => onChange({ ...state, cluster: "mainnet-beta" })}
+        >
+          Mainnet
+        </button>
+        <button
+          type="button"
+          aria-pressed={state.cluster === "devnet"}
+          onClick={() => onChange({ ...state, cluster: "devnet" })}
+        >
+          Devnet
+        </button>
+      </div>
+
+      <div
+        className="wt-preset-chips"
+        role="group"
+        aria-label={t("RPC Provider")}
+      >
+        <button
+          type="button"
+          aria-pressed={state.provider === "helius"}
+          onClick={() => onChange({ ...state, provider: "helius" })}
+        >
+          {t("Helius (Preferred)")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={state.provider === "public"}
+          onClick={() => onChange({ ...state, provider: "public" })}
+        >
+          {t("Public Solana")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={state.provider === "custom"}
+          onClick={() => onChange({ ...state, provider: "custom" })}
+        >
+          {t("Custom URL")}
+        </button>
+      </div>
+
+      {state.provider === "helius" ? (
+        <label className="wt-field">
+          <span>{`${t("Helius API Key")} · ${heliusHost}`}</span>
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={state.heliusInput}
+            onChange={(e) => handleHeliusInput(e.target.value)}
+            placeholder={`API key or https://${heliusHost}/?api-key=...`}
+            required
+          />
+        </label>
+      ) : state.provider === "public" ? (
+        <label className="wt-field">
+          <span>{urlLabel}</span>
+          <input type="text" readOnly value={resolveRpcUrl(state)} />
+        </label>
+      ) : (
+        <label className="wt-field">
+          <span>{urlLabel}</span>
+          <input
+            type="password"
+            autoComplete="off"
+            spellCheck={false}
+            value={state.customUrl}
+            onChange={(e) => onChange({ ...state, customUrl: e.target.value })}
+            placeholder={`https://${heliusHost}/?api-key=...`}
+            required
+          />
+        </label>
+      )}
+    </>
+  );
+}
 
 const SYSTEM_PROG = "11111111111111111111111111111111";
 const COMPUTE_PROG = "ComputeBudget111111111111111111111111111111";
@@ -127,8 +271,11 @@ export function SolanaWalletsPanel() {
     return "agent";
   });
   const [createName, setCreateName] = useState("");
-  const [createRpc, setCreateRpc] = useState(
-    "https://api.mainnet-beta.solana.com",
+  const [createRpcState, setCreateRpcState] = useState<RpcFieldState>(() =>
+    defaultRpcState(
+      createRole === "mining" ? "devnet" : "mainnet-beta",
+      "helius",
+    ),
   );
 
   // Hardware / Watch attach state (external custody is restricted to Vault or Watch Only)
@@ -137,7 +284,9 @@ export function SolanaWalletsPanel() {
   >("hardware_standard");
   const [hwName, setHwName] = useState("");
   const [hwPubKey, setHwPubKey] = useState("");
-  const [hwRpc, setHwRpc] = useState("https://api.mainnet-beta.solana.com");
+  const [hwRpcState, setHwRpcState] = useState<RpcFieldState>(() =>
+    defaultRpcState("mainnet-beta", "helius"),
+  );
   const [detectedProvider, setDetectedProvider] = useState("");
 
   // Send / Swap / Review state
@@ -193,7 +342,9 @@ export function SolanaWalletsPanel() {
   const [connDraft, setConnDraft] = useState<WalletConnections | null>(null);
 
   // RPC edit state
-  const [editPrimaryRpc, setEditPrimaryRpc] = useState("");
+  const [editRpcState, setEditRpcState] = useState<RpcFieldState>(() =>
+    defaultRpcState("mainnet-beta", "helius"),
+  );
   const [editFallbackRpc, setEditFallbackRpc] = useState("");
 
   // Encrypted Backup / Restore modal state
@@ -207,8 +358,8 @@ export function SolanaWalletsPanel() {
   } | null>(null);
   const [restoreArchiveText, setRestoreArchiveText] = useState("");
   const [restoreName, setRestoreName] = useState("");
-  const [restoreRpc, setRestoreRpc] = useState(
-    "https://api.mainnet-beta.solana.com",
+  const [restoreRpcState, setRestoreRpcState] = useState<RpcFieldState>(() =>
+    defaultRpcState("mainnet-beta", "helius"),
   );
 
   const selected =
@@ -269,7 +420,12 @@ export function SolanaWalletsPanel() {
     setDestText((selected.policy.destinations ?? []).join("\n"));
     setProgText((selected.policy.programs ?? []).join("\n"));
     setConnDraft(selected.connections);
-    setEditPrimaryRpc("");
+    setEditRpcState(
+      defaultRpcState(
+        selected.rpc.cluster === "devnet" ? "devnet" : "mainnet-beta",
+        "helius",
+      ),
+    );
     setEditFallbackRpc("");
     setActiveReview(null);
     void loadActivity(selected.id);
@@ -305,6 +461,11 @@ export function SolanaWalletsPanel() {
 
   async function onCreateNative(e: React.FormEvent) {
     e.preventDefault();
+    const rpcUrl = resolveRpcUrl(createRpcState);
+    if (!rpcUrl) {
+      setError("Solana RPC URL or Helius API key required");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -312,9 +473,10 @@ export function SolanaWalletsPanel() {
       const res = await createNativeWallet(core, {
         name: createName.trim() || `${createRole} wallet`,
         role: createRole,
-        rpcUrl: createRpc.trim(),
+        rpcUrl,
       });
       setCreateName("");
+      setCreateRpcState((prev) => clearRpcSecrets(prev));
       setSelectedId(res.wallet.id);
       setNotice(
         `${res.wallet.handle} (${res.wallet.rpc.cluster}) created inside signer`,
@@ -351,6 +513,11 @@ export function SolanaWalletsPanel() {
 
   async function onAttachExternal(e: React.FormEvent) {
     e.preventDefault();
+    const rpcUrl = resolveRpcUrl(hwRpcState);
+    if (!rpcUrl) {
+      setError("Solana RPC URL or Helius API key required");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -362,10 +529,11 @@ export function SolanaWalletsPanel() {
           (hwCustody === "watch_only" ? "Watch Wallet" : "Hardware Vault"),
         role: hwCustody === "watch_only" ? "watch" : "vault",
         publicKey: hwPubKey.trim(),
-        rpcUrl: hwRpc.trim(),
+        rpcUrl,
       });
       setHwName("");
       setHwPubKey("");
+      setHwRpcState((prev) => clearRpcSecrets(prev));
       setSelectedId(res.wallet.id);
       setNotice(`${res.wallet.handle} attached`);
       await loadWallets();
@@ -646,6 +814,12 @@ export function SolanaWalletsPanel() {
   async function onSaveRPC(e: React.FormEvent) {
     e.preventDefault();
     if (!selected) return;
+    const primaryUrl = resolveRpcUrl(editRpcState);
+    if (!primaryUrl) {
+      setError("Primary Solana RPC URL or Helius API key required");
+      return;
+    }
+    const fallbackUrl = editFallbackRpc.trim();
     setBusy(true);
     setError("");
     setNotice("");
@@ -654,11 +828,11 @@ export function SolanaWalletsPanel() {
         const res = await updateWalletRPC(
           core,
           selected.id,
-          editPrimaryRpc.trim(),
-          editFallbackRpc.trim(),
+          primaryUrl,
+          fallbackUrl,
           stepUp,
         );
-        setEditPrimaryRpc("");
+        setEditRpcState((prev) => clearRpcSecrets(prev));
         setEditFallbackRpc("");
         setNotice(
           `RPC verified (${res.wallet.rpc.cluster} · ${res.wallet.rpc.host})`,
@@ -897,6 +1071,11 @@ export function SolanaWalletsPanel() {
 
   async function onRestoreBackup(e: React.FormEvent) {
     e.preventDefault();
+    const rpcUrl = resolveRpcUrl(restoreRpcState);
+    if (!rpcUrl) {
+      setError("Solana RPC URL or Helius API key required");
+      return;
+    }
     const pw = restorePassphrase;
     const rawArchive = restoreArchiveText;
     setBusy(true);
@@ -910,10 +1089,11 @@ export function SolanaWalletsPanel() {
             archive: parsed,
             passphrase: pw,
             name: restoreName.trim(),
-            rpcUrl: restoreRpc.trim(),
+            rpcUrl,
           },
           stepUp,
         );
+        setRestoreRpcState((prev) => clearRpcSecrets(prev));
         setRestoreOpen(false);
         setSelectedId(res.wallet.id);
         setNotice(`Restored ${res.wallet.handle}`);
@@ -1504,31 +1684,19 @@ export function SolanaWalletsPanel() {
                   </div>
                 </div>
 
-                <label className="wt-field">
-                  <span>Primary Execution Solana RPC</span>
-                  <input
-                    value={editPrimaryRpc}
-                    onChange={(e) => setEditPrimaryRpc(e.target.value)}
-                    placeholder="https://mainnet.helius-rpc.com/?api-key=..."
-                    required
-                  />
-                </label>
-
-                <div className="wt-preset-chips">
-                  {RPC_PRESETS.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => setEditPrimaryRpc(p.url)}
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
+                <SolanaRpcField
+                  state={editRpcState}
+                  onChange={setEditRpcState}
+                  t={t}
+                  urlLabel="Primary Execution Solana RPC"
+                />
 
                 <label className="wt-field">
                   <span>Optional Distinct Fallback RPC</span>
                   <input
+                    type="password"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={editFallbackRpc}
                     onChange={(e) => setEditFallbackRpc(e.target.value)}
                     placeholder="https://..."
@@ -1724,7 +1892,15 @@ export function SolanaWalletsPanel() {
                     key={r.id}
                     type="button"
                     aria-pressed={createRole === r.id}
-                    onClick={() => setCreateRole(r.id)}
+                    onClick={() => {
+                      setCreateRole(r.id);
+                      if (r.id === "mining") {
+                        setCreateRpcState((prev) => ({
+                          ...prev,
+                          cluster: "devnet",
+                        }));
+                      }
+                    }}
                   >
                     {t(r.label)}
                   </button>
@@ -1740,28 +1916,11 @@ export function SolanaWalletsPanel() {
                 />
               </label>
 
-              <label className="wt-field">
-                <span>Solana RPC URL</span>
-                <input
-                  value={createRpc}
-                  onChange={(e) => setCreateRpc(e.target.value)}
-                  placeholder="https://api.mainnet-beta.solana.com"
-                  required
-                />
-              </label>
-
-              <div className="wt-preset-chips">
-                {RPC_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    aria-pressed={createRpc === p.url}
-                    onClick={() => setCreateRpc(p.url)}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-              </div>
+              <SolanaRpcField
+                state={createRpcState}
+                onChange={setCreateRpcState}
+                t={t}
+              />
 
               <button type="submit" className="wt-btn-rose" disabled={busy}>
                 <Shield size={15} aria-hidden="true" />
@@ -1809,14 +1968,11 @@ export function SolanaWalletsPanel() {
                 />
               </label>
 
-              <label className="wt-field">
-                <span>Solana RPC URL</span>
-                <input
-                  value={hwRpc}
-                  onChange={(e) => setHwRpc(e.target.value)}
-                  required
-                />
-              </label>
+              <SolanaRpcField
+                state={hwRpcState}
+                onChange={setHwRpcState}
+                t={t}
+              />
 
               <button type="submit" className="wt-btn-rose" disabled={busy}>
                 <span>{`${t("Attach Wallet")} →`}</span>
@@ -2268,6 +2424,7 @@ export function SolanaWalletsPanel() {
           onClose={() => {
             setRestorePassphrase("");
             setRestoreArchiveText("");
+            setRestoreRpcState((prev) => clearRpcSecrets(prev));
             setRestoreOpen(false);
           }}
         >
@@ -2292,14 +2449,11 @@ export function SolanaWalletsPanel() {
                 placeholder="Restored Wallet"
               />
             </label>
-            <label className="wt-field">
-              <span>Solana RPC URL</span>
-              <input
-                value={restoreRpc}
-                onChange={(e) => setRestoreRpc(e.target.value)}
-                required
-              />
-            </label>
+            <SolanaRpcField
+              state={restoreRpcState}
+              onChange={setRestoreRpcState}
+              t={t}
+            />
             <label className="wt-field">
               <span>{t("Passphrase")}</span>
               <input

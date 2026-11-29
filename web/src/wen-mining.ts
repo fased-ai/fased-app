@@ -953,11 +953,33 @@ export async function updateMiningPolicy(
 
 export async function listRoleMiningWallets(
   core: CoreReq,
+  cluster?: string,
 ): Promise<WalletV2[]> {
   const res = await listWalletsV2(core);
-  return (res.wallets ?? []).filter(
-    (w) => w.role === "mining" && w.custody === "native_signer",
-  );
+  const rawWant = (cluster ?? "").toLowerCase().trim();
+  const want =
+    rawWant === "mainnet-beta" || rawWant === "mainnet"
+      ? "mainnet-beta"
+      : rawWant === "devnet"
+        ? "devnet"
+        : "";
+  return (res.wallets ?? []).filter((w) => {
+    if (w.role !== "mining" || w.custody !== "native_signer") return false;
+    if (!want) return true;
+    const norm = (c: string) =>
+      c === "mainnet" || c === "mainnet-beta" ? "mainnet-beta" : "devnet";
+    const rpcCluster = (w.rpc?.cluster ?? "").toLowerCase().trim();
+    const polCluster = (w.policy?.mining?.cluster ?? "").toLowerCase().trim();
+    if (polCluster) {
+      if (norm(polCluster) !== want) return false;
+      if (rpcCluster && rpcCluster !== "custom" && norm(rpcCluster) !== want) {
+        return false;
+      }
+      return true;
+    }
+    if (!rpcCluster || rpcCluster === "custom") return true;
+    return norm(rpcCluster) === want;
+  });
 }
 
 export async function requestMiningStepUpToken(
