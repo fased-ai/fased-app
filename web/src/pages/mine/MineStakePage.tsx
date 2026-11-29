@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
+import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink } from "../../icons";
 import type {
   LeaderboardRound,
@@ -1563,6 +1564,7 @@ export function MineStakePage({
             24h stream {formatBtcHuman(streamRemainingBtcAtoms.toString())} BTC
           </span>
           <span className="wrx-tel-item">Share {currentSharePct}%</span>
+          <ShellFooterVersion />
         </span>
       </footer>
 

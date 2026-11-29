@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
+import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Download, RefreshCw, Trash2, Zap } from "../../icons";
 import type {
   LeaderboardRound,
@@ -1646,6 +1647,7 @@ export function MineStrategiesPage({
               Crowd win {crowdWinPct.toFixed(1)}%
             </span>
           )}
+          <ShellFooterVersion />
         </span>
       </footer>
 

@@ -7087,6 +7087,7 @@ export const pageCopy = {
     "미체결 주문",
   ],
   Live: ["Live", "En vivo", "实盘", "라이브"],
+  Offline: ["Офлайн", "Sin conexión", "离线", "오프라인"],
   Regions: ["Регионы", "Regiones", "地区", "지역"],
   "Isolated Signer": [
     "Изолированный Signer",

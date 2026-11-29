@@ -295,14 +295,22 @@
   background: var(--wt-raised-2);
 }
 .wt .shell-status-dot {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
   background: var(--wt-muted);
+  display: inline-block;
   flex-shrink: 0;
 }
-.wt .shell-status-dot[data-ready="true"] {
-  background: var(--wt-ok);
+.wt .shell-status-dot[data-ready="true"],
+.wt .shell-status-dot.is-live {
+  background: var(--wt-ok-fill);
+}
+.wt .shell-status-dot.is-warn {
+  background: var(--wt-warn-fill);
+}
+.wt .shell-status-dot.is-offline {
+  background: var(--wt-danger-fill);
 }
 .wt .shell-body {
   grid-column: 1;
@@ -1083,30 +1091,96 @@
   }
 }
 .wt .shell-footer {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 6px 14px 10px;
-  font-size: 11px;
+  gap: 14px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 14px;
+  font-size: 11.5px;
   color: var(--wt-muted);
-  background: transparent;
-  flex-shrink: 0;
+  background: var(--wt-bg);
+  border-top: 1px solid var(--wt-border);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  position: sticky;
+  bottom: 0;
+  z-index: 40;
 }
 .wt .shell-footer-meta {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  color: var(--wt-muted);
+  font-weight: 450;
 }
-.wt .workspace-shell:has(.agent-page:not([hidden]) .agent-chat) .shell-footer,
+.wt .shell-footer-ver-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+.wt .shell-footer-version {
+  color: var(--wt-muted);
+  font-size: 11.5px;
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.wt button.shell-update-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--wt-danger-fill) 14%, transparent);
+  color: var(--wt-danger);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.wt button.shell-update-alert:hover {
+  background: color-mix(in srgb, var(--wt-danger-fill) 22%, transparent);
+}
 .wt .workspace-shell:has(.fased-mine-root.is-mine-terminal) .shell-footer {
   display: none;
 }
 @media (min-width: 751px) and (min-height: 500px) {
-  .wt .workspace-shell:has(.fased-mine-root.is-mine-terminal) {
+  .wt .workspace-shell {
     height: 100dvh;
     min-height: 0;
     overflow: hidden;
+  }
+  .wt .shell-body {
+    min-height: 0;
+    overflow: hidden;
+  }
+  .wt .shell-body .main-content {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .wt .shell-body .main-content:has(.agent-page:not([hidden]) .agent-chat) {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .wt
+    .shell-body
+    .main-content:has(.agent-page:not([hidden]) .agent-chat)
+    .agent-page:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
   }
   .wt .shell-body:has(.fased-mine-root.is-mine-terminal),
   .wt .main-content:has(.fased-mine-root.is-mine-terminal) {
@@ -1128,16 +1202,16 @@
   }
 }
 .wt ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 .wt ::-webkit-scrollbar-track {
   background: transparent;
 }
 .wt ::-webkit-scrollbar-thumb {
-  background: transparent;
+  background: var(--wt-border-strong);
   border-radius: 999px;
 }
-.wt *:hover::-webkit-scrollbar-thumb {
-  background: var(--wt-border-strong);
+.wt ::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-muted);
 }

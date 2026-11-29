@@ -469,6 +469,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/updates/desktop-release":
 		h.desktopReleaseAPI(w, r)
 		return
+	case "/api/v1/updates/summary":
+		h.updateSummaryAPI(w, r)
+		return
 	case "/api/v1/updates/backup", "/api/v1/updates/recovery":
 		h.backupAPI(w, r, token)
 		return

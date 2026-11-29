@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
+import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { ExternalLink, SlidersHorizontal } from "../../icons";
 import type {
   ClaimableRoundItem,
@@ -2795,6 +2796,7 @@ export function MinePortfolioPage({
               Net {formatSignedSolWithUnit(perfData.netSolTotal)}
             </span>
           )}
+          <ShellFooterVersion />
         </span>
       </footer>
 

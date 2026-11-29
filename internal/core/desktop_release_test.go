@@ -359,3 +359,57 @@ func TestDesktopReleaseTransportPresignedRedirectAndSSRF(t *testing.T) {
 		t.Fatalf("unexpected dial result: conn=%v dialed=%v", conn != nil, dialed)
 	}
 }
+
+func TestUpdateSummaryAPIAlways200AndDetectsNewRelease(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	token := claimFixture(t, s)
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Upstream release available -> 200 OK with available=true and latestVersion.
+	h.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
+		return DesktopReleaseCheckView{
+			InstalledVersion: Version,
+			LatestVersion:    "9.9.9",
+			UpdateAvailable:  true,
+		}, nil
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7331/api/v1/updates/summary", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var sum UpdateSummaryView
+	if err := json.Unmarshal(rec.Body.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if !sum.Available || sum.LatestVersion != "9.9.9" || sum.Source != "desktop-release" {
+		t.Fatalf("unexpected update summary: %+v", sum)
+	}
+
+	// 2. Upstream offline/error -> STILL 200 OK (never 502) with available=false.
+	h2, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2.desktopRelease.fetcher = func(context.Context) (DesktopReleaseCheckView, error) {
+		return DesktopReleaseCheckView{}, errDesktopManifestNotPublished
+	}
+	rec2 := httptest.NewRecorder()
+	h2.ServeHTTP(rec2, req)
+	if rec2.Code != 200 {
+		t.Fatalf("expected 200 OK on offline upstream, got %d", rec2.Code)
+	}
+	var sum2 UpdateSummaryView
+	if err := json.Unmarshal(rec2.Body.Bytes(), &sum2); err != nil {
+		t.Fatal(err)
+	}
+	if sum2.Available || sum2.Source != "none" {
+		t.Fatalf("expected available=false on offline upstream, got %+v", sum2)
+	}
+}

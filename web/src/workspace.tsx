@@ -27,6 +27,10 @@ export type ProvidersPreset = {
   provider?: string;
   method?: "api-key" | "sign-in" | "local";
 };
+export type AppUpdateSummary = {
+  available: boolean;
+  latestVersion: string;
+};
 export type SettingsTab =
   | "general"
   | "providers"
@@ -340,6 +344,45 @@ function useWorkspaceState() {
     }),
     [core.mode, core.instanceId, walletSnapshot, refreshWallets],
   );
+  const [appUpdate, setAppUpdate] = useState<AppUpdateSummary>({
+    available: false,
+    latestVersion: "",
+  });
+  useEffect(() => {
+    let active = true;
+    if (core.mode !== "ready") {
+      setAppUpdate({ available: false, latestVersion: "" });
+      return;
+    }
+    const check = () => {
+      void core
+        .request<{ available?: boolean; latestVersion?: string }>(
+          "updates/summary",
+        )
+        .then((res) => {
+          if (!active || !res) return;
+          setAppUpdate({
+            available: Boolean(res.available),
+            latestVersion:
+              typeof res.latestVersion === "string" ? res.latestVersion : "",
+          });
+        })
+        .catch(() => {
+          // Non-fatal: keep last known status without surfacing noise.
+        });
+    };
+    check();
+    const timer = window.setInterval(
+      () => {
+        if (document.visibilityState === "visible") check();
+      },
+      30 * 60 * 1000,
+    );
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [core.mode, core.instanceId, core.request]);
   const [focusedTask, setFocusedTask] = useState("");
   const [focusedRun, setFocusedRun] = useState<FocusedRun | null>(null);
   const [chatDrafts, setChatDrafts] = useState(new Map<string, string>());
@@ -625,11 +668,14 @@ function useWorkspaceState() {
       pendingChatThread,
       openChatThread,
       clearChatThread,
+      appUpdate,
+      setAppUpdate,
     }),
     [
       core,
       agents,
       wallets,
+      appUpdate,
       focusedTask,
       focusedRun,
       chatDrafts,

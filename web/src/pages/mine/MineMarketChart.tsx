@@ -2249,7 +2249,7 @@ export function MineMarketChart({
   observedAtMs = null,
   isStale = false,
   source,
-  activeFeed = null,
+  activeFeed: _activeFeed = null,
   tickerChange24hPct = null,
   loading = false,
   error = null,
@@ -2942,13 +2942,6 @@ export function MineMarketChart({
     effectiveObservedMs !== null ? formatClockTime(effectiveObservedMs) : null;
   const resolvedSource =
     source ?? (prepared.length > 0 ? "live" : "unavailable");
-  const feedVenueLabel = useMemo(() => {
-    const f = (activeFeed ?? "").toLowerCase();
-    if (f === "kraken") return "Kraken";
-    if (f === "coinbase" || f === "coinbase-rest") return "Coinbase";
-    if (f === "bitstamp" || f === "bitstamp-rest") return "Bitstamp";
-    return null;
-  }, [activeFeed]);
 
   const showTip = (outcome: TenMinOutcome, el: HTMLElement) => {
     const strip = streakStripRef.current;
@@ -3310,9 +3303,7 @@ export function MineMarketChart({
               observedLabel && (
                 <span className="rmc-live">
                   <i aria-hidden="true" />
-                  {feedVenueLabel
-                    ? `${feedVenueLabel} · ${observedLabel}`
-                    : observedLabel}
+                  {observedLabel}
                 </span>
               )
             )}
