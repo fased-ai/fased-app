@@ -130,7 +130,7 @@ function SolanaRpcField({
 
   return (
     <>
-      <div className="wt-seg" role="group" aria-label={t("Network")}>
+      <div className="wt-seg" role="group" aria-label="Solana network">
         <button
           type="button"
           aria-pressed={state.cluster === "mainnet-beta"}
