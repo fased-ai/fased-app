@@ -295,7 +295,7 @@ func TestVerifyBPFLoaderProgramDataZeroPaddedTailAndBatchCloseFallbackWire(t *te
 	// Zero-padded tail after expectedBytes passes when authority matches allowlist.
 	padded := make([]byte, 45+len(elfBytes)+64)
 	binary.LittleEndian.PutUint32(padded[:4], 3)
-	binary.LittleEndian.PutUint64(padded[4:12], 527024902)
+	binary.LittleEndian.PutUint64(padded[4:12], 527416520)
 	padded[12] = 1
 	copy(padded[13:45], authKey[:])
 	copy(padded[45:45+len(elfBytes)], elfBytes)
@@ -304,7 +304,7 @@ func TestVerifyBPFLoaderProgramDataZeroPaddedTailAndBatchCloseFallbackWire(t *te
 		LV1XDevnetProgramID, loaderKey, progAcctData, loaderKey, padded,
 		len(elfBytes), wantHex, []string{authB58}, false,
 	)
-	if err != nil || slot != 527024902 || gotAuth != authB58 {
+	if err != nil || slot != 527416520 || gotAuth != authB58 {
 		t.Fatalf("VerifyBPFLoaderProgramDataPrefix zero tail failed: slot=%d auth=%s err=%v", slot, gotAuth, err)
 	}
 

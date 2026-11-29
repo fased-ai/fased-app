@@ -34,18 +34,18 @@ const (
 	BPFLoaderUpgradeableID  = "BPFLoaderUpgradeab1e11111111111111111111111"
 	SolanaTokenProgramID    = Token
 	SolanaAssociatedTokenID = AssociatedToken
-	LV1XDevnetELFBytes      = 648_416
-	LV1XMainnetELFBytes     = 650_592
+	LV1XDevnetELFBytes      = 641_664
+	LV1XMainnetELFBytes     = 643_840
 
-	// Pinned Devnet & Frozen RC1 Mainnet ELF metadata (Mainnet addresses come from signed manifest).
+	// Pinned Devnet & Zero-Pyth Mainnet ELF metadata (Mainnet addresses come from signed manifest).
 	LV1XDevnetProgramID        = "WAcbznz9veHLEU4qup2eqvwQcGzLeV7hYvAtfaQTrVY"
 	LV1XDevnetProgramDataID    = "6YHn2R8rauQs5JT1ACd6oyrZ5PsJ2SKEP6oZLdvx1S7z"
 	LV1XDevnetLedgerID         = "DXYmEs4veeHR5sFXMdnsfmrjL3gEuGhuawcQwxgb5V46"
 	LV1XDevnetBTCMint          = "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9"
-	LV1XDevnetELFSHA256        = "32056042a15a228fe94ac3fc8e0d315d98ce4657576abd787fe186301581b245"
-	LV1XDevnetVendorELFSHA256  = "32056042a15a228fe94ac3fc8e0d315d98ce4657576abd787fe186301581b245"
-	LV1XMainnetELFSHA256       = "2d9a48f6ecc4114e11c03c1744b291033f39f11445d3292fa9f8caf12999ffc7"
-	LV1XMainnetVendorELFSHA256 = "2d9a48f6ecc4114e11c03c1744b291033f39f11445d3292fa9f8caf12999ffc7"
+	LV1XDevnetELFSHA256        = "944c26aa5ba1644bdfbed1fe697ab1cf25473b04ec0e2c2cb7da8ab5d6342612"
+	LV1XDevnetVendorELFSHA256  = "944c26aa5ba1644bdfbed1fe697ab1cf25473b04ec0e2c2cb7da8ab5d6342612"
+	LV1XMainnetELFSHA256       = "db7172b08c93b5136b83383bcaef183c1b8f31b269beb847a4ffe0521293af4d"
+	LV1XMainnetVendorELFSHA256 = "db7172b08c93b5136b83383bcaef183c1b8f31b269beb847a4ffe0521293af4d"
 	LV1XMainnetBTCMint         = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"
 
 	// Mainnet remains intentionally empty until unlocked via signed manifest + BPF check + owner step-up.
