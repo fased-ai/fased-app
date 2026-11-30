@@ -76,13 +76,13 @@ type AccountState struct {
 
 // OrderDraft contains operator input from UI/CLI prior to policy validation and EIP-712 digesting.
 type OrderDraft struct {
-	Asset         string `json:"asset"`
-	IsBuy         bool   `json:"isBuy"`
-	IsCross       *bool  `json:"isCross,omitempty"`
-	LimitPrice    string `json:"limitPrice"`
-	Size          string `json:"size"`
-	Leverage      uint32 `json:"leverage"`
-	ReduceOnly    bool   `json:"reduceOnly"`
+	Asset               string `json:"asset"`
+	IsBuy               bool   `json:"isBuy"`
+	IsCross             *bool  `json:"isCross,omitempty"`
+	LimitPrice          string `json:"limitPrice"`
+	Size                string `json:"size"`
+	Leverage            uint32 `json:"leverage"`
+	ReduceOnly          bool   `json:"reduceOnly"`
 	TimeInForce         string `json:"timeInForce"`
 	ClientOrderID       string `json:"clientOrderId,omitempty"`
 	BuilderAddress      string `json:"builderAddress,omitempty"`
@@ -117,17 +117,17 @@ type OrderRecord struct {
 
 // OrderPreview is the deterministic, unsigned review projection computed before owner confirmation.
 type OrderPreview struct {
-	Intent               signer.HyperliquidOrderIntent `json:"intent"`
-	NormalizedPrice      string                        `json:"normalizedPrice"`
-	NormalizedSize       string                        `json:"normalizedSize"`
-	ReferenceMarkPrice   string                        `json:"referenceMarkPrice"`
+	Intent                      signer.HyperliquidOrderIntent `json:"intent"`
+	NormalizedPrice             string                        `json:"normalizedPrice"`
+	NormalizedSize              string                        `json:"normalizedSize"`
+	ReferenceMarkPrice          string                        `json:"referenceMarkPrice"`
 	NotionalMicroUSD            uint64                        `json:"notionalMicroUsd"`
 	InitialMarginMicro          uint64                        `json:"initialMarginMicroUsd"`
 	EstimatedFeeMicroUSD        uint64                        `json:"estimatedFeeMicroUsd"`
 	EstimatedBuilderFeeMicroUSD uint64                        `json:"estimatedBuilderFeeMicroUsd,omitempty"`
 	PriceDeviationBps           uint64                        `json:"priceDeviationBps"`
-	ConnectionID         string                        `json:"connectionId"`
-	TypedDataDigest      string                        `json:"typedDataDigest"`
+	ConnectionID                string                        `json:"connectionId"`
+	TypedDataDigest             string                        `json:"typedDataDigest"`
 }
 
 // ExchangeSubmissionResult captures normalized outcome states from POST /exchange or orderStatus.

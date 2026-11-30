@@ -256,17 +256,17 @@ type WalletReview struct {
 	SimulationOK         bool        `json:"simulationOk"`
 	SimulationError      string      `json:"simulationError,omitempty"`
 	SimPreview           *SimPreview `json:"simPreview,omitempty"`
-	IsBotOrAuto          bool     `json:"isBotOrAuto,omitempty"`
-	AgentID              string   `json:"agentId,omitempty"`
-	SkillGrantID         string   `json:"skillGrantId,omitempty"`
-	Venue                string   `json:"venue,omitempty"`
-	MiningCluster        string   `json:"miningCluster,omitempty"`
-	MiningRoundSlot      uint64   `json:"miningRoundSlot,string,omitempty"`
-	Blockhash            string   `json:"blockhash,omitempty"`
-	LastValidBlockHeight uint64   `json:"lastValidBlockHeight,string,omitempty"`
-	ExpiresAt            int64    `json:"expiresAt"`
-	Status               string   `json:"status"`
-	CreatedAt            int64    `json:"createdAt"`
+	IsBotOrAuto          bool        `json:"isBotOrAuto,omitempty"`
+	AgentID              string      `json:"agentId,omitempty"`
+	SkillGrantID         string      `json:"skillGrantId,omitempty"`
+	Venue                string      `json:"venue,omitempty"`
+	MiningCluster        string      `json:"miningCluster,omitempty"`
+	MiningRoundSlot      uint64      `json:"miningRoundSlot,string,omitempty"`
+	Blockhash            string      `json:"blockhash,omitempty"`
+	LastValidBlockHeight uint64      `json:"lastValidBlockHeight,string,omitempty"`
+	ExpiresAt            int64       `json:"expiresAt"`
+	Status               string      `json:"status"`
+	CreatedAt            int64       `json:"createdAt"`
 }
 
 // LedgerEntry records every durable pre-sign reservation and broadcast state.
