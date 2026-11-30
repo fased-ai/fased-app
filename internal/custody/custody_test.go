@@ -809,3 +809,144 @@ func TestFetchBalanceHeliusDASAndDualToken2022FallbackAndHistory(t *testing.T) {
 		t.Fatalf("unexpected parsed on-chain history: %+v", txs)
 	}
 }
+
+func TestPhase3SmartQuotasAutoSweepAndOwnerSocketOnlyKeyExport(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	svc, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		FixtureMode:      true,
+		FastKDF:          true,
+		RequireOwnerAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	if err := svc.ConfigureOwnerAuth(ctx, "phase3-owner-secret"); err != nil {
+		t.Fatalf("ConfigureOwnerAuth: %v", err)
+	}
+
+	// Start BOTH app.sock and owner.sock to verify Wave S1 raw key isolation!
+	appSockPath := filepath.Join(t.TempDir(), "app.sock")
+	ownerSockPath := filepath.Join(t.TempDir(), "owner.sock")
+	appSrv, err := StartSocketServerAt(svc, appSockPath, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt(app): %v", err)
+	}
+	defer appSrv.Close(ctx)
+	ownerSrv, err := StartOwnerSocketServerAt(svc, ownerSockPath, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartOwnerSocketServerAt(owner): %v", err)
+	}
+	defer ownerSrv.Close(ctx)
+
+	appCli, err := NewSocketClient(appSockPath)
+	if err != nil {
+		t.Fatalf("NewSocketClient(app): %v", err)
+	}
+	defer appCli.Close()
+	ownerCli, err := NewSocketClient(ownerSockPath)
+	if err != nil {
+		t.Fatalf("NewSocketClient(owner): %v", err)
+	}
+	defer ownerCli.Close()
+
+	wHot, err := svc.CreateNativeWallet(ctx, "Hot Trader", RoleTrading, "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(hot): %v", err)
+	}
+	wVault, err := svc.CreateNativeWallet(ctx, "Cold Vault", RoleVault, "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(vault): %v", err)
+	}
+
+	// 1. Raw key export MUST be rejected on app.sock (even with valid owner proof!),
+	// rejected on owner.sock without owner proof, and succeed on owner.sock with valid proof + ack!
+	proof, _, err := svc.AuthorizeOwnerAction(ctx, "phase3-owner-secret", "export-raw-key", wHot.ID)
+	if err != nil {
+		t.Fatalf("AuthorizeOwnerAction: %v", err)
+	}
+	proofCtx := WithOwnerProof(ctx, proof)
+	if _, err := appCli.ExportRawKeyMaterial(proofCtx, wHot.ID, true); err == nil {
+		t.Fatalf("expected app.sock to reject /v1/owner/export-raw-key")
+	}
+	if _, err := ownerCli.ExportRawKeyMaterial(ctx, wHot.ID, true); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected owner.sock without owner proof to return ErrOwnerAuthRequired, got %v", err)
+	}
+	exported, err := ownerCli.ExportRawKeyMaterial(proofCtx, wHot.ID, true)
+	if err != nil {
+		t.Fatalf("ownerCli.ExportRawKeyMaterial: %v", err)
+	}
+	if exported.PublicKey != wHot.PublicKey || len(exported.SolanaCLIJSON) != 64 || exported.Base58PrivateKey == "" {
+		t.Fatalf("unexpected raw key export payload: pub=%s len=%d", exported.PublicKey, len(exported.SolanaCLIJSON))
+	}
+	rawBytes, bErr := Base58Decode(exported.Base58PrivateKey)
+	if bErr != nil || len(rawBytes) != 64 || Base58Encode(rawBytes[32:]) != wHot.PublicKey {
+		t.Fatalf("exported Base58 private key does not match wallet public key")
+	}
+
+	// 2. Smart Quotas & Auto-Sweep Policy enforcement.
+	pol := wHot.Policy
+	pol.Operations = []string{"solana.nativeTransfer", "solana.splTransferChecked"}
+	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram}
+	pol.Destinations = []string{wVault.PublicKey}
+	pol.SOLCap = AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 2_000_000_000, MaxDailyRaw: 5_000_000_000}
+	pol.MinPerTxLamports = 100_000_000   // min 0.1 SOL per tx
+	pol.MinReserveLamports = 500_000_000 // keep at least 0.5 SOL (fixture balance is 2.5 SOL)
+	pol.MaxTxPerHour = 1
+	pol.Sweep = &SweepPolicy{
+		Enabled:              true,
+		Destination:          wVault.Handle,
+		TriggerAboveLamports: 1_000_000_000, // sweep when > 1.0 SOL
+		KeepReserveLamports:  500_000_000,   // keep 0.5 SOL
+		SweepPercent:         50,            // sweep 50% of excess (~1.0 SOL)
+		SweepTokens:          true,
+	}
+	if IsPolicyTighterOrEqual(wHot.Policy, pol) {
+		t.Fatalf("enabling SweepPolicy must require confirmLoosen")
+	}
+	wHot, err = svc.UpdatePolicy(ctx, wHot.ID, pol, true, wHot.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// PlanWalletSweep computes 50% of (2.5 - 0.5 - fee) SOL AND 50% of fixture 250 USDC!
+	plan, err := appCli.PlanWalletSweep(ctx, wHot.ID)
+	if err != nil {
+		t.Fatalf("PlanWalletSweep: %v", err)
+	}
+	if !plan.Eligible || plan.Destination != wVault.PublicKey || plan.SweepLamports < 990_000_000 || len(plan.TokenSweeps) != 1 || plan.TokenSweeps[0].AmountHuman != "125" {
+		t.Fatalf("unexpected SweepPlan: %+v", plan)
+	}
+
+	// Below MinPerTxLamports (0.05 < 0.1 SOL) must fail closed.
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: wHot.ID, Operation: "solana.nativeTransfer", Destination: wVault.PublicKey, AmountHuman: "0.05",
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected MinPerTxLamports denial, got %v", err)
+	}
+	// Breaching MinReserveLamports (2.1 SOL out of 2.5 SOL leaves 0.4 < 0.5 SOL) must fail closed.
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: wHot.ID, Operation: "solana.nativeTransfer", Destination: wVault.PublicKey, AmountHuman: "2.1",
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected MinReserveLamports denial, got %v", err)
+	}
+	// Valid transfer executes, then 2nd transfer in same hour hits MaxTxPerHour=1!
+	rev1, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: wHot.ID, Operation: "solana.nativeTransfer", Destination: wVault.PublicKey, AmountHuman: "0.2",
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview(valid): %v", err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, wHot.ID, rev1.ID, "owner"); err != nil {
+		t.Fatalf("ExecuteNativeReview(valid): %v", err)
+	}
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: wHot.ID, Operation: "solana.nativeTransfer", Destination: wVault.PublicKey, AmountHuman: "0.2",
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected MaxTxPerHour quota denial, got %v", err)
+	}
+}

@@ -256,6 +256,14 @@ func (c *SocketClient) ExportRawKeypairFile(ctx context.Context, walletID, absOu
 	}, nil)
 }
 
+func (c *SocketClient) ExportRawKeyMaterial(ctx context.Context, walletID string, ack bool) (RawKeyExport, error) {
+	var out RawKeyExport
+	err := c.do(ctx, http.MethodPost, "/v1/owner/export-raw-key", map[string]any{
+		"walletId": walletID, "acknowledgeCustodyReduction": ack,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) ListWallets(ctx context.Context) ([]WalletPublic, error) {
 	var out []WalletPublic
 	err := c.do(ctx, http.MethodGet, "/v1/wallets", nil, &out)
@@ -381,6 +389,12 @@ func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, 
 		return []OnchainTxRecord{}, nil
 	}
 	return resp.Transactions, nil
+}
+
+func (c *SocketClient) PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error) {
+	var out SweepPlan
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/sweep/plan", map[string]any{}, &out)
+	return out, err
 }
 
 func (c *SocketClient) ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error) {

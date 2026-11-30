@@ -1,10 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   KeyRound,
+  Layers,
   MoreHorizontal,
   Plus,
   RefreshCw,
-  RotateCcw,
   Wallet,
 } from "../../icons";
 import {
@@ -13,7 +13,13 @@ import {
   type WalletBalanceResult,
   type WalletSecurityPosture,
 } from "../../wallets";
-import { formatUsdValue, roleLabel } from "./wallet-helpers";
+import {
+  formatUsdValue,
+  normalizeClusterChoice,
+  roleLabel,
+} from "./wallet-helpers";
+
+export const ALL_WALLETS_ID = "__all__";
 
 export function WalletSidebar({
   wallets,
@@ -25,7 +31,6 @@ export function WalletSidebar({
   t,
   onSelect,
   onOpenNew,
-  onOpenRestore,
   onRefreshAll,
   onRegisterPasskey,
   onOpenPasswordSetup,
@@ -42,7 +47,6 @@ export function WalletSidebar({
   t: (key: string) => string;
   onSelect: (id: string) => void;
   onOpenNew: () => void;
-  onOpenRestore: () => void;
   onRefreshAll: () => void;
   onRegisterPasskey: () => void;
   onOpenPasswordSetup: () => void;
@@ -52,6 +56,21 @@ export function WalletSidebar({
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const rollupSummary = useMemo(() => {
+    const clusters = new Set<string>();
+    let totalUsd = 0;
+    let totalSol = 0;
+    for (const w of wallets) {
+      clusters.add(normalizeClusterChoice(w.rpc.cluster));
+      const b = balances[w.id];
+      if (!b) continue;
+      totalUsd += b.totalUsd || 0;
+      const s = Number(b.sol || "0");
+      if (Number.isFinite(s)) totalSol += s;
+    }
+    return { mixed: clusters.size > 1, totalUsd, totalSol };
+  }, [wallets, balances]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -83,16 +102,6 @@ export function WalletSidebar({
             onClick={onRefreshAll}
           >
             <RefreshCw size={14} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            className="f-icon-btn"
-            aria-label={t("Restore wallet")}
-            title={t("Restore wallet")}
-            disabled={busy}
-            onClick={onOpenRestore}
-          >
-            <RotateCcw size={14} aria-hidden="true" />
           </button>
           <div className="wt-wmenu-wrap" ref={menuRef}>
             <button
@@ -167,48 +176,77 @@ export function WalletSidebar({
             </button>
           </div>
         ) : (
-          wallets.map((w) => {
-            const bal = balances[w.id];
-            const selected = w.id === selectedId;
-            return (
+          <>
+            {wallets.length > 1 && (
               <button
-                key={w.id}
                 type="button"
-                className={`wt-wrow${selected ? " is-selected" : ""}`}
-                aria-current={selected ? "true" : undefined}
-                onClick={() => onSelect(w.id)}
+                className={`wt-wrow wt-wrow-all${selectedId === ALL_WALLETS_ID ? " is-selected" : ""}`}
+                aria-current={
+                  selectedId === ALL_WALLETS_ID ? "true" : undefined
+                }
+                onClick={() => onSelect(ALL_WALLETS_ID)}
               >
                 <div className="wt-wrow-top">
                   <span className="wt-wrow-name">
-                    <span
-                      className={`wt-dot${w.policy.frozen ? " is-danger" : ""}`}
-                      aria-hidden="true"
-                    />
-                    <span>{w.name}</span>
+                    <Layers size={13} aria-hidden="true" />
+                    <span>{t("All Wallets")}</span>
                   </span>
-                  <span
-                    className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
-                  >
-                    {w.policy.frozen ? t("Frozen") : t(roleLabel(w.role))}
-                  </span>
+                  <span className="f-pill">{wallets.length}</span>
                 </div>
                 <div className="wt-wrow-meta">
                   <span className="f-mono">
-                    {bal
-                      ? bal.totalUsd
-                        ? `${formatUsdValue(bal.totalUsd)} · ${bal.sol} SOL`
-                        : `${bal.sol} SOL`
-                      : "—"}
+                    {rollupSummary.mixed
+                      ? t("Multiple networks")
+                      : rollupSummary.totalUsd > 0
+                        ? formatUsdValue(rollupSummary.totalUsd)
+                        : `${rollupSummary.totalSol.toFixed(4).replace(/\.?0+$/, "")} SOL`}
                   </span>
-                  {w.custody === "hardware_standard" ? (
-                    <span>{t("Hardware")}</span>
-                  ) : w.custody === "watch_only" ? (
-                    <span>{t("Watch")}</span>
-                  ) : null}
                 </div>
               </button>
-            );
-          })
+            )}
+            {wallets.map((w) => {
+              const bal = balances[w.id];
+              const selected = w.id === selectedId;
+              return (
+                <button
+                  key={w.id}
+                  type="button"
+                  className={`wt-wrow${selected ? " is-selected" : ""}`}
+                  aria-current={selected ? "true" : undefined}
+                  onClick={() => onSelect(w.id)}
+                >
+                  <div className="wt-wrow-top">
+                    <span className="wt-wrow-name">
+                      <span
+                        className={`wt-dot${w.policy.frozen ? " is-danger" : ""}`}
+                        aria-hidden="true"
+                      />
+                      <span>{w.name}</span>
+                    </span>
+                    <span
+                      className={`wt-role-pill${w.policy.frozen ? " is-frozen" : w.role === "vault" ? " is-vault" : w.role === "agent" ? " is-agent" : w.role === "mining" ? " is-mining" : ""}`}
+                    >
+                      {w.policy.frozen ? t("Frozen") : t(roleLabel(w.role))}
+                    </span>
+                  </div>
+                  <div className="wt-wrow-meta">
+                    <span className="f-mono">
+                      {bal
+                        ? bal.totalUsd
+                          ? `${formatUsdValue(bal.totalUsd)} · ${bal.sol} SOL`
+                          : `${bal.sol} SOL`
+                        : "—"}
+                    </span>
+                    {w.custody === "hardware_standard" ? (
+                      <span>{t("Hardware")}</span>
+                    ) : w.custody === "watch_only" ? (
+                      <span>{t("Watch")}</span>
+                    ) : null}
+                  </div>
+                </button>
+              );
+            })}
+          </>
         )}
       </div>
 

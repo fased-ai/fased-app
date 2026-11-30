@@ -149,24 +149,8 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Confirm", exact: true })
     .click();
 
-  // Wallet Created modal offers 1-click Mining activation right away.
-  const createdDialog = page.getByRole("dialog", {
-    name: "Wallet Created",
-    exact: true,
-  });
-  await expect(createdDialog).toBeVisible();
-  await createdDialog
-    .getByRole("button", { name: "Activate for Mining", exact: true })
-    .click();
-  await expect(confirmDialog).toBeVisible();
-  await confirmDialog
-    .getByLabel("Owner password", { exact: true })
-    .fill(fixturePassword);
-  await confirmDialog
-    .getByRole("button", { name: "Confirm", exact: true })
-    .click();
-
-  // Wallet appears in sidebar with zero "Devnet" / "Fased wallet" badge spam, balance auto-loads, and WEN Mining is ready.
+  // Wallet creates cleanly in 1 step (no 2-step Wallet Created double-password wall!) with inline Activate in Tokens tab.
+  await expect(createDialog).toBeHidden();
   await expect(
     page.getByRole("heading", { name: "Mining Alpha", level: 2, exact: true }),
   ).toBeVisible();
@@ -182,10 +166,19 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     /\d+(?:\.\d+)? SOL/,
   );
 
+  // Activate WEN Mining inline from Tokens tab.
   const overview = page.locator(".wt-wmain");
   await expect(overview).toContainText("WEN Mining");
+  await overview.getByRole("button", { name: "Activate", exact: true }).click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill(fixturePassword);
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(confirmDialog).toBeHidden();
   await expect(overview).toContainText("Ready to mine");
-  await expect(overview).toContainText("Max per round (SOL)");
   await expect(overview).not.toContainText("Manual Trading");
 
   // 3. Receive modal shows local SVG QR code with full address.
@@ -199,10 +192,42 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
 
-  // 4. Network & RPC tab shows Workspace RPC inheritance, fails gracefully on fake Helius key (no modal loop), supports Per-Wallet Override + reset.
-  await page.getByRole("tab", { name: "Network & RPC", exact: true }).click();
+  // 3b. Unified Send modal uses single searchable held-asset dropdown (zero Send SOL / Send Token split!).
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  const sendDialog = page.getByRole("dialog", {
+    name: "Send · Mining Alpha",
+    exact: true,
+  });
+  await expect(sendDialog).toBeVisible();
+  await expect(
+    sendDialog.getByRole("button", { name: "Select asset", exact: true }),
+  ).toBeVisible();
+  await expect(
+    sendDialog.getByRole("tab", { name: "Send SOL", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    sendDialog.getByRole("button", { name: "Max", exact: true }),
+  ).toBeVisible();
+  await sendDialog
+    .getByRole("button", { name: "Close dialog", exact: true })
+    .click();
+
+  // 4. Permissions & Safety tab consolidates Limits, Quotas, Auto-Sweep, RPC Override, and gated Local Private Key Export.
+  await page
+    .getByRole("tab", { name: "Permissions & Safety", exact: true })
+    .click();
+  await expect(
+    page.getByRole("button", { name: "Ask every time", exact: true }),
+  ).toBeVisible();
+  await expect(overview).toContainText("Auto-Sweep to Vault");
   await expect(overview).toContainText("Current Connection");
   await expect(overview).toContainText("Workspace RPC");
+
+  // Advanced controls & Risk Quotas disclosures work cleanly.
+  await expect(page.getByLabel("Allowed programs")).not.toBeVisible();
+  await page.getByText("Advanced controls", { exact: true }).click();
+  await expect(page.getByLabel("Allowed programs")).toBeVisible();
+
   // Fake Helius key fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
   await page
     .getByLabel(/Helius API Key/)
@@ -253,16 +278,41 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await expect(confirmDialog).toBeHidden();
   await expect(overview).toContainText("Workspace RPC");
 
-  // 5. Limits & Safety tab hides raw program IDs behind collapsed Advanced controls.
-  await page.getByRole("tab", { name: "Limits & Safety", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Ask every time", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByLabel("Allowed programs")).not.toBeVisible();
-  await page.getByText("Advanced controls", { exact: true }).click();
-  await expect(page.getByLabel("Allowed programs")).toBeVisible();
+  // 5. Local-only gated Export Private Key modal via Hero overflow menu (requires risk ack + fresh step-up -> blurred Base58 + Solana CLI JSON + 30s auto-wipe).
+  await page
+    .getByRole("button", { name: "Wallet actions", exact: true })
+    .click();
+  await page
+    .getByRole("menuitem", { name: "Export Private Key", exact: true })
+    .click();
+  const exportDialog = page.getByRole("dialog", {
+    name: "Export Private Key · Mining Alpha",
+    exact: true,
+  });
+  await expect(exportDialog).toBeVisible();
+  const revealBtn = exportDialog.getByRole("button", {
+    name: "Reveal Private Key",
+    exact: true,
+  });
+  await expect(revealBtn).toBeDisabled();
+  await exportDialog.getByRole("checkbox").check();
+  await expect(revealBtn).toBeEnabled();
+  await revealBtn.click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill(fixturePassword);
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(confirmDialog).toBeHidden();
+  await expect(exportDialog).toContainText("Phantom / Backpack (Base58)");
+  await expect(exportDialog).toContainText("Auto-clearing in");
+  await exportDialog
+    .getByRole("button", { name: "Clear & Close", exact: true })
+    .click();
 
-  // 6. Create a Trading wallet inheriting Workspace RPC automatically and verify Trading & Agents attachment controls.
+  // 6. Create a Trading wallet inheriting Workspace RPC automatically, verify All Wallets rollup & Trading & Agents controls.
   await page.getByRole("button", { name: "New", exact: true }).click();
   await createDialog
     .getByRole("button", { name: "Trading", exact: true })
@@ -280,17 +330,24 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Confirm", exact: true })
     .click();
 
-  await expect(createdDialog).toBeVisible();
-  await createdDialog
-    .getByRole("button", { name: "Later", exact: true })
-    .click();
-
+  await expect(createDialog).toBeHidden();
   await expect(
     page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
   ).toBeVisible();
   await expect(overview).toContainText("Trading & Agents");
   await expect(overview).toContainText("Manual Trading");
   await expect(overview).toContainText("Hyperliquid");
+
+  // All Wallets portfolio rollup appears in sidebar with 2+ wallets.
+  await page.getByRole("button", { name: /All Wallets/ }).click();
+  await expect(
+    page.getByRole("heading", { name: "All Wallets", level: 2, exact: true }),
+  ).toBeVisible();
+  await expect(overview).toContainText("Combined Holdings");
+  await page.locator(".wt-wlist").getByText("Main Trader").click();
+  await expect(
+    page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
+  ).toBeVisible();
 
   // 7. Phase 2 Universal Token Engine: USD valuation, token search API, CSP-safe icon proxy, and live Activity tab.
   const tokenChecks = await page.evaluate(async () => {

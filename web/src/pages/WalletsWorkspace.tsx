@@ -14,9 +14,8 @@ import {
   ArrowUpRight,
   Check,
   Copy,
-  Download,
   Globe2,
-  LockKeyhole,
+  MoreHorizontal,
   Plus,
   RefreshCw,
   Wallet,
@@ -29,12 +28,15 @@ import {
   deleteWallet,
   executeNativeWalletReview,
   exportEncryptedBackup,
+  exportRawPrivateKey,
   fetchWalletBalance,
   fetchWalletHistory,
   isWebAuthnAvailable,
   listWalletActivity,
   listWallets,
+  planWalletSweep,
   prepareWalletReview,
+  prepareWalletSweep,
   quoteWalletJupiterSwap,
   reconcileWalletLedger,
   registerOwnerPasskey,
@@ -51,7 +53,9 @@ import {
   type AuditEntry,
   type LedgerEntry,
   type OnchainTxRecord,
+  type RawKeyExport,
   type SolanaWallet,
+  type SweepPlan,
   type WalletBalanceResult,
   type WalletConnections,
   type WalletPolicy,
@@ -60,11 +64,13 @@ import {
   type WalletRPCStatus,
   type WalletSecurityPosture,
 } from "../wallets";
+import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
 import { BackupModal } from "../components/wallets/BackupModal";
 import {
   CreateWalletModal,
   type CreateModalTab,
 } from "../components/wallets/CreateWalletModal";
+import { ExportPrivateKeyModal } from "../components/wallets/ExportPrivateKeyModal";
 import { GlobalRpcModal } from "../components/wallets/GlobalRpcModal";
 import { ReceiveModal } from "../components/wallets/ReceiveModal";
 import {
@@ -82,8 +88,10 @@ import {
   WalletOverviewTab,
   type MiningDraft,
 } from "../components/wallets/WalletOverviewTab";
-import { WalletRpcTab } from "../components/wallets/WalletRpcTab";
-import { WalletSidebar } from "../components/wallets/WalletSidebar";
+import {
+  ALL_WALLETS_ID,
+  WalletSidebar,
+} from "../components/wallets/WalletSidebar";
 import { WatchAccountsSection } from "../components/wallets/WatchAccountsSection";
 import {
   buildTradingActivationConnections,
@@ -101,7 +109,7 @@ import {
 } from "../components/wallets/wallet-helpers";
 import "../accounts.css";
 
-type WalletDetailTab = "overview" | "limits" | "rpc" | "activity";
+type WalletDetailTab = "tokens" | "activity" | "safety";
 
 export function WalletsWorkspace() {
   const { t } = useUI();
@@ -110,7 +118,7 @@ export function WalletsWorkspace() {
 
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedId, setSelectedId] = useState("");
-  const [activeTab, setActiveTab] = useState<WalletDetailTab>("overview");
+  const [activeTab, setActiveTab] = useState<WalletDetailTab>("tokens");
   const [balances, setBalances] = useState<Record<string, WalletBalanceResult>>(
     {},
   );
@@ -124,6 +132,11 @@ export function WalletsWorkspace() {
   const [defaultRpc, setDefaultRpc] = useState<WalletRPCStatus | null>(null);
   const [globalRpcOpen, setGlobalRpcOpen] = useState(false);
   const [ownerPasswordSet, setOwnerPasswordSet] = useState(true);
+  const [rawKeyExportAllowed, setRawKeyExportAllowed] = useState(false);
+  const [exportKeyOpen, setExportKeyOpen] = useState(false);
+  const [revealedKey, setRevealedKey] = useState<RawKeyExport | null>(null);
+  const [heroMenuOpen, setHeroMenuOpen] = useState(false);
+  const heroMenuRef = useRef<HTMLDivElement>(null);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -161,7 +174,7 @@ export function WalletsWorkspace() {
     mode: SendSwapMode;
     mint: string;
     decimals: string;
-  }>({ open: false, mode: "sol", mint: "", decimals: "6" });
+  }>({ open: false, mode: "send", mint: "", decimals: "6" });
   const [backupOpen, setBackupOpen] = useState(false);
   const [backupResult, setBackupResult] = useState<{
     fingerprint: string;
@@ -195,8 +208,28 @@ export function WalletsWorkspace() {
     fn: (stepUpToken?: string) => Promise<void>;
   } | null>(null);
 
-  const selected =
-    wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null;
+  const viewingAll = selectedId === ALL_WALLETS_ID && wallets.length > 0;
+  const selected = viewingAll
+    ? null
+    : (wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null);
+
+  useEffect(() => {
+    if (!heroMenuOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (!heroMenuRef.current?.contains(e.target as Node)) {
+        setHeroMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHeroMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [heroMenuOpen]);
 
   const balanceFetchedRef = useRef<Set<string>>(new Set());
 
@@ -211,9 +244,14 @@ export function WalletsWorkspace() {
       if (typeof res.ownerPasswordSet === "boolean") {
         setOwnerPasswordSet(res.ownerPasswordSet);
       }
+      if (typeof res.rawKeyExportAllowed === "boolean") {
+        setRawKeyExportAllowed(res.rawKeyExportAllowed);
+      }
       if (list.length > 0) {
         setSelectedId((prev) =>
-          list.some((w) => w.id === prev) ? prev : list[0].id,
+          prev === ALL_WALLETS_ID || list.some((w) => w.id === prev)
+            ? prev
+            : list[0].id,
         );
       } else {
         setSelectedId("");
@@ -581,21 +619,13 @@ export function WalletsWorkspace() {
           const res = await createNativeWallet(core, req, stepUp);
           created = res.wallet;
           setSelectedId(res.wallet.id);
-          setActiveTab("overview");
+          setActiveTab("tokens");
           setNotice(`${res.wallet.name} created`);
-          if (
-            res.wallet.role === "mining" ||
-            res.wallet.role === "trading" ||
-            res.wallet.role === "agent"
-          ) {
-            setCreateModal((p) => ({ ...p, createdWallet: res.wallet }));
-          } else {
-            setCreateModal((p) => ({
-              ...p,
-              open: false,
-              createdWallet: null,
-            }));
-          }
+          setCreateModal((p) => ({
+            ...p,
+            open: false,
+            createdWallet: null,
+          }));
           await loadWallets();
         },
         undefined,
@@ -627,7 +657,7 @@ export function WalletsWorkspace() {
     try {
       const res = await attachExternalWallet(core, req);
       setSelectedId(res.wallet.id);
-      setActiveTab("overview");
+      setActiveTab("tokens");
       setNotice(`${res.wallet.name} added`);
       await loadWallets();
       return res.wallet;
@@ -654,7 +684,7 @@ export function WalletsWorkspace() {
         const res = await restoreEncryptedBackup(core, req, stepUp);
         restored = res.wallet;
         setSelectedId(res.wallet.id);
-        setActiveTab("overview");
+        setActiveTab("tokens");
         setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
         setNotice(`${res.wallet.name} restored`);
         await loadWallets();
@@ -1075,6 +1105,69 @@ export function WalletsWorkspace() {
     }
   }
 
+  async function handleRevealPrivateKey(): Promise<void> {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    try {
+      await runWithStepUp(
+        "export-raw-key",
+        selected.id,
+        async (stepUp) => {
+          const out = await exportRawPrivateKey(
+            core,
+            selected.id,
+            true,
+            stepUp,
+          );
+          setRevealedKey(out);
+          await loadActivity(selected.id);
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: selected.name },
+          { label: t("Action"), value: t("Reveal Private Key") },
+        ],
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePlanSweep(): Promise<SweepPlan | null> {
+    if (!selected) return null;
+    setBusy(true);
+    setError("");
+    try {
+      return await planWalletSweep(core, selected.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not preview sweep");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePrepareSweep() {
+    if (!selected) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await prepareWalletSweep(core, selected.id);
+      await loadActivity(selected.id);
+      setActiveTab("activity");
+      setNotice(
+        `${res.reviews.length} sweep transaction${res.reviews.length === 1 ? "" : "s"} prepared for review`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not prepare sweep");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleExecuteReview(rev: WalletReview): Promise<boolean> {
     if (!selected) return false;
     if (!rev.simulationOk) {
@@ -1252,14 +1345,6 @@ export function WalletsWorkspace() {
                 createdWallet: null,
               })
             }
-            onOpenRestore={() =>
-              setCreateModal({
-                open: true,
-                tab: "restore",
-                role: "mining",
-                createdWallet: null,
-              })
-            }
             onRefreshAll={() => void refreshAllBalances()}
             onRegisterPasskey={() => void handleRegisterPasskey()}
             onOpenPasswordSetup={() => {
@@ -1274,7 +1359,25 @@ export function WalletsWorkspace() {
           />
 
           <section className="wt-wmain" aria-label={t("Selected wallet")}>
-            {!selected ? (
+            {viewingAll ? (
+              <AllWalletsOverview
+                wallets={wallets}
+                balances={balances}
+                t={t}
+                onSelectWallet={(id) => {
+                  setSelectedId(id);
+                  setActiveTab("tokens");
+                }}
+                onOpenNew={() =>
+                  setCreateModal({
+                    open: true,
+                    tab: "create",
+                    role: "mining",
+                    createdWallet: null,
+                  })
+                }
+              />
+            ) : !selected ? (
               <div className="wt-wpanel wt-wempty-hero">
                 <Wallet size={28} aria-hidden="true" />
                 <h2>{t("Create your first wallet")}</h2>
@@ -1350,7 +1453,7 @@ export function WalletsWorkspace() {
                         type="button"
                         className="wt-btn-soft wt-wrpc-chip"
                         title={selected.rpc.host || t("Change RPC")}
-                        onClick={() => setActiveTab("rpc")}
+                        onClick={() => setActiveTab("safety")}
                       >
                         <Globe2 size={12} aria-hidden="true" />
                         <span>{rpcProviderLabel(selected.rpc.host)}</span>
@@ -1368,39 +1471,74 @@ export function WalletsWorkspace() {
                       >
                         <RefreshCw size={14} aria-hidden="true" />
                       </button>
-                      {selected.custody === "native_signer" && (
+                      <div className="wt-wmenu-wrap" ref={heroMenuRef}>
                         <button
                           type="button"
                           className="f-icon-btn"
-                          aria-label={t("Encrypted backup")}
-                          title={t("Encrypted backup")}
+                          aria-label={t("Wallet actions")}
+                          title={t("Wallet actions")}
+                          aria-haspopup="menu"
+                          aria-expanded={heroMenuOpen}
                           disabled={busy}
-                          onClick={() => {
-                            setBackupResult(null);
-                            setBackupOpen(true);
-                          }}
+                          onClick={() => setHeroMenuOpen((v) => !v)}
                         >
-                          <Download size={14} aria-hidden="true" />
+                          <MoreHorizontal size={14} aria-hidden="true" />
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        className={`f-icon-btn${selected.policy.frozen ? " is-active-danger" : ""}`}
-                        aria-label={t(
-                          selected.policy.frozen
-                            ? "Unfreeze wallet"
-                            : "Freeze wallet",
+                        {heroMenuOpen && (
+                          <div className="wt-wmenu" role="menu">
+                            {selected.custody === "native_signer" && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setHeroMenuOpen(false);
+                                  setBackupResult(null);
+                                  setBackupOpen(true);
+                                }}
+                              >
+                                {t("Encrypted backup")}
+                              </button>
+                            )}
+                            {rawKeyExportAllowed &&
+                              selected.custody === "native_signer" && (
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setHeroMenuOpen(false);
+                                    setExportKeyOpen(true);
+                                  }}
+                                >
+                                  {t("Export Private Key")}
+                                </button>
+                              )}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setHeroMenuOpen(false);
+                                setActiveTab("safety");
+                              }}
+                            >
+                              {t("RPC & Permissions")}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setHeroMenuOpen(false);
+                                void handleToggleFreeze();
+                              }}
+                            >
+                              {t(
+                                selected.policy.frozen
+                                  ? "Unfreeze wallet"
+                                  : "Freeze wallet",
+                              )}
+                            </button>
+                          </div>
                         )}
-                        title={t(
-                          selected.policy.frozen
-                            ? "Unfreeze wallet"
-                            : "Freeze wallet",
-                        )}
-                        disabled={busy}
-                        onClick={() => void handleToggleFreeze()}
-                      >
-                        <LockKeyhole size={14} aria-hidden="true" />
-                      </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1448,9 +1586,9 @@ export function WalletsWorkspace() {
                             onClick={() =>
                               setSendModal({
                                 open: true,
-                                mode: "sol",
+                                mode: "send",
                                 mint: "",
-                                decimals: "6",
+                                decimals: "9",
                               })
                             }
                           >
@@ -1502,9 +1640,7 @@ export function WalletsWorkspace() {
                   >
                     {(
                       [
-                        { id: "overview", label: t("Overview") },
-                        { id: "limits", label: t("Limits & Safety") },
-                        { id: "rpc", label: t("Network & RPC") },
+                        { id: "tokens", label: t("Tokens") },
                         {
                           id: "activity",
                           label:
@@ -1512,6 +1648,7 @@ export function WalletsWorkspace() {
                               ? `${t("Activity")} (${pendingCount})`
                               : t("Activity"),
                         },
+                        { id: "safety", label: t("Permissions & Safety") },
                       ] as const
                     ).map((item) => (
                       <button
@@ -1533,7 +1670,7 @@ export function WalletsWorkspace() {
                 </div>
 
                 {/* Active Tab Content */}
-                {activeTab === "overview" ? (
+                {activeTab === "tokens" ? (
                   <WalletOverviewTab
                     wallet={selected}
                     balance={selBalance}
@@ -1555,10 +1692,11 @@ export function WalletsWorkspace() {
                     }
                     onOpenMine={() => navigate("mine")}
                     onOpenTrade={() => navigate("trade")}
+                    onOpenSafety={() => setActiveTab("safety")}
                     onQuickSendToken={(mint, decimals) =>
                       setSendModal({
                         open: true,
-                        mode: "spl",
+                        mode: "send",
                         mint,
                         decimals: String(decimals),
                       })
@@ -1572,31 +1710,29 @@ export function WalletsWorkspace() {
                       })
                     }
                   />
-                ) : activeTab === "limits" ? (
+                ) : activeTab === "safety" ? (
                   <WalletLimitsTab
                     wallet={selected}
                     wallets={wallets}
+                    defaultRpc={defaultRpc}
+                    balance={selBalance}
+                    rawKeyExportAllowed={rawKeyExportAllowed}
                     busy={busy}
                     t={t}
                     onSavePolicy={(pol) => savePolicy(selected, pol)}
+                    onSaveRpc={handleSaveRpc}
+                    onResetToDefaultRpc={handleResetWalletRpc}
+                    onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
+                    onTestConnection={() => refreshWalletBalance(selected)}
+                    onPlanSweep={handlePlanSweep}
+                    onPrepareSweep={handlePrepareSweep}
                     onToggleFreeze={handleToggleFreeze}
                     onOpenBackup={() => {
                       setBackupResult(null);
                       setBackupOpen(true);
                     }}
+                    onOpenExportKey={() => setExportKeyOpen(true)}
                     onDeleteWallet={handleDeleteWallet}
-                  />
-                ) : activeTab === "rpc" ? (
-                  <WalletRpcTab
-                    wallet={selected}
-                    defaultRpc={defaultRpc}
-                    balance={selBalance}
-                    busy={busy}
-                    t={t}
-                    onSaveRpc={handleSaveRpc}
-                    onResetToDefaultRpc={handleResetWalletRpc}
-                    onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
-                    onTestConnection={() => refreshWalletBalance(selected)}
                   />
                 ) : (
                   <WalletActivityTab
@@ -1675,6 +1811,7 @@ export function WalletsWorkspace() {
           <SendSwapModal
             wallet={selected}
             wallets={wallets}
+            balance={selBalance}
             initialMode={sendModal.mode}
             initialMint={sendModal.mint}
             initialDecimals={sendModal.decimals}
@@ -1688,13 +1825,6 @@ export function WalletsWorkspace() {
                 const res = await prepareWalletReview(core, selected.id, req);
                 await loadActivity(selected.id);
                 return res.review;
-              } catch (err) {
-                setError(
-                  err instanceof Error
-                    ? err.message
-                    : "Could not prepare transfer",
-                );
-                return null;
               } finally {
                 setBusy(false);
               }
@@ -1707,11 +1837,6 @@ export function WalletsWorkspace() {
                   ...req,
                   prepareReview: false,
                 });
-              } catch (err) {
-                setError(
-                  err instanceof Error ? err.message : "Could not fetch quote",
-                );
-                return null;
               } finally {
                 setBusy(false);
               }
@@ -1726,16 +1851,25 @@ export function WalletsWorkspace() {
                 });
                 await loadActivity(selected.id);
                 return res;
-              } catch (err) {
-                setError(
-                  err instanceof Error ? err.message : "Could not prepare swap",
-                );
-                return null;
               } finally {
                 setBusy(false);
               }
             }}
             onExecuteReview={handleExecuteReview}
+          />
+        )}
+
+        {exportKeyOpen && selected && rawKeyExportAllowed && (
+          <ExportPrivateKeyModal
+            wallet={selected}
+            revealed={revealedKey}
+            busy={busy}
+            t={t}
+            onRequestReveal={handleRevealPrivateKey}
+            onClose={() => {
+              setRevealedKey(null);
+              setExportKeyOpen(false);
+            }}
           />
         )}
 
