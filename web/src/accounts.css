@@ -7,6 +7,93 @@
   font-variant-numeric: tabular-nums;
 }
 
+.wt-global-rpc-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: var(--radius-md);
+  background: var(--wt-panel);
+}
+
+.wt-global-rpc-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  color: var(--wt-muted);
+  font-size: 12px;
+}
+
+.wt-global-rpc-title {
+  font-weight: 600;
+  color: var(--wt-text-2);
+}
+
+.wt-global-rpc-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--wt-muted);
+  flex-shrink: 0;
+}
+
+.wt-global-rpc-dot.is-ok {
+  background: var(--wt-ok);
+}
+
+.wt-global-rpc-provider {
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wt-global-rpc-host {
+  font-size: 11px;
+  color: var(--wt-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 320px;
+  white-space: nowrap;
+}
+
+.wt-wcard-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wt-rpc-inherit-box {
+  display: grid;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.wt-rpc-inherit-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wt-rpc-inherit-row > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wt-rpc-inherit-row strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
 .wt-wlayout {
   display: grid;
   grid-template-columns: 276px minmax(0, 1fr);

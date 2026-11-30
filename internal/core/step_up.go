@@ -194,12 +194,17 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 	act, wid := normalizeStepUpScope(action, walletID)
 	wantDigest := strings.ToLower(strings.TrimSpace(expectedBindingDigest))
 	actLimit := 5
-	if act == "policy" {
+	switch act {
+	case "policy":
 		actLimit = 8
+	case "create":
+		actLimit = 10
+	case "rpc":
+		actLimit = 12
 	}
 	// Enforce global sensitive ceiling first using isolated authLimiter, and key per-action
 	// (never on unvalidated URL walletIDs) so fake wallet paths cannot exhaust rate buckets.
-	if !h.allowAuthRate(r, "wallets-sensitive-total", 20) || !h.allowAuthRate(r, "wallets-sensitive:"+act, actLimit) {
+	if !h.allowAuthRate(r, "wallets-sensitive-total", 40) || !h.allowAuthRate(r, "wallets-sensitive:"+act, actLimit) {
 		writeError(w, 429, ErrRateLimited.Error())
 		return nil, false
 	}

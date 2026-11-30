@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS ledger (
 	id TEXT PRIMARY KEY,
 	review_id TEXT NOT NULL,
 	wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+	cluster TEXT NOT NULL DEFAULT '',
 	state TEXT NOT NULL,
 	payload_json TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
@@ -181,19 +182,21 @@ CREATE INDEX IF NOT EXISTS idx_ledger_wallet ON ledger (wallet_id, created_at DE
 
 CREATE TABLE IF NOT EXISTS daily_usage (
 	wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+	cluster TEXT NOT NULL DEFAULT '',
 	day_utc TEXT NOT NULL,
 	spent_raw INTEGER NOT NULL DEFAULT 0,
 	reserved_raw INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (wallet_id, day_utc)
+	PRIMARY KEY (wallet_id, cluster, day_utc)
 );
 
 CREATE TABLE IF NOT EXISTS daily_asset_usage (
 	wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+	cluster TEXT NOT NULL DEFAULT '',
 	asset_key TEXT NOT NULL,
 	day_utc TEXT NOT NULL,
 	spent_raw INTEGER NOT NULL DEFAULT 0,
 	reserved_raw INTEGER NOT NULL DEFAULT 0,
-	PRIMARY KEY (wallet_id, asset_key, day_utc)
+	PRIMARY KEY (wallet_id, cluster, asset_key, day_utc)
 );
 
 CREATE TABLE IF NOT EXISTS mining_round_usage (
@@ -286,6 +289,13 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_seq INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_verified_at INTEGER NOT NULL DEFAULT 0`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_status_json TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_nonce BLOB`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_ciphertext BLOB`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE ledger ADD COLUMN cluster TEXT NOT NULL DEFAULT ''`)
+	if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
+		return err
+	}
 	_, _ = s.db.ExecContext(ctx, `UPDATE signer_meta SET wen_mining_manifest_json = lv1x_manifest_json, wen_mining_manifest_seq = lv1x_manifest_seq, wen_mining_manifest_verified_at = lv1x_manifest_verified_at WHERE id = 1 AND wen_mining_manifest_json = '' AND lv1x_manifest_json != ''`)
 	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mining_round_usage (
 		wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
@@ -346,6 +356,153 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 		return err
 	}
 	s.auditHMACKey = key
+	return nil
+}
+
+func (s *Service) tableHasColumnLocked(ctx context.Context, table, column string) (bool, error) {
+	rows, err := s.db.QueryContext(ctx, "PRAGMA table_info("+table+")")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var (
+			cid        int
+			name, ctyp string
+			notNull    int
+			dflt       sql.NullString
+			pk         int
+		)
+		if err := rows.Scan(&cid, &name, &ctyp, &notNull, &dflt, &pk); err == nil {
+			if strings.EqualFold(name, column) {
+				return true, nil
+			}
+		}
+	}
+	return false, rows.Err()
+}
+
+func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
+	// Resolve existing wallets' cluster so pre-Phase-1 rows migrate under their actual cluster.
+	walletClusters := make(map[string]string)
+	if wRows, err := s.db.QueryContext(ctx, `SELECT id, rpc_status_json FROM wallets`); err == nil {
+		for wRows.Next() {
+			var id, raw string
+			if wRows.Scan(&id, &raw) == nil {
+				var st WalletRPCStatus
+				_ = json.Unmarshal([]byte(raw), &st)
+				walletClusters[id] = firstStr(st.Cluster, "mainnet-beta")
+			}
+		}
+		_ = wRows.Close()
+	}
+
+	if has, err := s.tableHasColumnLocked(ctx, "daily_usage", "cluster"); err == nil && !has {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE daily_usage_v2 (
+			wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+			cluster TEXT NOT NULL DEFAULT '',
+			day_utc TEXT NOT NULL,
+			spent_raw INTEGER NOT NULL DEFAULT 0,
+			reserved_raw INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (wallet_id, cluster, day_utc)
+		)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT wallet_id, day_utc, spent_raw, reserved_raw FROM daily_usage`)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		type oldRow struct {
+			wid, day   string
+			spent, res uint64
+		}
+		var legacy []oldRow
+		for rows.Next() {
+			var r oldRow
+			if rows.Scan(&r.wid, &r.day, &r.spent, &r.res) == nil {
+				legacy = append(legacy, r)
+			}
+		}
+		_ = rows.Close()
+		for _, r := range legacy {
+			cl := firstStr(walletClusters[r.wid], "mainnet-beta")
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO daily_usage_v2 (wallet_id, cluster, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, ?)`, r.wid, cl, r.day, r.spent, r.res); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE daily_usage`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE daily_usage_v2 RENAME TO daily_usage`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	if has, err := s.tableHasColumnLocked(ctx, "daily_asset_usage", "cluster"); err == nil && !has {
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE daily_asset_usage_v2 (
+			wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+			cluster TEXT NOT NULL DEFAULT '',
+			asset_key TEXT NOT NULL,
+			day_utc TEXT NOT NULL,
+			spent_raw INTEGER NOT NULL DEFAULT 0,
+			reserved_raw INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (wallet_id, cluster, asset_key, day_utc)
+		)`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT wallet_id, asset_key, day_utc, spent_raw, reserved_raw FROM daily_asset_usage`)
+		if err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		type oldAssetRow struct {
+			wid, asset, day string
+			spent, res      uint64
+		}
+		var legacy []oldAssetRow
+		for rows.Next() {
+			var r oldAssetRow
+			if rows.Scan(&r.wid, &r.asset, &r.day, &r.spent, &r.res) == nil {
+				legacy = append(legacy, r)
+			}
+		}
+		_ = rows.Close()
+		for _, r := range legacy {
+			cl := firstStr(walletClusters[r.wid], "mainnet-beta")
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO daily_asset_usage_v2 (wallet_id, cluster, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, ?, ?)`, r.wid, cl, r.asset, r.day, r.spent, r.res); err != nil {
+				_ = tx.Rollback()
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `DROP TABLE daily_asset_usage`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE daily_asset_usage_v2 RENAME TO daily_asset_usage`); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -688,12 +845,19 @@ FROM wallets WHERE id = ? OR handle = ?`, cleanID, clean).Scan(
 	w.Policy.Operations = normalizeMiningOps(w.Policy.Operations)
 	_ = json.Unmarshal([]byte(conRaw), &w.Connections)
 	_ = json.Unmarshal([]byte(rpcRaw), &w.RPC)
+	if w.RPC.UsingDefaultRPC || !w.RPC.Configured {
+		if defRPC, dErr := s.getDefaultRPCStatusLocked(ctx); dErr == nil && defRPC.Configured {
+			defRPC.UsingDefaultRPC = true
+			w.RPC = defRPC
+		}
+	}
 
 	day := s.dayUTC()
+	cluster := firstStr(w.RPC.Cluster, "mainnet-beta")
 	w.DayUTC = day
-	_ = s.db.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_usage WHERE wallet_id = ? AND day_utc = ?`, w.ID, day).
+	_ = s.db.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_usage WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, w.ID, cluster, day).
 		Scan(&w.DailySpentLamports, &w.DailyReservedLamports)
-	if tRows, tErr := s.db.QueryContext(ctx, `SELECT asset_key, spent_raw, reserved_raw FROM daily_asset_usage WHERE wallet_id = ? AND day_utc = ?`, w.ID, day); tErr == nil {
+	if tRows, tErr := s.db.QueryContext(ctx, `SELECT asset_key, spent_raw, reserved_raw FROM daily_asset_usage WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, w.ID, cluster, day); tErr == nil {
 		for tRows.Next() {
 			var aKey string
 			var sp, res uint64
@@ -848,10 +1012,7 @@ func (s *Service) CreateNativeWallet(ctx context.Context, name, role, primaryRPC
 		cleanName = cleanName[:64]
 	}
 
-	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
-		return WalletPublic{}, err
-	}
-	rpcStatus, canonRPC, _, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryRPCURL, "", "", s.cfg.FixtureMode)
+	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, primaryRPCURL)
 	if err != nil {
 		return WalletPublic{}, err
 	}
@@ -898,10 +1059,7 @@ func (s *Service) AttachExternalWallet(ctx context.Context, custodyType, name, r
 			cleanName = "Watch Wallet"
 		}
 	}
-	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
-		return WalletPublic{}, err
-	}
-	rpcStatus, canonRPC, _, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryRPCURL, "", "", s.cfg.FixtureMode)
+	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, primaryRPCURL)
 	if err != nil {
 		return WalletPublic{}, err
 	}
@@ -933,11 +1091,14 @@ func (s *Service) insertWalletRecord(ctx context.Context, name, custodyType, rol
 			return WalletPublic{}, err
 		}
 	}
-	rpcSecretBytes, _ := json.Marshal(sealedRPCPayload{PrimaryURL: canonPrimary, FallbackURL: canonFallback})
-	rpcNonce, rpcCT, err := s.sealBytes("custody-rpc:"+id, rpcSecretBytes)
-	clear(rpcSecretBytes)
-	if err != nil {
-		return WalletPublic{}, err
+	rpcNonce, rpcCT := []byte{}, []byte{}
+	if strings.TrimSpace(canonPrimary) != "" {
+		rpcSecretBytes, _ := json.Marshal(sealedRPCPayload{PrimaryURL: canonPrimary, FallbackURL: canonFallback})
+		rpcNonce, rpcCT, err = s.sealBytes("custody-rpc:"+id, rpcSecretBytes)
+		clear(rpcSecretBytes)
+		if err != nil {
+			return WalletPublic{}, err
+		}
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1211,7 +1372,153 @@ func (s *Service) UpdateConnections(ctx context.Context, walletID string, rawCon
 	return s.getWalletLocked(ctx, cur.ID)
 }
 
-// SetWalletRPC replaces the encrypted execution RPC URL only if the live genesis matches the wallet's pinned cluster.
+func (s *Service) resolveWalletCreateRPC(ctx context.Context, primaryRPCURL string) (WalletRPCStatus, string, error) {
+	if strings.TrimSpace(primaryRPCURL) == "" {
+		s.mu.Lock()
+		if s.closed || s.db == nil {
+			s.mu.Unlock()
+			return WalletRPCStatus{}, "", errors.New("custody store closed")
+		}
+		defRPC, err := s.getDefaultRPCStatusLocked(ctx)
+		s.mu.Unlock()
+		if err != nil {
+			return WalletRPCStatus{}, "", err
+		}
+		if !defRPC.Configured {
+			return WalletRPCStatus{}, "", errors.New("Solana RPC URL is required (or configure a workspace default RPC first)")
+		}
+		return WalletRPCStatus{UsingDefaultRPC: true}, "", nil
+	}
+	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
+		return WalletRPCStatus{}, "", err
+	}
+	rpcStatus, canonRPC, _, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryRPCURL, "", "", s.cfg.FixtureMode)
+	if err != nil {
+		return WalletRPCStatus{}, "", err
+	}
+	rpcStatus.UsingDefaultRPC = false
+	return rpcStatus, canonRPC, nil
+}
+
+func (s *Service) getDefaultRPCStatusLocked(ctx context.Context) (WalletRPCStatus, error) {
+	if s.db == nil {
+		return WalletRPCStatus{}, errors.New("custody store closed")
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT default_rpc_status_json FROM signer_meta WHERE id = 1`).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) || strings.TrimSpace(raw) == "" {
+		return WalletRPCStatus{}, nil
+	}
+	if err != nil {
+		return WalletRPCStatus{}, err
+	}
+	var out WalletRPCStatus
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return WalletRPCStatus{}, nil
+	}
+	return out, nil
+}
+
+func (s *Service) unsealDefaultRPCLocked(ctx context.Context) (sealedRPCPayload, error) {
+	var nonce, ct []byte
+	err := s.db.QueryRowContext(ctx, `SELECT default_rpc_nonce, default_rpc_ciphertext FROM signer_meta WHERE id = 1`).Scan(&nonce, &ct)
+	if err != nil {
+		return sealedRPCPayload{}, err
+	}
+	if len(ct) == 0 {
+		return sealedRPCPayload{}, errors.New("workspace default Solana RPC is not configured")
+	}
+	plain, err := s.openBytes("custody-rpc:default", nonce, ct)
+	if err != nil {
+		return sealedRPCPayload{}, err
+	}
+	defer clear(plain)
+	var out sealedRPCPayload
+	if err := json.Unmarshal(plain, &out); err != nil {
+		return sealedRPCPayload{}, err
+	}
+	return out, nil
+}
+
+// GetDefaultRPC returns the sanitized Workspace Default Solana RPC status (never raw URLs or keys).
+func (s *Service) GetDefaultRPC(ctx context.Context) (WalletRPCStatus, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return WalletRPCStatus{}, errors.New("custody store closed")
+	}
+	return s.getDefaultRPCStatusLocked(ctx)
+}
+
+// SetDefaultRPC verifies, encrypts, and stores the Workspace Default Solana RPC inherited by all wallets
+// without a per-wallet override. Refuses switching networks if any inheriting wallet has an unconfirmed broadcast.
+func (s *Service) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (WalletRPCStatus, error) {
+	if err := s.checkRPCURLsAllowed(primaryURL, fallbackURL); err != nil {
+		return WalletRPCStatus{}, err
+	}
+	nextStatus, canonPrimary, canonFallback, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryURL, fallbackURL, "", s.cfg.FixtureMode)
+	if err != nil {
+		return WalletRPCStatus{}, err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return WalletRPCStatus{}, errors.New("custody store closed")
+	}
+	curDef, err := s.getDefaultRPCStatusLocked(ctx)
+	if err != nil {
+		return WalletRPCStatus{}, err
+	}
+	if curDef.GenesisHash != "" && curDef.GenesisHash != nextStatus.GenesisHash {
+		rows, qErr := s.db.QueryContext(ctx, `SELECT wallet_id FROM wallet_keys WHERE length(rpc_ciphertext) = 0`)
+		if qErr == nil {
+			var inheriting []string
+			for rows.Next() {
+				var wid string
+				if rows.Scan(&wid) == nil {
+					inheriting = append(inheriting, wid)
+				}
+			}
+			_ = rows.Close()
+			for _, wid := range inheriting {
+				if s.hasUnresolvedBroadcastLocked(ctx, wid) {
+					return WalletRPCStatus{}, fmt.Errorf("%w: cannot switch workspace RPC network while wallet %s has an unconfirmed transaction; reconcile first", ErrAmbiguousState, wid)
+				}
+			}
+		}
+	}
+
+	nextStatus.Version = curDef.Version + 1
+	nextStatus.UsingDefaultRPC = false
+	rpcBytes, _ := json.Marshal(nextStatus)
+	rpcSecretBytes, _ := json.Marshal(sealedRPCPayload{PrimaryURL: canonPrimary, FallbackURL: canonFallback})
+	rpcNonce, rpcCT, err := s.sealBytes("custody-rpc:default", rpcSecretBytes)
+	clear(rpcSecretBytes)
+	if err != nil {
+		return WalletRPCStatus{}, err
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return WalletRPCStatus{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `UPDATE signer_meta SET default_rpc_status_json = ?, default_rpc_nonce = ?, default_rpc_ciphertext = ? WHERE id = 1`, string(rpcBytes), rpcNonce, rpcCT); err != nil {
+		return WalletRPCStatus{}, err
+	}
+	if err := s.appendAuditExecLocked(ctx, tx, "*", "default_rpc_updated", firstStr(actor, "owner"), fmt.Sprintf("Workspace RPC v%d -> %s (%s)", nextStatus.Version, nextStatus.Host, nextStatus.Cluster), ""); err != nil {
+		return WalletRPCStatus{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return WalletRPCStatus{}, err
+	}
+	return nextStatus, nil
+}
+
+// SetWalletRPC sets a per-wallet encrypted execution RPC override, or clears the override to inherit
+// the Workspace Default Solana RPC when primaryURL is empty. Network/cluster derives automatically from
+// the RPC's verified genesis hash, blocking mid-flight cluster switches during unresolved broadcasts.
 func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error) {
 	s.mu.Lock()
 	cur, err := s.getWalletLocked(ctx, walletID)
@@ -1220,10 +1527,52 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 		return WalletPublic{}, err
 	}
 
+	if strings.TrimSpace(primaryURL) == "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.db == nil {
+			return WalletPublic{}, errors.New("custody store closed")
+		}
+		cur2, err := s.getWalletLocked(ctx, cur.ID)
+		if err != nil {
+			return WalletPublic{}, err
+		}
+		defRPC, err := s.getDefaultRPCStatusLocked(ctx)
+		if err != nil {
+			return WalletPublic{}, err
+		}
+		if !defRPC.Configured {
+			return WalletPublic{}, errors.New("workspace default Solana RPC is not configured")
+		}
+		if cur2.RPC.GenesisHash != "" && defRPC.GenesisHash != "" && cur2.RPC.GenesisHash != defRPC.GenesisHash && s.hasUnresolvedBroadcastLocked(ctx, cur2.ID) {
+			return WalletPublic{}, fmt.Errorf("%w: cannot switch wallet RPC network while an unconfirmed transaction is pending; reconcile first", ErrAmbiguousState)
+		}
+		inheritBytes, _ := json.Marshal(WalletRPCStatus{UsingDefaultRPC: true, Version: cur2.RPC.Version + 1})
+		nowSec := s.now().UTC().Unix()
+		tx, err := s.db.BeginTx(ctx, nil)
+		if err != nil {
+			return WalletPublic{}, err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if _, err := tx.ExecContext(ctx, `UPDATE wallets SET rpc_status_json = ?, updated_at = ? WHERE id = ?`, string(inheritBytes), nowSec, cur2.ID); err != nil {
+			return WalletPublic{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE wallet_keys SET rpc_nonce = ?, rpc_ciphertext = ? WHERE wallet_id = ?`, []byte{}, []byte{}, cur2.ID); err != nil {
+			return WalletPublic{}, err
+		}
+		if err := s.appendAuditExecLocked(ctx, tx, cur2.ID, "rpc_updated", firstStr(actor, "owner"), fmt.Sprintf("RPC reset to workspace default (%s)", defRPC.Host), cur2.Policy.PolicyHash); err != nil {
+			return WalletPublic{}, err
+		}
+		if err := tx.Commit(); err != nil {
+			return WalletPublic{}, err
+		}
+		return s.getWalletLocked(ctx, cur2.ID)
+	}
+
 	if err := s.checkRPCURLsAllowed(primaryURL, fallbackURL); err != nil {
 		return WalletPublic{}, err
 	}
-	nextStatus, canonPrimary, canonFallback, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryURL, fallbackURL, cur.RPC.GenesisHash, s.cfg.FixtureMode)
+	nextStatus, canonPrimary, canonFallback, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryURL, fallbackURL, "", s.cfg.FixtureMode)
 	if err != nil {
 		return WalletPublic{}, err
 	}
@@ -1237,7 +1586,11 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 	if err != nil {
 		return WalletPublic{}, err
 	}
+	if cur2.RPC.GenesisHash != "" && nextStatus.GenesisHash != "" && cur2.RPC.GenesisHash != nextStatus.GenesisHash && s.hasUnresolvedBroadcastLocked(ctx, cur2.ID) {
+		return WalletPublic{}, fmt.Errorf("%w: cannot switch wallet RPC network while an unconfirmed transaction is pending; reconcile first", ErrAmbiguousState)
+	}
 	nextStatus.Version = cur2.RPC.Version + 1
+	nextStatus.UsingDefaultRPC = false
 	rpcBytes, _ := json.Marshal(nextStatus)
 	rpcSecretBytes, _ := json.Marshal(sealedRPCPayload{PrimaryURL: canonPrimary, FallbackURL: canonFallback})
 	rpcNonce, rpcCT, err := s.sealBytes("custody-rpc:"+cur2.ID, rpcSecretBytes)
@@ -1271,6 +1624,9 @@ func (s *Service) unsealRPCLocked(ctx context.Context, walletID string) (sealedR
 	err := s.db.QueryRowContext(ctx, `SELECT rpc_nonce, rpc_ciphertext FROM wallet_keys WHERE wallet_id = ?`, walletID).Scan(&nonce, &ct)
 	if err != nil {
 		return sealedRPCPayload{}, err
+	}
+	if len(ct) == 0 {
+		return s.unsealDefaultRPCLocked(ctx)
 	}
 	plain, err := s.openBytes("custody-rpc:"+walletID, nonce, ct)
 	if err != nil {
@@ -2284,6 +2640,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
+	entryCluster := firstStr(w.RPC.Cluster, "mainnet-beta")
 	entry := LedgerEntry{
 		ID:                   ledID,
 		ReviewID:             review.ID,
@@ -2296,6 +2653,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		TxSignature:          sigStr,
 		Blockhash:            review.Blockhash,
 		LastValidBlockHeight: review.LastValidBlockHeight,
+		Cluster:              entryCluster,
 		PolicyHash:           review.PolicyHash,
 		CreatedAt:            nowSec,
 		UpdatedAt:            nowSec,
@@ -2306,13 +2664,13 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_usage(wallet_id, day_utc, spent_raw, reserved_raw) VALUES (?, ?, 0, 0)`, w.ID, day); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_usage(wallet_id, cluster, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, 0, 0)`, w.ID, entryCluster, day); err != nil {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
 	var spent, reserved uint64
-	if err := tx.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_usage WHERE wallet_id = ? AND day_utc = ?`, w.ID, day).Scan(&spent, &reserved); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_usage WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, w.ID, entryCluster, day).Scan(&spent, &reserved); err != nil {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, err
@@ -2328,7 +2686,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = reserved_raw + ? WHERE wallet_id = ? AND day_utc = ?`, debitRaw, w.ID, day); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = reserved_raw + ? WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, debitRaw, w.ID, entryCluster, day); err != nil {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, err
@@ -2366,13 +2724,13 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			return LedgerEntry{}, fmt.Errorf("%w: SPL mint %s cap removed before execution", ErrPolicyDenied, splMint)
 		}
 		splAssetKey := "spl:" + splMint
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_asset_usage(wallet_id, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, 0, 0)`, w.ID, splAssetKey, day); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_asset_usage(wallet_id, cluster, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, 0, 0)`, w.ID, entryCluster, splAssetKey, day); err != nil {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, err
 		}
 		var splSpent, splReserved uint64
-		if err := tx.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_asset_usage WHERE wallet_id = ? AND asset_key = ? AND day_utc = ?`, w.ID, splAssetKey, day).Scan(&splSpent, &splReserved); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_asset_usage WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, w.ID, entryCluster, splAssetKey, day).Scan(&splSpent, &splReserved); err != nil {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, err
@@ -2382,7 +2740,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			return LedgerEntry{}, fmt.Errorf("%w: daily SPL token cap exhausted during atomic reservation", ErrPolicyDenied)
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = reserved_raw + ? WHERE wallet_id = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, w.ID, splAssetKey, day); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = reserved_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, w.ID, entryCluster, splAssetKey, day); err != nil {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, err
@@ -2396,8 +2754,8 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		return LedgerEntry{}, err
 	}
 	ledBytes, _ := json.Marshal(entry)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO ledger (id, review_id, wallet_id, state, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		entry.ID, entry.ReviewID, entry.WalletID, entry.State, string(ledBytes), entry.CreatedAt, entry.UpdatedAt,
+	if _, err := tx.ExecContext(ctx, `INSERT INTO ledger (id, review_id, wallet_id, cluster, state, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		entry.ID, entry.ReviewID, entry.WalletID, entryCluster, entry.State, string(ledBytes), entry.CreatedAt, entry.UpdatedAt,
 	); err != nil {
 		_ = tx.Rollback()
 		s.mu.Unlock()
@@ -2441,11 +2799,11 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	}
 	defer func() { _ = postTx.Rollback() }()
 	if nextState == LedgerConfirmed {
-		if _, err := postTx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND day_utc = ?`, debitRaw, debitRaw, w.ID, day); err != nil {
+		if _, err := postTx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, debitRaw, debitRaw, w.ID, entryCluster, day); err != nil {
 			return entry, err
 		}
 		if splMint != "" && splDebitRaw > 0 {
-			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, splDebitRaw, w.ID, "spl:"+splMint, day); err != nil {
+			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, splDebitRaw, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
 				return entry, err
 			}
 		}
@@ -2550,9 +2908,10 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 			}
 		}
 		if nextState == LedgerFailed {
+			entryCluster := firstStr(firstStr(entry.Cluster, w.RPC.Cluster), "mainnet-beta")
 			witnessURL := strings.TrimSpace(rpcCreds.FallbackURL)
 			if witnessURL == "" {
-				if pubWitness := WitnessOriginForCluster(w.RPC.Cluster); pubWitness != "" && pubWitness != w.RPC.Host {
+				if pubWitness := WitnessOriginForCluster(entryCluster); pubWitness != "" && pubWitness != w.RPC.Host {
 					witnessURL = pubWitness
 				}
 			}
@@ -2624,22 +2983,23 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 		}
 		return entry, nil
 	}
+	entryCluster := firstStr(firstStr(entry.Cluster, w.RPC.Cluster), "mainnet-beta")
 	switch nextState {
 	case LedgerConfirmed:
-		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND day_utc = ?`, reservedAmount, reservedAmount, w.ID, day); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, reservedAmount, reservedAmount, w.ID, entryCluster, day); err != nil {
 			return entry, err
 		}
 		if splMint != "" && splReservedAmount > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, splReservedAmount, w.ID, "spl:"+splMint, day); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, splReservedAmount, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
 				return entry, err
 			}
 		}
 	case LedgerFailed:
-		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND day_utc = ?`, reservedAmount, w.ID, day); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, reservedAmount, w.ID, entryCluster, day); err != nil {
 			return entry, err
 		}
 		if splMint != "" && splReservedAmount > 0 {
-			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, w.ID, "spl:"+splMint, day); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
 				return entry, err
 			}
 		}
@@ -2870,10 +3230,7 @@ func (s *Service) ImportEncryptedRecovery(ctx context.Context, archiveRaw []byte
 	if targetName == "" {
 		targetName = "Restored " + targetRole
 	}
-	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
-		return WalletPublic{}, err
-	}
-	rpcStatus, canonRPC, _, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryRPCURL, "", "", s.cfg.FixtureMode)
+	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, primaryRPCURL)
 	if err != nil {
 		return WalletPublic{}, err
 	}
@@ -2904,10 +3261,7 @@ func (s *Service) ImportSolanaKeypairFile(ctx context.Context, absPath, name, ro
 	if !ValidRole(cleanRole) || cleanRole == RoleWatch {
 		return WalletPublic{}, errors.New("role must be agent, trading, vault, or mining")
 	}
-	if err := s.checkRPCURLsAllowed(primaryRPCURL, ""); err != nil {
-		return WalletPublic{}, err
-	}
-	rpcStatus, canonRPC, _, err := VerifyAndPinRPC(ctx, s.cfg.RPCTransport, primaryRPCURL, "", "", s.cfg.FixtureMode)
+	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, primaryRPCURL)
 	if err != nil {
 		return WalletPublic{}, err
 	}

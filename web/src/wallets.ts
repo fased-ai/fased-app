@@ -69,6 +69,7 @@ export interface WalletConnections {
 
 export interface WalletRPCStatus {
   configured: boolean;
+  usingDefaultRpc?: boolean;
   host?: string;
   cluster?: string;
   genesisHash?: string;
@@ -216,6 +217,7 @@ export interface PasskeyAssertOptions {
 export interface WalletsListResponse {
   wallets: SolanaWallet[];
   count: number;
+  defaultRpc?: WalletRPCStatus;
   socketReady?: boolean;
   signerPresent?: boolean;
   security?: WalletSecurityPosture;
@@ -590,6 +592,21 @@ export async function updateWalletConnections(
     `wallets/${encodeURIComponent(walletId)}/connections`,
     "PUT",
     connections,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function updateDefaultSolanaRPC(
+  core: CoreRequestOnly,
+  primaryRpcUrl: string,
+  fallbackRpcUrl = "",
+  stepUpToken?: string,
+): Promise<{ defaultRpc: WalletRPCStatus }> {
+  return core.request<{ defaultRpc: WalletRPCStatus }>(
+    "wallets/rpc/default",
+    "PUT",
+    { primaryRpcUrl, fallbackRpcUrl },
     undefined,
     stepUpHeaders(stepUpToken),
   );

@@ -53,37 +53,28 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     expect(bodyText).not.toContain(forbidden);
   }
 
-  // 1. Create a Mining wallet (Public Solana Devnet) -> prompts step-up -> instant Mining activation.
-  await page.getByRole("button", { name: "New", exact: true }).click();
-  const createDialog = page.getByRole("dialog", {
-    name: "Add Wallet",
+  // 1. Configure Workspace Solana RPC once (shared across all wallets) via the top Global RPC bar.
+  const globalRpcBar = page.getByRole("region", {
+    name: "Workspace Solana RPC",
     exact: true,
   });
-  await expect(createDialog).toBeVisible();
-  // Unified modal standard: 14px radius and real inner body padding (never flush 0px edges).
-  const modalMetrics = await createDialog.evaluate((el) => {
-    const style = getComputedStyle(el);
-    const body = el.querySelector(":scope > :not(.dialog-heading)");
-    const bodyStyle = body ? getComputedStyle(body) : null;
-    return {
-      borderRadius: style.borderRadius,
-      paddingLeft: bodyStyle ? parseFloat(bodyStyle.paddingLeft) : 0,
-      paddingRight: bodyStyle ? parseFloat(bodyStyle.paddingRight) : 0,
-    };
+  await expect(globalRpcBar).toBeVisible();
+  await globalRpcBar
+    .getByRole("button", { name: "Configure", exact: true })
+    .click();
+  const globalRpcDialog = page.getByRole("dialog", {
+    name: "Workspace Solana RPC",
+    exact: true,
   });
-  expect(modalMetrics.borderRadius).toBe("14px");
-  expect(modalMetrics.paddingLeft).toBeGreaterThanOrEqual(14);
-  expect(modalMetrics.paddingRight).toBeGreaterThanOrEqual(14);
-
-  await createDialog
-    .getByRole("button", { name: "WEN Mining", exact: true })
+  await expect(globalRpcDialog).toBeVisible();
+  await globalRpcDialog
+    .getByRole("button", { name: "Custom URL", exact: true })
     .click();
-  await createDialog.getByLabel("Wallet name").fill("Devnet Miner");
-  await createDialog
-    .getByRole("button", { name: "Public Solana", exact: true })
-    .click();
-  await createDialog
-    .getByRole("button", { name: "Create Wallet", exact: true })
+  await globalRpcDialog
+    .getByLabel("RPC URL", { exact: true })
+    .fill("https://api.devnet.solana.com");
+  await globalRpcDialog
+    .getByRole("button", { name: "Save for all wallets", exact: true })
     .click();
 
   // Owner Confirmation step-up modal appears cleanly ON TOP with zero overlapping background dialog.
@@ -115,6 +106,48 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await confirmDialog
     .getByRole("button", { name: "Confirm", exact: true })
     .click();
+  await expect(confirmDialog).toBeHidden();
+  await expect(globalRpcDialog).toBeHidden();
+  await expect(globalRpcBar).toContainText("api.devnet.solana.com");
+
+  // 2. Create a Mining wallet inheriting Workspace Solana RPC cleanly (no per-wallet RPC re-entry!).
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  const createDialog = page.getByRole("dialog", {
+    name: "Add Wallet",
+    exact: true,
+  });
+  await expect(createDialog).toBeVisible();
+  // Unified modal standard: 14px radius and real inner body padding (never flush 0px edges).
+  const modalMetrics = await createDialog.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const body = el.querySelector(":scope > :not(.dialog-heading)");
+    const bodyStyle = body ? getComputedStyle(body) : null;
+    return {
+      borderRadius: style.borderRadius,
+      paddingLeft: bodyStyle ? parseFloat(bodyStyle.paddingLeft) : 0,
+      paddingRight: bodyStyle ? parseFloat(bodyStyle.paddingRight) : 0,
+    };
+  });
+  expect(modalMetrics.borderRadius).toBe("14px");
+  expect(modalMetrics.paddingLeft).toBeGreaterThanOrEqual(14);
+  expect(modalMetrics.paddingRight).toBeGreaterThanOrEqual(14);
+
+  await createDialog
+    .getByRole("button", { name: "WEN Mining", exact: true })
+    .click();
+  await createDialog.getByLabel("Wallet name").fill("Mining Alpha");
+  await expect(createDialog).toContainText("Uses workspace RPC");
+  await createDialog
+    .getByRole("button", { name: "Create Wallet", exact: true })
+    .click();
+
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill(fixturePassword);
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
 
   // Wallet Created modal offers 1-click Mining activation right away.
   const createdDialog = page.getByRole("dialog", {
@@ -133,10 +166,18 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Confirm", exact: true })
     .click();
 
-  // Wallet appears in sidebar, balance auto-loads, and WEN Mining is ready.
+  // Wallet appears in sidebar with zero "Devnet" / "Fased wallet" badge spam, balance auto-loads, and WEN Mining is ready.
   await expect(
-    page.getByRole("heading", { name: "Devnet Miner", level: 2, exact: true }),
+    page.getByRole("heading", { name: "Mining Alpha", level: 2, exact: true }),
   ).toBeVisible();
+  const heroHeaderText = await page.locator(".wt-whero-id").innerText();
+  expect(heroHeaderText).not.toContain("Devnet");
+  expect(heroHeaderText).not.toContain("Mainnet");
+  expect(heroHeaderText).not.toContain("Fased wallet");
+  const sidebarText = await page.locator(".wt-wlist").innerText();
+  expect(sidebarText).not.toContain("Devnet");
+  expect(sidebarText).not.toContain("Mainnet");
+  expect(sidebarText).not.toContain("Fased wallet");
   await expect(page.locator(".wt-whero-bal")).toContainText(
     /\d+(?:\.\d+)? SOL/,
   );
@@ -147,10 +188,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await expect(overview).toContainText("Max per round (SOL)");
   await expect(overview).not.toContainText("Manual Trading");
 
-  // 2. Receive modal shows local SVG QR code with full address.
+  // 3. Receive modal shows local SVG QR code with full address.
   await page.getByRole("button", { name: "Receive", exact: true }).click();
   const receiveDialog = page.getByRole("dialog", {
-    name: "Receive · Devnet Miner",
+    name: "Receive · Mining Alpha",
     exact: true,
   });
   await expect(receiveDialog.locator("svg rect").first()).toBeVisible();
@@ -158,17 +199,10 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
 
-  // 3. Network & RPC tab locks wallet network, blocks cross-cluster Helius mismatch, and saves Helius Devnet RPC with step-up.
+  // 4. Network & RPC tab shows Workspace RPC inheritance, fails gracefully on fake Helius key (no modal loop), supports Per-Wallet Override + reset.
   await page.getByRole("tab", { name: "Network & RPC", exact: true }).click();
-  await expect(overview).toContainText("Solana Devnet");
   await expect(overview).toContainText("Current Connection");
-  await page
-    .getByLabel(/Helius API Key/)
-    .fill("https://mainnet.helius-rpc.com/?api-key=test-wrong-cluster");
-  await page.getByRole("button", { name: "Save RPC", exact: true }).click();
-  await expect(page.locator(".wt-notice-err").first()).toContainText(
-    "Solana Devnet",
-  );
+  await expect(overview).toContainText("Workspace RPC");
   // Fake Helius key fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
   await page
     .getByLabel(/Helius API Key/)
@@ -187,7 +221,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     "https://devnet.helius-rpc.com/?api-key=test-devnet-key",
   );
 
-  // Saving a valid Public Solana Devnet RPC succeeds cleanly after step-up and closes the modal.
+  // Saving a valid per-wallet Public Solana RPC override succeeds cleanly and shows Dedicated override + Use Workspace RPC reset.
   await page
     .getByRole("button", { name: "Public Solana", exact: true })
     .click();
@@ -203,8 +237,23 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await expect(page.locator(".wt-notice-ok").first()).toContainText(
     "RPC updated",
   );
+  await expect(overview).toContainText("Dedicated override");
 
-  // 4. Limits & Safety tab hides raw program IDs behind collapsed Advanced controls.
+  // Reset wallet back to inheriting Workspace RPC cleanly.
+  await page
+    .getByRole("button", { name: "Use Workspace RPC", exact: true })
+    .click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill(fixturePassword);
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(confirmDialog).toBeHidden();
+  await expect(overview).toContainText("Workspace RPC");
+
+  // 5. Limits & Safety tab hides raw program IDs behind collapsed Advanced controls.
   await page.getByRole("tab", { name: "Limits & Safety", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "Ask every time", exact: true }),
@@ -213,15 +262,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await page.getByText("Advanced controls", { exact: true }).click();
   await expect(page.getByLabel("Allowed programs")).toBeVisible();
 
-  // 5. Create a Trading wallet and verify Trading & Agents attachment controls.
+  // 6. Create a Trading wallet inheriting Workspace RPC automatically and verify Trading & Agents attachment controls.
   await page.getByRole("button", { name: "New", exact: true }).click();
   await createDialog
     .getByRole("button", { name: "Trading", exact: true })
     .click();
   await createDialog.getByLabel("Wallet name").fill("Main Trader");
-  await createDialog
-    .getByRole("button", { name: "Public Solana", exact: true })
-    .click();
+  await expect(createDialog).toContainText("Uses workspace RPC");
   await createDialog
     .getByRole("button", { name: "Create Wallet", exact: true })
     .click();

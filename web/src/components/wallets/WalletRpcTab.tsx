@@ -1,67 +1,61 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Globe2, RefreshCw } from "../../icons";
-import type { SolanaWallet, WalletBalanceResult } from "../../wallets";
+import type {
+  SolanaWallet,
+  WalletBalanceResult,
+  WalletRPCStatus,
+} from "../../wallets";
 import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
   defaultRpcState,
-  networkLabel,
-  normalizeClusterChoice,
   resolveRpcUrl,
   rpcProviderLabel,
-  validateRpcClusterMatch,
   type RpcFieldState,
 } from "./wallet-helpers";
 
 export function WalletRpcTab({
   wallet,
+  defaultRpc,
   balance,
   busy,
   t,
   onSaveRpc,
+  onResetToDefaultRpc,
+  onOpenGlobalRpc,
   onTestConnection,
 }: {
   wallet: SolanaWallet;
+  defaultRpc?: WalletRPCStatus | null;
   balance?: WalletBalanceResult;
   busy: boolean;
   t: (key: string) => string;
   onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<boolean>;
+  onResetToDefaultRpc?: () => Promise<boolean>;
+  onOpenGlobalRpc?: () => void;
   onTestConnection: () => Promise<void>;
 }) {
-  const lockedCluster = normalizeClusterChoice(wallet.rpc.cluster);
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState(lockedCluster, "helius"),
+    defaultRpcState("mainnet-beta", "helius"),
   );
   const [fallbackRpc, setFallbackRpc] = useState("");
   const [localError, setLocalError] = useState("");
 
   useEffect(() => {
-    setRpcState(defaultRpcState(lockedCluster, "helius"));
+    setRpcState(defaultRpcState("mainnet-beta", "helius"));
     setFallbackRpc("");
     setLocalError("");
-  }, [wallet.id, lockedCluster, wallet.rpc.version]);
+  }, [wallet.id, wallet.rpc.version]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
-    const primary = resolveRpcUrl({ ...rpcState, cluster: lockedCluster });
+    const primary = resolveRpcUrl(rpcState);
     if (!primary) {
       setLocalError(t("Enter a Helius API key or Solana RPC URL"));
       return;
     }
-    const mismatch = validateRpcClusterMatch(primary, lockedCluster);
-    if (mismatch) {
-      setLocalError(mismatch);
-      return;
-    }
     const fb = fallbackRpc.trim();
-    if (fb) {
-      const fbMismatch = validateRpcClusterMatch(fb, lockedCluster);
-      if (fbMismatch) {
-        setLocalError(fbMismatch);
-        return;
-      }
-    }
     const saved = await onSaveRpc(primary, fb);
     if (saved) {
       setRpcState((prev) => clearRpcSecrets(prev));
@@ -70,6 +64,7 @@ export function WalletRpcTab({
   }
 
   const latency = balance?.latencyMs ?? wallet.rpc.latencyMs;
+  const usingDefault = Boolean(wallet.rpc.usingDefaultRpc);
 
   return (
     <div className="wt-wtab-stack">
@@ -79,25 +74,47 @@ export function WalletRpcTab({
             <Globe2 size={15} aria-hidden="true" />
             <h3>{t("Current Connection")}</h3>
             <span className="f-pill is-ok">
-              {wallet.rpc.configured ? t("Verified") : t("Not set")}
+              {usingDefault
+                ? t("Workspace RPC")
+                : wallet.rpc.configured
+                  ? t("Dedicated override")
+                  : t("Not set")}
             </span>
           </div>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            disabled={busy}
-            onClick={() => void onTestConnection()}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            <span>{t("Test connection")}</span>
-          </button>
+          <div className="wt-wcard-actions">
+            {usingDefault && onOpenGlobalRpc && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={onOpenGlobalRpc}
+              >
+                {t("Configure Workspace RPC")}
+              </button>
+            )}
+            {!usingDefault && defaultRpc?.configured && onResetToDefaultRpc && (
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() => void onResetToDefaultRpc()}
+              >
+                {t("Use Workspace RPC")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={() => void onTestConnection()}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>{t("Test connection")}</span>
+            </button>
+          </div>
         </div>
 
         <div className="wt-hairline-table">
-          <div className="wt-hairline-row">
-            <span className="wt-wmeta-note">{t("Network")}</span>
-            <strong>{networkLabel(wallet.rpc.cluster)}</strong>
-          </div>
           <div className="wt-hairline-row">
             <span className="wt-wmeta-note">{t("Provider")}</span>
             <strong>{rpcProviderLabel(wallet.rpc.host)}</strong>
@@ -124,7 +141,7 @@ export function WalletRpcTab({
       <section className="wt-wcard" aria-label={t("Update RPC")}>
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
-            <h3>{t("Change RPC")}</h3>
+            <h3>{t("Per-Wallet RPC Override")}</h3>
           </div>
         </div>
 
@@ -135,7 +152,6 @@ export function WalletRpcTab({
             state={rpcState}
             onChange={setRpcState}
             t={t}
-            lockedCluster={lockedCluster}
             urlLabel="RPC URL"
           />
 

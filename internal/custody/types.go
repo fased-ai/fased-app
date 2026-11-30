@@ -106,15 +106,16 @@ type WalletConnections struct {
 
 // WalletRPCStatus projects sanitized network configuration (NEVER raw URLs or API keys).
 type WalletRPCStatus struct {
-	Configured    bool   `json:"configured"`
-	Host          string `json:"host,omitempty"`
-	Cluster       string `json:"cluster,omitempty"`
-	GenesisHash   string `json:"genesisHash,omitempty"`
-	WitnessHost   string `json:"witnessHost,omitempty"`
-	WitnessStatus string `json:"witnessStatus,omitempty"` // verified | self-public-no-witness | custom
-	FallbackHost  string `json:"fallbackHost,omitempty"`
-	LatencyMs     int64  `json:"latencyMs,omitempty"`
-	Version       int    `json:"version"`
+	Configured      bool   `json:"configured"`
+	UsingDefaultRPC bool   `json:"usingDefaultRpc,omitempty"`
+	Host            string `json:"host,omitempty"`
+	Cluster         string `json:"cluster,omitempty"`
+	GenesisHash     string `json:"genesisHash,omitempty"`
+	WitnessHost     string `json:"witnessHost,omitempty"`
+	WitnessStatus   string `json:"witnessStatus,omitempty"` // verified | self-public-no-witness | custom
+	FallbackHost    string `json:"fallbackHost,omitempty"`
+	LatencyMs       int64  `json:"latencyMs,omitempty"`
+	Version         int    `json:"version"`
 }
 
 // TokenDailyUsage reports signer-enforced daily spent & reserved raw units for one SPL mint.
@@ -204,6 +205,7 @@ type LedgerEntry struct {
 	TxSignature          string `json:"txSignature,omitempty"`
 	Blockhash            string `json:"blockhash,omitempty"`
 	LastValidBlockHeight uint64 `json:"lastValidBlockHeight,string,omitempty"`
+	Cluster              string `json:"cluster,omitempty"`
 	PolicyHash           string `json:"policyHash"`
 	Error                string `json:"error,omitempty"`
 	CreatedAt            int64  `json:"createdAt"`
