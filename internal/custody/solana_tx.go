@@ -157,6 +157,42 @@ func messageRequiredSignatures(msgBytes []byte) (int, error) {
 	return n, nil
 }
 
+// ReplaceSolanaMessageBlockhash returns a copy of a serialized Solana Legacy or v0
+// transaction message with ONLY its 32-byte recentBlockhash field updated.
+// Every header byte, account key, instruction, and address-table lookup remains bit-for-bit identical.
+func ReplaceSolanaMessageBlockhash(msgBytes []byte, newBlockhash [32]byte) ([]byte, error) {
+	if len(msgBytes) < 36 {
+		return nil, errors.New("solana message too short for blockhash refresh")
+	}
+	offset := 0
+	if msgBytes[0]&0x80 != 0 {
+		if msgBytes[0] != 0x80 {
+			return nil, fmt.Errorf("unsupported Solana message version 0x%02x", msgBytes[0])
+		}
+		offset = 1
+	}
+	// 3-byte MessageHeader (numRequiredSignatures, numReadonlySignedAccounts, numReadonlyUnsignedAccounts).
+	offset += 3
+	if offset >= len(msgBytes) {
+		return nil, errors.New("truncated Solana message header")
+	}
+	keyCount, keyLenBytes, err := decodeShortVec(msgBytes[offset:])
+	if err != nil {
+		return nil, fmt.Errorf("decode static account key count: %w", err)
+	}
+	if keyCount < 1 || keyCount > 128 {
+		return nil, fmt.Errorf("invalid static account key count %d", keyCount)
+	}
+	bhOffset := offset + keyLenBytes + keyCount*32
+	if bhOffset+32 > len(msgBytes) {
+		return nil, errors.New("solana message truncated before recentBlockhash")
+	}
+	out := make([]byte, len(msgBytes))
+	copy(out, msgBytes)
+	copy(out[bhOffset:bhOffset+32], newBlockhash[:])
+	return out, nil
+}
+
 // BuildUnsignedTransferPacket creates an unsigned Solana legacy or v0 transaction wire packet
 // (zeroed 64-byte signature slots matching numRequiredSignatures + serialized message)
 // suitable for Wallet Standard signTransaction.

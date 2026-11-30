@@ -649,10 +649,57 @@ func wenMiningIxPrefix(tag uint8, payloadCap int) []byte {
 	return append(buf, 'L', 'V', '1', 'X', WENMiningVersion, tag)
 }
 
+// WENMiningCommitLeg describes one range commit instruction inside an atomic multi-range Commit tx.
+type WENMiningCommitLeg struct {
+	EntryIndex uint32
+	Amount     uint64
+	Nonce      uint64
+	Commitment [32]byte
+}
+
+// WENMiningCommitBatchParams packs 1..5 WEN mining range commits into one atomic Solana legacy tx.
+type WENMiningCommitBatchParams struct {
+	ProgramID string
+	LedgerID  string
+	Owner     [32]byte
+	Blockhash [32]byte
+	Slot      uint64
+	ShardID   uint8
+	Legs      []WENMiningCommitLeg
+	ComputeCU uint32
+	MicroLam  uint64
+}
+
 // BuildWENMiningCommitMessage builds an unsharded (Tag 5) or sharded (Tag 35) WEN mining Commit message.
 func BuildWENMiningCommitMessage(p WENMiningCommitParams) ([]byte, error) {
-	if p.Amount < WENMiningMinCommitLamports {
-		return nil, fmt.Errorf("WEN mining commit below minimum %d lamports", WENMiningMinCommitLamports)
+	return BuildWENMiningCommitBatchMessage(WENMiningCommitBatchParams{
+		ProgramID: p.ProgramID,
+		LedgerID:  p.LedgerID,
+		Owner:     p.Owner,
+		Blockhash: p.Blockhash,
+		Slot:      p.Slot,
+		ShardID:   p.ShardID,
+		Legs: []WENMiningCommitLeg{{
+			EntryIndex: p.EntryIndex,
+			Amount:     p.Amount,
+			Nonce:      p.Nonce,
+			Commitment: p.Commitment,
+		}},
+		ComputeCU: p.ComputeCU,
+		MicroLam:  p.MicroLam,
+	})
+}
+
+// BuildWENMiningCommitBatchMessage builds 1..5 unsharded (Tag 5) or sharded (Tag 35) commit
+// instructions inside a single atomic legacy Solana transaction message.
+func BuildWENMiningCommitBatchMessage(p WENMiningCommitBatchParams) ([]byte, error) {
+	if len(p.Legs) == 0 || len(p.Legs) > 5 {
+		return nil, fmt.Errorf("WEN mining commit batch requires 1..5 legs (got %d)", len(p.Legs))
+	}
+	for i, leg := range p.Legs {
+		if leg.Amount < WENMiningMinCommitLamports {
+			return nil, fmt.Errorf("WEN mining commit leg %d below minimum %d lamports", i, WENMiningMinCommitLamports)
+		}
 	}
 	ownerB58 := Base58(p.Owner[:])
 	progPK, err := mustKey32(p.ProgramID)
@@ -667,14 +714,8 @@ func BuildWENMiningCommitMessage(p WENMiningCommitParams) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	group := p.Nonce / 64
-	nkAddr, err := WENMiningNoncePDA(p.ProgramID, rkAddr, ownerB58, group)
-	if err != nil {
-		return nil, err
-	}
 	rtPK, _ := mustKey32(rtAddr)
 	rkPK, _ := mustKey32(rkAddr)
-	nkPK, _ := mustKey32(nkAddr)
 	sysPK, _ := mustKey32(System)
 
 	var specs []legacyAccountSpec
@@ -696,67 +737,87 @@ func BuildWENMiningCommitMessage(p WENMiningCommitParams) ([]byte, error) {
 
 	iOwner := addKey(p.Owner, true, true)
 	var ixs []legacyIxSpec
-	appendComputeBudgetIxs(&ixs, addKey, p.ComputeCU, p.MicroLam)
+	cu := p.ComputeCU
+	if cu == 0 && len(p.Legs) > 1 {
+		cu = uint32(150_000 + 80_000*len(p.Legs))
+	}
+	appendComputeBudgetIxs(&ixs, addKey, cu, p.MicroLam)
 
 	iRT := addKey(rtPK, false, false)
-	page := p.EntryIndex / WENMiningPageEntries
+	iSys := addKey(sysPK, false, false)
+	_ = addKey(progPK, false, false)
+
 	if p.ShardID == WENMiningUnshardedShardID {
 		iRK := addKey(rkPK, false, true)
-		pkAddr, err := WENMiningPagePDA(p.ProgramID, rkAddr, page)
-		if err != nil {
-			return nil, err
+		for _, leg := range p.Legs {
+			page := leg.EntryIndex / WENMiningPageEntries
+			pkAddr, err := WENMiningPagePDA(p.ProgramID, rkAddr, page)
+			if err != nil {
+				return nil, err
+			}
+			group := leg.Nonce / 64
+			nkAddr, err := WENMiningNoncePDA(p.ProgramID, rkAddr, ownerB58, group)
+			if err != nil {
+				return nil, err
+			}
+			pkPK, _ := mustKey32(pkAddr)
+			nkPK, _ := mustKey32(nkAddr)
+			iPK := addKey(pkPK, false, true)
+			iNK := addKey(nkPK, false, true)
+
+			data := make([]byte, 5+1+8+8+8+32)
+			copy(data[:5], wenMiningIxPrefix(WENMiningTagCommit, 0))
+			data[5] = WENMiningTagCommit
+			binary.LittleEndian.PutUint64(data[6:14], p.Slot)
+			binary.LittleEndian.PutUint64(data[14:22], leg.Amount)
+			binary.LittleEndian.PutUint64(data[22:30], leg.Nonce)
+			copy(data[30:62], leg.Commitment[:])
+
+			ixs = append(ixs, legacyIxSpec{
+				program:  progPK,
+				accounts: []int{iRT, iRK, iPK, iNK, iOwner, iOwner, iSys},
+				data:     data,
+			})
 		}
-		pkPK, _ := mustKey32(pkAddr)
-		iPK := addKey(pkPK, false, true)
-		iNK := addKey(nkPK, false, true)
-		iSys := addKey(sysPK, false, false)
-		_ = addKey(progPK, false, false)
-
-		data := make([]byte, 5+1+8+8+8+32)
-		copy(data[:5], wenMiningIxPrefix(WENMiningTagCommit, 0))
-		data[5] = WENMiningTagCommit
-		binary.LittleEndian.PutUint64(data[6:14], p.Slot)
-		binary.LittleEndian.PutUint64(data[14:22], p.Amount)
-		binary.LittleEndian.PutUint64(data[22:30], p.Nonce)
-		copy(data[30:62], p.Commitment[:])
-
-		ixs = append(ixs, legacyIxSpec{
-			program:  progPK,
-			accounts: []int{iRT, iRK, iPK, iNK, iOwner, iOwner, iSys},
-			data:     data,
-		})
 	} else {
 		skAddr, err := WENMiningShardPDA(p.ProgramID, rkAddr, p.ShardID)
 		if err != nil {
 			return nil, err
 		}
-		pkAddr, err := WENMiningShardPagePDA(p.ProgramID, rkAddr, p.ShardID, page)
-		if err != nil {
-			return nil, err
-		}
 		skPK, _ := mustKey32(skAddr)
-		pkPK, _ := mustKey32(pkAddr)
 		iRK := addKey(rkPK, false, false)
 		iSK := addKey(skPK, false, true)
-		iPK := addKey(pkPK, false, true)
-		iNK := addKey(nkPK, false, true)
-		iSys := addKey(sysPK, false, false)
-		_ = addKey(progPK, false, false)
+		for _, leg := range p.Legs {
+			page := leg.EntryIndex / WENMiningPageEntries
+			pkAddr, err := WENMiningShardPagePDA(p.ProgramID, rkAddr, p.ShardID, page)
+			if err != nil {
+				return nil, err
+			}
+			group := leg.Nonce / 64
+			nkAddr, err := WENMiningNoncePDA(p.ProgramID, rkAddr, ownerB58, group)
+			if err != nil {
+				return nil, err
+			}
+			pkPK, _ := mustKey32(pkAddr)
+			nkPK, _ := mustKey32(nkAddr)
+			iPK := addKey(pkPK, false, true)
+			iNK := addKey(nkPK, false, true)
 
-		data := make([]byte, 5+1+8+1+8+8+32)
-		copy(data[:5], wenMiningIxPrefix(WENMiningTagCommitToShard, 0))
-		data[5] = WENMiningTagCommitToShard
-		binary.LittleEndian.PutUint64(data[6:14], p.Slot)
-		data[14] = p.ShardID
-		binary.LittleEndian.PutUint64(data[15:23], p.Amount)
-		binary.LittleEndian.PutUint64(data[23:31], p.Nonce)
-		copy(data[31:63], p.Commitment[:])
+			data := make([]byte, 5+1+8+1+8+8+32)
+			copy(data[:5], wenMiningIxPrefix(WENMiningTagCommitToShard, 0))
+			data[5] = WENMiningTagCommitToShard
+			binary.LittleEndian.PutUint64(data[6:14], p.Slot)
+			data[14] = p.ShardID
+			binary.LittleEndian.PutUint64(data[15:23], leg.Amount)
+			binary.LittleEndian.PutUint64(data[23:31], leg.Nonce)
+			copy(data[31:63], leg.Commitment[:])
 
-		ixs = append(ixs, legacyIxSpec{
-			program:  progPK,
-			accounts: []int{iRT, iRK, iSK, iPK, iNK, iOwner, iOwner, iSys},
-			data:     data,
-		})
+			ixs = append(ixs, legacyIxSpec{
+				program:  progPK,
+				accounts: []int{iRT, iRK, iSK, iPK, iNK, iOwner, iOwner, iSys},
+				data:     data,
+			})
+		}
 	}
 	return encodeLegacyMessage(p.Owner, p.Blockhash, specs, ixs)
 }
