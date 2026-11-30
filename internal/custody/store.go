@@ -873,6 +873,7 @@ FROM wallets WHERE id = ? OR handle = ?`, cleanID, clean).Scan(
 		}
 		_ = tRows.Close()
 	}
+	w.Capabilities = ComputeWalletCapabilities(w)
 	return w, nil
 }
 
@@ -2093,17 +2094,36 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				}
 			}
 		} else {
-			if w.Role == RoleVault || w.Role == RoleMining || w.Policy.ApprovalMode == ApprovalManualReview || !w.Connections.AllowTradeBots {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: wallet prohibits autonomous execution", ErrRoleDenied)
+			// Allow owner-configured Auto-Sweep transfers to w.Policy.Sweep.Destination on any non-manual native wallet (including Mining).
+			isAuthorizedSweep := false
+			if (op == "solana.nativeTransfer" || op == "solana.splTransferChecked") &&
+				w.Custody == CustodyNativeSigner &&
+				w.Role != RoleVault &&
+				w.Policy.ApprovalMode != ApprovalManualReview &&
+				w.Policy.Sweep != nil &&
+				w.Policy.Sweep.Enabled &&
+				strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
+				if op == "solana.nativeTransfer" || w.Policy.Sweep.SweepTokens {
+					if reqDest, _, reqHandle, dErr := s.resolveDestinationAddressLocked(ctx, req.Destination); dErr == nil {
+						if swDest, _, swHandle, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil {
+							isAuthorizedSweep = reqDest == swDest || (swHandle != "" && reqHandle == swHandle)
+						}
+					}
+				}
 			}
-			if reqAgentID != "" && !slices.Contains(w.Connections.AgentIDs, reqAgentID) {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: agent %q is not bound to wallet %s", ErrRoleDenied, reqAgentID, w.Handle)
-			}
-			if reqVenue != "" && (len(w.Connections.AllowedVenues) == 0 || !slices.Contains(w.Connections.AllowedVenues, reqVenue)) {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: venue %q is not allowed on wallet %s", ErrPolicyDenied, reqVenue, w.Handle)
+			if !isAuthorizedSweep {
+				if w.Role == RoleVault || w.Role == RoleMining || w.Policy.ApprovalMode == ApprovalManualReview || !w.Connections.AllowTradeBots {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: wallet prohibits autonomous execution", ErrRoleDenied)
+				}
+				if reqAgentID != "" && !slices.Contains(w.Connections.AgentIDs, reqAgentID) {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: agent %q is not bound to wallet %s", ErrRoleDenied, reqAgentID, w.Handle)
+				}
+				if reqVenue != "" && (len(w.Connections.AllowedVenues) == 0 || !slices.Contains(w.Connections.AllowedVenues, reqVenue)) {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: venue %q is not allowed on wallet %s", ErrPolicyDenied, reqVenue, w.Handle)
+				}
 			}
 		}
 	}

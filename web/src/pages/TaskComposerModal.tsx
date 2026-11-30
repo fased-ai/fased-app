@@ -16,7 +16,7 @@ import {
   type UniversalTask,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
-import type { SolanaWallet } from "../wallets";
+import type { SolanaWallet, WalletBalanceResult } from "../wallets";
 
 export type ComposerMode = "single" | "workflow";
 
@@ -67,6 +67,7 @@ export function TaskComposerModal({
   initialDraft = null,
   libraries,
   internalWallets = [],
+  walletBalances = {},
   onClose,
   onCreateTask,
   onUpdateTask,
@@ -77,6 +78,7 @@ export function TaskComposerModal({
   initialDraft?: TaskComposerDraftSeed | null;
   libraries: TaskLibraries | null;
   internalWallets?: SolanaWallet[];
+  walletBalances?: Record<string, WalletBalanceResult>;
   onClose: () => void;
   onCreateTask: (input: Partial<UniversalTask>) => Promise<void>;
   onUpdateTask?: (id: string, input: Partial<UniversalTask>) => Promise<void>;
@@ -188,11 +190,46 @@ export function TaskComposerModal({
     (sk) => sk.goalDomain === goalDomain || sk.goalDomain === "monitoring",
   );
 
+  function eligibleWalletsFor(domain: GoalDomain): SolanaWallet[] {
+    if (domain === "mining") {
+      return internalWallets.filter((w) => w.role === "mining");
+    }
+    if (domain === "portfolio") {
+      return internalWallets;
+    }
+    return internalWallets.filter(
+      (w) => w.role === "trading" || w.role === "agent",
+    );
+  }
+
+  function formatWalletOption(w: SolanaWallet): string {
+    const bal = walletBalances[w.id];
+    if (bal) {
+      const sol = Number(bal.sol);
+      const solStr = Number.isFinite(sol)
+        ? `${sol.toFixed(2)} SOL`
+        : `${bal.sol} SOL`;
+      const usdStr =
+        typeof bal.totalUsd === "number" && bal.totalUsd > 0
+          ? ` · $${bal.totalUsd.toFixed(0)}`
+          : "";
+      return `${w.name} · ${solStr}${usdStr}`;
+    }
+    return `${w.name} (${w.role})`;
+  }
+
   function handleGoalChange(nextGoal: GoalDomain) {
     setGoalDomain(nextGoal);
     const defaults = defaultDefaultsForDomain(nextGoal);
     if (!personaTouched) setPersonaId(defaults.personaId);
     if (!strategyTouched) setStrategyId(defaults.strategyId);
+    if (walletHandle) {
+      const nextEligible = eligibleWalletsFor(nextGoal);
+      const nextPool = nextEligible.length > 0 ? nextEligible : internalWallets;
+      if (!nextPool.some((w) => w.handle === walletHandle)) {
+        setWalletHandle("");
+      }
+    }
   }
 
   function toggleSkill(id: string) {
@@ -321,13 +358,41 @@ export function TaskComposerModal({
     }
   }
 
-  const eligibleWallets = internalWallets.filter((w) =>
-    goalDomain === "mining"
-      ? w.role === "mining"
-      : w.role === "trading" || w.role === "agent",
-  );
+  const eligibleWallets = eligibleWalletsFor(goalDomain);
   const walletList =
     eligibleWallets.length > 0 ? eligibleWallets : internalWallets;
+  const promoteWalletPicker =
+    goalDomain === "mining" ||
+    goalDomain === "trading" ||
+    goalDomain === "portfolio";
+
+  function renderWalletField(spanTwo = false) {
+    return (
+      <label className={`tsk-field${spanTwo ? " tsk-span-2" : ""}`}>
+        <span>{t("Wallet")}</span>
+        {walletList.length > 0 ? (
+          <select
+            value={walletHandle}
+            onChange={(e) => setWalletHandle(e.target.value)}
+          >
+            <option value="">{t("Default wallet")}</option>
+            {walletList.map((w) => (
+              <option key={w.id} value={w.handle}>
+                {formatWalletOption(w)}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <input
+            type="text"
+            value={walletHandle}
+            onChange={(e) => setWalletHandle(e.target.value)}
+            placeholder={t("Default wallet")}
+          />
+        )}
+      </label>
+    );
+  }
 
   const dialogTitle = isEdit
     ? t("Edit Task")
@@ -414,6 +479,28 @@ export function TaskComposerModal({
               )}
             />
           </label>
+
+          {promoteWalletPicker && renderWalletField(goalDomain === "mining")}
+
+          {(goalDomain === "portfolio" || goalDomain === "trading") && (
+            <label className="tsk-field">
+              <span>{t("Action preset")}</span>
+              <select
+                value={strategyId === "auto-sweep" ? "auto-sweep" : ""}
+                onChange={(e) => {
+                  setStrategyTouched(true);
+                  setStrategyId(e.target.value);
+                }}
+              >
+                <option value="">
+                  {goalDomain === "trading"
+                    ? t("Trade / Solana triggers")
+                    : t("Portfolio watchdog")}
+                </option>
+                <option value="auto-sweep">{t("Vault Auto-Sweep")}</option>
+              </select>
+            </label>
+          )}
 
           <label className="tsk-field">
             <span>{t("Schedule")}</span>
@@ -539,29 +626,7 @@ export function TaskComposerModal({
                 </select>
               </label>
 
-              <label className="tsk-field">
-                <span>{t("Wallet")}</span>
-                {walletList.length > 0 ? (
-                  <select
-                    value={walletHandle}
-                    onChange={(e) => setWalletHandle(e.target.value)}
-                  >
-                    <option value="">{t("Default wallet")}</option>
-                    {walletList.map((w) => (
-                      <option key={w.id} value={w.handle}>
-                        {w.name} ({w.role})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <input
-                    type="text"
-                    value={walletHandle}
-                    onChange={(e) => setWalletHandle(e.target.value)}
-                    placeholder={t("Default wallet")}
-                  />
-                )}
-              </label>
+              {!promoteWalletPicker && renderWalletField(false)}
 
               <label className="tsk-field">
                 <span>{t("Venue / Strategy")}</span>

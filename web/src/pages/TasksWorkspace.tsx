@@ -56,9 +56,11 @@ import {
 } from "../tasks";
 import { useUI } from "../ui-preferences";
 import {
+  fetchWalletBalance,
   listWallets,
   requestPasskeyStepUpToken,
   type SolanaWallet,
+  type WalletBalanceResult,
   type WalletSecurityPosture,
 } from "../wallets";
 import { useWorkspace } from "../workspace";
@@ -315,6 +317,32 @@ export function TasksWorkspace() {
       ),
     [wallets],
   );
+  const [walletBalances, setWalletBalances] = useState<
+    Record<string, WalletBalanceResult>
+  >({});
+
+  useEffect(() => {
+    if (
+      !composerState ||
+      reqCore.mode !== "ready" ||
+      internalWallets.length === 0
+    )
+      return;
+    let cancelled = false;
+    void Promise.all(
+      internalWallets.slice(0, 8).map(async (w) => {
+        try {
+          const bal = await fetchWalletBalance(reqCore, w.id);
+          if (!cancelled) {
+            setWalletBalances((prev) => ({ ...prev, [w.id]: bal }));
+          }
+        } catch {}
+      }),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [composerState, internalWallets, reqCore]);
 
   const selectedTask = useMemo(
     () => tasks.find((item) => item.id === selectedId) ?? detail?.task ?? null,
@@ -1020,6 +1048,7 @@ export function TasksWorkspace() {
           initialDraft={composerState.draft ?? null}
           libraries={libraries}
           internalWallets={internalWallets}
+          walletBalances={walletBalances}
           onClose={() => setComposerState(null)}
           onCreateTask={handleCreateTask}
           onUpdateTask={handleUpdateTask}

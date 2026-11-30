@@ -681,6 +681,7 @@ type SelfKeeperStatus struct {
 	PendingClaimsCount      int    `json:"pendingClaimsCount"`
 	LastSweepAt             int64  `json:"lastSweepAt,omitempty"`
 	LastSweepSummary        string `json:"lastSweepSummary,omitempty"`
+	SweptWallets            int    `json:"sweptWallets,omitempty"`
 	FallbackGasUsedLamports uint64 `json:"fallbackGasUsedLamports,string"`
 	ManifestSequence        uint64 `json:"manifestSequence"`
 	ManifestStatus          string `json:"manifestStatus,omitempty"`
@@ -693,9 +694,11 @@ type SelfKeeperStatus struct {
 
 // ClaimAllRequest claims across SOL/SAT/BTC for the wallet's claimable rounds.
 type ClaimAllRequest struct {
-	WalletID string   `json:"walletId"`
-	Cluster  string   `json:"cluster,omitempty"`
-	Assets   []string `json:"assets,omitempty"` // default ["sol","sat","btc"]
+	WalletID   string   `json:"walletId"`
+	Cluster    string   `json:"cluster,omitempty"`
+	Assets     []string `json:"assets,omitempty"` // default ["sol","sat","btc"]
+	Autonomous bool     `json:"autonomous,omitempty"`
+	TaskID     string   `json:"taskId,omitempty"`
 }
 
 // StakeActionRequest parameterizes Stake, ActivateStake, Unstake, or ClaimStakingReward.

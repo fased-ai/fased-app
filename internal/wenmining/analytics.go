@@ -458,7 +458,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	pub := e.resolveWalletPublicKey(ctx, walletID)
 
 	pStats, _ := e.ProtocolStats(ctx, c)
-	sessions, _ := e.ListSessions(ctx)
+	sessions, _ := e.ListSessionsForWallet(ctx, walletID)
 	history, _ := e.ListEntries(ctx, walletID, 50)
 	settledItems, _ := e.ListSettledItemsForCluster(ctx, c, walletID)
 

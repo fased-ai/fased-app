@@ -575,6 +575,7 @@ export interface SelfKeeperStatus {
   cluster: string;
   walletId?: string;
   walletPublicKey?: string;
+  sweptWallets?: number;
   autoClaim: boolean;
   autoStakeWensat: boolean;
   allowFallbackCrank: boolean;
@@ -621,10 +622,12 @@ function stepUpHeaders(token?: string): Record<string, string> | undefined {
 export async function fetchMiningStatus(
   core: CoreReq,
   cluster = "devnet",
+  walletId = "",
 ): Promise<MiningStatus> {
-  return core.request<MiningStatus>(
-    `mining/status?cluster=${encodeURIComponent(cluster)}`,
-  );
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<MiningStatus>(`mining/status?${qs}`);
 }
 
 export async function fetchMiningRound(

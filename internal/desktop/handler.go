@@ -1058,7 +1058,7 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/status" || r.URL.Path == "/api/v1/mining/round" || r.URL.Path == "/api/v1/mining/protocol-stats"):
 		for key := range q {
-			if key != "cluster" {
+			if key != "cluster" && key != "walletId" {
 				return false
 			}
 		}
@@ -1093,12 +1093,12 @@ func allowedQuery(r *http.Request) bool {
 		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/history":
 		for key := range q {
-			if key != "limit" {
+			if key != "limit" && key != "walletId" {
 				return false
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/policy":
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/policy" || r.URL.Path == "/api/v1/mining/sessions"):
 		for key := range q {
 			if key != "walletId" {
 				return false

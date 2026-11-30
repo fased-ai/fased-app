@@ -127,6 +127,7 @@ export function OrderExecutionWidget({
   solanaBalance = null,
   initialSolanaMint = "",
   onAccountChange,
+  onManageWallets,
   onClearJupiterQuote,
   onSubmitTrade,
   onQuoteJupiterSwap,
@@ -146,6 +147,7 @@ export function OrderExecutionWidget({
   solanaBalance?: WalletBalanceResult | null;
   initialSolanaMint?: string;
   onAccountChange?: (id: string) => void;
+  onManageWallets?: () => void;
   jupiterQuote?: JupiterSwapQuoteResponse | null;
   onClearJupiterQuote?: () => void;
   onSubmitTrade: (req: TradeOrderRequest) => void;
@@ -352,23 +354,44 @@ export function OrderExecutionWidget({
             </button>
             {accountMenuOpen && (
               <div className="trade-tile-popover is-list wt-account-popover">
-                {accountOptions.map((a) => (
+                {accountOptions.map((a) => {
+                  const isActiveSol =
+                    a.id === selectedAccount.id &&
+                    a.id.startsWith("@wallet:") &&
+                    solanaBalance;
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      className={accountId === a.id ? "is-selected" : ""}
+                      onClick={() => {
+                        setAccountId(a.id);
+                        onAccountChange?.(a.id);
+                        setAccountMenuOpen(false);
+                      }}
+                    >
+                      <span>{a.id === "paper" ? t("Paper") : a.label}</span>
+                      <span className="mono wt-muted-mini">
+                        {isActiveSol
+                          ? `${Number(solanaBalance.sol || 0).toFixed(2)} SOL${typeof solanaBalance.totalUsd === "number" && solanaBalance.totalUsd > 0 ? ` · ${formatCurrencyUSD(solanaBalance.totalUsd)}` : ""}`
+                          : a.role || a.executionMode}
+                      </span>
+                    </button>
+                  );
+                })}
+                {onManageWallets && (
                   <button
-                    key={a.id}
                     type="button"
-                    className={accountId === a.id ? "is-selected" : ""}
+                    className="wt-account-manage-btn"
                     onClick={() => {
-                      setAccountId(a.id);
-                      onAccountChange?.(a.id);
                       setAccountMenuOpen(false);
+                      onManageWallets();
                     }}
                   >
-                    <span>{a.id === "paper" ? t("Paper") : a.label}</span>
-                    <span className="mono wt-muted-mini">
-                      {a.role || a.executionMode}
-                    </span>
+                    <span>{t("Manage wallets")}</span>
+                    <span className="mono wt-muted-mini">→</span>
                   </button>
-                ))}
+                )}
               </div>
             )}
           </div>

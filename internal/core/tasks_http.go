@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
@@ -248,6 +249,11 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		}, nil
 
 	case tasks.GoalTrading:
+		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
+		strategyID := strings.ToLower(strings.TrimSpace(task.Attachments.StrategyID))
+		if walletID != "" && strategyID == "auto-sweep" {
+			return s.runWalletAutoSweepTask(ctx, walletID, task)
+		}
 		if task.Attachments.ScriptID != "" {
 			ql, err := s.quantLabService()
 			if err == nil {
@@ -262,7 +268,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 						},
 					})
 					if bErr == nil {
-						b, _ := json.Marshal(map[string]any{"scriptId": rec.ID, "trades": bt.Metrics.TradeCount, "winRate": bt.Metrics.WinRatePct})
+						b, _ := json.Marshal(map[string]any{"scriptId": rec.ID, "walletId": walletID, "trades": bt.Metrics.TradeCount, "winRate": bt.Metrics.WinRatePct})
 						return tasks.RunOutput{
 							Status:          "completed",
 							ActionTaken:     "fasedscript_eval",
@@ -271,6 +277,20 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 							ResultJSON:      string(b),
 						}, nil
 					}
+				}
+			}
+		}
+		if walletID != "" {
+			if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+				if sum, eErr := s.evaluateSolanaTriggers(ctx, ts); eErr == nil {
+					b, _ := json.Marshal(map[string]any{"walletId": walletID, "triggersEvaluated": sum.Evaluated, "triggered": sum.Triggered, "halted": sum.Halted})
+					return tasks.RunOutput{
+						Status:          "completed",
+						ActionTaken:     "solana_triggers_check",
+						DecisionSummary: fmt.Sprintf("Checked wallet %s (%d triggers evaluated, %d executed)", task.ExecutionBinding.WalletHandle, sum.Evaluated, sum.Triggered),
+						SignalEmitted:   sum.Triggered > 0,
+						ResultJSON:      string(b),
+					}, nil
 				}
 			}
 		}
@@ -288,6 +308,9 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		cluster := nonEmpty(task.ExecutionBinding.Cluster, "devnet")
 		round := mEng.CurrentRound(ctx, cluster)
 		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
+		if walletID == "" {
+			walletID = mEng.ResolveDefaultMiningWalletID(ctx, cluster)
+		}
 		strategyID := strings.ToLower(strings.TrimSpace(nonEmpty(task.Attachments.StrategyID, "wide")))
 
 		if strategyID == "yield-sweep" {
@@ -299,7 +322,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 			return tasks.RunOutput{
 				Status:          "completed",
 				ActionTaken:     "mining_yield_sweep",
-				DecisionSummary: fmt.Sprintf("Self-Keeper yield sweep (%s): %s", skSt.Cluster, nonEmpty(skSt.LastSweepSummary, "idle")),
+				DecisionSummary: fmt.Sprintf("Self-Keeper yield sweep (%s, %d wallets): %s", skSt.Cluster, skSt.SweptWallets, nonEmpty(skSt.LastSweepSummary, "idle")),
 				SignalEmitted:   skSt.LastSweepSummary != "" && skSt.LastSweepSummary != "idle",
 				ResultJSON:      string(b),
 			}, nil
@@ -309,9 +332,11 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 			skSt, _ := mEng.TriggerSelfKeeperSweep(ctx)
 			if walletID != "" && task.ApprovalPolicy != tasks.ApprovalManual {
 				if claimed, cErr := mEng.SubmitClaimAll(ctx, wenmining.ClaimAllRequest{
-					WalletID: walletID,
-					Cluster:  cluster,
-					Assets:   []string{"sol", "sat", "btc"},
+					WalletID:   walletID,
+					Cluster:    cluster,
+					Assets:     []string{"sol", "sat", "btc"},
+					Autonomous: true,
+					TaskID:     task.ID,
 				}); cErr == nil && len(claimed) > 0 {
 					return tasks.RunOutput{
 						Status:          "completed",
@@ -546,6 +571,10 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		}, nil
 
 	case tasks.GoalMonitoring, tasks.GoalNotifications, tasks.GoalPortfolio:
+		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
+		if task.GoalDomain == tasks.GoalPortfolio && walletID != "" && strings.EqualFold(strings.TrimSpace(task.Attachments.StrategyID), "auto-sweep") {
+			return s.runWalletAutoSweepTask(ctx, walletID, task)
+		}
 		killed := s.isGlobalKillActive(ctx)
 		return tasks.RunOutput{
 			Status:          "completed",
@@ -561,6 +590,118 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 			DecisionSummary: fmt.Sprintf("Executed %s (%s)", task.Name, input.TriggerSource),
 		}, nil
 	}
+}
+
+func (s *Store) runWalletAutoSweepTask(ctx context.Context, walletID string, task tasks.Task) (tasks.RunOutput, error) {
+	if s.isGlobalKillActive(ctx) {
+		return tasks.RunOutput{
+			Status:          "completed",
+			ActionTaken:     "wallet_auto_sweep_killed",
+			DecisionSummary: "Auto-sweep skipped while global kill switch is active",
+			ThresholdHit:    true,
+		}, nil
+	}
+	svc, err := s.custodyBackend()
+	if err != nil {
+		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+	}
+	if err := s.checkMainnetCustodyAllowed(ctx, svc, walletID); err != nil {
+		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+	}
+	plan, err := svc.PlanWalletSweep(ctx, walletID)
+	if err != nil {
+		return tasks.RunOutput{Status: "failed", DecisionSummary: err.Error()}, err
+	}
+	if !plan.Eligible || plan.Destination == "" {
+		b, _ := json.Marshal(plan)
+		return tasks.RunOutput{
+			Status:          "completed",
+			ActionTaken:     "wallet_auto_sweep_idle",
+			DecisionSummary: nonEmpty(plan.Reason, "No excess balance eligible to sweep"),
+			ResultJSON:      string(b),
+		}, nil
+	}
+	destLabel := nonEmpty(plan.DestinationLabel, plan.Destination)
+	if task.ApprovalPolicy == tasks.ApprovalManual {
+		b, _ := json.Marshal(plan)
+		return tasks.RunOutput{
+			Status:          "completed",
+			ActionTaken:     "wallet_auto_sweep_preview",
+			DecisionSummary: fmt.Sprintf("Sweep ready -> %s (%s SOL, %d tokens; manual approval required)", destLabel, nonEmpty(plan.SweepSOL, "0"), len(plan.TokenSweeps)),
+			SignalEmitted:   true,
+			ThresholdHit:    true,
+			ResultJSON:      string(b),
+		}, nil
+	}
+
+	actor := "task:" + task.ID
+	var executed []string
+	var lastErr error
+	if plan.SweepLamports > 0 {
+		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+			WalletID:    walletID,
+			Operation:   "solana.nativeTransfer",
+			Destination: plan.Destination,
+			AmountRaw:   plan.SweepLamports,
+			IsBotOrAuto: true,
+		})
+		if rErr != nil {
+			lastErr = rErr
+		} else if !rev.SimulationOK {
+			lastErr = fmt.Errorf("SOL sweep simulation failed: %s", nonEmpty(rev.SimulationError, "rejected"))
+		} else if led, eErr := svc.ExecuteNativeReview(ctx, walletID, rev.ID, actor); eErr != nil {
+			lastErr = eErr
+		} else {
+			executed = append(executed, nonEmpty(led.TxSignature, rev.ID))
+		}
+	}
+	for _, tok := range plan.TokenSweeps {
+		if tok.AmountRaw == 0 {
+			continue
+		}
+		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+			WalletID:      walletID,
+			Operation:     "solana.splTransferChecked",
+			Destination:   plan.Destination,
+			Mint:          tok.Mint,
+			Decimals:      tok.Decimals,
+			AmountRaw:     tok.AmountRaw,
+			CreateDestATA: true,
+			IsBotOrAuto:   true,
+		})
+		if rErr != nil {
+			lastErr = rErr
+			continue
+		}
+		if !rev.SimulationOK {
+			lastErr = fmt.Errorf("%s sweep simulation failed: %s", nonEmpty(tok.Symbol, tok.Mint), nonEmpty(rev.SimulationError, "rejected"))
+			continue
+		}
+		if led, eErr := svc.ExecuteNativeReview(ctx, walletID, rev.ID, actor); eErr != nil {
+			lastErr = eErr
+		} else {
+			executed = append(executed, nonEmpty(led.TxSignature, rev.ID))
+		}
+	}
+
+	if len(executed) == 0 && lastErr != nil {
+		return tasks.RunOutput{Status: "failed", DecisionSummary: lastErr.Error()}, lastErr
+	}
+	b, _ := json.Marshal(map[string]any{
+		"walletId":    walletID,
+		"destination": plan.Destination,
+		"executed":    executed,
+		"sweepSol":    plan.SweepSOL,
+		"tokens":      len(plan.TokenSweeps),
+	})
+	return tasks.RunOutput{
+		Status:          "completed",
+		ActionTaken:     "wallet_auto_sweep",
+		DecisionSummary: fmt.Sprintf("Swept %d transfer(s) to %s", len(executed), destLabel),
+		SignalEmitted:   len(executed) > 0,
+		ThresholdHit:    len(executed) > 0,
+		ResultJSON:      string(b),
+	}, nil
 }
 
 func (s *Store) runTaskAIGovernor(ctx context.Context, task tasks.Task, personas []tasks.TaskPersona, skills []tasks.TaskSkill, domainOut tasks.RunOutput, input tasks.RunInput) (tasks.RunOutput, error) {

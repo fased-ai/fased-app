@@ -334,7 +334,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		st, sErr := eng.Status(ctx, r.URL.Query().Get("cluster"))
+		st, sErr := eng.StatusForWallet(ctx, r.URL.Query().Get("cluster"), r.URL.Query().Get("walletId"))
 		if sErr != nil {
 			writeError(w, 500, sErr.Error())
 			return
@@ -473,7 +473,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			return
 		}
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		streak, sErr := eng.ListStreak(ctx, limit)
+		streak, sErr := eng.ListStreakForWallet(ctx, limit, r.URL.Query().Get("walletId"))
 		if sErr != nil {
 			writeError(w, 500, sErr.Error())
 			return
@@ -787,7 +787,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 	case rel == "sessions":
 		switch r.Method {
 		case http.MethodGet:
-			list, lErr := eng.ListSessions(ctx)
+			list, lErr := eng.ListSessionsForWallet(ctx, r.URL.Query().Get("walletId"))
 			if lErr != nil {
 				writeError(w, 500, lErr.Error())
 				return

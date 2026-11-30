@@ -250,6 +250,37 @@ func (e *Engine) resolveMiningWallet(ctx context.Context, cluster, preferredID s
 	return nil
 }
 
+// listMiningWallets returns ALL native RoleMining wallets eligible on the requested cluster
+// so Self-Keeper sweeps every mining wallet without skipping secondary miners.
+func (e *Engine) listMiningWallets(ctx context.Context, cluster string) []custody.WalletPublic {
+	if e.custody == nil {
+		return nil
+	}
+	c := normalizeCluster(cluster)
+	wallets, err := e.custody.ListWallets(ctx)
+	if err != nil {
+		return nil
+	}
+	out := make([]custody.WalletPublic, 0, len(wallets))
+	for _, w := range wallets {
+		if w.Role != custody.RoleMining || w.Custody != custody.CustodyNativeSigner || w.Policy.Frozen {
+			continue
+		}
+		if walletMatchesCluster(w, c) {
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// ResolveDefaultMiningWalletID returns the first active native RoleMining wallet ID on cluster.
+func (e *Engine) ResolveDefaultMiningWalletID(ctx context.Context, cluster string) string {
+	if w := e.resolveMiningWallet(ctx, cluster, ""); w != nil {
+		return w.ID
+	}
+	return ""
+}
+
 // fetchAccounts routes on-chain RPC reads through the custody daemon's encrypted wallet RPC
 // whenever a mining wallet is bound, ensuring Mainnet/Devnet API keys never leave fased-signer.
 func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []uint64, string, error) {

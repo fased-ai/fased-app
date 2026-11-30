@@ -5,11 +5,14 @@ import { ShellFooterVersion } from "../components/ShellFooterVersion";
 import { setLocalOwnerPassword } from "../wallets";
 import {
   ArrowUpRight,
+  Check,
+  ChevronDown,
   Clock3,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Wallet,
   Zap,
 } from "../icons";
@@ -344,6 +347,29 @@ export function MineWorkspace() {
 
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
+  const [walletMenuOpen, setWalletMenuOpen] = useState(false);
+  const walletMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!walletMenuOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (
+        walletMenuRef.current &&
+        !walletMenuRef.current.contains(e.target as Node)
+      ) {
+        setWalletMenuOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setWalletMenuOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [walletMenuOpen]);
   const [composerTab, setComposerTab] = useState<ComposerTab>(
     () => initialUi.composerTab ?? "mine",
   );
@@ -573,7 +599,7 @@ export function MineWorkspace() {
     setError("");
     try {
       const [st, miningWallets, ps, cd, cd10m, mTasks] = await Promise.all([
-        fetchMiningStatus(core, cluster),
+        fetchMiningStatus(core, cluster, selectedWalletId),
         listRoleMiningWallets(core, cluster).catch(() => [] as SolanaWallet[]),
         fetchMiningProtocolStats(core, cluster).catch(() => null),
         fetchMiningCandles(core, candleInterval, 300).catch(() => null),
@@ -2066,21 +2092,104 @@ export function MineWorkspace() {
           </button>
 
           {currentWallet ? (
-            <button
-              type="button"
-              className="mine-wallet-pill"
-              aria-label="Mining wallet"
-              title={`Mining wallet ${shortAddr(currentWallet.publicKey)} · Limits`}
-              onClick={openWalletPolicyModal}
-            >
-              <Wallet size={13} aria-hidden="true" />
-              <span className="mine-wallet-addr">
-                {shortAddr(currentWallet.publicKey)}
-              </span>
-              <span className="mine-wallet-bal">
-                {(portfolio?.solBalanceSol ?? 0).toFixed(2)} SOL
-              </span>
-            </button>
+            <div className="mine-wallet-anchor" ref={walletMenuRef}>
+              <button
+                type="button"
+                className="mine-wallet-pill"
+                aria-label="Mining wallet"
+                aria-expanded={wallets.length > 1 ? walletMenuOpen : undefined}
+                title={
+                  wallets.length > 1
+                    ? `${currentWallet.name} (${shortAddr(currentWallet.publicKey)}) · Switch wallet or limits`
+                    : `Mining wallet ${shortAddr(currentWallet.publicKey)} · Limits`
+                }
+                onClick={() => {
+                  if (wallets.length > 1) {
+                    setWalletMenuOpen((v) => !v);
+                  } else {
+                    openWalletPolicyModal();
+                  }
+                }}
+              >
+                <Wallet size={13} aria-hidden="true" />
+                <span className="mine-wallet-addr">
+                  {wallets.length > 1
+                    ? currentWallet.name
+                    : shortAddr(currentWallet.publicKey)}
+                </span>
+                <span className="mine-wallet-bal">
+                  {(portfolio?.solBalanceSol ?? 0).toFixed(2)} SOL
+                </span>
+                {wallets.length > 1 && (
+                  <ChevronDown size={12} aria-hidden="true" />
+                )}
+              </button>
+              {walletMenuOpen && wallets.length > 1 && (
+                <div
+                  className="mine-wallet-menu"
+                  role="menu"
+                  aria-label="Switch mining wallet"
+                >
+                  {wallets.map((w) => {
+                    const active = w.id === selectedWalletId;
+                    return (
+                      <button
+                        key={w.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        className={`mine-wallet-menu-item${active ? " is-active" : ""}`}
+                        onClick={() => {
+                          setSelectedWalletId(w.id);
+                          setWalletMenuOpen(false);
+                        }}
+                      >
+                        <span className="mine-wallet-menu-name">
+                          <strong>{w.name}</strong>
+                          <code>{shortAddr(w.publicKey)}</code>
+                        </span>
+                        {active && <Check size={13} aria-hidden="true" />}
+                      </button>
+                    );
+                  })}
+                  <div className="mine-wallet-menu-sep" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mine-wallet-menu-item"
+                    onClick={() => {
+                      setWalletMenuOpen(false);
+                      openWalletPolicyModal();
+                    }}
+                  >
+                    <span className="mine-wallet-menu-action">
+                      <SlidersHorizontal size={13} aria-hidden="true" />
+                      <span>Limits &amp; policy</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="mine-wallet-menu-item"
+                    onClick={() => {
+                      setWalletMenuOpen(false);
+                      try {
+                        sessionStorage.setItem(
+                          "fased:wallets:presetRole",
+                          "mining",
+                        );
+                      } catch {}
+                      navigate("wallets/accounts");
+                    }}
+                  >
+                    <span className="mine-wallet-menu-action">
+                      <Plus size={13} aria-hidden="true" />
+                      <span>Add Mining Wallet</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             <button
               type="button"
@@ -3352,7 +3461,12 @@ export function MineWorkspace() {
             <div className="wt-hairline-table">
               <div className="wt-hairline-row">
                 <span>Background Automation</span>
-                <strong>{selfKeeper?.running ? "Running" : "Standby"}</strong>
+                <strong>
+                  {selfKeeper?.running ? "Running" : "Standby"}
+                  {(selfKeeper?.sweptWallets ?? 0) > 1
+                    ? ` · ${selfKeeper?.sweptWallets} wallets`
+                    : ""}
+                </strong>
               </div>
               <div className="wt-hairline-row">
                 <span>Pending Reveal / Claims</span>

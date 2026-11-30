@@ -186,6 +186,7 @@ type WalletPublic struct {
 	Name                  string                     `json:"name"`
 	Custody               string                     `json:"custody"`
 	Role                  string                     `json:"role"`
+	Capabilities          []string                   `json:"capabilities,omitempty"`
 	PublicKey             string                     `json:"publicKey"`
 	Policy                WalletPolicy               `json:"policy"`
 	PolicyAcknowledged    bool                       `json:"policyAcknowledged"`
@@ -691,6 +692,56 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 		return false
 	}
 	return true
+}
+
+// ComputeWalletCapabilities derives composable capability tags ("mine", "trade", "tasks", "vault", "watch")
+// while strictly preserving Hardware Vault manual-only and Watch read-only invariants.
+func ComputeWalletCapabilities(w WalletPublic) []string {
+	if w.Custody == CustodyWatch || w.Role == RoleWatch {
+		return []string{"watch"}
+	}
+	caps := make([]string, 0, 4)
+	add := func(c string) {
+		if !slices.Contains(caps, c) {
+			caps = append(caps, c)
+		}
+	}
+	switch w.Role {
+	case RoleVault:
+		add("vault")
+		if w.Connections.AllowTradeManual {
+			add("trade")
+		}
+	case RoleMining:
+		add("mine")
+		if w.Policy.Mining != nil && w.Policy.ApprovalMode != ApprovalManualReview {
+			add("tasks")
+		}
+	case RoleTrading:
+		add("trade")
+		if w.Connections.AllowTradeBots || len(w.Connections.AgentIDs) > 0 || w.Connections.DefaultAgentWallet {
+			add("tasks")
+		}
+	case RoleAgent:
+		add("tasks")
+		add("trade")
+	default:
+		add(w.Role)
+	}
+	if w.Custody == CustodyHardware {
+		// Hard invariant: hardware vaults never carry autonomous tasks or mining capabilities.
+		filtered := make([]string, 0, len(caps))
+		for _, c := range caps {
+			if c == "vault" || c == "trade" {
+				filtered = append(filtered, c)
+			}
+		}
+		if len(filtered) == 0 {
+			return []string{"vault"}
+		}
+		return filtered
+	}
+	return caps
 }
 
 // ValidateConnectionsForRole enforces strict isolation between Vault/Watch and autonomous modules.

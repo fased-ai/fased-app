@@ -136,6 +136,7 @@ export interface SolanaWallet {
   name: string;
   custody: CustodyMode;
   role: WalletRole;
+  capabilities?: string[];
   publicKey: string;
   policy: WalletPolicy;
   policyAcknowledged: boolean;
