@@ -32,6 +32,7 @@ import { DataPluginsPanel } from "./DataPluginsPanel";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import { IntegrationsPanel } from "./IntegrationsPanel";
 import { NotificationsPanel } from "./NotificationsPanel";
+import { PasskeysSettingsSection } from "./PasskeysSettingsSection";
 import { RemoteDevices } from "./RemoteDevices";
 import { ServiceQuotasSection } from "./ServiceQuotasSection";
 import { UpdateStatusPanel } from "./UpdateStatusPanel";
@@ -154,9 +155,14 @@ export function SettingsModal() {
 
         <div className="settings-modal-pane">
           {activeTab === "general" && (
-            <div className="settings-modal-card">
-              <AppearanceSettings />
-            </div>
+            <>
+              <div className="settings-modal-card">
+                <AppearanceSettings />
+              </div>
+              {core.mode === "ready" && (
+                <PasskeysSettingsSection core={core} t={t} />
+              )}
+            </>
           )}
 
           {activeTab === "providers" && core.mode === "ready" && (

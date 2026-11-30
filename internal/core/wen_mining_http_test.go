@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
@@ -216,5 +217,68 @@ func TestWENMiningSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 	}
 	if sk := eng.SelfKeeperStatus(t.Context()); !sk.Running {
 		t.Fatalf("expected SelfKeeper Running=true once custody state exists, got %+v", sk)
+	}
+}
+
+func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t)
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+
+	token := claimFixture(t, srv.Store)
+	h := srv.HTTP.Handler.(*HTTPHandler)
+	csrf := csrfToken(token)
+
+	crW := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/wallets/create", `{"name":"Sendable Miner","role":"mining","rpcUrl":"https://api.devnet.solana.com"}`, token, srv.URL, csrf)
+	if crW.Code != http.StatusOK && crW.Code != http.StatusCreated {
+		t.Fatalf("create mining wallet failed: %d %s", crW.Code, crW.Body.String())
+	}
+
+	cust, err := srv.Store.custodyBackend()
+	if err != nil || cust == nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	cur, err := cust.GetWallet(t.Context(), "sendable-miner")
+	if err != nil {
+		t.Fatalf("GetWallet: %v", err)
+	}
+	body := `{"walletId":"sendable-miner","approvalMode":"bounded_auto","autoApproveMaxUsd":250,"autoConfirmManual":true,"maxPerTxLamports":"500000000","maxDailyLamports":"5000000000","confirmLoosen":true,"expectedPolicyHash":"` + cur.Policy.PolicyHash + `","mining":{"cluster":"devnet","maxSolPerRoundLamports":"500000000","maxDailySolLamports":"5000000000","autoClaim":true}}`
+	chW := stage4Req(h, http.MethodPut, srv.URL, "/api/v1/mining/policy", body, token, srv.URL, csrf)
+	if chW.Code != http.StatusForbidden {
+		t.Fatalf("expected initial 403 step-up challenge, got %d %s", chW.Code, chW.Body.String())
+	}
+	var challenge struct {
+		BindingDigest string `json:"bindingDigest"`
+	}
+	if err := json.Unmarshal(chW.Body.Bytes(), &challenge); err != nil || challenge.BindingDigest == "" {
+		t.Fatalf("expected bindingDigest in challenge, got %s", chW.Body.String())
+	}
+	stepTok, _, err := h.issueStepUpTokenBound(token, "policy", "sendable-miner", challenge.BindingDigest, "")
+	if err != nil {
+		t.Fatalf("issueStepUpTokenBound: %v", err)
+	}
+	polW := stage4ReqWithStepUp(h, http.MethodPut, srv.URL, "/api/v1/mining/policy", body, token, srv.URL, csrf, stepTok)
+	if polW.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/mining/policy failed: %d %s", polW.Code, polW.Body.String())
+	}
+
+	updated, err := cust.GetWallet(t.Context(), "sendable-miner")
+	if err != nil {
+		t.Fatalf("GetWallet after update: %v", err)
+	}
+	for _, op := range []string{"mining.wen.commit", "solana.nativeTransfer", "solana.splTransferChecked"} {
+		if !slices.Contains(updated.Policy.Operations, op) {
+			t.Fatalf("expected operation %q enabled on mining wallet, got %v", op, updated.Policy.Operations)
+		}
+	}
+	if !slices.Contains(updated.Policy.Programs, custody.SolanaToken2022) {
+		t.Fatalf("expected Token-2022 program enabled on mining wallet, got %v", updated.Policy.Programs)
+	}
+	if !updated.Policy.AutoConfirmManual || updated.Policy.ApprovalMode != custody.ApprovalBoundedAuto {
+		t.Fatalf("expected bounded_auto + AutoConfirmManual, got mode=%s autoConfirm=%v", updated.Policy.ApprovalMode, updated.Policy.AutoConfirmManual)
 	}
 }

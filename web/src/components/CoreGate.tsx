@@ -4,8 +4,20 @@ import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import logo from "../assets/fased-logo.svg";
 import { captureOwnerSetup } from "../owner-setup";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowRight, ShieldCheck } from "../icons";
+import { ArrowRight, KeyRound, ShieldCheck } from "../icons";
 import { useCore } from "../core";
+import {
+  isWebAuthnAvailable,
+  listOwnerPasskeys,
+  registerOwnerPasskey,
+  requestStepUpToken,
+} from "../wallets";
+import {
+  defaultPasskeyLabel,
+  isPasskeyOnboardingDismissed,
+  markPasskeyOnboardingDismissed,
+  shouldOfferPasskeyOnboarding,
+} from "./passkey-onboarding";
 // Module capture survives React StrictMode's repeated render/effect setup.
 let ownerSetup = captureOwnerSetup(window.location.href, (url) =>
   history.replaceState(history.state, "", url),
@@ -32,10 +44,23 @@ export function CoreGate({ children }: { children: ReactNode }) {
   const [claimError, setClaimError] = useState("");
   const [passwordSignIn, setPasswordSignIn] = useState(false);
   const [pairGate, setPairGate] = useState(false);
+  const [passkeyPrompt, setPasskeyPrompt] = useState<{
+    password: string;
+    instanceId: string;
+    checking: boolean;
+  } | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState("");
   const handoff = ownerHandoff(core.connection);
   const recoveryCommands = handoff?.recovery ?? [];
   const native = ["wails", "wails.localhost"].includes(
     window.location.hostname,
+  );
+  useEffect(
+    () => () => {
+      setPasskeyPrompt(null);
+    },
+    [],
   );
   useEffect(() => {
     if (!core.remoteAccess || !core.connection) return;
@@ -315,12 +340,92 @@ export function CoreGate({ children }: { children: ReactNode }) {
       );
     }
   }
+  async function maybePromptPasskeyOnboarding(
+    enteredPassword: string,
+    instanceId: string,
+  ) {
+    try {
+      const res = await listOwnerPasskeys(core);
+      if (
+        shouldOfferPasskeyOnboarding({
+          webAuthnAvailable: isWebAuthnAvailable(),
+          passkeyCount: res.count ?? res.passkeys?.length ?? 0,
+          dismissed: isPasskeyOnboardingDismissed(instanceId),
+        })
+      ) {
+        setPasskeyError("");
+        setPasskeyPrompt({
+          password: enteredPassword,
+          instanceId,
+          checking: false,
+        });
+        return;
+      }
+    } catch {
+      /* signer unavailable or unsupported; enter workspace directly */
+    }
+    setPasskeyPrompt(null);
+  }
+  async function completePasskeyOnboarding() {
+    if (!passkeyPrompt || passkeyBusy) return;
+    setPasskeyBusy(true);
+    setPasskeyError("");
+    try {
+      const beginStep = await requestStepUpToken(
+        core,
+        passkeyPrompt.password,
+        "passkey-register",
+        "*",
+      );
+      const finishStep = await requestStepUpToken(
+        core,
+        passkeyPrompt.password,
+        "passkey-register",
+        "*",
+      );
+      await registerOwnerPasskey(
+        core,
+        defaultPasskeyLabel(),
+        beginStep.stepUpToken,
+        finishStep.stepUpToken,
+      );
+      markPasskeyOnboardingDismissed(passkeyPrompt.instanceId);
+      setPasskeyPrompt(null);
+    } catch (err) {
+      setPasskeyError(
+        err instanceof Error ? err.message : "Passkey setup was cancelled.",
+      );
+    } finally {
+      setPasskeyBusy(false);
+    }
+  }
+  function skipPasskeyOnboarding() {
+    if (passkeyPrompt) {
+      markPasskeyOnboardingDismissed(passkeyPrompt.instanceId);
+    }
+    setPasskeyError("");
+    setPasskeyPrompt(null);
+  }
   async function submit(event: FormEvent) {
     event.preventDefault();
+    const enteredPassword = password;
+    const wasUnclaimed = core.mode === "unclaimed";
+    const instanceId = core.connection?.instanceId ?? "";
+    const shouldCheckPasskey =
+      wasUnclaimed &&
+      isWebAuthnAvailable() &&
+      !isPasskeyOnboardingDismissed(instanceId);
+    if (shouldCheckPasskey) {
+      setPasskeyPrompt({
+        password: enteredPassword,
+        instanceId,
+        checking: true,
+      });
+    }
     try {
       await core.authenticate(
-        password,
-        core.mode === "unclaimed" ? code.trim() : undefined,
+        enteredPassword,
+        wasUnclaimed ? code.trim() : undefined,
       );
       if (core.remoteAccess)
         await core.authenticate("", undefined, false, true, true);
@@ -328,11 +433,17 @@ export function CoreGate({ children }: { children: ReactNode }) {
       setCode("");
       ownerSetup = null;
       nativeProof = undefined;
+      if (shouldCheckPasskey) {
+        await maybePromptPasskeyOnboarding(enteredPassword, instanceId);
+      }
     } catch {
+      setPasskeyPrompt(null);
       /* error is rendered by the core controller */
     }
   }
-  if (core.mode === "ready" || core.mode === "prototype") return children;
+  if ((core.mode === "ready" || core.mode === "prototype") && !passkeyPrompt) {
+    return children;
+  }
   const pairingInProgress =
     ownerSetup?.mode === "pair" && ["locked", "unclaimed"].includes(core.mode);
   const minimalLocalGate =
@@ -366,7 +477,45 @@ export function CoreGate({ children }: { children: ReactNode }) {
           <strong>Fased</strong>
         </div>
         {!minimalLocalGate && <InstanceSummary compact />}
-        {core.mode === "loading" ? (
+        {passkeyPrompt ? (
+          passkeyPrompt.checking ? (
+            <div className="empty-state" role="status">
+              <ShieldCheck size={28} />
+              <h1>{uiText("Opening your workspace")}</h1>
+            </div>
+          ) : (
+            <div
+              className="settings-body"
+              data-testid="passkey-onboarding-step"
+            >
+              <h1>{uiText("Add Passkey")}</h1>
+              {passkeyError && (
+                <p className="core-error" role="alert">
+                  {passkeyError}
+                </p>
+              )}
+              <button
+                type="button"
+                className="primary"
+                disabled={passkeyBusy}
+                onClick={() => void completePasskeyOnboarding()}
+              >
+                <KeyRound size={15} aria-hidden="true" />
+                <span>
+                  {passkeyBusy ? uiText("Checking…") : uiText("Add Passkey")}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="secondary"
+                disabled={passkeyBusy}
+                onClick={skipPasskeyOnboarding}
+              >
+                {uiText("Skip")}
+              </button>
+            </div>
+          )
+        ) : core.mode === "loading" ? (
           <div className="empty-state" role="status">
             <ShieldCheck size={28} />
             <h1>{uiText("Opening your workspace")}</h1>
@@ -399,20 +548,38 @@ export function CoreGate({ children }: { children: ReactNode }) {
               onSubmit={(event: FormEvent) => {
                 event.preventDefault();
                 setClaimError("");
-                if (
-                  !core.signerPasswordConfigured &&
-                  password !== confirmPassword
-                ) {
+                const enteredPassword = password;
+                const creatingPassword = !core.signerPasswordConfigured;
+                if (creatingPassword && enteredPassword !== confirmPassword) {
                   setClaimError("Passwords do not match.");
                   return;
                 }
+                const instanceId = core.connection?.instanceId ?? "";
+                const shouldCheckPasskey =
+                  creatingPassword &&
+                  isWebAuthnAvailable() &&
+                  !isPasskeyOnboardingDismissed(instanceId);
+                if (shouldCheckPasskey) {
+                  setPasskeyPrompt({
+                    password: enteredPassword,
+                    instanceId,
+                    checking: true,
+                  });
+                }
                 void core
-                  .unlockLocalWalletPassword(password)
-                  .then(() => {
+                  .unlockLocalWalletPassword(enteredPassword)
+                  .then(async () => {
                     setPassword("");
                     setConfirmPassword("");
+                    if (shouldCheckPasskey) {
+                      await maybePromptPasskeyOnboarding(
+                        enteredPassword,
+                        instanceId,
+                      );
+                    }
                   })
                   .catch((err) => {
+                    setPasskeyPrompt(null);
                     setClaimError(
                       err instanceof Error
                         ? err.message
