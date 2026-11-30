@@ -1,6 +1,6 @@
 import type { AgentV2CoreClient } from "./agents-v2";
 
-type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
+export type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
 
 export type CustodyMode = "native_signer" | "hardware_standard" | "watch_only";
 export type WalletRole = "vault" | "trading" | "agent" | "mining" | "watch";
@@ -1006,5 +1006,257 @@ export async function prepareWalletSweep(
     `wallets/${encodeURIComponent(walletId)}/sweep/prepare`,
     "POST",
     {},
+  );
+}
+
+// ---- Wave 7: Address Book, Multi-Venue Accounts, Hyperliquid Bridge, Service Quotas, Tax CSV & Panic Evacuate ----
+
+export interface AddressBookEntry {
+  id: string;
+  label: string;
+  address: string;
+  chain: "solana" | "evm" | "hyperliquid";
+  category: "vault" | "exchange" | "whale" | "contact";
+  verified: boolean;
+  notes?: string;
+  createdAt: number;
+}
+
+export interface AddressPoisoningCheck {
+  address: string;
+  known: boolean;
+  knownLabel?: string;
+  firstTimeExternal: boolean;
+  isSpoof: boolean;
+  spoofMatchedLabel?: string;
+  spoofMatchedAddress?: string;
+  warning?: string;
+}
+
+export interface VenueAccountPolicy {
+  approvalMode: "manual_review" | "semi_auto" | "bounded_auto";
+  maxOrderUsd: number;
+  maxDailyVolumeUsd: number;
+  maxDailyLossUsd: number;
+  maxLeverage?: number;
+  marginMode?: "isolated" | "cross";
+  spotOnly?: boolean;
+  allowedPairs?: string[];
+  allowTasks: boolean;
+  allowAgents: boolean;
+  frozen: boolean;
+}
+
+export interface VenueAccountPublic {
+  id: string;
+  name: string;
+  accountType: "hyperliquid_api" | "cex_api";
+  venue: string;
+  network?: string;
+  mainAddress?: string;
+  agentAddress?: string;
+  maskedKey?: string;
+  hasCredentials: boolean;
+  withdrawalsEnabled: boolean;
+  builderFeeApproved?: boolean;
+  builderFeeRatePct?: string;
+  builderAddress?: string;
+  policy: VenueAccountPolicy;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateVenueAccountRequest {
+  name: string;
+  accountType: "hyperliquid_api" | "cex_api";
+  venue: string;
+  network?: string;
+  mainAddress?: string;
+  agentAddress?: string;
+  apiKey?: string;
+  apiSecret?: string;
+  agentPrivateKey?: string;
+  withdrawalsEnabled?: boolean;
+  builderFeeApproved?: boolean;
+  policy: VenueAccountPolicy;
+}
+
+export interface HyperliquidBridgeQuoteRequest {
+  sourceWalletId?: string;
+  sourceAsset: "USDC" | "SOL";
+  amountHuman: string;
+  destination: "hypercore" | "hyperevm";
+  destinationAddress: string;
+  provider?: "relay" | "lifi";
+}
+
+export interface HyperliquidBridgeQuoteResponse {
+  provider: string;
+  sourceChain: string;
+  sourceAsset: string;
+  amountHuman: string;
+  destination: string;
+  destinationAddress: string;
+  receiveUsdc: string;
+  bridgeFeeUsd: number;
+  gasFeeUsd: number;
+  minDepositUsdc: number;
+  etaSeconds: number;
+  routeSummary: string;
+  builderFeeRatePct?: string;
+  fixture?: boolean;
+}
+
+export interface ServiceQuotaRule {
+  serviceId: string;
+  category: "ai_provider" | "data_api";
+  label: string;
+  maxDailyUsd?: number;
+  maxMonthlyUsd?: number;
+  maxRequestsPerMin?: number;
+  dailyCreditBudget?: number;
+  readOnly?: boolean;
+  failoverService?: string;
+  failClosed: boolean;
+  paused: boolean;
+  allowedTasks?: string[];
+  spentTodayUsd: number;
+  spentMonthUsd: number;
+  requestsToday: number;
+  creditsToday: number;
+  dayUtc: string;
+  monthUtc: string;
+  warning80Pct: boolean;
+  updatedAt: number;
+}
+
+export interface PanicEvacuateWalletResult {
+  walletId: string;
+  walletName: string;
+  role: string;
+  sweepLamports: string;
+  sweepSol: string;
+  tokenCount: number;
+  status: "planned" | "executed" | "skipped" | "failed";
+  txSignature?: string;
+  message?: string;
+}
+
+export interface PanicEvacuateResponse {
+  dryRun: boolean;
+  destinationAddress: string;
+  globalKillActive: boolean;
+  pausedTriggers: number;
+  frozenVenues: number;
+  evacuatedWallets: number;
+  wallets: PanicEvacuateWalletResult[];
+}
+
+export async function listAddressBook(
+  core: CoreRequestOnly,
+): Promise<{ entries: AddressBookEntry[]; count: number }> {
+  return core.request("wallets/address-book", "GET");
+}
+
+export async function upsertAddressBookEntry(
+  core: CoreRequestOnly,
+  entry: Partial<AddressBookEntry> & { label: string; address: string },
+): Promise<{ entry: AddressBookEntry }> {
+  return core.request("wallets/address-book", "POST", entry);
+}
+
+export async function deleteAddressBookEntry(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return core.request(
+    `wallets/address-book/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
+}
+
+export async function checkAddressPoisoning(
+  core: CoreRequestOnly,
+  address: string,
+): Promise<AddressPoisoningCheck> {
+  return core.request("wallets/address-book/check", "POST", { address });
+}
+
+export async function listVenueAccounts(
+  core: CoreRequestOnly,
+): Promise<{ accounts: VenueAccountPublic[]; count: number }> {
+  return core.request("wallets/venues", "GET");
+}
+
+export async function createVenueAccount(
+  core: CoreRequestOnly,
+  req: CreateVenueAccountRequest,
+): Promise<{
+  account: VenueAccountPublic;
+  approveBuilderFeePayload?: Record<string, unknown> | null;
+}> {
+  return core.request("wallets/venues", "POST", req);
+}
+
+export async function updateVenueAccountPolicy(
+  core: CoreRequestOnly,
+  id: string,
+  policy: VenueAccountPolicy,
+  builderFeeApproved?: boolean,
+): Promise<{ account: VenueAccountPublic }> {
+  return core.request(`wallets/venues/${encodeURIComponent(id)}`, "PATCH", {
+    policy,
+    ...(builderFeeApproved !== undefined ? { builderFeeApproved } : {}),
+  });
+}
+
+export async function deleteVenueAccount(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return core.request(`wallets/venues/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export async function quoteHyperliquidBridge(
+  core: CoreRequestOnly,
+  req: HyperliquidBridgeQuoteRequest,
+): Promise<HyperliquidBridgeQuoteResponse> {
+  return core.request("wallets/bridge/hyperliquid/quote", "POST", req);
+}
+
+export async function listServiceQuotas(
+  core: CoreRequestOnly,
+): Promise<{ quotas: ServiceQuotaRule[]; count: number }> {
+  return core.request("settings/service-quotas", "GET");
+}
+
+export async function upsertServiceQuota(
+  core: CoreRequestOnly,
+  rule: Partial<ServiceQuotaRule> & { serviceId: string },
+): Promise<{ quota: ServiceQuotaRule }> {
+  return core.request("settings/service-quotas", "PUT", rule);
+}
+
+export async function exportTaxCSV(
+  core: CoreRequestOnly,
+  format: "standard" | "cointracker" | "koinly",
+): Promise<{ filename: string; csv: string }> {
+  return core.request(
+    `wallets/export/tax-csv?format=${encodeURIComponent(format)}&envelope=json`,
+    "GET",
+  );
+}
+
+export async function runPanicEvacuate(
+  core: CoreRequestOnly,
+  req: { destinationVault: string; dryRun: boolean; reason?: string },
+  stepUpToken?: string,
+): Promise<PanicEvacuateResponse> {
+  return core.request(
+    "wallets/panic-evacuate",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
   );
 }

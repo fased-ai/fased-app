@@ -294,6 +294,15 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			"rawKeyExportAllowed": h.localRawKeyExportAllowed(r),
 		})
 
+	case rel == "address-book" || strings.HasPrefix(rel, "address-book/"):
+		h.handleAddressBookAPI(w, r, token, rel)
+
+	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote":
+		h.handleVenueAccountsAPI(w, r, token, rel)
+
+	case rel == "export/tax-csv" || rel == "panic-evacuate":
+		h.handleTaxAndPanicAPI(w, r, token, rel)
+
 	case rel == "rpc/default":
 		switch r.Method {
 		case http.MethodGet:

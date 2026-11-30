@@ -33,6 +33,7 @@ import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import { IntegrationsPanel } from "./IntegrationsPanel";
 import { NotificationsPanel } from "./NotificationsPanel";
 import { RemoteDevices } from "./RemoteDevices";
+import { ServiceQuotasSection } from "./ServiceQuotasSection";
 import { UpdateStatusPanel } from "./UpdateStatusPanel";
 import { Dialog } from "./shared";
 
@@ -159,7 +160,10 @@ export function SettingsModal() {
           )}
 
           {activeTab === "providers" && core.mode === "ready" && (
-            <AIConnectionSettings embedded />
+            <>
+              <AIConnectionSettings embedded />
+              <ServiceQuotasSection core={core} category="ai_provider" t={t} />
+            </>
           )}
 
           {activeTab === "agents" && core.mode === "ready" && (
@@ -250,7 +254,10 @@ export function SettingsModal() {
           )}
 
           {activeTab === "data" && core.mode === "ready" && (
-            <DataPluginsPanel />
+            <>
+              <DataPluginsPanel />
+              <ServiceQuotasSection core={core} category="data_api" t={t} />
+            </>
           )}
 
           {activeTab === "instance" && (
