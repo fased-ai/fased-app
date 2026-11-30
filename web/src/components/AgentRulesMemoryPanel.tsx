@@ -249,7 +249,7 @@ export function AgentRulesMemoryPanel({ profileId }: { profileId: string }) {
                     <div className="rules-memory-head">
                       <strong>{label}</strong>
                       {item.pinned && (
-                        <span className="v2-pill">{t("Pinned")}</span>
+                        <span className="f-pill">{t("Pinned")}</span>
                       )}
                     </div>
                     <p>{item.content}</p>

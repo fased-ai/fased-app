@@ -33,14 +33,14 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
   await page.getByRole("button", { name: "Send", exact: true }).click();
 
   // Tier-1 Wallets tool runs automatically and streamed reply renders without modal friction.
-  const toolSummary = page.locator("details.v2-tool-call summary").first();
+  const toolSummary = page.locator("details.cht-tool-call summary").first();
   await expect(toolSummary).toContainText("Wallets", { timeout: 12000 });
   await expect(toolSummary).toContainText("Done", { timeout: 12000 });
   await toolSummary.click();
-  await expect(page.locator("details.v2-tool-call pre").first()).toContainText(
+  await expect(page.locator("details.cht-tool-call pre").first()).toContainText(
     "signingEnabled",
   );
-  await expect(page.locator(".v2-markdown").first()).toContainText(
+  await expect(page.locator(".cht-markdown").first()).toContainText(
     "Fixture agent reviewed",
   );
 
@@ -53,7 +53,7 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
     exact: true,
   });
   await expect(swapCard).toBeVisible({ timeout: 12000 });
-  await expect(swapCard).toContainText("Review-only · No signing");
+  await expect(swapCard).toContainText("Review before signing");
   await expect(
     swapCard.getByRole("button", { name: "Approve", exact: true }),
   ).toBeVisible();
@@ -68,7 +68,7 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
   // Approve -> flips card status, resumes agent, and saves draft to FTS5 Memory.
   await swapCard.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(swapCard).toContainText("Approved", { timeout: 12000 });
-  await expect(page.locator(".v2-markdown").last()).toContainText(
+  await expect(page.locator(".cht-markdown").last()).toContainText(
     "Fixture agent reviewed draft_swap (completed)",
     { timeout: 12000 },
   );
@@ -113,7 +113,7 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
   await expect(rejectCard).toBeVisible({ timeout: 12000 });
   await rejectCard.getByRole("button", { name: "Reject", exact: true }).click();
   await expect(rejectCard).toContainText("Rejected", { timeout: 12000 });
-  await expect(page.locator(".v2-markdown").last()).toContainText("rejected", {
+  await expect(page.locator(".cht-markdown").last()).toContainText("rejected", {
     timeout: 12000,
   });
 
@@ -126,7 +126,7 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
       .getByRole("button", { name: "Conversations", exact: true })
       .click();
   }
-  await expect(page.locator(".v2-thread-row")).toHaveCount(1);
+  await expect(page.locator(".cht-thread-row")).toHaveCount(1);
 });
 
 test("Tier-1 market price and swap quote read tools stream inline summaries without live calls", async ({
@@ -143,19 +143,19 @@ test("Tier-1 market price and swap quote read tools stream inline summaries with
     if (host !== allowedHost) external.push(req.url());
   });
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   const composer = page.getByLabel("Message", { exact: true });
 
   await composer.fill("Check SOL price");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  const priceRow = page.locator("details.v2-tool-call summary").first();
+  const priceRow = page.locator("details.cht-tool-call summary").first();
   await expect(priceRow).toContainText("Token price", { timeout: 12000 });
   await expect(priceRow).toContainText("SOL $70.00", { timeout: 12000 });
   await expect(priceRow).toContainText("Done", { timeout: 12000 });
 
   await composer.fill("Get a quote for 1 SOL to USDC");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  const quoteRow = page.locator("details.v2-tool-call summary").last();
+  const quoteRow = page.locator("details.cht-tool-call summary").last();
   await expect(quoteRow).toContainText("Swap quote", { timeout: 12000 });
   await expect(quoteRow).toContainText("1 SOL -> 70 USDC", { timeout: 12000 });
   await expect(quoteRow).toContainText("Done", { timeout: 12000 });
@@ -212,13 +212,13 @@ test("Chat task_draft approval surfaces in Tasks panel and launches back in Chat
   await draftItem
     .getByRole("button", { name: "Run in Chat", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/, { timeout: 12000 });
+  await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
   await expect(
     page.getByRole("heading", { name: "SOL Volatility Watch" }),
   ).toBeVisible({
     timeout: 12000,
   });
-  await expect(page.locator(".v2-markdown").last()).toContainText(
+  await expect(page.locator(".cht-markdown").last()).toContainText(
     "Fixture agent reviewed",
     { timeout: 12000 },
   );
@@ -231,7 +231,7 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   await openProviders(page);
 
   const providers = page.getByRole("region", {
@@ -255,7 +255,7 @@ test("Non-OpenAI provider surfaces its own model in Chat composer without OpenAI
     .getByRole("button", { name: "Close dialog" })
     .click();
 
-  const composerForm = page.locator("form.v2-composer");
+  const composerForm = page.locator("form.cht-composer");
   const replyModel = composerForm.getByLabel("Reply model", { exact: true });
   await expect(replyModel).toContainText("google/gemini-3.8-flash");
   await expect(replyModel).not.toContainText("openai");
@@ -342,14 +342,14 @@ test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archi
   await noteInput.press("Enter");
   await expect(swapCard).toContainText("Rejected", { timeout: 12000 });
   await expect(swapCard).toContainText("Split into two tranches");
-  await expect(page.locator(".v2-markdown").last()).toContainText("rejected", {
+  await expect(page.locator(".cht-markdown").last()).toContainText("rejected", {
     timeout: 12000,
   });
 
   await page
     .getByRole("button", { name: "Archive conversation", exact: true })
     .click();
-  const undoToast = page.locator(".v2-undo-toast");
+  const undoToast = page.locator(".cht-undo-toast");
   await expect(undoToast).toContainText("Conversation archived");
   await undoToast.getByRole("button", { name: "Undo", exact: true }).click();
   await expect(
@@ -365,9 +365,9 @@ test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archi
       .getByRole("button", { name: "Conversations", exact: true })
       .click();
   }
-  await expect(page.locator(".v2-thread-row")).toHaveCount(0);
+  await expect(page.locator(".cht-thread-row")).toHaveCount(0);
   await undoToast.getByRole("button", { name: "Undo", exact: true }).click();
-  await expect(page.locator(".v2-thread-row")).toHaveCount(1, {
+  await expect(page.locator(".cht-thread-row")).toHaveCount(1, {
     timeout: 12000,
   });
 });
@@ -402,16 +402,16 @@ test("Scheduled reminder runs mirror into Agent V2 threads and News Ask in Chat 
   await expect(openThreadBtn).toBeVisible({ timeout: 12000 });
   await openThreadBtn.click();
 
-  await expect(page).toHaveURL(/#agents\/chat$/, { timeout: 12000 });
+  await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
   await expect(
     page.getByRole("heading", { name: "Morning SOL Check", exact: true }),
   ).toBeVisible({ timeout: 12000 });
-  await expect(page.locator(".v2-thread-source-pill")).toHaveText("Task");
-  await expect(page.locator(".v2-markdown").first()).toContainText(
+  await expect(page.locator(".cht-thread-source-pill")).toHaveText("Task");
+  await expect(page.locator(".cht-markdown").first()).toContainText(
     "Check SOL/USDC spread and funding",
     { timeout: 12000 },
   );
-  await expect(page.locator(".v2-markdown").first()).toContainText("reminded");
+  await expect(page.locator(".cht-markdown").first()).toContainText("reminded");
 
   // Reload to confirm mirrored task thread persists in agents.sqlite.
   await page.reload();
@@ -456,12 +456,12 @@ test("Scheduled reminder runs mirror into Agent V2 threads and News Ask in Chat 
     .getByRole("button", { name: "Ask in Chat", exact: true })
     .click();
 
-  await expect(page).toHaveURL(/#agents\/chat$/, { timeout: 12000 });
-  await expect(page.locator(".v2-user-bubble").last()).toContainText(
+  await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
+  await expect(page.locator(".cht-user-bubble").last()).toContainText(
     "untrusted external data",
     { timeout: 12000 },
   );
-  await expect(page.locator(".v2-markdown").last()).toContainText(
+  await expect(page.locator(".cht-markdown").last()).toContainText(
     "Fixture response ready",
     { timeout: 12000 },
   );
@@ -474,7 +474,7 @@ test("T3Code slash /side, manual /compact persistence across reload, and Setting
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   await expect(
     page.getByRole("heading", { name: "Chat", exact: true }),
   ).toBeVisible();
@@ -482,11 +482,11 @@ test("T3Code slash /side, manual /compact persistence across reload, and Setting
   const composer = page.getByLabel("Message", { exact: true });
   await composer.fill("Hello fixture thread");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await expect(page.locator(".v2-markdown").first()).toContainText(
+  await expect(page.locator(".cht-markdown").first()).toContainText(
     "Fixture response ready",
     { timeout: 12000 },
   );
-  await expect(page.locator(".v2-message")).toHaveCount(2);
+  await expect(page.locator(".cht-message")).toHaveCount(2);
 
   // Ephemeral /side renders an above-composer card without mutating thread messages or summary.
   await composer.fill("/side Quick fee check");
@@ -500,7 +500,7 @@ test("T3Code slash /side, manual /compact persistence across reload, and Setting
   await expect(sideCard).toContainText("Fixture response ready", {
     timeout: 12000,
   });
-  await expect(page.locator(".v2-message")).toHaveCount(2);
+  await expect(page.locator(".cht-message")).toHaveCount(2);
 
   await sideCard.getByRole("button", { name: "Dismiss", exact: true }).click();
   await expect(sideCard).toHaveCount(0);
@@ -508,7 +508,7 @@ test("T3Code slash /side, manual /compact persistence across reload, and Setting
   // /compact persists thread summary in sqlite and keeps it visible after reload.
   await composer.fill("/compact");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  const summaryBanner = page.locator("details.v2-summary-banner");
+  const summaryBanner = page.locator("details.cht-summary-banner");
   await expect(summaryBanner).toBeVisible({ timeout: 12000 });
   await expect(summaryBanner.locator("summary")).toHaveText(
     "Compacted context",
@@ -615,16 +615,16 @@ test("T3Code web_search citations, multi-agent delegation, and voice input", asy
 
   // Submitting dictated web_search prompt executes web_search, renders inline citation link & Sources strip.
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  const toolSummary = page.locator("details.v2-tool-call summary").first();
+  const toolSummary = page.locator("details.cht-tool-call summary").first();
   await expect(toolSummary).toContainText("Web search", { timeout: 12000 });
   await expect(toolSummary).toContainText("Done", { timeout: 12000 });
 
-  const inlineLink = page.locator(".v2-markdown a.v2-inline-link").first();
+  const inlineLink = page.locator(".cht-markdown a.cht-inline-link").first();
   await expect(inlineLink).toHaveAttribute(
     "href",
     "https://docs.solana.invalid/fees",
   );
-  const sources = page.locator('.v2-citations[aria-label="Sources"]').first();
+  const sources = page.locator('.cht-citations[aria-label="Sources"]').first();
   await expect(sources).toBeVisible({ timeout: 12000 });
   await expect(sources).toContainText("docs.solana.invalid");
 
@@ -632,7 +632,7 @@ test("T3Code web_search citations, multi-agent delegation, and voice input", asy
   await composer.fill("Delegate analysis to trading analyst");
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const delegateRow = page
-    .locator("details.v2-tool-call")
+    .locator("details.cht-tool-call")
     .filter({ hasText: "Delegate" })
     .first();
   await expect(delegateRow.locator("summary")).toContainText(
@@ -642,10 +642,10 @@ test("T3Code web_search citations, multi-agent delegation, and voice input", asy
     },
   );
   await delegateRow.locator("summary").click();
-  await expect(delegateRow.locator(".v2-delegate-summary")).toContainText(
+  await expect(delegateRow.locator(".cht-delegate-summary")).toContainText(
     "Delegated to Trading Analyst",
   );
-  await expect(page.locator(".v2-markdown").last()).toContainText(
+  await expect(page.locator(".cht-markdown").last()).toContainText(
     "Specialist analysis: SOL volatility remains moderate",
     { timeout: 12000 },
   );
@@ -708,7 +708,7 @@ test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and S
   await page.getByRole("button", { name: "Send", exact: true }).click();
 
   const metricsCard = page
-    .locator(".v2-visual-card")
+    .locator(".cht-visual-card")
     .filter({ hasText: "Portfolio Snapshot" })
     .first();
   await expect(metricsCard).toBeVisible({ timeout: 12000 });
@@ -716,7 +716,7 @@ test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and S
   await expect(metricsCard).toContainText("+4.2%");
 
   const htmlCard = page
-    .locator(".v2-visual-card")
+    .locator(".cht-visual-card")
     .filter({ hasText: "Fee Breakdown" })
     .first();
   await expect(htmlCard).toBeVisible({ timeout: 12000 });
@@ -728,7 +728,7 @@ test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and S
     ),
   ).toBeUndefined();
   await expect(
-    page.locator('.v2-visual-card a[href^="javascript:"]'),
+    page.locator('.cht-visual-card a[href^="javascript:"]'),
   ).toHaveCount(0);
 
   await metricsCard
@@ -738,7 +738,7 @@ test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and S
   await metricsCard
     .getByRole("button", { name: "Preview", exact: true })
     .click();
-  await expect(metricsCard.locator(".v2-visual-metrics")).toBeVisible();
+  await expect(metricsCard.locator(".cht-visual-metrics")).toBeVisible();
 
   // 3. Settings / System -> MCP endpoint & Model manifest import/clear.
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -794,7 +794,7 @@ test("Agent V2 chat hides legacy review rail and saves memory notes via Remember
   const composer = page.getByLabel("Message", { exact: true });
   await composer.fill("Summarize SOL support levels");
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  const assistantMsg = page.locator(".v2-message-assistant").last();
+  const assistantMsg = page.locator(".cht-message-assistant").last();
   await expect(
     assistantMsg.getByRole("button", { name: "Remember this", exact: true }),
   ).toBeVisible({ timeout: 12000 });

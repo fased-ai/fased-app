@@ -288,12 +288,12 @@ test("reviewed playbooks keep versions and fresh consent through one fixture dig
   await result
     .getByRole("button", { name: "Open in Chat", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
-  await expect(page.locator(".v2-message-user").last()).toContainText(
+  await expect(page).toHaveURL(/#chat$/);
+  await expect(page.locator(".cht-message-user").last()).toContainText(
     savedResult.runs[0].news.fetchId,
     { timeout: 12000 },
   );
-  const assistantMsg = page.locator(".v2-message-assistant").last();
+  const assistantMsg = page.locator(".cht-message-assistant").last();
   await expect(
     assistantMsg.getByRole("button", { name: "Remember this", exact: true }),
   ).toBeVisible({ timeout: 12000 });
@@ -635,8 +635,8 @@ test("joined agent workspace preserves news chat reminder run memory and reviewe
   await runCard
     .getByRole("button", { name: "Open thread", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
-  const runReply = page.locator(".v2-message-assistant").last();
+  await expect(page).toHaveURL(/#chat$/);
+  const runReply = page.locator(".cht-message-assistant").last();
   await expect(runReply).toContainText(run.id);
   await expect(runReply).toContainText(item.title);
   v = await read();
@@ -1960,9 +1960,9 @@ test("provider-free News watch reviews rules deduplicates across restart and joi
   await watchRun
     .getByRole("button", { name: "Open thread", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
+  await expect(page).toHaveURL(/#chat$/);
   const message = page
-    .locator(".v2-message-assistant")
+    .locator(".cht-message-assistant")
     .filter({ hasText: v.runs[0].id })
     .last();
   await expect(message).toContainText("New matches: 1");

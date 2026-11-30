@@ -1700,8 +1700,8 @@ test("configured agent joins account Chat task result and memory without partial
   await expect.poll(async () => (await read()).runs.length).toBe(1);
   expect((await read()).runs[0].outcome).toBe("reminded");
   await page.getByRole("button", { name: "Open thread", exact: true }).click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
-  const v2Msg = page.locator(".v2-message-assistant").last();
+  await expect(page).toHaveURL(/#chat$/);
+  const v2Msg = page.locator(".cht-message-assistant").last();
   await expect(v2Msg).toContainText((await read()).runs[0].id);
   await v2Msg
     .getByRole("button", { name: "Remember this", exact: true })

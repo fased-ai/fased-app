@@ -933,11 +933,6 @@
 .wt .deferred-workspace .empty-state {
   padding: 64px 20px;
 }
-.wt .dashboard-footer-status {
-  color: var(--wt-muted);
-  font-size: 12px;
-  padding-top: 10px;
-}
 @media (max-width: 760px) {
   .wt .agent-settings-workspace {
     grid-template-columns: minmax(0, 1fr);

@@ -24,7 +24,7 @@ export const shellPages = [
   { name: "Trade", path: "trade", icon: CandlestickChart },
   { name: "Tasks", path: "tasks", icon: Clock3 },
   { name: "News", path: "news", icon: Newspaper },
-  { name: "Chat", path: "agents/chat", icon: MessageSquare },
+  { name: "Chat", path: "chat", icon: MessageSquare },
 ] as const;
 
 export function visibleShellPaths(

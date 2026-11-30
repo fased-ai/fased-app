@@ -87,7 +87,11 @@ describe("UI translation catalog hygiene", () => {
     const activeCoreFiles = [
       "App.tsx",
       "components/AddProviderWizard.tsx",
-      "components/AgentChatV2.tsx",
+      "components/AgentVisualBlock.tsx",
+      "components/chat/ChatApprovalCard.tsx",
+      "components/chat/ChatComposer.tsx",
+      "components/chat/ChatMessageList.tsx",
+      "components/chat/ChatWorkspace.tsx",
       "components/AgentRulesMemoryPanel.tsx",
       "components/AgentUsagePanel.tsx",
       "components/ApplicationUpdatesPanel.tsx",

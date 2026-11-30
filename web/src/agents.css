@@ -101,10 +101,6 @@ form.agent-inline {
 .agent-record-body label {
   min-width: 0;
 }
-.local-profile-picker > button > span {
-  display: grid;
-  gap: 5px;
-}
 
 .ai-review {
   margin-top: 24px;

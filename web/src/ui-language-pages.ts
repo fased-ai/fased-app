@@ -8864,4 +8864,17 @@ export const pageCopy = {
     "리스크 검토",
   ],
   Triggered: ["Сработал", "Activado", "已触发", "트리거됨"],
+  "{count} tokens": [
+    "{count} токенов",
+    "{count} tokens",
+    "{count} 个令牌",
+    "{count} 토큰",
+  ],
+  "Copy code": ["Копировать код", "Copiar código", "复制代码", "코드 복사"],
+  "Manage providers": [
+    "Управление провайдерами",
+    "Gestionar proveedores",
+    "管理提供商",
+    "공급자 관리",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

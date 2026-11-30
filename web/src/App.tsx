@@ -36,6 +36,11 @@ const MineWorkspace = lazy(() =>
     default: m.MineWorkspace,
   })),
 );
+const ChatWorkspace = lazy(() =>
+  import("./components/chat/ChatWorkspace").then((m) => ({
+    default: m.ChatWorkspace,
+  })),
+);
 
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
@@ -64,6 +69,7 @@ function WorkspaceShell() {
       trade: t("Trade"),
       tasks: t("Tasks"),
       news: t("News"),
+      chat: t("Chat"),
       agents: t("Chat"),
       wallets: t("Wallets"),
       terminals: t("Terminals"),
@@ -128,6 +134,16 @@ function WorkspaceShell() {
               <Suspense fallback={<p role="status">{t("Loading")}</p>}>
                 <NewsWorkspace />
               </Suspense>
+            ) : section === "chat" ? (
+              core.mode === "ready" ? (
+                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                  <ChatWorkspace />
+                </Suspense>
+              ) : (
+                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                  <Agents />
+                </Suspense>
+              )
             ) : section === "wallets" ? (
               <Wallets />
             ) : section === "agents" ? (

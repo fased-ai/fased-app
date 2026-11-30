@@ -147,13 +147,6 @@
   height: 5px;
   box-shadow: none;
 }
-.wt .fixture-indicator {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--wt-muted);
-}
 .wt .search-wrap {
   width: 210px;
   background: var(--wt-surface);
@@ -248,31 +241,6 @@
   overflow: clip;
 }
 /* Instance/setup rows share one aligned layout. */
-.wt .workspace-metrics {
-  display: flex;
-  gap: 0;
-  margin: 12px 0;
-  border-block: 1px solid var(--line);
-}
-.wt .workspace-metrics > div {
-  flex: 1;
-  padding: 12px 16px;
-}
-.wt .workspace-metrics > div + div {
-  border-left: 1px solid var(--line);
-}
-.wt .workspace-metrics dt {
-  font-size: 12px;
-  color: var(--wt-muted);
-}
-.wt .workspace-metrics dd {
-  margin: 5px 0 0;
-  font-size: 16px;
-}
-.wt .workspace-rows {
-  display: flex;
-  flex-direction: column;
-}
 .wt .workspace-row {
   display: flex;
   align-items: center;
@@ -305,17 +273,10 @@
 .wt .workspace-row > .badge {
   flex: none;
 }
-.wt .workspace-terminals {
-  grid-column: 1/-1;
-}
 .wt .settings-primary {
   min-width: 0;
 }
-.wt .overview-workspace,
 .wt .settings-workspace,
-.wt .account-columns,
-.wt .news-workspace,
-.wt .paper-workspace,
 .wt .agent-settings-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1048,19 +1009,11 @@
   .wt .task-workspace.with-detail > :is(.task-composer, .task-detail) {
     grid-row: 1;
   }
-  .wt .fixture-indicator {
-    font-size: 10px;
-    gap: 3px;
-  }
-  .wt .fixture-indicator svg {
-    display: none;
-  }
   .wt .instance-pill {
     font-size: 10px;
     gap: 3px;
   }
-  .wt .instance-pill svg,
-  .wt .context-toggle {
+  .wt .instance-pill svg {
     display: none;
   }
 }
@@ -1076,11 +1029,7 @@
     margin: 0;
     min-height: 38px;
   }
-  .wt .overview-workspace,
   .wt .settings-workspace,
-  .wt .account-columns,
-  .wt .news-workspace,
-  .wt .paper-workspace,
   .wt .agent-settings-workspace {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1258,10 +1207,6 @@
   .wt .core-auth .settings-body {
     padding: 18px;
   }
-  .wt .context-panel {
-    top: 44px;
-    width: min(330px, 100%);
-  }
 }
 
 .wt .response-status {
@@ -1286,9 +1231,6 @@
   flex-direction: row;
   align-items: center;
 }
-.wt .journal-workspace {
-  grid-template-columns: minmax(0, 1fr);
-}
 
 .wt .chat-workspace.with-inspector {
   display: grid;
@@ -1299,9 +1241,6 @@
   width: auto;
   height: 100%;
   border-left: 1px solid var(--line);
-}
-.wt .connection-options {
-  padding: 10px 12px;
 }
 .wt .pilot-facts {
   display: grid;
@@ -1353,52 +1292,6 @@
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--wt-raised);
-}
-
-/* Agent selection and workspace tabs share one compact desktop toolbar. */
-.wt .main-content:has(> .local-agents) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: 42px minmax(0, 1fr);
-  gap: 0 10px;
-  align-content: start;
-}
-.wt .main-content:has(> .local-agents) > .section-head {
-  grid-column: 2;
-  grid-row: 1;
-  padding: 0;
-  margin: 0;
-}
-.wt .main-content:has(> .local-agents) > .section-head > div:first-child {
-  display: none;
-}
-.wt .main-content:has(> .local-agents) > .tabs {
-  grid-column: 1;
-  grid-row: 1;
-  align-self: stretch;
-}
-.wt .main-content > .local-agents {
-  grid-column: 1/-1;
-  grid-row: 2;
-}
-.wt .main-content:has(> .local-agents) > .storage-warning {
-  grid-column: 1/-1;
-}
-.wt .context-panel {
-  top: 48px;
-}
-@media (max-width: 760px) {
-  .wt .main-content:has(> .local-agents) {
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-  }
-  .wt .main-content:has(> .local-agents) > .section-head {
-    flex-shrink: 0;
-  }
-  .wt .context-panel {
-    top: 44px;
-  }
 }
 
 .wt .dialog-body {
