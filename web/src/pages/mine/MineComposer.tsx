@@ -33,7 +33,7 @@ import {
 import {
   RANGE_SPECTRUM_COLORS,
   formatBarCountdown,
-  formatRoundPhaseLabel,
+  resolveRoundPhaseCountdown,
 } from "./MineMarketChart";
 import { MineClaimsPanel } from "./MineRecordsPanel";
 
@@ -331,10 +331,18 @@ export function MineComposer({
   // Cutoff-aware schedule timestamps (60s commit cutoff before round end)
   const roundPeriodMs = (stats?.roundIntervalSec ?? 600) * 1000;
   const nowMs = Date.now();
-  const phaseUpper = (round?.phase ?? "COMMIT").toUpperCase();
-  const pastCommitCutoff =
-    phaseUpper !== "COMMIT" ||
-    (countdownSec > 0 && countdownSec <= 60 && phaseUpper === "COMMIT");
+  const {
+    phase: phaseUpper,
+    label: phaseLabel,
+    phaseSec: phaseCountdownSec,
+  } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
+  const pastCommitCutoff = phaseUpper !== "COMMIT";
+  const isLiveRound = Boolean(
+    round &&
+      round.source !== "simulation" &&
+      round.source !== "fixture" &&
+      round.source !== "gated",
+  );
   const baseFloorMs = Math.floor(nowMs / roundPeriodMs) * roundPeriodMs;
   const effectiveNowFloorMs = pastCommitCutoff
     ? baseFloorMs + roundPeriodMs
@@ -388,10 +396,13 @@ export function MineComposer({
   // Complete primary CTA state machine
   const inUnrevealedReveal = phaseUpper === "REVEAL" && hasUnrevealedEntries;
   const needsWalletForSingle = !selectedWalletId && safeRounds <= 1;
+  const entryClosedForSingle =
+    isLiveRound && safeRounds <= 1 && pastCommitCutoff && !inUnrevealedReveal;
   const ctaDisabled =
     busy ||
     isPaused ||
     mainnetLocked ||
+    entryClosedForSingle ||
     (!needsWalletForSingle &&
       !inUnrevealedReveal &&
       (safeRounds === 0 ||
@@ -410,11 +421,15 @@ export function MineComposer({
           ? "+ Add Mining Wallet"
           : inUnrevealedReveal
             ? "Review reveal →"
-            : fundingInsufficient
-              ? "Insufficient SOL"
-              : safeRounds > 1
-                ? `Mine · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
-                : `Mine · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
+            : entryClosedForSingle
+              ? phaseUpper === "REVEAL"
+                ? "Entry closed · Reveal"
+                : "Entry closed · Locked"
+              : fundingInsufficient
+                ? "Insufficient SOL"
+                : safeRounds > 1
+                  ? `Mine · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
+                  : `Mine · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
     if (needsWalletForSingle && onAddWallet) {
@@ -950,8 +965,7 @@ export function MineComposer({
                   )}
                 </span>
                 <b>
-                  {formatRoundPhaseLabel(round?.phase)} ·{" "}
-                  {formatBarCountdown(countdownSec)}
+                  {phaseLabel} · {formatBarCountdown(phaseCountdownSec)}
                 </b>
               </div>
               {poolSol < POOL_GATE_SOL && (

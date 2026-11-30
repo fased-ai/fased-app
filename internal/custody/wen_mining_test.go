@@ -1258,3 +1258,140 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 		t.Fatalf("expected reserved_lamports released to 0 after expired-blockhash reconcile, got %d", resAfter)
 	}
 }
+
+func TestSendTransactionPreflightFailFastAndBlockhashRetry(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var bh [32]byte
+	for i := range bh {
+		bh[i] = byte(i + 17)
+	}
+	blockhash := Base58Encode(bh[:])
+	var sendMode atomic.Int32 // 0 = -32002 invalid arg, 1 = -32002 Blockhash not found once then ok
+	var sendCalls atomic.Int32
+	var seenPreflightProcessed atomic.Bool
+
+	tr := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var rpcReq struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&rpcReq)
+		jsonResp := func(body string) *http.Response {
+			return &http.Response{
+				StatusCode: 200,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(body)),
+			}
+		}
+		switch rpcReq.Method {
+		case "getGenesisHash":
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":"` + SolanaDevnetGenesis + `"}`), nil
+		case "getSlot":
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":1000}`), nil
+		case "getBalance":
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":{"value":2000000000}}`), nil
+		case "getLatestBlockhash":
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":{"value":{"blockhash":"` + blockhash + `","lastValidBlockHeight":1500}}}`), nil
+		case "simulateTransaction":
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":{"value":{"err":null}}}`), nil
+		case "sendTransaction":
+			n := sendCalls.Add(1)
+			if len(rpcReq.Params) > 1 && strings.Contains(string(rpcReq.Params[1]), `"preflightCommitment":"processed"`) {
+				seenPreflightProcessed.Store(true)
+			}
+			if sendMode.Load() == 0 {
+				return jsonResp(`{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Transaction simulation failed: Error processing Instruction 1: invalid program argument"}}`), nil
+			}
+			if n == 1 {
+				return jsonResp(`{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Transaction simulation failed: Blockhash not found"}}`), nil
+			}
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":"555RetrySuccessSig1111111111111111111111111111111111111111111111111111111111111111111111"}`), nil
+		default:
+			return jsonResp(`{"jsonrpc":"2.0","id":1,"result":null}`), nil
+		}
+	})
+
+	svc, err := NewService(Config{
+		DataDir:      t.TempDir(),
+		FixtureMode:  true,
+		FastKDF:      true,
+		RPCTransport: tr,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	w, err := svc.CreateNativeWallet(ctx, "Preflight Test", RoleTrading, "https://primary.rpc.example")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
+	pol := w.Policy
+	pol.ApprovalMode = ApprovalManualReview
+	pol.MaxDailyUSD = 500
+	pol.SOLCap = AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 500_000_000, MaxDailyRaw: 1_000_000_000}
+	pol.Operations = []string{"solana.nativeTransfer"}
+	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget}
+	destW, err := svc.CreateNativeWallet(ctx, "Dest", RoleVault, "https://primary.rpc.example")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet dest: %v", err)
+	}
+	pol.Destinations = []string{destW.PublicKey}
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// Case 1: Synchronous -32002 preflight rejection -> LedgerFailed immediately, releases reservation, no ambiguous lock.
+	rev1, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: destW.PublicKey,
+		AmountRaw:   100_000_000,
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview 1: %v", err)
+	}
+	led1, err := svc.ExecuteNativeReview(ctx, w.ID, rev1.ID, "owner")
+	if err == nil || led1.State != LedgerFailed {
+		t.Fatalf("expected -32002 preflight rejection -> LedgerFailed, got state=%s err=%v", led1.State, err)
+	}
+	if !seenPreflightProcessed.Load() {
+		t.Fatal("expected sendTransaction to use preflightCommitment=processed")
+	}
+	if sendCalls.Load() != 1 {
+		t.Fatalf("non-blockhash -32002 must NOT retry, got %d calls", sendCalls.Load())
+	}
+	var reservedSOL uint64
+	_ = svc.db.QueryRowContext(ctx, `SELECT reserved_raw FROM daily_usage WHERE wallet_id = ?`, w.ID).Scan(&reservedSOL)
+	if reservedSOL != 0 {
+		t.Fatalf("expected daily_usage.reserved_raw released immediately on -32002, got %d", reservedSOL)
+	}
+	_, _, audits, err := svc.ListActivity(ctx, w.ID)
+	if err != nil || len(audits) == 0 || !strings.Contains(audits[len(audits)-1].Summary, "err=RPC error -32002") {
+		t.Fatalf("expected tx_failed audit summary to record RPC -32002 error, got %+v err=%v", audits, err)
+	}
+
+	// Case 2: Wallet is NOT locked in ErrAmbiguousState; next tx encountering transient -32002 "Blockhash not found"
+	// retries once idempotently and succeeds into LedgerBroadcast.
+	sendMode.Store(1)
+	sendCalls.Store(0)
+	rev2, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: destW.PublicKey,
+		AmountRaw:   100_000_000,
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview 2 (should not be blocked by ErrAmbiguousState): %v", err)
+	}
+	led2, err := svc.ExecuteNativeReview(ctx, w.ID, rev2.ID, "owner")
+	if err != nil || led2.State != LedgerBroadcast {
+		t.Fatalf("expected transient Blockhash not found retry -> LedgerBroadcast, got state=%s err=%v", led2.State, err)
+	}
+	if sendCalls.Load() != 2 {
+		t.Fatalf("expected exactly 2 sendTransaction attempts on Blockhash not found retry, got %d", sendCalls.Load())
+	}
+}
