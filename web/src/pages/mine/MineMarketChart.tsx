@@ -301,6 +301,8 @@ export function formatRoundPhaseLabel(phase?: string | null): string {
       return "Entry";
     case "REVEAL":
       return "Reveal";
+    case "LOCKED":
+      return "Locked";
     case "OBSERVE":
     case "SETTLING":
       return "Settlement";
@@ -309,6 +311,30 @@ export function formatRoundPhaseLabel(phase?: string | null): string {
     default:
       return "Entry";
   }
+}
+
+/**
+ * Matches WEN Lean V1 round window cutoffs (start - 60s commit close, start - 30s reveal close):
+ * - remainingSec > 60: Entry window counting down to commit close (remainingSec - 60)
+ * - 30 < remainingSec <= 60: Reveal window counting down to reveal close (remainingSec - 30)
+ * - remainingSec <= 30: Locked / settlement observation window counting down to round start
+ */
+export function resolveRoundPhaseCountdown(
+  phase?: string | null,
+  remainingSec = 0,
+): { phase: string; label: string; phaseSec: number } {
+  const raw = (phase ?? "COMMIT").toUpperCase();
+  const rem = Math.max(0, Math.floor(remainingSec));
+  if (raw === "SETTLED" || raw === "SETTLING" || raw === "OBSERVE") {
+    return { phase: raw, label: formatRoundPhaseLabel(raw), phaseSec: rem };
+  }
+  if (rem > 60) {
+    return { phase: "COMMIT", label: "Entry", phaseSec: rem - 60 };
+  }
+  if (rem > 30) {
+    return { phase: "REVEAL", label: "Reveal", phaseSec: rem - 30 };
+  }
+  return { phase: "LOCKED", label: "Locked", phaseSec: rem };
 }
 
 export function MineRoundHeaderPill({
@@ -321,9 +347,12 @@ export function MineRoundHeaderPill({
   compact?: boolean;
 }) {
   const slot = round?.roundSlot;
-  const phase = (round?.phase ?? "COMMIT").toUpperCase();
-  const phaseLabel = formatRoundPhaseLabel(phase);
-  const cd = formatBarCountdown(countdownSec);
+  const {
+    phase,
+    label: phaseLabel,
+    phaseSec,
+  } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
+  const cd = formatBarCountdown(phaseSec);
   const roundLabel =
     slot != null ? (compact ? `#${slot}` : `Round ${slot}`) : "Next round";
   const timerText = compact ? cd : `${phaseLabel} · ${cd}`;

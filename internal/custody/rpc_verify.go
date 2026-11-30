@@ -169,6 +169,31 @@ func parseRetryAfter(val string, fallback time.Duration) time.Duration {
 	return fallback
 }
 
+type rpcCallError struct {
+	Code    int
+	Message string
+}
+
+func (e *rpcCallError) Error() string {
+	return fmt.Sprintf("RPC error %d: %s", e.Code, e.Message)
+}
+
+// isPreflightRejectedError returns true ONLY for synchronous Solana JSON-RPC -32002
+// preflight simulation rejections, where the RPC node guarantees the transaction was
+// never forwarded to the cluster. Network errors, HTTP 429/5xx, and timeouts return false.
+func isPreflightRejectedError(err error) bool {
+	var re *rpcCallError
+	return errors.As(err, &re) && re.Code == -32002
+}
+
+func isBlockhashNotFoundPreflight(err error) bool {
+	var re *rpcCallError
+	if !errors.As(err, &re) || re.Code != -32002 {
+		return false
+	}
+	return strings.Contains(strings.ToLower(re.Message), "blockhash not found")
+}
+
 func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, method string, params any, resultOut any) (int64, error) {
 	if transport == nil {
 		transport = getPooledRPCTransport(rpcURL)
@@ -248,7 +273,10 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 			return lastLatency, errors.New("invalid JSON-RPC response")
 		}
 		if env.Error != nil {
-			lastErr = fmt.Errorf("RPC error %d: %s", env.Error.Code, scrubRPCSecrets(env.Error.Message))
+			lastErr = &rpcCallError{
+				Code:    env.Error.Code,
+				Message: scrubRPCSecrets(env.Error.Message),
+			}
 			if (env.Error.Code == -32016 || env.Error.Code == -32005) && attempt+1 < maxAttempts && ctx.Err() == nil {
 				wait := backoffs[min(attempt, len(backoffs)-1)]
 				select {
@@ -411,15 +439,28 @@ func simulateRPCMessage(ctx context.Context, transport http.RoundTripper, rpcURL
 
 func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
 	b64 := base64.StdEncoding.EncodeToString(signedPacket)
-	var sig string
-	_, err := rpcJSONCall(ctx, transport, rpcURL, "sendTransaction", []any{
+	params := []any{
 		b64,
 		map[string]any{
 			"encoding":            "base64",
-			"preflightCommitment": "confirmed",
+			"preflightCommitment": "processed",
 			"maxRetries":          2,
 		},
-	}, &sig)
+	}
+	var sig string
+	_, err := rpcJSONCall(ctx, transport, rpcURL, "sendTransaction", params, &sig)
+	// Load-balanced RPC backends can briefly lag 1-2 slots right after getLatestBlockhash("confirmed"),
+	// returning synchronous -32002 "Blockhash not found" before forwarding. Retrying the exact same
+	// signed transaction bytes once after 300ms is strictly idempotent (identical tx signature).
+	if isBlockhashNotFoundPreflight(err) && ctx.Err() == nil {
+		select {
+		case <-time.After(300 * time.Millisecond):
+			sig = ""
+			_, err = rpcJSONCall(ctx, transport, rpcURL, "sendTransaction", params, &sig)
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
 	return sig, err
 }
 

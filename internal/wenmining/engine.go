@@ -1320,6 +1320,12 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		if req.DryRunPreview {
 			return rev, nil, nil
 		}
+		if !e.fixture && round.EndsAt > 0 && rev.MiningRoundSlot > 0 {
+			nowSec := e.now().UTC().Unix()
+			if rev.MiningRoundSlot < round.RoundSlot || (rev.MiningRoundSlot == round.RoundSlot && nowSec >= round.EndsAt-60) {
+				return rev, nil, fmt.Errorf("round #%d entry window closed while confirming — start a fresh entry in round #%d", rev.MiningRoundSlot, rev.MiningRoundSlot+1)
+			}
+		}
 		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 		if execErr != nil {
 			return rev, nil, execErr
@@ -1364,6 +1370,10 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		e.invalidateRPCCache(c)
 		e.publish(MiningEvent{Event: "commit.submitted", Cluster: c, RoundSlot: round.RoundSlot})
 		return rev, &entry, nil
+	}
+
+	if !e.fixture && round.EndsAt > 0 && e.now().UTC().Unix() >= round.EndsAt-60 {
+		return custody.WalletReview{}, nil, fmt.Errorf("round #%d entry window closed (reveal phase active) — wait for round #%d", round.RoundSlot, round.RoundSlot+1)
 	}
 
 	// Read fresh non-cached Round + Shards before committing to pick least-loaded shard & accurate page index.

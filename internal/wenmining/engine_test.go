@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -488,5 +489,41 @@ func TestResolveMiningWalletClusterIsolationAndVerifiedSPLBalance(t *testing.T) 
 	// Wrong owner rejected.
 	if got := parseVerifiedSPLTokenAmount(validAcct, custody.SolanaTokenProgram, mint, onchain.WENMiningDevnetLedgerID); got != 0 {
 		t.Fatalf("expected mismatched owner to return 0, got %d", got)
+	}
+}
+
+func TestSubmitCommitRejectsClosedEntryWindow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	custSvc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+
+	w, err := custSvc.CreateNativeWallet(ctx, "Devnet Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pin clock to 12 seconds past the 60s commit cutoff (endsAt - 48s).
+	roundEnd := int64(1796068800)
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		Custody:     custSvc,
+		FixtureMode: false,
+		Now:         func() time.Time { return time.Unix(roundEnd-48, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	_, _, err = eng.SubmitCommit(ctx, CommitRequest{
+		WalletID:  w.ID,
+		Cluster:   "devnet",
+		AmountSOL: 0.05,
+	})
+	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "entry window closed") {
+		t.Fatalf("expected entry window closed error during reveal phase, got %v", err)
 	}
 }

@@ -3058,6 +3058,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			return LedgerEntry{}, err
 		}
 	}
+	var usdReservedMicro uint64
 	if w.Policy.MaxDailyUSD > 0 && review.EstimatedUSD > 0 {
 		usdMicro := uint64(math.Round(review.EstimatedUSD * 1_000_000))
 		capMicro := uint64(math.Round(w.Policy.MaxDailyUSD * 1_000_000))
@@ -3084,6 +3085,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 				s.mu.Unlock()
 				return LedgerEntry{}, err
 			}
+			usdReservedMicro = usdMicro
 		}
 	}
 	review.Status = ReviewStatusExecuted
@@ -3116,7 +3118,14 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		rpcSig, bErr := sendSignedRPCTx(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, signedRawTx)
 		if bErr != nil {
 			sendErr = bErr
-			nextState = LedgerUnknown
+			// Synchronous -32002 preflight rejection guarantees the RPC node never forwarded
+			// the transaction to leaders, so fail immediately and release reservations instead
+			// of locking the wallet in LedgerUnknown until blockhash expiry.
+			if isPreflightRejectedError(bErr) {
+				nextState = LedgerFailed
+			} else {
+				nextState = LedgerUnknown
+			}
 		} else if rpcSig != "" {
 			sigStr = rpcSig
 		}
@@ -3138,12 +3147,32 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		return entry, pErr
 	}
 	defer func() { _ = postTx.Rollback() }()
-	if nextState == LedgerConfirmed {
+	switch nextState {
+	case LedgerConfirmed:
 		if _, err := postTx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, debitRaw, debitRaw, w.ID, entryCluster, day); err != nil {
 			return entry, err
 		}
 		if splMint != "" && splDebitRaw > 0 {
 			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, splDebitRaw, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
+				return entry, err
+			}
+		}
+		if usdReservedMicro > 0 {
+			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, usdReservedMicro, w.ID, entryCluster, day); err != nil {
+				return entry, err
+			}
+		}
+	case LedgerFailed:
+		if _, err := postTx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, debitRaw, w.ID, entryCluster, day); err != nil {
+			return entry, err
+		}
+		if splMint != "" && splDebitRaw > 0 {
+			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
+				return entry, err
+			}
+		}
+		if usdReservedMicro > 0 {
+			if _, err := postTx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, w.ID, entryCluster, day); err != nil {
 				return entry, err
 			}
 		}
@@ -3167,7 +3196,15 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if _, err := postTx.ExecContext(ctx, `UPDATE ledger SET state = ?, payload_json = ?, updated_at = ? WHERE id = ?`, entry.State, string(updatedBytes), entry.UpdatedAt, entry.ID); err != nil {
 		return entry, err
 	}
-	if err := s.appendAuditExecLocked(ctx, postTx, w.ID, "tx_"+nextState, actor, fmt.Sprintf("%s %s %s -> %s sig=%s", review.ID, review.AmountHuman, review.Symbol, review.Destination, entry.TxSignature), review.PolicyHash); err != nil {
+	auditSummary := fmt.Sprintf("%s %s %s -> %s sig=%s", review.ID, review.AmountHuman, review.Symbol, review.Destination, entry.TxSignature)
+	if sendErr != nil {
+		errTxt := scrubRPCSecrets(sendErr.Error())
+		if len(errTxt) > 220 {
+			errTxt = errTxt[:220] + "…"
+		}
+		auditSummary += " err=" + errTxt
+	}
+	if err := s.appendAuditExecLocked(ctx, postTx, w.ID, "tx_"+nextState, actor, auditSummary, review.PolicyHash); err != nil {
 		return entry, err
 	}
 	if err := postTx.Commit(); err != nil {

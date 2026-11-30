@@ -110,6 +110,7 @@ import {
   MineMarketChart,
   MineRoundHeaderPill,
   RANGE_SPECTRUM_COLORS,
+  resolveRoundPhaseCountdown,
   type ChartInterval,
   type FocusedMarketRound,
   type UserChartMarker,
@@ -850,10 +851,21 @@ export function MineWorkspace() {
     };
   }, [streamClient, core.mode]);
 
+  const roundEndsAtRef = useRef<number>(0);
+  useEffect(() => {
+    roundEndsAtRef.current = status?.round?.endsAt ?? 0;
+  }, [status?.round?.endsAt]);
+
   useEffect(() => {
     const id = window.setInterval(() => {
-      setCountdownSec((prev) => (prev > 0 ? prev - 1 : 0));
-      setFeedClockMs(Date.now());
+      const nowMs = Date.now();
+      const endsAt = roundEndsAtRef.current;
+      if (endsAt > 0) {
+        setCountdownSec(Math.max(0, Math.floor(endsAt - nowMs / 1000)));
+      } else {
+        setCountdownSec((prev) => (prev > 0 ? prev - 1 : 0));
+      }
+      setFeedClockMs(nowMs);
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -1755,10 +1767,14 @@ export function MineWorkspace() {
       if (document.title !== baseTitle) document.title = baseTitle;
       return;
     }
-    const mins = Math.floor(Math.max(0, countdownSec) / 60);
-    const secs = Math.floor(Math.max(0, countdownSec) % 60);
+    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
+      r.phase,
+      countdownSec,
+    );
+    const mins = Math.floor(Math.max(0, phaseSec) / 60);
+    const secs = Math.floor(Math.max(0, phaseSec) % 60);
     const cd = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-    const isReveal = (r.phase ?? "").toUpperCase() === "REVEAL";
+    const isReveal = livePhase === "REVEAL";
     const mv =
       r.openPriceUsd > 0 && r.markPriceUsd > 0
         ? ((r.markPriceUsd - r.openPriceUsd) / r.openPriceUsd) * 10_000
