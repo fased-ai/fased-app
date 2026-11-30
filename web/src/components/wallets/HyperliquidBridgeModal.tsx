@@ -2,24 +2,30 @@ import { useState, type FormEvent } from "react";
 import { ArrowLeftRight } from "../../icons";
 import { Dialog } from "../shared";
 import {
+  prepareHyperliquidBridgeDeposit,
   quoteHyperliquidBridge,
   type CoreRequestOnly,
   type HyperliquidBridgeQuoteResponse,
   type SolanaWallet,
   type VenueAccountPublic,
+  type WalletReview,
 } from "../../wallets";
+import { SimulationDiffCard } from "./SimulationDiffCard";
+import { shortAddress } from "./wallet-helpers";
 
 export function HyperliquidBridgeModal({
   core,
   wallets,
   defaultAccount,
   t,
+  onExecuteReview,
   onClose,
 }: {
   core: CoreRequestOnly;
   wallets: SolanaWallet[];
   defaultAccount?: VenueAccountPublic | null;
   t: (key: string) => string;
+  onExecuteReview?: (rev: WalletReview) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [sourceWalletId, setSourceWalletId] = useState(
@@ -39,12 +45,14 @@ export function HyperliquidBridgeModal({
   const [quote, setQuote] = useState<HyperliquidBridgeQuoteResponse | null>(
     null,
   );
+  const [review, setReview] = useState<WalletReview | null>(null);
 
   async function handleQuote(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     setError("");
     setQuote(null);
+    setReview(null);
     try {
       const res = await quoteHyperliquidBridge(core, {
         sourceWalletId: sourceWalletId || undefined,
@@ -58,6 +66,32 @@ export function HyperliquidBridgeModal({
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not quote bridge route",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePrepareDeposit() {
+    if (!quote?.depositAddress || !sourceWalletId) return;
+    setBusy(true);
+    setError("");
+    try {
+      const res = await prepareHyperliquidBridgeDeposit(core, {
+        sourceWalletId,
+        sourceAsset,
+        amountHuman: quote.amountHuman,
+        destination,
+        destinationAddress: quote.destinationAddress,
+        depositAddress: quote.depositAddress,
+        provider,
+      });
+      setReview(res.review);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not prepare bridge deposit transaction",
       );
     } finally {
       setBusy(false);
@@ -170,6 +204,43 @@ export function HyperliquidBridgeModal({
                 <span>{t("Perps builder fee")}</span>
                 <span className="f-mono">{quote.builderFeeRatePct}</span>
               </div>
+            )}
+            {quote.depositAddress && (
+              <div className="wt-review-kv">
+                <span>{t("Solver deposit")}</span>
+                <span className="f-mono" title={quote.depositAddress}>
+                  {shortAddress(quote.depositAddress, 6, 6)}
+                </span>
+              </div>
+            )}
+            {quote.depositReady && sourceWalletId && !review && (
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => void handlePrepareDeposit()}
+              >
+                {t("Review & sign Solana deposit")}
+              </button>
+            )}
+          </div>
+        )}
+
+        {review && (
+          <div className="wt-review-box">
+            {review.simPreview && <SimulationDiffCard review={review} t={t} />}
+            {onExecuteReview && (
+              <button
+                type="button"
+                className="wt-btn-rose"
+                disabled={busy || !review.simulationOk}
+                onClick={async () => {
+                  const ok = await onExecuteReview(review);
+                  if (ok) onClose();
+                }}
+              >
+                {t("Approve & fund Hyperliquid")}
+              </button>
             )}
           </div>
         )}

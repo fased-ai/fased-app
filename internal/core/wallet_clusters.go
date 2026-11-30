@@ -102,6 +102,7 @@ type RentReclaimRequest struct {
 	WalletIDs        []string `json:"walletIds,omitempty"`
 	IncludeDust      bool     `json:"includeDust,omitempty"`
 	DestinationVault string   `json:"destinationVault,omitempty"`
+	Execute          bool     `json:"execute,omitempty"`
 }
 
 type RentReclaimAccountItem struct {
@@ -114,11 +115,16 @@ type RentReclaimAccountItem struct {
 	Kind         string `json:"kind"` // empty_ata | dust_token
 	RentLamports string `json:"rentLamports"`
 	RentSol      string `json:"rentSol"`
+	Status       string `json:"status,omitempty"` // planned | executed | skipped | failed
+	TxSignature  string `json:"txSignature,omitempty"`
+	Message      string `json:"message,omitempty"`
 }
 
 type RentReclaimResponse struct {
+	Executed            bool                     `json:"executed"`
 	ScannedWallets      int                      `json:"scannedWallets"`
 	ReclaimableAccounts int                      `json:"reclaimableAccounts"`
+	ClosedCount         int                      `json:"closedCount"`
 	TotalRentLamports   string                   `json:"totalRentLamports"`
 	TotalRentSol        string                   `json:"totalRentSol"`
 	DestinationAddress  string                   `json:"destinationAddress,omitempty"`
@@ -689,6 +695,7 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 	}
 
 	out := RentReclaimResponse{
+		Executed:           req.Execute,
 		DestinationAddress: destAddr,
 		Items:              make([]RentReclaimAccountItem, 0),
 	}
@@ -713,17 +720,47 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 				kind = "dust_token"
 			}
 			totalRent += solanaTokenAccountRentLamports
-			out.Items = append(out.Items, RentReclaimAccountItem{
+			item := RentReclaimAccountItem{
 				WalletID:     w.ID,
 				WalletName:   w.Name,
 				Mint:         tok.Mint,
-				Symbol:       nonEmpty(tok.Symbol, tok.Mint[:6]),
+				Symbol:       nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]),
 				TokenProgram: nonEmpty(tok.TokenProgram, "spl-token"),
 				BalanceHuman: nonEmpty(tok.AmountHuman, "0"),
 				Kind:         kind,
 				RentLamports: fmt.Sprintf("%d", solanaTokenAccountRentLamports),
 				RentSol:      custody.FormatLamportsToSOL(solanaTokenAccountRentLamports),
-			})
+				Status:       "planned",
+			}
+			if req.Execute {
+				if !isEmpty {
+					item.Status = "skipped"
+					item.Message = "Burn/swap non-zero dust before CloseAccount"
+				} else {
+					rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+						WalletID:     w.ID,
+						Operation:    "solana.closeTokenAccount",
+						Mint:         tok.Mint,
+						TokenProgram: tok.TokenProgram,
+						Destination:  destAddr,
+					})
+					if rErr != nil {
+						item.Status = "failed"
+						item.Message = rErr.Error()
+					} else if !rev.SimulationOK {
+						item.Status = "failed"
+						item.Message = nonEmpty(rev.SimulationError, "simulation failed")
+					} else if led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "rent-reclaim"); eErr != nil {
+						item.Status = "failed"
+						item.Message = eErr.Error()
+					} else {
+						item.Status = "executed"
+						item.TxSignature = nonEmpty(led.TxSignature, rev.ID)
+						out.ClosedCount++
+					}
+				}
+			}
+			out.Items = append(out.Items, item)
 		}
 	}
 	out.ReclaimableAccounts = len(out.Items)
@@ -873,6 +910,13 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		var req RentReclaimRequest
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
 			return
+		}
+		if req.Execute {
+			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
+				if _, ok := h.requireStepUpCtx(w, r, token, "execute", "*"); !ok {
+					return
+				}
+			}
 		}
 		res, err := h.store.ScanReclaimRent(ctx, req)
 		if err != nil {

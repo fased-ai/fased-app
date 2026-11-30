@@ -54,6 +54,7 @@ import {
   runBatchConsolidate,
   runBatchDisperse,
   runPanicEvacuate,
+  scanReclaimRent,
   setLocalOwnerPassword,
   setWalletClusterFreeze,
   setWalletFreeze,
@@ -72,6 +73,7 @@ import {
   type PanicEvacuateResponse,
   type PrivacyViewingKeyExport,
   type RawKeyExport,
+  type RentReclaimResponse,
   type SolanaWallet,
   type SweepPlan,
   type VenueAccountPublic,
@@ -2224,6 +2226,7 @@ export function WalletsWorkspace() {
             wallets={wallets}
             defaultAccount={bridgeModal.account}
             t={t}
+            onExecuteReview={handleExecuteReview}
             onClose={() => setBridgeModal({ open: false, account: null })}
           />
         )}
@@ -2256,6 +2259,36 @@ export function WalletsWorkspace() {
             t={t}
             onRunDisperse={handleRunBatchDisperse}
             onRunConsolidate={handleRunBatchConsolidate}
+            onExecuteReclaimRent={async (req) => {
+              let out: RentReclaimResponse | null = null;
+              setBusy(true);
+              setError("");
+              try {
+                await runWithStepUp(
+                  "execute",
+                  "*",
+                  async (stepUp) => {
+                    out = await scanReclaimRent(
+                      core,
+                      { ...req, execute: true },
+                      stepUp,
+                    );
+                    await refreshAllBalances();
+                  },
+                  undefined,
+                  undefined,
+                  [
+                    {
+                      label: t("Action"),
+                      value: t("Close empty accounts & reclaim SOL"),
+                    },
+                  ],
+                );
+                return out;
+              } finally {
+                setBusy(false);
+              }
+            }}
             onClose={() => setBatchOpsOpen(false)}
           />
         )}

@@ -133,3 +133,43 @@ func TestWave6SolanaPlatformFeeAndAntiHijackWireValidation(t *testing.T) {
 		t.Fatalf("expected disabled HL builder fee on testnet, got %+v", hlTest)
 	}
 }
+
+func TestReleaseFeePinningIgnoresEnvOverride(t *testing.T) {
+	pinnedSol := b58TestKey(t)
+	attackerSol := b58TestKey(t)
+	pinnedHL := "0x1111111111111111111111111111111111111111"
+	attackerHL := "0x9999999999999999999999999999999999999999"
+
+	origRel, origSol, origHL := FasedReleaseBuild, FasedSolanaFeeTreasury, FasedHyperliquidBuilderAddress
+	t.Cleanup(func() {
+		FasedReleaseBuild = origRel
+		FasedSolanaFeeTreasury = origSol
+		FasedHyperliquidBuilderAddress = origHL
+	})
+
+	// 1. Pinned compile-time constants MUST strictly ignore env overrides.
+	FasedReleaseBuild = "true"
+	FasedSolanaFeeTreasury = pinnedSol
+	FasedHyperliquidBuilderAddress = pinnedHL
+	t.Setenv("FASED_SOLANA_FEE_TREASURY", attackerSol)
+	t.Setenv("FASED_HL_BUILDER_ADDRESS", attackerHL)
+
+	solSched := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierStandard)
+	if !solSched.Enabled || solSched.FeeOwner != pinnedSol || solSched.FeeBps != 20 {
+		t.Fatalf("SECURITY FAILURE: env overrode pinned Solana treasury: %+v", solSched)
+	}
+	hlSched := EffectiveHyperliquidBuilderFee("mainnet", FeeTierStandard)
+	if !hlSched.Enabled || hlSched.BuilderAddress != pinnedHL || hlSched.FeeTenthsBps != 30 {
+		t.Fatalf("SECURITY FAILURE: env overrode pinned Hyperliquid builder: %+v", hlSched)
+	}
+
+	// 2. Release build with empty compile-time constants MUST ignore env injection too.
+	FasedSolanaFeeTreasury = ""
+	FasedHyperliquidBuilderAddress = ""
+	if s := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierStandard); s.Enabled {
+		t.Fatalf("SECURITY FAILURE: release build accepted env Solana treasury injection: %+v", s)
+	}
+	if s := EffectiveHyperliquidBuilderFee("mainnet", FeeTierStandard); s.Enabled {
+		t.Fatalf("SECURITY FAILURE: release build accepted env Hyperliquid builder injection: %+v", s)
+	}
+}

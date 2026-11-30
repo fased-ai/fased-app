@@ -36,7 +36,7 @@ async function makeFixturePayload(dir) {
   await writeFile(join(dir, "bundle.json"), '{"schema":1,"desktop":true}\n', {
     mode: 0o600,
   });
-  await writeFile(join(dir, "LICENSE"), "PolyForm-Perimeter-1.0.0\n", {
+  await writeFile(join(dir, "LICENSE"), "FSAL-1.0\n", {
     mode: 0o600,
   });
 }

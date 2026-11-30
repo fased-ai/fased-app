@@ -57,4 +57,4 @@ Provider access is optional for reminders and other deterministic work. Enter cr
 
 [Agents](https://docs.fased.ai/guide/agents) · [Chat](https://docs.fased.ai/guide/chat) · [Tasks](https://docs.fased.ai/guide/tasks) · [News](https://docs.fased.ai/guide/news) · [Memory](https://docs.fased.ai/guide/memory) · [Wallets](https://docs.fased.ai/guide/wallets) · [Settings & recovery](https://docs.fased.ai/guide/settings)
 
-Original Fased App code is licensed under [PolyForm Perimeter 1.0.0](LICENSE). Third-party terms remain in [NOTICE](NOTICE).
+Original Fased App code is **Source-Available and Auditable** under the [Fased Source-Available License 1.0](LICENSE) (free for personal and internal use; hosted/competing services, fee/tier circumvention, and third-party redistribution of modified builds require a [Commercial License](COMMERCIAL.md)). Brand usage is governed by the [Trademark Policy](TRADEMARK.md). Third-party terms remain in [NOTICE](NOTICE).

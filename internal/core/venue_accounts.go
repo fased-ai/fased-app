@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/netguard"
@@ -99,6 +100,8 @@ type HyperliquidBridgeQuoteResponse struct {
 	AmountHuman        string  `json:"amountHuman"`
 	Destination        string  `json:"destination"`
 	DestinationAddress string  `json:"destinationAddress"`
+	DepositAddress     string  `json:"depositAddress,omitempty"`
+	DepositReady       bool    `json:"depositReady"`
 	ReceiveUSDC        string  `json:"receiveUsdc"`
 	BridgeFeeUSD       float64 `json:"bridgeFeeUsd"`
 	GasFeeUSD          float64 `json:"gasFeeUsd"`
@@ -107,6 +110,16 @@ type HyperliquidBridgeQuoteResponse struct {
 	RouteSummary       string  `json:"routeSummary"`
 	BuilderFeeRatePct  string  `json:"builderFeeRatePct,omitempty"`
 	Fixture            bool    `json:"fixture,omitempty"`
+}
+
+type HyperliquidBridgePrepareRequest struct {
+	SourceWalletID     string `json:"sourceWalletId"`
+	SourceAsset        string `json:"sourceAsset"` // USDC | SOL
+	AmountHuman        string `json:"amountHuman"`
+	Destination        string `json:"destination"` // hypercore | hyperevm
+	DestinationAddress string `json:"destinationAddress"`
+	DepositAddress     string `json:"depositAddress"`
+	Provider           string `json:"provider,omitempty"`
 }
 
 var venueAccountsMu sync.Mutex
@@ -438,6 +451,8 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 			AmountHuman:        strings.TrimSpace(req.AmountHuman),
 			Destination:        dest,
 			DestinationAddress: destAddr,
+			DepositAddress:     "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+			DepositReady:       true,
 			ReceiveUSDC:        fmt.Sprintf("%.2f", receive),
 			BridgeFeeUSD:       bridgeFee,
 			GasFeeUSD:          gasFee,
@@ -479,6 +494,14 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusOK {
 			var parsed struct {
+				Steps []struct {
+					Items []struct {
+						Data struct {
+							To             string `json:"to"`
+							DepositAddress string `json:"depositAddress"`
+						} `json:"data"`
+					} `json:"items"`
+				} `json:"steps"`
 				Details struct {
 					CurrencyOut struct {
 						AmountFormatted string `json:"amountFormatted"`
@@ -501,6 +524,19 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 				if eta <= 0 {
 					eta = 20
 				}
+				depAddr := ""
+				for _, st := range parsed.Steps {
+					for _, it := range st.Items {
+						cand := nonEmpty(strings.TrimSpace(it.Data.DepositAddress), strings.TrimSpace(it.Data.To))
+						if clean, _, vErr := custody.ValidateSolanaPublicAddress(cand); vErr == nil {
+							depAddr = clean
+							break
+						}
+					}
+					if depAddr != "" {
+						break
+					}
+				}
 				return HyperliquidBridgeQuoteResponse{
 					Provider:           "relay",
 					SourceChain:        "solana",
@@ -508,6 +544,8 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 					AmountHuman:        strings.TrimSpace(req.AmountHuman),
 					Destination:        dest,
 					DestinationAddress: destAddr,
+					DepositAddress:     depAddr,
+					DepositReady:       depAddr != "",
 					ReceiveUSDC:        strings.TrimSpace(parsed.Details.CurrencyOut.AmountFormatted),
 					BridgeFeeUSD:       bf,
 					GasFeeUSD:          gf,
@@ -531,6 +569,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		AmountHuman:        strings.TrimSpace(req.AmountHuman),
 		Destination:        dest,
 		DestinationAddress: destAddr,
+		DepositReady:       false,
 		ReceiveUSDC:        fmt.Sprintf("%.2f", usdEstimate-bridgeFee-0.02),
 		BridgeFeeUSD:       bridgeFee,
 		GasFeeUSD:          0.02,
@@ -539,6 +578,50 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		RouteSummary:       fmt.Sprintf("Solana %s -> %s Intent -> Hyperliquid %s USDC (estimated)", asset, strings.ToUpper(provider), strings.ToUpper(dest)),
 		BuilderFeeRatePct:  "0.03%",
 	}, nil
+}
+
+// PrepareHyperliquidBridgeDeposit builds a signer-simulated WalletReview depositing SOL or USDC
+// from a native Solana wallet to the verified Relay/LI.FI solver deposit address so the user
+// reviews exact balance deltas (<SimulationDiffCard>) and signs behind owner step-up auth.
+func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req HyperliquidBridgePrepareRequest) (custody.WalletReview, error) {
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return custody.WalletReview{}, errors.New("custody signer unavailable")
+	}
+	wid := strings.TrimSpace(req.SourceWalletID)
+	if wid == "" {
+		return custody.WalletReview{}, errors.New("sourceWalletId required")
+	}
+	if _, err := signer.ValidateEthereumAddress(req.DestinationAddress); err != nil {
+		return custody.WalletReview{}, errors.New("valid Hyperliquid 0x destinationAddress required")
+	}
+	depAddr, _, err := custody.ValidateSolanaPublicAddress(req.DepositAddress)
+	if err != nil {
+		return custody.WalletReview{}, errors.New("valid Solana solver depositAddress required from bridge quote")
+	}
+	asset := strings.ToUpper(strings.TrimSpace(req.SourceAsset))
+	amtStr := strings.TrimSpace(req.AmountHuman)
+	if amtStr == "" {
+		return custody.WalletReview{}, errors.New("amountHuman required")
+	}
+
+	prep := custody.PrepareReviewRequest{
+		WalletID:    wid,
+		Destination: depAddr,
+		AmountHuman: amtStr,
+	}
+	switch asset {
+	case "SOL":
+		prep.Operation = "solana.nativeTransfer"
+	case "USDC":
+		prep.Operation = "solana.splTransferChecked"
+		prep.Mint = onchain.USDC
+		prep.Decimals = 6
+		prep.CreateDestATA = true
+	default:
+		return custody.WalletReview{}, errors.New("sourceAsset must be SOL or USDC")
+	}
+	return svc.PrepareReview(ctx, prep)
 }
 
 func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Request, token, rel string) {
@@ -592,6 +675,24 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, quote)
+	case rel == "bridge/hyperliquid/prepare":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req HyperliquidBridgePrepareRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		rev, err := h.store.PrepareHyperliquidBridgeDeposit(ctx, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"review": rev})
 	case strings.HasPrefix(rel, "venues/"):
 		id := strings.TrimPrefix(rel, "venues/")
 		switch r.Method {

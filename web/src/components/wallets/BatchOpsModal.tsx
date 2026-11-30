@@ -22,6 +22,7 @@ export function BatchOpsModal({
   t,
   onRunDisperse,
   onRunConsolidate,
+  onExecuteReclaimRent,
   onClose,
 }: {
   core: CoreRequestOnly;
@@ -45,6 +46,11 @@ export function BatchOpsModal({
     keepReserveSol?: string;
     dryRun: boolean;
   }) => Promise<BatchConsolidateResponse | null>;
+  onExecuteReclaimRent?: (req: {
+    clusterId?: string;
+    includeDust?: boolean;
+    destinationVault?: string;
+  }) => Promise<RentReclaimResponse | null>;
   onClose: () => void;
 }) {
   const nativeWallets = wallets.filter((w) => w.custody === "native_signer");
@@ -398,6 +404,7 @@ export function BatchOpsModal({
                           <th>{t("Wallet")}</th>
                           <th>{t("Token")}</th>
                           <th>{t("Rent")}</th>
+                          <th>{t("Status")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -406,12 +413,48 @@ export function BatchOpsModal({
                             <td>{it.walletName}</td>
                             <td className="f-mono">{it.symbol}</td>
                             <td className="f-mono">{`${it.rentSol} SOL`}</td>
+                            <td>
+                              <span
+                                className={`f-pill${it.status === "executed" ? " is-ok" : it.status === "failed" ? " is-danger" : ""}`}
+                              >
+                                {it.status || "planned"}
+                              </span>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 )}
+                {!rentRes.executed &&
+                  rentRes.items.some((i) => i.kind === "empty_ata") &&
+                  onExecuteReclaimRent && (
+                    <button
+                      type="button"
+                      className="wt-btn-rose"
+                      disabled={isBusy}
+                      onClick={async () => {
+                        setError("");
+                        try {
+                          const res = await onExecuteReclaimRent({
+                            clusterId: clusterId || undefined,
+                            includeDust,
+                            destinationVault:
+                              destinationVault.trim() || undefined,
+                          });
+                          if (res) setRentRes(res);
+                        } catch (err) {
+                          setError(
+                            err instanceof Error
+                              ? err.message
+                              : "Rent reclaim execution failed",
+                          );
+                        }
+                      }}
+                    >
+                      {t("Close empty accounts & reclaim SOL")}
+                    </button>
+                  )}
               </div>
             )}
           </>

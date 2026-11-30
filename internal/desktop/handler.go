@@ -587,7 +587,7 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "clusters/create", "batch/disperse", "batch/consolidate", "batch/reclaim-rent":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "batch/disperse", "batch/consolidate", "batch/reclaim-rent":
 			return method == http.MethodPost
 		case "rpc/default":
 			return method == http.MethodGet || method == http.MethodPut
