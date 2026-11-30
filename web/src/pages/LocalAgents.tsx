@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { Plus } from "../icons";
 import { SectionHead } from "../components/shared";
 import { TRIGGER_DRAFT_KEY } from "../automation";
-import { AgentChatV2 } from "../components/AgentChatV2";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
@@ -140,7 +139,6 @@ function LocalAgentEditor({
   return (
     <div className="local-agents">
       {tab === "news" && <NewsInputs view={v} />}
-      {tab === "chat" && <AgentChatV2 view={v} />}
       {tab === "review" && (
         <Suspense fallback={<p role="status">{uiText("Loading")}</p>}>
           <LegacyAgentChat
@@ -149,7 +147,7 @@ function LocalAgentEditor({
             setSession={setLegacySessionId}
             search={legacySearch}
             setSearch={setLegacySearch}
-            onBackToThreads={() => navigate("agents/chat")}
+            onBackToThreads={() => navigate("chat")}
           />
         </Suspense>
       )}

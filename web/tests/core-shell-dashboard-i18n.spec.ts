@@ -263,9 +263,9 @@ test("Meteora shell preserves drafts and records through navigation theme langua
       code === "zh" ? "zh-Hans" : code,
     );
     if (!isMobile) {
-      await expect(
-        page.locator('.shell-top-nav > a[href="#agents/chat"]'),
-      ).toHaveText(chat);
+      await expect(page.locator('.shell-top-nav > a[href="#chat"]')).toHaveText(
+        chat,
+      );
     }
     expect(
       await page.evaluate(
@@ -658,7 +658,7 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
       .getByRole("link", { name: "Chat", exact: true })
       .click();
   } else {
-    await page.locator('.shell-top-nav>a[href="#agents/chat"]').click();
+    await page.locator('.shell-top-nav>a[href="#chat"]').click();
   }
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
   await page.goto(url + "/#wallets/accounts");
@@ -1481,7 +1481,7 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
       .getByRole("link", { name: "Chat", exact: true })
       .click();
   } else {
-    await page.locator('.shell-top-nav>a[href="#agents/chat"]').click();
+    await page.locator('.shell-top-nav>a[href="#chat"]').click();
   }
   await page.evaluate(() => {
     window.location.hash = "agents/review";
@@ -1546,8 +1546,8 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   expect((await read()).runs[0].outcome).toBe("reminded");
   const reminderRunId = (await read()).runs[0].id;
   await page.getByRole("button", { name: "Open thread", exact: true }).click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
-  const v2Msg = page.locator(".v2-message-assistant").last();
+  await expect(page).toHaveURL(/#chat$/);
+  const v2Msg = page.locator(".cht-message-assistant").last();
   await expect(v2Msg).toContainText("Inspect the saved SOL risk limits");
   await expect(v2Msg).toContainText(reminderRunId);
   await v2Msg

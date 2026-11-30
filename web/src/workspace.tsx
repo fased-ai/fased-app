@@ -151,7 +151,7 @@ function getRoute() {
   if (!raw || settingsTabFromHash(raw) !== null) return defaultLandingRoute();
   const aliases: Record<string, string> = {
     dashboard: "overview",
-    chat: "agents/chat",
+    "agents/chat": "chat",
     intel: "news",
     memory: "agents/memory",
     "agents/bots": "agents/tasks",
@@ -184,7 +184,7 @@ function getRoute() {
     route === "terminals/loss"
   )
     return "mine";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|desk|journal))?|tasks|news|terminals(\/(hyperliquid|jupiter))?|agents\/(chat|review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|desk|journal))?|tasks|news|chat|terminals(\/(hyperliquid|jupiter))?|agents\/(review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )
     ? route
@@ -505,7 +505,7 @@ function useWorkspaceState() {
         prompt: input.prompt,
         draftOnly: input.draftOnly,
       });
-      navigate("agents/chat");
+      navigate("chat");
     },
     [navigate],
   );
@@ -519,7 +519,7 @@ function useWorkspaceState() {
         profileId: input.profileId,
         threadId: input.threadId,
       });
-      navigate("agents/chat");
+      navigate("chat");
     },
     [navigate],
   );

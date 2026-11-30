@@ -1420,8 +1420,8 @@ for (const location of ["local", "remote"]) {
       await runCard
         .getByRole("button", { name: "Open thread", exact: true })
         .click();
-      await expect(page).toHaveURL(/#agents\/chat$/);
-      const reply = page.locator(".v2-message-assistant").last();
+      await expect(page).toHaveURL(/#chat$/);
+      const reply = page.locator(".cht-message-assistant").last();
       await expect(reply).toBeVisible();
       await reply
         .getByRole("button", { name: "Remember this", exact: true })

@@ -1561,14 +1561,14 @@ test("task run chat shares historical UI and CLI capture, explicit fixture expla
   await historicalRunCard
     .getByRole("button", { name: "Open thread", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
-  await expect(page.locator(".v2-message-assistant").last()).toContainText(
+  await expect(page).toHaveURL(/#chat$/);
+  await expect(page.locator(".cht-message-assistant").last()).toContainText(
     "Journal review",
   );
-  await expect(page.locator(".v2-message-assistant").last()).toContainText(
+  await expect(page.locator(".cht-message-assistant").last()).toContainText(
     "Compare retained sources",
   );
-  await expect(page.locator(".v2-message-assistant").last()).toContainText(
+  await expect(page.locator(".cht-message-assistant").last()).toContainText(
     plain.id,
   );
   v = await read();
@@ -1604,7 +1604,7 @@ test("task run chat shares historical UI and CLI capture, explicit fixture expla
   expect((await read()).messages).toHaveLength(1);
   // Saving a V2 memory from the chat message persists without altering core tasks/runs.
   await page
-    .locator(".v2-message-assistant")
+    .locator(".cht-message-assistant")
     .last()
     .getByRole("button", { name: "Remember this", exact: true })
     .click();
@@ -2078,9 +2078,9 @@ test("normal Tasks joins optional News analysis and granted analysis-only result
   await result
     .getByRole("button", { name: "Open thread", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
+  await expect(page).toHaveURL(/#chat$/);
   let message = page
-    .locator(".v2-message-assistant")
+    .locator(".cht-message-assistant")
     .filter({ hasText: "Optional paper analysis" })
     .last();
   await expect(message).toContainText("Analysis skipped");
@@ -2184,9 +2184,9 @@ test("normal Tasks joins optional News analysis and granted analysis-only result
   await result
     .getByRole("button", { name: "Open thread", exact: true })
     .click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
+  await expect(page).toHaveURL(/#chat$/);
   message = page
-    .locator(".v2-message-assistant")
+    .locator(".cht-message-assistant")
     .filter({ hasText: "Routine analysis" })
     .last();
   await expect(message).toContainText(v.aiRequests[0].answer);

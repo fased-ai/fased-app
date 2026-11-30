@@ -31,11 +31,13 @@ export function Agents() {
     memoryText,
     setMemoryText,
     profile,
+    section,
     tab,
     navigate,
     notify,
     sendChat,
   } = useWorkspace();
+  const activeTab = section === "chat" ? "chat" : tab;
   return (
     <>
       <SectionHead
@@ -68,15 +70,15 @@ export function Agents() {
         {["chat", "bots", "tasks", "memory", "settings"].map((t) => (
           <button
             key={t}
-            className={tab === t ? "active" : ""}
-            aria-current={tab === t ? "page" : undefined}
-            onClick={() => navigate(`agents/${t}`)}
+            className={activeTab === t ? "active" : ""}
+            aria-current={activeTab === t ? "page" : undefined}
+            onClick={() => navigate(t === "chat" ? "chat" : `agents/${t}`)}
           >
             {t}
           </button>
         ))}
       </div>
-      {tab === "chat" && (
+      {activeTab === "chat" && (
         <section className="chat-panel panel">
           <div className="panel-heading">
             <div className="flex">
@@ -177,7 +179,7 @@ export function Agents() {
           </form>
         </section>
       )}
-      {tab === "bots" && (
+      {activeTab === "bots" && (
         <>
           <div className="info-banner">
             <FlaskConical size={18} />
@@ -254,7 +256,7 @@ export function Agents() {
           </section>
         </>
       )}
-      {tab === "tasks" && (
+      {activeTab === "tasks" && (
         <section className="panel">
           <div className="panel-heading">
             <h2>{uiText("Task previews")}</h2>
@@ -297,7 +299,7 @@ export function Agents() {
           })}
         </section>
       )}
-      {tab === "memory" && (
+      {activeTab === "memory" && (
         <>
           <div className="info-banner">
             <BookOpen size={18} />
@@ -380,7 +382,7 @@ export function Agents() {
           </section>
         </>
       )}
-      {tab === "settings" && (
+      {activeTab === "settings" && (
         <section className="panel">
           <div className="panel-heading">
             <h2>{uiText("Profile preferences")}</h2>

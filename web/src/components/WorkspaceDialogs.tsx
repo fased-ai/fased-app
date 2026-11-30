@@ -169,7 +169,7 @@ export function WorkspaceDialogs() {
                 onClick={async () => {
                   if (await core.updateSetup({ complete: true, step: 3 })) {
                     setSetupOpen(false);
-                    navigate("agents/chat");
+                    navigate("chat");
                   }
                 }}
               >
@@ -605,7 +605,7 @@ export function WorkspaceDialogs() {
                   setInstructions("");
                   setProfileOpen(false);
                   closeSettingsModal();
-                  if (route !== "agents/review") navigate("agents/chat");
+                  if (route !== "agents/review") navigate("chat");
                 }
                 return;
               }
@@ -616,7 +616,7 @@ export function WorkspaceDialogs() {
               });
               setProfileName("");
               setProfileOpen(false);
-              navigate("agents/chat");
+              navigate("chat");
               notify(
                 "Prototype profile created",
                 "A local persona was added. No wallet or spending authority was created.",

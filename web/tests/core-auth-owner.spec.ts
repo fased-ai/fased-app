@@ -670,7 +670,7 @@ test("installation connection rejects Remote tunnels without changing Local data
   await expect(dialog.getByText("Local", { exact: true })).toBeVisible();
   await expect(dialog.getByLabel("Wallet preference")).toHaveCount(0);
   await dialog.getByRole("button", { name: "Open Chat", exact: true }).click();
-  await expect(page).toHaveURL(/#agents\/chat$/);
+  await expect(page).toHaveURL(/#chat$/);
   if (!isMobile) {
     await expect(
       page

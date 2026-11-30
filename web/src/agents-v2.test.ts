@@ -227,7 +227,7 @@ describe("formatApprovalFields", () => {
       { label: "Max slippage", value: "50 bps" },
       { label: "Venue", value: "Jupiter" },
       { label: "Rationale", value: "Rebalance" },
-      { label: "Execution", value: "Review-only · No signing" },
+      { label: "Execution", value: "Review before signing" },
     ]);
 
     expect(

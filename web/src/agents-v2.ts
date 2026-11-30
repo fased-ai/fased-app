@@ -621,7 +621,7 @@ export function formatApprovalFields(
     if (obj.venue) fields.push({ label: "Venue", value: String(obj.venue) });
     if (obj.rationale)
       fields.push({ label: "Rationale", value: String(obj.rationale) });
-    fields.push({ label: "Execution", value: "Review-only · No signing" });
+    fields.push({ label: "Execution", value: "Review before signing" });
     return fields;
   }
 

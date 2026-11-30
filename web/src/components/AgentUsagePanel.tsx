@@ -126,7 +126,7 @@ export function AgentUsagePanel({ profileId }: { profileId: string }) {
                     <div className="usage-model-head">
                       <strong>{row.model || row.provider || "—"}</strong>
                       {row.provider && (
-                        <span className="v2-pill">{row.provider}</span>
+                        <span className="f-pill">{row.provider}</span>
                       )}
                     </div>
                     <div className="usage-model-metrics">

@@ -22,7 +22,7 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
     { hash: "#trade", name: "Trade" },
     { hash: "#trade/strategies", name: "Trade" },
     { hash: "#news", name: "News" },
-    { hash: "#agents/chat", name: "Chat" },
+    { hash: "#chat", name: "Chat" },
     { hash: "#tasks", name: "Tasks" },
     { hash: "#agents/tasks", name: "Tasks" },
     { hash: "#agents/memory", name: "Memory" },

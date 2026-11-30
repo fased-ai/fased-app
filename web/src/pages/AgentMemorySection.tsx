@@ -202,9 +202,9 @@ export function AgentMemorySection({
                 <article className="memory-card" key={item.id}>
                   <div>
                     <strong>{item.title || item.scope}</strong>{" "}
-                    <span className="v2-pill">{item.scope}</span>
+                    <span className="f-pill">{item.scope}</span>
                     {item.pinned && (
-                      <span className="v2-pill">{uiText("Pinned")}</span>
+                      <span className="f-pill">{uiText("Pinned")}</span>
                     )}
                     <p>{formatDraftMemorySummary(item)}</p>
                   </div>

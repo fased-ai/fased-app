@@ -24,14 +24,14 @@ function renderSafeNode(node: SafeVisualNode, key: string): ReactNode {
 function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
   if (spec.type === "metrics") {
     return (
-      <div className="v2-visual-metrics">
+      <div className="cht-visual-metrics">
         {spec.items.map((item, idx) => (
-          <div key={idx} className="v2-visual-metric-item">
-            <span className="v2-visual-metric-label">{item.label}</span>
-            <strong className="v2-visual-metric-value">{item.value}</strong>
+          <div key={idx} className="cht-visual-metric-item">
+            <span className="cht-visual-metric-label">{item.label}</span>
+            <strong className="cht-visual-metric-value">{item.value}</strong>
             {item.delta && (
               <span
-                className={`v2-visual-metric-delta${item.tone ? ` is-${item.tone}` : ""}`}
+                className={`cht-visual-metric-delta${item.tone ? ` is-${item.tone}` : ""}`}
               >
                 {item.delta}
               </span>
@@ -48,7 +48,7 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
       ...spec.items.map((item) => Math.max(0, Math.abs(item.value))),
     );
     return (
-      <div className="v2-visual-bars">
+      <div className="cht-visual-bars">
         {spec.items.map((item, idx) => {
           const pct = Math.min(
             100,
@@ -58,14 +58,14 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
             item.displayValue ??
             `${item.value}${spec.unit ? ` ${spec.unit}` : ""}`;
           return (
-            <div key={idx} className="v2-visual-bar-row">
-              <div className="v2-visual-bar-meta">
+            <div key={idx} className="cht-visual-bar-row">
+              <div className="cht-visual-bar-meta">
                 <span>{item.label}</span>
                 <span className="mono">{formatted}</span>
               </div>
-              <div className="v2-visual-bar-track">
+              <div className="cht-visual-bar-track">
                 <div
-                  className="v2-visual-bar-fill"
+                  className="cht-visual-bar-fill"
                   style={{ width: `${pct.toFixed(1)}%` }}
                 />
               </div>
@@ -78,8 +78,8 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
 
   if (spec.type === "table") {
     return (
-      <div className="v2-visual-table-wrap">
-        <table className="v2-visual-table">
+      <div className="cht-visual-table-wrap">
+        <table className="cht-visual-table">
           <thead>
             <tr>
               {spec.columns.map((col, idx) => (
@@ -121,8 +121,8 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
   const lastLabel = spec.labels?.[values.length - 1] ?? "";
 
   return (
-    <div className="v2-visual-sparkline">
-      <div className="v2-visual-spark-meta mono">
+    <div className="cht-visual-sparkline">
+      <div className="cht-visual-spark-meta mono">
         <span>
           {min}–{max}
           {spec.unit ? ` ${spec.unit}` : ""}
@@ -134,12 +134,12 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
       </div>
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="v2-visual-spark-svg"
+        className="cht-visual-spark-svg"
         role="img"
         aria-label={spec.title ?? "Sparkline"}
       >
         <polyline
-          className="v2-visual-spark-line"
+          className="cht-visual-spark-line"
           points={points}
           fill="none"
           strokeWidth="2"
@@ -148,7 +148,7 @@ function renderStructuredSpec(spec: FasedVisualSpec): ReactNode {
         />
       </svg>
       {(firstLabel || lastLabel) && (
-        <div className="v2-visual-spark-labels">
+        <div className="cht-visual-spark-labels">
           <span>{firstLabel}</span>
           <span>{lastLabel}</span>
         </div>
@@ -185,12 +185,12 @@ export function AgentVisualBlock({
       : normalizedLang || "Preview");
 
   return (
-    <div className="v2-visual-card">
-      <div className="v2-visual-head">
-        <strong className="v2-visual-title">{title}</strong>
-        <div className="v2-visual-actions">
+    <div className="cht-visual-card">
+      <div className="cht-visual-head">
+        <strong className="cht-visual-title">{title}</strong>
+        <div className="cht-visual-actions">
           {canPreview && (
-            <div className="v2-visual-tabs" role="group">
+            <div className="cht-visual-tabs" role="group">
               <button
                 type="button"
                 aria-pressed={effectiveView === "preview"}
@@ -209,7 +209,7 @@ export function AgentVisualBlock({
           )}
           <button
             type="button"
-            className="v2-code-copy"
+            className="cht-code-copy"
             onClick={() => {
               void navigator.clipboard?.writeText(code);
               setCopied(true);
@@ -223,11 +223,11 @@ export function AgentVisualBlock({
       </div>
 
       {effectiveView === "preview" && canPreview ? (
-        <div className="v2-visual-body">
+        <div className="cht-visual-body">
           {visualSpec ? (
             renderStructuredSpec(visualSpec)
           ) : (
-            <div className="v2-visual-html">
+            <div className="cht-visual-html">
               {createElement(
                 Fragment,
                 null,
@@ -239,7 +239,7 @@ export function AgentVisualBlock({
           )}
         </div>
       ) : (
-        <pre className="v2-code-pre">
+        <pre className="cht-code-pre">
           <code>{code}</code>
         </pre>
       )}
