@@ -9,7 +9,7 @@ The [Fased Source-Available License 1.0](LICENSE) grants limited copyright permi
 Protected marks include (without limitation):
 
 - **Fased**, **Fased App**, **Fased AI**, and the Fased logo mark
-- **Fcode**, **FCODE**, and `fcode.ai` / `fased.ai`
+- **Fcode**, **FCOD**, **xFCOD**, and `fcode.ai` / `fased.ai`
 - **WEN**, **WENSAT**, and `wen.network`
 
 ## Permitted Referential Use

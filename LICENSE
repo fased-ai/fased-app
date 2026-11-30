@@ -28,7 +28,7 @@ You **may not**, without a separate written [Commercial License](COMMERCIAL.md) 
 
 ## 4. Separate Hosted Services & Commercial Licensing
 
-Access to hosted infrastructure operated by Fased (such as managed RPC/MEV relays, cloud trigger relays, hosted intelligence feeds, and paid Pro / Business / API tiers, including `FCODE` subscription tiers and `WENSAT` staker discounts) is governed separately by Fased's hosted service terms and [Commercial Licensing](COMMERCIAL.md). Running the local software yourself does not grant free access to hosted Fased infrastructure.
+Access to hosted infrastructure operated by Fased (such as managed RPC/MEV relays, cloud trigger relays, hosted intelligence feeds, and paid Pro / Business / API tiers, including `FCOD` subscription tiers and `WENSAT` staker discounts) is governed separately by Fased's hosted service terms and [Commercial Licensing](COMMERCIAL.md). Running the local software yourself does not grant free access to hosted Fased infrastructure.
 
 ## 5. Patent License & Defensive Termination
 
