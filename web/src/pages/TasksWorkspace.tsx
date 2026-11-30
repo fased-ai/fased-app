@@ -1074,14 +1074,17 @@ export function TasksWorkspace() {
           summary={[
             { label: t("Task"), value: stepUpTarget.name },
             { label: t("Action"), value: t("Confirm activation") },
-            ...(stepUpError ? [{ label: t("Error"), value: stepUpError }] : []),
           ]}
+          error={stepUpError}
           password={stepUpPassword}
           confirmPassword=""
           securityPosture={securityPosture}
           busy={stepUpBusy}
           t={t}
-          onPasswordChange={setStepUpPassword}
+          onPasswordChange={(val) => {
+            setStepUpPassword(val);
+            if (stepUpError) setStepUpError("");
+          }}
           onConfirmPasswordChange={() => {}}
           onSubmit={(e) => void submitStepUpPassword(e)}
           onSubmitPasskey={() => void submitStepUpPasskey()}

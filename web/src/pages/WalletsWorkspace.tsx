@@ -175,6 +175,7 @@ export function WalletsWorkspace() {
   const [stepUpMode, setStepUpMode] = useState<StepUpMode>("");
   const [stepUpPassword, setStepUpPassword] = useState("");
   const [stepUpPasswordConfirm, setStepUpPasswordConfirm] = useState("");
+  const [stepUpError, setStepUpError] = useState("");
   const [stepUpSummary, setStepUpSummary] = useState<
     { label: string; value: string; mono?: boolean }[]
   >([]);
@@ -309,6 +310,16 @@ export function WalletsWorkspace() {
     }
   }
 
+  function isStepUpAuthError(err: unknown): boolean {
+    return (
+      err instanceof CoreError &&
+      (err.code === "wrong_password" ||
+        err.code === "step_up_required" ||
+        err.code === "owner_password_required" ||
+        err.code === "signer_owner_auth_unenrolled")
+    );
+  }
+
   async function runWithStepUp(
     action: string,
     walletId: string,
@@ -322,6 +333,7 @@ export function WalletsWorkspace() {
       return true;
     } catch (err) {
       if (
+        !initialToken &&
         err instanceof CoreError &&
         (err.code === "owner_password_required" ||
           err.code === "step_up_required")
@@ -347,6 +359,7 @@ export function WalletsWorkspace() {
         };
         setStepUpPassword("");
         setStepUpPasswordConfirm("");
+        setStepUpError("");
         setStepUpSummary(rows);
         setStepUpMode(
           err.code === "owner_password_required" ? "password_setup" : "step_up",
@@ -362,6 +375,7 @@ export function WalletsWorkspace() {
     if (!pending) return;
     setBusy(true);
     setError("");
+    setStepUpError("");
     try {
       const res = await requestPasskeyStepUpToken(
         core,
@@ -369,11 +383,6 @@ export function WalletsWorkspace() {
         pending.walletId,
         pending.bindingDigest ?? "",
       );
-      pendingStepUpRef.current = null;
-      setStepUpPassword("");
-      setStepUpPasswordConfirm("");
-      setStepUpSummary([]);
-      setStepUpMode("");
       await runWithStepUp(
         pending.action,
         pending.walletId,
@@ -382,10 +391,24 @@ export function WalletsWorkspace() {
         pending.bindingDigest,
         pending.summary,
       );
+      pendingStepUpRef.current = null;
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setStepUpSummary([]);
+      setStepUpError("");
+      setStepUpMode("");
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Passkey confirmation failed",
-      );
+      const msg =
+        err instanceof Error ? err.message : "Passkey confirmation failed";
+      if (isStepUpAuthError(err)) {
+        setStepUpError(msg);
+      } else {
+        pendingStepUpRef.current = null;
+        setStepUpMode("");
+        setStepUpSummary([]);
+        setStepUpError("");
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -444,11 +467,12 @@ export function WalletsWorkspace() {
     const pw = stepUpPassword;
     const mode = stepUpMode;
     if (mode === "password_setup" && pw !== stepUpPasswordConfirm) {
-      setError("Passwords do not match");
+      setStepUpError(t("Passwords do not match"));
       return;
     }
     if (mode === "passkey_register") {
       setStepUpPassword("");
+      setStepUpError("");
       setStepUpMode("");
       setStepUpSummary([]);
       await completePasskeyRegistration(pw);
@@ -456,6 +480,8 @@ export function WalletsWorkspace() {
     }
     setBusy(true);
     setError("");
+    setStepUpError("");
+    let authStage = true;
     try {
       const pending = pendingStepUpRef.current;
       if (mode === "password_setup") {
@@ -473,9 +499,7 @@ export function WalletsWorkspace() {
         );
         stepUpToken = res.stepUpToken;
       }
-      pendingStepUpRef.current = null;
-      setStepUpMode("");
-      setStepUpSummary([]);
+      authStage = false;
       if (pending) {
         await runWithStepUp(
           pending.action,
@@ -489,8 +513,21 @@ export function WalletsWorkspace() {
         setNotice("Owner password saved");
         await loadWallets();
       }
+      pendingStepUpRef.current = null;
+      setStepUpMode("");
+      setStepUpSummary([]);
+      setStepUpError("");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Confirmation failed");
+      const msg = err instanceof Error ? err.message : "Confirmation failed";
+      if (authStage || isStepUpAuthError(err)) {
+        setStepUpError(msg);
+      } else {
+        pendingStepUpRef.current = null;
+        setStepUpMode("");
+        setStepUpSummary([]);
+        setStepUpError("");
+        setError(msg);
+      }
     } finally {
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
@@ -807,26 +844,43 @@ export function WalletsWorkspace() {
     await saveConnections(target, nextConns);
   }
 
-  async function handleSaveRpc(primaryUrl: string, fallbackUrl: string) {
-    if (!selected) return;
+  async function handleSaveRpc(
+    primaryUrl: string,
+    fallbackUrl: string,
+  ): Promise<boolean> {
+    if (!selected) return false;
     setBusy(true);
     setError("");
     setNotice("");
+    let saved = false;
     try {
-      await runWithStepUp("rpc", selected.id, async (stepUp) => {
-        const res = await updateWalletRPC(
-          core,
-          selected.id,
-          primaryUrl,
-          fallbackUrl,
-          stepUp,
-        );
-        setNotice(`RPC updated (${rpcProviderLabel(res.wallet.rpc.host)})`);
-        await loadWallets();
-        await refreshWalletBalance(res.wallet, true);
-      });
+      await runWithStepUp(
+        "rpc",
+        selected.id,
+        async (stepUp) => {
+          const res = await updateWalletRPC(
+            core,
+            selected.id,
+            primaryUrl,
+            fallbackUrl,
+            stepUp,
+          );
+          saved = true;
+          setNotice(`RPC updated (${rpcProviderLabel(res.wallet.rpc.host)})`);
+          await loadWallets();
+          await refreshWalletBalance(res.wallet, true);
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: selected.name },
+          { label: t("Action"), value: t("Update RPC") },
+        ],
+      );
+      return saved;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update RPC");
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1535,13 +1589,20 @@ export function WalletsWorkspace() {
         <StepUpModal
           mode={stepUpMode}
           summary={stepUpSummary}
+          error={stepUpError}
           password={stepUpPassword}
           confirmPassword={stepUpPasswordConfirm}
           securityPosture={securityPosture}
           busy={busy}
           t={t}
-          onPasswordChange={setStepUpPassword}
-          onConfirmPasswordChange={setStepUpPasswordConfirm}
+          onPasswordChange={(val) => {
+            setStepUpPassword(val);
+            if (stepUpError) setStepUpError("");
+          }}
+          onConfirmPasswordChange={(val) => {
+            setStepUpPasswordConfirm(val);
+            if (stepUpError) setStepUpError("");
+          }}
           onSubmit={(e) => void handleSubmitStepUp(e)}
           onSubmitPasskey={() => void handleSubmitPasskeyStepUp()}
           onClose={() => {
@@ -1549,6 +1610,7 @@ export function WalletsWorkspace() {
             setStepUpPassword("");
             setStepUpPasswordConfirm("");
             setStepUpSummary([]);
+            setStepUpError("");
             setStepUpMode("");
           }}
         />

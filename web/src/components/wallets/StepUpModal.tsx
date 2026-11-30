@@ -11,6 +11,7 @@ export type StepUpMode = "" | "password_setup" | "step_up" | "passkey_register";
 export function StepUpModal({
   mode,
   summary,
+  error,
   password,
   confirmPassword,
   securityPosture,
@@ -24,6 +25,7 @@ export function StepUpModal({
 }: {
   mode: StepUpMode;
   summary: { label: string; value: string; mono?: boolean }[];
+  error?: string;
   password: string;
   confirmPassword: string;
   securityPosture: WalletSecurityPosture | null;
@@ -62,6 +64,12 @@ export function StepUpModal({
           </div>
         )}
 
+        {error && (
+          <div className="wt-notice-err" role="alert">
+            {error}
+          </div>
+        )}
+
         <label className="wt-field">
           <span>
             {mode === "password_setup"
@@ -71,6 +79,7 @@ export function StepUpModal({
           <input
             type="password"
             minLength={6}
+            autoFocus
             autoComplete={
               mode === "password_setup" ? "new-password" : "current-password"
             }

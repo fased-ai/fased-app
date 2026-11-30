@@ -834,22 +834,6 @@
   word-break: break-all;
 }
 
-.wt-notice-err {
-  padding: 9px 12px;
-  border-radius: var(--radius-xs);
-  background: var(--wt-danger-bg);
-  color: var(--wt-danger);
-  font-size: 12px;
-}
-
-.wt-notice-ok {
-  padding: 9px 12px;
-  border-radius: var(--radius-xs);
-  background: var(--wt-ok-bg);
-  color: var(--wt-ok);
-  font-size: 12px;
-}
-
 /* Watch Accounts Section (only visible when watch accounts or fixture tools exist) */
 .wt-watch-section {
   display: grid;

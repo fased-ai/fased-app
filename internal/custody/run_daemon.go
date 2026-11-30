@@ -30,6 +30,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	sockModeStr := flags.String("socket-mode", "0600", "octal Unix socket file permissions (0600 or 0660)")
 	requireOSKEK := flags.Bool("require-os-kek", false, "require systemd-creds or OS keychain KEK to unwrap signer master key")
 	requireOwnerAuth := flags.Bool("require-owner-auth", false, "require in-signer owner authorization proofs for all privileged IPC actions")
+	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..12 allowed in single-UID local mode; multi-UID remote always enforces 12)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")
 	if err := flags.Parse(args); err != nil {
@@ -64,14 +65,19 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	}
 
 	effectiveRequireOwnerAuth := *requireOwnerAuth || peerUID != os.Getuid()
+	effectiveMinOwnerPass := ownerMinPassChars
+	if peerUID == os.Getuid() && *minOwnerPassword >= ownerMinLocalPassChars && *minOwnerPassword < ownerMinPassChars {
+		effectiveMinOwnerPass = *minOwnerPassword
+	}
 	svc, err := NewService(Config{
-		DataDir:          strings.TrimSpace(*dataDir),
-		RequireOSKEK:     *requireOSKEK,
-		RequireOwnerAuth: effectiveRequireOwnerAuth,
-		AllowLoopbackRPC: *allowLoopbackRPC,
-		FixtureMode:      *fixtureRPC,
-		FastKDF:          *fixtureRPC,
-		SocketPath:       strings.TrimSpace(*socketPath),
+		DataDir:           strings.TrimSpace(*dataDir),
+		RequireOSKEK:      *requireOSKEK,
+		RequireOwnerAuth:  effectiveRequireOwnerAuth,
+		MinOwnerPassChars: effectiveMinOwnerPass,
+		AllowLoopbackRPC:  *allowLoopbackRPC,
+		FixtureMode:       *fixtureRPC,
+		FastKDF:           *fixtureRPC,
+		SocketPath:        strings.TrimSpace(*socketPath),
 	})
 	if err != nil {
 		return err

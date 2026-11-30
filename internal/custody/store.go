@@ -45,6 +45,7 @@ type Config struct {
 	FastKDF            bool
 	RequireOSKEK       bool
 	RequireOwnerAuth   bool
+	MinOwnerPassChars  int // Optional local-only minimum owner password length (6..12; defaults to 12)
 	AllowLoopbackRPC   bool
 	KEKSource          providersecrets.Source // Optional override in tests
 	SocketPath         string                 // Optional explicit socket path reported in status

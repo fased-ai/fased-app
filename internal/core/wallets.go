@@ -28,6 +28,18 @@ func (s *Store) ConfigureCustodySocket(sockPath string) {
 	s.custodySocketPath = strings.TrimSpace(sockPath)
 }
 
+// ConfigureCustodyOwnerSocket sets an optional Local-only owner Unix domain socket
+// (0600, same-UID) used exclusively for initial local owner credential enrollment
+// when fased-signer enforces --require-owner-auth on a single-user workstation.
+func (s *Store) ConfigureCustodyOwnerSocket(sockPath string) {
+	if s == nil {
+		return
+	}
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	s.custodyOwnerSocketPath = strings.TrimSpace(sockPath)
+}
+
 // ConfigureLiveCustody enables explicit mainnet native custody signing & broadcast
 // when --allow-live-custody or --execution-profile=mainnet-capped is configured.
 func (s *Store) ConfigureLiveCustody(enabled bool) {
@@ -94,6 +106,31 @@ func (s *Store) custodyBackend() (custody.Backend, error) {
 	return s.custodyService()
 }
 
+func (s *Store) custodyOwnerBackend() (custody.Backend, error) {
+	if s == nil {
+		return nil, errors.New("workspace store unavailable")
+	}
+	s.custodyMu.Lock()
+	sockPath := strings.TrimSpace(s.custodyOwnerSocketPath)
+	if sockPath == "" {
+		s.custodyMu.Unlock()
+		return nil, nil
+	}
+	if s.custodyOwnerClient != nil {
+		c := s.custodyOwnerClient
+		s.custodyMu.Unlock()
+		return c, nil
+	}
+	client, err := custody.NewSocketClient(sockPath)
+	if err != nil {
+		s.custodyMu.Unlock()
+		return nil, err
+	}
+	s.custodyOwnerClient = client
+	s.custodyMu.Unlock()
+	return client, nil
+}
+
 func (s *Store) custodyService() (*custody.Service, error) {
 	if s == nil || s.dir == "" {
 		return nil, errors.New("workspace store unavailable")
@@ -104,11 +141,12 @@ func (s *Store) custodyService() (*custody.Service, error) {
 		return s.custodySvc, nil
 	}
 	svc, err := custody.NewService(custody.Config{
-		DataDir:      s.dir,
-		FixtureMode:  s.providerFixture,
-		FastKDF:      s.providerFixture,
-		RPCTransport: s.marketDataTransport,
-		Now:          s.now,
+		DataDir:           s.dir,
+		FixtureMode:       s.providerFixture,
+		FastKDF:           s.providerFixture,
+		MinOwnerPassChars: 6,
+		RPCTransport:      s.marketDataTransport,
+		Now:               s.now,
 	})
 	if err != nil {
 		return nil, err

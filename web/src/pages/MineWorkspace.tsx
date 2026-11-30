@@ -3783,9 +3783,18 @@ export function MineWorkspace() {
               : "Confirm with Password"
           }
           className="mine-dialog"
-          onClose={() => setStepUpPending(null)}
+          onClose={() => {
+            setStepUpPending(null);
+            setStepUpError("");
+          }}
         >
-          <div className="mine-modal-form">
+          <form
+            className="mine-modal-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitStepUp();
+            }}
+          >
             {stepUpPending.bindingDigest && (
               <div className="mine-field">
                 <span>Verification ID</span>
@@ -3794,14 +3803,29 @@ export function MineWorkspace() {
                 </code>
               </div>
             )}
+            {stepUpError && (
+              <div className="wt-notice-err" role="alert">
+                {stepUpError}
+              </div>
+            )}
             <div className="mine-field">
               <label htmlFor="mine-stepup-pass">Owner Password</label>
               <input
                 id="mine-stepup-pass"
                 type="password"
+                minLength={6}
+                autoFocus
+                autoComplete={
+                  stepUpPending.mode === "password_setup"
+                    ? "new-password"
+                    : "current-password"
+                }
                 className="mine-modal-input"
                 value={stepUpPassword}
-                onChange={(e) => setStepUpPassword(e.target.value)}
+                onChange={(e) => {
+                  setStepUpPassword(e.target.value);
+                  if (stepUpError) setStepUpError("");
+                }}
               />
             </div>
             {stepUpPending.mode === "password_setup" && (
@@ -3812,31 +3836,37 @@ export function MineWorkspace() {
                 <input
                   id="mine-stepup-pass-confirm"
                   type="password"
+                  minLength={6}
+                  autoComplete="new-password"
                   className="mine-modal-input"
                   value={stepUpPasswordConfirm}
-                  onChange={(e) => setStepUpPasswordConfirm(e.target.value)}
+                  onChange={(e) => {
+                    setStepUpPasswordConfirm(e.target.value);
+                    if (stepUpError) setStepUpError("");
+                  }}
                 />
               </div>
             )}
-            {stepUpError && <p className="mine-error">{stepUpError}</p>}
             <div className="mine-modal-actions">
               <button
                 type="button"
                 className="wt-btn-soft"
-                onClick={() => setStepUpPending(null)}
+                onClick={() => {
+                  setStepUpPending(null);
+                  setStepUpError("");
+                }}
               >
                 Cancel
               </button>
               <button
-                type="button"
+                type="submit"
                 className="wrx-primary wrx-dialog-done-sm"
                 disabled={busy}
-                onClick={() => void submitStepUp()}
               >
                 Verify &amp; Execute
               </button>
             </div>
-          </div>
+          </form>
         </Dialog>
       )}
     </section>

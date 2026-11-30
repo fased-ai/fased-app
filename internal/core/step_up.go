@@ -274,6 +274,39 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 	return ctx, true
 }
 
+func signerActionRequiresOwnerProof(act string) bool {
+	switch act {
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete":
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *HTTPHandler) localSignerOwnerEnrollAllowed() bool {
+	return h != nil && h.instanceLocation == "local" && h.publicHost == "" && !h.remoteIngress
+}
+
+// enrollSignerOwnerAuth mirrors a verified owner password into fased-signer when no
+// independent signer owner credential is enrolled yet. On Local workstations with
+// --custody-owner-socket configured, enrollment uses that 0600 owner socket; otherwise
+// it falls back to the primary custody backend (which fail-closes on remote app.sock).
+func (h *HTTPHandler) enrollSignerOwnerAuth(ctx context.Context, cs custody.Backend, password string) error {
+	if cs == nil {
+		return nil
+	}
+	has, err := cs.HasOwnerAuth(ctx)
+	if err != nil || has {
+		return err
+	}
+	if h.localSignerOwnerEnrollAllowed() {
+		if ownerClient, oErr := h.store.custodyOwnerBackend(); oErr == nil && ownerClient != nil {
+			return ownerClient.ConfigureOwnerAuth(ctx, password)
+		}
+	}
+	return cs.ConfigureOwnerAuth(ctx, password)
+}
+
 func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, 405, "method not allowed")
@@ -307,13 +340,13 @@ func (h *HTTPHandler) ownerPasswordAPI(w http.ResponseWriter, r *http.Request) {
 	h.clearStepUpForSession(token)
 	h.closeStreamsExceptSessionHash(tokenHash(token))
 	// Mirror independent Argon2id owner verifier into fased-signer whenever custody backend is reachable.
-	if validPassword(req.Password) {
+	if validLocalPassword(req.Password) {
 		if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
-			if has, hErr := cs.HasOwnerAuth(r.Context()); hErr == nil && !has {
-				if cfgErr := cs.ConfigureOwnerAuth(r.Context(), req.Password); cfgErr != nil && !errors.Is(cfgErr, custody.ErrOwnerAuthRequired) {
-					writeError(w, 500, "failed to enroll signer owner authorization")
-					return
-				}
+			if cfgErr := h.enrollSignerOwnerAuth(r.Context(), cs, req.Password); cfgErr != nil &&
+				!errors.Is(cfgErr, custody.ErrOwnerAuthRequired) &&
+				!strings.Contains(cfgErr.Error(), "at least") {
+				writeError(w, 500, "failed to enroll signer owner authorization")
+				return
 			}
 		}
 	}
@@ -378,19 +411,42 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	var signerProof string
 	if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
-		if hasSignerAuth, hErr := cs.HasOwnerAuth(r.Context()); hErr == nil && hasSignerAuth {
-			proof, _, aErr := cs.AuthorizeOwnerActionBound(r.Context(), req.Password, act, wid, cleanBinding)
-			if aErr != nil {
-				if errors.Is(aErr, custody.ErrWrongPassword) {
-					writeAuthCodeError(w, 403, "incorrect signer owner password", "wrong_password")
-					return
+		hasSignerAuth, hErr := cs.HasOwnerAuth(r.Context())
+		var enrollErr error
+		if hErr == nil && !hasSignerAuth {
+			// Self-heal Local workstations where Core already holds the owner password
+			// but fased-signer has not enrolled its verifier yet (via the Local owner socket).
+			enrollErr = h.enrollSignerOwnerAuth(r.Context(), cs, req.Password)
+			hasSignerAuth, hErr = cs.HasOwnerAuth(r.Context())
+		}
+		if hErr != nil {
+			writeError(w, 503, "Custody signer unavailable")
+			return
+		}
+		if hasSignerAuth {
+			if signerActionRequiresOwnerProof(act) {
+				proof, _, aErr := cs.AuthorizeOwnerActionBound(r.Context(), req.Password, act, wid, cleanBinding)
+				if aErr != nil {
+					if errors.Is(aErr, custody.ErrWrongPassword) {
+						writeAuthCodeError(w, 403, "incorrect signer owner password", "wrong_password")
+						return
+					}
+					if !errors.Is(aErr, custody.ErrOwnerAuthRequired) {
+						writeError(w, 500, "failed to obtain signer owner authorization")
+						return
+					}
+				} else {
+					signerProof = proof
 				}
-				if !errors.Is(aErr, custody.ErrOwnerAuthRequired) {
-					writeError(w, 500, "failed to obtain signer owner authorization")
-					return
+			}
+		} else if signerActionRequiresOwnerProof(act) {
+			if sec, sErr := cs.SecurityStatus(r.Context()); sErr == nil && sec.OwnerAuthEnforced {
+				msg := "Custody signer owner authorization is enforced but not enrolled yet. Configure signer owner auth (or restart local fased-signer with --owner-socket)."
+				if enrollErr != nil && strings.Contains(enrollErr.Error(), "at least") {
+					msg = "Custody signer rejected owner password length. Use at least 12 characters or restart local fased-signer with --min-owner-password 6."
 				}
-			} else {
-				signerProof = proof
+				writeAuthCodeError(w, 409, msg, "signer_owner_auth_unenrolled")
+				return
 			}
 		}
 	}

@@ -63,6 +63,19 @@ export function Empty({
     </div>
   );
 }
+const openDialogStack: HTMLDialogElement[] = [];
+
+function syncDialogStackVisibility() {
+  const top = openDialogStack[openDialogStack.length - 1];
+  for (const el of openDialogStack) {
+    if (el === top) {
+      el.removeAttribute("data-dialog-obscured");
+    } else {
+      el.setAttribute("data-dialog-obscured", "true");
+    }
+  }
+}
+
 export function Dialog({
   title,
   children,
@@ -85,10 +98,28 @@ export function Dialog({
       document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    el?.showModal();
+    if (el) {
+      const existing = openDialogStack.indexOf(el);
+      if (existing >= 0) openDialogStack.splice(existing, 1);
+      openDialogStack.push(el);
+      if (!el.open && typeof el.showModal === "function") {
+        el.showModal();
+      }
+      syncDialogStackVisibility();
+    }
     return () => {
-      el?.close();
-      if (previousFocus?.isConnected) previousFocus.focus();
+      if (el) {
+        const idx = openDialogStack.indexOf(el);
+        if (idx >= 0) openDialogStack.splice(idx, 1);
+        el.removeAttribute("data-dialog-obscured");
+        if (el.open && typeof el.close === "function") {
+          el.close();
+        }
+        syncDialogStackVisibility();
+      }
+      if (openDialogStack.length === 0 && previousFocus?.isConnected) {
+        previousFocus.focus();
+      }
     };
   }, []);
   return (
@@ -97,7 +128,10 @@ export function Dialog({
       className={[wide ? "dialog wide" : "dialog", className]
         .filter(Boolean)
         .join(" ")}
-      onCancel={onClose}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
