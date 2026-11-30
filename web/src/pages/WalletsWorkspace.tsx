@@ -679,11 +679,7 @@ export function WalletsWorkspace() {
       setSelectedId(created.id);
       setActiveTab("tokens");
       setNotice(`${created.name} created`);
-      setCreateModal((p) =>
-        created.role === "vault" || created.role === "watch"
-          ? { ...p, open: false, createdWallet: null }
-          : { ...p, open: true, createdWallet: created },
-      );
+      setCreateModal((p) => ({ ...p, open: false, createdWallet: null }));
       await loadWallets();
       return created;
     } catch (err) {

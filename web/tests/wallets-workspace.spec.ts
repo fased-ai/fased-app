@@ -141,16 +141,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Create Wallet", exact: true })
     .click();
 
-  await expect(confirmDialog).toBeVisible();
-  await confirmDialog
-    .getByLabel("Owner password", { exact: true })
-    .fill(fixturePassword);
-  await confirmDialog
-    .getByRole("button", { name: "Confirm", exact: true })
-    .click();
-
-  // Wallet creates cleanly in 1 step (no 2-step Wallet Created double-password wall!) with inline Activate in Tokens tab.
+  // Empty hot wallet creates instantaneously with zero password popup and inline Activate in Tokens tab.
   await expect(createDialog).toBeHidden();
+  await expect(confirmDialog).toBeHidden();
   await expect(
     page.getByRole("heading", { name: "Mining Alpha", level: 2, exact: true }),
   ).toBeVisible();
@@ -322,15 +315,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await createDialog
     .getByRole("button", { name: "Create Wallet", exact: true })
     .click();
-  await expect(confirmDialog).toBeVisible();
-  await confirmDialog
-    .getByLabel("Owner password", { exact: true })
-    .fill(fixturePassword);
-  await confirmDialog
-    .getByRole("button", { name: "Confirm", exact: true })
-    .click();
 
   await expect(createDialog).toBeHidden();
+  await expect(confirmDialog).toBeHidden();
   await expect(
     page.getByRole("heading", { name: "Main Trader", level: 2, exact: true }),
   ).toBeVisible();
