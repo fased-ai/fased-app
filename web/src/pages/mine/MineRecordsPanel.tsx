@@ -332,25 +332,27 @@ export function aggregatePastRounds(
     if (!c.btcClaimed && btcAtoms > 0n) acc.btcUnclaimedAtoms += btcAtoms;
   }
 
-  // Merge history-only settled rounds (e.g. already closed or before claimItems)
+  // Merge history-only rounds (unsettled multi-range commits or already-closed rounds not in claimItems)
+  const claimSlots = new Set(bySlot.keys());
   for (const h of history) {
     if (h.roundSlot <= 0 || h.roundSlot === currentSlot) continue;
     const isCommit = h.kind.toLowerCase().includes("commit");
     const existing = bySlot.get(h.roundSlot);
     if (existing) {
-      if (
-        isCommit &&
-        existing.committedLamports === 0n &&
-        (h.amountSol ?? 0) > 0
-      ) {
+      if (isCommit && (h.amountSol ?? 0) > 0) {
         const comm = solToLamportsBig(h.amountSol);
-        existing.committedLamports += comm;
-        if (
-          typeof h.selection === "number" &&
-          h.selection >= 0 &&
-          h.selection < 5
-        ) {
-          existing.rangeLamports[h.selection] += comm;
+        if (!claimSlots.has(h.roundSlot) || existing.committedLamports === 0n) {
+          existing.committedLamports += comm;
+          if (!claimSlots.has(h.roundSlot)) {
+            existing.entryCount += 1;
+          }
+          if (
+            typeof h.selection === "number" &&
+            h.selection >= 0 &&
+            h.selection < 5
+          ) {
+            existing.rangeLamports[h.selection] += comm;
+          }
         }
       }
       continue;

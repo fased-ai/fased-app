@@ -339,9 +339,9 @@ export function MineComposer({
   const pastCommitCutoff = phaseUpper !== "COMMIT";
   const isLiveRound = Boolean(
     round &&
-      round.source !== "simulation" &&
-      round.source !== "fixture" &&
-      round.source !== "gated",
+    round.source !== "simulation" &&
+    round.source !== "fixture" &&
+    round.source !== "gated",
   );
   const baseFloorMs = Math.floor(nowMs / roundPeriodMs) * roundPeriodMs;
   const effectiveNowFloorMs = pastCommitCutoff

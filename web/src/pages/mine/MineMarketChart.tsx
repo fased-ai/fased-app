@@ -347,10 +347,11 @@ export function MineRoundHeaderPill({
   compact?: boolean;
 }) {
   const slot = round?.roundSlot;
-  const { phase, label: phaseLabel, phaseSec } = resolveRoundPhaseCountdown(
-    round?.phase,
-    countdownSec,
-  );
+  const {
+    phase,
+    label: phaseLabel,
+    phaseSec,
+  } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
   const cd = formatBarCountdown(phaseSec);
   const roundLabel =
     slot != null ? (compact ? `#${slot}` : `Round ${slot}`) : "Next round";

@@ -3,6 +3,7 @@ import {
   formatRoundPhaseLabel,
   resolveRoundPhaseCountdown,
 } from "./MineMarketChart";
+import { aggregatePastRounds } from "./MineRecordsPanel";
 
 describe("resolveRoundPhaseCountdown", () => {
   it("counts down to commit close (endsAt - 60s) during Entry window", () => {
@@ -56,5 +57,31 @@ describe("resolveRoundPhaseCountdown", () => {
       label: "Claim",
       phaseSec: 0,
     });
+  });
+});
+
+describe("aggregatePastRounds", () => {
+  it("sums all multi-range commit legs for unsettled history-only rounds", () => {
+    const history = [0, 1, 2, 3, 4].map((sel, i) => ({
+      id: `ment-${i}`,
+      walletId: "w-1",
+      cluster: "devnet",
+      roundSlot: 460,
+      kind: "commit",
+      selection: sel,
+      strategyId: "wide",
+      amountSol: 0.01,
+      amountSat: 0,
+      amountBtc: 0,
+      txSignature: "sig-460",
+      status: "confirmed",
+      createdAt: 1796070447,
+    }));
+    const rows = aggregatePastRounds([], history, 461);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].roundSlot).toBe(460);
+    expect(rows[0].entryCount).toBe(5);
+    expect(rows[0].committedLamports).toBe(50_000_000n);
+    expect(rows[0].curveWeights).toEqual([2000, 2000, 2000, 2000, 2000]);
   });
 });

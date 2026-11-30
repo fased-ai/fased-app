@@ -1370,7 +1370,14 @@ func TestSendTransactionPreflightFailFastAndBlockhashRetry(t *testing.T) {
 		t.Fatalf("expected daily_usage.reserved_raw released immediately on -32002, got %d", reservedSOL)
 	}
 	_, _, audits, err := svc.ListActivity(ctx, w.ID)
-	if err != nil || len(audits) == 0 || !strings.Contains(audits[len(audits)-1].Summary, "err=RPC error -32002") {
+	foundTxFailedErr := false
+	for _, a := range audits {
+		if a.Action == "tx_failed" && strings.Contains(a.Summary, "err=RPC error -32002") {
+			foundTxFailedErr = true
+			break
+		}
+	}
+	if err != nil || !foundTxFailedErr {
 		t.Fatalf("expected tx_failed audit summary to record RPC -32002 error, got %+v err=%v", audits, err)
 	}
 
