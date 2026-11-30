@@ -1068,6 +1068,12 @@ export function MineWorkspace() {
       });
       return true;
     }
+    if (existingToken) {
+      setStepUpPending(null);
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setStepUpError("");
+    }
     setError(msg);
     return false;
   }
@@ -1094,13 +1100,19 @@ export function MineWorkspace() {
           setError(t("Create a Mining wallet in Wallets first."));
           return;
         }
+        const activeBucketCount = weightsBps.filter((w) => w > 0).length;
         await submitMiningCommit(
           core,
           {
             walletId: selectedWalletId,
             cluster,
             amountSol: parsedAmount,
-            selection: selectedBucket ?? dominantBucketFromWeights(weightsBps),
+            ...(activeBucketCount <= 1 || selectedBucket !== null
+              ? {
+                  selection:
+                    selectedBucket ?? dominantBucketFromWeights(weightsBps),
+                }
+              : {}),
             strategyId: presetId,
             bucketWeightsBps: weightsBps,
             curve: weightsBpsToCurve80(weightsBps),

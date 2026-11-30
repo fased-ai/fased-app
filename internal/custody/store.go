@@ -1920,9 +1920,9 @@ func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, primary
 			LastValidBlockHeight uint64 `json:"lastValidBlockHeight"`
 		} `json:"value"`
 	}
-	_, err := rpcJSONCall(ctx, s.cfg.RPCTransport, primaryURL, "getLatestBlockhash", []any{map[string]string{"commitment": "finalized"}}, &bhResp)
+	_, err := rpcJSONCall(ctx, s.cfg.RPCTransport, primaryURL, "getLatestBlockhash", []any{map[string]string{"commitment": "confirmed"}}, &bhResp)
 	if err != nil && strings.TrimSpace(fallbackURL) != "" {
-		_, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, fallbackURL, "getLatestBlockhash", []any{map[string]string{"commitment": "finalized"}}, &bhResp)
+		_, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, fallbackURL, "getLatestBlockhash", []any{map[string]string{"commitment": "confirmed"}}, &bhResp)
 		if fbErr == nil {
 			err = nil
 		}
@@ -2846,6 +2846,47 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if err != nil {
 		s.mu.Unlock()
 		return LedgerEntry{}, errors.New("corrupt prepared message bytes")
+	}
+	// Interactive owner step-up reviews (password/passkey) can sit pending for 20-80s while
+	// the user reviews details. Refresh ONLY the 32-byte recentBlockhash right before native
+	// signing when the prepared review is >=10s old so Solana never rejects with BlockhashNotFound.
+	if hardwareSignedB64 == "" && w.Custody == CustodyNativeSigner && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && nowSec-review.CreatedAt >= 10 {
+		rpcRefresh, rErr := s.unsealRPCLocked(ctx, w.ID)
+		if rErr == nil && strings.TrimSpace(rpcRefresh.PrimaryURL) != "" {
+			s.mu.Unlock()
+			freshBH, freshLVH, bhErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcRefresh.PrimaryURL, rpcRefresh.FallbackURL)
+			s.mu.Lock()
+			if s.closed || s.db == nil {
+				s.mu.Unlock()
+				return LedgerEntry{}, errors.New("custody store closed")
+			}
+			// Re-verify review & wallet invariants after reacquiring mutex.
+			var curRevRaw string
+			if qErr := s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, review.ID, w.ID).Scan(&curRevRaw); qErr != nil {
+				s.mu.Unlock()
+				return LedgerEntry{}, ErrReviewNotFound
+			}
+			var curRev WalletReview
+			if uErr := json.Unmarshal([]byte(curRevRaw), &curRev); uErr != nil || curRev.Status != ReviewStatusPrepared {
+				s.mu.Unlock()
+				return LedgerEntry{}, fmt.Errorf("review %s is %s, not prepared", review.ID, curRev.Status)
+			}
+			curW, wErr := s.getWalletLocked(ctx, w.ID)
+			if wErr != nil || curW.Policy.Frozen || curW.Policy.PolicyHash != review.PolicyHash || ComputeConnectionsHash(curW.Connections) != review.ConnectionsHash {
+				s.mu.Unlock()
+				return LedgerEntry{}, fmt.Errorf("%w: wallet state changed during blockhash refresh", ErrPolicyConflict)
+			}
+			if bhErr == nil {
+				if updatedMsg, repErr := ReplaceSolanaMessageBlockhash(msgBytes, freshBH); repErr == nil {
+					msgBytes = updatedMsg
+					review.UnsignedMsgBase64 = base64.StdEncoding.EncodeToString(updatedMsg)
+					if freshLVH > 0 {
+						review.Blockhash = Base58Encode(freshBH[:])
+						review.LastValidBlockHeight = freshLVH
+					}
+				}
+			}
+		}
 	}
 	_, pubPK, err := ValidateSolanaPublicAddress(w.PublicKey)
 	if err != nil {

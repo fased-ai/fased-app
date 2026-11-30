@@ -122,6 +122,15 @@ type MiningPolicy struct {
 	AllowMainnet          bool     `json:"allowMainnet,omitempty"`
 }
 
+// WENMiningCommitItem represents one range leg inside an atomic multi-range Commit tx.
+type WENMiningCommitItem struct {
+	EntryIndex     uint32 `json:"entryIndex"`
+	Nonce          uint64 `json:"nonce,string"`
+	Selection      uint8  `json:"selection"`
+	AmountLamports uint64 `json:"amountLamports,string"`
+	SaltHex        string `json:"saltHex"`
+}
+
 // WENMiningRevealItem represents one commit leg inside a batched RevealPageBatch (37) tx.
 type WENMiningRevealItem struct {
 	EntryRow  uint8  `json:"entryRow"`
@@ -144,6 +153,7 @@ type WENMiningRequest struct {
 	AmountLamports    uint64                `json:"amountLamports,string"`
 	SatAmountAtoms    uint64                `json:"satAmountAtoms,string,omitempty"`
 	SaltHex           string                `json:"saltHex,omitempty"`
+	CommitItems       []WENMiningCommitItem `json:"commitItems,omitempty"`
 	RevealItems       []WENMiningRevealItem `json:"revealItems,omitempty"`
 	EntriesMask       uint8                 `json:"entriesMask,omitempty"`
 	BtcMint           string                `json:"btcMint,omitempty"`
@@ -455,6 +465,14 @@ func (s *Service) settleMiningRoundTxLocked(ctx context.Context, tx *sql.Tx, wal
 	return err
 }
 
+type preparedMiningCommitItem struct {
+	EntryIndex     uint32
+	Nonce          uint64
+	Selection      uint8
+	AmountLamports uint64
+	Salt           [32]byte
+}
+
 type preparedMiningDetails struct {
 	Cluster           string
 	ProgramID         string
@@ -467,6 +485,7 @@ type preparedMiningDetails struct {
 	Nonce             uint64
 	Selection         uint8
 	Salt              [32]byte
+	CommitItems       []preparedMiningCommitItem
 	RevealItems       []onchain.WENMiningRevealItem
 	StrategyRoot      [32]byte
 	AmountLamports    uint64
@@ -600,15 +619,67 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 
 	switch op {
 	case MiningOpCommit:
-		if out.Selection > 4 {
-			return out, fmt.Errorf("%w: WEN mining selection bucket must be 0..4", ErrPolicyDenied)
-		}
-		amt := m.AmountLamports
-		if amt == 0 {
-			amt = req.AmountRaw
-		}
-		if amt < onchain.WENMiningMinCommitLamports {
-			return out, fmt.Errorf("%w: commit %d lamports below minimum %d", ErrPolicyDenied, amt, onchain.WENMiningMinCommitLamports)
+		var amt uint64
+		if len(m.CommitItems) > 0 {
+			if len(m.CommitItems) > 5 {
+				return out, fmt.Errorf("%w: WEN mining commit batch exceeds 5 ranges", ErrPolicyDenied)
+			}
+			out.CommitItems = make([]preparedMiningCommitItem, 0, len(m.CommitItems))
+			for idx, it := range m.CommitItems {
+				if it.Selection > 4 {
+					return out, fmt.Errorf("%w: WEN mining commit leg %d selection must be 0..4", ErrPolicyDenied, idx)
+				}
+				if it.AmountLamports < onchain.WENMiningMinCommitLamports {
+					return out, fmt.Errorf("%w: commit leg %d (%d lamports) below minimum %d", ErrPolicyDenied, idx, it.AmountLamports, onchain.WENMiningMinCommitLamports)
+				}
+				if amt > math.MaxUint64-it.AmountLamports {
+					return out, fmt.Errorf("%w: commit batch total overflows uint64", ErrPolicyDenied)
+				}
+				amt += it.AmountLamports
+				var salt [32]byte
+				if strings.TrimSpace(it.SaltHex) != "" {
+					rawSalt, err := hex.DecodeString(strings.TrimSpace(it.SaltHex))
+					if err != nil || len(rawSalt) != 32 {
+						return out, errors.New("commit item saltHex must be 64-char hex")
+					}
+					copy(salt[:], rawSalt)
+				} else if _, err := rand.Read(salt[:]); err != nil {
+					return out, err
+				}
+				out.CommitItems = append(out.CommitItems, preparedMiningCommitItem{
+					EntryIndex:     it.EntryIndex,
+					Nonce:          it.Nonce,
+					Selection:      it.Selection,
+					AmountLamports: it.AmountLamports,
+					Salt:           salt,
+				})
+			}
+			out.Selection = out.CommitItems[0].Selection
+			out.EntryIndex = out.CommitItems[0].EntryIndex
+			out.Nonce = out.CommitItems[0].Nonce
+			out.Salt = out.CommitItems[0].Salt
+		} else {
+			if out.Selection > 4 {
+				return out, fmt.Errorf("%w: WEN mining selection bucket must be 0..4", ErrPolicyDenied)
+			}
+			amt = m.AmountLamports
+			if amt == 0 {
+				amt = req.AmountRaw
+			}
+			if amt < onchain.WENMiningMinCommitLamports {
+				return out, fmt.Errorf("%w: commit %d lamports below minimum %d", ErrPolicyDenied, amt, onchain.WENMiningMinCommitLamports)
+			}
+			if strings.TrimSpace(m.SaltHex) != "" {
+				rawSalt, err := hex.DecodeString(strings.TrimSpace(m.SaltHex))
+				if err != nil || len(rawSalt) != 32 {
+					return out, errors.New("saltHex must be 64-char hex")
+				}
+				copy(out.Salt[:], rawSalt)
+			} else {
+				if _, err := rand.Read(out.Salt[:]); err != nil {
+					return out, err
+				}
+			}
 		}
 		if w.Policy.SOLCap.MaxPerTxRaw == 0 || amt+out.EstFeeLamports > w.Policy.SOLCap.MaxPerTxRaw {
 			return out, fmt.Errorf("%w: commit+fee exceeds per-tx SOL cap", ErrPolicyDenied)
@@ -622,17 +693,6 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		}
 		if err := s.checkMiningRoundCapLocked(ctx, w, cluster, m.RoundSlot, amt); err != nil {
 			return out, err
-		}
-		if strings.TrimSpace(m.SaltHex) != "" {
-			rawSalt, err := hex.DecodeString(strings.TrimSpace(m.SaltHex))
-			if err != nil || len(rawSalt) != 32 {
-				return out, errors.New("saltHex must be 64-char hex")
-			}
-			copy(out.Salt[:], rawSalt)
-		} else {
-			if _, err := rand.Read(out.Salt[:]); err != nil {
-				return out, err
-			}
 		}
 		out.AmountLamports = amt
 		out.EstimatedUSD = (float64(amt) / 1e9) * 250.0
@@ -859,6 +919,31 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 	switch op {
 	case MiningOpCommit:
 		ownerB58 := Base58Encode(feePayer[:])
+		if len(md.CommitItems) > 0 {
+			legs := make([]onchain.WENMiningCommitLeg, 0, len(md.CommitItems))
+			for _, it := range md.CommitItems {
+				commit, err := onchain.WENMiningCommitmentHash(md.ProgramID, md.LedgerID, md.RoundSlot, ownerB58, it.AmountLamports, it.Nonce, it.Selection, it.Salt)
+				if err != nil {
+					return nil, err
+				}
+				legs = append(legs, onchain.WENMiningCommitLeg{
+					EntryIndex: it.EntryIndex,
+					Amount:     it.AmountLamports,
+					Nonce:      it.Nonce,
+					Commitment: commit,
+				})
+			}
+			return onchain.BuildWENMiningCommitBatchMessage(onchain.WENMiningCommitBatchParams{
+				ProgramID: md.ProgramID,
+				LedgerID:  md.LedgerID,
+				Owner:     feePayer,
+				Blockhash: bh,
+				Slot:      md.RoundSlot,
+				ShardID:   md.ShardID,
+				Legs:      legs,
+				MicroLam:  priorityFee,
+			})
+		}
 		commit, err := onchain.WENMiningCommitmentHash(md.ProgramID, md.LedgerID, md.RoundSlot, ownerB58, md.AmountLamports, md.Nonce, md.Selection, md.Salt)
 		if err != nil {
 			return nil, err
