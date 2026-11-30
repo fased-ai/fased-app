@@ -277,24 +277,65 @@ type PrepareReviewRequest struct {
 	WENMining     *WENMiningRequest `json:"wenMining,omitempty"`
 }
 
-// TokenBalance holds a single SPL token account balance queried via signer RPC.
+// TokenBalance holds a single SPL or Token-2022 account balance queried via signer RPC
+// and optionally enriched with metadata, pricing, and Shield audit signals.
 type TokenBalance struct {
-	Mint        string `json:"mint"`
-	AmountRaw   uint64 `json:"amountRaw,string"`
-	Decimals    uint8  `json:"decimals"`
-	AmountHuman string `json:"amountHuman"`
+	Mint                    string   `json:"mint"`
+	TokenProgram            string   `json:"tokenProgram,omitempty"` // spl | token-2022
+	AmountRaw               uint64   `json:"amountRaw,string"`
+	Decimals                uint8    `json:"decimals"`
+	AmountHuman             string   `json:"amountHuman"`
+	Symbol                  string   `json:"symbol,omitempty"`
+	Name                    string   `json:"name,omitempty"`
+	LogoURI                 string   `json:"logoUri,omitempty"`
+	PriceUSD                float64  `json:"priceUsd,omitempty"`
+	ValueUSD                float64  `json:"valueUsd,omitempty"`
+	Change24hPct            *float64 `json:"change24hPct,omitempty"`
+	Verified                *bool    `json:"verified,omitempty"`
+	OrganicScore            *float64 `json:"organicScore,omitempty"`
+	MintAuthorityDisabled   *bool    `json:"mintAuthorityDisabled,omitempty"`
+	FreezeAuthorityDisabled *bool    `json:"freezeAuthorityDisabled,omitempty"`
 }
 
-// BalanceResult holds signer-queried SOL and SPL token balance metrics.
+// BalanceResult holds signer-queried SOL, SPL, and Token-2022 balance metrics plus USD valuations.
 type BalanceResult struct {
-	WalletID  string         `json:"walletId"`
-	PublicKey string         `json:"publicKey"`
-	Cluster   string         `json:"cluster"`
-	RPCHost   string         `json:"rpcHost"`
-	Lamports  uint64         `json:"lamports,string"`
-	SOL       string         `json:"sol"`
-	Tokens    []TokenBalance `json:"tokens,omitempty"`
-	LatencyMs int64          `json:"latencyMs"`
+	WalletID        string         `json:"walletId"`
+	PublicKey       string         `json:"publicKey"`
+	Cluster         string         `json:"cluster"`
+	RPCHost         string         `json:"rpcHost"`
+	Lamports        uint64         `json:"lamports,string"`
+	SOL             string         `json:"sol"`
+	SOLPriceUSD     float64        `json:"solPriceUsd,omitempty"`
+	SOLValueUSD     float64        `json:"solValueUsd,omitempty"`
+	SOLChange24hPct *float64       `json:"solChange24hPct,omitempty"`
+	TotalUSD        float64        `json:"totalUsd,omitempty"`
+	DASUsed         bool           `json:"dasUsed,omitempty"`
+	Tokens          []TokenBalance `json:"tokens,omitempty"`
+	LatencyMs       int64          `json:"latencyMs"`
+}
+
+// OnchainTokenDelta describes a net SPL/Token-2022 balance change in a confirmed on-chain transaction.
+type OnchainTokenDelta struct {
+	Mint       string `json:"mint"`
+	Decimals   uint8  `json:"decimals"`
+	DeltaHuman string `json:"deltaHuman"`
+	Symbol     string `json:"symbol,omitempty"`
+	LogoURI    string `json:"logoUri,omitempty"`
+}
+
+// OnchainTxRecord represents a live on-chain transaction parsed via the wallet's signer-sealed RPC.
+type OnchainTxRecord struct {
+	Signature        string              `json:"signature"`
+	Slot             uint64              `json:"slot"`
+	BlockTime        int64               `json:"blockTime"`
+	Status           string              `json:"status"` // confirmed | failed
+	Error            string              `json:"error,omitempty"`
+	FeeLamports      uint64              `json:"feeLamports,string"`
+	Direction        string              `json:"direction"` // in | out | swap | self | contract
+	SOLDeltaLamports int64               `json:"solDeltaLamports,string"`
+	TokenDeltas      []OnchainTokenDelta `json:"tokenDeltas,omitempty"`
+	Counterparty     string              `json:"counterparty,omitempty"`
+	Cluster          string              `json:"cluster,omitempty"`
 }
 
 // RecoveryPackage is an Argon2id + AES-256-GCM encrypted backup safe for Local & VPS portability.

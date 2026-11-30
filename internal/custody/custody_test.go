@@ -696,3 +696,116 @@ func TestGlobalRPCInheritanceClusterScopedCapsAndMidFlightGuard(t *testing.T) {
 		t.Fatalf("expected ErrAmbiguousState switching workspace default RPC with pending tx, got %v", err)
 	}
 }
+
+func TestFetchBalanceHeliusDASAndDualToken2022FallbackAndHistory(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	t22Mint := "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+	splMint := "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	var walletPub string
+
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rawBody, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(rawBody, &req)
+		host := strings.ToLower(r.URL.Hostname())
+		resp := ""
+		switch req.Method {
+		case "getGenesisHash":
+			resp = `{"jsonrpc":"2.0","id":1,"result":"` + SolanaMainnetGenesis + `"}`
+		case "getSlot":
+			resp = `{"jsonrpc":"2.0","id":1,"result":300000100}`
+		case "getAssetsByOwner":
+			if strings.Contains(host, "helius-rpc.com") {
+				resp = `{"jsonrpc":"2.0","id":1,"result":{"nativeBalance":{"lamports":1500000000,"price_per_sol":180.0,"total_price":270.0},"items":[{"id":"` + t22Mint + `","interface":"FungibleToken","content":{"metadata":{"name":"Token22 Coin","symbol":"T22"},"links":{"image":"https://cdn.example.com/t22.png"}},"token_info":{"symbol":"T22","balance":500000000,"decimals":6,"token_program":"` + SolanaToken2022 + `","price_info":{"price_per_token":2.0,"total_price":1000.0}}}]}}`
+			} else {
+				resp = `{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}`
+			}
+		case "getBalance":
+			resp = `{"jsonrpc":"2.0","id":1,"result":{"value":2000000000}}`
+		case "getTokenAccountsByOwner":
+			if strings.Contains(string(req.Params), SolanaToken2022) {
+				resp = `{"jsonrpc":"2.0","id":1,"result":{"value":[{"account":{"data":{"parsed":{"info":{"mint":"` + t22Mint + `","tokenAmount":{"amount":"400000000","decimals":6,"uiAmountString":"400"}}}}}}]}}`
+			} else {
+				resp = `{"jsonrpc":"2.0","id":1,"result":{"value":[{"account":{"data":{"parsed":{"info":{"mint":"` + splMint + `","tokenAmount":{"amount":"100000000","decimals":6,"uiAmountString":"100"}}}}}}]}}`
+			}
+		case "getSignaturesForAddress":
+			resp = `{"jsonrpc":"2.0","id":1,"result":[{"signature":"5LiveSigTest111111111111111111111111111111111111111111111111111111111111111111111111","slot":300000100,"err":null,"blockTime":1764000000}]}`
+		case "getTransaction":
+			resp = `{"jsonrpc":"2.0","id":1,"result":{"slot":300000100,"blockTime":1764000000,"meta":{"err":null,"fee":5000,"preBalances":[5000000000,1000000000],"postBalances":[4499995000,1500000000],"preTokenBalances":[],"postTokenBalances":[{"mint":"` + splMint + `","owner":"` + walletPub + `","uiTokenAmount":{"amount":"50000000","decimals":6}}]},"transaction":{"message":{"accountKeys":[{"pubkey":"Sender1111111111111111111111111111111111111"},{"pubkey":"` + walletPub + `"}]}}}}`
+		default:
+			resp = `{"jsonrpc":"2.0","id":1,"result":null}`
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(resp)),
+		}, nil
+	})
+
+	svc, err := NewService(Config{
+		DataDir:      t.TempDir(),
+		FixtureMode:  true,
+		FastKDF:      true,
+		RPCTransport: rt,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// 1. Helius RPC uses 1-call DAS fast path and parses Token-2022 + USD valuations.
+	wHelius, err := svc.CreateNativeWallet(ctx, "Helius Wallet", RoleTrading, "https://mainnet.helius-rpc.com/?api-key=test-das")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(helius): %v", err)
+	}
+	walletPub = wHelius.PublicKey
+	balDAS, err := svc.FetchBalance(ctx, wHelius.ID)
+	if err != nil {
+		t.Fatalf("FetchBalance(DAS): %v", err)
+	}
+	if !balDAS.DASUsed || balDAS.Lamports != 1_500_000_000 || balDAS.SOLPriceUSD != 180.0 || balDAS.TotalUSD != 1270.0 {
+		t.Fatalf("expected Helius DAS snapshot, got %+v", balDAS)
+	}
+	if len(balDAS.Tokens) != 1 || balDAS.Tokens[0].TokenProgram != "token-2022" || balDAS.Tokens[0].Symbol != "T22" {
+		t.Fatalf("expected Token-2022 item from DAS, got %+v", balDAS.Tokens)
+	}
+
+	// 2. Non-Helius RPC falls back cleanly to getBalance + dual Tokenkeg & Token-2022 queries.
+	wPublic, err := svc.CreateNativeWallet(ctx, "Public Wallet", RoleTrading, "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(public): %v", err)
+	}
+	balPub, err := svc.FetchBalance(ctx, wPublic.ID)
+	if err != nil {
+		t.Fatalf("FetchBalance(dual): %v", err)
+	}
+	if balPub.DASUsed || balPub.Lamports != 2_000_000_000 || len(balPub.Tokens) != 2 {
+		t.Fatalf("expected dual-program SPL + Token-2022 fallback (2 tokens), got %+v", balPub)
+	}
+	foundSPL, foundT22 := false, false
+	for _, tok := range balPub.Tokens {
+		if tok.Mint == splMint && tok.TokenProgram == "spl" && tok.AmountHuman == "100" {
+			foundSPL = true
+		}
+		if tok.Mint == t22Mint && tok.TokenProgram == "token-2022" && tok.AmountHuman == "400" {
+			foundT22 = true
+		}
+	}
+	if !foundSPL || !foundT22 {
+		t.Fatalf("expected both SPL and Token-2022 balances, got %+v", balPub.Tokens)
+	}
+
+	// 3. FetchWalletHistory returns parsed incoming receive + token delta + counterparty.
+	txs, err := svc.FetchWalletHistory(ctx, wHelius.ID, 5)
+	if err != nil {
+		t.Fatalf("FetchWalletHistory: %v", err)
+	}
+	if len(txs) != 1 || txs[0].Direction != "in" || txs[0].SOLDeltaLamports != 500_000_000 || len(txs[0].TokenDeltas) != 1 || txs[0].TokenDeltas[0].DeltaHuman != "+50" {
+		t.Fatalf("unexpected parsed on-chain history: %+v", txs)
+	}
+}

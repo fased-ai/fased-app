@@ -13,7 +13,7 @@ import {
   type WalletBalanceResult,
   type WalletSecurityPosture,
 } from "../../wallets";
-import { roleLabel } from "./wallet-helpers";
+import { formatUsdValue, roleLabel } from "./wallet-helpers";
 
 export function WalletSidebar({
   wallets,
@@ -193,7 +193,13 @@ export function WalletSidebar({
                   </span>
                 </div>
                 <div className="wt-wrow-meta">
-                  <span className="f-mono">{bal ? `${bal.sol} SOL` : "—"}</span>
+                  <span className="f-mono">
+                    {bal
+                      ? bal.totalUsd
+                        ? `${formatUsdValue(bal.totalUsd)} · ${bal.sol} SOL`
+                        : `${bal.sol} SOL`
+                      : "—"}
+                  </span>
                   {w.custody === "hardware_standard" ? (
                     <span>{t("Hardware")}</span>
                   ) : w.custody === "watch_only" ? (

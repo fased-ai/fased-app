@@ -8951,4 +8951,30 @@ export const pageCopy = {
     "설정되지 않음",
   ],
   Scope: ["Область", "Ámbito", "范围", "범위"],
+  "Verified token": [
+    "Проверенный токен",
+    "Token verificado",
+    "已验证代币",
+    "인증된 토큰",
+  ],
+  "Refresh activity": [
+    "Обновить активность",
+    "Actualizar actividad",
+    "刷新动态",
+    "활동 새로고침",
+  ],
+  "View on Solscan": [
+    "Открыть в Solscan",
+    "Ver en Solscan",
+    "在 Solscan 中查看",
+    "Solscan에서 보기",
+  ],
+  Sent: ["Отправлено", "Enviado", "已发送", "보냄"],
+  "Self transfer": ["Перевод себе", "Autotransferencia", "自转账", "자체 전송"],
+  "On-chain transaction": [
+    "Ончейн-транзакция",
+    "Transacción on-chain",
+    "链上交易",
+    "온체인 트랜잭션",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

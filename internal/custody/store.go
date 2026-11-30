@@ -1640,7 +1640,9 @@ func (s *Service) unsealRPCLocked(ctx context.Context, walletID string) (sealedR
 	return out, nil
 }
 
-// FetchBalance queries SOL balance using the wallet's signer-encrypted execution RPC.
+// FetchBalance queries SOL, SPL, and Token-2022 balances using the wallet's signer-encrypted RPC.
+// On Helius RPC endpoints it uses a 1-call DAS getAssetsByOwner fast path with seamless fallback
+// to getBalance + dual-program (SPL + Token-2022) getTokenAccountsByOwner.
 func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceResult, error) {
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
@@ -1655,53 +1657,143 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 
 	var lamports uint64
 	var latency int64
+	var solPriceUSD, solValueUSD float64
+	var dasUsed bool
 	var tokens []TokenBalance
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
 		lamports = 2_500_000_000
 		latency = 3
+		solPriceUSD = 150.0
+		solValueUSD = 375.0
 		tokens = []TokenBalance{
 			{
-				Mint:        "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-				AmountRaw:   250_000_000,
-				Decimals:    6,
-				AmountHuman: "250",
+				Mint:         "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+				TokenProgram: "spl",
+				AmountRaw:    250_000_000,
+				Decimals:     6,
+				AmountHuman:  "250",
+				Symbol:       "USDC",
+				Name:         "USD Coin",
+				PriceUSD:     1.0,
+				ValueUSD:     250.0,
 			},
 		}
 	} else {
-		var out struct {
-			Value uint64 `json:"value"`
-		}
 		activeURL := rpcCreds.PrimaryURL
-		lat, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getBalance", []any{w.PublicKey}, &out)
-		if rErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-			if fbLat, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &out); fbErr == nil {
-				activeURL = rpcCreds.FallbackURL
-				lat, rErr = fbLat, nil
+		dasOK := false
+		if isHeliusRPCHost(activeURL) {
+			if das, dErr := fetchDASAssetsRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); dErr == nil {
+				lamports = das.Lamports
+				latency = das.LatencyMs
+				solPriceUSD = das.SOLPriceUSD
+				solValueUSD = das.SOLValueUSD
+				tokens = das.Tokens
+				dasUsed = true
+				dasOK = true
 			}
 		}
-		if rErr != nil {
-			return BalanceResult{}, rErr
-		}
-		lamports = out.Value
-		latency = lat
-		if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); sErr == nil {
-			tokens = splTokens
-		} else if activeURL == rpcCreds.PrimaryURL && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-			if splTokens, fbErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); fbErr == nil {
-				tokens = splTokens
+		if !dasOK {
+			var out struct {
+				Value uint64 `json:"value"`
+			}
+			lat, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getBalance", []any{w.PublicKey}, &out)
+			if rErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				if isHeliusRPCHost(rpcCreds.FallbackURL) {
+					if das, dErr := fetchDASAssetsRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); dErr == nil {
+						lamports = das.Lamports
+						latency = das.LatencyMs
+						solPriceUSD = das.SOLPriceUSD
+						solValueUSD = das.SOLValueUSD
+						tokens = das.Tokens
+						dasUsed = true
+						dasOK = true
+						rErr = nil
+					}
+				}
+				if !dasOK {
+					if fbLat, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &out); fbErr == nil {
+						activeURL = rpcCreds.FallbackURL
+						lat, rErr = fbLat, nil
+					}
+				}
+			}
+			if rErr != nil {
+				return BalanceResult{}, rErr
+			}
+			if !dasOK {
+				lamports = out.Value
+				latency = lat
+				if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); sErr == nil {
+					tokens = splTokens
+				} else if activeURL == rpcCreds.PrimaryURL && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+					if splTokens, fbErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); fbErr == nil {
+						tokens = splTokens
+					}
+				}
 			}
 		}
 	}
+	totalUSD := solValueUSD
+	for _, tok := range tokens {
+		totalUSD += tok.ValueUSD
+	}
 	return BalanceResult{
-		WalletID:  w.ID,
-		PublicKey: w.PublicKey,
-		Cluster:   w.RPC.Cluster,
-		RPCHost:   w.RPC.Host,
-		Lamports:  lamports,
-		SOL:       FormatLamportsToSOL(lamports),
-		Tokens:    tokens,
-		LatencyMs: latency,
+		WalletID:    w.ID,
+		PublicKey:   w.PublicKey,
+		Cluster:     w.RPC.Cluster,
+		RPCHost:     w.RPC.Host,
+		Lamports:    lamports,
+		SOL:         FormatLamportsToSOL(lamports),
+		SOLPriceUSD: solPriceUSD,
+		SOLValueUSD: solValueUSD,
+		TotalUSD:    totalUSD,
+		DASUsed:     dasUsed,
+		Tokens:      tokens,
+		LatencyMs:   latency,
 	}, nil
+}
+
+// FetchWalletHistory queries recent on-chain transactions (including incoming receives and swaps)
+// via the wallet's signer-encrypted RPC.
+func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	var rpcCreds sealedRPCPayload
+	if err == nil {
+		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		return []OnchainTxRecord{
+			{
+				Signature:        "5FixtureReceiveTx11111111111111111111111111111111111111111111111111111111111111111111",
+				Slot:             300_000_001,
+				BlockTime:        time.Now().Add(-5 * time.Minute).Unix(),
+				Status:           "confirmed",
+				FeeLamports:      5000,
+				Direction:        "in",
+				SOLDeltaLamports: 500_000_000,
+				Counterparty:     "11111111111111111111111111111111",
+				Cluster:          w.RPC.Cluster,
+			},
+		}, nil
+	}
+	txs, err := fetchWalletHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit)
+	if err != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+		if fbTxs, fbErr := fetchWalletHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit); fbErr == nil {
+			return fbTxs, nil
+		}
+	}
+	return txs, err
 }
 
 // ResolveWallet enforces deterministic wallet selection precedence and role boundaries.

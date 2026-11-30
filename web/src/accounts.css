@@ -603,6 +603,182 @@
   gap: 4px;
 }
 
+.wt-whero-bal-line {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wt-whero-usd {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--wt-text-2);
+}
+
+/* Universal Solana Token Row & Avatar */
+.wt-tok-row {
+  align-items: center;
+  gap: 12px;
+}
+
+.wt-tok-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.wt-tok-avatar {
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--wt-raised-2);
+}
+
+.wt-tok-avatar.is-s20 {
+  width: 20px;
+  height: 20px;
+  font-size: 9px;
+}
+
+.wt-tok-avatar.is-s24 {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+}
+
+.wt-tok-avatar.is-s28 {
+  width: 28px;
+  height: 28px;
+  font-size: 10px;
+}
+
+.wt-tok-avatar.is-s32 {
+  width: 32px;
+  height: 32px;
+  font-size: 11px;
+}
+
+.wt-tok-avatar.is-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  color: var(--wt-text);
+  letter-spacing: -0.02em;
+}
+
+.wt-tok-avatar.is-c0 {
+  background: color-mix(in srgb, var(--wt-accent) 28%, var(--wt-raised-2));
+}
+
+.wt-tok-avatar.is-c1 {
+  background: color-mix(in srgb, var(--wt-ok) 24%, var(--wt-raised-2));
+}
+
+.wt-tok-avatar.is-c2 {
+  background: color-mix(in srgb, var(--wt-warn) 26%, var(--wt-raised-2));
+}
+
+.wt-tok-avatar.is-c3 {
+  background: color-mix(in srgb, var(--wt-info) 26%, var(--wt-raised-2));
+}
+
+.wt-tok-avatar.is-c4 {
+  background: color-mix(in srgb, var(--wt-danger) 24%, var(--wt-raised-2));
+}
+
+.wt-tok-avatar.is-c5 {
+  background: var(--wt-raised-2);
+}
+
+.wt-tok-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wt-tok-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wt-tok-title strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wt-tok-verified {
+  color: var(--wt-ok);
+  flex-shrink: 0;
+}
+
+.wt-tok-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+}
+
+.wt-tok-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wt-tok-chg.is-up {
+  color: var(--wt-ok);
+}
+
+.wt-tok-chg.is-down {
+  color: var(--wt-danger);
+}
+
+.wt-tok-val {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.wt-wact-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wt-wact-deltas {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.wt-wact-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--wt-text-2);
+}
+
+.wt-wact-err {
+  font-size: 11px;
+  color: var(--wt-danger);
+  word-break: break-word;
+}
+
 /* Forms, Chips, Switches & Disclosures */
 .wt-form-stack {
   display: grid;

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -528,7 +529,32 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
+		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
+			bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, id))
+		}
 		writeJSON(w, 200, bal)
+
+	case strings.HasSuffix(rel, "/history"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(rel, "/history")
+		limit := 15
+		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 20 {
+				limit = n
+			}
+		}
+		txs, err := svc.FetchWalletHistory(ctx, id, limit)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
+			txs = eng.EnrichHistory(ctx, txs, h.store.walletAccountReader(svc, id))
+		}
+		writeJSON(w, 200, map[string]any{"transactions": txs})
 
 	case strings.HasSuffix(rel, "/backup"):
 		if r.Method != http.MethodPost {

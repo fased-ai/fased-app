@@ -38,6 +38,7 @@ type Backend interface {
 	SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error)
 	DeleteWallet(ctx context.Context, walletID string) (bool, error)
 	FetchBalance(ctx context.Context, walletID string) (BalanceResult, error)
+	FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error)
 	ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error)
 	SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error)
 	GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error)

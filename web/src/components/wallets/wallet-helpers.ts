@@ -126,6 +126,55 @@ export function formatSolFromLamports(raw?: string): string {
   return (n / 1e9).toFixed(4).replace(/\.?0+$/, "");
 }
 
+export function formatSignedSolFromLamports(raw?: string): string {
+  const n = Number(raw || "0");
+  if (!Number.isFinite(n) || n === 0) return "0 SOL";
+  const sign = n > 0 ? "+" : "-";
+  const abs = Math.abs(n) / 1e9;
+  const formatted = abs >= 1 ? abs.toFixed(4) : abs.toFixed(6);
+  return `${sign}${formatted.replace(/\.?0+$/, "")} SOL`;
+}
+
+export function formatUsdValue(v?: number | null): string {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return "";
+  if (v >= 1000) {
+    return `$${v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  if (v >= 1) return `$${v.toFixed(2)}`;
+  if (v >= 0.01) return `$${v.toFixed(3)}`;
+  return `$${v.toFixed(4)}`;
+}
+
+export function formatPctChange(v?: number | null): string {
+  if (typeof v !== "number" || !Number.isFinite(v)) return "";
+  const sign = v > 0 ? "+" : "";
+  return `${sign}${v.toFixed(1)}%`;
+}
+
+export function solscanTxUrl(signature: string, cluster?: string): string {
+  const base = `https://solscan.io/tx/${encodeURIComponent(signature)}`;
+  if ((cluster || "").toLowerCase() === "devnet") {
+    return `${base}?cluster=devnet`;
+  }
+  return base;
+}
+
+export function formatLedgerAssetAmount(
+  asset: string,
+  amountRaw: string,
+): string {
+  const raw = Number(amountRaw || "0");
+  if (!Number.isFinite(raw) || raw <= 0) return "";
+  if (!asset || asset === "solana:native") {
+    return `${formatSolFromLamports(amountRaw)} SOL`;
+  }
+  if (asset.startsWith("solana:spl:")) {
+    const mint = asset.slice("solana:spl:".length);
+    return `${shortAddress(mint, 4, 4)}`;
+  }
+  return asset;
+}
+
 export function solToLamportsString(solText: string): string {
   const n = Number(solText);
   if (!Number.isFinite(n) || n <= 0) return "0";
