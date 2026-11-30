@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"sort"
+	"strings"
 )
 
 // RouteV2 puts amount/slippage before the opaque route plan. Never tail-parse
@@ -148,12 +149,29 @@ func ValidateInstructions(q Quote) error {
 			} else if !bytes.Equal(data[:8], routeV2[:]) {
 				return errors.New("unsupported Jupiter route variant")
 			}
-			if len(data) < offset+26 || binary.LittleEndian.Uint64(data[offset:]) != amount || binary.LittleEndian.Uint64(data[offset+8:]) != out || binary.LittleEndian.Uint16(data[offset+16:]) != q.SlippageBPS || binary.LittleEndian.Uint16(data[offset+18:]) != 0 || binary.LittleEndian.Uint16(data[offset+20:]) != 0 {
+			if q.PlatformFeeBPS > MaxSolanaPlatformFeeBps {
+				return errors.New("Jupiter platformFeeBps exceeds maximum safety ceiling")
+			}
+			if len(data) < offset+26 || binary.LittleEndian.Uint64(data[offset:]) != amount || binary.LittleEndian.Uint64(data[offset+8:]) != out || binary.LittleEndian.Uint16(data[offset+16:]) != q.SlippageBPS || binary.LittleEndian.Uint16(data[offset+18:]) != q.PlatformFeeBPS || binary.LittleEndian.Uint16(data[offset+20:]) != 0 {
 				return errors.New("Jupiter amount, slippage or fees differ from review")
 			}
 			steps := binary.LittleEndian.Uint32(data[offset+22:])
 			if steps < 1 || steps > 16 || len(data) < offset+26+int(steps)*5 {
 				return errors.New("invalid Jupiter route plan")
+			}
+			verifyFeeAccount := func(inProg, outProg string) (string, error) {
+				if q.PlatformFeeBPS == 0 {
+					return Jupiter, nil
+				}
+				if strings.TrimSpace(q.FeeOwner) == "" || strings.TrimSpace(q.FeeAccount) == "" {
+					return "", errors.New("Jupiter platform fee requires pinned feeOwner and feeAccount")
+				}
+				outATA, eOut := TokenAccountForProgram(q.FeeOwner, q.OutputMint, outProg)
+				inATA, eIn := TokenAccountForProgram(q.FeeOwner, q.InputMint, inProg)
+				if (eOut == nil && q.FeeAccount == outATA) || (eIn == nil && q.FeeAccount == inATA) {
+					return q.FeeAccount, nil
+				}
+				return "", errors.New("Jupiter feeAccount does not match pinned feeOwner ATA for swap pair")
 			}
 			a := ix.Accounts
 			coreEnd := 10
@@ -164,6 +182,10 @@ func ValidateInstructions(q Quote) error {
 				inProg, outProg := a[5].Pubkey, a[6].Pubkey
 				if !IsTokenProgram(inProg) || !IsTokenProgram(outProg) || (q.InputMint == SOL && inProg != Token) || (q.OutputMint == SOL && outProg != Token) {
 					return errors.New("Jupiter token/wallet account binding differs")
+				}
+				expectedFeeAcct, fErr := verifyFeeAccount(inProg, outProg)
+				if fErr != nil {
+					return fErr
 				}
 				source := sourceToken
 				if inProg != Token {
@@ -179,7 +201,7 @@ func ValidateInstructions(q Quote) error {
 						return e
 					}
 				}
-				if a[0].Pubkey != q.Owner || !a[0].IsSigner || a[1].Pubkey != source || !a[1].IsWritable || a[2].Pubkey != dest || !a[2].IsWritable || a[3].Pubkey != q.InputMint || a[4].Pubkey != q.OutputMint || a[7].Pubkey != Jupiter || a[8].Pubkey != EventAuthority || a[9].Pubkey != Jupiter {
+				if a[0].Pubkey != q.Owner || !a[0].IsSigner || a[1].Pubkey != source || !a[1].IsWritable || a[2].Pubkey != dest || !a[2].IsWritable || a[3].Pubkey != q.InputMint || a[4].Pubkey != q.OutputMint || a[7].Pubkey != expectedFeeAcct || a[7].IsSigner || a[8].Pubkey != EventAuthority || a[9].Pubkey != Jupiter {
 					return errors.New("Jupiter token/wallet account binding differs")
 				}
 			} else {
@@ -189,6 +211,10 @@ func ValidateInstructions(q Quote) error {
 				inProg, outProg := a[8].Pubkey, a[9].Pubkey
 				if !IsTokenProgram(inProg) || !IsTokenProgram(outProg) || (q.InputMint == SOL && inProg != Token) || (q.OutputMint == SOL && outProg != Token) {
 					return errors.New("Jupiter shared-account binding differs")
+				}
+				expectedFeeAcct, fErr := verifyFeeAccount(inProg, outProg)
+				if fErr != nil {
+					return fErr
 				}
 				progAuth, e := JupiterProgramAuthority(data[8])
 				if e != nil {
@@ -221,9 +247,9 @@ func ValidateInstructions(q Quote) error {
 					a[8].IsSigner || a[9].IsSigner {
 					return errors.New("Jupiter shared-account binding differs")
 				}
-				if a[10].Pubkey == EventAuthority && a[11].Pubkey == Jupiter {
+				if q.PlatformFeeBPS == 0 && a[10].Pubkey == EventAuthority && a[11].Pubkey == Jupiter {
 					coreEnd = 12
-				} else if len(a) >= 13 && a[10].Pubkey == Jupiter && a[11].Pubkey == EventAuthority && a[12].Pubkey == Jupiter {
+				} else if len(a) >= 13 && a[10].Pubkey == expectedFeeAcct && !a[10].IsSigner && a[11].Pubkey == EventAuthority && a[12].Pubkey == Jupiter {
 					coreEnd = 13
 				} else {
 					return errors.New("Jupiter shared-account tail binding differs")

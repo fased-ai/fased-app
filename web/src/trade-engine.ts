@@ -324,9 +324,26 @@ export async function deleteTradeBot(
 }
 
 export type SolanaTriggerKind =
-  "limit" | "trailing_stop" | "oco" | "otoco" | "dca";
+  | "limit"
+  | "trailing_stop"
+  | "oco"
+  | "otoco"
+  | "dca"
+  | "ladder"
+  | "twap"
+  | "grid"
+  | "ratio_gate"
+  | "ejector";
 
 export type SolanaTriggerEngine = "local_sovereign" | "onchain_jupiter_v1";
+
+export interface TriggerRung {
+  targetPriceUsd?: number;
+  targetMarketCapUsd?: number;
+  allocationPct: number;
+  filled?: boolean;
+  txSignature?: string;
+}
 
 export interface SolanaTrigger {
   id: string;
@@ -355,6 +372,7 @@ export interface SolanaTrigger {
   trackSymbol?: string;
   amountHuman: string;
   slippageBps: number;
+  mevProtectMode?: "standard" | "jito_turbo" | "helius_sender" | string;
   direction?: "below" | "above" | string;
   targetMode?: "price_usd" | "market_cap_usd" | string;
   targetPriceUsd?: number;
@@ -363,9 +381,27 @@ export interface SolanaTrigger {
   peakPriceUsd?: number;
   takeProfitPriceUsd?: number;
   stopLossPriceUsd?: number;
+  entryPriceUsd?: number;
+  moveStopToBreakeven?: boolean;
+  ladderRungs?: TriggerRung[];
   totalSlices?: number;
   executedSlices?: number;
   intervalSeconds?: number;
+  jitterPct?: number;
+  maxPriceImpactBps?: number;
+  gridLowerUsd?: number;
+  gridUpperUsd?: number;
+  gridLevels?: number;
+  lastGridIndex?: number;
+  gateMint?: string;
+  gateSymbol?: string;
+  gateDirection?: "above" | "below" | string;
+  gatePriceUsd?: number;
+  liquidityDropPct?: number;
+  baselineLiquidityUsd?: number;
+  flashDropBps?: number;
+  ejectOnFreezeAuthority?: boolean;
+  ejectOnSus?: boolean;
   nextRunAt?: number;
   onchainOrderPubkey?: string;
   lastPriceUsd?: number;
@@ -387,6 +423,7 @@ export interface CreateSolanaTriggerRequest {
   trackMint?: string;
   amountHuman: string;
   slippageBps?: number;
+  mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
   direction?: "below" | "above";
   targetMode?: "price_usd" | "market_cap_usd";
   targetPriceUsd?: number;
@@ -395,8 +432,24 @@ export interface CreateSolanaTriggerRequest {
   peakPriceUsd?: number;
   takeProfitPriceUsd?: number;
   stopLossPriceUsd?: number;
+  entryPriceUsd?: number;
+  moveStopToBreakeven?: boolean;
+  ladderRungs?: TriggerRung[];
   totalSlices?: number;
   intervalSeconds?: number;
+  jitterPct?: number;
+  maxPriceImpactBps?: number;
+  gridLowerUsd?: number;
+  gridUpperUsd?: number;
+  gridLevels?: number;
+  gateMint?: string;
+  gateSymbol?: string;
+  gateDirection?: "above" | "below";
+  gatePriceUsd?: number;
+  liquidityDropPct?: number;
+  flashDropBps?: number;
+  ejectOnFreezeAuthority?: boolean;
+  ejectOnSus?: boolean;
   expiresAt?: number;
 }
 

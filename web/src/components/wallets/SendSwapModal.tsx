@@ -8,6 +8,7 @@ import {
   type WalletReview,
 } from "../../wallets";
 import { SolanaSwapComposer } from "./SolanaSwapComposer";
+import { SimulationDiffCard } from "./SimulationDiffCard";
 import { TokenAvatar } from "./TokenAvatar";
 import {
   formatSolFromLamports,
@@ -522,7 +523,8 @@ export function SendSwapModal({
                 {review.simulationOk ? t("Verified") : t("Failed")}
               </span>
             </div>
-            {review.simulationError && (
+            {review.simPreview && <SimulationDiffCard review={review} t={t} />}
+            {review.simulationError && !review.simPreview && (
               <div className="wt-notice-err">{review.simulationError}</div>
             )}
             <button

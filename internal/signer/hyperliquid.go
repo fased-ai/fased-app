@@ -69,10 +69,12 @@ type HyperliquidOrderIntent struct {
 	IsCross            bool   `json:"isCross,omitempty"`
 	ReduceOnly         bool   `json:"reduceOnly"`
 	TimeInForce        string `json:"timeInForce"`
-	Grouping           string `json:"grouping"`
-	ClientOrderID      string `json:"clientOrderId,omitempty"`
-	Nonce              uint64 `json:"nonce"`
-	ExpiresAt          int64  `json:"expiresAt"`
+	Grouping            string `json:"grouping"`
+	ClientOrderID       string `json:"clientOrderId,omitempty"`
+	BuilderAddress      string `json:"builderAddress,omitempty"`
+	BuilderFeeTenthsBps uint32 `json:"builderFeeTenthsBps,omitempty"`
+	Nonce               uint64 `json:"nonce"`
+	ExpiresAt           int64  `json:"expiresAt"`
 }
 
 // HyperliquidUpdateLeverageIntent represents an explicit leverage & margin-mode

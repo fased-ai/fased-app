@@ -67,6 +67,9 @@ type Quote struct {
 	Output                   string               `json:"output"`
 	MinimumOutput            string               `json:"minimumOutput"`
 	SlippageBPS              uint16               `json:"slippageBps"`
+	PlatformFeeBPS           uint16               `json:"platformFeeBps,omitempty"`
+	FeeOwner                 string               `json:"feeOwner,omitempty"`
+	FeeAccount               string               `json:"feeAccount,omitempty"`
 	MaxFeeLamports           uint64               `json:"maxFeeLamports,string"`
 	WrapAndUnwrapSol         bool                 `json:"wrapAndUnwrapSol,omitempty"`
 	ComputeUnits             uint32               `json:"computeUnits,omitempty"`

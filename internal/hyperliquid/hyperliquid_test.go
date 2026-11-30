@@ -559,3 +559,65 @@ func TestPreviewOrderPerpPricePrecision(t *testing.T) {
 		})
 	}
 }
+
+func TestWave6HyperliquidBuilderCodesAndApprovePayload(t *testing.T) {
+	t.Parallel()
+	now := int64(1_750_000_000)
+	snap := MarketSnapshot{
+		Network: "testnet",
+		Markets: []MarketMeta{
+			{AssetIndex: 0, Symbol: "BTC", SzDecimals: 5, MaxLeverage: 40, MarkPrice: "100000"},
+		},
+	}
+	policy := signer.HyperliquidPolicy{
+		Version:                   1,
+		Network:                   "testnet",
+		AllowedAssets:             []string{"BTC"},
+		MaxLeverage:               10,
+		MaxNotionalMicroUSD:       10_000_000_000,
+		MaxOrderPriceBpsDeviation: 500,
+		ExpiresAt:                 now + 3600,
+	}
+	builderAddr := "0x111122223333444455556666777788889999aaaa"
+	prevBase, _, err := PreviewOrder(snap, policy, OrderDraft{
+		Asset: "BTC", IsBuy: true, LimitPrice: "100000", Size: "0.01", Leverage: 5, TimeInForce: "Gtc",
+	}, 0, 100, now)
+	if err != nil {
+		t.Fatalf("PreviewOrder(base): %v", err)
+	}
+	prevBuilder, intentBuilder, err := PreviewOrder(snap, policy, OrderDraft{
+		Asset: "BTC", IsBuy: true, LimitPrice: "100000", Size: "0.01", Leverage: 5, TimeInForce: "Gtc",
+		BuilderAddress: builderAddr, BuilderFeeTenthsBps: 30,
+	}, 0, 100, now)
+	if err != nil {
+		t.Fatalf("PreviewOrder(builder): %v", err)
+	}
+	if prevBuilder.EstimatedBuilderFeeMicroUSD != 300_000 { // 0.03% of $1,000 = $0.30 = 300,000 micro-USD
+		t.Fatalf("expected 300000 microUSD builder fee, got %d", prevBuilder.EstimatedBuilderFeeMicroUSD)
+	}
+	if prevBuilder.ConnectionID == prevBase.ConnectionID {
+		t.Fatal("expected builder code to change EIP-712 ConnectionID deterministically")
+	}
+	// Exceeding Hyperliquid 0.10% perp cap (100 tenths-of-bps) must fail closed.
+	if _, _, err := PreviewOrder(snap, policy, OrderDraft{
+		Asset: "BTC", IsBuy: true, LimitPrice: "100000", Size: "0.01", Leverage: 5, TimeInForce: "Gtc",
+		BuilderAddress: builderAddr, BuilderFeeTenthsBps: 101,
+	}, 0, 100, now); err == nil {
+		t.Fatal("expected >0.10% builder fee cap rejection")
+	}
+	wireBody, err := BuildOrderWirePayload(intentBuilder, &signer.HyperliquidSignedAction{
+		Nonce: 100, SignatureR: "0x1", SignatureS: "0x2", SignatureV: 27,
+	}, "")
+	if err != nil {
+		t.Fatalf("BuildOrderWirePayload: %v", err)
+	}
+	act := wireBody["action"].(map[string]any)
+	bMap, ok := act["builder"].(map[string]any)
+	if !ok || bMap["b"] != builderAddr || bMap["f"] != uint32(30) {
+		t.Fatalf("expected canonical builder wire payload, got %+v", act["builder"])
+	}
+	approve, err := BuildApproveBuilderFeePayload("mainnet", builderAddr, "0.03%", 101)
+	if err != nil || approve["type"] != "approveBuilderFee" || approve["maxFeeRate"] != "0.03%" || approve["builder"] != builderAddr {
+		t.Fatalf("unexpected approveBuilderFee payload: %+v err=%v", approve, err)
+	}
+}

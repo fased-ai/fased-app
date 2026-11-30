@@ -141,3 +141,190 @@ func TestSolanaSovereignTriggersLimitTrailingOCOOTOCODCAAndKillSwitch(t *testing
 		t.Fatalf("expected kill switch to halt trigger evaluation, got %+v err=%v", sumKill, err)
 	}
 }
+
+func TestWave6ProSolanaOrderTypesLadderTWAPGridRatioGateAndEjector(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := int64(1_750_000_000)
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+		Now:         func() time.Time { return time.Unix(now, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	const (
+		usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+		tokMint  = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+	)
+
+	var execs []string
+	execFn := func(_ context.Context, tr SolanaTrigger, leg, inMint, outMint, amt string) (string, error) {
+		execs = append(execs, tr.Kind+":"+leg+":"+amt)
+		return "sig-" + tr.Kind + "-" + leg, nil
+	}
+
+	// 1. Ladder + Auto-Breakeven SL: Rung 1 fills 40% @ $2.00 -> SL raises to $1.00 entry -> drop to $0.98 fires remaining 60%!
+	lad, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:            "wal-1",
+		Kind:                TriggerKindLadder,
+		InputMint:           tokMint,
+		OutputMint:          usdcMint,
+		TrackMint:           tokMint,
+		AmountHuman:         "100",
+		Direction:           "above",
+		EntryPriceUSD:       1.00,
+		StopLossPriceUSD:    0.80,
+		MoveStopToBreakeven: true,
+		LadderRungs: []TriggerRung{
+			{TargetPriceUSD: 2.00, AllocationPct: 40},
+			{TargetPriceUSD: 4.00, AllocationPct: 60},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(ladder): %v", err)
+	}
+	if _, err := svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{tokMint: {PriceUSD: 2.10}}
+	}, execFn); err != nil {
+		t.Fatalf("Eval(ladder rung 1): %v", err)
+	}
+	gotLad, _ := svc.GetSolanaTrigger(ctx, lad.ID)
+	if !gotLad.LadderRungs[0].Filled || gotLad.LadderRungs[1].Filled || gotLad.StopLossPriceUSD != 1.00 {
+		t.Fatalf("expected rung 1 filled and SL raised to breakeven $1.00, got %+v", gotLad)
+	}
+	if _, err := svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{tokMint: {PriceUSD: 0.98}}
+	}, execFn); err != nil {
+		t.Fatalf("Eval(ladder breakeven SL): %v", err)
+	}
+	gotLad, _ = svc.GetSolanaTrigger(ctx, lad.ID)
+	if gotLad.Status != TriggerStatusFilled || gotLad.TriggeredLeg != "ladder_stop_loss" {
+		t.Fatalf("expected ladder breakeven stop_loss fill, got %+v", gotLad)
+	}
+
+	// 2. TWAP / Randomized Iceberg (2 slices with 20% jitter).
+	twap, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:          "wal-1",
+		Kind:              TriggerKindTWAP,
+		InputMint:         usdcMint,
+		OutputMint:        tokMint,
+		TrackMint:         tokMint,
+		AmountHuman:       "200",
+		TotalSlices:       2,
+		IntervalSeconds:   60,
+		JitterPct:         20,
+		MaxPriceImpactBps: 50,
+		MevProtectMode:    "jito_turbo",
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(twap): %v", err)
+	}
+	now += 65
+	if _, err := svc.EvaluateSolanaTriggers(ctx, nil, execFn); err != nil {
+		t.Fatalf("Eval(twap 1): %v", err)
+	}
+	now += 75
+	if _, err := svc.EvaluateSolanaTriggers(ctx, nil, execFn); err != nil {
+		t.Fatalf("Eval(twap 2): %v", err)
+	}
+	gotTwap, _ := svc.GetSolanaTrigger(ctx, twap.ID)
+	if gotTwap.Status != TriggerStatusFilled || gotTwap.ExecutedSlices != 2 {
+		t.Fatalf("expected TWAP filled after 2 slices, got %+v", gotTwap)
+	}
+
+	// 3. Spot Range Grid Bot (100..200 across 5 levels => step $25).
+	grid, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:     "wal-1",
+		Kind:         TriggerKindGrid,
+		InputMint:    usdcMint,
+		OutputMint:   tokMint,
+		TrackMint:    tokMint,
+		AmountHuman:  "50",
+		GridLowerUSD: 100,
+		GridUpperUSD: 200,
+		GridLevels:   5,
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(grid): %v", err)
+	}
+	// Initialize at $150 (level 2), drop to $125 (buy L1), rally to $175 (sell L3).
+	for _, px := range []float64{150, 125, 175} {
+		p := px
+		if _, err := svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+			return map[string]SolanaPricePoint{tokMint: {PriceUSD: p}}
+		}, execFn); err != nil {
+			t.Fatalf("Eval(grid px=%v): %v", p, err)
+		}
+	}
+	gotGrid, _ := svc.GetSolanaTrigger(ctx, grid.ID)
+	if gotGrid.ExecutedSlices != 2 || gotGrid.LastGridIndex != 3 || gotGrid.Status != TriggerStatusActive {
+		t.Fatalf("expected grid 2 crossings at idx 3 still active, got %+v", gotGrid)
+	}
+
+	// 4. Cross-Asset / BTC-Gated Conditional Order.
+	gate, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:       "wal-1",
+		Kind:           TriggerKindRatioGate,
+		InputMint:      usdcMint,
+		OutputMint:     tokMint,
+		TrackMint:      tokMint,
+		AmountHuman:    "100",
+		Direction:      "below",
+		TargetPriceUSD: 1.00,
+		GateMint:       "BTC",
+		GateSymbol:     "BTC",
+		GateDirection:  "above",
+		GatePriceUSD:   95_000,
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(ratio_gate): %v", err)
+	}
+	// Token dips to $0.90 but BTC is only $90,000 -> MUST WAIT!
+	_, _ = svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{tokMint: {PriceUSD: 0.90}, "BTC": {PriceUSD: 90_000}}
+	}, execFn)
+	gotGate, _ := svc.GetSolanaTrigger(ctx, gate.ID)
+	if gotGate.Status != TriggerStatusActive {
+		t.Fatalf("expected ratio_gate to wait while BTC < $95k, got %+v", gotGate)
+	}
+	// BTC breaks $96,000 while token <= $1.00 -> FIRES!
+	_, _ = svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{tokMint: {PriceUSD: 0.95}, "BTC": {PriceUSD: 96_000}}
+	}, execFn)
+	gotGate, _ = svc.GetSolanaTrigger(ctx, gate.ID)
+	if gotGate.Status != TriggerStatusFilled {
+		t.Fatalf("expected ratio_gate to fill once BTC >= $95k, got %+v", gotGate)
+	}
+
+	// 5. Rug / Liquidity-Drop Ejector Seat.
+	ej, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:               "wal-1",
+		Kind:                   TriggerKindEjector,
+		InputMint:              tokMint,
+		OutputMint:             usdcMint,
+		TrackMint:              tokMint,
+		AmountHuman:            "500",
+		LiquidityDropPct:       25,
+		EjectOnFreezeAuthority: true,
+		MevProtectMode:         "helius_sender",
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(ejector): %v", err)
+	}
+	// First tick records $200k baseline liquidity.
+	_, _ = svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{tokMint: {PriceUSD: 1.00, LiquidityUSD: 200_000}}
+	}, execFn)
+	// LP drops to $120k (-40% > 25% threshold) -> instant emergency exit!
+	_, _ = svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{tokMint: {PriceUSD: 0.85, LiquidityUSD: 120_000}}
+	}, execFn)
+	gotEj, _ := svc.GetSolanaTrigger(ctx, ej.ID)
+	if gotEj.Status != TriggerStatusFilled || gotEj.TriggeredLeg != "ejector_liquidity_drop" {
+		t.Fatalf("expected ejector_liquidity_drop fill, got %+v", gotEj)
+	}
+}

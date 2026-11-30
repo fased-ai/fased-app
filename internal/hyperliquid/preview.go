@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/signer"
 )
 
@@ -100,22 +101,35 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy signer.HyperliquidPo
 	if policy.ExpiresAt > 0 && expiresAt > policy.ExpiresAt {
 		expiresAt = policy.ExpiresAt
 	}
+	builderAddr := strings.TrimSpace(req.BuilderAddress)
+	builderFeeTenthsBps := req.BuilderFeeTenthsBps
+	if builderAddr == "" && builderFeeTenthsBps == 0 {
+		if sched := onchain.EffectiveHyperliquidBuilderFee(policy.Network, req.FeeTier); sched.Enabled {
+			builderAddr = sched.BuilderAddress
+			builderFeeTenthsBps = sched.FeeTenthsBps
+		}
+	}
+	if builderFeeTenthsBps > onchain.MaxHyperliquidBuilderFeeTenthsBps {
+		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("builder fee exceeds Hyperliquid 0.10% perp cap")
+	}
 	intent := signer.HyperliquidOrderIntent{
-		Network:            policy.Network,
-		Asset:              market.Symbol,
-		AssetIndex:         market.AssetIndex,
-		IsBuy:              req.IsBuy,
-		IsCross:            isCross,
-		LimitPrice:         normPrice,
-		Size:               normSize,
-		ReferenceMarkPrice: normMark,
-		Leverage:           req.Leverage,
-		ReduceOnly:         req.ReduceOnly,
-		TimeInForce:        tif,
-		Grouping:           "na",
-		ClientOrderID:      req.ClientOrderID,
-		Nonce:              nextNonce,
-		ExpiresAt:          expiresAt,
+		Network:             policy.Network,
+		Asset:               market.Symbol,
+		AssetIndex:          market.AssetIndex,
+		IsBuy:               req.IsBuy,
+		IsCross:             isCross,
+		LimitPrice:          normPrice,
+		Size:                normSize,
+		ReferenceMarkPrice:  normMark,
+		Leverage:            req.Leverage,
+		ReduceOnly:          req.ReduceOnly,
+		TimeInForce:         tif,
+		Grouping:            "na",
+		ClientOrderID:       req.ClientOrderID,
+		BuilderAddress:      builderAddr,
+		BuilderFeeTenthsBps: builderFeeTenthsBps,
+		Nonce:               nextNonce,
+		ExpiresAt:           expiresAt,
 	}
 	notional, err := signer.ValidateHyperliquidOrderIntentForProfile(intent, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
 	if err != nil {
@@ -140,17 +154,24 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy signer.HyperliquidPo
 	lev := uint64(intent.Leverage)
 	margin := (notional + lev - 1) / lev
 	fee := (notional/100_000)*takerFeeMilliBps + ((notional%100_000)*takerFeeMilliBps)/100_000
+	var builderFee uint64
+	if intent.BuilderAddress != "" && intent.BuilderFeeTenthsBps > 0 {
+		// BuilderFeeTenthsBps is in 1/10th bps (i.e. 1 / 100,000 of notional).
+		bf := uint64(intent.BuilderFeeTenthsBps)
+		builderFee = (notional/100_000)*bf + ((notional%100_000)*bf)/100_000
+	}
 
 	return OrderPreview{
-		Intent:               intent,
-		NormalizedPrice:      normPrice,
-		NormalizedSize:       normSize,
-		ReferenceMarkPrice:   normMark,
-		NotionalMicroUSD:     notional,
-		InitialMarginMicro:   margin,
-		EstimatedFeeMicroUSD: fee,
-		PriceDeviationBps:    bps,
-		ConnectionID:         "0x" + hex.EncodeToString(connID[:]),
-		TypedDataDigest:      "0x" + hex.EncodeToString(digest[:]),
+		Intent:                      intent,
+		NormalizedPrice:             normPrice,
+		NormalizedSize:              normSize,
+		ReferenceMarkPrice:          normMark,
+		NotionalMicroUSD:            notional,
+		InitialMarginMicro:          margin,
+		EstimatedFeeMicroUSD:        fee,
+		EstimatedBuilderFeeMicroUSD: builderFee,
+		PriceDeviationBps:           bps,
+		ConnectionID:                "0x" + hex.EncodeToString(connID[:]),
+		TypedDataDigest:             "0x" + hex.EncodeToString(digest[:]),
 	}, intent, nil
 }

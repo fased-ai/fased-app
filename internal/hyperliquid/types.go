@@ -83,8 +83,11 @@ type OrderDraft struct {
 	Size          string `json:"size"`
 	Leverage      uint32 `json:"leverage"`
 	ReduceOnly    bool   `json:"reduceOnly"`
-	TimeInForce   string `json:"timeInForce"`
-	ClientOrderID string `json:"clientOrderId,omitempty"`
+	TimeInForce         string `json:"timeInForce"`
+	ClientOrderID       string `json:"clientOrderId,omitempty"`
+	BuilderAddress      string `json:"builderAddress,omitempty"`
+	BuilderFeeTenthsBps uint32 `json:"builderFeeTenthsBps,omitempty"`
+	FeeTier             string `json:"feeTier,omitempty"`
 }
 
 // OrderRecord persists signed, submitted, and reconciled controlled Hyperliquid orders.
@@ -118,10 +121,11 @@ type OrderPreview struct {
 	NormalizedPrice      string                        `json:"normalizedPrice"`
 	NormalizedSize       string                        `json:"normalizedSize"`
 	ReferenceMarkPrice   string                        `json:"referenceMarkPrice"`
-	NotionalMicroUSD     uint64                        `json:"notionalMicroUsd"`
-	InitialMarginMicro   uint64                        `json:"initialMarginMicroUsd"`
-	EstimatedFeeMicroUSD uint64                        `json:"estimatedFeeMicroUsd"`
-	PriceDeviationBps    uint64                        `json:"priceDeviationBps"`
+	NotionalMicroUSD            uint64                        `json:"notionalMicroUsd"`
+	InitialMarginMicro          uint64                        `json:"initialMarginMicroUsd"`
+	EstimatedFeeMicroUSD        uint64                        `json:"estimatedFeeMicroUsd"`
+	EstimatedBuilderFeeMicroUSD uint64                        `json:"estimatedBuilderFeeMicroUsd,omitempty"`
+	PriceDeviationBps           uint64                        `json:"priceDeviationBps"`
 	ConnectionID         string                        `json:"connectionId"`
 	TypedDataDigest      string                        `json:"typedDataDigest"`
 }

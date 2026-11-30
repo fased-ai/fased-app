@@ -234,6 +234,24 @@ export interface OnchainTxRecord {
   cluster?: string;
 }
 
+export interface SimBalanceDelta {
+  direction: "out" | "in" | "fee" | string;
+  symbol: string;
+  mint?: string;
+  amountHuman: string;
+  usd?: number;
+}
+
+export interface SimPreview {
+  summary: string;
+  feeLamports: string;
+  feeSol: string;
+  computeUnits?: number;
+  programs?: string[];
+  deltas?: SimBalanceDelta[];
+  warnings?: string[];
+}
+
 export interface WalletReview {
   id: string;
   walletId: string;
@@ -254,6 +272,7 @@ export interface WalletReview {
   unsignedMsgBase64: string;
   simulationOk: boolean;
   simulationError?: string;
+  simPreview?: SimPreview;
   expiresAt: number;
   status: string;
   createdAt: number;
@@ -543,6 +562,9 @@ export interface JupiterSwapQuoteRequest {
   inputDecimals?: number;
   outputDecimals?: number;
   slippageBps?: number;
+  feeTier?: string;
+  mevProtectMode?: "standard" | "jito_turbo" | "helius_sender";
+  maxPriorityFeeLamports?: string;
   prepareReview?: boolean;
 }
 
@@ -579,6 +601,12 @@ export interface JupiterSwapQuoteResponse {
   minOutAmountHuman: string;
   priceImpactPct: string;
   slippageBps: number;
+  platformFeeBps?: number;
+  platformFeeHuman?: string;
+  platformFeeSymbol?: string;
+  platformFeeUsd?: number;
+  feeTier?: string;
+  mevProtectMode?: string;
   routeHops: string[];
   review?: WalletReview;
 }

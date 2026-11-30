@@ -164,7 +164,16 @@ export function OrderExecutionWidget({
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [mode, setMode] = useState<TradeMode>(initialMode);
   const [solanaTab, setSolanaTab] = useState<
-    "swap" | "limit" | "trailing_stop" | "oco" | "dca"
+    | "swap"
+    | "limit"
+    | "ladder"
+    | "trailing_stop"
+    | "oco"
+    | "dca"
+    | "twap"
+    | "grid"
+    | "ratio_gate"
+    | "ejector"
   >("swap");
   const [strategy, setStrategy] = useState<TradeStrategy>("market");
   const [side, setSide] = useState<TradeSide>("buy");
@@ -408,9 +417,14 @@ export function OrderExecutionWidget({
                 [
                   { id: "swap", label: "Swap" },
                   { id: "limit", label: "Limit" },
+                  { id: "ladder", label: "Ladder" },
                   { id: "trailing_stop", label: "Trailing" },
                   { id: "oco", label: "OCO" },
                   { id: "dca", label: "DCA" },
+                  { id: "twap", label: "TWAP" },
+                  { id: "grid", label: "Grid" },
+                  { id: "ratio_gate", label: "BTC-Gate" },
+                  { id: "ejector", label: "Ejector" },
                 ] as const
               ).map((m) => (
                 <button
