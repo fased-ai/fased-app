@@ -157,3 +157,135 @@ func TestWaveS5GlobalFreezeAndSkillGrantAndBoundedAutoEnforcement(t *testing.T) 
 		t.Fatalf("expected authorized SetGlobalFreeze(false) to clear freeze, got %+v err=%v", gfCleared, err)
 	}
 }
+
+func TestAutoConfirmManualBoundedExecutionAndVaultGuards(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		FixtureMode:      true,
+		FastKDF:          true,
+		RequireOwnerAuth: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+	if err := svc.ConfigureOwnerAuth(ctx, "AutoConfirmOwner!2026"); err != nil {
+		t.Fatal(err)
+	}
+	sock, err := StartSocketServer(svc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sock.Close(context.Background()) })
+	client, err := NewSocketClient(sock.SocketPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	trader, err := svc.CreateNativeWallet(ctx, "Hot Trader", RoleTrading, OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vault, err := svc.CreateNativeWallet(ctx, "Soft Vault", RoleVault, OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hwPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	hwVault, err := svc.AttachExternalWallet(ctx, CustodyHardware, "HW Vault", RoleVault, Base58Encode(hwPub), OfficialMainnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Enabling AutoConfirmManual is an authority expansion -> IsPolicyTighterOrEqual MUST return false.
+	pol := trader.Policy
+	pol.ApprovalMode = ApprovalBoundedAuto
+	pol.AutoApproveMaxUSD = 50
+	pol.AutoConfirmManual = true
+	pol.Operations = []string{"solana.nativeTransfer"}
+	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget}
+	pol.Destinations = []string{vault.PublicKey}
+	pol.SOLCap.MaxPerTxRaw = 500_000_000
+	pol.SOLCap.MaxDailyRaw = 1_000_000_000
+	if IsPolicyTighterOrEqual(trader.Policy, pol) {
+		t.Fatal("enabling AutoConfirmManual must NOT be considered tightening")
+	}
+	trader, err = svc.UpdatePolicy(ctx, trader.ID, pol, true, trader.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Within AutoApproveMaxUSD (0.1 SOL ~= $25 <= $50): interactive owner click runs with ZERO owner proof.
+	withinRev, err := client.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    trader.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: vault.PublicKey,
+		AmountHuman: "0.1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Non-owner actor ("trade-bot") MUST STILL be rejected on a manual review even with AutoConfirmManual=true.
+	if _, err := client.ExecuteNativeReview(ctx, trader.ID, withinRev.ID, "trade-bot"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected actor=trade-bot rejected on manual review even with AutoConfirmManual, got %v", err)
+	}
+	led, err := client.ExecuteNativeReview(ctx, trader.ID, withinRev.ID, "owner")
+	if err != nil || led.State != LedgerConfirmed {
+		t.Fatalf("expected zero-popup manual execute within AutoApproveMaxUSD to succeed, got state=%s err=%v", led.State, err)
+	}
+
+	// Over AutoApproveMaxUSD (0.3 SOL ~= $75 > $50): MUST still require owner proof!
+	overRev, err := client.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    trader.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: vault.PublicKey,
+		AmountHuman: "0.3",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ExecuteNativeReview(ctx, trader.ID, overRev.ID, "owner"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected over-cap manual execute to require owner proof, got %v", err)
+	}
+
+	// Hardware Vault ALWAYS clamps AutoConfirmManual to false.
+	hwPol := hwVault.Policy
+	hwPol.AutoConfirmManual = true
+	hwUpdated, err := svc.UpdatePolicy(ctx, hwVault.ID, hwPol, true, hwVault.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hwUpdated.Policy.AutoConfirmManual {
+		t.Fatal("hardware vault must always clamp AutoConfirmManual=false")
+	}
+
+	// Software Vault defaults to manual prompt, but allows explicit owner opt-in to skip manual popups while keeping bots blocked.
+	vPol := vault.Policy
+	vPol.AutoConfirmManual = true
+	vPol.Operations = []string{"solana.nativeTransfer"}
+	vPol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget}
+	vPol.Destinations = []string{trader.PublicKey}
+	vPol.SOLCap.MaxPerTxRaw = 500_000_000
+	vPol.SOLCap.MaxDailyRaw = 1_000_000_000
+	vault, err = svc.UpdatePolicy(ctx, vault.ID, vPol, true, vault.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if vault.Policy.ApprovalMode != ApprovalManualReview || !vault.Policy.AutoConfirmManual {
+		t.Fatalf("expected software vault ApprovalManualReview + AutoConfirmManual=true, got %+v", vault.Policy)
+	}
+	vRev, err := client.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    vault.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: trader.PublicKey,
+		AmountHuman: "0.05",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vLed, err := client.ExecuteNativeReview(ctx, vault.ID, vRev.ID, "owner")
+	if err != nil || vLed.State != LedgerConfirmed {
+		t.Fatalf("expected software vault with explicit AutoConfirmManual opt-in to execute without proof, got state=%s err=%v", vLed.State, err)
+	}
+}

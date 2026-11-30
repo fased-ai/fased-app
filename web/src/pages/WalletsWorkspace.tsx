@@ -673,31 +673,18 @@ export function WalletsWorkspace() {
     setBusy(true);
     setError("");
     setNotice("");
-    let created: SolanaWallet | null = null;
     try {
-      await runWithStepUp(
-        "wallet-create",
-        "*",
-        async (stepUp) => {
-          const res = await createNativeWallet(core, req, stepUp);
-          created = res.wallet;
-          setSelectedId(res.wallet.id);
-          setActiveTab("tokens");
-          setNotice(`${res.wallet.name} created`);
-          setCreateModal((p) => ({
-            ...p,
-            open: false,
-            createdWallet: null,
-          }));
-          await loadWallets();
-        },
-        undefined,
-        undefined,
-        [
-          { label: t("Wallet"), value: req.name },
-          { label: t("Purpose"), value: t(roleLabel(req.role)) },
-        ],
+      const res = await createNativeWallet(core, req);
+      const created = res.wallet;
+      setSelectedId(created.id);
+      setActiveTab("tokens");
+      setNotice(`${created.name} created`);
+      setCreateModal((p) =>
+        created.role === "vault" || created.role === "watch"
+          ? { ...p, open: false, createdWallet: null }
+          : { ...p, open: true, createdWallet: created },
       );
+      await loadWallets();
       return created;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create wallet");
@@ -765,6 +752,7 @@ export function WalletsWorkspace() {
     target: SolanaWallet,
     draft: MiningDraft,
     confirmLoosen = false,
+    autoDefaults = false,
   ) {
     setBusy(true);
     setError("");
@@ -772,10 +760,20 @@ export function WalletsWorkspace() {
     const cluster = normalizeClusterChoice(target.rpc.cluster);
     const perRoundLamports = solToLamportsString(draft.maxPerRoundSol || "0.5");
     const dailyLamports = solToLamportsString(draft.maxDailySol || "5");
-    const approvalMode =
-      draft.autoClaim && target.policy.approvalMode === "manual_review"
+    const approvalMode = autoDefaults
+      ? "bounded_auto"
+      : draft.autoClaim && target.policy.approvalMode === "manual_review"
         ? "semi_auto"
         : target.policy.approvalMode;
+    const autoApproveMaxUsd =
+      approvalMode === "bounded_auto"
+        ? target.policy.autoApproveMaxUsd && target.policy.autoApproveMaxUsd > 0
+          ? target.policy.autoApproveMaxUsd
+          : 250
+        : undefined;
+    const autoConfirmManual = autoDefaults
+      ? true
+      : target.policy.autoConfirmManual;
     try {
       await runWithStepUp(
         "policy",
@@ -786,6 +784,8 @@ export function WalletsWorkspace() {
             {
               walletId: target.id,
               approvalMode,
+              autoApproveMaxUsd,
+              autoConfirmManual,
               maxPerTxLamports: perRoundLamports,
               maxDailyLamports: dailyLamports,
               mining: {
@@ -841,7 +841,7 @@ export function WalletsWorkspace() {
               value: `${draft.maxDailySol} SOL`,
             },
           ],
-          run: () => saveMiningSettings(target, draft, true),
+          run: () => saveMiningSettings(target, draft, true, autoDefaults),
         });
       } else {
         setError(msg);
@@ -862,6 +862,7 @@ export function WalletsWorkspace() {
         allowFallbackCrank: false,
       },
       true,
+      true,
     );
   }
 
@@ -869,6 +870,7 @@ export function WalletsWorkspace() {
     target: SolanaWallet,
     nextPolicy: WalletPolicy,
     confirmLoosen = false,
+    afterSave?: () => Promise<void>,
   ) {
     setBusy(true);
     setError("");
@@ -891,6 +893,9 @@ export function WalletsWorkspace() {
           setPendingLoosen(null);
           setNotice("Limits saved");
           await loadWallets();
+          if (afterSave) {
+            await afterSave();
+          }
         },
         undefined,
         undefined,
@@ -916,7 +921,7 @@ export function WalletsWorkspace() {
               value: `${formatSolFromLamports(nextPolicy.solCap.maxDailyRaw)} SOL`,
             },
           ],
-          run: () => savePolicy(target, nextPolicy, true),
+          run: () => savePolicy(target, nextPolicy, true, afterSave),
         });
       } else {
         setError(msg);
@@ -960,8 +965,9 @@ export function WalletsWorkspace() {
   ) {
     const nextPolicy = buildTradingActivationPolicy(target, perTxSol, dailySol);
     const nextConns = buildTradingActivationConnections(target);
-    await savePolicy(target, nextPolicy, true);
-    await saveConnections(target, nextConns);
+    await savePolicy(target, nextPolicy, true, async () => {
+      await saveConnections(target, nextConns);
+    });
   }
 
   async function handleSaveDefaultRpc(

@@ -95,6 +95,11 @@ func (h *HTTPHandler) resolveMiningExecuteStepUp(
 		writeMiningErr(w, err)
 		return nil, "", false
 	}
+	if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+		if wPub, wErr := cs.GetWallet(ctx, walletID); wErr == nil && custody.AllowInteractiveAutoExecution(wPub, rev, "owner") {
+			return ctx, rev.ID, true
+		}
+	}
 	rememberMiningReview(walletID, rev.TxDigest, rev.ID)
 	h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
 	return nil, "", false
@@ -880,6 +885,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				WalletID           string               `json:"walletId"`
 				ApprovalMode       string               `json:"approvalMode"`
 				AutoApproveMaxUSD  float64              `json:"autoApproveMaxUsd"`
+				AutoConfirmManual  *bool                `json:"autoConfirmManual,omitempty"`
 				MaxPerTxLamports   uint64               `json:"maxPerTxLamports,string"`
 				MaxDailyLamports   uint64               `json:"maxDailyLamports,string"`
 				Mining             custody.MiningPolicy `json:"mining"`
@@ -904,6 +910,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			}
 			if in.AutoApproveMaxUSD > 0 {
 				nextPol.AutoApproveMaxUSD = in.AutoApproveMaxUSD
+			}
+			if in.AutoConfirmManual != nil {
+				nextPol.AutoConfirmManual = *in.AutoConfirmManual
 			}
 			nextPol.Operations = custody.AllMiningOperations()
 			progFallback := custody.EffectiveDevnetProgramID()

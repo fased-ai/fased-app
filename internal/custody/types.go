@@ -129,6 +129,7 @@ type WalletPolicy struct {
 	FreezeReason         string        `json:"freezeReason,omitempty"`
 	ApprovalMode         string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
 	AutoApproveMaxUSD    float64       `json:"autoApproveMaxUsd,omitempty"`
+	AutoConfirmManual    bool          `json:"autoConfirmManual,omitempty"`
 	Operations           []string      `json:"operations"`
 	Programs             []string      `json:"programs"`
 	Destinations         []string      `json:"destinations"`
@@ -526,10 +527,18 @@ func NormalizePolicy(p WalletPolicy) WalletPolicy {
 	if out.ApprovalMode == "" {
 		out.ApprovalMode = ApprovalManualReview
 	}
-	// Hard invariant: Vault and Watch wallets NEVER run autonomous/semi-auto execution.
-	if out.Role == RoleVault || out.Role == RoleWatch {
+	// Hard invariant: Watch wallets are strictly read-only. Vault wallets NEVER run
+	// autonomous bots/agents (ApprovalManualReview, AutoApproveMaxUSD=0), though a
+	// software Vault owner may explicitly opt into AutoConfirmManual for manual transfers.
+	if out.Role == RoleWatch {
 		out.ApprovalMode = ApprovalManualReview
 		out.AutoApproveMaxUSD = 0
+		out.AutoConfirmManual = false
+	} else if out.Role == RoleVault {
+		out.ApprovalMode = ApprovalManualReview
+		out.AutoApproveMaxUSD = 0
+	} else if out.ApprovalMode != ApprovalBoundedAuto {
+		out.AutoConfirmManual = false
 	}
 	if out.Operations == nil {
 		out.Operations = []string{}
@@ -645,6 +654,9 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 	if next.AutoApproveMaxUSD > prev.AutoApproveMaxUSD {
 		return false
 	}
+	if !prev.AutoConfirmManual && next.AutoConfirmManual {
+		return false
+	}
 	if !isSubset(next.Operations, prev.Operations) {
 		return false
 	}
@@ -714,6 +726,60 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 	}
 	if !IsSweepPolicyTighterOrEqual(prev.Sweep, next.Sweep) {
 		return false
+	}
+	return true
+}
+
+// AllowInteractiveAutoExecution returns true when an interactive owner UI click
+// (IsBotOrAuto == false, actor == "owner") may execute without a per-tx password/passkey
+// popup because the owner explicitly enabled AutoConfirmManual within signer-enforced caps.
+// Autonomous bots/agents (actor != "owner"), Watch wallets, and Hardware wallets NEVER match.
+func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor string) bool {
+	if w.Custody != CustodyNativeSigner || w.Policy.Frozen || w.Role == RoleWatch {
+		return false
+	}
+	if rev.IsBotOrAuto || strings.TrimSpace(actor) != "owner" {
+		return false
+	}
+	if !w.Policy.AutoConfirmManual {
+		return false
+	}
+	if rev.PolicyHash == "" || rev.PolicyHash != w.Policy.PolicyHash {
+		return false
+	}
+	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
+		return false
+	}
+	if w.Role == RoleVault {
+		if w.Policy.MaxDailyUSD > 0 && rev.EstimatedUSD > w.Policy.MaxDailyUSD {
+			return false
+		}
+		return true
+	}
+	if w.Policy.ApprovalMode != ApprovalBoundedAuto {
+		return false
+	}
+	if w.Policy.DailyLossCapUSD > 0 && rev.EstimatedUSD > w.Policy.DailyLossCapUSD {
+		return false
+	}
+	if isMiningOperation(rev.Operation) {
+		normM := NormalizeMiningPolicy(w.Policy.Mining)
+		if normM == nil {
+			return false
+		}
+		if normM.Cluster == "mainnet-beta" && (!normM.AllowMainnet || normM.ProgramID == "" || rev.MiningCluster != "mainnet-beta") {
+			return false
+		}
+		if rev.Operation == MiningOpCommit {
+			if normM.MaxSOLPerRoundLamport == 0 || rev.AmountRaw > normM.MaxSOLPerRoundLamport {
+				return false
+			}
+		}
+	}
+	if rev.EstimatedUSD > 0 {
+		if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
+			return false
+		}
 	}
 	return true
 }

@@ -1005,36 +1005,40 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 				txDigest := ""
 				if rev, rErr := s.svc.GetReview(r.Context(), walletID, revID); rErr == nil {
 					txDigest = rev.TxDigest
-					if wPub, wErr := s.svc.GetWallet(r.Context(), walletID); wErr == nil && rev.IsBotOrAuto {
-						actorClean := strings.TrimSpace(req.Actor)
-						actorAllowed := false
-						var matchedGrant *SkillGrant
-						if rev.SkillGrantID != "" {
-							for i := range wPub.Connections.SkillGrants {
-								if strings.TrimSpace(wPub.Connections.SkillGrants[i].SkillID) == rev.SkillGrantID {
-									g := wPub.Connections.SkillGrants[i]
-									matchedGrant = &g
-									break
+					if wPub, wErr := s.svc.GetWallet(r.Context(), walletID); wErr == nil {
+						if rev.IsBotOrAuto {
+							actorClean := strings.TrimSpace(req.Actor)
+							actorAllowed := false
+							var matchedGrant *SkillGrant
+							if rev.SkillGrantID != "" {
+								for i := range wPub.Connections.SkillGrants {
+									if strings.TrimSpace(wPub.Connections.SkillGrants[i].SkillID) == rev.SkillGrantID {
+										g := wPub.Connections.SkillGrants[i]
+										matchedGrant = &g
+										break
+									}
 								}
 							}
-						}
-						if rev.AgentID != "" {
-							actorAllowed = actorClean == "agent:"+rev.AgentID && slices.Contains(wPub.Connections.AgentIDs, rev.AgentID)
-						} else if rev.SkillGrantID != "" && matchedGrant != nil && matchedGrant.ScheduledAllowed {
-							actorAllowed = actorClean == "skill:"+rev.SkillGrantID || actorClean == "trade-bot"
-						}
-						connMatch := rev.ConnectionsHash != "" && rev.ConnectionsHash == ComputeConnectionsHash(wPub.Connections)
-						usdAllowed := wPub.Policy.AutoApproveMaxUSD > 0 && rev.EstimatedUSD > 0 && rev.EstimatedUSD <= wPub.Policy.AutoApproveMaxUSD
-						if matchedGrant != nil && matchedGrant.MaxPerTxUSD > 0 && rev.EstimatedUSD > matchedGrant.MaxPerTxUSD {
-							usdAllowed = false
-						}
-						if wPub.Policy.DailyLossCapUSD > 0 && rev.EstimatedUSD > wPub.Policy.DailyLossCapUSD {
-							usdAllowed = false
-						}
-						if actorAllowed && connMatch && usdAllowed && wPub.Role != RoleVault && wPub.Role != RoleMining && wPub.Policy.ApprovalMode == ApprovalBoundedAuto && wPub.Connections.AllowTradeBots {
-							needOwnerProof = false
-						}
-						if allowMiningAutonomousExecution(wPub, rev, req.Actor) {
+							if rev.AgentID != "" {
+								actorAllowed = actorClean == "agent:"+rev.AgentID && slices.Contains(wPub.Connections.AgentIDs, rev.AgentID)
+							} else if rev.SkillGrantID != "" && matchedGrant != nil && matchedGrant.ScheduledAllowed {
+								actorAllowed = actorClean == "skill:"+rev.SkillGrantID || actorClean == "trade-bot"
+							}
+							connMatch := rev.ConnectionsHash != "" && rev.ConnectionsHash == ComputeConnectionsHash(wPub.Connections)
+							usdAllowed := wPub.Policy.AutoApproveMaxUSD > 0 && rev.EstimatedUSD > 0 && rev.EstimatedUSD <= wPub.Policy.AutoApproveMaxUSD
+							if matchedGrant != nil && matchedGrant.MaxPerTxUSD > 0 && rev.EstimatedUSD > matchedGrant.MaxPerTxUSD {
+								usdAllowed = false
+							}
+							if wPub.Policy.DailyLossCapUSD > 0 && rev.EstimatedUSD > wPub.Policy.DailyLossCapUSD {
+								usdAllowed = false
+							}
+							if actorAllowed && connMatch && usdAllowed && wPub.Role != RoleVault && wPub.Role != RoleMining && wPub.Policy.ApprovalMode == ApprovalBoundedAuto && wPub.Connections.AllowTradeBots {
+								needOwnerProof = false
+							}
+							if allowMiningAutonomousExecution(wPub, rev, req.Actor) {
+								needOwnerProof = false
+							}
+						} else if AllowInteractiveAutoExecution(wPub, rev, req.Actor) {
 							needOwnerProof = false
 						}
 					}

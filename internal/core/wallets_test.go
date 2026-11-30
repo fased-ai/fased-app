@@ -277,12 +277,21 @@ func TestWalletsV2HardenedCustodyPoliciesRPCHardwareAndRecovery(t *testing.T) {
 		t.Fatalf("expected 404/400 for nonexistent passkey delete, got %d", delPKResp.StatusCode)
 	}
 
-	// Wave S-6: POST /api/v1/wallets/create requires step-up once owner password is set.
-	noStepCreate := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf,
-		`{"name":"Blocked Without StepUp","role":"agent","rpcUrl":"https://api.mainnet-beta.solana.com"}`, "application/json")
-	noStepCreate.Body.Close()
-	if noStepCreate.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 on POST /wallets/create without step-up after password configured, got %d", noStepCreate.StatusCode)
+	// Creating an empty native hot wallet (0 SOL, baseline zero-spend policy) succeeds
+	// immediately on an authenticated owner session without an extra password popup.
+	instantCreate := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf,
+		`{"name":"Instant Hot Agent","role":"agent","rpcUrl":"https://api.mainnet-beta.solana.com"}`, "application/json")
+	rawInstant, _ := io.ReadAll(instantCreate.Body)
+	instantCreate.Body.Close()
+	if instantCreate.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on POST /wallets/create for empty hot wallet, got %d: %s", instantCreate.StatusCode, rawInstant)
+	}
+	var instantOut struct {
+		Wallet custody.WalletPublic `json:"wallet"`
+	}
+	_ = json.Unmarshal(rawInstant, &instantOut)
+	if len(instantOut.Wallet.Policy.Operations) != 0 || instantOut.Wallet.Policy.SOLCap.MaxDailyRaw != 0 {
+		t.Fatalf("expected newly created wallet to start fail-closed with zero spend caps, got %+v", instantOut.Wallet.Policy)
 	}
 
 	// 6. Attach Hardware Wallet & verify tampered signed tx is rejected cleanly (403).
@@ -465,5 +474,14 @@ func TestWalletsV2OutOfProcessSignerSocketAndPasswordDisablesAutoEnter(t *testin
 	localResp.Body.Close()
 	if localResp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 blocking passwordless local auto-entry after owner password set, got %d", localResp.StatusCode)
+	}
+
+	// 4. Creating an empty native wallet works immediately without extra step-up even after owner password is set.
+	create2 := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf,
+		`{"name":"Zero Popup Trader","role":"trading","rpcUrl":"https://api.mainnet-beta.solana.com"}`, "application/json")
+	rawC2, _ := io.ReadAll(create2.Body)
+	create2.Body.Close()
+	if create2.StatusCode != http.StatusOK {
+		t.Fatalf("expected instant empty hot-wallet creation without step-up, got %d: %s", create2.StatusCode, rawC2)
 	}
 }

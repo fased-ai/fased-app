@@ -348,10 +348,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		authCtx, ok := h.requireStepUpIfOwnerAuthConfigured(w, r, token, "wallet-create", "*", false)
-		if !ok {
-			return
-		}
 		var in struct {
 			Name   string `json:"name"`
 			Role   string `json:"role"`
@@ -360,7 +356,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
 			return
 		}
-		rec, err := svc.CreateNativeWallet(authCtx, in.Name, in.Role, in.RPCURL)
+		rec, err := svc.CreateNativeWallet(ctx, in.Name, in.Role, in.RPCURL)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
@@ -860,9 +856,17 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, rErr)
 				return
 			}
-			authCtx, ok := h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
-			if !ok {
-				return
+			authCtx := ctx
+			autoAllowed := false
+			if wPub, wErr := svc.GetWallet(ctx, walletID); wErr == nil {
+				autoAllowed = custody.AllowInteractiveAutoExecution(wPub, rev, "owner")
+			}
+			if !autoAllowed {
+				var ok bool
+				authCtx, ok = h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
+				if !ok {
+					return
+				}
 			}
 			entry, err := svc.ExecuteNativeReview(authCtx, walletID, reviewID, "owner")
 			if err != nil {

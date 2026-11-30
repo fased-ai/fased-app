@@ -936,6 +936,7 @@ export async function updateMiningPolicy(
     walletId: string;
     approvalMode?: string;
     autoApproveMaxUsd?: number;
+    autoConfirmManual?: boolean;
     maxPerTxLamports?: string;
     maxDailyLamports?: string;
     mining: MiningPolicyInput;
