@@ -31,6 +31,7 @@ import {
   deleteWallet,
   executeNativeWalletReview,
   exportEncryptedBackup,
+  exportPrivacyViewingKey,
   exportRawPrivateKey,
   exportTaxCSV,
   fetchWalletBalance,
@@ -69,6 +70,7 @@ import {
   type LedgerEntry,
   type OnchainTxRecord,
   type PanicEvacuateResponse,
+  type PrivacyViewingKeyExport,
   type RawKeyExport,
   type SolanaWallet,
   type SweepPlan,
@@ -1997,6 +1999,7 @@ export function WalletsWorkspace() {
                   />
                 ) : activeTab === "safety" ? (
                   <WalletLimitsTab
+                    core={core}
                     wallet={selected}
                     wallets={wallets}
                     defaultRpc={defaultRpc}
@@ -2017,6 +2020,29 @@ export function WalletsWorkspace() {
                       setBackupOpen(true);
                     }}
                     onOpenExportKey={() => setExportKeyOpen(true)}
+                    onExportViewingKey={async (wid) => {
+                      let out: PrivacyViewingKeyExport | null = null;
+                      await runWithStepUp(
+                        "export-key",
+                        wid,
+                        async (stepUp) => {
+                          out = await exportPrivacyViewingKey(
+                            core,
+                            wid,
+                            stepUp,
+                          );
+                        },
+                        undefined,
+                        undefined,
+                        [
+                          {
+                            label: t("Action"),
+                            value: t("Export Read-Only Viewing Key"),
+                          },
+                        ],
+                      );
+                      return out;
+                    }}
                     onDeleteWallet={handleDeleteWallet}
                   />
                 ) : (
