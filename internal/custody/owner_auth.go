@@ -17,12 +17,13 @@ import (
 )
 
 const (
-	ownerProofHeader   = "X-Fased-Signer-Proof"
-	ownerProofTTL      = 90 * time.Second
-	ownerMinPassChars  = 12
-	ownerMaxPassBytes  = 1024
-	maxOwnerProofs     = 64
-	ownerMaxFailsPerMn = 5
+	ownerProofHeader       = "X-Fased-Signer-Proof"
+	ownerProofTTL          = 90 * time.Second
+	ownerMinPassChars      = 12
+	ownerMinLocalPassChars = 6
+	ownerMaxPassBytes      = 1024
+	maxOwnerProofs         = 64
+	ownerMaxFailsPerMn     = 5
 )
 
 type ownerProofCtxKey struct{}
@@ -88,14 +89,22 @@ func (s *Service) hasOwnerAuthLocked(ctx context.Context) (bool, error) {
 	return len(salt) == 16 && len(hash) == 32, nil
 }
 
+func (s *Service) minOwnerPassChars() int {
+	if s != nil && s.cfg.MinOwnerPassChars >= ownerMinLocalPassChars && s.cfg.MinOwnerPassChars < ownerMinPassChars {
+		return s.cfg.MinOwnerPassChars
+	}
+	return ownerMinPassChars
+}
+
 // ConfigureOwnerAuth enrolls an independent Argon2id owner password verifier inside signer-vault/.
 // Once enrolled, it cannot be overwritten without direct vault reset so a compromised app cannot replace it.
 func (s *Service) ConfigureOwnerAuth(ctx context.Context, password string) error {
 	if len(password) > ownerMaxPassBytes {
 		return errors.New("owner password exceeds maximum length")
 	}
-	if len(strings.TrimSpace(password)) < ownerMinPassChars {
-		return fmt.Errorf("owner password must be at least %d characters", ownerMinPassChars)
+	minChars := s.minOwnerPassChars()
+	if len(strings.TrimSpace(password)) < minChars {
+		return fmt.Errorf("owner password must be at least %d characters", minChars)
 	}
 	if err := s.acquireKDFSlot(ctx); err != nil {
 		return err
@@ -161,7 +170,7 @@ func (s *Service) AuthorizeOwnerActionBound(ctx context.Context, password, actio
 			return "", time.Time{}, errors.New("bindingDigest must be a 64-character hex SHA-256 digest")
 		}
 	}
-	if len(password) > ownerMaxPassBytes || len(strings.TrimSpace(password)) < ownerMinPassChars {
+	if len(password) > ownerMaxPassBytes || len(strings.TrimSpace(password)) < s.minOwnerPassChars() {
 		return "", time.Time{}, ErrWrongPassword
 	}
 

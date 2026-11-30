@@ -1,17 +1,9 @@
 /* Unified Settings modal & 3-step Add Provider walkthrough using WEN Muted Pro tokens. */
-.wt dialog.settings-modal {
+:root.wt dialog.dialog.wide.settings-modal,
+:root.wt dialog.dialog.settings-modal {
   width: min(1060px, calc(100vw - 24px));
   max-width: min(1060px, calc(100vw - 24px));
-  max-height: min(88vh, 800px);
-  display: flex;
-  flex-direction: column;
-  background: var(--wt-surface);
-  border: 1px solid var(--wt-border);
-  border-radius: var(--radius);
-  overflow: hidden;
-}
-.wt dialog.settings-modal[open] {
-  display: flex;
+  max-height: min(88dvh, 800px);
 }
 .wt .settings-modal-layout {
   display: grid;
@@ -342,19 +334,17 @@
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid var(--wt-border);
-  background: var(--wt-bg);
+  border: 0;
+  background: var(--wt-raised);
   color: var(--wt-muted);
   font-size: 12px;
   font-weight: 500;
 }
 .wt .wizard-step[data-state="active"] {
-  border-color: var(--wt-coral);
   color: var(--wt-text);
-  background: var(--wt-raised);
+  background: var(--wt-raised-2);
 }
 .wt .wizard-step[data-state="done"] {
-  border-color: var(--wt-border);
   color: var(--wt-text);
 }
 .wt .wizard-step-badge {
@@ -394,21 +384,20 @@
   min-height: 44px;
   padding: 10px 12px;
   border-radius: 8px;
-  border: 1px solid var(--wt-border);
-  background: var(--wt-bg);
+  border: 0;
+  background: var(--wt-raised);
   color: var(--wt-text);
   text-align: left;
   font-size: 13px;
   font-weight: 500;
 }
 .wt .wizard-provider-card:hover:not(:disabled) {
-  background: var(--wt-raised);
-  border-color: var(--wt-btn-hover-border);
+  background: var(--wt-raised-2);
 }
 .wt .wizard-provider-card[aria-pressed="true"] {
-  background: var(--wt-raised);
-  border-color: var(--wt-coral);
+  background: var(--wt-raised-2);
   color: var(--wt-text);
+  box-shadow: inset 0 0 0 1px var(--wt-border-strong);
 }
 .wt .wizard-provider-card-main {
   display: inline-flex;
@@ -440,15 +429,14 @@
   padding: 4px 10px;
   min-height: 28px;
   border-radius: 999px;
-  border: 1px solid var(--wt-border);
-  background: var(--wt-bg);
+  border: 0;
+  background: var(--wt-raised);
   color: var(--wt-muted);
   font-size: 12px;
 }
 .wt .wizard-swatch-none[aria-pressed="true"] {
-  border-color: var(--wt-coral);
   color: var(--wt-text);
-  background: var(--wt-raised);
+  background: var(--wt-raised-2);
 }
 .wt .wizard-footer {
   display: flex;

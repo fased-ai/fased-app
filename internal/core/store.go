@@ -92,6 +92,8 @@ type Store struct {
 	custodySock                   *custody.SocketServer
 	custodySocketPath             string
 	custodyClient                 *custody.SocketClient
+	custodyOwnerSocketPath        string
+	custodyOwnerClient            *custody.SocketClient
 	allowLiveCustody              bool
 	dir                           string
 	instanceID                    string
@@ -518,11 +520,16 @@ func (s *Store) Close() error {
 	cSvc := s.custodySvc
 	cSock := s.custodySock
 	cClient := s.custodyClient
+	cOwnerClient := s.custodyOwnerClient
 	s.custodySvc = nil
 	s.custodySock = nil
 	s.custodyClient = nil
+	s.custodyOwnerClient = nil
 	s.custodyMu.Unlock()
 	var cErr error
+	if cOwnerClient != nil {
+		_ = cOwnerClient.Close()
+	}
 	if cClient != nil {
 		_ = cClient.Close()
 	}

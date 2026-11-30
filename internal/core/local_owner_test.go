@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -576,5 +577,134 @@ func TestLocalWalletUnlockPasswordFlow(t *testing.T) {
 	}
 	if _, err := s3.Login(t.Context(), "abc123"); err != nil {
 		t.Fatalf("expected normal Login to succeed after 6-char Case 3 unlock: %v", err)
+	}
+
+	// Case 4: When fased-signer enforces --require-owner-auth WITHOUT an owner socket configured,
+	// POST /api/v1/auth/step-up for a signer-gated action ("rpc") MUST fail-closed with 409
+	// signer_owner_auth_unenrolled rather than returning 200 with an empty signerProof (which
+	// previously caused an infinite password modal loop on PUT /rpc).
+	var sess3 struct {
+		SessionToken string `json:"sessionToken"`
+		CSRFToken    string `json:"csrfToken"`
+	}
+	if err := json.Unmarshal(w3.Body.Bytes(), &sess3); err != nil {
+		t.Fatalf("decode unlock session: %v", err)
+	}
+	wallets3, err := cust3.ListWallets(t.Context())
+	if err != nil || len(wallets3) != 1 {
+		t.Fatalf("ListWallets: %v (len=%d)", err, len(wallets3))
+	}
+	stepReq4 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7332/api/v1/auth/step-up", strings.NewReader(
+		fmt.Sprintf(`{"password":"abc123","action":"rpc","walletId":%q}`, wallets3[0].ID),
+	))
+	stepReq4.RemoteAddr = "127.0.0.1:52346"
+	stepReq4.Header.Set("Origin", "http://127.0.0.1:7332")
+	stepReq4.Header.Set("Content-Type", "application/json")
+	stepReq4.Header.Set("Authorization", "Bearer "+sess3.SessionToken)
+	stepReq4.Header.Set("X-CSRF-Token", sess3.CSRFToken)
+	w4 := httptest.NewRecorder()
+	h3.ServeHTTP(w4, stepReq4)
+	if w4.Code != http.StatusConflict || !strings.Contains(w4.Body.String(), "signer_owner_auth_unenrolled") {
+		t.Fatalf("expected 409 signer_owner_auth_unenrolled when signer enforces owner auth without enrollment, got %d: %s", w4.Code, w4.Body.String())
+	}
+
+	// Case 5: Local workstation with --owner-socket + --min-owner-password 6 + --require-owner-auth
+	// self-heals signer owner enrollment on first step-up (even for a 6-char Local password), mints
+	// a valid signerProof, and succeeds on PUT /api/v1/wallets/{id}/rpc.
+	signerDir5 := t.TempDir()
+	signerSvc5, err := custody.NewService(custody.Config{
+		DataDir:           signerDir5,
+		FixtureMode:       true,
+		FastKDF:           true,
+		RequireOwnerAuth:  true,
+		MinOwnerPassChars: 6,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService(5): %v", err)
+	}
+	t.Cleanup(func() { _ = signerSvc5.Close() })
+	appSock5 := filepath.Join(signerDir5, "app.sock")
+	ownerSock5 := filepath.Join(signerDir5, "owner.sock")
+	appSrv5, err := custody.StartSocketServerAt(signerSvc5, appSock5, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt(5): %v", err)
+	}
+	t.Cleanup(func() { _ = appSrv5.Close(t.Context()) })
+	ownerSrv5, err := custody.StartOwnerSocketServerAt(signerSvc5, ownerSock5, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartOwnerSocketServerAt(5): %v", err)
+	}
+	t.Cleanup(func() { _ = ownerSrv5.Close(t.Context()) })
+
+	s5, err := OpenStore(fixtureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s5.Close() })
+	s5.ConfigureCustodySocket(appSock5)
+	s5.ConfigureCustodyOwnerSocket(ownerSock5)
+	cust5, err := s5.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w5Wallet, err := cust5.CreateNativeWallet(t.Context(), "Devnet Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s5.localOwnerSession(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an existing Core owner password already configured before fased-signer enrolled owner auth.
+	if err := s5.setLocalOwnerPasswordKeeping(t.Context(), "abc123", ""); err != nil {
+		t.Fatal(err)
+	}
+	if has, _ := cust5.HasOwnerAuth(t.Context()); has {
+		t.Fatal("expected signer owner auth to start unenrolled before self-healing step-up")
+	}
+	sessTok5, err := s5.Login(t.Context(), "abc123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h5, err := NewHTTPHandler(s5, "http://127.0.0.1:7332", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h5.loopbackPeerUID = func(_, _ *net.TCPAddr) (int, bool, error) { return os.Getuid(), true, nil }
+
+	stepReq5 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7332/api/v1/auth/step-up", strings.NewReader(
+		fmt.Sprintf(`{"password":"abc123","action":"rpc","walletId":%q}`, w5Wallet.ID),
+	))
+	stepReq5.RemoteAddr = "127.0.0.1:52347"
+	stepReq5.Header.Set("Origin", "http://127.0.0.1:7332")
+	stepReq5.Header.Set("Content-Type", "application/json")
+	stepReq5.Header.Set("Authorization", "Bearer "+sessTok5)
+	stepReq5.Header.Set("X-CSRF-Token", s5.CSRFToken(sessTok5))
+	w5Step := httptest.NewRecorder()
+	h5.ServeHTTP(w5Step, stepReq5)
+	if w5Step.Code != http.StatusOK {
+		t.Fatalf("expected 200 self-healed step-up with Local owner socket, got %d: %s", w5Step.Code, w5Step.Body.String())
+	}
+	if has, _ := cust5.HasOwnerAuth(t.Context()); !has {
+		t.Fatal("expected fased-signer owner auth to be enrolled after Local self-healing step-up")
+	}
+	var stepRes5 struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	if err := json.Unmarshal(w5Step.Body.Bytes(), &stepRes5); err != nil || stepRes5.StepUpToken == "" {
+		t.Fatalf("expected non-empty stepUpToken, got %q (err=%v)", stepRes5.StepUpToken, err)
+	}
+	rpcReq5 := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:7332/api/v1/wallets/"+w5Wallet.ID+"/rpc", strings.NewReader(
+		`{"primaryRpcUrl":"https://devnet.helius-rpc.com/?api-key=fixture-key"}`,
+	))
+	rpcReq5.RemoteAddr = "127.0.0.1:52347"
+	rpcReq5.Header.Set("Origin", "http://127.0.0.1:7332")
+	rpcReq5.Header.Set("Content-Type", "application/json")
+	rpcReq5.Header.Set("Authorization", "Bearer "+sessTok5)
+	rpcReq5.Header.Set("X-CSRF-Token", s5.CSRFToken(sessTok5))
+	rpcReq5.Header.Set("X-Fased-Step-Up", stepRes5.StepUpToken)
+	w5RPC := httptest.NewRecorder()
+	h5.ServeHTTP(w5RPC, rpcReq5)
+	if w5RPC.Code != http.StatusOK || !strings.Contains(w5RPC.Body.String(), "devnet.helius-rpc.com") {
+		t.Fatalf("expected 200 Helius RPC update with self-healed signer proof, got %d: %s", w5RPC.Code, w5RPC.Body.String())
 	}
 }

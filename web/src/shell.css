@@ -377,21 +377,6 @@
   color: var(--wt-muted);
   font-size: 13px;
 }
-.wt .dialog {
-  background: var(--wt-surface);
-  color: var(--wt-text);
-  border-color: var(--wt-border);
-  border-radius: 8px;
-}
-.wt .dialog-heading {
-  background: var(--wt-surface);
-  color: var(--wt-text);
-  border-color: var(--wt-border);
-}
-.wt .dialog-footer {
-  background: var(--wt-surface);
-  border-color: var(--wt-border);
-}
 .wt .review-list > div {
   border-color: var(--wt-border);
   font-size: 13px;
@@ -402,10 +387,6 @@
 }
 .wt .review-list dd {
   color: var(--wt-text);
-}
-.wt .dialog-heading .icon-button {
-  color: var(--wt-muted);
-  background: var(--wt-raised);
 }
 .wt input::placeholder,
 .wt textarea::placeholder {

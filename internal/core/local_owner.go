@@ -298,8 +298,10 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 				writeError(w, 401, "Incorrect owner password.")
 				return
 			}
-		} else if validPassword(request.Password) {
-			if cfgErr := cs.ConfigureOwnerAuth(r.Context(), request.Password); cfgErr != nil && !errors.Is(cfgErr, custody.ErrOwnerAuthRequired) {
+		} else if validLocalPassword(request.Password) {
+			if cfgErr := h.enrollSignerOwnerAuth(r.Context(), cs, request.Password); cfgErr != nil &&
+				!errors.Is(cfgErr, custody.ErrOwnerAuthRequired) &&
+				!strings.Contains(cfgErr.Error(), "at least") {
 				writeError(w, 500, "failed to enroll signer owner authorization")
 				return
 			}

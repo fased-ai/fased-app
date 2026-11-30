@@ -59,6 +59,22 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     name: "Add Wallet",
     exact: true,
   });
+  await expect(createDialog).toBeVisible();
+  // Unified modal standard: 14px radius and real inner body padding (never flush 0px edges).
+  const modalMetrics = await createDialog.evaluate((el) => {
+    const style = getComputedStyle(el);
+    const body = el.querySelector(":scope > :not(.dialog-heading)");
+    const bodyStyle = body ? getComputedStyle(body) : null;
+    return {
+      borderRadius: style.borderRadius,
+      paddingLeft: bodyStyle ? parseFloat(bodyStyle.paddingLeft) : 0,
+      paddingRight: bodyStyle ? parseFloat(bodyStyle.paddingRight) : 0,
+    };
+  });
+  expect(modalMetrics.borderRadius).toBe("14px");
+  expect(modalMetrics.paddingLeft).toBeGreaterThanOrEqual(14);
+  expect(modalMetrics.paddingRight).toBeGreaterThanOrEqual(14);
+
   await createDialog
     .getByRole("button", { name: "WEN Mining", exact: true })
     .click();
@@ -70,12 +86,29 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Create Wallet", exact: true })
     .click();
 
-  // Owner Confirmation step-up modal appears cleanly (no 403 error).
+  // Owner Confirmation step-up modal appears cleanly ON TOP with zero overlapping background dialog.
   const confirmDialog = page.getByRole("dialog", {
     name: "Owner Confirmation",
     exact: true,
   });
   await expect(confirmDialog).toBeVisible();
+  await expect(
+    page.locator('dialog[open]:not([data-dialog-obscured="true"])'),
+  ).toHaveCount(1);
+  await expect(
+    page.locator('dialog[open][data-dialog-obscured="true"]'),
+  ).toHaveCount(1);
+
+  // Wrong password displays an inline alert INSIDE the confirmation modal (never hidden behind backdrop).
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill("wrong-password-test");
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(confirmDialog.getByRole("alert")).toContainText(/incorrect/i);
+  await expect(confirmDialog).toBeVisible();
+
   await confirmDialog
     .getByLabel("Owner password", { exact: true })
     .fill(fixturePassword);
@@ -125,7 +158,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     .getByRole("button", { name: "Close dialog", exact: true })
     .click();
 
-  // 3. Network & RPC tab locks wallet network and blocks cross-cluster Helius mismatch.
+  // 3. Network & RPC tab locks wallet network, blocks cross-cluster Helius mismatch, and saves Helius Devnet RPC with step-up.
   await page.getByRole("tab", { name: "Network & RPC", exact: true }).click();
   await expect(overview).toContainText("Solana Devnet");
   await expect(overview).toContainText("Current Connection");
@@ -135,6 +168,40 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await page.getByRole("button", { name: "Save RPC", exact: true }).click();
   await expect(page.locator(".wt-notice-err").first()).toContainText(
     "Solana Devnet",
+  );
+  // Fake Helius key fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
+  await page
+    .getByLabel(/Helius API Key/)
+    .fill("https://devnet.helius-rpc.com/?api-key=test-devnet-key");
+  await page.getByRole("button", { name: "Save RPC", exact: true }).click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill(fixturePassword);
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(confirmDialog).toBeHidden();
+  await expect(page.locator(".wt-notice-err").first()).toBeVisible();
+  await expect(page.getByLabel(/Helius API Key/)).toHaveValue(
+    "https://devnet.helius-rpc.com/?api-key=test-devnet-key",
+  );
+
+  // Saving a valid Public Solana Devnet RPC succeeds cleanly after step-up and closes the modal.
+  await page
+    .getByRole("button", { name: "Public Solana", exact: true })
+    .click();
+  await page.getByRole("button", { name: "Save RPC", exact: true }).click();
+  await expect(confirmDialog).toBeVisible();
+  await confirmDialog
+    .getByLabel("Owner password", { exact: true })
+    .fill(fixturePassword);
+  await confirmDialog
+    .getByRole("button", { name: "Confirm", exact: true })
+    .click();
+  await expect(confirmDialog).toBeHidden();
+  await expect(page.locator(".wt-notice-ok").first()).toContainText(
+    "RPC updated",
   );
 
   // 4. Limits & Safety tab hides raw program IDs behind collapsed Advanced controls.

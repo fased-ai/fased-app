@@ -147,6 +147,7 @@ export function TradeWorkspace() {
   >("");
   const [stepUpPassword, setStepUpPassword] = useState("");
   const [stepUpPasswordConfirm, setStepUpPasswordConfirm] = useState("");
+  const [stepUpError, setStepUpError] = useState("");
   const [stepUpSummary, setStepUpSummary] = useState<SummaryRow[]>([]);
   const [stepUpTechDetails, setStepUpTechDetails] = useState<SummaryRow[]>([]);
   const pendingStepUpRef = useRef<{
@@ -477,6 +478,16 @@ export function TradeWorkspace() {
     [trade],
   );
 
+  function isTradeStepUpAuthError(err: unknown): boolean {
+    return (
+      err instanceof CoreError &&
+      (err.code === "wrong_password" ||
+        err.code === "step_up_required" ||
+        err.code === "owner_password_required" ||
+        err.code === "signer_owner_auth_unenrolled")
+    );
+  }
+
   async function runTradeWithStepUp(
     action: string,
     walletId: string,
@@ -490,6 +501,7 @@ export function TradeWorkspace() {
       await fn(initialToken || undefined);
     } catch (err) {
       if (
+        !initialToken &&
         err instanceof CoreError &&
         (err.code === "owner_password_required" ||
           err.code === "step_up_required")
@@ -517,6 +529,7 @@ export function TradeWorkspace() {
         };
         setStepUpPassword("");
         setStepUpPasswordConfirm("");
+        setStepUpError("");
         setStepUpSummary(mainRows);
         setStepUpTechDetails(techRows);
         setStepUpMode(
@@ -534,11 +547,13 @@ export function TradeWorkspace() {
     const pw = stepUpPassword;
     const mode = stepUpMode;
     if (mode === "password_setup" && pw !== stepUpPasswordConfirm) {
-      setTradeError(t("Passwords do not match"));
+      setStepUpError(t("Passwords do not match"));
       return;
     }
     setTradeBusy(true);
     setTradeError("");
+    setStepUpError("");
+    let authStage = true;
     try {
       if (mode === "password_setup") {
         await setLocalOwnerPassword(core, pw);
@@ -555,10 +570,7 @@ export function TradeWorkspace() {
           )
         ).stepUpToken;
       }
-      pendingStepUpRef.current = null;
-      setStepUpMode("");
-      setStepUpSummary([]);
-      setStepUpTechDetails([]);
+      authStage = false;
       if (pending) {
         await runTradeWithStepUp(
           pending.action,
@@ -570,10 +582,24 @@ export function TradeWorkspace() {
           pending.technical,
         );
       }
+      pendingStepUpRef.current = null;
+      setStepUpMode("");
+      setStepUpSummary([]);
+      setStepUpTechDetails([]);
+      setStepUpError("");
     } catch (err) {
-      setTradeError(
-        err instanceof Error ? err.message : t("Authorization failed"),
-      );
+      const msg =
+        err instanceof Error ? err.message : t("Authorization failed");
+      if (authStage || isTradeStepUpAuthError(err)) {
+        setStepUpError(msg);
+      } else {
+        pendingStepUpRef.current = null;
+        setStepUpMode("");
+        setStepUpSummary([]);
+        setStepUpTechDetails([]);
+        setStepUpError("");
+        setTradeError(msg);
+      }
     } finally {
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
@@ -586,6 +612,8 @@ export function TradeWorkspace() {
     if (!pending) return;
     setTradeBusy(true);
     setTradeError("");
+    setStepUpError("");
+    let authStage = true;
     try {
       const res = await requestPasskeyStepUpToken(
         core,
@@ -593,12 +621,7 @@ export function TradeWorkspace() {
         pending.walletId,
         pending.bindingDigest ?? "",
       );
-      pendingStepUpRef.current = null;
-      setStepUpPassword("");
-      setStepUpPasswordConfirm("");
-      setStepUpSummary([]);
-      setStepUpTechDetails([]);
-      setStepUpMode("");
+      authStage = false;
       await runTradeWithStepUp(
         pending.action,
         pending.walletId,
@@ -608,10 +631,26 @@ export function TradeWorkspace() {
         pending.summary,
         pending.technical,
       );
+      pendingStepUpRef.current = null;
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      setStepUpSummary([]);
+      setStepUpTechDetails([]);
+      setStepUpError("");
+      setStepUpMode("");
     } catch (err) {
-      setTradeError(
-        err instanceof Error ? err.message : t("Passkey authorization failed"),
-      );
+      const msg =
+        err instanceof Error ? err.message : t("Passkey authorization failed");
+      if (authStage || isTradeStepUpAuthError(err)) {
+        setStepUpError(msg);
+      } else {
+        pendingStepUpRef.current = null;
+        setStepUpMode("");
+        setStepUpSummary([]);
+        setStepUpTechDetails([]);
+        setStepUpError("");
+        setTradeError(msg);
+      }
     } finally {
       setTradeBusy(false);
     }
@@ -1359,6 +1398,7 @@ export function TradeWorkspace() {
             setStepUpPasswordConfirm("");
             setStepUpSummary([]);
             setStepUpTechDetails([]);
+            setStepUpError("");
             setStepUpMode("");
           }}
         >
@@ -1390,6 +1430,11 @@ export function TradeWorkspace() {
                 </div>
               </details>
             )}
+            {stepUpError && (
+              <div className="wt-notice-err" role="alert">
+                {stepUpError}
+              </div>
+            )}
             <label className="wt-field">
               <span>
                 {t(
@@ -1400,14 +1445,18 @@ export function TradeWorkspace() {
               </span>
               <input
                 type="password"
-                minLength={12}
+                minLength={6}
+                autoFocus
                 autoComplete={
                   stepUpMode === "password_setup"
                     ? "new-password"
                     : "current-password"
                 }
                 value={stepUpPassword}
-                onChange={(e) => setStepUpPassword(e.target.value)}
+                onChange={(e) => {
+                  setStepUpPassword(e.target.value);
+                  if (stepUpError) setStepUpError("");
+                }}
                 required
               />
             </label>
@@ -1416,10 +1465,13 @@ export function TradeWorkspace() {
                 <span>{t("Confirm Owner Password")}</span>
                 <input
                   type="password"
-                  minLength={12}
+                  minLength={6}
                   autoComplete="new-password"
                   value={stepUpPasswordConfirm}
-                  onChange={(e) => setStepUpPasswordConfirm(e.target.value)}
+                  onChange={(e) => {
+                    setStepUpPasswordConfirm(e.target.value);
+                    if (stepUpError) setStepUpError("");
+                  }}
                   required
                 />
               </label>

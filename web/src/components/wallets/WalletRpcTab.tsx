@@ -25,7 +25,7 @@ export function WalletRpcTab({
   balance?: WalletBalanceResult;
   busy: boolean;
   t: (key: string) => string;
-  onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<void>;
+  onSaveRpc: (primaryUrl: string, fallbackUrl: string) => Promise<boolean>;
   onTestConnection: () => Promise<void>;
 }) {
   const lockedCluster = normalizeClusterChoice(wallet.rpc.cluster);
@@ -62,9 +62,11 @@ export function WalletRpcTab({
         return;
       }
     }
-    await onSaveRpc(primary, fb);
-    setRpcState((prev) => clearRpcSecrets(prev));
-    setFallbackRpc("");
+    const saved = await onSaveRpc(primary, fb);
+    if (saved) {
+      setRpcState((prev) => clearRpcSecrets(prev));
+      setFallbackRpc("");
+    }
   }
 
   const latency = balance?.latencyMs ?? wallet.rpc.latencyMs;

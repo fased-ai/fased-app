@@ -844,3 +844,12 @@ func (s *Server) ConfigureCustodySocket(sockPath string) {
 	}
 	s.Store.ConfigureCustodySocket(sockPath)
 }
+
+// ConfigureCustodyOwnerSocket configures the Local-only owner Unix socket for initial
+// owner credential enrollment against an isolated local fased-signer daemon.
+func (s *Server) ConfigureCustodyOwnerSocket(sockPath string) {
+	if s == nil || s.Store == nil {
+		return
+	}
+	s.Store.ConfigureCustodyOwnerSocket(sockPath)
+}
