@@ -279,8 +279,8 @@ export function CreateWalletModal({
             </strong>
             <span className="wt-wmeta-note">
               {isMining
-                ? "0.5 SOL / round · 5 SOL / day · Auto-claim"
-                : "1 SOL / trade · 5 SOL / day · Solana & Jupiter"}
+                ? "0.5 SOL / round · 5 SOL / day · Auto with limits"
+                : "1 SOL / trade · 5 SOL / day · Auto with limits"}
             </span>
           </div>
 

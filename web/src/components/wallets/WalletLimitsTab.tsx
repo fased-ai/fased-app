@@ -102,6 +102,7 @@ export function WalletLimitsTab({
   const [autoMaxUsd, setAutoMaxUsd] = useState("");
   const [maxDailyUsd, setMaxDailyUsd] = useState("");
   const [maxWeeklyUsd, setMaxWeeklyUsd] = useState("");
+  const [autoConfirmManual, setAutoConfirmManual] = useState(false);
   const [dailyLossUsd, setDailyLossUsd] = useState("");
   const [maxTxHour, setMaxTxHour] = useState("");
   const [maxTxDay, setMaxTxDay] = useState("");
@@ -141,6 +142,7 @@ export function WalletLimitsTab({
         : "",
     );
     setAutoMaxUsd(p.autoApproveMaxUsd ? String(p.autoApproveMaxUsd) : "");
+    setAutoConfirmManual(Boolean(p.autoConfirmManual));
     setMaxDailyUsd(p.maxDailyUsd ? String(p.maxDailyUsd) : "");
     setMaxWeeklyUsd(p.maxWeeklyUsd ? String(p.maxWeeklyUsd) : "");
     setDailyLossUsd(p.dailyLossCapUsd ? String(p.dailyLossCapUsd) : "");
@@ -194,6 +196,14 @@ export function WalletLimitsTab({
       ...draft,
       autoApproveMaxUsd:
         draft.approvalMode === "bounded_auto" ? parsePosNum(autoMaxUsd) : 0,
+      autoConfirmManual:
+        wallet.role === "vault"
+          ? wallet.custody === "native_signer"
+            ? autoConfirmManual
+            : false
+          : draft.approvalMode === "bounded_auto"
+            ? autoConfirmManual
+            : false,
       solCap: {
         ...draft.solCap,
         maxPerTxRaw: solToLamportsString(maxPerTxSol),
@@ -315,15 +325,36 @@ export function WalletLimitsTab({
           </div>
 
           {draft.approvalMode === "bounded_auto" && !vaultLocked && (
-            <label className="wt-field">
-              <span>{t("Auto-approve ceiling (USD)")}</span>
+            <>
+              <label className="wt-field">
+                <span>{t("Auto-approve ceiling (USD)")}</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={autoMaxUsd}
+                  onChange={(e) => setAutoMaxUsd(e.target.value)}
+                  placeholder="250"
+                />
+              </label>
+              <label className="wt-toggle-row">
+                <span>{t("Auto-confirm manual actions within limits")}</span>
+                <input
+                  type="checkbox"
+                  checked={autoConfirmManual}
+                  onChange={(e) => setAutoConfirmManual(e.target.checked)}
+                />
+              </label>
+            </>
+          )}
+
+          {wallet.role === "vault" && wallet.custody === "native_signer" && (
+            <label className="wt-toggle-row">
+              <span>{t("Skip confirmation popup for manual transfers")}</span>
               <input
-                type="number"
-                min={0}
-                step="1"
-                value={autoMaxUsd}
-                onChange={(e) => setAutoMaxUsd(e.target.value)}
-                placeholder="100"
+                type="checkbox"
+                checked={autoConfirmManual}
+                onChange={(e) => setAutoConfirmManual(e.target.checked)}
               />
             </label>
           )}

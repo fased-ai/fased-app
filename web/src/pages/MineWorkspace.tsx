@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CoreError } from "../core";
 import { Dialog } from "../components/shared";
 import { ShellFooterVersion } from "../components/ShellFooterVersion";
-import { setLocalOwnerPassword } from "../wallets";
+import {
+  listWallets,
+  requestPasskeyStepUpToken,
+  setLocalOwnerPassword,
+} from "../wallets";
 import {
   ArrowUpRight,
   Check,
@@ -517,6 +521,7 @@ export function MineWorkspace() {
   const [autoIntervalSec, setAutoIntervalSec] = useState("300");
   const [autoEventFilter, setAutoEventFilter] = useState("mining.round.opened");
 
+  const [passkeyEnabled, setPasskeyEnabled] = useState(false);
   const [stepUpPending, setStepUpPending] = useState<{
     action:
       "policy" | "execute" | "mining-session" | "wallet" | "task-activate";
@@ -599,21 +604,28 @@ export function MineWorkspace() {
     if (core.mode !== "ready") return;
     setError("");
     try {
-      const [st, miningWallets, ps, cd, cd10m, mTasks] = await Promise.all([
-        fetchMiningStatus(core, cluster, selectedWalletId),
-        listRoleMiningWallets(core, cluster).catch(() => [] as SolanaWallet[]),
-        fetchMiningProtocolStats(core, cluster).catch(() => null),
-        fetchMiningCandles(core, candleInterval, 300).catch(() => null),
-        candleInterval === "10m"
-          ? Promise.resolve(null)
-          : fetchMiningCandles(core, "10m", 144).catch(() => null),
-        listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
-          () => [] as UniversalTask[],
-        ),
-      ]);
+      const [st, miningWallets, hasPasskey, ps, cd, cd10m, mTasks] =
+        await Promise.all([
+          fetchMiningStatus(core, cluster, selectedWalletId),
+          listRoleMiningWallets(core, cluster).catch(
+            () => [] as SolanaWallet[],
+          ),
+          listWallets(core)
+            .then((r) => Boolean(r.security?.passkeyEnabled))
+            .catch(() => false),
+          fetchMiningProtocolStats(core, cluster).catch(() => null),
+          fetchMiningCandles(core, candleInterval, 300).catch(() => null),
+          candleInterval === "10m"
+            ? Promise.resolve(null)
+            : fetchMiningCandles(core, "10m", 144).catch(() => null),
+          listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
+            () => [] as UniversalTask[],
+          ),
+        ]);
       setStatus(st);
       setCountdownSec(st.round.remainingSec);
       setWallets(miningWallets);
+      setPasskeyEnabled(hasPasskey);
       setMiningTasks(mTasks);
       if (ps) setProtoStats(ps);
       if (cd) {
@@ -1482,6 +1494,28 @@ export function MineWorkspace() {
     } catch (err) {
       setStepUpError(
         err instanceof Error ? err.message : t("Step-up verification failed"),
+      );
+    }
+  }
+
+  async function submitStepUpPasskey() {
+    if (!stepUpPending) return;
+    setStepUpError("");
+    try {
+      const wid =
+        stepUpPending.action === "task-activate"
+          ? (stepUpPending.targetId ?? selectedWalletId)
+          : selectedWalletId;
+      const res = await requestPasskeyStepUpToken(
+        core,
+        stepUpPending.action,
+        wid,
+        stepUpPending.bindingDigest ?? "",
+      );
+      await stepUpPending.retry(res.stepUpToken);
+    } catch (err) {
+      setStepUpError(
+        err instanceof Error ? err.message : t("Passkey verification failed"),
       );
     }
   }
@@ -4000,6 +4034,16 @@ export function MineWorkspace() {
               >
                 Cancel
               </button>
+              {passkeyEnabled && stepUpPending.mode === "step_up" && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy}
+                  onClick={() => void submitStepUpPasskey()}
+                >
+                  {t("Confirm with Passkey")}
+                </button>
+              )}
               <button
                 type="submit"
                 className="wrx-primary wrx-dialog-done-sm"

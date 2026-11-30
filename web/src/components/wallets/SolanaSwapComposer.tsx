@@ -438,6 +438,11 @@ export function SolanaSwapComposer({
     }
   }, [initialOutputMint]);
 
+  const onFetchQuoteRef = useRef(onFetchQuote);
+  onFetchQuoteRef.current = onFetchQuote;
+  const tRef = useRef(t);
+  tRef.current = t;
+
   const runQuote = useCallback(
     async (amtStr: string) => {
       const num = Number(amtStr);
@@ -457,7 +462,7 @@ export function SolanaSwapComposer({
       setQuoting(true);
       setQuoteError("");
       try {
-        const res = await onFetchQuote({
+        const res = await onFetchQuoteRef.current({
           walletId,
           inputMint: payToken.mint,
           outputMint: receiveToken.mint,
@@ -491,7 +496,9 @@ export function SolanaSwapComposer({
         if (seq === quoteSeqRef.current) {
           setQuote(null);
           setQuoteError(
-            err instanceof Error ? err.message : t("Could not fetch quote"),
+            err instanceof Error
+              ? err.message
+              : tRef.current("Could not fetch quote"),
           );
         }
       } finally {
@@ -506,8 +513,6 @@ export function SolanaSwapComposer({
       receiveToken.decimals,
       slippageBps,
       mevProtectMode,
-      onFetchQuote,
-      t,
     ],
   );
 

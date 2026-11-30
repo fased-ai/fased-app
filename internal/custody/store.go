@@ -1149,6 +1149,9 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 	next := NormalizePolicy(rawNext)
 	next.Role = cur.Role
 	next = NormalizePolicy(next)
+	if cur.Custody == CustodyHardware {
+		next.AutoConfirmManual = false
+	}
 
 	// Validate approval mode, numeric bounds, destinations, programs, and token caps strictly.
 	switch next.ApprovalMode {

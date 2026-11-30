@@ -88,6 +88,7 @@ export interface WalletPolicy {
   freezeReason?: string;
   approvalMode: ApprovalMode;
   autoApproveMaxUsd?: number;
+  autoConfirmManual?: boolean;
   operations: string[];
   programs: string[];
   destinations: string[];

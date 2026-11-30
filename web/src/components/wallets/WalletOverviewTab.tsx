@@ -337,7 +337,7 @@ export function WalletOverviewTab({
                 <strong>{t("Activate for WEN Mining")}</strong>
                 <span>
                   {cluster === "devnet"
-                    ? "0.5 SOL / round · 5 SOL / day · Auto-claim"
+                    ? "0.5 SOL / round · 5 SOL / day · Auto with limits"
                     : "Manual confirmation · Configure limits in Permissions & Safety"}
                 </span>
               </div>

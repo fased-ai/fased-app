@@ -403,8 +403,16 @@ export function buildTradingActivationPolicy(
 ): WalletPolicy {
   const maxPerTxRaw = solToLamportsString(perTxSol);
   const maxDailyRaw = solToLamportsString(dailySol);
+  const isHot = wallet.role !== "vault" && wallet.role !== "watch";
   return {
     ...wallet.policy,
+    approvalMode: isHot ? "bounded_auto" : wallet.policy.approvalMode,
+    autoApproveMaxUsd: isHot
+      ? wallet.policy.autoApproveMaxUsd && wallet.policy.autoApproveMaxUsd > 0
+        ? wallet.policy.autoApproveMaxUsd
+        : 250
+      : 0,
+    autoConfirmManual: isHot ? true : wallet.policy.autoConfirmManual,
     operations: [...TRADING_DEFAULT_OPERATIONS],
     programs: [...TRADING_DEFAULT_PROGRAMS],
     allowAnySwapToken: true,
