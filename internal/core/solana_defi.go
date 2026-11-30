@@ -121,13 +121,13 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 		},
 		{
 			ID:             "meteora-fcode-sol",
-			Name:           "FCODE / SOL",
+			Name:           "FCOD / SOL",
 			Protocol:       "meteora",
 			Category:       "wen_fcode",
 			Kind:           "damm_lp",
 			ProgramID:      "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
 			TokenAMint:     onchain.SOL,
-			TokenASymbol:   "FCODE",
+			TokenASymbol:   "FCOD",
 			TokenBMint:     onchain.SOL,
 			TokenBSymbol:   "SOL",
 			APY:            36.8,
@@ -136,7 +136,7 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			FeeTierPct:     "0.25%",
 			SupportsRange:  true,
 			AutopilotModes: []string{"lp-auto-compound", "lp-sweep-yield"},
-			Highlight:      "FCODE Ecosystem",
+			Highlight:      "FCOD Ecosystem",
 		},
 		{
 			ID:             "meteora-sol-usdc-dlmm",
@@ -418,7 +418,7 @@ func (s *Store) PreviewSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 	unitUSD := 150.0
 	if target.TokenASymbol == "USDC" {
 		unitUSD = 1.0
-	} else if target.TokenASymbol == "WENSAT" || target.TokenASymbol == "FCODE" {
+	} else if target.TokenASymbol == "WENSAT" || target.TokenASymbol == "FCOD" {
 		unitUSD = 1.0
 	} else if !s.providerFixture && s.fixture == nil {
 		if eng, tErr := s.solTokens(); tErr == nil && eng != nil {

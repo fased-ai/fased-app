@@ -228,12 +228,20 @@ func ValidateMiningPolicyWithManifest(m *MiningPolicy, manifest *onchain.WENMini
 	norm := NormalizeMiningPolicy(m)
 	switch norm.Cluster {
 	case "devnet":
-		expProg := EffectiveDevnetProgramID()
-		expLedger := EffectiveDevnetLedgerID()
+		effProg := EffectiveDevnetProgramID()
+		effLedger := EffectiveDevnetLedgerID()
+		expProg := effProg
+		expLedger := effLedger
 		if manifest != nil && manifest.Compatible {
 			if dc, ok := manifest.Payload.Clusters["devnet"]; ok && dc.Status == "active" && dc.ProgramID != "" {
-				expProg = dc.ProgramID
-				expLedger = dc.LedgerID
+				// Honor explicit devnet env overrides (e.g. interactive QA / fast-staging programs)
+				// matching internal/wenmining/rpc_read.go; otherwise prefer active verified manifest.
+				if effProg == onchain.WENMiningDevnetProgramID {
+					expProg = dc.ProgramID
+				}
+				if effLedger == onchain.WENMiningDevnetLedgerID {
+					expLedger = dc.LedgerID
+				}
 			}
 		}
 		if norm.ProgramID != expProg && norm.ProgramID != onchain.WENMiningDevnetProgramID {
