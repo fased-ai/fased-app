@@ -2017,6 +2017,29 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: wallet policy expired", ErrPolicyDenied)
 	}
+	// Enforce hourly and daily transaction count quotas per wallet+cluster.
+	if w.Policy.MaxTxPerHour > 0 || w.Policy.MaxTxPerDay > 0 {
+		nowUnix := s.now().UTC().Unix()
+		activeCluster := firstStr(w.RPC.Cluster, "mainnet-beta")
+		if w.Policy.MaxTxPerHour > 0 {
+			var hrCount uint32
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger WHERE wallet_id = ? AND cluster = ? AND state != ? AND created_at >= ?`,
+				w.ID, activeCluster, LedgerFailed, nowUnix-3600).Scan(&hrCount)
+			if hrCount >= w.Policy.MaxTxPerHour {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: hourly transaction quota (%d/hr) reached", ErrPolicyDenied, w.Policy.MaxTxPerHour)
+			}
+		}
+		if w.Policy.MaxTxPerDay > 0 {
+			var dayCount uint32
+			_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM ledger WHERE wallet_id = ? AND cluster = ? AND state != ? AND created_at >= ?`,
+				w.ID, activeCluster, LedgerFailed, nowUnix-86400).Scan(&dayCount)
+			if dayCount >= w.Policy.MaxTxPerDay {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: daily transaction quota (%d/day) reached", ErrPolicyDenied, w.Policy.MaxTxPerDay)
+			}
+		}
+	}
 	reqAgentID := strings.TrimSpace(req.AgentID)
 	reqVenue := strings.ToLower(strings.TrimSpace(req.Venue))
 	reqSkillID := strings.TrimSpace(req.SkillGrantID)
@@ -2128,9 +2151,19 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			s.mu.Unlock()
 			return WalletReview{}, err
 		}
-		if !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+		sweepDestOK := false
+		if w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
+			if sd, _, sdHandle, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil {
+				sweepDestOK = sd == destAddr || (sdHandle != "" && sdHandle == destHandleForm)
+			}
+		}
+		if !sweepDestOK && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: destination %s is not in wallet allowlist", ErrPolicyDenied, destAddr)
+		}
+		if w.Policy.MinPerTxLamports > 0 && amountRaw < w.Policy.MinPerTxLamports {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: amount (%s SOL) is below minimum per-transaction floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(amountRaw), FormatLamportsToSOL(w.Policy.MinPerTxLamports))
 		}
 		if amountRaw > math.MaxUint64-estFeeLamports {
 			s.mu.Unlock()
@@ -2160,8 +2193,24 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: invalid SPL mint address", ErrPolicyDenied)
 		}
+		var destHandleForm string
+		destAddr, destPK, destHandleForm, err = s.resolveDestinationAddressLocked(ctx, req.Destination)
+		if err != nil {
+			s.mu.Unlock()
+			return WalletReview{}, err
+		}
+		sweepTokenOK := false
+		if w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
+			if sd, _, sdHandle, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil {
+				if sd == destAddr || (sdHandle != "" && sdHandle == destHandleForm) {
+					if len(w.Policy.Sweep.SweepTokenMints) == 0 || slices.Contains(w.Policy.Sweep.SweepTokenMints, mintAddr) {
+						sweepTokenOK = true
+					}
+				}
+			}
+		}
 		tc, ok := findTokenCap(w.Policy.TokenCaps, mintAddr)
-		if !ok || tc.MaxPerTxRaw == 0 || tc.MaxDailyRaw == 0 {
+		if !sweepTokenOK && (!ok || tc.MaxPerTxRaw == 0 || tc.MaxDailyRaw == 0) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: SPL mint %s has no active token cap", ErrPolicyDenied, mintAddr)
 		}
@@ -2170,9 +2219,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			return WalletReview{}, fmt.Errorf("%w: Token and AssociatedToken programs must be allowed", ErrPolicyDenied)
 		}
 		decimals = req.Decimals
-		if decimals == 0 {
+		if decimals == 0 && ok {
 			decimals = tc.Decimals
-		} else if tc.Decimals != 0 && decimals != tc.Decimals {
+		} else if ok && tc.Decimals != 0 && decimals != tc.Decimals {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: SPL decimals mismatch policy cap (%d != %d)", ErrPolicyDenied, decimals, tc.Decimals)
 		}
@@ -2184,24 +2233,20 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 			amountRaw = parsed
 		}
-		if amountRaw > tc.MaxPerTxRaw || amountRaw > tc.MaxDailyRaw {
-			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds token cap", ErrPolicyDenied)
+		if !sweepTokenOK {
+			if amountRaw > tc.MaxPerTxRaw || amountRaw > tc.MaxDailyRaw {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds token cap", ErrPolicyDenied)
+			}
+			tokUse := w.DailyTokenUsage[mintAddr]
+			if tokUse.SpentRaw > math.MaxUint64-tokUse.ReservedRaw ||
+				tokUse.SpentRaw+tokUse.ReservedRaw > math.MaxUint64-amountRaw ||
+				tokUse.SpentRaw+tokUse.ReservedRaw+amountRaw > tc.MaxDailyRaw {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds remaining daily token cap", ErrPolicyDenied)
+			}
 		}
-		tokUse := w.DailyTokenUsage[mintAddr]
-		if tokUse.SpentRaw > math.MaxUint64-tokUse.ReservedRaw ||
-			tokUse.SpentRaw+tokUse.ReservedRaw > math.MaxUint64-amountRaw ||
-			tokUse.SpentRaw+tokUse.ReservedRaw+amountRaw > tc.MaxDailyRaw {
-			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds remaining daily token cap", ErrPolicyDenied)
-		}
-		var destHandleForm string
-		destAddr, destPK, destHandleForm, err = s.resolveDestinationAddressLocked(ctx, req.Destination)
-		if err != nil {
-			s.mu.Unlock()
-			return WalletReview{}, err
-		}
-		if !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+		if !sweepTokenOK && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: destination %s is not in wallet allowlist", ErrPolicyDenied, destAddr)
 		}
@@ -2406,6 +2451,25 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	s.mu.Unlock()
 	if err != nil {
 		return WalletReview{}, err
+	}
+
+	// Enforce minimum SOL gas/rent reserve floor (unlocked so RPC call never holds custody mutex).
+	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || op == MiningOpCommit) {
+		solDebit := amountRaw + estFeeLamports
+		var curBal uint64
+		if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+			curBal = 2_500_000_000
+		} else {
+			var balOut struct {
+				Value uint64 `json:"value"`
+			}
+			if _, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut); bErr == nil {
+				curBal = balOut.Value
+			}
+		}
+		if curBal > 0 && (solDebit > curBal || curBal-solDebit < w.Policy.MinReserveLamports) {
+			return WalletReview{}, fmt.Errorf("%w: transaction would breach minimum SOL reserve floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(w.Policy.MinReserveLamports))
+		}
 	}
 
 	_, feePayerPK, err := ValidateSolanaPublicAddress(w.PublicKey)

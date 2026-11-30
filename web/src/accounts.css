@@ -779,6 +779,191 @@
   word-break: break-word;
 }
 
+/* Unified Send Asset Picker */
+.wt-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wt-field-head > span:first-child {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wt-amount-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wt-asset-select-wrap {
+  position: relative;
+}
+
+:root.wt button.wt-asset-select-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+:root.wt button.wt-asset-select-btn:hover {
+  background: var(--wt-raised-2);
+}
+
+.wt-asset-select-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--wt-muted);
+}
+
+.wt-asset-dropdown {
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  padding: 6px;
+  display: grid;
+  gap: 6px;
+}
+
+.wt-asset-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-panel);
+  color: var(--wt-muted);
+}
+
+.wt-asset-search input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--wt-text);
+  font-size: 12px;
+  padding: 0;
+}
+
+.wt-asset-search input:focus {
+  outline: none;
+  box-shadow: none;
+}
+
+.wt-asset-list {
+  display: grid;
+  gap: 2px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+
+:root.wt button.wt-asset-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--wt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+:root.wt button.wt-asset-option:hover,
+:root.wt button.wt-asset-option.is-selected {
+  background: var(--wt-raised-2);
+}
+
+/* Gated Local Private Key Reveal Modal */
+.wt-key-warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-danger-bg);
+  color: var(--wt-danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.wt-key-warn svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.wt-key-secret-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.wt-key-secret-text {
+  display: block;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--wt-text);
+  word-break: break-all;
+  user-select: all;
+  transition: filter 0.16s ease;
+}
+
+.wt-key-secret-text.is-blurred {
+  filter: blur(6px);
+  user-select: none;
+}
+
+.wt-key-secret-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* All Wallets Portfolio Rollup */
+.wt-all-hero {
+  padding-bottom: 16px;
+}
+
+:root.wt button.wt-all-wrow {
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--wt-border);
+  background: transparent;
+  color: var(--wt-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+:root.wt button.wt-all-wrow:last-child {
+  border-bottom: 0;
+}
+
+:root.wt button.wt-all-wrow:hover {
+  background: var(--wt-raised);
+}
+
+.wt-wrow-all {
+  margin-bottom: 4px;
+}
+
 /* Forms, Chips, Switches & Disclosures */
 .wt-form-stack {
   display: grid;

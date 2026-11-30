@@ -13,6 +13,7 @@ import {
   type WalletBalanceResult,
   type WalletConnections,
 } from "../../wallets";
+import { TokenAvatar } from "./TokenAvatar";
 import {
   formatPctChange,
   formatSolFromLamports,
@@ -23,7 +24,6 @@ import {
   shortAddress,
   TRADING_VENUES,
 } from "./wallet-helpers";
-import { TokenAvatar } from "./TokenAvatar";
 
 export interface MiningDraft {
   maxPerRoundSol: string;
@@ -45,6 +45,7 @@ export function WalletOverviewTab({
   onSaveConnections,
   onOpenMine,
   onOpenTrade,
+  onOpenSafety,
   onQuickSendToken,
   onQuickSwapToken,
 }: {
@@ -59,6 +60,7 @@ export function WalletOverviewTab({
   onSaveConnections: (next: WalletConnections) => Promise<void>;
   onOpenMine: () => void;
   onOpenTrade: () => void;
+  onOpenSafety?: () => void;
   onQuickSendToken: (mint: string, decimals: number) => void;
   onQuickSwapToken: (mint: string) => void;
 }) {
@@ -72,8 +74,6 @@ export function WalletOverviewTab({
   const [connDraft, setConnDraft] = useState<WalletConnections>(
     wallet.connections,
   );
-  const [tradePerTx, setTradePerTx] = useState("1");
-  const [tradeDaily, setTradeDaily] = useState("5");
 
   useEffect(() => {
     const mp = wallet.policy.mining;
@@ -105,13 +105,181 @@ export function WalletOverviewTab({
   const isTradingOrAgent = wallet.role === "trading" || wallet.role === "agent";
   const tokens = balance?.tokens ?? [];
   const cluster = normalizeClusterChoice(wallet.rpc.cluster);
-
   const connDirty =
     JSON.stringify(connDraft) !== JSON.stringify(wallet.connections);
 
   return (
     <div className="wt-wtab-stack">
-      {/* WEN Mining Connection Section */}
+      {/* 1. Primary Tokens & Balances Card */}
+      <section className="wt-wcard" aria-label={t("Balances")}>
+        <div className="wt-wcard-head">
+          <div className="wt-wcard-title">
+            <h3>{t("Tokens")}</h3>
+            <span className="f-pill">{tokens.length + 1}</span>
+          </div>
+          {balance && (
+            <span className="wt-wmeta-note f-mono">
+              {`${balance.latencyMs} ms`}
+            </span>
+          )}
+        </div>
+
+        <div className="wt-hairline-table">
+          <div className="wt-hairline-row wt-tok-row">
+            <div className="wt-tok-left">
+              <TokenAvatar
+                mint="So11111111111111111111111111111111111111112"
+                symbol="SOL"
+                logoUri="/wen/sol-icon.svg"
+                size={28}
+              />
+              <div className="wt-tok-meta">
+                <div className="wt-tok-title">
+                  <strong>SOL</strong>
+                  <span className="wt-wmeta-note">Solana</span>
+                </div>
+                {balance?.solPriceUsd ? (
+                  <div className="wt-tok-sub f-mono">
+                    <span>{formatUsdValue(balance.solPriceUsd)}</span>
+                    {typeof balance.solChange24hPct === "number" && (
+                      <span
+                        className={`wt-tok-chg${balance.solChange24hPct >= 0 ? " is-up" : " is-down"}`}
+                      >
+                        {formatPctChange(balance.solChange24hPct)}
+                      </span>
+                    )}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+            <div className="wt-wasset-val">
+              <div className="wt-tok-val f-mono">
+                <strong>{balance ? `${balance.sol} SOL` : "—"}</strong>
+                {balance?.solValueUsd ? (
+                  <span className="wt-wmeta-note">
+                    {formatUsdValue(balance.solValueUsd)}
+                  </span>
+                ) : null}
+              </div>
+              {!isWatch && !wallet.policy.frozen && (
+                <div className="wt-wasset-actions">
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={`${t("Send")} SOL`}
+                    title={`${t("Send")} SOL`}
+                    onClick={() =>
+                      onQuickSendToken(
+                        "So11111111111111111111111111111111111111112",
+                        9,
+                      )
+                    }
+                  >
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </button>
+                  {!isMining && (
+                    <button
+                      type="button"
+                      className="f-icon-btn"
+                      aria-label={`${t("Swap")} SOL`}
+                      title={`${t("Swap")} SOL`}
+                      onClick={() =>
+                        onQuickSwapToken(
+                          "So11111111111111111111111111111111111111112",
+                        )
+                      }
+                    >
+                      <ArrowLeftRight size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {tokens.map((tok) => {
+            const known = SOLANA_COMMON_TOKENS.find((k) => k.mint === tok.mint);
+            const symbol =
+              tok.symbol || known?.symbol || shortAddress(tok.mint, 4, 4);
+            const displayName = tok.name || shortAddress(tok.mint, 4, 4);
+            const isT22 = tok.tokenProgram === "token-2022";
+            return (
+              <div className="wt-hairline-row wt-tok-row" key={tok.mint}>
+                <div className="wt-tok-left" title={tok.mint}>
+                  <TokenAvatar
+                    mint={tok.mint}
+                    symbol={symbol}
+                    logoUri={tok.logoUri}
+                    size={28}
+                  />
+                  <div className="wt-tok-meta">
+                    <div className="wt-tok-title">
+                      <strong>{symbol}</strong>
+                      {tok.verified ? (
+                        <ShieldCheck
+                          size={12}
+                          className="wt-tok-verified"
+                          aria-label={t("Verified token")}
+                        />
+                      ) : null}
+                      {isT22 && <span className="wt-tok-tag">T22</span>}
+                      <span className="wt-wmeta-note">{displayName}</span>
+                    </div>
+                    {tok.priceUsd ? (
+                      <div className="wt-tok-sub f-mono">
+                        <span>{formatUsdValue(tok.priceUsd)}</span>
+                        {typeof tok.change24hPct === "number" && (
+                          <span
+                            className={`wt-tok-chg${tok.change24hPct >= 0 ? " is-up" : " is-down"}`}
+                          >
+                            {formatPctChange(tok.change24hPct)}
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="wt-wasset-val">
+                  <div className="wt-tok-val f-mono">
+                    <strong>{`${tok.amountHuman} ${symbol}`}</strong>
+                    {tok.valueUsd ? (
+                      <span className="wt-wmeta-note">
+                        {formatUsdValue(tok.valueUsd)}
+                      </span>
+                    ) : null}
+                  </div>
+                  {!isWatch && !wallet.policy.frozen && (
+                    <div className="wt-wasset-actions">
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={`${t("Send")} ${symbol}`}
+                        title={`${t("Send")} ${symbol}`}
+                        onClick={() => onQuickSendToken(tok.mint, tok.decimals)}
+                      >
+                        <ArrowUpRight size={13} aria-hidden="true" />
+                      </button>
+                      {!isMining && (
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={`${t("Swap")} ${symbol}`}
+                          title={`${t("Swap")} ${symbol}`}
+                          onClick={() => onQuickSwapToken(tok.mint)}
+                        >
+                          <ArrowLeftRight size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. WEN Mining Attachment */}
       {isMining && (
         <section className="wt-wcard" aria-label={t("WEN Mining")}>
           <div className="wt-wcard-head">
@@ -135,7 +303,7 @@ export function WalletOverviewTab({
                 <span>
                   {cluster === "devnet"
                     ? "0.5 SOL / round · 5 SOL / day · Auto-claim"
-                    : "Solana Mainnet · Manual confirmation"}
+                    : "Manual confirmation · Configure limits in Permissions & Safety"}
                 </span>
               </div>
               <button
@@ -149,33 +317,6 @@ export function WalletOverviewTab({
             </div>
           ) : (
             <div className="wt-form-stack">
-              <div className="wt-policy-grid">
-                <label className="wt-field">
-                  <span>{t("Max per round (SOL)")}</span>
-                  <input
-                    value={miningDraft.maxPerRoundSol}
-                    onChange={(e) =>
-                      setMiningDraft((prev) => ({
-                        ...prev,
-                        maxPerRoundSol: e.target.value,
-                      }))
-                    }
-                  />
-                </label>
-                <label className="wt-field">
-                  <span>{t("Daily mining limit (SOL)")}</span>
-                  <input
-                    value={miningDraft.maxDailySol}
-                    onChange={(e) =>
-                      setMiningDraft((prev) => ({
-                        ...prev,
-                        maxDailySol: e.target.value,
-                      }))
-                    }
-                  />
-                </label>
-              </div>
-
               <div className="wt-toggle-list">
                 <label className="wt-toggle-row">
                   <span>{t("Auto-claim settled rewards")}</span>
@@ -219,24 +360,35 @@ export function WalletOverviewTab({
               </div>
 
               <div className="wt-wcard-foot">
-                <span className="wt-wmeta-note">
-                  {t("Dedicated to WEN Mining")}
+                <span className="wt-wmeta-note f-mono">
+                  {`${miningDraft.maxPerRoundSol} SOL / round · ${miningDraft.maxDailySol} SOL / day`}
                 </span>
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => void onSaveMining(miningDraft)}
-                >
-                  {t("Save mining settings")}
-                </button>
+                <div className="wt-wcard-actions">
+                  {onOpenSafety && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={onOpenSafety}
+                    >
+                      {t("Edit limits")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="wt-btn-soft"
+                    disabled={busy}
+                    onClick={() => void onSaveMining(miningDraft)}
+                  >
+                    {t("Save mining settings")}
+                  </button>
+                </div>
               </div>
             </div>
           )}
         </section>
       )}
 
-      {/* Trading & AI Connections Section */}
+      {/* 3. Trading & AI Connections */}
       {isTradingOrAgent && (
         <section className="wt-wcard" aria-label={t("Trading & Agents")}>
           <div className="wt-wcard-head">
@@ -254,41 +406,21 @@ export function WalletOverviewTab({
           </div>
 
           {!tradingReady && (
-            <div className="wt-wactivate-box">
-              <div className="wt-wactivate-bar">
-                <div className="wt-wactivate-summary">
-                  <strong>{t("Activate for Trading & Swaps")}</strong>
-                  <span>
-                    {t(
-                      "Solana transfers, Jupiter swaps, and manual Trade orders",
-                    )}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className="wt-btn-rose-sm"
-                  disabled={busy || wallet.policy.frozen}
-                  onClick={() => void onActivateTrading(tradePerTx, tradeDaily)}
-                >
-                  {t("Activate")}
-                </button>
+            <div className="wt-wactivate-bar">
+              <div className="wt-wactivate-summary">
+                <strong>{t("Activate for Trading & Swaps")}</strong>
+                <span>
+                  {t("1 SOL / trade · 5 SOL / day · Jupiter swaps & Trade")}
+                </span>
               </div>
-              <div className="wt-policy-grid">
-                <label className="wt-field">
-                  <span>{t("Max per trade (SOL)")}</span>
-                  <input
-                    value={tradePerTx}
-                    onChange={(e) => setTradePerTx(e.target.value)}
-                  />
-                </label>
-                <label className="wt-field">
-                  <span>{t("Daily limit (SOL)")}</span>
-                  <input
-                    value={tradeDaily}
-                    onChange={(e) => setTradeDaily(e.target.value)}
-                  />
-                </label>
-              </div>
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy || wallet.policy.frozen}
+                onClick={() => void onActivateTrading("1", "5")}
+              >
+                {t("Activate")}
+              </button>
             </div>
           )}
 
@@ -406,7 +538,7 @@ export function WalletOverviewTab({
         </section>
       )}
 
-      {/* Vault / Watch Custody Summary */}
+      {/* 4. Vault / Watch Summary */}
       {(isVault || isWatch) && (
         <section className="wt-wcard" aria-label={t("Wallet mode")}>
           <div className="wt-wcard-head">
@@ -418,7 +550,9 @@ export function WalletOverviewTab({
           {isVault ? (
             <div className="wt-form-stack">
               <label className="wt-toggle-row">
-                <span>{t("Manual Trading")}</span>
+                <span>
+                  {t("Allow manual Trade orders (with confirmation)")}
+                </span>
                 <input
                   type="checkbox"
                   checked={connDraft.allowTradeManual}
@@ -451,139 +585,6 @@ export function WalletOverviewTab({
           )}
         </section>
       )}
-
-      {/* Balances & Tokens */}
-      <section className="wt-wcard" aria-label={t("Balances")}>
-        <div className="wt-wcard-head">
-          <div className="wt-wcard-title">
-            <h3>{t("Assets")}</h3>
-          </div>
-          {balance && (
-            <span className="wt-wmeta-note f-mono">
-              {`${balance.latencyMs} ms`}
-            </span>
-          )}
-        </div>
-
-        <div className="wt-hairline-table">
-          <div className="wt-hairline-row wt-tok-row">
-            <div className="wt-tok-left">
-              <TokenAvatar
-                mint="So11111111111111111111111111111111111111112"
-                symbol="SOL"
-                logoUri="/wen/sol-icon.svg"
-                size={28}
-              />
-              <div className="wt-tok-meta">
-                <div className="wt-tok-title">
-                  <strong>SOL</strong>
-                  <span className="wt-wmeta-note">Solana</span>
-                </div>
-                {balance?.solPriceUsd ? (
-                  <div className="wt-tok-sub f-mono">
-                    <span>{formatUsdValue(balance.solPriceUsd)}</span>
-                    {typeof balance.solChange24hPct === "number" && (
-                      <span
-                        className={`wt-tok-chg${balance.solChange24hPct >= 0 ? " is-up" : " is-down"}`}
-                      >
-                        {formatPctChange(balance.solChange24hPct)}
-                      </span>
-                    )}
-                  </div>
-                ) : null}
-              </div>
-            </div>
-            <div className="wt-wasset-val">
-              <div className="wt-tok-val f-mono">
-                <strong>{balance ? `${balance.sol} SOL` : "—"}</strong>
-                {balance?.solValueUsd ? (
-                  <span className="wt-wmeta-note">
-                    {formatUsdValue(balance.solValueUsd)}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          </div>
-
-          {tokens.map((tok) => {
-            const known = SOLANA_COMMON_TOKENS.find((k) => k.mint === tok.mint);
-            const symbol =
-              tok.symbol || known?.symbol || shortAddress(tok.mint, 4, 4);
-            const displayName = tok.name || shortAddress(tok.mint, 4, 4);
-            const isT22 = tok.tokenProgram === "token-2022";
-            return (
-              <div className="wt-hairline-row wt-tok-row" key={tok.mint}>
-                <div className="wt-tok-left" title={tok.mint}>
-                  <TokenAvatar
-                    mint={tok.mint}
-                    symbol={symbol}
-                    logoUri={tok.logoUri}
-                    size={28}
-                  />
-                  <div className="wt-tok-meta">
-                    <div className="wt-tok-title">
-                      <strong>{symbol}</strong>
-                      {tok.verified ? (
-                        <ShieldCheck
-                          size={12}
-                          className="wt-tok-verified"
-                          aria-label={t("Verified token")}
-                        />
-                      ) : null}
-                      {isT22 && <span className="wt-tok-tag">T22</span>}
-                      <span className="wt-wmeta-note">{displayName}</span>
-                    </div>
-                    {tok.priceUsd ? (
-                      <div className="wt-tok-sub f-mono">
-                        <span>{formatUsdValue(tok.priceUsd)}</span>
-                        {typeof tok.change24hPct === "number" && (
-                          <span
-                            className={`wt-tok-chg${tok.change24hPct >= 0 ? " is-up" : " is-down"}`}
-                          >
-                            {formatPctChange(tok.change24hPct)}
-                          </span>
-                        )}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-                <div className="wt-wasset-val">
-                  <div className="wt-tok-val f-mono">
-                    <strong>{`${tok.amountHuman} ${symbol}`}</strong>
-                    {tok.valueUsd ? (
-                      <span className="wt-wmeta-note">
-                        {formatUsdValue(tok.valueUsd)}
-                      </span>
-                    ) : null}
-                  </div>
-                  {!isWatch && !isMining && (
-                    <div className="wt-wasset-actions">
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={`${t("Send")} ${symbol}`}
-                        title={`${t("Send")} ${symbol}`}
-                        onClick={() => onQuickSendToken(tok.mint, tok.decimals)}
-                      >
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={`${t("Swap")} ${symbol}`}
-                        title={`${t("Swap")} ${symbol}`}
-                        onClick={() => onQuickSwapToken(tok.mint)}
-                      >
-                        <ArrowLeftRight size={13} aria-hidden="true" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </section>
     </div>
   );
 }

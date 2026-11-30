@@ -594,13 +594,16 @@ func allowed(method, route string) bool {
 				return method == http.MethodPut
 			case "activity", "history":
 				return method == http.MethodGet
-			case "freeze", "balance", "backup", "reviews":
+			case "freeze", "balance", "backup", "export-key", "reviews":
 				return method == http.MethodPost
 			default:
 				return false
 			}
 		case 3:
 			if validPathSegment(parts[0]) && parts[1] == "jupiter" && parts[2] == "quote" {
+				return method == http.MethodPost
+			}
+			if validPathSegment(parts[0]) && parts[1] == "sweep" && (parts[2] == "plan" || parts[2] == "prepare") {
 				return method == http.MethodPost
 			}
 			return false

@@ -224,6 +224,29 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 // walletsAPI exposes hardened custody lifecycle, fail-closed policy management, per-wallet
 // genesis-pinned RPC, hardware/Wallet-Standard verification, and Argon2id encrypted backup.
 // Plaintext private keys and mnemonics NEVER cross HTTP JSON in either direction.
+type rawKeyExporter interface {
+	ExportRawKeyMaterial(ctx context.Context, walletID string, ack bool) (custody.RawKeyExport, error)
+}
+
+func (h *HTTPHandler) localRawKeyExportAllowed(r *http.Request) bool {
+	if h == nil || h.instanceLocation != "local" || h.remoteIngress || h.publicHost != "" {
+		return false
+	}
+	if r != nil && r.Context().Value(remoteIdentityKey{}) != nil {
+		return false
+	}
+	if h.store != nil {
+		h.store.custodyMu.Lock()
+		hasAppSock := strings.TrimSpace(h.store.custodySocketPath) != ""
+		hasOwnerSock := strings.TrimSpace(h.store.custodyOwnerSocketPath) != ""
+		h.store.custodyMu.Unlock()
+		if hasAppSock && !hasOwnerSock {
+			return false
+		}
+	}
+	return true
+}
+
 func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token string) {
 	if !h.allowRate(r, "wallets", 120) {
 		writeError(w, 429, ErrRateLimited.Error())
@@ -259,15 +282,16 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			sockReady = custody.ProbeSocket(ctx, h.store.dir)
 		}
 		writeJSON(w, 200, map[string]any{
-			"wallets":            list,
-			"count":              len(list),
-			"defaultRpc":         defRPC,
-			"socketReady":        sockReady,
-			"signerPresent":      true,
-			"security":           sec,
-			"auditChainCount":    auditCount,
-			"auditChainVerified": auditErr == nil,
-			"ownerPasswordSet":   ownerPasswordSet,
+			"wallets":             list,
+			"count":               len(list),
+			"defaultRpc":          defRPC,
+			"socketReady":         sockReady,
+			"signerPresent":       true,
+			"security":            sec,
+			"auditChainCount":     auditCount,
+			"auditChainVerified":  auditErr == nil,
+			"ownerPasswordSet":    ownerPasswordSet,
+			"rawKeyExportAllowed": h.localRawKeyExportAllowed(r),
 		})
 
 	case rel == "rpc/default":
@@ -588,6 +612,141 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			"fingerprint": fp,
 			"filename":    id + ".fased-recovery.json",
 		})
+
+	case strings.HasSuffix(rel, "/export-key"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.localRawKeyExportAllowed(r) {
+			writeError(w, 403, "Raw private key export is disabled on Remote instances; use Encrypted Backup or the owner CLI")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(rel, "/export-key")
+		var in struct {
+			AcknowledgeRisk bool `json:"acknowledgeRisk"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		if !in.AcknowledgeRisk {
+			writeError(w, 400, "Explicit risk acknowledgment is required")
+			return
+		}
+		authCtx, ok := h.requireStepUpCtx(w, r, token, "export-raw-key", id)
+		if !ok {
+			return
+		}
+		var exporter rawKeyExporter
+		if ownerSvc, oErr := h.store.custodyOwnerBackend(); oErr == nil && ownerSvc != nil {
+			if ex, okEx := ownerSvc.(rawKeyExporter); okEx {
+				exporter = ex
+			}
+		} else if h.store != nil {
+			h.store.custodyMu.Lock()
+			hasAppSock := strings.TrimSpace(h.store.custodySocketPath) != ""
+			h.store.custodyMu.Unlock()
+			if !hasAppSock {
+				if ex, okEx := svc.(rawKeyExporter); okEx {
+					exporter = ex
+				}
+			}
+		}
+		if exporter == nil {
+			writeError(w, 403, "Local owner signer socket is required for raw private key export")
+			return
+		}
+		exported, err := exporter.ExportRawKeyMaterial(authCtx, id, true)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Pragma", "no-cache")
+		writeJSON(w, 200, exported)
+
+	case strings.HasSuffix(rel, "/sweep/plan"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		id := strings.TrimSuffix(rel, "/sweep/plan")
+		plan, err := svc.PlanWalletSweep(ctx, id)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, plan)
+
+	case strings.HasSuffix(rel, "/sweep/prepare"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		if h.store.isGlobalKillActive(ctx) {
+			writeError(w, 403, errGlobalKillSwitchActive.Error())
+			return
+		}
+		id := strings.TrimSuffix(rel, "/sweep/prepare")
+		if err := h.store.checkMainnetCustodyAllowed(ctx, svc, id); err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		plan, err := svc.PlanWalletSweep(ctx, id)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		if !plan.Eligible {
+			msg := strings.TrimSpace(plan.Reason)
+			if msg == "" {
+				msg = "Wallet is not eligible for sweep"
+			}
+			writeError(w, 400, msg)
+			return
+		}
+		var reviews []custody.WalletReview
+		if plan.SweepLamports > 0 {
+			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:    id,
+				Operation:   "solana.nativeTransfer",
+				Destination: plan.Destination,
+				AmountRaw:   plan.SweepLamports,
+			})
+			if rErr != nil {
+				writeCustodyError(w, rErr)
+				return
+			}
+			reviews = append(reviews, rev)
+		}
+		for _, tok := range plan.TokenSweeps {
+			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:      id,
+				Operation:     "solana.splTransferChecked",
+				Destination:   plan.Destination,
+				Mint:          tok.Mint,
+				Decimals:      tok.Decimals,
+				AmountRaw:     tok.AmountRaw,
+				CreateDestATA: true,
+			})
+			if rErr == nil {
+				reviews = append(reviews, rev)
+			}
+		}
+		if len(reviews) == 0 {
+			writeError(w, 400, "No sweep transactions could be prepared under current wallet policy")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"plan": plan, "reviews": reviews})
 
 	case strings.HasSuffix(rel, "/activity"):
 		if r.Method != http.MethodGet {

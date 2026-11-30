@@ -38,6 +38,46 @@ export interface WalletMiningPolicy {
   allowMainnet?: boolean;
 }
 
+export interface SweepPolicy {
+  enabled: boolean;
+  destination?: string;
+  triggerAboveLamports?: string;
+  keepReserveLamports?: string;
+  sweepPercent?: number;
+  sweepTokens?: boolean;
+  sweepTokenMints?: string[];
+}
+
+export interface RawKeyExport {
+  walletId: string;
+  publicKey: string;
+  base58PrivateKey: string;
+  solanaCliJson: number[];
+}
+
+export interface SweepTokenItem {
+  mint: string;
+  tokenProgram?: string;
+  symbol?: string;
+  decimals: number;
+  amountRaw: string;
+  amountHuman: string;
+}
+
+export interface SweepPlan {
+  walletId: string;
+  enabled: boolean;
+  eligible: boolean;
+  reason?: string;
+  destination?: string;
+  destinationLabel?: string;
+  currentLamports: string;
+  reserveLamports: string;
+  sweepLamports: string;
+  sweepSol: string;
+  tokenSweeps?: SweepTokenItem[];
+}
+
 export interface WalletPolicy {
   version: number;
   policyHash: string;
@@ -51,10 +91,19 @@ export interface WalletPolicy {
   destinations: string[];
   solCap: AssetCap;
   tokenCaps: AssetCap[];
+  minReserveLamports?: string;
+  minPerTxLamports?: string;
+  maxDailyUsd?: number;
+  maxWeeklyUsd?: number;
+  maxTxPerHour?: number;
+  maxTxPerDay?: number;
   maxSlippageBps: number;
   dailyLossCapUsd?: number;
+  blockFreezeAuthority?: boolean;
+  minOrganicScore?: number;
   expiresAt?: number;
   mining?: WalletMiningPolicy;
+  sweep?: SweepPolicy;
 }
 
 export interface WalletConnections {
@@ -291,6 +340,7 @@ export interface WalletsListResponse {
   auditChainCount?: number;
   auditChainVerified?: boolean;
   ownerPasswordSet?: boolean;
+  rawKeyExportAllowed?: boolean;
 }
 
 function stepUpHeaders(
@@ -874,5 +924,42 @@ export async function fetchSolanaPrices(
   return core.request<{ prices: Record<string, SolanaTokenPrice> }>(
     `solana/prices?mints=${encodeURIComponent(mints.join(","))}`,
     "GET",
+  );
+}
+
+export async function exportRawPrivateKey(
+  core: CoreRequestOnly,
+  walletId: string,
+  acknowledgeRisk: boolean,
+  stepUpToken?: string,
+): Promise<RawKeyExport> {
+  return core.request<RawKeyExport>(
+    `wallets/${encodeURIComponent(walletId)}/export-key`,
+    "POST",
+    { acknowledgeRisk },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function planWalletSweep(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<SweepPlan> {
+  return core.request<SweepPlan>(
+    `wallets/${encodeURIComponent(walletId)}/sweep/plan`,
+    "POST",
+    {},
+  );
+}
+
+export async function prepareWalletSweep(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<{ plan: SweepPlan; reviews: WalletReview[] }> {
+  return core.request<{ plan: SweepPlan; reviews: WalletReview[] }>(
+    `wallets/${encodeURIComponent(walletId)}/sweep/prepare`,
+    "POST",
+    {},
   );
 }

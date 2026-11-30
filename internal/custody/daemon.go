@@ -112,6 +112,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	if isOwnerSocket {
 		mux.HandleFunc("/v1/owner/import-raw", ss.handleOwnerImportRaw)
 		mux.HandleFunc("/v1/owner/export-raw", ss.handleOwnerExportRaw)
+		mux.HandleFunc("/v1/owner/export-raw-key", ss.handleOwnerExportRawKey)
 	}
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
@@ -569,6 +570,39 @@ func (s *SocketServer) handleOwnerExportRaw(w http.ResponseWriter, r *http.Reque
 	writeSockJSON(w, http.StatusOK, map[string]any{"output": req.OutputPath, "custodyReduced": true})
 }
 
+func (s *SocketServer) handleOwnerExportRawKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isOwnerSocket {
+		writeSockErr(w, fmt.Errorf("%w: raw key export requires Local owner socket", ErrOwnerAuthRequired))
+		return
+	}
+	var req struct {
+		WalletID                    string `json:"walletId"`
+		AcknowledgeCustodyReduction bool   `json:"acknowledgeCustodyReduction"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	// ALWAYS verify an interactive single-use owner proof for raw key reveal even over owner.sock,
+	// so a compromised local core process cannot silently export private keys without owner step-up.
+	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
+	if err := s.svc.ConsumeOwnerProofBound("export-raw-key", req.WalletID, "", proof); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	out, err := s.svc.ExportRawKeyMaterial(r.Context(), req.WalletID, req.AcknowledgeCustodyReduction)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeSockJSON(w, http.StatusOK, out)
+}
+
 func (s *SocketServer) handleVerifyAudit(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -888,6 +922,17 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeSockJSON(w, http.StatusOK, map[string]any{"transactions": txs})
+	case "sweep":
+		if len(parts) == 3 && parts[2] == "plan" && r.Method == http.MethodPost {
+			plan, err := s.svc.PlanWalletSweep(r.Context(), walletID)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, plan)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
 	case "backup":
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)

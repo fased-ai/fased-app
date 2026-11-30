@@ -72,25 +72,79 @@ type SkillGrant struct {
 	ScheduledAllowed bool     `json:"scheduledAllowed"`
 }
 
+// SweepPolicy configures automatic or 1-click sweeping of excess SOL and/or post-mining/post-trade
+// SPL/Token-2022 tokens to a Vault wallet (including Hardware Vaults) or whitelisted cold address.
+type SweepPolicy struct {
+	Enabled              bool     `json:"enabled"`
+	Destination          string   `json:"destination,omitempty"` // @wallet:<id> or Base58 cold address
+	TriggerAboveLamports uint64   `json:"triggerAboveLamports,string,omitempty"`
+	KeepReserveLamports  uint64   `json:"keepReserveLamports,string,omitempty"`
+	SweepPercent         uint8    `json:"sweepPercent,omitempty"` // 1..100 (default 100)
+	SweepTokens          bool     `json:"sweepTokens,omitempty"`
+	SweepTokenMints      []string `json:"sweepTokenMints,omitempty"` // empty = all non-zero tokens
+}
+
+// RawKeyExport holds strictly Local-only owner-revealed private key material (never exposed on Remote VPS or app.sock).
+type RawKeyExport struct {
+	WalletID         string `json:"walletId"`
+	PublicKey        string `json:"publicKey"`
+	Base58PrivateKey string `json:"base58PrivateKey"`
+	SolanaCLIJSON    []int  `json:"solanaCliJson"`
+}
+
+// SweepTokenItem represents one token balance eligible for sweeping to a Vault/cold address.
+type SweepTokenItem struct {
+	Mint         string `json:"mint"`
+	TokenProgram string `json:"tokenProgram,omitempty"`
+	Symbol       string `json:"symbol,omitempty"`
+	Decimals     uint8  `json:"decimals"`
+	AmountRaw    uint64 `json:"amountRaw,string"`
+	AmountHuman  string `json:"amountHuman"`
+}
+
+// SweepPlan previews exact SOL & token amounts eligible to sweep under the wallet's SweepPolicy.
+type SweepPlan struct {
+	WalletID         string           `json:"walletId"`
+	Enabled          bool             `json:"enabled"`
+	Eligible         bool             `json:"eligible"`
+	Reason           string           `json:"reason,omitempty"`
+	Destination      string           `json:"destination,omitempty"`
+	DestinationLabel string           `json:"destinationLabel,omitempty"`
+	CurrentLamports  uint64           `json:"currentLamports,string"`
+	ReserveLamports  uint64           `json:"reserveLamports,string"`
+	SweepLamports    uint64           `json:"sweepLamports,string"`
+	SweepSOL         string           `json:"sweepSol"`
+	TokenSweeps      []SweepTokenItem `json:"tokenSweeps,omitempty"`
+}
+
 // WalletPolicy defines fail-closed signer-enforced authority bounds.
 // Empty lists or zero caps mean DENY.
 type WalletPolicy struct {
-	Version           int           `json:"version"`
-	PolicyHash        string        `json:"policyHash"`
-	Role              string        `json:"role"`
-	Frozen            bool          `json:"frozen"`
-	FreezeReason      string        `json:"freezeReason,omitempty"`
-	ApprovalMode      string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
-	AutoApproveMaxUSD float64       `json:"autoApproveMaxUsd,omitempty"`
-	Operations        []string      `json:"operations"`
-	Programs          []string      `json:"programs"`
-	Destinations      []string      `json:"destinations"`
-	SOLCap            AssetCap      `json:"solCap"`
-	TokenCaps         []AssetCap    `json:"tokenCaps"`
-	MaxSlippageBps    uint32        `json:"maxSlippageBps"`
-	DailyLossCapUSD   float64       `json:"dailyLossCapUsd,omitempty"`
-	ExpiresAt         int64         `json:"expiresAt,omitempty"`
-	Mining            *MiningPolicy `json:"mining,omitempty"`
+	Version              int           `json:"version"`
+	PolicyHash           string        `json:"policyHash"`
+	Role                 string        `json:"role"`
+	Frozen               bool          `json:"frozen"`
+	FreezeReason         string        `json:"freezeReason,omitempty"`
+	ApprovalMode         string        `json:"approvalMode"` // manual_review | semi_auto | bounded_auto
+	AutoApproveMaxUSD    float64       `json:"autoApproveMaxUsd,omitempty"`
+	Operations           []string      `json:"operations"`
+	Programs             []string      `json:"programs"`
+	Destinations         []string      `json:"destinations"`
+	SOLCap               AssetCap      `json:"solCap"`
+	TokenCaps            []AssetCap    `json:"tokenCaps"`
+	MinReserveLamports   uint64        `json:"minReserveLamports,string,omitempty"`
+	MinPerTxLamports     uint64        `json:"minPerTxLamports,string,omitempty"`
+	MaxDailyUSD          float64       `json:"maxDailyUsd,omitempty"`
+	MaxWeeklyUSD         float64       `json:"maxWeeklyUsd,omitempty"`
+	MaxTxPerHour         uint32        `json:"maxTxPerHour,omitempty"`
+	MaxTxPerDay          uint32        `json:"maxTxPerDay,omitempty"`
+	MaxSlippageBps       uint32        `json:"maxSlippageBps"`
+	DailyLossCapUSD      float64       `json:"dailyLossCapUsd,omitempty"`
+	BlockFreezeAuthority bool          `json:"blockFreezeAuthority,omitempty"`
+	MinOrganicScore      float64       `json:"minOrganicScore,omitempty"`
+	ExpiresAt            int64         `json:"expiresAt,omitempty"`
+	Mining               *MiningPolicy `json:"mining,omitempty"`
+	Sweep                *SweepPolicy  `json:"sweep,omitempty"`
 }
 
 // WalletConnections tracks explicit opt-in bindings between a wallet and Fased agents/modules.
@@ -484,7 +538,66 @@ func NormalizePolicy(p WalletPolicy) WalletPolicy {
 	}
 	out.FreezeReason = strings.TrimSpace(out.FreezeReason)
 	out.Mining = NormalizeMiningPolicy(out.Mining)
+	if out.Sweep != nil {
+		sp := NormalizeSweepPolicy(*out.Sweep)
+		out.Sweep = &sp
+	}
 	return out
+}
+
+// NormalizeSweepPolicy canonicalizes SweepPolicy bounds.
+func NormalizeSweepPolicy(s SweepPolicy) SweepPolicy {
+	out := s
+	out.Destination = strings.TrimSpace(out.Destination)
+	if out.SweepPercent == 0 {
+		out.SweepPercent = 100
+	}
+	if out.SweepPercent > 100 {
+		out.SweepPercent = 100
+	}
+	if out.KeepReserveLamports == 0 && out.Enabled {
+		out.KeepReserveLamports = 50_000_000 // default 0.05 SOL gas/rent reserve
+	}
+	if out.SweepTokenMints != nil {
+		out.SweepTokenMints = uniqueSortedTrimmed(out.SweepTokenMints, false)
+	}
+	return out
+}
+
+// IsSweepPolicyTighterOrEqual returns true only if next does not introduce or loosen an auto-sweep rule.
+func IsSweepPolicyTighterOrEqual(prev, next *SweepPolicy) bool {
+	if next == nil || !next.Enabled {
+		return true
+	}
+	if prev == nil || !prev.Enabled {
+		return false
+	}
+	p := NormalizeSweepPolicy(*prev)
+	n := NormalizeSweepPolicy(*next)
+	if n.Destination != p.Destination {
+		return false
+	}
+	if n.SweepPercent > p.SweepPercent {
+		return false
+	}
+	if n.KeepReserveLamports < p.KeepReserveLamports {
+		return false
+	}
+	if n.TriggerAboveLamports < p.TriggerAboveLamports {
+		return false
+	}
+	if n.SweepTokens && !p.SweepTokens {
+		return false
+	}
+	if n.SweepTokens {
+		if len(n.SweepTokenMints) == 0 && len(p.SweepTokenMints) > 0 {
+			return false
+		}
+		if len(p.SweepTokenMints) > 0 && !isSubset(n.SweepTokenMints, p.SweepTokenMints) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsPolicyTighterOrEqual returns true when next never expands authority relative to prev.
@@ -537,10 +650,37 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 	if next.DailyLossCapUSD > prev.DailyLossCapUSD {
 		return false
 	}
+	if prev.MinReserveLamports > 0 && next.MinReserveLamports < prev.MinReserveLamports {
+		return false
+	}
+	if prev.MinPerTxLamports > 0 && next.MinPerTxLamports < prev.MinPerTxLamports {
+		return false
+	}
+	if prev.MaxDailyUSD > 0 && (next.MaxDailyUSD == 0 || next.MaxDailyUSD > prev.MaxDailyUSD) {
+		return false
+	}
+	if prev.MaxWeeklyUSD > 0 && (next.MaxWeeklyUSD == 0 || next.MaxWeeklyUSD > prev.MaxWeeklyUSD) {
+		return false
+	}
+	if prev.MaxTxPerHour > 0 && (next.MaxTxPerHour == 0 || next.MaxTxPerHour > prev.MaxTxPerHour) {
+		return false
+	}
+	if prev.MaxTxPerDay > 0 && (next.MaxTxPerDay == 0 || next.MaxTxPerDay > prev.MaxTxPerDay) {
+		return false
+	}
+	if prev.BlockFreezeAuthority && !next.BlockFreezeAuthority {
+		return false
+	}
+	if next.MinOrganicScore < prev.MinOrganicScore {
+		return false
+	}
 	if prev.ExpiresAt > 0 && (next.ExpiresAt == 0 || next.ExpiresAt > prev.ExpiresAt) {
 		return false
 	}
 	if !IsMiningPolicyTighterOrEqual(prev.Mining, next.Mining) {
+		return false
+	}
+	if !IsSweepPolicyTighterOrEqual(prev.Sweep, next.Sweep) {
 		return false
 	}
 	return true
