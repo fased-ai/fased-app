@@ -297,7 +297,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "address-book" || strings.HasPrefix(rel, "address-book/"):
 		h.handleAddressBookAPI(w, r, token, rel)
 
-	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote":
+	case rel == "venues" || strings.HasPrefix(rel, "venues/") || rel == "bridge/hyperliquid/quote" || rel == "bridge/hyperliquid/prepare":
 		h.handleVenueAccountsAPI(w, r, token, rel)
 
 	case rel == "export/tax-csv" || rel == "panic-evacuate":

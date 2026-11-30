@@ -356,6 +356,7 @@ type PrepareReviewRequest struct {
 	SkillGrantID          string            `json:"skillGrantId,omitempty"`
 	Venue                 string            `json:"venue,omitempty"`
 	JupiterQuote          *onchain.Quote    `json:"jupiterQuote,omitempty"`
+	TokenProgram          string            `json:"tokenProgram,omitempty"` // spl-token | token-2022
 	WENMining             *WENMiningRequest `json:"wenMining,omitempty"`
 }
 

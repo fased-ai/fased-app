@@ -21,10 +21,11 @@ const (
 	FeeTierFcodePro     = "fcode_pro"
 )
 
-// Compile-time overrideable production treasury/builder destinations (set via -ldflags in release builds
-// or FASED_SOLANA_FEE_TREASURY / FASED_HL_BUILDER_ADDRESS env vars). Left empty in dev builds so zero
-// fees are ever routed to an unverified address.
+// Compile-time pinned production treasury/builder destinations (set via -ldflags in official release builds).
+// When FasedReleaseBuild == "true" or a compile-time constant is pinned, environment variable overrides
+// are strictly ignored so production binaries cannot have platform/builder fees redirected or stripped via env.
 var (
+	FasedReleaseBuild              = ""
 	FasedSolanaFeeTreasury         = ""
 	FasedHyperliquidBuilderAddress = ""
 )
@@ -60,18 +61,28 @@ func ComputeDiscountedFeeBps(base uint16, tier string) (uint16, string) {
 	}
 }
 
+func isReleaseBuild() bool {
+	return strings.EqualFold(strings.TrimSpace(FasedReleaseBuild), "true")
+}
+
 func configuredSolanaTreasury() string {
-	if v := strings.TrimSpace(os.Getenv("FASED_SOLANA_FEE_TREASURY")); v != "" {
-		return v
+	if pinned := strings.TrimSpace(FasedSolanaFeeTreasury); pinned != "" {
+		return pinned
 	}
-	return strings.TrimSpace(FasedSolanaFeeTreasury)
+	if isReleaseBuild() {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("FASED_SOLANA_FEE_TREASURY"))
 }
 
 func configuredHyperliquidBuilder() string {
-	if v := strings.TrimSpace(os.Getenv("FASED_HL_BUILDER_ADDRESS")); v != "" {
-		return v
+	if pinned := strings.TrimSpace(FasedHyperliquidBuilderAddress); pinned != "" {
+		return pinned
 	}
-	return strings.TrimSpace(FasedHyperliquidBuilderAddress)
+	if isReleaseBuild() {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv("FASED_HL_BUILDER_ADDRESS"))
 }
 
 func isValidEVMAddress(raw string) bool {

@@ -1953,6 +1953,9 @@ func reviewSOLDebit(rev WalletReview) (uint64, error) {
 			return rev.AmountRaw + rev.EstimatedFeeLamports, nil
 		}
 		return rev.EstimatedFeeLamports, nil
+	case "solana.closeTokenAccount":
+		// Closing a 0-balance token account reclaims ~0.00203928 SOL rent (net positive SOL).
+		return 0, nil
 	default:
 		return rev.EstimatedFeeLamports, nil
 	}
@@ -1988,7 +1991,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if op == "" {
 		op = "solana.nativeTransfer"
 	}
-	if op != "solana.nativeTransfer" && op != "solana.splTransferChecked" && op != "jupiter.swap" && !isMiningOperation(op) {
+	if op != "solana.nativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "jupiter.swap" && !isMiningOperation(op) {
 		return WalletReview{}, fmt.Errorf("%w: unsupported prepare operation %q", ErrPolicyDenied, op)
 	}
 
@@ -2127,11 +2130,11 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 	}
-	if !slices.Contains(w.Policy.Operations, op) {
+	if op != "solana.closeTokenAccount" && !slices.Contains(w.Policy.Operations, op) {
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: operation %q is not permitted in policy", ErrPolicyDenied, op)
 	}
-	if !slices.Contains(w.Policy.Programs, SolanaSystemProgram) || !slices.Contains(w.Policy.Programs, SolanaComputeBudget) {
+	if op != "solana.closeTokenAccount" && (!slices.Contains(w.Policy.Programs, SolanaSystemProgram) || !slices.Contains(w.Policy.Programs, SolanaComputeBudget)) {
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: System and ComputeBudget programs must be allowed", ErrPolicyDenied)
 	}
@@ -2290,6 +2293,47 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			estimatedUSD = float64(amountRaw) / 1_000_000.0
 		}
 		programs = []string{SolanaComputeBudget, SolanaATAProgram, SolanaTokenProgram}
+
+	case "solana.closeTokenAccount":
+		if req.IsBotOrAuto {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: closing token accounts requires manual owner authorization", ErrRoleDenied)
+		}
+		mintAddr, mintPK, err = ValidateSolanaPublicAddress(req.Mint)
+		if err != nil {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: invalid mint address for CloseAccount", ErrPolicyDenied)
+		}
+		if strings.TrimSpace(req.Destination) != "" {
+			var destHandleForm string
+			destAddr, destPK, destHandleForm, err = s.resolveDestinationAddressLocked(ctx, req.Destination)
+			if err != nil {
+				s.mu.Unlock()
+				return WalletReview{}, err
+			}
+			if destAddr != w.PublicKey {
+				var ownCnt int
+				_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM wallets WHERE public_key = ?`, destAddr).Scan(&ownCnt)
+				if ownCnt == 0 && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: rent reclaim destination %s must be an owned wallet or allowlisted destination", ErrPolicyDenied, destAddr)
+				}
+			}
+		} else {
+			destAddr, destPK, err = ValidateSolanaPublicAddress(w.PublicKey)
+			if err != nil {
+				s.mu.Unlock()
+				return WalletReview{}, err
+			}
+		}
+		tokProg := SolanaTokenProgram
+		if strings.EqualFold(strings.TrimSpace(req.TokenProgram), "token-2022") || strings.TrimSpace(req.TokenProgram) == SolanaToken2022 {
+			tokProg = SolanaToken2022
+		}
+		amountRaw = 0
+		symbol = mintAddr[:6]
+		amountHuman = "0.00203928"
+		programs = []string{SolanaComputeBudget, tokProg}
 
 	case "jupiter.swap":
 		if req.JupiterQuote == nil {
@@ -2561,6 +2605,13 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}
 		bhBytes, lastValidBlockHeight = bh, lvh
 		msgBytes, err = onchain.BuildSPLTransferMessage(feePayerPK, destPK, mintPK, bh, amountRaw, decimals, req.CreateDestATA, 100_000, priorityFeeMicro)
+	case "solana.closeTokenAccount":
+		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+		if bErr != nil {
+			return WalletReview{}, bErr
+		}
+		bhBytes, lastValidBlockHeight = bh, lvh
+		msgBytes, err = onchain.BuildCloseTokenAccountMessage(feePayerPK, destPK, mintPK, bh, req.TokenProgram, 40_000, priorityFeeMicro)
 	case "jupiter.swap":
 		q := *req.JupiterQuote
 		q.Owner = w.PublicKey
@@ -2890,7 +2941,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
 	}
-	if spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || w.Policy.SOLCap.MaxDailyRaw == 0 || spent+reserved+debitRaw > w.Policy.SOLCap.MaxDailyRaw {
+	if review.Operation != "solana.closeTokenAccount" && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || w.Policy.SOLCap.MaxDailyRaw == 0 || spent+reserved+debitRaw > w.Policy.SOLCap.MaxDailyRaw) {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)

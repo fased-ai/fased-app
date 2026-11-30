@@ -81,6 +81,14 @@ func buildReviewSimPreview(
 			USD:         estimatedUSD,
 		})
 		summary = fmt.Sprintf("Send %s %s", amountHuman, sym)
+	case "solana.closeTokenAccount":
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "in",
+			Symbol:      "SOL",
+			Mint:        onchain.SOL,
+			AmountHuman: "0.00203928",
+		})
+		summary = fmt.Sprintf("Close empty %s account & reclaim ~0.00204 SOL rent", firstStr(symbol, shortMintLabel(mintAddr)))
 	case "jupiter.swap":
 		inSym := firstStr(symbol, "IN")
 		deltas = append(deltas, SimBalanceDelta{

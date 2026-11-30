@@ -1099,6 +1099,8 @@ export interface HyperliquidBridgeQuoteResponse {
   amountHuman: string;
   destination: string;
   destinationAddress: string;
+  depositAddress?: string;
+  depositReady?: boolean;
   receiveUsdc: string;
   bridgeFeeUsd: number;
   gasFeeUsd: number;
@@ -1226,6 +1228,21 @@ export async function quoteHyperliquidBridge(
   return core.request("wallets/bridge/hyperliquid/quote", "POST", req);
 }
 
+export async function prepareHyperliquidBridgeDeposit(
+  core: CoreRequestOnly,
+  req: {
+    sourceWalletId: string;
+    sourceAsset: "USDC" | "SOL";
+    amountHuman: string;
+    destination: "hypercore" | "hyperevm";
+    destinationAddress: string;
+    depositAddress: string;
+    provider?: "relay" | "lifi";
+  },
+): Promise<{ review: WalletReview }> {
+  return core.request("wallets/bridge/hyperliquid/prepare", "POST", req);
+}
+
 export async function listServiceQuotas(
   core: CoreRequestOnly,
 ): Promise<{ quotas: ServiceQuotaRule[]; count: number }> {
@@ -1322,11 +1339,16 @@ export interface RentReclaimAccountItem {
   kind: "empty_ata" | "dust_token";
   rentLamports: string;
   rentSol: string;
+  status?: "planned" | "executed" | "skipped" | "failed";
+  txSignature?: string;
+  message?: string;
 }
 
 export interface RentReclaimResponse {
+  executed?: boolean;
   scannedWallets: number;
   reclaimableAccounts: number;
+  closedCount?: number;
   totalRentLamports: string;
   totalRentSol: string;
   destinationAddress?: string;
@@ -1434,9 +1456,17 @@ export async function scanReclaimRent(
     walletIds?: string[];
     includeDust?: boolean;
     destinationVault?: string;
+    execute?: boolean;
   },
+  stepUpToken?: string,
 ): Promise<RentReclaimResponse> {
-  return core.request("wallets/batch/reclaim-rent", "POST", req);
+  return core.request(
+    "wallets/batch/reclaim-rent",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }
 
 // ---- Wave 9: Helius Solana Privacy Rings ZK Shielded Vaults ----

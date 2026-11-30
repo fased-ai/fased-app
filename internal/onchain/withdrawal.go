@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"strings"
 )
 
 // ParsedWithdrawal summarizes a strictly validated owner withdrawal transaction message.
@@ -251,6 +253,126 @@ func BuildSPLTransferMessage(
 	if _, err := ValidateWithdrawalMessage(msg, feePayer); err != nil {
 		return nil, err
 	}
+	return msg, nil
+}
+
+// BuildCloseTokenAccountMessage constructs an unsigned legacy Solana message closing an empty
+// SPL Token or Token-2022 Associated Token Account (CloseAccount opcode 9) and reclaiming its rent
+// lamports (~0.00203928 SOL) to destOwner (which may equal feePayer or target a Vault wallet).
+func BuildCloseTokenAccountMessage(
+	feePayer, destOwner, mint, recentBlockhash [32]byte,
+	tokenProgramID string,
+	cuLimit uint32,
+	cuPriceMicroLamports uint64,
+) ([]byte, error) {
+	var zero [32]byte
+	if feePayer == zero || destOwner == zero || mint == zero || recentBlockhash == zero {
+		return nil, errors.New("fee payer, destination, mint, and blockhash must be non-zero")
+	}
+	limit, err := validateWithdrawalFeeBudget(cuLimit, cuPriceMicroLamports)
+	if err != nil {
+		return nil, err
+	}
+	tokProg := strings.TrimSpace(tokenProgramID)
+	if tokProg == "" || tokProg == "spl-token" || tokProg == "spl" {
+		tokProg = Token
+	} else if tokProg == "token-2022" {
+		tokProg = Token2022
+	}
+	if tokProg != Token && tokProg != Token2022 {
+		return nil, fmt.Errorf("unsupported token program %q for CloseAccount", tokenProgramID)
+	}
+
+	feePayerB58 := Base58(feePayer[:])
+	mintB58 := Base58(mint[:])
+	srcATAB58, err := TokenAccountForProgram(feePayerB58, mintB58, tokProg)
+	if err != nil {
+		return nil, err
+	}
+	srcATA, err := Key(srcATAB58)
+	if err != nil {
+		return nil, err
+	}
+	computeKey, err := Key(Compute)
+	if err != nil {
+		return nil, err
+	}
+	tokenKey, err := Key(tokProg)
+	if err != nil {
+		return nil, err
+	}
+	sysKey, err := Key(System)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(destOwner[:], computeKey) || bytes.Equal(destOwner[:], tokenKey) || bytes.Equal(destOwner[:], sysKey) {
+		return nil, errors.New("rent reclaim destination cannot target a program account")
+	}
+
+	cuData := make([]byte, 5)
+	cuData[0] = 2
+	binary.LittleEndian.PutUint32(cuData[1:], limit)
+
+	priceData := make([]byte, 9)
+	priceData[0] = 3
+	binary.LittleEndian.PutUint64(priceData[1:], cuPriceMicroLamports)
+
+	closeData := []byte{9} // Token::CloseAccount
+
+	msg := make([]byte, 0, 256)
+	ixCount := 2
+	if cuPriceMicroLamports > 0 {
+		ixCount = 3
+	}
+	if destOwner == feePayer {
+		// 0: feePayer (W,S), 1: srcATA (W), 2: Compute (R), 3: TokenProgram (R)
+		msg = append(msg, 1, 0, 2)
+		msg = append(msg, short(4)...)
+		msg = append(msg, feePayer[:]...)
+		msg = append(msg, srcATA...)
+		msg = append(msg, computeKey...)
+		msg = append(msg, tokenKey...)
+		msg = append(msg, recentBlockhash[:]...)
+
+		msg = append(msg, short(ixCount)...)
+		msg = append(msg, 2, 0)
+		msg = append(msg, short(len(cuData))...)
+		msg = append(msg, cuData...)
+		if cuPriceMicroLamports > 0 {
+			msg = append(msg, 2, 0)
+			msg = append(msg, short(len(priceData))...)
+			msg = append(msg, priceData...)
+		}
+		// CloseAccount (prog 3): account=1, destination=0, owner=0
+		msg = append(msg, 3, 3, 1, 0, 0)
+		msg = append(msg, short(len(closeData))...)
+		msg = append(msg, closeData...)
+		return msg, nil
+	}
+
+	// 0: feePayer (W,S), 1: srcATA (W), 2: destOwner (W), 3: Compute (R), 4: TokenProgram (R)
+	msg = append(msg, 1, 0, 2)
+	msg = append(msg, short(5)...)
+	msg = append(msg, feePayer[:]...)
+	msg = append(msg, srcATA...)
+	msg = append(msg, destOwner[:]...)
+	msg = append(msg, computeKey...)
+	msg = append(msg, tokenKey...)
+	msg = append(msg, recentBlockhash[:]...)
+
+	msg = append(msg, short(ixCount)...)
+	msg = append(msg, 3, 0)
+	msg = append(msg, short(len(cuData))...)
+	msg = append(msg, cuData...)
+	if cuPriceMicroLamports > 0 {
+		msg = append(msg, 3, 0)
+		msg = append(msg, short(len(priceData))...)
+		msg = append(msg, priceData...)
+	}
+	// CloseAccount (prog 4): account=1, destination=2, owner=0
+	msg = append(msg, 4, 3, 1, 2, 0)
+	msg = append(msg, short(len(closeData))...)
+	msg = append(msg, closeData...)
 	return msg, nil
 }
 
