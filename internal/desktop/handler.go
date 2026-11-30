@@ -636,6 +636,16 @@ func allowed(method, route string) bool {
 			if validPathSegment(parts[0]) && parts[1] == "sweep" && (parts[2] == "plan" || parts[2] == "prepare") {
 				return method == http.MethodPost
 			}
+			if validPathSegment(parts[0]) && parts[1] == "privacy" {
+				switch parts[2] {
+				case "status":
+					return method == http.MethodGet
+				case "config":
+					return method == http.MethodPut
+				case "plan", "viewing-key":
+					return method == http.MethodPost
+				}
+			}
 			return false
 		case 4:
 			if !validPathSegment(parts[0]) || !validPathSegment(parts[2]) {

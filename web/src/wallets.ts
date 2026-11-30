@@ -46,6 +46,8 @@ export interface SweepPolicy {
   sweepPercent?: number;
   sweepTokens?: boolean;
   sweepTokenMints?: string[];
+  shieldViaPrivacyRing?: boolean;
+  customRingId?: string;
 }
 
 export interface RawKeyExport {
@@ -1435,4 +1437,121 @@ export async function scanReclaimRent(
   },
 ): Promise<RentReclaimResponse> {
   return core.request("wallets/batch/reclaim-rent", "POST", req);
+}
+
+// ---- Wave 9: Helius Solana Privacy Rings ZK Shielded Vaults ----
+
+export interface ShieldedRecord {
+  commitment: string;
+  mint: string;
+  symbol: string;
+  tokenProgram: string;
+  amountRaw: string;
+  amountHuman: string;
+  valueUsd?: number;
+  ringId: string;
+  updatedAt: number;
+}
+
+export interface PrivacyRingStatus {
+  walletId: string;
+  walletName: string;
+  enabled: boolean;
+  ringId: string;
+  customRingId?: string;
+  programId: string;
+  registryProgramId: string;
+  stateTreeId: string;
+  viewingKeyPub: string;
+  shieldAutoSweep: boolean;
+  supportsToken2022: boolean;
+  groth16ProofBytes: number;
+  publicSol: string;
+  shieldedSol: string;
+  shieldedRecordCount: number;
+  records: ShieldedRecord[];
+  rpcMethod: string;
+  viewingKeyExportable: boolean;
+}
+
+export interface PrivacyActionPlan {
+  walletId: string;
+  action: "shield" | "transfer" | "unshield";
+  ringId: string;
+  programId: string;
+  registryProgramId: string;
+  stateTreeId: string;
+  assetMint: string;
+  assetSymbol: string;
+  amountHuman: string;
+  destination?: string;
+  destinationLabel?: string;
+  estimatedFeeSol: string;
+  proofSizeBytes: number;
+  privacySummary: string;
+  ready: boolean;
+}
+
+export interface PrivacyViewingKeyExport {
+  walletId: string;
+  publicKey: string;
+  viewingKeyPub: string;
+  viewingKeyHex: string;
+  readOnly: boolean;
+  autoWipeSeconds: number;
+}
+
+export async function getWalletPrivacyStatus(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<PrivacyRingStatus> {
+  return core.request(
+    `wallets/${encodeURIComponent(walletId)}/privacy/status`,
+    "GET",
+  );
+}
+
+export async function updateWalletPrivacyConfig(
+  core: CoreRequestOnly,
+  walletId: string,
+  req: { enabled: boolean; customRingId?: string },
+): Promise<PrivacyRingStatus> {
+  return core.request(
+    `wallets/${encodeURIComponent(walletId)}/privacy/config`,
+    "PUT",
+    req,
+  );
+}
+
+export async function planWalletPrivacyAction(
+  core: CoreRequestOnly,
+  walletId: string,
+  req: {
+    action: "shield" | "transfer" | "unshield";
+    assetMint?: string;
+    assetSymbol?: string;
+    amountHuman: string;
+    destination?: string;
+    customRingId?: string;
+  },
+): Promise<PrivacyActionPlan> {
+  return core.request(
+    `wallets/${encodeURIComponent(walletId)}/privacy/plan`,
+    "POST",
+    req,
+  );
+}
+
+export async function exportPrivacyViewingKey(
+  core: CoreRequestOnly,
+  walletId: string,
+  stepUpToken?: string,
+): Promise<PrivacyViewingKeyExport> {
+  return core.request(
+    `wallets/${encodeURIComponent(walletId)}/privacy/viewing-key`,
+    "POST",
+    undefined,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
 }

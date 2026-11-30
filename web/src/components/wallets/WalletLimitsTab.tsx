@@ -9,12 +9,15 @@ import {
 } from "../../icons";
 import type {
   ApprovalMode,
+  CoreRequestOnly,
+  PrivacyViewingKeyExport,
   SolanaWallet,
   SweepPlan,
   WalletBalanceResult,
   WalletPolicy,
   WalletRPCStatus,
 } from "../../wallets";
+import { PrivacyRingSection } from "./PrivacyRingSection";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
   approvalModeLabel,
@@ -47,6 +50,7 @@ const GENERAL_OPS = [
 ] as const;
 
 export function WalletLimitsTab({
+  core,
   wallet,
   wallets,
   defaultRpc,
@@ -64,8 +68,10 @@ export function WalletLimitsTab({
   onToggleFreeze,
   onOpenBackup,
   onOpenExportKey,
+  onExportViewingKey,
   onDeleteWallet,
 }: {
+  core?: CoreRequestOnly;
   wallet: SolanaWallet;
   wallets: SolanaWallet[];
   defaultRpc?: WalletRPCStatus | null;
@@ -83,6 +89,9 @@ export function WalletLimitsTab({
   onToggleFreeze: () => Promise<void>;
   onOpenBackup: () => void;
   onOpenExportKey?: () => void;
+  onExportViewingKey?: (
+    walletId: string,
+  ) => Promise<PrivacyViewingKeyExport | null>;
   onDeleteWallet: () => Promise<void>;
 }) {
   const [draft, setDraft] = useState<WalletPolicy>(wallet.policy);
@@ -108,6 +117,8 @@ export function WalletLimitsTab({
   const [sweepReserveSol, setSweepReserveSol] = useState("0.1");
   const [sweepPct, setSweepPct] = useState(100);
   const [sweepTokens, setSweepTokens] = useState(false);
+  const [sweepShieldZk, setSweepShieldZk] = useState(false);
+  const [sweepCustomRingId, setSweepCustomRingId] = useState("");
   const [sweepPreview, setSweepPreview] = useState<SweepPlan | null>(null);
 
   const [destText, setDestText] = useState("");
@@ -155,6 +166,8 @@ export function WalletLimitsTab({
     );
     setSweepPct(sw?.sweepPercent || 100);
     setSweepTokens(Boolean(sw?.sweepTokens));
+    setSweepShieldZk(Boolean(sw?.shieldViaPrivacyRing));
+    setSweepCustomRingId(sw?.customRingId ?? "");
     setSweepPreview(null);
 
     setDestText((p.destinations ?? []).join("\n"));
@@ -209,6 +222,8 @@ export function WalletLimitsTab({
             keepReserveLamports: solToLamportsString(sweepReserveSol || "0.1"),
             sweepPercent: sweepPct,
             sweepTokens,
+            shieldViaPrivacyRing: sweepShieldZk,
+            customRingId: sweepCustomRingId.trim() || undefined,
           }
         : undefined,
       destinations: destText
@@ -654,6 +669,30 @@ export function WalletLimitsTab({
                     onChange={(e) => setSweepTokens(e.target.checked)}
                   />
                 </label>
+
+                <label className="wt-toggle-row">
+                  <span>
+                    {t(
+                      "Shield auto-sweep via Helius Privacy Rings (ZK confidential vault hop)",
+                    )}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={sweepShieldZk}
+                    onChange={(e) => setSweepShieldZk(e.target.checked)}
+                  />
+                </label>
+
+                {sweepShieldZk && (
+                  <label className="wt-field">
+                    <span>{t("Custom Ring ID (optional)")}</span>
+                    <input
+                      value={sweepCustomRingId}
+                      onChange={(e) => setSweepCustomRingId(e.target.value)}
+                      placeholder="permissionless-mainnet-v1"
+                    />
+                  </label>
+                )}
               </>
             )}
 
@@ -807,6 +846,17 @@ export function WalletLimitsTab({
           )}
         </div>
       </section>
+
+      {core && wallet.custody === "native_signer" && (
+        <PrivacyRingSection
+          core={core}
+          wallet={wallet}
+          wallets={wallets}
+          busy={busy}
+          t={t}
+          onExportViewingKey={onExportViewingKey}
+        />
+      )}
     </div>
   );
 }

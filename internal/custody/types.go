@@ -82,6 +82,8 @@ type SweepPolicy struct {
 	SweepPercent         uint8    `json:"sweepPercent,omitempty"` // 1..100 (default 100)
 	SweepTokens          bool     `json:"sweepTokens,omitempty"`
 	SweepTokenMints      []string `json:"sweepTokenMints,omitempty"` // empty = all non-zero tokens
+	ShieldViaPrivacyRing bool     `json:"shieldViaPrivacyRing,omitempty"`
+	CustomRingID         string   `json:"customRingId,omitempty"`
 }
 
 // RawKeyExport holds strictly Local-only owner-revealed private key material (never exposed on Remote VPS or app.sock).
