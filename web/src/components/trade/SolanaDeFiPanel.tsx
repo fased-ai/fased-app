@@ -13,7 +13,7 @@ import {
 
 const CATEGORIES = [
   { id: "all", label: "All" },
-  { id: "wen_fcode", label: "WEN & FCODE" },
+  { id: "wen_fcode", label: "WEN & FCOD" },
   { id: "meteora", label: "Meteora" },
   { id: "raydium", label: "Raydium" },
   { id: "orca", label: "Orca" },

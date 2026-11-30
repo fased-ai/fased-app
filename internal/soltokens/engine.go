@@ -362,19 +362,24 @@ func buildPinnedTokens() (map[string]TokenMeta, []TokenMeta) {
 			Source:       "pinned",
 		},
 	}
-	if devnetSatMint, err := onchain.WENMiningMintPDA(onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetLedgerID); err == nil && devnetSatMint != "" {
-		list = append(list, TokenMeta{
-			Mint:                    devnetSatMint,
-			Symbol:                  "WENSAT",
-			Name:                    "WEN Satcoin",
-			Decimals:                9,
-			TokenProgram:            "spl",
-			Verified:                boolPtr(true),
-			OrganicScore:            floatPtr(100),
-			MintAuthorityDisabled:   boolPtr(false),
-			FreezeAuthorityDisabled: boolPtr(true),
-			Source:                  "pinned",
-		})
+	for _, pair := range [][2]string{
+		{onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetLedgerID},
+		{custody.EffectiveDevnetProgramID(), custody.EffectiveDevnetLedgerID()},
+	} {
+		if devnetSatMint, err := onchain.WENMiningMintPDA(pair[0], pair[1]); err == nil && devnetSatMint != "" {
+			list = append(list, TokenMeta{
+				Mint:                    devnetSatMint,
+				Symbol:                  "WENSAT",
+				Name:                    "WEN Satcoin",
+				Decimals:                9,
+				TokenProgram:            "spl",
+				Verified:                boolPtr(true),
+				OrganicScore:            floatPtr(100),
+				MintAuthorityDisabled:   boolPtr(false),
+				FreezeAuthorityDisabled: boolPtr(true),
+				Source:                  "pinned",
+			})
+		}
 	}
 	m := make(map[string]TokenMeta, len(list))
 	for i := range list {
