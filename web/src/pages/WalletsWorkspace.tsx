@@ -798,7 +798,7 @@ export function WalletsWorkspace() {
                     ? Boolean(target.policy.mining?.allowMainnet)
                     : false,
               },
-              confirmLoosen,
+              confirmLoosen: confirmLoosen || Boolean(stepUp),
               expectedPolicyHash: target.policy.policyHash,
             },
             stepUp,
@@ -881,7 +881,7 @@ export function WalletsWorkspace() {
             target.id,
             {
               policy: nextPolicy,
-              confirmLoosen,
+              confirmLoosen: confirmLoosen || Boolean(stepUp),
               expectedPolicyHash: target.policy.policyHash,
             },
             stepUp,
