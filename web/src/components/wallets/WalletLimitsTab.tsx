@@ -39,6 +39,8 @@ const MINING_OPS = [
   { id: "mining.wen.activate_stake", label: "Activate Stake" },
   { id: "mining.wen.unstake", label: "Unstake" },
   { id: "mining.wen.claim_staking", label: "Claim Staking" },
+  { id: "solana.nativeTransfer", label: "Send SOL" },
+  { id: "solana.splTransferChecked", label: "Send Tokens" },
 ] as const;
 
 const GENERAL_OPS = [
@@ -275,9 +277,13 @@ export function WalletLimitsTab({
                   type="button"
                   aria-pressed={draft.approvalMode === mode}
                   disabled={vaultLocked && mode !== "manual_review"}
-                  onClick={() =>
-                    setDraft((prev) => ({ ...prev, approvalMode: mode }))
-                  }
+                  onClick={() => {
+                    setDraft((prev) => ({ ...prev, approvalMode: mode }));
+                    if (mode === "bounded_auto" && !vaultLocked) {
+                      if (!parsePosNum(autoMaxUsd)) setAutoMaxUsd("250");
+                      setAutoConfirmManual(true);
+                    }
+                  }}
                 >
                   {t(approvalModeLabel(mode, wallet.role))}
                 </button>

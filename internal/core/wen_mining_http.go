@@ -914,7 +914,10 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			if in.AutoConfirmManual != nil {
 				nextPol.AutoConfirmManual = *in.AutoConfirmManual
 			}
-			nextPol.Operations = custody.AllMiningOperations()
+			ops := append([]string{}, custody.AllMiningOperations()...)
+			ops = append(ops, "solana.nativeTransfer", "solana.splTransferChecked")
+			ops = append(ops, cur.Policy.Operations...)
+			nextPol.Operations = ops
 			progFallback := custody.EffectiveDevnetProgramID()
 			if strings.EqualFold(strings.TrimSpace(in.Mining.Cluster), "mainnet-beta") {
 				if mp := strings.TrimSpace(eng.GetManifestStatus(ctx).MainnetProgramID); mp != "" {
@@ -922,7 +925,16 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				}
 			}
 			prog := nonEmpty(in.Mining.ProgramID, progFallback)
-			nextPol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, prog}
+			progs := []string{
+				custody.SolanaSystemProgram,
+				custody.SolanaComputeBudget,
+				custody.SolanaTokenProgram,
+				custody.SolanaToken2022,
+				custody.SolanaATAProgram,
+				prog,
+			}
+			progs = append(progs, cur.Policy.Programs...)
+			nextPol.Programs = progs
 			if in.MaxPerTxLamports > 0 {
 				nextPol.SOLCap.MaxPerTxRaw = in.MaxPerTxLamports
 			}
