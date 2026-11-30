@@ -304,6 +304,7 @@ test("predecessor package and lockfile superset helpers allow additive deps but 
   const priorPkg = {
     name: "fased-app",
     version: "0.0.0-core.1",
+    license: "PolyForm-Perimeter-1.0.0",
     scripts: { build: "tsc --noEmit && vite build", "test:core": "old" },
     dependencies: { react: "19.3.1" },
     devDependencies: { vite: "8.3.4" },
@@ -312,6 +313,7 @@ test("predecessor package and lockfile superset helpers allow additive deps but 
     assertPredecessorPackageCompatible(
       {
         ...priorPkg,
+        license: "SEE LICENSE IN LICENSE",
         scripts: { ...priorPkg.scripts, "test:core": "new" },
         dependencies: {
           ...priorPkg.dependencies,

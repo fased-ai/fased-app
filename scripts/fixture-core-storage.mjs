@@ -729,6 +729,7 @@ export function assertPredecessorPackageCompatible(currentPkg, priorPkg) {
       delete inputs.scripts["test:core"];
       delete inputs.scripts.release;
     }
+    delete inputs.license;
     delete inputs.dependencies;
     delete inputs.devDependencies;
     return inputs;
