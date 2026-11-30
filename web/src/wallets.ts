@@ -1555,3 +1555,100 @@ export async function exportPrivacyViewingKey(
     stepUpHeaders(stepUpToken),
   );
 }
+
+// ---- Wave 10: Solana DeFi & Pools Hub + Yield Autopilot ----
+
+export interface SolanaDeFiPool {
+  id: string;
+  name: string;
+  protocol: string;
+  category:
+    "wen_fcode" | "meteora" | "raydium" | "orca" | "kamino" | "lst" | string;
+  kind:
+    "dlmm_lp" | "damm_lp" | "clmm_lp" | "lending_rwa" | "lst_stake" | string;
+  programId: string;
+  poolAddress?: string;
+  tokenAMint: string;
+  tokenASymbol: string;
+  tokenBMint?: string;
+  tokenBSymbol?: string;
+  apy: number;
+  tvlUsd: number;
+  volume24hUsd: number;
+  feeTierPct: string;
+  supportsRange: boolean;
+  autopilotModes: string[];
+  highlight?: string;
+  liveEnriched?: boolean;
+}
+
+export interface SolanaDeFiTaskDraft {
+  title: string;
+  strategy: string;
+  cron: string;
+  description: string;
+}
+
+export interface SolanaDeFiActionPreview {
+  walletId: string;
+  walletName: string;
+  pool: SolanaDeFiPool;
+  action: string;
+  amountHuman: string;
+  estimatedUsd: number;
+  estDailyYieldUsd: number;
+  estAnnualYieldUsd: number;
+  rangeSummary?: string;
+  estimatedFeeSol: string;
+  routeSummary: string;
+  autopilotDraft?: SolanaDeFiTaskDraft;
+  ready: boolean;
+}
+
+export interface WalletDeFiPosition {
+  poolId: string;
+  poolName: string;
+  protocol: string;
+  kind: string;
+  mint: string;
+  symbol: string;
+  amountHuman: string;
+  valueUsd: number;
+  estApy: number;
+}
+
+export async function listSolanaDeFiPools(
+  core: CoreRequestOnly,
+  category = "",
+  query = "",
+): Promise<{ pools: SolanaDeFiPool[]; count: number }> {
+  const params = new URLSearchParams();
+  if (category && category !== "all") params.set("category", category);
+  if (query.trim()) params.set("q", query.trim());
+  const qs = params.toString();
+  return core.request(`solana/defi/pools${qs ? `?${qs}` : ""}`, "GET");
+}
+
+export async function previewSolanaDeFiAction(
+  core: CoreRequestOnly,
+  req: {
+    walletId: string;
+    poolId: string;
+    action?: string;
+    amountHuman: string;
+    rangeWidthPct?: number;
+    autopilotStrategy?: string;
+  },
+): Promise<SolanaDeFiActionPreview> {
+  return core.request("solana/defi/action/preview", "POST", req);
+}
+
+export async function listWalletDeFiPositions(
+  core: CoreRequestOnly,
+  walletId: string,
+): Promise<{ positions: WalletDeFiPosition[]; count: number }> {
+  return core.request(
+    `wallets/${encodeURIComponent(walletId)}/defi/positions`,
+    "GET",
+  );
+}

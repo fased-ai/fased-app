@@ -40,7 +40,15 @@ func (s *Store) walletAccountReader(svc custody.Backend, walletID string) soltok
 	}
 }
 
-func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, _ string) {
+func (h *HTTPHandler) solanaTokensAPI(w http.ResponseWriter, r *http.Request, token string) {
+	if strings.HasPrefix(r.URL.Path, "/api/v1/solana/defi/") {
+		if !h.allowRate(r, "solana-defi", 120) {
+			writeError(w, 429, ErrRateLimited.Error())
+			return
+		}
+		h.handleSolanaDeFiAPI(w, r, token)
+		return
+	}
 	if r.Method != http.MethodGet {
 		writeError(w, 405, "method not allowed")
 		return

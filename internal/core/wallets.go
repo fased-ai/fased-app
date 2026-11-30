@@ -789,6 +789,19 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		h.handleWalletPrivacyRingsAPI(w, r, token, parts[0], parts[2])
 
+	case strings.HasSuffix(rel, "/defi/positions"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(rel, "/defi/positions")
+		pos, err := h.store.ListWalletDeFiPositions(ctx, id)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"positions": pos, "count": len(pos)})
+
 	case strings.HasSuffix(rel, "/reviews"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
