@@ -333,7 +333,8 @@ export type SolanaTriggerKind =
   | "twap"
   | "grid"
   | "ratio_gate"
-  | "ejector";
+  | "ejector"
+  | "whale_copy";
 
 export type SolanaTriggerEngine = "local_sovereign" | "onchain_jupiter_v1";
 
@@ -402,6 +403,11 @@ export interface SolanaTrigger {
   flashDropBps?: number;
   ejectOnFreezeAuthority?: boolean;
   ejectOnSus?: boolean;
+  whaleAddress?: string;
+  whaleLabel?: string;
+  minWhaleTradeUsd?: number;
+  copyScalePct?: number;
+  copyAction?: "mirror_swap" | "alert_only" | string;
   nextRunAt?: number;
   onchainOrderPubkey?: string;
   lastPriceUsd?: number;
@@ -450,6 +456,11 @@ export interface CreateSolanaTriggerRequest {
   flashDropBps?: number;
   ejectOnFreezeAuthority?: boolean;
   ejectOnSus?: boolean;
+  whaleAddress?: string;
+  whaleLabel?: string;
+  minWhaleTradeUsd?: number;
+  copyScalePct?: number;
+  copyAction?: "mirror_swap" | "alert_only";
   expiresAt?: number;
 }
 

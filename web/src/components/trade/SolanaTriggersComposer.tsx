@@ -34,7 +34,8 @@ export function SolanaTriggersComposer({
     | "twap"
     | "grid"
     | "ratio_gate"
-    | "ejector";
+    | "ejector"
+    | "whale_copy";
   balance?: WalletBalanceResult | null;
   initialInputMint?: string;
   initialOutputMint?: string;
@@ -147,6 +148,9 @@ export function SolanaTriggersComposer({
   const [liqDropPct, setLiqDropPct] = useState("25");
   const [flashDropPct, setFlashDropPct] = useState("15");
   const [ejectFreeze, setEjectFreeze] = useState(true);
+  const [whaleAddress, setWhaleAddress] = useState("");
+  const [minWhaleUsd, setMinWhaleUsd] = useState("25000");
+  const [copyScalePct, setCopyScalePct] = useState("25");
   const [localError, setLocalError] = useState("");
 
   async function handleCreate() {
@@ -301,6 +305,24 @@ export function SolanaTriggersComposer({
       if (fd > 0) req.flashDropBps = Math.min(9000, Math.round(fd * 100));
       req.ejectOnFreezeAuthority = ejectFreeze;
       req.ejectOnSus = true;
+    } else if (mode === "whale_copy") {
+      const wAddr = whaleAddress.trim();
+      const mw = Number(minWhaleUsd);
+      if (wAddr.length < 32) {
+        setLocalError(t("Enter a valid Solana whale wallet address"));
+        return;
+      }
+      if (!Number.isFinite(mw) || mw <= 0) {
+        setLocalError(t("Enter a positive minimum whale trade size (USD)"));
+        return;
+      }
+      req.whaleAddress = wAddr;
+      req.minWhaleTradeUsd = mw;
+      req.copyScalePct = Math.max(
+        1,
+        Math.min(100, Number.parseInt(copyScalePct, 10) || 25),
+      );
+      req.copyAction = "mirror_swap";
     }
 
     try {
@@ -797,6 +819,44 @@ export function SolanaTriggersComposer({
               {t("Exit immediately on freeze authority or Shield flag")}
             </span>
           </label>
+        </div>
+      )}
+
+      {mode === "whale_copy" && (
+        <div className="wt-inline-fields">
+          <label className="wt-field">
+            <span>{t("Whale Solana address")}</span>
+            <input
+              aria-label={t("Whale Solana address")}
+              value={whaleAddress}
+              onChange={(e) => setWhaleAddress(e.target.value)}
+              placeholder={t("Paste tracked whale wallet address")}
+            />
+          </label>
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("Min whale trade (USD)")}</span>
+              <input
+                aria-label={t("Min whale trade (USD)")}
+                type="number"
+                min="100"
+                step="500"
+                value={minWhaleUsd}
+                onChange={(e) => setMinWhaleUsd(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Copy scale (%)")}</span>
+              <input
+                aria-label={t("Copy scale (%)")}
+                type="number"
+                min="1"
+                max="100"
+                value={copyScalePct}
+                onChange={(e) => setCopyScalePct(e.target.value)}
+              />
+            </label>
+          </div>
         </div>
       )}
 

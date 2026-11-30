@@ -1608,6 +1608,26 @@
   color: var(--wt-danger);
 }
 
+/* Wave 8: Wallet Cluster Chips */
+.wt-wcluster-bar {
+  display: grid;
+  gap: 6px;
+  padding: 6px 0;
+  border-top: 1px solid var(--wt-border);
+}
+
+.wt-wcluster-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 12px;
+  color: var(--wt-text);
+}
+
 @media (max-width: 960px) {
   .wt-wlayout {
     grid-template-columns: 236px minmax(0, 1fr);

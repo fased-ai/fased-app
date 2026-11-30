@@ -1,0 +1,422 @@
+import { useState, type FormEvent } from "react";
+import { ArrowDownLeft, ArrowUpRight, Trash2 } from "../../icons";
+import { Dialog } from "../shared";
+import {
+  scanReclaimRent,
+  type BatchConsolidateResponse,
+  type BatchDisperseResponse,
+  type CoreRequestOnly,
+  type RentReclaimResponse,
+  type SolanaWallet,
+  type WalletCluster,
+} from "../../wallets";
+import { shortAddress } from "./wallet-helpers";
+
+type BatchTab = "disperse" | "consolidate" | "rent";
+
+export function BatchOpsModal({
+  core,
+  wallets,
+  clusters,
+  busy,
+  t,
+  onRunDisperse,
+  onRunConsolidate,
+  onClose,
+}: {
+  core: CoreRequestOnly;
+  wallets: SolanaWallet[];
+  clusters: WalletCluster[];
+  busy: boolean;
+  t: (key: string) => string;
+  onRunDisperse: (req: {
+    sourceWalletId: string;
+    clusterId?: string;
+    targetWalletIds?: string[];
+    mode: "equal" | "smart_top_up";
+    totalSol?: string;
+    targetBalanceSol?: string;
+    dryRun: boolean;
+  }) => Promise<BatchDisperseResponse | null>;
+  onRunConsolidate: (req: {
+    clusterId?: string;
+    sourceWalletIds?: string[];
+    destinationVault: string;
+    keepReserveSol?: string;
+    dryRun: boolean;
+  }) => Promise<BatchConsolidateResponse | null>;
+  onClose: () => void;
+}) {
+  const nativeWallets = wallets.filter((w) => w.custody === "native_signer");
+  const vaultWallets = wallets.filter(
+    (w) => w.role === "vault" || w.custody === "hardware_standard",
+  );
+  const [tab, setTab] = useState<BatchTab>("disperse");
+  const [clusterId, setClusterId] = useState(clusters[0]?.id ?? "");
+  const [sourceWalletId, setSourceWalletId] = useState(
+    vaultWallets[0]?.id ?? nativeWallets[0]?.id ?? "",
+  );
+  const [disperseMode, setDisperseMode] = useState<"equal" | "smart_top_up">(
+    "equal",
+  );
+  const [totalSol, setTotalSol] = useState("1.0");
+  const [targetBalanceSol, setTargetBalanceSol] = useState("0.25");
+  const [destinationVault, setDestinationVault] = useState(
+    vaultWallets[0] ? `@wallet:${vaultWallets[0].id}` : "",
+  );
+  const [keepReserveSol, setKeepReserveSol] = useState("0.005");
+  const [includeDust, setIncludeDust] = useState(false);
+
+  const [disperseRes, setDisperseRes] = useState<BatchDisperseResponse | null>(
+    null,
+  );
+  const [consolidateRes, setConsolidateRes] =
+    useState<BatchConsolidateResponse | null>(null);
+  const [rentRes, setRentRes] = useState<RentReclaimResponse | null>(null);
+  const [localBusy, setLocalBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function handleDisperse(dryRun: boolean, e?: FormEvent) {
+    e?.preventDefault();
+    setError("");
+    try {
+      const res = await onRunDisperse({
+        sourceWalletId,
+        clusterId: clusterId || undefined,
+        mode: disperseMode,
+        totalSol: disperseMode === "equal" ? totalSol.trim() : undefined,
+        targetBalanceSol:
+          disperseMode === "smart_top_up" ? targetBalanceSol.trim() : undefined,
+        dryRun,
+      });
+      if (res) setDisperseRes(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Batch disperse failed");
+    }
+  }
+
+  async function handleConsolidate(dryRun: boolean, e?: FormEvent) {
+    e?.preventDefault();
+    setError("");
+    try {
+      const res = await onRunConsolidate({
+        clusterId: clusterId || undefined,
+        destinationVault: destinationVault.trim(),
+        keepReserveSol: keepReserveSol.trim(),
+        dryRun,
+      });
+      if (res) setConsolidateRes(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Batch consolidate failed");
+    }
+  }
+
+  async function handleRentScan(e: FormEvent) {
+    e.preventDefault();
+    setLocalBusy(true);
+    setError("");
+    try {
+      const res = await scanReclaimRent(core, {
+        clusterId: clusterId || undefined,
+        includeDust,
+        destinationVault: destinationVault.trim() || undefined,
+      });
+      setRentRes(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Rent scan failed");
+    } finally {
+      setLocalBusy(false);
+    }
+  }
+
+  const isBusy = busy || localBusy;
+
+  return (
+    <Dialog title={t("Batch Ops & Rent Reclaim")} onClose={onClose} wide>
+      <div className="wt-wmodal-stack">
+        <div className="wt-tabs-underline" role="tablist">
+          {(
+            [
+              { id: "disperse", label: t("Disperse / Top-Up") },
+              { id: "consolidate", label: t("Consolidate to Vault") },
+              { id: "rent", label: t("Rent Reclaim") },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              onClick={() => {
+                setTab(item.id);
+                setError("");
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {error && <div className="wt-notice-err">{error}</div>}
+
+        {clusters.length > 0 && (
+          <label className="wt-field">
+            <span>{t("Target cluster")}</span>
+            <select
+              value={clusterId}
+              onChange={(e) => {
+                setClusterId(e.target.value);
+                setDisperseRes(null);
+                setConsolidateRes(null);
+                setRentRes(null);
+              }}
+            >
+              <option value="">{t("All native wallets")}</option>
+              {clusters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {`${c.name} (${c.walletIds.length})`}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+
+        {tab === "disperse" && (
+          <>
+            <form
+              className="wt-wform"
+              onSubmit={(e) => void handleDisperse(true, e)}
+            >
+              <div className="wt-wform-row2">
+                <label className="wt-field">
+                  <span>{t("Funding wallet")}</span>
+                  <select
+                    value={sourceWalletId}
+                    onChange={(e) => setSourceWalletId(e.target.value)}
+                    required
+                  >
+                    {nativeWallets.map((w) => (
+                      <option key={w.id} value={w.id}>
+                        {w.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="wt-field">
+                  <span>{t("Mode")}</span>
+                  <select
+                    value={disperseMode}
+                    onChange={(e) =>
+                      setDisperseMode(
+                        e.target.value as "equal" | "smart_top_up",
+                      )
+                    }
+                  >
+                    <option value="equal">{t("Equal split")}</option>
+                    <option value="smart_top_up">
+                      {t("Smart Top-Up to target")}
+                    </option>
+                  </select>
+                </label>
+              </div>
+              {disperseMode === "equal" ? (
+                <label className="wt-field">
+                  <span>{t("Total SOL to split")}</span>
+                  <input
+                    value={totalSol}
+                    onChange={(e) => setTotalSol(e.target.value)}
+                    inputMode="decimal"
+                    required
+                  />
+                </label>
+              ) : (
+                <label className="wt-field">
+                  <span>{t("Target SOL balance per wallet")}</span>
+                  <input
+                    value={targetBalanceSol}
+                    onChange={(e) => setTargetBalanceSol(e.target.value)}
+                    inputMode="decimal"
+                    required
+                  />
+                </label>
+              )}
+              <button type="submit" className="wt-btn-soft" disabled={isBusy}>
+                <ArrowUpRight size={14} aria-hidden="true" />
+                <span>{t("Preview disperse")}</span>
+              </button>
+            </form>
+
+            {disperseRes && (
+              <div className="wt-review-box">
+                <div className="wt-review-kv">
+                  <span>{t("Total required")}</span>
+                  <strong className="f-mono">{`${disperseRes.totalSol} SOL`}</strong>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Source balance")}</span>
+                  <span className="f-mono">
+                    {`${disperseRes.sourceBalanceSol} SOL`}
+                  </span>
+                </div>
+                <div className="wt-wtable-wrap">
+                  <table className="wt-wtable">
+                    <thead>
+                      <tr>
+                        <th>{t("Wallet")}</th>
+                        <th>{t("Amount")}</th>
+                        <th>{t("Status")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {disperseRes.items.map((it) => (
+                        <tr key={it.walletId}>
+                          <td>{it.walletName}</td>
+                          <td className="f-mono">{`${it.amountSol} SOL`}</td>
+                          <td>
+                            <span className="f-pill">{it.status}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {disperseRes.dryRun && (
+                  <button
+                    type="button"
+                    className="wt-btn-rose"
+                    disabled={isBusy || !disperseRes.sufficientBalance}
+                    onClick={() => void handleDisperse(false)}
+                  >
+                    {disperseRes.sufficientBalance
+                      ? t("Execute batch disperse")
+                      : t("Insufficient source SOL")}
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === "consolidate" && (
+          <>
+            <form
+              className="wt-wform"
+              onSubmit={(e) => void handleConsolidate(true, e)}
+            >
+              <div className="wt-wform-row2">
+                <label className="wt-field">
+                  <span>{t("Destination vault")}</span>
+                  <input
+                    value={destinationVault}
+                    onChange={(e) => setDestinationVault(e.target.value)}
+                    placeholder="@wallet:... or Solana address"
+                    required
+                  />
+                </label>
+                <label className="wt-field">
+                  <span>{t("Keep gas reserve (SOL)")}</span>
+                  <input
+                    value={keepReserveSol}
+                    onChange={(e) => setKeepReserveSol(e.target.value)}
+                    inputMode="decimal"
+                  />
+                </label>
+              </div>
+              <button type="submit" className="wt-btn-soft" disabled={isBusy}>
+                <ArrowDownLeft size={14} aria-hidden="true" />
+                <span>{t("Preview consolidate")}</span>
+              </button>
+            </form>
+
+            {consolidateRes && (
+              <div className="wt-review-box">
+                <div className="wt-review-kv">
+                  <span>{t("Destination")}</span>
+                  <span className="f-mono">
+                    {shortAddress(consolidateRes.destinationAddress, 8, 8)}
+                  </span>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Total sweep")}</span>
+                  <strong className="f-mono">
+                    {`${consolidateRes.totalSol} SOL`}
+                  </strong>
+                </div>
+                {consolidateRes.dryRun && (
+                  <button
+                    type="button"
+                    className="wt-btn-rose"
+                    disabled={isBusy || consolidateRes.totalLamports === "0"}
+                    onClick={() => void handleConsolidate(false)}
+                  >
+                    {t("Consolidate to Vault")}
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+
+        {tab === "rent" && (
+          <>
+            <form className="wt-wform" onSubmit={(e) => void handleRentScan(e)}>
+              <label className="wt-toggle-row">
+                <span>{t("Include spam/dust token accounts (< $0.01)")}</span>
+                <input
+                  type="checkbox"
+                  checked={includeDust}
+                  onChange={(e) => setIncludeDust(e.target.checked)}
+                />
+              </label>
+              <button type="submit" className="wt-btn-rose" disabled={isBusy}>
+                <Trash2 size={14} aria-hidden="true" />
+                <span>{t("Scan empty token accounts")}</span>
+              </button>
+            </form>
+
+            {rentRes && (
+              <div className="wt-review-box">
+                <div className="wt-review-kv">
+                  <span>{t("Wallets scanned")}</span>
+                  <strong className="f-mono">{rentRes.scannedWallets}</strong>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Empty / dust accounts")}</span>
+                  <strong className="f-mono">
+                    {rentRes.reclaimableAccounts}
+                  </strong>
+                </div>
+                <div className="wt-review-kv">
+                  <span>{t("Reclaimable SOL rent")}</span>
+                  <strong className="f-mono">{`${rentRes.totalRentSol} SOL`}</strong>
+                </div>
+                {rentRes.items.length > 0 && (
+                  <div className="wt-wtable-wrap">
+                    <table className="wt-wtable">
+                      <thead>
+                        <tr>
+                          <th>{t("Wallet")}</th>
+                          <th>{t("Token")}</th>
+                          <th>{t("Rent")}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rentRes.items.map((it) => (
+                          <tr key={`${it.walletId}:${it.mint}`}>
+                            <td>{it.walletName}</td>
+                            <td className="f-mono">{it.symbol}</td>
+                            <td className="f-mono">{`${it.rentSol} SOL`}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}

@@ -303,6 +303,9 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	case rel == "export/tax-csv" || rel == "panic-evacuate":
 		h.handleTaxAndPanicAPI(w, r, token, rel)
 
+	case rel == "clusters" || strings.HasPrefix(rel, "clusters/") || strings.HasPrefix(rel, "batch/"):
+		h.handleWalletClustersAndBatchAPI(w, r, token, rel)
+
 	case rel == "rpc/default":
 		switch r.Method {
 		case http.MethodGet:
