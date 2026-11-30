@@ -9531,4 +9531,58 @@ export const pageCopy = {
     "选择 Solana 钱包以查看持仓和触发单",
     "보유 자산과 트리거를 보려면 Solana 지갑을 선택하세요",
   ],
+  "Action preset": [
+    "Пресет действия",
+    "Acción predefinida",
+    "操作预设",
+    "작업 프리셋",
+  ],
+  "Trade / Solana triggers": [
+    "Сделки и триггеры Solana",
+    "Trading y disparadores Solana",
+    "交易与 Solana 触发单",
+    "트레이딩 및 Solana 트리거",
+  ],
+  "Portfolio watchdog": [
+    "Мониторинг портфеля",
+    "Vigilancia de portafolio",
+    "投资组合监控",
+    "포트폴리오 감시",
+  ],
+  "Vault Auto-Sweep": [
+    "Авто-перевод в хранилище",
+    "Auto-barrido a bóveda",
+    "自动归集至金库",
+    "볼트 자동 스윕",
+  ],
+  "Manage wallets": [
+    "Управление кошельками",
+    "Gestionar billeteras",
+    "管理钱包",
+    "지갑 관리",
+  ],
+  "WEN Mining · Auto-reveal, auto-claim & optional Vault sweep": [
+    "WEN Mining · Авто-раскрытие, авто-выплата и перевод в хранилище",
+    "WEN Mining · Auto-revelado, auto-reclamo y barrido a bóveda",
+    "WEN 挖矿 · 自动揭示、自动领取与可选金库归集",
+    "WEN 마이닝 · 자동 공개, 자동 청구 및 선택적 볼트 스윕",
+  ],
+  "Solana swaps · Any SPL / Token-2022 token, triggers & bots": [
+    "Обмен Solana · Любые SPL / Token-2022 токены, триггеры и боты",
+    "Swaps Solana · Cualquier token SPL / Token-2022, disparadores y bots",
+    "Solana 兑换 · 任意 SPL / Token-2022 代币、触发单与机器人",
+    "Solana 스왑 · 모든 SPL / Token-2022 토큰, 트리거 및 봇",
+  ],
+  "AI & Tasks · Autonomous task execution under spend caps": [
+    "ИИ и задачи · Автономное выполнение в рамках лимитов",
+    "IA y tareas · Ejecución autónoma bajo límites de gasto",
+    "AI 与任务 · 在消费上限内自主执行任务",
+    "AI 및 작업 · 지출 한도 내 자율 작업 실행",
+  ],
+  "Cold storage · Manual approval only & auto-sweep target": [
+    "Холодное хранение · Только ручное подтверждение и цель авто-перевода",
+    "Almacenamiento frío · Solo aprobación manual y destino de barrido",
+    "冷存储 · 仅限手动审批并可作为自动归集目标",
+    "콜드 스토리지 · 수동 승인 전용 및 자동 스윕 대상",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

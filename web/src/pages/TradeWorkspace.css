@@ -666,7 +666,14 @@
 .wt-account-popover {
   right: 0;
   left: auto;
-  min-width: 196px;
+  min-width: 216px;
+}
+
+.wt-account-manage-btn {
+  margin-top: 4px;
+  padding-top: 7px;
+  border-top: 1px solid var(--wt-border);
+  color: var(--wt-muted);
 }
 
 .wt-seg-bar {

@@ -570,6 +570,10 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 }
 
 func (e *Engine) ListStreak(ctx context.Context, limit int) ([]StreakEntry, error) {
+	return e.ListStreakForWallet(ctx, limit, "")
+}
+
+func (e *Engine) ListStreakForWallet(ctx context.Context, limit int, walletID string) ([]StreakEntry, error) {
 	if limit <= 0 || limit > 48 {
 		limit = 24
 	}
@@ -582,6 +586,27 @@ func (e *Engine) ListStreak(ctx context.Context, limit int) ([]StreakEntry, erro
 		return nil, err
 	}
 	defer rows.Close()
+	wid := strings.TrimSpace(walletID)
+	walletSlots := map[uint64]bool{}
+	walletSelections := map[uint64]map[uint8]bool{}
+	if wid != "" {
+		if wRows, wErr := e.db.QueryContext(ctx, `SELECT round_slot, COALESCE(selection, 255) FROM mining_entries WHERE wallet_id = ? AND kind = 'commit'`, wid); wErr == nil {
+			for wRows.Next() {
+				var sl uint64
+				var sel uint8
+				if wRows.Scan(&sl, &sel) == nil {
+					walletSlots[sl] = true
+					if sel <= 4 {
+						if walletSelections[sl] == nil {
+							walletSelections[sl] = map[uint8]bool{}
+						}
+						walletSelections[sl][sel] = true
+					}
+				}
+			}
+			_ = wRows.Close()
+		}
+	}
 	var rev []StreakEntry
 	for rows.Next() {
 		var item StreakEntry
@@ -589,8 +614,17 @@ func (e *Engine) ListStreak(ctx context.Context, limit int) ([]StreakEntry, erro
 		if err := rows.Scan(&item.RoundSlot, &item.WinningRange, &item.Code, &item.MoveBps, &item.PoolSOL, &staked, &won, &item.SatReward, &item.SettledAt, &item.InnerBps, &item.OuterBps); err != nil {
 			return nil, err
 		}
-		item.UserStaked = staked == 1
-		item.UserWon = won == 1
+		if wid != "" {
+			item.UserStaked = walletSlots[item.RoundSlot]
+			if sels := walletSelections[item.RoundSlot]; len(sels) > 0 {
+				item.UserWon = sels[item.WinningRange]
+			} else {
+				item.UserWon = won == 1 && item.UserStaked
+			}
+		} else {
+			item.UserStaked = staked == 1
+			item.UserWon = won == 1
+		}
 		if item.InnerBps < 4 {
 			item.InnerBps = 5
 		}
@@ -673,13 +707,17 @@ func (e *Engine) IsMainnetEnabled(ctx context.Context) bool {
 }
 
 func (e *Engine) Status(ctx context.Context, cluster string) (MiningStatus, error) {
+	return e.StatusForWallet(ctx, cluster, "")
+}
+
+func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) (MiningStatus, error) {
 	c := normalizeCluster(cluster)
 	round := e.CurrentRound(ctx, c)
-	streak, err := e.ListStreak(ctx, 24)
+	streak, err := e.ListStreakForWallet(ctx, 24, walletID)
 	if err != nil {
 		return MiningStatus{}, err
 	}
-	sessions, err := e.ListSessions(ctx)
+	sessions, err := e.ListSessionsForWallet(ctx, walletID)
 	if err != nil {
 		return MiningStatus{}, err
 	}
@@ -1791,6 +1829,8 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 				SolEscape:         norm == "btc" && it.SolEscape,
 				PartialDualEscape: norm == "btc" && it.PartialDualEscape,
 				CreateATA:         createATA,
+				Autonomous:        req.Autonomous,
+				TaskID:            req.TaskID,
 			})
 			if err != nil {
 				return out, err
@@ -1955,7 +1995,20 @@ func (e *Engine) DepositSession(ctx context.Context, id string, depositSOL float
 }
 
 func (e *Engine) ListSessions(ctx context.Context) ([]SessionRecord, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT payload_json FROM mining_sessions ORDER BY created_at DESC LIMIT 50`)
+	return e.ListSessionsForWallet(ctx, "")
+}
+
+func (e *Engine) ListSessionsForWallet(ctx context.Context, walletID string) ([]SessionRecord, error) {
+	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if wid != "" {
+		rows, err = e.db.QueryContext(ctx, `SELECT payload_json FROM mining_sessions WHERE wallet_id = ? ORDER BY created_at DESC LIMIT 50`, wid)
+	} else {
+		rows, err = e.db.QueryContext(ctx, `SELECT payload_json FROM mining_sessions ORDER BY created_at DESC LIMIT 50`)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -27,6 +27,13 @@ import {
 
 export type CreateModalTab = "create" | "hardware" | "watch" | "restore";
 
+const PURPOSE_CAPABILITY_SUMMARY: Record<string, string> = {
+  mining: "WEN Mining · Auto-reveal, auto-claim & optional Vault sweep",
+  trading: "Solana swaps · Any SPL / Token-2022 token, triggers & bots",
+  agent: "AI & Tasks · Autonomous task execution under spend caps",
+  vault: "Cold storage · Manual approval only & auto-sweep target",
+};
+
 const PURPOSE_CARDS: readonly {
   id: WalletRole;
   label: string;
@@ -367,6 +374,11 @@ export function CreateWalletModal({
                   );
                 })}
               </div>
+              {PURPOSE_CAPABILITY_SUMMARY[role] && (
+                <span className="wt-wmeta-note">
+                  {t(PURPOSE_CAPABILITY_SUMMARY[role])}
+                </span>
+              )}
             </div>
 
             <label className="wt-field">

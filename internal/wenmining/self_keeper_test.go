@@ -840,3 +840,154 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 		t.Fatalf("expected 250000 weighted BTC share, got %d", got)
 	}
 }
+
+func TestPhase5MultiWalletSelfKeeperSweepSessionAndStreakIsolation(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	custSvc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+
+	wVault, err := custSvc.CreateNativeWallet(ctx, "Vault Cold", custody.RoleVault, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w1, err := custSvc.CreateNativeWallet(ctx, "Miner One", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w2, err := custSvc.CreateNativeWallet(ctx, "Miner Two", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	configureMiner := func(w custody.WalletPublic, sweepToVault bool) custody.WalletPublic {
+		pol := w.Policy
+		pol.ApprovalMode = custody.ApprovalBoundedAuto
+		pol.AutoApproveMaxUSD = 50
+		pol.Operations = append(custody.AllMiningOperations(), "solana.nativeTransfer")
+		pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID}
+		pol.SOLCap = custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 2_000_000_000, MaxDailyRaw: 5_000_000_000}
+		pol.Mining = &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 500_000_000,
+			MaxDailySOLLamports:   2_000_000_000,
+			AllowedStrategies:     []string{"wide", "center", "trend-up"},
+			AutoClaim:             true,
+		}
+		if sweepToVault {
+			pol.Destinations = []string{wVault.PublicKey}
+			pol.Sweep = &custody.SweepPolicy{
+				Enabled:              true,
+				Destination:          wVault.Handle,
+				TriggerAboveLamports: 1_000_000_000,
+				KeepReserveLamports:  500_000_000,
+				SweepPercent:         50,
+			}
+		}
+		updated, uErr := custSvc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+		if uErr != nil {
+			t.Fatalf("UpdatePolicy(%s): %v", w.Name, uErr)
+		}
+		return updated
+	}
+	w1 = configureMiner(w1, true)
+	w2 = configureMiner(w2, false)
+
+	// Start in commit window (450s remaining before round end).
+	baseSlot := uint64(1750000000 / 600)
+	endsAt := int64(baseSlot) * 600
+	var curNow atomic.Int64
+	curNow.Store(endsAt - 450)
+
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		Custody:     custSvc,
+		FixtureMode: true,
+		Now:         func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Create separate sessions for Miner One and Miner Two and verify per-wallet isolation.
+	if _, err := eng.CreateSession(ctx, SessionRecord{
+		WalletID: w1.ID, WalletHandle: w1.Handle, Cluster: "devnet", StrategyID: "center", Mode: "auto", PerRoundSOL: 0.02,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.CreateSession(ctx, SessionRecord{
+		WalletID: w2.ID, WalletHandle: w2.Handle, Cluster: "devnet", StrategyID: "wide", Mode: "auto", PerRoundSOL: 0.03,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s1, err := eng.ListSessionsForWallet(ctx, w1.ID)
+	if err != nil || len(s1) != 1 || s1[0].WalletID != w1.ID {
+		t.Fatalf("expected 1 isolated session for Miner One, got %+v err=%v", s1, err)
+	}
+	s2, err := eng.ListSessionsForWallet(ctx, w2.ID)
+	if err != nil || len(s2) != 1 || s2[0].WalletID != w2.ID {
+		t.Fatalf("expected 1 isolated session for Miner Two, got %+v err=%v", s2, err)
+	}
+
+	// Commit on BOTH Miner One and Miner Two in the same active round.
+	sel1 := uint8(2)
+	sel2 := uint8(3)
+	if _, _, err := eng.SubmitCommit(ctx, CommitRequest{
+		WalletID: w1.ID, Cluster: "devnet", AmountSOL: 0.02, Selection: &sel1, StrategyID: "center", Autonomous: true,
+	}); err != nil {
+		t.Fatalf("Miner One commit failed: %v", err)
+	}
+	if _, _, err := eng.SubmitCommit(ctx, CommitRequest{
+		WalletID: w2.ID, Cluster: "devnet", AmountSOL: 0.03, Selection: &sel2, StrategyID: "wide", Autonomous: true,
+	}); err != nil {
+		t.Fatalf("Miner Two commit failed: %v", err)
+	}
+
+	// Verify streak isolation: insert a historical commit exclusively for Miner One on a settled streak slot.
+	stAll, err := eng.StatusForWallet(ctx, "devnet", w1.ID)
+	if err != nil || len(stAll.Streak) == 0 {
+		t.Fatalf("StatusForWallet failed: %v", err)
+	}
+	histSlot := stAll.Streak[0].RoundSlot
+	winRange := stAll.Streak[0].WinningRange
+	if _, insErr := eng.db.ExecContext(ctx, `
+INSERT INTO mining_entries (id, wallet_id, cluster, round_slot, shard_id, page, entry_row, kind, selection, amount_sol, salt_hex, tx_signature, revealed, status, created_at)
+VALUES ('ent-hist-w1', ?, 'devnet', ?, 0, 0, 0, 'commit', ?, 0.02, '', 'sig-hist', 1, 'confirmed', ?)`,
+		w1.ID, int64(histSlot), int(winRange), curNow.Load()-600,
+	); insErr != nil {
+		t.Fatalf("insert hist entry: %v", insErr)
+	}
+	streakW1, _ := eng.ListStreakForWallet(ctx, 24, w1.ID)
+	streakW2, _ := eng.ListStreakForWallet(ctx, 24, w2.ID)
+	if !streakW1[0].UserStaked || !streakW1[0].UserWon || streakW2[0].UserStaked || streakW2[0].UserWon {
+		t.Fatalf("expected streak isolation (W1 staked+won, W2 neither), got W1=%+v W2=%+v", streakW1[0], streakW2[0])
+	}
+
+	// Advance into reveal window (45s remaining) and run ONE TriggerSelfKeeperSweep!
+	// BOTH Miner One AND Miner Two MUST be revealed, SweptWallets == 2, AND Miner One auto-sweeps excess SOL to Vault!
+	curNow.Store(endsAt - 45)
+	sk, err := eng.TriggerSelfKeeperSweep(ctx)
+	if err != nil {
+		t.Fatalf("TriggerSelfKeeperSweep: %v", err)
+	}
+	if sk.SweptWallets != 2 {
+		t.Fatalf("expected SweptWallets == 2 across both mining wallets, got %d (%+v)", sk.SweptWallets, sk)
+	}
+	for _, wid := range []string{w1.ID, w2.ID} {
+		var revealed int
+		if qErr := eng.db.QueryRowContext(ctx, `SELECT revealed FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit'`, wid, int64(baseSlot)).Scan(&revealed); qErr != nil || revealed != 1 {
+			t.Fatalf("expected wallet %s commit to be auto-revealed by multi-wallet Self-Keeper, revealed=%d err=%v (summary=%q)", wid, revealed, qErr, sk.LastSweepSummary)
+		}
+	}
+	if !strings.Contains(sk.LastSweepSummary, "swept") {
+		t.Fatalf("expected post-claim auto-sweep summary for Miner One -> Vault, got %q", sk.LastSweepSummary)
+	}
+}

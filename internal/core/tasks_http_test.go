@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
@@ -241,5 +242,94 @@ func TestUniversalTaskEngineCoreRoutesWSKillAndAgentDraft(t *testing.T) {
 	drafted := outMap["task"].(tasks.Task)
 	if drafted.Status != tasks.StatusDraft || !drafted.Tainted {
 		t.Fatalf("expected tainted draft status from agent tool, got status=%s tainted=%v", drafted.Status, drafted.Tainted)
+	}
+}
+
+func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	dir := fixtureDir(t)
+	srv, err := Start(ctx, dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Close(cCtx)
+	})
+	srv.Store.providerFixture = true
+	svc, err := srv.Store.custodyBackend()
+	if err != nil {
+		t.Fatalf("custodyBackend: %v", err)
+	}
+	wVault, err := svc.CreateNativeWallet(ctx, "Vault Cold", custody.RoleVault, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(vault): %v", err)
+	}
+	wTrade, err := svc.CreateNativeWallet(ctx, "Hot Trader", custody.RoleTrading, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(trade): %v", err)
+	}
+	pol := wTrade.Policy
+	pol.ApprovalMode = custody.ApprovalBoundedAuto
+	pol.Operations = []string{"solana.nativeTransfer", "solana.splTransferChecked"}
+	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram}
+	pol.Destinations = []string{wVault.PublicKey}
+	pol.SOLCap = custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 2_000_000_000, MaxDailyRaw: 5_000_000_000}
+	pol.Sweep = &custody.SweepPolicy{
+		Enabled:              true,
+		Destination:          wVault.Handle,
+		TriggerAboveLamports: 1_000_000_000,
+		KeepReserveLamports:  500_000_000,
+		SweepPercent:         50,
+	}
+	wTrade, err = svc.UpdatePolicy(ctx, wTrade.ID, pol, true, wTrade.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// 1. Portfolio auto-sweep task in manual mode returns preview without executing.
+	previewOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
+		ID:             "tsk-sweep-preview",
+		Name:           "Sweep Preview",
+		GoalDomain:     tasks.GoalPortfolio,
+		ApprovalPolicy: tasks.ApprovalManual,
+		ExecutionBinding: tasks.ExecutionBinding{
+			WalletHandle: wTrade.Handle,
+		},
+		Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"},
+	}, tasks.RunInput{TriggerSource: "manual"})
+	if err != nil || previewOut.ActionTaken != "wallet_auto_sweep_preview" {
+		t.Fatalf("expected wallet_auto_sweep_preview, got out=%+v err=%v", previewOut, err)
+	}
+
+	// 2. Portfolio auto-sweep task in auto mode executes SOL sweep to configured Vault.
+	autoOut, err := srv.Store.runTaskDomain(ctx, tasks.Task{
+		ID:             "tsk-sweep-auto",
+		Name:           "Vault Profit Sweep",
+		GoalDomain:     tasks.GoalPortfolio,
+		ApprovalPolicy: tasks.ApprovalAuto,
+		ExecutionBinding: tasks.ExecutionBinding{
+			WalletHandle: wTrade.Handle,
+		},
+		Attachments: tasks.TaskAttachments{StrategyID: "auto-sweep"},
+	}, tasks.RunInput{TriggerSource: "schedule"})
+	if err != nil || autoOut.ActionTaken != "wallet_auto_sweep" || !autoOut.SignalEmitted {
+		t.Fatalf("expected wallet_auto_sweep execution, got out=%+v err=%v", autoOut, err)
+	}
+
+	// 3. GoalMining with empty WalletHandle resolves default devnet mining wallet cleanly.
+	wMine, err := svc.CreateNativeWallet(ctx, "Default Dev Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(mining): %v", err)
+	}
+	mEng, err := srv.Store.wenMiningEngine()
+	if err != nil {
+		t.Fatalf("wenMiningEngine: %v", err)
+	}
+	if gotID := mEng.ResolveDefaultMiningWalletID(ctx, "devnet"); gotID != wMine.ID {
+		t.Fatalf("expected ResolveDefaultMiningWalletID=%s, got %q", wMine.ID, gotID)
 	}
 }

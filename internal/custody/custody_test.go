@@ -1055,3 +1055,127 @@ func TestPhase4OpenJupiterSwapsGuardrailsAndDailyUSDCap(t *testing.T) {
 		t.Fatalf("expected cumulative MaxDailyUSD denial on 2nd $60 swap, got %v", err)
 	}
 }
+
+func TestPhase5ComposableCapabilitiesAndMiningAutoSweep(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	wMine, err := svc.CreateNativeWallet(ctx, "Miner Alpha", RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(mining): %v", err)
+	}
+	wTrade, err := svc.CreateNativeWallet(ctx, "Trader Alpha", RoleTrading, "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(trading): %v", err)
+	}
+	wVault, err := svc.CreateNativeWallet(ctx, "Cold Vault", RoleVault, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(vault): %v", err)
+	}
+	hwPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	wHW, err := svc.AttachExternalWallet(ctx, CustodyHardware, "Ledger Cold", RoleVault, Base58Encode(hwPub), "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("AttachExternalWallet(hw): %v", err)
+	}
+	watchPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	wWatch, err := svc.AttachExternalWallet(ctx, CustodyWatch, "Watcher", RoleWatch, Base58Encode(watchPub), "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("AttachExternalWallet(watch): %v", err)
+	}
+
+	hasCap := func(w WalletPublic, capName string) bool {
+		for _, c := range w.Capabilities {
+			if c == capName {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasCap(wMine, "mine") || hasCap(wMine, "tasks") || hasCap(wMine, "vault") {
+		t.Fatalf("unexpected initial manual mining capabilities: %v", wMine.Capabilities)
+	}
+	if !hasCap(wTrade, "trade") || hasCap(wTrade, "mine") {
+		t.Fatalf("unexpected initial trading capabilities: %v", wTrade.Capabilities)
+	}
+	if !hasCap(wVault, "vault") || hasCap(wVault, "mine") {
+		t.Fatalf("unexpected vault capabilities: %v", wVault.Capabilities)
+	}
+	if len(wHW.Capabilities) != 1 || wHW.Capabilities[0] != "vault" {
+		t.Fatalf("hardware vault MUST have strictly ['vault'] capability, got %v", wHW.Capabilities)
+	}
+	if len(wWatch.Capabilities) != 1 || wWatch.Capabilities[0] != "watch" {
+		t.Fatalf("watch wallet MUST have strictly ['watch'] capability, got %v", wWatch.Capabilities)
+	}
+
+	// Hardware vault must stay strictly manual-only (never autonomous), even if bounded_auto is submitted.
+	hwPol := wHW.Policy
+	hwPol.ApprovalMode = ApprovalBoundedAuto
+	if updatedHW, uErr := svc.UpdatePolicy(ctx, wHW.ID, hwPol, true, wHW.Policy.PolicyHash, "owner"); uErr == nil {
+		if updatedHW.Policy.ApprovalMode != ApprovalManualReview || len(updatedHW.Capabilities) != 1 || updatedHW.Capabilities[0] != "vault" {
+			t.Fatalf("hardware vault MUST clamp to manual_review + ['vault'], got mode=%s caps=%v", updatedHW.Policy.ApprovalMode, updatedHW.Capabilities)
+		}
+	}
+
+	// Mining wallet with Auto-Sweep policy allows autonomous sweep ONLY to configured Sweep.Destination,
+	// while still rejecting arbitrary autonomous transfers to other destinations!
+	mPol := wMine.Policy
+	mPol.ApprovalMode = ApprovalBoundedAuto
+	mPol.Operations = append(AllMiningOperations(), "solana.nativeTransfer")
+	mPol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.WENMiningDevnetProgramID}
+	mPol.Destinations = []string{wVault.PublicKey}
+	mPol.SOLCap = AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 2_000_000_000, MaxDailyRaw: 5_000_000_000}
+	mPol.Mining = &MiningPolicy{
+		Cluster:               "devnet",
+		ProgramID:             onchain.WENMiningDevnetProgramID,
+		LedgerID:              onchain.WENMiningDevnetLedgerID,
+		ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+		MaxSOLPerRoundLamport: 500_000_000,
+		MaxDailySOLLamports:   2_000_000_000,
+	}
+	mPol.Sweep = &SweepPolicy{
+		Enabled:              true,
+		Destination:          wVault.Handle,
+		TriggerAboveLamports: 1_000_000_000,
+		KeepReserveLamports:  500_000_000,
+		SweepPercent:         50,
+	}
+	wMine, err = svc.UpdatePolicy(ctx, wMine.ID, mPol, true, wMine.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy(mining auto-sweep): %v", err)
+	}
+	if !hasCap(wMine, "mine") || !hasCap(wMine, "tasks") {
+		t.Fatalf("bounded-auto mining wallet must expose ['mine','tasks'], got %v", wMine.Capabilities)
+	}
+
+	// Autonomous sweep transfer to configured Vault succeeds!
+	revSweep, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    wMine.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: wVault.PublicKey,
+		AmountRaw:   250_000_000,
+		IsBotOrAuto: true,
+	})
+	if err != nil || !revSweep.SimulationOK {
+		t.Fatalf("expected mining autonomous sweep to configured vault to pass, got rev=%+v err=%v", revSweep, err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, wMine.ID, revSweep.ID, "self-keeper:auto-sweep"); err != nil {
+		t.Fatalf("ExecuteNativeReview(mining sweep): %v", err)
+	}
+
+	// Autonomous transfer from mining wallet to ANY other address MUST fail closed!
+	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    wMine.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: Base58Encode(otherPub),
+		AmountRaw:   100_000_000,
+		IsBotOrAuto: true,
+	}); !errors.Is(err, ErrRoleDenied) && !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected arbitrary autonomous transfer from mining wallet to be denied, got %v", err)
+	}
+}

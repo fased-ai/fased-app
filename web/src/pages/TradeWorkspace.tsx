@@ -1492,6 +1492,7 @@ export function TradeWorkspace() {
                     solanaBalance={solanaBalance}
                     initialSolanaMint={initialSolanaMint}
                     onAccountChange={(nextId) => setSelectedAccountId(nextId)}
+                    onManageWallets={() => navigate("wallets/overview")}
                     busy={tradeBusy}
                     error={tradeError}
                     notice={tradeNotice}
