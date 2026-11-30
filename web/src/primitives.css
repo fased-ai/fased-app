@@ -622,3 +622,249 @@
     min-height: 44px;
   }
 }
+
+/* Shared Solana Swap & Sovereign Triggers Composer (Wallets + Trade) */
+.wt-swap-composer {
+  display: grid;
+  gap: 8px;
+}
+
+.wt-swap-box {
+  display: grid;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+
+.wt-swap-box-head,
+.wt-swap-box-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wt-swap-box-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.wt-swap-tok-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px 4px 6px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wt-swap-tok-pill:hover {
+  background: var(--wt-surface);
+}
+
+.wt-swap-tok-sym {
+  font-weight: 650;
+}
+
+.wt-swap-num-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: var(--wt-text);
+  font-size: 18px;
+  font-weight: 650;
+  text-align: right;
+  padding: 2px 0;
+}
+
+.wt-swap-num-input:focus {
+  outline: none;
+}
+
+.wt-swap-out-val {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 650;
+  text-align: right;
+  color: var(--wt-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wt-swap-flip-row {
+  display: flex;
+  justify-content: center;
+  margin: -14px 0;
+  position: relative;
+  z-index: 2;
+}
+
+.wt-swap-flip-btn {
+  background: var(--wt-surface);
+  box-shadow: 0 0 0 2px var(--wt-canvas);
+}
+
+.wt-swap-slip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wt-swap-tok-menu {
+  min-width: 260px;
+  max-width: 320px;
+}
+
+.wt-swap-warn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--wt-warn) 14%, transparent);
+  color: var(--wt-warn);
+  font-size: 12px;
+}
+
+.wt-tok-warn-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--wt-warn) 16%, transparent);
+  color: var(--wt-warn);
+}
+
+.wt-swap-custody-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.trd-sol-modes {
+  justify-content: space-between;
+}
+
+.wt-asset-select-wrap {
+  position: relative;
+}
+
+.wt-asset-dropdown {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  width: 100%;
+  min-width: 250px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--wt-canvas) 65%, transparent);
+  border: 1px solid var(--wt-border-strong);
+  overflow: hidden;
+}
+
+.wt-asset-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wt-border);
+  color: var(--wt-muted);
+}
+
+.wt-asset-search input {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  color: var(--wt-text);
+  font-size: 12px;
+  padding: 0;
+}
+
+.wt-asset-search input:focus {
+  outline: none;
+}
+
+.wt-asset-list {
+  max-height: 240px;
+  overflow-y: auto;
+  display: grid;
+}
+
+.wt-asset-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--wt-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.wt-asset-option:hover,
+.wt-asset-option.is-selected {
+  background: var(--wt-raised);
+}
+
+.wt-tok-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wt-tok-meta {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.wt-tok-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wt-tok-val {
+  display: grid;
+  justify-items: end;
+  gap: 1px;
+}
+
+.wt-tok-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+}
+
+.wt-tok-verified {
+  color: var(--wt-ok);
+  flex-shrink: 0;
+}
+
+.wt-wmeta-note {
+  font-size: 11px;
+  color: var(--wt-muted);
+}

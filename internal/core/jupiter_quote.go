@@ -17,14 +17,16 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/soltokens"
 )
 
 const (
-	jupiterLiteQuoteURL = "https://lite-api.jup.ag/swap/v1/quote"
-	jupiterLiteSwapURL  = "https://lite-api.jup.ag/swap/v1/swap-instructions"
-	jupiterAPIQuoteURL  = "https://api.jup.ag/swap/v1/quote"
-	jupiterAPISwapURL   = "https://api.jup.ag/swap/v1/swap-instructions"
-	maxJupiterRespBytes = 512 * 1024
+	jupiterAPIV2BuildURL = "https://api.jup.ag/swap/v2/build"
+	jupiterLiteQuoteURL  = "https://lite-api.jup.ag/swap/v1/quote"
+	jupiterLiteSwapURL   = "https://lite-api.jup.ag/swap/v1/swap-instructions"
+	jupiterAPIQuoteURL   = "https://api.jup.ag/swap/v1/quote"
+	jupiterAPISwapURL    = "https://api.jup.ag/swap/v1/swap-instructions"
+	maxJupiterRespBytes  = 512 * 1024
 )
 
 type solanaKnownToken struct {
@@ -67,31 +69,49 @@ type JupiterSwapQuoteRequest struct {
 	OutputDecimals uint8  `json:"outputDecimals,omitempty"`
 	SlippageBps    uint32 `json:"slippageBps,omitempty"`
 	PrepareReview  bool   `json:"prepareReview,omitempty"`
+	IsBotOrAuto    bool   `json:"-"`
+	AgentID        string `json:"-"`
+	Venue          string `json:"-"`
 }
 
-// JupiterSwapQuoteResponse returns a bounded route preview, canonical onchain.Quote,
-// and (when prepareReview=true) the signer-simulated WalletReview.
+// JupiterSwapQuoteResponse returns a bounded route preview, rich token metadata, Shield
+// safety signals, canonical onchain.Quote, and (when prepareReview=true) the WalletReview.
 type JupiterSwapQuoteResponse struct {
-	WalletID          string                `json:"walletId"`
-	WalletHandle      string                `json:"walletHandle"`
-	Cluster           string                `json:"cluster"`
-	InputMint         string                `json:"inputMint"`
-	OutputMint        string                `json:"outputMint"`
-	InputSymbol       string                `json:"inputSymbol"`
-	OutputSymbol      string                `json:"outputSymbol"`
-	InputDecimals     uint8                 `json:"inputDecimals"`
-	OutputDecimals    uint8                 `json:"outputDecimals"`
-	AmountRaw         string                `json:"amountRaw"`
-	AmountHuman       string                `json:"amountHuman"`
-	OutAmountRaw      string                `json:"outAmountRaw"`
-	OutAmountHuman    string                `json:"outAmountHuman"`
-	MinOutAmountRaw   string                `json:"minOutAmountRaw"`
-	MinOutAmountHuman string                `json:"minOutAmountHuman"`
-	PriceImpactPct    string                `json:"priceImpactPct"`
-	SlippageBps       uint32                `json:"slippageBps"`
-	RouteHops         []string              `json:"routeHops"`
-	JupiterQuote      *onchain.Quote        `json:"jupiterQuote,omitempty"`
-	Review            *custody.WalletReview `json:"review,omitempty"`
+	WalletID              string                `json:"walletId"`
+	WalletHandle          string                `json:"walletHandle"`
+	Cluster               string                `json:"cluster"`
+	SwapEngine            string                `json:"swapEngine,omitempty"` // jupiter-v2 | jupiter-v1 | fixture
+	InputMint             string                `json:"inputMint"`
+	OutputMint            string                `json:"outputMint"`
+	InputSymbol           string                `json:"inputSymbol"`
+	OutputSymbol          string                `json:"outputSymbol"`
+	InputName             string                `json:"inputName,omitempty"`
+	OutputName            string                `json:"outputName,omitempty"`
+	InputLogoURI          string                `json:"inputLogoUri,omitempty"`
+	OutputLogoURI         string                `json:"outputLogoUri,omitempty"`
+	InputTokenProgram     string                `json:"inputTokenProgram,omitempty"`
+	OutputTokenProgram    string                `json:"outputTokenProgram,omitempty"`
+	InputDecimals         uint8                 `json:"inputDecimals"`
+	OutputDecimals        uint8                 `json:"outputDecimals"`
+	InputPriceUSD         float64               `json:"inputPriceUsd,omitempty"`
+	OutputPriceUSD        float64               `json:"outputPriceUsd,omitempty"`
+	InputValueUSD         float64               `json:"inputValueUsd,omitempty"`
+	OutputValueUSD        float64               `json:"outputValueUsd,omitempty"`
+	OutputVerified        *bool                 `json:"outputVerified,omitempty"`
+	OutputFreezeAuthority bool                  `json:"outputFreezeAuthority,omitempty"`
+	OutputOrganicScore    *float64              `json:"outputOrganicScore,omitempty"`
+	OutputIsSus           bool                  `json:"outputIsSus,omitempty"`
+	AmountRaw             string                `json:"amountRaw"`
+	AmountHuman           string                `json:"amountHuman"`
+	OutAmountRaw          string                `json:"outAmountRaw"`
+	OutAmountHuman        string                `json:"outAmountHuman"`
+	MinOutAmountRaw       string                `json:"minOutAmountRaw"`
+	MinOutAmountHuman     string                `json:"minOutAmountHuman"`
+	PriceImpactPct        string                `json:"priceImpactPct"`
+	SlippageBps           uint32                `json:"slippageBps"`
+	RouteHops             []string              `json:"routeHops"`
+	JupiterQuote          *onchain.Quote        `json:"jupiterQuote,omitempty"`
+	Review                *custody.WalletReview `json:"review,omitempty"`
 }
 
 type jupRawQuoteResp struct {
@@ -114,6 +134,26 @@ type jupSwapInstructionsResp struct {
 	SwapInstruction             onchain.Instruction   `json:"swapInstruction"`
 	CleanupInstruction          *onchain.Instruction  `json:"cleanupInstruction"`
 	AddressLookupTableAddresses []string              `json:"addressLookupTableAddresses"`
+}
+
+type jupV2BuildResp struct {
+	InputMint                   string                `json:"inputMint"`
+	OutputMint                  string                `json:"outputMint"`
+	InAmount                    string                `json:"inAmount"`
+	OutAmount                   string                `json:"outAmount"`
+	OtherAmountThreshold        string                `json:"otherAmountThreshold"`
+	SlippageBps                 uint32                `json:"slippageBps"`
+	PriceImpactPct              string                `json:"priceImpactPct"`
+	Router                      string                `json:"router"`
+	SetupInstructions           []onchain.Instruction `json:"setupInstructions"`
+	SwapInstruction             onchain.Instruction   `json:"swapInstruction"`
+	CleanupInstruction          *onchain.Instruction  `json:"cleanupInstruction"`
+	AddressLookupTableAddresses []string              `json:"addressLookupTableAddresses"`
+	RoutePlan                   []struct {
+		SwapInfo struct {
+			Label string `json:"label"`
+		} `json:"swapInfo"`
+	} `json:"routePlan"`
 }
 
 func (s *Store) jupiterAPIKey() string {
@@ -153,11 +193,20 @@ func (s *Store) jupiterHTTPClient() *http.Client {
 	}
 }
 
-func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8) (string, uint8) {
-	sym := ""
+func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8, metaMap map[string]soltokens.TokenMeta) (string, uint8, soltokens.TokenMeta) {
+	var tm soltokens.TokenMeta
+	if m, ok := metaMap[mint]; ok {
+		tm = m
+	}
+	sym := strings.TrimSpace(tm.Symbol)
 	dec := overrideDec
+	if dec == 0 && tm.Decimals > 0 {
+		dec = tm.Decimals
+	}
 	if known, ok := lookupKnownSolanaToken(mint); ok {
-		sym = known.Symbol
+		if sym == "" {
+			sym = known.Symbol
+		}
 		if dec == 0 {
 			dec = known.Decimals
 		}
@@ -182,7 +231,99 @@ func resolveTokenMeta(mint string, w custody.WalletPublic, overrideDec uint8) (s
 	if dec == 0 {
 		dec = 6
 	}
-	return sym, dec
+	return sym, dec, tm
+}
+
+func resolveALTsViaCustody(ctx context.Context, svc custody.Backend, walletID string, altAddrs []string) ([]onchain.AddressLookupTable, error) {
+	clean := make([]string, 0, len(altAddrs))
+	seen := make(map[string]bool, len(altAddrs))
+	for _, raw := range altAddrs {
+		a := strings.TrimSpace(raw)
+		if a == "" || seen[a] {
+			continue
+		}
+		seen[a] = true
+		clean = append(clean, a)
+		if len(clean) >= 4 {
+			break
+		}
+	}
+	if len(clean) == 0 {
+		return nil, nil
+	}
+	acctRes, err := svc.ReadWalletAccountsRPC(ctx, walletID, clean)
+	if err != nil {
+		return nil, fmt.Errorf("resolve address lookup tables: %w", err)
+	}
+	out := make([]onchain.AddressLookupTable, 0, len(clean))
+	for i, addr := range clean {
+		if i >= len(acctRes.Accounts) || len(acctRes.Accounts[i]) == 0 {
+			return nil, fmt.Errorf("address lookup table %s missing on-chain", addr)
+		}
+		if i < len(acctRes.Owners) && acctRes.Owners[i] != "" && acctRes.Owners[i] != onchain.AddressLookupTableProgram {
+			return nil, fmt.Errorf("address lookup table %s has invalid owner %s", addr, acctRes.Owners[i])
+		}
+		decoded, dErr := custody.DecodeAddressLookupTableData(acctRes.Accounts[i])
+		if dErr != nil {
+			return nil, fmt.Errorf("decode address lookup table %s: %w", addr, dErr)
+		}
+		out = append(out, onchain.AddressLookupTable{
+			AccountKey: addr,
+			Addresses:  decoded,
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) tryJupiterV2Build(
+	ctx context.Context,
+	client *http.Client,
+	apiKey, ownerPubkey, inMint, outMint, inAmtStr string,
+	slippage uint32,
+	wrapSOL bool,
+) (*jupV2BuildResp, bool, error) {
+	if apiKey == "" {
+		return nil, false, nil
+	}
+	params := url.Values{
+		"inputMint":          {inMint},
+		"outputMint":         {outMint},
+		"amount":             {inAmtStr},
+		"taker":              {ownerPubkey},
+		"slippageBps":        {strconv.Itoa(int(slippage))},
+		"wrapAndUnwrapSol":   {strconv.FormatBool(wrapSOL)},
+		"maxAccounts":        {"32"},
+		"transactionVersion": {"0"},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jupiterAPIV2BuildURL+"?"+params.Encode(), nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-api-key", apiKey)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, false, err
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
+	_ = resp.Body.Close()
+	if rErr != nil || len(raw) > maxJupiterRespBytes {
+		return nil, false, errors.New("jupiter v2 build read error")
+	}
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound {
+		return nil, false, nil // clean fallback to v1
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, false, fmt.Errorf("jupiter v2 build failed (HTTP %d)", resp.StatusCode)
+	}
+	var parsed jupV2BuildResp
+	if err := json.Unmarshal(raw, &parsed); err != nil || parsed.SwapInstruction.ProgramID == "" {
+		return nil, false, nil // fallback cleanly if response shape differs
+	}
+	if parsed.InputMint != inMint || parsed.OutputMint != outMint || parsed.InAmount != inAmtStr {
+		return nil, false, errors.New("jupiter v2 build response mint/amount mismatch")
+	}
+	return &parsed, true, nil
 }
 
 func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req JupiterSwapQuoteRequest) (JupiterSwapQuoteResponse, error) {
@@ -214,8 +355,15 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 		return JupiterSwapQuoteResponse{}, errors.New("inputMint and outputMint must differ")
 	}
 
-	inSym, inDec := resolveTokenMeta(inMint, w, req.InputDecimals)
-	outSym, outDec := resolveTokenMeta(outMint, w, req.OutputDecimals)
+	// Resolve universal metadata, decimals, prices & Shield audit signals from soltokens.
+	metaMap := map[string]soltokens.TokenMeta{}
+	priceMap := map[string]soltokens.TokenPrice{}
+	if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+		metaMap = eng.LookupMints(ctx, []string{inMint, outMint}, s.walletAccountReader(svc, w.ID))
+		priceMap = eng.FetchPrices(ctx, []string{inMint, outMint})
+	}
+	inSym, inDec, inMeta := resolveTokenMeta(inMint, w, req.InputDecimals, metaMap)
+	outSym, outDec, outMeta := resolveTokenMeta(outMint, w, req.OutputDecimals, metaMap)
 
 	amountRaw := req.AmountRaw
 	if amountRaw == 0 {
@@ -246,20 +394,33 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	inAmtStr := strconv.FormatUint(amountRaw, 10)
 	amountHuman := custody.FormatRawAmount(amountRaw, inDec)
 
+	inPriceUSD := priceMap[inMint].USDPrice
+	if inPriceUSD <= 0 {
+		inPriceUSD = inMeta.PriceUSD
+	}
+	outPriceUSD := priceMap[outMint].USDPrice
+	if outPriceUSD <= 0 {
+		outPriceUSD = outMeta.PriceUSD
+	}
+
 	var (
 		outAmtRaw   uint64
 		minOutRaw   uint64
 		priceImpact string
 		hops        []string
 		quoteObj    *onchain.Quote
+		swapEngine  = "jupiter-v1"
 	)
 
 	if s.providerFixture && s.marketDataTransport == nil {
+		swapEngine = "fixture"
 		// Deterministic offline fixture quote for automated unit & E2E suites.
 		scaleIn := math.Pow10(int(inDec))
 		scaleOut := math.Pow10(int(outDec))
 		rate := 1.0
 		switch {
+		case inPriceUSD > 0 && outPriceUSD > 0:
+			rate = inPriceUSD / outPriceUSD
 		case inMint == onchain.SOL && (outSym == "USDC" || outSym == "USDT"):
 			rate = 180.0
 		case (inSym == "USDC" || inSym == "USDT") && outMint == onchain.SOL:
@@ -279,7 +440,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			minOutRaw = 1
 		}
 		priceImpact = "0.02"
-		hops = []string{"Raydium CLMM", "Orca Whirlpool"}
+		hops = []string{"Jupiter v2", "Raydium CLMM", "Orca Whirlpool"}
 		quoteObj = &onchain.Quote{
 			Network:          w.RPC.Cluster,
 			Owner:            w.PublicKey,
@@ -294,125 +455,186 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 		}
 	} else {
 		apiKey := s.jupiterAPIKey()
-		quoteBase := jupiterLiteQuoteURL
-		swapBase := jupiterLiteSwapURL
-		if apiKey != "" {
-			quoteBase = jupiterAPIQuoteURL
-			swapBase = jupiterAPISwapURL
-		}
-		params := url.Values{
-			"inputMint":   {inMint},
-			"outputMint":  {outMint},
-			"amount":      {inAmtStr},
-			"slippageBps": {strconv.Itoa(int(slippage))},
-		}
 		client := s.jupiterHTTPClient()
-		qReq, err := http.NewRequestWithContext(ctx, http.MethodGet, quoteBase+"?"+params.Encode(), nil)
-		if err != nil {
-			return JupiterSwapQuoteResponse{}, err
-		}
-		qReq.Header.Set("Accept", "application/json")
-		if apiKey != "" {
-			qReq.Header.Set("x-api-key", apiKey)
-		}
-		qResp, err := client.Do(qReq)
-		if err != nil {
-			return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter quote unreachable: %w", err)
-		}
-		rawQuote, rErr := io.ReadAll(io.LimitReader(qResp.Body, maxJupiterRespBytes+1))
-		_ = qResp.Body.Close()
-		if rErr != nil || qResp.StatusCode != http.StatusOK || len(rawQuote) > maxJupiterRespBytes {
-			return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter quote failed (HTTP %d)", qResp.StatusCode)
-		}
-		var parsedQuote jupRawQuoteResp
-		if err := json.Unmarshal(rawQuote, &parsedQuote); err != nil {
-			return JupiterSwapQuoteResponse{}, errors.New("malformed jupiter quote response")
-		}
-		if parsedQuote.InputMint != inMint || parsedQuote.OutputMint != outMint || parsedQuote.InAmount != inAmtStr {
-			return JupiterSwapQuoteResponse{}, errors.New("jupiter quote response mint/amount mismatch")
-		}
-		var pErr error
-		outAmtRaw, pErr = strconv.ParseUint(strings.TrimSpace(parsedQuote.OutAmount), 10, 64)
-		if pErr != nil || outAmtRaw == 0 {
-			return JupiterSwapQuoteResponse{}, errors.New("jupiter quote returned invalid output amount")
-		}
-		minOutRaw, pErr = strconv.ParseUint(strings.TrimSpace(parsedQuote.OtherAmountThreshold), 10, 64)
-		if pErr != nil || minOutRaw == 0 {
-			minOutRaw = (outAmtRaw * uint64(10_000-slippage)) / 10_000
-		}
-		priceImpact = strings.TrimSpace(parsedQuote.PriceImpactPct)
-		if priceImpact == "" {
-			priceImpact = "0"
-		}
-		seenHops := map[string]bool{}
-		for _, rp := range parsedQuote.RoutePlan {
-			lbl := strings.TrimSpace(rp.SwapInfo.Label)
-			if lbl != "" && !seenHops[lbl] {
-				seenHops[lbl] = true
-				hops = append(hops, lbl)
+		wrapSOL := inMint == onchain.SOL || outMint == onchain.SOL
+
+		// Prefer Jupiter Swap API v2 (/swap/v2/build) when API key is configured,
+		// with clean automatic fallback to /swap/v1/quote + /swap/v1/swap-instructions.
+		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL)
+		if usedV2 && v2Build != nil {
+			swapEngine = "jupiter-v2"
+			var pErr error
+			outAmtRaw, pErr = strconv.ParseUint(strings.TrimSpace(v2Build.OutAmount), 10, 64)
+			if pErr != nil || outAmtRaw == 0 {
+				return JupiterSwapQuoteResponse{}, errors.New("jupiter v2 returned invalid output amount")
 			}
-		}
-
-		quoteObj = &onchain.Quote{
-			Network:          w.RPC.Cluster,
-			Owner:            w.PublicKey,
-			InputMint:        inMint,
-			OutputMint:       outMint,
-			Amount:           inAmtStr,
-			Output:           strconv.FormatUint(outAmtRaw, 10),
-			MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
-			SlippageBPS:      uint16(slippage),
-			MaxFeeLamports:   100_000,
-			WrapAndUnwrapSol: inMint == onchain.SOL || outMint == onchain.SOL,
-		}
-
-		if req.PrepareReview {
-			// Request Jupiter swap instructions for this wallet's public key, then hand off
-			// to fased-signer for strict account pinning, ALT RPC verification & simulation.
-			swapPayload, _ := json.Marshal(map[string]any{
-				"quoteResponse":             json.RawMessage(rawQuote),
-				"userPublicKey":             w.PublicKey,
-				"wrapAndUnwrapSol":          quoteObj.WrapAndUnwrapSol,
-				"useSharedAccounts":         false,
-				"asLegacyTransaction":       false,
-				"dynamicComputeUnitLimit":   true,
-				"prioritizationFeeLamports": 50_000,
-			})
-			sReq, err := http.NewRequestWithContext(ctx, http.MethodPost, swapBase, bytes.NewReader(swapPayload))
+			minOutRaw, pErr = strconv.ParseUint(strings.TrimSpace(v2Build.OtherAmountThreshold), 10, 64)
+			if pErr != nil || minOutRaw == 0 {
+				minOutRaw = (outAmtRaw * uint64(10_000-slippage)) / 10_000
+			}
+			priceImpact = strings.TrimSpace(v2Build.PriceImpactPct)
+			if priceImpact == "" {
+				priceImpact = "0"
+			}
+			seenHops := map[string]bool{}
+			for _, rp := range v2Build.RoutePlan {
+				lbl := strings.TrimSpace(rp.SwapInfo.Label)
+				if lbl != "" && !seenHops[lbl] {
+					seenHops[lbl] = true
+					hops = append(hops, lbl)
+				}
+			}
+			if len(hops) == 0 && strings.TrimSpace(v2Build.Router) != "" {
+				hops = []string{strings.TrimSpace(v2Build.Router)}
+			}
+			quoteObj = &onchain.Quote{
+				Network:          w.RPC.Cluster,
+				Owner:            w.PublicKey,
+				InputMint:        inMint,
+				OutputMint:       outMint,
+				Amount:           inAmtStr,
+				Output:           strconv.FormatUint(outAmtRaw, 10),
+				MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
+				SlippageBPS:      uint16(slippage),
+				MaxFeeLamports:   100_000,
+				WrapAndUnwrapSol: wrapSOL,
+			}
+			if req.PrepareReview {
+				ixs := make([]onchain.Instruction, 0, len(v2Build.SetupInstructions)+2)
+				ixs = append(ixs, v2Build.SetupInstructions...)
+				ixs = append(ixs, v2Build.SwapInstruction)
+				if v2Build.CleanupInstruction != nil && v2Build.CleanupInstruction.ProgramID != "" {
+					ixs = append(ixs, *v2Build.CleanupInstruction)
+				}
+				quoteObj.Instructions = ixs
+				if len(v2Build.AddressLookupTableAddresses) > 0 {
+					alts, aErr := resolveALTsViaCustody(ctx, svc, w.ID, v2Build.AddressLookupTableAddresses)
+					if aErr != nil {
+						return JupiterSwapQuoteResponse{}, aErr
+					}
+					quoteObj.AddressLookupTables = alts
+				}
+			}
+		} else {
+			quoteBase := jupiterLiteQuoteURL
+			swapBase := jupiterLiteSwapURL
+			if apiKey != "" {
+				quoteBase = jupiterAPIQuoteURL
+				swapBase = jupiterAPISwapURL
+			}
+			params := url.Values{
+				"inputMint":   {inMint},
+				"outputMint":  {outMint},
+				"amount":      {inAmtStr},
+				"slippageBps": {strconv.Itoa(int(slippage))},
+			}
+			qReq, err := http.NewRequestWithContext(ctx, http.MethodGet, quoteBase+"?"+params.Encode(), nil)
 			if err != nil {
 				return JupiterSwapQuoteResponse{}, err
 			}
-			sReq.Header.Set("Content-Type", "application/json")
-			sReq.Header.Set("Accept", "application/json")
+			qReq.Header.Set("Accept", "application/json")
 			if apiKey != "" {
-				sReq.Header.Set("x-api-key", apiKey)
+				qReq.Header.Set("x-api-key", apiKey)
 			}
-			sResp, err := client.Do(sReq)
+			qResp, err := client.Do(qReq)
 			if err != nil {
-				return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter swap-instructions unreachable: %w", err)
+				return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter quote unreachable: %w", err)
 			}
-			rawSwap, srErr := io.ReadAll(io.LimitReader(sResp.Body, maxJupiterRespBytes+1))
-			_ = sResp.Body.Close()
-			if srErr != nil || sResp.StatusCode != http.StatusOK || len(rawSwap) > maxJupiterRespBytes {
-				return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter swap-instructions failed (HTTP %d)", sResp.StatusCode)
+			rawQuote, rErr := io.ReadAll(io.LimitReader(qResp.Body, maxJupiterRespBytes+1))
+			_ = qResp.Body.Close()
+			if rErr != nil || qResp.StatusCode != http.StatusOK || len(rawQuote) > maxJupiterRespBytes {
+				return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter quote failed (HTTP %d)", qResp.StatusCode)
 			}
-			var swapIx jupSwapInstructionsResp
-			if err := json.Unmarshal(rawSwap, &swapIx); err != nil || swapIx.SwapInstruction.ProgramID == "" {
-				return JupiterSwapQuoteResponse{}, errors.New("malformed jupiter swap instructions")
+			var parsedQuote jupRawQuoteResp
+			if err := json.Unmarshal(rawQuote, &parsedQuote); err != nil {
+				return JupiterSwapQuoteResponse{}, errors.New("malformed jupiter quote response")
 			}
-			ixs := make([]onchain.Instruction, 0, len(swapIx.SetupInstructions)+2)
-			ixs = append(ixs, swapIx.SetupInstructions...)
-			ixs = append(ixs, swapIx.SwapInstruction)
-			if swapIx.CleanupInstruction != nil && swapIx.CleanupInstruction.ProgramID != "" {
-				ixs = append(ixs, *swapIx.CleanupInstruction)
+			if parsedQuote.InputMint != inMint || parsedQuote.OutputMint != outMint || parsedQuote.InAmount != inAmtStr {
+				return JupiterSwapQuoteResponse{}, errors.New("jupiter quote response mint/amount mismatch")
 			}
-			quoteObj.Instructions = ixs
-			if len(swapIx.AddressLookupTableAddresses) > 0 {
-				alts := make([]onchain.AddressLookupTable, 0, len(swapIx.AddressLookupTableAddresses))
-				for _, addr := range swapIx.AddressLookupTableAddresses {
-					alts = append(alts, onchain.AddressLookupTable{AccountKey: strings.TrimSpace(addr)})
+			var pErr error
+			outAmtRaw, pErr = strconv.ParseUint(strings.TrimSpace(parsedQuote.OutAmount), 10, 64)
+			if pErr != nil || outAmtRaw == 0 {
+				return JupiterSwapQuoteResponse{}, errors.New("jupiter quote returned invalid output amount")
+			}
+			minOutRaw, pErr = strconv.ParseUint(strings.TrimSpace(parsedQuote.OtherAmountThreshold), 10, 64)
+			if pErr != nil || minOutRaw == 0 {
+				minOutRaw = (outAmtRaw * uint64(10_000-slippage)) / 10_000
+			}
+			priceImpact = strings.TrimSpace(parsedQuote.PriceImpactPct)
+			if priceImpact == "" {
+				priceImpact = "0"
+			}
+			seenHops := map[string]bool{}
+			for _, rp := range parsedQuote.RoutePlan {
+				lbl := strings.TrimSpace(rp.SwapInfo.Label)
+				if lbl != "" && !seenHops[lbl] {
+					seenHops[lbl] = true
+					hops = append(hops, lbl)
 				}
-				quoteObj.AddressLookupTables = alts
+			}
+
+			quoteObj = &onchain.Quote{
+				Network:          w.RPC.Cluster,
+				Owner:            w.PublicKey,
+				InputMint:        inMint,
+				OutputMint:       outMint,
+				Amount:           inAmtStr,
+				Output:           strconv.FormatUint(outAmtRaw, 10),
+				MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
+				SlippageBPS:      uint16(slippage),
+				MaxFeeLamports:   100_000,
+				WrapAndUnwrapSol: wrapSOL,
+			}
+
+			if req.PrepareReview {
+				// Request Jupiter swap instructions for this wallet's public key, resolve real ALT
+				// accounts on-chain via signer RPC, and hand off to fased-signer for strict verification.
+				swapPayload, _ := json.Marshal(map[string]any{
+					"quoteResponse":             json.RawMessage(rawQuote),
+					"userPublicKey":             w.PublicKey,
+					"wrapAndUnwrapSol":          quoteObj.WrapAndUnwrapSol,
+					"useSharedAccounts":         false,
+					"asLegacyTransaction":       false,
+					"dynamicComputeUnitLimit":   true,
+					"prioritizationFeeLamports": 50_000,
+				})
+				sReq, err := http.NewRequestWithContext(ctx, http.MethodPost, swapBase, bytes.NewReader(swapPayload))
+				if err != nil {
+					return JupiterSwapQuoteResponse{}, err
+				}
+				sReq.Header.Set("Content-Type", "application/json")
+				sReq.Header.Set("Accept", "application/json")
+				if apiKey != "" {
+					sReq.Header.Set("x-api-key", apiKey)
+				}
+				sResp, err := client.Do(sReq)
+				if err != nil {
+					return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter swap-instructions unreachable: %w", err)
+				}
+				rawSwap, srErr := io.ReadAll(io.LimitReader(sResp.Body, maxJupiterRespBytes+1))
+				_ = sResp.Body.Close()
+				if srErr != nil || sResp.StatusCode != http.StatusOK || len(rawSwap) > maxJupiterRespBytes {
+					return JupiterSwapQuoteResponse{}, fmt.Errorf("jupiter swap-instructions failed (HTTP %d)", sResp.StatusCode)
+				}
+				var swapIx jupSwapInstructionsResp
+				if err := json.Unmarshal(rawSwap, &swapIx); err != nil || swapIx.SwapInstruction.ProgramID == "" {
+					return JupiterSwapQuoteResponse{}, errors.New("malformed jupiter swap instructions")
+				}
+				ixs := make([]onchain.Instruction, 0, len(swapIx.SetupInstructions)+2)
+				ixs = append(ixs, swapIx.SetupInstructions...)
+				ixs = append(ixs, swapIx.SwapInstruction)
+				if swapIx.CleanupInstruction != nil && swapIx.CleanupInstruction.ProgramID != "" {
+					ixs = append(ixs, *swapIx.CleanupInstruction)
+				}
+				quoteObj.Instructions = ixs
+				if len(swapIx.AddressLookupTableAddresses) > 0 {
+					alts, aErr := resolveALTsViaCustody(ctx, svc, w.ID, swapIx.AddressLookupTableAddresses)
+					if aErr != nil {
+						return JupiterSwapQuoteResponse{}, aErr
+					}
+					quoteObj.AddressLookupTables = alts
+				}
 			}
 		}
 	}
@@ -420,26 +642,49 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	if hops == nil {
 		hops = []string{}
 	}
+	inValUSD := (float64(amountRaw) / math.Pow10(int(inDec))) * inPriceUSD
+	outValUSD := (float64(outAmtRaw) / math.Pow10(int(outDec))) * outPriceUSD
+	estUSD := inValUSD
+	if estUSD <= 0 {
+		estUSD = outValUSD
+	}
+	outFreezeActive := outMeta.FreezeAuthorityDisabled != nil && !*outMeta.FreezeAuthorityDisabled
+
 	res := JupiterSwapQuoteResponse{
-		WalletID:          w.ID,
-		WalletHandle:      w.Handle,
-		Cluster:           w.RPC.Cluster,
-		InputMint:         inMint,
-		OutputMint:        outMint,
-		InputSymbol:       inSym,
-		OutputSymbol:      outSym,
-		InputDecimals:     inDec,
-		OutputDecimals:    outDec,
-		AmountRaw:         inAmtStr,
-		AmountHuman:       amountHuman,
-		OutAmountRaw:      strconv.FormatUint(outAmtRaw, 10),
-		OutAmountHuman:    custody.FormatRawAmount(outAmtRaw, outDec),
-		MinOutAmountRaw:   strconv.FormatUint(minOutRaw, 10),
-		MinOutAmountHuman: custody.FormatRawAmount(minOutRaw, outDec),
-		PriceImpactPct:    priceImpact,
-		SlippageBps:       slippage,
-		RouteHops:         hops,
-		JupiterQuote:      quoteObj,
+		WalletID:              w.ID,
+		WalletHandle:          w.Handle,
+		Cluster:               w.RPC.Cluster,
+		SwapEngine:            swapEngine,
+		InputMint:             inMint,
+		OutputMint:            outMint,
+		InputSymbol:           inSym,
+		OutputSymbol:          outSym,
+		InputName:             inMeta.Name,
+		OutputName:            outMeta.Name,
+		InputLogoURI:          inMeta.LogoURI,
+		OutputLogoURI:         outMeta.LogoURI,
+		InputTokenProgram:     inMeta.TokenProgram,
+		OutputTokenProgram:    outMeta.TokenProgram,
+		InputDecimals:         inDec,
+		OutputDecimals:        outDec,
+		InputPriceUSD:         inPriceUSD,
+		OutputPriceUSD:        outPriceUSD,
+		InputValueUSD:         inValUSD,
+		OutputValueUSD:        outValUSD,
+		OutputVerified:        outMeta.Verified,
+		OutputFreezeAuthority: outFreezeActive,
+		OutputOrganicScore:    outMeta.OrganicScore,
+		OutputIsSus:           outMeta.IsSus,
+		AmountRaw:             inAmtStr,
+		AmountHuman:           amountHuman,
+		OutAmountRaw:          strconv.FormatUint(outAmtRaw, 10),
+		OutAmountHuman:        custody.FormatRawAmount(outAmtRaw, outDec),
+		MinOutAmountRaw:       strconv.FormatUint(minOutRaw, 10),
+		MinOutAmountHuman:     custody.FormatRawAmount(minOutRaw, outDec),
+		PriceImpactPct:        priceImpact,
+		SlippageBps:           slippage,
+		RouteHops:             hops,
+		JupiterQuote:          quoteObj,
 	}
 
 	if req.PrepareReview {
@@ -450,16 +695,23 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			return res, err
 		}
 		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-			WalletID:     w.ID,
-			Operation:    "jupiter.swap",
-			Destination:  outMint,
-			Mint:         inMint,
-			OutputMint:   outMint,
-			SlippageBps:  slippage,
-			AmountRaw:    amountRaw,
-			AmountHuman:  amountHuman,
-			MinOutputRaw: minOutRaw,
-			JupiterQuote: quoteObj,
+			WalletID:              w.ID,
+			Operation:             "jupiter.swap",
+			Destination:           outMint,
+			Mint:                  inMint,
+			OutputMint:            outMint,
+			Decimals:              inDec,
+			SlippageBps:           slippage,
+			AmountRaw:             amountRaw,
+			AmountHuman:           amountHuman,
+			MinOutputRaw:          minOutRaw,
+			EstimatedUSD:          estUSD,
+			OutputFreezeAuthority: outFreezeActive,
+			OutputOrganicScore:    outMeta.OrganicScore,
+			IsBotOrAuto:           req.IsBotOrAuto,
+			AgentID:               req.AgentID,
+			Venue:                 req.Venue,
+			JupiterQuote:          quoteObj,
 		})
 		if rErr != nil {
 			return res, rErr

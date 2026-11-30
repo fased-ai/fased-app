@@ -430,6 +430,9 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 	case rel == "jupiter/quote":
 		h.handleJupiterQuoteAPI(w, r, token, "")
 
+	case rel == "solana/triggers" || strings.HasPrefix(rel, "solana/triggers/"):
+		h.handleSolanaTriggersAPI(w, r, token, rel, svc)
+
 	case rel == "bots":
 		switch r.Method {
 		case http.MethodGet:

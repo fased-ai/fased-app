@@ -10,6 +10,8 @@ import type {
 export const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
 export const COMPUTE_PROGRAM_ID = "ComputeBudget111111111111111111111111111111";
 export const TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+export const TOKEN_2022_PROGRAM_ID =
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 export const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 export const JUPITER_V6_PROGRAM_ID =
   "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
@@ -18,6 +20,7 @@ export const CORE_SOLANA_PROGRAMS = [
   SYSTEM_PROGRAM_ID,
   COMPUTE_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
   ATA_PROGRAM_ID,
 ] as const;
 
@@ -404,6 +407,12 @@ export function buildTradingActivationPolicy(
     ...wallet.policy,
     operations: [...TRADING_DEFAULT_OPERATIONS],
     programs: [...TRADING_DEFAULT_PROGRAMS],
+    allowAnySwapToken: true,
+    maxDailyUsd:
+      wallet.policy.maxDailyUsd && wallet.policy.maxDailyUsd > 0
+        ? wallet.policy.maxDailyUsd
+        : 1000,
+    blockFreezeAuthority: true,
     solCap: {
       ...wallet.policy.solCap,
       maxPerTxRaw,

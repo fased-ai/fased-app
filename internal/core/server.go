@@ -418,6 +418,9 @@ func (s *Server) startAgentTasks() {
 						botCtx, stopBots := context.WithTimeout(ctx, 15*time.Second)
 						s.Store.evaluateTradeBots(botCtx, ts)
 						stopBots()
+						trigCtx, stopTrigs := context.WithTimeout(ctx, 15*time.Second)
+						_, _ = s.Store.evaluateSolanaTriggers(trigCtx, ts)
+						stopTrigs()
 					}
 				}
 			}

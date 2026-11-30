@@ -14,6 +14,7 @@ import { Dialog } from "../components/shared";
 import { signWalletStandardTransaction } from "../wallet-standard";
 import {
   executeNativeWalletReview,
+  fetchWalletBalance,
   isWebAuthnAvailable,
   listWallets,
   quoteTradeJupiterSwap,
@@ -23,6 +24,7 @@ import {
   submitHardwareSignedReview,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
+  type WalletBalanceResult,
 } from "../wallets";
 import { CrosshairBus } from "../stream-store";
 import { fetchIntelEvents, type IntelEvent } from "../news";
@@ -58,16 +60,25 @@ import {
   type WatchlistItem,
 } from "../market-data";
 import {
+  cancelSolanaTrigger,
   cancelTradeOrder,
+  consumeTradeSolanaHandoff,
+  createSolanaTrigger,
   createTradeBot,
+  deleteSolanaTrigger,
   deleteTradeBot,
+  evaluateSolanaTriggers,
   evaluateTradeOrders,
   getTradeAccounts,
   getTradeState,
+  listSolanaTriggers,
   listTradeBots,
   setGlobalKillSwitch,
   setTradeBotStatus,
   submitTradeOrder,
+  updateSolanaTrigger,
+  type CreateSolanaTriggerRequest,
+  type SolanaTrigger,
   type TradeAccountOption,
   type TradeBot,
   type TradeOrderRequest,
@@ -135,6 +146,11 @@ export function TradeWorkspace() {
   const [deskBusy, setDeskBusy] = useState(false);
   const [trade, setTrade] = useState<TradeSnapshot | null>(null);
   const [accounts, setAccounts] = useState<TradeAccountOption[]>([]);
+  const [selectedAccountId, setSelectedAccountId] = useState("paper");
+  const [initialSolanaMint, setInitialSolanaMint] = useState("");
+  const [solanaBalance, setSolanaBalance] =
+    useState<WalletBalanceResult | null>(null);
+  const [solanaTriggers, setSolanaTriggers] = useState<SolanaTrigger[]>([]);
   const [bots, setBots] = useState<TradeBot[]>([]);
   const [tradeBusy, setTradeBusy] = useState(false);
   const [tradeError, setTradeError] = useState("");
@@ -225,16 +241,69 @@ export function TradeWorkspace() {
   const refreshTrade = useCallback(async () => {
     if (core.mode !== "ready") return;
     try {
-      const [snap, accs, bts] = await Promise.all([
+      const [snap, accs, bts, trigs] = await Promise.all([
         getTradeState(core),
         getTradeAccounts(core),
         listTradeBots(core),
+        listSolanaTriggers(core),
       ]);
       setTrade(snap);
       setAccounts(accs);
       setBots(bts);
+      setSolanaTriggers(trigs);
     } catch {}
   }, [core.mode, core.request]);
+
+  // Consume deep-link handoff from #wallets token rows (Trade icon).
+  useEffect(() => {
+    const handoff = consumeTradeSolanaHandoff();
+    if (!handoff) return;
+    if (handoff.walletHandle) {
+      setSelectedAccountId(handoff.walletHandle);
+    }
+    if (handoff.mint) {
+      setInitialSolanaMint(handoff.mint);
+    }
+    if (handoff.symbol) {
+      setConfig((prev) => ({
+        ...prev,
+        tiles: prev.tiles.map((tile) =>
+          tile.id === prev.activeTileId
+            ? {
+                ...tile,
+                venue: "solana",
+                symbol: handoff.symbol || tile.symbol,
+              }
+            : tile,
+        ),
+      }));
+    }
+  }, []);
+
+  // Load live balance when a Solana wallet is selected in #trade.
+  useEffect(() => {
+    if (core.mode !== "ready") {
+      setSolanaBalance(null);
+      return;
+    }
+    if (!selectedAccountId.startsWith("@wallet:")) {
+      setSolanaBalance(null);
+      return;
+    }
+    const wid = selectedAccountId.slice("@wallet:".length);
+    if (!wid) return;
+    let cancelled = false;
+    void fetchWalletBalance(core, wid)
+      .then((bal) => {
+        if (!cancelled) setSolanaBalance(bal);
+      })
+      .catch(() => {
+        if (!cancelled) setSolanaBalance(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [core.mode, core.request, selectedAccountId]);
 
   useEffect(() => {
     void refreshPlugins();
@@ -678,9 +747,10 @@ export function TradeWorkspace() {
     }
   }
 
-  async function handleQuoteJupiterSwap(req: JupiterSwapQuoteRequest) {
-    if (core.mode !== "ready" || tradeBusy) return;
-    setTradeBusy(true);
+  async function handleQuoteJupiterSwap(
+    req: JupiterSwapQuoteRequest,
+  ): Promise<JupiterSwapQuoteResponse | null> {
+    if (core.mode !== "ready") return null;
     setTradeError("");
     setTradeNotice("");
     try {
@@ -689,11 +759,76 @@ export function TradeWorkspace() {
         prepareReview: false,
       });
       setJupiterQuote(res);
+      return res;
     } catch (err) {
       setJupiterQuote(null);
-      setTradeError(
-        err instanceof Error ? err.message : t("Swap quote failed"),
+      throw err;
+    }
+  }
+
+  async function handleCreateSolanaTrigger(req: CreateSolanaTriggerRequest) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    setTradeNotice("");
+    try {
+      const created = await createSolanaTrigger(core, req);
+      setTradeNotice(
+        `${t("Trigger armed")}: ${created.kind.toUpperCase()} (${created.inputSymbol} → ${created.outputSymbol})`,
       );
+      await refreshTrade();
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Failed to arm trigger"),
+      );
+      throw err;
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleToggleSolanaTrigger(
+    id: string,
+    nextStatus: "active" | "paused",
+  ) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await updateSolanaTrigger(core, id, { status: nextStatus });
+      await refreshTrade();
+    } catch (err) {
+      setTradeError(
+        err instanceof Error ? err.message : t("Failed to update trigger"),
+      );
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleCancelSolanaTrigger(id: string) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await cancelSolanaTrigger(core, id);
+      await refreshTrade();
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  async function handleDeleteSolanaTrigger(id: string) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await deleteSolanaTrigger(core, id);
+      await refreshTrade();
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Delete failed"));
     } finally {
       setTradeBusy(false);
     }
@@ -814,7 +949,10 @@ export function TradeWorkspace() {
     setTradeBusy(true);
     setTradeError("");
     try {
-      await evaluateTradeOrders(core);
+      await Promise.all([
+        evaluateTradeOrders(core),
+        evaluateSolanaTriggers(core).catch(() => null),
+      ]);
       await refreshTrade();
     } catch (err) {
       setTradeError(
@@ -1265,6 +1403,8 @@ export function TradeWorkspace() {
                 trade={trade}
                 desk={desk}
                 bots={bots}
+                solanaTriggers={solanaTriggers}
+                solanaBalance={solanaBalance}
                 orderflowTab={config.orderflowTab}
                 streamClient={streamClient}
                 crosshairBus={crosshairBusRef.current ?? undefined}
@@ -1276,6 +1416,15 @@ export function TradeWorkspace() {
                 }
                 onEvaluateTrades={() => void handleEvaluateTrades()}
                 onCancelTrade={(plId) => void handleCancelTrade(plId)}
+                onToggleSolanaTrigger={(id, st) =>
+                  void handleToggleSolanaTrigger(id, st)
+                }
+                onCancelSolanaTrigger={(id) =>
+                  void handleCancelSolanaTrigger(id)
+                }
+                onDeleteSolanaTrigger={(id) =>
+                  void handleDeleteSolanaTrigger(id)
+                }
                 onApproveTicket={(tkId) => void handleApproveTicket(tkId)}
                 onRejectTicket={(tkId) => void handleRejectTicket(tkId)}
                 onClosePosition={(posId) => void handleClosePosition(posId)}
@@ -1339,6 +1488,10 @@ export function TradeWorkspace() {
                     interval={activeTile.interval}
                     trade={trade}
                     accounts={accounts}
+                    selectedAccountId={selectedAccountId}
+                    solanaBalance={solanaBalance}
+                    initialSolanaMint={initialSolanaMint}
+                    onAccountChange={(nextId) => setSelectedAccountId(nextId)}
                     busy={tradeBusy}
                     error={tradeError}
                     notice={tradeNotice}
@@ -1346,11 +1499,12 @@ export function TradeWorkspace() {
                     jupiterQuote={jupiterQuote}
                     onClearJupiterQuote={() => setJupiterQuote(null)}
                     onSubmitTrade={(req) => void handleSubmitTrade(req)}
-                    onQuoteJupiterSwap={(req) =>
-                      void handleQuoteJupiterSwap(req)
-                    }
+                    onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}
                     onExecuteJupiterSwap={(req) =>
                       void handleExecuteJupiterSwap(req)
+                    }
+                    onCreateSolanaTrigger={(req) =>
+                      handleCreateSolanaTrigger(req)
                     }
                   />
                 )}

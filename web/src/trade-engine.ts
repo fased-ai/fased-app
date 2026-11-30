@@ -322,3 +322,185 @@ export async function deleteTradeBot(
 ): Promise<void> {
   await core.request(`trade/bots/${encodeURIComponent(id)}`, "DELETE");
 }
+
+export type SolanaTriggerKind =
+  "limit" | "trailing_stop" | "oco" | "otoco" | "dca";
+
+export type SolanaTriggerEngine = "local_sovereign" | "onchain_jupiter_v1";
+
+export interface SolanaTrigger {
+  id: string;
+  walletId: string;
+  walletHandle: string;
+  cluster?: string;
+  kind: SolanaTriggerKind;
+  engine: SolanaTriggerEngine;
+  status:
+    | "active"
+    | "waiting_entry"
+    | "armed_exit"
+    | "paused"
+    | "filled"
+    | "cancelled"
+    | "expired"
+    | "failed"
+    | string;
+  inputMint: string;
+  inputSymbol: string;
+  inputDecimals: number;
+  outputMint: string;
+  outputSymbol: string;
+  outputDecimals: number;
+  trackMint: string;
+  trackSymbol?: string;
+  amountHuman: string;
+  slippageBps: number;
+  direction?: "below" | "above" | string;
+  targetMode?: "price_usd" | "market_cap_usd" | string;
+  targetPriceUsd?: number;
+  targetMarketCapUsd?: number;
+  trailBps?: number;
+  peakPriceUsd?: number;
+  takeProfitPriceUsd?: number;
+  stopLossPriceUsd?: number;
+  totalSlices?: number;
+  executedSlices?: number;
+  intervalSeconds?: number;
+  nextRunAt?: number;
+  onchainOrderPubkey?: string;
+  lastPriceUsd?: number;
+  lastMarketCapUsd?: number;
+  lastTxSignature?: string;
+  triggeredLeg?: string;
+  lastError?: string;
+  expiresAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CreateSolanaTriggerRequest {
+  walletId: string;
+  kind: SolanaTriggerKind;
+  engine?: SolanaTriggerEngine;
+  inputMint: string;
+  outputMint: string;
+  trackMint?: string;
+  amountHuman: string;
+  slippageBps?: number;
+  direction?: "below" | "above";
+  targetMode?: "price_usd" | "market_cap_usd";
+  targetPriceUsd?: number;
+  targetMarketCapUsd?: number;
+  trailBps?: number;
+  peakPriceUsd?: number;
+  takeProfitPriceUsd?: number;
+  stopLossPriceUsd?: number;
+  totalSlices?: number;
+  intervalSeconds?: number;
+  expiresAt?: number;
+}
+
+export async function listSolanaTriggers(
+  core: CoreRequestOnly,
+  walletId?: string,
+): Promise<SolanaTrigger[]> {
+  try {
+    const q = walletId ? `?walletId=${encodeURIComponent(walletId)}` : "";
+    const res = await core.request<{ triggers?: SolanaTrigger[] }>(
+      `trade/solana/triggers${q}`,
+    );
+    return res.triggers ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function createSolanaTrigger(
+  core: CoreRequestOnly,
+  req: CreateSolanaTriggerRequest,
+): Promise<SolanaTrigger> {
+  return core.request<SolanaTrigger>("trade/solana/triggers", "POST", req);
+}
+
+export async function updateSolanaTrigger(
+  core: CoreRequestOnly,
+  id: string,
+  patch: Partial<{
+    status: "active" | "paused";
+    amountHuman: string;
+    slippageBps: number;
+    targetPriceUsd: number;
+    targetMarketCapUsd: number;
+    trailBps: number;
+    takeProfitPriceUsd: number;
+    stopLossPriceUsd: number;
+  }>,
+): Promise<SolanaTrigger> {
+  return core.request<SolanaTrigger>(
+    `trade/solana/triggers/${encodeURIComponent(id)}`,
+    "PATCH",
+    patch,
+  );
+}
+
+export async function cancelSolanaTrigger(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<SolanaTrigger> {
+  return core.request<SolanaTrigger>(
+    `trade/solana/triggers/${encodeURIComponent(id)}/cancel`,
+    "POST",
+    {},
+  );
+}
+
+export async function deleteSolanaTrigger(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<void> {
+  await core.request(
+    `trade/solana/triggers/${encodeURIComponent(id)}`,
+    "DELETE",
+  );
+}
+
+export async function evaluateSolanaTriggers(core: CoreRequestOnly): Promise<{
+  evaluated: number;
+  triggered: number;
+  expired: number;
+  failed: number;
+  halted?: boolean;
+}> {
+  return core.request("trade/solana/triggers/evaluate", "POST", {});
+}
+
+export const TRADE_SOLANA_HANDOFF_KEY = "fased.trade.solana-handoff.v1";
+
+export function setTradeSolanaHandoff(handoff: {
+  walletId?: string;
+  walletHandle?: string;
+  mint: string;
+  symbol?: string;
+}): void {
+  try {
+    sessionStorage.setItem(TRADE_SOLANA_HANDOFF_KEY, JSON.stringify(handoff));
+  } catch {}
+}
+
+export function consumeTradeSolanaHandoff(): {
+  walletId?: string;
+  walletHandle?: string;
+  mint: string;
+  symbol?: string;
+} | null {
+  try {
+    const raw = sessionStorage.getItem(TRADE_SOLANA_HANDOFF_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(TRADE_SOLANA_HANDOFF_KEY);
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.mint === "string" && parsed.mint.length >= 32) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}

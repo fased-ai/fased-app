@@ -142,6 +142,7 @@ type WalletPolicy struct {
 	DailyLossCapUSD      float64       `json:"dailyLossCapUsd,omitempty"`
 	BlockFreezeAuthority bool          `json:"blockFreezeAuthority,omitempty"`
 	MinOrganicScore      float64       `json:"minOrganicScore,omitempty"`
+	AllowAnySwapToken    bool          `json:"allowAnySwapToken,omitempty"`
 	ExpiresAt            int64         `json:"expiresAt,omitempty"`
 	Mining               *MiningPolicy `json:"mining,omitempty"`
 	Sweep                *SweepPolicy  `json:"sweep,omitempty"`
@@ -312,23 +313,26 @@ type WalletSelector struct {
 
 // PrepareReviewRequest builds and validates a transaction against wallet policy.
 type PrepareReviewRequest struct {
-	WalletID      string            `json:"walletId"`
-	Operation     string            `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | jupiter.swap | trade.order
-	Destination   string            `json:"destination"` // recipient Base58 or @wallet:<id>
-	Mint          string            `json:"mint,omitempty"`
-	OutputMint    string            `json:"outputMint,omitempty"`
-	Decimals      uint8             `json:"decimals,omitempty"`
-	SlippageBps   uint32            `json:"slippageBps,omitempty"`
-	CreateDestATA bool              `json:"createDestAta,omitempty"`
-	AmountHuman   string            `json:"amountHuman,omitempty"`
-	AmountRaw     uint64            `json:"amountRaw,string,omitempty"`
-	MinOutputRaw  uint64            `json:"minOutputRaw,string,omitempty"`
-	IsBotOrAuto   bool              `json:"isBotOrAuto,omitempty"`
-	AgentID       string            `json:"agentId,omitempty"`
-	SkillGrantID  string            `json:"skillGrantId,omitempty"`
-	Venue         string            `json:"venue,omitempty"`
-	JupiterQuote  *onchain.Quote    `json:"jupiterQuote,omitempty"`
-	WENMining     *WENMiningRequest `json:"wenMining,omitempty"`
+	WalletID              string            `json:"walletId"`
+	Operation             string            `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | jupiter.swap | trade.order
+	Destination           string            `json:"destination"` // recipient Base58 or @wallet:<id>
+	Mint                  string            `json:"mint,omitempty"`
+	OutputMint            string            `json:"outputMint,omitempty"`
+	Decimals              uint8             `json:"decimals,omitempty"`
+	SlippageBps           uint32            `json:"slippageBps,omitempty"`
+	CreateDestATA         bool              `json:"createDestAta,omitempty"`
+	AmountHuman           string            `json:"amountHuman,omitempty"`
+	AmountRaw             uint64            `json:"amountRaw,string,omitempty"`
+	MinOutputRaw          uint64            `json:"minOutputRaw,string,omitempty"`
+	EstimatedUSD          float64           `json:"estimatedUsd,omitempty"`
+	OutputFreezeAuthority bool              `json:"outputFreezeAuthority,omitempty"`
+	OutputOrganicScore    *float64          `json:"outputOrganicScore,omitempty"`
+	IsBotOrAuto           bool              `json:"isBotOrAuto,omitempty"`
+	AgentID               string            `json:"agentId,omitempty"`
+	SkillGrantID          string            `json:"skillGrantId,omitempty"`
+	Venue                 string            `json:"venue,omitempty"`
+	JupiterQuote          *onchain.Quote    `json:"jupiterQuote,omitempty"`
+	WENMining             *WENMiningRequest `json:"wenMining,omitempty"`
 }
 
 // TokenBalance holds a single SPL or Token-2022 account balance queried via signer RPC
@@ -669,6 +673,9 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 		return false
 	}
 	if prev.BlockFreezeAuthority && !next.BlockFreezeAuthority {
+		return false
+	}
+	if !prev.AllowAnySwapToken && next.AllowAnySwapToken {
 		return false
 	}
 	if next.MinOrganicScore < prev.MinOrganicScore {
