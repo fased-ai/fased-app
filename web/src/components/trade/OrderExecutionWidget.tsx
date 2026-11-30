@@ -174,6 +174,7 @@ export function OrderExecutionWidget({
     | "grid"
     | "ratio_gate"
     | "ejector"
+    | "whale_copy"
   >("swap");
   const [strategy, setStrategy] = useState<TradeStrategy>("market");
   const [side, setSide] = useState<TradeSide>("buy");
@@ -425,6 +426,7 @@ export function OrderExecutionWidget({
                   { id: "grid", label: "Grid" },
                   { id: "ratio_gate", label: "BTC-Gate" },
                   { id: "ejector", label: "Ejector" },
+                  { id: "whale_copy", label: "Whale" },
                 ] as const
               ).map((m) => (
                 <button

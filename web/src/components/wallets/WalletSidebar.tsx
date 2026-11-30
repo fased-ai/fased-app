@@ -12,6 +12,7 @@ import {
   isWebAuthnAvailable,
   type SolanaWallet,
   type WalletBalanceResult,
+  type WalletCluster,
   type WalletSecurityPosture,
 } from "../../wallets";
 import {
@@ -25,6 +26,7 @@ export const VENUES_VIEW_ID = "__venues__";
 
 export function WalletSidebar({
   wallets,
+  clusters = [],
   venueCount = 0,
   selectedId,
   balances,
@@ -44,8 +46,12 @@ export function WalletSidebar({
   onOpenBridge,
   onExportTaxCsv,
   onOpenPanicEvacuate,
+  onOpenCreateCluster,
+  onOpenBatchOps,
+  onToggleClusterFreeze,
 }: {
   wallets: SolanaWallet[];
+  clusters?: WalletCluster[];
   venueCount?: number;
   selectedId: string;
   balances: Record<string, WalletBalanceResult>;
@@ -65,6 +71,9 @@ export function WalletSidebar({
   onOpenBridge?: () => void;
   onExportTaxCsv?: (format: "standard" | "cointracker" | "koinly") => void;
   onOpenPanicEvacuate?: () => void;
+  onOpenCreateCluster?: () => void;
+  onOpenBatchOps?: () => void;
+  onToggleClusterFreeze?: (cluster: WalletCluster) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -158,6 +167,30 @@ export function WalletSidebar({
                 >
                   {t("Refresh watch accounts")}
                 </button>
+                {onOpenCreateCluster && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenCreateCluster();
+                    }}
+                  >
+                    {t("Create Wallet Cluster")}
+                  </button>
+                )}
+                {onOpenBatchOps && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenBatchOps();
+                    }}
+                  >
+                    {t("Batch Ops & Rent Reclaim")}
+                  </button>
+                )}
                 {onOpenAddressBook && (
                   <button
                     type="button"
@@ -330,6 +363,25 @@ export function WalletSidebar({
               );
             })}
           </>
+        )}
+        {clusters.length > 0 && (
+          <div className="wt-wcluster-bar">
+            {clusters.map((c) => (
+              <div key={c.id} className="wt-wcluster-chip">
+                <span>{`${c.name} (${c.walletIds.length})`}</span>
+                {onToggleClusterFreeze && (
+                  <button
+                    type="button"
+                    className={`f-pill${c.frozen ? " is-danger" : ""}`}
+                    disabled={busy}
+                    onClick={() => onToggleClusterFreeze(c)}
+                  >
+                    {c.frozen ? t("Frozen") : t("Freeze")}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         )}
         <button
           type="button"

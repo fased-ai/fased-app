@@ -24,6 +24,7 @@ const (
 	TriggerKindGrid         = "grid"
 	TriggerKindRatioGate    = "ratio_gate"
 	TriggerKindEjector      = "ejector"
+	TriggerKindWhaleCopy    = "whale_copy"
 
 	TriggerEngineLocal        = "local_sovereign"
 	TriggerEngineOnchainJupV1 = "onchain_jupiter_v1"
@@ -59,6 +60,8 @@ type SolanaPricePoint struct {
 	LiquidityUSD          float64
 	FreezeAuthorityActive bool
 	IsSus                 bool
+	WhaleTradeUSD         float64
+	WhaleTradeSide        string // buy | sell
 }
 
 // SolanaTrigger is a self-custodial Fased Sovereign Local Trigger (or optional On-Chain Jupiter Trigger V1 order).
@@ -110,6 +113,11 @@ type SolanaTrigger struct {
 	FlashDropBps           uint32        `json:"flashDropBps,omitempty"`
 	EjectOnFreezeAuthority bool          `json:"ejectOnFreezeAuthority,omitempty"`
 	EjectOnSus             bool          `json:"ejectOnSus,omitempty"`
+	WhaleAddress           string        `json:"whaleAddress,omitempty"`
+	WhaleLabel             string        `json:"whaleLabel,omitempty"`
+	MinWhaleTradeUSD       float64       `json:"minWhaleTradeUsd,omitempty"`
+	CopyScalePct           uint32        `json:"copyScalePct,omitempty"` // 1..100
+	CopyAction             string        `json:"copyAction,omitempty"`   // mirror_swap | alert_only
 	NextRunAt              int64         `json:"nextRunAt,omitempty"`
 	OnchainOrderPubkey     string        `json:"onchainOrderPubkey,omitempty"`
 	LastPriceUSD           float64       `json:"lastPriceUsd,omitempty"`
@@ -167,6 +175,11 @@ type CreateSolanaTriggerRequest struct {
 	FlashDropBps           uint32        `json:"flashDropBps,omitempty"`
 	EjectOnFreezeAuthority bool          `json:"ejectOnFreezeAuthority,omitempty"`
 	EjectOnSus             bool          `json:"ejectOnSus,omitempty"`
+	WhaleAddress           string        `json:"whaleAddress,omitempty"`
+	WhaleLabel             string        `json:"whaleLabel,omitempty"`
+	MinWhaleTradeUSD       float64       `json:"minWhaleTradeUsd,omitempty"`
+	CopyScalePct           uint32        `json:"copyScalePct,omitempty"`
+	CopyAction             string        `json:"copyAction,omitempty"`
 	OnchainOrderPubkey     string        `json:"onchainOrderPubkey,omitempty"`
 	ExpiresAt              int64         `json:"expiresAt,omitempty"`
 }
@@ -222,6 +235,8 @@ func normalizeTriggerKind(raw string) (string, error) {
 		return TriggerKindRatioGate, nil
 	case TriggerKindEjector, "rug_exit":
 		return TriggerKindEjector, nil
+	case TriggerKindWhaleCopy, "copy_trade":
+		return TriggerKindWhaleCopy, nil
 	default:
 		return "", fmt.Errorf("unsupported solana trigger kind %q", raw)
 	}
@@ -501,6 +516,20 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 		if req.FlashDropBps > 9000 {
 			return SolanaTrigger{}, errors.New("flashDropBps must be <= 9000")
 		}
+	case TriggerKindWhaleCopy:
+		wAddr := strings.TrimSpace(req.WhaleAddress)
+		if len(wAddr) < 32 || len(wAddr) > 48 {
+			return SolanaTrigger{}, errors.New("whale_copy trigger requires a valid Solana whaleAddress")
+		}
+		if req.MinWhaleTradeUSD <= 0 {
+			return SolanaTrigger{}, errors.New("whale_copy trigger requires minWhaleTradeUsd > 0")
+		}
+		if req.CopyScalePct == 0 {
+			req.CopyScalePct = 25
+		}
+		if req.CopyScalePct > 100 {
+			return SolanaTrigger{}, errors.New("copyScalePct must be 1..100")
+		}
 	}
 
 	mevMode := strings.ToLower(strings.TrimSpace(req.MevProtectMode))
@@ -571,6 +600,11 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 		FlashDropBps:           req.FlashDropBps,
 		EjectOnFreezeAuthority: req.EjectOnFreezeAuthority,
 		EjectOnSus:             req.EjectOnSus,
+		WhaleAddress:           strings.TrimSpace(req.WhaleAddress),
+		WhaleLabel:             strings.TrimSpace(req.WhaleLabel),
+		MinWhaleTradeUSD:       req.MinWhaleTradeUSD,
+		CopyScalePct:           req.CopyScalePct,
+		CopyAction:             firstTriggerStr(strings.ToLower(strings.TrimSpace(req.CopyAction)), "mirror_swap"),
 		OnchainOrderPubkey:     strings.TrimSpace(req.OnchainOrderPubkey),
 		ExpiresAt:              req.ExpiresAt,
 		CreatedAt:              nowSec,
@@ -961,6 +995,12 @@ func (s *Service) EvaluateSolanaTriggers(
 				pt.PriceUSD <= tr.PeakPriceUSD*(1.0-float64(tr.FlashDropBps)/10_000.0):
 				shouldFire = true
 				leg = "ejector_flash_crash"
+			}
+
+		case TriggerKindWhaleCopy:
+			if pt.WhaleTradeUSD >= tr.MinWhaleTradeUSD && (pt.WhaleTradeSide == "" || pt.WhaleTradeSide == "buy") {
+				shouldFire = true
+				leg = "whale_copy_" + firstTriggerStr(tr.CopyAction, "mirror_swap")
 			}
 		}
 

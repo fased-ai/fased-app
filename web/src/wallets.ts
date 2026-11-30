@@ -1260,3 +1260,179 @@ export async function runPanicEvacuate(
     stepUpHeaders(stepUpToken),
   );
 }
+
+// ---- Wave 8: HD Wallet Clusters / Swarms, Batch Disperse/Consolidate & Rent Reclaim ----
+
+export interface WalletCluster {
+  id: string;
+  name: string;
+  role: WalletRole;
+  derivationPathBase: string;
+  walletIds: string[];
+  frozen: boolean;
+  maxPerTxSol?: string;
+  maxDailySol?: string;
+  approvalMode?: ApprovalMode;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BatchTransferItem {
+  walletId: string;
+  walletName: string;
+  address: string;
+  currentSol?: string;
+  amountLamports: string;
+  amountSol: string;
+  status: "planned" | "executed" | "skipped" | "failed";
+  txSignature?: string;
+  message?: string;
+}
+
+export interface BatchDisperseResponse {
+  dryRun: boolean;
+  mode: "equal" | "custom" | "smart_top_up";
+  sourceWalletId: string;
+  sourceBalanceSol: string;
+  totalLamports: string;
+  totalSol: string;
+  sufficientBalance: boolean;
+  executedCount: number;
+  items: BatchTransferItem[];
+}
+
+export interface BatchConsolidateResponse {
+  dryRun: boolean;
+  destinationAddress: string;
+  totalLamports: string;
+  totalSol: string;
+  executedCount: number;
+  items: BatchTransferItem[];
+}
+
+export interface RentReclaimAccountItem {
+  walletId: string;
+  walletName: string;
+  mint: string;
+  symbol: string;
+  tokenProgram: string;
+  balanceHuman: string;
+  kind: "empty_ata" | "dust_token";
+  rentLamports: string;
+  rentSol: string;
+}
+
+export interface RentReclaimResponse {
+  scannedWallets: number;
+  reclaimableAccounts: number;
+  totalRentLamports: string;
+  totalRentSol: string;
+  destinationAddress?: string;
+  items: RentReclaimAccountItem[];
+}
+
+export async function listWalletClusters(
+  core: CoreRequestOnly,
+): Promise<{ clusters: WalletCluster[]; count: number }> {
+  return core.request("wallets/clusters", "GET");
+}
+
+export async function createWalletCluster(
+  core: CoreRequestOnly,
+  req: {
+    name: string;
+    count: number;
+    role: WalletRole;
+    rpcUrl?: string;
+    maxPerTxSol?: string;
+    maxDailySol?: string;
+    approvalMode?: ApprovalMode;
+  },
+  stepUpToken?: string,
+): Promise<{ cluster: WalletCluster; wallets: SolanaWallet[] }> {
+  return core.request(
+    "wallets/clusters/create",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function setWalletClusterFreeze(
+  core: CoreRequestOnly,
+  clusterId: string,
+  frozen: boolean,
+  reason?: string,
+): Promise<{ cluster: WalletCluster; updatedWallets: number }> {
+  return core.request(
+    `wallets/clusters/${encodeURIComponent(clusterId)}/freeze`,
+    "POST",
+    { frozen, reason },
+  );
+}
+
+export async function deleteWalletCluster(
+  core: CoreRequestOnly,
+  clusterId: string,
+): Promise<{ deleted: boolean; id: string }> {
+  return core.request(
+    `wallets/clusters/${encodeURIComponent(clusterId)}`,
+    "DELETE",
+  );
+}
+
+export async function runBatchDisperse(
+  core: CoreRequestOnly,
+  req: {
+    sourceWalletId: string;
+    clusterId?: string;
+    targetWalletIds?: string[];
+    mode: "equal" | "custom" | "smart_top_up";
+    totalSol?: string;
+    targetBalanceSol?: string;
+    customAmountsSol?: Record<string, string>;
+    dryRun: boolean;
+  },
+  stepUpToken?: string,
+): Promise<BatchDisperseResponse> {
+  return core.request(
+    "wallets/batch/disperse",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function runBatchConsolidate(
+  core: CoreRequestOnly,
+  req: {
+    clusterId?: string;
+    sourceWalletIds?: string[];
+    destinationVault: string;
+    keepReserveSol?: string;
+    dryRun: boolean;
+  },
+  stepUpToken?: string,
+): Promise<BatchConsolidateResponse> {
+  return core.request(
+    "wallets/batch/consolidate",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function scanReclaimRent(
+  core: CoreRequestOnly,
+  req: {
+    clusterId?: string;
+    walletIds?: string[];
+    includeDust?: boolean;
+    destinationVault?: string;
+  },
+): Promise<RentReclaimResponse> {
+  return core.request("wallets/batch/reclaim-rent", "POST", req);
+}

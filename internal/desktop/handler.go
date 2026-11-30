@@ -587,14 +587,21 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "clusters/create", "batch/disperse", "batch/consolidate", "batch/reclaim-rent":
 			return method == http.MethodPost
 		case "rpc/default":
 			return method == http.MethodGet || method == http.MethodPut
 		case "address-book", "venues":
 			return method == http.MethodGet || method == http.MethodPost
-		case "export/tax-csv":
+		case "export/tax-csv", "clusters":
 			return method == http.MethodGet
+		}
+		if strings.HasPrefix(rel, "clusters/") {
+			tail := strings.TrimPrefix(rel, "clusters/")
+			if strings.HasSuffix(tail, "/freeze") {
+				return method == http.MethodPost && validPathSegment(strings.TrimSuffix(tail, "/freeze"))
+			}
+			return method == http.MethodDelete && validPathSegment(tail)
 		}
 		if strings.HasPrefix(rel, "address-book/") {
 			return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(rel, "address-book/"))

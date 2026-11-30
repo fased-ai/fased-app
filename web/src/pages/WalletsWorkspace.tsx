@@ -27,6 +27,7 @@ import {
   attachExternalWallet,
   checkAddressPoisoning,
   createNativeWallet,
+  createWalletCluster,
   deleteWallet,
   executeNativeWalletReview,
   exportEncryptedBackup,
@@ -38,6 +39,7 @@ import {
   listAddressBook,
   listVenueAccounts,
   listWalletActivity,
+  listWalletClusters,
   listWallets,
   planWalletSweep,
   prepareWalletReview,
@@ -48,8 +50,11 @@ import {
   requestPasskeyStepUpToken,
   requestStepUpToken,
   restoreEncryptedBackup,
+  runBatchConsolidate,
+  runBatchDisperse,
   runPanicEvacuate,
   setLocalOwnerPassword,
+  setWalletClusterFreeze,
   setWalletFreeze,
   submitHardwareSignedReview,
   updateDefaultSolanaRPC,
@@ -57,7 +62,10 @@ import {
   updateWalletPolicy,
   updateWalletRPC,
   type AddressBookEntry,
+  type ApprovalMode,
   type AuditEntry,
+  type BatchConsolidateResponse,
+  type BatchDisperseResponse,
   type LedgerEntry,
   type OnchainTxRecord,
   type PanicEvacuateResponse,
@@ -66,6 +74,7 @@ import {
   type SweepPlan,
   type VenueAccountPublic,
   type WalletBalanceResult,
+  type WalletCluster,
   type WalletConnections,
   type WalletPolicy,
   type WalletReview,
@@ -76,6 +85,8 @@ import {
 import { AddressBookModal } from "../components/wallets/AddressBookModal";
 import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
 import { BackupModal } from "../components/wallets/BackupModal";
+import { BatchOpsModal } from "../components/wallets/BatchOpsModal";
+import { CreateClusterModal } from "../components/wallets/CreateClusterModal";
 import {
   CreateWalletModal,
   type CreateModalTab,
@@ -210,6 +221,11 @@ export function WalletsWorkspace() {
   }>({ open: false, account: null });
   const [panicOpen, setPanicOpen] = useState(false);
 
+  // Wave 8: HD Wallet Clusters & Batch Ops
+  const [clusters, setClusters] = useState<WalletCluster[]>([]);
+  const [createClusterOpen, setCreateClusterOpen] = useState(false);
+  const [batchOpsOpen, setBatchOpsOpen] = useState(false);
+
   // Limit increase confirmation state
   const [pendingLoosen, setPendingLoosen] = useState<{
     summaryRows: { label: string; value: string }[];
@@ -287,12 +303,16 @@ export function WalletsWorkspace() {
       void Promise.allSettled([
         listAddressBook(core),
         listVenueAccounts(core),
-      ]).then(([abRes, venRes]) => {
+        listWalletClusters(core),
+      ]).then(([abRes, venRes, cluRes]) => {
         if (abRes.status === "fulfilled") {
           setAddressBook(abRes.value.entries ?? []);
         }
         if (venRes.status === "fulfilled") {
           setVenueAccounts(venRes.value.accounts ?? []);
+        }
+        if (cluRes.status === "fulfilled") {
+          setClusters(cluRes.value.clusters ?? []);
         }
       });
       return list;
@@ -1283,6 +1303,135 @@ export function WalletsWorkspace() {
     }
   }
 
+  async function handleCreateCluster(req: {
+    name: string;
+    count: number;
+    role: WalletRole;
+    maxPerTxSol?: string;
+    maxDailySol?: string;
+    approvalMode?: ApprovalMode;
+  }): Promise<boolean> {
+    setBusy(true);
+    setError("");
+    let ok = false;
+    try {
+      await runWithStepUp(
+        "wallet-create",
+        "*",
+        async (stepUp) => {
+          const res = await createWalletCluster(core, req, stepUp);
+          setClusters((prev) => [...prev, res.cluster]);
+          setNotice(`${res.cluster.name} (${res.wallets.length}) created`);
+          await loadWallets();
+          ok = true;
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Cluster"), value: req.name },
+          { label: t("Wallets"), value: String(req.count) },
+        ],
+      );
+      return ok;
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not create wallet cluster",
+      );
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleClusterFreeze(cluster: WalletCluster) {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await setWalletClusterFreeze(
+        core,
+        cluster.id,
+        !cluster.frozen,
+      );
+      setClusters((prev) =>
+        prev.map((c) => (c.id === cluster.id ? res.cluster : c)),
+      );
+      setNotice(
+        res.cluster.frozen ? t("Cluster frozen") : t("Cluster unfrozen"),
+      );
+      await loadWallets();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update cluster freeze",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunBatchDisperse(req: {
+    sourceWalletId: string;
+    clusterId?: string;
+    targetWalletIds?: string[];
+    mode: "equal" | "smart_top_up";
+    totalSol?: string;
+    targetBalanceSol?: string;
+    dryRun: boolean;
+  }): Promise<BatchDisperseResponse | null> {
+    setBusy(true);
+    setError("");
+    try {
+      if (req.dryRun) {
+        return await runBatchDisperse(core, req);
+      }
+      let out: BatchDisperseResponse | null = null;
+      await runWithStepUp(
+        "execute",
+        req.sourceWalletId,
+        async (stepUp) => {
+          out = await runBatchDisperse(core, req, stepUp);
+          await refreshAllBalances();
+        },
+        undefined,
+        undefined,
+        [{ label: t("Action"), value: t("Batch disperse") }],
+      );
+      return out;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRunBatchConsolidate(req: {
+    clusterId?: string;
+    sourceWalletIds?: string[];
+    destinationVault: string;
+    keepReserveSol?: string;
+    dryRun: boolean;
+  }): Promise<BatchConsolidateResponse | null> {
+    setBusy(true);
+    setError("");
+    try {
+      if (req.dryRun) {
+        return await runBatchConsolidate(core, req);
+      }
+      let out: BatchConsolidateResponse | null = null;
+      await runWithStepUp(
+        "execute",
+        "*",
+        async (stepUp) => {
+          out = await runBatchConsolidate(core, req, stepUp);
+          await refreshAllBalances();
+        },
+        undefined,
+        undefined,
+        [{ label: t("Action"), value: t("Consolidate to Vault") }],
+      );
+      return out;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleExportTaxCsv(
     format: "standard" | "cointracker" | "koinly",
   ) {
@@ -1422,6 +1571,7 @@ export function WalletsWorkspace() {
         <div className="wt-wlayout">
           <WalletSidebar
             wallets={wallets}
+            clusters={clusters}
             venueCount={venueAccounts.length}
             selectedId={
               viewingAll
@@ -1469,6 +1619,9 @@ export function WalletsWorkspace() {
             }
             onExportTaxCsv={(fmt) => void handleExportTaxCsv(fmt)}
             onOpenPanicEvacuate={() => setPanicOpen(true)}
+            onOpenCreateCluster={() => setCreateClusterOpen(true)}
+            onOpenBatchOps={() => setBatchOpsOpen(true)}
+            onToggleClusterFreeze={(c) => void handleToggleClusterFreeze(c)}
           />
 
           <section className="wt-wmain" aria-label={t("Selected wallet")}>
@@ -2056,6 +2209,28 @@ export function WalletsWorkspace() {
             t={t}
             onRunPanic={handlePanicEvacuate}
             onClose={() => setPanicOpen(false)}
+          />
+        )}
+
+        {createClusterOpen && (
+          <CreateClusterModal
+            busy={busy}
+            t={t}
+            onCreateCluster={handleCreateCluster}
+            onClose={() => setCreateClusterOpen(false)}
+          />
+        )}
+
+        {batchOpsOpen && (
+          <BatchOpsModal
+            core={core}
+            wallets={wallets}
+            clusters={clusters}
+            busy={busy}
+            t={t}
+            onRunDisperse={handleRunBatchDisperse}
+            onRunConsolidate={handleRunBatchConsolidate}
+            onClose={() => setBatchOpsOpen(false)}
           />
         )}
 
