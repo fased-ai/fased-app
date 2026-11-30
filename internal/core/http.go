@@ -825,6 +825,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.dataPluginsAPI(w, r, token)
 			return
 		}
+		if r.URL.Path == "/api/v1/settings/service-quotas" {
+			h.handleServiceQuotasAPI(w, r, token)
+			return
+		}
 		if r.URL.Path == "/api/v1/wallets" || strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") {
 			h.walletsAPI(w, r, token)
 			return

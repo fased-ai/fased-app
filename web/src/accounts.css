@@ -1521,6 +1521,93 @@
   align-items: end;
 }
 
+/* Wave 7: Address Book, Multi-Venue Accounts, Bridge & Panic */
+.wt-wform-row2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wt-wform-row3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.wt-wform-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wt-winline-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wt-wcell-right {
+  text-align: right;
+}
+
+.wt-venue-panel {
+  display: grid;
+  gap: 14px;
+}
+
+.wt-venue-form {
+  padding: 12px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+
+.wt-venue-list {
+  display: grid;
+  gap: 10px;
+}
+
+.wt-venue-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+
+.wt-venue-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wt-venue-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wt-venue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wt-venue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--wt-muted);
+}
+
+:root.wt .wt-wmenu button.is-danger {
+  color: var(--wt-danger);
+}
+
 @media (max-width: 960px) {
   .wt-wlayout {
     grid-template-columns: 236px minmax(0, 1fr);
@@ -1530,6 +1617,8 @@
 @media (max-width: 760px) {
   .wt-wlayout,
   .wt-policy-grid,
+  .wt-wform-row2,
+  .wt-wform-row3,
   .proposal-fields {
     grid-template-columns: 1fr;
   }

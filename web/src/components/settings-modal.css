@@ -592,6 +592,49 @@
   font-size: 12px;
   color: var(--wt-muted);
 }
+.wt .wt-quota-section {
+  display: grid;
+  gap: 10px;
+}
+.wt .wt-quota-head h3 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.wt .wt-quota-list {
+  display: grid;
+  gap: 8px;
+}
+.wt .wt-quota-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+}
+.wt .wt-quota-row-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wt .wt-quota-title,
+.wt .wt-quota-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wt .wt-quota-edit {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--wt-border);
+}
 @media (max-width: 820px) {
   .wt .settings-modal-layout {
     grid-template-columns: minmax(0, 1fr);

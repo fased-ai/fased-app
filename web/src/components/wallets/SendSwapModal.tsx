@@ -1,7 +1,9 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, Search } from "../../icons";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { ChevronDown, Search, ShieldCheck } from "../../icons";
 import { Dialog } from "../shared";
 import {
+  type AddressBookEntry,
+  type AddressPoisoningCheck,
   type JupiterSwapQuoteResponse,
   type SolanaWallet,
   type WalletBalanceResult,
@@ -40,6 +42,7 @@ interface HeldAssetOption {
 export function SendSwapModal({
   wallet,
   wallets,
+  addressBook = [],
   balance,
   initialMode = "send",
   initialMint = "",
@@ -47,6 +50,7 @@ export function SendSwapModal({
   busy,
   t,
   onClose,
+  onCheckAddress,
   onPrepareSend,
   onFetchSwapQuote,
   onPrepareSwap,
@@ -54,6 +58,7 @@ export function SendSwapModal({
 }: {
   wallet: SolanaWallet;
   wallets: SolanaWallet[];
+  addressBook?: AddressBookEntry[];
   balance?: WalletBalanceResult;
   initialMode?: SendSwapMode;
   initialMint?: string;
@@ -61,6 +66,7 @@ export function SendSwapModal({
   busy: boolean;
   t: (key: string) => string;
   onClose: () => void;
+  onCheckAddress?: (addr: string) => Promise<AddressPoisoningCheck | null>;
   onPrepareSend: (req: {
     operation: string;
     destination: string;
@@ -128,9 +134,39 @@ export function SendSwapModal({
   const [assetQuery, setAssetQuery] = useState("");
   const [amount, setAmount] = useState("");
   const [destination, setDestination] = useState("");
+  const [addrCheck, setAddrCheck] = useState<AddressPoisoningCheck | null>(
+    null,
+  );
   const [createAta, setCreateAta] = useState(true);
   const [localError, setLocalError] = useState("");
   const [review, setReview] = useState<WalletReview | null>(null);
+
+  useEffect(() => {
+    const trimmed = destination.trim();
+    if (!onCheckAddress || trimmed.length < 32) {
+      setAddrCheck(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void onCheckAddress(trimmed)
+        .then((res) => {
+          if (!cancelled) setAddrCheck(res);
+        })
+        .catch(() => {
+          if (!cancelled) setAddrCheck(null);
+        });
+    }, 220);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [destination, onCheckAddress]);
+
+  const solanaContacts = useMemo(
+    () => addressBook.filter((e) => e.chain === "solana"),
+    [addressBook],
+  );
 
   const selectedAsset = useMemo<HeldAssetOption>(() => {
     const match = heldAssets.find((a) => a.mint === selectedMint);
@@ -450,7 +486,30 @@ export function SendSwapModal({
                 />
               </label>
 
-              {otherWallets.length > 0 && (
+              {addrCheck?.isSpoof && (
+                <div className="wt-notice-err" role="alert">
+                  {addrCheck.warning ||
+                    t(
+                      "Possible address-poisoning spoof detected — verify full address before signing",
+                    )}
+                </div>
+              )}
+              {addrCheck && !addrCheck.isSpoof && addrCheck.known && (
+                <div className="wt-winline-badge wt-wmeta-note">
+                  <ShieldCheck size={12} aria-hidden="true" />
+                  <span>{`${t("Verified")}: ${addrCheck.knownLabel || ""}`}</span>
+                </div>
+              )}
+              {addrCheck &&
+                !addrCheck.isSpoof &&
+                !addrCheck.known &&
+                addrCheck.firstTimeExternal && (
+                  <div className="wt-wmeta-note">
+                    {t("First-time external address — verify before sending")}
+                  </div>
+                )}
+
+              {(otherWallets.length > 0 || solanaContacts.length > 0) && (
                 <div className="wt-preset-chips">
                   {otherWallets.map((w) => (
                     <button
@@ -465,6 +524,19 @@ export function SendSwapModal({
                       }}
                     >
                       {w.name}
+                    </button>
+                  ))}
+                  {solanaContacts.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      aria-pressed={destination === c.address}
+                      onClick={() => {
+                        setDestination(c.address);
+                        setReview(null);
+                      }}
+                    >
+                      {c.label}
                     </button>
                   ))}
                 </div>

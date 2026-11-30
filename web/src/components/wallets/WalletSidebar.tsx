@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeftRight,
   KeyRound,
   Layers,
   MoreHorizontal,
@@ -20,9 +21,11 @@ import {
 } from "./wallet-helpers";
 
 export const ALL_WALLETS_ID = "__all__";
+export const VENUES_VIEW_ID = "__venues__";
 
 export function WalletSidebar({
   wallets,
+  venueCount = 0,
   selectedId,
   balances,
   busy,
@@ -37,8 +40,13 @@ export function WalletSidebar({
   onOpenWatchAdd,
   onOpenWatchBackup,
   onRefreshWatch,
+  onOpenAddressBook,
+  onOpenBridge,
+  onExportTaxCsv,
+  onOpenPanicEvacuate,
 }: {
   wallets: SolanaWallet[];
+  venueCount?: number;
   selectedId: string;
   balances: Record<string, WalletBalanceResult>;
   busy: boolean;
@@ -53,6 +61,10 @@ export function WalletSidebar({
   onOpenWatchAdd: () => void;
   onOpenWatchBackup: () => void;
   onRefreshWatch: () => void;
+  onOpenAddressBook?: () => void;
+  onOpenBridge?: () => void;
+  onExportTaxCsv?: (format: "standard" | "cointracker" | "koinly") => void;
+  onOpenPanicEvacuate?: () => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -146,6 +158,77 @@ export function WalletSidebar({
                 >
                   {t("Refresh watch accounts")}
                 </button>
+                {onOpenAddressBook && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenAddressBook();
+                    }}
+                  >
+                    {t("Address Book")}
+                  </button>
+                )}
+                {onOpenBridge && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenBridge();
+                    }}
+                  >
+                    {t("Bridge to Hyperliquid")}
+                  </button>
+                )}
+                {onExportTaxCsv && (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportTaxCsv("standard");
+                      }}
+                    >
+                      {t("Export Tax CSV")}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportTaxCsv("koinly");
+                      }}
+                    >
+                      {t("Export Koinly CSV")}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onExportTaxCsv("cointracker");
+                      }}
+                    >
+                      {t("Export CoinTracker CSV")}
+                    </button>
+                  </>
+                )}
+                {onOpenPanicEvacuate && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="is-danger"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenPanicEvacuate();
+                    }}
+                  >
+                    {t("Evacuate to Vault")}
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -248,6 +331,20 @@ export function WalletSidebar({
             })}
           </>
         )}
+        <button
+          type="button"
+          className={`wt-wrow wt-wrow-all${selectedId === VENUES_VIEW_ID ? " is-selected" : ""}`}
+          aria-current={selectedId === VENUES_VIEW_ID ? "true" : undefined}
+          onClick={() => onSelect(VENUES_VIEW_ID)}
+        >
+          <div className="wt-wrow-top">
+            <span className="wt-wrow-name">
+              <ArrowLeftRight size={13} aria-hidden="true" />
+              <span>{t("Hyperliquid & Exchanges")}</span>
+            </span>
+            <span className="f-pill">{venueCount}</span>
+          </div>
+        </button>
       </div>
 
       {(securityPosture?.passkeyEnabled ||

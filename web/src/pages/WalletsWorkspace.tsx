@@ -25,14 +25,18 @@ import { setTradeSolanaHandoff } from "../trade-engine";
 import { updateMiningPolicy } from "../wen-mining";
 import {
   attachExternalWallet,
+  checkAddressPoisoning,
   createNativeWallet,
   deleteWallet,
   executeNativeWalletReview,
   exportEncryptedBackup,
   exportRawPrivateKey,
+  exportTaxCSV,
   fetchWalletBalance,
   fetchWalletHistory,
   isWebAuthnAvailable,
+  listAddressBook,
+  listVenueAccounts,
   listWalletActivity,
   listWallets,
   planWalletSweep,
@@ -44,6 +48,7 @@ import {
   requestPasskeyStepUpToken,
   requestStepUpToken,
   restoreEncryptedBackup,
+  runPanicEvacuate,
   setLocalOwnerPassword,
   setWalletFreeze,
   submitHardwareSignedReview,
@@ -51,12 +56,15 @@ import {
   updateWalletConnections,
   updateWalletPolicy,
   updateWalletRPC,
+  type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
   type OnchainTxRecord,
+  type PanicEvacuateResponse,
   type RawKeyExport,
   type SolanaWallet,
   type SweepPlan,
+  type VenueAccountPublic,
   type WalletBalanceResult,
   type WalletConnections,
   type WalletPolicy,
@@ -65,14 +73,17 @@ import {
   type WalletRPCStatus,
   type WalletSecurityPosture,
 } from "../wallets";
+import { AddressBookModal } from "../components/wallets/AddressBookModal";
 import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
 import { BackupModal } from "../components/wallets/BackupModal";
 import {
   CreateWalletModal,
   type CreateModalTab,
 } from "../components/wallets/CreateWalletModal";
+import { EvacuateVaultModal } from "../components/wallets/EvacuateVaultModal";
 import { ExportPrivateKeyModal } from "../components/wallets/ExportPrivateKeyModal";
 import { GlobalRpcModal } from "../components/wallets/GlobalRpcModal";
+import { HyperliquidBridgeModal } from "../components/wallets/HyperliquidBridgeModal";
 import { ReceiveModal } from "../components/wallets/ReceiveModal";
 import {
   SendSwapModal,
@@ -83,6 +94,7 @@ import {
   StepUpModal,
   type StepUpMode,
 } from "../components/wallets/StepUpModal";
+import { VenueAccountsPanel } from "../components/wallets/VenueAccountsPanel";
 import { WalletActivityTab } from "../components/wallets/WalletActivityTab";
 import { WalletLimitsTab } from "../components/wallets/WalletLimitsTab";
 import {
@@ -91,6 +103,7 @@ import {
 } from "../components/wallets/WalletOverviewTab";
 import {
   ALL_WALLETS_ID,
+  VENUES_VIEW_ID,
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
 import { WatchAccountsSection } from "../components/wallets/WatchAccountsSection";
@@ -187,6 +200,16 @@ export function WalletsWorkspace() {
   const [watchBackupOpen, setWatchBackupOpen] = useState(false);
   const [watchRefreshSignal, setWatchRefreshSignal] = useState(0);
 
+  // Wave 7: Address Book, Multi-Venue Accounts, Hyperliquid Bridge & Panic Evacuate
+  const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
+  const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
+  const [addressBookOpen, setAddressBookOpen] = useState(false);
+  const [bridgeModal, setBridgeModal] = useState<{
+    open: boolean;
+    account?: VenueAccountPublic | null;
+  }>({ open: false, account: null });
+  const [panicOpen, setPanicOpen] = useState(false);
+
   // Limit increase confirmation state
   const [pendingLoosen, setPendingLoosen] = useState<{
     summaryRows: { label: string; value: string }[];
@@ -210,9 +233,11 @@ export function WalletsWorkspace() {
   } | null>(null);
 
   const viewingAll = selectedId === ALL_WALLETS_ID && wallets.length > 0;
-  const selected = viewingAll
-    ? null
-    : (wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null);
+  const viewingVenues = selectedId === VENUES_VIEW_ID;
+  const selected =
+    viewingAll || viewingVenues
+      ? null
+      : (wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null);
 
   useEffect(() => {
     if (!heroMenuOpen) return;
@@ -250,13 +275,26 @@ export function WalletsWorkspace() {
       }
       if (list.length > 0) {
         setSelectedId((prev) =>
-          prev === ALL_WALLETS_ID || list.some((w) => w.id === prev)
+          prev === ALL_WALLETS_ID ||
+          prev === VENUES_VIEW_ID ||
+          list.some((w) => w.id === prev)
             ? prev
             : list[0].id,
         );
       } else {
-        setSelectedId("");
+        setSelectedId((prev) => (prev === VENUES_VIEW_ID ? prev : ""));
       }
+      void Promise.allSettled([
+        listAddressBook(core),
+        listVenueAccounts(core),
+      ]).then(([abRes, venRes]) => {
+        if (abRes.status === "fulfilled") {
+          setAddressBook(abRes.value.entries ?? []);
+        }
+        if (venRes.status === "fulfilled") {
+          setVenueAccounts(venRes.value.accounts ?? []);
+        }
+      });
       return list;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to load wallets");
@@ -1245,6 +1283,63 @@ export function WalletsWorkspace() {
     }
   }
 
+  async function handleExportTaxCsv(
+    format: "standard" | "cointracker" | "koinly",
+  ) {
+    setError("");
+    try {
+      const res = await exportTaxCSV(core, format);
+      const blob = new Blob([res.csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = res.filename || `fased-tax-${format}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice(t("Tax CSV downloaded"));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not export tax CSV");
+    }
+  }
+
+  async function handlePanicEvacuate(req: {
+    destinationVault: string;
+    dryRun: boolean;
+    reason?: string;
+  }): Promise<PanicEvacuateResponse | null> {
+    if (req.dryRun) {
+      setBusy(true);
+      setError("");
+      try {
+        return await runPanicEvacuate(core, req);
+      } finally {
+        setBusy(false);
+      }
+    }
+    setBusy(true);
+    setError("");
+    let result: PanicEvacuateResponse | null = null;
+    try {
+      await runWithStepUp(
+        "panic-evacuate",
+        "*",
+        async (stepUp) => {
+          result = await runPanicEvacuate(core, req, stepUp);
+          await loadWallets();
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Action"), value: t("Evacuate to Vault") },
+          { label: t("Destination"), value: req.destinationVault },
+        ],
+      );
+      return result;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function copyAddress() {
     if (!selected) return;
     try {
@@ -1327,7 +1422,14 @@ export function WalletsWorkspace() {
         <div className="wt-wlayout">
           <WalletSidebar
             wallets={wallets}
-            selectedId={selected?.id ?? ""}
+            venueCount={venueAccounts.length}
+            selectedId={
+              viewingAll
+                ? ALL_WALLETS_ID
+                : viewingVenues
+                  ? VENUES_VIEW_ID
+                  : (selected?.id ?? "")
+            }
             balances={balances}
             busy={busy}
             securityPosture={securityPosture}
@@ -1357,10 +1459,30 @@ export function WalletsWorkspace() {
             onOpenWatchAdd={() => setWatchAddOpen(true)}
             onOpenWatchBackup={() => setWatchBackupOpen(true)}
             onRefreshWatch={() => setWatchRefreshSignal((n) => n + 1)}
+            onOpenAddressBook={() => setAddressBookOpen(true)}
+            onOpenBridge={() =>
+              setBridgeModal({
+                open: true,
+                account:
+                  venueAccounts.find((a) => a.venue === "hyperliquid") ?? null,
+              })
+            }
+            onExportTaxCsv={(fmt) => void handleExportTaxCsv(fmt)}
+            onOpenPanicEvacuate={() => setPanicOpen(true)}
           />
 
           <section className="wt-wmain" aria-label={t("Selected wallet")}>
-            {viewingAll ? (
+            {viewingVenues ? (
+              <VenueAccountsPanel
+                core={core}
+                accounts={venueAccounts}
+                t={t}
+                onChanged={setVenueAccounts}
+                onOpenBridge={(acct) =>
+                  setBridgeModal({ open: true, account: acct ?? null })
+                }
+              />
+            ) : viewingAll ? (
               <AllWalletsOverview
                 wallets={wallets}
                 balances={balances}
@@ -1821,6 +1943,7 @@ export function WalletsWorkspace() {
           <SendSwapModal
             wallet={selected}
             wallets={wallets}
+            addressBook={addressBook}
             balance={selBalance}
             initialMode={sendModal.mode}
             initialMint={sendModal.mint}
@@ -1828,6 +1951,7 @@ export function WalletsWorkspace() {
             busy={busy}
             t={t}
             onClose={() => setSendModal((p) => ({ ...p, open: false }))}
+            onCheckAddress={(addr) => checkAddressPoisoning(core, addr)}
             onPrepareSend={async (req) => {
               setBusy(true);
               setError("");
@@ -1902,6 +2026,36 @@ export function WalletsWorkspace() {
             t={t}
             onConfirm={() => void pendingLoosen.run()}
             onClose={() => setPendingLoosen(null)}
+          />
+        )}
+
+        {addressBookOpen && (
+          <AddressBookModal
+            core={core}
+            entries={addressBook}
+            t={t}
+            onChanged={setAddressBook}
+            onClose={() => setAddressBookOpen(false)}
+          />
+        )}
+
+        {bridgeModal.open && (
+          <HyperliquidBridgeModal
+            core={core}
+            wallets={wallets}
+            defaultAccount={bridgeModal.account}
+            t={t}
+            onClose={() => setBridgeModal({ open: false, account: null })}
+          />
+        )}
+
+        {panicOpen && (
+          <EvacuateVaultModal
+            wallets={wallets}
+            busy={busy}
+            t={t}
+            onRunPanic={handlePanicEvacuate}
+            onClose={() => setPanicOpen(false)}
           />
         )}
 
