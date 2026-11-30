@@ -24,6 +24,7 @@ import {
   submitHardwareSignedReview,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
+  type SolanaWallet,
   type WalletBalanceResult,
 } from "../wallets";
 import { CrosshairBus } from "../stream-store";
@@ -75,6 +76,7 @@ import {
   listTradeBots,
   setGlobalKillSwitch,
   setTradeBotStatus,
+  setTradeSolanaHandoff,
   submitTradeOrder,
   updateSolanaTrigger,
   type CreateSolanaTriggerRequest,
@@ -90,6 +92,7 @@ import { OrderExecutionWidget } from "../components/trade/OrderExecutionWidget";
 import { PositionsWidget } from "../components/trade/PositionsWidget";
 import { BotAgentWidget } from "../components/trade/BotAgentWidget";
 import { TradeStrategiesTab } from "../components/trade/TradeStrategiesTab";
+import { SolanaDeFiPanel } from "../components/trade/SolanaDeFiPanel";
 import { TradeDeskTab } from "../components/trade/TradeDeskTab";
 import { TradeJournalTab } from "../components/trade/TradeJournalTab";
 import "./TradeWorkspace.css";
@@ -100,12 +103,13 @@ const LAYOUTS: { id: TradeLayoutMode; label: string }[] = [
   { id: "2x2", label: "2×2" },
 ];
 
-type TradeSubTab = "terminal" | "strategies" | "desk" | "journal";
+type TradeSubTab = "terminal" | "strategies" | "pools" | "desk" | "journal";
 type ComposerTab = "manual" | "semi_auto" | "bot";
 type SummaryRow = { label: string; value: string; mono?: boolean };
 
 function subTabFromRoute(route: string): TradeSubTab {
   if (route === "trade/strategies") return "strategies";
+  if (route === "trade/pools") return "pools";
   if (route === "trade/desk") return "desk";
   if (route === "trade/journal") return "journal";
   return "terminal";
@@ -113,6 +117,7 @@ function subTabFromRoute(route: string): TradeSubTab {
 
 function routeForSubTab(tab: TradeSubTab): string {
   if (tab === "strategies") return "trade/strategies";
+  if (tab === "pools") return "trade/pools";
   if (tab === "desk") return "trade/desk";
   if (tab === "journal") return "trade/journal";
   return "trade";
@@ -158,6 +163,7 @@ export function TradeWorkspace() {
   const [jupiterQuote, setJupiterQuote] =
     useState<JupiterSwapQuoteResponse | null>(null);
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
+  const [solanaWallets, setSolanaWallets] = useState<SolanaWallet[]>([]);
   const [stepUpMode, setStepUpMode] = useState<
     "" | "password_setup" | "step_up"
   >("");
@@ -333,6 +339,7 @@ export function TradeWorkspace() {
       .then((res) => {
         if (!cancelled) {
           setPasskeyEnabled(Boolean(res.security?.passkeyEnabled));
+          setSolanaWallets(res.wallets ?? []);
         }
       })
       .catch(() => {});
@@ -1116,6 +1123,11 @@ export function TradeWorkspace() {
                   testId: "lab-tab-scripts",
                 },
                 {
+                  id: "pools",
+                  label: "Pools",
+                  testId: "trade-tab-pools",
+                },
+                {
                   id: "desk",
                   label: "Paper Desk",
                   testId: "lab-tab-desk",
@@ -1533,6 +1545,29 @@ export function TradeWorkspace() {
           defaultInterval={activeTile?.interval ?? "1h"}
           scripts={labScripts}
           onDeskChanged={setDesk}
+        />
+      )}
+
+      {subTab === "pools" && (
+        <SolanaDeFiPanel
+          core={core}
+          wallets={solanaWallets}
+          t={t}
+          onSwapToken={(mint, symbol) => {
+            const firstNative = solanaWallets.find(
+              (w) => w.custody === "native_signer",
+            );
+            if (firstNative) {
+              setTradeSolanaHandoff({
+                walletId: firstNative.id,
+                walletHandle: firstNative.handle,
+                mint,
+                symbol,
+              });
+            }
+            navigate("trade");
+          }}
+          onOpenTasks={() => navigate("tasks")}
         />
       )}
 

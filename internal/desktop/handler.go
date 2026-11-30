@@ -646,6 +646,9 @@ func allowed(method, route string) bool {
 					return method == http.MethodPost
 				}
 			}
+			if validPathSegment(parts[0]) && parts[1] == "defi" && parts[2] == "positions" {
+				return method == http.MethodGet
+			}
 			return false
 		case 4:
 			if !validPathSegment(parts[0]) || !validPathSegment(parts[2]) {
@@ -778,8 +781,10 @@ func allowed(method, route string) bool {
 		return method == http.MethodPut
 	case "/api/v1/swarm/peers", "/api/v1/swarm/signals":
 		return method == http.MethodGet || method == http.MethodPost
-	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/prices", "/api/v1/solana/token-icon":
+	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
 		return method == http.MethodGet
+	case "/api/v1/solana/defi/action/preview":
+		return method == http.MethodPost
 	case "/api/v1/trade/state", "/api/v1/trade/accounts":
 		return method == http.MethodGet
 	case "/api/v1/trade/bots", "/api/v1/trade/solana/triggers":
@@ -1173,6 +1178,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/token-icon":
 		for key := range q {
 			if key != "mint" && key != "format" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/defi/pools":
+		for key := range q {
+			if key != "category" && key != "q" {
 				return false
 			}
 		}

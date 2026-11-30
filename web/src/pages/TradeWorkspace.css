@@ -1744,3 +1744,138 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Wave 10: Solana DeFi & Pools Hub */
+.trd-defi-root {
+  display: grid;
+  gap: 12px;
+  padding: 12px 16px 24px;
+  min-width: 0;
+}
+
+.trd-defi-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.trd-defi-filters,
+.trd-defi-tools,
+.trd-defi-positions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.trd-defi-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+}
+
+.trd-defi-search input {
+  border: 0;
+  background: transparent;
+  color: var(--wt-text);
+  font-size: 12px;
+  min-width: 190px;
+  padding: 6px 0;
+}
+
+.trd-defi-pos-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-panel);
+  font-size: 12px;
+}
+
+.trd-defi-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 14px;
+  align-items: start;
+}
+
+.trd-defi-table-wrap {
+  border-radius: var(--radius-sm);
+  background: var(--wt-panel);
+  overflow-x: auto;
+}
+
+.trd-defi-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.trd-defi-table th,
+.trd-defi-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--wt-border);
+  white-space: nowrap;
+}
+
+.trd-defi-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.trd-defi-table tr.is-selected {
+  background: var(--wt-raised-2);
+}
+
+.trd-defi-pool-name,
+.trd-defi-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.trd-defi-apy {
+  color: var(--wt-ok);
+  font-weight: 600;
+}
+
+.trd-defi-drawer {
+  width: 320px;
+  padding: 14px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-panel);
+  display: grid;
+  gap: 12px;
+}
+
+.trd-defi-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trd-defi-drawer-head h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+@media (max-width: 960px) {
+  .trd-defi-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .trd-defi-drawer {
+    width: 100%;
+  }
+}
