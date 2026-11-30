@@ -261,7 +261,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := responseLimit(r.URL.Path)
 	data, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
-	if err != nil || int64(len(data)) > limit || !strings.HasPrefix(response.Header.Get("Content-Type"), "application/json") {
+	ct := response.Header.Get("Content-Type")
+	if r.URL.Path == "/api/v1/solana/token-icon" && response.StatusCode == http.StatusOK &&
+		(strings.HasPrefix(ct, "image/png") || strings.HasPrefix(ct, "image/jpeg") || strings.HasPrefix(ct, "image/webp") || strings.HasPrefix(ct, "image/gif") || strings.HasPrefix(ct, "image/svg+xml")) {
+		if err != nil || int64(len(data)) > 256*1024 {
+			fail(w, 502, "invalid private core response")
+			return
+		}
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "private, max-age=86400")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+		return
+	}
+	if err != nil || int64(len(data)) > limit || !strings.HasPrefix(ct, "application/json") {
 		fail(w, 502, "invalid private core response")
 		return
 	}
@@ -579,7 +592,7 @@ func allowed(method, route string) bool {
 				return method == http.MethodGet || method == http.MethodPut
 			case "connections", "rpc":
 				return method == http.MethodPut
-			case "activity":
+			case "activity", "history":
 				return method == http.MethodGet
 			case "freeze", "balance", "backup", "reviews":
 				return method == http.MethodPost
@@ -722,6 +735,8 @@ func allowed(method, route string) bool {
 		return method == http.MethodPut
 	case "/api/v1/swarm/peers", "/api/v1/swarm/signals":
 		return method == http.MethodGet || method == http.MethodPost
+	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/prices", "/api/v1/solana/token-icon":
+		return method == http.MethodGet
 	case "/api/v1/trade/state", "/api/v1/trade/accounts":
 		return method == http.MethodGet
 	case "/api/v1/trade/bots":
@@ -777,7 +792,7 @@ func responseLimit(route string) int64 {
 	if strings.HasPrefix(route, "/api/v1/lab/") {
 		return 2 * 1024 * 1024
 	}
-	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") {
+	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/solana/") {
 		return 1 * 1024 * 1024
 	}
 	if route == "/api/v1/accounts/read" {
@@ -1066,6 +1081,41 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/policy":
 		for key := range q {
 			if key != "walletId" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") && strings.HasSuffix(r.URL.Path, "/history"):
+		for key := range q {
+			if key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/tokens/search":
+		for key := range q {
+			if key != "q" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/tokens/meta":
+		for key := range q {
+			if key != "mints" && key != "walletId" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/prices":
+		for key := range q {
+			if key != "mints" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/solana/token-icon":
+		for key := range q {
+			if key != "mint" && key != "format" {
 				return false
 			}
 		}

@@ -366,6 +366,23 @@ func (c *SocketClient) FetchBalance(ctx context.Context, walletID string) (Balan
 	return out, err
 }
 
+func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
+	if limit <= 0 || limit > 20 {
+		limit = 15
+	}
+	var resp struct {
+		Transactions []OnchainTxRecord `json:"transactions"`
+	}
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/wallets/%s/history?limit=%d", url.PathEscape(walletID), limit), nil, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Transactions == nil {
+		return []OnchainTxRecord{}, nil
+	}
+	return resp.Transactions, nil
+}
+
 func (c *SocketClient) ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error) {
 	var out WalletAccountsRPCResult
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc-accounts", map[string]any{

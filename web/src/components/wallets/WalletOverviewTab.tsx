@@ -14,13 +14,16 @@ import {
   type WalletConnections,
 } from "../../wallets";
 import {
+  formatPctChange,
   formatSolFromLamports,
+  formatUsdValue,
   isMiningWalletReady,
   isTradingWalletReady,
   normalizeClusterChoice,
   shortAddress,
   TRADING_VENUES,
 } from "./wallet-helpers";
+import { TokenAvatar } from "./TokenAvatar";
 
 export interface MiningDraft {
   maxPerRoundSol: string;
@@ -463,31 +466,96 @@ export function WalletOverviewTab({
         </div>
 
         <div className="wt-hairline-table">
-          <div className="wt-hairline-row">
-            <div className="wt-wasset-id">
-              <strong>SOL</strong>
-              <span className="wt-wmeta-note">Solana</span>
+          <div className="wt-hairline-row wt-tok-row">
+            <div className="wt-tok-left">
+              <TokenAvatar
+                mint="So11111111111111111111111111111111111111112"
+                symbol="SOL"
+                logoUri="/wen/sol-icon.svg"
+                size={28}
+              />
+              <div className="wt-tok-meta">
+                <div className="wt-tok-title">
+                  <strong>SOL</strong>
+                  <span className="wt-wmeta-note">Solana</span>
+                </div>
+                {balance?.solPriceUsd ? (
+                  <div className="wt-tok-sub f-mono">
+                    <span>{formatUsdValue(balance.solPriceUsd)}</span>
+                    {typeof balance.solChange24hPct === "number" && (
+                      <span
+                        className={`wt-tok-chg${balance.solChange24hPct >= 0 ? " is-up" : " is-down"}`}
+                      >
+                        {formatPctChange(balance.solChange24hPct)}
+                      </span>
+                    )}
+                  </div>
+                ) : null}
+              </div>
             </div>
             <div className="wt-wasset-val">
-              <strong className="f-mono">
-                {balance ? `${balance.sol} SOL` : "—"}
-              </strong>
+              <div className="wt-tok-val f-mono">
+                <strong>{balance ? `${balance.sol} SOL` : "—"}</strong>
+                {balance?.solValueUsd ? (
+                  <span className="wt-wmeta-note">
+                    {formatUsdValue(balance.solValueUsd)}
+                  </span>
+                ) : null}
+              </div>
             </div>
           </div>
 
           {tokens.map((tok) => {
             const known = SOLANA_COMMON_TOKENS.find((k) => k.mint === tok.mint);
-            const symbol = known?.symbol ?? shortAddress(tok.mint, 4, 4);
+            const symbol =
+              tok.symbol || known?.symbol || shortAddress(tok.mint, 4, 4);
+            const displayName = tok.name || shortAddress(tok.mint, 4, 4);
+            const isT22 = tok.tokenProgram === "token-2022";
             return (
-              <div className="wt-hairline-row" key={tok.mint}>
-                <div className="wt-wasset-id" title={tok.mint}>
-                  <strong>{symbol}</strong>
-                  <span className="wt-wmeta-note f-mono">
-                    {shortAddress(tok.mint, 4, 4)}
-                  </span>
+              <div className="wt-hairline-row wt-tok-row" key={tok.mint}>
+                <div className="wt-tok-left" title={tok.mint}>
+                  <TokenAvatar
+                    mint={tok.mint}
+                    symbol={symbol}
+                    logoUri={tok.logoUri}
+                    size={28}
+                  />
+                  <div className="wt-tok-meta">
+                    <div className="wt-tok-title">
+                      <strong>{symbol}</strong>
+                      {tok.verified ? (
+                        <ShieldCheck
+                          size={12}
+                          className="wt-tok-verified"
+                          aria-label={t("Verified token")}
+                        />
+                      ) : null}
+                      {isT22 && <span className="wt-tok-tag">T22</span>}
+                      <span className="wt-wmeta-note">{displayName}</span>
+                    </div>
+                    {tok.priceUsd ? (
+                      <div className="wt-tok-sub f-mono">
+                        <span>{formatUsdValue(tok.priceUsd)}</span>
+                        {typeof tok.change24hPct === "number" && (
+                          <span
+                            className={`wt-tok-chg${tok.change24hPct >= 0 ? " is-up" : " is-down"}`}
+                          >
+                            {formatPctChange(tok.change24hPct)}
+                          </span>
+                        )}
+                      </div>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="wt-wasset-val">
-                  <strong className="f-mono">{tok.amountHuman}</strong>
+                  <div className="wt-tok-val f-mono">
+                    <strong>{`${tok.amountHuman} ${symbol}`}</strong>
+                    {tok.valueUsd ? (
+                      <span className="wt-wmeta-note">
+                        {formatUsdValue(tok.valueUsd)}
+                      </span>
+                    ) : null}
+                  </div>
                   {!isWatch && !isMining && (
                     <div className="wt-wasset-actions">
                       <button

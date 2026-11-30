@@ -100,9 +100,20 @@ export interface SolanaWallet {
 
 export interface WalletTokenBalance {
   mint: string;
+  tokenProgram?: "spl" | "token-2022" | string;
   amountRaw: string;
   decimals: number;
   amountHuman: string;
+  symbol?: string;
+  name?: string;
+  logoUri?: string;
+  priceUsd?: number;
+  valueUsd?: number;
+  change24hPct?: number | null;
+  verified?: boolean | null;
+  organicScore?: number | null;
+  mintAuthorityDisabled?: boolean | null;
+  freezeAuthorityDisabled?: boolean | null;
 }
 
 export interface WalletBalanceResult {
@@ -112,8 +123,64 @@ export interface WalletBalanceResult {
   rpcHost: string;
   lamports: string;
   sol: string;
+  solPriceUsd?: number;
+  solValueUsd?: number;
+  solChange24hPct?: number | null;
+  totalUsd?: number;
+  dasUsed?: boolean;
   tokens?: WalletTokenBalance[];
   latencyMs: number;
+}
+
+export interface SolanaTokenMeta {
+  mint: string;
+  symbol: string;
+  name: string;
+  decimals: number;
+  tokenProgram: "native" | "spl" | "token-2022" | string;
+  logoUri: string;
+  priceUsd?: number;
+  change24hPct?: number | null;
+  liquidityUsd?: number;
+  marketCapUsd?: number;
+  verified?: boolean | null;
+  organicScore?: number | null;
+  organicLabel?: string;
+  isSus?: boolean;
+  mintAuthorityDisabled?: boolean | null;
+  freezeAuthorityDisabled?: boolean | null;
+  tags?: string[];
+  source?: string;
+}
+
+export interface SolanaTokenPrice {
+  mint: string;
+  usdPrice: number;
+  change24hPct?: number | null;
+  liquidityUsd?: number;
+  updatedAt: number;
+}
+
+export interface OnchainTokenDelta {
+  mint: string;
+  decimals: number;
+  deltaHuman: string;
+  symbol?: string;
+  logoUri?: string;
+}
+
+export interface OnchainTxRecord {
+  signature: string;
+  slot: number;
+  blockTime: number;
+  status: "confirmed" | "failed" | string;
+  error?: string;
+  feeLamports: string;
+  direction: "in" | "out" | "swap" | "self" | "contract" | string;
+  solDeltaLamports: string;
+  tokenDeltas?: OnchainTokenDelta[];
+  counterparty?: string;
+  cluster?: string;
 }
 
 export interface WalletReview {
@@ -760,5 +827,52 @@ export async function deleteWallet(
     undefined,
     undefined,
     stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function fetchWalletHistory(
+  core: CoreRequestOnly,
+  walletId: string,
+  limit = 15,
+): Promise<{ transactions: OnchainTxRecord[] }> {
+  return core.request<{ transactions: OnchainTxRecord[] }>(
+    `wallets/${encodeURIComponent(walletId)}/history?limit=${encodeURIComponent(String(limit))}`,
+    "GET",
+  );
+}
+
+export async function searchSolanaTokens(
+  core: CoreRequestOnly,
+  query: string,
+  limit = 20,
+): Promise<{ tokens: SolanaTokenMeta[] }> {
+  return core.request<{ tokens: SolanaTokenMeta[] }>(
+    `solana/tokens/search?q=${encodeURIComponent(query)}&limit=${encodeURIComponent(String(limit))}`,
+    "GET",
+  );
+}
+
+export async function lookupSolanaTokenMeta(
+  core: CoreRequestOnly,
+  mints: string[],
+  walletId?: string,
+): Promise<{ tokens: Record<string, SolanaTokenMeta> }> {
+  if (mints.length === 0) return { tokens: {} };
+  const params = new URLSearchParams({ mints: mints.join(",") });
+  if (walletId) params.set("walletId", walletId);
+  return core.request<{ tokens: Record<string, SolanaTokenMeta> }>(
+    `solana/tokens/meta?${params.toString()}`,
+    "GET",
+  );
+}
+
+export async function fetchSolanaPrices(
+  core: CoreRequestOnly,
+  mints: string[],
+): Promise<{ prices: Record<string, SolanaTokenPrice> }> {
+  if (mints.length === 0) return { prices: {} };
+  return core.request<{ prices: Record<string, SolanaTokenPrice> }>(
+    `solana/prices?mints=${encodeURIComponent(mints.join(","))}`,
+    "GET",
   );
 }

@@ -30,6 +30,7 @@ import {
   executeNativeWalletReview,
   exportEncryptedBackup,
   fetchWalletBalance,
+  fetchWalletHistory,
   isWebAuthnAvailable,
   listWalletActivity,
   listWallets,
@@ -49,6 +50,7 @@ import {
   updateWalletRPC,
   type AuditEntry,
   type LedgerEntry,
+  type OnchainTxRecord,
   type SolanaWallet,
   type WalletBalanceResult,
   type WalletConnections,
@@ -88,6 +90,7 @@ import {
   buildTradingActivationPolicy,
   custodyLabel,
   formatSolFromLamports,
+  formatUsdValue,
   normalizeClusterChoice,
   operationLabel,
   resolveRecipientLabel,
@@ -114,6 +117,7 @@ export function WalletsWorkspace() {
   const [reviews, setReviews] = useState<WalletReview[]>([]);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [audit, setAudit] = useState<AuditEntry[]>([]);
+  const [history, setHistory] = useState<OnchainTxRecord[]>([]);
 
   const [securityPosture, setSecurityPosture] =
     useState<WalletSecurityPosture | null>(null);
@@ -221,6 +225,19 @@ export function WalletsWorkspace() {
     }
   }, [core.mode, core.request]);
 
+  const loadHistory = useCallback(
+    async (walletId: string) => {
+      if (!walletId || core.mode !== "ready") return;
+      try {
+        const res = await fetchWalletHistory(core, walletId, 15);
+        setHistory(res.transactions ?? []);
+      } catch {
+        setHistory([]);
+      }
+    },
+    [core.mode, core.request],
+  );
+
   const loadActivity = useCallback(
     async (walletId: string) => {
       if (!walletId || core.mode !== "ready") return;
@@ -290,10 +307,15 @@ export function WalletsWorkspace() {
       setReviews([]);
       setLedger([]);
       setAudit([]);
+      setHistory([]);
       return;
     }
+    setHistory([]);
     void loadActivity(selected.id);
-  }, [selected?.id, selected?.updatedAt, loadActivity]);
+    if (activeTab === "activity") {
+      void loadHistory(selected.id);
+    }
+  }, [selected?.id, selected?.updatedAt, activeTab, loadActivity, loadHistory]);
 
   async function refreshAllBalances() {
     setBusy(true);
@@ -1384,9 +1406,16 @@ export function WalletsWorkspace() {
 
                   <div className="wt-whero-mid">
                     <div className="wt-whero-bal">
-                      <strong className="f-mono">
-                        {selBalance ? `${selBalance.sol} SOL` : "— SOL"}
-                      </strong>
+                      <div className="wt-whero-bal-line">
+                        <strong className="f-mono">
+                          {selBalance ? `${selBalance.sol} SOL` : "— SOL"}
+                        </strong>
+                        {selBalance?.totalUsd ? (
+                          <span className="wt-whero-usd f-mono">
+                            {formatUsdValue(selBalance.totalUsd)}
+                          </span>
+                        ) : null}
+                      </div>
                       <button
                         type="button"
                         className="wt-waddr-btn f-mono"
@@ -1490,7 +1519,12 @@ export function WalletsWorkspace() {
                         type="button"
                         role="tab"
                         aria-selected={activeTab === item.id}
-                        onClick={() => setActiveTab(item.id)}
+                        onClick={() => {
+                          setActiveTab(item.id);
+                          if (item.id === "activity" && selected) {
+                            void loadHistory(selected.id);
+                          }
+                        }}
                       >
                         {item.label}
                       </button>
@@ -1567,15 +1601,18 @@ export function WalletsWorkspace() {
                 ) : (
                   <WalletActivityTab
                     wallets={wallets}
+                    cluster={selected.rpc.cluster}
                     reviews={reviews}
                     ledger={ledger}
                     audit={audit}
+                    history={history}
                     busy={busy}
                     t={t}
                     onExecuteReview={async (rv) => {
                       await handleExecuteReview(rv);
                     }}
                     onCheckStatus={handleCheckStatus}
+                    onRefreshHistory={() => loadHistory(selected.id)}
                   />
                 )}
               </>

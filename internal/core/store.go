@@ -26,6 +26,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/telegram"
 	"github.com/fased-ai/fased-app/internal/trade"
 	"github.com/fased-ai/fased-app/internal/update"
@@ -84,6 +85,8 @@ type Store struct {
 	deskSvc                       *desk.Service
 	tradeMu                       sync.Mutex
 	tradeSvc                      *trade.Service
+	solTokensMu                   sync.Mutex
+	solTokensSvc                  *soltokens.Engine
 	pluginsMu                     sync.Mutex
 	dataPlugins                   *dataPluginsDoc
 	enforceDataPlugins            bool
@@ -516,6 +519,14 @@ func (s *Store) Close() error {
 	if tr != nil {
 		trErr = tr.Close()
 	}
+	s.solTokensMu.Lock()
+	st := s.solTokensSvc
+	s.solTokensSvc = nil
+	s.solTokensMu.Unlock()
+	var stErr error
+	if st != nil {
+		stErr = st.Close()
+	}
 	s.custodyMu.Lock()
 	cSvc := s.custodySvc
 	cSock := s.custodySock
@@ -540,7 +551,7 @@ func (s *Store) Close() error {
 		cErr = cSvc.Close()
 	}
 	hlErr := s.clearHyperliquidRuntime()
-	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, cErr, hlErr, s.db.Close())
+	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, hlErr, s.db.Close())
 }
 func randomToken() (string, error) {
 	b := make([]byte, 32)

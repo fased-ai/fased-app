@@ -291,4 +291,59 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
   await expect(overview).toContainText("Trading & Agents");
   await expect(overview).toContainText("Manual Trading");
   await expect(overview).toContainText("Hyperliquid");
+
+  // 7. Phase 2 Universal Token Engine: USD valuation, token search API, CSP-safe icon proxy, and live Activity tab.
+  const tokenChecks = await page.evaluate(async () => {
+    const raw = (sessionStorage.getItem("fased.core.session.v1") || "").trim();
+    let token = raw;
+    if (raw.startsWith("{")) {
+      try {
+        token = JSON.parse(raw).token || "";
+      } catch {
+        token = raw;
+      }
+    }
+    const headers: Record<string, string> = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    const searchRes = await fetch("/api/v1/solana/tokens/search?q=USDC", {
+      headers,
+    });
+    const searchJson = await searchRes.json();
+    const iconRes = await fetch(
+      "/api/v1/solana/token-icon?mint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      { headers },
+    );
+    const dataUriRes = await fetch(
+      "/api/v1/solana/token-icon?mint=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&format=datauri",
+      { headers },
+    );
+    const dataUriJson = await dataUriRes.json();
+    return {
+      searchStatus: searchRes.status,
+      searchTokens: searchJson.tokens,
+      iconStatus: iconRes.status,
+      iconCt: iconRes.headers.get("content-type") || "",
+      dataUriStatus: dataUriRes.status,
+      dataUri: dataUriJson.dataUri || "",
+    };
+  });
+  expect(tokenChecks.searchStatus).toBe(200);
+  expect(
+    tokenChecks.searchTokens.some(
+      (tok: { symbol?: string; logoUri?: string }) =>
+        tok.symbol === "USDC" &&
+        typeof tok.logoUri === "string" &&
+        tok.logoUri.startsWith("/api/v1/solana/token-icon?mint="),
+    ),
+  ).toBe(true);
+  expect(tokenChecks.iconStatus).toBe(200);
+  expect(tokenChecks.iconCt).toMatch(/^image\//);
+  expect(tokenChecks.dataUriStatus).toBe(200);
+  expect(tokenChecks.dataUri).toMatch(/^data:image\//);
+
+  await page.getByRole("tab", { name: /^Activity/ }).click();
+  await expect(page.getByRole("tab", { name: "Transfers" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Refresh activity", exact: true }),
+  ).toBeVisible();
 });

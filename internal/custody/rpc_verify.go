@@ -598,8 +598,163 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 	return result
 }
 
-// fetchSPLBalancesRPC queries non-zero SPL token balances for ownerPubkey via the wallet's pinned RPC.
-func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string) ([]TokenBalance, error) {
+// isHeliusRPCHost reports whether rpcURL points to a Helius RPC endpoint supporting DAS.
+func isHeliusRPCHost(rpcURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rpcURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return strings.HasSuffix(host, ".helius-rpc.com") || host == "helius-rpc.com"
+}
+
+type dasBalanceSnapshot struct {
+	Lamports    uint64
+	SOLPriceUSD float64
+	SOLValueUSD float64
+	Tokens      []TokenBalance
+	LatencyMs   int64
+}
+
+// fetchDASAssetsRPC uses Helius DAS getAssetsByOwner to retrieve native SOL, SPL, Token-2022,
+// metadata, and USD pricing in a single JSON-RPC call.
+func fetchDASAssetsRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string) (dasBalanceSnapshot, error) {
+	var out struct {
+		NativeBalance *struct {
+			Lamports    uint64  `json:"lamports"`
+			PricePerSOL float64 `json:"price_per_sol"`
+			TotalPrice  float64 `json:"total_price"`
+		} `json:"nativeBalance"`
+		Items []struct {
+			ID        string `json:"id"`
+			Interface string `json:"interface"`
+			Content   struct {
+				Metadata struct {
+					Name   string `json:"name"`
+					Symbol string `json:"symbol"`
+				} `json:"metadata"`
+				Links struct {
+					Image string `json:"image"`
+				} `json:"links"`
+			} `json:"content"`
+			TokenInfo *struct {
+				Symbol       string `json:"symbol"`
+				Balance      uint64 `json:"balance"`
+				Decimals     uint8  `json:"decimals"`
+				TokenProgram string `json:"token_program"`
+				PriceInfo    *struct {
+					PricePerToken float64 `json:"price_per_token"`
+					TotalPrice    float64 `json:"total_price"`
+				} `json:"price_info"`
+			} `json:"token_info"`
+		} `json:"items"`
+	}
+	lat, err := rpcJSONCall(ctx, transport, rpcURL, "getAssetsByOwner", map[string]any{
+		"ownerAddress": ownerPubkey,
+		"page":         1,
+		"limit":        200,
+		"displayOptions": map[string]bool{
+			"showFungible":      true,
+			"showNativeBalance": true,
+			"showZeroBalance":   false,
+		},
+	}, &out)
+	if err != nil {
+		return dasBalanceSnapshot{}, err
+	}
+	if out.NativeBalance == nil {
+		return dasBalanceSnapshot{}, errors.New("DAS response omitted nativeBalance")
+	}
+	byMint := make(map[string]*TokenBalance)
+	for _, item := range out.Items {
+		if item.TokenInfo == nil || item.TokenInfo.Balance == 0 {
+			continue
+		}
+		iface := strings.TrimSpace(item.Interface)
+		if iface != "" && iface != "FungibleToken" && iface != "FungibleAsset" {
+			continue
+		}
+		mint := strings.TrimSpace(item.ID)
+		if mint == "" || mint == onchain.SOL {
+			continue
+		}
+		prog := "spl"
+		if strings.TrimSpace(item.TokenInfo.TokenProgram) == SolanaToken2022 {
+			prog = "token-2022"
+		}
+		sym := strings.TrimSpace(item.TokenInfo.Symbol)
+		if sym == "" {
+			sym = strings.TrimSpace(item.Content.Metadata.Symbol)
+		}
+		name := strings.TrimSpace(item.Content.Metadata.Name)
+		img := strings.TrimSpace(item.Content.Links.Image)
+		var priceUSD, valUSD float64
+		if item.TokenInfo.PriceInfo != nil {
+			if !math.IsNaN(item.TokenInfo.PriceInfo.PricePerToken) && item.TokenInfo.PriceInfo.PricePerToken > 0 {
+				priceUSD = item.TokenInfo.PriceInfo.PricePerToken
+			}
+			if !math.IsNaN(item.TokenInfo.PriceInfo.TotalPrice) && item.TokenInfo.PriceInfo.TotalPrice > 0 {
+				valUSD = item.TokenInfo.PriceInfo.TotalPrice
+			}
+		}
+		if cur, ok := byMint[mint]; ok {
+			cur.AmountRaw += item.TokenInfo.Balance
+			cur.AmountHuman = FormatRawAmount(cur.AmountRaw, cur.Decimals)
+			if cur.PriceUSD > 0 {
+				cur.ValueUSD = (float64(cur.AmountRaw) / math.Pow10(int(cur.Decimals))) * cur.PriceUSD
+			} else if valUSD > 0 {
+				cur.ValueUSD += valUSD
+			}
+		} else {
+			if valUSD == 0 && priceUSD > 0 {
+				valUSD = (float64(item.TokenInfo.Balance) / math.Pow10(int(item.TokenInfo.Decimals))) * priceUSD
+			}
+			byMint[mint] = &TokenBalance{
+				Mint:         mint,
+				TokenProgram: prog,
+				AmountRaw:    item.TokenInfo.Balance,
+				Decimals:     item.TokenInfo.Decimals,
+				AmountHuman:  FormatRawAmount(item.TokenInfo.Balance, item.TokenInfo.Decimals),
+				Symbol:       sym,
+				Name:         name,
+				LogoURI:      img,
+				PriceUSD:     priceUSD,
+				ValueUSD:     valUSD,
+			}
+		}
+	}
+	tokens := make([]TokenBalance, 0, len(byMint))
+	for _, tb := range byMint {
+		tokens = append(tokens, *tb)
+	}
+	slices.SortFunc(tokens, func(a, b TokenBalance) int {
+		if a.ValueUSD != b.ValueUSD {
+			if a.ValueUSD > b.ValueUSD {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Mint, b.Mint)
+	})
+	solPrice := out.NativeBalance.PricePerSOL
+	if math.IsNaN(solPrice) || solPrice < 0 {
+		solPrice = 0
+	}
+	solVal := out.NativeBalance.TotalPrice
+	if (math.IsNaN(solVal) || solVal <= 0) && solPrice > 0 {
+		solVal = (float64(out.NativeBalance.Lamports) / 1e9) * solPrice
+	}
+	return dasBalanceSnapshot{
+		Lamports:    out.NativeBalance.Lamports,
+		SOLPriceUSD: solPrice,
+		SOLValueUSD: solVal,
+		Tokens:      tokens,
+		LatencyMs:   lat,
+	}, nil
+}
+
+// fetchTokenProgramBalancesRPC queries non-zero accounts for one token program (SPL or Token-2022).
+func fetchTokenProgramBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, programID, progLabel string) ([]TokenBalance, error) {
 	var out struct {
 		Value []struct {
 			Account struct {
@@ -620,7 +775,7 @@ func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcUR
 	}
 	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getTokenAccountsByOwner", []any{
 		ownerPubkey,
-		map[string]string{"programId": SolanaTokenProgram},
+		map[string]string{"programId": programID},
 		map[string]string{"encoding": "jsonParsed"},
 	}, &out); err != nil {
 		return nil, err
@@ -644,10 +799,52 @@ func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcUR
 				human = FormatRawAmount(amt, info.TokenAmount.Decimals)
 			}
 			byMint[info.Mint] = &TokenBalance{
-				Mint:        info.Mint,
-				AmountRaw:   amt,
-				Decimals:    info.TokenAmount.Decimals,
-				AmountHuman: human,
+				Mint:         info.Mint,
+				TokenProgram: progLabel,
+				AmountRaw:    amt,
+				Decimals:     info.TokenAmount.Decimals,
+				AmountHuman:  human,
+			}
+		}
+	}
+	tokens := make([]TokenBalance, 0, len(byMint))
+	for _, tb := range byMint {
+		tokens = append(tokens, *tb)
+	}
+	return tokens, nil
+}
+
+// fetchSPLBalancesRPC queries BOTH standard SPL Token and Token-2022 balances for ownerPubkey.
+func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string) ([]TokenBalance, error) {
+	var (
+		splTokens []TokenBalance
+		t22Tokens []TokenBalance
+		splErr    error
+		t22Err    error
+		wg        sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		splTokens, splErr = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaTokenProgram, "spl")
+	}()
+	go func() {
+		defer wg.Done()
+		t22Tokens, t22Err = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaToken2022, "token-2022")
+	}()
+	wg.Wait()
+	if splErr != nil && t22Err != nil {
+		return nil, splErr
+	}
+	byMint := make(map[string]*TokenBalance, len(splTokens)+len(t22Tokens))
+	for _, list := range [][]TokenBalance{splTokens, t22Tokens} {
+		for _, tok := range list {
+			if cur, ok := byMint[tok.Mint]; ok {
+				cur.AmountRaw += tok.AmountRaw
+				cur.AmountHuman = FormatRawAmount(cur.AmountRaw, cur.Decimals)
+			} else {
+				cp := tok
+				byMint[tok.Mint] = &cp
 			}
 		}
 	}
@@ -657,4 +854,246 @@ func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcUR
 	}
 	slices.SortFunc(tokens, func(a, b TokenBalance) int { return strings.Compare(a.Mint, b.Mint) })
 	return tokens, nil
+}
+
+// fetchWalletHistoryRPC queries recent confirmed/failed on-chain transactions for ownerPubkey.
+func fetchWalletHistoryRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int) ([]OnchainTxRecord, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	var sigs []struct {
+		Signature string `json:"signature"`
+		Slot      uint64 `json:"slot"`
+		Err       any    `json:"err"`
+		BlockTime *int64 `json:"blockTime"`
+	}
+	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getSignaturesForAddress", []any{
+		ownerPubkey,
+		map[string]any{"limit": limit},
+	}, &sigs); err != nil {
+		return nil, err
+	}
+	if len(sigs) == 0 {
+		return []OnchainTxRecord{}, nil
+	}
+	records := make([]OnchainTxRecord, len(sigs))
+	sem := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	for i, s := range sigs {
+		idx := i
+		sigInfo := s
+		var bt int64
+		if sigInfo.BlockTime != nil {
+			bt = *sigInfo.BlockTime
+		}
+		status := "confirmed"
+		errMsg := ""
+		if sigInfo.Err != nil {
+			status = "failed"
+			if b, jErr := json.Marshal(sigInfo.Err); jErr == nil {
+				errMsg = string(b)
+			}
+		}
+		records[idx] = OnchainTxRecord{
+			Signature: sigInfo.Signature,
+			Slot:      sigInfo.Slot,
+			BlockTime: bt,
+			Status:    status,
+			Error:     errMsg,
+			Direction: "contract",
+			Cluster:   cluster,
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			var tx struct {
+				Slot      uint64 `json:"slot"`
+				BlockTime *int64 `json:"blockTime"`
+				Meta      *struct {
+					Err          any      `json:"err"`
+					Fee          uint64   `json:"fee"`
+					PreBalances  []uint64 `json:"preBalances"`
+					PostBalances []uint64 `json:"postBalances"`
+					PreToken     []struct {
+						Mint          string `json:"mint"`
+						Owner         string `json:"owner"`
+						UITokenAmount struct {
+							Amount   string `json:"amount"`
+							Decimals uint8  `json:"decimals"`
+						} `json:"uiTokenAmount"`
+					} `json:"preTokenBalances"`
+					PostToken []struct {
+						Mint          string `json:"mint"`
+						Owner         string `json:"owner"`
+						UITokenAmount struct {
+							Amount   string `json:"amount"`
+							Decimals uint8  `json:"decimals"`
+						} `json:"uiTokenAmount"`
+					} `json:"postTokenBalances"`
+				} `json:"meta"`
+				Transaction *struct {
+					Message *struct {
+						AccountKeys []json.RawMessage `json:"accountKeys"`
+					} `json:"message"`
+				} `json:"transaction"`
+			}
+			if _, err := rpcJSONCall(ctx, transport, rpcURL, "getTransaction", []any{
+				sigInfo.Signature,
+				map[string]any{
+					"encoding":                       "jsonParsed",
+					"maxSupportedTransactionVersion": 0,
+				},
+			}, &tx); err != nil || tx.Meta == nil {
+				return
+			}
+			rec := records[idx]
+			if tx.Slot > 0 {
+				rec.Slot = tx.Slot
+			}
+			if tx.BlockTime != nil {
+				rec.BlockTime = *tx.BlockTime
+			}
+			rec.FeeLamports = tx.Meta.Fee
+			if tx.Meta.Err != nil {
+				rec.Status = "failed"
+				if b, jErr := json.Marshal(tx.Meta.Err); jErr == nil {
+					rec.Error = string(b)
+				}
+			}
+			// Extract account pubkeys (jsonParsed returns objects {pubkey: "..."} or strings).
+			var keys []string
+			if tx.Transaction != nil && tx.Transaction.Message != nil {
+				keys = make([]string, 0, len(tx.Transaction.Message.AccountKeys))
+				for _, rawKey := range tx.Transaction.Message.AccountKeys {
+					var strKey string
+					if json.Unmarshal(rawKey, &strKey) == nil && strKey != "" {
+						keys = append(keys, strKey)
+						continue
+					}
+					var objKey struct {
+						Pubkey string `json:"pubkey"`
+					}
+					if json.Unmarshal(rawKey, &objKey) == nil && objKey.Pubkey != "" {
+						keys = append(keys, objKey.Pubkey)
+						continue
+					}
+					keys = append(keys, "")
+				}
+			}
+			ownerIdx := -1
+			for kIdx, pk := range keys {
+				if pk == ownerPubkey {
+					ownerIdx = kIdx
+					break
+				}
+			}
+			if ownerIdx >= 0 && ownerIdx < len(tx.Meta.PreBalances) && ownerIdx < len(tx.Meta.PostBalances) {
+				rec.SOLDeltaLamports = int64(tx.Meta.PostBalances[ownerIdx]) - int64(tx.Meta.PreBalances[ownerIdx])
+			}
+			// Find a counterparty (first non-owner account with opposite SOL change, excluding fee-only).
+			for kIdx, pk := range keys {
+				if pk == "" || pk == ownerPubkey || kIdx >= len(tx.Meta.PreBalances) || kIdx >= len(tx.Meta.PostBalances) {
+					continue
+				}
+				if pk == SolanaSystemProgram || pk == SolanaComputeBudget || pk == SolanaTokenProgram || pk == SolanaToken2022 || pk == SolanaATAProgram {
+					continue
+				}
+				d := int64(tx.Meta.PostBalances[kIdx]) - int64(tx.Meta.PreBalances[kIdx])
+				if (rec.SOLDeltaLamports < 0 && d > 0) || (rec.SOLDeltaLamports > 0 && d < 0) {
+					rec.Counterparty = pk
+					break
+				}
+			}
+			// Compute net token deltas for ownerPubkey.
+			type tokAcc struct {
+				pre      int64
+				post     int64
+				decimals uint8
+			}
+			tokMap := make(map[string]*tokAcc)
+			for _, pt := range tx.Meta.PreToken {
+				if pt.Owner != ownerPubkey || pt.Mint == "" {
+					continue
+				}
+				amt, pErr := strconv.ParseInt(strings.TrimSpace(pt.UITokenAmount.Amount), 10, 64)
+				if pErr != nil {
+					continue
+				}
+				acc := tokMap[pt.Mint]
+				if acc == nil {
+					acc = &tokAcc{decimals: pt.UITokenAmount.Decimals}
+					tokMap[pt.Mint] = acc
+				}
+				acc.pre += amt
+			}
+			for _, pt := range tx.Meta.PostToken {
+				if pt.Owner != ownerPubkey || pt.Mint == "" {
+					continue
+				}
+				amt, pErr := strconv.ParseInt(strings.TrimSpace(pt.UITokenAmount.Amount), 10, 64)
+				if pErr != nil {
+					continue
+				}
+				acc := tokMap[pt.Mint]
+				if acc == nil {
+					acc = &tokAcc{decimals: pt.UITokenAmount.Decimals}
+					tokMap[pt.Mint] = acc
+				}
+				acc.post += amt
+			}
+			hasPosTok, hasNegTok := false, false
+			for mint, acc := range tokMap {
+				diff := acc.post - acc.pre
+				if diff == 0 {
+					continue
+				}
+				sign := "+"
+				abs := uint64(diff)
+				if diff < 0 {
+					sign = "-"
+					abs = uint64(-diff)
+					hasNegTok = true
+				} else {
+					hasPosTok = true
+				}
+				rec.TokenDeltas = append(rec.TokenDeltas, OnchainTokenDelta{
+					Mint:       mint,
+					Decimals:   acc.decimals,
+					DeltaHuman: sign + FormatRawAmount(abs, acc.decimals),
+				})
+			}
+			slices.SortFunc(rec.TokenDeltas, func(a, b OnchainTokenDelta) int {
+				return strings.Compare(a.Mint, b.Mint)
+			})
+			// Classify direction cleanly.
+			netSOLNoFee := rec.SOLDeltaLamports
+			if ownerIdx == 0 {
+				netSOLNoFee += int64(rec.FeeLamports)
+			}
+			switch {
+			case (hasPosTok && hasNegTok) || (hasPosTok && netSOLNoFee < -1_000_000) || (hasNegTok && netSOLNoFee > 1_000_000):
+				rec.Direction = "swap"
+			case hasPosTok || netSOLNoFee > 0:
+				rec.Direction = "in"
+			case hasNegTok || netSOLNoFee < 0:
+				rec.Direction = "out"
+			case ownerIdx == 0 && len(rec.TokenDeltas) == 0 && netSOLNoFee == 0:
+				rec.Direction = "self"
+			default:
+				rec.Direction = "contract"
+			}
+			records[idx] = rec
+		}()
+	}
+	wg.Wait()
+	return records, nil
 }

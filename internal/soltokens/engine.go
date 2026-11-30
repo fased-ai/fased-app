@@ -1,0 +1,1336 @@
+package soltokens
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/onchain"
+	_ "modernc.org/sqlite"
+)
+
+const (
+	defaultJupTokensV2URL = "https://api.jup.ag/tokens/v2/search"
+	fallbackJupTokensURL  = "https://lite-api.jup.ag/tokens/v2/search"
+	defaultJupPriceV3URL  = "https://api.jup.ag/price/v3"
+	fallbackJupPriceURL   = "https://lite-api.jup.ag/price/v3"
+	krakenSOLTickerURL    = "https://api.kraken.com/0/public/Ticker?pair=SOLUSD"
+
+	metaCacheTTL         = 24 * time.Hour
+	priceCacheTTL        = 30 * time.Second
+	maxUpstreamRespBytes = 2 * 1024 * 1024
+	maxOffchainJSONBytes = 64 * 1024
+)
+
+// AccountReader reads raw Solana accounts via a wallet's signer-encrypted RPC for on-chain metadata fallback.
+type AccountReader func(ctx context.Context, addrs []string) (custody.WalletAccountsRPCResult, error)
+
+// TokenMeta describes a Solana token resolved via pinned registry, Helius DAS, Jupiter v2, or on-chain metadata.
+type TokenMeta struct {
+	Mint                    string   `json:"mint"`
+	Symbol                  string   `json:"symbol"`
+	Name                    string   `json:"name"`
+	Decimals                uint8    `json:"decimals"`
+	TokenProgram            string   `json:"tokenProgram"` // native | spl | token-2022
+	LogoURI                 string   `json:"logoUri"`
+	RemoteLogoURI           string   `json:"-"`
+	PriceUSD                float64  `json:"priceUsd,omitempty"`
+	Change24hPct            *float64 `json:"change24hPct,omitempty"`
+	LiquidityUSD            float64  `json:"liquidityUsd,omitempty"`
+	MarketCapUSD            float64  `json:"marketCapUsd,omitempty"`
+	Verified                *bool    `json:"verified,omitempty"`
+	OrganicScore            *float64 `json:"organicScore,omitempty"`
+	OrganicLabel            string   `json:"organicLabel,omitempty"`
+	IsSus                   bool     `json:"isSus,omitempty"`
+	MintAuthorityDisabled   *bool    `json:"mintAuthorityDisabled,omitempty"`
+	FreezeAuthorityDisabled *bool    `json:"freezeAuthorityDisabled,omitempty"`
+	Tags                    []string `json:"tags,omitempty"`
+	Source                  string   `json:"source,omitempty"`
+	UpdatedAt               int64    `json:"updatedAt,omitempty"`
+}
+
+// TokenPrice stores cached USD spot pricing for a Solana mint.
+type TokenPrice struct {
+	Mint         string   `json:"mint"`
+	USDPrice     float64  `json:"usdPrice"`
+	Change24hPct *float64 `json:"change24hPct,omitempty"`
+	LiquidityUSD float64  `json:"liquidityUsd,omitempty"`
+	UpdatedAt    int64    `json:"updatedAt"`
+}
+
+// Config configures the Universal Solana Token Engine.
+type Config struct {
+	DataDir       string
+	HTTPTransport http.RoundTripper
+	APIKeyFunc    func() string
+	FixtureMode   bool
+	TokensBaseURL string // Optional override for tests
+	PriceBaseURL  string // Optional override for tests
+	KrakenSOLURL  string // Optional override for tests
+	Now           func() time.Time
+}
+
+// Engine manages 3-layer Solana token metadata, search, pricing, and CSP-safe icon proxying.
+type Engine struct {
+	cfg        Config
+	db         *sql.DB
+	iconDir    string
+	httpClient *http.Client
+	iconClient *http.Client
+	mu         sync.RWMutex
+	pinned     map[string]TokenMeta
+	pinnedList []TokenMeta
+}
+
+// ProxyIconPath returns the canonical same-origin icon proxy URL for a mint.
+func ProxyIconPath(mint string) string {
+	clean := strings.TrimSpace(mint)
+	if clean == "" {
+		return ""
+	}
+	return "/api/v1/solana/token-icon?mint=" + url.QueryEscape(clean)
+}
+
+func boolPtr(v bool) *bool        { return &v }
+func floatPtr(v float64) *float64 { return &v }
+
+func buildPinnedTokens() (map[string]TokenMeta, []TokenMeta) {
+	list := []TokenMeta{
+		{
+			Mint:                    onchain.SOL,
+			Symbol:                  "SOL",
+			Name:                    "Solana",
+			Decimals:                9,
+			TokenProgram:            "native",
+			LogoURI:                 "/wen/sol-icon.svg",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(100),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+			Symbol:                  "USDC",
+			Name:                    "USD Coin",
+			Decimals:                6,
+			TokenProgram:            "spl",
+			RemoteLogoURI:           "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v/logo.png",
+			PriceUSD:                1.0,
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(100),
+			MintAuthorityDisabled:   boolPtr(false),
+			FreezeAuthorityDisabled: boolPtr(false),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",
+			Symbol:                  "USDT",
+			Name:                    "Tether USD",
+			Decimals:                6,
+			TokenProgram:            "spl",
+			RemoteLogoURI:           "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB/logo.png",
+			PriceUSD:                1.0,
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(99),
+			MintAuthorityDisabled:   boolPtr(false),
+			FreezeAuthorityDisabled: boolPtr(false),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    onchain.WENMiningMainnetBTCMint,
+			Symbol:                  "cbBTC",
+			Name:                    "Coinbase Wrapped BTC",
+			Decimals:                8,
+			TokenProgram:            "spl",
+			LogoURI:                 "/wen/btc-icon.svg",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(98),
+			MintAuthorityDisabled:   boolPtr(false),
+			FreezeAuthorityDisabled: boolPtr(false),
+			Source:                  "pinned",
+		},
+		{
+			Mint:         onchain.WENMiningDevnetBTCMint,
+			Symbol:       "cbBTC",
+			Name:         "Coinbase Wrapped BTC",
+			Decimals:     8,
+			TokenProgram: "spl",
+			LogoURI:      "/wen/btc-icon.svg",
+			Verified:     boolPtr(true),
+			OrganicScore: floatPtr(98),
+			Source:       "pinned",
+		},
+		{
+			Mint:                    "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN",
+			Symbol:                  "JUP",
+			Name:                    "Jupiter",
+			Decimals:                6,
+			TokenProgram:            "spl",
+			RemoteLogoURI:           "https://static.jup.ag/jup/icon.png",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(99),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263",
+			Symbol:                  "BONK",
+			Name:                    "Bonk",
+			Decimals:                5,
+			TokenProgram:            "spl",
+			RemoteLogoURI:           "https://arweave.net/hQiPZOsRZXGXBJd_82PhVdlM_hACsT_q6wqwf5cSY7I",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(97),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm",
+			Symbol:                  "WIF",
+			Name:                    "dogwifhat",
+			Decimals:                6,
+			TokenProgram:            "spl",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(95),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn",
+			Symbol:                  "JitoSOL",
+			Name:                    "Jito Staked SOL",
+			Decimals:                9,
+			TokenProgram:            "spl",
+			RemoteLogoURI:           "https://storage.googleapis.com/token-metadata/JitoSOL-256.png",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(99),
+			MintAuthorityDisabled:   boolPtr(false),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So",
+			Symbol:                  "mSOL",
+			Name:                    "Marinade staked SOL",
+			Decimals:                9,
+			TokenProgram:            "spl",
+			RemoteLogoURI:           "https://raw.githubusercontent.com/solana-labs/token-list/main/assets/mainnet/mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So/logo.png",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(98),
+			MintAuthorityDisabled:   boolPtr(false),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "jtojtomepa8beP8AuQc6eXt5FriJwfFMwQx2v2f9mCL",
+			Symbol:                  "JTO",
+			Name:                    "Jito",
+			Decimals:                9,
+			TokenProgram:            "spl",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(96),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "4k3Dyjzvzp8eMZWUXbBCjEvwSkkk59S5iCNLY3QrkX6R",
+			Symbol:                  "RAY",
+			Name:                    "Raydium",
+			Decimals:                6,
+			TokenProgram:            "spl",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(97),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:                    "HZ1JovNiVvGrGNiiYvEozEVgZ58xaU3RKwX8eACQBCt3",
+			Symbol:                  "PYTH",
+			Name:                    "Pyth Network",
+			Decimals:                6,
+			TokenProgram:            "spl",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(96),
+			MintAuthorityDisabled:   boolPtr(true),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		},
+		{
+			Mint:         "3NZ9JMVBmGAqocybic2c7LQCJScmgsAZ6vQqTDzcqmJh",
+			Symbol:       "WBTC",
+			Name:         "Wrapped BTC (Portal)",
+			Decimals:     8,
+			TokenProgram: "spl",
+			Verified:     boolPtr(true),
+			OrganicScore: floatPtr(95),
+			Source:       "pinned",
+		},
+		{
+			Mint:         "7vfCXTUXx5WJV5JADk17DUJ4ksgau7utNKj4b963voxs",
+			Symbol:       "WETH",
+			Name:         "Wrapped Ether (Portal)",
+			Decimals:     8,
+			TokenProgram: "spl",
+			Verified:     boolPtr(true),
+			OrganicScore: floatPtr(95),
+			Source:       "pinned",
+		},
+	}
+	if devnetSatMint, err := onchain.WENMiningMintPDA(onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetLedgerID); err == nil && devnetSatMint != "" {
+		list = append(list, TokenMeta{
+			Mint:                    devnetSatMint,
+			Symbol:                  "WENSAT",
+			Name:                    "WEN Satcoin",
+			Decimals:                9,
+			TokenProgram:            "spl",
+			Verified:                boolPtr(true),
+			OrganicScore:            floatPtr(100),
+			MintAuthorityDisabled:   boolPtr(false),
+			FreezeAuthorityDisabled: boolPtr(true),
+			Source:                  "pinned",
+		})
+	}
+	m := make(map[string]TokenMeta, len(list))
+	for i := range list {
+		if list[i].LogoURI == "" {
+			list[i].LogoURI = ProxyIconPath(list[i].Mint)
+		}
+		m[list[i].Mint] = list[i]
+	}
+	return m, list
+}
+
+// NewEngine opens (or creates) the SQLite-backed Universal Solana Token Engine.
+func NewEngine(cfg Config) (*Engine, error) {
+	if strings.TrimSpace(cfg.DataDir) == "" {
+		return nil, errors.New("dataDir required for soltokens engine")
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
+		return nil, err
+	}
+	iconDir := filepath.Join(cfg.DataDir, "token-icons")
+	if err := os.MkdirAll(iconDir, 0o700); err != nil {
+		return nil, err
+	}
+	dbPath := filepath.Join(cfg.DataDir, "solana-tokens.sqlite")
+	dsn := fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)", filepath.ToSlash(dbPath))
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
+	if err := initSchema(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	_ = os.Chmod(dbPath, 0o600)
+
+	rt := cfg.HTTPTransport
+	if rt == nil {
+		rt = netguard.NewSafeTransport(netguard.Options{
+			DialTimeout:           5 * time.Second,
+			TLSHandshakeTimeout:   5 * time.Second,
+			ResponseHeaderTimeout: 8 * time.Second,
+		})
+	}
+	apiClient := &http.Client{
+		Transport: rt,
+		Timeout:   10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return errors.New("redirects disabled on token api")
+		},
+	}
+	iconClient := &http.Client{
+		Transport: rt,
+		Timeout:   5 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("too many icon redirects")
+			}
+			if !strings.EqualFold(req.URL.Scheme, "https") {
+				return errors.New("icon redirect must use https")
+			}
+			return nil
+		},
+	}
+	pinnedMap, pinnedList := buildPinnedTokens()
+	return &Engine{
+		cfg:        cfg,
+		db:         db,
+		iconDir:    iconDir,
+		httpClient: apiClient,
+		iconClient: iconClient,
+		pinned:     pinnedMap,
+		pinnedList: pinnedList,
+	}, nil
+}
+
+func initSchema(db *sql.DB) error {
+	const ddl = `
+CREATE TABLE IF NOT EXISTS token_meta (
+	mint TEXT PRIMARY KEY,
+	symbol TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	decimals INTEGER NOT NULL DEFAULT 0,
+	token_program TEXT NOT NULL DEFAULT 'spl',
+	remote_logo_uri TEXT NOT NULL DEFAULT '',
+	is_verified INTEGER NOT NULL DEFAULT -1,
+	organic_score REAL NOT NULL DEFAULT -1,
+	organic_label TEXT NOT NULL DEFAULT '',
+	is_sus INTEGER NOT NULL DEFAULT 0,
+	mint_auth_disabled INTEGER NOT NULL DEFAULT -1,
+	freeze_auth_disabled INTEGER NOT NULL DEFAULT -1,
+	liquidity_usd REAL NOT NULL DEFAULT 0,
+	market_cap_usd REAL NOT NULL DEFAULT 0,
+	tags_json TEXT NOT NULL DEFAULT '[]',
+	source TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_token_meta_symbol ON token_meta(symbol);
+CREATE TABLE IF NOT EXISTS token_prices (
+	mint TEXT PRIMARY KEY,
+	usd_price REAL NOT NULL DEFAULT 0,
+	change_24h REAL,
+	liquidity_usd REAL NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+`
+	_, err := db.Exec(ddl)
+	return err
+}
+
+// Close closes the underlying SQLite connection.
+func (e *Engine) Close() error {
+	if e == nil || e.db == nil {
+		return nil
+	}
+	return e.db.Close()
+}
+
+func triStateToInt(b *bool) int {
+	if b == nil {
+		return -1
+	}
+	if *b {
+		return 1
+	}
+	return 0
+}
+
+func intToTriState(v int) *bool {
+	if v < 0 {
+		return nil
+	}
+	b := v > 0
+	return &b
+}
+
+func (e *Engine) upsertMeta(ctx context.Context, m TokenMeta) {
+	if e == nil || e.db == nil || strings.TrimSpace(m.Mint) == "" {
+		return
+	}
+	if m.UpdatedAt == 0 {
+		m.UpdatedAt = e.cfg.Now().Unix()
+	}
+	tagsJSON := "[]"
+	if len(m.Tags) > 0 {
+		if b, err := json.Marshal(m.Tags); err == nil {
+			tagsJSON = string(b)
+		}
+	}
+	orgScore := -1.0
+	if m.OrganicScore != nil {
+		orgScore = *m.OrganicScore
+	}
+	isSus := 0
+	if m.IsSus {
+		isSus = 1
+	}
+	prog := strings.TrimSpace(m.TokenProgram)
+	if prog == "" {
+		prog = "spl"
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, _ = e.db.ExecContext(ctx, `
+INSERT INTO token_meta (
+	mint, symbol, name, decimals, token_program, remote_logo_uri,
+	is_verified, organic_score, organic_label, is_sus,
+	mint_auth_disabled, freeze_auth_disabled, liquidity_usd, market_cap_usd,
+	tags_json, source, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(mint) DO UPDATE SET
+	symbol = CASE WHEN excluded.symbol != '' THEN excluded.symbol ELSE token_meta.symbol END,
+	name = CASE WHEN excluded.name != '' THEN excluded.name ELSE token_meta.name END,
+	decimals = CASE WHEN excluded.decimals > 0 THEN excluded.decimals ELSE token_meta.decimals END,
+	token_program = CASE WHEN excluded.token_program != '' THEN excluded.token_program ELSE token_meta.token_program END,
+	remote_logo_uri = CASE WHEN excluded.remote_logo_uri != '' THEN excluded.remote_logo_uri ELSE token_meta.remote_logo_uri END,
+	is_verified = CASE WHEN excluded.is_verified >= 0 THEN excluded.is_verified ELSE token_meta.is_verified END,
+	organic_score = CASE WHEN excluded.organic_score >= 0 THEN excluded.organic_score ELSE token_meta.organic_score END,
+	organic_label = CASE WHEN excluded.organic_label != '' THEN excluded.organic_label ELSE token_meta.organic_label END,
+	is_sus = excluded.is_sus,
+	mint_auth_disabled = CASE WHEN excluded.mint_auth_disabled >= 0 THEN excluded.mint_auth_disabled ELSE token_meta.mint_auth_disabled END,
+	freeze_auth_disabled = CASE WHEN excluded.freeze_auth_disabled >= 0 THEN excluded.freeze_auth_disabled ELSE token_meta.freeze_auth_disabled END,
+	liquidity_usd = CASE WHEN excluded.liquidity_usd > 0 THEN excluded.liquidity_usd ELSE token_meta.liquidity_usd END,
+	market_cap_usd = CASE WHEN excluded.market_cap_usd > 0 THEN excluded.market_cap_usd ELSE token_meta.market_cap_usd END,
+	tags_json = CASE WHEN excluded.tags_json != '[]' THEN excluded.tags_json ELSE token_meta.tags_json END,
+	source = CASE WHEN excluded.source != '' THEN excluded.source ELSE token_meta.source END,
+	updated_at = excluded.updated_at
+`,
+		m.Mint, m.Symbol, m.Name, m.Decimals, prog, NormalizeIconURL(m.RemoteLogoURI),
+		triStateToInt(m.Verified), orgScore, m.OrganicLabel, isSus,
+		triStateToInt(m.MintAuthorityDisabled), triStateToInt(m.FreezeAuthorityDisabled),
+		m.LiquidityUSD, m.MarketCapUSD, tagsJSON, m.Source, m.UpdatedAt,
+	)
+}
+
+func (e *Engine) upsertPrice(ctx context.Context, p TokenPrice) {
+	if e == nil || e.db == nil || strings.TrimSpace(p.Mint) == "" || p.USDPrice <= 0 || math.IsNaN(p.USDPrice) {
+		return
+	}
+	if p.UpdatedAt == 0 {
+		p.UpdatedAt = e.cfg.Now().Unix()
+	}
+	var ch any
+	if p.Change24hPct != nil && !math.IsNaN(*p.Change24hPct) {
+		ch = *p.Change24hPct
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, _ = e.db.ExecContext(ctx, `
+INSERT INTO token_prices (mint, usd_price, change_24h, liquidity_usd, updated_at)
+VALUES (?, ?, ?, ?, ?)
+ON CONFLICT(mint) DO UPDATE SET
+	usd_price = excluded.usd_price,
+	change_24h = COALESCE(excluded.change_24h, token_prices.change_24h),
+	liquidity_usd = CASE WHEN excluded.liquidity_usd > 0 THEN excluded.liquidity_usd ELSE token_prices.liquidity_usd END,
+	updated_at = excluded.updated_at
+`, p.Mint, p.USDPrice, ch, p.LiquidityUSD, p.UpdatedAt)
+}
+
+func (e *Engine) getMetaFast(ctx context.Context, mint string) (TokenMeta, bool) {
+	if p, ok := e.pinned[mint]; ok {
+		return p, true
+	}
+	if e.db == nil {
+		return TokenMeta{}, false
+	}
+	e.mu.RLock()
+	row := e.db.QueryRowContext(ctx, `
+SELECT mint, symbol, name, decimals, token_program, remote_logo_uri,
+       is_verified, organic_score, organic_label, is_sus,
+       mint_auth_disabled, freeze_auth_disabled, liquidity_usd, market_cap_usd,
+       tags_json, source, updated_at
+FROM token_meta WHERE mint = ?`, mint)
+	m, err := scanTokenMetaRow(row)
+	e.mu.RUnlock()
+	if err != nil {
+		return TokenMeta{}, false
+	}
+	if m.LogoURI == "" {
+		m.LogoURI = ProxyIconPath(m.Mint)
+	}
+	return m, true
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanTokenMetaRow(s rowScanner) (TokenMeta, error) {
+	var (
+		m         TokenMeta
+		ver       int
+		orgScore  float64
+		isSus     int
+		mintDis   int
+		freezeDis int
+		tagsJSON  string
+	)
+	if err := s.Scan(
+		&m.Mint, &m.Symbol, &m.Name, &m.Decimals, &m.TokenProgram, &m.RemoteLogoURI,
+		&ver, &orgScore, &m.OrganicLabel, &isSus,
+		&mintDis, &freezeDis, &m.LiquidityUSD, &m.MarketCapUSD,
+		&tagsJSON, &m.Source, &m.UpdatedAt,
+	); err != nil {
+		return TokenMeta{}, err
+	}
+	m.Verified = intToTriState(ver)
+	if orgScore >= 0 {
+		m.OrganicScore = floatPtr(orgScore)
+	}
+	m.IsSus = isSus > 0
+	m.MintAuthorityDisabled = intToTriState(mintDis)
+	m.FreezeAuthorityDisabled = intToTriState(freezeDis)
+	_ = json.Unmarshal([]byte(tagsJSON), &m.Tags)
+	m.LogoURI = ProxyIconPath(m.Mint)
+	return m, nil
+}
+
+func (e *Engine) getCachedPrice(ctx context.Context, mint string) (TokenPrice, bool) {
+	if e.db == nil {
+		return TokenPrice{}, false
+	}
+	e.mu.RLock()
+	var (
+		p  TokenPrice
+		ch sql.NullFloat64
+	)
+	err := e.db.QueryRowContext(ctx, `
+SELECT mint, usd_price, change_24h, liquidity_usd, updated_at
+FROM token_prices WHERE mint = ?`, mint).Scan(&p.Mint, &p.USDPrice, &ch, &p.LiquidityUSD, &p.UpdatedAt)
+	e.mu.RUnlock()
+	if err != nil || p.USDPrice <= 0 {
+		return TokenPrice{}, false
+	}
+	if ch.Valid {
+		v := ch.Float64
+		p.Change24hPct = &v
+	}
+	return p, true
+}
+
+func (e *Engine) jupAPIKey() string {
+	if e.cfg.APIKeyFunc != nil {
+		return strings.TrimSpace(e.cfg.APIKeyFunc())
+	}
+	return ""
+}
+
+type jupTokenV2Item struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Symbol            string   `json:"symbol"`
+	Icon              string   `json:"icon"`
+	Decimals          uint8    `json:"decimals"`
+	TokenProgram      string   `json:"tokenProgram"`
+	IsVerified        *bool    `json:"isVerified"`
+	OrganicScore      *float64 `json:"organicScore"`
+	OrganicScoreLabel string   `json:"organicScoreLabel"`
+	Tags              []string `json:"tags"`
+	USDPrice          float64  `json:"usdPrice"`
+	MCap              float64  `json:"mcap"`
+	Liquidity         float64  `json:"liquidity"`
+	Stats24h          *struct {
+		PriceChange *float64 `json:"priceChange"`
+	} `json:"stats24h"`
+	Audit *struct {
+		IsSus                   bool  `json:"isSus"`
+		MintAuthorityDisabled   *bool `json:"mintAuthorityDisabled"`
+		FreezeAuthorityDisabled *bool `json:"freezeAuthorityDisabled"`
+	} `json:"audit"`
+}
+
+func (e *Engine) fetchJupiterTokensV2(ctx context.Context, query string) ([]TokenMeta, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	key := e.jupAPIKey()
+	endpoints := []string{}
+	if e.cfg.TokensBaseURL != "" {
+		endpoints = append(endpoints, e.cfg.TokensBaseURL)
+	} else if key != "" {
+		endpoints = append(endpoints, defaultJupTokensV2URL, fallbackJupTokensURL)
+	} else {
+		endpoints = append(endpoints, fallbackJupTokensURL, defaultJupTokensV2URL)
+	}
+
+	var lastErr error
+	for _, base := range endpoints {
+		u := base + "?query=" + url.QueryEscape(q)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		if key != "" && strings.Contains(base, "api.jup.ag") && !strings.Contains(base, "lite-api.jup.ag") {
+			req.Header.Set("x-api-key", key)
+		}
+		resp, err := e.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamRespBytes))
+		resp.Body.Close()
+		if rErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("jupiter tokens status %d", resp.StatusCode)
+			continue
+		}
+		var items []jupTokenV2Item
+		if jErr := json.Unmarshal(raw, &items); jErr != nil {
+			lastErr = jErr
+			continue
+		}
+		now := e.cfg.Now().Unix()
+		out := make([]TokenMeta, 0, len(items))
+		for _, it := range items {
+			mint := strings.TrimSpace(it.ID)
+			if mint == "" {
+				continue
+			}
+			prog := "spl"
+			if strings.TrimSpace(it.TokenProgram) == custody.SolanaToken2022 {
+				prog = "token-2022"
+			} else if mint == onchain.SOL {
+				prog = "native"
+			}
+			m := TokenMeta{
+				Mint:          mint,
+				Symbol:        strings.TrimSpace(it.Symbol),
+				Name:          strings.TrimSpace(it.Name),
+				Decimals:      it.Decimals,
+				TokenProgram:  prog,
+				LogoURI:       ProxyIconPath(mint),
+				RemoteLogoURI: NormalizeIconURL(it.Icon),
+				PriceUSD:      it.USDPrice,
+				LiquidityUSD:  it.Liquidity,
+				MarketCapUSD:  it.MCap,
+				Verified:      it.IsVerified,
+				OrganicScore:  it.OrganicScore,
+				OrganicLabel:  strings.TrimSpace(it.OrganicScoreLabel),
+				Tags:          it.Tags,
+				Source:        "jupiter-v2",
+				UpdatedAt:     now,
+			}
+			if mint == onchain.SOL {
+				m.LogoURI = "/wen/sol-icon.svg"
+			}
+			if it.Stats24h != nil && it.Stats24h.PriceChange != nil && !math.IsNaN(*it.Stats24h.PriceChange) {
+				v := *it.Stats24h.PriceChange
+				m.Change24hPct = &v
+			}
+			if it.Audit != nil {
+				m.IsSus = it.Audit.IsSus
+				m.MintAuthorityDisabled = it.Audit.MintAuthorityDisabled
+				m.FreezeAuthorityDisabled = it.Audit.FreezeAuthorityDisabled
+			}
+			e.upsertMeta(ctx, m)
+			if m.PriceUSD > 0 {
+				e.upsertPrice(ctx, TokenPrice{
+					Mint:         mint,
+					USDPrice:     m.PriceUSD,
+					Change24hPct: m.Change24hPct,
+					LiquidityUSD: m.LiquidityUSD,
+					UpdatedAt:    now,
+				})
+			}
+			out = append(out, m)
+		}
+		return out, nil
+	}
+	return nil, lastErr
+}
+
+// Search searches pinned tokens, local SQLite cache, and Jupiter Tokens API v2 (580k+ tokens).
+func (e *Engine) Search(ctx context.Context, query string, limit int) []TokenMeta {
+	if limit <= 0 || limit > 40 {
+		limit = 20
+	}
+	q := strings.TrimSpace(query)
+	qLower := strings.ToLower(q)
+
+	byMint := make(map[string]TokenMeta)
+	// 1. Always start with pinned tokens matching query (or default popular list if query is empty).
+	for _, p := range e.pinnedList {
+		if qLower == "" ||
+			strings.Contains(strings.ToLower(p.Symbol), qLower) ||
+			strings.Contains(strings.ToLower(p.Name), qLower) ||
+			strings.EqualFold(p.Mint, q) {
+			cp := p
+			if pr, ok := e.getCachedPrice(ctx, cp.Mint); ok {
+				cp.PriceUSD = pr.USDPrice
+				cp.Change24hPct = pr.Change24hPct
+			}
+			byMint[cp.Mint] = cp
+		}
+	}
+
+	// 2. Local SQLite cache matches.
+	if e.db != nil && qLower != "" {
+		e.mu.RLock()
+		rows, err := e.db.QueryContext(ctx, `
+SELECT mint, symbol, name, decimals, token_program, remote_logo_uri,
+       is_verified, organic_score, organic_label, is_sus,
+       mint_auth_disabled, freeze_auth_disabled, liquidity_usd, market_cap_usd,
+       tags_json, source, updated_at
+FROM token_meta
+WHERE lower(symbol) LIKE ? OR lower(name) LIKE ? OR mint = ?
+LIMIT 25`, "%"+qLower+"%", "%"+qLower+"%", q)
+		if err == nil {
+			for rows.Next() {
+				if m, sErr := scanTokenMetaRow(rows); sErr == nil {
+					if _, pinned := byMint[m.Mint]; !pinned {
+						byMint[m.Mint] = m
+					}
+				}
+			}
+			rows.Close()
+		}
+		e.mu.RUnlock()
+	}
+
+	// 3. Live Jupiter Tokens v2 query (returns verified + Shield audit + live USD price across 580k+ mints).
+	if q != "" && !e.cfg.FixtureMode {
+		if jupList, err := e.fetchJupiterTokensV2(ctx, q); err == nil {
+			for _, m := range jupList {
+				if existing, ok := byMint[m.Mint]; ok && existing.Source == "pinned" {
+					// Preserve pinned local SVG logo (SOL/cbBTC) while enriching live price & Shield stats.
+					if existing.LogoURI != "" && strings.HasPrefix(existing.LogoURI, "/wen/") {
+						m.LogoURI = existing.LogoURI
+					}
+				}
+				byMint[m.Mint] = m
+			}
+		}
+	}
+
+	results := make([]TokenMeta, 0, len(byMint))
+	for _, m := range byMint {
+		results = append(results, m)
+	}
+	slices.SortFunc(results, func(a, b TokenMeta) int {
+		aExact := strings.EqualFold(a.Symbol, q) || strings.EqualFold(a.Mint, q)
+		bExact := strings.EqualFold(b.Symbol, q) || strings.EqualFold(b.Mint, q)
+		if aExact != bExact {
+			if aExact {
+				return -1
+			}
+			return 1
+		}
+		aVer := a.Verified != nil && *a.Verified
+		bVer := b.Verified != nil && *b.Verified
+		if aVer != bVer {
+			if aVer {
+				return -1
+			}
+			return 1
+		}
+		aOrg, bOrg := 0.0, 0.0
+		if a.OrganicScore != nil {
+			aOrg = *a.OrganicScore
+		}
+		if b.OrganicScore != nil {
+			bOrg = *b.OrganicScore
+		}
+		if aOrg != bOrg {
+			if aOrg > bOrg {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Symbol, b.Symbol)
+	})
+	if len(results) > limit {
+		results = results[:limit]
+	}
+	return results
+}
+
+// LookupMints resolves token metadata across Pinned -> SQLite -> Jupiter v2 -> On-Chain Token-2022/Metaplex PDA.
+func (e *Engine) LookupMints(ctx context.Context, mints []string, reader AccountReader) map[string]TokenMeta {
+	out := make(map[string]TokenMeta, len(mints))
+	now := e.cfg.Now().Unix()
+	var missing []string
+	seen := make(map[string]bool, len(mints))
+
+	for _, raw := range mints {
+		mint := strings.TrimSpace(raw)
+		if mint == "" || seen[mint] {
+			continue
+		}
+		seen[mint] = true
+		if p, ok := e.pinned[mint]; ok {
+			out[mint] = p
+			continue
+		}
+		if m, ok := e.getMetaFast(ctx, mint); ok && m.Symbol != "" && now-m.UpdatedAt < int64(metaCacheTTL.Seconds()) {
+			out[mint] = m
+			continue
+		}
+		missing = append(missing, mint)
+	}
+
+	// Layer 1: Batch query Jupiter Tokens v2 (chunks of 50).
+	if len(missing) > 0 && !e.cfg.FixtureMode {
+		for i := 0; i < len(missing); i += 50 {
+			end := i + 50
+			if end > len(missing) {
+				end = len(missing)
+			}
+			batch := missing[i:end]
+			if items, err := e.fetchJupiterTokensV2(ctx, strings.Join(batch, ",")); err == nil {
+				for _, m := range items {
+					out[m.Mint] = m
+				}
+			}
+		}
+	}
+
+	// Layer 2: On-chain Token-2022 TLV + Metaplex Metadata PDA fallback for unknown / Devnet / fresh mints.
+	var stillMissing []string
+	for _, mint := range missing {
+		if _, ok := out[mint]; !ok {
+			stillMissing = append(stillMissing, mint)
+		}
+	}
+	if len(stillMissing) > 0 && reader != nil {
+		e.resolveOnchainMetadata(ctx, stillMissing, reader, out)
+	}
+	return out
+}
+
+func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, reader AccountReader, out map[string]TokenMeta) {
+	if len(mints) > 25 {
+		mints = mints[:25]
+	}
+	addrs := make([]string, 0, len(mints)*2)
+	pdaIdx := make([]int, len(mints))
+	for i, mint := range mints {
+		addrs = append(addrs, mint)
+		pda, err := DeriveMetaplexMetadataPDA(mint)
+		if err == nil && pda != "" {
+			pdaIdx[i] = len(addrs)
+			addrs = append(addrs, pda)
+		} else {
+			pdaIdx[i] = -1
+		}
+	}
+	res, err := reader(ctx, addrs)
+	if err != nil || len(res.Accounts) == 0 {
+		return
+	}
+	now := e.cfg.Now().Unix()
+	addrPos := 0
+	for i, mint := range mints {
+		mintIdx := addrPos
+		addrPos++
+		if pdaIdx[i] >= 0 {
+			addrPos++
+		}
+		var mintBytes, pdaBytes []byte
+		var mintOwner string
+		if mintIdx < len(res.Accounts) {
+			mintBytes = res.Accounts[mintIdx]
+		}
+		if mintIdx < len(res.Owners) {
+			mintOwner = res.Owners[mintIdx]
+		}
+		if pdaIdx[i] >= 0 && pdaIdx[i] < len(res.Accounts) {
+			pdaBytes = res.Accounts[pdaIdx[i]]
+		}
+
+		prog := "spl"
+		if mintOwner == custody.SolanaToken2022 {
+			prog = "token-2022"
+		}
+		var name, symbol, uri, source string
+		var decimals uint8
+		if dec, dErr := DecodeSPLMintDecimals(mintBytes); dErr == nil {
+			decimals = dec
+		}
+		if n, s, u, d, ok := DecodeToken2022Metadata(mintBytes); ok {
+			name, symbol, uri, decimals, source = n, s, u, d, "onchain-t22"
+			prog = "token-2022"
+		} else if n, s, u, ok := DecodeMetaplexMetadata(pdaBytes); ok {
+			name, symbol, uri, source = n, s, u, "onchain-metaplex"
+		}
+		if name == "" && symbol == "" {
+			continue
+		}
+		var remoteImg string
+		if safeURI := NormalizeIconURL(uri); safeURI != "" && !e.cfg.FixtureMode {
+			remoteImg = e.fetchOffchainImageURI(ctx, safeURI)
+		}
+		m := TokenMeta{
+			Mint:          mint,
+			Symbol:        symbol,
+			Name:          name,
+			Decimals:      decimals,
+			TokenProgram:  prog,
+			LogoURI:       ProxyIconPath(mint),
+			RemoteLogoURI: remoteImg,
+			Source:        source,
+			UpdatedAt:     now,
+		}
+		e.upsertMeta(ctx, m)
+		out[mint] = m
+	}
+}
+
+func (e *Engine) fetchOffchainImageURI(ctx context.Context, metaURL string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, metaURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := e.iconClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return ""
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxOffchainJSONBytes))
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Image string `json:"image"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return ""
+	}
+	return NormalizeIconURL(doc.Image)
+}
+
+// FetchPrices resolves USD prices + 24h changes via SQLite cache (30s TTL) -> Jupiter Price v3 -> Kraken SOL fallback.
+func (e *Engine) FetchPrices(ctx context.Context, mints []string) map[string]TokenPrice {
+	out := make(map[string]TokenPrice, len(mints))
+	now := e.cfg.Now().Unix()
+	var stale []string
+	seen := make(map[string]bool, len(mints))
+
+	for _, raw := range mints {
+		mint := strings.TrimSpace(raw)
+		if mint == "" || seen[mint] {
+			continue
+		}
+		seen[mint] = true
+		if p, ok := e.getCachedPrice(ctx, mint); ok {
+			out[mint] = p
+			if now-p.UpdatedAt < int64(priceCacheTTL.Seconds()) {
+				continue
+			}
+		}
+		stale = append(stale, mint)
+	}
+
+	if e.cfg.FixtureMode {
+		for _, mint := range stale {
+			switch mint {
+			case onchain.SOL:
+				out[mint] = TokenPrice{Mint: mint, USDPrice: 150.0, Change24hPct: floatPtr(2.4), UpdatedAt: now}
+			case "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB":
+				out[mint] = TokenPrice{Mint: mint, USDPrice: 1.0, Change24hPct: floatPtr(0.0), UpdatedAt: now}
+			case onchain.WENMiningMainnetBTCMint, onchain.WENMiningDevnetBTCMint:
+				out[mint] = TokenPrice{Mint: mint, USDPrice: 95000.0, Change24hPct: floatPtr(1.2), UpdatedAt: now}
+			}
+		}
+		return out
+	}
+
+	if len(stale) > 0 {
+		for i := 0; i < len(stale); i += 50 {
+			end := i + 50
+			if end > len(stale) {
+				end = len(stale)
+			}
+			fetched, err := e.fetchJupiterPricesV3(ctx, stale[i:end])
+			if err == nil {
+				for mint, p := range fetched {
+					out[mint] = p
+				}
+			}
+		}
+	}
+
+	// Ensure SOL always has a reliable $0/mo USD fallback via Kraken if Jupiter Price v3 was unavailable.
+	if seen[onchain.SOL] {
+		if cur, ok := out[onchain.SOL]; !ok || cur.USDPrice <= 0 {
+			if solPrice, err := e.fetchKrakenSOLUSD(ctx); err == nil && solPrice > 0 {
+				p := TokenPrice{Mint: onchain.SOL, USDPrice: solPrice, UpdatedAt: now}
+				e.upsertPrice(ctx, p)
+				out[onchain.SOL] = p
+			}
+		}
+	}
+	// Stablecoin fallback for USDC/USDT if upstream price API is temporarily unavailable.
+	for _, stable := range []string{"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"} {
+		if seen[stable] {
+			if cur, ok := out[stable]; !ok || cur.USDPrice <= 0 {
+				out[stable] = TokenPrice{Mint: stable, USDPrice: 1.0, UpdatedAt: now}
+			}
+		}
+	}
+	return out
+}
+
+func (e *Engine) fetchJupiterPricesV3(ctx context.Context, mints []string) (map[string]TokenPrice, error) {
+	if len(mints) == 0 {
+		return nil, nil
+	}
+	key := e.jupAPIKey()
+	endpoints := []string{}
+	if e.cfg.PriceBaseURL != "" {
+		endpoints = append(endpoints, e.cfg.PriceBaseURL)
+	} else if key != "" {
+		endpoints = append(endpoints, defaultJupPriceV3URL, fallbackJupPriceURL)
+	} else {
+		endpoints = append(endpoints, fallbackJupPriceURL, defaultJupPriceV3URL)
+	}
+	ids := strings.Join(mints, ",")
+	var lastErr error
+	for _, base := range endpoints {
+		u := base + "?ids=" + url.QueryEscape(ids)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		if key != "" && strings.Contains(base, "api.jup.ag") && !strings.Contains(base, "lite-api.jup.ag") {
+			req.Header.Set("x-api-key", key)
+		}
+		resp, err := e.httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxUpstreamRespBytes))
+		resp.Body.Close()
+		if rErr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			lastErr = fmt.Errorf("jupiter price status %d", resp.StatusCode)
+			continue
+		}
+		var parsed map[string]*struct {
+			USDPrice       float64  `json:"usdPrice"`
+			PriceChange24h *float64 `json:"priceChange24h"`
+			Liquidity      float64  `json:"liquidity"`
+		}
+		if jErr := json.Unmarshal(raw, &parsed); jErr != nil {
+			lastErr = jErr
+			continue
+		}
+		now := e.cfg.Now().Unix()
+		out := make(map[string]TokenPrice, len(parsed))
+		for mint, item := range parsed {
+			if item == nil || item.USDPrice <= 0 || math.IsNaN(item.USDPrice) {
+				continue
+			}
+			p := TokenPrice{
+				Mint:         mint,
+				USDPrice:     item.USDPrice,
+				Change24hPct: item.PriceChange24h,
+				LiquidityUSD: item.Liquidity,
+				UpdatedAt:    now,
+			}
+			e.upsertPrice(ctx, p)
+			out[mint] = p
+		}
+		return out, nil
+	}
+	return nil, lastErr
+}
+
+func (e *Engine) fetchKrakenSOLUSD(ctx context.Context) (float64, error) {
+	target := e.cfg.KrakenSOLURL
+	if target == "" {
+		target = krakenSOLTickerURL
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, err
+	}
+	resp, err := e.httpClient.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return 0, fmt.Errorf("kraken status %d", resp.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return 0, err
+	}
+	var doc struct {
+		Result map[string]struct {
+			C []string `json:"c"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return 0, err
+	}
+	for _, pair := range doc.Result {
+		if len(pair.C) > 0 {
+			if v, pErr := strconv.ParseFloat(pair.C[0], 64); pErr == nil && v > 0 {
+				return v, nil
+			}
+		}
+	}
+	return 0, errors.New("no SOL price in kraken ticker")
+}
+
+// EnrichBalance merges signer-queried balances (Helius DAS or dual SPL/Token-2022) with
+// 3-layer metadata, Shield safety flags, CSP-safe proxy icon paths, and live USD valuations.
+func (e *Engine) EnrichBalance(ctx context.Context, bal custody.BalanceResult, reader AccountReader) custody.BalanceResult {
+	if e == nil {
+		return bal
+	}
+	now := e.cfg.Now().Unix()
+
+	// Seed SQLite cache with any metadata/prices Helius DAS already gave us!
+	mints := make([]string, 0, len(bal.Tokens)+1)
+	mints = append(mints, onchain.SOL)
+	for _, tok := range bal.Tokens {
+		mints = append(mints, tok.Mint)
+		if tok.Symbol != "" || tok.Name != "" || tok.LogoURI != "" {
+			e.upsertMeta(ctx, TokenMeta{
+				Mint:          tok.Mint,
+				Symbol:        tok.Symbol,
+				Name:          tok.Name,
+				Decimals:      tok.Decimals,
+				TokenProgram:  tok.TokenProgram,
+				RemoteLogoURI: tok.LogoURI,
+				Source:        "helius-das",
+				UpdatedAt:     now,
+			})
+		}
+		if tok.PriceUSD > 0 {
+			e.upsertPrice(ctx, TokenPrice{
+				Mint:      tok.Mint,
+				USDPrice:  tok.PriceUSD,
+				UpdatedAt: now,
+			})
+		}
+	}
+	if bal.SOLPriceUSD > 0 {
+		e.upsertPrice(ctx, TokenPrice{
+			Mint:      onchain.SOL,
+			USDPrice:  bal.SOLPriceUSD,
+			UpdatedAt: now,
+		})
+	}
+
+	metaMap := e.LookupMints(ctx, mints, reader)
+	priceMap := e.FetchPrices(ctx, mints)
+
+	if sp, ok := priceMap[onchain.SOL]; ok && sp.USDPrice > 0 {
+		if bal.SOLPriceUSD <= 0 {
+			bal.SOLPriceUSD = sp.USDPrice
+		}
+		bal.SOLChange24hPct = sp.Change24hPct
+	}
+	if bal.SOLPriceUSD > 0 {
+		bal.SOLValueUSD = (float64(bal.Lamports) / 1e9) * bal.SOLPriceUSD
+	}
+
+	totalUSD := bal.SOLValueUSD
+	enriched := make([]custody.TokenBalance, len(bal.Tokens))
+	for i, tok := range bal.Tokens {
+		if m, ok := metaMap[tok.Mint]; ok {
+			if tok.Symbol == "" {
+				tok.Symbol = m.Symbol
+			}
+			if tok.Name == "" {
+				tok.Name = m.Name
+			}
+			if tok.TokenProgram == "" {
+				tok.TokenProgram = m.TokenProgram
+			}
+			if m.LogoURI != "" {
+				tok.LogoURI = m.LogoURI
+			}
+			tok.Verified = m.Verified
+			tok.OrganicScore = m.OrganicScore
+			tok.MintAuthorityDisabled = m.MintAuthorityDisabled
+			tok.FreezeAuthorityDisabled = m.FreezeAuthorityDisabled
+		}
+		// Always rewrite logoUri to a CSP-safe local path (never raw third-party URLs in UI).
+		if !strings.HasPrefix(tok.LogoURI, "/wen/") && !strings.HasPrefix(tok.LogoURI, "/api/v1/solana/token-icon") {
+			tok.LogoURI = ProxyIconPath(tok.Mint)
+		}
+		if p, ok := priceMap[tok.Mint]; ok && p.USDPrice > 0 {
+			if tok.PriceUSD <= 0 {
+				tok.PriceUSD = p.USDPrice
+			}
+			tok.Change24hPct = p.Change24hPct
+		}
+		if tok.PriceUSD > 0 {
+			tok.ValueUSD = (float64(tok.AmountRaw) / math.Pow10(int(tok.Decimals))) * tok.PriceUSD
+		}
+		totalUSD += tok.ValueUSD
+		enriched[i] = tok
+	}
+	slices.SortFunc(enriched, func(a, b custody.TokenBalance) int {
+		if a.ValueUSD != b.ValueUSD {
+			if a.ValueUSD > b.ValueUSD {
+				return -1
+			}
+			return 1
+		}
+		aSym := a.Symbol
+		if aSym == "" {
+			aSym = a.Mint
+		}
+		bSym := b.Symbol
+		if bSym == "" {
+			bSym = b.Mint
+		}
+		return strings.Compare(aSym, bSym)
+	})
+	bal.Tokens = enriched
+	bal.TotalUSD = totalUSD
+	return bal
+}
+
+// EnrichHistory resolves symbols and CSP-safe icon paths for token deltas in on-chain tx history.
+func (e *Engine) EnrichHistory(ctx context.Context, txs []custody.OnchainTxRecord, reader AccountReader) []custody.OnchainTxRecord {
+	if e == nil || len(txs) == 0 {
+		return txs
+	}
+	var mints []string
+	seen := make(map[string]bool)
+	for _, tx := range txs {
+		for _, td := range tx.TokenDeltas {
+			if td.Mint != "" && !seen[td.Mint] {
+				seen[td.Mint] = true
+				mints = append(mints, td.Mint)
+			}
+		}
+	}
+	if len(mints) == 0 {
+		return txs
+	}
+	metaMap := e.LookupMints(ctx, mints, reader)
+	for i := range txs {
+		for j := range txs[i].TokenDeltas {
+			td := &txs[i].TokenDeltas[j]
+			if m, ok := metaMap[td.Mint]; ok {
+				td.Symbol = m.Symbol
+				td.LogoURI = m.LogoURI
+			} else {
+				td.LogoURI = ProxyIconPath(td.Mint)
+			}
+		}
+	}
+	return txs
+}
