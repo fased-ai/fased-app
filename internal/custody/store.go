@@ -2641,6 +2641,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		UnsignedMsgBase64:    base64.StdEncoding.EncodeToString(msgBytes),
 		SimulationOK:         simOK,
 		SimulationError:      simErr,
+		SimPreview:           buildReviewSimPreview(op, symbol, mintAddr, outputMintAddr, amountHuman, quotedOutRaw, minOutRaw, req.Decimals, estimatedUSD, estFeeLamports, programs, simOK, simErr, req.OutputFreezeAuthority, req.JupiterQuote),
 		IsBotOrAuto:          req.IsBotOrAuto,
 		AgentID:              reqAgentID,
 		SkillGrantID:         strings.TrimSpace(req.SkillGrantID),

@@ -237,6 +237,15 @@ export function SolanaTokenPicker({
               placeholder={t("Search token or paste mint")}
               autoFocus
             />
+            <button
+              type="button"
+              className={`trade-mini-btn${query.toLowerCase() === "xstock" ? " is-selected" : ""}`}
+              onClick={() =>
+                setQuery(query.toLowerCase() === "xstock" ? "" : "xStock")
+              }
+            >
+              {t("RWAs")}
+            </button>
           </div>
           <div className="wt-asset-list">
             {mergedOptions.slice(0, 30).map((tok) => (
@@ -401,6 +410,9 @@ export function SolanaSwapComposer({
   );
   const [amount, setAmount] = useState("0.1");
   const [slippageBps, setSlippageBps] = useState(50);
+  const [mevProtectMode, setMevProtectMode] = useState<
+    "standard" | "jito_turbo" | "helius_sender"
+  >("standard");
   const [quote, setQuote] = useState<JupiterSwapQuoteResponse | null>(null);
   const [quoting, setQuoting] = useState(false);
   const [quoteError, setQuoteError] = useState("");
@@ -453,6 +465,7 @@ export function SolanaSwapComposer({
           inputDecimals: payToken.decimals,
           outputDecimals: receiveToken.decimals,
           slippageBps,
+          mevProtectMode,
           prepareReview: false,
         });
         if (seq === quoteSeqRef.current) {
@@ -492,6 +505,7 @@ export function SolanaSwapComposer({
       receiveToken.mint,
       receiveToken.decimals,
       slippageBps,
+      mevProtectMode,
       onFetchQuote,
       t,
     ],
@@ -711,6 +725,14 @@ export function SolanaSwapComposer({
               {`${quote.priceImpactPct}%`}
             </strong>
           </div>
+          {quote.platformFeeBps && quote.platformFeeBps > 0 ? (
+            <div>
+              <span>{t("Fased fee")}</span>
+              <strong className="f-mono">
+                {`${(quote.platformFeeBps / 100).toFixed(2)}%${quote.platformFeeHuman && quote.platformFeeSymbol ? ` (${quote.platformFeeHuman} ${quote.platformFeeSymbol})` : ""}`}
+              </strong>
+            </div>
+          ) : null}
           {quote.routeHops.length > 0 && (
             <div>
               <span>{t("Route")}</span>
@@ -719,6 +741,29 @@ export function SolanaSwapComposer({
           )}
         </div>
       )}
+
+      <div className="wt-swap-mev-row">
+        <span className="wt-field-label">{t("MEV protection")}</span>
+        <div className="wt-swap-slip-group">
+          {(
+            [
+              { id: "standard", label: "Standard" },
+              { id: "jito_turbo", label: "Jito" },
+              { id: "helius_sender", label: "Helius" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
+              aria-pressed={mevProtectMode === m.id}
+              onClick={() => setMevProtectMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <button
         type="button"
@@ -739,6 +784,7 @@ export function SolanaSwapComposer({
             inputDecimals: payToken.decimals,
             outputDecimals: receiveToken.decimals,
             slippageBps,
+            mevProtectMode,
             prepareReview: true,
           })
         }

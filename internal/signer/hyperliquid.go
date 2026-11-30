@@ -58,21 +58,23 @@ type HyperliquidPolicy struct {
 
 // HyperliquidOrderIntent represents a single bounded limit order intent for EIP-712 signing.
 type HyperliquidOrderIntent struct {
-	Network            string `json:"network"`
-	Asset              string `json:"asset"`
-	AssetIndex         uint32 `json:"assetIndex"`
-	IsBuy              bool   `json:"isBuy"`
-	LimitPrice         string `json:"limitPrice"`
-	Size               string `json:"size"`
-	ReferenceMarkPrice string `json:"referenceMarkPrice"`
-	Leverage           uint32 `json:"leverage"`
-	IsCross            bool   `json:"isCross,omitempty"`
-	ReduceOnly         bool   `json:"reduceOnly"`
-	TimeInForce        string `json:"timeInForce"`
-	Grouping           string `json:"grouping"`
-	ClientOrderID      string `json:"clientOrderId,omitempty"`
-	Nonce              uint64 `json:"nonce"`
-	ExpiresAt          int64  `json:"expiresAt"`
+	Network             string `json:"network"`
+	Asset               string `json:"asset"`
+	AssetIndex          uint32 `json:"assetIndex"`
+	IsBuy               bool   `json:"isBuy"`
+	LimitPrice          string `json:"limitPrice"`
+	Size                string `json:"size"`
+	ReferenceMarkPrice  string `json:"referenceMarkPrice"`
+	Leverage            uint32 `json:"leverage"`
+	IsCross             bool   `json:"isCross,omitempty"`
+	ReduceOnly          bool   `json:"reduceOnly"`
+	TimeInForce         string `json:"timeInForce"`
+	Grouping            string `json:"grouping"`
+	ClientOrderID       string `json:"clientOrderId,omitempty"`
+	BuilderAddress      string `json:"builderAddress,omitempty"`
+	BuilderFeeTenthsBps uint32 `json:"builderFeeTenthsBps,omitempty"`
+	Nonce               uint64 `json:"nonce"`
+	ExpiresAt           int64  `json:"expiresAt"`
 }
 
 // HyperliquidUpdateLeverageIntent represents an explicit leverage & margin-mode

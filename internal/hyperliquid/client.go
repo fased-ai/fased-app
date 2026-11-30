@@ -449,13 +449,27 @@ func BuildOrderWirePayload(intent signer.HyperliquidOrderIntent, signed *signer.
 	if grouping == "" {
 		grouping = "na"
 	}
+	actionObj := map[string]any{
+		"type":     "order",
+		"orders":   []any{orderObj},
+		"grouping": grouping,
+	}
+	if strings.TrimSpace(intent.BuilderAddress) != "" && intent.BuilderFeeTenthsBps > 0 {
+		canonBuilder, bErr := signer.ValidateEthereumAddress(intent.BuilderAddress)
+		if bErr != nil {
+			return nil, bErr
+		}
+		if intent.BuilderFeeTenthsBps > 100 {
+			return nil, errors.New("builderFeeTenthsBps exceeds Hyperliquid 0.10% perp cap (100)")
+		}
+		actionObj["builder"] = map[string]any{
+			"b": strings.ToLower(canonBuilder),
+			"f": intent.BuilderFeeTenthsBps,
+		}
+	}
 	body := map[string]any{
-		"action": map[string]any{
-			"type":     "order",
-			"orders":   []any{orderObj},
-			"grouping": grouping,
-		},
-		"nonce": signed.Nonce,
+		"action": actionObj,
+		"nonce":  signed.Nonce,
 		"signature": map[string]any{
 			"r": signed.SignatureR,
 			"s": signed.SignatureS,
@@ -470,6 +484,33 @@ func BuildOrderWirePayload(intent signer.HyperliquidOrderIntent, signed *signer.
 		body["vaultAddress"] = canonVault
 	}
 	return body, nil
+}
+
+// BuildApproveBuilderFeePayload constructs the EIP-712 user-signed Hyperliquid L1 approveBuilderFee payload
+// that the user's main L1 wallet signs once to authorize Fased's builder fee ceiling.
+func BuildApproveBuilderFeePayload(network, builderAddress, maxFeeRatePct string, nonce uint64) (map[string]any, error) {
+	canonBuilder, err := signer.ValidateEthereumAddress(builderAddress)
+	if err != nil {
+		return nil, err
+	}
+	rate := strings.TrimSpace(maxFeeRatePct)
+	if rate == "" {
+		rate = "0.03%"
+	}
+	chain := "Mainnet"
+	sigChainID := "0xa4b1" // Arbitrum One (42161) canonical Hyperliquid L1 user-signed chain ID
+	if strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		chain = "Testnet"
+		sigChainID = "0x66eee" // Arbitrum Sepolia (421614)
+	}
+	return map[string]any{
+		"type":             "approveBuilderFee",
+		"hyperliquidChain": chain,
+		"signatureChainId": sigChainID,
+		"maxFeeRate":       rate,
+		"builder":          strings.ToLower(canonBuilder),
+		"nonce":            nonce,
+	}, nil
 }
 
 // BuildUpdateLeverageWirePayload constructs the JSON body for POST /exchange updateLeverage.

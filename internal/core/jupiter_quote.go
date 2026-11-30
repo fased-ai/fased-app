@@ -60,18 +60,21 @@ func lookupKnownSolanaToken(mint string) (solanaKnownToken, bool) {
 // JupiterSwapQuoteRequest requests a live Jupiter route quote and optionally prepares
 // a signer-verified custody WalletReview (operation: jupiter.swap).
 type JupiterSwapQuoteRequest struct {
-	WalletID       string `json:"walletId,omitempty"`
-	InputMint      string `json:"inputMint"`
-	OutputMint     string `json:"outputMint"`
-	AmountHuman    string `json:"amountHuman,omitempty"`
-	AmountRaw      uint64 `json:"amountRaw,string,omitempty"`
-	InputDecimals  uint8  `json:"inputDecimals,omitempty"`
-	OutputDecimals uint8  `json:"outputDecimals,omitempty"`
-	SlippageBps    uint32 `json:"slippageBps,omitempty"`
-	PrepareReview  bool   `json:"prepareReview,omitempty"`
-	IsBotOrAuto    bool   `json:"-"`
-	AgentID        string `json:"-"`
-	Venue          string `json:"-"`
+	WalletID               string `json:"walletId,omitempty"`
+	InputMint              string `json:"inputMint"`
+	OutputMint             string `json:"outputMint"`
+	AmountHuman            string `json:"amountHuman,omitempty"`
+	AmountRaw              uint64 `json:"amountRaw,string,omitempty"`
+	InputDecimals          uint8  `json:"inputDecimals,omitempty"`
+	OutputDecimals         uint8  `json:"outputDecimals,omitempty"`
+	SlippageBps            uint32 `json:"slippageBps,omitempty"`
+	FeeTier                string `json:"feeTier,omitempty"`
+	MevProtectMode         string `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
+	MaxPriorityFeeLamports uint64 `json:"maxPriorityFeeLamports,string,omitempty"`
+	PrepareReview          bool   `json:"prepareReview,omitempty"`
+	IsBotOrAuto            bool   `json:"-"`
+	AgentID                string `json:"-"`
+	Venue                  string `json:"-"`
 }
 
 // JupiterSwapQuoteResponse returns a bounded route preview, rich token metadata, Shield
@@ -109,6 +112,12 @@ type JupiterSwapQuoteResponse struct {
 	MinOutAmountHuman     string                `json:"minOutAmountHuman"`
 	PriceImpactPct        string                `json:"priceImpactPct"`
 	SlippageBps           uint32                `json:"slippageBps"`
+	PlatformFeeBps        uint16                `json:"platformFeeBps,omitempty"`
+	PlatformFeeHuman      string                `json:"platformFeeHuman,omitempty"`
+	PlatformFeeSymbol     string                `json:"platformFeeSymbol,omitempty"`
+	PlatformFeeUSD        float64               `json:"platformFeeUsd,omitempty"`
+	FeeTier               string                `json:"feeTier,omitempty"`
+	MevProtectMode        string                `json:"mevProtectMode,omitempty"`
 	RouteHops             []string              `json:"routeHops"`
 	JupiterQuote          *onchain.Quote        `json:"jupiterQuote,omitempty"`
 	Review                *custody.WalletReview `json:"review,omitempty"`
@@ -281,6 +290,7 @@ func (s *Store) tryJupiterV2Build(
 	apiKey, ownerPubkey, inMint, outMint, inAmtStr string,
 	slippage uint32,
 	wrapSOL bool,
+	feeSched onchain.SolanaFeeSchedule,
 ) (*jupV2BuildResp, bool, error) {
 	if apiKey == "" {
 		return nil, false, nil
@@ -294,6 +304,10 @@ func (s *Store) tryJupiterV2Build(
 		"wrapAndUnwrapSol":   {strconv.FormatBool(wrapSOL)},
 		"maxAccounts":        {"32"},
 		"transactionVersion": {"0"},
+	}
+	if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
+		params.Set("platformFeeBps", strconv.Itoa(int(feeSched.FeeBps)))
+		params.Set("feeAccount", feeSched.FeeAccount)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, jupiterAPIV2BuildURL+"?"+params.Encode(), nil)
 	if err != nil {
@@ -412,6 +426,36 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 		swapEngine  = "jupiter-v1"
 	)
 
+	mevMode := strings.ToLower(strings.TrimSpace(req.MevProtectMode))
+	switch mevMode {
+	case "jito_turbo", "helius_sender":
+	default:
+		mevMode = "standard"
+	}
+	maxFeeLamports := uint64(100_000)
+	prioFeeLamports := uint64(50_000)
+	if mevMode == "jito_turbo" || mevMode == "helius_sender" {
+		maxFeeLamports = 350_000
+		prioFeeLamports = 200_000
+	}
+	if req.MaxPriorityFeeLamports > 0 {
+		capped := req.MaxPriorityFeeLamports
+		if capped > 950_000 {
+			capped = 950_000
+		}
+		prioFeeLamports = capped
+		maxFeeLamports = capped + 50_000
+	}
+	inProg := onchain.Token
+	if strings.EqualFold(inMeta.TokenProgram, "token-2022") {
+		inProg = onchain.Token2022
+	}
+	outProg := onchain.Token
+	if strings.EqualFold(outMeta.TokenProgram, "token-2022") {
+		outProg = onchain.Token2022
+	}
+	feeSched := onchain.EffectiveSolanaPlatformFee(w.RPC.Cluster, inMint, outMint, inProg, outProg, req.FeeTier)
+
 	if s.providerFixture && s.marketDataTransport == nil {
 		swapEngine = "fixture"
 		// Deterministic offline fixture quote for automated unit & E2E suites.
@@ -460,7 +504,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 
 		// Prefer Jupiter Swap API v2 (/swap/v2/build) when API key is configured,
 		// with clean automatic fallback to /swap/v1/quote + /swap/v1/swap-instructions.
-		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL)
+		v2Build, usedV2, _ := s.tryJupiterV2Build(ctx, client, apiKey, w.PublicKey, inMint, outMint, inAmtStr, slippage, wrapSOL, feeSched)
 		if usedV2 && v2Build != nil {
 			swapEngine = "jupiter-v2"
 			var pErr error
@@ -496,7 +540,10 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				Output:           strconv.FormatUint(outAmtRaw, 10),
 				MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
 				SlippageBPS:      uint16(slippage),
-				MaxFeeLamports:   100_000,
+				PlatformFeeBPS:   feeSched.FeeBps,
+				FeeOwner:         feeSched.FeeOwner,
+				FeeAccount:       feeSched.FeeAccount,
+				MaxFeeLamports:   maxFeeLamports,
 				WrapAndUnwrapSol: wrapSOL,
 			}
 			if req.PrepareReview {
@@ -527,6 +574,9 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				"outputMint":  {outMint},
 				"amount":      {inAmtStr},
 				"slippageBps": {strconv.Itoa(int(slippage))},
+			}
+			if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
+				params.Set("platformFeeBps", strconv.Itoa(int(feeSched.FeeBps)))
 			}
 			qReq, err := http.NewRequestWithContext(ctx, http.MethodGet, quoteBase+"?"+params.Encode(), nil)
 			if err != nil {
@@ -583,22 +633,29 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				Output:           strconv.FormatUint(outAmtRaw, 10),
 				MinimumOutput:    strconv.FormatUint(minOutRaw, 10),
 				SlippageBPS:      uint16(slippage),
-				MaxFeeLamports:   100_000,
+				PlatformFeeBPS:   feeSched.FeeBps,
+				FeeOwner:         feeSched.FeeOwner,
+				FeeAccount:       feeSched.FeeAccount,
+				MaxFeeLamports:   maxFeeLamports,
 				WrapAndUnwrapSol: wrapSOL,
 			}
 
 			if req.PrepareReview {
 				// Request Jupiter swap instructions for this wallet's public key, resolve real ALT
 				// accounts on-chain via signer RPC, and hand off to fased-signer for strict verification.
-				swapPayload, _ := json.Marshal(map[string]any{
+				swapBody := map[string]any{
 					"quoteResponse":             json.RawMessage(rawQuote),
 					"userPublicKey":             w.PublicKey,
 					"wrapAndUnwrapSol":          quoteObj.WrapAndUnwrapSol,
 					"useSharedAccounts":         false,
 					"asLegacyTransaction":       false,
 					"dynamicComputeUnitLimit":   true,
-					"prioritizationFeeLamports": 50_000,
-				})
+					"prioritizationFeeLamports": prioFeeLamports,
+				}
+				if feeSched.Enabled && feeSched.FeeBps > 0 && feeSched.FeeAccount != "" {
+					swapBody["feeAccount"] = feeSched.FeeAccount
+				}
+				swapPayload, _ := json.Marshal(swapBody)
 				sReq, err := http.NewRequestWithContext(ctx, http.MethodPost, swapBase, bytes.NewReader(swapPayload))
 				if err != nil {
 					return JupiterSwapQuoteResponse{}, err
@@ -650,6 +707,23 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	}
 	outFreezeActive := outMeta.FreezeAuthorityDisabled != nil && !*outMeta.FreezeAuthorityDisabled
 
+	var platformFeeHuman, platformFeeSymbol string
+	var platformFeeUSD float64
+	if feeSched.Enabled && feeSched.FeeBps > 0 {
+		if feeSched.FeeMint == inMint {
+			feeRaw := (amountRaw * uint64(feeSched.FeeBps)) / 10_000
+			platformFeeHuman = custody.FormatRawAmount(feeRaw, inDec)
+			platformFeeSymbol = inSym
+		} else {
+			feeRaw := (outAmtRaw * uint64(feeSched.FeeBps)) / 10_000
+			platformFeeHuman = custody.FormatRawAmount(feeRaw, outDec)
+			platformFeeSymbol = outSym
+		}
+		if estUSD > 0 {
+			platformFeeUSD = estUSD * float64(feeSched.FeeBps) / 10_000.0
+		}
+	}
+
 	res := JupiterSwapQuoteResponse{
 		WalletID:              w.ID,
 		WalletHandle:          w.Handle,
@@ -683,6 +757,12 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 		MinOutAmountHuman:     custody.FormatRawAmount(minOutRaw, outDec),
 		PriceImpactPct:        priceImpact,
 		SlippageBps:           slippage,
+		PlatformFeeBps:        feeSched.FeeBps,
+		PlatformFeeHuman:      platformFeeHuman,
+		PlatformFeeSymbol:     platformFeeSymbol,
+		PlatformFeeUSD:        platformFeeUSD,
+		FeeTier:               feeSched.FeeTier,
+		MevProtectMode:        mevMode,
 		RouteHops:             hops,
 		JupiterQuote:          quoteObj,
 	}

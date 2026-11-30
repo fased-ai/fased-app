@@ -37,22 +37,6 @@ AppArmor bwrap-userns-restrict profile from revision
 Its original copyright record, full license and provenance are retained there.
 It is not linked into or embedded in Fased's original Go/TypeScript code.
 
-The original Fased logo at web/src/assets/fased-logo.svg is copied unchanged from
-fased/ui/public/fased-logo.svg, legacy revision
-3b336140bd59d2e027ce20b77372b3f2469944ce.
-Its SHA-256 is 85534712e5170566c3fbc93ccd960b562f616040860fc3f356e9cf1e4e2ac84c.
-The original MIT license and copyright notices are preserved alongside it at
-web/src/assets/LICENSE. These terms apply to that asset, not the original
-Fased App implementation. The Meteora visual reference does not supply copied
-source or assets and does not imply affiliation.
-
-License for the copied logo asset:
-
-MIT License
-
-Copyright (c) 2025 Peter Steinberger
-Copyright (c) 2026 Fcode AI (Modifications)
-
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

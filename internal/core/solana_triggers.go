@@ -112,19 +112,44 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 	}
 	priceLookup := func(pCtx context.Context, mints []string) map[string]trade.SolanaPricePoint {
 		out := make(map[string]trade.SolanaPricePoint, len(mints))
+		solMints := make([]string, 0, len(mints))
+		wantBTC := false
+		for _, m := range mints {
+			if strings.EqualFold(strings.TrimSpace(m), "BTC") {
+				wantBTC = true
+				continue
+			}
+			solMints = append(solMints, m)
+		}
+		if wantBTC {
+			if mEng := s.loadedWENMiningEngine(); mEng != nil {
+				if rd := mEng.CurrentRound(pCtx, "devnet"); rd.MarkPriceUSD > 0 {
+					out["BTC"] = trade.SolanaPricePoint{PriceUSD: rd.MarkPriceUSD}
+				}
+			}
+		}
 		eng, err := s.solTokens()
-		if err != nil || eng == nil {
+		if err != nil || eng == nil || len(solMints) == 0 {
 			return out
 		}
-		prices := eng.FetchPrices(pCtx, mints)
-		metas := eng.LookupMints(pCtx, mints, nil)
-		for _, m := range mints {
+		prices := eng.FetchPrices(pCtx, solMints)
+		metas := eng.LookupMints(pCtx, solMints, nil)
+		for _, m := range solMints {
+			meta := metas[m]
+			freezeActive := meta.FreezeAuthorityDisabled != nil && !*meta.FreezeAuthorityDisabled
+			liq := prices[m].LiquidityUSD
+			if liq <= 0 {
+				liq = meta.LiquidityUSD
+			}
 			pt := trade.SolanaPricePoint{
-				PriceUSD:     prices[m].USDPrice,
-				MarketCapUSD: metas[m].MarketCapUSD,
+				PriceUSD:              prices[m].USDPrice,
+				MarketCapUSD:          meta.MarketCapUSD,
+				LiquidityUSD:          liq,
+				FreezeAuthorityActive: freezeActive,
+				IsSus:                 meta.IsSus,
 			}
 			if pt.PriceUSD <= 0 {
-				pt.PriceUSD = metas[m].PriceUSD
+				pt.PriceUSD = meta.PriceUSD
 			}
 			out[m] = pt
 		}
@@ -136,17 +161,26 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 			return "", errors.New("custody signer unavailable")
 		}
 		res, err := s.quoteJupiterSwap(eCtx, trig.WalletID, JupiterSwapQuoteRequest{
-			WalletID:      trig.WalletID,
-			InputMint:     inMint,
-			OutputMint:    outMint,
-			AmountHuman:   amtHuman,
-			SlippageBps:   trig.SlippageBps,
-			PrepareReview: true,
-			IsBotOrAuto:   true,
-			Venue:         marketdata.VenueSolana,
+			WalletID:       trig.WalletID,
+			InputMint:      inMint,
+			OutputMint:     outMint,
+			AmountHuman:    amtHuman,
+			SlippageBps:    trig.SlippageBps,
+			MevProtectMode: trig.MevProtectMode,
+			PrepareReview:  true,
+			IsBotOrAuto:    true,
+			Venue:          marketdata.VenueSolana,
 		})
 		if err != nil {
 			return "", err
+		}
+		if trig.MaxPriceImpactBps > 0 {
+			if impactPct, pErr := strconv.ParseFloat(strings.TrimSpace(res.PriceImpactPct), 64); pErr == nil {
+				impactBps := math.Abs(impactPct) * 100.0
+				if impactBps > float64(trig.MaxPriceImpactBps) {
+					return "", fmt.Errorf("price impact %.2f%% exceeds maxPriceImpactBps %d", math.Abs(impactPct), trig.MaxPriceImpactBps)
+				}
+			}
 		}
 		if res.Review == nil {
 			return "", errors.New("signer review unavailable")

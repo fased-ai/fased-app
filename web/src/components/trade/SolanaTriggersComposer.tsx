@@ -25,7 +25,16 @@ export function SolanaTriggersComposer({
   onCreateTrigger,
 }: {
   walletId: string;
-  mode: "limit" | "trailing_stop" | "oco" | "dca";
+  mode:
+    | "limit"
+    | "ladder"
+    | "trailing_stop"
+    | "oco"
+    | "dca"
+    | "twap"
+    | "grid"
+    | "ratio_gate"
+    | "ejector";
   balance?: WalletBalanceResult | null;
   initialInputMint?: string;
   initialOutputMint?: string;
@@ -120,6 +129,24 @@ export function SolanaTriggersComposer({
   const [stopLoss, setStopLoss] = useState("");
   const [slices, setSlices] = useState("4");
   const [intervalSec, setIntervalSec] = useState("3600");
+  const [jitterPct, setJitterPct] = useState("20");
+  const [maxImpactBps, setMaxImpactBps] = useState("100");
+  const [mevProtectMode, setMevProtectMode] = useState<
+    "standard" | "jito_turbo" | "helius_sender"
+  >("standard");
+  const [rung1Price, setRung1Price] = useState("");
+  const [rung1Pct, setRung1Pct] = useState("50");
+  const [rung2Price, setRung2Price] = useState("");
+  const [rung2Pct, setRung2Pct] = useState("50");
+  const [moveStopBreakeven, setMoveStopBreakeven] = useState(true);
+  const [gridLower, setGridLower] = useState("");
+  const [gridUpper, setGridUpper] = useState("");
+  const [gridLevels, setGridLevels] = useState("6");
+  const [gatePrice, setGatePrice] = useState("95000");
+  const [gateDir, setGateDir] = useState<"above" | "below">("above");
+  const [liqDropPct, setLiqDropPct] = useState("25");
+  const [flashDropPct, setFlashDropPct] = useState("15");
+  const [ejectFreeze, setEjectFreeze] = useState(true);
   const [localError, setLocalError] = useState("");
 
   async function handleCreate() {
@@ -133,7 +160,7 @@ export function SolanaTriggersComposer({
       setLocalError(t("Choose two different tokens"));
       return;
     }
-    let kind: SolanaTriggerKind = mode;
+    const kind: SolanaTriggerKind = mode;
     const req: CreateSolanaTriggerRequest = {
       walletId,
       kind,
@@ -142,6 +169,7 @@ export function SolanaTriggersComposer({
       outputMint: receiveToken.mint,
       amountHuman: amount.trim(),
       slippageBps,
+      mevProtectMode,
     };
 
     if (mode === "limit") {
@@ -158,6 +186,37 @@ export function SolanaTriggersComposer({
       } else {
         req.targetPriceUsd = v;
       }
+    } else if (mode === "ladder") {
+      const p1 = Number(rung1Price);
+      const a1 = Number(rung1Pct);
+      const p2 = Number(rung2Price);
+      const a2 = Number(rung2Pct);
+      if (
+        !Number.isFinite(p1) ||
+        p1 <= 0 ||
+        !Number.isFinite(p2) ||
+        p2 <= 0 ||
+        !Number.isFinite(a1) ||
+        a1 <= 0 ||
+        !Number.isFinite(a2) ||
+        a2 <= 0 ||
+        a1 + a2 > 100
+      ) {
+        setLocalError(
+          t("Enter valid ladder rung prices and % totaling ≤ 100%"),
+        );
+        return;
+      }
+      req.direction = direction;
+      req.ladderRungs = [
+        { targetPriceUsd: p1, allocationPct: a1 },
+        { targetPriceUsd: p2, allocationPct: a2 },
+      ];
+      req.moveStopToBreakeven = moveStopBreakeven;
+      const ep = Number(entryPrice);
+      const sl = Number(stopLoss);
+      if (Number.isFinite(ep) && ep > 0) req.entryPriceUsd = ep;
+      if (Number.isFinite(sl) && sl > 0) req.stopLossPriceUsd = sl;
     } else if (mode === "trailing_stop") {
       const pct = Number(trailPct);
       if (!Number.isFinite(pct) || pct < 0.25 || pct > 50) {
@@ -184,19 +243,64 @@ export function SolanaTriggersComposer({
         req.direction = direction;
         req.targetPriceUsd = ep;
       }
-    } else if (mode === "dca") {
+    } else if (mode === "dca" || mode === "twap") {
       const sl = Number.parseInt(slices, 10);
       const iv = Number.parseInt(intervalSec, 10);
+      const minIv = mode === "twap" ? 15 : 60;
       if (!Number.isFinite(sl) || sl < 2 || sl > 100) {
         setLocalError(t("Slices must be between 2 and 100"));
         return;
       }
-      if (!Number.isFinite(iv) || iv < 60) {
+      if (!Number.isFinite(iv) || iv < minIv) {
         setLocalError(t("Interval must be at least 60 seconds"));
         return;
       }
       req.totalSlices = sl;
       req.intervalSeconds = iv;
+      if (mode === "twap") {
+        const jit = Math.max(
+          0,
+          Math.min(40, Number.parseInt(jitterPct, 10) || 0),
+        );
+        const imp = Math.max(0, Number.parseInt(maxImpactBps, 10) || 0);
+        req.jitterPct = jit;
+        if (imp > 0) req.maxPriceImpactBps = imp;
+      }
+    } else if (mode === "grid") {
+      const lo = Number(gridLower);
+      const hi = Number(gridUpper);
+      const lv = Number.parseInt(gridLevels, 10);
+      if (!Number.isFinite(lo) || lo <= 0 || !Number.isFinite(hi) || hi <= lo) {
+        setLocalError(t("Enter valid lower and upper grid prices"));
+        return;
+      }
+      if (!Number.isFinite(lv) || lv < 3 || lv > 20) {
+        setLocalError(t("Grid levels must be between 3 and 20"));
+        return;
+      }
+      req.gridLowerUsd = lo;
+      req.gridUpperUsd = hi;
+      req.gridLevels = lv;
+    } else if (mode === "ratio_gate") {
+      const tv = Number(targetValue);
+      const gv = Number(gatePrice);
+      if (!Number.isFinite(tv) || tv <= 0 || !Number.isFinite(gv) || gv <= 0) {
+        setLocalError(t("Enter both token target and BTC gate price"));
+        return;
+      }
+      req.direction = direction;
+      req.targetPriceUsd = tv;
+      req.gateMint = "BTC";
+      req.gateSymbol = "BTC";
+      req.gateDirection = gateDir;
+      req.gatePriceUsd = gv;
+    } else if (mode === "ejector") {
+      const ld = Number(liqDropPct);
+      const fd = Number(flashDropPct);
+      if (ld > 0) req.liquidityDropPct = Math.min(95, ld);
+      if (fd > 0) req.flashDropBps = Math.min(9000, Math.round(fd * 100));
+      req.ejectOnFreezeAuthority = ejectFreeze;
+      req.ejectOnSus = true;
     }
 
     try {
@@ -424,7 +528,7 @@ export function SolanaTriggersComposer({
         </div>
       )}
 
-      {mode === "dca" && (
+      {(mode === "dca" || mode === "twap") && (
         <div className="wt-inline-fields">
           <div className="trade-ticket-pair">
             <label>
@@ -445,6 +549,7 @@ export function SolanaTriggersComposer({
                 value={intervalSec}
                 onChange={(e) => setIntervalSec(e.target.value)}
               >
+                {mode === "twap" && <option value="60">1 min</option>}
                 <option value="300">{t("5 min")}</option>
                 <option value="3600">{t("1 hour")}</option>
                 <option value="14400">{t("4 hours")}</option>
@@ -453,8 +558,270 @@ export function SolanaTriggersComposer({
               </select>
             </label>
           </div>
+          {mode === "twap" && (
+            <div className="trade-ticket-pair">
+              <label>
+                <span>{t("Jitter (%)")}</span>
+                <input
+                  aria-label={t("Jitter (%)")}
+                  type="number"
+                  min="0"
+                  max="40"
+                  value={jitterPct}
+                  onChange={(e) => setJitterPct(e.target.value)}
+                />
+              </label>
+              <label>
+                <span>{t("Max impact (bps)")}</span>
+                <input
+                  aria-label={t("Max impact (bps)")}
+                  type="number"
+                  min="0"
+                  max="1000"
+                  value={maxImpactBps}
+                  onChange={(e) => setMaxImpactBps(e.target.value)}
+                />
+              </label>
+            </div>
+          )}
         </div>
       )}
+
+      {mode === "ladder" && (
+        <div className="wt-inline-fields">
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("Rung 1 (USD)")}</span>
+              <input
+                aria-label={t("Rung 1 (USD)")}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="2.00"
+                value={rung1Price}
+                onChange={(e) => setRung1Price(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Size 1 (%)")}</span>
+              <input
+                aria-label={t("Size 1 (%)")}
+                type="number"
+                min="1"
+                max="99"
+                value={rung1Pct}
+                onChange={(e) => setRung1Pct(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("Rung 2 (USD)")}</span>
+              <input
+                aria-label={t("Rung 2 (USD)")}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="4.00"
+                value={rung2Price}
+                onChange={(e) => setRung2Price(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Size 2 (%)")}</span>
+              <input
+                aria-label={t("Size 2 (%)")}
+                type="number"
+                min="1"
+                max="99"
+                value={rung2Pct}
+                onChange={(e) => setRung2Pct(e.target.value)}
+              />
+            </label>
+          </div>
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("Entry price")}</span>
+              <input
+                aria-label={t("Entry price")}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="1.00"
+                value={entryPrice}
+                onChange={(e) => setEntryPrice(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Stop Loss (USD)")}</span>
+              <input
+                aria-label={t("Stop Loss (USD)")}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="0.80"
+                value={stopLoss}
+                onChange={(e) => setStopLoss(e.target.value)}
+              />
+            </label>
+          </div>
+          <label className="wt-check-inline">
+            <input
+              type="checkbox"
+              checked={moveStopBreakeven}
+              onChange={(e) => setMoveStopBreakeven(e.target.checked)}
+            />
+            <span>{t("Move stop to breakeven after Rung 1")}</span>
+          </label>
+        </div>
+      )}
+
+      {mode === "grid" && (
+        <div className="wt-inline-fields">
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("Lower bound (USD)")}</span>
+              <input
+                aria-label={t("Lower bound (USD)")}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="120"
+                value={gridLower}
+                onChange={(e) => setGridLower(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Upper bound (USD)")}</span>
+              <input
+                aria-label={t("Upper bound (USD)")}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="200"
+                value={gridUpper}
+                onChange={(e) => setGridUpper(e.target.value)}
+              />
+            </label>
+          </div>
+          <label>
+            <span>{t("Grid levels")}</span>
+            <input
+              aria-label={t("Grid levels")}
+              type="number"
+              min="3"
+              max="20"
+              value={gridLevels}
+              onChange={(e) => setGridLevels(e.target.value)}
+            />
+          </label>
+        </div>
+      )}
+
+      {mode === "ratio_gate" && (
+        <div className="wt-inline-fields">
+          <label>
+            <span>{t("Token target (USD)")}</span>
+            <input
+              aria-label={t("Token target (USD)")}
+              type="number"
+              step="any"
+              min="0"
+              placeholder="1.00"
+              value={targetValue}
+              onChange={(e) => setTargetValue(e.target.value)}
+            />
+          </label>
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("BTC gate")}</span>
+              <select
+                aria-label={t("BTC gate")}
+                value={gateDir}
+                onChange={(e) =>
+                  setGateDir(e.target.value as "above" | "below")
+                }
+              >
+                <option value="above">{t("BTC ≥")}</option>
+                <option value="below">{t("BTC ≤")}</option>
+              </select>
+            </label>
+            <label>
+              <span>{t("BTC price (USD)")}</span>
+              <input
+                aria-label={t("BTC price (USD)")}
+                type="number"
+                step="any"
+                min="0"
+                value={gatePrice}
+                onChange={(e) => setGatePrice(e.target.value)}
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
+      {mode === "ejector" && (
+        <div className="wt-inline-fields">
+          <div className="trade-ticket-pair">
+            <label>
+              <span>{t("LP drop (%)")}</span>
+              <input
+                aria-label={t("LP drop (%)")}
+                type="number"
+                min="5"
+                max="95"
+                value={liqDropPct}
+                onChange={(e) => setLiqDropPct(e.target.value)}
+              />
+            </label>
+            <label>
+              <span>{t("Flash dump (%)")}</span>
+              <input
+                aria-label={t("Flash dump (%)")}
+                type="number"
+                min="5"
+                max="90"
+                value={flashDropPct}
+                onChange={(e) => setFlashDropPct(e.target.value)}
+              />
+            </label>
+          </div>
+          <label className="wt-check-inline">
+            <input
+              type="checkbox"
+              checked={ejectFreeze}
+              onChange={(e) => setEjectFreeze(e.target.checked)}
+            />
+            <span>
+              {t("Exit immediately on freeze authority or Shield flag")}
+            </span>
+          </label>
+        </div>
+      )}
+
+      <div className="wt-swap-mev-row">
+        <span className="wt-field-label">{t("MEV protection")}</span>
+        <div className="wt-swap-slip-group">
+          {(
+            [
+              { id: "standard", label: "Standard" },
+              { id: "jito_turbo", label: "Jito" },
+              { id: "helius_sender", label: "Helius" },
+            ] as const
+          ).map((m) => (
+            <button
+              key={m.id}
+              type="button"
+              className={`trade-mini-btn${mevProtectMode === m.id ? " is-selected" : ""}`}
+              aria-pressed={mevProtectMode === m.id}
+              onClick={() => setMevProtectMode(m.id)}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
 
       {localError && (
         <div className="wt-notice-err" role="alert">
@@ -479,13 +846,23 @@ export function SolanaTriggersComposer({
       >
         {mode === "limit"
           ? t("Arm limit order")
-          : mode === "trailing_stop"
-            ? t("Arm trailing stop")
-            : mode === "oco"
-              ? entryPrice.trim()
-                ? t("Arm OTOCO bracket")
-                : t("Arm OCO TP/SL")
-              : t("Start recurring DCA")}
+          : mode === "ladder"
+            ? t("Arm ladder order")
+            : mode === "trailing_stop"
+              ? t("Arm trailing stop")
+              : mode === "oco"
+                ? entryPrice.trim()
+                  ? t("Arm OTOCO bracket")
+                  : t("Arm OCO TP/SL")
+                : mode === "twap"
+                  ? t("Start TWAP iceberg")
+                  : mode === "grid"
+                    ? t("Start spot grid")
+                    : mode === "ratio_gate"
+                      ? t("Arm BTC-gated order")
+                      : mode === "ejector"
+                        ? t("Arm emergency ejector")
+                        : t("Start recurring DCA")}
       </button>
     </div>
   );

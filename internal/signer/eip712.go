@@ -244,11 +244,28 @@ func EncodeHyperliquidOrderAction(intent HyperliquidOrderIntent) ([]byte, error)
 	if grouping == "" {
 		grouping = "na"
 	}
-	return encodeHyperliquidMsgpack([]msgpackKV{
+	actionKV := []msgpackKV{
 		{Key: "type", Val: "order"},
 		{Key: "orders", Val: []any{orderKV}},
 		{Key: "grouping", Val: grouping},
-	})
+	}
+	if strings.TrimSpace(intent.BuilderAddress) != "" && intent.BuilderFeeTenthsBps > 0 {
+		canonBuilder, err := ValidateEthereumAddress(intent.BuilderAddress)
+		if err != nil {
+			return nil, err
+		}
+		if intent.BuilderFeeTenthsBps > 100 {
+			return nil, errors.New("builderFeeTenthsBps exceeds Hyperliquid 0.10% perp cap (100)")
+		}
+		actionKV = append(actionKV, msgpackKV{
+			Key: "builder",
+			Val: []msgpackKV{
+				{Key: "b", Val: strings.ToLower(canonBuilder)},
+				{Key: "f", Val: intent.BuilderFeeTenthsBps},
+			},
+		})
+	}
+	return encodeHyperliquidMsgpack(actionKV)
 }
 
 // EncodeHyperliquidUpdateLeverageAction serializes an updateLeverage L1 action

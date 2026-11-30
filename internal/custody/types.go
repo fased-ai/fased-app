@@ -208,44 +208,65 @@ type GlobalFreezeState struct {
 	UpdatedAt int64  `json:"updatedAt,omitempty"`
 }
 
+// SimBalanceDelta describes one human-readable balance change in a pre-sign simulation diff.
+type SimBalanceDelta struct {
+	Direction   string  `json:"direction"` // out | in | fee
+	Symbol      string  `json:"symbol"`
+	Mint        string  `json:"mint,omitempty"`
+	AmountHuman string  `json:"amountHuman"`
+	USD         float64 `json:"usd,omitempty"`
+}
+
+// SimPreview gives a zero-blind-signing plain-English summary of balance deltas, fees, and programs.
+type SimPreview struct {
+	Summary      string            `json:"summary"`
+	FeeLamports  uint64            `json:"feeLamports,string"`
+	FeeSOL       string            `json:"feeSol"`
+	ComputeUnits uint64            `json:"computeUnits,omitempty"`
+	Programs     []string          `json:"programs,omitempty"`
+	Deltas       []SimBalanceDelta `json:"deltas,omitempty"`
+	Warnings     []string          `json:"warnings,omitempty"`
+}
+
 // WalletReview is an immutable prepared & simulated transaction authorization request.
 type WalletReview struct {
-	ID                   string   `json:"id"`
-	WalletID             string   `json:"walletId"`
-	Role                 string   `json:"role"`
-	Custody              string   `json:"custody"`
-	Operation            string   `json:"operation"`
-	Programs             []string `json:"programs"`
-	Destination          string   `json:"destination"`
-	Mint                 string   `json:"mint,omitempty"`
-	OutputMint           string   `json:"outputMint,omitempty"`
-	Symbol               string   `json:"symbol"`
-	AmountRaw            uint64   `json:"amountRaw,string"`
-	AmountHuman          string   `json:"amountHuman"`
-	QuotedOutRaw         uint64   `json:"quotedOutRaw,string,omitempty"`
-	MinOutRaw            uint64   `json:"minOutRaw,string,omitempty"`
-	SlippageBps          uint32   `json:"slippageBps,omitempty"`
-	EstimatedUSD         float64  `json:"estimatedUsd,omitempty"`
-	EstimatedFeeLamports uint64   `json:"estimatedFeeLamports,string"`
-	PolicyVersion        int      `json:"policyVersion"`
-	PolicyHash           string   `json:"policyHash"`
-	ConnectionsHash      string   `json:"connectionsHash,omitempty"`
-	TxDigest             string   `json:"txDigest"`
-	UnsignedTxBase64     string   `json:"unsignedTxBase64"`
-	UnsignedMsgBase64    string   `json:"unsignedMsgBase64"`
-	SimulationOK         bool     `json:"simulationOk"`
-	SimulationError      string   `json:"simulationError,omitempty"`
-	IsBotOrAuto          bool     `json:"isBotOrAuto,omitempty"`
-	AgentID              string   `json:"agentId,omitempty"`
-	SkillGrantID         string   `json:"skillGrantId,omitempty"`
-	Venue                string   `json:"venue,omitempty"`
-	MiningCluster        string   `json:"miningCluster,omitempty"`
-	MiningRoundSlot      uint64   `json:"miningRoundSlot,string,omitempty"`
-	Blockhash            string   `json:"blockhash,omitempty"`
-	LastValidBlockHeight uint64   `json:"lastValidBlockHeight,string,omitempty"`
-	ExpiresAt            int64    `json:"expiresAt"`
-	Status               string   `json:"status"`
-	CreatedAt            int64    `json:"createdAt"`
+	ID                   string      `json:"id"`
+	WalletID             string      `json:"walletId"`
+	Role                 string      `json:"role"`
+	Custody              string      `json:"custody"`
+	Operation            string      `json:"operation"`
+	Programs             []string    `json:"programs"`
+	Destination          string      `json:"destination"`
+	Mint                 string      `json:"mint,omitempty"`
+	OutputMint           string      `json:"outputMint,omitempty"`
+	Symbol               string      `json:"symbol"`
+	AmountRaw            uint64      `json:"amountRaw,string"`
+	AmountHuman          string      `json:"amountHuman"`
+	QuotedOutRaw         uint64      `json:"quotedOutRaw,string,omitempty"`
+	MinOutRaw            uint64      `json:"minOutRaw,string,omitempty"`
+	SlippageBps          uint32      `json:"slippageBps,omitempty"`
+	EstimatedUSD         float64     `json:"estimatedUsd,omitempty"`
+	EstimatedFeeLamports uint64      `json:"estimatedFeeLamports,string"`
+	PolicyVersion        int         `json:"policyVersion"`
+	PolicyHash           string      `json:"policyHash"`
+	ConnectionsHash      string      `json:"connectionsHash,omitempty"`
+	TxDigest             string      `json:"txDigest"`
+	UnsignedTxBase64     string      `json:"unsignedTxBase64"`
+	UnsignedMsgBase64    string      `json:"unsignedMsgBase64"`
+	SimulationOK         bool        `json:"simulationOk"`
+	SimulationError      string      `json:"simulationError,omitempty"`
+	SimPreview           *SimPreview `json:"simPreview,omitempty"`
+	IsBotOrAuto          bool        `json:"isBotOrAuto,omitempty"`
+	AgentID              string      `json:"agentId,omitempty"`
+	SkillGrantID         string      `json:"skillGrantId,omitempty"`
+	Venue                string      `json:"venue,omitempty"`
+	MiningCluster        string      `json:"miningCluster,omitempty"`
+	MiningRoundSlot      uint64      `json:"miningRoundSlot,string,omitempty"`
+	Blockhash            string      `json:"blockhash,omitempty"`
+	LastValidBlockHeight uint64      `json:"lastValidBlockHeight,string,omitempty"`
+	ExpiresAt            int64       `json:"expiresAt"`
+	Status               string      `json:"status"`
+	CreatedAt            int64       `json:"createdAt"`
 }
 
 // LedgerEntry records every durable pre-sign reservation and broadcast state.

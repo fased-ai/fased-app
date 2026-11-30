@@ -1,0 +1,135 @@
+package onchain
+
+import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"strings"
+	"testing"
+)
+
+func b58TestKey(t *testing.T) string {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Base58(pub)
+}
+
+func TestWave6SolanaPlatformFeeAndAntiHijackWireValidation(t *testing.T) {
+	treasury := b58TestKey(t)
+	owner := b58TestKey(t)
+	attacker := b58TestKey(t)
+
+	// Unset treasury -> 0 bps cleanly.
+	t.Setenv("FASED_SOLANA_FEE_TREASURY", "")
+	if s := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierStandard); s.Enabled || s.FeeBps != 0 {
+		t.Fatalf("expected disabled fee when treasury unset, got %+v", s)
+	}
+
+	// Devnet never charges fees even when treasury is set.
+	t.Setenv("FASED_SOLANA_FEE_TREASURY", treasury)
+	if s := EffectiveSolanaPlatformFee("devnet", SOL, USDC, Token, Token, FeeTierStandard); s.Enabled || s.FeeBps != 0 {
+		t.Fatalf("expected disabled fee on devnet, got %+v", s)
+	}
+
+	// Mainnet schedules across tiers.
+	std := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierStandard)
+	if !std.Enabled || std.FeeBps != 20 || std.FeeOwner != treasury || std.FeeAccount == "" {
+		t.Fatalf("unexpected standard schedule: %+v", std)
+	}
+	staker := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierWensatStaker)
+	if !staker.Enabled || staker.FeeBps != 10 {
+		t.Fatalf("expected 50%% discount (10 bps) for wensat_staker, got %+v", staker)
+	}
+	pro := EffectiveSolanaPlatformFee("mainnet-beta", SOL, USDC, Token, Token, FeeTierFcodePro)
+	if pro.Enabled || pro.FeeBps != 0 {
+		t.Fatalf("expected 0 bps for fcode_pro, got %+v", pro)
+	}
+
+	// Wire-level RouteV2 fee account verification & anti-hijack guard.
+	srcATA, _ := TokenAccount(owner, SOL)
+	dstATA, _ := TokenAccount(owner, USDC)
+	attackerATA, _ := TokenAccount(attacker, USDC)
+
+	makeSwapData := func(feeBps uint16) string {
+		d := make([]byte, 39)
+		copy(d[:8], routeV2[:])
+		binary.LittleEndian.PutUint64(d[8:], 100_000_000)
+		binary.LittleEndian.PutUint64(d[16:], 10_500_000)
+		binary.LittleEndian.PutUint16(d[24:], 50)
+		binary.LittleEndian.PutUint16(d[26:], feeBps)
+		binary.LittleEndian.PutUint32(d[30:], 1)
+		return base64.StdEncoding.EncodeToString(d)
+	}
+
+	validQuote := Quote{
+		Owner:          owner,
+		InputMint:      SOL,
+		OutputMint:     USDC,
+		Amount:         "100000000",
+		Output:         "10500000",
+		MinimumOutput:  "10000000",
+		SlippageBPS:    50,
+		PlatformFeeBPS: 20,
+		FeeOwner:       treasury,
+		FeeAccount:     std.FeeAccount,
+		Instructions: []Instruction{{
+			ProgramID: Jupiter,
+			Accounts: []Meta{
+				{Pubkey: owner, IsSigner: true, IsWritable: true},
+				{Pubkey: srcATA, IsWritable: true},
+				{Pubkey: dstATA, IsWritable: true},
+				{Pubkey: SOL},
+				{Pubkey: USDC},
+				{Pubkey: Token},
+				{Pubkey: Token},
+				{Pubkey: std.FeeAccount, IsWritable: true},
+				{Pubkey: EventAuthority},
+				{Pubkey: Jupiter},
+			},
+			Data: makeSwapData(20),
+		}},
+	}
+	if err := ValidateInstructions(validQuote); err != nil {
+		t.Fatalf("valid RouteV2 platform fee quote rejected: %v", err)
+	}
+
+	// Hijacked fee account pointing to attacker ATA MUST fail closed!
+	hijacked := validQuote
+	hijacked.FeeAccount = attackerATA
+	hijacked.Instructions = []Instruction{{
+		ProgramID: Jupiter,
+		Accounts:  append([]Meta(nil), validQuote.Instructions[0].Accounts...),
+		Data:      validQuote.Instructions[0].Data,
+	}}
+	hijacked.Instructions[0].Accounts[7].Pubkey = attackerATA
+	if err := ValidateInstructions(hijacked); err == nil || !strings.Contains(err.Error(), "feeOwner") {
+		t.Fatalf("expected hijacked feeAccount to fail closed, got %v", err)
+	}
+
+	// Excessive platformFeeBps (> 100) MUST fail closed!
+	excessive := validQuote
+	excessive.PlatformFeeBPS = 150
+	excessive.Instructions = []Instruction{{
+		ProgramID: Jupiter,
+		Accounts:  validQuote.Instructions[0].Accounts,
+		Data:      makeSwapData(150),
+	}}
+	if err := ValidateInstructions(excessive); err == nil || !strings.Contains(err.Error(), "ceiling") {
+		t.Fatalf("expected >100 bps fee ceiling rejection, got %v", err)
+	}
+
+	// Hyperliquid builder fee schedule check.
+	builderAddr := "0x111122223333444455556666777788889999aaaa"
+	t.Setenv("FASED_HL_BUILDER_ADDRESS", builderAddr)
+	hl := EffectiveHyperliquidBuilderFee("mainnet", FeeTierStandard)
+	if !hl.Enabled || hl.FeeTenthsBps != 30 || hl.BuilderAddress != builderAddr {
+		t.Fatalf("unexpected HL builder schedule: %+v", hl)
+	}
+	if hlTest := EffectiveHyperliquidBuilderFee("testnet", FeeTierStandard); hlTest.Enabled {
+		t.Fatalf("expected disabled HL builder fee on testnet, got %+v", hlTest)
+	}
+}

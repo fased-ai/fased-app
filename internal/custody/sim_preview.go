@@ -1,0 +1,172 @@
+package custody
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
+)
+
+func humanProgramName(progID string) string {
+	switch strings.TrimSpace(progID) {
+	case SolanaSystemProgram:
+		return "Solana System"
+	case SolanaComputeBudget:
+		return "Compute Budget"
+	case SolanaTokenProgram:
+		return "SPL Token"
+	case SolanaToken2022:
+		return "Token-2022"
+	case SolanaATAProgram:
+		return "Associated Token"
+	case SolanaJupiterV6Program:
+		return "Jupiter v6"
+	case onchain.WENMiningDevnetProgramID:
+		return "WEN Mining"
+	default:
+		if len(progID) > 10 {
+			return progID[:4] + "…" + progID[len(progID)-4:]
+		}
+		return progID
+	}
+}
+
+func buildReviewSimPreview(
+	op, symbol, mintAddr, outputMintAddr, amountHuman string,
+	quotedOutRaw, minOutRaw uint64,
+	decimals uint8,
+	estimatedUSD float64,
+	estFeeLamports uint64,
+	programs []string,
+	simOK bool,
+	simErr string,
+	outputFreezeAuthority bool,
+	jupQuote *onchain.Quote,
+) *SimPreview {
+	if estFeeLamports == 0 {
+		estFeeLamports = 5_000
+	}
+	feeSOL := FormatLamportsToSOL(estFeeLamports)
+	seenProg := map[string]bool{}
+	humanProgs := make([]string, 0, len(programs))
+	for _, p := range programs {
+		lbl := humanProgramName(p)
+		if lbl != "" && !seenProg[lbl] {
+			seenProg[lbl] = true
+			humanProgs = append(humanProgs, lbl)
+		}
+	}
+
+	deltas := make([]SimBalanceDelta, 0, 3)
+	warnings := make([]string, 0, 2)
+	summary := op
+
+	switch op {
+	case "solana.nativeTransfer":
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "out",
+			Symbol:      "SOL",
+			Mint:        onchain.SOL,
+			AmountHuman: amountHuman,
+			USD:         estimatedUSD,
+		})
+		summary = fmt.Sprintf("Send %s SOL", amountHuman)
+	case "solana.splTransferChecked":
+		sym := firstStr(symbol, "TOKEN")
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "out",
+			Symbol:      sym,
+			Mint:        mintAddr,
+			AmountHuman: amountHuman,
+			USD:         estimatedUSD,
+		})
+		summary = fmt.Sprintf("Send %s %s", amountHuman, sym)
+	case "jupiter.swap":
+		inSym := firstStr(symbol, "IN")
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "out",
+			Symbol:      inSym,
+			Mint:        mintAddr,
+			AmountHuman: amountHuman,
+			USD:         estimatedUSD,
+		})
+		if quotedOutRaw > 0 || minOutRaw > 0 {
+			outRaw := quotedOutRaw
+			if outRaw == 0 {
+				outRaw = minOutRaw
+			}
+			outSym := shortMintLabel(outputMintAddr)
+			deltas = append(deltas, SimBalanceDelta{
+				Direction:   "in",
+				Symbol:      outSym,
+				Mint:        outputMintAddr,
+				AmountHuman: FormatRawAmount(outRaw, decimals),
+				USD:         estimatedUSD,
+			})
+		}
+		summary = fmt.Sprintf("Swap %s %s via Jupiter", amountHuman, inSym)
+		if jupQuote != nil && jupQuote.PlatformFeeBPS > 0 {
+			summary = fmt.Sprintf("%s (%.2f%% Fased fee)", summary, float64(jupQuote.PlatformFeeBPS)/100.0)
+		}
+	default:
+		if strings.HasPrefix(op, "mining.") {
+			if amountHuman != "" && amountHuman != "0" {
+				deltas = append(deltas, SimBalanceDelta{
+					Direction:   "out",
+					Symbol:      firstStr(symbol, "SOL"),
+					Mint:        firstStr(mintAddr, onchain.SOL),
+					AmountHuman: amountHuman,
+					USD:         estimatedUSD,
+				})
+			}
+			summary = fmt.Sprintf("WEN Mining %s", strings.TrimPrefix(op, "mining.wen."))
+		}
+	}
+
+	deltas = append(deltas, SimBalanceDelta{
+		Direction:   "fee",
+		Symbol:      "SOL",
+		Mint:        onchain.SOL,
+		AmountHuman: feeSOL,
+	})
+
+	if !simOK && strings.TrimSpace(simErr) != "" {
+		warnings = append(warnings, simErr)
+	}
+	if outputFreezeAuthority {
+		warnings = append(warnings, "Output token has active freeze authority")
+	}
+
+	var cu uint64
+	if jupQuote != nil && jupQuote.ComputeUnits > 0 {
+		cu = uint64(jupQuote.ComputeUnits)
+	}
+	return &SimPreview{
+		Summary:      summary,
+		FeeLamports:  estFeeLamports,
+		FeeSOL:       feeSOL,
+		ComputeUnits: cu,
+		Programs:     humanProgs,
+		Deltas:       deltas,
+		Warnings:     warnings,
+	}
+}
+
+func shortMintLabel(mint string) string {
+	switch strings.TrimSpace(mint) {
+	case onchain.SOL:
+		return "SOL"
+	case onchain.USDC:
+		return "USDC"
+	case "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB":
+		return "USDT"
+	case "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN":
+		return "JUP"
+	default:
+		m := strings.TrimSpace(mint)
+		if len(m) > 8 {
+			return m[:4] + "…" + m[len(m)-4:]
+		}
+		return firstStr(m, "OUT")
+	}
+}
