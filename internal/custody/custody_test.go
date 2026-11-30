@@ -574,3 +574,125 @@ func TestCustodyKEKSocketIsolationSPLAndJupiterV0(t *testing.T) {
 		t.Fatalf("expected SO_PEERCRED UID mismatch to fail socket request")
 	}
 }
+
+func TestGlobalRPCInheritanceClusterScopedCapsAndMidFlightGuard(t *testing.T) {
+	ctx := context.Background()
+	svc, err := NewService(Config{
+		DataDir:     t.TempDir(),
+		FixtureMode: true,
+		FastKDF:     true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// 1. Set Workspace Default Solana RPC once (Helius Mainnet).
+	defRPC, err := svc.SetDefaultRPC(ctx, "https://mainnet.helius-rpc.com/?api-key=secret-global", "", "owner")
+	if err != nil {
+		t.Fatalf("SetDefaultRPC: %v", err)
+	}
+	if !defRPC.Configured || defRPC.Host != "https://mainnet.helius-rpc.com" || defRPC.Cluster != "mainnet-beta" {
+		t.Fatalf("unexpected default RPC status: %+v", defRPC)
+	}
+
+	// 2. New wallets created with empty primaryRPCURL automatically inherit workspace default RPC.
+	wInherit, err := svc.CreateNativeWallet(ctx, "Alpha", RoleTrading, "")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(inherit): %v", err)
+	}
+	if !wInherit.RPC.Configured || !wInherit.RPC.UsingDefaultRPC || wInherit.RPC.Host != "https://mainnet.helius-rpc.com" {
+		t.Fatalf("expected wallet to inherit workspace RPC, got %+v", wInherit.RPC)
+	}
+
+	// Wallet with explicit per-wallet override keeps UsingDefaultRPC == false.
+	wOverride, err := svc.CreateNativeWallet(ctx, "Devnet Test", RoleTrading, "https://devnet.helius-rpc.com/?api-key=secret-dev")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet(override): %v", err)
+	}
+	if wOverride.RPC.UsingDefaultRPC || wOverride.RPC.Cluster != "devnet" {
+		t.Fatalf("expected dedicated devnet override, got %+v", wOverride.RPC)
+	}
+
+	// 3. Updating Workspace Default RPC updates inheriting wallets while keeping overrides intact.
+	if _, err := svc.SetDefaultRPC(ctx, "https://api.mainnet-beta.solana.com", "", "owner"); err != nil {
+		t.Fatalf("SetDefaultRPC(2): %v", err)
+	}
+	wInherit2, err := svc.GetWallet(ctx, wInherit.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wInherit2.RPC.UsingDefaultRPC || wInherit2.RPC.Host != "https://api.mainnet-beta.solana.com" {
+		t.Fatalf("expected inheriting wallet to reflect updated default RPC, got %+v", wInherit2.RPC)
+	}
+	wOverride2, err := svc.GetWallet(ctx, wOverride.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wOverride2.RPC.UsingDefaultRPC || wOverride2.RPC.Host != "https://devnet.helius-rpc.com" {
+		t.Fatalf("expected override wallet to remain untouched, got %+v", wOverride2.RPC)
+	}
+
+	// 4. Cluster-scoped daily usage: spend on devnet does NOT consume mainnet daily cap when switching RPC.
+	dest, err := svc.CreateNativeWallet(ctx, "Dest", RoleVault, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := wOverride2.Policy
+	pol.Operations = []string{"solana.nativeTransfer"}
+	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget}
+	pol.Destinations = []string{dest.PublicKey}
+	pol.SOLCap = AssetCap{
+		Asset:       "solana:native",
+		Symbol:      "SOL",
+		Decimals:    9,
+		MaxPerTxRaw: 500_000_000,
+		MaxDailyRaw: 500_000_000,
+	}
+	wOverride2, err = svc.UpdatePolicy(ctx, wOverride2.ID, pol, true, wOverride2.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+	rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    wOverride2.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: dest.PublicKey,
+		AmountHuman: "0.2",
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview(devnet): %v", err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, wOverride2.ID, rev.ID, "owner"); err != nil {
+		t.Fatalf("ExecuteNativeReview(devnet): %v", err)
+	}
+	afterDev, _ := svc.GetWallet(ctx, wOverride2.ID)
+	if afterDev.DailySpentLamports == 0 {
+		t.Fatalf("expected non-zero devnet daily spent")
+	}
+
+	// Reset override to inherit Mainnet workspace default -> Mainnet daily spent must start at 0!
+	afterReset, err := svc.SetWalletRPC(ctx, wOverride2.ID, "", "", "owner")
+	if err != nil {
+		t.Fatalf("SetWalletRPC(reset): %v", err)
+	}
+	if !afterReset.RPC.UsingDefaultRPC || afterReset.RPC.Cluster != "mainnet-beta" {
+		t.Fatalf("expected reset to inherit mainnet workspace default, got %+v", afterReset.RPC)
+	}
+	if afterReset.DailySpentLamports != 0 {
+		t.Fatalf("expected mainnet daily spent isolated from devnet (0), got %d", afterReset.DailySpentLamports)
+	}
+
+	// 5. Mid-flight unresolved broadcast MUST block switching wallet or workspace RPC to another network.
+	svc.mu.Lock()
+	_, err = svc.db.ExecContext(ctx, `INSERT INTO ledger (id, review_id, wallet_id, cluster, state, payload_json, created_at, updated_at) VALUES ('led-pending', 'rev-p', ?, 'mainnet-beta', ?, '{}', 1, 1)`, wInherit2.ID, LedgerBroadcast)
+	svc.mu.Unlock()
+	if err != nil {
+		t.Fatalf("seed pending ledger: %v", err)
+	}
+	if _, err := svc.SetWalletRPC(ctx, wInherit2.ID, "https://api.devnet.solana.com", "", "owner"); !errors.Is(err, ErrAmbiguousState) {
+		t.Fatalf("expected ErrAmbiguousState switching wallet RPC with pending tx, got %v", err)
+	}
+	if _, err := svc.SetDefaultRPC(ctx, "https://api.devnet.solana.com", "", "owner"); !errors.Is(err, ErrAmbiguousState) {
+		t.Fatalf("expected ErrAmbiguousState switching workspace default RPC with pending tx, got %v", err)
+	}
+}

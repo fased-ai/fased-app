@@ -248,6 +248,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		sec, secErr := svc.SecurityStatus(ctx)
+		defRPC, _ := svc.GetDefaultRPC(ctx)
 		auditCount, auditErr := svc.VerifyAuditChain(ctx)
 		ownerPasswordSet, _ := h.store.hasPassword(ctx)
 		sockReady := false
@@ -259,6 +260,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		writeJSON(w, 200, map[string]any{
 			"wallets":            list,
 			"count":              len(list),
+			"defaultRpc":         defRPC,
 			"socketReady":        sockReady,
 			"signerPresent":      true,
 			"security":           sec,
@@ -266,6 +268,40 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			"auditChainVerified": auditErr == nil,
 			"ownerPasswordSet":   ownerPasswordSet,
 		})
+
+	case rel == "rpc/default":
+		switch r.Method {
+		case http.MethodGet:
+			st, err := svc.GetDefaultRPC(ctx)
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"defaultRpc": st})
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				PrimaryRPCURL  string `json:"primaryRpcUrl"`
+				FallbackRPCURL string `json:"fallbackRpcUrl"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+				return
+			}
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "rpc", "default")
+			if !ok {
+				return
+			}
+			st, err := svc.SetDefaultRPC(authCtx, in.PrimaryRPCURL, in.FallbackRPCURL, "owner")
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"defaultRpc": st})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
 
 	case rel == "create":
 		if r.Method != http.MethodPost {

@@ -298,7 +298,15 @@ export function Overview() {
           walletList.find((w) => w.role === "mining") ?? walletList[0];
         if (miningWallet && !cancelled) {
           try {
-            const port = await fetchMiningPortfolio(reqCore, miningWallet.id);
+            const miningCluster =
+              miningWallet.rpc.cluster === "mainnet-beta"
+                ? "mainnet-beta"
+                : "devnet";
+            const port = await fetchMiningPortfolio(
+              reqCore,
+              miningCluster,
+              miningWallet.id,
+            );
             if (!cancelled) setMiningPortfolio(port);
           } catch {
             // Optional portfolio telemetry
@@ -315,11 +323,16 @@ export function Overview() {
   }, [isReady, core.instanceId, reqCore, refreshTick]);
 
   const totalSol = useMemo(() => {
-    return Object.values(balances).reduce((acc, b) => {
-      const val = Number.parseFloat(b.sol);
+    const primaryCluster = wallets[0]?.rpc.cluster ?? "";
+    const matching = primaryCluster
+      ? wallets.filter((w) => w.rpc.cluster === primaryCluster)
+      : wallets;
+    return matching.reduce((acc, w) => {
+      const b = balances[w.id];
+      const val = b ? Number.parseFloat(b.sol) : 0;
       return acc + (Number.isFinite(val) ? val : 0);
     }, 0);
-  }, [balances]);
+  }, [balances, wallets]);
 
   const activeTasksCount = useMemo(
     () => tasks.filter((item) => item.status === "active").length,

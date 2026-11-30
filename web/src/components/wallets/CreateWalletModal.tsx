@@ -13,14 +13,14 @@ import {
   connectWalletStandardAccount,
   discoverSolanaWalletProviders,
 } from "../../wallet-standard";
-import type { SolanaWallet, WalletRole } from "../../wallets";
+import type { SolanaWallet, WalletRole, WalletRPCStatus } from "../../wallets";
 import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
   clearRpcSecrets,
   defaultRpcState,
-  networkLabel,
   resolveRpcUrl,
   rolePlaceholderName,
+  rpcProviderLabel,
   shortAddress,
   type RpcFieldState,
 } from "./wallet-helpers";
@@ -41,6 +41,7 @@ const PURPOSE_CARDS: readonly {
 export function CreateWalletModal({
   initialTab = "create",
   initialRole = "mining",
+  defaultRpc = null,
   createdWallet = null,
   busy,
   t,
@@ -54,6 +55,7 @@ export function CreateWalletModal({
 }: {
   initialTab?: CreateModalTab;
   initialRole?: WalletRole;
+  defaultRpc?: WalletRPCStatus | null;
   createdWallet?: SolanaWallet | null;
   busy: boolean;
   t: (key: string) => string;
@@ -82,22 +84,22 @@ export function CreateWalletModal({
 }) {
   const [tab, setTab] = useState<CreateModalTab>(initialTab);
   const [localError, setLocalError] = useState("");
+  const hasGlobalRpc = Boolean(defaultRpc?.configured);
 
   // Create New state
   const [role, setRole] = useState<WalletRole>(
     initialRole === "watch" ? "mining" : initialRole,
   );
   const [name, setName] = useState("");
+  const [useCustomCreateRpc, setUseCustomCreateRpc] = useState(!hasGlobalRpc);
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState(
-      initialRole === "mining" ? "devnet" : "mainnet-beta",
-      "helius",
-    ),
+    defaultRpcState("mainnet-beta", "helius"),
   );
 
   // Hardware / Watch state
   const [extName, setExtName] = useState("");
   const [extPubKey, setExtPubKey] = useState("");
+  const [useCustomExtRpc, setUseCustomExtRpc] = useState(!hasGlobalRpc);
   const [extRpcState, setExtRpcState] = useState<RpcFieldState>(() =>
     defaultRpcState("mainnet-beta", "helius"),
   );
@@ -107,6 +109,7 @@ export function CreateWalletModal({
   const [restoreArchiveText, setRestoreArchiveText] = useState("");
   const [restoreName, setRestoreName] = useState("");
   const [restorePassphrase, setRestorePassphrase] = useState("");
+  const [useCustomRestoreRpc, setUseCustomRestoreRpc] = useState(!hasGlobalRpc);
   const [restoreRpcState, setRestoreRpcState] = useState<RpcFieldState>(() =>
     defaultRpcState("mainnet-beta", "helius"),
   );
@@ -123,8 +126,9 @@ export function CreateWalletModal({
   async function handleCreateSubmit(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
-    const rpcUrl = resolveRpcUrl(rpcState);
-    if (!rpcUrl) {
+    const needCustom = useCustomCreateRpc || !hasGlobalRpc;
+    const rpcUrl = needCustom ? resolveRpcUrl(rpcState) : "";
+    if (needCustom && !rpcUrl) {
       setLocalError(t("Enter a Helius API key or Solana RPC URL"));
       return;
     }
@@ -159,8 +163,9 @@ export function CreateWalletModal({
   async function handleAttachSubmit(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
-    const rpcUrl = resolveRpcUrl(extRpcState);
-    if (!rpcUrl) {
+    const needCustom = useCustomExtRpc || !hasGlobalRpc;
+    const rpcUrl = needCustom ? resolveRpcUrl(extRpcState) : "";
+    if (needCustom && !rpcUrl) {
       setLocalError(t("Enter a Helius API key or Solana RPC URL"));
       return;
     }
@@ -180,8 +185,9 @@ export function CreateWalletModal({
   async function handleRestoreSubmit(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
-    const rpcUrl = resolveRpcUrl(restoreRpcState);
-    if (!rpcUrl) {
+    const needCustom = useCustomRestoreRpc || !hasGlobalRpc;
+    const rpcUrl = needCustom ? resolveRpcUrl(restoreRpcState) : "";
+    if (needCustom && !rpcUrl) {
       setLocalError(t("Enter a Helius API key or Solana RPC URL"));
       return;
     }
@@ -198,6 +204,39 @@ export function CreateWalletModal({
       name: restoreName.trim(),
       rpcUrl,
     });
+  }
+
+  function renderRpcSection(
+    useCustom: boolean,
+    setUseCustom: (v: boolean) => void,
+    state: RpcFieldState,
+    setState: (next: RpcFieldState) => void,
+  ) {
+    if (!hasGlobalRpc) {
+      return <SolanaRpcPicker state={state} onChange={setState} t={t} />;
+    }
+    return (
+      <div className="wt-rpc-inherit-box">
+        <div className="wt-rpc-inherit-row">
+          <div>
+            <span className="wt-wmeta-note">{t("Solana RPC")}</span>
+            <strong>{`${t("Uses workspace RPC")} (${rpcProviderLabel(defaultRpc?.host)})`}</strong>
+          </div>
+          <button
+            type="button"
+            className="wt-btn-soft"
+            onClick={() => setUseCustom(!useCustom)}
+          >
+            {useCustom
+              ? t("Use Workspace RPC")
+              : t("Use dedicated RPC for this wallet")}
+          </button>
+        </div>
+        {useCustom && (
+          <SolanaRpcPicker state={state} onChange={setState} t={t} />
+        )}
+      </div>
+    );
   }
 
   if (createdWallet) {
@@ -217,8 +256,11 @@ export function CreateWalletModal({
               </code>
             </div>
             <div className="wt-review-kv">
-              <span>{t("Network")}</span>
-              <strong>{networkLabel(createdWallet.rpc.cluster)}</strong>
+              <span>{t("RPC endpoint")}</span>
+              <code className="f-mono">
+                {createdWallet.rpc.host ||
+                  rpcProviderLabel(createdWallet.rpc.host)}
+              </code>
             </div>
           </div>
 
@@ -317,14 +359,7 @@ export function CreateWalletModal({
                       type="button"
                       className="wt-purpose-card"
                       aria-pressed={active}
-                      onClick={() => {
-                        setRole(card.id);
-                        setRpcState((prev) => ({
-                          ...prev,
-                          cluster:
-                            card.id === "mining" ? "devnet" : "mainnet-beta",
-                        }));
-                      }}
+                      onClick={() => setRole(card.id)}
                     >
                       <Icon size={15} aria-hidden="true" />
                       <span>{t(card.label)}</span>
@@ -343,7 +378,12 @@ export function CreateWalletModal({
               />
             </label>
 
-            <SolanaRpcPicker state={rpcState} onChange={setRpcState} t={t} />
+            {renderRpcSection(
+              useCustomCreateRpc,
+              setUseCustomCreateRpc,
+              rpcState,
+              setRpcState,
+            )}
 
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               <Shield size={15} aria-hidden="true" />
@@ -391,11 +431,12 @@ export function CreateWalletModal({
               />
             </label>
 
-            <SolanaRpcPicker
-              state={extRpcState}
-              onChange={setExtRpcState}
-              t={t}
-            />
+            {renderRpcSection(
+              useCustomExtRpc,
+              setUseCustomExtRpc,
+              extRpcState,
+              setExtRpcState,
+            )}
 
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               {tab === "watch" ? (
@@ -437,11 +478,12 @@ export function CreateWalletModal({
               />
             </label>
 
-            <SolanaRpcPicker
-              state={restoreRpcState}
-              onChange={setRestoreRpcState}
-              t={t}
-            />
+            {renderRpcSection(
+              useCustomRestoreRpc,
+              setUseCustomRestoreRpc,
+              restoreRpcState,
+              setRestoreRpcState,
+            )}
 
             <label className="wt-field">
               <span>{t("Backup passphrase")}</span>

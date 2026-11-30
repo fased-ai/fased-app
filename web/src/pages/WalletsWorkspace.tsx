@@ -43,6 +43,7 @@ import {
   setLocalOwnerPassword,
   setWalletFreeze,
   submitHardwareSignedReview,
+  updateDefaultSolanaRPC,
   updateWalletConnections,
   updateWalletPolicy,
   updateWalletRPC,
@@ -54,6 +55,7 @@ import {
   type WalletPolicy,
   type WalletReview,
   type WalletRole,
+  type WalletRPCStatus,
   type WalletSecurityPosture,
 } from "../wallets";
 import { BackupModal } from "../components/wallets/BackupModal";
@@ -61,6 +63,7 @@ import {
   CreateWalletModal,
   type CreateModalTab,
 } from "../components/wallets/CreateWalletModal";
+import { GlobalRpcModal } from "../components/wallets/GlobalRpcModal";
 import { ReceiveModal } from "../components/wallets/ReceiveModal";
 import {
   SendSwapModal,
@@ -85,7 +88,6 @@ import {
   buildTradingActivationPolicy,
   custodyLabel,
   formatSolFromLamports,
-  networkShortLabel,
   normalizeClusterChoice,
   operationLabel,
   resolveRecipientLabel,
@@ -115,6 +117,8 @@ export function WalletsWorkspace() {
 
   const [securityPosture, setSecurityPosture] =
     useState<WalletSecurityPosture | null>(null);
+  const [defaultRpc, setDefaultRpc] = useState<WalletRPCStatus | null>(null);
+  const [globalRpcOpen, setGlobalRpcOpen] = useState(false);
   const [ownerPasswordSet, setOwnerPasswordSet] = useState(true);
 
   const [busy, setBusy] = useState(false);
@@ -199,6 +203,7 @@ export function WalletsWorkspace() {
       const list = res.wallets ?? [];
       setWallets(list);
       if (res.security) setSecurityPosture(res.security);
+      if (res.defaultRpc) setDefaultRpc(res.defaultRpc);
       if (typeof res.ownerPasswordSet === "boolean") {
         setOwnerPasswordSet(res.ownerPasswordSet);
       }
@@ -844,6 +849,91 @@ export function WalletsWorkspace() {
     await saveConnections(target, nextConns);
   }
 
+  async function handleSaveDefaultRpc(
+    primaryUrl: string,
+    fallbackUrl: string,
+  ): Promise<boolean> {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let saved = false;
+    try {
+      await runWithStepUp(
+        "rpc",
+        "default",
+        async (stepUp) => {
+          const res = await updateDefaultSolanaRPC(
+            core,
+            primaryUrl,
+            fallbackUrl,
+            stepUp,
+          );
+          saved = true;
+          setDefaultRpc(res.defaultRpc);
+          setGlobalRpcOpen(false);
+          setNotice(
+            `Workspace RPC updated (${rpcProviderLabel(res.defaultRpc.host)})`,
+          );
+          const list = await loadWallets();
+          for (const w of list) {
+            if (w.rpc.usingDefaultRpc && w.rpc.configured) {
+              void refreshWalletBalance(w, true);
+            }
+          }
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Scope"), value: t("All wallets") },
+          { label: t("Action"), value: t("Workspace Solana RPC") },
+        ],
+      );
+      return saved;
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not update workspace RPC",
+      );
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResetWalletRpc(): Promise<boolean> {
+    if (!selected) return false;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let saved = false;
+    try {
+      await runWithStepUp(
+        "rpc",
+        selected.id,
+        async (stepUp) => {
+          const res = await updateWalletRPC(core, selected.id, "", "", stepUp);
+          saved = true;
+          setNotice(
+            `${selected.name} → ${t("Workspace RPC")} (${rpcProviderLabel(res.wallet.rpc.host)})`,
+          );
+          await loadWallets();
+          await refreshWalletBalance(res.wallet, true);
+        },
+        undefined,
+        undefined,
+        [
+          { label: t("Wallet"), value: selected.name },
+          { label: t("Action"), value: t("Use Workspace RPC") },
+        ],
+      );
+      return saved;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update RPC");
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSaveRpc(
     primaryUrl: string,
     fallbackUrl: string,
@@ -1083,6 +1173,41 @@ export function WalletsWorkspace() {
           </div>
         )}
 
+        <div
+          className="wt-global-rpc-bar"
+          role="region"
+          aria-label={t("Workspace Solana RPC")}
+        >
+          <div className="wt-global-rpc-info">
+            <Globe2 size={14} aria-hidden="true" />
+            <span className="wt-global-rpc-title">{t("Solana RPC")}</span>
+            <span
+              className={`wt-global-rpc-dot${defaultRpc?.configured ? " is-ok" : ""}`}
+              aria-hidden="true"
+            />
+            {defaultRpc?.configured ? (
+              <>
+                <strong className="wt-global-rpc-provider">
+                  {rpcProviderLabel(defaultRpc.host)}
+                </strong>
+                <code className="wt-global-rpc-host f-mono">
+                  {(defaultRpc.host || "").replace(/^https?:\/\//, "")}
+                </code>
+              </>
+            ) : (
+              <span className="wt-wmeta-note">{t("Not configured")}</span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busy}
+            onClick={() => setGlobalRpcOpen(true)}
+          >
+            {t("Configure")}
+          </button>
+        </div>
+
         <div className="wt-wlayout">
           <WalletSidebar
             wallets={wallets}
@@ -1191,12 +1316,11 @@ export function WalletsWorkspace() {
                           ? t("Frozen")
                           : t(roleLabel(selected.role))}
                       </span>
-                      <span className="f-pill">
-                        {networkShortLabel(selected.rpc.cluster)}
-                      </span>
-                      <span className="wt-wmeta-note">
-                        {t(custodyLabel(selected.custody))}
-                      </span>
+                      {selected.custody !== "native_signer" && (
+                        <span className="f-pill">
+                          {t(custodyLabel(selected.custody))}
+                        </span>
+                      )}
                     </div>
 
                     <div className="wt-whero-actions">
@@ -1431,10 +1555,13 @@ export function WalletsWorkspace() {
                 ) : activeTab === "rpc" ? (
                   <WalletRpcTab
                     wallet={selected}
+                    defaultRpc={defaultRpc}
                     balance={selBalance}
                     busy={busy}
                     t={t}
                     onSaveRpc={handleSaveRpc}
+                    onResetToDefaultRpc={handleResetWalletRpc}
+                    onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
                     onTestConnection={() => refreshWalletBalance(selected)}
                   />
                 ) : (
@@ -1465,10 +1592,21 @@ export function WalletsWorkspace() {
         </div>
 
         {/* On-Demand Modals */}
+        {globalRpcOpen && (
+          <GlobalRpcModal
+            defaultRpc={defaultRpc}
+            busy={busy}
+            t={t}
+            onSave={handleSaveDefaultRpc}
+            onClose={() => setGlobalRpcOpen(false)}
+          />
+        )}
+
         {createModal.open && (
           <CreateWalletModal
             initialTab={createModal.tab}
             initialRole={createModal.role}
+            defaultRpc={defaultRpc}
             createdWallet={createModal.createdWallet}
             busy={busy}
             t={t}

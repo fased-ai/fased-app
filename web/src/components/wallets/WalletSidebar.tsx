@@ -13,7 +13,7 @@ import {
   type WalletBalanceResult,
   type WalletSecurityPosture,
 } from "../../wallets";
-import { networkShortLabel, roleLabel } from "./wallet-helpers";
+import { roleLabel } from "./wallet-helpers";
 
 export function WalletSidebar({
   wallets,
@@ -194,7 +194,11 @@ export function WalletSidebar({
                 </div>
                 <div className="wt-wrow-meta">
                   <span className="f-mono">{bal ? `${bal.sol} SOL` : "—"}</span>
-                  <span>{networkShortLabel(w.rpc.cluster)}</span>
+                  {w.custody === "hardware_standard" ? (
+                    <span>{t("Hardware")}</span>
+                  ) : w.custody === "watch_only" ? (
+                    <span>{t("Watch")}</span>
+                  ) : null}
                 </div>
               </button>
             );

@@ -33,6 +33,8 @@ type Backend interface {
 	GetGlobalFreeze(ctx context.Context) (GlobalFreezeState, error)
 	SetGlobalFreeze(ctx context.Context, active bool, reason, actor string) (GlobalFreezeState, error)
 	UpdateConnections(ctx context.Context, walletID string, next WalletConnections, actor string) (WalletPublic, error)
+	GetDefaultRPC(ctx context.Context) (WalletRPCStatus, error)
+	SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (WalletRPCStatus, error)
 	SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error)
 	DeleteWallet(ctx context.Context, walletID string) (bool, error)
 	FetchBalance(ctx context.Context, walletID string) (BalanceResult, error)

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Check, Copy } from "../../icons";
 import { Dialog } from "../shared";
 import type { SolanaWallet } from "../../wallets";
-import { encodeQrMatrix, networkLabel } from "./wallet-helpers";
+import { encodeQrMatrix } from "./wallet-helpers";
 
 export function ReceiveModal({
   wallet,
@@ -35,8 +35,6 @@ export function ReceiveModal({
   return (
     <Dialog title={`${t("Receive")} · ${wallet.name}`} onClose={onClose}>
       <div className="wt-wreceive">
-        <span className="f-pill">{networkLabel(wallet.rpc.cluster)}</span>
-
         <div className="wt-wqr-box" aria-label={t("Wallet QR code")}>
           <svg
             viewBox={`0 0 ${viewSize} ${viewSize}`}

@@ -113,6 +113,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 		mux.HandleFunc("/v1/owner/export-raw", ss.handleOwnerExportRaw)
 	}
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
+	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
 	mux.HandleFunc("/v1/wallets/create", ss.handleCreateWallet)
 	mux.HandleFunc("/v1/wallets/attach", ss.handleAttachWallet)
 	mux.HandleFunc("/v1/wallets/resolve", ss.handleResolveWallet)
@@ -1024,6 +1025,39 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusNotFound)
 	default:
 		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (s *SocketServer) handleDefaultRPC(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		st, err := s.svc.GetDefaultRPC(r.Context())
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, st)
+	case http.MethodPut:
+		var req struct {
+			PrimaryURL  string `json:"primaryUrl"`
+			FallbackURL string `json:"fallbackUrl"`
+			Actor       string `json:"actor"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if !s.requireOwnerProof(w, r, "rpc", "default") {
+			return
+		}
+		st, err := s.svc.SetDefaultRPC(r.Context(), req.PrimaryURL, req.FallbackURL, req.Actor)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, st)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
 

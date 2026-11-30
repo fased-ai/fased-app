@@ -563,6 +563,8 @@ func allowed(method, route string) bool {
 		switch rel {
 		case "create", "attach", "restore":
 			return method == http.MethodPost
+		case "rpc/default":
+			return method == http.MethodGet || method == http.MethodPut
 		}
 		parts := strings.Split(rel, "/")
 		switch len(parts) {

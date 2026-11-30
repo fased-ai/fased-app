@@ -330,6 +330,20 @@ func (c *SocketClient) UpdateConnections(ctx context.Context, walletID string, n
 	return out, err
 }
 
+func (c *SocketClient) GetDefaultRPC(ctx context.Context) (WalletRPCStatus, error) {
+	var out WalletRPCStatus
+	err := c.do(ctx, http.MethodGet, "/v1/rpc/default", nil, &out)
+	return out, err
+}
+
+func (c *SocketClient) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, actor string) (WalletRPCStatus, error) {
+	var out WalletRPCStatus
+	err := c.do(ctx, http.MethodPut, "/v1/rpc/default", map[string]string{
+		"primaryUrl": primaryURL, "fallbackUrl": fallbackURL, "actor": actor,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error) {
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPut, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc", map[string]string{
