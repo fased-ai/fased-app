@@ -2,12 +2,12 @@ import { useMemo, useState, type FormEvent } from "react";
 import { ChevronDown, Search } from "../../icons";
 import { Dialog } from "../shared";
 import {
-  SOLANA_COMMON_TOKENS,
   type JupiterSwapQuoteResponse,
   type SolanaWallet,
   type WalletBalanceResult,
   type WalletReview,
 } from "../../wallets";
+import { SolanaSwapComposer } from "./SolanaSwapComposer";
 import { TokenAvatar } from "./TokenAvatar";
 import {
   formatSolFromLamports,
@@ -129,14 +129,6 @@ export function SendSwapModal({
   const [destination, setDestination] = useState("");
   const [createAta, setCreateAta] = useState(true);
   const [localError, setLocalError] = useState("");
-
-  // Swap state (upgraded further in Phase 4 to full Jupiter Swap API v2)
-  const [swapInMint, setSwapInMint] = useState(
-    initialMode === "swap" && initialMint ? initialMint : NATIVE_SOL_MINT,
-  );
-  const [swapOutMint, setSwapOutMint] = useState(SOLANA_COMMON_TOKENS[1].mint);
-  const [slippageBps, setSlippageBps] = useState("50");
-  const [quote, setQuote] = useState<JupiterSwapQuoteResponse | null>(null);
   const [review, setReview] = useState<WalletReview | null>(null);
 
   const selectedAsset = useMemo<HeldAssetOption>(() => {
@@ -200,25 +192,6 @@ export function SendSwapModal({
   async function handlePrepare(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
-    if (mode === "swap") {
-      try {
-        const res = await onPrepareSwap({
-          inputMint: swapInMint.trim(),
-          outputMint: swapOutMint.trim(),
-          amountHuman: amount.trim(),
-          slippageBps: Number(slippageBps || "50"),
-        });
-        if (res) {
-          setQuote(res);
-          if (res.review) setReview(res.review);
-        }
-      } catch (err) {
-        setLocalError(
-          err instanceof Error ? err.message : t("Could not prepare swap"),
-        );
-      }
-      return;
-    }
     const amtClean = amount.trim();
     const destClean = destination.trim();
     if (!amtClean || Number(amtClean) <= 0) {
@@ -269,113 +242,51 @@ export function SendSwapModal({
           </div>
         )}
 
-        <form className="wt-form-stack" onSubmit={(e) => void handlePrepare(e)}>
-          {mode === "swap" ? (
-            <>
-              <label className="wt-field">
-                <span>{t("From token")}</span>
-                <input
-                  value={swapInMint}
-                  onChange={(e) => {
-                    setSwapInMint(e.target.value);
-                    setQuote(null);
-                  }}
-                  required
-                />
-              </label>
-              <div className="wt-preset-chips">
-                {SOLANA_COMMON_TOKENS.map((tok) => (
-                  <button
-                    key={`in-${tok.mint}`}
-                    type="button"
-                    aria-pressed={swapInMint === tok.mint}
-                    onClick={() => {
-                      setSwapInMint(tok.mint);
-                      setQuote(null);
-                    }}
-                  >
-                    {tok.symbol}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  aria-label={t("Switch tokens")}
-                  onClick={() => {
-                    setSwapInMint(swapOutMint);
-                    setSwapOutMint(swapInMint);
-                    setQuote(null);
-                  }}
-                >
-                  ⇅
-                </button>
-              </div>
-
-              <label className="wt-field">
-                <span>{t("To token")}</span>
-                <input
-                  value={swapOutMint}
-                  onChange={(e) => {
-                    setSwapOutMint(e.target.value);
-                    setQuote(null);
-                  }}
-                  required
-                />
-              </label>
-              <div className="wt-preset-chips">
-                {SOLANA_COMMON_TOKENS.map((tok) => (
-                  <button
-                    key={`out-${tok.mint}`}
-                    type="button"
-                    aria-pressed={swapOutMint === tok.mint}
-                    onClick={() => {
-                      setSwapOutMint(tok.mint);
-                      setQuote(null);
-                    }}
-                  >
-                    {tok.symbol}
-                  </button>
-                ))}
-              </div>
-
-              <label className="wt-field">
-                <span>{t("Amount")}</span>
-                <div className="wt-amount-wrap">
-                  <input
-                    value={amount}
-                    onChange={(e) => {
-                      setAmount(e.target.value);
-                      setQuote(null);
-                    }}
-                    placeholder="0.1"
-                    required
-                  />
-                  <span className="wt-amount-suffix">
-                    {SOLANA_COMMON_TOKENS.find((x) => x.mint === swapInMint)
-                      ?.symbol ?? t("Token")}
-                  </span>
-                </div>
-              </label>
-
-              <div className="wt-field">
-                <span>{t("Max slippage")}</span>
-                <div className="wt-preset-chips">
-                  {["10", "50", "100"].map((bps) => (
-                    <button
-                      key={bps}
-                      type="button"
-                      aria-pressed={slippageBps === bps}
-                      onClick={() => {
-                        setSlippageBps(bps);
-                        setQuote(null);
-                      }}
-                    >
-                      {`${Number(bps) / 100}%`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </>
-          ) : (
+        {mode === "swap" ? (
+          <SolanaSwapComposer
+            walletId={wallet.id}
+            balance={balance}
+            minReserveLamports={wallet.policy.minReserveLamports}
+            initialInputMint={initialMint || NATIVE_SOL_MINT}
+            initialOutputMint={
+              initialMint === "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+                ? NATIVE_SOL_MINT
+                : "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+            }
+            busy={busy}
+            submitLabel={t("Review swap")}
+            onFetchQuote={(req) =>
+              onFetchSwapQuote({
+                inputMint: req.inputMint,
+                outputMint: req.outputMint,
+                amountHuman: req.amountHuman || "",
+                slippageBps: req.slippageBps || 50,
+              })
+            }
+            onSubmitSwap={async (req) => {
+              setLocalError("");
+              try {
+                const res = await onPrepareSwap({
+                  inputMint: req.inputMint,
+                  outputMint: req.outputMint,
+                  amountHuman: req.amountHuman || "",
+                  slippageBps: req.slippageBps || 50,
+                });
+                if (res?.review) setReview(res.review);
+              } catch (err) {
+                setLocalError(
+                  err instanceof Error
+                    ? err.message
+                    : t("Could not prepare swap"),
+                );
+              }
+            }}
+          />
+        ) : (
+          <form
+            className="wt-form-stack"
+            onSubmit={(e) => void handlePrepare(e)}
+          >
             <>
               {/* Unified Asset Dropdown */}
               <div className="wt-field">
@@ -573,69 +484,10 @@ export function SendSwapModal({
                 </label>
               )}
             </>
-          )}
-
-          {mode === "swap" ? (
-            <div className="wt-rail-btns">
-              <button
-                type="button"
-                className="wt-btn-soft"
-                disabled={busy}
-                onClick={() =>
-                  void onFetchSwapQuote({
-                    inputMint: swapInMint.trim(),
-                    outputMint: swapOutMint.trim(),
-                    amountHuman: amount.trim(),
-                    slippageBps: Number(slippageBps || "50"),
-                  })
-                    .then((q) => {
-                      if (q) setQuote(q);
-                    })
-                    .catch((err) =>
-                      setLocalError(
-                        err instanceof Error
-                          ? err.message
-                          : t("Could not fetch quote"),
-                      ),
-                    )
-                }
-              >
-                {t("Preview quote")}
-              </button>
-              <button type="submit" className="wt-btn-rose-sm" disabled={busy}>
-                {t("Review swap")}
-              </button>
-            </div>
-          ) : (
             <button type="submit" className="wt-btn-rose" disabled={busy}>
               {t("Review transfer")}
             </button>
-          )}
-        </form>
-
-        {quote && mode === "swap" && (
-          <div className="wt-review-box">
-            <div className="wt-review-kv">
-              <span>{t("Route")}</span>
-              <strong>{quote.routeHops?.join(" → ") || "Jupiter"}</strong>
-            </div>
-            <div className="wt-review-kv">
-              <span>{t("Expected output")}</span>
-              <strong className="f-mono">
-                {`${quote.outAmountHuman} ${quote.outputSymbol}`}
-              </strong>
-            </div>
-            <div className="wt-review-kv">
-              <span>{t("Minimum received")}</span>
-              <span className="f-mono">
-                {`${quote.minOutAmountHuman} ${quote.outputSymbol}`}
-              </span>
-            </div>
-            <div className="wt-review-kv">
-              <span>{t("Price impact")}</span>
-              <span className="f-mono">{`${quote.priceImpactPct}%`}</span>
-            </div>
-          </div>
+          </form>
         )}
 
         {review && (

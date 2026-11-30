@@ -53,11 +53,11 @@ func ValidateInstructions(q Quote) error {
 	if len(q.Instructions) < 1 || len(q.Instructions) > maxIxs {
 		return errors.New("unsupported swap instruction count")
 	}
-	source, e := TokenAccount(q.Owner, q.InputMint)
+	sourceToken, e := TokenAccount(q.Owner, q.InputMint)
 	if e != nil {
 		return e
 	}
-	dest, e := TokenAccount(q.Owner, q.OutputMint)
+	destToken, e := TokenAccount(q.Owner, q.OutputMint)
 	if e != nil {
 		return e
 	}
@@ -98,8 +98,12 @@ func ValidateInstructions(q Quote) error {
 			}
 			a := ix.Accounts
 			mint := a[3].Pubkey
-			ata, e := TokenAccount(q.Owner, mint)
-			if e != nil || (mint != q.InputMint && mint != q.OutputMint) || a[0].Pubkey != q.Owner || !a[0].IsSigner || !a[0].IsWritable || a[1].Pubkey != ata || !a[1].IsWritable || a[2].Pubkey != q.Owner || a[4].Pubkey != System || a[5].Pubkey != Token || setup[ata] {
+			tokProg := a[5].Pubkey
+			if !IsTokenProgram(tokProg) || (mint == SOL && tokProg != Token) {
+				return errors.New("token setup differs from wallet/mints")
+			}
+			ata, e := TokenAccountForProgram(q.Owner, mint, tokProg)
+			if e != nil || (mint != q.InputMint && mint != q.OutputMint) || a[0].Pubkey != q.Owner || !a[0].IsSigner || !a[0].IsWritable || a[1].Pubkey != ata || !a[1].IsWritable || a[2].Pubkey != q.Owner || a[4].Pubkey != System || setup[ata] {
 				return errors.New("token setup differs from wallet/mints")
 			}
 			setup[ata] = true
@@ -154,24 +158,59 @@ func ValidateInstructions(q Quote) error {
 			a := ix.Accounts
 			coreEnd := 10
 			if !shared {
-				if len(a) < 10 || a[0].Pubkey != q.Owner || !a[0].IsSigner || a[1].Pubkey != source || !a[1].IsWritable || a[2].Pubkey != dest || !a[2].IsWritable || a[3].Pubkey != q.InputMint || a[4].Pubkey != q.OutputMint || a[5].Pubkey != Token || a[6].Pubkey != Token || a[7].Pubkey != Jupiter || a[8].Pubkey != EventAuthority || a[9].Pubkey != Jupiter {
+				if len(a) < 10 {
+					return errors.New("Jupiter token/wallet account binding differs")
+				}
+				inProg, outProg := a[5].Pubkey, a[6].Pubkey
+				if !IsTokenProgram(inProg) || !IsTokenProgram(outProg) || (q.InputMint == SOL && inProg != Token) || (q.OutputMint == SOL && outProg != Token) {
+					return errors.New("Jupiter token/wallet account binding differs")
+				}
+				source := sourceToken
+				if inProg != Token {
+					source, e = TokenAccountForProgram(q.Owner, q.InputMint, inProg)
+					if e != nil {
+						return e
+					}
+				}
+				dest := destToken
+				if outProg != Token {
+					dest, e = TokenAccountForProgram(q.Owner, q.OutputMint, outProg)
+					if e != nil {
+						return e
+					}
+				}
+				if a[0].Pubkey != q.Owner || !a[0].IsSigner || a[1].Pubkey != source || !a[1].IsWritable || a[2].Pubkey != dest || !a[2].IsWritable || a[3].Pubkey != q.InputMint || a[4].Pubkey != q.OutputMint || a[7].Pubkey != Jupiter || a[8].Pubkey != EventAuthority || a[9].Pubkey != Jupiter {
 					return errors.New("Jupiter token/wallet account binding differs")
 				}
 			} else {
+				if len(a) < 12 {
+					return errors.New("Jupiter shared-account binding differs")
+				}
+				inProg, outProg := a[8].Pubkey, a[9].Pubkey
+				if !IsTokenProgram(inProg) || !IsTokenProgram(outProg) || (q.InputMint == SOL && inProg != Token) || (q.OutputMint == SOL && outProg != Token) {
+					return errors.New("Jupiter shared-account binding differs")
+				}
 				progAuth, e := JupiterProgramAuthority(data[8])
 				if e != nil {
 					return e
 				}
-				progSource, e := TokenAccount(progAuth, q.InputMint)
+				source, e := TokenAccountForProgram(q.Owner, q.InputMint, inProg)
 				if e != nil {
 					return e
 				}
-				progDest, e := TokenAccount(progAuth, q.OutputMint)
+				dest, e := TokenAccountForProgram(q.Owner, q.OutputMint, outProg)
 				if e != nil {
 					return e
 				}
-				if len(a) < 12 ||
-					a[0].Pubkey != progAuth || a[0].IsSigner || a[0].IsWritable ||
+				progSource, e := TokenAccountForProgram(progAuth, q.InputMint, inProg)
+				if e != nil {
+					return e
+				}
+				progDest, e := TokenAccountForProgram(progAuth, q.OutputMint, outProg)
+				if e != nil {
+					return e
+				}
+				if a[0].Pubkey != progAuth || a[0].IsSigner || a[0].IsWritable ||
 					a[1].Pubkey != q.Owner || !a[1].IsSigner ||
 					a[2].Pubkey != source || !a[2].IsWritable || a[2].IsSigner ||
 					a[3].Pubkey != progSource || !a[3].IsWritable || a[3].IsSigner ||
@@ -179,8 +218,7 @@ func ValidateInstructions(q Quote) error {
 					a[5].Pubkey != dest || !a[5].IsWritable || a[5].IsSigner ||
 					a[6].Pubkey != q.InputMint || a[6].IsSigner ||
 					a[7].Pubkey != q.OutputMint || a[7].IsSigner ||
-					a[8].Pubkey != Token || a[8].IsSigner ||
-					a[9].Pubkey != Token || a[9].IsSigner {
+					a[8].IsSigner || a[9].IsSigner {
 					return errors.New("Jupiter shared-account binding differs")
 				}
 				if a[10].Pubkey == EventAuthority && a[11].Pubkey == Jupiter {
@@ -281,6 +319,7 @@ func Message(q Quote) ([]byte, error) {
 		q.Owner:         true,
 		System:          true,
 		Token:           true,
+		Token2022:       true,
 		AssociatedToken: true,
 		Compute:         true,
 		EventAuthority:  true,
@@ -313,6 +352,12 @@ func Message(q Quote) ([]byte, error) {
 	}
 	if dst, dstErr := TokenAccount(q.Owner, q.OutputMint); dstErr == nil {
 		pinned[dst] = true
+	}
+	if src22, srcErr := TokenAccountForProgram(q.Owner, q.InputMint, Token2022); srcErr == nil {
+		pinned[src22] = true
+	}
+	if dst22, dstErr := TokenAccountForProgram(q.Owner, q.OutputMint, Token2022); dstErr == nil {
+		pinned[dst22] = true
 	}
 
 	type resolvedLookup struct {

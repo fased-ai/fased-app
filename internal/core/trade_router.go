@@ -193,9 +193,78 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 
 	case marketdata.VenueSolana, "onchain":
 		if resolvedWallet != nil && custodyBackend != nil {
+			// Execute live @wallet: Solana orders strictly through signer-verified Jupiter Swap v2.
 			// Never silently translate a #trade buy/sell signal into an outbound solana.nativeTransfer.
-			// Live Solana trading on @wallet: requires a signer-verified jupiter.swap quote.
-			return trade.LiveExecReceipt{}, fmt.Errorf("%w: live Solana trading on %s requires a verified Jupiter swap quote (direct outbound SOL transfers are disabled in #trade)", custody.ErrPolicyDenied, resolvedWallet.Handle)
+			targetMint := ""
+			symClean := strings.TrimSpace(req.Symbol)
+			if canon, _, vErr := custody.ValidateSolanaPublicAddress(symClean); vErr == nil {
+				targetMint = canon
+			} else {
+				base := strings.ToUpper(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(symClean, "-PERP"), "-USD"), "USDC"))
+				base = strings.TrimSuffix(base, "/USD")
+				for _, kt := range solanaKnownTokens {
+					if strings.EqualFold(kt.Symbol, base) {
+						targetMint = kt.Mint
+						break
+					}
+				}
+				if targetMint == "" {
+					if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
+						if hits := eng.Search(ctx, base, 1); len(hits) > 0 {
+							targetMint = hits[0].Mint
+						}
+					}
+				}
+			}
+			if targetMint == "" {
+				return trade.LiveExecReceipt{}, fmt.Errorf("%w: could not resolve Solana token mint for %q", custody.ErrPolicyDenied, req.Symbol)
+			}
+			quoteMint := "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" // USDC
+			if targetMint == quoteMint {
+				quoteMint = "So11111111111111111111111111111111111111112" // SOL
+			}
+			inMint, outMint := quoteMint, targetMint
+			amtHuman := strconv.FormatFloat(req.Quantity*math.Max(effPrice, 0.0001), 'f', 6, 64)
+			if strings.EqualFold(req.Side, trade.SideSell) {
+				inMint, outMint = targetMint, quoteMint
+				amtHuman = strconv.FormatFloat(req.Quantity, 'f', -1, 64)
+			}
+			qRes, qErr := s.quoteJupiterSwap(ctx, resolvedWallet.ID, JupiterSwapQuoteRequest{
+				WalletID:      resolvedWallet.ID,
+				InputMint:     inMint,
+				OutputMint:    outMint,
+				AmountHuman:   amtHuman,
+				PrepareReview: true,
+				IsBotOrAuto:   isBotOrAuto,
+				AgentID:       req.AgentID,
+				Venue:         marketdata.VenueSolana,
+			})
+			if qErr != nil {
+				return trade.LiveExecReceipt{}, qErr
+			}
+			if qRes.Review == nil || !qRes.Review.SimulationOK {
+				simErr := "swap simulation failed"
+				if qRes.Review != nil && qRes.Review.SimulationError != "" {
+					simErr = qRes.Review.SimulationError
+				}
+				return trade.LiveExecReceipt{}, errors.New(simErr)
+			}
+			actor := "trade:" + req.Mode
+			if req.AgentID != "" {
+				actor = "agent:" + req.AgentID
+			}
+			led, eErr := custodyBackend.ExecuteNativeReview(ctx, resolvedWallet.ID, qRes.Review.ID, actor)
+			if eErr != nil {
+				return trade.LiveExecReceipt{}, eErr
+			}
+			estUSD = qRes.InputValueUSD
+			rec = trade.LiveExecReceipt{
+				VenueOrderID: led.ID,
+				TxSignature:  led.TxSignature,
+				FilledPrice:  effPrice,
+				Immediate:    led.State == custody.LedgerConfirmed || led.State == custody.LedgerBroadcast,
+			}
+			break
 		}
 		estMicro := uint64(math.Max(1000, math.Round(req.Quantity*refPrice*1_000_000)))
 		memo := fmt.Sprintf("fased-%s-%s-%s", req.Symbol, req.Side, strconv.FormatFloat(req.Quantity, 'f', -1, 64))

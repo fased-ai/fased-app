@@ -58,7 +58,18 @@ func Key(s string) ([]byte, error) {
 	}
 	return out, nil
 }
+func IsTokenProgram(prog string) bool {
+	return prog == Token || prog == Token2022
+}
+
 func TokenAccount(owner, mint string) (string, error) {
+	return TokenAccountForProgram(owner, mint, Token)
+}
+
+func TokenAccountForProgram(owner, mint, tokenProgram string) (string, error) {
+	if !IsTokenProgram(tokenProgram) {
+		return "", errors.New("unsupported token program")
+	}
 	o, e := Key(owner)
 	if e != nil {
 		return "", e
@@ -67,7 +78,7 @@ func TokenAccount(owner, mint string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	t, _ := Key(Token)
+	t, _ := Key(tokenProgram)
 	p, _ := Key(AssociatedToken)
 	for bump := 255; bump >= 0; bump-- {
 		data := append(append(append(append([]byte{}, o...), t...), m...), byte(bump))

@@ -116,4 +116,63 @@ func TestJupiterQuoteEndpointAndDataPluginQueryRedaction(t *testing.T) {
 	if !bytes.Contains([]byte(redacted), []byte("cluster=mainnet")) {
 		t.Fatalf("expected non-secret query params preserved, got %q", redacted)
 	}
+
+	// 6. Solana Sovereign Local Triggers & On-Chain Jupiter Trigger V1 HTTP CRUD.
+	trigBody, _ := json.Marshal(map[string]any{
+		"walletId":       wid,
+		"kind":           "limit",
+		"engine":         "local_sovereign",
+		"inputMint":      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+		"outputMint":     onchain.SOL,
+		"amountHuman":    "100",
+		"direction":      "below",
+		"targetMode":     "price_usd",
+		"targetPriceUsd": 140.0,
+		"slippageBps":    50,
+	})
+	crTrig := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(trigBody))
+	if crTrig.Code != 200 {
+		t.Fatalf("create local solana trigger failed: %d %s", crTrig.Code, crTrig.Body.String())
+	}
+	var createdTrig struct {
+		ID           string  `json:"id"`
+		InputSymbol  string  `json:"inputSymbol"`
+		OutputSymbol string  `json:"outputSymbol"`
+		TargetPrice  float64 `json:"targetPriceUsd"`
+	}
+	if err := json.Unmarshal(crTrig.Body.Bytes(), &createdTrig); err != nil || createdTrig.ID == "" || createdTrig.OutputSymbol != "SOL" {
+		t.Fatalf("unexpected created trigger: %+v err=%v", createdTrig, err)
+	}
+	// $0-gas live edit via PATCH.
+	patchTrig := doReq(http.MethodPatch, "/api/v1/trade/solana/triggers/"+createdTrig.ID, `{"targetPriceUsd":135.5,"status":"paused"}`)
+	if patchTrig.Code != 200 || !strings.Contains(patchTrig.Body.String(), `"status":"paused"`) {
+		t.Fatalf("PATCH solana trigger failed: %d %s", patchTrig.Code, patchTrig.Body.String())
+	}
+	// Optional On-Chain Jupiter Trigger V1 order.
+	ocBody, _ := json.Marshal(map[string]any{
+		"walletId":       wid,
+		"kind":           "limit",
+		"engine":         "onchain_jupiter_v1",
+		"inputMint":      "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+		"outputMint":     onchain.SOL,
+		"amountHuman":    "50",
+		"targetPriceUsd": 125.0,
+	})
+	ocTrig := doReq(http.MethodPost, "/api/v1/trade/solana/triggers", string(ocBody))
+	if ocTrig.Code != 200 || !strings.Contains(ocTrig.Body.String(), `"onchainOrderPubkey":"JupTrigV1FixtureOrder`) {
+		t.Fatalf("create onchain Trigger V1 failed: %d %s", ocTrig.Code, ocTrig.Body.String())
+	}
+	// List, Cancel & Delete.
+	listTrig := doReq(http.MethodGet, "/api/v1/trade/solana/triggers?walletId="+wid, "")
+	if listTrig.Code != 200 || !strings.Contains(listTrig.Body.String(), createdTrig.ID) {
+		t.Fatalf("GET solana triggers failed: %d %s", listTrig.Code, listTrig.Body.String())
+	}
+	canTrig := doReq(http.MethodPost, "/api/v1/trade/solana/triggers/"+createdTrig.ID+"/cancel", `{}`)
+	if canTrig.Code != 200 || !strings.Contains(canTrig.Body.String(), `"status":"cancelled"`) {
+		t.Fatalf("cancel solana trigger failed: %d %s", canTrig.Code, canTrig.Body.String())
+	}
+	delTrig := doReq(http.MethodDelete, "/api/v1/trade/solana/triggers/"+createdTrig.ID, "")
+	if delTrig.Code != 200 {
+		t.Fatalf("delete solana trigger failed: %d %s", delTrig.Code, delTrig.Body.String())
+	}
 }

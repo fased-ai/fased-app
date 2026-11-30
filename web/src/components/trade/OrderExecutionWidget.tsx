@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeftRight, ChevronDown, Shield } from "../../icons";
+import { ChevronDown, Shield } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import { formatCurrencyUSD } from "../../quantlab-desk";
 import type { Interval } from "../../market-data";
@@ -7,8 +7,10 @@ import {
   SOLANA_COMMON_TOKENS,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
+  type WalletBalanceResult,
 } from "../../wallets";
 import type {
+  CreateSolanaTriggerRequest,
   TradeAccountOption,
   TradeMode,
   TradeOrderRequest,
@@ -16,6 +18,8 @@ import type {
   TradeSnapshot,
   TradeStrategy,
 } from "../../trade-engine";
+import { SolanaSwapComposer } from "../wallets/SolanaSwapComposer";
+import { SolanaTriggersComposer } from "./SolanaTriggersComposer";
 
 const STRATEGY_TILES: readonly {
   id: TradeStrategy;
@@ -119,11 +123,15 @@ export function OrderExecutionWidget({
   error = "",
   notice = "",
   initialMode = "manual",
-  jupiterQuote = null,
+  selectedAccountId,
+  solanaBalance = null,
+  initialSolanaMint = "",
+  onAccountChange,
   onClearJupiterQuote,
   onSubmitTrade,
   onQuoteJupiterSwap,
   onExecuteJupiterSwap,
+  onCreateSolanaTrigger,
 }: {
   venue: string;
   symbol: string;
@@ -134,22 +142,33 @@ export function OrderExecutionWidget({
   error?: string;
   notice?: string;
   initialMode?: TradeMode;
+  selectedAccountId?: string;
+  solanaBalance?: WalletBalanceResult | null;
+  initialSolanaMint?: string;
+  onAccountChange?: (id: string) => void;
   jupiterQuote?: JupiterSwapQuoteResponse | null;
   onClearJupiterQuote?: () => void;
   onSubmitTrade: (req: TradeOrderRequest) => void;
-  onQuoteJupiterSwap?: (req: JupiterSwapQuoteRequest) => void;
-  onExecuteJupiterSwap?: (req: JupiterSwapQuoteRequest) => void;
+  onQuoteJupiterSwap?: (
+    req: JupiterSwapQuoteRequest,
+  ) => Promise<JupiterSwapQuoteResponse | null> | void;
+  onExecuteJupiterSwap?: (req: JupiterSwapQuoteRequest) => Promise<void> | void;
+  onCreateSolanaTrigger?: (
+    req: CreateSolanaTriggerRequest,
+  ) => Promise<void> | void;
 }) {
   const { t } = useUI();
-  const [accountId, setAccountId] = useState("paper");
+  const [accountId, setAccountId] = useState(selectedAccountId || "paper");
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [mode, setMode] = useState<TradeMode>(initialMode);
+  const [solanaTab, setSolanaTab] = useState<
+    "swap" | "limit" | "trailing_stop" | "oco" | "dca"
+  >("swap");
   const [strategy, setStrategy] = useState<TradeStrategy>("market");
   const [side, setSide] = useState<TradeSide>("buy");
   const [qty, setQty] = useState("1");
   const [swapInMint, setSwapInMint] = useState(SOLANA_COMMON_TOKENS[1].mint);
   const [swapOutMint, setSwapOutMint] = useState(SOLANA_COMMON_TOKENS[0].mint);
-  const [swapSlippageBps, setSwapSlippageBps] = useState(50);
   const [entryPrice, setEntryPrice] = useState("");
   const [stopPrice, setStopPrice] = useState("");
   const [targetPrice, setTargetPrice] = useState("");
@@ -203,8 +222,16 @@ export function OrderExecutionWidget({
         ];
 
   useEffect(() => {
+    if (selectedAccountId && selectedAccountId !== accountId) {
+      setAccountId(selectedAccountId);
+    }
+  }, [selectedAccountId]);
+
+  useEffect(() => {
     if (!accountOptions.some((a) => a.id === accountId)) {
-      setAccountId(accountOptions[0].id);
+      const next = accountOptions[0].id;
+      setAccountId(next);
+      onAccountChange?.(next);
     }
   }, [accountOptions, accountId]);
 
@@ -221,6 +248,15 @@ export function OrderExecutionWidget({
     venue.toLowerCase() === "hyperliquid";
 
   useEffect(() => {
+    if (initialSolanaMint && initialSolanaMint.length >= 32) {
+      const quoteMint =
+        initialSolanaMint === SOLANA_COMMON_TOKENS[1].mint
+          ? SOLANA_COMMON_TOKENS[0].mint
+          : SOLANA_COMMON_TOKENS[1].mint;
+      setSwapInMint(quoteMint);
+      setSwapOutMint(initialSolanaMint);
+      return;
+    }
     const base = symbol.toUpperCase().replace(/[-/]?USD[TC]?$|[-/]?PERP$/i, "");
     const matched = SOLANA_COMMON_TOKENS.find((tok) => tok.symbol === base);
     if (!matched) {
@@ -235,27 +271,11 @@ export function OrderExecutionWidget({
     setSwapInMint(quoteMint);
     setSwapOutMint(targetMint);
     onClearJupiterQuote?.();
-  }, [symbol]);
-
-  useEffect(() => {
-    onClearJupiterQuote?.();
-  }, [swapInMint, swapOutMint, swapSlippageBps, qty, accountId]);
-
-  function buildSwapReq(prepareReview: boolean): JupiterSwapQuoteRequest {
-    return {
-      walletId: selectedAccount.id,
-      inputMint: swapInMint,
-      outputMint: swapOutMint,
-      amountHuman: qty,
-      slippageBps: swapSlippageBps,
-      prepareReview,
-    };
-  }
+  }, [symbol, initialSolanaMint]);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (isSolanaWallet && onExecuteJupiterSwap) {
-      onExecuteJupiterSwap(buildSwapReq(true));
+    if (isSolanaWallet) {
       return;
     }
     const q = Number(qty);
@@ -303,11 +323,6 @@ export function OrderExecutionWidget({
     onSubmitTrade(req);
   }
 
-  const swapInSym =
-    SOLANA_COMMON_TOKENS.find((x) => x.mint === swapInMint)?.symbol ?? "SPL";
-  const swapOutSym =
-    SOLANA_COMMON_TOKENS.find((x) => x.mint === swapOutMint)?.symbol ?? "SPL";
-
   return (
     <form
       className="trd-composer-form"
@@ -344,6 +359,7 @@ export function OrderExecutionWidget({
                     className={accountId === a.id ? "is-selected" : ""}
                     onClick={() => {
                       setAccountId(a.id);
+                      onAccountChange?.(a.id);
                       setAccountMenuOpen(false);
                     }}
                   >
@@ -360,131 +376,58 @@ export function OrderExecutionWidget({
 
         {isSolanaWallet ? (
           <div className="trd-swap-stack" data-testid="trade-jupiter-swap">
-            <div className="wt-amount-card">
-              <div className="wt-amount-top">
-                <span className="wt-field-label">{t("From")}</span>
+            <div
+              className="wt-chip-group trd-sol-modes"
+              role="tablist"
+              aria-label={t("Solana order mode")}
+            >
+              {(
+                [
+                  { id: "swap", label: "Swap" },
+                  { id: "limit", label: "Limit" },
+                  { id: "trailing_stop", label: "Trailing" },
+                  { id: "oco", label: "OCO" },
+                  { id: "dca", label: "DCA" },
+                ] as const
+              ).map((m) => (
                 <button
+                  key={m.id}
                   type="button"
-                  className="icon-button"
-                  aria-label={t("Flip tokens")}
-                  title={t("Flip tokens")}
-                  onClick={() => {
-                    setSwapInMint(swapOutMint);
-                    setSwapOutMint(swapInMint);
-                  }}
+                  role="tab"
+                  aria-selected={solanaTab === m.id}
+                  className={`trade-mini-btn${solanaTab === m.id ? " is-selected" : ""}`}
+                  onClick={() => setSolanaTab(m.id)}
                 >
-                  <ArrowLeftRight size={13} aria-hidden="true" />
+                  {t(m.label)}
                 </button>
-              </div>
-              <div className="wt-chip-group">
-                {SOLANA_COMMON_TOKENS.slice(0, 5).map((tok) => (
-                  <button
-                    key={`tr-in-${tok.mint}`}
-                    type="button"
-                    className={`trade-mini-btn ${swapInMint === tok.mint ? "is-selected" : ""}`}
-                    onClick={() => setSwapInMint(tok.mint)}
-                  >
-                    {tok.symbol}
-                  </button>
-                ))}
-              </div>
-              <div className="wt-amount-input-row">
-                <input
-                  aria-label={t("Quantity")}
-                  type="number"
-                  step="any"
-                  min="0"
-                  className="wt-hero-input mono"
-                  value={qty}
-                  onChange={(e) => setQty(e.target.value)}
-                />
-                <span className="wt-unit-badge mono">{swapInSym}</span>
-              </div>
-              <div className="wt-chip-group">
-                {["0.25", "0.5", "1", "5"].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    className={`trade-mini-btn ${qty === preset ? "is-selected" : ""}`}
-                    onClick={() => setQty(preset)}
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
+              ))}
             </div>
 
-            <div className="wt-amount-card">
-              <div className="wt-amount-top">
-                <span className="wt-field-label">{t("To")}</span>
-                <div
-                  className="wt-chip-group"
-                  role="group"
-                  aria-label={t("Slippage")}
-                >
-                  {[10, 50, 100].map((bps) => (
-                    <button
-                      key={bps}
-                      type="button"
-                      className={`trade-mini-btn ${swapSlippageBps === bps ? "is-selected" : ""}`}
-                      onClick={() => setSwapSlippageBps(bps)}
-                    >
-                      {`${bps / 100}%`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="wt-chip-group">
-                {SOLANA_COMMON_TOKENS.slice(0, 5).map((tok) => (
-                  <button
-                    key={`tr-out-${tok.mint}`}
-                    type="button"
-                    className={`trade-mini-btn ${swapOutMint === tok.mint ? "is-selected" : ""}`}
-                    onClick={() => setSwapOutMint(tok.mint)}
-                  >
-                    {tok.symbol}
-                  </button>
-                ))}
-              </div>
-              {onQuoteJupiterSwap && (
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => onQuoteJupiterSwap(buildSwapReq(false))}
-                >
-                  {t("Get quote")}
-                </button>
-              )}
-            </div>
-
-            {jupiterQuote && (
-              <div className="wt-kv-rows">
-                <div>
-                  <span>{t("Receive")}</span>
-                  <strong className="mono">
-                    {`${jupiterQuote.outAmountHuman} ${jupiterQuote.outputSymbol}`}
-                  </strong>
-                </div>
-                <div>
-                  <span>{t("Minimum received")}</span>
-                  <strong className="mono">
-                    {`${jupiterQuote.minOutAmountHuman} ${jupiterQuote.outputSymbol}`}
-                  </strong>
-                </div>
-                <div>
-                  <span>{t("Price impact")}</span>
-                  <strong className="mono">{`${jupiterQuote.priceImpactPct}%`}</strong>
-                </div>
-                {jupiterQuote.routeHops.length > 0 && (
-                  <div>
-                    <span>{t("Route")}</span>
-                    <strong className="mono">
-                      {jupiterQuote.routeHops.join(" → ")}
-                    </strong>
-                  </div>
-                )}
-              </div>
+            {solanaTab === "swap" ? (
+              <SolanaSwapComposer
+                walletId={selectedAccount.id}
+                balance={solanaBalance}
+                initialInputMint={swapInMint}
+                initialOutputMint={swapOutMint}
+                busy={busy || Boolean(trade?.killSwitchActive)}
+                compact
+                onFetchQuote={async (req) => {
+                  if (!onQuoteJupiterSwap) return null;
+                  const r = await onQuoteJupiterSwap(req);
+                  return r ?? null;
+                }}
+                onSubmitSwap={(req) => onExecuteJupiterSwap?.(req)}
+              />
+            ) : (
+              <SolanaTriggersComposer
+                walletId={selectedAccount.id}
+                mode={solanaTab}
+                balance={solanaBalance}
+                initialInputMint={swapInMint}
+                initialOutputMint={swapOutMint}
+                busy={busy || Boolean(trade?.killSwitchActive)}
+                onCreateTrigger={(req) => onCreateSolanaTrigger?.(req)}
+              />
             )}
           </div>
         ) : (
@@ -795,24 +738,24 @@ export function OrderExecutionWidget({
       <div className="trd-composer-foot">
         {error && <p className="trade-pane-error">{error}</p>}
         {notice && <p className="wt-notice-ok">{notice}</p>}
-        <button
-          type="submit"
-          className="wt-btn-rose"
-          disabled={busy || Boolean(trade?.killSwitchActive)}
-        >
-          {trade?.killSwitchActive ? (
-            <>
-              <Shield size={15} aria-hidden="true" />
-              <span>{t("Emergency stop")}</span>
-            </>
-          ) : isSolanaWallet ? (
-            <span>{`${t("Swap")} ${swapInSym} → ${swapOutSym}`}</span>
-          ) : (
-            <span>
-              {`${t(side === "buy" ? "Buy" : "Sell")} ${symbol} · ${t("Submit order")}`}
-            </span>
-          )}
-        </button>
+        {!isSolanaWallet && (
+          <button
+            type="submit"
+            className="wt-btn-rose"
+            disabled={busy || Boolean(trade?.killSwitchActive)}
+          >
+            {trade?.killSwitchActive ? (
+              <>
+                <Shield size={15} aria-hidden="true" />
+                <span>{t("Emergency stop")}</span>
+              </>
+            ) : (
+              <span>
+                {`${t(side === "buy" ? "Buy" : "Sell")} ${symbol} · ${t("Submit order")}`}
+              </span>
+            )}
+          </button>
+        )}
       </div>
     </form>
   );

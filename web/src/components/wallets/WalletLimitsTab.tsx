@@ -98,6 +98,7 @@ export function WalletLimitsTab({
   const [maxTxDay, setMaxTxDay] = useState("");
   const [slippagePct, setSlippagePct] = useState("0.5");
   const [blockFreezeAuth, setBlockFreezeAuth] = useState(false);
+  const [allowAnySwapToken, setAllowAnySwapToken] = useState(false);
   const [minOrganicScore, setMinOrganicScore] = useState("");
 
   // Auto-Sweep state
@@ -136,6 +137,7 @@ export function WalletLimitsTab({
     setMaxTxDay(p.maxTxPerDay ? String(p.maxTxPerDay) : "");
     setSlippagePct(p.maxSlippageBps ? String(p.maxSlippageBps / 100) : "0.5");
     setBlockFreezeAuth(Boolean(p.blockFreezeAuthority));
+    setAllowAnySwapToken(Boolean(p.allowAnySwapToken));
     setMinOrganicScore(p.minOrganicScore ? String(p.minOrganicScore) : "");
 
     const sw = p.sweep;
@@ -197,6 +199,7 @@ export function WalletLimitsTab({
       maxTxPerDay: Math.floor(parsePosNum(maxTxDay)),
       maxSlippageBps: slipBps,
       blockFreezeAuthority: blockFreezeAuth,
+      allowAnySwapToken,
       minOrganicScore: Math.min(100, parsePosNum(minOrganicScore)),
       sweep: sweepEnabled
         ? {
@@ -388,6 +391,15 @@ export function WalletLimitsTab({
                 </label>
               </div>
               <div className="wt-toggle-list">
+                <label className="wt-toggle-row">
+                  <span>{t("Allow swapping any Solana token (Jupiter)")}</span>
+                  <input
+                    type="checkbox"
+                    checked={allowAnySwapToken}
+                    disabled={wallet.role === "watch"}
+                    onChange={(e) => setAllowAnySwapToken(e.target.checked)}
+                  />
+                </label>
                 <label className="wt-toggle-row">
                   <span>{t("Block tokens with active freeze authority")}</span>
                   <input

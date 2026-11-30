@@ -490,6 +490,27 @@ var (
 	priorityFeeCache   = map[string]cachedPriorityFee{}
 )
 
+// DecodeAddressLookupTableData validates and decodes an active Solana AddressLookupTab1e
+// account payload (type == 1, deactivation_slot == u64::MAX, <= 256 addresses).
+func DecodeAddressLookupTableData(raw []byte) ([]string, error) {
+	if len(raw) < solanaALTHeaderBytes || (len(raw)-solanaALTHeaderBytes)%32 != 0 {
+		return nil, errors.New("invalid on-chain ALT data layout")
+	}
+	if binary.LittleEndian.Uint32(raw[0:4]) != 1 || binary.LittleEndian.Uint64(raw[4:12]) != math.MaxUint64 {
+		return nil, errors.New("ALT is uninitialized or deactivating")
+	}
+	count := (len(raw) - solanaALTHeaderBytes) / 32
+	if count > 256 {
+		return nil, fmt.Errorf("ALT exceeds 256 entries (%d)", count)
+	}
+	addrs := make([]string, count)
+	for pos := 0; pos < count; pos++ {
+		offset := solanaALTHeaderBytes + pos*32
+		addrs[pos] = Base58Encode(raw[offset : offset+32])
+	}
+	return addrs, nil
+}
+
 // verifyAddressLookupTablesRPC fetches each referenced Address Lookup Table account from the
 // wallet's pinned execution RPC and verifies every caller-supplied address matches the actual
 // on-chain table contents byte-for-byte, preventing v0 ALT account substitution.

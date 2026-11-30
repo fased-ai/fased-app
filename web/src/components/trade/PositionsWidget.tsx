@@ -15,14 +15,19 @@ import {
   orderStatusDisplayName,
   strategyDisplayName,
   tradeSourceDisplayName,
+  type SolanaTrigger,
   type TradeBot,
   type TradeSnapshot,
 } from "../../trade-engine";
+import type { WalletBalanceResult } from "../../wallets";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
+import { TokenAvatar } from "../wallets/TokenAvatar";
+import { formatUsdValue } from "../wallets/wallet-helpers";
 import { BotAgentWidget } from "./BotAgentWidget";
 import { OrderflowPane } from "./OrderflowPane";
 
-type DockTab = "positions" | "plans" | "bots" | "orderflow" | "history";
+type DockTab =
+  "positions" | "plans" | "triggers" | "bots" | "orderflow" | "history";
 
 export function PositionsWidget({
   venue = "hyperliquid",
@@ -31,6 +36,8 @@ export function PositionsWidget({
   trade,
   desk,
   bots = [],
+  solanaTriggers = [],
+  solanaBalance = null,
   orderflowTab = "dom",
   streamClient,
   crosshairBus,
@@ -40,6 +47,9 @@ export function PositionsWidget({
   onChangeOrderflowTab,
   onEvaluateTrades,
   onCancelTrade,
+  onToggleSolanaTrigger,
+  onCancelSolanaTrigger,
+  onDeleteSolanaTrigger,
   onApproveTicket,
   onRejectTicket,
   onClosePosition,
@@ -54,6 +64,8 @@ export function PositionsWidget({
   trade: TradeSnapshot | null;
   desk: DeskSnapshot | null;
   bots?: TradeBot[];
+  solanaTriggers?: SolanaTrigger[];
+  solanaBalance?: WalletBalanceResult | null;
   orderflowTab?: OrderflowTab;
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
@@ -63,6 +75,9 @@ export function PositionsWidget({
   onChangeOrderflowTab?: (tab: OrderflowTab) => void;
   onEvaluateTrades: () => void;
   onCancelTrade: (id: string) => void;
+  onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
+  onCancelSolanaTrigger?: (id: string) => void;
+  onDeleteSolanaTrigger?: (id: string) => void;
   onApproveTicket: (id: string) => void;
   onRejectTicket: (id: string) => void;
   onClosePosition: (id: string) => void;
@@ -89,6 +104,13 @@ export function PositionsWidget({
     (p) =>
       p.status !== "active" && p.status !== "pending" && p.status !== "queued",
   );
+  const activeTriggers = solanaTriggers.filter(
+    (tr) =>
+      tr.status === "active" ||
+      tr.status === "waiting_entry" ||
+      tr.status === "armed_exit" ||
+      tr.status === "paused",
+  );
 
   return (
     <div
@@ -105,6 +127,11 @@ export function PositionsWidget({
                 count: openPositions.length + pendingTickets.length,
               },
               { id: "plans", label: "Orders", count: activePlans.length },
+              {
+                id: "triggers",
+                label: "Solana",
+                count: activeTriggers.length,
+              },
               { id: "bots", label: "Bots", count: bots.length },
               { id: "orderflow", label: "Book & Tape" },
               { id: "history", label: "History", count: historyPlans.length },
@@ -238,6 +265,125 @@ export function PositionsWidget({
           ))}
           {activePlans.length === 0 && (
             <p className="subtle">{t("No active orders")}</p>
+          )}
+        </div>
+      )}
+
+      {tab === "triggers" && (
+        <div className="wt-hairline-table" data-testid="trade-solana-dock">
+          {solanaBalance && (
+            <div className="wt-hairline-row">
+              <div className="wt-tok-left">
+                <TokenAvatar
+                  mint="So11111111111111111111111111111111111111112"
+                  symbol="SOL"
+                  logoUri="/wen/sol-icon.svg"
+                  size={20}
+                />
+                <span className="mono">
+                  {`SOL · ${solanaBalance.sol} SOL${solanaBalance.solValueUsd ? ` (${formatUsdValue(solanaBalance.solValueUsd)})` : ""}`}
+                </span>
+              </div>
+              {solanaBalance.totalUsd ? (
+                <span className="mono subtle">
+                  {`${t("Wallet")}: ${formatUsdValue(solanaBalance.totalUsd)}`}
+                </span>
+              ) : null}
+            </div>
+          )}
+          {(solanaBalance?.tokens ?? []).slice(0, 8).map((tok) => (
+            <div className="wt-hairline-row" key={`bal-${tok.mint}`}>
+              <div className="wt-tok-left">
+                <TokenAvatar
+                  mint={tok.mint}
+                  symbol={tok.symbol || tok.mint.slice(0, 4)}
+                  logoUri={tok.logoUri}
+                  size={20}
+                />
+                <span className="mono">
+                  {`${tok.symbol || tok.mint.slice(0, 6)} · ${tok.amountHuman}`}
+                </span>
+              </div>
+              {tok.valueUsd ? (
+                <span className="mono subtle">
+                  {formatUsdValue(tok.valueUsd)}
+                </span>
+              ) : null}
+            </div>
+          ))}
+          {solanaTriggers.map((tr) => {
+            const isOpen =
+              tr.status === "active" ||
+              tr.status === "waiting_entry" ||
+              tr.status === "armed_exit" ||
+              tr.status === "paused";
+            const summary =
+              tr.kind === "limit"
+                ? tr.targetMode === "market_cap_usd"
+                  ? `MCap ${tr.direction === "above" ? "≥" : "≤"} ${formatCurrencyUSD(tr.targetMarketCapUsd || 0)}`
+                  : `${tr.direction === "above" ? "≥" : "≤"} ${formatPrice(tr.targetPriceUsd || 0)}`
+                : tr.kind === "trailing_stop"
+                  ? `Trail ${((tr.trailBps || 0) / 100).toFixed(1)}%${tr.peakPriceUsd ? ` (Peak ${formatPrice(tr.peakPriceUsd)})` : ""}`
+                  : tr.kind === "oco" || tr.kind === "otoco"
+                    ? `TP ${formatPrice(tr.takeProfitPriceUsd || 0)} / SL ${formatPrice(tr.stopLossPriceUsd || 0)}`
+                    : `DCA ${tr.executedSlices || 0}/${tr.totalSlices || 0}`;
+            return (
+              <div className="wt-hairline-row" key={tr.id}>
+                <span className="mono">
+                  <span className="trade-source-pill">
+                    {tr.engine === "onchain_jupiter_v1"
+                      ? t("On-Chain")
+                      : t("Local")}
+                  </span>{" "}
+                  {`${tr.kind.toUpperCase()} · ${tr.amountHuman} ${tr.inputSymbol} → ${tr.outputSymbol} · ${summary}`}
+                </span>
+                <div className="trade-desk-actions">
+                  <span className="mono subtle">{tr.status}</span>
+                  {isOpen &&
+                    tr.engine === "local_sovereign" &&
+                    onToggleSolanaTrigger && (
+                      <button
+                        type="button"
+                        className="trade-mini-btn"
+                        disabled={tradeBusy}
+                        onClick={() =>
+                          onToggleSolanaTrigger(
+                            tr.id,
+                            tr.status === "paused" ? "active" : "paused",
+                          )
+                        }
+                      >
+                        {tr.status === "paused" ? t("Resume") : t("Pause")}
+                      </button>
+                    )}
+                  {isOpen && onCancelSolanaTrigger && (
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      disabled={tradeBusy}
+                      onClick={() => onCancelSolanaTrigger(tr.id)}
+                    >
+                      {t("Cancel")}
+                    </button>
+                  )}
+                  {!isOpen && onDeleteSolanaTrigger && (
+                    <button
+                      type="button"
+                      className="trade-mini-btn"
+                      disabled={tradeBusy}
+                      onClick={() => onDeleteSolanaTrigger(tr.id)}
+                    >
+                      {t("Remove")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {solanaTriggers.length === 0 && !solanaBalance && (
+            <p className="subtle">
+              {t("Select a Solana wallet to view holdings and triggers")}
+            </p>
           )}
         </div>
       )}

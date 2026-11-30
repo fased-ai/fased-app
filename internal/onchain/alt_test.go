@@ -639,3 +639,80 @@ func TestResolveAddressLookupTableAndPrepare(t *testing.T) {
 		t.Fatalf("ValidateQuote with resolved ALT failed: %v", err)
 	}
 }
+
+func TestToken2022RouteV2AndSharedAccountsSwapValidation(t *testing.T) {
+	t.Parallel()
+	key := ed25519.NewKeyFromSeed([]byte(strings.Repeat("b", 32)))
+	owner := onchain.Base58(key.Public().(ed25519.PublicKey))
+	t22Mint := deterministicPubkey("token-2022-mint")
+	srcATA, err := onchain.TokenAccount(owner, onchain.SOL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstT22ATA, err := onchain.TokenAccountForProgram(owner, t22Mint, onchain.Token2022)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inAmt uint64 = 10_000_000
+	const outAmt uint64 = 500_000
+	const slippage uint16 = 50
+	routeData := make([]byte, 39)
+	copy(routeData[0:8], []byte{187, 100, 250, 204, 49, 196, 175, 20}) // RouteV2
+	binary.LittleEndian.PutUint64(routeData[8:16], inAmt)
+	binary.LittleEndian.PutUint64(routeData[16:24], outAmt)
+	binary.LittleEndian.PutUint16(routeData[24:26], slippage)
+	binary.LittleEndian.PutUint32(routeData[30:34], 1)
+
+	q := onchain.Quote{
+		Owner:          owner,
+		InputMint:      onchain.SOL,
+		OutputMint:     t22Mint,
+		Amount:         strconv.FormatUint(inAmt, 10),
+		Output:         strconv.FormatUint(outAmt, 10),
+		SlippageBPS:    slippage,
+		MaxFeeLamports: 100_000,
+		Blockhash:      onchain.ControlledBlockhash,
+		Instructions: []onchain.Instruction{
+			{
+				ProgramID: onchain.AssociatedToken,
+				Accounts: []onchain.Meta{
+					{Pubkey: owner, IsSigner: true, IsWritable: true},
+					{Pubkey: dstT22ATA, IsWritable: true},
+					{Pubkey: owner},
+					{Pubkey: t22Mint},
+					{Pubkey: onchain.System},
+					{Pubkey: onchain.Token2022},
+				},
+				Data: base64.StdEncoding.EncodeToString([]byte{1}),
+			},
+			{
+				ProgramID: onchain.Jupiter,
+				Accounts: []onchain.Meta{
+					{Pubkey: owner, IsSigner: true, IsWritable: true},
+					{Pubkey: srcATA, IsWritable: true},
+					{Pubkey: dstT22ATA, IsWritable: true},
+					{Pubkey: onchain.SOL},
+					{Pubkey: t22Mint},
+					{Pubkey: onchain.Token},
+					{Pubkey: onchain.Token2022},
+					{Pubkey: onchain.Jupiter},
+					{Pubkey: onchain.EventAuthority},
+					{Pubkey: onchain.Jupiter},
+				},
+				Data: base64.StdEncoding.EncodeToString(routeData),
+			},
+		},
+	}
+	if err := onchain.ValidateInstructions(q); err != nil {
+		t.Fatalf("Token-2022 RouteV2 ValidateInstructions failed: %v", err)
+	}
+	if _, err := onchain.Message(q); err != nil {
+		t.Fatalf("Token-2022 RouteV2 Message failed: %v", err)
+	}
+	// Mismatched ATA program (SPL ATA passed when Token2022 declared) MUST fail!
+	wrongATA, _ := onchain.TokenAccount(owner, t22Mint)
+	q.Instructions[1].Accounts[2].Pubkey = wrongATA
+	if err := onchain.ValidateInstructions(q); err == nil {
+		t.Fatalf("expected mismatched SPL/Token-2022 ATA rejected")
+	}
+}

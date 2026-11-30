@@ -21,6 +21,7 @@ import {
   Wallet,
 } from "../icons";
 import { signWalletStandardTransaction } from "../wallet-standard";
+import { setTradeSolanaHandoff } from "../trade-engine";
 import { updateMiningPolicy } from "../wen-mining";
 import {
   attachExternalWallet,
@@ -1709,6 +1710,15 @@ export function WalletsWorkspace() {
                         decimals: "6",
                       })
                     }
+                    onQuickTradeToken={(mint, symbol) => {
+                      setTradeSolanaHandoff({
+                        walletId: selected.id,
+                        walletHandle: selected.handle,
+                        mint,
+                        symbol,
+                      });
+                      navigate("trade");
+                    }}
                   />
                 ) : activeTab === "safety" ? (
                   <WalletLimitsTab

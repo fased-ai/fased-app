@@ -119,6 +119,56 @@ test("Trade workspace renders 1x1..2x2 Lightweight Charts, DOM & Tape dock, Unif
   await bottomDock.getByRole("tab", { name: /Orders/ }).click();
   await expect(bottomDock).toContainText("Bracket");
 
+  // Solana Swap v2 & Sovereign Local Triggers E2E: create a Trading wallet via API, reload #trade,
+  // select it, verify shared SolanaSwapComposer + arm a Local Sovereign Limit trigger -> Solana dock.
+  const createdWalletId = await page.evaluate(async () => {
+    const token = sessionStorage.getItem("fased.core.session.v1") || "";
+    const csrfRes = await fetch("/api/v1/auth/state", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const csrfJson = (await csrfRes.json()) as { csrfToken?: string };
+    const resp = await fetch("/api/v1/wallets/create", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "X-CSRF-Token": csrfJson.csrfToken || "",
+      },
+      body: JSON.stringify({
+        name: "Solana Trade Desk",
+        role: "trading",
+        rpcUrl: "https://api.mainnet-beta.solana.com",
+      }),
+    });
+    const data = (await resp.json()) as { wallet?: { id: string } };
+    return data.wallet?.id || "";
+  });
+  expect(createdWalletId).toBeTruthy();
+
+  await page.reload();
+  const ticketAfter = page.getByTestId("trade-ticket-pane");
+  await ticketAfter
+    .getByRole("button", { name: "Account", exact: true })
+    .click();
+  await ticketAfter.getByRole("button", { name: /Solana Trade Desk/ }).click();
+  await expect(page.getByTestId("solana-swap-composer")).toBeVisible();
+  await ticketAfter.getByRole("tab", { name: "Limit", exact: true }).click();
+  await expect(page.getByTestId("solana-triggers-composer")).toBeVisible();
+  await ticketAfter
+    .getByLabel("Target trigger value", { exact: true })
+    .fill("135");
+  await ticketAfter
+    .getByRole("button", { name: "Arm limit order", exact: true })
+    .click();
+  const dockAfter = page.getByTestId("trade-bottom-dock");
+  await dockAfter.getByRole("tab", { name: /Solana/ }).click();
+  await expect(page.getByTestId("trade-solana-dock")).toContainText("LIMIT");
+  // Switch back to Paper so subsequent watchlist & theme assertions remain unchanged.
+  await ticketAfter
+    .getByRole("button", { name: "Account", exact: true })
+    .click();
+  await ticketAfter.getByRole("button", { name: /Paper/ }).click();
+
   // Exercise Emergency stop from toolbar.
   await page
     .getByRole("button", { name: "Emergency stop", exact: true })

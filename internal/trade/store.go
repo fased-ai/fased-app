@@ -95,6 +95,19 @@ CREATE TABLE IF NOT EXISTS trade_bots(
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_trade_bots_status ON trade_bots (status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS solana_triggers(
+	id TEXT PRIMARY KEY,
+	wallet_id TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	engine TEXT NOT NULL,
+	status TEXT NOT NULL,
+	payload_json TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_solana_triggers_status ON solana_triggers (status, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_solana_triggers_wallet ON solana_triggers (wallet_id, updated_at DESC);
 `
 	if _, err := db.ExecContext(ctx, schemaSQL); err != nil {
 		_ = db.Close()

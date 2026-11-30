@@ -950,3 +950,108 @@ func TestPhase3SmartQuotasAutoSweepAndOwnerSocketOnlyKeyExport(t *testing.T) {
 		t.Fatalf("expected MaxTxPerHour quota denial, got %v", err)
 	}
 }
+
+func TestPhase4OpenJupiterSwapsGuardrailsAndDailyUSDCap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	w, err := svc.CreateNativeWallet(ctx, "Solana Trader", RoleTrading, "https://api.mainnet-beta.solana.com")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
+	pol := w.Policy
+	pol.Operations = []string{"jupiter.swap"}
+	pol.Programs = []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, SolanaJupiterV6Program}
+	pol.SOLCap = AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 1_000_000_000, MaxDailyRaw: 5_000_000_000}
+	pol.MaxSlippageBps = 100
+	pol.AllowAnySwapToken = true
+	pol.MaxDailyUSD = 100
+	pol.BlockFreezeAuthority = true
+	pol.MinOrganicScore = 50
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	t22MintPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	t22Mint := Base58Encode(t22MintPub)
+	srcATA, _ := onchain.TokenAccount(w.PublicKey, onchain.SOL)
+	dstATA, _ := onchain.TokenAccountForProgram(w.PublicKey, t22Mint, onchain.Token2022)
+	bh := Base58Encode([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32})
+	swapData := make([]byte, 39)
+	copy(swapData[:8], []byte{187, 100, 250, 204, 49, 196, 175, 20})
+	binary.LittleEndian.PutUint64(swapData[8:], 100_000_000)
+	binary.LittleEndian.PutUint64(swapData[16:], 500_000)
+	binary.LittleEndian.PutUint16(swapData[24:], 50)
+	binary.LittleEndian.PutUint32(swapData[30:], 1)
+	makeQuote := func() *onchain.Quote {
+		return &onchain.Quote{
+			Owner: w.PublicKey, InputMint: onchain.SOL, OutputMint: t22Mint,
+			Amount: "100000000", Output: "500000", MinimumOutput: "495000",
+			SlippageBPS: 50, MaxFeeLamports: 100_000, FeeLamports: 5000, Blockhash: bh,
+			Instructions: []onchain.Instruction{{
+				ProgramID: SolanaJupiterV6Program,
+				Accounts: []onchain.Meta{
+					{Pubkey: w.PublicKey, IsSigner: true, IsWritable: true},
+					{Pubkey: srcATA, IsWritable: true},
+					{Pubkey: dstATA, IsWritable: true},
+					{Pubkey: onchain.SOL},
+					{Pubkey: t22Mint},
+					{Pubkey: SolanaTokenProgram},
+					{Pubkey: SolanaToken2022},
+					{Pubkey: SolanaJupiterV6Program},
+					{Pubkey: onchain.EventAuthority},
+					{Pubkey: SolanaJupiterV6Program},
+				},
+				Data: base64.StdEncoding.EncodeToString(swapData),
+			}},
+		}
+	}
+
+	// 1. Freeze authority guardrail rejects risky mint.
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: w.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
+		EstimatedUSD: 40, OutputFreezeAuthority: true, JupiterQuote: makeQuote(),
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected BlockFreezeAuthority rejection, got %v", err)
+	}
+
+	// 2. MinOrganicScore guardrail rejects low-organic-score token.
+	lowScore := 22.0
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: w.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
+		EstimatedUSD: 40, OutputOrganicScore: &lowScore, JupiterQuote: makeQuote(),
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected MinOrganicScore rejection, got %v", err)
+	}
+
+	// 3. Valid Token-2022 open swap (NOT in TokenCaps!) succeeds & executes, consuming $60 of $100 daily USD cap!
+	goodScore := 88.0
+	rev1, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: w.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
+		EstimatedUSD: 60, OutputOrganicScore: &goodScore, JupiterQuote: makeQuote(),
+	})
+	if err != nil {
+		t.Fatalf("open Token-2022 PrepareReview failed: %v", err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, w.ID, rev1.ID, "owner"); err != nil {
+		t.Fatalf("ExecuteNativeReview(1): %v", err)
+	}
+
+	// 4. Second $60 swap exceeds cumulative $100 daily USD cap at atomic reservation!
+	rev2, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: w.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
+		EstimatedUSD: 60, OutputOrganicScore: &goodScore, JupiterQuote: makeQuote(),
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview(2): %v", err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, w.ID, rev2.ID, "owner"); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected cumulative MaxDailyUSD denial on 2nd $60 swap, got %v", err)
+	}
+}

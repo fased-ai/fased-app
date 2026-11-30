@@ -516,6 +516,16 @@ func allowed(method, route string) bool {
 		}
 		return method == http.MethodDelete && validPathSegment(rel)
 	}
+	if strings.HasPrefix(route, "/api/v1/trade/solana/triggers/") {
+		rel := strings.TrimPrefix(route, "/api/v1/trade/solana/triggers/")
+		if rel == "evaluate" {
+			return method == http.MethodPost
+		}
+		if strings.HasSuffix(rel, "/cancel") {
+			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/cancel"))
+		}
+		return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(rel)
+	}
 	if route == "/api/v1/tasks" {
 		return method == http.MethodGet || method == http.MethodPost
 	}
@@ -742,7 +752,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet
 	case "/api/v1/trade/state", "/api/v1/trade/accounts":
 		return method == http.MethodGet
-	case "/api/v1/trade/bots":
+	case "/api/v1/trade/bots", "/api/v1/trade/solana/triggers":
 		return method == http.MethodGet || method == http.MethodPost
 	case "/api/v1/trade/orders", "/api/v1/trade/evaluate", "/api/v1/trade/kill", "/api/v1/trade/jupiter/quote":
 		return method == http.MethodPost
@@ -999,6 +1009,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/desk/journal":
 		for key := range q {
 			if key != "symbol" && key != "outcome" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/trade/solana/triggers":
+		for key := range q {
+			if key != "walletId" && key != "status" {
 				return false
 			}
 		}

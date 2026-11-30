@@ -1,0 +1,379 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/soltokens"
+	"github.com/fased-ai/fased-app/internal/trade"
+)
+
+const (
+	jupiterTriggerV1CreateURL = "https://api.jup.ag/trigger/v1/createOrder"
+	jupiterTriggerV1CancelURL = "https://api.jup.ag/trigger/v1/cancelOrder"
+)
+
+func (s *Store) createJupiterTriggerV1Order(
+	ctx context.Context,
+	w custody.WalletPublic,
+	inMint, outMint string,
+	inDec, outDec uint8,
+	amountHuman string,
+	targetPriceUSD float64,
+	inPriceUSD float64,
+	expiresAt int64,
+) (string, error) {
+	if s.providerFixture && s.marketDataTransport == nil {
+		return "JupTrigV1FixtureOrder1111111111111111111111", nil
+	}
+	inRaw, err := custody.ParseHumanAmountToRaw(amountHuman, inDec)
+	if err != nil || inRaw == 0 {
+		return "", errors.New("invalid making amount for on-chain Trigger V1")
+	}
+	if targetPriceUSD <= 0 {
+		return "", errors.New("targetPriceUsd required for on-chain Trigger V1")
+	}
+	// Derive takingAmount from USD input notional / targetPriceUSD.
+	var takingRaw uint64
+	if inMint == onchain.USDC {
+		usdIn := float64(inRaw) / math.Pow10(int(inDec))
+		takingRaw = uint64(math.Round((usdIn / targetPriceUSD) * math.Pow10(int(outDec))))
+	} else if outMint == onchain.USDC {
+		tokIn := float64(inRaw) / math.Pow10(int(inDec))
+		takingRaw = uint64(math.Round(tokIn * targetPriceUSD * math.Pow10(int(outDec))))
+	} else if inPriceUSD > 0 {
+		usdIn := (float64(inRaw) / math.Pow10(int(inDec))) * inPriceUSD
+		takingRaw = uint64(math.Round((usdIn / targetPriceUSD) * math.Pow10(int(outDec))))
+	}
+	if takingRaw == 0 {
+		takingRaw = 1
+	}
+	params := map[string]any{
+		"makingAmount": strconv.FormatUint(inRaw, 10),
+		"takingAmount": strconv.FormatUint(takingRaw, 10),
+	}
+	if expiresAt > 0 {
+		params["expiredAt"] = strconv.FormatInt(expiresAt, 10)
+	}
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"inputMint":  inMint,
+		"outputMint": outMint,
+		"maker":      w.PublicKey,
+		"payer":      w.PublicKey,
+		"params":     params,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterTriggerV1CreateURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if apiKey := s.jupiterAPIKey(); apiKey != "" {
+		req.Header.Set("x-api-key", apiKey)
+	}
+	resp, err := s.jupiterHTTPClient().Do(req)
+	if err != nil {
+		return "", fmt.Errorf("jupiter trigger v1 unreachable: %w", err)
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
+	_ = resp.Body.Close()
+	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
+		return "", fmt.Errorf("jupiter trigger v1 createOrder failed (HTTP %d)", resp.StatusCode)
+	}
+	var parsed struct {
+		Order       string `json:"order"`
+		Transaction string `json:"transaction"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Order) == "" {
+		return "", errors.New("malformed jupiter trigger v1 response")
+	}
+	return strings.TrimSpace(parsed.Order), nil
+}
+
+func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (trade.SolanaTriggerEvalSummary, error) {
+	if s == nil || ts == nil {
+		return trade.SolanaTriggerEvalSummary{}, nil
+	}
+	if s.isExternalKillActiveForTrade(ctx) || s.isCustodyGlobalFrozen(ctx) {
+		return trade.SolanaTriggerEvalSummary{Halted: true}, nil
+	}
+	priceLookup := func(pCtx context.Context, mints []string) map[string]trade.SolanaPricePoint {
+		out := make(map[string]trade.SolanaPricePoint, len(mints))
+		eng, err := s.solTokens()
+		if err != nil || eng == nil {
+			return out
+		}
+		prices := eng.FetchPrices(pCtx, mints)
+		metas := eng.LookupMints(pCtx, mints, nil)
+		for _, m := range mints {
+			pt := trade.SolanaPricePoint{
+				PriceUSD:     prices[m].USDPrice,
+				MarketCapUSD: metas[m].MarketCapUSD,
+			}
+			if pt.PriceUSD <= 0 {
+				pt.PriceUSD = metas[m].PriceUSD
+			}
+			out[m] = pt
+		}
+		return out
+	}
+	swapExec := func(eCtx context.Context, trig trade.SolanaTrigger, _ string, inMint, outMint, amtHuman string) (string, error) {
+		cs, err := s.custodyBackend()
+		if err != nil || cs == nil {
+			return "", errors.New("custody signer unavailable")
+		}
+		res, err := s.quoteJupiterSwap(eCtx, trig.WalletID, JupiterSwapQuoteRequest{
+			WalletID:      trig.WalletID,
+			InputMint:     inMint,
+			OutputMint:    outMint,
+			AmountHuman:   amtHuman,
+			SlippageBps:   trig.SlippageBps,
+			PrepareReview: true,
+			IsBotOrAuto:   true,
+			Venue:         marketdata.VenueSolana,
+		})
+		if err != nil {
+			return "", err
+		}
+		if res.Review == nil {
+			return "", errors.New("signer review unavailable")
+		}
+		if !res.Review.SimulationOK {
+			return "", errors.New(firstNonEmptyStr(res.Review.SimulationError, "swap simulation failed"))
+		}
+		entry, err := cs.ExecuteNativeReview(eCtx, trig.WalletID, res.Review.ID, "sovereign-trigger:"+trig.ID)
+		if err != nil {
+			return "", err
+		}
+		return firstNonEmptyStr(entry.TxSignature, entry.ID), nil
+	}
+	sum, err := ts.EvaluateSolanaTriggers(ctx, priceLookup, swapExec)
+	if err != nil && !errors.Is(err, context.Canceled) {
+		coreLogger.Warn("solana triggers sweep held", "err", sanitizeDiagValue(err.Error(), 200))
+	}
+	return sum, err
+}
+
+func firstNonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return strings.TrimSpace(a)
+	}
+	return strings.TrimSpace(b)
+}
+
+func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Request, token, rel string, svc *trade.Service) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+
+	switch {
+	case rel == "solana/triggers":
+		switch r.Method {
+		case http.MethodGet:
+			wid := strings.TrimPrefix(strings.TrimSpace(r.URL.Query().Get("walletId")), "@wallet:")
+			st := strings.TrimSpace(r.URL.Query().Get("status"))
+			list, err := svc.ListSolanaTriggers(ctx, wid, st)
+			if err != nil {
+				writeError(w, 500, "solana triggers unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"triggers": list, "count": len(list)})
+
+		case http.MethodPost:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var req trade.CreateSolanaTriggerRequest
+			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
+				return
+			}
+			cs, err := h.store.custodyBackend()
+			if err != nil || cs == nil {
+				writeError(w, 503, "custody signer unavailable")
+				return
+			}
+			wallet, err := cs.GetWallet(ctx, strings.TrimSpace(req.WalletID))
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			if wallet.Custody == custody.CustodyWatch || wallet.Role == custody.RoleWatch {
+				writeError(w, 403, "watch-only wallet cannot arm triggers")
+				return
+			}
+			if wallet.Policy.Frozen {
+				writeError(w, 403, "wallet is frozen")
+				return
+			}
+			inMint, _, err := custody.ValidateSolanaPublicAddress(req.InputMint)
+			if err != nil {
+				writeError(w, 400, "invalid inputMint Solana address")
+				return
+			}
+			outMint, _, err := custody.ValidateSolanaPublicAddress(req.OutputMint)
+			if err != nil {
+				writeError(w, 400, "invalid outputMint Solana address")
+				return
+			}
+			req.WalletID = wallet.ID
+			req.WalletHandle = wallet.Handle
+			req.Cluster = wallet.RPC.Cluster
+			req.InputMint = inMint
+			req.OutputMint = outMint
+
+			// Enrich symbols, decimals, and live reference price from Universal Token Engine.
+			metaMap := map[string]soltokens.TokenMeta{}
+			priceMap := map[string]soltokens.TokenPrice{}
+			if eng, tErr := h.store.solTokens(); tErr == nil && eng != nil {
+				metaMap = eng.LookupMints(ctx, []string{inMint, outMint}, h.store.walletAccountReader(cs, wallet.ID))
+				priceMap = eng.FetchPrices(ctx, []string{inMint, outMint})
+			}
+			inSym, inDec, _ := resolveTokenMeta(inMint, wallet, req.InputDecimals, metaMap)
+			outSym, outDec, _ := resolveTokenMeta(outMint, wallet, req.OutputDecimals, metaMap)
+			req.InputSymbol = firstNonEmptyStr(req.InputSymbol, inSym)
+			req.InputDecimals = inDec
+			req.OutputSymbol = firstNonEmptyStr(req.OutputSymbol, outSym)
+			req.OutputDecimals = outDec
+			if strings.TrimSpace(req.TrackMint) == "" {
+				// Track the non-stablecoin asset automatically so Buy USDC->TOKEN and Sell TOKEN->USDC both price in USD!
+				if inMint == onchain.USDC || strings.EqualFold(inSym, "USDT") {
+					req.TrackMint = outMint
+					req.TrackSymbol = outSym
+				} else {
+					req.TrackMint = inMint
+					req.TrackSymbol = inSym
+				}
+			} else if strings.TrimSpace(req.TrackSymbol) == "" {
+				if req.TrackMint == inMint {
+					req.TrackSymbol = inSym
+				} else if req.TrackMint == outMint {
+					req.TrackSymbol = outSym
+				}
+			}
+			if req.PeakPriceUSD <= 0 && strings.EqualFold(strings.TrimSpace(req.Kind), trade.TriggerKindTrailingStop) {
+				if p := priceMap[req.TrackMint].USDPrice; p > 0 {
+					req.PeakPriceUSD = p
+				}
+			}
+			// Optional On-Chain Jupiter Trigger V1 PDA escrow creation for laptop-offline simple limit orders.
+			if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupV1) {
+				inPx := priceMap[inMint].USDPrice
+				orderPub, jErr := h.store.createJupiterTriggerV1Order(
+					ctx, wallet, inMint, outMint, inDec, outDec, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt,
+				)
+				if jErr != nil {
+					writeError(w, 502, jErr.Error())
+					return
+				}
+				req.OnchainOrderPubkey = orderPub
+			}
+			created, err := svc.CreateSolanaTrigger(ctx, req)
+			if err != nil {
+				if errors.Is(err, trade.ErrKillSwitchActive) {
+					writeError(w, 403, err.Error())
+					return
+				}
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, created)
+
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case rel == "solana/triggers/evaluate":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		sum, err := h.store.evaluateSolanaTriggers(ctx, svc)
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 200, sum)
+
+	case strings.HasPrefix(rel, "solana/triggers/") && strings.HasSuffix(rel, "/cancel"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "solana/triggers/"), "/cancel")
+		tr, err := svc.CancelSolanaTrigger(ctx, id)
+		if err != nil {
+			if errors.Is(err, trade.ErrTriggerNotFound) {
+				writeError(w, 404, "solana trigger not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, tr)
+
+	case strings.HasPrefix(rel, "solana/triggers/"):
+		id := strings.TrimPrefix(rel, "solana/triggers/")
+		if strings.Contains(id, "/") {
+			writeError(w, 404, "unknown solana trigger route")
+			return
+		}
+		switch r.Method {
+		case http.MethodPatch:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			var patch trade.UpdateSolanaTriggerRequest
+			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &patch) {
+				return
+			}
+			tr, err := svc.UpdateSolanaTrigger(ctx, id, patch)
+			if err != nil {
+				if errors.Is(err, trade.ErrTriggerNotFound) {
+					writeError(w, 404, "solana trigger not found")
+					return
+				}
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, tr)
+
+		case http.MethodDelete:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			if err := svc.DeleteSolanaTrigger(ctx, id); err != nil {
+				if errors.Is(err, trade.ErrTriggerNotFound) {
+					writeError(w, 404, "solana trigger not found")
+					return
+				}
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"deleted": true, "id": id})
+
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	default:
+		writeError(w, 404, "unknown solana trigger route")
+	}
+}

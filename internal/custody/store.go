@@ -2282,7 +2282,11 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			return WalletReview{}, fmt.Errorf("%w: Jupiter v6 program is not permitted in policy", ErrPolicyDenied)
 		}
 		for _, ix := range q.Instructions {
-			if !slices.Contains(w.Policy.Programs, ix.ProgramID) {
+			progOK := slices.Contains(w.Policy.Programs, ix.ProgramID)
+			if !progOK && ix.ProgramID == SolanaToken2022 && slices.Contains(w.Policy.Programs, SolanaTokenProgram) {
+				progOK = true
+			}
+			if !progOK {
 				s.mu.Unlock()
 				return WalletReview{}, fmt.Errorf("%w: swap instruction program %s not permitted in policy", ErrPolicyDenied, ix.ProgramID)
 			}
@@ -2299,11 +2303,20 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: swap output mint mismatch", ErrPolicyDenied)
 		}
-		if q.OutputMint != onchain.SOL {
+		openSwapsEnabled := w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0
+		if q.OutputMint != onchain.SOL && !openSwapsEnabled {
 			if _, ok := findTokenCap(w.Policy.TokenCaps, q.OutputMint); !ok {
 				s.mu.Unlock()
 				return WalletReview{}, fmt.Errorf("%w: swap output mint %s is not allowlisted in wallet token caps", ErrPolicyDenied, q.OutputMint)
 			}
+		}
+		if w.Policy.BlockFreezeAuthority && req.OutputFreezeAuthority && q.OutputMint != onchain.SOL {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: output token has active freeze authority (blocked by wallet policy)", ErrPolicyDenied)
+		}
+		if w.Policy.MinOrganicScore > 0 && q.OutputMint != onchain.SOL && q.OutputMint != onchain.USDC && req.OutputOrganicScore != nil && *req.OutputOrganicScore < w.Policy.MinOrganicScore {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: output token organic score %.0f is below policy floor %.0f", ErrPolicyDenied, *req.OutputOrganicScore, w.Policy.MinOrganicScore)
 		}
 		if activeSkillGrant != nil && len(activeSkillGrant.AllowedMints) > 0 {
 			if !slices.Contains(activeSkillGrant.AllowedMints, q.InputMint) || !slices.Contains(activeSkillGrant.AllowedMints, q.OutputMint) {
@@ -2354,6 +2367,14 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			estimatedUSD = float64(inRaw) / 1_000_000.0
 		} else if q.OutputMint == onchain.USDC {
 			estimatedUSD = float64(outRaw) / 1_000_000.0
+		} else if req.EstimatedUSD > 0 {
+			estimatedUSD = req.EstimatedUSD
+		} else if q.InputMint == onchain.SOL {
+			estimatedUSD = (float64(inRaw) / 1e9) * 250.0
+		}
+		if w.Policy.MaxDailyUSD > 0 && estimatedUSD > w.Policy.MaxDailyUSD {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: estimated swap notional ($%.2f) exceeds daily USD cap ($%.2f)", ErrPolicyDenied, estimatedUSD, w.Policy.MaxDailyUSD)
 		}
 		quotedOutRaw = outRaw
 		outputMintAddr = q.OutputMint
@@ -2394,23 +2415,34 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			amountHuman = FormatLamportsToSOL(inRaw)
 		} else {
 			tc, ok := findTokenCap(w.Policy.TokenCaps, q.InputMint)
-			if !ok || tc.MaxPerTxRaw == 0 || tc.MaxDailyRaw == 0 || inRaw > tc.MaxPerTxRaw || inRaw > tc.MaxDailyRaw {
+			if ok {
+				if tc.MaxPerTxRaw == 0 || tc.MaxDailyRaw == 0 || inRaw > tc.MaxPerTxRaw || inRaw > tc.MaxDailyRaw {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: swap input mint %s exceeds or lacks token cap", ErrPolicyDenied, q.InputMint)
+				}
+				tokUse := w.DailyTokenUsage[q.InputMint]
+				if tokUse.SpentRaw > math.MaxUint64-tokUse.ReservedRaw ||
+					tokUse.SpentRaw+tokUse.ReservedRaw > math.MaxUint64-inRaw ||
+					tokUse.SpentRaw+tokUse.ReservedRaw+inRaw > tc.MaxDailyRaw {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: swap input mint %s exceeds remaining daily token cap", ErrPolicyDenied, q.InputMint)
+				}
+				amountHuman = FormatRawAmount(inRaw, tc.Decimals)
+			} else if !openSwapsEnabled {
 				s.mu.Unlock()
 				return WalletReview{}, fmt.Errorf("%w: swap input mint %s exceeds or lacks token cap", ErrPolicyDenied, q.InputMint)
-			}
-			tokUse := w.DailyTokenUsage[q.InputMint]
-			if tokUse.SpentRaw > math.MaxUint64-tokUse.ReservedRaw ||
-				tokUse.SpentRaw+tokUse.ReservedRaw > math.MaxUint64-inRaw ||
-				tokUse.SpentRaw+tokUse.ReservedRaw+inRaw > tc.MaxDailyRaw {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: swap input mint %s exceeds remaining daily token cap", ErrPolicyDenied, q.InputMint)
+			} else {
+				inDec := req.Decimals
+				if inDec == 0 {
+					inDec = 6
+				}
+				amountHuman = FormatRawAmount(inRaw, inDec)
 			}
 			if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
 				w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
 				s.mu.Unlock()
 				return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
 			}
-			amountHuman = FormatRawAmount(inRaw, tc.Decimals)
 		}
 		if vErr := onchain.ValidateInstructions(q); vErr != nil {
 			s.mu.Unlock()
@@ -2874,7 +2906,16 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		if !ok || tc.MaxDailyRaw == 0 {
+		openSwapOK := review.Operation == "jupiter.swap" && (w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
+		sweepTokenOK := false
+		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
+			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {
+				if len(w.Policy.Sweep.SweepTokenMints) == 0 || slices.Contains(w.Policy.Sweep.SweepTokenMints, splMint) {
+					sweepTokenOK = true
+				}
+			}
+		}
+		if (!ok || tc.MaxDailyRaw == 0) && !openSwapOK && !sweepTokenOK {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, fmt.Errorf("%w: SPL mint %s cap removed before execution", ErrPolicyDenied, splMint)
@@ -2891,15 +2932,45 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			return LedgerEntry{}, err
 		}
-		if splSpent > math.MaxUint64-splReserved || splSpent+splReserved > math.MaxUint64-splDebitRaw || splSpent+splReserved+splDebitRaw > tc.MaxDailyRaw {
-			_ = tx.Rollback()
-			s.mu.Unlock()
-			return LedgerEntry{}, fmt.Errorf("%w: daily SPL token cap exhausted during atomic reservation", ErrPolicyDenied)
+		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK {
+			if splSpent > math.MaxUint64-splReserved || splSpent+splReserved > math.MaxUint64-splDebitRaw || splSpent+splReserved+splDebitRaw > tc.MaxDailyRaw {
+				_ = tx.Rollback()
+				s.mu.Unlock()
+				return LedgerEntry{}, fmt.Errorf("%w: daily SPL token cap exhausted during atomic reservation", ErrPolicyDenied)
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = reserved_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splDebitRaw, w.ID, entryCluster, splAssetKey, day); err != nil {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, err
+		}
+	}
+	if w.Policy.MaxDailyUSD > 0 && review.EstimatedUSD > 0 {
+		usdMicro := uint64(math.Round(review.EstimatedUSD * 1_000_000))
+		capMicro := uint64(math.Round(w.Policy.MaxDailyUSD * 1_000_000))
+		if usdMicro > 0 && capMicro > 0 {
+			const usdKey = "usd:daily"
+			if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO daily_asset_usage(wallet_id, cluster, asset_key, day_utc, spent_raw, reserved_raw) VALUES (?, ?, ?, ?, 0, 0)`, w.ID, entryCluster, usdKey, day); err != nil {
+				_ = tx.Rollback()
+				s.mu.Unlock()
+				return LedgerEntry{}, err
+			}
+			var usdSpent, usdReserved uint64
+			if err := tx.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_asset_usage WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, w.ID, entryCluster, usdKey, day).Scan(&usdSpent, &usdReserved); err != nil {
+				_ = tx.Rollback()
+				s.mu.Unlock()
+				return LedgerEntry{}, err
+			}
+			if usdSpent > math.MaxUint64-usdReserved || usdSpent+usdReserved > math.MaxUint64-usdMicro || usdSpent+usdReserved+usdMicro > capMicro {
+				_ = tx.Rollback()
+				s.mu.Unlock()
+				return LedgerEntry{}, fmt.Errorf("%w: daily USD cap ($%.2f) exhausted during atomic reservation", ErrPolicyDenied, w.Policy.MaxDailyUSD)
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = reserved_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, usdMicro, w.ID, entryCluster, usdKey, day); err != nil {
+				_ = tx.Rollback()
+				s.mu.Unlock()
+				return LedgerEntry{}, err
+			}
 		}
 	}
 	review.Status = ReviewStatusExecuted
@@ -3101,6 +3172,7 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 	reservedAmount := uint64(5_000)
 	var splMint string
 	var splReservedAmount uint64
+	var usdReservedMicro uint64
 	var revPayloadRaw string
 	if s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, entry.ReviewID, w.ID).Scan(&revPayloadRaw) == nil {
 		var rev WalletReview
@@ -3109,6 +3181,9 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 				reservedAmount = amt
 			}
 			splMint, splReservedAmount = reviewSPLDebit(rev)
+			if rev.EstimatedUSD > 0 {
+				usdReservedMicro = uint64(math.Round(rev.EstimatedUSD * 1_000_000))
+			}
 		}
 	} else if entry.Operation == "solana.nativeTransfer" && entry.AmountRaw <= math.MaxUint64-5_000 {
 		reservedAmount = entry.AmountRaw + 5_000
@@ -3150,12 +3225,22 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 				return entry, err
 			}
 		}
+		if usdReservedMicro > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?), spent_raw = spent_raw + ? WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, usdReservedMicro, w.ID, entryCluster, day); err != nil {
+				return entry, err
+			}
+		}
 	case LedgerFailed:
 		if _, err := tx.ExecContext(ctx, `UPDATE daily_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND day_utc = ?`, reservedAmount, w.ID, entryCluster, day); err != nil {
 			return entry, err
 		}
 		if splMint != "" && splReservedAmount > 0 {
 			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = ? AND day_utc = ?`, splReservedAmount, w.ID, entryCluster, "spl:"+splMint, day); err != nil {
+				return entry, err
+			}
+		}
+		if usdReservedMicro > 0 {
+			if _, err := tx.ExecContext(ctx, `UPDATE daily_asset_usage SET reserved_raw = MAX(0, reserved_raw - ?) WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, usdReservedMicro, w.ID, entryCluster, day); err != nil {
 				return entry, err
 			}
 		}

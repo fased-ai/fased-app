@@ -48,6 +48,7 @@ export function WalletOverviewTab({
   onOpenSafety,
   onQuickSendToken,
   onQuickSwapToken,
+  onQuickTradeToken,
 }: {
   wallet: SolanaWallet;
   balance?: WalletBalanceResult;
@@ -63,6 +64,7 @@ export function WalletOverviewTab({
   onOpenSafety?: () => void;
   onQuickSendToken: (mint: string, decimals: number) => void;
   onQuickSwapToken: (mint: string) => void;
+  onQuickTradeToken?: (mint: string, symbol: string) => void;
 }) {
   const [miningDraft, setMiningDraft] = useState<MiningDraft>(() => ({
     maxPerRoundSol: "0.5",
@@ -178,19 +180,37 @@ export function WalletOverviewTab({
                     <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
                   {!isMining && (
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      aria-label={`${t("Swap")} SOL`}
-                      title={`${t("Swap")} SOL`}
-                      onClick={() =>
-                        onQuickSwapToken(
-                          "So11111111111111111111111111111111111111112",
-                        )
-                      }
-                    >
-                      <ArrowLeftRight size={13} aria-hidden="true" />
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        aria-label={`${t("Swap")} SOL`}
+                        title={`${t("Swap")} SOL`}
+                        onClick={() =>
+                          onQuickSwapToken(
+                            "So11111111111111111111111111111111111111112",
+                          )
+                        }
+                      >
+                        <ArrowLeftRight size={13} aria-hidden="true" />
+                      </button>
+                      {onQuickTradeToken && (
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          aria-label={`${t("Trade")} SOL`}
+                          title={`${t("Trade")} SOL`}
+                          onClick={() =>
+                            onQuickTradeToken(
+                              "So11111111111111111111111111111111111111112",
+                              "SOL",
+                            )
+                          }
+                        >
+                          <TrendingUp size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -260,15 +280,30 @@ export function WalletOverviewTab({
                         <ArrowUpRight size={13} aria-hidden="true" />
                       </button>
                       {!isMining && (
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          aria-label={`${t("Swap")} ${symbol}`}
-                          title={`${t("Swap")} ${symbol}`}
-                          onClick={() => onQuickSwapToken(tok.mint)}
-                        >
-                          <ArrowLeftRight size={13} aria-hidden="true" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="f-icon-btn"
+                            aria-label={`${t("Swap")} ${symbol}`}
+                            title={`${t("Swap")} ${symbol}`}
+                            onClick={() => onQuickSwapToken(tok.mint)}
+                          >
+                            <ArrowLeftRight size={13} aria-hidden="true" />
+                          </button>
+                          {onQuickTradeToken && (
+                            <button
+                              type="button"
+                              className="f-icon-btn"
+                              aria-label={`${t("Trade")} ${symbol}`}
+                              title={`${t("Trade")} ${symbol}`}
+                              onClick={() =>
+                                onQuickTradeToken(tok.mint, symbol)
+                              }
+                            >
+                              <TrendingUp size={13} aria-hidden="true" />
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   )}
