@@ -145,7 +145,7 @@ export function main() {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true, mode: 0o755 });
 
-  const ldflags = `-s -w -X github.com/fased-ai/fased-app/internal/core.Version=${version}`;
+  const ldflags = `-s -w -X github.com/fased-ai/fased-app/internal/core.Version=${version} -X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true`;
   const assets = {};
   const windowsTargets = [];
   const unixCliTargets = [];

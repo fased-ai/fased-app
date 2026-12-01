@@ -49,7 +49,14 @@ try {
     "-s",
     "-w",
     ...(version
-      ? [`-X github.com/fased-ai/fased-app/internal/core.Version=${version}`]
+      ? [
+          `-X github.com/fased-ai/fased-app/internal/core.Version=${version}`,
+          ...(!automaticPredecessor
+            ? [
+                `-X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true`,
+              ]
+            : []),
+        ]
       : []),
   ];
   if (signer) {
