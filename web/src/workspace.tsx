@@ -34,6 +34,7 @@ export type SettingsTab =
   | "providers"
   | "agents"
   | "data"
+  | "cloud"
   | "notifications"
   | "instance"
   | "updates"
@@ -54,6 +55,9 @@ export function settingsTabFromHash(rawHash: string): SettingsTab | null {
       return "agents";
     case "settings/data":
       return "data";
+    case "settings/cloud":
+    case "settings/api":
+      return "cloud";
     case "settings/notifications":
       return "notifications";
     case "settings/instance":
