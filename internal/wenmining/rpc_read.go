@@ -49,6 +49,7 @@ type rpcSnapshot struct {
 	EndsAt                int64
 	Runtime               *onchain.WENMiningRuntimeAccount
 	Round                 *onchain.WENMiningRoundAccount
+	LiveRaceRound         *onchain.WENMiningRoundAccount
 	Shard                 *onchain.WENMiningRoundShardAccount
 	Shards                map[uint8]*onchain.WENMiningRoundShardAccount
 	Staking               *onchain.WENMiningStakingStateAccount
@@ -985,10 +986,22 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			pdIdx = len(roundAddrs)
 			roundAddrs = append(roundAddrs, progDataAddr)
 		}
+		liveRaceIdx := -1
+		if slot > 0 {
+			if lrAddr, lrErr := onchain.WENMiningRoundPDA(prog, ledger, slot-1); lrErr == nil && lrAddr != "" {
+				liveRaceIdx = len(roundAddrs)
+				roundAddrs = append(roundAddrs, lrAddr)
+			}
+		}
 		if r2, _, _, r2Err := e.fetchAccounts(rCtx, c, walletID, roundAddrs); r2Err == nil && len(r2) > 0 {
 			if len(r2[0]) == onchain.WENMiningSpaceRound {
 				if rk, dErr := onchain.DecodeWENMiningRound(r2[0]); dErr == nil {
 					snap.Round = &rk
+				}
+			}
+			if liveRaceIdx >= 0 && liveRaceIdx < len(r2) && len(r2[liveRaceIdx]) == onchain.WENMiningSpaceRound {
+				if lrk, dErr := onchain.DecodeWENMiningRound(r2[liveRaceIdx]); dErr == nil {
+					snap.LiveRaceRound = &lrk
 				}
 			}
 			if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.WENMiningSpaceRoundShard {

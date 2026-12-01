@@ -450,57 +450,51 @@ export function MineLeftRail({
               </button>
             </div>
 
-            {/* Card 3: Claimable Rewards */}
-            <div
-              className="mine-rail-box-card mine-rail-claim-card"
-              aria-label="Claim"
-            >
-              <div className="mine-rail-claim-head">
-                <span>
-                  Claim
-                  {claimBadgeCount > 0 && (
-                    <em className="mine-tab-badge is-alert">
-                      {claimBadgeCount}
-                    </em>
+            {/* Card 3: Claimable Rewards — shown only when rewards are ready (1:1 WEN) */}
+            {hasClaimable && (
+              <div
+                className="mine-rail-box-card mine-rail-claim-card"
+                aria-label="Claim"
+              >
+                <div className="mine-rail-claim-head">
+                  <span>
+                    Claim
+                    {claimBadgeCount > 0 && (
+                      <em className="mine-tab-badge is-alert">
+                        {claimBadgeCount}
+                      </em>
+                    )}
+                  </span>
+                </div>
+                <div className="mine-rail-claim-vals">
+                  {claimSol > 0 && (
+                    <b title={exactFloatTip(claimSol, 9, "SOL")}>
+                      {formatSolFloat(claimSol, { compact: true })}{" "}
+                      <small>SOL</small>
+                    </b>
                   )}
-                </span>
-              </div>
-              <div className="mine-rail-claim-vals">
-                {claimSol <= 0 && claimSat <= 0 && claimBtc <= 0 ? (
-                  <b>0</b>
-                ) : (
-                  <>
-                    {claimSol > 0 && (
-                      <b title={exactFloatTip(claimSol, 9, "SOL")}>
-                        {formatSolFloat(claimSol, { compact: true })}{" "}
-                        <small>SOL</small>
-                      </b>
-                    )}
-                    {claimSol > 0 && claimSat > 0 && (
-                      <i className="mine-rail-claim-dot" aria-hidden="true">
-                        ·
-                      </i>
-                    )}
-                    {claimSat > 0 && (
-                      <b title={exactFloatTip(claimSat, 9, "WENSAT")}>
-                        {formatSatFloat(claimSat, { compact: true })}{" "}
-                        <small>WENSAT</small>
-                      </b>
-                    )}
-                    {(claimSol > 0 || claimSat > 0) && claimBtc > 0 && (
-                      <i className="mine-rail-claim-dot" aria-hidden="true">
-                        ·
-                      </i>
-                    )}
-                    {claimBtc > 0 && (
-                      <b title={exactFloatTip(claimBtc, 8, "BTC")}>
-                        {formatBtcFloat(claimBtc)} <small>BTC</small>
-                      </b>
-                    )}
-                  </>
-                )}
-              </div>
-              {hasClaimable ? (
+                  {claimSol > 0 && claimSat > 0 && (
+                    <i className="mine-rail-claim-dot" aria-hidden="true">
+                      ·
+                    </i>
+                  )}
+                  {claimSat > 0 && (
+                    <b title={exactFloatTip(claimSat, 9, "WENSAT")}>
+                      {formatSatFloat(claimSat, { compact: true })}{" "}
+                      <small>WENSAT</small>
+                    </b>
+                  )}
+                  {(claimSol > 0 || claimSat > 0) && claimBtc > 0 && (
+                    <i className="mine-rail-claim-dot" aria-hidden="true">
+                      ·
+                    </i>
+                  )}
+                  {claimBtc > 0 && (
+                    <b title={exactFloatTip(claimBtc, 8, "BTC")}>
+                      {formatBtcFloat(claimBtc)} <small>BTC</small>
+                    </b>
+                  )}
+                </div>
                 <button
                   type="button"
                   className="mine-rail-card-btn is-claim"
@@ -508,16 +502,8 @@ export function MineLeftRail({
                 >
                   Claim
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  className="mine-rail-card-btn"
-                  onClick={() => onNavigateSub("portfolio")}
-                >
-                  Portfolio
-                </button>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
       </article>

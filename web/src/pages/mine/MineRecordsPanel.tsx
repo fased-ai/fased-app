@@ -1218,17 +1218,19 @@ function MineSessionsTable({
                       {sess.strategyId || "Session"} #
                       {shortSessionRef(sess.id, sess.sessionRef)}
                     </th>
-                    <td>
+                    <td data-label="State">
                       <span className={`wrx-job-state ${st.cls}`}>
                         {st.label}
                       </span>
                     </td>
                     <td
+                      data-label="Balance"
                       title={`Available: ${formatSolFloat(availSol)} SOL · In round: ${formatSolFloat(inRoundSol)} SOL`}
                     >
                       {formatSolFloat(totalSol)} SOL
                     </td>
                     <td
+                      data-label="Earned"
                       title={
                         earnedSat > 0
                           ? exactFloatTip(earnedSat, 9, "WENSAT")
@@ -1239,8 +1241,8 @@ function MineSessionsTable({
                         ? `+${formatSatFloat(earnedSat)} WENSAT`
                         : "—"}
                     </td>
-                    <td>{nextSlot ? `#${nextSlot}` : "—"}</td>
-                    <td className="wrx-job-actions">
+                    <td data-label="Next">{nextSlot ? `#${nextSlot}` : "—"}</td>
+                    <td className="wrx-job-actions" data-label="Actions">
                       {isClosed ? (
                         "—"
                       ) : !isStopped ? (
@@ -1589,10 +1591,42 @@ export function MineRecordsPanel({
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
 
-  // Live In range / Out of range status line (hidden on SETTLED, no composer-weight fallback!)
+  // Live In range / Out of range ONLY when viewing the live observing race (#N).
+  // Entries in the upcoming entry round (#N+1 during COMMIT/REVEAL) show neutral "Queued · HH:MM → HH:MM"
+  // so they are NEVER falsely scored against live-racing #N!
+  const liveRaceSlot =
+    typeof round?.liveRaceSlot === "number" && round.liveRaceSlot > 0
+      ? round.liveRaceSlot
+      : currentSlot > 0
+        ? currentSlot - 1
+        : 0;
+  const isViewingLiveRace =
+    !viewedSettled && viewedSlot > 0 && viewedSlot === liveRaceSlot;
+  const isViewingQueuedEntry =
+    !viewedSettled && viewedSlot > 0 && viewedSlot >= currentSlot;
+
   const activeRangeStatus = useMemo(() => {
-    if (activeEntries.length === 0 || viewedSettled || !hasLiveMove)
-      return null;
+    if (activeEntries.length === 0 || viewedSettled) return null;
+    if (isViewingQueuedEntry) {
+      const startSec =
+        round?.endsAt && round.endsAt > 0
+          ? round.endsAt + Math.max(0, viewedSlot - currentSlot) * 600
+          : 0;
+      const windowLabel =
+        startSec > 0
+          ? `${formatHmSec(startSec)} → ${formatHmSec(startSec + 600)}`
+          : "";
+      return {
+        queued: true,
+        hasAnyKnown: false,
+        inMoney: false,
+        letter: "",
+        liveRange,
+        moveText: "",
+        text: windowLabel ? `Queued · ${windowLabel}` : "Queued",
+      };
+    }
+    if (!isViewingLiveRace || !hasLiveMove) return null;
     const knownSelections = activeEntries
       .map((e) => e.selection)
       .filter((s): s is number => typeof s === "number" && s >= 0 && s <= 4);
@@ -1601,6 +1635,7 @@ export function MineRecordsPanel({
     const letter = RANGE_LABELS[liveRange] ?? "C";
     const moveText = `${moveBps >= 0 ? "+" : ""}${(moveBps / 100).toFixed(2)}%`;
     return {
+      queued: false,
       hasAnyKnown,
       inMoney,
       letter,
@@ -1612,7 +1647,18 @@ export function MineRecordsPanel({
           : `Out of range · ${letter}`
         : `Live · ${letter}`,
     };
-  }, [activeEntries, viewedSettled, hasLiveMove, liveRange, moveBps]);
+  }, [
+    activeEntries,
+    viewedSettled,
+    isViewingQueuedEntry,
+    isViewingLiveRace,
+    hasLiveMove,
+    liveRange,
+    moveBps,
+    round?.endsAt,
+    viewedSlot,
+    currentSlot,
+  ]);
 
   const trimmedLookup = lookupInput.trim();
   const lookupValid = /^(0|[1-9][0-9]*)$/.test(trimmedLookup);
@@ -1775,22 +1821,26 @@ export function MineRecordsPanel({
         <div className="mine-active-dock" aria-label="Active round entries">
           {activeRangeStatus && (
             <div
-              className={`mine-active-live-status${activeRangeStatus.inMoney ? " is-winning" : activeRangeStatus.hasAnyKnown ? " is-losing" : ""}`}
+              className={`mine-active-live-status${activeRangeStatus.queued ? " is-queued" : activeRangeStatus.inMoney ? " is-winning" : activeRangeStatus.hasAnyKnown ? " is-losing" : ""}`}
               role="status"
             >
               <i
                 className="mine-active-live-dot"
                 style={{
-                  background: activeRangeStatus.inMoney
-                    ? "var(--wt-ok)"
-                    : activeRangeStatus.hasAnyKnown
-                      ? "var(--wt-danger)"
-                      : RANGE_SPECTRUM_COLORS[activeRangeStatus.liveRange],
+                  background: activeRangeStatus.queued
+                    ? "var(--wt-gold, #D4A24C)"
+                    : activeRangeStatus.inMoney
+                      ? "var(--wt-ok)"
+                      : activeRangeStatus.hasAnyKnown
+                        ? "var(--wt-danger)"
+                        : RANGE_SPECTRUM_COLORS[activeRangeStatus.liveRange],
                 }}
                 aria-hidden="true"
               />
               <span>
-                {activeRangeStatus.text} ({activeRangeStatus.moveText})
+                {activeRangeStatus.moveText
+                  ? `${activeRangeStatus.text} (${activeRangeStatus.moveText})`
+                  : activeRangeStatus.text}
               </span>
             </div>
           )}
@@ -1811,7 +1861,7 @@ export function MineRecordsPanel({
                 <tbody>
                   {activeEntries.map((entry) => {
                     const isLiveMatch =
-                      !viewedSettled &&
+                      isViewingLiveRace &&
                       hasLiveMove &&
                       entry.selection !== null &&
                       entry.selection === liveRange;
@@ -1935,9 +1985,11 @@ export function MineRecordsPanel({
           )}
 
           {!selectedWalletId ? (
-            <div className="mine-empty-row">
+            <div className="mine-empty-row wrx-claims-empty">
               <span>
-                No active entries in Round #{viewedSlot > 0 ? viewedSlot : "—"}.
+                {viewedSlot > 0 || currentSlot > 0
+                  ? `No entries in Round #${viewedSlot > 0 ? viewedSlot : currentSlot} yet.`
+                  : "No entries in the current round yet."}
               </span>
               {onAddWallet && (
                 <button

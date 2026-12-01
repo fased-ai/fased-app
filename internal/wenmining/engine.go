@@ -514,6 +514,38 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 		deployedSHA = onchain.WENMiningMainnetELFSHA256
 	}
 
+	var epoch int64
+	if snap.Runtime != nil {
+		epoch = snap.Runtime.Epoch
+	}
+	var liveRaceSlot uint64
+	if slot > 0 {
+		liveRaceSlot = slot - 1
+	}
+	liveRaceEndSec := endsAt
+	liveRaceStartSec := endsAt - onchain.WENMiningRoundIntervalSec
+	if liveRaceStartSec < 0 {
+		liveRaceStartSec = 0
+	}
+	var liveOracleOpenUSD float64
+	liveRaceInnerBps := innerBps
+	liveRaceOuterBps := outerBps
+	if snap.LiveRaceRound != nil {
+		if snap.LiveRaceRound.Open != nil && *snap.LiveRaceRound.Open > 0 {
+			liveOracleOpenUSD = float64(*snap.LiveRaceRound.Open) / 100.0
+		}
+		if snap.LiveRaceRound.RangeInnerBps >= 4 {
+			liveRaceInnerBps = int(snap.LiveRaceRound.RangeInnerBps)
+		}
+		if snap.LiveRaceRound.RangeOuterBps >= uint16(liveRaceInnerBps*2) {
+			liveRaceOuterBps = int(snap.LiveRaceRound.RangeOuterBps)
+		}
+		if liveOracleOpenUSD > 0 && markPrice > 0 {
+			openPrice = liveOracleOpenUSD
+			moveBps = int(math.Round(((markPrice - liveOracleOpenUSD) / liveOracleOpenUSD) * 10000.0))
+		}
+	}
+
 	dynamicLabels := [5]string{
 		fmt.Sprintf("Strong down (<-%dbps)", outerBps),
 		fmt.Sprintf("Down (-%d..-%dbps)", outerBps, innerBps),
@@ -546,26 +578,33 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 	}
 
 	return RoundTelemetry{
-		Cluster:        c,
-		ProgramID:      prog,
-		LedgerID:       ledger,
-		RoundSlot:      slot,
-		Phase:          phase,
-		EndsAt:         endsAt,
-		RemainingSec:   rem,
-		OpenPriceUSD:   openPrice,
-		MarkPriceUSD:   markPrice,
-		MoveBps:        moveBps,
-		InnerBps:       innerBps,
-		OuterBps:       outerBps,
-		TotalPoolSOL:   totalPool,
-		MinerCount:     minerCount,
-		BTCVaultSat:    btcVaultSat,
-		CrowdHidden:    crowdHidden,
-		Buckets:        buckets,
-		Source:         source,
-		BPFVerified:    bpfVerified,
-		DeployedSHA256: deployedSHA,
+		Cluster:           c,
+		ProgramID:         prog,
+		LedgerID:          ledger,
+		Epoch:             epoch,
+		RoundSlot:         slot,
+		Phase:             phase,
+		EndsAt:            endsAt,
+		RemainingSec:      rem,
+		LiveRaceSlot:      liveRaceSlot,
+		LiveRaceStartSec:  liveRaceStartSec,
+		LiveRaceEndSec:    liveRaceEndSec,
+		LiveOracleOpenUSD: liveOracleOpenUSD,
+		LiveRaceInnerBps:  liveRaceInnerBps,
+		LiveRaceOuterBps:  liveRaceOuterBps,
+		OpenPriceUSD:      openPrice,
+		MarkPriceUSD:      markPrice,
+		MoveBps:           moveBps,
+		InnerBps:          innerBps,
+		OuterBps:          outerBps,
+		TotalPoolSOL:      totalPool,
+		MinerCount:        minerCount,
+		BTCVaultSat:       btcVaultSat,
+		CrowdHidden:       crowdHidden,
+		Buckets:           buckets,
+		Source:            source,
+		BPFVerified:       bpfVerified,
+		DeployedSHA256:    deployedSHA,
 	}
 }
 
@@ -1940,6 +1979,25 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 		deposit = float64(roundsCount) * perRound
 	}
 	schedMode := normalizeScheduleMode(in.ScheduleMode)
+	startMode := normalizeStartMode(in.StartMode)
+	selectedSlots := append([]uint64(nil), in.SelectedSlots...)
+	if len(selectedSlots) == 0 && roundsCount > 0 && roundsCount <= 144 {
+		cur := e.CurrentRound(ctx, c)
+		var offset uint64
+		switch startMode {
+		case "next":
+			offset = 1
+		case "plus2":
+			offset = 2
+		}
+		if cur.RoundSlot > 0 {
+			base := cur.RoundSlot + offset
+			selectedSlots = make([]uint64, 0, roundsCount)
+			for i := 0; i < roundsCount; i++ {
+				selectedSlots = append(selectedSlots, base+uint64(i))
+			}
+		}
+	}
 	skipWarn := ""
 	if deposit < float64(roundsCount)*perRound*0.99 {
 		skipWarn = "Deposit below total scheduled commitment; later rounds will rely on rolling SOL returns."
@@ -1954,8 +2012,8 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 		Status:          "active",
 		ScheduleMode:    schedMode,
 		HorizonLabel:    nonEmptyStr(in.HorizonLabel, "4h"),
-		StartMode:       normalizeStartMode(in.StartMode),
-		SelectedSlots:   in.SelectedSlots,
+		StartMode:       startMode,
+		SelectedSlots:   selectedSlots,
 		RoundsCount:     roundsCount,
 		PerRoundSOL:     perRound,
 		DepositSOL:      deposit,

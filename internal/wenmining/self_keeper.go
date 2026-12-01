@@ -2,6 +2,7 @@ package wenmining
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -510,6 +511,12 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		return res
 	}
 	mPol := wallet.Policy.Mining
+
+	// 0. Autonomous Multi-Round & Scheduled Session Dispatch (entry window only: RemainingSec > 65s).
+	if round.RemainingSec > 65 && round.RoundSlot > 0 {
+		e.dispatchActiveSessionsForWallet(ctx, cluster, wallet, snap, round, nowSec, &res)
+	}
+
 	_ = e.db.QueryRowContext(
 		ctx,
 		`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
@@ -1098,4 +1105,128 @@ func (e *Engine) nextPendingShardPageBatch(
 		return sh.ShardID, startPg, min(uint32(8), totalPages-startPg), true
 	}
 	return 0, 0, 0, false
+}
+
+// dispatchActiveSessionsForWallet executes scheduled multi-round (2r+) and future-scheduled (1r Next/+2)
+// mining_sessions autonomously during the open entry window (RemainingSec > 65s) with strict per-slot
+// idempotency, budget/balance safety guards, and auto-completion.
+func (e *Engine) dispatchActiveSessionsForWallet(
+	ctx context.Context,
+	cluster string,
+	wallet custody.WalletPublic,
+	snap rpcSnapshot,
+	round RoundTelemetry,
+	nowSec int64,
+	res *walletSweepResult,
+) {
+	sessions, err := e.ListSessionsForWallet(ctx, wallet.ID)
+	if err != nil || len(sessions) == 0 {
+		return
+	}
+	saveSession := func(rec SessionRecord) {
+		rec.UpdatedAt = nowSec
+		up, mErr := json.Marshal(rec)
+		if mErr != nil {
+			return
+		}
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_sessions SET status = ?, payload_json = ?, updated_at = ? WHERE id = ?`, rec.Status, string(up), rec.UpdatedAt, rec.ID)
+		e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID, RoundSlot: round.RoundSlot})
+	}
+
+	for _, sess := range sessions {
+		if sess.Status != "active" || normalizeCluster(sess.Cluster) != normalizeCluster(cluster) {
+			continue
+		}
+		if sess.RoundsCount > 0 && sess.RoundsPlayed >= sess.RoundsCount {
+			sess.Status = "closed"
+			sess.LastDecision = "Completed all scheduled rounds"
+			saveSession(sess)
+			continue
+		}
+		if sess.LastRoundSlot == round.RoundSlot {
+			continue
+		}
+
+		// Determine if current open round.RoundSlot is scheduled for this session.
+		inSchedule := true
+		hasFutureSlots := false
+		if len(sess.SelectedSlots) > 0 {
+			inSchedule = false
+			for _, sl := range sess.SelectedSlots {
+				if sl == round.RoundSlot {
+					inSchedule = true
+				} else if sl > round.RoundSlot {
+					hasFutureSlots = true
+				}
+			}
+			if !inSchedule && !hasFutureSlots {
+				sess.Status = "closed"
+				sess.LastDecision = "All scheduled slots elapsed"
+				saveSession(sess)
+				continue
+			}
+		}
+		if !inSchedule {
+			continue
+		}
+
+		// Require bounded_auto / semi_auto wallet policy for autonomous session execution.
+		if wallet.Policy.ApprovalMode == custody.ApprovalManualReview {
+			if sess.LastDecision != "Waiting for Auto with limits wallet mode" {
+				sess.LastDecision = "Waiting for Auto with limits wallet mode"
+				saveSession(sess)
+			}
+			continue
+		}
+
+		// Enforce fixed session deposit budget unless RollingBudget is enabled.
+		if !sess.RollingBudget && sess.DepositSOL > 0 && sess.TotalCommitted+sess.PerRoundSOL > sess.DepositSOL+1e-6 {
+			sess.Status = "closed"
+			sess.LastDecision = "Session budget completed"
+			saveSession(sess)
+			continue
+		}
+
+		// On live RPC, verify sufficient SOL + 0.005 SOL gas reserve before committing.
+		if !e.fixture && snap.WalletSol > 0 && snap.WalletSol < sess.PerRoundSOL+0.005 {
+			msg := fmt.Sprintf("Skipped #%d: waiting for %.4f SOL balance", round.RoundSlot, sess.PerRoundSOL+0.005)
+			if sess.LastDecision != msg {
+				sess.LastDecision = msg
+				saveSession(sess)
+			}
+			continue
+		}
+
+		_, entry, cErr := e.SubmitCommit(ctx, CommitRequest{
+			WalletID:   wallet.ID,
+			Cluster:    cluster,
+			StrategyID: sess.StrategyID,
+			AmountSOL:  sess.PerRoundSOL,
+			Curve:      sess.Curve,
+			Autonomous: true,
+			TaskID:     "session:" + sess.ID,
+		})
+		if cErr != nil {
+			res.lastErr = cErr.Error()
+			sess.LastDecision = fmt.Sprintf("Round #%d held: %s", round.RoundSlot, cErr.Error())
+			saveSession(sess)
+			continue
+		}
+
+		sess.RoundsPlayed++
+		sess.TotalCommitted += sess.PerRoundSOL
+		sess.LastRoundSlot = round.RoundSlot
+		if entry != nil {
+			sess.LastTxSignature = entry.TxSignature
+		}
+		sess.LastDecision = fmt.Sprintf("Entered round #%d (%.4f SOL)", round.RoundSlot, sess.PerRoundSOL)
+		if (sess.RoundsCount > 0 && sess.RoundsPlayed >= sess.RoundsCount) || (len(sess.SelectedSlots) > 0 && !hasFutureSlots) {
+			sess.Status = "closed"
+		}
+		saveSession(sess)
+		res.summaryParts = append(res.summaryParts, fmt.Sprintf("session %s entered #%d", sess.ID, round.RoundSlot))
+		if !e.fixture && snap.WalletSol >= sess.PerRoundSOL {
+			snap.WalletSol -= sess.PerRoundSOL
+		}
+	}
 }
