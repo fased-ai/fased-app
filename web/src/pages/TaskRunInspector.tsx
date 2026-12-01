@@ -3,6 +3,7 @@ import { ReflectionPanel } from "../components/tasks/ReflectionPanel";
 import {
   ChevronDown,
   ChevronRight,
+  Globe2,
   Link2,
   Pause,
   Pencil,
@@ -84,6 +85,7 @@ export function TaskRunInspector({
   onApproveRevision,
   onRejectRevision,
   onRollbackRevision,
+  onPublishToHub,
 }: {
   task: UniversalTask | null;
   allTasks: UniversalTask[];
@@ -114,6 +116,7 @@ export function TaskRunInspector({
   onApproveRevision: (task: UniversalTask, rev: TaskRevision) => Promise<void>;
   onRejectRevision: (task: UniversalTask, rev: TaskRevision) => Promise<void>;
   onRollbackRevision: (task: UniversalTask, rev: TaskRevision) => Promise<void>;
+  onPublishToHub?: (task: UniversalTask) => Promise<void>;
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<DetailTab>("overview");
@@ -290,6 +293,19 @@ export function TaskRunInspector({
           >
             <Pencil size={13} aria-hidden="true" />
           </button>
+
+          {onPublishToHub && (
+            <button
+              type="button"
+              className="f-icon-btn"
+              aria-label={t("Publish to Hub")}
+              title={t("Publish to Hub")}
+              disabled={busy}
+              onClick={() => void onPublishToHub(task)}
+            >
+              <Globe2 size={13} aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"

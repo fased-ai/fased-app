@@ -20,6 +20,7 @@ import {
   RefreshCw,
   Server,
   SlidersHorizontal,
+  Sparkles,
 } from "../icons";
 import { providerNames, type Provider } from "../state";
 import { AppearanceSettings, useUI } from "../ui-preferences";
@@ -28,6 +29,7 @@ import { useWorkspace, type SettingsTab } from "../workspace";
 import { AIConnectionSettings } from "../pages/AIConnection";
 import { AgentProfileSettings } from "../pages/AgentProfileSettings";
 import { ApplicationUpdatesPanel } from "./ApplicationUpdatesPanel";
+import { CloudSettingsPanel } from "./CloudSettingsPanel";
 import { DataPluginsPanel } from "./DataPluginsPanel";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import { IntegrationsPanel } from "./IntegrationsPanel";
@@ -48,6 +50,7 @@ const SETTINGS_TABS: {
   { id: "providers", label: "AI Providers", icon: Plug, readyOnly: true },
   { id: "agents", label: "Agents", icon: Bot },
   { id: "data", label: "Data & Feeds", icon: Database, readyOnly: true },
+  { id: "cloud", label: "Cloud & API", icon: Sparkles, readyOnly: true },
   { id: "notifications", label: "Notifications", icon: Bell, readyOnly: true },
   { id: "instance", label: "Connection", icon: Server },
   { id: "updates", label: "Updates", icon: RefreshCw },
@@ -264,6 +267,10 @@ export function SettingsModal() {
               <DataPluginsPanel />
               <ServiceQuotasSection core={core} category="data_api" t={t} />
             </>
+          )}
+
+          {activeTab === "cloud" && core.mode === "ready" && (
+            <CloudSettingsPanel core={core} />
           )}
 
           {activeTab === "instance" && (

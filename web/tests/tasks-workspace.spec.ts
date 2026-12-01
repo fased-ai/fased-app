@@ -61,6 +61,9 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   await expect(templatesDlg).toContainText("Quant Miner");
   await templatesDlg.getByRole("tab", { name: /Skills/ }).click();
   await expect(templatesDlg).toContainText("BTC 10m Regime Classifier");
+  await templatesDlg.getByRole("tab", { name: /Hub Marketplace/ }).click();
+  await expect(templatesDlg).toContainText("BTC Catalyst Self-Learning Flow");
+  await expect(templatesDlg).toContainText("WEN Adaptive 5-Range Curve");
   await templatesDlg.getByRole("tab", { name: /Templates/ }).click();
   await templatesDlg
     .getByRole("button", {
@@ -206,6 +209,38 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   ).toHaveValue("75");
   await page.keyboard.press("Escape");
   await expect(triggerDlg).toHaveCount(0);
+
+  // 6b. Wave 13B: Open SettingsModal -> Cloud & API tab, sync Cloud Runner & create/revoke Developer API key.
+  await page
+    .getByRole("button", { name: "Settings", exact: true })
+    .first()
+    .click();
+  const settingsDlg = page.getByRole("dialog", { name: /Settings/ });
+  await expect(settingsDlg).toBeVisible();
+  await settingsDlg
+    .locator(".settings-modal-tabs")
+    .getByRole("button", { name: "Cloud & API", exact: true })
+    .click();
+  const cloudPanel = settingsDlg.getByTestId("cloud-settings-panel");
+  await expect(cloudPanel).toBeVisible();
+  await expect(cloudPanel).toContainText("Free Self-Hosted");
+  await expect(cloudPanel).toContainText("0.20%");
+  await cloudPanel
+    .getByRole("button", { name: "Sync tasks to Cloud Runner", exact: true })
+    .click();
+  await expect(cloudPanel).toContainText("tasks synced");
+  await cloudPanel.getByLabel("API key label", { exact: true }).fill("CI Key");
+  await cloudPanel
+    .getByRole("button", { name: "Create API key", exact: true })
+    .click();
+  await expect(cloudPanel).toContainText("fased_mcp_");
+  await expect(cloudPanel).toContainText("CI Key");
+  await cloudPanel
+    .getByRole("button", { name: "Revoke: CI Key", exact: true })
+    .click();
+  await expect(cloudPanel).not.toContainText("CI Key");
+  await page.keyboard.press("Escape");
+  await expect(settingsDlg).toHaveCount(0);
 
   // 7. Dark + Light WCAG AA contrast & overflow check.
   for (const theme of ["dark", "light"] as const) {

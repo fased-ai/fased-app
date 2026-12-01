@@ -18,6 +18,12 @@ import {
   type AgentV2Memory,
   type ParsedTaskDraft,
 } from "../agents-v2";
+import {
+  exportTaskToHub,
+  installHubPackage,
+  listHubPackages,
+  type HubPackage,
+} from "../cloud";
 import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
 import { Dialog } from "../components/shared";
 import { StepUpModal } from "../components/wallets/StepUpModal";
@@ -116,6 +122,9 @@ export function TasksWorkspace() {
   const [tasks, setTasks] = useState<UniversalTask[]>([]);
   const [edges, setEdges] = useState<TaskEdge[]>([]);
   const [libraries, setLibraries] = useState<TaskLibraries | null>(null);
+  const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
+  const [busyHubId, setBusyHubId] = useState("");
+  const [notice, setNotice] = useState("");
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [securityPosture, setSecurityPosture] =
     useState<WalletSecurityPosture | null>(null);
@@ -236,6 +245,11 @@ export function TasksWorkspace() {
       listTaskLibraries(reqCore)
         .then((libs) => {
           if (!cancelled) setLibraries(libs);
+        })
+        .catch(() => {}),
+      listHubPackages(reqCore)
+        .then((view) => {
+          if (!cancelled) setHubPackages(view.packages ?? []);
         })
         .catch(() => {}),
       listWallets(reqCore)
@@ -414,6 +428,7 @@ export function TasksWorkspace() {
   async function handleUseTemplate(tpl: TaskTemplate) {
     setBusyTemplateId(tpl.id);
     setError("");
+    setNotice("");
     try {
       const created = await instantiateTaskTemplate(reqCore, tpl.id, {
         status: "draft",
@@ -428,6 +443,52 @@ export function TasksWorkspace() {
       );
     } finally {
       setBusyTemplateId("");
+    }
+  }
+
+  async function handleInstallHubPackage(pkg: HubPackage) {
+    setBusyHubId(pkg.id);
+    setError("");
+    setNotice("");
+    try {
+      const installed = await installHubPackage(reqCore, pkg.id);
+      const view = await listHubPackages(reqCore).catch(() => null);
+      if (view) setHubPackages(view.packages ?? []);
+      if (installed.deployedTarget === "tasks") {
+        await loadTasks();
+        setLibraryOpen(false);
+        setActiveTab("workflows");
+      }
+      setNotice(
+        installed.deployedSummary || `${t("Installed")}: ${installed.name}`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to install Hub package"),
+      );
+    } finally {
+      setBusyHubId("");
+    }
+  }
+
+  async function handlePublishTaskToHub(task: UniversalTask) {
+    setBusyId(task.id);
+    setError("");
+    setNotice("");
+    try {
+      const pub = await exportTaskToHub(reqCore, {
+        taskId: task.id,
+        description: task.goalObjective,
+      });
+      const view = await listHubPackages(reqCore).catch(() => null);
+      if (view) setHubPackages(view.packages ?? []);
+      setNotice(`${t("Published to Hub")}: ${pub.name} (${pub.version})`);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to publish to Hub"),
+      );
+    } finally {
+      setBusyId("");
     }
   }
 
@@ -936,6 +997,12 @@ export function TasksWorkspace() {
         </div>
       )}
 
+      {notice && (
+        <div className="tsk-note" role="status">
+          {notice}
+        </div>
+      )}
+
       {activeTab === "tasks" && (
         <div className="tsk-master-detail">
           <aside className="f-panel tsk-rail" aria-label={t("Tasks list")}>
@@ -1129,6 +1196,7 @@ export function TasksWorkspace() {
               }
               onRejectRevision={handleRejectRevision}
               onRollbackRevision={handleRollbackRevision}
+              onPublishToHub={handlePublishTaskToHub}
             />
           </div>
         </div>
@@ -1208,6 +1276,7 @@ export function TasksWorkspace() {
               }
               onRejectRevision={handleRejectRevision}
               onRollbackRevision={handleRollbackRevision}
+              onPublishToHub={handlePublishTaskToHub}
             />
           </div>
         </div>
@@ -1231,8 +1300,11 @@ export function TasksWorkspace() {
       {libraryOpen && (
         <TaskLibraryModal
           libraries={libraries}
+          hubPackages={hubPackages}
           busyTemplateId={busyTemplateId}
+          busyHubId={busyHubId}
           onUseTemplate={handleUseTemplate}
+          onInstallHubPackage={handleInstallHubPackage}
           onClose={() => setLibraryOpen(false)}
         />
       )}

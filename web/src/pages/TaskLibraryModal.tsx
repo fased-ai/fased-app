@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { formatHubPrice, hubKindLabel, type HubPackage } from "../cloud";
 import { Dialog } from "../components/shared";
-import { Play } from "../icons";
+import { Check, Download, Play, ShieldCheck } from "../icons";
 import {
   taskDomainLabel,
   taskExecModeLabel,
@@ -9,7 +10,7 @@ import {
 } from "../tasks";
 import { useUI } from "../ui-preferences";
 
-type LibraryTab = "templates" | "personas" | "skills";
+type LibraryTab = "templates" | "personas" | "skills" | "hub";
 
 function formatRiskLabel(risk: string): string {
   const clean = risk.trim().toLowerCase();
@@ -19,13 +20,19 @@ function formatRiskLabel(risk: string): string {
 
 export function TaskLibraryModal({
   libraries,
+  hubPackages = [],
   busyTemplateId,
+  busyHubId = "",
   onUseTemplate,
+  onInstallHubPackage,
   onClose,
 }: {
   libraries: TaskLibraries | null;
+  hubPackages?: HubPackage[];
   busyTemplateId: string;
+  busyHubId?: string;
   onUseTemplate: (tpl: TaskTemplate) => Promise<void>;
+  onInstallHubPackage?: (pkg: HubPackage) => Promise<void>;
   onClose: () => void;
 }) {
   const { t } = useUI();
@@ -68,6 +75,15 @@ export function TaskLibraryModal({
             onClick={() => setTab("skills")}
           >
             {t("Skills")} <span className="f-tab-count">{skills.length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "hub"}
+            onClick={() => setTab("hub")}
+          >
+            {t("Hub Marketplace")}{" "}
+            <span className="f-tab-count">{hubPackages.length}</span>
           </button>
         </div>
 
@@ -130,6 +146,59 @@ export function TaskLibraryModal({
                   <p className="tsk-lib-desc">{skill.instructions}</p>
                 </div>
               </div>
+            ))}
+
+          {tab === "hub" &&
+            (hubPackages.length === 0 ? (
+              <p className="tsk-muted-empty">
+                {t("No signed Hub packages available yet.")}
+              </p>
+            ) : (
+              hubPackages.map((pkg) => (
+                <div key={pkg.id} className="f-row tsk-lib-row">
+                  <div className="tsk-lib-main">
+                    <div className="tsk-lib-title">
+                      <strong>{pkg.name}</strong>
+                      <span className="f-pill">
+                        {t(hubKindLabel(pkg.kind))}
+                      </span>
+                      <span className="f-pill f-mono">{pkg.version}</span>
+                      {pkg.verified && (
+                        <span className="f-pill is-ok">
+                          <ShieldCheck size={11} aria-hidden="true" />{" "}
+                          {t("Ed25519")}
+                        </span>
+                      )}
+                      {pkg.verified4Gate && (
+                        <span className="f-pill is-ok">{t("4-Gate")}</span>
+                      )}
+                      <span className="f-pill">{t(formatHubPrice(pkg))}</span>
+                    </div>
+                    <p className="tsk-lib-desc">
+                      {pkg.description ||
+                        `${pkg.authorName || pkg.authorPubKeyHex.slice(0, 12)} · ${pkg.id}`}
+                    </p>
+                  </div>
+                  {onInstallHubPackage && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft tsk-lib-use"
+                      aria-label={`${t("Install package")}: ${pkg.name}`}
+                      disabled={busyHubId === pkg.id}
+                      onClick={() => void onInstallHubPackage(pkg)}
+                    >
+                      {pkg.installed ? (
+                        <Check size={12} aria-hidden="true" />
+                      ) : (
+                        <Download size={12} aria-hidden="true" />
+                      )}
+                      <span>
+                        {pkg.installed ? t("Reinstall") : t("Install")}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              ))
             ))}
         </div>
       </div>
