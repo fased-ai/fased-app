@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
@@ -39,6 +39,161 @@ type AssetSubTab = "overview" | "miners" | "rounds" | "addresses";
 type MinerListMode = "winners" | "active" | "missed";
 type WindowChoice = "24h" | "7d" | "30d" | "all";
 type PhaseTone = "graduated" | "bootstrap" | "paused";
+type StrategyArchetypeId =
+  "center" | "wide" | "trend-up" | "trend-down" | "tails" | "custom";
+
+const PRESET_ARCHETYPES: readonly Exclude<StrategyArchetypeId, "custom">[] = [
+  "center",
+  "wide",
+  "trend-up",
+  "trend-down",
+  "tails",
+];
+
+const ARCHETYPE_META: Record<
+  StrategyArchetypeId,
+  {
+    label: string;
+    color: string;
+    curve: readonly [number, number, number, number, number];
+  }
+> = {
+  center: {
+    label: "Center",
+    color: "var(--wt-range-c, var(--wt-muted))",
+    curve: [0, 20, 60, 20, 0],
+  },
+  wide: {
+    label: "Wide",
+    color: "var(--wt-range-e)",
+    curve: [10, 20, 40, 20, 10],
+  },
+  "trend-up": {
+    label: "Trend ↑",
+    color: "var(--wt-ok)",
+    curve: [0, 10, 25, 40, 25],
+  },
+  "trend-down": {
+    label: "Trend ↓",
+    color: "var(--wt-danger)",
+    curve: [25, 40, 25, 10, 0],
+  },
+  tails: {
+    label: "Tails",
+    color: "var(--wt-range-b)",
+    curve: [35, 15, 0, 15, 35],
+  },
+  custom: {
+    label: "Custom",
+    color: "var(--wt-coral)",
+    curve: [20, 20, 20, 20, 20],
+  },
+};
+
+function normalize5Pcts(
+  weights: readonly number[],
+): [number, number, number, number, number] | null {
+  const nums = [0, 1, 2, 3, 4].map((i) => Math.max(0, Number(weights[i] ?? 0)));
+  const sum = nums.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return null;
+  const pcts = nums.map((n) => (n / sum) * 100);
+  const ints = pcts.map((v) => Math.floor(v));
+  const rem = 100 - ints.reduce((a, b) => a + b, 0);
+  const order = pcts
+    .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let k = 0; k < rem; k++) ints[order[k % 5].i] += 1;
+  return [ints[0], ints[1], ints[2], ints[3], ints[4]];
+}
+
+function pctsToWeightsBps(pcts: readonly number[]): number[] {
+  const norm = normalize5Pcts(pcts) ?? [20, 20, 20, 20, 20];
+  return norm.map((p) => p * 100);
+}
+
+function classifyCurveArchetype(pcts: readonly number[]): StrategyArchetypeId {
+  let best: StrategyArchetypeId = "custom";
+  let bestDist = Infinity;
+  for (const id of PRESET_ARCHETYPES) {
+    const ref = ARCHETYPE_META[id].curve;
+    const dist = ref.reduce((s, v, i) => s + Math.abs(v - (pcts[i] ?? 0)), 0);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = id;
+    }
+  }
+  if (bestDist <= 68) return best;
+  const [a, b, c, d, e] = pcts;
+  if (c >= 60) return "center";
+  if (d + e >= 70) return "trend-up";
+  if (a + b >= 70) return "trend-down";
+  if (a + e >= 65) return "tails";
+  return "custom";
+}
+
+function computeSkewTriplet(
+  weights: readonly number[],
+): { bearPct: number; centerPct: number; bullPct: number } | null {
+  const pcts = normalize5Pcts(weights);
+  if (!pcts) return null;
+  const bearPct = pcts[0] + pcts[1];
+  const centerPct = pcts[2];
+  const bullPct = Math.max(0, 100 - bearPct - centerPct);
+  return { bearPct, centerPct, bullPct };
+}
+
+function MinerMiniFingerprint({
+  pcts,
+  archetype,
+}: {
+  pcts: readonly number[] | null;
+  archetype: StrategyArchetypeId | null;
+}) {
+  if (!pcts) return <span className="wrx-lb-muted">—</span>;
+  const peak = Math.max(25, ...pcts);
+  const tip = `${archetype ? `${ARCHETYPE_META[archetype].label} · ` : ""}${RANGE_LABELS.map((l, i) => `${l} ${pcts[i]}%`).join(" · ")}`;
+  return (
+    <span className="wrx-miner-fp" title={tip}>
+      <span className="wrx-miner-fp-bars" aria-hidden="true">
+        {pcts.map((v, i) => (
+          <i
+            key={i}
+            style={{
+              height: `${Math.max(v > 0 ? 18 : 6, Math.round((v / peak) * 100))}%`,
+              background: RANGE_SPECTRUM_COLORS[i],
+              opacity: v > 0 ? 0.95 : 0.2,
+            }}
+          />
+        ))}
+      </span>
+      {archetype && (
+        <small className="wrx-miner-fp-tag">
+          {ARCHETYPE_META[archetype].label}
+        </small>
+      )}
+    </span>
+  );
+}
+
+function MinerFormDots({
+  form,
+}: {
+  form: readonly ("win" | "near" | "loss")[];
+}) {
+  if (!form.length) return <span className="wrx-lb-muted">—</span>;
+  const wins = form.filter((f) => f === "win").length;
+  const near = form.filter((f) => f === "near").length;
+  return (
+    <span
+      className="wrx-miner-form"
+      title={`Last ${form.length}r form: ${wins} exact${near > 0 ? ` · ${near} near` : ""} · ${form.length - wins - near} miss`}
+    >
+      {form.slice(0, 10).map((f, i) => (
+        <i key={i} className={`is-${f}`} aria-hidden="true" />
+      ))}
+    </span>
+  );
+}
 
 interface ContractItem {
   label: string;
@@ -673,6 +828,347 @@ export function MineAssetsPage({
     () => activeWin?.missed ?? [],
     [activeWin?.missed],
   );
+
+  // Per-miner curve fingerprint & 10-round form derived purely from already-fetched rounds & leaderboard (0 extra RPC)
+  const minerIntelByWallet = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        weights: [number, number, number, number, number];
+        pcts: [number, number, number, number, number] | null;
+        archetype: StrategyArchetypeId | null;
+        form: ("win" | "near" | "loss")[];
+      }
+    >();
+    const ensureRec = (addr: string) => {
+      let rec = map.get(addr);
+      if (!rec) {
+        rec = {
+          weights: [0, 0, 0, 0, 0],
+          pcts: null,
+          archetype: null,
+          form: [],
+        };
+        map.set(addr, rec);
+      }
+      return rec;
+    };
+    for (const r of recentRounds) {
+      const winRange = typeof r.winningRange === "number" ? r.winningRange : -1;
+      for (const rm of r.miners ?? []) {
+        if (!rm.address) continue;
+        const rec = ensureRec(rm.address);
+        const sel =
+          typeof rm.favoriteRange === "number" ? rm.favoriteRange : -1;
+        if (sel >= 0 && sel < 5) {
+          rec.weights[sel] += Math.max(0.01, rm.committedSol || 0);
+        }
+        if (rec.form.length < 10) {
+          if (rm.exactHits > 0 || (winRange >= 0 && sel === winRange)) {
+            rec.form.push("win");
+          } else if (
+            winRange >= 0 &&
+            sel >= 0 &&
+            Math.abs(sel - winRange) === 1
+          ) {
+            rec.form.push("near");
+          } else {
+            rec.form.push("loss");
+          }
+        }
+      }
+    }
+    for (const row of [...winnersList, ...activeList, ...missedList]) {
+      if (!row.address) continue;
+      const rec = ensureRec(row.address);
+      if (rec.weights.reduce((a, b) => a + b, 0) === 0) {
+        const fav =
+          typeof row.favoriteRange === "number" ? row.favoriteRange : -1;
+        if (fav >= 0 && fav < 5) rec.weights[fav] = 1;
+      }
+      if (rec.form.length === 0) {
+        const w = Math.max(0, row.wins || 0);
+        const l = Math.max(0, row.lossRounds ?? Math.max(0, row.rounds - w));
+        const tot = w + l;
+        if (tot > 0) {
+          const slots = Math.min(10, tot);
+          const wDots = Math.round((w / tot) * slots);
+          const curStreak = Math.min(
+            wDots,
+            Math.max(0, row.currentStreak ?? 0),
+          );
+          const restW = Math.max(0, wDots - curStreak);
+          const restL = Math.max(0, slots - wDots);
+          const built: ("win" | "near" | "loss")[] = [];
+          for (let i = 0; i < curStreak; i++) built.push("win");
+          for (let i = 0; i < restL; i++) built.push("loss");
+          for (let i = 0; i < restW; i++) built.push("win");
+          rec.form = built.slice(0, 10);
+        }
+      }
+      rec.pcts = normalize5Pcts(rec.weights);
+      rec.archetype = rec.pcts ? classifyCurveArchetype(rec.pcts) : null;
+    }
+    for (const rec of map.values()) {
+      if (!rec.pcts) rec.pcts = normalize5Pcts(rec.weights);
+      if (!rec.archetype && rec.pcts) {
+        rec.archetype = classifyCurveArchetype(rec.pcts);
+      }
+    }
+    return map;
+  }, [recentRounds, winnersList, activeList, missedList]);
+
+  // 1. Crowd Sentiment vs. Top 10 ROI Smart Money Skew
+  const sentimentCompare = useMemo(() => {
+    const crowdRaw = activeWin?.crowdRangeStakeSol ?? [0, 0, 0, 0, 0];
+    const crowdSkew = computeSkewTriplet(crowdRaw);
+    const smartWeights = [0, 0, 0, 0, 0];
+    let smartCount = 0;
+    for (const m of winnersList.slice(0, 10)) {
+      const intel = minerIntelByWallet.get(m.address);
+      const pcts =
+        intel?.pcts ??
+        (typeof m.favoriteRange === "number" &&
+        m.favoriteRange >= 0 &&
+        m.favoriteRange < 5
+          ? [0, 1, 2, 3, 4].map((i) => (i === m.favoriteRange ? 100 : 0))
+          : null);
+      if (!pcts) continue;
+      const wSol = Math.max(0.05, m.committedSol || 0);
+      for (let i = 0; i < 5; i++) smartWeights[i] += (pcts[i] / 100) * wSol;
+      smartCount += 1;
+    }
+    const smartSkew = computeSkewTriplet(smartWeights);
+    const smartWeightsBps =
+      smartCount > 0 ? pctsToWeightsBps(smartWeights) : null;
+
+    let signalLabel = "Balanced";
+    let signalTone = "is-normal";
+    if (crowdSkew && smartSkew) {
+      const dCenter = smartSkew.centerPct - crowdSkew.centerPct;
+      const dBull = smartSkew.bullPct - crowdSkew.bullPct;
+      const dBear = smartSkew.bearPct - crowdSkew.bearPct;
+      const maxAbs = Math.max(
+        Math.abs(dCenter),
+        Math.abs(dBull),
+        Math.abs(dBear),
+      );
+      if (maxAbs < 8) {
+        signalLabel =
+          smartSkew.bullPct >= smartSkew.bearPct + 12
+            ? "Consensus Bullish"
+            : smartSkew.bearPct >= smartSkew.bullPct + 12
+              ? "Consensus Bearish"
+              : "Consensus Balanced";
+        signalTone = "is-calm";
+      } else if (
+        Math.abs(dCenter) >= Math.abs(dBull) &&
+        Math.abs(dCenter) >= Math.abs(dBear)
+      ) {
+        signalLabel = `Smart Money ${dCenter > 0 ? "+" : ""}${dCenter}% Center`;
+        signalTone = "is-normal";
+      } else if (Math.abs(dBull) >= Math.abs(dBear)) {
+        signalLabel = `Smart Money ${dBull > 0 ? "+" : ""}${dBull}% Bullish`;
+        signalTone = dBull > 0 ? "is-calm" : "is-volatile";
+      } else {
+        signalLabel = `Smart Money ${dBear > 0 ? "+" : ""}${dBear}% Bearish`;
+        signalTone = dBear > 0 ? "is-volatile" : "is-calm";
+      }
+    }
+    return {
+      crowdSkew,
+      smartSkew,
+      smartCount,
+      smartWeightsBps,
+      signalLabel,
+      signalTone,
+    };
+  }, [activeWin?.crowdRangeStakeSol, winnersList, minerIntelByWallet]);
+
+  // 2. Strategies Used Breakdown
+  const strategyBreakdown = useMemo(() => {
+    const poolRows = activeList.length > 0 ? activeList : winnersList;
+    const buckets = new Map<
+      StrategyArchetypeId,
+      {
+        id: StrategyArchetypeId;
+        sol: number;
+        miners: number;
+        weightedHit: number;
+        weightedRoi: number;
+        sumCurve: [number, number, number, number, number];
+      }
+    >();
+    let totalSol = 0;
+    for (const m of poolRows) {
+      const intel = minerIntelByWallet.get(m.address);
+      const arch: StrategyArchetypeId = intel?.archetype ?? "wide";
+      const sol = Math.max(0.01, m.committedSol || 0);
+      const hitPct =
+        typeof m.hitRateBps === "number"
+          ? m.hitRateBps / 100
+          : m.rounds > 0
+            ? (m.wins / m.rounds) * 100
+            : 0;
+      const roiPct =
+        typeof m.roiBps === "number"
+          ? m.roiBps / 100
+          : m.committedSol > 0
+            ? (m.netSol / m.committedSol) * 100
+            : 0;
+      const pcts = intel?.pcts ?? ARCHETYPE_META[arch].curve;
+      let b = buckets.get(arch);
+      if (!b) {
+        b = {
+          id: arch,
+          sol: 0,
+          miners: 0,
+          weightedHit: 0,
+          weightedRoi: 0,
+          sumCurve: [0, 0, 0, 0, 0],
+        };
+        buckets.set(arch, b);
+      }
+      b.sol += sol;
+      b.miners += 1;
+      b.weightedHit += hitPct * sol;
+      b.weightedRoi += roiPct * sol;
+      for (let i = 0; i < 5; i++) b.sumCurve[i] += (pcts[i] ?? 20) * sol;
+      totalSol += sol;
+    }
+    const items = [...buckets.values()]
+      .map((b) => ({
+        id: b.id,
+        label: ARCHETYPE_META[b.id].label,
+        color: ARCHETYPE_META[b.id].color,
+        sol: b.sol,
+        sharePct: totalSol > 0 ? (b.sol / totalSol) * 100 : 0,
+        miners: b.miners,
+        avgHitPct: b.sol > 0 ? b.weightedHit / b.sol : 0,
+        avgRoiPct: b.sol > 0 ? b.weightedRoi / b.sol : 0,
+        weightsBps: pctsToWeightsBps(b.sumCurve),
+      }))
+      .sort((a, b) => b.sharePct - a.sharePct);
+    const bestPerforming =
+      [...items].sort(
+        (a, b) => b.avgRoiPct - a.avgRoiPct || b.avgHitPct - a.avgHitPct,
+      )[0] ?? null;
+    return { items, totalSol, bestPerforming };
+  }, [activeList, winnersList, minerIntelByWallet]);
+
+  // 3. 24h UTC Volatility & Range Heatmap
+  const hourlyHeatmap = useMemo(() => {
+    const hours = Array.from({ length: 24 }, (_, h) => ({
+      hour: h,
+      rounds: 0,
+      rangeCounts: [0, 0, 0, 0, 0],
+      absMoveSum: 0,
+      gateHits: 0,
+      stakeSolSum: 0,
+    }));
+    for (const r of archiveRounds) {
+      const startSec = Number(r.start ?? r.settledAt ?? 0);
+      if (!Number.isFinite(startSec) || startSec <= 0) continue;
+      const h = new Date(startSec * 1000).getUTCHours();
+      const slot = hours[h];
+      slot.rounds += 1;
+      if (
+        typeof r.winningRange === "number" &&
+        r.winningRange >= 0 &&
+        r.winningRange <= 4
+      ) {
+        slot.rangeCounts[r.winningRange] += 1;
+      }
+      slot.absMoveSum += Math.abs(r.moveBps || 0);
+      if ((r.poolSol || 0) >= 5) slot.gateHits += 1;
+      slot.stakeSolSum += r.poolSol || 0;
+    }
+    const cells = hours.map((h) => {
+      let domRange = -1;
+      let maxCnt = 0;
+      for (let i = 0; i < 5; i++) {
+        if (h.rangeCounts[i] > maxCnt) {
+          maxCnt = h.rangeCounts[i];
+          domRange = i;
+        }
+      }
+      const avgMoveBps = h.rounds > 0 ? h.absMoveSum / h.rounds : 0;
+      const calmPct =
+        h.rounds > 0 ? Math.round((h.rangeCounts[2] / h.rounds) * 100) : 0;
+      const tailPct =
+        h.rounds > 0
+          ? Math.round(((h.rangeCounts[0] + h.rangeCounts[4]) / h.rounds) * 100)
+          : 0;
+      const gatePct =
+        h.rounds > 0 ? Math.round((h.gateHits / h.rounds) * 100) : 0;
+      return { ...h, domRange, avgMoveBps, calmPct, tailPct, gatePct };
+    });
+    const sessions = [
+      { key: "asia", label: "Asia (00–07)", slice: cells.slice(0, 8) },
+      { key: "london", label: "London (08–15)", slice: cells.slice(8, 16) },
+      { key: "ny", label: "NY (16–23)", slice: cells.slice(16, 24) },
+    ].map((s) => {
+      const rounds = s.slice.reduce((a, c) => a + c.rounds, 0);
+      const absMove = s.slice.reduce((a, c) => a + c.absMoveSum, 0);
+      const tails = s.slice.reduce(
+        (a, c) => a + c.rangeCounts[0] + c.rangeCounts[4],
+        0,
+      );
+      const gates = s.slice.reduce((a, c) => a + c.gateHits, 0);
+      return {
+        key: s.key,
+        label: s.label,
+        rounds,
+        avgMovePct: rounds > 0 ? (absMove / rounds / 100).toFixed(2) : "0.00",
+        tailPct: rounds > 0 ? Math.round((tails / rounds) * 100) : 0,
+        gatePct: rounds > 0 ? Math.round((gates / rounds) * 100) : 0,
+      };
+    });
+    const totalRounds = cells.reduce((a, c) => a + c.rounds, 0);
+    return { cells, sessions, totalRounds };
+  }, [archiveRounds]);
+
+  // 4. Forfeiture Yield Flow (72 / 13 / 10 / 5)
+  const yieldFlow = useMemo(() => {
+    const fSol = Math.max(0, activeWin?.forfeituresSol ?? 0);
+    const partSol = (pct: number) =>
+      formatSolFloat((fSol * pct) / 100, { compact: true });
+    return {
+      totalSol: formatSolFloat(fSol, { compact: true }),
+      btcTotal: activeWin?.minerBtcTotal ?? 0,
+      hasFlow: fSol > 0,
+      segments: [
+        {
+          key: "miners",
+          label: "Miner cbBTC",
+          pct: 72,
+          sol: partSol(72),
+          color: "var(--wt-range-e)",
+        },
+        {
+          key: "stakers",
+          label: "Staker cbBTC",
+          pct: 13,
+          sol: partSol(13),
+          color: "var(--wt-ok)",
+        },
+        {
+          key: "ops",
+          label: "Ops",
+          pct: 10,
+          sol: partSol(10),
+          color: "var(--wt-muted)",
+        },
+        {
+          key: "lp",
+          label: "LP Burn",
+          pct: 5,
+          sol: partSol(5),
+          color: "var(--wt-coral)",
+        },
+      ],
+    };
+  }, [activeWin?.forfeituresSol, activeWin?.minerBtcTotal]);
 
   const visibleMiners = useMemo(() => {
     const base =
@@ -1896,6 +2392,314 @@ export function MineAssetsPage({
                   </div>
                 )}
               </article>
+
+              {/* Crowd Sentiment vs Smart Money + Strategies Used Breakdown */}
+              <div className="wrx-assets-intel-grid">
+                <article
+                  className="wrx-card wrx-assets-chart-card wrx-sentiment-card"
+                  aria-label="Crowd Sentiment vs Smart Money"
+                >
+                  <div className="wrx-card-head">
+                    <h3>Crowd Sentiment</h3>
+                    <div className="wrx-intel-head-actions">
+                      <span
+                        className={`wrx-regime-tag ${sentimentCompare.signalTone}`}
+                      >
+                        {sentimentCompare.signalLabel}
+                      </span>
+                      {sentimentCompare.smartWeightsBps && onUseCurve && (
+                        <button
+                          type="button"
+                          className="wrx-mini-link"
+                          title="Load Top 10 ROI miners' weighted A–E curve into Mine"
+                          onClick={() =>
+                            onUseCurve(sentimentCompare.smartWeightsBps!)
+                          }
+                        >
+                          Mine Top 10 →
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {sentimentCompare.crowdSkew ? (
+                    <div className="wrx-skew-rows">
+                      {[
+                        {
+                          label: "Crowd Pool",
+                          skew: sentimentCompare.crowdSkew,
+                        },
+                        ...(sentimentCompare.smartSkew
+                          ? [
+                              {
+                                label: `Top ${sentimentCompare.smartCount} ROI`,
+                                skew: sentimentCompare.smartSkew,
+                              },
+                            ]
+                          : []),
+                      ].map((row) => (
+                        <div key={row.label} className="wrx-skew-row">
+                          <div className="wrx-skew-meta">
+                            <b>{row.label}</b>
+                            <span>
+                              <em style={{ color: "var(--wt-danger)" }}>
+                                A+B {row.skew.bearPct}%
+                              </em>
+                              {" · "}
+                              <em style={{ color: "var(--wt-text-2)" }}>
+                                C {row.skew.centerPct}%
+                              </em>
+                              {" · "}
+                              <em style={{ color: "var(--wt-ok)" }}>
+                                D+E {row.skew.bullPct}%
+                              </em>
+                            </span>
+                          </div>
+                          <div
+                            className="wrx-stacked-bar"
+                            role="img"
+                            aria-label={`${row.label}: Bearish ${row.skew.bearPct}%, Center ${row.skew.centerPct}%, Bullish ${row.skew.bullPct}%`}
+                          >
+                            {row.skew.bearPct > 0 && (
+                              <span
+                                style={{
+                                  width: `${row.skew.bearPct}%`,
+                                  background: "var(--wt-danger)",
+                                }}
+                                title={`Bearish (A+B): ${row.skew.bearPct}%`}
+                              />
+                            )}
+                            {row.skew.centerPct > 0 && (
+                              <span
+                                style={{
+                                  width: `${row.skew.centerPct}%`,
+                                  background: "var(--wt-muted)",
+                                }}
+                                title={`Center (C): ${row.skew.centerPct}%`}
+                              />
+                            )}
+                            {row.skew.bullPct > 0 && (
+                              <span
+                                style={{
+                                  width: `${row.skew.bullPct}%`,
+                                  background: "var(--wt-ok)",
+                                }}
+                                title={`Bullish (D+E): ${row.skew.bullPct}%`}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="wrx-muted-line">
+                      Waiting for settled rounds to compute sentiment.
+                    </p>
+                  )}
+                </article>
+
+                <article
+                  className="wrx-card wrx-assets-chart-card wrx-strat-mix-card"
+                  aria-label="Strategies Used Breakdown"
+                >
+                  <div className="wrx-card-head">
+                    <h3>Strategies Used</h3>
+                    {strategyBreakdown.bestPerforming && onUseCurve && (
+                      <button
+                        type="button"
+                        className="wrx-mini-link"
+                        title={`Load top-performing ${strategyBreakdown.bestPerforming.label} curve (${strategyBreakdown.bestPerforming.avgRoiPct >= 0 ? "+" : ""}${strategyBreakdown.bestPerforming.avgRoiPct.toFixed(1)}% ROI)`}
+                        onClick={() =>
+                          onUseCurve(
+                            strategyBreakdown.bestPerforming!.weightsBps,
+                          )
+                        }
+                      >
+                        Load {strategyBreakdown.bestPerforming.label} →
+                      </button>
+                    )}
+                  </div>
+                  {strategyBreakdown.items.length > 0 ? (
+                    <>
+                      <div
+                        className="wrx-stacked-bar is-lg"
+                        role="img"
+                        aria-label="Observed strategy share by SOL"
+                      >
+                        {strategyBreakdown.items.map((it) => (
+                          <span
+                            key={it.id}
+                            style={{
+                              width: `${Math.max(2, it.sharePct)}%`,
+                              background: it.color,
+                            }}
+                            title={`${it.label}: ${it.sharePct.toFixed(1)}% SOL · ${it.miners} miners · ${it.avgHitPct.toFixed(1)}% hit`}
+                          />
+                        ))}
+                      </div>
+                      <div className="wrx-strat-mix-list">
+                        {strategyBreakdown.items.map((it) => (
+                          <div key={it.id} className="wrx-strat-mix-row">
+                            <span className="wrx-strat-mix-name">
+                              <i
+                                style={{ background: it.color }}
+                                aria-hidden="true"
+                              />
+                              <b>{it.label}</b>
+                              <small>{it.miners}</small>
+                            </span>
+                            <span className="wrx-strat-mix-share mono">
+                              {it.sharePct.toFixed(0)}% SOL
+                            </span>
+                            <span className="wrx-strat-mix-hit mono">
+                              {it.avgHitPct.toFixed(1)}% hit
+                            </span>
+                            <span
+                              className={`mono ${it.avgRoiPct >= 0 ? "wrx-lb-pos" : "wrx-lb-neg"}`}
+                            >
+                              {it.avgRoiPct >= 0 ? "+" : ""}
+                              {it.avgRoiPct.toFixed(1)}%
+                            </span>
+                            {onUseCurve && (
+                              <button
+                                type="button"
+                                className="wrx-strat-mix-go"
+                                title={`Load ${it.label} curve in Mine`}
+                                onClick={() => onUseCurve(it.weightsBps)}
+                              >
+                                Mine →
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </>
+                  ) : (
+                    <p className="wrx-muted-line">
+                      No observed strategy distribution yet.
+                    </p>
+                  )}
+                </article>
+              </div>
+
+              {/* Forfeiture Yield Flow (72 / 13 / 10 / 5) */}
+              <article
+                className="wrx-card wrx-assets-chart-card wrx-yield-flow-card"
+                aria-label="Protocol Yield and Forfeiture Flow"
+              >
+                <div className="wrx-card-head">
+                  <h3>Forfeiture Yield Flow</h3>
+                  <span className="mono wrx-lb-muted">
+                    {yieldFlow.hasFlow
+                      ? `${yieldFlow.totalSol} SOL`
+                      : "72 / 13 / 10 / 5"}
+                    {yieldFlow.btcTotal > 0
+                      ? ` · ${formatBtcFloat(yieldFlow.btcTotal)} cbBTC`
+                      : ""}
+                  </span>
+                </div>
+                <div
+                  className="wrx-stacked-bar is-lg"
+                  role="img"
+                  aria-label="72% Miner cbBTC, 13% Staker cbBTC, 10% Ops, 5% LP Burn"
+                >
+                  {yieldFlow.segments.map((seg) => (
+                    <span
+                      key={seg.key}
+                      style={{
+                        width: `${seg.pct}%`,
+                        background: seg.color,
+                      }}
+                      title={`${seg.label}: ${seg.pct}%${yieldFlow.hasFlow ? ` (${seg.sol} SOL)` : ""}`}
+                    />
+                  ))}
+                </div>
+                <div className="wrx-yield-flow-legend">
+                  {yieldFlow.segments.map((seg) => (
+                    <div key={seg.key} className="wrx-yield-flow-item">
+                      <span>
+                        <i
+                          style={{ background: seg.color }}
+                          aria-hidden="true"
+                        />
+                        {seg.label}
+                      </span>
+                      <b className="mono">
+                        {seg.pct}%
+                        {yieldFlow.hasFlow ? (
+                          <small> · {seg.sol} SOL</small>
+                        ) : null}
+                      </b>
+                    </div>
+                  ))}
+                </div>
+              </article>
+
+              {/* 24h UTC Volatility & Range Heatmap */}
+              {hourlyHeatmap.totalRounds > 0 && (
+                <article
+                  className="wrx-card wrx-assets-chart-card wrx-proto-heatmap-card"
+                  aria-label="24h UTC Volatility and Range Heatmap"
+                >
+                  <div className="wrx-card-head">
+                    <h3>24h Range &amp; Volatility Heatmap (UTC)</h3>
+                    <span className="mono wrx-lb-muted">
+                      {hourlyHeatmap.totalRounds} settled rounds
+                    </span>
+                  </div>
+                  <div
+                    className="wrx-proto-hm-grid"
+                    role="list"
+                    aria-label="Hourly dominant range"
+                  >
+                    {hourlyHeatmap.cells.map((c) => {
+                      const hasData = c.rounds > 0 && c.domRange >= 0;
+                      const letter = hasData ? RANGE_LABELS[c.domRange] : "·";
+                      const color = hasData
+                        ? RANGE_SPECTRUM_COLORS[c.domRange]
+                        : "var(--wt-muted)";
+                      const tip =
+                        c.rounds > 0
+                          ? `${String(c.hour).padStart(2, "0")}:00 UTC · ${c.rounds}r · Dominant ${letter} · Avg ±${(c.avgMoveBps / 100).toFixed(2)}% · Calm C ${c.calmPct}% · Tails A+E ${c.tailPct}% · 5 SOL gate ${c.gatePct}%`
+                          : `${String(c.hour).padStart(2, "0")}:00 UTC · No settled rounds yet`;
+                      return (
+                        <div
+                          key={c.hour}
+                          role="listitem"
+                          className={`wrx-proto-hm-cell${hasData ? " has-data" : ""}${c.hour === 8 || c.hour === 16 ? " is-session-start" : ""}`}
+                          style={
+                            hasData
+                              ? ({
+                                  background: `color-mix(in srgb, ${color} 12%, transparent)`,
+                                  "--hm-accent": color,
+                                } as CSSProperties)
+                              : undefined
+                          }
+                          title={tip}
+                        >
+                          <small>{String(c.hour).padStart(2, "0")}</small>
+                          <b style={{ color }}>{letter}</b>
+                          <em className="mono">
+                            {c.rounds > 0
+                              ? `±${(c.avgMoveBps / 100).toFixed(2)}`
+                              : "—"}
+                          </em>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="wrx-proto-hm-sessions">
+                    {hourlyHeatmap.sessions.map((s) => (
+                      <div key={s.key} className="wrx-proto-hm-sess">
+                        <b>{s.label}</b>
+                        <span className="mono">
+                          Avg ±{s.avgMovePct}% · Tails {s.tailPct}% · Gate{" "}
+                          {s.gatePct}%
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </article>
+              )}
             </div>
           )}
 
@@ -1987,7 +2791,8 @@ export function MineAssetsPage({
                       <tr>
                         <th>#</th>
                         <th>Miner</th>
-                        <th>Focus</th>
+                        <th>Curve</th>
+                        <th>Form</th>
                         <th>Cycles</th>
                         <th>Hit %</th>
                         <th>
@@ -2010,19 +2815,19 @@ export function MineAssetsPage({
                     <tbody>
                       {loading ? (
                         <tr>
-                          <td colSpan={12} className="wrx-table-empty">
+                          <td colSpan={13} className="wrx-table-empty">
                             Loading miner rankings…
                           </td>
                         </tr>
                       ) : !leaderboard ? (
                         <tr>
-                          <td colSpan={12} className="wrx-table-empty">
+                          <td colSpan={13} className="wrx-table-empty">
                             Protocol leaderboard feed unavailable.
                           </td>
                         </tr>
                       ) : visibleMiners.length === 0 ? (
                         <tr>
-                          <td colSpan={12} className="wrx-table-empty">
+                          <td colSpan={13} className="wrx-table-empty">
                             {walletFilter.trim()
                               ? "No wallets match that filter."
                               : "No settled miner stats in this timeframe yet."}
@@ -2074,7 +2879,27 @@ export function MineAssetsPage({
                                 </span>
                               </td>
                               <td>
-                                <RangeLetter index={m.favoriteRange} />
+                                {(() => {
+                                  const intel = minerIntelByWallet.get(
+                                    m.address,
+                                  );
+                                  return intel?.pcts ? (
+                                    <MinerMiniFingerprint
+                                      pcts={intel.pcts}
+                                      archetype={intel.archetype}
+                                    />
+                                  ) : (
+                                    <RangeLetter index={m.favoriteRange} />
+                                  );
+                                })()}
+                              </td>
+                              <td>
+                                <MinerFormDots
+                                  form={
+                                    minerIntelByWallet.get(m.address)?.form ??
+                                    []
+                                  }
+                                />
                               </td>
                               <td className="mono">
                                 {m.rounds}

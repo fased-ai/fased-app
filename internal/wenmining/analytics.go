@@ -463,7 +463,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 
 	pStats, _ := e.protocolStatsFromSnapshot(ctx, c, snap)
 	sessions, _ := e.ListSessionsForWallet(ctx, walletID)
-	history, _ := e.ListEntries(ctx, walletID, 50)
+	history, _ := e.ListEntries(ctx, walletID, 500)
 	settledItems, _ := e.ListSettledItemsForCluster(ctx, c, walletID)
 
 	claimItems := make([]ClaimableRoundItem, 0, len(settledItems))

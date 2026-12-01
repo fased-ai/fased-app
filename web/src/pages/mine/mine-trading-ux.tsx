@@ -4,12 +4,29 @@ export type SoundMode = "all" | "important" | "muted";
 export type TradingSoundKind =
   "fill" | "live" | "closing" | "win" | "sweep" | "reveal" | "error";
 export type AlertCategory = "fill" | "claim" | "alert";
+export type ActionIconKind =
+  | "commit"
+  | "reveal"
+  | "claim"
+  | "session-start"
+  | "session-deposit"
+  | "session-stop"
+  | "session-close"
+  | "stake"
+  | "unstake"
+  | "scheduled"
+  | "ok"
+  | "fail"
+  | "alert";
+export type ActionStatusTone =
+  "ok" | "claim" | "info" | "warn" | "stop" | "fail";
 
 export interface AlertHistoryEntry {
   id: string;
   at: number;
   category: AlertCategory;
   tone: "success" | "warn" | "error" | "info";
+  icon?: ActionIconKind;
   title: string;
   detail?: string;
   txSig?: string | null;
@@ -60,6 +77,8 @@ export function loadAlertHistory(
           x.tone === "success" || x.tone === "warn" || x.tone === "error"
             ? x.tone
             : "info",
+        icon:
+          typeof x.icon === "string" ? (x.icon as ActionIconKind) : undefined,
         title: String(x.title).slice(0, 140),
         detail:
           typeof x.detail === "string" ? x.detail.slice(0, 180) : undefined,
@@ -346,5 +365,221 @@ export function ThemedTooltipLayer() {
     >
       {tip.text}
     </div>
+  );
+}
+
+/** Resolves a unified icon + semantic color tone for any WEN mining operation. */
+export function resolveOperationMeta(operation: string | null | undefined): {
+  icon: ActionIconKind;
+  tone: ActionStatusTone;
+} {
+  const op = String(operation ?? "").toLowerCase();
+  if (!op) return { icon: "alert", tone: "info" };
+  if (op.includes("commit") || op === "mine") {
+    return { icon: "commit", tone: "ok" };
+  }
+  if (op.includes("reveal")) return { icon: "reveal", tone: "info" };
+  if (op.includes("claim") || op.includes("payout")) {
+    return { icon: "claim", tone: "ok" };
+  }
+  if (op.includes("session") && (op.includes("start") || op.includes("open"))) {
+    return { icon: "session-start", tone: "ok" };
+  }
+  if (
+    op.includes("session") &&
+    (op.includes("deposit") || op.includes("topup") || op.includes("top_up"))
+  ) {
+    return { icon: "session-deposit", tone: "info" };
+  }
+  if (op.includes("session") && op.includes("stop")) {
+    return { icon: "session-stop", tone: "stop" };
+  }
+  if (op.includes("session") && op.includes("close")) {
+    return { icon: "session-close", tone: "stop" };
+  }
+  if (op.includes("unstake")) return { icon: "unstake", tone: "warn" };
+  if (op.includes("stake")) return { icon: "stake", tone: "info" };
+  return { icon: "alert", tone: "info" };
+}
+
+/** Resolves a unified icon + semantic color tone for transaction/entry status. */
+export function resolveTxStatusMeta(
+  status?: string | null,
+  stage?: string | null,
+  failed?: boolean,
+): { icon: ActionIconKind; tone: ActionStatusTone } {
+  if (failed) return { icon: "fail", tone: "fail" };
+  const s = String(status ?? "").toUpperCase();
+  if (
+    s === "VERIFIED_SUCCESS" ||
+    s === "CONFIRMED" ||
+    s === "FINALIZED" ||
+    s === "SETTLED" ||
+    s === "CLAIMED" ||
+    s === "SUBMITTED"
+  ) {
+    return { icon: "ok", tone: "ok" };
+  }
+  if (
+    s === "VERIFIED_FAILURE" ||
+    s === "VERIFIED_NOT_INCLUDED" ||
+    s === "EXPIRED_UNBOUND_INTENT" ||
+    s === "FAILED" ||
+    s === "ERROR" ||
+    s === "REJECTED"
+  ) {
+    return { icon: "fail", tone: "fail" };
+  }
+  if (stage) return { icon: "scheduled", tone: "warn" };
+  if (s === "OBSERVED" || s === "REVEALED") {
+    return { icon: "ok", tone: "info" };
+  }
+  return { icon: "scheduled", tone: "warn" };
+}
+
+/** Resolves a unified icon + semantic color tone for multi-round session lifecycle state. */
+export function resolveSessionStateMeta(state: string | null | undefined): {
+  icon: ActionIconKind;
+  tone: ActionStatusTone;
+} {
+  const s = String(state ?? "").toUpperCase();
+  if (s === "ACTIVE" || s === "RUNNING") {
+    return { icon: "session-start", tone: "ok" };
+  }
+  if (s === "STOPPING" || s === "PAUSED") {
+    return { icon: "scheduled", tone: "warn" };
+  }
+  if (s === "STOPPED") return { icon: "session-stop", tone: "stop" };
+  if (s === "PENDING" || s === "PENDING_FUNDING") {
+    return { icon: "scheduled", tone: "warn" };
+  }
+  if (s === "CLOSED" || s === "COMPLETED") {
+    return { icon: "session-close", tone: "stop" };
+  }
+  return { icon: "scheduled", tone: "info" };
+}
+
+/** Resolves a unified icon + semantic color tone for alerts history and live toasts. */
+export function resolveAlertVisualMeta(item: {
+  icon?: ActionIconKind;
+  category?: AlertCategory;
+  tone?: "success" | "warn" | "error" | "info";
+  title?: string;
+}): { icon: ActionIconKind; tone: ActionStatusTone } {
+  const toneMap: Record<string, ActionStatusTone> = {
+    success: "ok",
+    warn: "warn",
+    error: "fail",
+    info: "info",
+  };
+  const baseTone: ActionStatusTone = toneMap[item.tone ?? "info"] ?? "info";
+  if (item.icon) {
+    if (item.icon === "claim" && item.tone !== "success") {
+      return { icon: item.icon, tone: "claim" };
+    }
+    if (
+      (item.icon === "session-stop" || item.icon === "session-close") &&
+      item.tone !== "error"
+    ) {
+      return { icon: item.icon, tone: "stop" };
+    }
+    return { icon: item.icon, tone: baseTone };
+  }
+  const lower = String(item.title ?? "").toLowerCase();
+  if (item.tone === "error" || /fail|error|reject|expired|miss/.test(lower)) {
+    return { icon: "fail", tone: "fail" };
+  }
+  if (item.category === "claim" || /claim|reward|ready to claim/.test(lower)) {
+    return { icon: "claim", tone: item.tone === "success" ? "ok" : "claim" };
+  }
+  if (/closed/.test(lower)) return { icon: "session-close", tone: "stop" };
+  if (/stop|cancel/.test(lower)) return { icon: "session-stop", tone: "stop" };
+  if (/top.?up|deposit|fund/.test(lower)) {
+    return { icon: "session-deposit", tone: "info" };
+  }
+  if (/session|started|running/.test(lower)) {
+    return { icon: "session-start", tone: "ok" };
+  }
+  if (/reveal/.test(lower)) {
+    return { icon: "reveal", tone: item.tone === "warn" ? "warn" : "info" };
+  }
+  if (/schedul|queue|cutoff|closing|open|pending|waiting/.test(lower)) {
+    return { icon: "scheduled", tone: "warn" };
+  }
+  if (/unstake/.test(lower)) return { icon: "unstake", tone: "warn" };
+  if (/stake/.test(lower)) return { icon: "stake", tone: "ok" };
+  if (/settled|finished|complete|verified|confirmed|won/.test(lower)) {
+    return { icon: "ok", tone: baseTone };
+  }
+  if (
+    item.category === "fill" ||
+    /mined|commit|filled|entered|live/.test(lower)
+  ) {
+    return {
+      icon: item.tone === "success" ? "commit" : "scheduled",
+      tone: baseTone,
+    };
+  }
+  return { icon: "alert", tone: baseTone };
+}
+
+/**
+ * Subtle geometric 12x12 pro-terminal status & action indicators (zero checkmarks, zero clip-art).
+ */
+export function ActionGlyph({
+  kind,
+  tone = "info",
+  size = 12,
+}: {
+  kind: ActionIconKind;
+  tone?: ActionStatusTone;
+  size?: number;
+}) {
+  return (
+    <span className={`wrx-act-ico is-${tone}`} aria-hidden="true">
+      <svg
+        viewBox="0 0 12 12"
+        width={size}
+        height={size}
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.35"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {kind === "ok" && (
+          <circle cx="6" cy="6" r="2.4" fill="currentColor" stroke="none" />
+        )}
+        {kind === "commit" && (
+          <path
+            d="M6 2.6L9.4 6L6 9.4L2.6 6Z"
+            fill="currentColor"
+            stroke="none"
+          />
+        )}
+        {kind === "reveal" && <path d="M6 2.4L9.6 6L6 9.6L2.4 6Z" />}
+        {kind === "claim" && <path d="M8.8 3.2L3.5 8.5M3.5 4.9v3.6h3.6" />}
+        {kind === "session-start" && (
+          <>
+            <circle cx="6" cy="6" r="4.6" strokeWidth="1.05" opacity="0.36" />
+            <circle cx="6" cy="6" r="2.1" fill="currentColor" stroke="none" />
+          </>
+        )}
+        {kind === "session-deposit" && <path d="M6 2.9v6.2M2.9 6h6.2" />}
+        {kind === "session-stop" && (
+          <rect x="3.5" y="3.5" width="5" height="5" rx="0.8" />
+        )}
+        {kind === "session-close" && <path d="M3.1 6h5.8" strokeWidth="1.45" />}
+        {kind === "stake" && <path d="M6 9.1V2.9M3.6 5.3L6 2.9l2.4 2.4" />}
+        {kind === "unstake" && <path d="M6 2.9v6.2M3.6 6.7L6 9.1l2.4-2.4" />}
+        {kind === "scheduled" && (
+          <circle cx="6" cy="6" r="3.5" strokeDasharray="2.1 2.1" />
+        )}
+        {kind === "fail" && (
+          <path d="M3.7 3.7l4.6 4.6M8.3 3.7L3.7 8.3" strokeWidth="1.4" />
+        )}
+        {kind === "alert" && <circle cx="6" cy="6" r="2.2" />}
+      </svg>
+    </span>
   );
 }

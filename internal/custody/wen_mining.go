@@ -153,9 +153,11 @@ type WENMiningRequest struct {
 	AmountLamports    uint64                `json:"amountLamports,string"`
 	SatAmountAtoms    uint64                `json:"satAmountAtoms,string,omitempty"`
 	SaltHex           string                `json:"saltHex,omitempty"`
-	CommitItems       []WENMiningCommitItem `json:"commitItems,omitempty"`
-	RevealItems       []WENMiningRevealItem `json:"revealItems,omitempty"`
-	EntriesMask       uint8                 `json:"entriesMask,omitempty"`
+	CommitItems          []WENMiningCommitItem `json:"commitItems,omitempty"`
+	RevealItems          []WENMiningRevealItem `json:"revealItems,omitempty"`
+	PrependOpenRound     bool                  `json:"prependOpenRound,omitempty"`
+	GovernanceConfigAddr string                `json:"governanceConfigAddr,omitempty"`
+	EntriesMask          uint8                 `json:"entriesMask,omitempty"`
 	BtcMint           string                `json:"btcMint,omitempty"`
 	CreateATA         bool                  `json:"createAta,omitempty"`
 	SolEscape         bool                  `json:"solEscape,omitempty"`
@@ -485,9 +487,11 @@ type preparedMiningDetails struct {
 	Nonce             uint64
 	Selection         uint8
 	Salt              [32]byte
-	CommitItems       []preparedMiningCommitItem
-	RevealItems       []onchain.WENMiningRevealItem
-	StrategyRoot      [32]byte
+	CommitItems          []preparedMiningCommitItem
+	RevealItems          []onchain.WENMiningRevealItem
+	PrependOpenRound     bool
+	GovernanceConfigAddr string
+	StrategyRoot         [32]byte
 	AmountLamports    uint64
 	SatAmountAtoms    uint64
 	EntriesMask       uint8
@@ -588,6 +592,17 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	out.EntriesMask = m.EntriesMask
 	out.CreateATA = m.CreateATA
 	out.SolEscape = m.SolEscape
+	out.PrependOpenRound = m.PrependOpenRound
+	if cleanGov := strings.TrimSpace(m.GovernanceConfigAddr); cleanGov != "" {
+		expectedGov, gErr := onchain.WENMiningGovernanceConfigPDA(progID, ledgerID)
+		if gErr != nil || cleanGov != expectedGov {
+			return out, fmt.Errorf("%w: governance config address mismatch", ErrPolicyDenied)
+		}
+		out.GovernanceConfigAddr = expectedGov
+	}
+	if out.PrependOpenRound && out.ShardID != onchain.WENMiningUnshardedShardID {
+		return out, fmt.Errorf("%w: prependOpenRound requires unsharded commit target", ErrPolicyDenied)
+	}
 	out.FallbackStep = strings.ToLower(strings.TrimSpace(m.FallbackStep))
 	out.ShardIDs = slices.Clone(m.ShardIDs)
 	out.StartPage = m.StartPage
@@ -934,14 +949,16 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 				})
 			}
 			return onchain.BuildWENMiningCommitBatchMessage(onchain.WENMiningCommitBatchParams{
-				ProgramID: md.ProgramID,
-				LedgerID:  md.LedgerID,
-				Owner:     feePayer,
-				Blockhash: bh,
-				Slot:      md.RoundSlot,
-				ShardID:   md.ShardID,
-				Legs:      legs,
-				MicroLam:  priorityFee,
+				ProgramID:            md.ProgramID,
+				LedgerID:             md.LedgerID,
+				Owner:                feePayer,
+				Blockhash:            bh,
+				Slot:                 md.RoundSlot,
+				ShardID:              md.ShardID,
+				Legs:                 legs,
+				PrependOpenRound:     md.PrependOpenRound,
+				GovernanceConfigAddr: md.GovernanceConfigAddr,
+				MicroLam:             priorityFee,
 			})
 		}
 		commit, err := onchain.WENMiningCommitmentHash(md.ProgramID, md.LedgerID, md.RoundSlot, ownerB58, md.AmountLamports, md.Nonce, md.Selection, md.Salt)
@@ -949,17 +966,19 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			return nil, err
 		}
 		return onchain.BuildWENMiningCommitMessage(onchain.WENMiningCommitParams{
-			ProgramID:  md.ProgramID,
-			LedgerID:   md.LedgerID,
-			Owner:      feePayer,
-			Blockhash:  bh,
-			Slot:       md.RoundSlot,
-			ShardID:    md.ShardID,
-			EntryIndex: md.EntryIndex,
-			Amount:     md.AmountLamports,
-			Nonce:      md.Nonce,
-			Commitment: commit,
-			MicroLam:   priorityFee,
+			ProgramID:            md.ProgramID,
+			LedgerID:             md.LedgerID,
+			Owner:                feePayer,
+			Blockhash:            bh,
+			Slot:                 md.RoundSlot,
+			ShardID:              md.ShardID,
+			EntryIndex:           md.EntryIndex,
+			Amount:               md.AmountLamports,
+			Nonce:                md.Nonce,
+			Commitment:           commit,
+			PrependOpenRound:     md.PrependOpenRound,
+			GovernanceConfigAddr: md.GovernanceConfigAddr,
+			MicroLam:             priorityFee,
 		})
 	case MiningOpReveal:
 		items := md.RevealItems

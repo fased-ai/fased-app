@@ -513,3 +513,104 @@ func TestVerifyBPFLoaderProgramDataZeroPaddedTailAndBatchCloseFallbackWire(t *te
 		t.Fatalf("ReclaimShardLp failed: err=%v", err)
 	}
 }
+
+func TestWENMiningOpenRoundAndPrependWire(t *testing.T) {
+	t.Parallel()
+
+	govAddr, err := WENMiningGovernanceConfigPDA(WENMiningDevnetProgramID, WENMiningDevnetLedgerID)
+	if err != nil || govAddr == "" {
+		t.Fatalf("WENMiningGovernanceConfigPDA failed: addr=%q err=%v", govAddr, err)
+	}
+
+	var owner, bh, salt [32]byte
+	owner[0] = 7
+	bh[0] = 9
+	salt[0] = 11
+
+	openMsg, err := BuildWENMiningOpenRoundMessage(WENMiningOpenRoundParams{
+		ProgramID: WENMiningDevnetProgramID,
+		LedgerID:  WENMiningDevnetLedgerID,
+		Payer:     owner,
+		Blockhash: bh,
+		Slot:      483,
+	})
+	if err != nil || !bytes.Contains(openMsg, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagOpenRound}) {
+		t.Fatalf("BuildWENMiningOpenRoundMessage failed: err=%v", err)
+	}
+
+	openGovMsg, err := BuildWENMiningOpenRoundMessage(WENMiningOpenRoundParams{
+		ProgramID:            WENMiningDevnetProgramID,
+		LedgerID:             WENMiningDevnetLedgerID,
+		Payer:                owner,
+		Blockhash:            bh,
+		Slot:                 483,
+		GovernanceConfigAddr: govAddr,
+	})
+	if err != nil || len(openGovMsg) <= len(openMsg) {
+		t.Fatalf("OpenRound with governance config should include extra account: err=%v len=%d vs %d", err, len(openGovMsg), len(openMsg))
+	}
+
+	openRangesMsg, err := BuildWENMiningOpenRoundWithRangesMessage(WENMiningOpenRoundParams{
+		ProgramID:            WENMiningDevnetProgramID,
+		LedgerID:             WENMiningDevnetLedgerID,
+		Payer:                owner,
+		Blockhash:            bh,
+		Slot:                 484,
+		ShardCount:           4,
+		InnerBps:             15,
+		OuterBps:             45,
+		GovernanceConfigAddr: govAddr,
+	})
+	if err != nil || !bytes.Contains(openRangesMsg, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagOpenRoundWithRanges}) {
+		t.Fatalf("BuildWENMiningOpenRoundWithRangesMessage failed: err=%v", err)
+	}
+
+	// Prepend OpenRound (Tag 4) atomically before Commit (Tag 5) for first-in commits.
+	commitHash, err := WENMiningCommitmentHash(WENMiningDevnetProgramID, WENMiningDevnetLedgerID, 485, Base58(owner[:]), 100_000_000, 1, 2, salt)
+	if err != nil {
+		t.Fatalf("commitment hash failed: %v", err)
+	}
+	comboMsg, err := BuildWENMiningCommitBatchMessage(WENMiningCommitBatchParams{
+		ProgramID:            WENMiningDevnetProgramID,
+		LedgerID:             WENMiningDevnetLedgerID,
+		Owner:                owner,
+		Blockhash:            bh,
+		Slot:                 485,
+		ShardID:              WENMiningUnshardedShardID,
+		PrependOpenRound:     true,
+		GovernanceConfigAddr: govAddr,
+		Legs: []WENMiningCommitLeg{{
+			EntryIndex: 0,
+			Amount:     100_000_000,
+			Nonce:      1,
+			Commitment: commitHash,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("BuildWENMiningCommitBatchMessage(PrependOpenRound) failed: %v", err)
+	}
+	openIdx := bytes.Index(comboMsg, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagOpenRound})
+	commitIdx := bytes.Index(comboMsg, []byte{'L', 'V', '1', 'X', WENMiningVersion, WENMiningTagCommit})
+	if openIdx < 0 || commitIdx < 0 || openIdx >= commitIdx {
+		t.Fatalf("expected OpenRound (idx=%d) before Commit (idx=%d)", openIdx, commitIdx)
+	}
+
+	// Sharded commit with PrependOpenRound must be rejected.
+	if _, err := BuildWENMiningCommitBatchMessage(WENMiningCommitBatchParams{
+		ProgramID:        WENMiningDevnetProgramID,
+		LedgerID:         WENMiningDevnetLedgerID,
+		Owner:            owner,
+		Blockhash:        bh,
+		Slot:             485,
+		ShardID:          0,
+		PrependOpenRound: true,
+		Legs: []WENMiningCommitLeg{{
+			EntryIndex: 0,
+			Amount:     100_000_000,
+			Nonce:      1,
+			Commitment: commitHash,
+		}},
+	}); err == nil {
+		t.Fatal("expected error when PrependOpenRound is paired with sharded commit")
+	}
+}

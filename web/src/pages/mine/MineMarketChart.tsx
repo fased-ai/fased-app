@@ -1136,9 +1136,13 @@ interface TradingViewCanvasProps {
   userMarkers: readonly UserChartMarker[];
   allocationWeights?: readonly number[];
   showPreviewBands?: boolean;
+  onDismissPreviewBands?: () => void;
   chartHeightPx?: number | null;
   walletOwner?: string | null;
   activeTool: ChartToolMode;
+  stickyTool?: boolean;
+  clearRulerSeq?: number;
+  onHasRulerChange?: (has: boolean) => void;
   onClearTool?: () => void;
   drawings: ChartDrawingsState;
   onChangeDrawings: (next: ChartDrawingsState) => void;
@@ -1182,9 +1186,13 @@ function TradingViewCanvas({
   userMarkers,
   allocationWeights,
   showPreviewBands = true,
+  onDismissPreviewBands,
   chartHeightPx = null,
   walletOwner = null,
   activeTool,
+  stickyTool = true,
+  clearRulerSeq = 0,
+  onHasRulerChange,
   onClearTool,
   drawings,
   onChangeDrawings,
@@ -1258,7 +1266,7 @@ function TradingViewCanvas({
     p2: number;
     t1: number | null;
     t2: number | null;
-    dragging: boolean;
+    mode: "drag" | "await2" | "pinned";
   } | null>(null);
   const [trendDraft, setTrendDraft] = useState<{
     t1: number;
@@ -1268,6 +1276,92 @@ function TradingViewCanvas({
     x2: number;
     y2: number;
   } | null>(null);
+  const [selectedDrawing, setSelectedDrawing] = useState<
+    { kind: "trendline"; id: string } | { kind: "alert"; id: string } | null
+  >(null);
+  const [dragDrawing, setDragDrawing] = useState<
+    | {
+        kind: "trendline";
+        id: string;
+        mode: "p1" | "p2" | "body";
+        startT1: number;
+        startP1: number;
+        startT2: number;
+        startP2: number;
+        origT: number;
+        origP: number;
+      }
+    | { kind: "alert"; id: string }
+    | null
+  >(null);
+
+  useEffect(() => {
+    onHasRulerChange?.(Boolean(rulerState));
+  }, [rulerState, onHasRulerChange]);
+
+  useEffect(() => {
+    if (clearRulerSeq > 0) {
+      setRulerState(null);
+      setTrendDraft(null);
+      setSelectedDrawing(null);
+    }
+  }, [clearRulerSeq]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "Escape") {
+        if (trendDraft || activeTool || rulerState || selectedDrawing) {
+          setTrendDraft(null);
+          setRulerState(null);
+          setSelectedDrawing(null);
+          onClearTool?.();
+        }
+      } else if (
+        (e.key === "Delete" || e.key === "Backspace") &&
+        selectedDrawing
+      ) {
+        e.preventDefault();
+        if (selectedDrawing.kind === "trendline") {
+          const next: ChartDrawingsState = {
+            ...drawings,
+            trendlines: drawings.trendlines.filter(
+              (t) => t.id !== selectedDrawing.id,
+            ),
+          };
+          onChangeDrawings(next);
+          saveChartDrawings(walletOwner, next);
+        } else {
+          const next: ChartDrawingsState = {
+            ...drawings,
+            alerts: drawings.alerts.filter((a) => a.id !== selectedDrawing.id),
+          };
+          onChangeDrawings(next);
+          saveChartDrawings(walletOwner, next);
+        }
+        setSelectedDrawing(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    trendDraft,
+    activeTool,
+    rulerState,
+    selectedDrawing,
+    drawings,
+    walletOwner,
+    onChangeDrawings,
+    onClearTool,
+  ]);
 
   const enterHover = (slot: number) => {
     if (hoverGraceTimerRef.current !== null) {
@@ -2742,12 +2836,14 @@ function TradingViewCanvas({
     const host = hostRef.current;
     const hasPreview = Boolean(
       showPreviewBands &&
+      interval !== "1h" &&
       interval !== "1d" &&
       Array.isArray(allocationWeights) &&
       allocationWeights.length === 5,
     );
     const hasDrawings =
       drawings.trendlines.length > 0 ||
+      drawings.alerts.length > 0 ||
       Boolean(rulerState) ||
       Boolean(trendDraft);
     if (
@@ -2816,6 +2912,17 @@ function TradingViewCanvas({
           y1: number;
           x2: number;
           y2: number;
+          p1: number;
+          p2: number;
+          t1: number;
+          t2: number;
+        }>,
+        alertTags: [] as Array<{
+          id: string;
+          price: number;
+          direction: "above" | "below";
+          triggered: boolean;
+          y: number;
         }>,
       };
     }
@@ -3202,20 +3309,23 @@ function TradingViewCanvas({
       if (refP && refP > 0) {
         const inRel = rangeInnerBps / 10_000;
         const outRel = rangeOuterBps / 10_000;
+        const capRel = Math.max(outRel * 2.4, 0.0045);
         const yTop = 28;
         const yBot = plotH;
         const clampY = (val: number | null, fb: number) =>
           val === null ? fb : Math.max(yTop, Math.min(yBot, val));
-        const yPosOut = clampY(projectPrice(refP * (1 + outRel)), yTop);
-        const yPosIn = clampY(projectPrice(refP * (1 + inRel)), yTop);
+        const yCapTop = clampY(projectPrice(refP * (1 + capRel)), yTop);
+        const yPosOut = clampY(projectPrice(refP * (1 + outRel)), yCapTop);
+        const yPosIn = clampY(projectPrice(refP * (1 + inRel)), yCapTop);
         const yNegIn = clampY(projectPrice(refP * (1 - inRel)), yBot);
         const yNegOut = clampY(projectPrice(refP * (1 - outRel)), yBot);
+        const yCapBot = clampY(projectPrice(refP * (1 - capRel)), yBot);
         const segs: [number, number][] = [
-          [yNegOut, yBot],
+          [yNegOut, yCapBot],
           [yNegIn, yNegOut],
           [yPosIn, yNegIn],
           [yPosOut, yPosIn],
-          [yTop, yPosOut],
+          [yCapTop, yPosOut],
         ];
         const stripW = plotW < 420 ? 34 : 46;
         const stripX = Math.max(0, plotW - stripW);
@@ -3250,6 +3360,10 @@ function TradingViewCanvas({
       y1: number;
       x2: number;
       y2: number;
+      p1: number;
+      p2: number;
+      t1: number;
+      t2: number;
     }> = [];
     for (const tl of drawings.trendlines) {
       const x1 = projectTime(tl.t1);
@@ -3257,7 +3371,37 @@ function TradingViewCanvas({
       const x2 = projectTime(tl.t2);
       const y2 = projectPrice(tl.p2);
       if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
-        trendlineSegments.push({ id: tl.id, x1, y1, x2, y2 });
+        trendlineSegments.push({
+          id: tl.id,
+          x1,
+          y1,
+          x2,
+          y2,
+          p1: tl.p1,
+          p2: tl.p2,
+          t1: tl.t1,
+          t2: tl.t2,
+        });
+      }
+    }
+
+    const alertTags: Array<{
+      id: string;
+      price: number;
+      direction: "above" | "below";
+      triggered: boolean;
+      y: number;
+    }> = [];
+    for (const al of drawings.alerts) {
+      const y = projectPrice(al.price);
+      if (y !== null && y >= 16 && y <= plotH - 12) {
+        alertTags.push({
+          id: al.id,
+          price: al.price,
+          direction: al.direction,
+          triggered: al.triggered,
+          y,
+        });
       }
     }
 
@@ -3274,6 +3418,7 @@ function TradingViewCanvas({
       previewBands,
       entryLines,
       trendlineSegments,
+      alertTags,
     };
   }, [
     overlayTick,
@@ -3297,6 +3442,7 @@ function TradingViewCanvas({
     highlightRange,
     chartHeightPx,
     drawings.trendlines,
+    drawings.alerts,
     rulerState,
     trendDraft,
   ]);
@@ -3419,10 +3565,17 @@ function TradingViewCanvas({
   const handleWrapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const target = e.target as Element | null;
-    if (target?.closest("button, .rmc-pos-card")) return;
+    if (
+      target?.closest(
+        "button, .rmc-pos-card, .rmc-alert-tag, .rmc-draw-toolbar, .rmc-draw-hit, .rmc-draw-handle",
+      )
+    ) {
+      return;
+    }
     const wantRuler = activeTool === "ruler" || (e.shiftKey && !activeTool);
     if (!activeTool && !wantRuler) {
       if (rulerState) setRulerState(null);
+      if (selectedDrawing) setSelectedDrawing(null);
       return;
     }
     const pt = coordToChartValues(e.clientX, e.clientY);
@@ -3433,11 +3586,12 @@ function TradingViewCanvas({
       const priceVal = Math.round(pt.p * 100) / 100;
       const direction: "above" | "below" =
         currentPrice !== null && priceVal < currentPrice ? "below" : "above";
+      const id = `al-${Date.now().toString(36)}`;
       const next: ChartDrawingsState = {
         ...drawings,
         alerts: [
           {
-            id: `al-${Date.now().toString(36)}`,
+            id,
             price: priceVal,
             direction,
             triggered: false,
@@ -3447,7 +3601,8 @@ function TradingViewCanvas({
       };
       onChangeDrawings(next);
       saveChartDrawings(walletOwner, next);
-      onClearTool?.();
+      setSelectedDrawing({ kind: "alert", id });
+      if (!stickyTool) onClearTool?.();
       return;
     }
     if (activeTool === "trendline") {
@@ -3464,11 +3619,12 @@ function TradingViewCanvas({
           y2: pt.y,
         });
       } else {
+        const id = `tl-${Date.now().toString(36)}`;
         const next: ChartDrawingsState = {
           ...drawings,
           trendlines: [
             {
-              id: `tl-${Date.now().toString(36)}`,
+              id,
               t1: trendDraft.t1,
               p1: trendDraft.p1,
               t2: tVal,
@@ -3480,13 +3636,30 @@ function TradingViewCanvas({
         onChangeDrawings(next);
         saveChartDrawings(walletOwner, next);
         setTrendDraft(null);
-        onClearTool?.();
+        setSelectedDrawing({ kind: "trendline", id });
+        if (!stickyTool) onClearTool?.();
       }
       return;
     }
     if (wantRuler) {
       e.preventDefault();
       e.stopPropagation();
+      if (rulerState?.mode === "await2") {
+        setRulerState((prev) =>
+          prev
+            ? {
+                ...prev,
+                x2: pt.x,
+                y2: pt.y,
+                p2: pt.p ?? prev.p2,
+                t2: pt.tSec ?? prev.t2,
+                mode: "pinned",
+              }
+            : null,
+        );
+        if (activeTool === "ruler" && !stickyTool) onClearTool?.();
+        return;
+      }
       setRulerState({
         x1: pt.x,
         y1: pt.y,
@@ -3496,13 +3669,56 @@ function TradingViewCanvas({
         p2: pt.p,
         t1: pt.tSec,
         t2: pt.tSec,
-        dragging: true,
+        mode: "drag",
       });
     }
   };
 
   const handleWrapPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (rulerState?.dragging) {
+    if (dragDrawing) {
+      const pt = coordToChartValues(e.clientX, e.clientY);
+      if (!pt || pt.p === null) return;
+      if (dragDrawing.kind === "alert") {
+        const nextPrice = Math.round(pt.p * 100) / 100;
+        const nextDir: "above" | "below" =
+          currentPrice !== null && nextPrice < currentPrice ? "below" : "above";
+        const next: ChartDrawingsState = {
+          ...drawings,
+          alerts: drawings.alerts.map((a) =>
+            a.id === dragDrawing.id
+              ? { ...a, price: nextPrice, direction: nextDir, triggered: false }
+              : a,
+          ),
+        };
+        onChangeDrawings(next);
+      } else {
+        const curT = pt.tSec ?? dragDrawing.origT;
+        const dt = curT - dragDrawing.origT;
+        const dp = pt.p - dragDrawing.origP;
+        const next: ChartDrawingsState = {
+          ...drawings,
+          trendlines: drawings.trendlines.map((tl) => {
+            if (tl.id !== dragDrawing.id) return tl;
+            if (dragDrawing.mode === "p1") {
+              return { ...tl, t1: curT, p1: pt.p! };
+            }
+            if (dragDrawing.mode === "p2") {
+              return { ...tl, t2: curT, p2: pt.p! };
+            }
+            return {
+              ...tl,
+              t1: dragDrawing.startT1 + dt,
+              p1: Math.max(1, dragDrawing.startP1 + dp),
+              t2: dragDrawing.startT2 + dt,
+              p2: Math.max(1, dragDrawing.startP2 + dp),
+            };
+          }),
+        };
+        onChangeDrawings(next);
+      }
+      return;
+    }
+    if (rulerState && rulerState.mode !== "pinned") {
       const pt = coordToChartValues(e.clientX, e.clientY);
       if (!pt) return;
       setRulerState((prev) =>
@@ -3523,10 +3739,51 @@ function TradingViewCanvas({
     }
   };
 
-  const handleWrapPointerUp = () => {
-    if (rulerState?.dragging) {
-      setRulerState((prev) => (prev ? { ...prev, dragging: false } : null));
-      if (activeTool === "ruler") onClearTool?.();
+  const handleWrapPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragDrawing) {
+      saveChartDrawings(walletOwner, drawings);
+      setDragDrawing(null);
+      return;
+    }
+    if (trendDraft) {
+      const pt = coordToChartValues(e.clientX, e.clientY);
+      if (pt && pt.p !== null) {
+        const dist = Math.hypot(pt.x - trendDraft.x1, pt.y - trendDraft.y1);
+        if (dist >= 14) {
+          const id = `tl-${Date.now().toString(36)}`;
+          const next: ChartDrawingsState = {
+            ...drawings,
+            trendlines: [
+              {
+                id,
+                t1: trendDraft.t1,
+                p1: trendDraft.p1,
+                t2: pt.tSec ?? lastBarSec,
+                p2: pt.p,
+              },
+              ...drawings.trendlines,
+            ].slice(0, 16),
+          };
+          onChangeDrawings(next);
+          saveChartDrawings(walletOwner, next);
+          setTrendDraft(null);
+          setSelectedDrawing({ kind: "trendline", id });
+          if (!stickyTool) onClearTool?.();
+        }
+      }
+      return;
+    }
+    if (rulerState?.mode === "drag") {
+      const dist = Math.hypot(
+        rulerState.x2 - rulerState.x1,
+        rulerState.y2 - rulerState.y1,
+      );
+      if (dist < 10) {
+        setRulerState((prev) => (prev ? { ...prev, mode: "await2" } : null));
+      } else {
+        setRulerState((prev) => (prev ? { ...prev, mode: "pinned" } : null));
+        if (activeTool === "ruler" && !stickyTool) onClearTool?.();
+      }
     }
   };
 
@@ -3571,6 +3828,10 @@ function TradingViewCanvas({
             : "Click start point to draw trendline"
           : null;
 
+  const needsDrawCapture = Boolean(
+    activeTool || trendDraft || (rulerState && rulerState.mode !== "pinned"),
+  );
+
   return (
     <div
       className={`rmc-tv-wrap${subpaneCount === 2 ? " has-two-subpanes" : subpaneCount === 1 ? " has-subpane" : ""}${activeTool ? " is-tool-active" : ""}`}
@@ -3582,11 +3843,29 @@ function TradingViewCanvas({
       onPointerDownCapture={handleWrapPointerDown}
       onPointerMove={handleWrapPointerMove}
       onPointerUp={handleWrapPointerUp}
+      onContextMenu={(e) => {
+        if (activeTool || trendDraft || rulerState) {
+          e.preventDefault();
+          setTrendDraft(null);
+          setRulerState(null);
+          onClearTool?.();
+        }
+      }}
       onClick={() => {
         if (pinnedSlot !== null) setPinnedSlot(null);
       }}
     >
       {topOverlay}
+      {needsDrawCapture && (
+        <div
+          className="rmc-draw-capture"
+          aria-hidden="true"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+        />
+      )}
       {activeToolHint && (
         <div className="rmc-tool-hint" role="status">
           <span>{activeToolHint}</span>
@@ -3636,6 +3915,7 @@ function TradingViewCanvas({
               className="rmc-pos-svg"
               width={overlayModel.plotW}
               height={overlayModel.plotH}
+              style={{ width: overlayModel.plotW, height: overlayModel.plotH }}
               aria-hidden="true"
             >
               {overlayModel.previewBands.map((pb) => (
@@ -3753,21 +4033,104 @@ function TradingViewCanvas({
                     strokeDasharray="3 3"
                   />
                 )}
-              {overlayModel.trendlineSegments.map((tl) => (
-                <g key={tl.id}>
-                  <line
-                    x1={tl.x1}
-                    y1={tl.y1}
-                    x2={tl.x2}
-                    y2={tl.y2}
-                    stroke="#E5476A"
-                    strokeWidth={1.6}
-                    strokeOpacity={0.85}
-                  />
-                  <circle cx={tl.x1} cy={tl.y1} r={3} fill="#E5476A" />
-                  <circle cx={tl.x2} cy={tl.y2} r={3} fill="#E5476A" />
-                </g>
-              ))}
+              {overlayModel.trendlineSegments.map((tl) => {
+                const isSel =
+                  selectedDrawing?.kind === "trendline" &&
+                  selectedDrawing.id === tl.id;
+                return (
+                  <g key={tl.id}>
+                    <line
+                      className="rmc-draw-hit"
+                      x1={tl.x1}
+                      y1={tl.y1}
+                      x2={tl.x2}
+                      y2={tl.y2}
+                      stroke="transparent"
+                      strokeWidth={18}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onPointerDown={(e) => {
+                        if (e.button !== 0 || activeTool) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        (e.currentTarget as Element).setPointerCapture?.(
+                          e.pointerId,
+                        );
+                        setSelectedDrawing({ kind: "trendline", id: tl.id });
+                        const pt = coordToChartValues(e.clientX, e.clientY);
+                        if (pt && pt.p !== null) {
+                          setDragDrawing({
+                            kind: "trendline",
+                            id: tl.id,
+                            mode: "body",
+                            startT1: tl.t1,
+                            startP1: tl.p1,
+                            startT2: tl.t2,
+                            startP2: tl.p2,
+                            origT: pt.tSec ?? tl.t1,
+                            origP: pt.p,
+                          });
+                        }
+                      }}
+                    />
+                    <line
+                      x1={tl.x1}
+                      y1={tl.y1}
+                      x2={tl.x2}
+                      y2={tl.y2}
+                      stroke="#E5476A"
+                      strokeWidth={isSel ? 2.2 : 1.6}
+                      strokeOpacity={isSel ? 1 : 0.85}
+                    />
+                    {(
+                      [
+                        ["p1", tl.x1, tl.y1],
+                        ["p2", tl.x2, tl.y2],
+                      ] as const
+                    ).map(([endKey, cx, cy]) => (
+                      <circle
+                        key={endKey}
+                        className={`rmc-draw-handle${isSel ? " is-selected" : ""}`}
+                        cx={cx}
+                        cy={cy}
+                        r={isSel ? 5.5 : 3.5}
+                        fill={isSel ? "#FFFFFF" : "#E5476A"}
+                        stroke="#E5476A"
+                        strokeWidth={isSel ? 2 : 1}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                        }}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0 || activeTool) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          (e.currentTarget as Element).setPointerCapture?.(
+                            e.pointerId,
+                          );
+                          setSelectedDrawing({ kind: "trendline", id: tl.id });
+                          const pt = coordToChartValues(e.clientX, e.clientY);
+                          if (pt && pt.p !== null) {
+                            setDragDrawing({
+                              kind: "trendline",
+                              id: tl.id,
+                              mode: endKey,
+                              startT1: tl.t1,
+                              startP1: tl.p1,
+                              startT2: tl.t2,
+                              startP2: tl.p2,
+                              origT: pt.tSec ?? tl.t1,
+                              origP: pt.p,
+                            });
+                          }
+                        }}
+                      />
+                    ))}
+                  </g>
+                );
+              })}
               {trendDraft && (
                 <g>
                   <line
@@ -3822,6 +4185,147 @@ function TradingViewCanvas({
               )}
             </svg>
           )}
+          {overlayModel.previewBands.length > 0 && onDismissPreviewBands && (
+            <button
+              type="button"
+              className="rmc-preview-dismiss"
+              style={{
+                left: Math.max(4, overlayModel.plotW - 50),
+                top: Math.max(
+                  30,
+                  Math.min(...overlayModel.previewBands.map((b) => b.y)) - 20,
+                ),
+              }}
+              title="Hide curve preview bands (re-enable in fx Indicators)"
+              aria-label="Hide curve preview bands"
+              onClick={(e) => {
+                e.stopPropagation();
+                onDismissPreviewBands();
+              }}
+            >
+              Curve ×
+            </button>
+          )}
+          {selectedDrawing?.kind === "trendline" &&
+            (() => {
+              const sel = overlayModel.trendlineSegments.find(
+                (t) => t.id === selectedDrawing.id,
+              );
+              if (!sel || sel.p1 <= 0) return null;
+              const pct = ((sel.p2 - sel.p1) / sel.p1) * 100;
+              const bps = pct * 100;
+              const rIdx = classifyMoveBps(bps, rangeInnerBps, rangeOuterBps);
+              const mx = Math.max(
+                10,
+                Math.min(overlayModel.plotW - 190, (sel.x1 + sel.x2) / 2 - 75),
+              );
+              const my = Math.max(32, Math.min(sel.y1, sel.y2) - 34);
+              return (
+                <div
+                  className="rmc-draw-toolbar"
+                  style={{ left: mx, top: my }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <b style={{ color: RANGE_SPECTRUM_COLORS[rIdx] }}>
+                    Range {RANGE_LETTERS[rIdx]}
+                  </b>
+                  <span>
+                    {pct >= 0 ? "+" : ""}
+                    {pct.toFixed(2)}%
+                  </span>
+                  <small>
+                    {bps >= 0 ? "+" : ""}
+                    {Math.round(bps)}bps
+                  </small>
+                  <button
+                    type="button"
+                    aria-label="Delete trendline"
+                    title="Delete trendline (Delete)"
+                    onClick={() => {
+                      const next: ChartDrawingsState = {
+                        ...drawings,
+                        trendlines: drawings.trendlines.filter(
+                          (t) => t.id !== sel.id,
+                        ),
+                      };
+                      onChangeDrawings(next);
+                      saveChartDrawings(walletOwner, next);
+                      setSelectedDrawing(null);
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })()}
+          {overlayModel.alertTags.map((al) => {
+            const isSel =
+              selectedDrawing?.kind === "alert" && selectedDrawing.id === al.id;
+            return (
+              <div
+                key={al.id}
+                className={`rmc-alert-tag${al.triggered ? " is-triggered" : ""}${isSel ? " is-selected" : ""}`}
+                style={{ top: al.y }}
+                title="Drag vertically to move alert price"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onPointerDown={(e) => {
+                  if ((e.target as Element)?.closest("button")) return;
+                  if (e.button !== 0 || activeTool) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+                  setSelectedDrawing({ kind: "alert", id: al.id });
+                  setDragDrawing({ kind: "alert", id: al.id });
+                }}
+              >
+                <span className="rmc-alert-dir" aria-hidden="true">
+                  {al.direction === "above" ? "▲" : "▼"}
+                </span>
+                <b>${al.price.toFixed(2)}</b>
+                {al.triggered && (
+                  <button
+                    type="button"
+                    aria-label="Re-arm price alert"
+                    title="Re-arm alert"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const next: ChartDrawingsState = {
+                        ...drawings,
+                        alerts: drawings.alerts.map((x) =>
+                          x.id === al.id ? { ...x, triggered: false } : x,
+                        ),
+                      };
+                      onChangeDrawings(next);
+                      saveChartDrawings(walletOwner, next);
+                    }}
+                  >
+                    ↻
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Remove price alert"
+                  title="Remove price alert"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const next: ChartDrawingsState = {
+                      ...drawings,
+                      alerts: drawings.alerts.filter((x) => x.id !== al.id),
+                    };
+                    onChangeDrawings(next);
+                    saveChartDrawings(walletOwner, next);
+                    if (isSel) setSelectedDrawing(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            );
+          })}
           {rulerState && rulerMetrics && (
             <div
               className="rmc-ruler-box"
@@ -4286,6 +4790,44 @@ export function MineMarketChart({
     () => initialPrefs.showRangeProb ?? false,
   );
   const [activeTool, setActiveTool] = useState<ChartToolMode>(null);
+  const [lastTool, setLastTool] = useState<"ruler" | "alert" | "trendline">(
+    () => {
+      try {
+        const v = localStorage.getItem("fased:mine:last-chart-tool");
+        if (v === "ruler" || v === "alert" || v === "trendline") return v;
+      } catch {}
+      return "trendline";
+    },
+  );
+  const [stickyTool, setStickyTool] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem("fased:mine:sticky-chart-tool");
+      return v === null ? true : v === "1";
+    } catch {
+      return true;
+    }
+  });
+  const [hasRuler, setHasRuler] = useState(false);
+  const [clearRulerSeq, setClearRulerSeq] = useState(0);
+  const [localShowPreview, setLocalShowPreview] = useState<boolean>(
+    () => showPreviewBands,
+  );
+  useEffect(() => {
+    setLocalShowPreview(showPreviewBands);
+  }, [showPreviewBands]);
+  useEffect(() => {
+    try {
+      localStorage.setItem("fased:mine:last-chart-tool", lastTool);
+    } catch {}
+  }, [lastTool]);
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        "fased:mine:sticky-chart-tool",
+        stickyTool ? "1" : "0",
+      );
+    } catch {}
+  }, [stickyTool]);
   const [drawings, setDrawings] = useState<ChartDrawingsState>(() =>
     loadChartDrawings(walletOwner),
   );
@@ -4927,9 +5469,17 @@ export function MineMarketChart({
       active: showRangeProb,
       toggle: () => setShowRangeProb((v) => !v),
     },
+    {
+      key: "curvepreview",
+      label: "Curve preview bands",
+      color: "#2FB88C",
+      active: localShowPreview,
+      toggle: () => setLocalShowPreview((v) => !v),
+    },
   ];
   const activeIndicatorCount = indicatorList.filter((i) => i.active).length;
-  const drawingsCount = drawings.alerts.length + drawings.trendlines.length;
+  const drawingsCount =
+    drawings.alerts.length + drawings.trendlines.length + (hasRuler ? 1 : 0);
   const bbSqueeze = useMemo(
     () => (showBbSqueeze ? computeBbSqueeze(prepared, 20, 2, 40) : null),
     [showBbSqueeze, prepared],
@@ -5369,88 +5919,163 @@ export function MineMarketChart({
             </div>
           )}
 
-          {/* 3b. Drawing Tools dropdown (Range Ruler, Price Alert, Trendline, Clear) */}
+          {/* 3b. TradingView Split Sticky Drawing Tools + dedicated Clear All Trash */}
           {styleMode !== "pulse" && styleMode !== "technicals" && (
-            <div className="rmc-dd-wrap">
-              <button
-                type="button"
-                className={`rmc-dd-trigger rmc-dd-icon${openMenu === "tools" ? " is-open" : ""}${activeTool || drawingsCount > 0 ? " has-active" : ""}`}
-                aria-label="Chart drawing tools"
-                title="Tools: Range Ruler (Shift+Drag), Price Alerts, Trendline"
-                aria-haspopup="menu"
-                aria-expanded={openMenu === "tools"}
-                onClick={() =>
-                  setOpenMenu((v) => (v === "tools" ? null : "tools"))
-                }
+            <div className="rmc-dd-wrap rmc-tool-group">
+              <div
+                className={`rmc-tool-split${activeTool ? " is-active" : ""}`}
               >
-                <svg
-                  viewBox="0 0 24 24"
-                  width="14"
-                  height="14"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
+                <button
+                  type="button"
+                  className="rmc-tool-split-main"
+                  aria-pressed={Boolean(activeTool)}
+                  aria-label={`Drawing tool: ${activeTool ?? lastTool}`}
+                  title={
+                    activeTool
+                      ? `Active tool: ${activeTool} (click to cancel, Esc or right-click)`
+                      : `Activate ${lastTool === "ruler" ? "Range Ruler" : lastTool === "alert" ? "Price Alert" : "Trendline"}`
+                  }
+                  onClick={() =>
+                    setActiveTool((cur) => (cur ? null : lastTool))
+                  }
                 >
-                  <path d="M16 4l4 4-11 11-5 1 1-5L16 4z" />
-                  <path d="M13.5 6.5l4 4" />
-                </svg>
-                {drawingsCount > 0 && (
+                  {(activeTool ?? lastTool) === "ruler" ? (
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="14"
+                      height="14"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 7 7 21 3 17 17 3z" />
+                      <path d="m14 6 2 2M10 10l2 2M6 14l2 2" />
+                    </svg>
+                  ) : (activeTool ?? lastTool) === "alert" ? (
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="14"
+                      height="14"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                    </svg>
+                  ) : (
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="14"
+                      height="14"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <circle cx="5" cy="19" r="2" />
+                      <circle cx="19" cy="5" r="2" />
+                      <path d="M6.5 17.5 17.5 6.5" />
+                    </svg>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={`rmc-tool-split-caret${openMenu === "tools" ? " is-open" : ""}`}
+                  aria-label="Chart drawing tools"
+                  title="Choose drawing tool or toggle sticky mode"
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu === "tools"}
+                  onClick={() =>
+                    setOpenMenu((v) => (v === "tools" ? null : "tools"))
+                  }
+                >
+                  <i className="rmc-dd-caret" aria-hidden="true">
+                    ▾
+                  </i>
+                </button>
+              </div>
+              {drawingsCount > 0 && (
+                <button
+                  type="button"
+                  className="rmc-dd-trigger rmc-dd-icon rmc-clear-draw-btn"
+                  aria-label={`Clear drawings (${drawingsCount})`}
+                  title={`Clear drawings (${drawingsCount})`}
+                  onClick={() => {
+                    const empty = { alerts: [], trendlines: [] };
+                    setDrawings(empty);
+                    saveChartDrawings(walletOwner, empty);
+                    setClearRulerSeq((n) => n + 1);
+                    setActiveTool(null);
+                  }}
+                >
+                  <svg
+                    viewBox="0 0 24 24"
+                    width="13"
+                    height="13"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M3 6h18" />
+                    <path d="M8 6V4h8v2" />
+                    <path d="M6 6l1 14h10l1-14" />
+                  </svg>
                   <em className="rmc-dd-badge">{drawingsCount}</em>
-                )}
-                <i className="rmc-dd-caret" aria-hidden="true">
-                  ▾
-                </i>
-              </button>
+                </button>
+              )}
               {openMenu === "tools" && (
                 <div
                   className="rmc-dd-menu"
                   role="menu"
                   aria-label="Chart drawing tools"
                 >
+                  {(
+                    [
+                      ["trendline", "Trendline"],
+                      ["alert", "Price Alert Line"],
+                      ["ruler", "WEN Range Ruler"],
+                    ] as const
+                  ).map(([toolKey, label]) => (
+                    <button
+                      key={toolKey}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={activeTool === toolKey}
+                      className={`rmc-dd-item${activeTool === toolKey ? " is-selected" : ""}`}
+                      onClick={() => {
+                        setLastTool(toolKey);
+                        setActiveTool((cur) =>
+                          cur === toolKey ? null : toolKey,
+                        );
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="rmc-dd-label">{label}</span>
+                    </button>
+                  ))}
                   <button
                     type="button"
-                    role="menuitemradio"
-                    aria-checked={activeTool === "ruler"}
-                    className={`rmc-dd-item${activeTool === "ruler" ? " is-selected" : ""}`}
-                    onClick={() => {
-                      setActiveTool((cur) =>
-                        cur === "ruler" ? null : "ruler",
-                      );
-                      setOpenMenu(null);
-                    }}
+                    role="menuitemcheckbox"
+                    aria-checked={stickyTool}
+                    className={`rmc-dd-item${stickyTool ? " is-selected" : ""}`}
+                    onClick={() => setStickyTool((v) => !v)}
                   >
-                    <span className="rmc-dd-label">WEN Range Ruler</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={activeTool === "alert"}
-                    className={`rmc-dd-item${activeTool === "alert" ? " is-selected" : ""}`}
-                    onClick={() => {
-                      setActiveTool((cur) =>
-                        cur === "alert" ? null : "alert",
-                      );
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span className="rmc-dd-label">Price Alert Line</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={activeTool === "trendline"}
-                    className={`rmc-dd-item${activeTool === "trendline" ? " is-selected" : ""}`}
-                    onClick={() => {
-                      setActiveTool((cur) =>
-                        cur === "trendline" ? null : "trendline",
-                      );
-                      setOpenMenu(null);
-                    }}
-                  >
-                    <span className="rmc-dd-label">Trendline</span>
+                    <span className="rmc-dd-check">
+                      {stickyTool ? "✓" : ""}
+                    </span>
+                    <span className="rmc-dd-label">Keep drawing active</span>
                   </button>
                   {drawingsCount > 0 && (
                     <button
@@ -5461,6 +6086,7 @@ export function MineMarketChart({
                         const empty = { alerts: [], trendlines: [] };
                         setDrawings(empty);
                         saveChartDrawings(walletOwner, empty);
+                        setClearRulerSeq((n) => n + 1);
                         setActiveTool(null);
                         setOpenMenu(null);
                       }}
@@ -5659,7 +6285,7 @@ export function MineMarketChart({
               })}
             </div>
             <div
-              className="rmc-meter-marker"
+              className={`rmc-meter-marker${pulseNeedlePct < 14 ? " is-edge-left" : pulseNeedlePct > 86 ? " is-edge-right" : ""}`}
               style={{ left: `${Math.max(3, Math.min(97, pulseNeedlePct))}%` }}
               aria-hidden="true"
             >
@@ -5852,10 +6478,14 @@ export function MineMarketChart({
           onClearFocus={clearFocusAll}
           userMarkers={effectiveUserMarkers}
           allocationWeights={userWeightsBps}
-          showPreviewBands={showPreviewBands}
+          showPreviewBands={localShowPreview}
+          onDismissPreviewBands={() => setLocalShowPreview(false)}
           chartHeightPx={chartHeightPx}
           walletOwner={walletOwner}
           activeTool={activeTool}
+          stickyTool={stickyTool}
+          clearRulerSeq={clearRulerSeq}
+          onHasRulerChange={setHasRuler}
           onClearTool={() => setActiveTool(null)}
           drawings={drawings}
           onChangeDrawings={setDrawings}
@@ -5891,6 +6521,7 @@ export function MineMarketChart({
         >
           <span
             className={`rmc-regime rmc-hitbar-trend is-${pulseSkew.toLowerCase()}`}
+            title="1h rolling 10m skew (D+E % vs A+B %) · White needle = live round"
           >
             {pulseSkew}
           </span>
