@@ -29,6 +29,8 @@ var mcpReadTools = map[string]bool{
 	"list_tasks":               true,
 	"tasks_list":               true,
 	"tasks_libraries":          true,
+	"tasks_reflections":        true,
+	"tasks_lessons":            true,
 	"search_memories":          true,
 	"search_news":              true,
 	"list_strategies":          true,

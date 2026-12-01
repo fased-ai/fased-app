@@ -69,6 +69,10 @@ func (s *Store) tasksEngine() (*tasks.Engine, error) {
 		IsKillActive: s.isGlobalKillActive,
 		DomainRunner: s.runTaskDomain,
 		AIGovernor:   s.runTaskAIGovernor,
+		NotifyHook:   s.dispatchTaskNotifications,
+		ReflectHook: func(rCtx context.Context, task tasks.Task, _ tasks.TaskRun) {
+			_, _ = s.EvaluateTaskReflection(rCtx, task.ID)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -222,6 +226,82 @@ func (s *Store) syncTasksKill(ctx context.Context, active bool, reason, actor st
 }
 
 func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
+	if task.WorkflowGraph != nil && len(task.WorkflowGraph.Nodes) > 0 {
+		return s.executeTaskWorkflowGraph(ctx, task, input)
+	}
+	return s.runTaskDomainCore(ctx, task, input)
+}
+
+func (s *Store) runTaskTradingCore(ctx context.Context, task tasks.Task) (tasks.RunOutput, error) {
+	walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
+	strategyID := strings.ToLower(strings.TrimSpace(task.Attachments.StrategyID))
+	if walletID != "" && strategyID == "auto-sweep" {
+		return s.runWalletAutoSweepTask(ctx, walletID, task)
+	}
+	if task.Attachments.ScriptID != "" {
+		ql, err := s.quantLabService()
+		if err == nil {
+			if rec, ok, gErr := ql.GetScript(ctx, task.Attachments.ScriptID); gErr == nil && ok {
+				bt, bErr := ql.RunBacktest(ctx, quantlab.BacktestRequest{
+					ScriptID: rec.ID,
+					Source:   rec.Source,
+					Config: quantlab.BacktestConfig{
+						Venue:    nonEmpty(task.ExecutionBinding.Venue, "kraken"),
+						Symbol:   nonEmpty(task.ExecutionBinding.Symbol, "SOL/USD"),
+						Interval: "15m",
+					},
+				})
+				if bErr == nil {
+					netMicro := int64(math.Round(bt.Metrics.TotalReturnPct * 100_000))
+					outcome := "neutral"
+					if bt.Metrics.TotalReturnPct > 0 {
+						outcome = "win"
+					} else if bt.Metrics.TotalReturnPct < 0 {
+						outcome = "loss"
+					}
+					b, _ := json.Marshal(map[string]any{
+						"scriptId":       rec.ID,
+						"walletId":       walletID,
+						"trades":         bt.Metrics.TradeCount,
+						"winRate":        bt.Metrics.WinRatePct,
+						"totalReturnPct": bt.Metrics.TotalReturnPct,
+						"sharpe":         bt.Metrics.AnnualizedSharpe,
+					})
+					return tasks.RunOutput{
+						Status:          "completed",
+						ActionTaken:     "fasedscript_eval",
+						DecisionSummary: fmt.Sprintf("Evaluated %s (%d trades, %.1f%% win, %.2f%% ret)", rec.Name, bt.Metrics.TradeCount, bt.Metrics.WinRatePct, bt.Metrics.TotalReturnPct),
+						PnLMicroUSD:     netMicro,
+						OutcomeKind:     outcome,
+						SignalEmitted:   bt.Metrics.TradeCount > 0,
+						ResultJSON:      string(b),
+					}, nil
+				}
+			}
+		}
+	}
+	if walletID != "" {
+		if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
+			if sum, eErr := s.evaluateSolanaTriggers(ctx, ts); eErr == nil {
+				b, _ := json.Marshal(map[string]any{"walletId": walletID, "triggersEvaluated": sum.Evaluated, "triggered": sum.Triggered, "halted": sum.Halted})
+				return tasks.RunOutput{
+					Status:          "completed",
+					ActionTaken:     "solana_triggers_check",
+					DecisionSummary: fmt.Sprintf("Checked wallet %s (%d triggers evaluated, %d executed)", task.ExecutionBinding.WalletHandle, sum.Evaluated, sum.Triggered),
+					SignalEmitted:   sum.Triggered > 0,
+					ResultJSON:      string(b),
+				}, nil
+			}
+		}
+	}
+	return tasks.RunOutput{
+		Status:          "completed",
+		ActionTaken:     "trading_monitor",
+		DecisionSummary: fmt.Sprintf("Checked %s %s strategy rules", nonEmpty(task.ExecutionBinding.Venue, "paper"), nonEmpty(task.ExecutionBinding.Symbol, "SOL/USDC")),
+	}, nil
+}
+
+func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input tasks.RunInput) (tasks.RunOutput, error) {
 	switch task.GoalDomain {
 	case tasks.GoalNews:
 		wi, err := s.worldIntelService()
@@ -249,56 +329,7 @@ func (s *Store) runTaskDomain(ctx context.Context, task tasks.Task, input tasks.
 		}, nil
 
 	case tasks.GoalTrading:
-		walletID := strings.TrimPrefix(strings.TrimSpace(task.ExecutionBinding.WalletHandle), "@wallet:")
-		strategyID := strings.ToLower(strings.TrimSpace(task.Attachments.StrategyID))
-		if walletID != "" && strategyID == "auto-sweep" {
-			return s.runWalletAutoSweepTask(ctx, walletID, task)
-		}
-		if task.Attachments.ScriptID != "" {
-			ql, err := s.quantLabService()
-			if err == nil {
-				if rec, ok, gErr := ql.GetScript(ctx, task.Attachments.ScriptID); gErr == nil && ok {
-					bt, bErr := ql.RunBacktest(ctx, quantlab.BacktestRequest{
-						ScriptID: rec.ID,
-						Source:   rec.Source,
-						Config: quantlab.BacktestConfig{
-							Venue:    nonEmpty(task.ExecutionBinding.Venue, "kraken"),
-							Symbol:   nonEmpty(task.ExecutionBinding.Symbol, "SOL/USD"),
-							Interval: "15m",
-						},
-					})
-					if bErr == nil {
-						b, _ := json.Marshal(map[string]any{"scriptId": rec.ID, "walletId": walletID, "trades": bt.Metrics.TradeCount, "winRate": bt.Metrics.WinRatePct})
-						return tasks.RunOutput{
-							Status:          "completed",
-							ActionTaken:     "fasedscript_eval",
-							DecisionSummary: fmt.Sprintf("Evaluated %s (%d trades, %.1f%% win)", rec.Name, bt.Metrics.TradeCount, bt.Metrics.WinRatePct),
-							SignalEmitted:   bt.Metrics.TradeCount > 0,
-							ResultJSON:      string(b),
-						}, nil
-					}
-				}
-			}
-		}
-		if walletID != "" {
-			if ts, tErr := s.tradeService(); tErr == nil && ts != nil {
-				if sum, eErr := s.evaluateSolanaTriggers(ctx, ts); eErr == nil {
-					b, _ := json.Marshal(map[string]any{"walletId": walletID, "triggersEvaluated": sum.Evaluated, "triggered": sum.Triggered, "halted": sum.Halted})
-					return tasks.RunOutput{
-						Status:          "completed",
-						ActionTaken:     "solana_triggers_check",
-						DecisionSummary: fmt.Sprintf("Checked wallet %s (%d triggers evaluated, %d executed)", task.ExecutionBinding.WalletHandle, sum.Evaluated, sum.Triggered),
-						SignalEmitted:   sum.Triggered > 0,
-						ResultJSON:      string(b),
-					}, nil
-				}
-			}
-		}
-		return tasks.RunOutput{
-			Status:          "completed",
-			ActionTaken:     "trading_monitor",
-			DecisionSummary: fmt.Sprintf("Checked %s %s strategy rules", nonEmpty(task.ExecutionBinding.Venue, "paper"), nonEmpty(task.ExecutionBinding.Symbol, "SOL/USDC")),
-		}, nil
+		return s.runTaskTradingCore(ctx, task)
 
 	case tasks.GoalMining:
 		mEng, err := s.wenMiningEngine()
@@ -712,34 +743,7 @@ func (s *Store) runWalletAutoSweepTask(ctx context.Context, walletID string, tas
 }
 
 func (s *Store) runTaskAIGovernor(ctx context.Context, task tasks.Task, personas []tasks.TaskPersona, skills []tasks.TaskSkill, domainOut tasks.RunOutput, input tasks.RunInput) (tasks.RunOutput, error) {
-	personaName := "Default Analyst"
-	if len(personas) > 0 {
-		personaName = personas[0].Name
-	}
-	skillNames := make([]string, 0, len(skills))
-	for _, sk := range skills {
-		skillNames = append(skillNames, sk.Name)
-	}
-	summary := fmt.Sprintf("[%s] Evaluated %s (%s); skills=%s",
-		personaName, task.Name, nonEmpty(domainOut.DecisionSummary, "objective check"),
-		nonEmpty(strings.Join(skillNames, ", "), "none"))
-	if task.Tainted {
-		summary += " [tainted-context-guarded]"
-	}
-	b, _ := json.Marshal(map[string]any{
-		"persona": personaName,
-		"skills":  skillNames,
-		"tainted": task.Tainted,
-		"trigger": input.TriggerSource,
-	})
-	return tasks.RunOutput{
-		Status:          "completed",
-		ActionTaken:     "ai_governor_eval",
-		DecisionSummary: summary,
-		SignalEmitted:   domainOut.SignalEmitted,
-		ThresholdHit:    domainOut.ThresholdHit,
-		ResultJSON:      string(b),
-	}, nil
+	return s.runTaskAIGovernorLive(ctx, task, personas, skills, domainOut, input)
 }
 
 func nonEmpty(v, fallback string) string {
@@ -920,11 +924,17 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				edges, _ := eng.Store().ListEdges(ctx, taskID)
 				runs, _ := eng.Store().ListRuns(ctx, taskID, 30)
 				logs, _ := eng.Store().ListLogs(ctx, taskID, 100)
+				revisions, _ := eng.Store().ListRevisions(ctx, taskID, 20)
+				reflections, _ := eng.Store().ListReflections(ctx, taskID, 20)
+				lessons, _ := eng.Store().ListLessons(ctx, taskID, 30)
 				writeJSON(w, 200, map[string]any{
-					"task":  t,
-					"edges": edges,
-					"runs":  runs,
-					"logs":  logs,
+					"task":        t,
+					"edges":       edges,
+					"runs":        runs,
+					"logs":        logs,
+					"revisions":   revisions,
+					"reflections": reflections,
+					"lessons":     lessons,
 				})
 			case http.MethodPatch:
 				if !h.v2Mutation(w, r, token, true) {
@@ -1087,6 +1097,130 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 				return
 			}
 			writeJSON(w, 200, map[string]any{"deleted": true})
+
+		case len(parts) == 2 && action == "graph":
+			if r.Method == http.MethodGet {
+				t, err := eng.Store().GetTask(ctx, taskID)
+				if err != nil {
+					writeError(w, 404, "task not found")
+					return
+				}
+				graph := tasks.DefaultWorkflowGraphForTask(t)
+				if t.WorkflowGraph != nil {
+					graph = *t.WorkflowGraph
+				}
+				writeJSON(w, 200, map[string]any{"graph": graph, "taskId": taskID})
+				return
+			}
+			if r.Method == http.MethodPut && h.v2Mutation(w, r, token, true) {
+				var in struct {
+					Graph tasks.WorkflowGraph `json:"graph"`
+				}
+				if !httpapi.DecodeStrictJSON(w, r, 256*1024, &in) {
+					return
+				}
+				updated, err := eng.Store().SaveWorkflowGraph(ctx, taskID, in.Graph)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
+				}
+				writeJSON(w, 200, map[string]any{"task": updated, "graph": updated.WorkflowGraph})
+				return
+			}
+			writeError(w, 405, "method not allowed")
+
+		case len(parts) == 2 && action == "reflect":
+			if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			refCtx, refCancel := context.WithTimeout(r.Context(), 90*time.Second)
+			defer refCancel()
+			res, err := h.store.EvaluateTaskReflection(refCtx, taskID)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, res)
+
+		case len(parts) == 2 && action == "revisions":
+			if r.Method != http.MethodGet {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			revs, err := eng.Store().ListRevisions(ctx, taskID, 30)
+			if err != nil {
+				writeError(w, 500, "failed to list revisions")
+				return
+			}
+			refs, _ := eng.Store().ListReflections(ctx, taskID, 20)
+			writeJSON(w, 200, map[string]any{"revisions": revs, "reflections": refs})
+
+		case len(parts) == 4 && action == "revisions" && r.Method == http.MethodPost:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			revID := strings.TrimSpace(parts[2])
+			subAction := strings.TrimSpace(parts[3])
+			switch subAction {
+			case "approve":
+				cur, err := eng.Store().GetTask(ctx, taskID)
+				if err != nil {
+					writeError(w, 404, "task not found")
+					return
+				}
+				if cur.NeedsOwnerStepUpToActivate() {
+					if hasPW, _ := h.store.hasPassword(ctx); hasPW {
+						if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
+							return
+						}
+					}
+				}
+				updated, rev, err := eng.Store().PromoteRevision(ctx, taskID, revID)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
+				}
+				_, _ = eng.Store().AppendLog(ctx, tasks.TaskLog{
+					TaskID: taskID, Level: "info", Stage: "reflection",
+					Message: fmt.Sprintf("Owner promoted revision v%d (%s)", rev.Version, rev.Summary),
+				})
+				writeJSON(w, 200, map[string]any{"task": updated, "revision": rev})
+			case "reject":
+				rev, err := eng.Store().RejectRevision(ctx, taskID, revID)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
+				}
+				writeJSON(w, 200, map[string]any{"revision": rev})
+			case "rollback":
+				updated, rev, err := eng.Store().RollbackRevision(ctx, taskID, revID)
+				if err != nil {
+					writeError(w, 400, err.Error())
+					return
+				}
+				_, _ = eng.Store().AddLesson(ctx, tasks.TaskLesson{
+					TaskID:          taskID,
+					Category:        "rollback",
+					Severity:        "warn",
+					Lesson:          fmt.Sprintf("Owner rolled back task to v%d", rev.Version),
+					RevisionVersion: rev.Version,
+				})
+				writeJSON(w, 200, map[string]any{"task": updated, "revision": rev})
+			default:
+				writeError(w, 404, "not found")
+			}
+
+		case len(parts) == 2 && action == "lessons":
+			if r.Method != http.MethodGet {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			lessons, err := eng.Store().ListLessons(ctx, taskID, 40)
+			if err != nil {
+				writeError(w, 500, "failed to load lessons")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"lessons": lessons})
 
 		default:
 			writeError(w, 404, "not found")

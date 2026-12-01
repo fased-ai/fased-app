@@ -531,7 +531,7 @@ func allowed(method, route string) bool {
 	}
 	if strings.HasPrefix(route, "/api/v1/tasks/") {
 		rel := strings.TrimPrefix(route, "/api/v1/tasks/")
-		if rel == "libraries" {
+		if rel == "libraries" || rel == "edges" {
 			return method == http.MethodGet
 		}
 		if rel == "from-template" || rel == "swarm" || rel == "kill-all" {
@@ -543,16 +543,24 @@ func allowed(method, route string) bool {
 		}
 		if len(parts) == 2 && validPathSegment(parts[0]) {
 			switch parts[1] {
-			case "activate", "pause", "stop", "run":
+			case "activate", "pause", "stop", "run", "reflect":
 				return method == http.MethodPost
-			case "runs", "logs":
+			case "runs", "logs", "revisions", "lessons":
 				return method == http.MethodGet
+			case "graph":
+				return method == http.MethodGet || method == http.MethodPut
 			case "edges":
 				return method == http.MethodGet || method == http.MethodPost
 			}
 		}
 		if len(parts) == 3 && validPathSegment(parts[0]) && parts[1] == "edges" && validPathSegment(parts[2]) {
 			return method == http.MethodDelete
+		}
+		if len(parts) == 4 && validPathSegment(parts[0]) && parts[1] == "revisions" && validPathSegment(parts[2]) {
+			switch parts[3] {
+			case "approve", "reject", "rollback":
+				return method == http.MethodPost
+			}
 		}
 		return false
 	}
@@ -840,7 +848,7 @@ func forward(ctx context.Context, client *core.Client, original *http.Request, b
 	httpClient := *client.HTTP
 	if StreamingRoute(original.URL.Path) {
 		httpClient.Timeout = 0
-	} else if strings.HasPrefix(original.URL.Path, "/api/v1/agents/v2/") || original.URL.Path == "/api/v1/mcp" || original.URL.Path == "/api/v1/ai/connection" || strings.HasPrefix(original.URL.Path, "/api/v1/lab/") || strings.HasPrefix(original.URL.Path, "/api/v1/desk/") || strings.HasPrefix(original.URL.Path, "/api/v1/intel/") {
+	} else if strings.HasPrefix(original.URL.Path, "/api/v1/agents/v2/") || original.URL.Path == "/api/v1/mcp" || original.URL.Path == "/api/v1/ai/connection" || strings.HasPrefix(original.URL.Path, "/api/v1/lab/") || strings.HasPrefix(original.URL.Path, "/api/v1/desk/") || strings.HasPrefix(original.URL.Path, "/api/v1/intel/") || strings.HasPrefix(original.URL.Path, "/api/v1/tasks/") {
 		if httpClient.Timeout > 0 && httpClient.Timeout < 2*time.Minute {
 			httpClient.Timeout = 2 * time.Minute
 		}

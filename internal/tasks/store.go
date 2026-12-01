@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/scheduler"
 	_ "modernc.org/sqlite"
 )
 
@@ -187,9 +188,68 @@ CREATE TABLE IF NOT EXISTS task_templates (
   default_task_json TEXT NOT NULL,
   builtin INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL
-);`
+);
+
+CREATE TABLE IF NOT EXISTS task_revisions (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  proposed_by TEXT NOT NULL DEFAULT 'reflection',
+  summary TEXT NOT NULL DEFAULT '',
+  diff_json TEXT NOT NULL DEFAULT '{}',
+  snapshot_json TEXT NOT NULL DEFAULT '{}',
+  validation_kind TEXT NOT NULL DEFAULT '',
+  validation_passed INTEGER NOT NULL DEFAULT 0,
+  validation_summary TEXT NOT NULL DEFAULT '',
+  validation_report_json TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  promoted_at INTEGER NOT NULL DEFAULT 0,
+  rolled_back_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_task_revisions_task_ver ON task_revisions(task_id, version DESC);
+
+CREATE TABLE IF NOT EXISTS task_reflections (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  revision_version INTEGER NOT NULL DEFAULT 1,
+  runs_evaluated INTEGER NOT NULL DEFAULT 0,
+  win_rate_pct REAL NOT NULL DEFAULT 0,
+  net_pnl_microusd INTEGER NOT NULL DEFAULT 0,
+  avg_slippage_bps REAL NOT NULL DEFAULT 0,
+  diagnosis TEXT NOT NULL DEFAULT '',
+  recommendation TEXT NOT NULL DEFAULT '',
+  proposed_revision_id TEXT NOT NULL DEFAULT '',
+  auto_promoted INTEGER NOT NULL DEFAULT 0,
+  rolled_back INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_reflections_task_ts ON task_reflections(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS task_lessons (
+  id TEXT PRIMARY KEY,
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  category TEXT NOT NULL DEFAULT 'risk',
+  severity TEXT NOT NULL DEFAULT 'info',
+  lesson TEXT NOT NULL,
+  source_run_id TEXT NOT NULL DEFAULT '',
+  revision_version INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_lessons_task_ts ON task_lessons(task_id, created_at DESC);`
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("migrate tasks sqlite: %w", err)
+	}
+	// Additive columns for existing SQLite databases created before Wave 12A.
+	for _, stmt := range []string{
+		`ALTER TABLE tasks ADD COLUMN workflow_graph_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN reflection_policy_json TEXT NOT NULL DEFAULT '{}'`,
+		`ALTER TABLE tasks ADD COLUMN active_revision INTEGER NOT NULL DEFAULT 1`,
+		`ALTER TABLE task_runs ADD COLUMN outcome_kind TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE task_runs ADD COLUMN slippage_bps REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE task_runs ADD COLUMN revision_version INTEGER NOT NULL DEFAULT 1`,
+	} {
+		_, _ = db.ExecContext(ctx, stmt)
 	}
 	return nil
 }
@@ -234,6 +294,15 @@ func (s *Store) insertTaskLocked(ctx context.Context, t Task) error {
 	bindB, _ := json.Marshal(t.ExecutionBinding)
 	attB, _ := json.Marshal(t.Attachments)
 	conB, _ := json.Marshal(t.Constraints)
+	refB, _ := json.Marshal(t.ReflectionPolicy)
+	graphStr := ""
+	if t.WorkflowGraph != nil {
+		gb, _ := json.Marshal(t.WorkflowGraph)
+		graphStr = string(gb)
+	}
+	if t.ActiveRevision <= 0 {
+		t.ActiveRevision = 1
+	}
 	taintedInt := 0
 	if t.Tainted {
 		taintedInt = 1
@@ -242,11 +311,13 @@ func (s *Store) insertTaskLocked(ctx context.Context, t Task) error {
 INSERT INTO tasks (
   id, name, goal_domain, goal_objective, schedule_kind, schedule_spec_json,
   exec_mode, approval_policy, execution_binding_json, attachments_json, constraints_json,
+  workflow_graph_json, reflection_policy_json, active_revision,
   status, tainted, parent_task_id, swarm_group_id, template_id, created_via, policy_hash,
   last_run_at, next_run_at, last_hybrid_at, run_count, error_count, last_error, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		t.ID, t.Name, string(t.GoalDomain), t.GoalObjective, string(t.ScheduleKind), string(schedB),
 		string(t.ExecMode), string(t.ApprovalPolicy), string(bindB), string(attB), string(conB),
+		graphStr, string(refB), t.ActiveRevision,
 		string(t.Status), taintedInt, t.ParentTaskID, t.SwarmGroupID, t.TemplateID, t.CreatedVia, t.PolicyHash,
 		t.LastRunAt, t.NextRunAt, t.LastHybridAt, t.RunCount, t.ErrorCount, t.LastError, t.CreatedAt, t.UpdatedAt)
 	return err
@@ -254,11 +325,12 @@ INSERT INTO tasks (
 
 func scanTaskRow(row interface{ Scan(dest ...any) error }) (Task, error) {
 	var t Task
-	var goalDomain, schedKind, schedJSON, execMode, appPol, bindJSON, attJSON, conJSON, status string
+	var goalDomain, schedKind, schedJSON, execMode, appPol, bindJSON, attJSON, conJSON, graphJSON, refJSON, status string
 	var taintedInt int
 	if err := row.Scan(
 		&t.ID, &t.Name, &goalDomain, &t.GoalObjective, &schedKind, &schedJSON,
 		&execMode, &appPol, &bindJSON, &attJSON, &conJSON,
+		&graphJSON, &refJSON, &t.ActiveRevision,
 		&status, &taintedInt, &t.ParentTaskID, &t.SwarmGroupID, &t.TemplateID, &t.CreatedVia, &t.PolicyHash,
 		&t.LastRunAt, &t.NextRunAt, &t.LastHybridAt, &t.RunCount, &t.ErrorCount, &t.LastError, &t.CreatedAt, &t.UpdatedAt,
 	); err != nil {
@@ -270,15 +342,29 @@ func scanTaskRow(row interface{ Scan(dest ...any) error }) (Task, error) {
 	t.ApprovalPolicy = ApprovalPolicy(appPol)
 	t.Status = TaskStatus(status)
 	t.Tainted = taintedInt != 0
+	if t.ActiveRevision <= 0 {
+		t.ActiveRevision = 1
+	}
 	_ = json.Unmarshal([]byte(schedJSON), &t.ScheduleSpec)
 	_ = json.Unmarshal([]byte(bindJSON), &t.ExecutionBinding)
 	_ = json.Unmarshal([]byte(attJSON), &t.Attachments)
 	_ = json.Unmarshal([]byte(conJSON), &t.Constraints)
+	if strings.TrimSpace(graphJSON) != "" {
+		var wg WorkflowGraph
+		if json.Unmarshal([]byte(graphJSON), &wg) == nil {
+			t.WorkflowGraph = &wg
+		}
+	}
+	if strings.TrimSpace(refJSON) != "" {
+		_ = json.Unmarshal([]byte(refJSON), &t.ReflectionPolicy)
+	}
+	NormalizeReflectionPolicy(&t.ReflectionPolicy, t.GoalDomain)
 	return t, nil
 }
 
 const taskSelectCols = `id, name, goal_domain, goal_objective, schedule_kind, schedule_spec_json,
   exec_mode, approval_policy, execution_binding_json, attachments_json, constraints_json,
+  workflow_graph_json, reflection_policy_json, active_revision,
   status, tainted, parent_task_id, swarm_group_id, template_id, created_via, policy_hash,
   last_run_at, next_run_at, last_hybrid_at, run_count, error_count, last_error, created_at, updated_at`
 
@@ -357,6 +443,12 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	in.ErrorCount = cur.ErrorCount
 	in.LastRunAt = cur.LastRunAt
 	in.LastHybridAt = cur.LastHybridAt
+	if in.ActiveRevision <= 0 {
+		in.ActiveRevision = cur.ActiveRevision
+	}
+	if in.WorkflowGraph == nil {
+		in.WorkflowGraph = cur.WorkflowGraph
+	}
 	in.UpdatedAt = s.now().Unix()
 	if cur.Tainted {
 		in.Tainted = true
@@ -380,6 +472,12 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	bindB, _ := json.Marshal(in.ExecutionBinding)
 	attB, _ := json.Marshal(in.Attachments)
 	conB, _ := json.Marshal(in.Constraints)
+	refB, _ := json.Marshal(in.ReflectionPolicy)
+	graphStr := ""
+	if in.WorkflowGraph != nil {
+		gb, _ := json.Marshal(in.WorkflowGraph)
+		graphStr = string(gb)
+	}
 	taintedInt := 0
 	if in.Tainted {
 		taintedInt = 1
@@ -388,11 +486,13 @@ func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 UPDATE tasks SET
   name=?, goal_domain=?, goal_objective=?, schedule_kind=?, schedule_spec_json=?,
   exec_mode=?, approval_policy=?, execution_binding_json=?, attachments_json=?, constraints_json=?,
+  workflow_graph_json=?, reflection_policy_json=?, active_revision=?,
   status=?, tainted=?, parent_task_id=?, swarm_group_id=?, template_id=?, policy_hash=?,
   next_run_at=?, last_error=?, updated_at=?
 WHERE id=?`,
 		in.Name, string(in.GoalDomain), in.GoalObjective, string(in.ScheduleKind), string(schedB),
 		string(in.ExecMode), string(in.ApprovalPolicy), string(bindB), string(attB), string(conB),
+		graphStr, string(refB), in.ActiveRevision,
 		string(in.Status), taintedInt, in.ParentTaskID, in.SwarmGroupID, in.TemplateID, in.PolicyHash,
 		in.NextRunAt, in.LastError, in.UpdatedAt, in.ID)
 	return in, err
@@ -648,17 +748,35 @@ func (s *Store) RecordRun(ctx context.Context, run TaskRun, updatedHybridAt int6
 	if run.ThresholdHit {
 		thrInt = 1
 	}
+	if run.RevisionVersion <= 0 {
+		run.RevisionVersion = t.ActiveRevision
+		if run.RevisionVersion <= 0 {
+			run.RevisionVersion = 1
+		}
+	}
+	if run.OutcomeKind == "" {
+		switch {
+		case run.Status == "failed":
+			run.OutcomeKind = "error"
+		case run.PnLMicroUSD > 0 || run.SatEarnedAtoms > 0:
+			run.OutcomeKind = "win"
+		case run.PnLMicroUSD < 0:
+			run.OutcomeKind = "loss"
+		default:
+			run.OutcomeKind = "neutral"
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, `
 INSERT INTO task_runs (
   id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
   started_at, finished_at, duration_ms, tokens_in, tokens_out, cost_microusd,
-  pnl_microusd, sat_earned_atoms, signal_emitted, threshold_hit, action_taken,
-  decision_summary, result_json, error
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  pnl_microusd, sat_earned_atoms, outcome_kind, slippage_bps, revision_version,
+  signal_emitted, threshold_hit, action_taken, decision_summary, result_json, error
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		run.ID, run.TaskID, run.ParentRunID, run.TriggerSource, string(run.ExecMode), run.Status, taintedInt,
 		run.StartedAt, run.FinishedAt, run.DurationMs, run.TokensIn, run.TokensOut, run.CostMicroUSD,
-		run.PnLMicroUSD, run.SatEarnedAtoms, sigInt, thrInt, run.ActionTaken,
-		run.DecisionSummary, run.ResultJSON, run.Error); err != nil {
+		run.PnLMicroUSD, run.SatEarnedAtoms, run.OutcomeKind, run.SlippageBps, run.RevisionVersion,
+		sigInt, thrInt, run.ActionTaken, run.DecisionSummary, run.ResultJSON, run.Error); err != nil {
 		return Task{}, err
 	}
 	t.RunCount++
@@ -703,8 +821,8 @@ func (s *Store) ListRuns(ctx context.Context, taskID string, limit int) ([]TaskR
 	rows, err := s.db.QueryContext(ctx, `
 SELECT id, task_id, parent_run_id, trigger_source, exec_mode, status, tainted,
   started_at, finished_at, duration_ms, tokens_in, tokens_out, cost_microusd,
-  pnl_microusd, sat_earned_atoms, signal_emitted, threshold_hit, action_taken,
-  decision_summary, result_json, error
+  pnl_microusd, sat_earned_atoms, outcome_kind, slippage_bps, revision_version,
+  signal_emitted, threshold_hit, action_taken, decision_summary, result_json, error
 FROM task_runs WHERE task_id=? ORDER BY started_at DESC LIMIT ?`, taskID, limit)
 	if err != nil {
 		return nil, err
@@ -718,8 +836,8 @@ FROM task_runs WHERE task_id=? ORDER BY started_at DESC LIMIT ?`, taskID, limit)
 		if err := rows.Scan(
 			&r.ID, &r.TaskID, &r.ParentRunID, &r.TriggerSource, &em, &r.Status, &taintedInt,
 			&r.StartedAt, &r.FinishedAt, &r.DurationMs, &r.TokensIn, &r.TokensOut, &r.CostMicroUSD,
-			&r.PnLMicroUSD, &r.SatEarnedAtoms, &sigInt, &thrInt, &r.ActionTaken,
-			&r.DecisionSummary, &r.ResultJSON, &r.Error,
+			&r.PnLMicroUSD, &r.SatEarnedAtoms, &r.OutcomeKind, &r.SlippageBps, &r.RevisionVersion,
+			&sigInt, &thrInt, &r.ActionTaken, &r.DecisionSummary, &r.ResultJSON, &r.Error,
 		); err != nil {
 			return nil, err
 		}
@@ -897,8 +1015,17 @@ func computeNextRunAt(t Task, nowUnix int64, activating bool) int64 {
 		}
 		return nowUnix + sec
 	case ScheduleCron:
-		if activating && t.LastRunAt == 0 {
-			return nowUnix + 60
+		expr := strings.TrimSpace(t.ScheduleSpec.CronExpr)
+		if expr != "" {
+			cal := &scheduler.TaskCalendar{
+				Version:    "cron-v1",
+				Expression: expr,
+				TimeZone:   "UTC",
+				Until:      nowUnix + 366*86400,
+			}
+			if next := scheduler.NextCron(cal, nowUnix); next > 0 {
+				return next
+			}
 		}
 		return nowUnix + 60
 	case ScheduleOnce:
