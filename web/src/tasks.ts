@@ -59,6 +59,120 @@ export type TaskConstraints = {
   cooldownSec?: number;
 };
 
+export type WorkflowNodeKind =
+  | "trigger"
+  | "data"
+  | "condition"
+  | "ai_governor"
+  | "action"
+  | "notify"
+  | "reflect";
+
+export type WorkflowNode = {
+  id: string;
+  kind: WorkflowNodeKind;
+  subtype?: string;
+  label: string;
+  x: number;
+  y: number;
+  config?: Record<string, unknown>;
+};
+
+export type WorkflowEdge = {
+  id: string;
+  source: string;
+  target: string;
+  condition: EdgeCondition;
+  label?: string;
+  payloadMap?: Record<string, string>;
+};
+
+export type WorkflowViewport = {
+  x: number;
+  y: number;
+  zoom: number;
+};
+
+export type WorkflowGraph = {
+  version: number;
+  nodes: WorkflowNode[];
+  edges: WorkflowEdge[];
+  viewport: WorkflowViewport;
+};
+
+export type NodeTrace = {
+  nodeId: string;
+  kind: WorkflowNodeKind;
+  subtype?: string;
+  label: string;
+  status: "completed" | "skipped" | "failed" | string;
+  summary?: string;
+  durationMs: number;
+};
+
+export type ReflectionPolicy = {
+  enabled: boolean;
+  cadenceRuns?: number;
+  minRunsForEval?: number;
+  autoPromote?: boolean;
+  maxDrawdownPct?: number;
+  validationMode?: "quantlab_4gate" | "wen_oos_replay" | "heuristic" | string;
+};
+
+export type TaskRevision = {
+  id: string;
+  taskId: string;
+  version: number;
+  status:
+    "proposed" | "active" | "rejected" | "rolled_back" | "superseded" | string;
+  proposedBy: string;
+  summary: string;
+  diffJson?: string;
+  snapshotJson?: string;
+  validationKind?: string;
+  validationPassed: boolean;
+  validationSummary?: string;
+  validationReportJson?: string;
+  createdAt: number;
+  promotedAt?: number;
+  rolledBackAt?: number;
+};
+
+export type TaskReflection = {
+  id: string;
+  taskId: string;
+  revisionVersion: number;
+  runsEvaluated: number;
+  winRatePct: number;
+  netPnlMicroUsd: number;
+  avgSlippageBps: number;
+  diagnosis: string;
+  recommendation: string;
+  proposedRevisionId?: string;
+  autoPromoted?: boolean;
+  rolledBack?: boolean;
+  createdAt: number;
+};
+
+export type TaskLesson = {
+  id: string;
+  taskId: string;
+  category: string;
+  severity: "info" | "warn" | "critical" | string;
+  lesson: string;
+  sourceRunId?: string;
+  revisionVersion: number;
+  createdAt: number;
+};
+
+export type ReflectionEvalResponse = {
+  task: UniversalTask;
+  reflection: TaskReflection;
+  revision?: TaskRevision;
+  rolledBack?: boolean;
+  lessons?: TaskLesson[];
+};
+
 export type UniversalTask = {
   id: string;
   name: string;
@@ -71,6 +185,9 @@ export type UniversalTask = {
   executionBinding: ExecutionBinding;
   attachments: TaskAttachments;
   constraints: TaskConstraints;
+  workflowGraph?: WorkflowGraph;
+  reflectionPolicy?: ReflectionPolicy;
+  activeRevision?: number;
   status: TaskStatus;
   tainted?: boolean;
   parentTaskId?: string;
@@ -113,6 +230,9 @@ export type TaskRun = {
   costMicroUsd?: number;
   pnlMicroUsd?: number;
   satEarnedAtoms?: number;
+  outcomeKind?: string;
+  slippageBps?: number;
+  revisionVersion?: number;
   signalEmitted?: boolean;
   thresholdHit?: boolean;
   actionTaken?: string;
@@ -178,6 +298,9 @@ export type TaskDetail = {
   edges: TaskEdge[];
   runs: TaskRun[];
   logs: TaskLog[];
+  revisions?: TaskRevision[];
+  reflections?: TaskReflection[];
+  lessons?: TaskLesson[];
 };
 
 export type SwarmChildSpec = {
@@ -639,4 +762,281 @@ export async function requestTaskStepUpToken(
     { password, action: "task-activate", walletId: targetId },
   );
   return res.stepUpToken;
+}
+
+export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
+  kind: WorkflowNodeKind;
+  subtype: string;
+  label: string;
+  category: string;
+}> = [
+  {
+    kind: "trigger",
+    subtype: "interval",
+    label: "Interval Trigger",
+    category: "Triggers",
+  },
+  {
+    kind: "trigger",
+    subtype: "event",
+    label: "Event Bus Trigger",
+    category: "Triggers",
+  },
+  {
+    kind: "data",
+    subtype: "market_candle",
+    label: "Market Candles",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "world_intel",
+    label: "WorldIntel Feed",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "wen_round",
+    label: "WEN Round Feed",
+    category: "Data",
+  },
+  {
+    kind: "condition",
+    subtype: "threshold",
+    label: "Signal Filter",
+    category: "Logic",
+  },
+  {
+    kind: "ai_governor",
+    subtype: "llm_eval",
+    label: "AI Governor",
+    category: "AI",
+  },
+  {
+    kind: "action",
+    subtype: "trade_order",
+    label: "Trade Order",
+    category: "Actions",
+  },
+  {
+    kind: "action",
+    subtype: "wen_mine",
+    label: "WEN Mining",
+    category: "Actions",
+  },
+  {
+    kind: "notify",
+    subtype: "notify_alert",
+    label: "Dispatch Alert",
+    category: "Outputs",
+  },
+  {
+    kind: "reflect",
+    subtype: "reflect_4gate",
+    label: "Self-Learn & Validate",
+    category: "Learning",
+  },
+];
+
+export function nodeKindLabel(kind: WorkflowNodeKind): string {
+  switch (kind) {
+    case "trigger":
+      return "Trigger";
+    case "data":
+      return "Data";
+    case "condition":
+      return "Condition";
+    case "ai_governor":
+      return "AI Governor";
+    case "action":
+      return "Action";
+    case "notify":
+      return "Notify";
+    case "reflect":
+      return "Reflect";
+  }
+}
+
+export function computeBezierPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): string {
+  const dx = Math.max(56, Math.abs(x2 - x1) * 0.45);
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+}
+
+export function hasCycleInWorkflowGraph(
+  nodes: WorkflowNode[],
+  edges: WorkflowEdge[],
+): boolean {
+  const inDeg = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+  for (const n of nodes) {
+    inDeg.set(n.id, 0);
+    adj.set(n.id, []);
+  }
+  for (const e of edges) {
+    if (!inDeg.has(e.source) || !inDeg.has(e.target)) continue;
+    adj.get(e.source)!.push(e.target);
+    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1);
+  }
+  const q: string[] = [];
+  for (const [id, deg] of inDeg.entries()) {
+    if (deg === 0) q.push(id);
+  }
+  let visited = 0;
+  while (q.length > 0) {
+    const cur = q.shift()!;
+    visited++;
+    for (const nxt of adj.get(cur) ?? []) {
+      const nextDeg = (inDeg.get(nxt) ?? 0) - 1;
+      inDeg.set(nxt, nextDeg);
+      if (nextDeg === 0) q.push(nxt);
+    }
+  }
+  return visited !== nodes.length;
+}
+
+export function autoLayoutWorkflowGraph(graph: WorkflowGraph): WorkflowGraph {
+  const inDeg = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+  for (const n of graph.nodes) {
+    inDeg.set(n.id, 0);
+    adj.set(n.id, []);
+  }
+  for (const e of graph.edges) {
+    if (!inDeg.has(e.source) || !inDeg.has(e.target)) continue;
+    adj.get(e.source)!.push(e.target);
+    inDeg.set(e.target, (inDeg.get(e.target) ?? 0) + 1);
+  }
+  const depthMap = new Map<string, number>();
+  const queue: string[] = [];
+  for (const n of graph.nodes) {
+    if ((inDeg.get(n.id) ?? 0) === 0) {
+      depthMap.set(n.id, 0);
+      queue.push(n.id);
+    }
+  }
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    const d = depthMap.get(cur) ?? 0;
+    for (const nxt of adj.get(cur) ?? []) {
+      const prev = depthMap.get(nxt) ?? -1;
+      if (d + 1 > prev) depthMap.set(nxt, d + 1);
+      const nextDeg = (inDeg.get(nxt) ?? 0) - 1;
+      inDeg.set(nxt, nextDeg);
+      if (nextDeg <= 0) queue.push(nxt);
+    }
+  }
+  const cols = new Map<number, WorkflowNode[]>();
+  for (const n of graph.nodes) {
+    const col = depthMap.get(n.id) ?? 0;
+    const list = cols.get(col) ?? [];
+    list.push(n);
+    cols.set(col, list);
+  }
+  const positioned = graph.nodes.map((n) => {
+    const col = depthMap.get(n.id) ?? 0;
+    const list = cols.get(col) ?? [n];
+    const row = Math.max(
+      0,
+      list.findIndex((item) => item.id === n.id),
+    );
+    return {
+      ...n,
+      x: 40 + col * 240,
+      y: 48 + row * 124,
+    };
+  });
+  return {
+    ...graph,
+    nodes: positioned,
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+}
+
+export function parseNodeTraces(resultJson?: string): NodeTrace[] {
+  if (!resultJson) return [];
+  try {
+    const parsed = JSON.parse(resultJson) as { nodeTraces?: NodeTrace[] };
+    if (Array.isArray(parsed?.nodeTraces)) {
+      return parsed.nodeTraces;
+    }
+  } catch {}
+  return [];
+}
+
+export async function getTaskGraph(
+  core: AgentV2CoreClient,
+  taskId: string,
+): Promise<WorkflowGraph> {
+  const res = await core.request<{ graph: WorkflowGraph }>(
+    `tasks/${encodeURIComponent(taskId)}/graph`,
+    "GET",
+  );
+  return res.graph;
+}
+
+export async function saveTaskGraph(
+  core: AgentV2CoreClient,
+  taskId: string,
+  graph: WorkflowGraph,
+): Promise<{ task: UniversalTask; graph: WorkflowGraph }> {
+  return core.request<{ task: UniversalTask; graph: WorkflowGraph }>(
+    `tasks/${encodeURIComponent(taskId)}/graph`,
+    "PUT",
+    { graph },
+  );
+}
+
+export async function reflectTaskNow(
+  core: AgentV2CoreClient,
+  taskId: string,
+): Promise<ReflectionEvalResponse> {
+  return core.request<ReflectionEvalResponse>(
+    `tasks/${encodeURIComponent(taskId)}/reflect`,
+    "POST",
+    {},
+  );
+}
+
+export async function approveTaskRevision(
+  core: AgentV2CoreClient,
+  taskId: string,
+  revId: string,
+  stepUpToken?: string,
+): Promise<{ task: UniversalTask; revision: TaskRevision }> {
+  return core.request<{ task: UniversalTask; revision: TaskRevision }>(
+    `tasks/${encodeURIComponent(taskId)}/revisions/${encodeURIComponent(revId)}/approve`,
+    "POST",
+    {},
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
+}
+
+export async function rejectTaskRevision(
+  core: AgentV2CoreClient,
+  taskId: string,
+  revId: string,
+): Promise<{ revision: TaskRevision }> {
+  return core.request<{ revision: TaskRevision }>(
+    `tasks/${encodeURIComponent(taskId)}/revisions/${encodeURIComponent(revId)}/reject`,
+    "POST",
+    {},
+  );
+}
+
+export async function rollbackTaskRevision(
+  core: AgentV2CoreClient,
+  taskId: string,
+  revId: string,
+): Promise<{ task: UniversalTask; revision: TaskRevision }> {
+  return core.request<{ task: UniversalTask; revision: TaskRevision }>(
+    `tasks/${encodeURIComponent(taskId)}/revisions/${encodeURIComponent(revId)}/rollback`,
+    "POST",
+    {},
+  );
 }

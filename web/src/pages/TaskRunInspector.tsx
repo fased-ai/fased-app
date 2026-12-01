@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ReflectionPanel } from "../components/tasks/ReflectionPanel";
 import {
   ChevronDown,
   ChevronRight,
@@ -16,6 +17,7 @@ import {
 import {
   formatTaskSchedule,
   needsStepUpToActivate,
+  parseNodeTraces,
   statusPillTone,
   taskApprovalLabel,
   taskDomainLabel,
@@ -23,14 +25,16 @@ import {
   taskExecModeLabel,
   taskStatusLabel,
   type EdgeCondition,
+  type ReflectionPolicy,
   type TaskDetail,
   type TaskPersona,
+  type TaskRevision,
   type UniversalTask,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
 import type { SolanaWallet } from "../wallets";
 
-type DetailTab = "overview" | "runs" | "logs";
+type DetailTab = "overview" | "runs" | "learning" | "logs";
 type LogFilter = "all" | "warn" | "error";
 
 function fmtTime(epochSec?: number): string {
@@ -64,6 +68,7 @@ export function TaskRunInspector({
   personas,
   detail,
   busyId,
+  reflectBusyId = "",
   onActivate,
   onPause,
   onStop,
@@ -74,6 +79,11 @@ export function TaskRunInspector({
   onSelectTask,
   onAddEdge,
   onDeleteEdge,
+  onUpdateReflectionPolicy,
+  onReflectNow,
+  onApproveRevision,
+  onRejectRevision,
+  onRollbackRevision,
 }: {
   task: UniversalTask | null;
   allTasks: UniversalTask[];
@@ -81,6 +91,7 @@ export function TaskRunInspector({
   personas: TaskPersona[];
   detail: TaskDetail | null;
   busyId: string;
+  reflectBusyId?: string;
   onActivate: (task: UniversalTask) => void;
   onPause: (task: UniversalTask) => void;
   onStop: (task: UniversalTask) => void;
@@ -95,6 +106,14 @@ export function TaskRunInspector({
     condition: EdgeCondition,
   ) => Promise<void>;
   onDeleteEdge: (taskId: string, edgeId: string) => Promise<void>;
+  onUpdateReflectionPolicy: (
+    task: UniversalTask,
+    policy: ReflectionPolicy,
+  ) => Promise<void>;
+  onReflectNow: (task: UniversalTask) => Promise<void>;
+  onApproveRevision: (task: UniversalTask, rev: TaskRevision) => Promise<void>;
+  onRejectRevision: (task: UniversalTask, rev: TaskRevision) => Promise<void>;
+  onRollbackRevision: (task: UniversalTask, rev: TaskRevision) => Promise<void>;
 }) {
   const { t } = useUI();
   const [tab, setTab] = useState<DetailTab>("overview");
@@ -130,6 +149,11 @@ export function TaskRunInspector({
   const runs = detail?.runs ?? [];
   const logs = detail?.logs ?? [];
   const edges = detail?.edges ?? [];
+  const revisions = detail?.revisions ?? [];
+  const reflections = detail?.reflections ?? [];
+  const lessons = detail?.lessons ?? [];
+  const learningCount =
+    revisions.filter((r) => r.status === "proposed").length + lessons.length;
 
   const filteredLogs = logs.filter((entry) => {
     const lvl = (entry.level || "").toLowerCase();
@@ -204,6 +228,9 @@ export function TaskRunInspector({
             <span className="f-pill">
               {t(taskApprovalLabel(task.approvalPolicy))}
             </span>
+            {(task.activeRevision ?? 1) > 1 && (
+              <span className="f-pill f-mono">v{task.activeRevision}</span>
+            )}
             {task.tainted && (
               <span className="f-pill is-warn">{t("External input")}</span>
             )}
@@ -339,6 +366,17 @@ export function TaskRunInspector({
           onClick={() => setTab("runs")}
         >
           {t("Runs")} <span className="f-tab-count">{runs.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "learning"}
+          onClick={() => setTab("learning")}
+        >
+          {t("Learning")}{" "}
+          {learningCount > 0 && (
+            <span className="f-tab-count">{learningCount}</span>
+          )}
         </button>
         <button
           type="button"
@@ -606,6 +644,27 @@ export function TaskRunInspector({
                               </span>
                             )}
                           </div>
+                          {(() => {
+                            const traces = parseNodeTraces(run.resultJson);
+                            if (traces.length === 0) return null;
+                            return (
+                              <div className="tsk-run-traces">
+                                <span className="tsk-learn-label">
+                                  {t("Node traces")}
+                                </span>
+                                <div className="tsk-trace-pills">
+                                  {traces.map((tr) => (
+                                    <span
+                                      key={tr.nodeId}
+                                      className={`f-pill ${tr.status === "completed" ? "is-ok" : tr.status === "failed" ? "is-danger" : "is-warn"}`}
+                                    >
+                                      {tr.label} · {tr.durationMs}ms
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()}
                           {run.resultJson && (
                             <pre className="tsk-run-json f-mono">
                               {prettyJson(run.resultJson)}
@@ -619,6 +678,22 @@ export function TaskRunInspector({
               </div>
             )}
           </div>
+        )}
+
+        {tab === "learning" && (
+          <ReflectionPanel
+            task={task}
+            revisions={revisions}
+            reflections={reflections}
+            lessons={lessons}
+            busy={busy}
+            reflectBusy={reflectBusyId === task.id}
+            onUpdatePolicy={onUpdateReflectionPolicy}
+            onReflectNow={onReflectNow}
+            onApproveRevision={onApproveRevision}
+            onRejectRevision={onRejectRevision}
+            onRollbackRevision={onRollbackRevision}
+          />
         )}
 
         {tab === "logs" && (

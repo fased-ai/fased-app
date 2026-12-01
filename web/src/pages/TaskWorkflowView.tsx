@@ -1,3 +1,4 @@
+import { VisualFlowCanvas } from "../components/tasks/VisualFlowCanvas";
 import { ChevronRight, Plus } from "../icons";
 import {
   formatTaskSchedule,
@@ -7,7 +8,9 @@ import {
   taskExecModeLabel,
   taskStatusLabel,
   type TaskEdge,
+  type TaskRun,
   type UniversalTask,
+  type WorkflowGraph,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
 
@@ -15,17 +18,27 @@ export function TaskWorkflowView({
   tasks,
   edges,
   selectedId,
+  latestRun,
+  busyId = "",
   onSelect,
   onNewWorkflow,
+  onSaveGraph,
+  onRunNow,
 }: {
   tasks: UniversalTask[];
   edges: TaskEdge[];
   selectedId: string;
+  latestRun?: TaskRun | null;
+  busyId?: string;
   onSelect: (id: string) => void;
   onNewWorkflow: () => void;
+  onSaveGraph: (taskId: string, graph: WorkflowGraph) => Promise<void>;
+  onRunNow: (task: UniversalTask) => Promise<void> | void;
 }) {
   const { t } = useUI();
   const taskMap = new Map(tasks.map((item) => [item.id, item]));
+  const activeTask =
+    tasks.find((item) => item.id === selectedId) ?? tasks[0] ?? null;
 
   const incoming = new Map<string, number>();
   const adj = new Map<string, TaskEdge[]>();
@@ -94,62 +107,81 @@ export function TaskWorkflowView({
         </button>
       </div>
 
-      <div className="tsk-wf-columns">
-        {layers.map((layer, depth) => (
-          <div key={depth} className="tsk-wf-col">
-            <div className="tsk-wf-stage">
-              {depth === 0 ? t("Start") : `${t("Step")} ${depth + 1}`}
-            </div>
-            <div className="tsk-wf-nodes">
-              {layer.map((node) => {
-                const parentEdges = edges.filter(
-                  (e) => e.childTaskId === node.id,
-                );
-                const selected = node.id === selectedId;
-                return (
-                  <button
-                    key={node.id}
-                    type="button"
-                    className={`tsk-wf-node ${selected ? "is-selected" : ""}`}
-                    onClick={() => onSelect(node.id)}
-                  >
-                    <div className="tsk-wf-node-head">
-                      <span
-                        className={`tsk-dot ${statusPillTone(node.status)}`}
-                        aria-hidden="true"
-                      />
-                      <strong className="tsk-wf-node-title">{node.name}</strong>
-                      <span className={`f-pill ${statusPillTone(node.status)}`}>
-                        {t(taskStatusLabel(node.status))}
-                      </span>
-                    </div>
-                    <div className="tsk-wf-node-meta">
-                      <span>{t(taskDomainLabel(node.goalDomain))}</span>
-                      <span>{t(taskExecModeLabel(node.execMode))}</span>
-                      <span className="f-mono">{formatTaskSchedule(node)}</span>
-                    </div>
-                    {parentEdges.length > 0 && (
-                      <div className="tsk-wf-edges">
-                        {parentEdges.map((edge) => (
-                          <span key={edge.id} className="tsk-wf-edge-chip">
-                            <ChevronRight size={11} aria-hidden="true" />
-                            <span>
-                              {taskMap.get(edge.parentTaskId)?.name ??
-                                edge.parentTaskId}
-                            </span>
-                            <span className="f-pill">
-                              {t(taskEdgeConditionLabel(edge.condition))}
-                            </span>
-                          </span>
-                        ))}
+      {activeTask && (
+        <VisualFlowCanvas
+          task={activeTask}
+          latestRun={latestRun}
+          busy={busyId === activeTask.id}
+          onSaveGraph={onSaveGraph}
+          onRunNow={onRunNow}
+        />
+      )}
+
+      <div className="tsk-wf-swarm-section">
+        <div className="tsk-wf-stage">{t("Swarm Steps")}</div>
+        <div className="tsk-wf-columns">
+          {layers.map((layer, depth) => (
+            <div key={depth} className="tsk-wf-col">
+              <div className="tsk-wf-stage">
+                {depth === 0 ? t("Start") : `${t("Step")} ${depth + 1}`}
+              </div>
+              <div className="tsk-wf-nodes">
+                {layer.map((node) => {
+                  const parentEdges = edges.filter(
+                    (e) => e.childTaskId === node.id,
+                  );
+                  const selected = node.id === selectedId;
+                  return (
+                    <button
+                      key={node.id}
+                      type="button"
+                      className={`tsk-wf-node ${selected ? "is-selected" : ""}`}
+                      onClick={() => onSelect(node.id)}
+                    >
+                      <div className="tsk-wf-node-head">
+                        <span
+                          className={`tsk-dot ${statusPillTone(node.status)}`}
+                          aria-hidden="true"
+                        />
+                        <strong className="tsk-wf-node-title">
+                          {node.name}
+                        </strong>
+                        <span
+                          className={`f-pill ${statusPillTone(node.status)}`}
+                        >
+                          {t(taskStatusLabel(node.status))}
+                        </span>
                       </div>
-                    )}
-                  </button>
-                );
-              })}
+                      <div className="tsk-wf-node-meta">
+                        <span>{t(taskDomainLabel(node.goalDomain))}</span>
+                        <span>{t(taskExecModeLabel(node.execMode))}</span>
+                        <span className="f-mono">
+                          {formatTaskSchedule(node)}
+                        </span>
+                      </div>
+                      {parentEdges.length > 0 && (
+                        <div className="tsk-wf-edges">
+                          {parentEdges.map((edge) => (
+                            <span key={edge.id} className="tsk-wf-edge-chip">
+                              <ChevronRight size={11} aria-hidden="true" />
+                              <span>
+                                {taskMap.get(edge.parentTaskId)?.name ??
+                                  edge.parentTaskId}
+                              </span>
+                              <span className="f-pill">
+                                {t(taskEdgeConditionLabel(edge.condition))}
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
+          ))}
+        </div>
       </div>
     </div>
   );
