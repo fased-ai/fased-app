@@ -1,6 +1,6 @@
 # Fased Source-Available License 1.0 (FSAL-1.0)
 
-Copyright (c) 2026 Fased / Fcode. All rights reserved.
+Copyright (c) 2026 Fased AI / Fcode AI. All rights reserved.
 
 This software is **Source-Available and Auditable**. Every line of custody, signing, wire-verification, and execution code is published so users and security researchers can inspect and verify it directly. This is **not** an OSI-approved open-source license.
 
@@ -24,11 +24,11 @@ You **may not**, without a separate written [Commercial License](COMMERCIAL.md) 
 2. **No Circumvention of Fee, Billing, or Tier Controls:** Remove, disable, bypass, redirect, or circumvent any license key, subscription entitlement, API quota gate, platform fee schedule, or builder fee schedule in any version provided to or used on behalf of others.
 3. **No Distribution of Modified Copies:** Distribute, publish, re-package, or share modified copies, forks, or re-compiled binaries of the software to third parties. (Sharing unmodified official links to official Fased releases is permitted.)
 4. **No Removal of Notices:** Remove, obscure, or alter any copyright notice, license text, `NOTICE` attribution, or required disclaimer.
-5. **No Trademark Rights:** Use the Fased, Fcode, WEN, or related names, logos, domains, or visual identity except as expressly permitted under the [Trademark Policy](TRADEMARK.md).
+5. **No Trademark Rights:** Use the Fased, Fased AI, Fcode AI, WEN, or related names, logos, domains, or visual identity except as expressly permitted under the [Trademark Policy](TRADEMARK.md).
 
 ## 4. Separate Hosted Services & Commercial Licensing
 
-Access to hosted infrastructure operated by Fased (such as managed RPC/MEV relays, cloud trigger relays, hosted intelligence feeds, and paid Pro / Business / API tiers, including `FCOD` subscription tiers and `WENSAT` staker discounts) is governed separately by Fased's hosted service terms and [Commercial Licensing](COMMERCIAL.md). Running the local software yourself does not grant free access to hosted Fased infrastructure.
+Access to hosted infrastructure operated by Fased AI / Fcode AI (such as managed fast-lane RPC/MEV relays, 24/7 Cloud Runner execution relays, curated intelligence feeds, Hub marketplace distribution, and paid Pro / Business / API tiers, including `FCOD` subscription tiers and `WENSAT` staker discounts) is governed separately by Fased AI's hosted service terms and [Commercial Licensing](COMMERCIAL.md). Running the local software yourself does not grant free access to hosted infrastructure.
 
 ## 5. Patent License & Defensive Termination
 

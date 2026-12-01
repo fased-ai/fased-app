@@ -4,6 +4,11 @@ import { classify, lanes, verifyGate } from "./ci-routing.mjs";
 
 test("docs, RPC, UI and coupled changes select bounded coverage", () => {
   assert.equal(classify(["docs/signer.md"]).core, false);
+  assert.equal(
+    classify(["LICENSE", "TRADEMARK.md", "COMMERCIAL.md", "CONTRIBUTING.md"])
+      .scope,
+    "none",
+  );
   const rpc = classify([
     "internal/core/rpc_public.go",
     "internal/core/rpc_check_test.go",
@@ -309,7 +314,7 @@ test("ordinary recovery checks leave signer time for privileged bootstrap withou
       `only selected custody changes: ${name}`,
     );
   }
-  assert.match(signer, /timeout-minutes: 5/);
+  assert.match(signer, /timeout-minutes: 10/);
   assert.match(
     signer,
     /Actual older-helper bootstrap and subsequent coordinated update/,

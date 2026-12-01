@@ -69,7 +69,9 @@ export function classify(paths) {
   for (const file of paths) {
     if (!file || file.includes("\n") || file.includes("\r")) return full();
     if (
-      /^(README\.md|AGENTS\.md|LICENSE|NOTICE|docs\/.*\.mdx?)$/.test(file) ||
+      /^(README\.md|AGENTS\.md|LICENSE|NOTICE|TRADEMARK\.md|COMMERCIAL\.md|CONTRIBUTING\.md|docs\/.*\.mdx?)$/.test(
+        file,
+      ) ||
       /^(docs\/docs\.json|docs\/\.mintignore)$/.test(file) ||
       /^docs\/assets\/[\w./-]+\.(svg|png|jpe?g|webp|ico|txt)$/.test(file)
     )
