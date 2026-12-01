@@ -384,7 +384,12 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/mcp" {
 		if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(rawAuth, "Bearer "+mcpTokenPrefix) {
 			mcpTok := strings.TrimSpace(strings.TrimPrefix(rawAuth, "Bearer "))
-			if ok, scopes := h.store.ValidateMCPTokenWithScopes(r.Context(), mcpTok); ok {
+			ok, scopes, qErr := h.store.ValidateAndMeterMCPToken(r.Context(), mcpTok)
+			if errors.Is(qErr, ErrMCPQuotaExceeded) {
+				writeError(w, 429, qErr.Error())
+				return
+			}
+			if ok {
 				h.mcpAPIWithScopedToken(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)))
 				return
 			}
@@ -827,6 +832,10 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Path == "/api/v1/settings/service-quotas" {
 			h.handleServiceQuotasAPI(w, r, token)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/cloud/") {
+			h.handleCloudAPI(w, r, token)
 			return
 		}
 		if r.URL.Path == "/api/v1/wallets" || strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") {

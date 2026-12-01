@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -20,6 +22,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/quantlab"
 	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/swarm"
+	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 type stage6Runtime struct {
@@ -193,6 +196,33 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 				code = 404
 			}
 			writeError(w, code, instErr.Error())
+			return true
+		}
+		writeJSON(w, 200, pkg)
+		return true
+
+	case "/api/v1/hub/export-task":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return true
+		}
+		var req struct {
+			TaskID           string  `json:"taskId"`
+			AuthorName       string  `json:"authorName,omitempty"`
+			Description      string  `json:"description,omitempty"`
+			Version          string  `json:"version,omitempty"`
+			PriceMonthlyUSD  float64 `json:"priceMonthlyUsd,omitempty"`
+			PriceMonthlyFCOD float64 `json:"priceMonthlyFcod,omitempty"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return true
+		}
+		pkg, expErr := h.store.exportTaskAsHubPackage(r.Context(), req.TaskID, req.AuthorName, req.Description, req.Version, req.PriceMonthlyUSD, req.PriceMonthlyFCOD)
+		if expErr != nil {
+			writeError(w, 400, expErr.Error())
 			return true
 		}
 		writeJSON(w, 200, pkg)
@@ -657,9 +687,232 @@ func (s *Store) deployHubPackage(ctx context.Context, pkg hub.Package) (string, 
 		}
 		return "agent_memory", fmt.Sprintf("Saved untrusted hub skill %s", pkg.ID), nil
 
+	case hub.KindTaskFlow:
+		eng, err := s.tasksEngine()
+		if err != nil {
+			return "", "", err
+		}
+		var flow struct {
+			Name          string               `json:"name"`
+			GoalDomain    string               `json:"goalDomain"`
+			GoalObjective string               `json:"goalObjective"`
+			ScheduleKind  string               `json:"scheduleKind"`
+			IntervalSec   int64                `json:"intervalSec"`
+			CronExpr      string               `json:"cronExpr"`
+			ExecMode      string               `json:"execMode"`
+			Venue         string               `json:"venue"`
+			Symbol        string               `json:"symbol"`
+			WorkflowGraph *tasks.WorkflowGraph `json:"workflowGraph"`
+		}
+		if err := json.Unmarshal([]byte(pkg.Payload), &flow); err != nil {
+			return "", "", fmt.Errorf("invalid task_flow payload: %w", err)
+		}
+		if flow.WorkflowGraph != nil {
+			if err := tasks.ValidateWorkflowGraph(flow.WorkflowGraph); err != nil {
+				return "", "", err
+			}
+		}
+		domain := tasks.GoalDomain(strings.TrimSpace(flow.GoalDomain))
+		if domain == "" {
+			domain = tasks.GoalTrading
+		}
+		schedKind := tasks.ScheduleKind(strings.TrimSpace(flow.ScheduleKind))
+		if schedKind == "" {
+			schedKind = tasks.ScheduleInterval
+		}
+		execMode := tasks.ExecMode(strings.TrimSpace(flow.ExecMode))
+		if execMode == "" {
+			execMode = tasks.ExecHybrid
+		}
+		// Third-party Hub visual task flows always install as manual Draft + Tainted so the owner reviews before activating.
+		created, err := eng.CreateTask(ctx, tasks.Task{
+			Name:          nonEmpty(strings.TrimSpace(flow.Name), pkg.Name),
+			GoalDomain:    domain,
+			GoalObjective: nonEmpty(strings.TrimSpace(flow.GoalObjective), pkg.Description),
+			ScheduleKind:  schedKind,
+			ScheduleSpec: tasks.ScheduleSpec{
+				IntervalSec: flow.IntervalSec,
+				CronExpr:    flow.CronExpr,
+			},
+			ExecMode:       execMode,
+			ApprovalPolicy: tasks.ApprovalManual,
+			ExecutionBinding: tasks.ExecutionBinding{
+				Venue:  flow.Venue,
+				Symbol: flow.Symbol,
+			},
+			WorkflowGraph: flow.WorkflowGraph,
+			Status:        tasks.StatusDraft,
+			Tainted:       true,
+			CreatedVia:    "hub",
+		})
+		if err != nil {
+			return "", "", err
+		}
+		return "tasks", fmt.Sprintf("Installed draft visual flow %s (%s)", created.Name, created.ID), nil
+
+	case hub.KindWENCurve:
+		var curve map[string]any
+		if err := json.Unmarshal([]byte(pkg.Payload), &curve); err != nil {
+			return "", "", fmt.Errorf("invalid wen_curve payload: %w", err)
+		}
+		if s.dir != "" {
+			curvesPath := filepath.Join(s.dir, "wen-hub-curves.json")
+			existing := map[string]any{}
+			if raw, rErr := os.ReadFile(curvesPath); rErr == nil {
+				_ = json.Unmarshal(raw, &existing)
+			}
+			curve["hubPackageId"] = pkg.ID
+			curve["version"] = pkg.Version
+			curve["authorPubKeyHex"] = pkg.AuthorPubKeyHex
+			existing[pkg.ID] = curve
+			if b, mErr := json.MarshalIndent(existing, "", "  "); mErr == nil {
+				tmp := curvesPath + ".tmp"
+				if os.WriteFile(tmp, b, 0o600) == nil {
+					_ = os.Rename(tmp, curvesPath)
+				}
+			}
+		}
+		return "wen_mining", fmt.Sprintf("Installed WEN mining curve %s", pkg.Name), nil
+
 	default:
 		return "", "", fmt.Errorf("unsupported hub package kind %q", pkg.Kind)
 	}
+}
+
+func (s *Store) localHubAuthorKey() (ed25519.PrivateKey, error) {
+	if s.dir == "" {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		return priv, err
+	}
+	dir := filepath.Join(s.dir, "hub")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	keyPath := filepath.Join(dir, "author.key")
+	if raw, err := os.ReadFile(keyPath); err == nil {
+		if seed, decErr := hex.DecodeString(strings.TrimSpace(string(raw))); decErr == nil && len(seed) == ed25519.SeedSize {
+			return ed25519.NewKeyFromSeed(seed), nil
+		}
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	seedHex := hex.EncodeToString(priv.Seed())
+	tmp := keyPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(seedHex+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	_ = os.Rename(tmp, keyPath)
+	return priv, nil
+}
+
+func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, description, version string, priceUSD, priceFCOD float64) (hub.Package, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return hub.Package{}, errors.New("taskId required")
+	}
+	eng, err := s.tasksEngine()
+	if err != nil {
+		return hub.Package{}, err
+	}
+	t, err := eng.Store().GetTask(ctx, taskID)
+	if err != nil {
+		return hub.Package{}, errors.New("task not found")
+	}
+	graph := t.WorkflowGraph
+	if graph == nil {
+		def := tasks.DefaultWorkflowGraphForTask(t)
+		graph = &def
+	}
+	// Strictly non-custodial export: strip walletHandle, accountId, and private bindings.
+	payloadObj := map[string]any{
+		"name":          t.Name,
+		"goalDomain":    t.GoalDomain,
+		"goalObjective": t.GoalObjective,
+		"scheduleKind":  t.ScheduleKind,
+		"intervalSec":   t.ScheduleSpec.IntervalSec,
+		"cronExpr":      t.ScheduleSpec.CronExpr,
+		"execMode":      t.ExecMode,
+		"venue":         t.ExecutionBinding.Venue,
+		"symbol":        t.ExecutionBinding.Symbol,
+		"workflowGraph": graph,
+	}
+	payloadBytes, err := json.Marshal(payloadObj)
+	if err != nil {
+		return hub.Package{}, err
+	}
+	slug := strings.ToLower(strings.TrimSpace(t.Name))
+	var cleanSlug strings.Builder
+	lastDash := false
+	for _, r := range slug {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			cleanSlug.WriteRune(r)
+			lastDash = false
+		} else if !lastDash && cleanSlug.Len() > 0 {
+			cleanSlug.WriteByte('-')
+			lastDash = true
+		}
+		if cleanSlug.Len() >= 48 {
+			break
+		}
+	}
+	pkgID := "flow-" + strings.Trim(cleanSlug.String(), "-")
+	if len(pkgID) < 8 {
+		pkgID = "flow-custom-task"
+	}
+	ver := strings.TrimSpace(version)
+	if ver == "" {
+		ver = fmt.Sprintf("1.0.%d", max(0, t.ActiveRevision-1))
+	}
+	revs, _ := eng.Store().ListRevisions(ctx, t.ID, 10)
+	verified4Gate := false
+	for _, r := range revs {
+		if r.ValidationPassed {
+			verified4Gate = true
+			break
+		}
+	}
+	priv, err := s.localHubAuthorKey()
+	if err != nil {
+		return hub.Package{}, err
+	}
+	pkg := hub.Package{
+		ID:               pkgID,
+		Name:             t.Name,
+		Kind:             hub.KindTaskFlow,
+		Version:          ver,
+		AuthorName:       nonEmpty(strings.TrimSpace(authorName), "Local Creator"),
+		Description:      nonEmpty(strings.TrimSpace(description), t.GoalObjective),
+		Category:         string(t.GoalDomain),
+		PriceMonthlyUSD:  priceUSD,
+		PriceMonthlyFCOD: priceFCOD,
+		Verified4Gate:    verified4Gate,
+		Payload:          string(payloadBytes),
+	}
+	if err := hub.SignPackage(priv, &pkg); err != nil {
+		return hub.Package{}, err
+	}
+	rt, err := s.ensureStage6Runtime()
+	if err != nil {
+		return hub.Package{}, err
+	}
+	return rt.hub.Publish(ctx, hub.PublishRequest{
+		ID:               pkg.ID,
+		Name:             pkg.Name,
+		Kind:             pkg.Kind,
+		Version:          pkg.Version,
+		AuthorPubKeyHex:  pkg.AuthorPubKeyHex,
+		AuthorName:       pkg.AuthorName,
+		Description:      pkg.Description,
+		Category:         pkg.Category,
+		PriceMonthlyUSD:  pkg.PriceMonthlyUSD,
+		PriceMonthlyFCOD: pkg.PriceMonthlyFCOD,
+		PlatformFeePct:   pkg.PlatformFeePct,
+		Verified4Gate:    pkg.Verified4Gate,
+		Payload:          pkg.Payload,
+		SignatureHex:     pkg.SignatureHex,
+	})
 }
 
 // handleSwarmRelay admits unauthenticated peer-to-peer HTTP POSTs authenticated solely by

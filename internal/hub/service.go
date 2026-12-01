@@ -61,17 +61,25 @@ func deterministicFixtureKey(label string) ed25519.PrivateKey {
 
 func (s *Service) seedDefaultPackages(ctx context.Context) error {
 	existing, err := s.store.listPackages(ctx)
-	if err != nil || len(existing) > 0 {
+	if err != nil {
 		return err
+	}
+	existingIDs := make(map[string]bool, len(existing))
+	for _, p := range existing {
+		existingIDs[p.ID] = true
 	}
 	priv := deterministicFixtureKey("community-publisher")
 	nowUnix := s.now().UTC().Unix()
 	samples := []Package{
 		{
-			ID:      "hub-momentum-rsi",
-			Name:    "Momentum RSI Filter",
-			Kind:    KindFasedScript,
-			Version: "1.0.0",
+			ID:            "hub-momentum-rsi",
+			Name:          "Momentum RSI Filter",
+			Kind:          KindFasedScript,
+			Version:       "1.0.0",
+			AuthorName:    "Fased Community",
+			Description:   "EMA 12 + RSI 14 momentum crossover filter verified by FasedScript AST sandbox.",
+			Category:      "trading",
+			Verified4Gate: true,
 			Payload: `const fast = ema(close, 12);
 const r = rsi(close, 14);
 const bull = crossunder(r, 32) || (close > fast && r > 52);
@@ -80,19 +88,51 @@ signal("long", bull);`,
 				AmountSAT: 250,
 				Status:    StatusDeferredWEN,
 			},
-			CreatedAt: nowUnix - 120,
+			CreatedAt: nowUnix - 60,
 		},
 		{
-			ID:        "hub-macro-watchlist",
-			Name:      "Stage 5 Multi-Asset Watchlist",
-			Kind:      KindWatchlistPack,
-			Version:   "1.0.0",
-			Payload:   `{"venues":["hyperliquid","binance","okx","alpaca"],"symbols":["BTC","ETH","SOL","SPY","NVDA"]}`,
-			SATBond:   SATBondMetadata{AmountSAT: 100, Status: StatusDeferredWEN},
-			CreatedAt: nowUnix - 60,
+			ID:          "hub-macro-watchlist",
+			Name:        "Stage 5 Multi-Asset Watchlist",
+			Kind:        KindWatchlistPack,
+			Version:     "1.0.0",
+			AuthorName:  "Fased Community",
+			Description: "Cross-venue BTC/ETH/SOL + SPY/NVDA watchlist across Hyperliquid, Binance, OKX, and Alpaca.",
+			Category:    "news",
+			Payload:     `{"venues":["hyperliquid","binance","okx","alpaca"],"symbols":["BTC","ETH","SOL","SPY","NVDA"]}`,
+			SATBond:     SATBondMetadata{AmountSAT: 100, Status: StatusDeferredWEN},
+			CreatedAt:   nowUnix - 120,
+		},
+		{
+			ID:            "hub-btc-catalyst-flow",
+			Name:          "BTC Catalyst Self-Learning Flow",
+			Kind:          KindTaskFlow,
+			Version:       "1.0.0",
+			AuthorName:    "Fased Quant",
+			Description:   "5-node visual DAG combining WorldIntel catalysts, Hyperliquid BTC candles, AI Governor, and 4-Gate reflection.",
+			Category:      "trading",
+			Verified4Gate: true,
+			Payload:       `{"name":"BTC Catalyst Self-Learning Flow","goalDomain":"trading","goalObjective":"Evaluate urgent macro catalysts against Hyperliquid BTC 15m trend and validate revisions via 4-Gate.","scheduleKind":"interval","intervalSec":300,"execMode":"hybrid","venue":"hyperliquid","symbol":"BTC","workflowGraph":{"version":1,"nodes":[{"id":"trigger","kind":"trigger","subtype":"interval","label":"5m Trigger","x":40,"y":60},{"id":"data","kind":"data","subtype":"world_intel","label":"WorldIntel Feed","x":360,"y":60},{"id":"cond","kind":"condition","subtype":"threshold","label":"Urgency >= 70%","x":680,"y":60,"config":{"minUrgency":0.7}},{"id":"gov","kind":"ai_governor","subtype":"llm_eval","label":"AI Governor","x":1000,"y":60},{"id":"reflect","kind":"reflect","subtype":"reflect_4gate","label":"4-Gate Self-Learn","x":1320,"y":60}],"edges":[{"id":"e1","source":"trigger","target":"data","condition":"always"},{"id":"e2","source":"data","target":"cond","condition":"on_success"},{"id":"e3","source":"cond","target":"gov","condition":"on_signal"},{"id":"e4","source":"gov","target":"reflect","condition":"on_success"}],"viewport":{"x":0,"y":0,"zoom":1}}}`,
+			SATBond:       SATBondMetadata{AmountSAT: 500, Status: StatusDeferredWEN},
+			CreatedAt:     nowUnix - 180,
+		},
+		{
+			ID:            "hub-wen-adaptive-curve",
+			Name:          "WEN Adaptive 5-Range Curve",
+			Kind:          KindWENCurve,
+			Version:       "1.0.0",
+			AuthorName:    "WEN Miners Guild",
+			Description:   "Balanced 5-range WEN mining distribution (12/22/32/22/12) tuned for 10m BTC volatility regimes.",
+			Category:      "mining",
+			Verified4Gate: true,
+			Payload:       `{"name":"WEN Adaptive 5-Range Curve","preset":"wide","weights":[12,22,32,22,12],"regime":"balanced-10m"}`,
+			SATBond:       SATBondMetadata{AmountSAT: 300, Status: StatusDeferredWEN},
+			CreatedAt:     nowUnix - 240,
 		},
 	}
 	for i := range samples {
+		if existingIDs[samples[i].ID] {
+			continue
+		}
 		if err := SignPackage(priv, &samples[i]); err != nil {
 			return err
 		}
@@ -130,13 +170,20 @@ func (s *Service) Publish(ctx context.Context, req PublishRequest) (Package, err
 		return Package{}, errors.New("hub service closed")
 	}
 	pkg := Package{
-		ID:              req.ID,
-		Name:            req.Name,
-		Kind:            req.Kind,
-		Version:         req.Version,
-		AuthorPubKeyHex: req.AuthorPubKeyHex,
-		Payload:         req.Payload,
-		SignatureHex:    req.SignatureHex,
+		ID:               req.ID,
+		Name:             req.Name,
+		Kind:             req.Kind,
+		Version:          req.Version,
+		AuthorPubKeyHex:  req.AuthorPubKeyHex,
+		AuthorName:       req.AuthorName,
+		Description:      req.Description,
+		Category:         req.Category,
+		PriceMonthlyUSD:  req.PriceMonthlyUSD,
+		PriceMonthlyFCOD: req.PriceMonthlyFCOD,
+		PlatformFeePct:   req.PlatformFeePct,
+		Verified4Gate:    req.Verified4Gate,
+		Payload:          req.Payload,
+		SignatureHex:     req.SignatureHex,
 		SATBond: SATBondMetadata{
 			AmountSAT: req.AmountSAT,
 			Status:    StatusDeferredWEN,

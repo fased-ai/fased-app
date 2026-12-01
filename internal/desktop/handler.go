@@ -385,7 +385,7 @@ func RequestBodyLimit(route string) int64 {
 		return 512 * 1024
 	case strings.HasPrefix(route, "/api/v1/agents/v2/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining"):
 		return 256 * 1024
-	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || route == "/api/v1/settings/service-quotas":
+	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/"):
 		return 64 * 1024
 	default:
 		return 16 * 1024
@@ -591,6 +591,26 @@ func allowed(method, route string) bool {
 	}
 	if route == "/api/v1/settings/service-quotas" {
 		return method == http.MethodGet || method == http.MethodPut
+	}
+	if strings.HasPrefix(route, "/api/v1/cloud/") {
+		rel := strings.TrimPrefix(route, "/api/v1/cloud/")
+		switch rel {
+		case "status":
+			return method == http.MethodGet
+		case "config":
+			return method == http.MethodPut
+		case "entitlement":
+			return method == http.MethodPost || method == http.MethodDelete
+		case "runner/sync":
+			return method == http.MethodPost
+		case "api-keys":
+			return method == http.MethodGet || method == http.MethodPost
+		default:
+			if strings.HasPrefix(rel, "api-keys/") {
+				return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(rel, "api-keys/"))
+			}
+			return false
+		}
 	}
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
@@ -805,7 +825,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/hub/packages", "/api/v1/swarm/status":
 		return method == http.MethodGet
-	case "/api/v1/hub/publish", "/api/v1/hub/install":
+	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/export-task":
 		return method == http.MethodPost
 	case "/api/v1/swarm/config":
 		return method == http.MethodPut
@@ -870,7 +890,7 @@ func responseLimit(route string) int64 {
 	if strings.HasPrefix(route, "/api/v1/lab/") {
 		return 2 * 1024 * 1024
 	}
-	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" {
+	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
 		return 1 * 1024 * 1024
 	}
 	if route == "/api/v1/accounts/read" {

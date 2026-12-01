@@ -244,7 +244,15 @@ try {
     const dest = path.join(root, "predecessor-" + role);
     execFileSync(
       "go",
-      ["build", "-buildvcs=false", "-o", dest, "./cmd/fased-" + role],
+      [
+        "build",
+        "-buildvcs=false",
+        "-ldflags",
+        "-s -w",
+        "-o",
+        dest,
+        "./cmd/fased-" + role,
+      ],
       {
         cwd: scratch,
         stdio: "inherit",
@@ -292,7 +300,16 @@ func init() { if len(os.Args)>1 && os.Args[1]=="serve" { os.Exit(92) } }
   const guarded = path.join(root, "guarded-app");
   execFileSync(
     "go",
-    ["test", "-c", "-buildvcs=false", "-o", guarded, "./cmd/fased-app"],
+    [
+      "test",
+      "-c",
+      "-buildvcs=false",
+      "-ldflags",
+      "-s -w",
+      "-o",
+      guarded,
+      "./cmd/fased-app",
+    ],
     {
       cwd: guardedSource,
       stdio: "inherit",

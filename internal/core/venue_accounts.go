@@ -345,7 +345,7 @@ func (s *Store) CreateVenueAccount(_ context.Context, req CreateVenueAccountRequ
 			rec.SealedAgentKey = sealed
 			rec.HasCredentials = true
 		}
-		if sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, onchain.FeeTierStandard); sched.Enabled {
+		if sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, s.ActiveFeeTier(context.Background())); sched.Enabled {
 			rec.BuilderAddress = sched.BuilderAddress
 			rec.BuilderFeeRatePct = sched.MaxFeeRatePct
 		} else {
@@ -674,7 +674,7 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 
 		builderAddr := strings.TrimSpace(acct.BuilderAddress)
 		if builderAddr == "" {
-			if sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, onchain.FeeTierStandard); sched.BuilderAddress != "" {
+			if sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, s.ActiveFeeTier(ctx)); sched.BuilderAddress != "" {
 				builderAddr = sched.BuilderAddress
 				acct.BuilderAddress = builderAddr
 			}
@@ -1000,7 +1000,7 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 	builderAddr := strings.TrimSpace(acct.BuilderAddress)
 	ratePct := nonEmpty(strings.TrimSpace(acct.BuilderFeeRatePct), "0.03%")
 	if builderAddr == "" {
-		sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, onchain.FeeTierStandard)
+		sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, s.ActiveFeeTier(ctx))
 		builderAddr = strings.TrimSpace(sched.BuilderAddress)
 		if sched.MaxFeeRatePct != "" {
 			ratePct = sched.MaxFeeRatePct
