@@ -1,15 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
+  autoLayoutWorkflowGraph,
+  computeBezierPath,
   defaultDefaultsForDomain,
   formatCronHuman,
   formatEventTopicLabel,
   formatTaskSchedule,
+  hasCycleInWorkflowGraph,
   needsStepUpToActivate,
+  nodeKindLabel,
+  parseNodeTraces,
   taskApprovalLabel,
   taskDomainLabel,
   taskEdgeConditionLabel,
   taskExecModeLabel,
   taskStatusLabel,
+  type WorkflowGraph,
 } from "./tasks";
 
 describe("tasks formatters and defaults", () => {
@@ -69,5 +75,54 @@ describe("tasks formatters and defaults", () => {
         executionBinding: { walletHandle: "@wallet:w1" },
       }),
     ).toBe(false);
+  });
+
+  it("computes cubic Bezier wires, detects cycles, lays out DAGs, and parses node traces", () => {
+    const path = computeBezierPath(240, 100, 480, 100);
+    expect(path.startsWith("M 240 100 C ")).toBe(true);
+    expect(path.endsWith("480 100")).toBe(true);
+
+    const acyclic: WorkflowGraph = {
+      version: 1,
+      nodes: [
+        { id: "n1", kind: "trigger", label: "Trigger", x: 0, y: 0 },
+        { id: "n2", kind: "data", label: "Feed", x: 0, y: 0 },
+        { id: "n3", kind: "action", label: "Act", x: 0, y: 0 },
+      ],
+      edges: [
+        { id: "e1", source: "n1", target: "n2", condition: "always" },
+        { id: "e2", source: "n2", target: "n3", condition: "on_signal" },
+      ],
+      viewport: { x: 0, y: 0, zoom: 1 },
+    };
+    expect(hasCycleInWorkflowGraph(acyclic.nodes, acyclic.edges)).toBe(false);
+    expect(
+      hasCycleInWorkflowGraph(acyclic.nodes, [
+        ...acyclic.edges,
+        { id: "e3", source: "n3", target: "n1", condition: "always" },
+      ]),
+    ).toBe(true);
+
+    const laidOut = autoLayoutWorkflowGraph(acyclic);
+    expect(laidOut.nodes[0].x).toBeLessThan(laidOut.nodes[1].x);
+    expect(laidOut.nodes[1].x).toBeLessThan(laidOut.nodes[2].x);
+    expect(nodeKindLabel("ai_governor")).toBe("AI Governor");
+
+    const traces = parseNodeTraces(
+      JSON.stringify({
+        nodeTraces: [
+          {
+            nodeId: "n1",
+            kind: "trigger",
+            label: "Trigger",
+            status: "completed",
+            durationMs: 4,
+          },
+        ],
+      }),
+    );
+    expect(traces).toHaveLength(1);
+    expect(traces[0].durationMs).toBe(4);
+    expect(parseNodeTraces("not-json")).toEqual([]);
   });
 });

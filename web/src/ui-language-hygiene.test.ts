@@ -115,6 +115,8 @@ describe("UI translation catalog hygiene", () => {
       "pages/TaskRunInspector.tsx",
       "pages/TasksWorkspace.tsx",
       "pages/TaskWorkflowView.tsx",
+      "components/tasks/VisualFlowCanvas.tsx",
+      "components/tasks/ReflectionPanel.tsx",
       "pages/TradeWorkspace.tsx",
       "pages/NewsWorkspace.tsx",
       "components/trade/BotAgentWidget.tsx",

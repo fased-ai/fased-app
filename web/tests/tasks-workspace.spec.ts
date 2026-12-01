@@ -135,6 +135,27 @@ test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, wor
   await expect(graph).toContainText("Risk Breaker");
   await expect(graph).toContainText("When signal fires");
 
+  // 4b. Wave 12B Visual n8n Flow Canvas: add a node, save graph, run flow, and verify Learning reflection tab.
+  const canvas = page.getByTestId("visual-flow-canvas");
+  await expect(canvas).toBeVisible();
+  await canvas.getByRole("button", { name: "Add Node", exact: true }).click();
+  await canvas.getByRole("menuitem", { name: "Dispatch Alert" }).click();
+  await expect(canvas).toContainText("Dispatch Alert");
+  await canvas.getByRole("button", { name: "Save Graph", exact: true }).click();
+  await expect(canvas).toContainText("Saved");
+  await canvas.getByRole("button", { name: "Run Flow", exact: true }).click();
+  await detail.getByRole("tab", { name: /Runs/ }).click();
+  await expect(detail.getByRole("tab", { name: /Runs/ })).toContainText("1");
+
+  await detail.getByRole("tab", { name: /Learning/ }).click();
+  const reflectionPanel = detail.getByTestId("task-reflection-panel");
+  await expect(reflectionPanel).toBeVisible();
+  await reflectionPanel
+    .getByRole("button", { name: "Reflect now", exact: true })
+    .click();
+  await expect(reflectionPanel).toContainText("Runs evaluated");
+  await expect(reflectionPanel).toContainText("Diagnosis");
+
   // 5. Switch back to Tasks tab, filter by Mining, and inline-confirm Delete.
   await page.getByRole("tab", { name: /Tasks/ }).first().click();
   const filters = page.getByRole("group", {

@@ -25,6 +25,7 @@ import { Layers, Plus, RefreshCw, Search, Settings, Shield, X } from "../icons";
 import {
   activateUniversalTask,
   addTaskEdge,
+  approveTaskRevision,
   createTaskSwarm,
   createUniversalTask,
   deleteTaskEdge,
@@ -38,8 +39,12 @@ import {
   listUniversalTasks,
   needsStepUpToActivate,
   pauseUniversalTask,
+  reflectTaskNow,
+  rejectTaskRevision,
   requestTaskStepUpToken,
+  rollbackTaskRevision,
   runUniversalTaskNow,
+  saveTaskGraph,
   statusPillTone,
   stopUniversalTask,
   TASK_GOAL_FILTERS,
@@ -47,12 +52,15 @@ import {
   updateUniversalTask,
   type EdgeCondition,
   type GoalDomain,
+  type ReflectionPolicy,
   type SwarmRequest,
   type TaskDetail,
   type TaskEdge,
   type TaskLibraries,
+  type TaskRevision,
   type TaskTemplate,
   type UniversalTask,
+  type WorkflowGraph,
 } from "../tasks";
 import { useUI } from "../ui-preferences";
 import {
@@ -133,10 +141,15 @@ export function TasksWorkspace() {
   const [killConfirmOpen, setKillConfirmOpen] = useState(false);
 
   const [busyId, setBusyId] = useState("");
+  const [reflectBusyId, setReflectBusyId] = useState("");
   const [busyTemplateId, setBusyTemplateId] = useState("");
   const [error, setError] = useState("");
 
-  const [stepUpTarget, setStepUpTarget] = useState<UniversalTask | null>(null);
+  const [stepUpTarget, setStepUpTarget] = useState<
+    | { kind: "activate"; task: UniversalTask }
+    | { kind: "approve_revision"; task: UniversalTask; revision: TaskRevision }
+    | null
+  >(null);
   const [stepUpPassword, setStepUpPassword] = useState("");
   const [stepUpError, setStepUpError] = useState("");
   const [stepUpBusy, setStepUpBusy] = useState(false);
@@ -437,10 +450,122 @@ export function TasksWorkspace() {
           msg.toLowerCase().includes("step_up"))
       ) {
         setStepUpError("");
-        setStepUpTarget(task);
+        setStepUpTarget({ kind: "activate", task });
       } else {
         setError(msg);
       }
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function handleSaveGraph(taskId: string, graph: WorkflowGraph) {
+    setError("");
+    const res = await saveTaskGraph(reqCore, taskId, graph);
+    setTasks((prev) =>
+      prev.map((item) => (item.id === res.task.id ? res.task : item)),
+    );
+    await loadSelectedDetail();
+  }
+
+  async function handleUpdateReflectionPolicy(
+    task: UniversalTask,
+    policy: ReflectionPolicy,
+  ) {
+    setBusyId(task.id);
+    setError("");
+    try {
+      await updateUniversalTask(reqCore, task.id, {
+        reflectionPolicy: policy,
+      });
+      await loadTasks();
+      await loadSelectedDetail();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to update task"));
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function handleReflectNow(task: UniversalTask) {
+    setReflectBusyId(task.id);
+    setError("");
+    try {
+      await reflectTaskNow(reqCore, task.id);
+      await loadTasks();
+      await loadSelectedDetail();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Reflection failed"));
+    } finally {
+      setReflectBusyId("");
+    }
+  }
+
+  async function handleApproveRevision(
+    task: UniversalTask,
+    revision: TaskRevision,
+    token?: string,
+  ) {
+    setBusyId(task.id);
+    setError("");
+    try {
+      await approveTaskRevision(reqCore, task.id, revision.id, token);
+      await loadTasks();
+      await loadSelectedDetail();
+      setStepUpTarget(null);
+      setStepUpPassword("");
+      setStepUpError("");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : t("Revision approval refused");
+      if (
+        !token &&
+        (needsStepUpToActivate(task) ||
+          msg.toLowerCase().includes("step-up") ||
+          msg.toLowerCase().includes("step_up"))
+      ) {
+        setStepUpError("");
+        setStepUpTarget({ kind: "approve_revision", task, revision });
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function handleRejectRevision(
+    task: UniversalTask,
+    revision: TaskRevision,
+  ) {
+    setBusyId(task.id);
+    setError("");
+    try {
+      await rejectTaskRevision(reqCore, task.id, revision.id);
+      await loadSelectedDetail();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to reject revision"),
+      );
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function handleRollbackRevision(
+    task: UniversalTask,
+    revision: TaskRevision,
+  ) {
+    setBusyId(task.id);
+    setError("");
+    try {
+      await rollbackTaskRevision(reqCore, task.id, revision.id);
+      await loadTasks();
+      await loadSelectedDetail();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to rollback revision"),
+      );
     } finally {
       setBusyId("");
     }
@@ -458,9 +583,17 @@ export function TasksWorkspace() {
       const token = await requestTaskStepUpToken(
         reqCore,
         stepUpPassword,
-        stepUpTarget.id,
+        stepUpTarget.task.id,
       );
-      await handleActivate(stepUpTarget, token);
+      if (stepUpTarget.kind === "approve_revision") {
+        await handleApproveRevision(
+          stepUpTarget.task,
+          stepUpTarget.revision,
+          token,
+        );
+      } else {
+        await handleActivate(stepUpTarget.task, token);
+      }
     } catch (err) {
       setStepUpError(
         err instanceof Error ? err.message : t("Confirmation failed"),
@@ -478,9 +611,17 @@ export function TasksWorkspace() {
       const res = await requestPasskeyStepUpToken(
         reqCore,
         "task-activate",
-        stepUpTarget.id,
+        stepUpTarget.task.id,
       );
-      await handleActivate(stepUpTarget, res.stepUpToken);
+      if (stepUpTarget.kind === "approve_revision") {
+        await handleApproveRevision(
+          stepUpTarget.task,
+          stepUpTarget.revision,
+          res.stepUpToken,
+        );
+      } else {
+        await handleActivate(stepUpTarget.task, res.stepUpToken);
+      }
     } catch (err) {
       setStepUpError(
         err instanceof Error ? err.message : t("Passkey verification failed"),
@@ -968,6 +1109,7 @@ export function TasksWorkspace() {
               personas={libraries?.personas ?? []}
               detail={detail}
               busyId={busyId}
+              reflectBusyId={reflectBusyId}
               onActivate={(item) => void handleActivate(item)}
               onPause={(item) => void handlePause(item)}
               onStop={(item) => void handleStop(item)}
@@ -980,6 +1122,13 @@ export function TasksWorkspace() {
               onSelectTask={(id) => setSelectedId(id)}
               onAddEdge={handleAddEdge}
               onDeleteEdge={handleDeleteEdge}
+              onUpdateReflectionPolicy={handleUpdateReflectionPolicy}
+              onReflectNow={handleReflectNow}
+              onApproveRevision={(item, rev) =>
+                handleApproveRevision(item, rev)
+              }
+              onRejectRevision={handleRejectRevision}
+              onRollbackRevision={handleRollbackRevision}
             />
           </div>
         </div>
@@ -1020,8 +1169,12 @@ export function TasksWorkspace() {
               tasks={tasks}
               edges={edges}
               selectedId={selectedId}
+              latestRun={detail?.runs?.[0] ?? null}
+              busyId={busyId}
               onSelect={(id) => setSelectedId(id)}
               onNewWorkflow={() => setComposerState({ mode: "workflow" })}
+              onSaveGraph={handleSaveGraph}
+              onRunNow={(item) => handleRunNow(item)}
             />
           </div>
           <div className="tsk-detail-wrap">
@@ -1032,6 +1185,7 @@ export function TasksWorkspace() {
               personas={libraries?.personas ?? []}
               detail={detail}
               busyId={busyId}
+              reflectBusyId={reflectBusyId}
               onActivate={(item) => void handleActivate(item)}
               onPause={(item) => void handlePause(item)}
               onStop={(item) => void handleStop(item)}
@@ -1047,6 +1201,13 @@ export function TasksWorkspace() {
               onSelectTask={(id) => setSelectedId(id)}
               onAddEdge={handleAddEdge}
               onDeleteEdge={handleDeleteEdge}
+              onUpdateReflectionPolicy={handleUpdateReflectionPolicy}
+              onReflectNow={handleReflectNow}
+              onApproveRevision={(item, rev) =>
+                handleApproveRevision(item, rev)
+              }
+              onRejectRevision={handleRejectRevision}
+              onRollbackRevision={handleRollbackRevision}
             />
           </div>
         </div>
@@ -1112,8 +1273,14 @@ export function TasksWorkspace() {
         <StepUpModal
           mode="step_up"
           summary={[
-            { label: t("Task"), value: stepUpTarget.name },
-            { label: t("Action"), value: t("Confirm activation") },
+            { label: t("Task"), value: stepUpTarget.task.name },
+            {
+              label: t("Action"),
+              value:
+                stepUpTarget.kind === "approve_revision"
+                  ? `${t("Approve revision")} v${stepUpTarget.revision.version}`
+                  : t("Confirm activation"),
+            },
           ]}
           error={stepUpError}
           password={stepUpPassword}
