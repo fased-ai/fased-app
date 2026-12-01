@@ -30,9 +30,9 @@ const (
 )
 
 // Compile-time pinned Ed25519 public key (hex, 64 chars) used to verify signed Fased Cloud / Pro
-// entitlement tokens issued by api.fased.ai. Set via -ldflags in official release builds.
-// When pinned or when onchain.IsReleaseBuild() is true, env overrides are strictly ignored.
-var FasedEntitlementVerifyPubKeyHex = ""
+// entitlement tokens issued by https://api.fased.ai/.well-known/fased-entitlement-key.json.
+// On official release builds (onchain.IsReleaseBuild() == true), env and runtime overrides are strictly ignored.
+var FasedEntitlementVerifyPubKeyHex = "8bfe17c545b2e0a800767f4c55ff9294abe9d5c7cbbd3005035dd827321944e0"
 
 var (
 	ErrEntitlementInvalid   = errors.New("signed entitlement verification failed")
@@ -171,18 +171,19 @@ func FreeEntitlement() EntitlementClaims {
 }
 
 // ResolveVerifierPubKeyHex returns the trusted Ed25519 verification public key hex.
-// Official release builds or compile-time pinned keys strictly ignore env overrides.
+// Official release builds strictly ignore env and runtime overrides, always using the pinned production key.
 func ResolveVerifierPubKeyHex(explicitOverride string) string {
-	if pinned := strings.ToLower(strings.TrimSpace(FasedEntitlementVerifyPubKeyHex)); pinned != "" {
-		return pinned
-	}
+	pinned := strings.ToLower(strings.TrimSpace(FasedEntitlementVerifyPubKeyHex))
 	if onchain.IsReleaseBuild() {
-		return ""
+		return pinned
 	}
 	if ov := strings.ToLower(strings.TrimSpace(explicitOverride)); ov != "" {
 		return ov
 	}
-	return strings.ToLower(strings.TrimSpace(os.Getenv("FASED_ENTITLEMENT_PUBKEY_HEX")))
+	if env := strings.ToLower(strings.TrimSpace(os.Getenv("FASED_ENTITLEMENT_PUBKEY_HEX"))); env != "" {
+		return env
+	}
+	return pinned
 }
 
 // CanonicalEntitlementBytes computes the exact canonical message signed by Ed25519.
