@@ -2,6 +2,7 @@ package trade
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
@@ -326,5 +327,133 @@ func TestWave6ProSolanaOrderTypesLadderTWAPGridRatioGateAndEjector(t *testing.T)
 	gotEj, _ := svc.GetSolanaTrigger(ctx, ej.ID)
 	if gotEj.Status != TriggerStatusFilled || gotEj.TriggeredLeg != "ejector_liquidity_drop" {
 		t.Fatalf("expected ejector_liquidity_drop fill, got %+v", gotEj)
+	}
+}
+
+func TestOTOCOAndGridSellLegUsesFilledOutputAmountNotQuoteUnits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	now := time.Unix(1_750_000_000, 0).UTC()
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		Now:     func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	const (
+		usdcMint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+		solMint  = "So11111111111111111111111111111111111111112"
+	)
+
+	// 1. OTOCO: spend 100 USDC to buy SOL at <= $160, acquiring 0.625 SOL;
+	// exit leg MUST sell 0.625 SOL, NOT 100 SOL!
+	otoco, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:           "w1",
+		Kind:               TriggerKindOTOCO,
+		InputMint:          usdcMint,
+		OutputMint:         solMint,
+		TrackMint:          solMint,
+		AmountHuman:        "100",
+		Direction:          "below",
+		TargetPriceUSD:     160,
+		TakeProfitPriceUSD: 210,
+		StopLossPriceUSD:   145,
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(otoco): %v", err)
+	}
+
+	// 2. Grid: 50 USDC per grid level buying SOL; sell leg MUST use acquired SOL (~0.4 SOL), NOT 50 SOL!
+	grid, err := svc.CreateSolanaTrigger(ctx, CreateSolanaTriggerRequest{
+		WalletID:     "w1",
+		Kind:         TriggerKindGrid,
+		InputMint:    usdcMint,
+		OutputMint:   solMint,
+		TrackMint:    solMint,
+		AmountHuman:  "50",
+		GridLowerUSD: 100,
+		GridUpperUSD: 200,
+		GridLevels:   5,
+	})
+	if err != nil {
+		t.Fatalf("CreateSolanaTrigger(grid): %v", err)
+	}
+
+	type call struct {
+		kind, leg, inMint, outMint, amt string
+	}
+	var calls []call
+	execFn := func(_ context.Context, trig SolanaTrigger, leg, inMint, outMint, amt string) (string, error) {
+		calls = append(calls, call{kind: trig.Kind, leg: leg, inMint: inMint, outMint: outMint, amt: amt})
+		switch {
+		case trig.Kind == "otoco" && leg == "entry":
+			return "sig-otoco-entry|out=0.625", nil
+		case trig.Kind == "grid" && strings.HasPrefix(leg, "grid_buy"):
+			return "sig-grid-buy|out=0.4125", nil
+		default:
+			return "sig-" + trig.Kind + "-" + leg, nil
+		}
+	}
+
+	// Tick 1: initialize grid at $150 (L2), trigger OTOCO entry at $150 (<= $160).
+	if _, err := svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{
+			usdcMint: {PriceUSD: 1},
+			solMint:  {PriceUSD: 150},
+		}
+	}, execFn); err != nil {
+		t.Fatalf("eval tick 1: %v", err)
+	}
+	gotOtoco, _ := svc.GetSolanaTrigger(ctx, otoco.ID)
+	if gotOtoco.Status != TriggerStatusArmedExit || gotOtoco.FilledOutputAmountHuman != "0.625" {
+		t.Fatalf("expected otoco armed_exit with filledOutputAmountHuman=0.625, got %+v", gotOtoco)
+	}
+
+	// Tick 2: drop to $125 -> fires grid_buy (50 USDC -> 0.4 SOL), NOT otoco SL ($145)? Wait: $125 <= $145 fires otoco SL too!
+	// Use $125 to test both otoco SL (using 0.625 SOL!) and grid_buy (acquiring 0.4 SOL).
+	if _, err := svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{
+			usdcMint: {PriceUSD: 1},
+			solMint:  {PriceUSD: 125},
+		}
+	}, execFn); err != nil {
+		t.Fatalf("eval tick 2: %v", err)
+	}
+
+	// Tick 3: rally to $175 -> fires grid_sell (MUST use 0.4 SOL, not 50 SOL).
+	if _, err := svc.EvaluateSolanaTriggers(ctx, func(_ context.Context, _ []string) map[string]SolanaPricePoint {
+		return map[string]SolanaPricePoint{
+			usdcMint: {PriceUSD: 1},
+			solMint:  {PriceUSD: 175},
+		}
+	}, execFn); err != nil {
+		t.Fatalf("eval tick 3: %v", err)
+	}
+
+	gotGrid, _ := svc.GetSolanaTrigger(ctx, grid.ID)
+	if gotGrid.ExecutedSlices != 2 {
+		t.Fatalf("expected grid 2 slices, got %+v", gotGrid)
+	}
+
+	var sawOtocoExit, sawGridSell bool
+	for _, c := range calls {
+		if c.kind == "otoco" && c.leg == "stop_loss" {
+			sawOtocoExit = true
+			if c.inMint != solMint || c.outMint != usdcMint || c.amt != "0.625" {
+				t.Fatalf("expected otoco exit to swap 0.625 SOL->USDC, got %+v", c)
+			}
+		}
+		if c.kind == "grid" && strings.HasPrefix(c.leg, "grid_sell") {
+			sawGridSell = true
+			if c.inMint != solMint || c.outMint != usdcMint || c.amt != "0.4125" {
+				t.Fatalf("expected grid_sell to swap 0.4125 SOL->USDC, got %+v", c)
+			}
+		}
+	}
+	if !sawOtocoExit || !sawGridSell {
+		t.Fatalf("expected both otoco exit and grid_sell to fire, calls=%+v", calls)
 	}
 }

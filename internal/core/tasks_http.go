@@ -653,9 +653,12 @@ func (s *Store) runWalletAutoSweepTask(ctx context.Context, walletID string, tas
 			lastErr = eErr
 		} else {
 			executed = append(executed, nonEmpty(led.TxSignature, rev.ID))
+			if len(plan.TokenSweeps) > 0 {
+				waitCustodyLedgerTerminal(ctx, svc, walletID, led, 20*time.Second)
+			}
 		}
 	}
-	for _, tok := range plan.TokenSweeps {
+	for idx, tok := range plan.TokenSweeps {
 		if tok.AmountRaw == 0 {
 			continue
 		}
@@ -664,6 +667,7 @@ func (s *Store) runWalletAutoSweepTask(ctx context.Context, walletID string, tas
 			Operation:     "solana.splTransferChecked",
 			Destination:   plan.Destination,
 			Mint:          tok.Mint,
+			TokenProgram:  tok.TokenProgram,
 			Decimals:      tok.Decimals,
 			AmountRaw:     tok.AmountRaw,
 			CreateDestATA: true,
@@ -681,6 +685,9 @@ func (s *Store) runWalletAutoSweepTask(ctx context.Context, walletID string, tas
 			lastErr = eErr
 		} else {
 			executed = append(executed, nonEmpty(led.TxSignature, rev.ID))
+			if idx+1 < len(plan.TokenSweeps) {
+				waitCustodyLedgerTerminal(ctx, svc, walletID, led, 20*time.Second)
+			}
 		}
 	}
 

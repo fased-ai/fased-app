@@ -852,6 +852,24 @@ ORDER BY round_slot DESC LIMIT 4`,
 	// 5. Post-Claim Auto-Sweep to Vault when enabled on non-manual wallet policy.
 	if wallet.Policy.Sweep != nil && wallet.Policy.Sweep.Enabled && wallet.Policy.ApprovalMode != custody.ApprovalManualReview && e.custody != nil {
 		if plan, pErr := e.custody.PlanWalletSweep(ctx, wid); pErr == nil && plan.Eligible && plan.Destination != "" {
+			reconcileSweep := func(entry custody.LedgerEntry) {
+				if entry.ID == "" || entry.State == custody.LedgerConfirmed || entry.State == custody.LedgerFailed {
+					return
+				}
+				deadline := time.Now().Add(20 * time.Second)
+				for time.Now().Before(deadline) && ctx.Err() == nil {
+					if rec, err := e.custody.ReconcileLedgerEntry(ctx, wid, entry.ID); err == nil {
+						if rec.State == custody.LedgerConfirmed || rec.State == custody.LedgerFailed {
+							return
+						}
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(650 * time.Millisecond):
+					}
+				}
+			}
 			sweptCount := 0
 			if plan.SweepLamports > 0 {
 				if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
@@ -861,12 +879,15 @@ ORDER BY round_slot DESC LIMIT 4`,
 					AmountRaw:   plan.SweepLamports,
 					IsBotOrAuto: true,
 				}); rErr == nil && rev.SimulationOK {
-					if _, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
+					if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
 						sweptCount++
+						if len(plan.TokenSweeps) > 0 {
+							reconcileSweep(led)
+						}
 					}
 				}
 			}
-			for _, tok := range plan.TokenSweeps {
+			for idx, tok := range plan.TokenSweeps {
 				if tok.AmountRaw == 0 {
 					continue
 				}
@@ -875,13 +896,17 @@ ORDER BY round_slot DESC LIMIT 4`,
 					Operation:     "solana.splTransferChecked",
 					Destination:   plan.Destination,
 					Mint:          tok.Mint,
+					TokenProgram:  tok.TokenProgram,
 					Decimals:      tok.Decimals,
 					AmountRaw:     tok.AmountRaw,
 					CreateDestATA: true,
 					IsBotOrAuto:   true,
 				}); rErr == nil && rev.SimulationOK {
-					if _, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
+					if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
 						sweptCount++
+						if idx+1 < len(plan.TokenSweeps) {
+							reconcileSweep(led)
+						}
 					}
 				}
 			}

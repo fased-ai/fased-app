@@ -876,6 +876,36 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeSockJSON(w, http.StatusOK, bal)
+	case "closable-tokens":
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		toks, err := s.svc.FetchClosableTokenAccounts(r.Context(), walletID)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"tokens": toks})
+	case "privacy-records":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			ProgramID string `json:"programId"`
+			RingID    string `json:"ringId"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		recs, err := s.svc.FetchWalletPrivacyRecords(r.Context(), walletID, req.ProgramID, req.RingID)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"records": recs})
 	case "rpc-accounts":
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)

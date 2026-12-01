@@ -370,6 +370,37 @@ func (s *Store) resolveTargetWallets(ctx context.Context, clusterID string, expl
 	return out, nil
 }
 
+// waitCustodyLedgerTerminal reconciles a broadcast ledger entry until it reaches a terminal state
+// (confirmed or failed) or times out, preventing sequential multi-tx loops on the same wallet from
+// tripping ErrAmbiguousState on live RPC. Returns immediately when already confirmed/failed (e.g. fixtures).
+func waitCustodyLedgerTerminal(ctx context.Context, svc custody.Backend, walletID string, entry custody.LedgerEntry, maxWait time.Duration) custody.LedgerEntry {
+	if entry.ID == "" || entry.State == custody.LedgerConfirmed || entry.State == custody.LedgerFailed {
+		return entry
+	}
+	if maxWait <= 0 {
+		maxWait = 20 * time.Second
+	}
+	deadline := time.Now().Add(maxWait)
+	cur := entry
+	for time.Now().Before(deadline) {
+		if ctx.Err() != nil {
+			return cur
+		}
+		if rec, err := svc.ReconcileLedgerEntry(ctx, walletID, cur.ID); err == nil {
+			cur = rec
+			if cur.State == custody.LedgerConfirmed || cur.State == custody.LedgerFailed {
+				return cur
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return cur
+		case <-time.After(650 * time.Millisecond):
+		}
+	}
+	return cur
+}
+
 func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) (BatchDisperseResponse, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
@@ -448,7 +479,13 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 		Items:            make([]BatchTransferItem, 0, len(filteredTargets)),
 	}
 
+	type pendingLeg struct {
+		itemIdx int
+		dest    string
+		amount  uint64
+	}
 	var totalNeeded uint64
+	pending := make([]pendingLeg, 0, len(filteredTargets))
 	for _, tw := range filteredTargets {
 		var amt uint64
 		curStr := ""
@@ -494,40 +531,81 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 			continue
 		}
 		totalNeeded += amt
-		if req.DryRun {
-			item.Status = "planned"
-			item.Message = fmt.Sprintf("Ready to send %s SOL", item.AmountSol)
-			out.Items = append(out.Items, item)
-			continue
-		}
-		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-			WalletID:    src.ID,
-			Operation:   "solana.nativeTransfer",
-			Destination: tw.PublicKey,
-			AmountRaw:   amt,
-		})
-		if rErr != nil {
-			item.Status = "failed"
-			item.Message = rErr.Error()
-			out.Items = append(out.Items, item)
-			continue
-		}
-		if !rev.SimulationOK {
-			item.Status = "failed"
-			item.Message = nonEmpty(rev.SimulationError, "simulation failed")
-			out.Items = append(out.Items, item)
-			continue
-		}
-		led, eErr := svc.ExecuteNativeReview(ctx, src.ID, rev.ID, "batch-disperse")
-		if eErr != nil {
-			item.Status = "failed"
-			item.Message = eErr.Error()
-		} else {
-			item.Status = "executed"
-			item.TxSignature = nonEmpty(led.TxSignature, rev.ID)
-			out.ExecutedCount++
-		}
+		item.Status = "planned"
+		item.Message = fmt.Sprintf("Ready to send %s SOL", item.AmountSol)
+		idx := len(out.Items)
 		out.Items = append(out.Items, item)
+		pending = append(pending, pendingLeg{itemIdx: idx, dest: tw.PublicKey, amount: amt})
+	}
+
+	if !req.DryRun && len(pending) > 0 {
+		// Pack up to 16 recipients per atomic Solana batch transaction so live RPC never stalls
+		// with ErrAmbiguousState and priority fees are amortized across the cluster.
+		const maxBatchLegs = 16
+		for start := 0; start < len(pending); start += maxBatchLegs {
+			end := start + maxBatchLegs
+			if end > len(pending) {
+				end = len(pending)
+			}
+			chunk := pending[start:end]
+			var (
+				rev  custody.WalletReview
+				rErr error
+			)
+			if len(chunk) == 1 {
+				rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+					WalletID:    src.ID,
+					Operation:   "solana.nativeTransfer",
+					Destination: chunk[0].dest,
+					AmountRaw:   chunk[0].amount,
+				})
+			} else {
+				legs := make([]custody.BatchTransferInput, 0, len(chunk))
+				for _, pl := range chunk {
+					legs = append(legs, custody.BatchTransferInput{
+						Destination: pl.dest,
+						AmountRaw:   pl.amount,
+					})
+				}
+				rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+					WalletID:       src.ID,
+					Operation:      "solana.batchNativeTransfer",
+					BatchTransfers: legs,
+				})
+			}
+			if rErr != nil {
+				for _, pl := range chunk {
+					out.Items[pl.itemIdx].Status = "failed"
+					out.Items[pl.itemIdx].Message = rErr.Error()
+				}
+				continue
+			}
+			if !rev.SimulationOK {
+				msg := nonEmpty(rev.SimulationError, "simulation failed")
+				for _, pl := range chunk {
+					out.Items[pl.itemIdx].Status = "failed"
+					out.Items[pl.itemIdx].Message = msg
+				}
+				continue
+			}
+			led, eErr := svc.ExecuteNativeReview(ctx, src.ID, rev.ID, "batch-disperse")
+			if eErr != nil {
+				for _, pl := range chunk {
+					out.Items[pl.itemIdx].Status = "failed"
+					out.Items[pl.itemIdx].Message = eErr.Error()
+				}
+				continue
+			}
+			sig := nonEmpty(led.TxSignature, rev.ID)
+			for _, pl := range chunk {
+				out.Items[pl.itemIdx].Status = "executed"
+				out.Items[pl.itemIdx].TxSignature = sig
+				out.ExecutedCount++
+			}
+			if end < len(pending) {
+				waitCustodyLedgerTerminal(ctx, svc, src.ID, led, 20*time.Second)
+			}
+		}
 	}
 
 	const gasReserve uint64 = 2_000_000
@@ -705,11 +783,18 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 			continue
 		}
 		out.ScannedWallets++
-		bal, bErr := svc.FetchBalance(ctx, w.ID)
+		// Fetch ALL token accounts including 0-balance ATAs (FetchBalance strips 0-balance accounts).
+		closableToks, bErr := svc.FetchClosableTokenAccounts(ctx, w.ID)
 		if bErr != nil {
 			continue
 		}
-		for _, tok := range bal.Tokens {
+		type emptyCloseTarget struct {
+			itemIdx      int
+			mint         string
+			tokenProgram string
+		}
+		emptyForWallet := make([]emptyCloseTarget, 0)
+		for _, tok := range closableToks {
 			isEmpty := tok.AmountRaw == 0
 			isDust := !isEmpty && req.IncludeDust && tok.ValueUSD > 0 && tok.ValueUSD < 0.01
 			if !isEmpty && !isDust {
@@ -732,35 +817,88 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 				RentSol:      custody.FormatLamportsToSOL(solanaTokenAccountRentLamports),
 				Status:       "planned",
 			}
-			if req.Execute {
-				if !isEmpty {
-					item.Status = "skipped"
-					item.Message = "Burn/swap non-zero dust before CloseAccount"
-				} else {
-					rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+			if req.Execute && !isEmpty {
+				item.Status = "skipped"
+				item.Message = "Burn/swap non-zero dust before CloseAccount"
+			}
+			idx := len(out.Items)
+			out.Items = append(out.Items, item)
+			if req.Execute && isEmpty {
+				emptyForWallet = append(emptyForWallet, emptyCloseTarget{
+					itemIdx:      idx,
+					mint:         tok.Mint,
+					tokenProgram: tok.TokenProgram,
+				})
+			}
+		}
+		if req.Execute && len(emptyForWallet) > 0 {
+			const maxCloseBatch = 16
+			for start := 0; start < len(emptyForWallet); start += maxCloseBatch {
+				end := start + maxCloseBatch
+				if end > len(emptyForWallet) {
+					end = len(emptyForWallet)
+				}
+				chunk := emptyForWallet[start:end]
+				var (
+					rev  custody.WalletReview
+					rErr error
+				)
+				if len(chunk) == 1 {
+					rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
 						WalletID:     w.ID,
 						Operation:    "solana.closeTokenAccount",
-						Mint:         tok.Mint,
-						TokenProgram: tok.TokenProgram,
+						Mint:         chunk[0].mint,
+						TokenProgram: chunk[0].tokenProgram,
 						Destination:  destAddr,
 					})
-					if rErr != nil {
-						item.Status = "failed"
-						item.Message = rErr.Error()
-					} else if !rev.SimulationOK {
-						item.Status = "failed"
-						item.Message = nonEmpty(rev.SimulationError, "simulation failed")
-					} else if led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "rent-reclaim"); eErr != nil {
-						item.Status = "failed"
-						item.Message = eErr.Error()
-					} else {
-						item.Status = "executed"
-						item.TxSignature = nonEmpty(led.TxSignature, rev.ID)
-						out.ClosedCount++
+				} else {
+					closeLegs := make([]custody.BatchCloseInput, 0, len(chunk))
+					for _, ec := range chunk {
+						closeLegs = append(closeLegs, custody.BatchCloseInput{
+							Mint:         ec.mint,
+							TokenProgram: ec.tokenProgram,
+						})
 					}
+					rev, rErr = svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+						WalletID:           w.ID,
+						Operation:          "solana.batchCloseTokenAccount",
+						Destination:        destAddr,
+						BatchCloseAccounts: closeLegs,
+					})
+				}
+				if rErr != nil {
+					for _, ec := range chunk {
+						out.Items[ec.itemIdx].Status = "failed"
+						out.Items[ec.itemIdx].Message = rErr.Error()
+					}
+					continue
+				}
+				if !rev.SimulationOK {
+					msg := nonEmpty(rev.SimulationError, "simulation failed")
+					for _, ec := range chunk {
+						out.Items[ec.itemIdx].Status = "failed"
+						out.Items[ec.itemIdx].Message = msg
+					}
+					continue
+				}
+				led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "rent-reclaim")
+				if eErr != nil {
+					for _, ec := range chunk {
+						out.Items[ec.itemIdx].Status = "failed"
+						out.Items[ec.itemIdx].Message = eErr.Error()
+					}
+					continue
+				}
+				sig := nonEmpty(led.TxSignature, rev.ID)
+				for _, ec := range chunk {
+					out.Items[ec.itemIdx].Status = "executed"
+					out.Items[ec.itemIdx].TxSignature = sig
+					out.ClosedCount++
+				}
+				if end < len(emptyForWallet) {
+					waitCustodyLedgerTerminal(ctx, svc, w.ID, led, 20*time.Second)
 				}
 			}
-			out.Items = append(out.Items, item)
 		}
 	}
 	out.ReclaimableAccounts = len(out.Items)

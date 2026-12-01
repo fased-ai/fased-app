@@ -862,6 +862,7 @@ export async function prepareWalletReview(
     destination: string;
     amountHuman: string;
     mint?: string;
+    tokenProgram?: string;
     decimals?: number;
     createDestAta?: boolean;
     isBotOrAuto?: boolean;

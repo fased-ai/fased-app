@@ -25,6 +25,11 @@ export type TaskComposerDraftSeed = {
   goalDomain?: GoalDomain;
   goalObjective?: string;
   intervalSec?: number;
+  scheduleKind?: ScheduleKind;
+  cronExpr?: string;
+  walletHandle?: string;
+  venue?: string;
+  symbol?: string;
 };
 
 type IntervalUnit = "sec" | "min" | "hr";
@@ -110,14 +115,16 @@ export function TaskComposerModal({
     initialTask?.goalObjective ?? initialDraft?.goalObjective ?? "",
   );
   const [scheduleKind, setScheduleKind] = useState<ScheduleKind>(
-    initialTask?.scheduleKind ?? "interval",
+    initialTask?.scheduleKind ?? initialDraft?.scheduleKind ?? "interval",
   );
   const [intervalVal, setIntervalVal] = useState(initialInterval.value);
   const [intervalUnit, setIntervalUnit] = useState<IntervalUnit>(
     initialInterval.unit,
   );
   const [cronPreset, setCronPreset] = useState(initialCronPreset);
-  const [cronExpr, setCronExpr] = useState(initialCron);
+  const [cronExpr, setCronExpr] = useState(
+    initialDraft?.cronExpr || initialCron,
+  );
   const [eventFilter, setEventFilter] = useState(
     normalizeEventTopic(initialTask?.scheduleSpec?.eventFilter),
   );
@@ -139,13 +146,15 @@ export function TaskComposerModal({
   );
   const [strategyTouched, setStrategyTouched] = useState(Boolean(initialTask));
   const [walletHandle, setWalletHandle] = useState(
-    initialTask?.executionBinding?.walletHandle ?? "",
+    initialTask?.executionBinding?.walletHandle ??
+      initialDraft?.walletHandle ??
+      "",
   );
   const [venue, setVenue] = useState(
-    initialTask?.executionBinding?.venue ?? "",
+    initialTask?.executionBinding?.venue ?? initialDraft?.venue ?? "",
   );
   const [symbol, setSymbol] = useState(
-    initialTask?.executionBinding?.symbol ?? "",
+    initialTask?.executionBinding?.symbol ?? initialDraft?.symbol ?? "",
   );
   const [maxRuns, setMaxRuns] = useState(
     initialTask?.constraints?.maxRuns

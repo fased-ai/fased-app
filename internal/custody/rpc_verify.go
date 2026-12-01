@@ -681,6 +681,10 @@ type dasBalanceSnapshot struct {
 // fetchDASAssetsRPC uses Helius DAS getAssetsByOwner to retrieve native SOL, SPL, Token-2022,
 // metadata, and USD pricing in a single JSON-RPC call.
 func fetchDASAssetsRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string) (dasBalanceSnapshot, error) {
+	return fetchDASAssetsRPCWithOptions(ctx, transport, rpcURL, ownerPubkey, false)
+}
+
+func fetchDASAssetsRPCWithOptions(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string, includeZero bool) (dasBalanceSnapshot, error) {
 	var out struct {
 		NativeBalance *struct {
 			Lamports    uint64  `json:"lamports"`
@@ -718,7 +722,7 @@ func fetchDASAssetsRPC(ctx context.Context, transport http.RoundTripper, rpcURL,
 		"displayOptions": map[string]bool{
 			"showFungible":      true,
 			"showNativeBalance": true,
-			"showZeroBalance":   false,
+			"showZeroBalance":   includeZero,
 		},
 	}, &out)
 	if err != nil {
@@ -729,7 +733,7 @@ func fetchDASAssetsRPC(ctx context.Context, transport http.RoundTripper, rpcURL,
 	}
 	byMint := make(map[string]*TokenBalance)
 	for _, item := range out.Items {
-		if item.TokenInfo == nil || item.TokenInfo.Balance == 0 {
+		if item.TokenInfo == nil || (!includeZero && item.TokenInfo.Balance == 0) {
 			continue
 		}
 		iface := strings.TrimSpace(item.Interface)
@@ -815,8 +819,9 @@ func fetchDASAssetsRPC(ctx context.Context, transport http.RoundTripper, rpcURL,
 	}, nil
 }
 
-// fetchTokenProgramBalancesRPC queries non-zero accounts for one token program (SPL or Token-2022).
-func fetchTokenProgramBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, programID, progLabel string) ([]TokenBalance, error) {
+// fetchTokenProgramBalancesRPC queries accounts for one token program (SPL or Token-2022).
+// When includeZero is true, 0-balance ATAs are retained so rent-reclaim scans can close them.
+func fetchTokenProgramBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, programID, progLabel string, includeZero bool) ([]TokenBalance, error) {
 	var out struct {
 		Value []struct {
 			Account struct {
@@ -849,7 +854,7 @@ func fetchTokenProgramBalancesRPC(ctx context.Context, transport http.RoundTripp
 			continue
 		}
 		amt, pErr := strconv.ParseUint(strings.TrimSpace(info.TokenAmount.Amount), 10, 64)
-		if pErr != nil || amt == 0 {
+		if pErr != nil || (!includeZero && amt == 0) {
 			continue
 		}
 		if cur, ok := byMint[info.Mint]; ok {
@@ -878,6 +883,10 @@ func fetchTokenProgramBalancesRPC(ctx context.Context, transport http.RoundTripp
 
 // fetchSPLBalancesRPC queries BOTH standard SPL Token and Token-2022 balances for ownerPubkey.
 func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string) ([]TokenBalance, error) {
+	return fetchSPLBalancesRPCWithOptions(ctx, transport, rpcURL, ownerPubkey, false)
+}
+
+func fetchSPLBalancesRPCWithOptions(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string, includeZero bool) ([]TokenBalance, error) {
 	var (
 		splTokens []TokenBalance
 		t22Tokens []TokenBalance
@@ -888,11 +897,11 @@ func fetchSPLBalancesRPC(ctx context.Context, transport http.RoundTripper, rpcUR
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		splTokens, splErr = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaTokenProgram, "spl")
+		splTokens, splErr = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaTokenProgram, "spl", includeZero)
 	}()
 	go func() {
 		defer wg.Done()
-		t22Tokens, t22Err = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaToken2022, "token-2022")
+		t22Tokens, t22Err = fetchTokenProgramBalancesRPC(ctx, transport, rpcURL, ownerPubkey, SolanaToken2022, "token-2022", includeZero)
 	}()
 	wg.Wait()
 	if splErr != nil && t22Err != nil {

@@ -742,6 +742,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				Operation:     "solana.splTransferChecked",
 				Destination:   plan.Destination,
 				Mint:          tok.Mint,
+				TokenProgram:  tok.TokenProgram,
 				Decimals:      tok.Decimals,
 				AmountRaw:     tok.AmountRaw,
 				CreateDestATA: true,
@@ -820,6 +821,9 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		in.WalletID = id
+		in.PanicEvacuate = false
+		in.AllowBridgeDeposit = false
+		in.RawUnsignedTxBase64 = ""
 		rev, err := svc.PrepareReview(ctx, in)
 		if err != nil {
 			writeCustodyError(w, err)

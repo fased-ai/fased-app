@@ -66,68 +66,69 @@ type SolanaPricePoint struct {
 
 // SolanaTrigger is a self-custodial Fased Sovereign Local Trigger (or optional On-Chain Jupiter Trigger V1 order).
 type SolanaTrigger struct {
-	ID                     string        `json:"id"`
-	WalletID               string        `json:"walletId"`
-	WalletHandle           string        `json:"walletHandle"`
-	Cluster                string        `json:"cluster,omitempty"`
-	Kind                   string        `json:"kind"`   // limit | trailing_stop | oco | otoco | dca | ladder | twap | grid | ratio_gate | ejector
-	Engine                 string        `json:"engine"` // local_sovereign | onchain_jupiter_v1
-	Status                 string        `json:"status"` // active | waiting_entry | armed_exit | paused | filled | cancelled | expired | failed
-	InputMint              string        `json:"inputMint"`
-	InputSymbol            string        `json:"inputSymbol"`
-	InputDecimals          uint8         `json:"inputDecimals"`
-	OutputMint             string        `json:"outputMint"`
-	OutputSymbol           string        `json:"outputSymbol"`
-	OutputDecimals         uint8         `json:"outputDecimals"`
-	TrackMint              string        `json:"trackMint"`
-	TrackSymbol            string        `json:"trackSymbol,omitempty"`
-	AmountHuman            string        `json:"amountHuman"`
-	SlippageBps            uint32        `json:"slippageBps"`
-	MevProtectMode         string        `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
-	Direction              string        `json:"direction,omitempty"`      // below | above
-	TargetMode             string        `json:"targetMode,omitempty"`     // price_usd | market_cap_usd
-	TargetPriceUSD         float64       `json:"targetPriceUsd,omitempty"`
-	TargetMarketCapUSD     float64       `json:"targetMarketCapUsd,omitempty"`
-	TrailBps               uint32        `json:"trailBps,omitempty"`
-	PeakPriceUSD           float64       `json:"peakPriceUsd,omitempty"`
-	TakeProfitPriceUSD     float64       `json:"takeProfitPriceUsd,omitempty"`
-	StopLossPriceUSD       float64       `json:"stopLossPriceUsd,omitempty"`
-	EntryPriceUSD          float64       `json:"entryPriceUsd,omitempty"`
-	MoveStopToBreakeven    bool          `json:"moveStopToBreakeven,omitempty"`
-	LadderRungs            []TriggerRung `json:"ladderRungs,omitempty"`
-	TotalSlices            int           `json:"totalSlices,omitempty"`
-	ExecutedSlices         int           `json:"executedSlices,omitempty"`
-	IntervalSeconds        int64         `json:"intervalSeconds,omitempty"`
-	JitterPct              uint32        `json:"jitterPct,omitempty"`
-	MaxPriceImpactBps      uint32        `json:"maxPriceImpactBps,omitempty"`
-	GridLowerUSD           float64       `json:"gridLowerUsd,omitempty"`
-	GridUpperUSD           float64       `json:"gridUpperUsd,omitempty"`
-	GridLevels             int           `json:"gridLevels,omitempty"`
-	LastGridIndex          int           `json:"lastGridIndex"`
-	GateMint               string        `json:"gateMint,omitempty"` // "BTC" or any Solana mint
-	GateSymbol             string        `json:"gateSymbol,omitempty"`
-	GateDirection          string        `json:"gateDirection,omitempty"` // above | below
-	GatePriceUSD           float64       `json:"gatePriceUsd,omitempty"`
-	LiquidityDropPct       float64       `json:"liquidityDropPct,omitempty"`
-	BaselineLiquidityUSD   float64       `json:"baselineLiquidityUsd,omitempty"`
-	FlashDropBps           uint32        `json:"flashDropBps,omitempty"`
-	EjectOnFreezeAuthority bool          `json:"ejectOnFreezeAuthority,omitempty"`
-	EjectOnSus             bool          `json:"ejectOnSus,omitempty"`
-	WhaleAddress           string        `json:"whaleAddress,omitempty"`
-	WhaleLabel             string        `json:"whaleLabel,omitempty"`
-	MinWhaleTradeUSD       float64       `json:"minWhaleTradeUsd,omitempty"`
-	CopyScalePct           uint32        `json:"copyScalePct,omitempty"` // 1..100
-	CopyAction             string        `json:"copyAction,omitempty"`   // mirror_swap | alert_only
-	NextRunAt              int64         `json:"nextRunAt,omitempty"`
-	OnchainOrderPubkey     string        `json:"onchainOrderPubkey,omitempty"`
-	LastPriceUSD           float64       `json:"lastPriceUsd,omitempty"`
-	LastMarketCapUSD       float64       `json:"lastMarketCapUsd,omitempty"`
-	LastTxSignature        string        `json:"lastTxSignature,omitempty"`
-	TriggeredLeg           string        `json:"triggeredLeg,omitempty"`
-	LastError              string        `json:"lastError,omitempty"`
-	ExpiresAt              int64         `json:"expiresAt,omitempty"`
-	CreatedAt              int64         `json:"createdAt"`
-	UpdatedAt              int64         `json:"updatedAt"`
+	ID                      string        `json:"id"`
+	WalletID                string        `json:"walletId"`
+	WalletHandle            string        `json:"walletHandle"`
+	Cluster                 string        `json:"cluster,omitempty"`
+	Kind                    string        `json:"kind"`   // limit | trailing_stop | oco | otoco | dca | ladder | twap | grid | ratio_gate | ejector
+	Engine                  string        `json:"engine"` // local_sovereign | onchain_jupiter_v1
+	Status                  string        `json:"status"` // active | waiting_entry | armed_exit | paused | filled | cancelled | expired | failed
+	InputMint               string        `json:"inputMint"`
+	InputSymbol             string        `json:"inputSymbol"`
+	InputDecimals           uint8         `json:"inputDecimals"`
+	OutputMint              string        `json:"outputMint"`
+	OutputSymbol            string        `json:"outputSymbol"`
+	OutputDecimals          uint8         `json:"outputDecimals"`
+	TrackMint               string        `json:"trackMint"`
+	TrackSymbol             string        `json:"trackSymbol,omitempty"`
+	AmountHuman             string        `json:"amountHuman"`
+	SlippageBps             uint32        `json:"slippageBps"`
+	MevProtectMode          string        `json:"mevProtectMode,omitempty"` // standard | jito_turbo | helius_sender
+	Direction               string        `json:"direction,omitempty"`      // below | above
+	TargetMode              string        `json:"targetMode,omitempty"`     // price_usd | market_cap_usd
+	TargetPriceUSD          float64       `json:"targetPriceUsd,omitempty"`
+	TargetMarketCapUSD      float64       `json:"targetMarketCapUsd,omitempty"`
+	TrailBps                uint32        `json:"trailBps,omitempty"`
+	PeakPriceUSD            float64       `json:"peakPriceUsd,omitempty"`
+	TakeProfitPriceUSD      float64       `json:"takeProfitPriceUsd,omitempty"`
+	StopLossPriceUSD        float64       `json:"stopLossPriceUsd,omitempty"`
+	EntryPriceUSD           float64       `json:"entryPriceUsd,omitempty"`
+	MoveStopToBreakeven     bool          `json:"moveStopToBreakeven,omitempty"`
+	LadderRungs             []TriggerRung `json:"ladderRungs,omitempty"`
+	TotalSlices             int           `json:"totalSlices,omitempty"`
+	ExecutedSlices          int           `json:"executedSlices,omitempty"`
+	IntervalSeconds         int64         `json:"intervalSeconds,omitempty"`
+	JitterPct               uint32        `json:"jitterPct,omitempty"`
+	MaxPriceImpactBps       uint32        `json:"maxPriceImpactBps,omitempty"`
+	GridLowerUSD            float64       `json:"gridLowerUsd,omitempty"`
+	GridUpperUSD            float64       `json:"gridUpperUsd,omitempty"`
+	GridLevels              int           `json:"gridLevels,omitempty"`
+	LastGridIndex           int           `json:"lastGridIndex"`
+	GateMint                string        `json:"gateMint,omitempty"` // "BTC" or any Solana mint
+	GateSymbol              string        `json:"gateSymbol,omitempty"`
+	GateDirection           string        `json:"gateDirection,omitempty"` // above | below
+	GatePriceUSD            float64       `json:"gatePriceUsd,omitempty"`
+	LiquidityDropPct        float64       `json:"liquidityDropPct,omitempty"`
+	BaselineLiquidityUSD    float64       `json:"baselineLiquidityUsd,omitempty"`
+	FlashDropBps            uint32        `json:"flashDropBps,omitempty"`
+	EjectOnFreezeAuthority  bool          `json:"ejectOnFreezeAuthority,omitempty"`
+	EjectOnSus              bool          `json:"ejectOnSus,omitempty"`
+	WhaleAddress            string        `json:"whaleAddress,omitempty"`
+	WhaleLabel              string        `json:"whaleLabel,omitempty"`
+	MinWhaleTradeUSD        float64       `json:"minWhaleTradeUsd,omitempty"`
+	CopyScalePct            uint32        `json:"copyScalePct,omitempty"` // 1..100
+	CopyAction              string        `json:"copyAction,omitempty"`   // mirror_swap | alert_only
+	NextRunAt               int64         `json:"nextRunAt,omitempty"`
+	FilledOutputAmountHuman string        `json:"filledOutputAmountHuman,omitempty"`
+	OnchainOrderPubkey      string        `json:"onchainOrderPubkey,omitempty"`
+	LastPriceUSD            float64       `json:"lastPriceUsd,omitempty"`
+	LastMarketCapUSD        float64       `json:"lastMarketCapUsd,omitempty"`
+	LastTxSignature         string        `json:"lastTxSignature,omitempty"`
+	TriggeredLeg            string        `json:"triggeredLeg,omitempty"`
+	LastError               string        `json:"lastError,omitempty"`
+	ExpiresAt               int64         `json:"expiresAt,omitempty"`
+	CreatedAt               int64         `json:"createdAt"`
+	UpdatedAt               int64         `json:"updatedAt"`
 }
 
 // CreateSolanaTriggerRequest creates a new Sovereign Local Trigger or optional On-Chain Jupiter Trigger V1 order.
@@ -756,6 +757,16 @@ func (s *Service) EvaluateSolanaTriggers(
 			mintsSet[tr.GateMint] = true
 			mints = append(mints, tr.GateMint)
 		}
+		if tr.Kind == TriggerKindOTOCO || tr.Kind == TriggerKindGrid {
+			if tr.InputMint != "" && !mintsSet[tr.InputMint] {
+				mintsSet[tr.InputMint] = true
+				mints = append(mints, tr.InputMint)
+			}
+			if tr.OutputMint != "" && !mintsSet[tr.OutputMint] {
+				mintsSet[tr.OutputMint] = true
+				mints = append(mints, tr.OutputMint)
+			}
+		}
 	}
 	if len(live) == 0 {
 		return sum, nil
@@ -851,9 +862,10 @@ func (s *Service) EvaluateSolanaTriggers(
 						leg = "entry"
 					}
 				} else if tr.Status == TriggerStatusArmedExit {
-					// Exit leg swaps the acquired output token back into input token.
+					// Exit leg swaps the acquired output token quantity (not input-mint AmountHuman) back into input token.
 					execIn = tr.OutputMint
 					execOut = tr.InputMint
+					execAmt = resolveReverseLegAmount(tr, prices)
 					if tr.TakeProfitPriceUSD > 0 && pt.PriceUSD >= tr.TakeProfitPriceUSD {
 						shouldFire = true
 						leg = "take_profit"
@@ -948,6 +960,7 @@ func (s *Service) EvaluateSolanaTriggers(
 					nextGridIdx = rawIdx
 					execIn = tr.OutputMint
 					execOut = tr.InputMint
+					execAmt = resolveReverseLegAmount(tr, prices)
 					leg = fmt.Sprintf("grid_sell_L%d", rawIdx)
 				}
 			}
@@ -1015,7 +1028,7 @@ func (s *Service) EvaluateSolanaTriggers(
 		if swapExec == nil {
 			continue
 		}
-		txSig, execErr := swapExec(ctx, tr, leg, execIn, execOut, execAmt)
+		rawSig, execErr := swapExec(ctx, tr, leg, execIn, execOut, execAmt)
 		tr.UpdatedAt = nowSec
 		if execErr != nil {
 			tr.LastError = execErr.Error()
@@ -1025,6 +1038,7 @@ func (s *Service) EvaluateSolanaTriggers(
 			_ = s.store.saveSolanaTrigger(ctx, tr)
 			continue
 		}
+		txSig, filledOutHuman := splitSwapExecResult(rawSig)
 		tr.LastError = ""
 		tr.LastTxSignature = txSig
 		tr.TriggeredLeg = leg
@@ -1033,6 +1047,11 @@ func (s *Service) EvaluateSolanaTriggers(
 		switch {
 		case tr.Kind == TriggerKindOTOCO && leg == "entry":
 			tr.Status = TriggerStatusArmedExit
+			if filledOutHuman != "" {
+				tr.FilledOutputAmountHuman = filledOutHuman
+			} else if est := estimateOutputAmountHuman(tr, prices); est != "" {
+				tr.FilledOutputAmountHuman = est
+			}
 		case tr.Kind == TriggerKindDCA || tr.Kind == TriggerKindTWAP:
 			tr.ExecutedSlices++
 			if tr.ExecutedSlices >= tr.TotalSlices {
@@ -1073,6 +1092,13 @@ func (s *Service) EvaluateSolanaTriggers(
 		case tr.Kind == TriggerKindGrid:
 			tr.LastGridIndex = nextGridIdx
 			tr.ExecutedSlices++
+			if strings.HasPrefix(leg, "grid_buy_") {
+				if filledOutHuman != "" {
+					tr.FilledOutputAmountHuman = filledOutHuman
+				} else if est := estimateOutputAmountHuman(tr, prices); est != "" {
+					tr.FilledOutputAmountHuman = est
+				}
+			}
 			if tr.TotalSlices > 0 && tr.ExecutedSlices >= tr.TotalSlices {
 				tr.Status = TriggerStatusFilled
 			}
@@ -1095,6 +1121,58 @@ func scaleHumanAmount(raw string, factor float64) string {
 	}
 	scaled := v * factor
 	s := strconv.FormatFloat(scaled, 'f', 6, 64)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	if s == "" || s == "0" {
+		return "0.000001"
+	}
+	return s
+}
+
+func splitSwapExecResult(raw string) (sig string, filledOut string) {
+	if idx := strings.Index(raw, "|out="); idx >= 0 {
+		return strings.TrimSpace(raw[:idx]), strings.TrimSpace(raw[idx+len("|out="):])
+	}
+	return strings.TrimSpace(raw), ""
+}
+
+func estimateOutputAmountHuman(tr SolanaTrigger, prices map[string]SolanaPricePoint) string {
+	amtIn, err := strconv.ParseFloat(strings.TrimSpace(tr.AmountHuman), 64)
+	if err != nil || amtIn <= 0 {
+		return ""
+	}
+	inPx := prices[tr.InputMint].PriceUSD
+	outPx := prices[tr.OutputMint].PriceUSD
+	if inPx <= 0 && (strings.EqualFold(tr.InputSymbol, "USDC") || strings.EqualFold(tr.InputSymbol, "USDT")) {
+		inPx = 1.0
+	}
+	if outPx <= 0 && tr.OutputMint == tr.TrackMint && prices[tr.TrackMint].PriceUSD > 0 {
+		outPx = prices[tr.TrackMint].PriceUSD
+	}
+	if outPx <= 0 && (strings.EqualFold(tr.OutputSymbol, "USDC") || strings.EqualFold(tr.OutputSymbol, "USDT")) {
+		outPx = 1.0
+	}
+	if inPx <= 0 || outPx <= 0 {
+		return ""
+	}
+	return formatTrimmedTriggerAmount((amtIn * inPx) / outPx)
+}
+
+func resolveReverseLegAmount(tr SolanaTrigger, prices map[string]SolanaPricePoint) string {
+	if strings.TrimSpace(tr.FilledOutputAmountHuman) != "" {
+		return strings.TrimSpace(tr.FilledOutputAmountHuman)
+	}
+	if est := estimateOutputAmountHuman(tr, prices); est != "" {
+		return est
+	}
+	return tr.AmountHuman
+}
+
+func formatTrimmedTriggerAmount(v float64) string {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return ""
+	}
+	s := strconv.FormatFloat(v, 'f', 6, 64)
 	s = strings.TrimRight(s, "0")
 	s = strings.TrimRight(s, ".")
 	if s == "" || s == "0" {

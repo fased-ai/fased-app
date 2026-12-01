@@ -100,7 +100,92 @@ func (s *Store) createJupiterTriggerV1Order(
 	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Order) == "" {
 		return "", errors.New("malformed jupiter trigger v1 response")
 	}
+	txB64 := strings.TrimSpace(parsed.Transaction)
+	if txB64 != "" {
+		cs, csErr := s.custodyBackend()
+		if csErr != nil || cs == nil {
+			return "", errors.New("custody signer unavailable for Jupiter Trigger V1 order")
+		}
+		rev, pErr := cs.PrepareReview(ctx, custody.PrepareReviewRequest{
+			WalletID:            w.ID,
+			Operation:           "jupiter.triggerV1",
+			Mint:                inMint,
+			OutputMint:          outMint,
+			AmountHuman:         amountHuman,
+			RawUnsignedTxBase64: txB64,
+		})
+		if pErr != nil {
+			return "", fmt.Errorf("prepare jupiter trigger v1 tx: %w", pErr)
+		}
+		if !rev.SimulationOK {
+			return "", fmt.Errorf("jupiter trigger v1 simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
+		}
+		if _, eErr := cs.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner:jupiter-trigger-v1-create"); eErr != nil {
+			return "", fmt.Errorf("broadcast jupiter trigger v1 tx: %w", eErr)
+		}
+	}
 	return strings.TrimSpace(parsed.Order), nil
+}
+
+func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.SolanaTrigger) error {
+	if s.providerFixture && s.marketDataTransport == nil {
+		return nil
+	}
+	if strings.TrimSpace(tr.OnchainOrderPubkey) == "" {
+		return nil
+	}
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return errors.New("custody signer unavailable for Jupiter Trigger V1 cancel")
+	}
+	w, err := cs.GetWallet(ctx, tr.WalletID)
+	if err != nil {
+		return err
+	}
+	bodyBytes, _ := json.Marshal(map[string]any{
+		"maker": w.PublicKey,
+		"order": strings.TrimSpace(tr.OnchainOrderPubkey),
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, jupiterTriggerV1CancelURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	if apiKey := s.jupiterAPIKey(); apiKey != "" {
+		req.Header.Set("x-api-key", apiKey)
+	}
+	resp, err := s.jupiterHTTPClient().Do(req)
+	if err != nil {
+		return fmt.Errorf("jupiter trigger v1 cancel unreachable: %w", err)
+	}
+	raw, rErr := io.ReadAll(io.LimitReader(resp.Body, maxJupiterRespBytes+1))
+	_ = resp.Body.Close()
+	if rErr != nil || resp.StatusCode != http.StatusOK || len(raw) > maxJupiterRespBytes {
+		return fmt.Errorf("jupiter trigger v1 cancelOrder failed (HTTP %d)", resp.StatusCode)
+	}
+	var parsed struct {
+		Transaction string `json:"transaction"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil || strings.TrimSpace(parsed.Transaction) == "" {
+		return errors.New("malformed jupiter trigger v1 cancel response")
+	}
+	rev, pErr := cs.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:            w.ID,
+		Operation:           "jupiter.triggerV1",
+		Mint:                tr.InputMint,
+		OutputMint:          tr.OutputMint,
+		AmountHuman:         "0",
+		RawUnsignedTxBase64: strings.TrimSpace(parsed.Transaction),
+	})
+	if pErr != nil {
+		return fmt.Errorf("prepare jupiter trigger v1 cancel tx: %w", pErr)
+	}
+	if !rev.SimulationOK {
+		return fmt.Errorf("jupiter trigger v1 cancel simulation failed: %s", firstNonEmptyStr(rev.SimulationError, "rejected"))
+	}
+	_, eErr := cs.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner:jupiter-trigger-v1-cancel")
+	return eErr
 }
 
 func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (trade.SolanaTriggerEvalSummary, error) {
@@ -192,7 +277,23 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 		if err != nil {
 			return "", err
 		}
-		return firstNonEmptyStr(entry.TxSignature, entry.ID), nil
+		sig := firstNonEmptyStr(entry.TxSignature, entry.ID)
+		if outHuman := strings.TrimSpace(res.OutAmountHuman); outHuman != "" && outHuman != "0" {
+			return sig + "|out=" + outHuman, nil
+		}
+		if outRaw, pErr := strconv.ParseUint(strings.TrimSpace(res.OutAmountRaw), 10, 64); pErr == nil && outRaw > 0 {
+			outDec := res.OutputDecimals
+			if outDec == 0 && outMint == onchain.SOL {
+				outDec = 9
+			} else if outDec == 0 && outMint == onchain.USDC {
+				outDec = 6
+			}
+			outF := float64(outRaw) / math.Pow10(int(outDec))
+			if outHuman := strconv.FormatFloat(outF, 'f', -1, 64); outHuman != "" && outHuman != "0" {
+				return sig + "|out=" + outHuman, nil
+			}
+		}
+		return sig, nil
 	}
 	sum, err := ts.EvaluateSolanaTriggers(ctx, priceLookup, swapExec)
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -352,6 +453,17 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			return
 		}
 		id := strings.TrimSuffix(strings.TrimPrefix(rel, "solana/triggers/"), "/cancel")
+		if existing, lErr := svc.ListSolanaTriggers(ctx, "", ""); lErr == nil {
+			for _, candidate := range existing {
+				if candidate.ID == id && candidate.Engine == trade.TriggerEngineOnchainJupV1 && candidate.OnchainOrderPubkey != "" {
+					if cErr := h.store.cancelJupiterTriggerV1Order(ctx, candidate); cErr != nil {
+						writeError(w, 502, cErr.Error())
+						return
+					}
+					break
+				}
+			}
+		}
 		tr, err := svc.CancelSolanaTrigger(ctx, id)
 		if err != nil {
 			if errors.Is(err, trade.ErrTriggerNotFound) {

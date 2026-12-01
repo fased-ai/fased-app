@@ -510,3 +510,141 @@ func Signed(q Quote, signature []byte) ([]byte, error) {
 	}
 	return append(append([]byte{1}, signature...), m...), nil
 }
+
+// ExtractAndValidateJupiterTriggerMessage decodes a base64-encoded unsigned Solana transaction
+// returned by Jupiter Trigger V1 (/trigger/v1/createOrder or /cancelOrder), extracts the raw
+// message bytes (legacy or v0), verifies expectedOwner is account[0], ensures the Jupiter Trigger V1
+// program is invoked, and rejects any program outside {ComputeBudget, System, Token, Token2022,
+// AssociatedToken, JupiterTriggerV1}.
+func ExtractAndValidateJupiterTriggerMessage(txBase64 string, expectedOwner [32]byte) ([]byte, []string, error) {
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(txBase64))
+	if err != nil {
+		return nil, nil, errors.New("invalid base64 Jupiter Trigger transaction")
+	}
+	if len(raw) < 1+64+3+1+32+32+1 || len(raw) > 1232 {
+		return nil, nil, errors.New("Jupiter Trigger transaction length out of bounds")
+	}
+	sigCount, n, err := decodeShort(raw)
+	if err != nil || sigCount < 1 || sigCount > 2 {
+		return nil, nil, errors.New("unsupported Jupiter Trigger signature count")
+	}
+	msgStart := n + sigCount*64
+	if msgStart >= len(raw) {
+		return nil, nil, errors.New("truncated Jupiter Trigger transaction envelope")
+	}
+	msg := raw[msgStart:]
+	pos := 0
+	isV0 := false
+	if (msg[0] & 0x80) != 0 {
+		if (msg[0] & 0x7f) != 0 {
+			return nil, nil, errors.New("unsupported versioned transaction version")
+		}
+		isV0 = true
+		pos = 1
+	}
+	if pos+3 >= len(msg) {
+		return nil, nil, errors.New("truncated Jupiter Trigger message header")
+	}
+	numReq := int(msg[pos])
+	pos += 3
+	if numReq < 1 || numReq > sigCount {
+		return nil, nil, errors.New("Jupiter Trigger required signer mismatch")
+	}
+	acctCount, k, err := decodeShort(msg[pos:])
+	if err != nil || acctCount < 2 || acctCount > 64 {
+		return nil, nil, errors.New("Jupiter Trigger account count out of bounds")
+	}
+	pos += k
+	if pos+acctCount*32+32+1 > len(msg) {
+		return nil, nil, errors.New("truncated Jupiter Trigger accounts or blockhash")
+	}
+	accounts := make([][32]byte, acctCount)
+	for i := 0; i < acctCount; i++ {
+		copy(accounts[i][:], msg[pos:pos+32])
+		pos += 32
+	}
+	if accounts[0] != expectedOwner {
+		return nil, nil, errors.New("Jupiter Trigger fee payer does not match wallet")
+	}
+	pos += 32 // skip recent blockhash
+
+	ixCount, k, err := decodeShort(msg[pos:])
+	if err != nil || ixCount < 1 || ixCount > 16 {
+		return nil, nil, errors.New("Jupiter Trigger instruction count out of bounds")
+	}
+	pos += k
+	allowed := map[string]bool{
+		Compute:          true,
+		System:           true,
+		Token:            true,
+		Token2022:        true,
+		AssociatedToken:  true,
+		JupiterTriggerV1: true,
+	}
+	seenProg := map[string]bool{}
+	programs := make([]string, 0, 6)
+	hasTriggerProg := false
+	for i := 0; i < ixCount; i++ {
+		if pos >= len(msg) {
+			return nil, nil, errors.New("truncated Jupiter Trigger instruction")
+		}
+		progIdx := int(msg[pos])
+		pos++
+		if progIdx < 0 || progIdx >= acctCount {
+			return nil, nil, errors.New("Jupiter Trigger program index outside static accounts")
+		}
+		progID := Base58(accounts[progIdx][:])
+		if !allowed[progID] {
+			return nil, nil, errors.New("disallowed program in Jupiter Trigger transaction: " + progID)
+		}
+		if progID == JupiterTriggerV1 {
+			hasTriggerProg = true
+		}
+		if !seenProg[progID] {
+			seenProg[progID] = true
+			programs = append(programs, progID)
+		}
+		acLen, m, err := decodeShort(msg[pos:])
+		if err != nil || pos+m+acLen > len(msg) {
+			return nil, nil, errors.New("truncated Jupiter Trigger instruction accounts")
+		}
+		pos += m + acLen
+		dLen, m, err := decodeShort(msg[pos:])
+		if err != nil || pos+m+dLen > len(msg) {
+			return nil, nil, errors.New("truncated Jupiter Trigger instruction data")
+		}
+		pos += m + dLen
+	}
+	if !hasTriggerProg {
+		return nil, nil, errors.New("transaction does not invoke Jupiter Trigger V1 program")
+	}
+	if isV0 && pos < len(msg) {
+		altCount, m, err := decodeShort(msg[pos:])
+		if err != nil || altCount > 4 {
+			return nil, nil, errors.New("invalid v0 address lookup table section")
+		}
+		pos += m
+		for i := 0; i < altCount; i++ {
+			if pos+32 >= len(msg) {
+				return nil, nil, errors.New("truncated v0 address lookup table key")
+			}
+			pos += 32
+			wLen, m, err := decodeShort(msg[pos:])
+			if err != nil || pos+m+wLen > len(msg) {
+				return nil, nil, errors.New("truncated v0 address lookup writable indices")
+			}
+			pos += m + wLen
+			rLen, m, err := decodeShort(msg[pos:])
+			if err != nil || pos+m+rLen > len(msg) {
+				return nil, nil, errors.New("truncated v0 address lookup readonly indices")
+			}
+			pos += m + rLen
+		}
+	}
+	if pos != len(msg) {
+		return nil, nil, errors.New("unexpected trailing bytes in Jupiter Trigger message")
+	}
+	out := make([]byte, len(msg))
+	copy(out, msg)
+	return out, programs, nil
+}
