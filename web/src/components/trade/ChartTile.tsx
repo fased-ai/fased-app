@@ -29,6 +29,7 @@ import {
   fetchCrossExchangeComposite,
   fetchFootprint,
   fetchLiquidations,
+  fetchOptionsGEX,
   fetchOrderbookHeatmap,
   fetchTPOProfile,
   formatCompactVolume,
@@ -43,6 +44,7 @@ import {
   type FootprintBar,
   type FootprintSeries,
   type LiquidationEvent,
+  type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
   type TPOSessionProfile,
@@ -126,16 +128,19 @@ export function ChartTile({
   const [compositeHistory, setCompositeHistory] = useState<CompositePoint[]>(
     [],
   );
+  const [optionsGex, setOptionsGex] = useState<OptionsGEXSnapshot | null>(null);
 
   const showHeatmap = Boolean(tile.overlays?.heatmap);
   const showTPO = Boolean(tile.overlays?.tpo);
   const showLiquidations = Boolean(tile.overlays?.liquidations);
   const showCompositePane = Boolean(tile.overlays?.compositePane);
+  const showOptionsGex = Boolean(tile.overlays?.optionsGex);
   const activeLayerCount =
     (showHeatmap ? 1 : 0) +
     (showTPO ? 1 : 0) +
     (showLiquidations ? 1 : 0) +
-    (showCompositePane ? 1 : 0);
+    (showCompositePane ? 1 : 0) +
+    (showOptionsGex ? 1 : 0);
   const baseAsset = useMemo(
     () => baseAssetFromSymbol(tile.symbol),
     [tile.symbol],
@@ -451,8 +456,28 @@ export function ChartTile({
     baseAsset,
   ]);
 
+  useEffect(() => {
+    if (!showOptionsGex || isFootprint) {
+      setOptionsGex(null);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchOptionsGEX(core, baseAsset, "all", controller.signal)
+      .then((snap) => {
+        if (mounted) setOptionsGex(snap);
+      })
+      .catch(() => {
+        if (mounted) setOptionsGex(null);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [core.mode, core.request, showOptionsGex, isFootprint, baseAsset]);
+
   function toggleOverlay(
-    key: "heatmap" | "tpo" | "liquidations" | "compositePane",
+    key: "heatmap" | "tpo" | "liquidations" | "compositePane" | "optionsGex",
   ) {
     const cur = tile.overlays ?? {};
     onChangeTile({
@@ -665,6 +690,11 @@ export function ChartTile({
                         label: "Composite Flow",
                         active: showCompositePane,
                       },
+                      {
+                        key: "optionsGex",
+                        label: "Options GEX",
+                        active: showOptionsGex,
+                      },
                     ] as const
                   ).map((item) => (
                     <button
@@ -767,6 +797,12 @@ export function ChartTile({
             {showLiquidations && liquidations.length > 0 && (
               <span className="trade-source-pill mono">
                 {t("Liquidations")} {liquidations.length}
+              </span>
+            )}
+            {showOptionsGex && optionsGex?.supported && (
+              <span className="trade-source-pill mono">
+                GEX {formatMarketPrice(optionsGex.gammaFlip)} · IV{" "}
+                {optionsGex.atmIv.toFixed(1)}%
               </span>
             )}
             {overlayCount > 0 && (
@@ -931,10 +967,12 @@ export function ChartTile({
             tpoProfile={tpoProfile}
             liquidations={liquidations}
             compositeHistory={compositeHistory}
+            optionsGex={optionsGex}
             showHeatmap={showHeatmap}
             showTPO={showTPO}
             showLiquidations={showLiquidations}
             showCompositePane={showCompositePane}
+            showOptionsGex={showOptionsGex}
             crosshairBus={crosshairBus}
             syncCrosshair={syncCrosshair}
             onSelectEventPin={(pin) => setSelectedPin(pin)}

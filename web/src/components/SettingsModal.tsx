@@ -30,6 +30,7 @@ import { AIConnectionSettings } from "../pages/AIConnection";
 import { AgentProfileSettings } from "../pages/AgentProfileSettings";
 import { ApplicationUpdatesPanel } from "./ApplicationUpdatesPanel";
 import { CloudSettingsPanel } from "./CloudSettingsPanel";
+import { ConnectAgentModal } from "./ConnectAgentModal";
 import { DataPluginsPanel } from "./DataPluginsPanel";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import { IntegrationsPanel } from "./IntegrationsPanel";
@@ -78,6 +79,7 @@ export function SettingsModal() {
   );
   const [mcp, setMcp] = useState<MCPDiscovery | null>(null);
   const [mcpCopied, setMcpCopied] = useState(false);
+  const [connectAgentOpen, setConnectAgentOpen] = useState(false);
   const [manifest, setManifest] = useState<ModelManifestStatus | null>(null);
   const [manifestUrl, setManifestUrl] = useState("");
   const [manifestBusy, setManifestBusy] = useState(false);
@@ -360,6 +362,11 @@ export function SettingsModal() {
 
           {activeTab === "diagnostics" && core.mode === "ready" && (
             <>
+              <ConnectAgentModal
+                open={connectAgentOpen}
+                core={core}
+                onClose={() => setConnectAgentOpen(false)}
+              />
               <div className="settings-modal-card">
                 <dl className="settings-detail-kv">
                   <div>
@@ -374,7 +381,18 @@ export function SettingsModal() {
               <div className="settings-modal-card">
                 <div className="settings-modal-row">
                   <strong>{t("MCP endpoint")}</strong>
-                  <span className="pill">{t("Read & draft")}</span>
+                  <div className="mcp-connect-badges">
+                    <span className="pill">{t("Read & draft")}</span>
+                    <button
+                      type="button"
+                      className="secondary"
+                      data-testid="system-connect-agent-btn"
+                      onClick={() => setConnectAgentOpen(true)}
+                    >
+                      <Plug size={12} aria-hidden="true" />
+                      <span>{t("Connect Agent")}</span>
+                    </button>
+                  </div>
                 </div>
                 <div className="settings-endpoint-row">
                   <code className="mono">

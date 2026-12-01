@@ -2061,3 +2061,81 @@
   font-size: 11.5px;
   white-space: nowrap;
 }
+
+.trade-options-expiries {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.trade-options-strikes {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.trade-options-strike-row {
+  display: grid;
+  grid-template-columns: 74px minmax(0, 1fr) 68px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--wt-text);
+  font-size: 11.5px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.trade-options-strike-row:hover {
+  background: var(--wt-raised-2);
+}
+
+.trade-options-strike-px {
+  color: var(--wt-text);
+}
+
+.trade-options-bar-track {
+  display: block;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--wt-raised);
+  overflow: hidden;
+}
+
+.trade-options-bar-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+}
+
+.trade-options-bar-fill.is-ok {
+  background: var(--wt-ok-fill);
+}
+
+.trade-options-bar-fill.is-danger {
+  background: var(--wt-danger-fill);
+}
+
+.trade-options-gex-val {
+  text-align: right;
+  font-size: 11px;
+}
+
+.trade-options-gex-val.is-ok {
+  color: var(--wt-ok);
+}
+
+.trade-options-gex-val.is-danger {
+  color: var(--wt-danger);
+}
+
+.trade-options-term {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+}

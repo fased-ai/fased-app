@@ -186,7 +186,14 @@ export type Watchlist = {
 
 export type TradeLayoutMode = "1x1" | "1x2" | "2x2" | "3x3" | "4x4";
 export type OrderflowTab =
-  "ticket" | "footprint" | "dom" | "tape" | "composite" | "intel" | "desk";
+  | "ticket"
+  | "footprint"
+  | "dom"
+  | "tape"
+  | "composite"
+  | "options"
+  | "intel"
+  | "desk";
 export type DrawingToolMode =
   "none" | "hline" | "trendline" | "fib" | "paper_buy" | "paper_sell";
 
@@ -216,6 +223,64 @@ export type ChartTileOverlays = {
   tpo?: boolean;
   liquidations?: boolean;
   compositePane?: boolean;
+  optionsGex?: boolean;
+};
+
+export type OptionsGEXStrike = {
+  strike: number;
+  callGexUsd: number;
+  putGexUsd: number;
+  netGexUsd: number;
+  cumulativeGexUsd: number;
+  callOi: number;
+  putOi: number;
+  callIv: number;
+  putIv: number;
+  volumeUsd: number;
+};
+
+export type OptionsExpirySummary = {
+  expiry: string;
+  expiryTime: number;
+  dte: number;
+  atmIv: number;
+  skew25d: number;
+  expectedMovePct: number;
+  totalCallOi: number;
+  totalPutOi: number;
+  putCallRatio: number;
+  netGexUsd: number;
+  maxPain: number;
+};
+
+export type OptionsGEXSnapshot = {
+  base: string;
+  venue: string;
+  supported: boolean;
+  message?: string;
+  expiryFilter: string;
+  spot: number;
+  callWall: number;
+  putWall: number;
+  gammaFlip: number;
+  maxPain: number;
+  totalNetGexUsd: number;
+  totalCallGexUsd: number;
+  totalPutGexUsd: number;
+  totalCallOi: number;
+  totalPutOi: number;
+  putCallRatio: number;
+  atmIv: number;
+  skew25d: number;
+  expectedMove1dPct: number;
+  expectedMove7dPct: number;
+  contractCount: number;
+  expiries: string[];
+  strikes: OptionsGEXStrike[];
+  termStructure: OptionsExpirySummary[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
 };
 
 export type ChartTileConfig = {
@@ -446,6 +511,7 @@ export function parseTradeWorkspaceConfig(
         "dom",
         "tape",
         "composite",
+        "options",
         "intel",
         "desk",
       ] as const
@@ -509,6 +575,17 @@ export function parseTradeWorkspaceConfig(
           : "standard",
         ...(typeof item?.scriptId === "string" && item.scriptId.trim()
           ? { scriptId: item.scriptId.trim() }
+          : {}),
+        ...(item?.overlays && typeof item.overlays === "object"
+          ? {
+              overlays: {
+                heatmap: Boolean(item.overlays.heatmap),
+                tpo: Boolean(item.overlays.tpo),
+                liquidations: Boolean(item.overlays.liquidations),
+                compositePane: Boolean(item.overlays.compositePane),
+                optionsGex: Boolean(item.overlays.optionsGex),
+              },
+            }
           : {}),
         drawings: [],
         paperOrders: [],
@@ -1454,6 +1531,61 @@ export async function fetchLiquidations(
     signal,
   );
   return res.liquidations ?? [];
+}
+
+export async function fetchOptionsGEX(
+  client: MarketRequestClient,
+  base = "BTC",
+  expiry = "all",
+  signal?: AbortSignal,
+): Promise<OptionsGEXSnapshot> {
+  const cleanBase = baseAssetFromSymbol(base);
+  const cleanExp = expiry.trim() || "all";
+  if (client.mode !== "ready") {
+    const now = Math.floor(Date.now() / 1000);
+    const supported =
+      cleanBase === "BTC" || cleanBase === "ETH" || cleanBase === "SOL";
+    return {
+      base: cleanBase,
+      venue: "deribit",
+      supported,
+      message: supported
+        ? undefined
+        : `Deribit public options GEX supports BTC, ETH, and SOL (${cleanBase} unavailable).`,
+      expiryFilter: cleanExp,
+      spot: cleanBase === "ETH" ? 2400 : cleanBase === "SOL" ? 140 : 84000,
+      callWall: cleanBase === "ETH" ? 2600 : cleanBase === "SOL" ? 150 : 88000,
+      putWall: cleanBase === "ETH" ? 2200 : cleanBase === "SOL" ? 130 : 80000,
+      gammaFlip: cleanBase === "ETH" ? 2380 : cleanBase === "SOL" ? 138 : 83600,
+      maxPain: cleanBase === "ETH" ? 2400 : cleanBase === "SOL" ? 140 : 84000,
+      totalNetGexUsd: 18500000,
+      totalCallGexUsd: 42000000,
+      totalPutGexUsd: -23500000,
+      totalCallOi: 18400,
+      totalPutOi: 14200,
+      putCallRatio: 0.77,
+      atmIv: cleanBase === "SOL" ? 72.4 : cleanBase === "ETH" ? 59.1 : 52.8,
+      skew25d: 3.4,
+      expectedMove1dPct:
+        cleanBase === "SOL" ? 3.79 : cleanBase === "ETH" ? 3.09 : 2.76,
+      expectedMove7dPct:
+        cleanBase === "SOL" ? 10.02 : cleanBase === "ETH" ? 8.18 : 7.31,
+      contractCount: supported ? 78 : 0,
+      expiries: supported ? ["4DEC26", "11DEC26", "25DEC26"] : [],
+      strikes: [],
+      termStructure: [],
+      source: "preview",
+      fixture: true,
+      updatedAt: now,
+    };
+  }
+  const qs = new URLSearchParams({ base: cleanBase, expiry: cleanExp });
+  return client.request<OptionsGEXSnapshot>(
+    `market/options/gex?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
 }
 
 export async function fetchMarketPoints(

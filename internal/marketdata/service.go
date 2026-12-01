@@ -24,22 +24,23 @@ type Config struct {
 // Service unifies multi-venue market data connectors, deterministic chart transforms,
 // monthly SQLite candle persistence, watchlists, lazy upstream WebSockets, and in-process pub/sub.
 type Service struct {
-	store          *Store
-	bus            *Bus
-	client         *upstreamClient
-	cache          *FeedCache
-	hub            *FeedHub
-	flight         *callGroup
-	candleCache    *ttlCache[[]Candle]
-	bookCache      *ttlCache[OrderBookSnapshot]
-	tradeCache     *ttlCache[[]TradeTick]
-	cohortCache    *ttlCache[CohortSnapshot]
-	macroCache     *ttlCache[[]MacroPoint]
-	secCache       *ttlCache[[]SECFiling]
-	compositeCache *ttlCache[CompositeSnapshot]
-	rec            recorderRuntime
-	fixtureMode    bool
-	now            func() time.Time
+	store           *Store
+	bus             *Bus
+	client          *upstreamClient
+	cache           *FeedCache
+	hub             *FeedHub
+	flight          *callGroup
+	candleCache     *ttlCache[[]Candle]
+	bookCache       *ttlCache[OrderBookSnapshot]
+	tradeCache      *ttlCache[[]TradeTick]
+	cohortCache     *ttlCache[CohortSnapshot]
+	macroCache      *ttlCache[[]MacroPoint]
+	secCache        *ttlCache[[]SECFiling]
+	compositeCache  *ttlCache[CompositeSnapshot]
+	optionsGexCache *ttlCache[OptionsGEXSnapshot]
+	rec             recorderRuntime
+	fixtureMode     bool
+	now             func() time.Time
 }
 
 // NewService opens the marketdata partition store, initializes the pub/sub bus,
@@ -58,21 +59,22 @@ func NewService(cfg Config) (*Service, error) {
 	client := newUpstreamClient(cfg.HTTPTransport)
 	client.poolCache = newTTLCache[string](256, nowFn)
 	svc := &Service{
-		store:          store,
-		bus:            bus,
-		client:         client,
-		cache:          cache,
-		hub:            newFeedHub(hubOptions{fixtureMode: cfg.FixtureMode, cache: cache, bus: bus, now: nowFn, wsEndpoints: cfg.WSEndpoints, idleGrace: cfg.FeedIdleGrace, emitInterval: cfg.FeedEmitInterval}),
-		flight:         newCallGroup(),
-		candleCache:    newTTLCache[[]Candle](128, nowFn),
-		bookCache:      newTTLCache[OrderBookSnapshot](128, nowFn),
-		tradeCache:     newTTLCache[[]TradeTick](128, nowFn),
-		cohortCache:    newTTLCache[CohortSnapshot](16, nowFn),
-		macroCache:     newTTLCache[[]MacroPoint](64, nowFn),
-		secCache:       newTTLCache[[]SECFiling](64, nowFn),
-		compositeCache: newTTLCache[CompositeSnapshot](32, nowFn),
-		fixtureMode:    cfg.FixtureMode,
-		now:            nowFn,
+		store:           store,
+		bus:             bus,
+		client:          client,
+		cache:           cache,
+		hub:             newFeedHub(hubOptions{fixtureMode: cfg.FixtureMode, cache: cache, bus: bus, now: nowFn, wsEndpoints: cfg.WSEndpoints, idleGrace: cfg.FeedIdleGrace, emitInterval: cfg.FeedEmitInterval}),
+		flight:          newCallGroup(),
+		candleCache:     newTTLCache[[]Candle](128, nowFn),
+		bookCache:       newTTLCache[OrderBookSnapshot](128, nowFn),
+		tradeCache:      newTTLCache[[]TradeTick](128, nowFn),
+		cohortCache:     newTTLCache[CohortSnapshot](16, nowFn),
+		macroCache:      newTTLCache[[]MacroPoint](64, nowFn),
+		secCache:        newTTLCache[[]SECFiling](64, nowFn),
+		compositeCache:  newTTLCache[CompositeSnapshot](32, nowFn),
+		optionsGexCache: newTTLCache[OptionsGEXSnapshot](32, nowFn),
+		fixtureMode:     cfg.FixtureMode,
+		now:             nowFn,
 	}
 	// Zero-by-default: only auto-resume recorder if the owner previously enabled it in meta.sqlite.
 	if cfg, err := store.GetRecorderConfig(context.Background()); err == nil && cfg.Enabled && len(cfg.Symbols) > 0 {
