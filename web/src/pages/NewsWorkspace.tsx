@@ -13,11 +13,11 @@ import {
 import { safeHttpsHref } from "../agents-v2";
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
 import { parseTradeWorkspaceConfig, TRADE_STORAGE_KEY } from "../market-data";
-import { TRIGGER_DRAFT_KEY, type TriggerDraftSeed } from "../automation";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import {
   buildIntelChatPrompt,
+  consumeNewsFocusEvent,
   fetchIntelMap,
   fetchPredictions,
   formatCompactUSD,
@@ -28,10 +28,12 @@ import {
   NEWS_CATEGORIES,
   NEWS_REGIONS,
   newsPriorityLabel,
+  setTradeNewsHandoff,
   syncIntelSources,
   venueDisplayName,
   type IntelEvent,
   type IntelMapSummary,
+  type PredictionArbitrage,
   type PredictionList,
 } from "../news";
 import "./NewsWorkspace.css";
@@ -78,7 +80,22 @@ export function NewsWorkspace() {
 
   const [mapSummary, setMapSummary] = useState<IntelMapSummary | null>(null);
   const [predictions, setPredictions] = useState<PredictionList | null>(null);
-  const [selectedId, setSelectedId] = useState("");
+  const [selectedId, setSelectedId] = useState(() => consumeNewsFocusEvent());
+
+  useEffect(() => {
+    const onHash = () => {
+      const focused = consumeNewsFocusEvent();
+      if (focused) {
+        setSelectedId(focused);
+        setCategory("");
+        setRegion("");
+        setQuery("");
+        setWireTab("wire");
+      }
+    };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -234,7 +251,7 @@ export function NewsWorkspace() {
     return list.filter((m) => m.venue.toLowerCase() === predVenue);
   }, [predictions, predVenue]);
 
-  function openTickerChart(symbol: string) {
+  function openTickerChart(symbol: string, sentiment?: string) {
     try {
       const parsed = parseTradeWorkspaceConfig(
         localStorage.getItem(TRADE_STORAGE_KEY),
@@ -247,6 +264,15 @@ export function NewsWorkspace() {
       };
       localStorage.setItem(TRADE_STORAGE_KEY, JSON.stringify(updated));
     } catch {}
+    setTradeNewsHandoff({
+      symbol,
+      side:
+        sentiment === "bullish"
+          ? "buy"
+          : sentiment === "bearish"
+            ? "sell"
+            : undefined,
+    });
     navigate("trade");
   }
 
@@ -260,16 +286,35 @@ export function NewsWorkspace() {
   }
 
   function createAlertFromEvent(ev: IntelEvent) {
-    const seed: TriggerDraftSeed = {
-      kind: "news",
-      name: ev.title.slice(0, 64),
-      category: ev.category || "macro",
-      region: ev.region || "",
-      ticker: ev.tickers?.[0] || "",
-      minUrgency: Number(Math.max(0.5, ev.urgency || 0.6).toFixed(2)),
-    };
     try {
-      sessionStorage.setItem(TRIGGER_DRAFT_KEY, JSON.stringify(seed));
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify({
+          name: `${ev.tickers?.[0] || ev.category.toUpperCase()} Catalyst Watch`,
+          goalDomain: "news",
+          goalObjective: `Monitor & react to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
+          scheduleKind: "event",
+          eventFilter: "world.urgent",
+          symbol: ev.tickers?.[0] || "",
+        }),
+      );
+    } catch {}
+    navigate("tasks");
+  }
+
+  function createTaskFromArbitrage(arb: PredictionArbitrage) {
+    try {
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify({
+          name: `Arb Watch: ${arb.topic.slice(0, 48)}`,
+          goalDomain: "trading",
+          goalObjective: `Track Polymarket (${formatProbPct(arb.polymarketProb)}) vs Kalshi (${formatProbPct(arb.kalshiProb)}) ${arb.spreadPct.toFixed(1)}% spread on ${arb.topic}`,
+          scheduleKind: "event",
+          eventFilter: "world.prediction",
+          symbol: arb.tickers?.[0] || "",
+        }),
+      );
     } catch {}
     navigate("tasks");
   }
@@ -747,6 +792,14 @@ export function NewsWorkspace() {
                       {t(newsPriorityLabel(selectedEvent.urgency))}
                     </span>
                   )}
+                  <span className="f-pill f-mono">
+                    {`${t("Urgency")} ${Math.round(selectedEvent.urgency * 100)}%`}
+                  </span>
+                  {selectedEvent.confidence > 0 && (
+                    <span className="f-pill f-mono">
+                      {`${t("Confidence")} ${Math.round(selectedEvent.confidence * 100)}%`}
+                    </span>
+                  )}
                   <span
                     className={`nws-sentiment-text ${sentimentTone(selectedEvent.sentiment)}`}
                   >
@@ -755,6 +808,11 @@ export function NewsWorkspace() {
                   {selectedEvent.region && (
                     <span className="f-pill f-mono">
                       {selectedEvent.region.toUpperCase()}
+                    </span>
+                  )}
+                  {selectedEvent.scoreProvider && (
+                    <span className="f-pill f-mono">
+                      {selectedEvent.scoreProvider}
                     </span>
                   )}
                 </div>
@@ -770,7 +828,9 @@ export function NewsWorkspace() {
                         key={tk}
                         type="button"
                         className="nws-ticker-chip f-mono"
-                        onClick={() => openTickerChart(tk)}
+                        onClick={() =>
+                          openTickerChart(tk, selectedEvent.sentiment)
+                        }
                       >
                         <CandlestickChart size={11} aria-hidden="true" />
                         <span>{tk}</span>
@@ -788,13 +848,28 @@ export function NewsWorkspace() {
                     <MessageSquare size={13} aria-hidden="true" />
                     <span>{t("Ask in Chat")}</span>
                   </button>
+                  {selectedEvent.tickers?.[0] && (
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() =>
+                        openTickerChart(
+                          selectedEvent.tickers![0],
+                          selectedEvent.sentiment,
+                        )
+                      }
+                    >
+                      <CandlestickChart size={13} aria-hidden="true" />
+                      <span>{`${t("Trade")} ${selectedEvent.tickers[0]}`}</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="wt-btn-soft"
                     onClick={() => createAlertFromEvent(selectedEvent)}
                   >
                     <Zap size={13} aria-hidden="true" />
-                    <span>{t("Create Alert")}</span>
+                    <span>{t("Create Task")}</span>
                   </button>
                   {safeHttpsHref(selectedEvent.url) && (
                     <a
@@ -905,6 +980,14 @@ export function NewsWorkspace() {
                     <span className="f-pill">
                       Kalshi {formatProbPct(arb.kalshiProb)}
                     </span>
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() => createTaskFromArbitrage(arb)}
+                    >
+                      <Zap size={11} aria-hidden="true" />
+                      <span>{t("Create Task")}</span>
+                    </button>
                   </div>
                 </article>
               ))}

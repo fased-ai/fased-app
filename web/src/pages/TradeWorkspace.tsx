@@ -13,9 +13,13 @@ import {
 import { Dialog } from "../components/shared";
 import { signWalletStandardTransaction } from "../wallet-standard";
 import {
+  cancelVenueAccountOrder,
   executeNativeWalletReview,
+  fetchVenueAccountOpenOrders,
+  fetchVenueAccountPositions,
   fetchWalletBalance,
   isWebAuthnAvailable,
+  listVenueAccounts,
   listWallets,
   quoteTradeJupiterSwap,
   requestPasskeyStepUpToken,
@@ -25,10 +29,18 @@ import {
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaWallet,
+  type VenueAccountPublic,
+  type VenueOpenOrder,
+  type VenuePosition,
   type WalletBalanceResult,
 } from "../wallets";
 import { CrosshairBus } from "../stream-store";
-import { fetchIntelEvents, type IntelEvent } from "../news";
+import {
+  consumeTradeNewsHandoff,
+  fetchIntelEvents,
+  setNewsFocusEvent,
+  type IntelEvent,
+} from "../news";
 import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
 import {
   approveDeskTicket,
@@ -164,6 +176,18 @@ export function TradeWorkspace() {
     useState<JupiterSwapQuoteResponse | null>(null);
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
   const [solanaWallets, setSolanaWallets] = useState<SolanaWallet[]>([]);
+  const [venueAccounts, setVenueAccounts] = useState<VenueAccountPublic[]>([]);
+  const [venuePositions, setVenuePositions] = useState<VenuePosition[]>([]);
+  const [venueOrders, setVenueOrders] = useState<VenueOpenOrder[]>([]);
+  const [prefillPrice, setPrefillPrice] = useState<{
+    price: number;
+    side?: "buy" | "sell";
+    nonce: number;
+  } | null>(null);
+  const [prefillSide, setPrefillSide] = useState<{
+    side: "buy" | "sell";
+    nonce: number;
+  } | null>(null);
   const [stepUpMode, setStepUpMode] = useState<
     "" | "password_setup" | "step_up"
   >("");
@@ -260,8 +284,27 @@ export function TradeWorkspace() {
     } catch {}
   }, [core.mode, core.request]);
 
-  // Consume deep-link handoff from #wallets token rows (Trade icon).
+  // Consume deep-link handoff from #wallets token rows (Trade icon) or #news (Trade <TICKER>).
   useEffect(() => {
+    const newsHandoff = consumeTradeNewsHandoff();
+    if (newsHandoff) {
+      setConfig((prev) => ({
+        ...prev,
+        tiles: prev.tiles.map((tile) =>
+          tile.id === prev.activeTileId
+            ? {
+                ...tile,
+                venue: newsHandoff.venue || tile.venue,
+                symbol: newsHandoff.symbol,
+              }
+            : tile,
+        ),
+      }));
+      if (newsHandoff.side) {
+        setPrefillSide({ side: newsHandoff.side, nonce: Date.now() });
+      }
+      return;
+    }
     const handoff = consumeTradeSolanaHandoff();
     if (!handoff) return;
     if (handoff.walletHandle) {
@@ -311,6 +354,53 @@ export function TradeWorkspace() {
     };
   }, [core.mode, core.request, selectedAccountId]);
 
+  const selectedVenueAccount = useMemo(() => {
+    if (!selectedAccountId.startsWith("venue:")) return null;
+    const vid = selectedAccountId.slice("venue:".length);
+    return venueAccounts.find((a) => a.id === vid) ?? null;
+  }, [selectedAccountId, venueAccounts]);
+
+  const refreshVenueAccountState = useCallback(
+    async (acctId: string) => {
+      if (core.mode !== "ready" || !acctId) return;
+      try {
+        const [posRes, ordRes] = await Promise.all([
+          fetchVenueAccountPositions(core, acctId),
+          fetchVenueAccountOpenOrders(core, acctId),
+        ]);
+        setVenuePositions(posRes.positions ?? []);
+        setVenueOrders(ordRes.orders ?? []);
+      } catch {
+        setVenuePositions([]);
+        setVenueOrders([]);
+      }
+    },
+    [core.mode, core.request],
+  );
+
+  // Sync active chart venue and fetch live positions/orders when selecting a connected venue account.
+  useEffect(() => {
+    if (!selectedVenueAccount) {
+      setVenuePositions([]);
+      setVenueOrders([]);
+      return;
+    }
+    const v = selectedVenueAccount.venue.toLowerCase();
+    setConfig((prev) => ({
+      ...prev,
+      tiles: prev.tiles.map((tile) =>
+        tile.id === prev.activeTileId && tile.venue !== v
+          ? { ...tile, venue: v }
+          : tile,
+      ),
+    }));
+    void refreshVenueAccountState(selectedVenueAccount.id);
+  }, [
+    selectedVenueAccount?.id,
+    selectedVenueAccount?.venue,
+    refreshVenueAccountState,
+  ]);
+
   useEffect(() => {
     void refreshPlugins();
     const onPluginsChanged = () => {
@@ -341,6 +431,11 @@ export function TradeWorkspace() {
           setPasskeyEnabled(Boolean(res.security?.passkeyEnabled));
           setSolanaWallets(res.wallets ?? []);
         }
+      })
+      .catch(() => {});
+    void listVenueAccounts(core)
+      .then((res) => {
+        if (!cancelled) setVenueAccounts(res.accounts ?? []);
       })
       .catch(() => {});
     void refreshDesk();
@@ -397,15 +492,34 @@ export function TradeWorkspace() {
   useEffect(() => {
     if (core.mode !== "ready" || !showEvents) return;
     let cancelled = false;
-    void fetchIntelEvents(core, { limit: 40 })
-      .then((res) => {
-        if (!cancelled) setIntelEvents(res.events ?? []);
-      })
-      .catch(() => {});
+    const loadIntel = () => {
+      void fetchIntelEvents(core, { limit: 40 })
+        .then((res) => {
+          if (!cancelled) setIntelEvents(res.events ?? []);
+        })
+        .catch(() => {});
+    };
+    loadIntel();
+    let timer: number | undefined;
+    const unsub = streamClient?.subscribe("intel", (frame) => {
+      if (
+        frame.event === "event" ||
+        frame.event === "sync_complete" ||
+        frame.event === "prediction"
+      ) {
+        if (timer !== undefined) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          timer = undefined;
+          loadIntel();
+        }, 400);
+      }
+    });
     return () => {
       cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      unsub?.();
     };
-  }, [core.mode, core.request, showEvents]);
+  }, [core.mode, core.request, showEvents, streamClient]);
 
   useEffect(() => {
     try {
@@ -740,11 +854,45 @@ export function TradeWorkspace() {
     const stepTarget = req.accountId?.startsWith("@wallet:")
       ? req.accountId.slice("@wallet:".length)
       : `trade:${req.venue}`;
+    const acctLabel =
+      selectedVenueAccount?.name ||
+      accounts.find((a) => a.id === req.accountId)?.label ||
+      req.accountId ||
+      t("Paper");
+    const orderSummary: SummaryRow[] = [
+      { label: t("Account"), value: acctLabel },
+      { label: t("Venue"), value: venueDisplayName(req.venue) },
+      { label: t("Symbol"), value: req.symbol, mono: true },
+      {
+        label: t("Order"),
+        value: `${t(req.side === "buy" ? "Buy" : "Sell")} ${req.quantity} (${(req.strategy || "market").toUpperCase()})`,
+        mono: true,
+      },
+      ...(req.entryPrice && req.entryPrice > 0
+        ? [
+            {
+              label: t("Entry price"),
+              value: String(req.entryPrice),
+              mono: true,
+            },
+          ]
+        : []),
+    ];
     try {
-      await runTradeWithStepUp("execute", stepTarget, async (stepUp) => {
-        await submitTradeOrder(core, req, stepUp);
-        await refreshTrade();
-      });
+      await runTradeWithStepUp(
+        "execute",
+        stepTarget,
+        async (stepUp) => {
+          await submitTradeOrder(core, req, stepUp);
+          await refreshTrade();
+          if (selectedVenueAccount) {
+            await refreshVenueAccountState(selectedVenueAccount.id);
+          }
+        },
+        undefined,
+        undefined,
+        orderSummary,
+      );
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Trade submission failed"),
@@ -752,6 +900,47 @@ export function TradeWorkspace() {
     } finally {
       setTradeBusy(false);
     }
+  }
+
+  async function handleCancelVenueOrder(
+    acctId: string,
+    orderId: string,
+    sym: string,
+  ) {
+    if (core.mode !== "ready" || tradeBusy) return;
+    setTradeBusy(true);
+    setTradeError("");
+    try {
+      await cancelVenueAccountOrder(core, acctId, orderId, sym);
+      await refreshVenueAccountState(acctId);
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
+    } finally {
+      setTradeBusy(false);
+    }
+  }
+
+  function handleOpenNewsEvent(eventId: string) {
+    setNewsFocusEvent(eventId);
+    navigate(`news?event=${encodeURIComponent(eventId)}`);
+  }
+
+  function handleCreateTaskFromEvent(ev: IntelEvent) {
+    try {
+      sessionStorage.setItem(
+        "fased.task.draft.v1",
+        JSON.stringify({
+          name: `${ev.tickers?.[0] || ev.category.toUpperCase()} Catalyst Watch`,
+          goalDomain: "news",
+          goalObjective: `React to ${ev.sentiment} ${ev.category} catalyst: ${ev.title.slice(0, 140)}`,
+          scheduleKind: "event",
+          eventFilter: "world.urgent",
+          venue: activeTile?.venue || "hyperliquid",
+          symbol: ev.tickers?.[0] || activeTile?.symbol || "BTC",
+        }),
+      );
+    } catch {}
+    navigate("tasks");
   }
 
   async function handleQuoteJupiterSwap(
@@ -1321,16 +1510,30 @@ export function TradeWorkspace() {
                   <div className="trd-account-row">
                     <span>{t("Equity")}</span>
                     <strong className="mono">
-                      {desk ? formatCurrencyUSD(desk.account.equityUsd) : "—"}
+                      {selectedVenueAccount
+                        ? formatCurrencyUSD(
+                            selectedVenueAccount.accountValueUsd || 0,
+                          )
+                        : desk
+                          ? formatCurrencyUSD(desk.account.equityUsd)
+                          : "—"}
                     </strong>
                   </div>
                   <div className="trd-account-row">
                     <span>{t("Open positions")}</span>
-                    <strong className="mono">{openDeskPositions.length}</strong>
+                    <strong className="mono">
+                      {selectedVenueAccount
+                        ? venuePositions.length
+                        : openDeskPositions.length}
+                    </strong>
                   </div>
                   <div className="trd-account-row">
                     <span>{t("Orders")}</span>
-                    <strong className="mono">{activeOrdersCount}</strong>
+                    <strong className="mono">
+                      {selectedVenueAccount
+                        ? venueOrders.length + activeOrdersCount
+                        : activeOrdersCount}
+                    </strong>
                   </div>
                 </div>
               </div>
@@ -1401,6 +1604,8 @@ export function TradeWorkspace() {
                       onAddDrawing={(d) => addDrawing(tile, d)}
                       onAddPaperOrder={(o) => addPaperOrder(tile, o)}
                       onClearOverlays={() => clearOverlays(tile)}
+                      onOpenNewsEvent={handleOpenNewsEvent}
+                      onCreateTaskFromEvent={handleCreateTaskFromEvent}
                     />
                   );
                 })}
@@ -1417,6 +1622,9 @@ export function TradeWorkspace() {
                 bots={bots}
                 solanaTriggers={solanaTriggers}
                 solanaBalance={solanaBalance}
+                selectedVenueAccount={selectedVenueAccount}
+                venuePositions={venuePositions}
+                venueOrders={venueOrders}
                 orderflowTab={config.orderflowTab}
                 streamClient={streamClient}
                 crosshairBus={crosshairBusRef.current ?? undefined}
@@ -1428,6 +1636,13 @@ export function TradeWorkspace() {
                 }
                 onEvaluateTrades={() => void handleEvaluateTrades()}
                 onCancelTrade={(plId) => void handleCancelTrade(plId)}
+                onCancelVenueOrder={(acctId, ordId, sym) =>
+                  void handleCancelVenueOrder(acctId, ordId, sym)
+                }
+                onPickPrice={(price, side) => {
+                  setComposerTab("manual");
+                  setPrefillPrice({ price, side, nonce: Date.now() });
+                }}
                 onToggleSolanaTrigger={(id, st) =>
                   void handleToggleSolanaTrigger(id, st)
                 }
@@ -1501,8 +1716,11 @@ export function TradeWorkspace() {
                     trade={trade}
                     accounts={accounts}
                     selectedAccountId={selectedAccountId}
+                    selectedVenueAccount={selectedVenueAccount}
                     solanaBalance={solanaBalance}
                     initialSolanaMint={initialSolanaMint}
+                    prefillPrice={prefillPrice}
+                    prefillSide={prefillSide}
                     onAccountChange={(nextId) => setSelectedAccountId(nextId)}
                     onManageWallets={() => navigate("wallets/overview")}
                     busy={tradeBusy}

@@ -392,6 +392,9 @@ func ParseKalshiJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 			YesBid         float64 `json:"yes_bid"`
 			YesAsk         float64 `json:"yes_ask"`
 			LastPrice      float64 `json:"last_price"`
+			PreviousPrice  float64 `json:"previous_price"`
+			PreviousYesBid float64 `json:"previous_yes_bid"`
+			PreviousYesAsk float64 `json:"previous_yes_ask"`
 			Volume24h      float64 `json:"volume_24h"`
 			Liquidity      float64 `json:"liquidity"`
 			ExpirationTime string  `json:"expiration_time"`
@@ -417,6 +420,17 @@ func ParseKalshiJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 			price = price / 100.0
 		}
 		yesProb := clamp01(price)
+		var change24h float64
+		prevPrice := m.PreviousPrice
+		if prevPrice <= 0 && m.PreviousYesBid > 0 && m.PreviousYesAsk > 0 {
+			prevPrice = (m.PreviousYesBid + m.PreviousYesAsk) / 2.0
+		}
+		if prevPrice > 0 {
+			if prevPrice >= 1 {
+				prevPrice = prevPrice / 100.0
+			}
+			change24h = math.Round((yesProb-clamp01(prevPrice))*10000) / 10000
+		}
 		ticker := trimText(m.Ticker, 64)
 		id := ticker
 		if id == "" {
@@ -445,6 +459,7 @@ func ParseKalshiJSON(raw []byte, now int64) ([]PredictionMarket, error) {
 			NoProb:    clamp01(1 - yesProb),
 			Volume24h: math.Round(vol*100) / 100,
 			Liquidity: math.Round(liq*100) / 100,
+			Change24h: change24h,
 			URL:       url,
 			EndDate:   trimText(m.ExpirationTime, 64),
 			Tickers:   ExtractTickers(q + " " + m.Subtitle),

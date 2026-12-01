@@ -280,6 +280,7 @@ export function OrderflowPane({
   crosshairBus,
   syncCrosshair = true,
   onChangeTab,
+  onPickPrice,
 }: {
   venue: string;
   symbol: string;
@@ -290,6 +291,7 @@ export function OrderflowPane({
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
   onChangeTab: (tab: OrderflowTab) => void;
+  onPickPrice?: (price: number, side: "buy" | "sell") => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -680,7 +682,13 @@ export function OrderflowPane({
                 <div className="trade-dom-col">
                   <strong>{t("Asks")}</strong>
                   {(book?.asks ?? []).slice(0, 10).map((lv) => (
-                    <div className="trade-dom-row is-ask" key={`a-${lv.price}`}>
+                    <button
+                      type="button"
+                      className="trade-dom-row is-ask"
+                      key={`a-${lv.price}`}
+                      title={t("Fill limit price")}
+                      onClick={() => onPickPrice?.(lv.price, "buy")}
+                    >
                       <span
                         className="trade-dom-fill"
                         style={{
@@ -689,13 +697,19 @@ export function OrderflowPane({
                       />
                       <span>{formatMarketPrice(lv.price)}</span>
                       <span>{lv.size.toFixed(2)}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
                 <div className="trade-dom-col">
                   <strong>{t("Bids")}</strong>
                   {(book?.bids ?? []).slice(0, 10).map((lv) => (
-                    <div className="trade-dom-row is-bid" key={`b-${lv.price}`}>
+                    <button
+                      type="button"
+                      className="trade-dom-row is-bid"
+                      key={`b-${lv.price}`}
+                      title={t("Fill limit price")}
+                      onClick={() => onPickPrice?.(lv.price, "sell")}
+                    >
                       <span
                         className="trade-dom-fill"
                         style={{
@@ -704,7 +718,7 @@ export function OrderflowPane({
                       />
                       <span>{formatMarketPrice(lv.price)}</span>
                       <span>{lv.size.toFixed(2)}</span>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>

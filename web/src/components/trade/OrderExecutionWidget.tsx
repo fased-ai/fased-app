@@ -7,6 +7,7 @@ import {
   SOLANA_COMMON_TOKENS,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
+  type VenueAccountPublic,
   type WalletBalanceResult,
 } from "../../wallets";
 import type {
@@ -124,8 +125,11 @@ export function OrderExecutionWidget({
   notice = "",
   initialMode = "manual",
   selectedAccountId,
+  selectedVenueAccount = null,
   solanaBalance = null,
   initialSolanaMint = "",
+  prefillPrice = null,
+  prefillSide = null,
   onAccountChange,
   onManageWallets,
   onClearJupiterQuote,
@@ -144,8 +148,11 @@ export function OrderExecutionWidget({
   notice?: string;
   initialMode?: TradeMode;
   selectedAccountId?: string;
+  selectedVenueAccount?: VenueAccountPublic | null;
   solanaBalance?: WalletBalanceResult | null;
   initialSolanaMint?: string;
+  prefillPrice?: { price: number; side?: TradeSide; nonce: number } | null;
+  prefillSide?: { side: TradeSide; nonce: number } | null;
   onAccountChange?: (id: string) => void;
   onManageWallets?: () => void;
   jupiterQuote?: JupiterSwapQuoteResponse | null;
@@ -204,6 +211,18 @@ export function OrderExecutionWidget({
   }, [initialMode]);
 
   useEffect(() => {
+    if (!prefillPrice || !Number.isFinite(prefillPrice.price)) return;
+    setStrategy("limit");
+    setEntryPrice(String(prefillPrice.price));
+    if (prefillPrice.side) setSide(prefillPrice.side);
+  }, [prefillPrice?.nonce]);
+
+  useEffect(() => {
+    if (!prefillSide?.side) return;
+    setSide(prefillSide.side);
+  }, [prefillSide?.nonce]);
+
+  useEffect(() => {
     if (!accountMenuOpen) return;
     const onDown = (e: Event) => {
       if (!accountMenuRef.current?.contains(e.target as Node)) {
@@ -254,10 +273,25 @@ export function OrderExecutionWidget({
     selectedAccount?.id.startsWith("@wallet:") ||
     selectedAccount?.kind === "solana" ||
     selectedAccount?.kind === "hardware";
-  const isLiveHyperliquid =
+  const normVenue = venue.toLowerCase();
+  const isPerpVenue =
     !isSolanaWallet &&
     execMode === "live" &&
-    venue.toLowerCase() === "hyperliquid";
+    !selectedVenueAccount?.policy.spotOnly &&
+    ["hyperliquid", "bybit", "okx", "lighter", "deribit"].includes(normVenue);
+  const isLiveCexVenue =
+    !isSolanaWallet &&
+    execMode === "live" &&
+    [
+      "hyperliquid",
+      "binance",
+      "bybit",
+      "okx",
+      "kraken",
+      "coinbase",
+      "deribit",
+      "lighter",
+    ].includes(normVenue);
 
   useEffect(() => {
     if (initialSolanaMint && initialSolanaMint.length >= 32) {
@@ -325,11 +359,13 @@ export function OrderExecutionWidget({
       if (Number.isFinite(sl) && sl > 0) req.slices = sl;
       if (Number.isFinite(cad) && cad > 0) req.intervalSeconds = cad;
     }
-    if (isLiveHyperliquid) {
+    if (isLiveCexVenue) {
+      req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
+    }
+    if (isPerpVenue) {
       const lev = Number.parseInt(leverage, 10);
       if (Number.isFinite(lev) && lev > 0) req.leverage = lev;
       req.marginMode = marginMode;
-      req.timeInForce = strategy === "market" ? "Ioc" : timeInForce;
       req.reduceOnly = reduceOnly;
     }
     onSubmitTrade(req);
@@ -674,45 +710,49 @@ export function OrderExecutionWidget({
               </div>
             )}
 
-            {isLiveHyperliquid && (
+            {isLiveCexVenue && (
               <div className="trd-perp-box" data-testid="trade-perp-controls">
-                <div className="wt-amount-top">
-                  <span className="wt-field-label">{t("Perp settings")}</span>
-                  <div
-                    className="wt-chip-group"
-                    role="group"
-                    aria-label={t("Margin mode")}
-                  >
-                    <button
-                      type="button"
-                      className={`trade-mini-btn ${marginMode === "isolated" ? "is-selected" : ""}`}
-                      aria-pressed={marginMode === "isolated"}
-                      onClick={() => setMarginMode("isolated")}
+                {isPerpVenue && (
+                  <div className="wt-amount-top">
+                    <span className="wt-field-label">{t("Perp settings")}</span>
+                    <div
+                      className="wt-chip-group"
+                      role="group"
+                      aria-label={t("Margin mode")}
                     >
-                      {t("Isolated")}
-                    </button>
-                    <button
-                      type="button"
-                      className={`trade-mini-btn ${marginMode === "cross" ? "is-selected" : ""}`}
-                      aria-pressed={marginMode === "cross"}
-                      onClick={() => setMarginMode("cross")}
-                    >
-                      {t("Cross")}
-                    </button>
+                      <button
+                        type="button"
+                        className={`trade-mini-btn ${marginMode === "isolated" ? "is-selected" : ""}`}
+                        aria-pressed={marginMode === "isolated"}
+                        onClick={() => setMarginMode("isolated")}
+                      >
+                        {t("Isolated")}
+                      </button>
+                      <button
+                        type="button"
+                        className={`trade-mini-btn ${marginMode === "cross" ? "is-selected" : ""}`}
+                        aria-pressed={marginMode === "cross"}
+                        onClick={() => setMarginMode("cross")}
+                      >
+                        {t("Cross")}
+                      </button>
+                    </div>
                   </div>
-                </div>
+                )}
                 <div className="trade-ticket-pair">
-                  <label>
-                    <span>{t("Leverage")}</span>
-                    <input
-                      aria-label={t("Leverage")}
-                      type="number"
-                      min="1"
-                      max="50"
-                      value={leverage}
-                      onChange={(e) => setLeverage(e.target.value)}
-                    />
-                  </label>
+                  {isPerpVenue && (
+                    <label>
+                      <span>{t("Leverage")}</span>
+                      <input
+                        aria-label={t("Leverage")}
+                        type="number"
+                        min="1"
+                        max={selectedVenueAccount?.policy.maxLeverage || 50}
+                        value={leverage}
+                        onChange={(e) => setLeverage(e.target.value)}
+                      />
+                    </label>
+                  )}
                   <label>
                     <span>{t("Time in force")}</span>
                     <select
@@ -729,44 +769,63 @@ export function OrderExecutionWidget({
                     </select>
                   </label>
                 </div>
-                <div className="wt-amount-top">
-                  <div className="wt-chip-group">
-                    {LEVERAGE_PRESETS.map((lv) => (
-                      <button
-                        key={lv}
-                        type="button"
-                        className={`trade-mini-btn ${leverage === String(lv) ? "is-selected" : ""}`}
-                        onClick={() => setLeverage(String(lv))}
-                      >
-                        {`${lv}x`}
-                      </button>
-                    ))}
+                {isPerpVenue && (
+                  <div className="wt-amount-top">
+                    <div className="wt-chip-group">
+                      {LEVERAGE_PRESETS.map((lv) => (
+                        <button
+                          key={lv}
+                          type="button"
+                          className={`trade-mini-btn ${leverage === String(lv) ? "is-selected" : ""}`}
+                          onClick={() => setLeverage(String(lv))}
+                        >
+                          {`${lv}x`}
+                        </button>
+                      ))}
+                    </div>
+                    <label className="trd-checkbox-inline">
+                      <input
+                        type="checkbox"
+                        checked={reduceOnly}
+                        onChange={(e) => setReduceOnly(e.target.checked)}
+                      />
+                      <span>{t("Reduce-only")}</span>
+                    </label>
                   </div>
-                  <label className="trd-checkbox-inline">
-                    <input
-                      type="checkbox"
-                      checked={reduceOnly}
-                      onChange={(e) => setReduceOnly(e.target.checked)}
-                    />
-                    <span>{t("Reduce-only")}</span>
-                  </label>
-                </div>
+                )}
               </div>
             )}
 
             <div className="wt-kv-rows">
+              {selectedVenueAccount && (
+                <div>
+                  <span>{t("Available")}</span>
+                  <strong className="mono">
+                    {formatCurrencyUSD(
+                      selectedVenueAccount.withdrawableUsd ||
+                        selectedVenueAccount.accountValueUsd ||
+                        0,
+                    )}
+                    {selectedVenueAccount.brokerTagEnabled
+                      ? ` · ${t("Partner")}`
+                      : ""}
+                  </strong>
+                </div>
+              )}
               <div>
                 <span>{t("Max order")}</span>
                 <strong className="mono">
                   {formatCurrencyUSD(
-                    trade?.policy.maxOrderNotionalUsd ?? 25000,
+                    selectedVenueAccount?.policy.maxOrderUsd ??
+                      trade?.policy.maxOrderNotionalUsd ??
+                      25000,
                   )}
                 </strong>
               </div>
               <div>
                 <span>{t("Daily loss")}</span>
                 <strong className="mono">
-                  {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(trade?.policy.maxDailyLossUsd ?? 2000)}`}
+                  {`${formatCurrencyUSD(trade?.policy.dailyLossUsd ?? 0)} / ${formatCurrencyUSD(selectedVenueAccount?.policy.maxDailyLossUsd ?? trade?.policy.maxDailyLossUsd ?? 2000)}`}
                 </strong>
               </div>
             </div>

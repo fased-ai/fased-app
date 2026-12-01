@@ -19,7 +19,12 @@ import {
   type TradeBot,
   type TradeSnapshot,
 } from "../../trade-engine";
-import type { WalletBalanceResult } from "../../wallets";
+import type {
+  VenueAccountPublic,
+  VenueOpenOrder,
+  VenuePosition,
+  WalletBalanceResult,
+} from "../../wallets";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import { TokenAvatar } from "../wallets/TokenAvatar";
 import { formatUsdValue } from "../wallets/wallet-helpers";
@@ -38,6 +43,9 @@ export function PositionsWidget({
   bots = [],
   solanaTriggers = [],
   solanaBalance = null,
+  selectedVenueAccount = null,
+  venuePositions = [],
+  venueOrders = [],
   orderflowTab = "dom",
   streamClient,
   crosshairBus,
@@ -47,6 +55,8 @@ export function PositionsWidget({
   onChangeOrderflowTab,
   onEvaluateTrades,
   onCancelTrade,
+  onCancelVenueOrder,
+  onPickPrice,
   onToggleSolanaTrigger,
   onCancelSolanaTrigger,
   onDeleteSolanaTrigger,
@@ -66,6 +76,9 @@ export function PositionsWidget({
   bots?: TradeBot[];
   solanaTriggers?: SolanaTrigger[];
   solanaBalance?: WalletBalanceResult | null;
+  selectedVenueAccount?: VenueAccountPublic | null;
+  venuePositions?: VenuePosition[];
+  venueOrders?: VenueOpenOrder[];
   orderflowTab?: OrderflowTab;
   streamClient?: FasedStreamClient;
   crosshairBus?: CrosshairBus;
@@ -75,6 +88,12 @@ export function PositionsWidget({
   onChangeOrderflowTab?: (tab: OrderflowTab) => void;
   onEvaluateTrades: () => void;
   onCancelTrade: (id: string) => void;
+  onCancelVenueOrder?: (
+    acctId: string,
+    orderId: string,
+    symbol: string,
+  ) => void;
+  onPickPrice?: (price: number, side: "buy" | "sell") => void;
   onToggleSolanaTrigger?: (id: string, nextStatus: "active" | "paused") => void;
   onCancelSolanaTrigger?: (id: string) => void;
   onDeleteSolanaTrigger?: (id: string) => void;
@@ -124,9 +143,16 @@ export function PositionsWidget({
               {
                 id: "positions",
                 label: "Positions",
-                count: openPositions.length + pendingTickets.length,
+                count:
+                  openPositions.length +
+                  pendingTickets.length +
+                  venuePositions.length,
               },
-              { id: "plans", label: "Orders", count: activePlans.length },
+              {
+                id: "plans",
+                label: "Orders",
+                count: activePlans.length + venueOrders.length,
+              },
               {
                 id: "triggers",
                 label: "Solana",
@@ -237,14 +263,62 @@ export function PositionsWidget({
               </div>
             </div>
           ))}
-          {openPositions.length === 0 && pendingTickets.length === 0 && (
-            <p className="subtle">{t("No open positions")}</p>
-          )}
+          {venuePositions.map((vp, idx) => (
+            <div
+              className="wt-hairline-row"
+              key={`vp-${vp.venue}-${vp.symbol}-${idx}`}
+            >
+              <span className="mono">
+                <span className="trade-source-pill">
+                  {venueDisplayName(vp.venue)}
+                </span>{" "}
+                {`${vp.symbol} ${t(vp.side === "long" ? "Buy" : "Sell")} · ${vp.quantity} @ ${formatPrice(vp.entryPrice)}${vp.leverage ? ` · ${vp.leverage}x` : ""}`}
+              </span>
+              <span
+                className={
+                  vp.unrealizedPnl >= 0 ? "wt-pos mono" : "wt-neg mono"
+                }
+              >
+                {formatCurrencyUSD(vp.unrealizedPnl)}
+              </span>
+            </div>
+          ))}
+          {openPositions.length === 0 &&
+            pendingTickets.length === 0 &&
+            venuePositions.length === 0 && (
+              <p className="subtle">{t("No open positions")}</p>
+            )}
         </div>
       )}
 
       {tab === "plans" && (
         <div className="wt-hairline-table">
+          {venueOrders.map((vo) => (
+            <div className="wt-hairline-row" key={`vo-${vo.orderId}`}>
+              <span className="mono">
+                <span className="trade-source-pill">
+                  {venueDisplayName(vo.venue)}
+                </span>{" "}
+                {`${vo.symbol} · ${vo.orderType.toUpperCase()} ${t(vo.side === "buy" ? "Buy" : "Sell")} · ${vo.quantity}${vo.price > 0 ? ` @ ${formatPrice(vo.price)}` : ""}`}
+              </span>
+              {selectedVenueAccount && onCancelVenueOrder && (
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  disabled={tradeBusy}
+                  onClick={() =>
+                    onCancelVenueOrder(
+                      selectedVenueAccount.id,
+                      vo.orderId,
+                      vo.symbol,
+                    )
+                  }
+                >
+                  {t("Cancel")}
+                </button>
+              )}
+            </div>
+          ))}
           {activePlans.map((pl) => (
             <div className="wt-hairline-row" key={pl.id}>
               <span className="mono">
@@ -263,7 +337,7 @@ export function PositionsWidget({
               </button>
             </div>
           ))}
-          {activePlans.length === 0 && (
+          {activePlans.length === 0 && venueOrders.length === 0 && (
             <p className="subtle">{t("No active orders")}</p>
           )}
         </div>
@@ -413,6 +487,7 @@ export function PositionsWidget({
           crosshairBus={crosshairBus}
           syncCrosshair={syncCrosshair}
           onChangeTab={(nextTab) => onChangeOrderflowTab?.(nextTab)}
+          onPickPrice={onPickPrice}
         />
       )}
 

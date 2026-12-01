@@ -27,6 +27,7 @@ export type TaskComposerDraftSeed = {
   intervalSec?: number;
   scheduleKind?: ScheduleKind;
   cronExpr?: string;
+  eventFilter?: string;
   walletHandle?: string;
   venue?: string;
   symbol?: string;
@@ -126,7 +127,9 @@ export function TaskComposerModal({
     initialDraft?.cronExpr || initialCron,
   );
   const [eventFilter, setEventFilter] = useState(
-    normalizeEventTopic(initialTask?.scheduleSpec?.eventFilter),
+    normalizeEventTopic(
+      initialTask?.scheduleSpec?.eventFilter ?? initialDraft?.eventFilter,
+    ),
   );
   const [execMode, setExecMode] = useState<ExecMode>(
     initialTask?.execMode ?? "hybrid",
