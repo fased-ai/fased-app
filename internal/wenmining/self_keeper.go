@@ -1293,6 +1293,49 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			continue
 		}
 
+		// Dynamic wen-strategy-pipeline/1 evaluation: check sessionWindow, everyN cadence,
+		// maxDrawdownSol circuit breaker, and select live curve weights from 10m BTC candles.
+		commitCurve := sess.Curve
+		pipelineBranch := ""
+		pipelinePreset := ""
+		if sess.Pipeline != nil {
+			pipe := SanitizePipeline(*sess.Pipeline)
+			if !IsInSessionWindow(nowSec, pipe.Schedule.SessionWindow) {
+				msg := fmt.Sprintf("Paused outside %s UTC window", strings.ToUpper(pipe.Schedule.SessionWindow))
+				if sess.LastDecision != msg {
+					sess.LastDecision = msg
+					saveSession(sess)
+				}
+				continue
+			}
+			if len(sess.SelectedSlots) == 0 && pipe.Schedule.EveryN > 1 {
+				base := sess.StartSlot
+				if base == 0 {
+					base = round.RoundSlot
+				}
+				if round.RoundSlot >= base && (round.RoundSlot-base)%uint64(pipe.Schedule.EveryN) != 0 {
+					continue
+				}
+			}
+			if pipe.Sizing.MaxDrawdownSol != nil && *pipe.Sizing.MaxDrawdownSol > 0 {
+				realizedDD := sess.TotalCommitted - sess.TotalClaimedSOL
+				if sess.RoundsPlayed > 0 && realizedDD >= *pipe.Sizing.MaxDrawdownSol {
+					sess.Status = "stopped"
+					sess.LastDecision = fmt.Sprintf("Stopped by max drawdown guard (%.3f >= %.3f SOL)", realizedDD, *pipe.Sizing.MaxDrawdownSol)
+					saveSession(sess)
+					continue
+				}
+			}
+			var bars []CandleBar
+			if cResp, cErr := e.GetCandles(ctx, "10m", 96); cErr == nil && len(cResp.Candles) > 0 {
+				bars = cResp.Candles
+			}
+			eval := EvaluatePipelineLive(pipe, bars, round.InnerBps, round.OuterBps)
+			commitCurve = WeightsBpsToCurve(eval.RecommendedWeights)
+			pipelineBranch = eval.ActiveBranch
+			pipelinePreset = eval.PresetKey
+		}
+
 		// On live RPC, verify sufficient SOL + 0.005 SOL gas reserve before committing.
 		if !e.fixture && snap.WalletSol > 0 && snap.WalletSol < sess.PerRoundSOL+0.005 {
 			msg := fmt.Sprintf("Skipped #%d: waiting for %.4f SOL balance", round.RoundSlot, sess.PerRoundSOL+0.005)
@@ -1308,7 +1351,7 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			Cluster:    cluster,
 			StrategyID: sess.StrategyID,
 			AmountSOL:  sess.PerRoundSOL,
-			Curve:      sess.Curve,
+			Curve:      commitCurve,
 			Autonomous: true,
 			TaskID:     "session:" + sess.ID,
 		})
@@ -1322,10 +1365,18 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 		sess.RoundsPlayed++
 		sess.TotalCommitted += sess.PerRoundSOL
 		sess.LastRoundSlot = round.RoundSlot
+		if pipelineBranch != "" {
+			sess.Curve = commitCurve
+			sess.LastPipelineBranch = pipelineBranch
+		}
 		if entry != nil {
 			sess.LastTxSignature = entry.TxSignature
 		}
-		sess.LastDecision = fmt.Sprintf("Entered round #%d (%.4f SOL)", round.RoundSlot, sess.PerRoundSOL)
+		if pipelineBranch != "" {
+			sess.LastDecision = fmt.Sprintf("Entered #%d via %s → %s (%.4f SOL)", round.RoundSlot, pipelineBranch, pipelinePreset, sess.PerRoundSOL)
+		} else {
+			sess.LastDecision = fmt.Sprintf("Entered round #%d (%.4f SOL)", round.RoundSlot, sess.PerRoundSOL)
+		}
 		if (sess.RoundsCount > 0 && sess.RoundsPlayed >= sess.RoundsCount) || (len(sess.SelectedSlots) > 0 && !hasFutureSlots) {
 			sess.Status = "closed"
 		}

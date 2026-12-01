@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { ExternalLink, SlidersHorizontal } from "../../icons";
@@ -33,8 +33,15 @@ import {
   formatSolHuman,
   solToLamportsBig,
 } from "./mine-format";
+import {
+  loadRoundNotes,
+  saveRoundNote,
+  type JournalRoundInput,
+  type JournalSessionInput,
+} from "./mine-journal-analytics";
+import { MineTradingJournal } from "./MineTradingJournal";
 
-type PortfolioMidTab = "history" | "sessions" | "activity";
+type PortfolioMidTab = "history" | "journal" | "sessions" | "activity";
 type PerfMode = "sat" | "sol" | "bars";
 type HistoryFilter = "all" | "unclaimed" | "wins";
 type SessionsFilter = "all" | "active" | "closed";
@@ -668,17 +675,21 @@ export function computePortfolioPerformance(
 export function buildPortfolioCsv(
   pastRounds: readonly PortfolioRoundSummary[],
   protoRoundBySlot: ReadonlyMap<number, LeaderboardRound>,
+  notes: Record<string, string> = {},
 ): string {
   const header =
-    "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed";
+    "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed,note";
   const fSol = (v: bigint) => (Number(v) / 1e9).toFixed(6);
   const fBtc = (v: bigint) => (Number(v) / 1e8).toFixed(8);
+  const escCsv = (val: string) =>
+    /[",\n\r]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
   const rows = pastRounds.map((s) => {
     const pr = protoRoundBySlot.get(s.roundSlot);
     const startSec = pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : 0);
     const startIso =
       startSec > 0 ? new Date(startSec * 1000).toISOString() : "";
     const net = s.solReturnLamports - s.committedLamports;
+    const note = notes[String(s.roundSlot)] ?? "";
     return [
       "Satcoin",
       String(s.roundSlot),
@@ -690,6 +701,7 @@ export function buildPortfolioCsv(
       fSol(s.satAwardedAtoms),
       fBtc(s.btcAcquiredAtoms),
       s.hasUnclaimed ? "yes" : "no",
+      escCsv(note),
     ].join(",");
   });
   return [header, ...rows].join("\n");
@@ -797,6 +809,16 @@ export function MinePortfolioPage({
   const [sharePayload, setSharePayload] = useState<ShareCardPayload | null>(
     null,
   );
+  const noteOwner = wallet?.publicKey || wallet?.id || "default";
+  const [roundNotes, setRoundNotes] = useState<Record<string, string>>(() =>
+    loadRoundNotes(noteOwner),
+  );
+  useEffect(() => {
+    setRoundNotes(loadRoundNotes(noteOwner));
+  }, [noteOwner]);
+  const handleSaveRoundNote = (slot: string | number, text: string) => {
+    setRoundNotes(saveRoundNote(noteOwner, slot, text));
+  };
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
   const clusterShort = cluster === "mainnet-beta" ? "Solana" : "Devnet";
@@ -1060,7 +1082,7 @@ export function MinePortfolioPage({
 
   const exportHistoryCsv = () => {
     if (!pastRounds.length || typeof document === "undefined") return;
-    const csv = buildPortfolioCsv(pastRounds, protoRoundBySlot);
+    const csv = buildPortfolioCsv(pastRounds, protoRoundBySlot, roundNotes);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2061,31 +2083,35 @@ export function MinePortfolioPage({
               role="group"
               aria-label="Portfolio sections"
             >
-              {(["history", "sessions", "activity"] as const).map((tabId) => (
-                <button
-                  key={tabId}
-                  type="button"
-                  aria-pressed={midTab === tabId}
-                  onClick={() => setMidTab(tabId)}
-                >
-                  {tabId === "history"
-                    ? "History"
-                    : tabId === "sessions"
-                      ? "Sessions"
-                      : "Activity"}
-                  {tabId === "history" && pastRounds.length > 0 && (
-                    <span className="wrx-tab-count">{pastRounds.length}</span>
-                  )}
-                  {tabId === "sessions" && activeSessions.length > 0 && (
-                    <span className="wrx-tab-count">
-                      {activeSessions.length}
-                    </span>
-                  )}
-                  {tabId === "activity" && activityCount > 0 && (
-                    <span className="wrx-tab-count">{activityCount}</span>
-                  )}
-                </button>
-              ))}
+              {(["history", "journal", "sessions", "activity"] as const).map(
+                (tabId) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    aria-pressed={midTab === tabId}
+                    onClick={() => setMidTab(tabId)}
+                  >
+                    {tabId === "history"
+                      ? "History"
+                      : tabId === "journal"
+                        ? "Journal"
+                        : tabId === "sessions"
+                          ? "Sessions"
+                          : "Activity"}
+                    {tabId === "history" && pastRounds.length > 0 && (
+                      <span className="wrx-tab-count">{pastRounds.length}</span>
+                    )}
+                    {tabId === "sessions" && activeSessions.length > 0 && (
+                      <span className="wrx-tab-count">
+                        {activeSessions.length}
+                      </span>
+                    )}
+                    {tabId === "activity" && activityCount > 0 && (
+                      <span className="wrx-tab-count">{activityCount}</span>
+                    )}
+                  </button>
+                ),
+              )}
             </div>
 
             {midTab === "history" && wallet && (
@@ -2230,6 +2256,13 @@ export function MinePortfolioPage({
                                 <th scope="row">
                                   <span className="wrx-hist-slot-cell">
                                     <span>#{r.roundSlot}</span>
+                                    {roundNotes[String(r.roundSlot)] && (
+                                      <i
+                                        className="wrx-note-dot"
+                                        title={roundNotes[String(r.roundSlot)]}
+                                        aria-label="Has note"
+                                      />
+                                    )}
                                     {winR !== null && winR >= 0 && winR < 5 && (
                                       <span
                                         className="wrx-lb-range-pill"
@@ -2388,6 +2421,28 @@ export function MinePortfolioPage({
                                           </div>
                                         );
                                       })}
+                                      <div
+                                        className="wrx-history-note-bar"
+                                        onClick={(ev) => ev.stopPropagation()}
+                                      >
+                                        <input
+                                          type="text"
+                                          className="wrx-history-note-input"
+                                          maxLength={120}
+                                          placeholder="Add round note or strategy tag…"
+                                          aria-label={`Round #${r.roundSlot} note`}
+                                          value={
+                                            roundNotes[String(r.roundSlot)] ??
+                                            ""
+                                          }
+                                          onChange={(ev) =>
+                                            handleSaveRoundNote(
+                                              r.roundSlot,
+                                              ev.target.value,
+                                            )
+                                          }
+                                        />
+                                      </div>
                                     </div>
                                   </td>
                                 </tr>
@@ -2406,6 +2461,52 @@ export function MinePortfolioPage({
                   </p>
                 )}
               </section>
+            ) : midTab === "journal" ? (
+              <MineTradingJournal
+                rounds={pastRounds.map<JournalRoundInput>((r) => {
+                  const pr = protoRoundBySlot.get(r.roundSlot);
+                  return {
+                    roundSlot: r.roundSlot,
+                    committedSol: Number(r.committedLamports) / 1e9,
+                    returnedSol: Number(r.solReturnLamports) / 1e9,
+                    exactStakeSol: Number(r.exactStakeLamports) / 1e9,
+                    satAwarded: Number(r.satAwardedAtoms) / 1e9,
+                    btcAwarded: Number(r.btcAcquiredAtoms) / 1e8,
+                    curveWeightsBps: r.curveWeights,
+                    startSec:
+                      pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : null),
+                    winningRange: r.winningRange ?? pr?.winningRange ?? null,
+                    innerBps: pr?.innerBps ?? null,
+                    outerBps: pr?.outerBps ?? null,
+                  };
+                })}
+                epochSec={stats?.epoch ?? null}
+                sessions={allSessions.map<JournalSessionInput>((s) => {
+                  const curveBps =
+                    Array.isArray(s.curve) && s.curve.length === 80
+                      ? [0, 1, 2, 3, 4].map((bi) => {
+                          let sum = 0;
+                          for (let k = bi * 16; k < (bi + 1) * 16; k++) {
+                            sum += s.curve[k] ?? 0;
+                          }
+                          return Math.round(sum * 10_000);
+                        })
+                      : null;
+                  return {
+                    id: s.id,
+                    name: s.strategyId || s.id,
+                    status: s.status,
+                    roundsPlayed: s.roundsPlayed ?? 0,
+                    roundsCount: s.roundsCount ?? 0,
+                    committedSol: s.totalCommittedSol ?? s.depositSol ?? 0,
+                    returnedSol: s.totalClaimedSol ?? 0,
+                    curveWeightsBps: curveBps,
+                  };
+                })}
+                notes={roundNotes}
+                onSaveNote={handleSaveRoundNote}
+                onOpenRound={onOpenRound}
+              />
             ) : midTab === "sessions" ? (
               <div className="wrx-portfolio-sessions">
                 <section
@@ -2495,28 +2596,39 @@ export function MinePortfolioPage({
                             const parsedDep = Number(depositVal);
                             return (
                               <tr key={sess.id}>
-                                <th scope="row">
+                                <th scope="row" data-label="Strategy">
                                   {sess.strategyId || "Session"} #
                                   {shortRef(sess.id, sess.sessionRef)}
                                 </th>
-                                <td>
+                                <td data-label="State">
                                   <span className={`wrx-job-state ${st.cls}`}>
                                     {st.label}
                                   </span>
                                 </td>
-                                <td title={exactFloatTip(availSol, 9, "SOL")}>
+                                <td
+                                  data-label="Available"
+                                  title={exactFloatTip(availSol, 9, "SOL")}
+                                >
                                   {formatSolFloat(availSol)} SOL
                                 </td>
-                                <td title={exactFloatTip(inRoundSol, 9, "SOL")}>
+                                <td
+                                  data-label="Committed"
+                                  title={exactFloatTip(inRoundSol, 9, "SOL")}
+                                >
                                   {formatSolFloat(inRoundSol)} SOL
                                 </td>
-                                <td>
+                                <td data-label="Earned">
                                   {earnedSat > 0
                                     ? `+${formatSatHuman(satToAtomsBig(earnedSat).toString())} WENSAT`
                                     : "—"}
                                 </td>
-                                <td>{nextSlot ? `#${nextSlot}` : "—"}</td>
-                                <td className="wrx-job-actions">
+                                <td data-label="Next">
+                                  {nextSlot ? `#${nextSlot}` : "—"}
+                                </td>
+                                <td
+                                  data-label="Actions"
+                                  className="wrx-job-actions"
+                                >
                                   {isClosed ? (
                                     "—"
                                   ) : !isStopped ? (

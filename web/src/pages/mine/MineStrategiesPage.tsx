@@ -3,6 +3,7 @@ import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Download, RefreshCw, Trash2, Zap } from "../../icons";
 import type {
+  CandleBar,
   LeaderboardRound,
   SavedStrategy,
   StrategyPreset,
@@ -14,6 +15,8 @@ import {
   rebalanceBucketsBps,
 } from "../MineAllocationCurve";
 import { ShareNetworkIcon } from "./MineShareCardModal";
+import { MineStrategyPipeline } from "./MineStrategyPipeline";
+import type { StrategyPipelineSpec } from "./mine-strategy-pipeline";
 import { formatBtcHuman, formatSatHuman, formatSolHuman } from "./mine-format";
 
 const RANGE_TEXT_COLORS = [
@@ -24,7 +27,7 @@ const RANGE_TEXT_COLORS = [
   "var(--wt-cyan-text)",
 ] as const;
 
-type StratTab = "builtin" | "saved" | "compare";
+type StratTab = "builtin" | "saved" | "compare" | "pipeline";
 type SortKey = "default" | "net" | "hit" | "retained" | "mined";
 type ReplayWindow = "24h" | "7d" | "all";
 
@@ -415,6 +418,8 @@ export interface MineStrategiesPageProps {
   savedStrategies: SavedStrategy[];
   currentWeightsBps?: number[];
   rounds?: LeaderboardRound[];
+  tenMinCandles?: CandleBar[];
+  walletOwner?: string | null;
   crowdWinPct?: number | null;
   online?: boolean;
   onSaveStrategy: (input: {
@@ -424,6 +429,17 @@ export interface MineStrategiesPageProps {
   }) => Promise<void>;
   onDeleteStrategy: (id: string) => Promise<void>;
   onUseInMine: (id: string, weightsBps: number[]) => void;
+  onApplyPipelineSignal?: (payload: {
+    weightsBps: number[];
+    amount: string;
+    hours: number;
+    cadence: number;
+    sourceLabel: string;
+  }) => void;
+  onLaunchDynamicPipeline?: (
+    pipeline: StrategyPipelineSpec,
+    liveWeightsBps: number[],
+  ) => Promise<void> | void;
   onLaunchTask: (id: string, weightsBps: number[]) => void;
   onNavigateMine?: () => void;
   onRefresh?: () => void;
@@ -434,11 +450,15 @@ export function MineStrategiesPage({
   savedStrategies,
   currentWeightsBps = [2000, 2000, 2000, 2000, 2000],
   rounds = [],
+  tenMinCandles = [],
+  walletOwner = null,
   crowdWinPct = null,
   online = true,
   onSaveStrategy,
   onDeleteStrategy,
   onUseInMine,
+  onApplyPipelineSignal,
+  onLaunchDynamicPipeline,
   onLaunchTask,
   onNavigateMine,
   onRefresh,
@@ -854,8 +874,10 @@ export function MineStrategiesPage({
       </div>
 
       {/* 2. 2-Column Independently Scrollable Backtest & Replay Lab Deck */}
-      <div className="wrx-strat-deck mine-strat-deck">
-        {/* LEFT COLUMN: Sticky Tabs + Sort/Search + Smooth Microbar Cards / Compare */}
+      <div
+        className={`wrx-strat-deck mine-strat-deck${tab === "pipeline" ? " is-pipeline" : ""}`}
+      >
+        {/* LEFT COLUMN: Sticky Tabs + Sort/Search + Smooth Microbar Cards / Compare / Pipeline */}
         <div className="wrx-strat-left mine-strat-left">
           <div className="wrx-portfolio-mid-head">
             <div
@@ -884,49 +906,73 @@ export function MineStrategiesPage({
               >
                 Compare ({selectedIds.length})
               </button>
+              <button
+                type="button"
+                aria-pressed={tab === "pipeline"}
+                onClick={() => setTab("pipeline")}
+              >
+                Pipeline
+              </button>
             </div>
 
-            <div className="wrx-strat-toolbar-r">
-              {tab !== "compare" && replayRounds.length > 0 && (
-                <div
-                  className="wrx-proto-toggle wrx-side-mini-toggle"
-                  role="group"
-                  aria-label="Sort strategies by backtest"
-                >
-                  {(
-                    [
-                      ["default", "Preset"],
-                      ["net", "Net"],
-                      ["hit", "Hit %"],
-                      ["retained", "Retained"],
-                      ["mined", "Mined"],
-                    ] as const
-                  ).map(([k, lbl]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      aria-pressed={sortBy === k}
-                      onClick={() => setSortBy(k)}
-                    >
-                      {lbl}
-                    </button>
-                  ))}
-                </div>
-              )}
-              <input
-                type="search"
-                name="strategy-search"
-                className="wrx-lb-search"
-                aria-label="Filter strategies"
-                placeholder="Filter strategies…"
-                value={query}
-                maxLength={160}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </div>
+            {tab !== "pipeline" && (
+              <div className="wrx-strat-toolbar-r">
+                {tab !== "compare" && replayRounds.length > 0 && (
+                  <div
+                    className="wrx-proto-toggle wrx-side-mini-toggle"
+                    role="group"
+                    aria-label="Sort strategies by backtest"
+                  >
+                    {(
+                      [
+                        ["default", "Preset"],
+                        ["net", "Net"],
+                        ["hit", "Hit %"],
+                        ["retained", "Retained"],
+                        ["mined", "Mined"],
+                      ] as const
+                    ).map(([k, lbl]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={sortBy === k}
+                        onClick={() => setSortBy(k)}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <input
+                  type="search"
+                  name="strategy-search"
+                  className="wrx-lb-search"
+                  aria-label="Filter strategies"
+                  placeholder="Filter strategies…"
+                  value={query}
+                  maxLength={160}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+            )}
           </div>
 
-          {tab !== "compare" ? (
+          {tab === "pipeline" ? (
+            <MineStrategyPipeline
+              walletOwner={walletOwner}
+              settledRounds={rounds}
+              tenMinBars={tenMinCandles}
+              busy={busy}
+              onApplyLiveSignal={(payload) => {
+                if (onApplyPipelineSignal) {
+                  onApplyPipelineSignal(payload);
+                } else {
+                  onUseInMine("custom", payload.weightsBps);
+                }
+              }}
+              onLaunchDynamicSession={onLaunchDynamicPipeline}
+            />
+          ) : tab !== "compare" ? (
             sortedEntries.length === 0 ? (
               <div className="wrx-card wrx-portfolio-records">
                 <p className="wrx-muted-line">
@@ -1185,443 +1231,445 @@ export function MineStrategiesPage({
           )}
         </div>
 
-        {/* RIGHT COLUMN: Pinned Live Historical Replay Lab */}
-        <aside
-          className="wrx-card wrx-strat-right mine-strat-right"
-          aria-label="Live Historical Replay Lab"
-        >
-          <header className="wrx-strat-lab-head">
-            <div className="wrx-strat-lab-title">
-              <h2>
-                {focusedItem?.name ?? "Replay Lab"}
-                {tweakedWeights ? " *" : ""}
-              </h2>
-              <div className="wrx-strat-lab-head-controls">
-                <button
-                  type="button"
-                  className={`wrx-mini-link${tweakOpen ? " is-active" : ""}`}
-                  aria-pressed={tweakOpen}
-                  onClick={() => setTweakOpen((v) => !v)}
-                  title="Live tweak A–E weights and re-simulate"
+        {/* RIGHT COLUMN: Pinned Live Historical Replay Lab (hidden in full-width Pipeline tab) */}
+        {tab !== "pipeline" && (
+          <aside
+            className="wrx-card wrx-strat-right mine-strat-right"
+            aria-label="Live Historical Replay Lab"
+          >
+            <header className="wrx-strat-lab-head">
+              <div className="wrx-strat-lab-title">
+                <h2>
+                  {focusedItem?.name ?? "Replay Lab"}
+                  {tweakedWeights ? " *" : ""}
+                </h2>
+                <div className="wrx-strat-lab-head-controls">
+                  <button
+                    type="button"
+                    className={`wrx-mini-link${tweakOpen ? " is-active" : ""}`}
+                    aria-pressed={tweakOpen}
+                    onClick={() => setTweakOpen((v) => !v)}
+                    title="Live tweak A–E weights and re-simulate"
+                  >
+                    Tweak
+                  </button>
+                  <div
+                    className="wrx-proto-toggle wrx-side-mini-toggle"
+                    role="group"
+                    aria-label="Replay timeframe"
+                  >
+                    {(["24h", "7d", "all"] as const).map((w) => (
+                      <button
+                        key={w}
+                        type="button"
+                        aria-pressed={replayWindow === w}
+                        onClick={() => setReplayWindow(w)}
+                      >
+                        {w === "all" ? "All" : w}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </header>
+
+            <div className="wrx-strat-lab-body mine-strat-lab-body">
+              <StrategyMicrobars weightsBps={activeLabWeights} />
+
+              {tweakOpen && (
+                <div
+                  className="wrx-strat-tweaker"
+                  aria-label="Live curve weight sliders"
                 >
-                  Tweak
-                </button>
+                  {RANGE_LABELS.map((letter, i) => (
+                    <label key={letter} className="wrx-strat-tweak-row">
+                      <span style={{ color: RANGE_TEXT_COLORS[i] }}>
+                        {letter}
+                      </span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={1}
+                        name={`tweak-${letter}`}
+                        aria-label={`Range ${letter} weight`}
+                        value={Math.round((activeLabWeights[i] ?? 0) / 100)}
+                        onChange={(e) =>
+                          setTweakedWeights(
+                            rebalanceBucketsBps(
+                              activeLabWeights,
+                              i,
+                              Number(e.target.value) * 100,
+                            ),
+                          )
+                        }
+                      />
+                      <b>{Math.round((activeLabWeights[i] ?? 0) / 100)}%</b>
+                    </label>
+                  ))}
+                  {tweakedWeights && (
+                    <button
+                      type="button"
+                      className="wrx-mini-link"
+                      onClick={() => setTweakedWeights(null)}
+                    >
+                      Reset curve
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="wrx-strat-sol-bar">
+                <span>SOL / round</span>
                 <div
                   className="wrx-proto-toggle wrx-side-mini-toggle"
                   role="group"
-                  aria-label="Replay timeframe"
+                  aria-label="Simulated SOL per round"
                 >
-                  {(["24h", "7d", "all"] as const).map((w) => (
+                  {REPLAY_SOL_CHIPS.map((v) => (
                     <button
-                      key={w}
+                      key={v}
                       type="button"
-                      aria-pressed={replayWindow === w}
-                      onClick={() => setReplayWindow(w)}
+                      aria-pressed={replaySol === v}
+                      onClick={() => setReplaySol(v)}
                     >
-                      {w === "all" ? "All" : w}
+                      {v}
                     </button>
                   ))}
                 </div>
               </div>
-            </div>
-          </header>
 
-          <div className="wrx-strat-lab-body mine-strat-lab-body">
-            <StrategyMicrobars weightsBps={activeLabWeights} />
-
-            {tweakOpen && (
-              <div
-                className="wrx-strat-tweaker"
-                aria-label="Live curve weight sliders"
-              >
-                {RANGE_LABELS.map((letter, i) => (
-                  <label key={letter} className="wrx-strat-tweak-row">
-                    <span style={{ color: RANGE_TEXT_COLORS[i] }}>
-                      {letter}
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      step={1}
-                      name={`tweak-${letter}`}
-                      aria-label={`Range ${letter} weight`}
-                      value={Math.round((activeLabWeights[i] ?? 0) / 100)}
-                      onChange={(e) =>
-                        setTweakedWeights(
-                          rebalanceBucketsBps(
-                            activeLabWeights,
-                            i,
-                            Number(e.target.value) * 100,
-                          ),
-                        )
-                      }
-                    />
-                    <b>{Math.round((activeLabWeights[i] ?? 0) / 100)}%</b>
-                  </label>
-                ))}
-                {tweakedWeights && (
-                  <button
-                    type="button"
-                    className="wrx-mini-link"
-                    onClick={() => setTweakedWeights(null)}
-                  >
-                    Reset curve
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="wrx-strat-sol-bar">
-              <span>SOL / round</span>
-              <div
-                className="wrx-proto-toggle wrx-side-mini-toggle"
-                role="group"
-                aria-label="Simulated SOL per round"
-              >
-                {REPLAY_SOL_CHIPS.map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    aria-pressed={replaySol === v}
-                    onClick={() => setReplaySol(v)}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {!focusedSim || focusedSim.rounds === 0 ? (
-              <p className="wrx-muted-line">
-                Settled rounds will appear here for live replay backtesting.
-              </p>
-            ) : (
-              <>
-                <div className="wrx-strat-lab-kpis">
-                  <div className="wrx-proto-kpi">
-                    <span>Hit %</span>
-                    <b className="wrx-lb-pos">
-                      {focusedSim.exactHitPct.toFixed(1)}%
-                    </b>
+              {!focusedSim || focusedSim.rounds === 0 ? (
+                <p className="wrx-muted-line">
+                  Settled rounds will appear here for live replay backtesting.
+                </p>
+              ) : (
+                <>
+                  <div className="wrx-strat-lab-kpis">
+                    <div className="wrx-proto-kpi">
+                      <span>Hit %</span>
+                      <b className="wrx-lb-pos">
+                        {focusedSim.exactHitPct.toFixed(1)}%
+                      </b>
+                    </div>
+                    <div className="wrx-proto-kpi">
+                      <span>SOL retained</span>
+                      <b>{focusedSim.retainedPct.toFixed(1)}%</b>
+                    </div>
+                    <div className="wrx-proto-kpi">
+                      <span>Net</span>
+                      {(() => {
+                        const nf = formatNetSolFromLamports(
+                          focusedSim.netSolLamports,
+                        );
+                        return (
+                          <b className={nf.isPos ? "wrx-lb-pos" : "wrx-lb-neg"}>
+                            {nf.text}
+                          </b>
+                        );
+                      })()}
+                    </div>
+                    <div className="wrx-proto-kpi">
+                      <span>Mined</span>
+                      <b>{formatSatHuman(focusedSim.estSatAtoms)} WENSAT</b>
+                    </div>
                   </div>
-                  <div className="wrx-proto-kpi">
-                    <span>SOL retained</span>
-                    <b>{focusedSim.retainedPct.toFixed(1)}%</b>
-                  </div>
-                  <div className="wrx-proto-kpi">
-                    <span>Net</span>
-                    {(() => {
-                      const nf = formatNetSolFromLamports(
-                        focusedSim.netSolLamports,
-                      );
-                      return (
-                        <b className={nf.isPos ? "wrx-lb-pos" : "wrx-lb-neg"}>
-                          {nf.text}
-                        </b>
-                      );
-                    })()}
-                  </div>
-                  <div className="wrx-proto-kpi">
-                    <span>Mined</span>
-                    <b>{formatSatHuman(focusedSim.estSatAtoms)} WENSAT</b>
-                  </div>
-                </div>
 
-                {/* Cumulative Net SOL vs Wide Baseline (or Multi-Curve Overlay) + Instant Crosshair */}
-                {focusedSim.cumSeries.length > 1 &&
-                  (() => {
-                    const pts = focusedSim.cumSeries;
-                    const base = wideBaselineSim?.cumSeries ?? [];
-                    const isOverlay = overlaySims.length >= 2;
-                    const allVals = [
-                      0,
-                      ...pts.map((p) => p.cumNetSol),
-                      ...base.map((p) => p.cumNetSol),
-                      ...(isOverlay
-                        ? overlaySims.flatMap((o) =>
-                            o.sim.cumSeries.map((p) => p.cumNetSol),
-                          )
-                        : []),
-                    ];
-                    const minV = Math.min(...allVals);
-                    const maxV = Math.max(...allVals);
-                    const span = Math.max(0.0001, maxV - minV);
-                    const W = 330;
-                    const H = 108;
-                    const padL = 6;
-                    const padR = 6;
-                    const padT = 10;
-                    const padB = 18;
-                    const plotW = W - padL - padR;
-                    const plotH = H - padT - padB;
-                    const stepX = plotW / (pts.length - 1);
-                    const toY = (v: number) =>
-                      padT + plotH - ((v - minV) / span) * plotH;
-                    const zeroY = toY(0);
-                    const stratLine = pts
-                      .map(
-                        (p, i) =>
-                          `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
-                      )
-                      .join(" ");
-                    const baseLine =
-                      base.length === pts.length
-                        ? base
-                            .map(
-                              (p, i) =>
-                                `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
+                  {/* Cumulative Net SOL vs Wide Baseline (or Multi-Curve Overlay) + Instant Crosshair */}
+                  {focusedSim.cumSeries.length > 1 &&
+                    (() => {
+                      const pts = focusedSim.cumSeries;
+                      const base = wideBaselineSim?.cumSeries ?? [];
+                      const isOverlay = overlaySims.length >= 2;
+                      const allVals = [
+                        0,
+                        ...pts.map((p) => p.cumNetSol),
+                        ...base.map((p) => p.cumNetSol),
+                        ...(isOverlay
+                          ? overlaySims.flatMap((o) =>
+                              o.sim.cumSeries.map((p) => p.cumNetSol),
                             )
-                            .join(" ")
-                        : "";
-                    const lastNet = pts[pts.length - 1].cumNetSol;
-                    const baseLast = base.length
-                      ? base[base.length - 1].cumNetSol
-                      : 0;
-                    const vsWide = lastNet - baseLast;
-                    const activeIdx =
-                      hoverReplayIdx !== null &&
-                      hoverReplayIdx >= 0 &&
-                      hoverReplayIdx < pts.length
-                        ? hoverReplayIdx
-                        : null;
-                    const hoveredPt =
-                      activeIdx !== null ? pts[activeIdx] : null;
-                    const hx =
-                      activeIdx !== null ? padL + activeIdx * stepX : null;
-                    const hy = hoveredPt ? toY(hoveredPt.cumNetSol) : null;
+                          : []),
+                      ];
+                      const minV = Math.min(...allVals);
+                      const maxV = Math.max(...allVals);
+                      const span = Math.max(0.0001, maxV - minV);
+                      const W = 330;
+                      const H = 108;
+                      const padL = 6;
+                      const padR = 6;
+                      const padT = 10;
+                      const padB = 18;
+                      const plotW = W - padL - padR;
+                      const plotH = H - padT - padB;
+                      const stepX = plotW / (pts.length - 1);
+                      const toY = (v: number) =>
+                        padT + plotH - ((v - minV) / span) * plotH;
+                      const zeroY = toY(0);
+                      const stratLine = pts
+                        .map(
+                          (p, i) =>
+                            `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
+                        )
+                        .join(" ");
+                      const baseLine =
+                        base.length === pts.length
+                          ? base
+                              .map(
+                                (p, i) =>
+                                  `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
+                              )
+                              .join(" ")
+                          : "";
+                      const lastNet = pts[pts.length - 1].cumNetSol;
+                      const baseLast = base.length
+                        ? base[base.length - 1].cumNetSol
+                        : 0;
+                      const vsWide = lastNet - baseLast;
+                      const activeIdx =
+                        hoverReplayIdx !== null &&
+                        hoverReplayIdx >= 0 &&
+                        hoverReplayIdx < pts.length
+                          ? hoverReplayIdx
+                          : null;
+                      const hoveredPt =
+                        activeIdx !== null ? pts[activeIdx] : null;
+                      const hx =
+                        activeIdx !== null ? padL + activeIdx * stepX : null;
+                      const hy = hoveredPt ? toY(hoveredPt.cumNetSol) : null;
 
-                    return (
-                      <div className="wrx-strat-replay-chart">
-                        <div className="wrx-strat-replay-legend">
-                          {hoveredPt ? (
-                            <>
-                              <span>#{hoveredPt.slot}</span>
-                              <b
-                                className={
-                                  hoveredPt.cumNetSol >= 0
-                                    ? "wrx-lb-pos"
-                                    : "wrx-lb-neg"
-                                }
-                              >
-                                {hoveredPt.cumNetSol >= 0 ? "+" : "−"}
-                                {Math.abs(hoveredPt.cumNetSol).toFixed(3)} SOL
-                              </b>
-                            </>
-                          ) : isOverlay ? (
-                            <span>
-                              Overlay ({overlaySims.length} curves ·{" "}
-                              {pts.length}r)
-                            </span>
-                          ) : (
-                            <>
-                              <span>vs Wide ({pts.length}r)</span>
-                              <b
-                                className={
-                                  vsWide >= 0 ? "wrx-lb-pos" : "wrx-lb-neg"
-                                }
-                              >
-                                {vsWide >= 0 ? "+" : "−"}
-                                {Math.abs(vsWide).toFixed(3)} SOL
-                              </b>
-                            </>
-                          )}
-                        </div>
-                        <svg
-                          className="wrx-asset-svg wrx-interactive-svg"
-                          viewBox={`0 0 ${W} ${H}`}
-                          role="img"
-                          aria-label="Cumulative simulated Net SOL vs Wide baseline"
-                          onMouseLeave={() => setHoverReplayIdx(null)}
-                          onMouseMove={(ev) => {
-                            const rect =
-                              ev.currentTarget.getBoundingClientRect();
-                            const frac = Math.max(
-                              0,
-                              Math.min(
-                                1,
-                                (ev.clientX - rect.left) /
-                                  Math.max(1, rect.width),
-                              ),
-                            );
-                            setHoverReplayIdx(
-                              Math.round(frac * (pts.length - 1)),
-                            );
-                          }}
-                        >
-                          <line
-                            x1={padL}
-                            y1={zeroY}
-                            x2={W - padR}
-                            y2={zeroY}
-                            stroke="var(--wt-muted)"
-                            strokeWidth="1"
-                            strokeDasharray="2 3"
-                            opacity="0.4"
-                          />
-                          {baseLine && (
-                            <polyline
-                              fill="none"
+                      return (
+                        <div className="wrx-strat-replay-chart">
+                          <div className="wrx-strat-replay-legend">
+                            {hoveredPt ? (
+                              <>
+                                <span>#{hoveredPt.slot}</span>
+                                <b
+                                  className={
+                                    hoveredPt.cumNetSol >= 0
+                                      ? "wrx-lb-pos"
+                                      : "wrx-lb-neg"
+                                  }
+                                >
+                                  {hoveredPt.cumNetSol >= 0 ? "+" : "−"}
+                                  {Math.abs(hoveredPt.cumNetSol).toFixed(3)} SOL
+                                </b>
+                              </>
+                            ) : isOverlay ? (
+                              <span>
+                                Overlay ({overlaySims.length} curves ·{" "}
+                                {pts.length}r)
+                              </span>
+                            ) : (
+                              <>
+                                <span>vs Wide ({pts.length}r)</span>
+                                <b
+                                  className={
+                                    vsWide >= 0 ? "wrx-lb-pos" : "wrx-lb-neg"
+                                  }
+                                >
+                                  {vsWide >= 0 ? "+" : "−"}
+                                  {Math.abs(vsWide).toFixed(3)} SOL
+                                </b>
+                              </>
+                            )}
+                          </div>
+                          <svg
+                            className="wrx-asset-svg wrx-interactive-svg"
+                            viewBox={`0 0 ${W} ${H}`}
+                            role="img"
+                            aria-label="Cumulative simulated Net SOL vs Wide baseline"
+                            onMouseLeave={() => setHoverReplayIdx(null)}
+                            onMouseMove={(ev) => {
+                              const rect =
+                                ev.currentTarget.getBoundingClientRect();
+                              const frac = Math.max(
+                                0,
+                                Math.min(
+                                  1,
+                                  (ev.clientX - rect.left) /
+                                    Math.max(1, rect.width),
+                                ),
+                              );
+                              setHoverReplayIdx(
+                                Math.round(frac * (pts.length - 1)),
+                              );
+                            }}
+                          >
+                            <line
+                              x1={padL}
+                              y1={zeroY}
+                              x2={W - padR}
+                              y2={zeroY}
                               stroke="var(--wt-muted)"
-                              strokeWidth="1.3"
-                              strokeDasharray="4 3"
-                              opacity="0.55"
-                              points={baseLine}
+                              strokeWidth="1"
+                              strokeDasharray="2 3"
+                              opacity="0.4"
                             />
-                          )}
-                          {isOverlay ? (
-                            overlaySims.map((o) => (
+                            {baseLine && (
                               <polyline
-                                key={o.id}
                                 fill="none"
-                                stroke={o.color}
-                                strokeWidth="1.9"
+                                stroke="var(--wt-muted)"
+                                strokeWidth="1.3"
+                                strokeDasharray="4 3"
+                                opacity="0.55"
+                                points={baseLine}
+                              />
+                            )}
+                            {isOverlay ? (
+                              overlaySims.map((o) => (
+                                <polyline
+                                  key={o.id}
+                                  fill="none"
+                                  stroke={o.color}
+                                  strokeWidth="1.9"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  points={o.sim.cumSeries
+                                    .map(
+                                      (p, i) =>
+                                        `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
+                                    )
+                                    .join(" ")}
+                                />
+                              ))
+                            ) : (
+                              <polyline
+                                fill="none"
+                                stroke={
+                                  vsWide >= 0
+                                    ? "var(--wt-ok)"
+                                    : "var(--wt-danger)"
+                                }
+                                strokeWidth="2"
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
-                                points={o.sim.cumSeries
-                                  .map(
-                                    (p, i) =>
-                                      `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
-                                  )
-                                  .join(" ")}
+                                points={stratLine}
                               />
-                            ))
-                          ) : (
-                            <polyline
-                              fill="none"
-                              stroke={
-                                vsWide >= 0
-                                  ? "var(--wt-ok)"
-                                  : "var(--wt-danger)"
-                              }
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              points={stratLine}
-                            />
-                          )}
-                          {hx !== null && hy !== null && (
-                            <>
-                              <line
-                                x1={hx}
-                                y1={padT}
-                                x2={hx}
-                                y2={padT + plotH}
-                                stroke="var(--wt-text)"
-                                strokeWidth="1"
-                                strokeDasharray="2 2"
-                                opacity="0.45"
-                              />
-                              {!isOverlay && (
-                                <circle
-                                  cx={hx}
-                                  cy={hy}
-                                  r="3.4"
-                                  fill={
-                                    vsWide >= 0
-                                      ? "var(--wt-ok)"
-                                      : "var(--wt-danger)"
-                                  }
+                            )}
+                            {hx !== null && hy !== null && (
+                              <>
+                                <line
+                                  x1={hx}
+                                  y1={padT}
+                                  x2={hx}
+                                  y2={padT + plotH}
+                                  stroke="var(--wt-text)"
+                                  strokeWidth="1"
+                                  strokeDasharray="2 2"
+                                  opacity="0.45"
                                 />
-                              )}
-                            </>
+                                {!isOverlay && (
+                                  <circle
+                                    cx={hx}
+                                    cy={hy}
+                                    r="3.4"
+                                    fill={
+                                      vsWide >= 0
+                                        ? "var(--wt-ok)"
+                                        : "var(--wt-danger)"
+                                    }
+                                  />
+                                )}
+                              </>
+                            )}
+                            <line
+                              x1={padL}
+                              y1={padT + plotH}
+                              x2={W - padR}
+                              y2={padT + plotH}
+                              stroke="var(--wt-border)"
+                              strokeWidth="1"
+                            />
+                            <text
+                              x={padL}
+                              y={H - 3}
+                              fill="var(--wt-muted)"
+                              fontSize="9"
+                            >
+                              #{pts[0].slot}
+                            </text>
+                            <text
+                              x={W - padR}
+                              y={H - 3}
+                              textAnchor="end"
+                              fill="var(--wt-muted)"
+                              fontSize="9"
+                            >
+                              #{pts[pts.length - 1].slot}
+                            </text>
+                          </svg>
+                          {isOverlay && (
+                            <div className="wrx-overlay-legend">
+                              {overlaySims.map((o) => (
+                                <span key={o.id}>
+                                  <i style={{ background: o.color }} />
+                                  {o.name}
+                                </span>
+                              ))}
+                            </div>
                           )}
-                          <line
-                            x1={padL}
-                            y1={padT + plotH}
-                            x2={W - padR}
-                            y2={padT + plotH}
-                            stroke="var(--wt-border)"
-                            strokeWidth="1"
-                          />
-                          <text
-                            x={padL}
-                            y={H - 3}
-                            fill="var(--wt-muted)"
-                            fontSize="9"
-                          >
-                            #{pts[0].slot}
-                          </text>
-                          <text
-                            x={W - padR}
-                            y={H - 3}
-                            textAnchor="end"
-                            fill="var(--wt-muted)"
-                            fontSize="9"
-                          >
-                            #{pts[pts.length - 1].slot}
-                          </text>
-                        </svg>
-                        {isOverlay && (
-                          <div className="wrx-overlay-legend">
-                            {overlaySims.map((o) => (
-                              <span key={o.id}>
-                                <i style={{ background: o.color }} />
-                                {o.name}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
+                        </div>
+                      );
+                    })()}
 
-                <div className="wrx-strat-lab-meta">
-                  <span>
-                    <em>Avg credit</em>
-                    <b>{focusedSim.avgCreditPct.toFixed(1)}%</b>
-                  </span>
-                  <span>
-                    <em>Earned</em>
-                    <b className="wrx-kpi-btc">
-                      {formatBtcHuman(focusedSim.estBtcAtoms)} BTC
-                    </b>
-                  </span>
-                </div>
-
-                <div
-                  className="wrx-sim-dots"
-                  aria-label="Recent round outcomes"
-                >
-                  {focusedSim.outcomes.map((o) => (
-                    <span
-                      key={o.slot}
-                      className={`wrx-sim-dot is-${o.kind}`}
-                      title={`#${o.slot} · ${o.win === null ? "Void" : `Win ${RANGE_LABELS[o.win]}`} · ${o.retPct.toFixed(1)}% SOL back`}
-                    >
-                      {o.win === null ? "—" : RANGE_LABELS[o.win]}
+                  <div className="wrx-strat-lab-meta">
+                    <span>
+                      <em>Avg credit</em>
+                      <b>{focusedSim.avgCreditPct.toFixed(1)}%</b>
                     </span>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+                    <span>
+                      <em>Earned</em>
+                      <b className="wrx-kpi-btc">
+                        {formatBtcHuman(focusedSim.estBtcAtoms)} BTC
+                      </b>
+                    </span>
+                  </div>
 
-          {focusedItem && (
-            <div className="wrx-composer-foot wrx-strat-lab-foot">
-              <button
-                type="button"
-                className="wrx-primary wrx-desktop-review"
-                onClick={() =>
-                  onUseInMine(
-                    tweakedWeights ? "custom" : focusedItem.id,
-                    activeLabWeights,
-                  )
-                }
-              >
-                Apply →
-              </button>
-              <button
-                type="button"
-                className="wrx-strat-copy-btn"
-                disabled={busy}
-                onClick={() => void handleSaveFocusedCopy()}
-              >
-                {tweakedWeights ? "Save tweaked" : "Save copy"}
-              </button>
+                  <div
+                    className="wrx-sim-dots"
+                    aria-label="Recent round outcomes"
+                  >
+                    {focusedSim.outcomes.map((o) => (
+                      <span
+                        key={o.slot}
+                        className={`wrx-sim-dot is-${o.kind}`}
+                        title={`#${o.slot} · ${o.win === null ? "Void" : `Win ${RANGE_LABELS[o.win]}`} · ${o.retPct.toFixed(1)}% SOL back`}
+                      >
+                        {o.win === null ? "—" : RANGE_LABELS[o.win]}
+                      </span>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
-          )}
-        </aside>
+
+            {focusedItem && (
+              <div className="wrx-composer-foot wrx-strat-lab-foot">
+                <button
+                  type="button"
+                  className="wrx-primary wrx-desktop-review"
+                  onClick={() =>
+                    onUseInMine(
+                      tweakedWeights ? "custom" : focusedItem.id,
+                      activeLabWeights,
+                    )
+                  }
+                >
+                  Apply →
+                </button>
+                <button
+                  type="button"
+                  className="wrx-strat-copy-btn"
+                  disabled={busy}
+                  onClick={() => void handleSaveFocusedCopy()}
+                >
+                  {tweakedWeights ? "Save tweaked" : "Save copy"}
+                </button>
+              </div>
+            )}
+          </aside>
+        )}
       </div>
 
       {/* 3. Pinned Bottom Telemetry Bar */}

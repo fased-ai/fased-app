@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "../../components/shared";
 import type {
   ClaimableRoundItem,
@@ -1395,6 +1395,9 @@ interface MineRecordsPanelProps {
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onLoadCurveFromSlot: (selection: number) => void;
   onLoadCurveWeights?: (weightsBps: number[]) => void;
+  onClonePosition?: (weightsBps: number[], amountSol?: string) => void;
+  highlightedSlot?: number | null;
+  resetFocusSeq?: number;
   onNavigateSub: (sub: "assets" | "stake" | "portfolio") => void;
   claimProgress?: { current: number; total: number } | null;
 }
@@ -1429,12 +1432,36 @@ export function MineRecordsPanel({
   onCloseNonce,
   onLoadCurveFromSlot,
   onLoadCurveWeights,
+  onClonePosition,
+  highlightedSlot = null,
+  resetFocusSeq = 0,
   onNavigateSub,
   claimProgress = null,
 }: MineRecordsPanelProps) {
+  const panelRef = useRef<HTMLElement | null>(null);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupInput, setLookupInput] = useState("");
   const [focusedSlot, setFocusedSlot] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (resetFocusSeq > 0) setFocusedSlot(null);
+  }, [resetFocusSeq]);
+
+  useEffect(() => {
+    if (!highlightedSlot || !panelRef.current) return;
+    const target = panelRef.current.querySelector(
+      `[data-round-slot="${highlightedSlot}"]`,
+    );
+    if (
+      target &&
+      typeof (target as HTMLElement).scrollIntoView === "function"
+    ) {
+      (target as HTMLElement).scrollIntoView({
+        behavior: "smooth",
+        block: "nearest",
+      });
+    }
+  }, [highlightedSlot, activeTab]);
 
   const currentSlot = round?.roundSlot ?? 0;
   const phase = (round?.phase ?? "COMMIT").toUpperCase();
@@ -1679,8 +1706,184 @@ export function MineRecordsPanel({
     viewedSettled &&
     activeEntries.some((e) => e.claimItem && itemHasUnclaimedBtc(e.claimItem));
 
+  // Hyperliquid-style consolidated live Positions rows: Live Racing + Queued + Unclaimed
+  const livePositions = useMemo(() => {
+    interface PosRow {
+      slot: number;
+      kind: "live" | "queued" | "unclaimed";
+      statusLabel: string;
+      tone: "win" | "miss" | "queued" | "claim";
+      committedSol: number;
+      ranges: number[];
+      weightsBps?: number[];
+      hitRange: number | null;
+      openPrice?: number;
+      markPrice?: number;
+      moveBps?: number;
+      returnSol?: number;
+      satAwarded?: number;
+      claimItem?: ClaimableRoundItem;
+    }
+    const rows: PosRow[] = [];
+    const seenSlots = new Set<number>();
+
+    const buildFromCommits = (
+      slot: number,
+      kind: "live" | "queued",
+    ): PosRow | null => {
+      const commits = history.filter(
+        (h) => h.roundSlot === slot && h.kind.toLowerCase().includes("commit"),
+      );
+      if (commits.length === 0) return null;
+      const bySel = [0, 0, 0, 0, 0];
+      let sum = 0;
+      for (const c of commits) {
+        const amt = Math.max(0, Number(c.amountSol) || 0);
+        sum += amt;
+        if (
+          typeof c.selection === "number" &&
+          c.selection >= 0 &&
+          c.selection < 5
+        ) {
+          bySel[c.selection] += amt;
+        }
+      }
+      const ranges = bySel
+        .map((v, i) => (v > 0 ? i : -1))
+        .filter((i) => i >= 0);
+      const weightsBps =
+        sum > 0 && ranges.length > 0
+          ? bySel.map((v) => Math.round((v / sum) * 10_000))
+          : undefined;
+      if (kind === "live") {
+        const inMoney =
+          hasLiveMove && ranges.length > 0 && ranges.includes(liveRange);
+        return {
+          slot,
+          kind: "live",
+          statusLabel: inMoney ? "In range" : "Live",
+          tone: inMoney
+            ? "win"
+            : hasLiveMove && ranges.length > 0
+              ? "miss"
+              : "queued",
+          committedSol: sum,
+          ranges,
+          weightsBps,
+          hitRange: hasLiveMove ? liveRange : null,
+          openPrice: round?.liveOracleOpenUsd || round?.openPriceUsd,
+          markPrice: round?.markPriceUsd,
+          moveBps,
+        };
+      }
+      return {
+        slot,
+        kind: "queued",
+        statusLabel: "Queued",
+        tone: "queued",
+        committedSol: sum,
+        ranges,
+        weightsBps,
+        hitRange: null,
+      };
+    };
+
+    const liveRaceSlot =
+      round?.liveRaceSlot && round.liveRaceSlot > 0
+        ? round.liveRaceSlot
+        : currentSlot > 1
+          ? currentSlot - 1
+          : 0;
+    if (liveRaceSlot > 0) {
+      const liveRow = buildFromCommits(liveRaceSlot, "live");
+      if (liveRow) {
+        rows.push(liveRow);
+        seenSlots.add(liveRaceSlot);
+      }
+    }
+    if (currentSlot > 0 && !seenSlots.has(currentSlot)) {
+      const curRow = buildFromCommits(currentSlot, "queued");
+      if (curRow) {
+        rows.push(curRow);
+        seenSlots.add(currentSlot);
+      }
+    }
+    // Also surface upcoming scheduled slots from active sessions (up to 2)
+    for (const s of activeSessions) {
+      for (const sl of s.selectedSlots ?? []) {
+        if (sl >= currentSlot && !seenSlots.has(sl) && rows.length < 4) {
+          const curveBps =
+            Array.isArray(s.curve) && s.curve.length === 80
+              ? [0, 1, 2, 3, 4].map((bi) => {
+                  let acc = 0;
+                  for (let k = bi * 16; k < (bi + 1) * 16; k++)
+                    acc += s.curve[k] ?? 0;
+                  return Math.round(acc * 10_000);
+                })
+              : undefined;
+          const ranges = curveBps
+            ? curveBps.map((v, i) => (v > 0 ? i : -1)).filter((i) => i >= 0)
+            : [0, 1, 2, 3, 4];
+          rows.push({
+            slot: sl,
+            kind: "queued",
+            statusLabel: "Scheduled",
+            tone: "queued",
+            committedSol: s.perRoundSol,
+            ranges,
+            weightsBps: curveBps,
+            hitRange: null,
+          });
+          seenSlots.add(sl);
+        }
+      }
+    }
+    // Unclaimed settled rounds
+    for (const pr of pastRounds) {
+      if (!pr.hasUnclaimed || seenSlots.has(pr.roundSlot)) continue;
+      const weights = pr.curveWeights;
+      const ranges = weights
+        ? weights.map((v, i) => (v > 0 ? i : -1)).filter((i) => i >= 0)
+        : [];
+      const firstClaim = claimItems.find((c) => c.roundSlot === pr.roundSlot);
+      const winFromItems =
+        pr.items.find((i) => typeof i.winningRange === "number")
+          ?.winningRange ?? null;
+      rows.push({
+        slot: pr.roundSlot,
+        kind: "unclaimed",
+        statusLabel: "Claimable",
+        tone: "claim",
+        committedSol: Number(pr.committedLamports) / 1e9,
+        ranges,
+        weightsBps: weights ?? undefined,
+        hitRange: winFromItems,
+        returnSol: Number(pr.solReturnLamports) / 1e9,
+        satAwarded: Number(pr.satAwardedAtoms) / 1e9,
+        claimItem: firstClaim,
+      });
+      seenSlots.add(pr.roundSlot);
+    }
+    return rows;
+  }, [
+    history,
+    round,
+    currentSlot,
+    hasLiveMove,
+    liveRange,
+    moveBps,
+    activeSessions,
+    pastRounds,
+    claimItems,
+  ]);
+
+  const hasAnyUnclaimedInPositions = livePositions.some(
+    (p) => p.kind === "unclaimed",
+  );
+
   return (
     <section
+      ref={panelRef}
       className="wt-wpanel mine-records-panel wrx-round wrx-user-round"
       aria-label="Round details"
     >
@@ -1819,6 +2022,204 @@ export function MineRecordsPanel({
 
       {activeTab === "active" && (
         <div className="mine-active-dock" aria-label="Active round entries">
+          {livePositions.length > 0 && (
+            <div
+              className="wrx-positions-box"
+              aria-label="Live and pending positions"
+            >
+              <div className="wrx-positions-head">
+                <span className="wrx-positions-title">
+                  Positions
+                  <em className="mine-tab-badge">{livePositions.length}</em>
+                </span>
+                {hasAnyUnclaimedInPositions && (
+                  <button
+                    type="button"
+                    className="wrx-mini-cta is-claim"
+                    disabled={busy}
+                    onClick={onClaimAll}
+                  >
+                    Claim all
+                  </button>
+                )}
+              </div>
+              <div className="mine-table-scroll">
+                <table className="mine-table wrx-entry-table wrx-positions-table">
+                  <thead>
+                    <tr>
+                      <th>Round</th>
+                      <th>Open → Mark</th>
+                      <th>Size</th>
+                      <th>Ranges</th>
+                      <th>Return</th>
+                      <th>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {livePositions.map((pos) => (
+                      <tr
+                        key={pos.slot}
+                        data-round-slot={pos.slot}
+                        className={
+                          highlightedSlot === pos.slot
+                            ? "is-highlighted"
+                            : viewedSlot === pos.slot
+                              ? "is-selected"
+                              : undefined
+                        }
+                      >
+                        <th scope="row">
+                          <span className="wrx-pos-slot-cell">
+                            <i
+                              className={`wrx-pos-dot is-${pos.tone}`}
+                              aria-hidden="true"
+                            />
+                            <button
+                              type="button"
+                              className="wrx-slot-focus-btn"
+                              onClick={() => {
+                                setFocusedSlot(pos.slot);
+                                const pr = protocolRounds.find(
+                                  (r) => r.roundSlot === pos.slot,
+                                );
+                                if (pr && onInspectMarketRound) {
+                                  onInspectMarketRound({
+                                    roundSlot: pr.roundSlot,
+                                    startSec: pr.start,
+                                    endSec: pr.start
+                                      ? pr.start + 600
+                                      : undefined,
+                                    openPriceUsd: pr.openPriceUsd,
+                                    closePriceUsd: pr.closePriceUsd,
+                                    moveBps: pr.moveBps,
+                                    winningRange: pr.winningRange ?? 2,
+                                    code: pr.code || "C",
+                                    settledAt: pr.settledAt,
+                                  });
+                                }
+                              }}
+                              title={`Focus round #${pos.slot} on chart`}
+                            >
+                              #{pos.slot}
+                            </button>
+                            <span className={`wrx-pos-status is-${pos.tone}`}>
+                              {pos.statusLabel}
+                            </span>
+                          </span>
+                        </th>
+                        <td>
+                          {pos.openPrice && pos.markPrice ? (
+                            <span className="wrx-pos-price-cell">
+                              <span>
+                                ${pos.openPrice.toFixed(0)} → $
+                                {pos.markPrice.toFixed(0)}
+                              </span>
+                              {typeof pos.moveBps === "number" && (
+                                <em
+                                  style={{
+                                    color:
+                                      pos.hitRange !== null
+                                        ? RANGE_SPECTRUM_COLORS[pos.hitRange]
+                                        : undefined,
+                                  }}
+                                >
+                                  {pos.moveBps >= 0 ? "+" : ""}
+                                  {(pos.moveBps / 100).toFixed(2)}%
+                                </em>
+                              )}
+                            </span>
+                          ) : (
+                            <span className="wrx-pos-clock">
+                              {pos.kind === "queued"
+                                ? "Awaiting open"
+                                : "Settled"}
+                            </span>
+                          )}
+                        </td>
+                        <td>{formatSolFloat(pos.committedSol)} SOL</td>
+                        <td>
+                          <span className="wrx-pos-rng-list">
+                            {pos.ranges.map((r) => (
+                              <span
+                                key={r}
+                                className={`wrx-pos-rng-pill${pos.hitRange === r ? " is-hit" : ""}`}
+                                style={{ color: RANGE_SPECTRUM_COLORS[r] }}
+                              >
+                                {RANGE_LABELS[r]}
+                              </span>
+                            ))}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="wrx-pos-ret-cell">
+                            <b>
+                              {pos.returnSol !== undefined
+                                ? `${formatSolFloat(pos.returnSol)} SOL`
+                                : "—"}
+                            </b>
+                            {pos.satAwarded !== undefined &&
+                              pos.satAwarded > 0 && (
+                                <small className="mine-pnl-pos">
+                                  +{formatSatFloat(pos.satAwarded)} WENSAT
+                                </small>
+                              )}
+                          </span>
+                        </td>
+                        <td>
+                          <span className="wrx-past-row-actions">
+                            {pos.kind === "unclaimed" ? (
+                              <button
+                                type="button"
+                                className="wrx-table-cta is-claim"
+                                disabled={busy}
+                                onClick={() =>
+                                  pos.claimItem
+                                    ? onClaimAsset("sol", pos.claimItem)
+                                    : onClaimAll()
+                                }
+                              >
+                                Claim →
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="wrx-table-cta"
+                                onClick={() => setFocusedSlot(pos.slot)}
+                              >
+                                Focus
+                              </button>
+                            )}
+                            {pos.weightsBps &&
+                              (onClonePosition || onLoadCurveWeights) && (
+                                <button
+                                  type="button"
+                                  className="wrx-table-cta"
+                                  title="Clone curve and size into composer"
+                                  onClick={() => {
+                                    if (onClonePosition) {
+                                      onClonePosition(
+                                        pos.weightsBps!,
+                                        pos.committedSol > 0
+                                          ? formatSolFloat(pos.committedSol)
+                                          : undefined,
+                                      );
+                                    } else {
+                                      onLoadCurveWeights?.(pos.weightsBps!);
+                                    }
+                                  }}
+                                >
+                                  ↺
+                                </button>
+                              )}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
           {activeRangeStatus && (
             <div
               className={`mine-active-live-status${activeRangeStatus.queued ? " is-queued" : activeRangeStatus.inMoney ? " is-winning" : activeRangeStatus.hasAnyKnown ? " is-losing" : ""}`}
@@ -2167,7 +2568,14 @@ export function MineRecordsPanel({
                   return (
                     <tr
                       key={pr.roundSlot}
-                      className={isSelected ? "is-selected" : undefined}
+                      data-round-slot={pr.roundSlot}
+                      className={
+                        highlightedSlot === pr.roundSlot
+                          ? "is-highlighted"
+                          : isSelected
+                            ? "is-selected"
+                            : undefined
+                      }
                     >
                       <th scope="row">#{pr.roundSlot}</th>
                       <td

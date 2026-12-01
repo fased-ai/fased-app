@@ -979,31 +979,41 @@ export function MineComposer({
             </div>
 
             {error && (
-              <p className="mine-error" role="alert">
+              <p className="mine-error mine-desktop-only-err" role="alert">
                 {error}
               </p>
             )}
           </div>
 
-          {/* 7. Sticky Composer Footer — crisp single-line Round #slot + Entry timer + CTA (1:1 WEN) */}
+          {/* 7. Sticky Composer Footer — crisp single-line Round #slot + Cutoff/Reveal timer + CTA (1:1 WEN) */}
           <div className="mine-composer-foot wrx-composer-foot">
             <div className="wrx-round-status-wrap">
               <div className="mine-foot-meta wrx-round-status" role="status">
                 <span className="mine-foot-round-label" title={poolTitle}>
-                  {targetFirstSlot > 0
-                    ? effectiveRounds > 1 && targetLastSlot > targetFirstSlot
-                      ? `Rounds #${targetFirstSlot}–#${targetLastSlot}`
-                      : `Round #${targetFirstSlot}`
-                    : effectiveRounds > 1
-                      ? `${effectiveRounds} rounds`
-                      : "Next round"}
+                  {startMode === "now" &&
+                  phaseUpper === "REVEAL" &&
+                  round?.roundSlot
+                    ? `Round #${round.roundSlot}`
+                    : targetFirstSlot > 0
+                      ? effectiveRounds > 1 && targetLastSlot > targetFirstSlot
+                        ? `Rounds #${targetFirstSlot}–#${targetLastSlot}`
+                        : `Round #${targetFirstSlot}`
+                      : effectiveRounds > 1
+                        ? `${effectiveRounds} rounds`
+                        : "Next round"}
                 </span>
-                <b>
+                <b
+                  title={
+                    phaseUpper === "COMMIT" && startMode === "now"
+                      ? "Entry cutoff closes 60s before the 10-minute BTC race opens. The chart header shows the live observing race countdown."
+                      : undefined
+                  }
+                >
                   {startMode !== "now"
                     ? `Start · ${formatHm(schedStartMs)}`
                     : rollingNow
                       ? "Rolling…"
-                      : `${phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
+                      : `${phaseUpper === "COMMIT" ? "Cutoff" : phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
                 </b>
               </div>
             </div>
