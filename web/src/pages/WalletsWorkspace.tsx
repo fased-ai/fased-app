@@ -1234,7 +1234,8 @@ export function WalletsWorkspace() {
   }
 
   async function handleExecuteReview(rev: WalletReview): Promise<boolean> {
-    if (!selected) return false;
+    const target = wallets.find((w) => w.id === rev.walletId) ?? selected;
+    if (!target) return false;
     if (!rev.simulationOk) {
       setError(rev.simulationError || "Simulation failed");
       return false;
@@ -1243,7 +1244,7 @@ export function WalletsWorkspace() {
     setError("");
     setNotice("");
     const summary: { label: string; value: string; mono?: boolean }[] = [
-      { label: t("Wallet"), value: selected.name },
+      { label: t("Wallet"), value: target.name },
       { label: t("Action"), value: operationLabel(rev.operation) },
       {
         label: t("Recipient"),
@@ -1263,22 +1264,22 @@ export function WalletsWorkspace() {
       if (rev.custody === "hardware_standard") {
         const signedB64 = await signWalletStandardTransaction({
           unsignedTxBase64: rev.unsignedTxBase64,
-          expectedAddress: selected.publicKey,
-          cluster: selected.rpc.cluster,
+          expectedAddress: target.publicKey,
+          cluster: target.rpc.cluster,
           preferredWalletName: detectedProvider || undefined,
         });
-        await submitHardwareSignedReview(core, selected.id, rev.id, signedB64);
+        await submitHardwareSignedReview(core, target.id, rev.id, signedB64);
         setNotice("Transaction submitted");
-        await Promise.all([loadWallets(), loadActivity(selected.id)]);
+        await Promise.all([loadWallets(), loadActivity(target.id)]);
         return true;
       }
       const completed = await runWithStepUp(
         "execute",
-        selected.id,
+        target.id,
         async (stepUp) => {
-          await executeNativeWalletReview(core, selected.id, rev.id, stepUp);
+          await executeNativeWalletReview(core, target.id, rev.id, stepUp);
           setNotice("Transaction submitted");
-          await Promise.all([loadWallets(), loadActivity(selected.id)]);
+          await Promise.all([loadWallets(), loadActivity(target.id)]);
         },
         undefined,
         rev.txDigest,
@@ -1287,7 +1288,7 @@ export function WalletsWorkspace() {
       return completed;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Transaction failed");
-      await loadActivity(selected.id);
+      await loadActivity(target.id);
       return false;
     } finally {
       setBusy(false);

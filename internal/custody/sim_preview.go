@@ -21,6 +21,8 @@ func humanProgramName(progID string) string {
 		return "Associated Token"
 	case SolanaJupiterV6Program:
 		return "Jupiter v6"
+	case onchain.JupiterTriggerV1:
+		return "Jupiter Trigger V1"
 	case onchain.WENMiningDevnetProgramID:
 		return "WEN Mining"
 	default:
@@ -81,6 +83,15 @@ func buildReviewSimPreview(
 			USD:         estimatedUSD,
 		})
 		summary = fmt.Sprintf("Send %s %s", amountHuman, sym)
+	case "solana.batchNativeTransfer":
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "out",
+			Symbol:      "SOL",
+			Mint:        onchain.SOL,
+			AmountHuman: amountHuman,
+			USD:         estimatedUSD,
+		})
+		summary = fmt.Sprintf("Batch disperse %s SOL", amountHuman)
 	case "solana.closeTokenAccount":
 		deltas = append(deltas, SimBalanceDelta{
 			Direction:   "in",
@@ -89,6 +100,14 @@ func buildReviewSimPreview(
 			AmountHuman: "0.00203928",
 		})
 		summary = fmt.Sprintf("Close empty %s account & reclaim ~0.00204 SOL rent", firstStr(symbol, shortMintLabel(mintAddr)))
+	case "solana.batchCloseTokenAccount":
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "in",
+			Symbol:      "SOL",
+			Mint:        onchain.SOL,
+			AmountHuman: amountHuman,
+		})
+		summary = fmt.Sprintf("Batch close %s empty accounts & reclaim ~%s SOL rent", firstStr(symbol, "token"), amountHuman)
 	case "jupiter.swap":
 		inSym := firstStr(symbol, "IN")
 		deltas = append(deltas, SimBalanceDelta{
@@ -116,6 +135,8 @@ func buildReviewSimPreview(
 		if jupQuote != nil && jupQuote.PlatformFeeBPS > 0 {
 			summary = fmt.Sprintf("%s (%.2f%% Fased fee)", summary, float64(jupQuote.PlatformFeeBPS)/100.0)
 		}
+	case "jupiter.triggerV1":
+		summary = fmt.Sprintf("On-chain Jupiter Trigger V1 order (%s %s)", amountHuman, firstStr(symbol, "TOKEN"))
 	default:
 		if strings.HasPrefix(op, "mining.") {
 			if amountHuman != "" && amountHuman != "0" {

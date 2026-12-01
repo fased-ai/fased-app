@@ -260,6 +260,7 @@ type WalletReview struct {
 	SimulationError      string      `json:"simulationError,omitempty"`
 	SimPreview           *SimPreview `json:"simPreview,omitempty"`
 	IsBotOrAuto          bool        `json:"isBotOrAuto,omitempty"`
+	PanicEvacuate        bool        `json:"panicEvacuate,omitempty"`
 	AgentID              string      `json:"agentId,omitempty"`
 	SkillGrantID         string      `json:"skillGrantId,omitempty"`
 	Venue                string      `json:"venue,omitempty"`
@@ -326,6 +327,14 @@ type WalletAccountsRPCResult struct {
 	Lamports    []uint64 `json:"lamports,omitempty"`
 }
 
+// PrivacyRecordRPC holds a single shielded record returned by Helius getUserRecords inside fased-signer.
+type PrivacyRecordRPC struct {
+	Commitment string `json:"commitment"`
+	Mint       string `json:"mint"`
+	Amount     string `json:"amount"`
+	Decimals   uint8  `json:"decimals"`
+}
+
 // WalletSelector resolves a wallet deterministically according to the selection contract.
 type WalletSelector struct {
 	WalletHandle string `json:"walletHandle,omitempty"`
@@ -336,29 +345,46 @@ type WalletSelector struct {
 	Venue        string `json:"venue,omitempty"`
 }
 
+// BatchTransferInput specifies one leg of a batched native SOL transfer transaction.
+type BatchTransferInput struct {
+	Destination string `json:"destination"`
+	AmountRaw   uint64 `json:"amountRaw,string"`
+}
+
+// BatchCloseInput specifies one empty token account to close in a batched rent-reclaim transaction.
+type BatchCloseInput struct {
+	Mint         string `json:"mint"`
+	TokenProgram string `json:"tokenProgram,omitempty"`
+}
+
 // PrepareReviewRequest builds and validates a transaction against wallet policy.
 type PrepareReviewRequest struct {
-	WalletID              string            `json:"walletId"`
-	Operation             string            `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | jupiter.swap | trade.order
-	Destination           string            `json:"destination"` // recipient Base58 or @wallet:<id>
-	Mint                  string            `json:"mint,omitempty"`
-	OutputMint            string            `json:"outputMint,omitempty"`
-	Decimals              uint8             `json:"decimals,omitempty"`
-	SlippageBps           uint32            `json:"slippageBps,omitempty"`
-	CreateDestATA         bool              `json:"createDestAta,omitempty"`
-	AmountHuman           string            `json:"amountHuman,omitempty"`
-	AmountRaw             uint64            `json:"amountRaw,string,omitempty"`
-	MinOutputRaw          uint64            `json:"minOutputRaw,string,omitempty"`
-	EstimatedUSD          float64           `json:"estimatedUsd,omitempty"`
-	OutputFreezeAuthority bool              `json:"outputFreezeAuthority,omitempty"`
-	OutputOrganicScore    *float64          `json:"outputOrganicScore,omitempty"`
-	IsBotOrAuto           bool              `json:"isBotOrAuto,omitempty"`
-	AgentID               string            `json:"agentId,omitempty"`
-	SkillGrantID          string            `json:"skillGrantId,omitempty"`
-	Venue                 string            `json:"venue,omitempty"`
-	JupiterQuote          *onchain.Quote    `json:"jupiterQuote,omitempty"`
-	TokenProgram          string            `json:"tokenProgram,omitempty"` // spl-token | token-2022
-	WENMining             *WENMiningRequest `json:"wenMining,omitempty"`
+	WalletID              string               `json:"walletId"`
+	Operation             string               `json:"operation"`   // solana.nativeTransfer | solana.splTransferChecked | solana.batchNativeTransfer | solana.closeTokenAccount | solana.batchCloseTokenAccount | jupiter.swap | trade.order
+	Destination           string               `json:"destination"` // recipient Base58 or @wallet:<id>
+	Mint                  string               `json:"mint,omitempty"`
+	OutputMint            string               `json:"outputMint,omitempty"`
+	Decimals              uint8                `json:"decimals,omitempty"`
+	SlippageBps           uint32               `json:"slippageBps,omitempty"`
+	CreateDestATA         bool                 `json:"createDestAta,omitempty"`
+	AmountHuman           string               `json:"amountHuman,omitempty"`
+	AmountRaw             uint64               `json:"amountRaw,string,omitempty"`
+	MinOutputRaw          uint64               `json:"minOutputRaw,string,omitempty"`
+	EstimatedUSD          float64              `json:"estimatedUsd,omitempty"`
+	OutputFreezeAuthority bool                 `json:"outputFreezeAuthority,omitempty"`
+	OutputOrganicScore    *float64             `json:"outputOrganicScore,omitempty"`
+	IsBotOrAuto           bool                 `json:"isBotOrAuto,omitempty"`
+	PanicEvacuate         bool                 `json:"panicEvacuate,omitempty"`
+	AllowBridgeDeposit    bool                 `json:"allowBridgeDeposit,omitempty"`
+	RawUnsignedTxBase64   string               `json:"rawUnsignedTxBase64,omitempty"`
+	AgentID               string               `json:"agentId,omitempty"`
+	SkillGrantID          string               `json:"skillGrantId,omitempty"`
+	Venue                 string               `json:"venue,omitempty"`
+	JupiterQuote          *onchain.Quote       `json:"jupiterQuote,omitempty"`
+	TokenProgram          string               `json:"tokenProgram,omitempty"` // spl-token | token-2022
+	BatchTransfers        []BatchTransferInput `json:"batchTransfers,omitempty"`
+	BatchCloseAccounts    []BatchCloseInput    `json:"batchCloseAccounts,omitempty"`
+	WENMining             *WENMiningRequest    `json:"wenMining,omitempty"`
 }
 
 // TokenBalance holds a single SPL or Token-2022 account balance queried via signer RPC

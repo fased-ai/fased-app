@@ -72,6 +72,7 @@ export function SendSwapModal({
     destination: string;
     amountHuman: string;
     mint?: string;
+    tokenProgram?: string;
     decimals?: number;
     createDestAta?: boolean;
   }) => Promise<WalletReview | null>;
@@ -250,6 +251,7 @@ export function SendSwapModal({
         ...(selectedAsset.kind === "spl"
           ? {
               mint: selectedAsset.mint,
+              tokenProgram: selectedAsset.tokenProgram,
               decimals: selectedAsset.decimals,
               createDestAta: createAta,
             }

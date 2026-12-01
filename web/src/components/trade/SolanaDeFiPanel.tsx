@@ -39,7 +39,14 @@ export function SolanaDeFiPanel({
   wallets: SolanaWallet[];
   t: (key: string) => string;
   onSwapToken: (mint: string, symbol: string) => void;
-  onOpenTasks: () => void;
+  onOpenTasks: (draft?: {
+    title: string;
+    strategy: string;
+    cron: string;
+    description: string;
+    walletHandle?: string;
+    symbol?: string;
+  }) => void;
 }) {
   const nativeWallets = wallets.filter((w) => w.custody === "native_signer");
   const [category, setCategory] = useState<string>("all");
@@ -331,7 +338,16 @@ export function SolanaDeFiPanel({
                   <button
                     type="button"
                     className="wt-btn-soft"
-                    onClick={onOpenTasks}
+                    onClick={() => {
+                      const activeWallet = wallets.find(
+                        (w) => w.id === walletId,
+                      );
+                      onOpenTasks({
+                        ...preview.autopilotDraft!,
+                        walletHandle: activeWallet?.handle,
+                        symbol: preview.pool.name,
+                      });
+                    }}
                   >
                     <Bot size={13} aria-hidden="true" />
                     <span>{`${t("Automate in Tasks")}: ${preview.autopilotDraft.title}`}</span>

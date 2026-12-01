@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -99,6 +100,11 @@ var (
 )
 
 func curatedSolanaDeFiPools() []SolanaDeFiPool {
+	wensatMint, _ := onchain.WENMiningMintPDA(custody.EffectiveDevnetProgramID(), custody.EffectiveDevnetLedgerID())
+	if wensatMint == "" {
+		wensatMint, _ = onchain.WENMiningMintPDA(onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetLedgerID)
+	}
+	const fcodMintPlaceholder = "FCod111111111111111111111111111111111111111"
 	return []SolanaDeFiPool{
 		{
 			ID:             "meteora-wensat-sol",
@@ -107,7 +113,7 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Category:       "wen_fcode",
 			Kind:           "dlmm_lp",
 			ProgramID:      "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-			TokenAMint:     onchain.SOL,
+			TokenAMint:     nonEmpty(wensatMint, onchain.USDC),
 			TokenASymbol:   "WENSAT",
 			TokenBMint:     onchain.SOL,
 			TokenBSymbol:   "SOL",
@@ -126,7 +132,7 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Category:       "wen_fcode",
 			Kind:           "damm_lp",
 			ProgramID:      "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
-			TokenAMint:     onchain.SOL,
+			TokenAMint:     fcodMintPlaceholder,
 			TokenASymbol:   "FCOD",
 			TokenBMint:     onchain.SOL,
 			TokenBSymbol:   "SOL",

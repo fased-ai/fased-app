@@ -108,9 +108,42 @@ func BuildSolanaTransferMessage(
 }
 
 // BuildSPLTransferMessage constructs a canonical legacy Solana message containing
-// ComputeBudget instructions, optional AssociatedToken::CreateIdempotent, and Token::TransferChecked.
+// ComputeBudget instructions, optional AssociatedToken::CreateIdempotent, and Classic SPL Token::TransferChecked.
 func BuildSPLTransferMessage(
 	feePayer, destOwner, mint, recentBlockhash [32]byte,
+	amount uint64,
+	decimals uint8,
+	createDestATA bool,
+	cuLimit uint32,
+	cuPriceMicroLamports uint64,
+) ([]byte, error) {
+	return BuildSPLTransferMessageForProgram(
+		feePayer, destOwner, mint, recentBlockhash,
+		Token, amount, decimals, createDestATA, cuLimit, cuPriceMicroLamports,
+	)
+}
+
+// normalizeTokenProgramID resolves friendly labels ("spl", "spl-token", "token-2022") or program pubkeys
+// into canonical SPL Token or Token-2022 program IDs.
+func normalizeTokenProgramID(raw string) (string, error) {
+	tokProg := strings.TrimSpace(raw)
+	switch strings.ToLower(tokProg) {
+	case "", "spl", "spl-token":
+		return Token, nil
+	case "token-2022", "token2022":
+		return Token2022, nil
+	}
+	if tokProg == Token || tokProg == Token2022 {
+		return tokProg, nil
+	}
+	return "", fmt.Errorf("unsupported token program %q", raw)
+}
+
+// BuildSPLTransferMessageForProgram constructs a canonical legacy Solana message containing
+// ComputeBudget instructions, optional AssociatedToken::CreateIdempotent, and Token/Token-2022 TransferChecked.
+func BuildSPLTransferMessageForProgram(
+	feePayer, destOwner, mint, recentBlockhash [32]byte,
+	tokenProgramID string,
 	amount uint64,
 	decimals uint8,
 	createDestATA bool,
@@ -130,6 +163,10 @@ func BuildSPLTransferMessage(
 	if decimals > 18 {
 		return nil, errors.New("SPL token decimals exceed supported bound")
 	}
+	tokProg, err := normalizeTokenProgramID(tokenProgramID)
+	if err != nil {
+		return nil, err
+	}
 	limit, err := validateWithdrawalFeeBudget(cuLimit, cuPriceMicroLamports)
 	if err != nil {
 		return nil, err
@@ -139,11 +176,11 @@ func BuildSPLTransferMessage(
 	destOwnerB58 := Base58(destOwner[:])
 	mintB58 := Base58(mint[:])
 
-	srcATAB58, err := TokenAccount(feePayerB58, mintB58)
+	srcATAB58, err := TokenAccountForProgram(feePayerB58, mintB58, tokProg)
 	if err != nil {
 		return nil, err
 	}
-	dstATAB58, err := TokenAccount(destOwnerB58, mintB58)
+	dstATAB58, err := TokenAccountForProgram(destOwnerB58, mintB58, tokProg)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +200,7 @@ func BuildSPLTransferMessage(
 	if err != nil {
 		return nil, err
 	}
-	tokenKey, err := Key(Token)
+	tokenKey, err := Key(tokProg)
 	if err != nil {
 		return nil, err
 	}
@@ -376,8 +413,297 @@ func BuildCloseTokenAccountMessage(
 	return msg, nil
 }
 
+// NativeTransferLeg specifies one recipient and lamport amount inside a batched SOL transfer transaction.
+type NativeTransferLeg struct {
+	Destination [32]byte
+	Lamports    uint64
+}
+
+// CloseTokenAccountLeg specifies one empty SPL or Token-2022 ATA to close inside a batched rent-reclaim transaction.
+type CloseTokenAccountLeg struct {
+	Mint           [32]byte
+	TokenProgramID string
+}
+
+// BuildBatchSolanaTransferMessage packs 1..16 System::Transfer instructions into a single legacy Solana
+// message (fits comfortably inside the 1232-byte UDP packet limit), avoiding sequential ErrAmbiguousState
+// lockups during cluster dispersals and cutting priority-fee overhead.
+func BuildBatchSolanaTransferMessage(
+	feePayer, recentBlockhash [32]byte,
+	legs []NativeTransferLeg,
+	cuLimit uint32,
+	cuPriceMicroLamports uint64,
+) ([]byte, error) {
+	var zero [32]byte
+	if feePayer == zero || recentBlockhash == zero {
+		return nil, errors.New("fee payer and recent blockhash must be non-zero")
+	}
+	if len(legs) == 0 || len(legs) > 16 {
+		return nil, fmt.Errorf("batch transfer leg count %d out of bounds (1..16)", len(legs))
+	}
+	if cuLimit == 0 {
+		cuLimit = uint32(30_000 + len(legs)*10_000)
+	}
+	limit, err := validateWithdrawalFeeBudget(cuLimit, cuPriceMicroLamports)
+	if err != nil {
+		return nil, err
+	}
+	computeKey, err := Key(Compute)
+	if err != nil {
+		return nil, err
+	}
+	sysKey, err := Key(System)
+	if err != nil {
+		return nil, err
+	}
+
+	// Accounts layout:
+	// 0: feePayer (W,S)
+	// 1..K: deduplicated writable recipients (W)
+	// K+1: ComputeBudget (R)
+	// K+2: SystemProgram (R)
+	destIdx := make(map[[32]byte]byte, len(legs))
+	destKeys := make([][32]byte, 0, len(legs))
+	for i, leg := range legs {
+		if leg.Destination == zero {
+			return nil, fmt.Errorf("batch leg %d destination is zero", i)
+		}
+		if leg.Destination == feePayer {
+			return nil, fmt.Errorf("batch leg %d destination cannot equal fee payer", i)
+		}
+		if leg.Lamports == 0 {
+			return nil, fmt.Errorf("batch leg %d lamports must be non-zero", i)
+		}
+		if bytes.Equal(leg.Destination[:], computeKey) || bytes.Equal(leg.Destination[:], sysKey) {
+			return nil, fmt.Errorf("batch leg %d destination cannot target a program account", i)
+		}
+		if _, ok := destIdx[leg.Destination]; !ok {
+			destIdx[leg.Destination] = byte(1 + len(destKeys))
+			destKeys = append(destKeys, leg.Destination)
+		}
+	}
+
+	computeProgIdx := byte(1 + len(destKeys))
+	sysProgIdx := byte(2 + len(destKeys))
+	acctCount := 3 + len(destKeys)
+
+	cuData := make([]byte, 5)
+	cuData[0] = 2
+	binary.LittleEndian.PutUint32(cuData[1:], limit)
+
+	priceData := make([]byte, 9)
+	priceData[0] = 3
+	binary.LittleEndian.PutUint64(priceData[1:], cuPriceMicroLamports)
+
+	ixCount := len(legs) + 1
+	if cuPriceMicroLamports > 0 {
+		ixCount++
+	}
+
+	msg := make([]byte, 0, 128+acctCount*32+len(legs)*18)
+	msg = append(msg, 1, 0, 2)
+	msg = append(msg, short(acctCount)...)
+	msg = append(msg, feePayer[:]...)
+	for _, dk := range destKeys {
+		msg = append(msg, dk[:]...)
+	}
+	msg = append(msg, computeKey...)
+	msg = append(msg, sysKey...)
+	msg = append(msg, recentBlockhash[:]...)
+
+	msg = append(msg, short(ixCount)...)
+	msg = append(msg, computeProgIdx, 0)
+	msg = append(msg, short(len(cuData))...)
+	msg = append(msg, cuData...)
+	if cuPriceMicroLamports > 0 {
+		msg = append(msg, computeProgIdx, 0)
+		msg = append(msg, short(len(priceData))...)
+		msg = append(msg, priceData...)
+	}
+	for _, leg := range legs {
+		xferData := make([]byte, 12)
+		binary.LittleEndian.PutUint32(xferData[0:4], 2)
+		binary.LittleEndian.PutUint64(xferData[4:12], leg.Lamports)
+		msg = append(msg, sysProgIdx, 2, 0, destIdx[leg.Destination])
+		msg = append(msg, short(len(xferData))...)
+		msg = append(msg, xferData...)
+	}
+	if len(msg)+65 > 1232 {
+		return nil, fmt.Errorf("batch transfer message (%d bytes) exceeds Solana packet limit", len(msg))
+	}
+	return msg, nil
+}
+
+// BuildBatchCloseTokenAccountMessage packs 1..16 SPL / Token-2022 CloseAccount (opcode 9) instructions
+// into one legacy Solana message reclaiming rent lamports to destOwner (or feePayer when equal).
+func BuildBatchCloseTokenAccountMessage(
+	feePayer, destOwner, recentBlockhash [32]byte,
+	legs []CloseTokenAccountLeg,
+	cuLimit uint32,
+	cuPriceMicroLamports uint64,
+) ([]byte, error) {
+	var zero [32]byte
+	if feePayer == zero || destOwner == zero || recentBlockhash == zero {
+		return nil, errors.New("fee payer, destination, and blockhash must be non-zero")
+	}
+	if len(legs) == 0 || len(legs) > 16 {
+		return nil, fmt.Errorf("batch close leg count %d out of bounds (1..16)", len(legs))
+	}
+	if cuLimit == 0 {
+		cuLimit = uint32(30_000 + len(legs)*15_000)
+	}
+	limit, err := validateWithdrawalFeeBudget(cuLimit, cuPriceMicroLamports)
+	if err != nil {
+		return nil, err
+	}
+	computeKey, err := Key(Compute)
+	if err != nil {
+		return nil, err
+	}
+	sysKey, err := Key(System)
+	if err != nil {
+		return nil, err
+	}
+	splKey, err := Key(Token)
+	if err != nil {
+		return nil, err
+	}
+	t22Key, err := Key(Token2022)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(destOwner[:], computeKey) || bytes.Equal(destOwner[:], sysKey) || bytes.Equal(destOwner[:], splKey) || bytes.Equal(destOwner[:], t22Key) {
+		return nil, errors.New("rent reclaim destination cannot target a program account")
+	}
+
+	feePayerB58 := Base58(feePayer[:])
+	type resolvedClose struct {
+		ataIdx  byte
+		progStr string
+	}
+	seenATA := make(map[[32]byte]byte, len(legs))
+	ataKeys := make([][32]byte, 0, len(legs))
+	resolved := make([]resolvedClose, 0, len(legs))
+	usesSPL := false
+	usesT22 := false
+	for i, leg := range legs {
+		if leg.Mint == zero {
+			return nil, fmt.Errorf("batch close leg %d mint is zero", i)
+		}
+		tokProg, pErr := normalizeTokenProgramID(leg.TokenProgramID)
+		if pErr != nil {
+			return nil, fmt.Errorf("batch close leg %d: %w", i, pErr)
+		}
+		ataB58, aErr := TokenAccountForProgram(feePayerB58, Base58(leg.Mint[:]), tokProg)
+		if aErr != nil {
+			return nil, fmt.Errorf("batch close leg %d ATA: %w", i, aErr)
+		}
+		ataBytes, kErr := Key(ataB58)
+		if kErr != nil {
+			return nil, kErr
+		}
+		var ataArr [32]byte
+		copy(ataArr[:], ataBytes)
+		if _, dup := seenATA[ataArr]; dup {
+			continue
+		}
+		idx := byte(1 + len(ataKeys))
+		seenATA[ataArr] = idx
+		ataKeys = append(ataKeys, ataArr)
+		resolved = append(resolved, resolvedClose{ataIdx: idx, progStr: tokProg})
+		if tokProg == Token2022 {
+			usesT22 = true
+		} else {
+			usesSPL = true
+		}
+	}
+	if len(resolved) == 0 {
+		return nil, errors.New("no unique token accounts to close")
+	}
+
+	// Accounts layout:
+	// 0: feePayer (W,S)
+	// 1..K: deduplicated writable ATAs (W)
+	// optional K+1: destOwner (W) when destOwner != feePayer
+	// readonly unsigned: ComputeBudget, optional Token, optional Token2022
+	var destAcctIdx byte
+	writableCount := 1 + len(ataKeys)
+	if destOwner == feePayer {
+		destAcctIdx = 0
+	} else {
+		destAcctIdx = byte(writableCount)
+		writableCount++
+	}
+	roKeys := make([][]byte, 0, 3)
+	computeProgIdx := byte(writableCount + len(roKeys))
+	roKeys = append(roKeys, computeKey)
+	var splProgIdx, t22ProgIdx byte
+	if usesSPL {
+		splProgIdx = byte(writableCount + len(roKeys))
+		roKeys = append(roKeys, splKey)
+	}
+	if usesT22 {
+		t22ProgIdx = byte(writableCount + len(roKeys))
+		roKeys = append(roKeys, t22Key)
+	}
+	acctCount := writableCount + len(roKeys)
+
+	cuData := make([]byte, 5)
+	cuData[0] = 2
+	binary.LittleEndian.PutUint32(cuData[1:], limit)
+
+	priceData := make([]byte, 9)
+	priceData[0] = 3
+	binary.LittleEndian.PutUint64(priceData[1:], cuPriceMicroLamports)
+
+	closeData := []byte{9}
+	ixCount := len(resolved) + 1
+	if cuPriceMicroLamports > 0 {
+		ixCount++
+	}
+
+	msg := make([]byte, 0, 128+acctCount*32+len(resolved)*8)
+	msg = append(msg, 1, 0, byte(len(roKeys)))
+	msg = append(msg, short(acctCount)...)
+	msg = append(msg, feePayer[:]...)
+	for _, ak := range ataKeys {
+		msg = append(msg, ak[:]...)
+	}
+	if destOwner != feePayer {
+		msg = append(msg, destOwner[:]...)
+	}
+	for _, rk := range roKeys {
+		msg = append(msg, rk...)
+	}
+	msg = append(msg, recentBlockhash[:]...)
+
+	msg = append(msg, short(ixCount)...)
+	msg = append(msg, computeProgIdx, 0)
+	msg = append(msg, short(len(cuData))...)
+	msg = append(msg, cuData...)
+	if cuPriceMicroLamports > 0 {
+		msg = append(msg, computeProgIdx, 0)
+		msg = append(msg, short(len(priceData))...)
+		msg = append(msg, priceData...)
+	}
+	for _, rc := range resolved {
+		pIdx := splProgIdx
+		if rc.progStr == Token2022 {
+			pIdx = t22ProgIdx
+		}
+		// CloseAccount: account=rc.ataIdx, destination=destAcctIdx, owner=0
+		msg = append(msg, pIdx, 3, rc.ataIdx, destAcctIdx, 0)
+		msg = append(msg, short(len(closeData))...)
+		msg = append(msg, closeData...)
+	}
+	if len(msg)+65 > 1232 {
+		return nil, fmt.Errorf("batch close message (%d bytes) exceeds Solana packet limit", len(msg))
+	}
+	return msg, nil
+}
+
 // ValidateWithdrawalMessage strictly verifies a legacy withdrawal message contains only
-// ComputeBudget, AssociatedToken CreateIdempotent, and a single SOL or SPL TransferChecked.
+// ComputeBudget, AssociatedToken CreateIdempotent, and a single SOL or SPL/Token-2022 TransferChecked.
 func ValidateWithdrawalMessage(messageBytes []byte, expectedFeePayer [32]byte) (*ParsedWithdrawal, error) {
 	if len(messageBytes) < 3+1+64+32+1 || len(messageBytes)+65 > 1232 {
 		return nil, errors.New("withdrawal message length out of bounds")
@@ -490,7 +816,7 @@ func ValidateWithdrawalMessage(messageBytes []byte, expectedFeePayer [32]byte) (
 				Destination: Base58(accounts[acctIdxs[1]][:]),
 				Amount:      lamports,
 			}
-		case Token:
+		case Token, Token2022:
 			if len(data) != 10 || data[0] != 12 || len(acctIdxs) != 4 || acctIdxs[3] != 0 {
 				return nil, errors.New("only SPL Token TransferChecked allowed in withdrawal")
 			}

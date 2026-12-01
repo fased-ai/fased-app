@@ -16,6 +16,7 @@ const (
 	SOL                       = "So11111111111111111111111111111111111111112"
 	USDC                      = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 	Jupiter                   = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+	JupiterTriggerV1          = "jupoNjAxXgZ4rjzxzPMP4oxduvQsQtZzyknqvzYNrNu"
 	Token                     = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
 	Token2022                 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
 	AssociatedToken           = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"

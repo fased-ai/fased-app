@@ -38,6 +38,8 @@ type Backend interface {
 	SetWalletRPC(ctx context.Context, walletID, primaryURL, fallbackURL, actor string) (WalletPublic, error)
 	DeleteWallet(ctx context.Context, walletID string) (bool, error)
 	FetchBalance(ctx context.Context, walletID string) (BalanceResult, error)
+	FetchClosableTokenAccounts(ctx context.Context, walletID string) ([]TokenBalance, error)
+	FetchWalletPrivacyRecords(ctx context.Context, walletID, programID, ringID string) ([]PrivacyRecordRPC, error)
 	FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error)
 	PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error)
 	ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error)

@@ -204,10 +204,9 @@ func (s *Store) RunPanicEvacuate(ctx context.Context, req PanicEvacuateRequest) 
 		}
 	}
 
+	// Freeze multi-venue accounts immediately (non-custody local freeze); engage the global custody
+	// kill switch AFTER hot-wallet evacuations run so fased-signer does not reject emergency sweeps.
 	if !req.DryRun {
-		reason := nonEmpty(strings.TrimSpace(req.Reason), "Emergency Evacuate to Vault")
-		_, _ = s.syncGlobalKill(ctx, true, reason, "owner-panic")
-		out.GlobalKillActive = true
 		out.FrozenVenues = s.FreezeAllVenueAccounts(ctx)
 	} else {
 		if venues, vErr := s.ListVenueAccounts(ctx); vErr == nil {
@@ -239,54 +238,108 @@ func (s *Store) RunPanicEvacuate(ctx context.Context, req PanicEvacuateRequest) 
 		if bal.Lamports > keepGasBuffer {
 			sweepLamports = bal.Lamports - keepGasBuffer
 		}
+		nonZeroTokens := make([]custody.TokenBalance, 0, len(bal.Tokens))
+		for _, tok := range bal.Tokens {
+			if tok.AmountRaw > 0 {
+				nonZeroTokens = append(nonZeroTokens, tok)
+			}
+		}
 		item := PanicEvacuateWalletResult{
 			WalletID:      w.ID,
 			WalletName:    w.Name,
 			Role:          w.Role,
 			SweepLamports: fmt.Sprintf("%d", sweepLamports),
 			SweepSOL:      custody.FormatLamportsToSOL(sweepLamports),
-			TokenCount:    len(bal.Tokens),
+			TokenCount:    len(nonZeroTokens),
 		}
-		if sweepLamports == 0 {
+		if sweepLamports == 0 && len(nonZeroTokens) == 0 {
 			item.Status = "skipped"
-			item.Message = "Balance below 0.002 SOL gas reserve"
+			item.Message = "Balance below 0.002 SOL gas reserve and no tokens held"
 			out.Wallets = append(out.Wallets, item)
 			continue
 		}
 		if req.DryRun {
 			item.Status = "planned"
-			item.Message = fmt.Sprintf("Ready to evacuate %s SOL", item.SweepSOL)
+			if len(nonZeroTokens) > 0 {
+				item.Message = fmt.Sprintf("Ready to evacuate %s SOL + %d token(s)", item.SweepSOL, len(nonZeroTokens))
+			} else {
+				item.Message = fmt.Sprintf("Ready to evacuate %s SOL", item.SweepSOL)
+			}
 			out.Wallets = append(out.Wallets, item)
 			continue
 		}
-		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-			WalletID:    w.ID,
-			Operation:   "solana.nativeTransfer",
-			Destination: destAddr,
-			AmountRaw:   sweepLamports,
-		})
-		if rErr != nil {
-			item.Status = "failed"
-			item.Message = rErr.Error()
-			out.Wallets = append(out.Wallets, item)
-			continue
+		var (
+			evacuatedAny bool
+			lastSig      string
+			failMsgs     []string
+		)
+		// 1. Evacuate SPL & Token-2022 tokens FIRST (while wallet still has SOL to pay fees/ATA rent).
+		for _, tok := range nonZeroTokens {
+			tRev, trErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:      w.ID,
+				Operation:     "solana.splTransferChecked",
+				Destination:   destAddr,
+				Mint:          tok.Mint,
+				TokenProgram:  tok.TokenProgram,
+				Decimals:      tok.Decimals,
+				AmountRaw:     tok.AmountRaw,
+				CreateDestATA: true,
+				PanicEvacuate: true,
+			})
+			if trErr != nil {
+				failMsgs = append(failMsgs, fmt.Sprintf("%s: %v", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), trErr))
+				continue
+			}
+			if !tRev.SimulationOK {
+				failMsgs = append(failMsgs, fmt.Sprintf("%s: %s", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), nonEmpty(tRev.SimulationError, "simulation failed")))
+				continue
+			}
+			tLed, teErr := svc.ExecuteNativeReview(ctx, w.ID, tRev.ID, "owner-panic-evacuate")
+			if teErr != nil {
+				failMsgs = append(failMsgs, fmt.Sprintf("%s: %v", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), teErr))
+				continue
+			}
+			evacuatedAny = true
+			lastSig = nonEmpty(tLed.TxSignature, tRev.ID)
+			waitCustodyLedgerTerminal(ctx, svc, w.ID, tLed, 20*time.Second)
 		}
-		if !rev.SimulationOK {
-			item.Status = "failed"
-			item.Message = nonEmpty(rev.SimulationError, "simulation failed")
-			out.Wallets = append(out.Wallets, item)
-			continue
+		// 2. Evacuate remaining SOL (leaving 0.002 SOL rent/fee buffer).
+		if sweepLamports > 0 {
+			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:      w.ID,
+				Operation:     "solana.nativeTransfer",
+				Destination:   destAddr,
+				AmountRaw:     sweepLamports,
+				PanicEvacuate: true,
+			})
+			if rErr != nil {
+				failMsgs = append(failMsgs, "SOL: "+rErr.Error())
+			} else if !rev.SimulationOK {
+				failMsgs = append(failMsgs, "SOL: "+nonEmpty(rev.SimulationError, "simulation failed"))
+			} else if led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner-panic-evacuate"); eErr != nil {
+				failMsgs = append(failMsgs, "SOL: "+eErr.Error())
+			} else {
+				evacuatedAny = true
+				lastSig = nonEmpty(led.TxSignature, rev.ID)
+			}
 		}
-		led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner-panic-evacuate")
-		if eErr != nil {
-			item.Status = "failed"
-			item.Message = eErr.Error()
-		} else {
+		if evacuatedAny {
 			item.Status = "executed"
-			item.TxSignature = nonEmpty(led.TxSignature, rev.ID)
+			item.TxSignature = lastSig
+			if len(failMsgs) > 0 {
+				item.Message = "Partial evacuation (" + strings.Join(failMsgs, "; ") + ")"
+			}
 			out.EvacuatedWallets++
+		} else {
+			item.Status = "failed"
+			item.Message = nonEmpty(strings.Join(failMsgs, "; "), "evacuation failed")
 		}
 		out.Wallets = append(out.Wallets, item)
+	}
+	if !req.DryRun {
+		reason := nonEmpty(strings.TrimSpace(req.Reason), "Emergency Evacuate to Vault")
+		_, _ = s.syncGlobalKill(ctx, true, reason, "owner-panic")
+		out.GlobalKillActive = true
 	}
 	return out, nil
 }

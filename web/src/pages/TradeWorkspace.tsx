@@ -1567,7 +1567,26 @@ export function TradeWorkspace() {
             }
             navigate("trade");
           }}
-          onOpenTasks={() => navigate("tasks")}
+          onOpenTasks={(draft) => {
+            if (draft) {
+              try {
+                sessionStorage.setItem(
+                  "fased.task.draft.v1",
+                  JSON.stringify({
+                    name: draft.title,
+                    goalDomain: "trading",
+                    goalObjective: draft.description,
+                    scheduleKind: draft.cron ? "cron" : "interval",
+                    cronExpr: draft.cron || undefined,
+                    walletHandle: draft.walletHandle || undefined,
+                    venue: "solana",
+                    symbol: draft.symbol || undefined,
+                  }),
+                );
+              } catch {}
+            }
+            navigate("tasks");
+          }}
         />
       )}
 

@@ -1,7 +1,6 @@
 package core
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,7 +18,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -168,55 +165,17 @@ func (s *Store) ensurePrivacyRingRecordLocked(m map[string]privacyRingRecord, wa
 	return rec, true, nil
 }
 
-func (s *Store) queryHeliusUserRecords(ctx context.Context, rpcHost, walletPubKey, ringID string) []ShieldedRecord {
-	if s.providerFixture || s.fixture != nil {
+func (s *Store) queryHeliusUserRecords(ctx context.Context, svc custody.Backend, walletID, ringID string) []ShieldedRecord {
+	if s.providerFixture || s.fixture != nil || svc == nil {
 		return []ShieldedRecord{}
 	}
-	host := strings.ToLower(strings.TrimSpace(rpcHost))
-	if !strings.Contains(host, "helius") {
-		return []ShieldedRecord{}
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      "fased-privacy-records",
-		"method":  "getUserRecords",
-		"params": map[string]any{
-			"owner":     walletPubKey,
-			"programId": custody.HeliusPrivacyProgramID,
-			"ringId":    ringID,
-		},
-	})
-	client := netguard.NewSafeClient(6*time.Second, netguard.Options{})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcHost, bytes.NewReader(payload))
-	if err != nil {
-		return []ShieldedRecord{}
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := client.Do(req)
-	if err != nil {
-		return []ShieldedRecord{}
-	}
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return []ShieldedRecord{}
-	}
-	var parsed struct {
-		Result struct {
-			Records []struct {
-				Commitment string `json:"commitment"`
-				Mint       string `json:"mint"`
-				Amount     string `json:"amount"`
-				Decimals   uint8  `json:"decimals"`
-			} `json:"records"`
-		} `json:"result"`
-	}
-	if json.Unmarshal(raw, &parsed) != nil || len(parsed.Result.Records) == 0 {
+	rawRecs, err := svc.FetchWalletPrivacyRecords(ctx, walletID, custody.HeliusPrivacyProgramID, ringID)
+	if err != nil || len(rawRecs) == 0 {
 		return []ShieldedRecord{}
 	}
 	now := time.Now().UTC().Unix()
-	out := make([]ShieldedRecord, 0, len(parsed.Result.Records))
-	for _, r := range parsed.Result.Records {
+	out := make([]ShieldedRecord, 0, len(rawRecs))
+	for _, r := range rawRecs {
 		dec := r.Decimals
 		sym := "SOL"
 		mint := strings.TrimSpace(r.Mint)
@@ -284,7 +243,7 @@ func (s *Store) GetWalletPrivacyStatus(ctx context.Context, walletID string, loc
 
 	records := []ShieldedRecord{}
 	if rec.Enabled {
-		records = s.queryHeliusUserRecords(ctx, w.RPC.Host, w.PublicKey, ringID)
+		records = s.queryHeliusUserRecords(ctx, svc, w.ID, ringID)
 	}
 	var shieldedLamports uint64
 	for _, r := range records {

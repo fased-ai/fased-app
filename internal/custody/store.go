@@ -1757,6 +1757,88 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 	}, nil
 }
 
+// FetchClosableTokenAccounts returns all SPL & Token-2022 accounts owned by walletID including
+// 0-balance Associated Token Accounts (showZeroBalance: true on DAS; retain amt == 0 on RPC fallback)
+// so Rent Reclaim & Token Incinerator find real closable accounts on live RPC.
+func (s *Service) FetchClosableTokenAccounts(ctx context.Context, walletID string) ([]TokenBalance, error) {
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	var rpcCreds sealedRPCPayload
+	if err == nil {
+		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		bal, bErr := s.FetchBalance(ctx, w.ID)
+		if bErr != nil {
+			return nil, bErr
+		}
+		return bal.Tokens, nil
+	}
+	activeURL := rpcCreds.PrimaryURL
+	if isHeliusRPCHost(activeURL) {
+		if das, dErr := fetchDASAssetsRPCWithOptions(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey, true); dErr == nil {
+			return das.Tokens, nil
+		}
+	}
+	if toks, sErr := fetchSPLBalancesRPCWithOptions(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey, true); sErr == nil {
+		return toks, nil
+	}
+	if fb := strings.TrimSpace(rpcCreds.FallbackURL); fb != "" {
+		if isHeliusRPCHost(fb) {
+			if das, dErr := fetchDASAssetsRPCWithOptions(ctx, s.cfg.RPCTransport, fb, w.PublicKey, true); dErr == nil {
+				return das.Tokens, nil
+			}
+		}
+		if toks, fbErr := fetchSPLBalancesRPCWithOptions(ctx, s.cfg.RPCTransport, fb, w.PublicKey, true); fbErr == nil {
+			return toks, nil
+		}
+	}
+	return []TokenBalance{}, nil
+}
+
+// FetchWalletPrivacyRecords invokes Helius getUserRecords inside fased-signer using the wallet's
+// decrypted full Helius RPC URL + API key so credentials never leak to Core.
+func (s *Service) FetchWalletPrivacyRecords(ctx context.Context, walletID, programID, ringID string) ([]PrivacyRecordRPC, error) {
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	var rpcCreds sealedRPCPayload
+	if err == nil {
+		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		return []PrivacyRecordRPC{}, nil
+	}
+	activeURL := strings.TrimSpace(rpcCreds.PrimaryURL)
+	if !isHeliusRPCHost(activeURL) && isHeliusRPCHost(rpcCreds.FallbackURL) {
+		activeURL = strings.TrimSpace(rpcCreds.FallbackURL)
+	}
+	if !isHeliusRPCHost(activeURL) {
+		return []PrivacyRecordRPC{}, nil
+	}
+	var out struct {
+		Records []PrivacyRecordRPC `json:"records"`
+	}
+	if _, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getUserRecords", map[string]any{
+		"owner":     w.PublicKey,
+		"programId": firstStr(programID, HeliusPrivacyProgramID),
+		"ringId":    firstStr(ringID, HeliusPermissionlessRingID),
+	}, &out); rErr != nil {
+		return []PrivacyRecordRPC{}, nil
+	}
+	if out.Records == nil {
+		return []PrivacyRecordRPC{}, nil
+	}
+	return out.Records, nil
+}
+
 // FetchWalletHistory queries recent on-chain transactions (including incoming receives and swaps)
 // via the wallet's signer-encrypted RPC.
 func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
@@ -1941,9 +2023,20 @@ func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, primary
 	return bh, bhResp.Value.LastValidBlockHeight, nil
 }
 
+func (s *Service) isOwnedWalletAddressLocked(ctx context.Context, pubkey string) (owned bool, isVault bool) {
+	if strings.TrimSpace(pubkey) == "" {
+		return false, false
+	}
+	var role string
+	if err := s.db.QueryRowContext(ctx, `SELECT role FROM wallets WHERE public_key = ? LIMIT 1`, strings.TrimSpace(pubkey)).Scan(&role); err != nil {
+		return false, false
+	}
+	return true, role == RoleVault
+}
+
 func reviewSOLDebit(rev WalletReview) (uint64, error) {
 	switch rev.Operation {
-	case "solana.nativeTransfer", MiningOpCommit, MiningOpSession:
+	case "solana.nativeTransfer", "solana.batchNativeTransfer", MiningOpCommit, MiningOpSession:
 		if rev.AmountRaw > math.MaxUint64-rev.EstimatedFeeLamports {
 			return 0, errors.New("debit overflows uint64")
 		}
@@ -1956,8 +2049,8 @@ func reviewSOLDebit(rev WalletReview) (uint64, error) {
 			return rev.AmountRaw + rev.EstimatedFeeLamports, nil
 		}
 		return rev.EstimatedFeeLamports, nil
-	case "solana.closeTokenAccount":
-		// Closing a 0-balance token account reclaims ~0.00203928 SOL rent (net positive SOL).
+	case "solana.closeTokenAccount", "solana.batchCloseTokenAccount":
+		// Closing 0-balance token accounts reclaims ~0.00203928 SOL rent per account (net positive SOL).
 		return 0, nil
 	default:
 		return rev.EstimatedFeeLamports, nil
@@ -1994,7 +2087,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if op == "" {
 		op = "solana.nativeTransfer"
 	}
-	if op != "solana.nativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "jupiter.swap" && !isMiningOperation(op) {
+	if op != "solana.nativeTransfer" && op != "solana.batchNativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "solana.batchCloseTokenAccount" && op != "jupiter.swap" && op != "jupiter.triggerV1" && !isMiningOperation(op) {
 		return WalletReview{}, fmt.Errorf("%w: unsupported prepare operation %q", ErrPolicyDenied, op)
 	}
 
@@ -2012,7 +2105,15 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
 	}
-	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
+	panicToVaultOK := false
+	if req.PanicEvacuate && !req.IsBotOrAuto && w.Role != RoleVault && (op == "solana.nativeTransfer" || op == "solana.splTransferChecked") {
+		if candDest, _, _, dErr := s.resolveDestinationAddressLocked(ctx, req.Destination); dErr == nil {
+			if _, isVault := s.isOwnedWalletAddressLocked(ctx, candDest); isVault {
+				panicToVaultOK = true
+			}
+		}
+	}
+	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen && !panicToVaultOK {
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
 	}
@@ -2133,32 +2234,41 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 	}
-	if op != "solana.closeTokenAccount" && !slices.Contains(w.Policy.Operations, op) {
+	opAllowed := op == "solana.closeTokenAccount" || op == "solana.batchCloseTokenAccount" || panicToVaultOK || slices.Contains(w.Policy.Operations, op)
+	if !opAllowed && op == "solana.batchNativeTransfer" {
+		opAllowed = slices.Contains(w.Policy.Operations, "solana.nativeTransfer")
+	}
+	if !opAllowed && op == "jupiter.triggerV1" {
+		opAllowed = slices.Contains(w.Policy.Operations, "jupiter.swap")
+	}
+	if !opAllowed {
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: operation %q is not permitted in policy", ErrPolicyDenied, op)
 	}
-	if op != "solana.closeTokenAccount" && (!slices.Contains(w.Policy.Programs, SolanaSystemProgram) || !slices.Contains(w.Policy.Programs, SolanaComputeBudget)) {
+	if op != "solana.closeTokenAccount" && op != "solana.batchCloseTokenAccount" && !panicToVaultOK && (!slices.Contains(w.Policy.Programs, SolanaSystemProgram) || !slices.Contains(w.Policy.Programs, SolanaComputeBudget)) {
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: System and ComputeBudget programs must be allowed", ErrPolicyDenied)
 	}
 
 	var (
-		destAddr       string
-		destPK         [32]byte
-		mintAddr       string
-		outputMintAddr string
-		mintPK         [32]byte
-		symbol         = "SOL"
-		amountRaw      = req.AmountRaw
-		amountHuman    string
-		quotedOutRaw   uint64
-		minOutRaw      uint64
-		slippageBps    uint32
-		estimatedUSD   float64
-		decimals       uint8  = 9
-		estFeeLamports uint64 = 5_000
-		programs       []string
-		miningDetails  preparedMiningDetails
+		destAddr          string
+		destPK            [32]byte
+		mintAddr          string
+		outputMintAddr    string
+		mintPK            [32]byte
+		symbol            = "SOL"
+		amountRaw         = req.AmountRaw
+		amountHuman       string
+		quotedOutRaw      uint64
+		minOutRaw         uint64
+		slippageBps       uint32
+		estimatedUSD      float64
+		decimals          uint8  = 9
+		estFeeLamports    uint64 = 5_000
+		programs          []string
+		miningDetails     preparedMiningDetails
+		batchTransferLegs []onchain.NativeTransferLeg
+		batchCloseLegs    []onchain.CloseTokenAccountLeg
 	)
 
 	switch op {
@@ -2183,11 +2293,13 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				sweepDestOK = sd == destAddr || (sdHandle != "" && sdHandle == destHandleForm)
 			}
 		}
-		if !sweepDestOK && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+		destOwned, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
+		bridgeDestOK := req.AllowBridgeDeposit && !req.IsBotOrAuto
+		if !panicToVaultOK && !sweepDestOK && !bridgeDestOK && !(!req.IsBotOrAuto && destOwned) && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: destination %s is not in wallet allowlist", ErrPolicyDenied, destAddr)
 		}
-		if w.Policy.MinPerTxLamports > 0 && amountRaw < w.Policy.MinPerTxLamports {
+		if !panicToVaultOK && w.Policy.MinPerTxLamports > 0 && amountRaw < w.Policy.MinPerTxLamports {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: amount (%s SOL) is below minimum per-transaction floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(amountRaw), FormatLamportsToSOL(w.Policy.MinPerTxLamports))
 		}
@@ -2196,20 +2308,85 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			return WalletReview{}, fmt.Errorf("%w: amount overflows uint64 with fee", ErrPolicyDenied)
 		}
 		totalDebit := amountRaw + estFeeLamports
+		if !panicToVaultOK {
+			if w.Policy.SOLCap.MaxPerTxRaw == 0 || totalDebit > w.Policy.SOLCap.MaxPerTxRaw {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds per-transaction cap", ErrPolicyDenied)
+			}
+			if w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
+				w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-totalDebit ||
+				w.Policy.SOLCap.MaxDailyRaw == 0 ||
+				w.DailySpentLamports+w.DailyReservedLamports+totalDebit > w.Policy.SOLCap.MaxDailyRaw {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds remaining daily cap", ErrPolicyDenied)
+			}
+		}
+		amountHuman = FormatLamportsToSOL(amountRaw)
+		// Conservative signer-side upper-bound USD valuation for SOL native transfers ($250/SOL ceiling)
+		// so bounded_auto AutoApproveMaxUSD and SkillGrant.MaxPerTxUSD are strictly enforced.
+		estimatedUSD = (float64(amountRaw) / 1e9) * 250.0
+		programs = []string{SolanaComputeBudget, SolanaSystemProgram}
+
+	case "solana.batchNativeTransfer":
+		if req.IsBotOrAuto {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: batch native transfers require manual owner authorization", ErrRoleDenied)
+		}
+		if len(req.BatchTransfers) == 0 || len(req.BatchTransfers) > 16 {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: batchTransfers requires 1..16 legs", ErrPolicyDenied)
+		}
+		batchTransferLegs = make([]onchain.NativeTransferLeg, 0, len(req.BatchTransfers))
+		var totalBatchLam uint64
+		for i, leg := range req.BatchTransfers {
+			if leg.AmountRaw == 0 {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: batch leg %d amount must be non-zero", ErrPolicyDenied, i)
+			}
+			dAddr, dPK, dHandle, dErr := s.resolveDestinationAddressLocked(ctx, leg.Destination)
+			if dErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, dErr
+			}
+			dOwned, _ := s.isOwnedWalletAddressLocked(ctx, dAddr)
+			if !dOwned && !slices.Contains(w.Policy.Destinations, dAddr) && !slices.Contains(w.Policy.Destinations, dHandle) {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: batch destination %s is not an owned wallet or allowlisted", ErrPolicyDenied, dAddr)
+			}
+			if totalBatchLam > math.MaxUint64-leg.AmountRaw {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: batch transfer sum overflows uint64", ErrPolicyDenied)
+			}
+			totalBatchLam += leg.AmountRaw
+			batchTransferLegs = append(batchTransferLegs, onchain.NativeTransferLeg{
+				Destination: dPK,
+				Lamports:    leg.AmountRaw,
+			})
+			if destAddr == "" {
+				destAddr = dAddr
+			}
+		}
+		amountRaw = totalBatchLam
+		if len(batchTransferLegs) > 1 {
+			destAddr = fmt.Sprintf("batch:%d-wallets", len(batchTransferLegs))
+		}
+		if amountRaw > math.MaxUint64-estFeeLamports {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: batch amount overflows uint64 with fee", ErrPolicyDenied)
+		}
+		totalDebit := amountRaw + estFeeLamports
 		if w.Policy.SOLCap.MaxPerTxRaw == 0 || totalDebit > w.Policy.SOLCap.MaxPerTxRaw {
 			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds per-transaction cap", ErrPolicyDenied)
+			return WalletReview{}, fmt.Errorf("%w: batch amount+fee exceeds per-transaction cap", ErrPolicyDenied)
 		}
 		if w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
 			w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-totalDebit ||
 			w.Policy.SOLCap.MaxDailyRaw == 0 ||
 			w.DailySpentLamports+w.DailyReservedLamports+totalDebit > w.Policy.SOLCap.MaxDailyRaw {
 			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: amount+fee exceeds remaining daily cap", ErrPolicyDenied)
+			return WalletReview{}, fmt.Errorf("%w: batch amount+fee exceeds remaining daily cap", ErrPolicyDenied)
 		}
 		amountHuman = FormatLamportsToSOL(amountRaw)
-		// Conservative signer-side upper-bound USD valuation for SOL native transfers ($250/SOL ceiling)
-		// so bounded_auto AutoApproveMaxUSD and SkillGrant.MaxPerTxUSD are strictly enforced.
 		estimatedUSD = (float64(amountRaw) / 1e9) * 250.0
 		programs = []string{SolanaComputeBudget, SolanaSystemProgram}
 
@@ -2235,12 +2412,19 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				}
 			}
 		}
+		destOwned, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
+		tokProg := SolanaTokenProgram
+		if strings.EqualFold(strings.TrimSpace(req.TokenProgram), "token-2022") || strings.TrimSpace(req.TokenProgram) == SolanaToken2022 {
+			tokProg = SolanaToken2022
+		}
+		openManualSendOK := !req.IsBotOrAuto && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
 		tc, ok := findTokenCap(w.Policy.TokenCaps, mintAddr)
-		if !sweepTokenOK && (!ok || tc.MaxPerTxRaw == 0 || tc.MaxDailyRaw == 0) {
+		if !sweepTokenOK && !openManualSendOK && (!ok || tc.MaxPerTxRaw == 0 || tc.MaxDailyRaw == 0) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: SPL mint %s has no active token cap", ErrPolicyDenied, mintAddr)
 		}
-		if !slices.Contains(w.Policy.Programs, SolanaTokenProgram) || !slices.Contains(w.Policy.Programs, SolanaATAProgram) {
+		tokProgAllowed := slices.Contains(w.Policy.Programs, tokProg) || (tokProg == SolanaToken2022 && slices.Contains(w.Policy.Programs, SolanaTokenProgram))
+		if !panicToVaultOK && (!tokProgAllowed || !slices.Contains(w.Policy.Programs, SolanaATAProgram)) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: Token and AssociatedToken programs must be allowed", ErrPolicyDenied)
 		}
@@ -2259,7 +2443,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 			amountRaw = parsed
 		}
-		if !sweepTokenOK {
+		if !sweepTokenOK && !panicToVaultOK && ok && tc.MaxPerTxRaw > 0 && tc.MaxDailyRaw > 0 {
 			if amountRaw > tc.MaxPerTxRaw || amountRaw > tc.MaxDailyRaw {
 				s.mu.Unlock()
 				return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds token cap", ErrPolicyDenied)
@@ -2272,7 +2456,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds remaining daily token cap", ErrPolicyDenied)
 			}
 		}
-		if !sweepTokenOK && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+		bridgeTokenDestOK := req.AllowBridgeDeposit && !req.IsBotOrAuto
+		if !panicToVaultOK && !sweepTokenOK && !bridgeTokenDestOK && !(!req.IsBotOrAuto && destOwned) && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: destination %s is not in wallet allowlist", ErrPolicyDenied, destAddr)
 		}
@@ -2284,9 +2469,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		if req.CreateDestATA {
 			estFeeLamports += splATARentLamports
 		}
-		if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
+		if !panicToVaultOK && (w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
 			w.Policy.SOLCap.MaxDailyRaw == 0 ||
-			w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
+			w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw) {
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: fee and ATA rent lamports exceed remaining SOL cap", ErrPolicyDenied)
 		}
@@ -2294,8 +2479,10 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		amountHuman = FormatRawAmount(amountRaw, decimals)
 		if mintAddr == onchain.USDC {
 			estimatedUSD = float64(amountRaw) / 1_000_000.0
+		} else if req.EstimatedUSD > 0 {
+			estimatedUSD = req.EstimatedUSD
 		}
-		programs = []string{SolanaComputeBudget, SolanaATAProgram, SolanaTokenProgram}
+		programs = []string{SolanaComputeBudget, SolanaATAProgram, tokProg}
 
 	case "solana.closeTokenAccount":
 		if req.IsBotOrAuto {
@@ -2315,9 +2502,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				return WalletReview{}, err
 			}
 			if destAddr != w.PublicKey {
-				var ownCnt int
-				_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM wallets WHERE public_key = ?`, destAddr).Scan(&ownCnt)
-				if ownCnt == 0 && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+				ownDest, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
+				if !ownDest && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
 					s.mu.Unlock()
 					return WalletReview{}, fmt.Errorf("%w: rent reclaim destination %s must be an owned wallet or allowlisted destination", ErrPolicyDenied, destAddr)
 				}
@@ -2337,6 +2523,92 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		symbol = mintAddr[:6]
 		amountHuman = "0.00203928"
 		programs = []string{SolanaComputeBudget, tokProg}
+
+	case "solana.batchCloseTokenAccount":
+		if req.IsBotOrAuto {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: closing token accounts requires manual owner authorization", ErrRoleDenied)
+		}
+		if len(req.BatchCloseAccounts) == 0 || len(req.BatchCloseAccounts) > 16 {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: batchCloseAccounts requires 1..16 accounts", ErrPolicyDenied)
+		}
+		if strings.TrimSpace(req.Destination) != "" {
+			var destHandleForm string
+			destAddr, destPK, destHandleForm, err = s.resolveDestinationAddressLocked(ctx, req.Destination)
+			if err != nil {
+				s.mu.Unlock()
+				return WalletReview{}, err
+			}
+			if destAddr != w.PublicKey {
+				ownDest, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
+				if !ownDest && !slices.Contains(w.Policy.Destinations, destAddr) && !slices.Contains(w.Policy.Destinations, destHandleForm) {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: rent reclaim destination %s must be an owned wallet or allowlisted destination", ErrPolicyDenied, destAddr)
+				}
+			}
+		} else {
+			destAddr, destPK, err = ValidateSolanaPublicAddress(w.PublicKey)
+			if err != nil {
+				s.mu.Unlock()
+				return WalletReview{}, err
+			}
+		}
+		batchCloseLegs = make([]onchain.CloseTokenAccountLeg, 0, len(req.BatchCloseAccounts))
+		progSet := map[string]bool{SolanaComputeBudget: true}
+		programs = []string{SolanaComputeBudget}
+		for i, cLeg := range req.BatchCloseAccounts {
+			mAddr, mPK, mErr := ValidateSolanaPublicAddress(cLeg.Mint)
+			if mErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: invalid mint at batch close index %d", ErrPolicyDenied, i)
+			}
+			tp := SolanaTokenProgram
+			if strings.EqualFold(strings.TrimSpace(cLeg.TokenProgram), "token-2022") || strings.TrimSpace(cLeg.TokenProgram) == SolanaToken2022 {
+				tp = SolanaToken2022
+			}
+			if !progSet[tp] {
+				progSet[tp] = true
+				programs = append(programs, tp)
+			}
+			batchCloseLegs = append(batchCloseLegs, onchain.CloseTokenAccountLeg{
+				Mint:           mPK,
+				TokenProgramID: tp,
+			})
+			if mintAddr == "" {
+				mintAddr = mAddr
+			}
+		}
+		amountRaw = 0
+		symbol = fmt.Sprintf("%d", len(batchCloseLegs))
+		amountHuman = FormatLamportsToSOL(uint64(len(batchCloseLegs)) * 2_039_280)
+
+	case "jupiter.triggerV1":
+		if req.IsBotOrAuto {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: on-chain Jupiter Trigger V1 orders require manual owner authorization", ErrRoleDenied)
+		}
+		if strings.TrimSpace(req.RawUnsignedTxBase64) == "" {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: rawUnsignedTxBase64 required for jupiter.triggerV1", ErrPolicyDenied)
+		}
+		_, ownerPK, pkErr := ValidateSolanaPublicAddress(w.PublicKey)
+		if pkErr != nil {
+			s.mu.Unlock()
+			return WalletReview{}, pkErr
+		}
+		_, trigProgs, vErr := onchain.ExtractAndValidateJupiterTriggerMessage(req.RawUnsignedTxBase64, ownerPK)
+		if vErr != nil {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)
+		}
+		destAddr = onchain.JupiterTriggerV1
+		mintAddr = strings.TrimSpace(req.Mint)
+		outputMintAddr = strings.TrimSpace(req.OutputMint)
+		symbol = firstStr(req.AmountHuman, "ORDER")
+		amountHuman = firstStr(req.AmountHuman, "0")
+		estimatedUSD = req.EstimatedUSD
+		programs = trigProgs
 
 	case "jupiter.swap":
 		if req.JupiterQuote == nil {
@@ -2601,13 +2873,20 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}
 		bhBytes, lastValidBlockHeight = bh, lvh
 		msgBytes, err = onchain.BuildSolanaTransferMessage(feePayerPK, destPK, bh, amountRaw, 50_000, priorityFeeMicro)
+	case "solana.batchNativeTransfer":
+		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+		if bErr != nil {
+			return WalletReview{}, bErr
+		}
+		bhBytes, lastValidBlockHeight = bh, lvh
+		msgBytes, err = onchain.BuildBatchSolanaTransferMessage(feePayerPK, bh, batchTransferLegs, 0, priorityFeeMicro)
 	case "solana.splTransferChecked":
 		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 		if bErr != nil {
 			return WalletReview{}, bErr
 		}
 		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildSPLTransferMessage(feePayerPK, destPK, mintPK, bh, amountRaw, decimals, req.CreateDestATA, 100_000, priorityFeeMicro)
+		msgBytes, err = onchain.BuildSPLTransferMessageForProgram(feePayerPK, destPK, mintPK, bh, req.TokenProgram, amountRaw, decimals, req.CreateDestATA, 100_000, priorityFeeMicro)
 	case "solana.closeTokenAccount":
 		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 		if bErr != nil {
@@ -2615,6 +2894,15 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}
 		bhBytes, lastValidBlockHeight = bh, lvh
 		msgBytes, err = onchain.BuildCloseTokenAccountMessage(feePayerPK, destPK, mintPK, bh, req.TokenProgram, 40_000, priorityFeeMicro)
+	case "solana.batchCloseTokenAccount":
+		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+		if bErr != nil {
+			return WalletReview{}, bErr
+		}
+		bhBytes, lastValidBlockHeight = bh, lvh
+		msgBytes, err = onchain.BuildBatchCloseTokenAccountMessage(feePayerPK, destPK, bh, batchCloseLegs, 0, priorityFeeMicro)
+	case "jupiter.triggerV1":
+		msgBytes, _, err = onchain.ExtractAndValidateJupiterTriggerMessage(req.RawUnsignedTxBase64, feePayerPK)
 	case "jupiter.swap":
 		q := *req.JupiterQuote
 		q.Owner = w.PublicKey
@@ -2697,6 +2985,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		SimulationError:      simErr,
 		SimPreview:           buildReviewSimPreview(op, symbol, mintAddr, outputMintAddr, amountHuman, quotedOutRaw, minOutRaw, req.Decimals, estimatedUSD, estFeeLamports, programs, simOK, simErr, req.OutputFreezeAuthority, req.JupiterQuote),
 		IsBotOrAuto:          req.IsBotOrAuto,
+		PanicEvacuate:        panicToVaultOK,
 		AgentID:              reqAgentID,
 		SkillGrantID:         strings.TrimSpace(req.SkillGrantID),
 		Venue:                reqVenue,
@@ -2757,10 +3046,6 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
 	}
-	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
-		s.mu.Unlock()
-		return LedgerEntry{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
-	}
 	if s.hasUnresolvedBroadcastLocked(ctx, w.ID) {
 		s.mu.Unlock()
 		return LedgerEntry{}, ErrAmbiguousState
@@ -2778,6 +3063,16 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if err := json.Unmarshal([]byte(revRaw), &review); err != nil {
 		s.mu.Unlock()
 		return LedgerEntry{}, err
+	}
+	panicToVaultOK := false
+	if review.PanicEvacuate && !review.IsBotOrAuto && w.Role != RoleVault && (review.Operation == "solana.nativeTransfer" || review.Operation == "solana.splTransferChecked") {
+		if _, isVault := s.isOwnedWalletAddressLocked(ctx, review.Destination); isVault {
+			panicToVaultOK = true
+		}
+	}
+	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen && !panicToVaultOK {
+		s.mu.Unlock()
+		return LedgerEntry{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
 	}
 	if review.Status != ReviewStatusPrepared {
 		s.mu.Unlock()
@@ -2985,7 +3280,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
 	}
-	if review.Operation != "solana.closeTokenAccount" && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || w.Policy.SOLCap.MaxDailyRaw == 0 || spent+reserved+debitRaw > w.Policy.SOLCap.MaxDailyRaw) {
+	if review.Operation != "solana.closeTokenAccount" && review.Operation != "solana.batchCloseTokenAccount" && !panicToVaultOK && (spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-debitRaw || w.Policy.SOLCap.MaxDailyRaw == 0 || spent+reserved+debitRaw > w.Policy.SOLCap.MaxDailyRaw) {
 		_ = tx.Rollback()
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: daily cap exhausted during atomic reservation", ErrPolicyDenied)
@@ -3022,7 +3317,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		openSwapOK := review.Operation == "jupiter.swap" && (w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
+		openSwapOK := (review.Operation == "jupiter.swap" || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
 		sweepTokenOK := false
 		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
 			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {
@@ -3048,7 +3343,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			return LedgerEntry{}, err
 		}
-		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK {
+		if ok && tc.MaxDailyRaw > 0 && !sweepTokenOK && !panicToVaultOK {
 			if splSpent > math.MaxUint64-splReserved || splSpent+splReserved > math.MaxUint64-splDebitRaw || splSpent+splReserved+splDebitRaw > tc.MaxDailyRaw {
 				_ = tx.Rollback()
 				s.mu.Unlock()
@@ -3062,7 +3357,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		}
 	}
 	var usdReservedMicro uint64
-	if w.Policy.MaxDailyUSD > 0 && review.EstimatedUSD > 0 {
+	if !panicToVaultOK && w.Policy.MaxDailyUSD > 0 && review.EstimatedUSD > 0 {
 		usdMicro := uint64(math.Round(review.EstimatedUSD * 1_000_000))
 		capMicro := uint64(math.Round(w.Policy.MaxDailyUSD * 1_000_000))
 		if usdMicro > 0 && capMicro > 0 {
