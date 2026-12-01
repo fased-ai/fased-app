@@ -358,6 +358,93 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "get_market_points",
+				Tier:        toolTierRead,
+				Description: "Query Fased's unified local market data points across candles, recorded trades, L2 orderbook snapshots, funding rates, open interest, liquidations, and cross-exchange composite flow.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"dataset":  map[string]any{"type": "string", "description": "Dataset: candles, trades, orderbook, funding, oi, liquidations, or composite."},
+						"venue":    map[string]any{"type": "string", "description": "Optional venue slug (hyperliquid, binance, bybit, okx, kraken, deribit, solana)."},
+						"symbol":   map[string]any{"type": "string", "description": "Optional ticker symbol (e.g. BTC, BTCUSDT)."},
+						"base":     map[string]any{"type": "string", "description": "Canonical base asset ticker (e.g. BTC, ETH, SOL)."},
+						"interval": map[string]any{"type": "string", "description": "Candle interval when dataset=candles (1m, 5m, 15m, 1h, 4h, 1d)."},
+						"from":     map[string]any{"type": "integer", "description": "Optional start Unix timestamp (seconds, or ms for trades/liquidations)."},
+						"to":       map[string]any{"type": "integer", "description": "Optional end Unix timestamp."},
+						"limit":    map[string]any{"type": "integer", "description": "Maximum points to return (1-2000)."},
+					},
+					"required": []string{"dataset"},
+				},
+			},
+			execute: toolGetMarketPoints,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "get_cross_exchange_composite",
+				Tier:        toolTierRead,
+				Description: "Aggregate USD-normalized Cumulative Volume Delta (CVD), OI-weighted funding rate, total Open Interest, and forced liquidations across Binance Futures, Bybit Linear, OKX Swap, Hyperliquid, and Deribit Perp.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"base":      map[string]any{"type": "string", "description": "Canonical base asset ticker (e.g. BTC, ETH, SOL)."},
+						"windowSec": map[string]any{"type": "integer", "description": "Lookback window in seconds (60-86400, default 3600)."},
+					},
+					"required": []string{"base"},
+				},
+			},
+			execute: toolGetCrossExchangeComposite,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "get_orderbook_heatmap",
+				Tier:        toolTierRead,
+				Description: "Retrieve historical L2 resting liquidity heatmap slices (bid/ask USD depth across price levels over time) from the local SQLite recorder or live book.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"venue":  map[string]any{"type": "string", "description": "Venue slug (default hyperliquid)."},
+						"symbol": map[string]any{"type": "string", "description": "Ticker symbol (e.g. BTC)."},
+						"from":   map[string]any{"type": "integer", "description": "Optional start Unix seconds."},
+						"to":     map[string]any{"type": "integer", "description": "Optional end Unix seconds."},
+						"limit":  map[string]any{"type": "integer", "description": "Maximum time slices (1-240)."},
+					},
+					"required": []string{"symbol"},
+				},
+			},
+			execute: toolGetOrderbookHeatmap,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "get_tpo_profile",
+				Tier:        toolTierRead,
+				Description: "Compute 30-minute Market Profile (TPO) returning Point of Control (POC), 70% Value Area (VAH/VAL), Initial Balance (IBH/IBL), and single-print price anomalies.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"venue":    map[string]any{"type": "string", "description": "Venue slug (default hyperliquid)."},
+						"symbol":   map[string]any{"type": "string", "description": "Ticker symbol (e.g. BTC)."},
+						"interval": map[string]any{"type": "string", "description": "Period interval (default 30m)."},
+						"limit":    map[string]any{"type": "integer", "description": "Periods to profile (4-200)."},
+					},
+					"required": []string{"symbol"},
+				},
+			},
+			execute: toolGetTPOProfile,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "get_recorder_status",
+				Tier:        toolTierRead,
+				Description: "Inspect the opt-in 24/7 local SQLite Market Data Recorder state, tracked symbols, partition counts, captured rows, and disk usage.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+			execute: toolGetRecorderStatus,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "cloud_status",
 				Tier:        toolTierRead,
 				Description: "Read-only inspection of verified Fased Cloud entitlement tier, active Solana/Hyperliquid/WEN fee schedule, Cloud Runner sync status, and metered external MCP/API key counts.",

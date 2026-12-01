@@ -1002,6 +1002,17 @@ func TestWave13CloudAndHubDesktopRoutes(t *testing.T) {
 		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/api-keys/../bad", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/hub/export-task", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/hub/export-task", false},
+		{http.MethodGet, "http://wails.localhost/llms.txt", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/points?dataset=composite&base=BTC&format=ndjson&limit=50", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/points?badParam=1", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/composite?base=BTC&windowSec=3600", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/heatmap?venue=hyperliquid&symbol=BTC&limit=48", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/tpo?venue=hyperliquid&symbol=BTC&interval=30m&limit=48", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/liquidations?base=BTC&limit=50", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/market/recorder/status", true},
+		{http.MethodPut, "http://wails.localhost/api/v1/market/recorder/config", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/market/recorder/prune", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/market/recorder/config", false},
 	}
 	for _, tc := range cases {
 		req := httptest.NewRequest(tc.method, tc.url, nil)

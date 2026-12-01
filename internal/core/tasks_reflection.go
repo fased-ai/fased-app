@@ -118,6 +118,66 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 				} else {
 					trace.Summary = "WEN mining round feed unavailable"
 				}
+			case "orderflow_composite":
+				base := marketdata.NormalizeBaseAsset(nonEmpty(configString(node.Config, "base"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")))
+				winSec := int64(configFloat(node.Config, "windowSec", 3600))
+				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+					comp, cErr := md.GetCrossExchangeComposite(ctx, base, winSec)
+					if cErr == nil {
+						graphContext["base"] = comp.Base
+						graphContext["compositeCvdUsd"] = comp.CompositeCVDUSD
+						graphContext["fundingWeighted"] = comp.FundingWeighted
+						graphContext["totalOiUsd"] = comp.TotalOIUSD
+						graphContext["totalLiqUsd"] = comp.TotalLiqUSD
+						graphContext["activeVenues"] = comp.ActiveVenues
+						trace.Summary = fmt.Sprintf("%s composite (%d venues): CVD $%.0f, OI $%.0fM, funding %.4f%%", comp.Base, comp.ActiveVenues, comp.CompositeCVDUSD, comp.TotalOIUSD/1e6, comp.FundingWeighted*100)
+					} else {
+						trace.Summary = fmt.Sprintf("%s composite unavailable", base)
+					}
+				} else {
+					trace.Summary = fmt.Sprintf("Composite orderflow %s ready", base)
+				}
+			case "liquidation_feed":
+				base := marketdata.NormalizeBaseAsset(nonEmpty(configString(node.Config, "base"), nonEmpty(task.ExecutionBinding.Symbol, "BTC")))
+				minLiq := configFloat(node.Config, "minNotionalUsd", 100000)
+				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+					liqs, lErr := md.GetLiquidations(ctx, base, configString(node.Config, "venue"), 0, 0, 50)
+					if lErr == nil {
+						var totalUSD float64
+						for _, lq := range liqs {
+							totalUSD += lq.NotionalUSD
+						}
+						graphContext["liqCount"] = len(liqs)
+						graphContext["liqNotionalUsd"] = totalUSD
+						if totalUSD >= minLiq {
+							finalOut.ThresholdHit = true
+						}
+						trace.Summary = fmt.Sprintf("%s liquidations: %d prints ($%.0f notional)", base, len(liqs), totalUSD)
+					} else {
+						trace.Summary = fmt.Sprintf("%s liquidations unavailable", base)
+					}
+				} else {
+					trace.Summary = fmt.Sprintf("Liquidation feed %s ready", base)
+				}
+			case "tpo_profile":
+				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
+				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))
+				iv := nonEmpty(configString(node.Config, "interval"), "30m")
+				if md, mErr := s.marketDataService(); mErr == nil && md != nil {
+					tpo, tErr := md.ComputeTPOProfile(ctx, venue, sym, iv, 48)
+					if tErr == nil {
+						graphContext["tpoPoc"] = tpo.POC
+						graphContext["tpoVah"] = tpo.VAH
+						graphContext["tpoVal"] = tpo.VAL
+						graphContext["tpoIbh"] = tpo.IBH
+						graphContext["tpoIbl"] = tpo.IBL
+						trace.Summary = fmt.Sprintf("%s %s TPO: POC=%.2f VA=[%.2f..%.2f]", venue, sym, tpo.POC, tpo.VAL, tpo.VAH)
+					} else {
+						trace.Summary = fmt.Sprintf("%s %s TPO unavailable", venue, sym)
+					}
+				} else {
+					trace.Summary = fmt.Sprintf("TPO profile %s %s ready", venue, sym)
+				}
 			default:
 				venue := nonEmpty(configString(node.Config, "venue"), nonEmpty(task.ExecutionBinding.Venue, "hyperliquid"))
 				sym := nonEmpty(configString(node.Config, "symbol"), nonEmpty(task.ExecutionBinding.Symbol, "BTC"))

@@ -186,7 +186,7 @@ export type Watchlist = {
 
 export type TradeLayoutMode = "1x1" | "1x2" | "2x2" | "3x3" | "4x4";
 export type OrderflowTab =
-  "ticket" | "footprint" | "dom" | "tape" | "intel" | "desk";
+  "ticket" | "footprint" | "dom" | "tape" | "composite" | "intel" | "desk";
 export type DrawingToolMode =
   "none" | "hline" | "trendline" | "fib" | "paper_buy" | "paper_sell";
 
@@ -211,6 +211,13 @@ export type PaperOrderPreview = {
   label: string;
 };
 
+export type ChartTileOverlays = {
+  heatmap?: boolean;
+  tpo?: boolean;
+  liquidations?: boolean;
+  compositePane?: boolean;
+};
+
 export type ChartTileConfig = {
   id: string;
   venue: Venue | string;
@@ -218,6 +225,7 @@ export type ChartTileConfig = {
   interval: Interval;
   style: CandleStyle;
   scriptId?: string;
+  overlays?: ChartTileOverlays;
   drawings: ChartDrawing[];
   paperOrders: PaperOrderPreview[];
 };
@@ -432,7 +440,15 @@ export function parseTradeWorkspaceConfig(
       ? (v.layout as TradeLayoutMode)
       : def.layout;
     const orderflowTab: OrderflowTab = (
-      ["ticket", "footprint", "dom", "tape", "intel", "desk"] as const
+      [
+        "ticket",
+        "footprint",
+        "dom",
+        "tape",
+        "composite",
+        "intel",
+        "desk",
+      ] as const
     ).includes(v.orderflowTab as OrderflowTab)
       ? (v.orderflowTab as OrderflowTab)
       : def.orderflowTab;
@@ -1050,4 +1066,476 @@ export async function fetchSECFilings(
     signal,
   );
   return res.filings ?? [];
+}
+
+export type RecorderTarget = {
+  venue: string;
+  symbol: string;
+  base?: string;
+};
+
+export type RecorderConfig = {
+  enabled: boolean;
+  symbols: RecorderTarget[];
+  snapshotIntervalSec: number;
+  retentionDays: number;
+  maxDiskMb: number;
+  recordTrades: boolean;
+  recordOrderbook: boolean;
+  recordDerivatives: boolean;
+  recordLiquidations: boolean;
+  updatedAt?: number;
+};
+
+export type RecorderStatus = {
+  enabled: boolean;
+  running: boolean;
+  startedAt?: number;
+  trackedSymbols: number;
+  partitionsCount: number;
+  diskUsageBytes: number;
+  totalTrades: number;
+  totalSnapshots: number;
+  totalDerivatives: number;
+  totalLiquidations: number;
+  lastFlushAt?: number;
+  lastPruneAt?: number;
+  config: RecorderConfig;
+};
+
+export type VenueCompositeLeg = {
+  venue: string;
+  symbol: string;
+  status: "ok" | "geoblocked" | "unavailable" | string;
+  markPrice: number;
+  fundingRate: number;
+  openInterestUsd: number;
+  volume24hUsd: number;
+  buyUsd: number;
+  sellUsd: number;
+  cvdUsd: number;
+  longLiqUsd: number;
+  shortLiqUsd: number;
+  updatedAt: number;
+};
+
+export type CompositePoint = {
+  time: number;
+  cvdUsd: number;
+  deltaUsd: number;
+  openInterestUsd: number;
+  fundingRate: number;
+  longLiqUsd: number;
+  shortLiqUsd: number;
+};
+
+export type CompositeSnapshot = {
+  base: string;
+  windowSec: number;
+  updatedAt: number;
+  venues: VenueCompositeLeg[];
+  activeVenues: number;
+  totalBuyUsd: number;
+  totalSellUsd: number;
+  compositeCvdUsd: number;
+  fundingWeighted: number;
+  totalOiUsd: number;
+  longLiqUsd: number;
+  shortLiqUsd: number;
+  totalLiqUsd: number;
+  history: CompositePoint[];
+  source: string;
+  fixture?: boolean;
+};
+
+export type HeatmapLevel = {
+  price: number;
+  bidUsd: number;
+  askUsd: number;
+  notionalUsd: number;
+  side: "bid" | "ask" | string;
+};
+
+export type HeatmapSlice = {
+  time: number;
+  mid: number;
+  levels: HeatmapLevel[];
+};
+
+export type OrderbookHeatmap = {
+  venue: string;
+  symbol: string;
+  from: number;
+  to: number;
+  stepSize: number;
+  maxNotionalUsd: number;
+  slices: HeatmapSlice[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type TPOBracket = {
+  price: number;
+  letters: string;
+  count: number;
+  volume: number;
+  inValueArea: boolean;
+  isPoc: boolean;
+  isSinglePrint: boolean;
+  periods?: string[];
+};
+
+export type TPOSessionProfile = {
+  venue: string;
+  symbol: string;
+  interval: string;
+  startTime: number;
+  endTime: number;
+  stepSize: number;
+  poc: number;
+  vah: number;
+  val: number;
+  ibh: number;
+  ibl: number;
+  totalTpos: number;
+  singlePrints: number[];
+  rows: TPOBracket[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export type LiquidationEvent = {
+  id: string;
+  venue: string;
+  symbol: string;
+  base: string;
+  time: number;
+  side: "long" | "short" | string;
+  price: number;
+  size: number;
+  notionalUsd: number;
+};
+
+export type MarketPoint = {
+  time: number;
+  dataset: string;
+  venue: string;
+  symbol: string;
+  price?: number;
+  value?: number;
+  secondary?: number;
+  side?: string;
+  meta?: Record<string, unknown>;
+};
+
+export type MarketPointsResponse = {
+  dataset: string;
+  venue?: string;
+  symbol?: string;
+  base?: string;
+  interval?: string;
+  count: number;
+  points: MarketPoint[];
+  source: string;
+  fixture?: boolean;
+  updatedAt: number;
+};
+
+export function baseAssetFromSymbol(raw: string): string {
+  let s = raw.trim().toUpperCase();
+  if (!s) return "BTC";
+  for (const sep of ["-", "/", "_"]) {
+    const idx = s.indexOf(sep);
+    if (idx > 0) {
+      s = s.slice(0, idx);
+      break;
+    }
+  }
+  for (const suf of ["USDT", "USDC", "USD", "PERP"]) {
+    if (s.length > suf.length && s.endsWith(suf)) {
+      s = s.slice(0, -suf.length);
+      break;
+    }
+  }
+  if (s === "XBT") return "BTC";
+  return s.slice(0, 12);
+}
+
+export async function fetchCrossExchangeComposite(
+  client: MarketRequestClient,
+  base = "BTC",
+  windowSec = 3600,
+  signal?: AbortSignal,
+): Promise<CompositeSnapshot> {
+  const cleanBase = baseAssetFromSymbol(base);
+  if (client.mode !== "ready") {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      base: cleanBase,
+      windowSec,
+      updatedAt: now,
+      activeVenues: 4,
+      totalBuyUsd: 42_500_000,
+      totalSellUsd: 38_100_000,
+      compositeCvdUsd: 4_400_000,
+      fundingWeighted: 0.00011,
+      totalOiUsd: 6_840_000_000,
+      longLiqUsd: 1_240_000,
+      shortLiqUsd: 2_680_000,
+      totalLiqUsd: 3_920_000,
+      source: "preview",
+      fixture: true,
+      venues: [
+        {
+          venue: "hyperliquid",
+          symbol: cleanBase,
+          status: "ok",
+          markPrice: 95000,
+          fundingRate: 0.00012,
+          openInterestUsd: 1_420_000_000,
+          volume24hUsd: 3_100_000_000,
+          buyUsd: 11_000_000,
+          sellUsd: 9_600_000,
+          cvdUsd: 1_400_000,
+          longLiqUsd: 310_000,
+          shortLiqUsd: 640_000,
+          updatedAt: now,
+        },
+        {
+          venue: "bybit",
+          symbol: `${cleanBase}USDT`,
+          status: "ok",
+          markPrice: 95008,
+          fundingRate: 0.0001,
+          openInterestUsd: 2_580_000_000,
+          volume24hUsd: 6_200_000_000,
+          buyUsd: 16_200_000,
+          sellUsd: 14_500_000,
+          cvdUsd: 1_700_000,
+          longLiqUsd: 480_000,
+          shortLiqUsd: 980_000,
+          updatedAt: now,
+        },
+        {
+          venue: "okx",
+          symbol: `${cleanBase}-USDT-SWAP`,
+          status: "ok",
+          markPrice: 95005,
+          fundingRate: 0.00011,
+          openInterestUsd: 1_960_000_000,
+          volume24hUsd: 4_800_000_000,
+          buyUsd: 10_400_000,
+          sellUsd: 9_700_000,
+          cvdUsd: 700_000,
+          longLiqUsd: 290_000,
+          shortLiqUsd: 720_000,
+          updatedAt: now,
+        },
+        {
+          venue: "deribit",
+          symbol: `${cleanBase}-PERPETUAL`,
+          status: "ok",
+          markPrice: 95010,
+          fundingRate: 0.00009,
+          openInterestUsd: 880_000_000,
+          volume24hUsd: 1_100_000_000,
+          buyUsd: 4_900_000,
+          sellUsd: 4_300_000,
+          cvdUsd: 600_000,
+          longLiqUsd: 160_000,
+          shortLiqUsd: 340_000,
+          updatedAt: now,
+        },
+      ],
+      history: Array.from({ length: 24 }, (_, i) => ({
+        time: now - (23 - i) * 300,
+        cvdUsd: (i - 8) * 280_000,
+        deltaUsd: (i % 3 === 0 ? -1 : 1) * 320_000,
+        openInterestUsd: 6_700_000_000 + i * 6_000_000,
+        fundingRate: 0.0001 + (i % 5) * 0.000005,
+        longLiqUsd: i % 4 === 0 ? 220_000 : 0,
+        shortLiqUsd: i % 3 === 0 ? 410_000 : 0,
+      })),
+    };
+  }
+  return client.request<CompositeSnapshot>(
+    `market/composite?base=${encodeURIComponent(cleanBase)}&windowSec=${windowSec}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchOrderbookHeatmap(
+  client: MarketRequestClient,
+  venue: string,
+  symbol: string,
+  limit = 48,
+  signal?: AbortSignal,
+): Promise<OrderbookHeatmap> {
+  if (client.mode !== "ready") {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      venue,
+      symbol,
+      from: now - 3600,
+      to: now,
+      stepSize: 50,
+      maxNotionalUsd: 1_000_000,
+      slices: [],
+      source: "preview",
+      fixture: true,
+      updatedAt: now,
+    };
+  }
+  return client.request<OrderbookHeatmap>(
+    `market/heatmap?venue=${encodeURIComponent(venue)}&symbol=${encodeURIComponent(symbol)}&limit=${limit}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchTPOProfile(
+  client: MarketRequestClient,
+  venue: string,
+  symbol: string,
+  interval = "30m",
+  limit = 48,
+  signal?: AbortSignal,
+): Promise<TPOSessionProfile> {
+  if (client.mode !== "ready") {
+    const now = Math.floor(Date.now() / 1000);
+    return {
+      venue,
+      symbol,
+      interval,
+      startTime: now - 48 * 1800,
+      endTime: now,
+      stepSize: 50,
+      poc: 0,
+      vah: 0,
+      val: 0,
+      ibh: 0,
+      ibl: 0,
+      totalTpos: 0,
+      singlePrints: [],
+      rows: [],
+      source: "preview",
+      fixture: true,
+      updatedAt: now,
+    };
+  }
+  return client.request<TPOSessionProfile>(
+    `market/tpo?venue=${encodeURIComponent(venue)}&symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&limit=${limit}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchLiquidations(
+  client: MarketRequestClient,
+  base = "BTC",
+  venue = "",
+  limit = 80,
+  signal?: AbortSignal,
+): Promise<LiquidationEvent[]> {
+  if (client.mode !== "ready") return [];
+  const cleanBase = baseAssetFromSymbol(base);
+  const qs = new URLSearchParams({ base: cleanBase, limit: String(limit) });
+  if (venue) qs.set("venue", venue);
+  const res = await client.request<{ liquidations?: LiquidationEvent[] }>(
+    `market/liquidations?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+  return res.liquidations ?? [];
+}
+
+export async function fetchMarketPoints(
+  client: MarketRequestClient,
+  params: {
+    dataset: string;
+    venue?: string;
+    symbol?: string;
+    base?: string;
+    interval?: string;
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<MarketPointsResponse> {
+  const qs = new URLSearchParams({ dataset: params.dataset });
+  if (params.venue) qs.set("venue", params.venue);
+  if (params.symbol) qs.set("symbol", params.symbol);
+  if (params.base) qs.set("base", params.base);
+  if (params.interval) qs.set("interval", params.interval);
+  if (params.limit) qs.set("limit", String(params.limit));
+  return client.request<MarketPointsResponse>(
+    `market/points?${qs.toString()}`,
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function fetchRecorderStatus(
+  client: MarketRequestClient,
+  signal?: AbortSignal,
+): Promise<RecorderStatus> {
+  if (client.mode !== "ready") {
+    return {
+      enabled: false,
+      running: false,
+      trackedSymbols: 4,
+      partitionsCount: 0,
+      diskUsageBytes: 0,
+      totalTrades: 0,
+      totalSnapshots: 0,
+      totalDerivatives: 0,
+      totalLiquidations: 0,
+      config: {
+        enabled: false,
+        symbols: [
+          { venue: "hyperliquid", symbol: "BTC", base: "BTC" },
+          { venue: "hyperliquid", symbol: "ETH", base: "ETH" },
+          { venue: "hyperliquid", symbol: "SOL", base: "SOL" },
+          { venue: "bybit", symbol: "BTCUSDT", base: "BTC" },
+        ],
+        snapshotIntervalSec: 5,
+        retentionDays: 14,
+        maxDiskMb: 512,
+        recordTrades: true,
+        recordOrderbook: true,
+        recordDerivatives: true,
+        recordLiquidations: true,
+      },
+    };
+  }
+  return client.request<RecorderStatus>(
+    "market/recorder/status",
+    "GET",
+    undefined,
+    signal,
+  );
+}
+
+export async function updateRecorderConfig(
+  client: MarketRequestClient,
+  cfg: RecorderConfig,
+): Promise<RecorderStatus> {
+  return client.request<RecorderStatus>("market/recorder/config", "PUT", cfg);
+}
+
+export async function pruneRecorder(
+  client: MarketRequestClient,
+): Promise<{ removed: number; status: RecorderStatus }> {
+  return client.request<{ removed: number; status: RecorderStatus }>(
+    "market/recorder/prune",
+    "POST",
+    {},
+  );
 }

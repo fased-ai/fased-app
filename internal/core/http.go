@@ -159,6 +159,10 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.privateAccessProofPage(w, r)
 		return
 	}
+	if r.URL.Path == "/llms.txt" {
+		h.llmsTxtAPI(w, r)
+		return
+	}
 	h.static(w, r)
 }
 func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
@@ -381,7 +385,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "origin or bearer auth required")
 		return
 	}
-	if r.URL.Path == "/api/v1/mcp" {
+	if r.URL.Path == "/api/v1/mcp" || isScopedMarketReadPath(r.Method, r.URL.Path) {
 		if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(rawAuth, "Bearer "+mcpTokenPrefix) {
 			mcpTok := strings.TrimSpace(strings.TrimPrefix(rawAuth, "Bearer "))
 			ok, scopes, qErr := h.store.ValidateAndMeterMCPToken(r.Context(), mcpTok)
@@ -390,7 +394,15 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if ok {
-				h.mcpAPIWithScopedToken(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)))
+				if r.URL.Path == "/api/v1/mcp" {
+					h.mcpAPIWithScopedToken(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)))
+					return
+				}
+				if scopes != nil && !scopes["read"] {
+					writeError(w, 403, "MCP token lacks required 'read' scope")
+					return
+				}
+				h.marketDataAPI(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)), mcpScopedSessionSentinel)
 				return
 			}
 			writeError(w, 401, "invalid or expired MCP token")

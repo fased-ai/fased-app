@@ -22,12 +22,13 @@ const marketDataDirName = "marketdata"
 // Store manages isolated marketdata metadata and monthly SQLite partitions
 // under <dataDir>/marketdata/ without touching core.sqlite or agents.sqlite.
 type Store struct {
-	dir        string
-	now        func() time.Time
-	mu         sync.RWMutex
-	metaDB     *sql.DB
-	partitions map[string]*sql.DB
-	closed     bool
+	dir           string
+	now           func() time.Time
+	mu            sync.RWMutex
+	metaDB        *sql.DB
+	partitions    map[string]*sql.DB
+	recPartitions map[string]*sql.DB
+	closed        bool
 }
 
 func sqliteFileURI(path string) string {
@@ -74,12 +75,17 @@ func NewStore(dataDir string, nowFn func() time.Time) (*Store, error) {
 		return nil, fmt.Errorf("open meta.sqlite: %w", err)
 	}
 	s := &Store{
-		dir:        dir,
-		now:        nowFn,
-		metaDB:     metaDB,
-		partitions: make(map[string]*sql.DB),
+		dir:           dir,
+		now:           nowFn,
+		metaDB:        metaDB,
+		partitions:    make(map[string]*sql.DB),
+		recPartitions: make(map[string]*sql.DB),
 	}
 	if err := s.initMetaSchema(); err != nil {
+		_ = metaDB.Close()
+		return nil, err
+	}
+	if err := s.initRecorderMetaSchema(); err != nil {
 		_ = metaDB.Close()
 		return nil, err
 	}
@@ -769,6 +775,12 @@ func (s *Store) Close() error {
 			errs = append(errs, fmt.Errorf("close partition %s: %w", key, err))
 		}
 		delete(s.partitions, key)
+	}
+	for key, db := range s.recPartitions {
+		if err := db.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close recorder partition %s: %w", key, err))
+		}
+		delete(s.recPartitions, key)
 	}
 	if s.metaDB != nil {
 		if err := s.metaDB.Close(); err != nil {

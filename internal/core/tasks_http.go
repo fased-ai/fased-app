@@ -158,13 +158,19 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					rawType = "tick"
 				}
 				topic := "market." + rawType
-				if b, err := json.Marshal(map[string]any{
+				evMap := map[string]any{
 					"type":      ev.Type,
 					"venue":     ev.Venue,
 					"symbol":    ev.Symbol,
 					"interval":  ev.Interval,
 					"timestamp": ev.Timestamp,
-				}); err == nil {
+				}
+				if ev.Payload != nil && (rawType == "liquidation" || rawType == "funding_spike" || rawType == "composite") {
+					if pb, pErr := json.Marshal(ev.Payload); pErr == nil && len(pb) <= 2048 {
+						evMap["payload"] = json.RawMessage(pb)
+					}
+				}
+				if b, err := json.Marshal(evMap); err == nil {
 					eng.EmitEvent(ctx, topic, string(b))
 					if rawType != "tick" {
 						eng.EmitEvent(ctx, "market.tick", string(b))

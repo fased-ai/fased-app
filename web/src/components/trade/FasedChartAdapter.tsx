@@ -26,10 +26,19 @@ import {
   computeFibLevels,
   type Candle,
   type ChartDrawing,
+  type CompositePoint,
   type CrosshairSyncPoint,
   type DrawingToolMode,
+  type LiquidationEvent,
+  type OrderbookHeatmap,
   type PaperOrderPreview,
+  type TPOSessionProfile,
 } from "../../market-data";
+import {
+  HeatmapPrimitive,
+  LiquidationOverlayPrimitive,
+  TPOProfilePrimitive,
+} from "./orderflow-primitives";
 
 export type ChartAdapterHandle = {
   updateCandle: (c: Candle) => void;
@@ -148,6 +157,14 @@ export function FasedChartAdapter({
   deskPositions,
   tradePlans,
   eventPins = [],
+  heatmap = null,
+  tpoProfile = null,
+  liquidations = [],
+  compositeHistory = [],
+  showHeatmap = false,
+  showTPO = false,
+  showLiquidations = false,
+  showCompositePane = false,
   syncedCrosshair = null,
   crosshairBus,
   syncCrosshair = true,
@@ -169,6 +186,14 @@ export function FasedChartAdapter({
   deskPositions?: PaperPosition[];
   tradePlans?: TradeOrderPlan[];
   eventPins?: ChartEventPin[];
+  heatmap?: OrderbookHeatmap | null;
+  tpoProfile?: TPOSessionProfile | null;
+  liquidations?: LiquidationEvent[];
+  compositeHistory?: CompositePoint[];
+  showHeatmap?: boolean;
+  showTPO?: boolean;
+  showLiquidations?: boolean;
+  showCompositePane?: boolean;
   syncedCrosshair?: CrosshairSyncPoint | null;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
@@ -192,6 +217,11 @@ export function FasedChartAdapter({
   const trendSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const scriptSeriesRef = useRef<ISeriesApi<"Line">[]>([]);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
+  const heatmapPrimitiveRef = useRef<HeatmapPrimitive | null>(null);
+  const tpoPrimitiveRef = useRef<TPOProfilePrimitive | null>(null);
+  const liqPrimitiveRef = useRef<LiquidationOverlayPrimitive | null>(null);
+  const compositeCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const compositeDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const paletteRef = useRef<ChartPalette>(resolveThemePalette());
   const pendingAnchorRef = useRef<{ time: number; price: number } | null>(null);
   const suppressEmitRef = useRef(false);
@@ -467,6 +497,32 @@ export function FasedChartAdapter({
 
     return () => {
       callbacksRef.current.onReadyHandle?.(null);
+      if (heatmapPrimitiveRef.current) {
+        try {
+          cSeries.detachPrimitive(heatmapPrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        heatmapPrimitiveRef.current = null;
+      }
+      if (tpoPrimitiveRef.current) {
+        try {
+          cSeries.detachPrimitive(tpoPrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        tpoPrimitiveRef.current = null;
+      }
+      if (liqPrimitiveRef.current) {
+        try {
+          cSeries.detachPrimitive(liqPrimitiveRef.current);
+        } catch {
+          /* ignore */
+        }
+        liqPrimitiveRef.current = null;
+      }
+      compositeCvdSeriesRef.current = null;
+      compositeDeltaSeriesRef.current = null;
       ro.disconnect();
       mo.disconnect();
       markersPluginRef.current?.detach();
@@ -878,6 +934,144 @@ export function FasedChartAdapter({
     }
     applySync(syncedCrosshair);
   }, [crosshairBus, syncedCrosshair, tileId, candles.length, syncCrosshair]);
+
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    if (showHeatmap && heatmap && heatmap.slices.length > 0) {
+      if (!heatmapPrimitiveRef.current) {
+        const prim = new HeatmapPrimitive();
+        cSeries.attachPrimitive(prim);
+        heatmapPrimitiveRef.current = prim;
+      }
+      heatmapPrimitiveRef.current.setData(heatmap);
+    } else if (heatmapPrimitiveRef.current) {
+      try {
+        cSeries.detachPrimitive(heatmapPrimitiveRef.current);
+      } catch {
+        /* ignore */
+      }
+      heatmapPrimitiveRef.current = null;
+    }
+  }, [showHeatmap, heatmap]);
+
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    if (showTPO && tpoProfile && tpoProfile.rows.length > 0) {
+      if (!tpoPrimitiveRef.current) {
+        const prim = new TPOProfilePrimitive();
+        cSeries.attachPrimitive(prim);
+        tpoPrimitiveRef.current = prim;
+      }
+      tpoPrimitiveRef.current.setProfile(tpoProfile);
+    } else if (tpoPrimitiveRef.current) {
+      try {
+        cSeries.detachPrimitive(tpoPrimitiveRef.current);
+      } catch {
+        /* ignore */
+      }
+      tpoPrimitiveRef.current = null;
+    }
+  }, [showTPO, tpoProfile]);
+
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    if (showLiquidations && liquidations.length > 0) {
+      if (!liqPrimitiveRef.current) {
+        const prim = new LiquidationOverlayPrimitive();
+        cSeries.attachPrimitive(prim);
+        liqPrimitiveRef.current = prim;
+      }
+      liqPrimitiveRef.current.setEvents(liquidations);
+    } else if (liqPrimitiveRef.current) {
+      try {
+        cSeries.detachPrimitive(liqPrimitiveRef.current);
+      } catch {
+        /* ignore */
+      }
+      liqPrimitiveRef.current = null;
+    }
+  }, [showLiquidations, liquidations]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
+    const p = paletteRef.current;
+    const clearSubPane = () => {
+      if (compositeCvdSeriesRef.current) {
+        try {
+          chart.removeSeries(compositeCvdSeriesRef.current);
+        } catch {
+          /* ignore */
+        }
+        compositeCvdSeriesRef.current = null;
+      }
+      if (compositeDeltaSeriesRef.current) {
+        try {
+          chart.removeSeries(compositeDeltaSeriesRef.current);
+        } catch {
+          /* ignore */
+        }
+        compositeDeltaSeriesRef.current = null;
+      }
+      try {
+        while (chart.panes().length > 1) {
+          chart.removePane(chart.panes().length - 1);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+
+    if (!showCompositePane || compositeHistory.length === 0) {
+      clearSubPane();
+      return;
+    }
+
+    if (!compositeCvdSeriesRef.current || chart.panes().length < 2) {
+      clearSubPane();
+      const pane = chart.addPane();
+      pane.setStretchFactor(0.28);
+      compositeDeltaSeriesRef.current = pane.addSeries(HistogramSeries, {
+        priceFormat: { type: "volume" },
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      compositeCvdSeriesRef.current = pane.addSeries(LineSeries, {
+        color: p.violet,
+        lineWidth: 2,
+        priceFormat: { type: "volume" },
+        priceLineVisible: false,
+        lastValueVisible: true,
+        title: "CVD",
+      });
+    }
+
+    const sorted = [...compositeHistory].sort((a, b) => a.time - b.time);
+    const deduped: CompositePoint[] = [];
+    for (const pt of sorted) {
+      if (deduped.length > 0 && deduped[deduped.length - 1].time === pt.time) {
+        deduped[deduped.length - 1] = pt;
+      } else {
+        deduped.push(pt);
+      }
+    }
+    compositeDeltaSeriesRef.current?.setData(
+      deduped.map((pt) => ({
+        time: pt.time as UTCTimestamp,
+        value: pt.deltaUsd,
+        color: pt.deltaUsd >= 0 ? p.cyan : p.coral,
+      })),
+    );
+    compositeCvdSeriesRef.current?.setData(
+      deduped.map((pt) => ({
+        time: pt.time as UTCTimestamp,
+        value: pt.cvdUsd,
+      })),
+    );
+  }, [showCompositePane, compositeHistory]);
 
   return <div ref={hostRef} className="trade-chart-host" />;
 }

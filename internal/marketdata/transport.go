@@ -26,6 +26,7 @@ var allowedUpstreamHosts = map[string]bool{
 	"api.hyperliquid.xyz":         true,
 	"stats-data.hyperliquid.xyz":  true,
 	"api.binance.com":             true,
+	"fapi.binance.com":            true,
 	"data-api.binance.vision":     true,
 	"api.bybit.com":               true,
 	"api.kraken.com":              true,
@@ -48,7 +49,10 @@ var allowedUpstreamWSHosts = map[string]bool{
 	"api.hyperliquid.xyz":           true,
 	"data-stream.binance.vision":    true,
 	"stream.binance.com":            true,
+	"fstream.binance.com":           true,
 	"stream.bybit.com":              true,
+	"ws.okx.com":                    true,
+	"www.deribit.com":               true,
 	"ws.kraken.com":                 true,
 	"ws-feed.exchange.coinbase.com": true,
 }

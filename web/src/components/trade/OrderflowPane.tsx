@@ -5,9 +5,11 @@ import { useUI } from "../../ui-preferences";
 import { RefreshCw } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
+  baseAssetFromSymbol,
   CHART_VENUES,
   DOM_SUPPORTED_VENUES,
   fetchCohorts,
+  fetchCrossExchangeComposite,
   fetchFootprint,
   fetchMacroSeries,
   fetchOrderBook,
@@ -18,6 +20,7 @@ import {
   TAPE_SUPPORTED_VENUES,
   venueDisplayName,
   type CohortSnapshot,
+  type CompositeSnapshot,
   type FootprintBar,
   type FootprintSeries,
   type Interval,
@@ -298,6 +301,7 @@ export function OrderflowPane({
   const [footprint, setFootprint] = useState<FootprintSeries | null>(null);
   const [book, setBook] = useState<OrderBookSnapshot | null>(null);
   const [trades, setTrades] = useState<TradeTick[]>([]);
+  const [composite, setComposite] = useState<CompositeSnapshot | null>(null);
   const [cohorts, setCohorts] = useState<CohortSnapshot | null>(null);
   const [macro, setMacro] = useState<MacroPoint[]>([]);
   const [secFilings, setSecFilings] = useState<SECFiling[]>([]);
@@ -338,10 +342,12 @@ export function OrderflowPane({
     ? venue
     : "hyperliquid";
 
+  const baseAsset = useMemo(() => baseAssetFromSymbol(symbol), [symbol]);
   const tabs: { id: OrderflowTab; label: string }[] = [
     { id: "dom", label: "DOM" },
     { id: "tape", label: "Tape" },
     { id: "footprint", label: "Footprint" },
+    { id: "composite", label: "Composite" },
     { id: "intel", label: "Macro" },
   ];
   const effectiveTab: OrderflowTab =
@@ -389,6 +395,15 @@ export function OrderflowPane({
             setPaneError(err instanceof Error ? err.message : t("Error"));
           });
       }
+    } else if (effectiveTab === "composite") {
+      fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
+        .then((snap) => {
+          if (mounted) setComposite(snap);
+        })
+        .catch((err) => {
+          if (!mounted || controller.signal.aborted) return;
+          setPaneError(err instanceof Error ? err.message : t("Error"));
+        });
     }
 
     return () => {
@@ -530,12 +545,20 @@ export function OrderflowPane({
         });
       });
     }
+    if (effectiveTab === "composite") {
+      return streamClient.subscribe(`composite:${baseAsset}`, (msg) => {
+        const snap = msg.payload as CompositeSnapshot | undefined;
+        if (!snap || typeof snap.totalOiUsd !== "number") return;
+        setComposite(snap);
+      });
+    }
   }, [
     streamClient,
     core.mode,
     effectiveTab,
     venue,
     symbol,
+    baseAsset,
     interval,
     domSupported,
     tapeSupported,
@@ -749,6 +772,94 @@ export function OrderflowPane({
                   </div>
                 ))}
             </div>
+          )}
+        </div>
+      )}
+
+      {effectiveTab === "composite" && (
+        <div
+          className="trade-pane-body trade-composite-stack"
+          data-testid="orderflow-composite-pane"
+        >
+          {composite ? (
+            <>
+              <div className="trade-composite-kpis">
+                <div className="trade-composite-kpi">
+                  <small>{t("Total OI")}</small>
+                  <strong className="mono">
+                    ${formatCompactVolume(composite.totalOiUsd)}
+                  </strong>
+                </div>
+                <div className="trade-composite-kpi">
+                  <small>{t("Funding")}</small>
+                  <strong
+                    className={`mono ${composite.fundingWeighted >= 0 ? "is-ok" : "is-danger"}`}
+                  >
+                    {(composite.fundingWeighted * 100).toFixed(4)}%
+                  </strong>
+                </div>
+                <div className="trade-composite-kpi">
+                  <small>{t("Composite CVD")}</small>
+                  <strong
+                    className={`mono ${composite.compositeCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
+                  >
+                    {composite.compositeCvdUsd >= 0 ? "+" : "-"}$
+                    {formatCompactVolume(Math.abs(composite.compositeCvdUsd))}
+                  </strong>
+                </div>
+                <div className="trade-composite-kpi">
+                  <small>{t("Liquidations")}</small>
+                  <strong className="mono">
+                    ${formatCompactVolume(composite.totalLiqUsd)}
+                  </strong>
+                </div>
+              </div>
+              <div className="trade-composite-head">
+                <span className="subtle">
+                  {composite.base} · {t("Active venues")}:{" "}
+                  {composite.activeVenues}/{composite.venues.length}
+                </span>
+                <span className="subtle mono">
+                  L ${formatCompactVolume(composite.longLiqUsd)} · S $
+                  {formatCompactVolume(composite.shortLiqUsd)}
+                </span>
+              </div>
+              <div className="trade-composite-table">
+                {composite.venues.map((leg) => (
+                  <div
+                    key={`${leg.venue}:${leg.symbol}`}
+                    className={`trade-composite-row ${leg.status !== "ok" ? "is-muted" : ""}`}
+                  >
+                    <div className="trade-composite-venue">
+                      <strong>{venueDisplayName(leg.venue)}</strong>
+                      {leg.status === "geoblocked" ? (
+                        <span className="trade-source-pill">
+                          {t("Geo-blocked")}
+                        </span>
+                      ) : leg.status !== "ok" ? (
+                        <span className="trade-source-pill">{leg.status}</span>
+                      ) : (
+                        <small className="subtle mono">{leg.symbol}</small>
+                      )}
+                    </div>
+                    <div className="trade-composite-metrics mono">
+                      <span>${formatCompactVolume(leg.openInterestUsd)}</span>
+                      <span
+                        className={leg.fundingRate >= 0 ? "is-ok" : "is-danger"}
+                      >
+                        {(leg.fundingRate * 100).toFixed(3)}%
+                      </span>
+                      <span className={leg.cvdUsd >= 0 ? "is-ok" : "is-danger"}>
+                        {leg.cvdUsd >= 0 ? "+" : "-"}$
+                        {formatCompactVolume(Math.abs(leg.cvdUsd))}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="trade-pane-empty">{t("Loading")}</div>
           )}
         </div>
       )}

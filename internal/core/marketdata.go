@@ -440,7 +440,7 @@ func (h *HTTPHandler) marketDataAPI(w http.ResponseWriter, r *http.Request, toke
 		h.marketDataStreamSSE(w, r, token, svc)
 
 	default:
-		writeError(w, 404, "unknown market operation")
+		h.marketRecorderAPI(w, r, token, svc, rel, q, ctx)
 	}
 }
 
