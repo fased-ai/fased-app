@@ -181,8 +181,8 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateMCPTokenWithScopes: %v", err)
 	}
-	aliasReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7332/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":77,"method":"ping"}`))
-	aliasReq.Host = "127.0.0.1:7332"
+	aliasReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7331/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":77,"method":"ping"}`))
+	aliasReq.Host = "127.0.0.1:7331"
 	aliasReq.Header.Set("Authorization", "Bearer "+mcpTok)
 	aliasReq.Header.Set("Content-Type", "application/json")
 	aliasW := httptest.NewRecorder()
@@ -190,8 +190,8 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	if aliasW.Code != http.StatusOK || !strings.Contains(aliasW.Body.String(), `"result":{}`) {
 		t.Fatalf("POST /mcp with scoped bearer = %d: %s", aliasW.Code, aliasW.Body.String())
 	}
-	gexScopedReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7332/api/v1/market/options/gex?base=SOL", nil)
-	gexScopedReq.Host = "127.0.0.1:7332"
+	gexScopedReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7331/api/v1/market/options/gex?base=SOL", nil)
+	gexScopedReq.Host = "127.0.0.1:7331"
 	gexScopedReq.Header.Set("Authorization", "Bearer "+mcpTok)
 	gexScopedW := httptest.NewRecorder()
 	h.ServeHTTP(gexScopedW, gexScopedReq)
