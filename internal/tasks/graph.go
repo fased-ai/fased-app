@@ -1,0 +1,392 @@
+package tasks
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strings"
+)
+
+// WorkflowNodeKind classifies nodes on the n8n-style visual task canvas.
+type WorkflowNodeKind string
+
+const (
+	NodeKindTrigger    WorkflowNodeKind = "trigger"
+	NodeKindData       WorkflowNodeKind = "data"
+	NodeKindCondition  WorkflowNodeKind = "condition"
+	NodeKindAIGovernor WorkflowNodeKind = "ai_governor"
+	NodeKindAction     WorkflowNodeKind = "action"
+	NodeKindNotify     WorkflowNodeKind = "notify"
+	NodeKindReflect    WorkflowNodeKind = "reflect"
+)
+
+const (
+	MaxWorkflowNodes = 32
+	MaxWorkflowEdges = 64
+)
+
+// WorkflowNode represents a draggable, typed node inside a Task's visual DAG canvas.
+type WorkflowNode struct {
+	ID      string           `json:"id"`
+	Kind    WorkflowNodeKind `json:"kind"`
+	Subtype string           `json:"subtype,omitempty"` // cron | event | market_candle | world_intel | fasedscript | threshold | llm_eval | wen_mine | trade_order | wallet_sweep | notify_alert | reflect_4gate
+	Label   string           `json:"label"`
+	X       float64          `json:"x"`
+	Y       float64          `json:"y"`
+	Config  map[string]any   `json:"config,omitempty"`
+}
+
+// WorkflowEdge links one node output port to a downstream node input port with a routing condition.
+type WorkflowEdge struct {
+	ID         string            `json:"id"`
+	Source     string            `json:"source"`
+	Target     string            `json:"target"`
+	Condition  EdgeCondition     `json:"condition"`
+	Label      string            `json:"label,omitempty"`
+	PayloadMap map[string]string `json:"payloadMap,omitempty"`
+}
+
+// WorkflowViewport remembers the canvas pan/zoom camera state.
+type WorkflowViewport struct {
+	X    float64 `json:"x"`
+	Y    float64 `json:"y"`
+	Zoom float64 `json:"zoom"`
+}
+
+// WorkflowGraph stores the typed visual n8n-style DAG layout and node wiring for a Task.
+type WorkflowGraph struct {
+	Version  int              `json:"version"`
+	Nodes    []WorkflowNode   `json:"nodes"`
+	Edges    []WorkflowEdge   `json:"edges"`
+	Viewport WorkflowViewport `json:"viewport"`
+}
+
+// NodeTrace records the execution status and summary of a single node inside a workflow graph run.
+type NodeTrace struct {
+	NodeID     string           `json:"nodeId"`
+	Kind       WorkflowNodeKind `json:"kind"`
+	Subtype    string           `json:"subtype,omitempty"`
+	Label      string           `json:"label"`
+	Status     string           `json:"status"` // completed | skipped | failed
+	Summary    string           `json:"summary,omitempty"`
+	DurationMs int64            `json:"durationMs"`
+}
+
+// ValidWorkflowNodeKind reports whether k is a known node category.
+func ValidWorkflowNodeKind(k WorkflowNodeKind) bool {
+	switch k {
+	case NodeKindTrigger, NodeKindData, NodeKindCondition, NodeKindAIGovernor, NodeKindAction, NodeKindNotify, NodeKindReflect:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateWorkflowGraph sanitizes and enforces strict DAG acyclicity and size bounds on a visual graph.
+func ValidateWorkflowGraph(g *WorkflowGraph) error {
+	if g == nil {
+		return nil
+	}
+	if g.Version <= 0 {
+		g.Version = 1
+	}
+	if len(g.Nodes) > MaxWorkflowNodes {
+		return fmt.Errorf("workflow graph exceeds max %d nodes", MaxWorkflowNodes)
+	}
+	if len(g.Edges) > MaxWorkflowEdges {
+		return fmt.Errorf("workflow graph exceeds max %d edges", MaxWorkflowEdges)
+	}
+	if math.IsNaN(g.Viewport.Zoom) || math.IsInf(g.Viewport.Zoom, 0) || g.Viewport.Zoom < 0.25 || g.Viewport.Zoom > 2.5 {
+		g.Viewport.Zoom = 1
+	}
+	if math.IsNaN(g.Viewport.X) || math.IsInf(g.Viewport.X, 0) {
+		g.Viewport.X = 0
+	}
+	if math.IsNaN(g.Viewport.Y) || math.IsInf(g.Viewport.Y, 0) {
+		g.Viewport.Y = 0
+	}
+
+	nodeSet := make(map[string]struct{}, len(g.Nodes))
+	for i := range g.Nodes {
+		n := &g.Nodes[i]
+		n.ID = strings.TrimSpace(n.ID)
+		if n.ID == "" || !safeIDRe.MatchString(n.ID) {
+			return fmt.Errorf("invalid workflow node id %q", n.ID)
+		}
+		if _, dup := nodeSet[n.ID]; dup {
+			return fmt.Errorf("duplicate workflow node id %q", n.ID)
+		}
+		if !ValidWorkflowNodeKind(n.Kind) {
+			return fmt.Errorf("invalid workflow node kind %q", n.Kind)
+		}
+		n.Label = strings.TrimSpace(n.Label)
+		if n.Label == "" {
+			n.Label = string(n.Kind)
+		}
+		if len(n.Label) > 80 {
+			n.Label = n.Label[:80]
+		}
+		if math.IsNaN(n.X) || math.IsInf(n.X, 0) {
+			n.X = float64(i * 220)
+		}
+		if math.IsNaN(n.Y) || math.IsInf(n.Y, 0) {
+			n.Y = 120
+		}
+		nodeSet[n.ID] = struct{}{}
+	}
+
+	edgeSet := make(map[string]struct{}, len(g.Edges))
+	for i := range g.Edges {
+		e := &g.Edges[i]
+		e.ID = strings.TrimSpace(e.ID)
+		if e.ID == "" {
+			e.ID = fmt.Sprintf("we_%d", i+1)
+		}
+		if !safeIDRe.MatchString(e.ID) {
+			return fmt.Errorf("invalid workflow edge id %q", e.ID)
+		}
+		if _, dup := edgeSet[e.ID]; dup {
+			return fmt.Errorf("duplicate workflow edge id %q", e.ID)
+		}
+		if _, ok := nodeSet[e.Source]; !ok {
+			return fmt.Errorf("workflow edge %q references unknown source %q", e.ID, e.Source)
+		}
+		if _, ok := nodeSet[e.Target]; !ok {
+			return fmt.Errorf("workflow edge %q references unknown target %q", e.ID, e.Target)
+		}
+		if e.Source == e.Target {
+			return fmt.Errorf("workflow edge %q cannot self-loop on %q", e.ID, e.Source)
+		}
+		if e.Condition == "" {
+			e.Condition = EdgeOnSuccess
+		}
+		if !ValidEdgeCondition(e.Condition) {
+			return fmt.Errorf("invalid workflow edge condition %q", e.Condition)
+		}
+		edgeSet[e.ID] = struct{}{}
+	}
+
+	// Verify strict DAG acyclicity via Kahn's topological sort.
+	if _, err := TopologicalOrder(g); err != nil {
+		return err
+	}
+	return nil
+}
+
+// TopologicalOrder returns workflow nodes in deterministic topological order or an error if a cycle exists.
+func TopologicalOrder(g *WorkflowGraph) ([]WorkflowNode, error) {
+	if g == nil || len(g.Nodes) == 0 {
+		return nil, nil
+	}
+	byID := make(map[string]WorkflowNode, len(g.Nodes))
+	inDeg := make(map[string]int, len(g.Nodes))
+	adj := make(map[string][]string, len(g.Nodes))
+	for _, n := range g.Nodes {
+		byID[n.ID] = n
+		inDeg[n.ID] = 0
+	}
+	for _, e := range g.Edges {
+		adj[e.Source] = append(adj[e.Source], e.Target)
+		inDeg[e.Target]++
+	}
+	queue := make([]string, 0, len(g.Nodes))
+	for _, n := range g.Nodes {
+		if inDeg[n.ID] == 0 {
+			queue = append(queue, n.ID)
+		}
+	}
+	ordered := make([]WorkflowNode, 0, len(g.Nodes))
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		ordered = append(ordered, byID[id])
+		for _, nxt := range adj[id] {
+			inDeg[nxt]--
+			if inDeg[nxt] == 0 {
+				queue = append(queue, nxt)
+			}
+		}
+	}
+	if len(ordered) != len(g.Nodes) {
+		return nil, errors.New("cycle detected in visual workflow graph")
+	}
+	return ordered, nil
+}
+
+// EvalPayloadMap projects selected keys/dot-paths from parentOutputJSON using payloadMapJSON.
+// When payloadMapJSON is empty or invalid, returns parentOutputJSON unchanged.
+func EvalPayloadMap(payloadMapJSON, parentOutputJSON string) string {
+	rawMap := strings.TrimSpace(payloadMapJSON)
+	if rawMap == "" {
+		return parentOutputJSON
+	}
+	var spec map[string]string
+	if err := json.Unmarshal([]byte(rawMap), &spec); err != nil || len(spec) == 0 {
+		return parentOutputJSON
+	}
+	var src map[string]any
+	if strings.TrimSpace(parentOutputJSON) != "" {
+		_ = json.Unmarshal([]byte(parentOutputJSON), &src)
+	}
+	projected := make(map[string]any, len(spec))
+	for dstKey, expr := range spec {
+		cleanDst := strings.TrimSpace(dstKey)
+		if cleanDst == "" {
+			continue
+		}
+		projected[cleanDst] = evalPayloadExpr(strings.TrimSpace(expr), src)
+	}
+	if len(projected) == 0 {
+		return parentOutputJSON
+	}
+	out, err := json.Marshal(projected)
+	if err != nil {
+		return parentOutputJSON
+	}
+	return string(out)
+}
+
+func evalPayloadExpr(expr string, src map[string]any) any {
+	if expr == "" {
+		return ""
+	}
+	if strings.HasPrefix(expr, "$.") {
+		if v, ok := lookupDotPath(src, strings.TrimPrefix(expr, "$.")); ok {
+			return v
+		}
+		return nil
+	}
+	if strings.Contains(expr, "{{") && strings.Contains(expr, "}}") {
+		res := expr
+		for {
+			start := strings.Index(res, "{{")
+			if start < 0 {
+				break
+			}
+			end := strings.Index(res[start+2:], "}}")
+			if end < 0 {
+				break
+			}
+			path := strings.TrimSpace(res[start+2 : start+2+end])
+			path = strings.TrimPrefix(path, "$.")
+			valStr := ""
+			if v, ok := lookupDotPath(src, path); ok && v != nil {
+				valStr = fmt.Sprint(v)
+			}
+			res = res[:start] + valStr + res[start+2+end+2:]
+		}
+		return res
+	}
+	if v, ok := lookupDotPath(src, expr); ok {
+		return v
+	}
+	return expr
+}
+
+func lookupDotPath(src map[string]any, path string) (any, bool) {
+	if src == nil || path == "" {
+		return nil, false
+	}
+	parts := strings.Split(path, ".")
+	var cur any = src
+	for _, p := range parts {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		nxt, exists := m[p]
+		if !exists {
+			return nil, false
+		}
+		cur = nxt
+	}
+	return cur, true
+}
+
+// DefaultWorkflowGraphForTask synthesizes a clean n8n-style starter node graph from a task definition.
+func DefaultWorkflowGraphForTask(t Task) WorkflowGraph {
+	trigSubtype := "interval"
+	trigLabel := "Interval Trigger"
+	switch t.ScheduleKind {
+	case ScheduleCron:
+		trigSubtype = "cron"
+		trigLabel = "Cron Schedule"
+	case ScheduleEvent:
+		trigSubtype = "event"
+		trigLabel = "Event Bus Trigger"
+	case ScheduleContinuous:
+		trigSubtype = "continuous"
+		trigLabel = "Stream Trigger"
+	case ScheduleOnce:
+		trigSubtype = "once"
+		trigLabel = "One-Shot Trigger"
+	}
+
+	dataSubtype := "market_candle"
+	dataLabel := "Market Feed"
+	actionSubtype := "trade_order"
+	actionLabel := "Execute Order"
+	switch t.GoalDomain {
+	case GoalMining:
+		dataSubtype = "wen_round"
+		dataLabel = "WEN Round Feed"
+		actionSubtype = "wen_mine"
+		actionLabel = "WEN Mining Action"
+	case GoalNews:
+		dataSubtype = "world_intel"
+		dataLabel = "WorldIntel Feed"
+		actionSubtype = "notify_alert"
+		actionLabel = "Dispatch Alert"
+	case GoalPortfolio:
+		dataSubtype = "wallet_balance"
+		dataLabel = "Wallet Balances"
+		actionSubtype = "wallet_sweep"
+		actionLabel = "Auto-Sweep"
+	}
+
+	nodes := []WorkflowNode{
+		{ID: "n_trigger", Kind: NodeKindTrigger, Subtype: trigSubtype, Label: trigLabel, X: 60, Y: 140},
+		{ID: "n_data", Kind: NodeKindData, Subtype: dataSubtype, Label: dataLabel, X: 310, Y: 140},
+	}
+	edges := []WorkflowEdge{
+		{ID: "e_1", Source: "n_trigger", Target: "n_data", Condition: EdgeAlways},
+	}
+	prev := "n_data"
+	nextX := 560.0
+
+	if t.ExecMode == ExecAI || t.ExecMode == ExecHybrid {
+		nodes = append(nodes, WorkflowNode{
+			ID: "n_ai", Kind: NodeKindAIGovernor, Subtype: "llm_eval", Label: "AI Governor", X: nextX, Y: 140,
+		})
+		edges = append(edges, WorkflowEdge{
+			ID: "e_ai", Source: prev, Target: "n_ai", Condition: EdgeOnSuccess,
+		})
+		prev = "n_ai"
+		nextX += 250
+	}
+
+	nodes = append(nodes, WorkflowNode{
+		ID: "n_action", Kind: NodeKindAction, Subtype: actionSubtype, Label: actionLabel, X: nextX, Y: 140,
+	})
+	edges = append(edges, WorkflowEdge{
+		ID: "e_act", Source: prev, Target: "n_action", Condition: EdgeOnSignal,
+	})
+	nextX += 250
+
+	if t.ReflectionPolicy.Enabled {
+		nodes = append(nodes, WorkflowNode{
+			ID: "n_reflect", Kind: NodeKindReflect, Subtype: "reflect_4gate", Label: "Self-Learn & Validate", X: nextX, Y: 140,
+		})
+		edges = append(edges, WorkflowEdge{
+			ID: "e_ref", Source: "n_action", Target: "n_reflect", Condition: EdgeOnSuccess,
+		})
+	}
+
+	return WorkflowGraph{
+		Version:  1,
+		Nodes:    nodes,
+		Edges:    edges,
+		Viewport: WorkflowViewport{X: 0, Y: 0, Zoom: 1},
+	}
+}

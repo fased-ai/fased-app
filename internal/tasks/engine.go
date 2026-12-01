@@ -23,20 +23,22 @@ type RunInput struct {
 
 // RunOutput holds the structured result emitted by a task's DomainRunner or AIGovernor.
 type RunOutput struct {
-	Status          string `json:"status,omitempty"` // completed | pending_approval
-	ActionTaken     string `json:"actionTaken,omitempty"`
-	DecisionSummary string `json:"decisionSummary,omitempty"`
-	SignalEmitted   bool   `json:"signalEmitted,omitempty"`
-	ThresholdHit    bool   `json:"thresholdHit,omitempty"`
-	RequestGovernor bool   `json:"requestGovernor,omitempty"`
-	PnLMicroUSD     int64  `json:"pnlMicroUsd,omitempty"`
-	SatEarnedAtoms  int64  `json:"satEarnedAtoms,omitempty"`
-	TokensIn        int64  `json:"tokensIn,omitempty"`
-	TokensOut       int64  `json:"tokensOut,omitempty"`
-	CostMicroUSD    int64  `json:"costMicroUsd,omitempty"`
-	ResultJSON      string `json:"resultJson,omitempty"`
-	RecommendPause  bool   `json:"recommendPause,omitempty"`
-	PauseReason     string `json:"pauseReason,omitempty"`
+	Status          string  `json:"status,omitempty"` // completed | pending_approval
+	ActionTaken     string  `json:"actionTaken,omitempty"`
+	DecisionSummary string  `json:"decisionSummary,omitempty"`
+	SignalEmitted   bool    `json:"signalEmitted,omitempty"`
+	ThresholdHit    bool    `json:"thresholdHit,omitempty"`
+	RequestGovernor bool    `json:"requestGovernor,omitempty"`
+	PnLMicroUSD     int64   `json:"pnlMicroUsd,omitempty"`
+	SatEarnedAtoms  int64   `json:"satEarnedAtoms,omitempty"`
+	OutcomeKind     string  `json:"outcomeKind,omitempty"` // win | loss | neutral | error
+	SlippageBps     float64 `json:"slippageBps,omitempty"`
+	TokensIn        int64   `json:"tokensIn,omitempty"`
+	TokensOut       int64   `json:"tokensOut,omitempty"`
+	CostMicroUSD    int64   `json:"costMicroUsd,omitempty"`
+	ResultJSON      string  `json:"resultJson,omitempty"`
+	RecommendPause  bool    `json:"recommendPause,omitempty"`
+	PauseReason     string  `json:"pauseReason,omitempty"`
 }
 
 // DomainRunner executes deterministic or domain-specific work for a task.
@@ -45,12 +47,20 @@ type DomainRunner func(ctx context.Context, task Task, input RunInput) (RunOutpu
 // AIGovernor evaluates strategy/regime/decisions when a task uses ExecAI or ExecHybrid.
 type AIGovernor func(ctx context.Context, task Task, personas []TaskPersona, skills []TaskSkill, domainOutput RunOutput, input RunInput) (RunOutput, error)
 
+// NotifyHook dispatches task run notifications across configured NotificationChannels.
+type NotifyHook func(ctx context.Context, task Task, run TaskRun)
+
+// ReflectHook triggers periodic self-learning reflection evaluation after every CadenceRuns.
+type ReflectHook func(ctx context.Context, task Task, run TaskRun)
+
 // Config configures an authoritative Universal Task Engine instance.
 type Config struct {
 	DataDir      string
 	Now          func() time.Time
 	DomainRunner DomainRunner
 	AIGovernor   AIGovernor
+	NotifyHook   NotifyHook
+	ReflectHook  ReflectHook
 	IsKillActive func(ctx context.Context) bool
 }
 
@@ -60,6 +70,8 @@ type Engine struct {
 	now          func() time.Time
 	domainRunner DomainRunner
 	aiGovernor   AIGovernor
+	notifyHook   NotifyHook
+	reflectHook  ReflectHook
 	isKillActive func(ctx context.Context) bool
 
 	killed atomic.Bool
@@ -68,9 +80,10 @@ type Engine struct {
 	subs  map[uint64]chan TaskEvent
 	subID uint64
 
-	runMu    sync.Mutex
-	inFlight map[string]context.CancelFunc
-	lastEmit map[string]time.Time
+	runMu      sync.Mutex
+	inFlight   map[string]context.CancelFunc
+	lastEmit   map[string]time.Time
+	reflecting map[string]bool
 
 	loopMu     sync.Mutex
 	loopCancel context.CancelFunc
@@ -91,10 +104,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 		now:          cfg.Now,
 		domainRunner: cfg.DomainRunner,
 		aiGovernor:   cfg.AIGovernor,
+		notifyHook:   cfg.NotifyHook,
+		reflectHook:  cfg.ReflectHook,
 		isKillActive: cfg.IsKillActive,
 		subs:         make(map[uint64]chan TaskEvent),
 		inFlight:     make(map[string]context.CancelFunc),
 		lastEmit:     make(map[string]time.Time),
+		reflecting:   make(map[string]bool),
 	}, nil
 }
 
@@ -477,6 +493,45 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	if t.Tainted && (t.HasLiveWalletBinding() || t.ApprovalPolicy == ApprovalAuto) {
 		return TaskRun{}, errors.New("tainted task blocked from live or autonomous execution until reviewed")
 	}
+
+	// Enforce DailyLossCapUSD and cumulative MaxSpendUSD fail-closed before executing.
+	nowTime := e.now().UTC()
+	if t.Constraints.DailyLossCapUSD > 0 {
+		dayStart := time.Date(nowTime.Year(), nowTime.Month(), nowTime.Day(), 0, 0, 0, 0, time.UTC).Unix()
+		if dailyLossMicro, lErr := e.store.DailyLossMicroUSD(ctx, t.ID, dayStart); lErr == nil {
+			capMicro := int64(t.Constraints.DailyLossCapUSD * 1_000_000)
+			if dailyLossMicro >= capMicro {
+				reason := fmt.Sprintf("daily loss cap reached ($%.2f / $%.2f)", float64(dailyLossMicro)/1e6, t.Constraints.DailyLossCapUSD)
+				_, _ = e.Pause(ctx, t.ID, reason)
+				_, _ = e.store.AddLesson(ctx, TaskLesson{
+					TaskID:          t.ID,
+					Category:        "risk",
+					Severity:        "critical",
+					Lesson:          "Auto-paused: " + reason,
+					RevisionVersion: t.ActiveRevision,
+				})
+				return TaskRun{}, errors.New(reason)
+			}
+		}
+	}
+	if t.Constraints.MaxSpendUSD > 0 {
+		if spentMicro, sErr := e.store.CumulativeCostMicroUSD(ctx, t.ID); sErr == nil {
+			capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
+			if spentMicro >= capMicro {
+				reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
+				_, _ = e.Pause(ctx, t.ID, reason)
+				_, _ = e.store.AddLesson(ctx, TaskLesson{
+					TaskID:          t.ID,
+					Category:        "risk",
+					Severity:        "critical",
+					Lesson:          "Auto-paused: " + reason,
+					RevisionVersion: t.ActiveRevision,
+				})
+				return TaskRun{}, errors.New(reason)
+			}
+		}
+	}
+
 	if input.TriggerSource == "" {
 		input.TriggerSource = "manual"
 	}
@@ -518,11 +573,23 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		if e.domainRunner != nil {
 			out, runErr = e.domainRunner(runCtx, t, input)
 		}
+		graphRanGovernor := false
+		if t.WorkflowGraph != nil {
+			for _, n := range t.WorkflowGraph.Nodes {
+				if n.Kind == NodeKindAIGovernor {
+					graphRanGovernor = true
+					break
+				}
+			}
+		}
 		cadence := t.Attachments.HybridCadenceSec
 		if cadence <= 0 {
 			cadence = 300
 		}
-		needGov := runErr == nil && (out.RequestGovernor || t.LastHybridAt == 0 || started.Unix()-t.LastHybridAt >= cadence)
+		needGov := runErr == nil && !graphRanGovernor && (out.RequestGovernor || t.LastHybridAt == 0 || started.Unix()-t.LastHybridAt >= cadence)
+		if graphRanGovernor && runErr == nil {
+			updatedHybridAt = started.Unix()
+		}
 		if needGov && e.aiGovernor != nil {
 			personas, skills := e.resolveAttachments(ctx, t)
 			govOut, gErr := e.aiGovernor(runCtx, t, personas, skills, out, input)
@@ -546,7 +613,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 					out.ThresholdHit = true
 				}
 				if govOut.ResultJSON != "" {
-					out.ResultJSON = govOut.ResultJSON
+					out.ResultJSON = mergeResultJSON(out.ResultJSON, govOut.ResultJSON)
 				}
 				out.RecommendPause = govOut.RecommendPause
 				out.PauseReason = govOut.PauseReason
@@ -588,6 +655,9 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		CostMicroUSD:    out.CostMicroUSD,
 		PnLMicroUSD:     out.PnLMicroUSD,
 		SatEarnedAtoms:  out.SatEarnedAtoms,
+		OutcomeKind:     out.OutcomeKind,
+		SlippageBps:     out.SlippageBps,
+		RevisionVersion: t.ActiveRevision,
 		SignalEmitted:   out.SignalEmitted,
 		ThresholdHit:    out.ThresholdHit,
 		ActionTaken:     out.ActionTaken,
@@ -602,6 +672,45 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 			updatedTask, _ = e.Pause(context.Background(), t.ID, out.PauseReason)
 		}
 		e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
+		if e.notifyHook != nil && len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed") {
+			taskSnap, runSnap := updatedTask, run
+			e.wg.Add(1)
+			go func() {
+				defer e.wg.Done()
+				nCtx, nCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer nCancel()
+				e.notifyHook(nCtx, taskSnap, runSnap)
+			}()
+		}
+		if e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
+			cadence := int64(updatedTask.ReflectionPolicy.CadenceRuns)
+			if cadence < 3 {
+				cadence = 5
+			}
+			if updatedTask.RunCount > 0 && updatedTask.RunCount%cadence == 0 {
+				e.runMu.Lock()
+				already := e.reflecting[updatedTask.ID]
+				if !already {
+					e.reflecting[updatedTask.ID] = true
+				}
+				e.runMu.Unlock()
+				if !already {
+					taskSnap, runSnap := updatedTask, run
+					e.wg.Add(1)
+					go func() {
+						defer e.wg.Done()
+						defer func() {
+							e.runMu.Lock()
+							delete(e.reflecting, taskSnap.ID)
+							e.runMu.Unlock()
+						}()
+						rCtx, rCancel := context.WithTimeout(context.Background(), 60*time.Second)
+						defer rCancel()
+						e.reflectHook(rCtx, taskSnap, runSnap)
+					}()
+				}
+			}
+		}
 	}
 	logLevel := "info"
 	logMsg := out.DecisionSummary
@@ -621,6 +730,27 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		e.dispatchChildren(ctx, t, run, out, input.Depth+1)
 	}
 	return run, runErr
+}
+
+func mergeResultJSON(baseJSON, overlayJSON string) string {
+	if strings.TrimSpace(baseJSON) == "" {
+		return overlayJSON
+	}
+	if strings.TrimSpace(overlayJSON) == "" {
+		return baseJSON
+	}
+	var baseMap, overMap map[string]any
+	if json.Unmarshal([]byte(baseJSON), &baseMap) != nil || json.Unmarshal([]byte(overlayJSON), &overMap) != nil {
+		return overlayJSON
+	}
+	for k, v := range overMap {
+		baseMap[k] = v
+	}
+	b, err := json.Marshal(baseMap)
+	if err != nil {
+		return overlayJSON
+	}
+	return string(b)
 }
 
 func (e *Engine) resolveAttachments(ctx context.Context, t Task) ([]TaskPersona, []TaskSkill) {
@@ -685,13 +815,14 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 			b, _ := json.Marshal(map[string]any{"summary": out.DecisionSummary, "action": out.ActionTaken})
 			parentResult = string(b)
 		}
+		mappedPayload := EvalPayloadMap(edge.PayloadMapJSON, parentResult)
 		e.wg.Add(1)
 		go func() {
 			defer e.wg.Done()
 			_, _ = e.RunTaskNow(ctx, childID, RunInput{
 				TriggerSource:    "dag:" + parent.ID,
 				ParentRunID:      run.ID,
-				ParentOutputJSON: parentResult,
+				ParentOutputJSON: mappedPayload,
 				Depth:            nextDepth,
 			})
 		}()

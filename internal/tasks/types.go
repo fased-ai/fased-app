@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/scheduler"
 )
 
 // GoalDomain constrains what objective and engine family a task may operate on.
@@ -133,6 +135,9 @@ type Task struct {
 	ExecutionBinding ExecutionBinding `json:"executionBinding"`
 	Attachments      TaskAttachments  `json:"attachments"`
 	Constraints      TaskConstraints  `json:"constraints"`
+	WorkflowGraph    *WorkflowGraph   `json:"workflowGraph,omitempty"`
+	ReflectionPolicy ReflectionPolicy `json:"reflectionPolicy,omitempty"`
+	ActiveRevision   int              `json:"activeRevision,omitempty"`
 	Status           TaskStatus       `json:"status"`
 	Tainted          bool             `json:"tainted,omitempty"`
 	ParentTaskID     string           `json:"parentTaskId,omitempty"`
@@ -177,6 +182,9 @@ type TaskRun struct {
 	CostMicroUSD    int64    `json:"costMicroUsd,omitempty"`
 	PnLMicroUSD     int64    `json:"pnlMicroUsd,omitempty"`
 	SatEarnedAtoms  int64    `json:"satEarnedAtoms,omitempty"`
+	OutcomeKind     string   `json:"outcomeKind,omitempty"` // win | loss | neutral | error
+	SlippageBps     float64  `json:"slippageBps,omitempty"`
+	RevisionVersion int      `json:"revisionVersion,omitempty"`
 	SignalEmitted   bool     `json:"signalEmitted,omitempty"`
 	ThresholdHit    bool     `json:"thresholdHit,omitempty"`
 	ActionTaken     string   `json:"actionTaken,omitempty"`
@@ -436,8 +444,24 @@ func NormalizeAndValidate(t *Task) error {
 	if t.ScheduleKind == ScheduleContinuous && t.ScheduleSpec.IntervalSec <= 0 {
 		t.ScheduleSpec.IntervalSec = 10
 	}
-	if t.ScheduleKind == ScheduleCron && strings.TrimSpace(t.ScheduleSpec.CronExpr) == "" {
-		return errors.New("cron schedule requires cronExpr")
+	if t.ScheduleKind == ScheduleCron {
+		expr := strings.TrimSpace(t.ScheduleSpec.CronExpr)
+		if expr == "" {
+			return errors.New("cron schedule requires cronExpr")
+		}
+		if _, err := scheduler.ParseCron(expr); err != nil {
+			return fmt.Errorf("invalid cronExpr %q: %w", expr, err)
+		}
+		t.ScheduleSpec.CronExpr = expr
+	}
+	if t.ActiveRevision <= 0 {
+		t.ActiveRevision = 1
+	}
+	NormalizeReflectionPolicy(&t.ReflectionPolicy, t.GoalDomain)
+	if t.WorkflowGraph != nil {
+		if err := ValidateWorkflowGraph(t.WorkflowGraph); err != nil {
+			return err
+		}
 	}
 	if t.ExecMode == "" {
 		t.ExecMode = ExecStandalone

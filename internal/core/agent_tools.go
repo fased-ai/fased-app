@@ -1016,6 +1016,38 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "tasks_reflections",
+				Tier:        toolTierRead,
+				Description: "Inspect self-learning reflection reports and versioned revisions (4-Gate / WEN IS+OOS validation status) for a Universal Task.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"taskId": map[string]any{"type": "string", "description": "Universal Task ID."},
+						"limit":  map[string]any{"type": "integer", "description": "Max entries to return."},
+					},
+					"required": []string{"taskId"},
+				},
+			},
+			execute: toolTasksReflections,
+		},
+		{
+			spec: AgentToolSpec{
+				Name:        "tasks_lessons",
+				Tier:        toolTierRead,
+				Description: "Inspect durable negative and operational lessons learned by a Universal Task.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"taskId": map[string]any{"type": "string", "description": "Universal Task ID."},
+						"limit":  map[string]any{"type": "integer", "description": "Max lessons to return."},
+					},
+					"required": []string{"taskId"},
+				},
+			},
+			execute: toolTasksLessons,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "draft_task_v2",
 				Tier:        toolTierAction,
 				Description: "Draft a Universal Task (standalone, AI, or hybrid) for Mining, Trading, News, or Ops. Always created in Draft status requiring owner review before live activation.",
