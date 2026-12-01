@@ -595,13 +595,13 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/cloud/") {
 		rel := strings.TrimPrefix(route, "/api/v1/cloud/")
 		switch rel {
-		case "status", "runner/status":
+		case "status", "runner/status", "remote-status":
 			return method == http.MethodGet
 		case "config":
 			return method == http.MethodPut
 		case "entitlement":
 			return method == http.MethodPost || method == http.MethodDelete
-		case "runner/sync", "runner/alerts/test":
+		case "runner/sync", "runner/alerts/test", "checkout/stripe", "claim/crypto", "claim/wallet":
 			return method == http.MethodPost
 		case "runner/alerts":
 			return method == http.MethodGet || method == http.MethodPost
@@ -676,7 +676,7 @@ func allowed(method, route string) bool {
 				return method == http.MethodPut
 			case "activity", "history":
 				return method == http.MethodGet
-			case "freeze", "balance", "backup", "export-key", "reviews":
+			case "freeze", "balance", "backup", "export-key", "reviews", "ownership-proof":
 				return method == http.MethodPost
 			default:
 				return false

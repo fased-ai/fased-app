@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -477,6 +478,69 @@ func (h *HTTPHandler) handleCloudAPI(w http.ResponseWriter, r *http.Request, tok
 		}
 		writeJSON(w, 200, st)
 
+	case rel == "remote-status" && r.Method == http.MethodGet:
+		bundle := h.store.GetCloudRemoteStatus(r.Context())
+		writeJSON(w, 200, bundle)
+
+	case rel == "checkout/stripe" && r.Method == http.MethodPost:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req cloud.StripeCheckoutPayload
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+			return
+		}
+		res, code, err := h.store.StartCloudStripeCheckout(r.Context(), req)
+		if err != nil {
+			if code < 400 {
+				code = 502
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "claim/crypto" && r.Method == http.MethodPost:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req cloud.CryptoClaimPayload
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+			return
+		}
+		res, code, err := h.store.ClaimCloudCryptoPayment(r.Context(), req)
+		if err != nil {
+			if code < 400 {
+				code = 400
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		view, _ := h.store.GetCloudStatus(r.Context())
+		writeJSON(w, 200, map[string]any{"claim": res, "status": view})
+
+	case rel == "claim/wallet" && r.Method == http.MethodPost:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req struct {
+			WalletID string `json:"walletId"`
+			Tier     string `json:"tier"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &req) {
+			return
+		}
+		res, code, err := h.store.ClaimCloudWalletTier(r.Context(), req.WalletID, req.Tier)
+		if err != nil {
+			if code < 400 {
+				code = 400
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		view, _ := h.store.GetCloudStatus(r.Context())
+		writeJSON(w, 200, map[string]any{"claim": res, "status": view})
+
 	case rel == "api-keys" && r.Method == http.MethodGet:
 		list, err := h.store.ListMCPTokens(r.Context())
 		if err != nil {
@@ -763,6 +827,137 @@ func (s *Store) GetCloudRunnerStatus(ctx context.Context) (cloud.RunnerRemoteSta
 		Regions:          []string{cloud.RegionUSEast, cloud.RegionEUCentral, cloud.RegionAPNortheast},
 		RecentTicks:      []cloud.RunnerTickRecord{},
 	}, nil
+}
+
+// GetCloudRemoteStatus checks live api.fased.ai connectivity, pricing catalog, and runner status.
+func (s *Store) GetCloudRemoteStatus(ctx context.Context) cloud.RemoteStatusBundle {
+	ent := s.ActiveEntitlement(ctx)
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+
+	bundle := cloud.RemoteStatusBundle{
+		Reachable: false,
+		Endpoint:  st.Config.APIBaseURL,
+	}
+	if !useRemote {
+		bundle.Pricing = &cloud.PricingCatalogView{
+			Issuer:          st.Config.APIBaseURL,
+			Currency:        "USD",
+			FCODDiscountPct: 25,
+			PaymentRails:    []string{cloud.RailStripeCard, cloud.RailUSDCSolana, cloud.RailUSDCBase, cloud.RailFCOD, cloud.RailXFCODStake},
+			Tiers: []cloud.PricingTierView{
+				{Tier: cloud.TierFree, Name: "Free Self-Hosted", MonthlyUSD: 0, SolanaSwapFeeBps: 20, HyperliquidFeeTenthsBps: 30, WENMiningFeeBps: 0, APICallsPerMonth: 5000, CloudRunnerSlots: 0},
+				{Tier: cloud.TierWensatStaker, Name: "WENSAT Staker", MonthlyUSD: 0, SolanaSwapFeeBps: 10, HyperliquidFeeTenthsBps: 15, WENMiningFeeBps: 0, APICallsPerMonth: 10000, CloudRunnerSlots: 0},
+				{Tier: cloud.TierPro, Name: "Fased Pro", MonthlyUSD: 39, MonthlyFCODUSDEquivalent: 29.25, SolanaSwapFeeBps: 0, HyperliquidFeeTenthsBps: 0, WENMiningFeeBps: 0, APICallsPerMonth: 100000, CloudRunnerSlots: 15},
+				{Tier: cloud.TierBusiness, Name: "Fased Business & API", MonthlyUSD: 199, MonthlyFCODUSDEquivalent: 149.25, SolanaSwapFeeBps: 0, HyperliquidFeeTenthsBps: 0, WENMiningFeeBps: 0, APICallsPerMonth: 500000, CloudRunnerSlots: 100},
+			},
+		}
+		return bundle
+	}
+	health, err := cloud.FetchRemoteHealth(ctx, nil, st.Config.APIBaseURL)
+	if err != nil {
+		bundle.Error = err.Error()
+		return bundle
+	}
+	bundle.Reachable = true
+	bundle.Health = &health
+	if pricing, pErr := cloud.FetchRemotePricing(ctx, nil, st.Config.APIBaseURL); pErr == nil {
+		bundle.Pricing = &pricing
+	}
+	if runner, rErr := cloud.FetchRunnerStatus(ctx, nil, st.Config.APIBaseURL, ent.TokenID); rErr == nil {
+		bundle.Runner = &runner
+	}
+	return bundle
+}
+
+// StartCloudStripeCheckout proxies a Stripe checkout creation request to api.fased.ai.
+func (s *Store) StartCloudStripeCheckout(ctx context.Context, req cloud.StripeCheckoutPayload) (map[string]any, int, error) {
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+	if !useRemote {
+		return nil, http.StatusServiceUnavailable, errors.New("Stripe checkout is unavailable in offline fixture mode")
+	}
+	if strings.TrimSpace(req.Subject) == "" {
+		req.Subject = nonEmpty(s.instanceID, "fased-owner")
+	}
+	return cloud.RequestStripeCheckout(ctx, nil, st.Config.APIBaseURL, req)
+}
+
+// ClaimCloudCryptoPayment verifies an on-chain USDC/FCOD payment on api.fased.ai and activates the signed entitlement.
+func (s *Store) ClaimCloudCryptoPayment(ctx context.Context, req cloud.CryptoClaimPayload) (cloud.WalletClaimResponse, int, error) {
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+	if !useRemote {
+		return cloud.WalletClaimResponse{}, http.StatusServiceUnavailable, errors.New("crypto payment verification requires live api.fased.ai connectivity")
+	}
+	res, code, err := cloud.VerifyCryptoPayment(ctx, nil, st.Config.APIBaseURL, req)
+	if err != nil {
+		return res, code, err
+	}
+	if res.Entitlement != nil {
+		if _, actErr := s.ActivateEntitlement(ctx, *res.Entitlement); actErr != nil {
+			return res, http.StatusForbidden, fmt.Errorf("entitlement verification failed: %w", actErr)
+		}
+	}
+	return res, http.StatusOK, nil
+}
+
+// ClaimCloudWalletTier signs a domain-separated Ed25519 wallet ownership proof inside fased-signer,
+// submits it to api.fased.ai/v1/billing/wallet/claim, and automatically activates the signed entitlement.
+func (s *Store) ClaimCloudWalletTier(ctx context.Context, walletID, tier string) (cloud.WalletClaimResponse, int, error) {
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return cloud.WalletClaimResponse{}, http.StatusServiceUnavailable, errors.New("custody signer unavailable")
+	}
+	w, err := svc.GetWallet(ctx, strings.TrimSpace(walletID))
+	if err != nil {
+		return cloud.WalletClaimResponse{}, http.StatusNotFound, err
+	}
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+
+	issuerHost := "api.fased.ai"
+	if u, uErr := url.Parse(st.Config.APIBaseURL); uErr == nil && u.Hostname() != "" && !strings.EqualFold(u.Hostname(), "127.0.0.1") && !strings.EqualFold(u.Hostname(), "localhost") {
+		issuerHost = strings.ToLower(u.Hostname())
+	}
+	proof, err := svc.SignOwnershipProof(ctx, w.ID, tier, "", issuerHost)
+	if err != nil {
+		return cloud.WalletClaimResponse{}, http.StatusForbidden, err
+	}
+	if !useRemote {
+		return cloud.WalletClaimResponse{
+			Verified:       false,
+			WalletVerified: true,
+			WalletPubkey:   proof.WalletPubkey,
+			Tier:           proof.Tier,
+			Message:        "Ownership proof signed locally; connect to live api.fased.ai to claim on-chain tier.",
+		}, http.StatusOK, nil
+	}
+	res, code, err := cloud.SubmitWalletClaim(ctx, nil, st.Config.APIBaseURL, cloud.WalletClaimPayload{
+		WalletPubkey: proof.WalletPubkey,
+		Tier:         proof.Tier,
+		Nonce:        proof.Nonce,
+		IssuedAt:     proof.IssuedAt,
+		SignatureHex: proof.SignatureHex,
+		Cluster:      w.RPC.Cluster,
+	})
+	if err != nil {
+		return res, code, err
+	}
+	if res.Entitlement != nil {
+		if _, actErr := s.ActivateEntitlement(ctx, *res.Entitlement); actErr != nil {
+			return res, http.StatusForbidden, fmt.Errorf("entitlement verification failed: %w", actErr)
+		}
+	}
+	return res, http.StatusOK, nil
 }
 
 // handleCloudRunnerWakeup accepts inbound Ed25519-signed wake-up webhooks from api.fased.ai's

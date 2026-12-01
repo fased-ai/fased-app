@@ -31,15 +31,16 @@ const (
 	RegionAfrica = "africa"
 	RegionGlobal = "global"
 
-	KindRSS        = "rss"
-	KindGDELT      = "gdelt"
-	KindUSGS       = "usgs"
-	KindPolymarket = "polymarket"
-	KindKalshi     = "kalshi"
-	KindWorldBank  = "worldbank"
-	KindConflict   = "conflict"
-	KindSECForm4   = "sec_form4"
-	KindSidecar    = "worldmonitor_sidecar"
+	KindRSS            = "rss"
+	KindGDELT          = "gdelt"
+	KindUSGS           = "usgs"
+	KindPolymarket     = "polymarket"
+	KindKalshi         = "kalshi"
+	KindWorldBank      = "worldbank"
+	KindConflict       = "conflict"
+	KindSECForm4       = "sec_form4"
+	KindSidecar        = "worldmonitor_sidecar"
+	KindFasedCloudNews = "fased_cloud_news"
 
 	VenuePolymarket = "polymarket"
 	VenueKalshi     = "kalshi"
@@ -76,15 +77,16 @@ var (
 	}
 
 	validKinds = map[string]bool{
-		KindRSS:        true,
-		KindGDELT:      true,
-		KindUSGS:       true,
-		KindPolymarket: true,
-		KindKalshi:     true,
-		KindWorldBank:  true,
-		KindConflict:   true,
-		KindSECForm4:   true,
-		KindSidecar:    true,
+		KindRSS:            true,
+		KindGDELT:          true,
+		KindUSGS:           true,
+		KindPolymarket:     true,
+		KindKalshi:         true,
+		KindWorldBank:      true,
+		KindConflict:       true,
+		KindSECForm4:       true,
+		KindSidecar:        true,
+		KindFasedCloudNews: true,
 	}
 )
 

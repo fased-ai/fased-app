@@ -808,6 +808,30 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		writeJSON(w, 200, map[string]any{"positions": pos, "count": len(pos)})
 
+	case strings.HasSuffix(rel, "/ownership-proof"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(rel, "/ownership-proof")
+		var in struct {
+			Tier   string `json:"tier"`
+			Nonce  string `json:"nonce,omitempty"`
+			Issuer string `json:"issuer,omitempty"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		proof, err := svc.SignOwnershipProof(ctx, id, in.Tier, in.Nonce, in.Issuer)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, proof)
+
 	case strings.HasSuffix(rel, "/reviews"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

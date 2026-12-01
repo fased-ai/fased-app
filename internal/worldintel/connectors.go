@@ -120,6 +120,16 @@ func DefaultSources() []SourceConfig {
 			Enabled:  false,
 			BuiltIn:  true,
 		},
+		{
+			ID:       "fased-curated-news",
+			Name:     "Fased Curated News (Opt-In)",
+			Kind:     KindFasedCloudNews,
+			Endpoint: "https://api.fased.ai/v1/news",
+			Category: CategoryMacro,
+			Region:   RegionGlobal,
+			Enabled:  false,
+			BuiltIn:  true,
+		},
 	}
 }
 
@@ -1036,6 +1046,85 @@ func ParseSECForm4Feed(raw []byte, src SourceConfig, now int64) ([]IntelEvent, e
 			Tickers:     tickers,
 			PublishedAt: parseFlexibleTimestamp(tx.Date.Value, now),
 			IngestedAt:  now,
+			Untrusted:   true,
+		})
+	}
+	return events, nil
+}
+
+// ParseFasedCloudNewsJSON decodes the opt-in https://api.fased.ai/v1/news curated stream.
+func ParseFasedCloudNewsJSON(raw []byte, src SourceConfig, now int64) ([]IntelEvent, error) {
+	var parsed struct {
+		Items []struct {
+			ID          string   `json:"id"`
+			Source      string   `json:"source"`
+			Category    string   `json:"category"`
+			Title       string   `json:"title"`
+			URL         string   `json:"url"`
+			Tickers     []string `json:"tickers"`
+			Urgency     float64  `json:"urgency"`
+			Sentiment   string   `json:"sentiment"`
+			MarketProb  *float64 `json:"marketProb"`
+			PublishedAt int64    `json:"publishedAt"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	events := make([]IntelEvent, 0, len(parsed.Items))
+	for _, it := range parsed.Items {
+		if len(events) >= 60 {
+			break
+		}
+		title := trimText(it.Title, 280)
+		if title == "" {
+			continue
+		}
+		cat := CategoryMacro
+		switch strings.ToLower(strings.TrimSpace(it.Category)) {
+		case "prediction":
+			cat = CategoryPrediction
+		case "crypto":
+			cat = CategoryCrypto
+		case "central_bank", "policy":
+			cat = CategoryPolicy
+		case "energy":
+			cat = CategoryEnergy
+		case "geopolitics":
+			cat = CategoryGeopolitics
+		}
+		reg, cc, lat, lon := InferLocation(title+" "+it.Source, src.Region)
+		tickers := make([]string, 0, len(it.Tickers))
+		for _, rawTk := range it.Tickers {
+			if tk := NormalizeTicker(rawTk); tk != "" {
+				tickers = append(tickers, tk)
+			}
+		}
+		pub := it.PublishedAt
+		if pub <= 0 {
+			pub = now
+		}
+		summary := trimText(it.Source, 120)
+		if it.MarketProb != nil && !math.IsNaN(*it.MarketProb) {
+			summary = fmt.Sprintf("%s · Yes %.0f%%", summary, (*it.MarketProb)*100)
+		}
+		events = append(events, IntelEvent{
+			ID:          makeEventID(src.ID, it.ID, title),
+			SourceID:    src.ID,
+			SourceName:  trimText(it.Source, 64),
+			Category:    cat,
+			Title:       title,
+			Summary:     summary,
+			URL:         ValidateEventURL(it.URL),
+			Region:      reg,
+			CountryCode: cc,
+			Lat:         lat,
+			Lon:         lon,
+			Tickers:     tickers,
+			PublishedAt: pub,
+			IngestedAt:  now,
+			Urgency:     it.Urgency,
+			Sentiment:   strings.ToLower(strings.TrimSpace(it.Sentiment)),
 			Untrusted:   true,
 		})
 	}

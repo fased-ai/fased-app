@@ -165,6 +165,35 @@ export function SettingsModal() {
               {core.mode === "ready" && (
                 <PasskeysSettingsSection core={core} t={t} />
               )}
+              <div
+                className="settings-modal-card"
+                data-testid="privacy-zero-telemetry-card"
+              >
+                <div className="settings-modal-row">
+                  <strong>{t("Privacy & Zero Telemetry")}</strong>
+                  <span className="pill">{t("Local-first")}</span>
+                </div>
+                <dl className="settings-detail-kv">
+                  <div>
+                    <dt>{t("Background telemetry")}</dt>
+                    <dd className="mono">{t("Off (0 beacons)")}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("Market & task storage")}</dt>
+                    <dd className="mono">{t("Local SQLite only")}</dd>
+                  </div>
+                  <div>
+                    <dt>{t("Wallet custody")}</dt>
+                    <dd className="mono">
+                      {t("Isolated signer & OS keychain")}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{t("Cloud & News relays")}</dt>
+                    <dd className="mono">{t("Opt-in only")}</dd>
+                  </div>
+                </dl>
+              </div>
             </>
           )}
 

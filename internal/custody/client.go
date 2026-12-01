@@ -518,6 +518,14 @@ func (c *SocketClient) SubmitHardwareSignedReview(ctx context.Context, walletID,
 	return out, err
 }
 
+func (c *SocketClient) SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error) {
+	var out OwnershipProof
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ownership-proof", map[string]string{
+		"tier": tier, "nonce": nonce, "issuer": issuer,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error) {
 	var out LedgerEntry
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/"+url.PathEscape(entryID)+"/reconcile", nil, &out)

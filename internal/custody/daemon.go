@@ -1003,6 +1003,26 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeSockJSON(w, http.StatusOK, map[string]any{"archive": json.RawMessage(archive), "fingerprint": fp})
+	case "ownership-proof":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			Tier   string `json:"tier"`
+			Nonce  string `json:"nonce"`
+			Issuer string `json:"issuer"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		proof, err := s.svc.SignOwnershipProof(r.Context(), walletID, req.Tier, req.Nonce, req.Issuer)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, proof)
 	case "reviews":
 		if len(parts) == 3 && parts[2] == "prepare" && r.Method == http.MethodPost {
 			var req PrepareReviewRequest

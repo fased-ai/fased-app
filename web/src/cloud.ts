@@ -381,6 +381,89 @@ export async function getRunnerStatus(
   return core.request<RunnerRemoteStatus>("cloud/runner/status", "GET");
 }
 
+export type CloudRemoteHealth = {
+  service: string;
+  status: string;
+  env: string;
+  issuer: string;
+  rpcEndpoint: string;
+  issuerPubKeyHex: string;
+  issuerSigningReady: boolean;
+  stripeReady: boolean;
+  cryptoTreasuryReady: boolean;
+  edgeColo: string;
+  regions: string[];
+};
+
+export type CloudPricingTier = {
+  tier: string;
+  name: string;
+  monthlyUsd: number;
+  monthlyFcodUsdEquivalent: number;
+  solanaSwapFeeBps: number;
+  hyperliquidFeeTenthsBps: number;
+  wenMiningFeeBps: number;
+  apiCallsPerMonth: number;
+  cloudRunnerSlots: number;
+};
+
+export type CloudPricingCatalog = {
+  issuer: string;
+  currency: string;
+  fcodDiscountPct: number;
+  stripeLiveConfigured: boolean;
+  cryptoTreasuryConfigured: boolean;
+  paymentRails: string[];
+  tiers: CloudPricingTier[];
+};
+
+export type CloudRemoteStatus = {
+  reachable: boolean;
+  endpoint: string;
+  health?: CloudRemoteHealth;
+  pricing?: CloudPricingCatalog;
+  runner?: RunnerRemoteStatus;
+  error?: string;
+};
+
+export async function getCloudRemoteStatus(
+  core: AgentV2CoreClient,
+): Promise<CloudRemoteStatus> {
+  return core.request<CloudRemoteStatus>("cloud/remote-status", "GET");
+}
+
+export async function claimCloudWalletTier(
+  core: AgentV2CoreClient,
+  req: { walletId: string; tier: "wensat_staker" | "pro" },
+): Promise<{
+  claim: { verified: boolean; message?: string; tier?: string };
+  status: CloudStatusView;
+}> {
+  return core.request("cloud/claim/wallet", "POST", req);
+}
+
+export async function startCloudStripeCheckout(
+  core: AgentV2CoreClient,
+  req: { tier: "pro" | "business"; subject?: string },
+): Promise<{ checkoutUrl?: string; checkoutSessionId?: string }> {
+  return core.request("cloud/checkout/stripe", "POST", req);
+}
+
+export async function claimCloudCryptoPayment(
+  core: AgentV2CoreClient,
+  req: {
+    rail: "usdc_solana" | "fcod" | "usdc_base";
+    tier: "pro" | "business";
+    txSignature: string;
+    walletAddress?: string;
+  },
+): Promise<{
+  claim: { verified: boolean; message?: string };
+  status: CloudStatusView;
+}> {
+  return core.request("cloud/claim/crypto", "POST", req);
+}
+
 export async function syncLiveHub(
   core: AgentV2CoreClient,
 ): Promise<HubSyncResult> {
