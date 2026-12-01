@@ -40,6 +40,11 @@ import {
   type JournalSessionInput,
 } from "./mine-journal-analytics";
 import { MineTradingJournal } from "./MineTradingJournal";
+import {
+  ActionGlyph,
+  resolveOperationMeta,
+  resolveTxStatusMeta,
+} from "./mine-trading-ux";
 
 type PortfolioMidTab = "history" | "journal" | "sessions" | "activity";
 type PerfMode = "sat" | "sol" | "bars";
@@ -2733,10 +2738,25 @@ export function MinePortfolioPage({
                         <tbody>
                           {history.map((h) => {
                             const st = humanizeTxStatus(h.status);
+                            const opMeta = resolveOperationMeta(h.kind);
+                            const txMeta = resolveTxStatusMeta(
+                              h.status,
+                              undefined,
+                              st.isFail,
+                            );
                             return (
                               <tr key={h.id}>
                                 <th scope="row">{formatTxTime(h.createdAt)}</th>
-                                <td>{humanizeActivityKind(h.kind)}</td>
+                                <td>
+                                  <span className="wrx-act-cell">
+                                    <ActionGlyph
+                                      kind={opMeta.icon}
+                                      tone={opMeta.tone}
+                                      size={12}
+                                    />
+                                    <span>{humanizeActivityKind(h.kind)}</span>
+                                  </span>
+                                </td>
                                 <td>
                                   {h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}
                                 </td>
@@ -2748,6 +2768,11 @@ export function MinePortfolioPage({
                                         : "wrx-tx-status is-ok"
                                     }
                                   >
+                                    <ActionGlyph
+                                      kind={txMeta.icon}
+                                      tone={txMeta.tone}
+                                      size={11}
+                                    />
                                     {st.label}
                                   </span>
                                 </td>

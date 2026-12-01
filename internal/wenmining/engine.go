@@ -876,8 +876,10 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (e *Engine) ListEntries(ctx context.Context, walletID string, limit int) ([]EntryHistoryItem, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 50
+	if limit <= 0 {
+		limit = 200
+	} else if limit > 1000 {
+		limit = 1000
 	}
 	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at FROM mining_entries`
 	var args []any
@@ -978,9 +980,9 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		args = append(args, clean)
 	}
 	if !includeClaimed {
-		query += ` AND (sol_claimed = 0 OR sat_claimed = 0 OR btc_claimed = 0 OR nonce_closed = 0) ORDER BY round_slot DESC LIMIT 50`
+		query += ` AND (sol_claimed = 0 OR sat_claimed = 0 OR btc_claimed = 0 OR nonce_closed = 0) ORDER BY round_slot DESC LIMIT 100`
 	} else {
-		query += ` ORDER BY round_slot DESC LIMIT 100`
+		query += ` ORDER BY round_slot DESC LIMIT 500`
 	}
 	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -1501,15 +1503,35 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	// Read fresh non-cached Round + Shards before committing to pick least-loaded shard & accurate page index.
 	var rk *onchain.WENMiningRoundAccount
 	var shards map[uint8]*onchain.WENMiningRoundShardAccount
+	var snap rpcSnapshot
 	if !e.fixture {
 		rk, shards = e.readFreshRoundAndShards(ctx, c, req.WalletID, round.ProgramID, round.LedgerID, round.RoundSlot)
 	}
 	if rk == nil {
-		snap := e.readSnapshot(ctx, c, req.WalletID)
+		snap = e.readSnapshot(ctx, c, req.WalletID)
 		rk = snap.Round
 		shards = snap.Shards
 	}
 	shardID, baseEntryIndex := selectBestCommitShard(rk, shards, req.ShardID, req.ExplicitShard, len(legs))
+	prependOpenRound := false
+	govConfigAddr := ""
+	if !e.fixture && rk == nil && snap.Runtime != nil {
+		rt := snap.Runtime
+		nowSec := e.now().UTC().Unix()
+		startSec := rt.Epoch + int64(round.RoundSlot)*onchain.WENMiningRoundIntervalSec
+		cutSec := startSec - onchain.WENMiningRoundIntervalSec
+		latestOK := rt.Issuance.LatestSlot == nil || round.RoundSlot > *rt.Issuance.LatestSlot
+		if !rt.Paused && (rt.Phase == 0 || rt.Phase == 1) && rt.Epoch > 0 && latestOK && nowSec >= cutSec && nowSec < cutSec+onchain.WENMiningOpenRoundWindowSec {
+			prependOpenRound = true
+			shardID = onchain.WENMiningUnshardedShardID
+			baseEntryIndex = 0
+			if rt.HasGovConfig {
+				if addr, gErr := onchain.WENMiningGovernanceConfigPDA(round.ProgramID, round.LedgerID); gErr == nil {
+					govConfigAddr = addr
+				}
+			}
+		}
+	}
 
 	baseNonce := req.Nonce
 	if baseNonce == 0 {
@@ -1546,19 +1568,21 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 
 	prepareAndExecBatch := func(curBaseIdx uint32) (custody.WalletReview, *custody.LedgerEntry, error) {
 		wmReq := &custody.WENMiningRequest{
-			Cluster:        c,
-			ProgramID:      round.ProgramID,
-			LedgerID:       round.LedgerID,
-			RoundSlot:      round.RoundSlot,
-			ShardID:        shardID,
-			EntryIndex:     curBaseIdx,
-			Page:           curBaseIdx / onchain.WENMiningPageEntries,
-			EntryRow:       uint8(curBaseIdx % onchain.WENMiningPageEntries),
-			Nonce:          prepLegs[0].nonce,
-			Selection:      prepLegs[0].leg.Selection,
-			AmountLamports: totalLamports,
-			SaltHex:        prepLegs[0].saltHex,
-			StrategyID:     CanonicalPresetID(req.StrategyID),
+			Cluster:              c,
+			ProgramID:            round.ProgramID,
+			LedgerID:             round.LedgerID,
+			RoundSlot:            round.RoundSlot,
+			ShardID:              shardID,
+			EntryIndex:           curBaseIdx,
+			Page:                 curBaseIdx / onchain.WENMiningPageEntries,
+			EntryRow:             uint8(curBaseIdx % onchain.WENMiningPageEntries),
+			Nonce:                prepLegs[0].nonce,
+			Selection:            prepLegs[0].leg.Selection,
+			AmountLamports:       totalLamports,
+			SaltHex:              prepLegs[0].saltHex,
+			PrependOpenRound:     prependOpenRound,
+			GovernanceConfigAddr: govConfigAddr,
+			StrategyID:           CanonicalPresetID(req.StrategyID),
 		}
 		if len(prepLegs) > 1 {
 			wmReq.CommitItems = make([]custody.WENMiningCommitItem, 0, len(prepLegs))

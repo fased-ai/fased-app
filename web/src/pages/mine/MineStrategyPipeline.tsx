@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CandleBar, LeaderboardRound } from "../../wen-mining";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
+import { encodeQrSvgPath } from "./mine-qr-svg";
 import {
   CURVE_PRESET_BPS,
   DEFAULT_PIPELINES,
@@ -9,6 +10,7 @@ import {
   RULE_BRANCHES,
   RULE_PRESET_OPTIONS,
   backtestPipeline,
+  encodePipelineShareParam,
   evaluatePipelineLive,
   loadSavedPipelines,
   resolveBranchWeights,
@@ -24,6 +26,8 @@ export interface MineStrategyPipelineProps {
   walletOwner?: string | null;
   settledRounds: readonly LeaderboardRound[];
   tenMinBars: readonly CandleBar[];
+  initialPipeline?: StrategyPipelineSpec | null;
+  onConsumeInitialPipeline?: () => void;
   onApplyLiveSignal: (payload: {
     weightsBps: number[];
     amount: string;
@@ -131,6 +135,8 @@ export function MineStrategyPipeline({
   walletOwner = null,
   settledRounds,
   tenMinBars,
+  initialPipeline = null,
+  onConsumeInitialPipeline,
   onApplyLiveSignal,
   onLaunchDynamicSession,
   busy = false,
@@ -139,14 +145,55 @@ export function MineStrategyPipeline({
     loadSavedPipelines(walletOwner),
   );
   const [pipeline, setPipeline] = useState<StrategyPipelineSpec>(() =>
-    sanitizePipeline(DEFAULT_PIPELINES[0]),
+    sanitizePipeline(initialPipeline ?? DEFAULT_PIPELINES[0]),
   );
   const [notice, setNotice] = useState("");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setSavedList(loadSavedPipelines(walletOwner));
   }, [walletOwner]);
+
+  useEffect(() => {
+    if (!initialPipeline) return;
+    setPipeline(sanitizePipeline(initialPipeline));
+    setNotice(`Imported shared pipeline "${initialPipeline.name}".`);
+    onConsumeInitialPipeline?.();
+  }, [initialPipeline, onConsumeInitialPipeline]);
+
+  useEffect(() => {
+    if (!shareOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShareOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [shareOpen]);
+
+  const shareUrl = useMemo(() => {
+    if (!shareOpen || typeof window === "undefined") return "";
+    const token = encodePipelineShareParam(pipeline);
+    const base = `${window.location.origin}${window.location.pathname}`;
+    return `${base}#mine/strategies?pipeline=${token}`;
+  }, [shareOpen, pipeline]);
+
+  const shareQr = useMemo(
+    () => (shareUrl ? encodeQrSvgPath(shareUrl) : null),
+    [shareUrl],
+  );
+
+  const handleCopyShareLink = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2000);
+    } catch {
+      flashNotice("Copy link from the box below.");
+    }
+  };
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -320,6 +367,14 @@ export function MineStrategyPipeline({
           />
           <button type="button" className="wrx-mini-cta" onClick={handleSave}>
             Save
+          </button>
+          <button
+            type="button"
+            className="wrx-mini-cta"
+            onClick={() => setShareOpen(true)}
+            title="Share compact pipeline link or offline QR code (WEN-compatible)"
+          >
+            Share / QR
           </button>
           <button
             type="button"
@@ -932,6 +987,66 @@ export function MineStrategyPipeline({
           </p>
         )}
       </div>
+
+      {shareOpen && (
+        <div
+          className="wrx-pipe-qr-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share strategy pipeline"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShareOpen(false);
+          }}
+        >
+          <div className="wrx-pipe-qr-card">
+            <header className="wrx-pipe-qr-head">
+              <strong>Share “{pipeline.name}”</strong>
+              <button
+                type="button"
+                className="wrx-icon"
+                aria-label="Close share dialog"
+                onClick={() => setShareOpen(false)}
+              >
+                ×
+              </button>
+            </header>
+            {shareQr && (
+              <div className="wrx-pipe-qr-box">
+                <svg
+                  viewBox={`0 0 ${shareQr.viewSize} ${shareQr.viewSize}`}
+                  width="196"
+                  height="196"
+                  role="img"
+                  aria-label="Strategy pipeline QR code"
+                >
+                  <rect
+                    width={shareQr.viewSize}
+                    height={shareQr.viewSize}
+                    fill="var(--wt-surface)"
+                  />
+                  <path d={shareQr.path} fill="var(--wt-text)" />
+                </svg>
+              </div>
+            )}
+            <div className="wrx-pipe-qr-url-row">
+              <input
+                type="text"
+                readOnly
+                value={shareUrl}
+                aria-label="Shareable pipeline URL"
+                onFocus={(e) => e.currentTarget.select()}
+              />
+              <button
+                type="button"
+                className="wrx-primary"
+                onClick={() => void handleCopyShareLink()}
+              >
+                {shareCopied ? "Copied" : "Copy link"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

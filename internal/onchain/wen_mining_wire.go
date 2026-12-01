@@ -28,6 +28,7 @@ const (
 	WENMiningBootstrapVestingSec = uint32(2_592_000)           // 30d vest
 	WENMiningDefaultTGEBps       = uint16(1000)                // 10% TGE
 	WENMiningRoundIntervalSec    = int64(600)
+	WENMiningOpenRoundWindowSec  = int64(30)
 	WENMiningSlotsPerYear        = uint64(52_560)
 	WENMiningMaxShards           = 32
 	WENMiningUnshardedShardID    = uint8(255)
@@ -56,6 +57,7 @@ const (
 // Canonical LEAN_IX_TAGS matching wen/vendor/satcoin-mining-v2/lean-v1-pda.mjs.
 const (
 	WENMiningTagInitialize               uint8 = 0
+	WENMiningTagOpenRound                uint8 = 4
 	WENMiningTagCommit                   uint8 = 5
 	WENMiningTagCommitFromSession        uint8 = 6
 	WENMiningTagRevealBatch              uint8 = 7
@@ -78,6 +80,7 @@ const (
 	WENMiningTagCommitFromSessionToShard uint8 = 36
 	WENMiningTagRevealPageBatch          uint8 = 37
 	WENMiningTagMergeShardsBatch         uint8 = 38
+	WENMiningTagOpenShardedRound         uint8 = 39
 	WENMiningTagScanPagesBatch           uint8 = 40
 	WENMiningTagAllocatePagesBatch       uint8 = 41
 	WENMiningTagClaimShardSolBatch       uint8 = 42
@@ -86,6 +89,7 @@ const (
 	WENMiningTagReclaimShardLp           uint8 = 45
 	WENMiningTagClaimSatBatch            uint8 = 52
 	WENMiningTagClaimBtcBatch            uint8 = 53
+	WENMiningTagOpenRoundWithRanges      uint8 = 54
 )
 
 // FindProgramAddress derives a canonical Solana off-curve PDA from seeds.
@@ -325,6 +329,16 @@ func WENMiningYearPDA(programID, ledgerID string, year uint64) (string, error) {
 	return addr, err
 }
 
+// WENMiningGovernanceConfigPDA derives findProgramAddress(["lv1-gov", ledger], program).
+func WENMiningGovernanceConfigPDA(programID, ledgerID string) (string, error) {
+	l, err := Key(ledgerID)
+	if err != nil {
+		return "", err
+	}
+	addr, _, err := FindProgramAddress(programID, []byte("lv1-gov"), l)
+	return addr, err
+}
+
 // WENMiningLPSolPDA derives findProgramAddress(["lv1-lp-sol", ledger], program).
 func WENMiningLPSolPDA(programID, ledgerID string) (string, error) {
 	l, err := Key(ledgerID)
@@ -485,18 +499,35 @@ func WENMiningCommitmentHash(programID, ledgerID string, slot uint64, owner stri
 
 // WENMiningCommitParams specifies an unsharded or sharded WEN mining commit transaction.
 type WENMiningCommitParams struct {
-	ProgramID  string
-	LedgerID   string
-	Owner      [32]byte
-	Blockhash  [32]byte
-	Slot       uint64
-	ShardID    uint8 // WENMiningUnshardedShardID (255) for unsharded, 0..31 for sharded
-	EntryIndex uint32
-	Amount     uint64
-	Nonce      uint64
-	Commitment [32]byte
-	ComputeCU  uint32
-	MicroLam   uint64
+	ProgramID            string
+	LedgerID             string
+	Owner                [32]byte
+	Blockhash            [32]byte
+	Slot                 uint64
+	ShardID              uint8 // WENMiningUnshardedShardID (255) for unsharded, 0..31 for sharded
+	EntryIndex           uint32
+	Amount               uint64
+	Nonce                uint64
+	Commitment           [32]byte
+	PrependOpenRound     bool
+	GovernanceConfigAddr string
+	ComputeCU            uint32
+	MicroLam             uint64
+}
+
+// WENMiningOpenRoundParams builds OpenRound (Tag 4) or OpenRoundWithRanges (Tag 54).
+type WENMiningOpenRoundParams struct {
+	ProgramID            string
+	LedgerID             string
+	Payer                [32]byte
+	Blockhash            [32]byte
+	Slot                 uint64
+	ShardCount           uint8
+	InnerBps             uint16
+	OuterBps             uint16
+	GovernanceConfigAddr string
+	ComputeCU            uint32
+	MicroLam             uint64
 }
 
 // WENMiningClaimSolParams claims settled SOL winnings from a single round page.
@@ -659,26 +690,159 @@ type WENMiningCommitLeg struct {
 
 // WENMiningCommitBatchParams packs 1..5 WEN mining range commits into one atomic Solana legacy tx.
 type WENMiningCommitBatchParams struct {
-	ProgramID string
-	LedgerID  string
-	Owner     [32]byte
-	Blockhash [32]byte
-	Slot      uint64
-	ShardID   uint8
-	Legs      []WENMiningCommitLeg
-	ComputeCU uint32
-	MicroLam  uint64
+	ProgramID            string
+	LedgerID             string
+	Owner                [32]byte
+	Blockhash            [32]byte
+	Slot                 uint64
+	ShardID              uint8
+	Legs                 []WENMiningCommitLeg
+	PrependOpenRound     bool
+	GovernanceConfigAddr string
+	ComputeCU            uint32
+	MicroLam             uint64
+}
+
+func appendWENMiningOpenRoundIx(
+	ixs *[]legacyIxSpec,
+	addKey func([32]byte, bool, bool) int,
+	programID, ledgerID string,
+	progPK [32]byte,
+	iRT, iRK, iPayer, iSys int,
+	slot uint64,
+	tag uint8,
+	shardCount uint8,
+	innerBps, outerBps uint16,
+	govAddr string,
+) error {
+	year := slot / WENMiningSlotsPerYear
+	ykAddr, err := WENMiningYearPDA(programID, ledgerID, year)
+	if err != nil {
+		return err
+	}
+	skAddr, err := WENMiningStakingStatePDA(programID, ledgerID)
+	if err != nil {
+		return err
+	}
+	ykPK, err := mustKey32(ykAddr)
+	if err != nil {
+		return err
+	}
+	skPK, err := mustKey32(skAddr)
+	if err != nil {
+		return err
+	}
+	iYK := addKey(ykPK, false, true)
+	iSK := addKey(skPK, false, false)
+	accts := []int{iRT, iYK, iRK, iSK, iPayer, iSys}
+	if cleanGov := strings.TrimSpace(govAddr); cleanGov != "" {
+		govPK, err := mustKey32(cleanGov)
+		if err != nil {
+			return err
+		}
+		iGov := addKey(govPK, false, false)
+		accts = append(accts, iGov)
+	}
+	var data []byte
+	switch tag {
+	case WENMiningTagOpenRound:
+		data = wenMiningIxPrefix(WENMiningTagOpenRound, 8)
+		data = append(data, u64LEBytes(slot)...)
+	case WENMiningTagOpenRoundWithRanges:
+		if int(shardCount) > WENMiningMaxShards {
+			return fmt.Errorf("invalid shardCount %d", shardCount)
+		}
+		if (innerBps == 0) != (outerBps == 0) || (innerBps > 0 && innerBps >= outerBps) {
+			return fmt.Errorf("invalid range bounds inner=%d outer=%d", innerBps, outerBps)
+		}
+		data = wenMiningIxPrefix(WENMiningTagOpenRoundWithRanges, 8+1+2+2)
+		data = append(data, u64LEBytes(slot)...)
+		data = append(data, shardCount)
+		var b2 [2]byte
+		binary.LittleEndian.PutUint16(b2[:], innerBps)
+		data = append(data, b2[:]...)
+		binary.LittleEndian.PutUint16(b2[:], outerBps)
+		data = append(data, b2[:]...)
+	default:
+		return fmt.Errorf("unsupported open round tag %d", tag)
+	}
+	*ixs = append(*ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: accts,
+		data:     data,
+	})
+	return nil
+}
+
+// BuildWENMiningOpenRoundMessage builds a standalone OpenRound (Tag 4) Solana legacy tx message.
+func BuildWENMiningOpenRoundMessage(p WENMiningOpenRoundParams) ([]byte, error) {
+	return buildWENMiningOpenRoundMessageWithTag(p, WENMiningTagOpenRound)
+}
+
+// BuildWENMiningOpenRoundWithRangesMessage builds OpenRoundWithRanges (Tag 54).
+func BuildWENMiningOpenRoundWithRangesMessage(p WENMiningOpenRoundParams) ([]byte, error) {
+	return buildWENMiningOpenRoundMessageWithTag(p, WENMiningTagOpenRoundWithRanges)
+}
+
+func buildWENMiningOpenRoundMessageWithTag(p WENMiningOpenRoundParams, tag uint8) ([]byte, error) {
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, p.Slot)
+	if err != nil {
+		return nil, err
+	}
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	sysPK, _ := mustKey32(System)
+
+	var specs []legacyAccountSpec
+	posMap := map[[32]byte]int{}
+	addKey := func(k [32]byte, signer, writable bool) int {
+		if idx, ok := posMap[k]; ok {
+			if signer {
+				specs[idx].isSigner = true
+			}
+			if writable {
+				specs[idx].isWritable = true
+			}
+			return idx
+		}
+		posMap[k] = len(specs)
+		specs = append(specs, legacyAccountSpec{key: k, isSigner: signer, isWritable: writable})
+		return len(specs) - 1
+	}
+
+	iPayer := addKey(p.Payer, true, true)
+	var ixs []legacyIxSpec
+	appendComputeBudgetIxs(&ixs, addKey, p.ComputeCU, p.MicroLam)
+
+	iRT := addKey(rtPK, false, true)
+	iRK := addKey(rkPK, false, true)
+	iSys := addKey(sysPK, false, false)
+	_ = addKey(progPK, false, false)
+	if err := appendWENMiningOpenRoundIx(&ixs, addKey, p.ProgramID, p.LedgerID, progPK, iRT, iRK, iPayer, iSys, p.Slot, tag, p.ShardCount, p.InnerBps, p.OuterBps, p.GovernanceConfigAddr); err != nil {
+		return nil, err
+	}
+	return encodeLegacyMessage(p.Payer, p.Blockhash, specs, ixs)
 }
 
 // BuildWENMiningCommitMessage builds an unsharded (Tag 5) or sharded (Tag 35) WEN mining Commit message.
 func BuildWENMiningCommitMessage(p WENMiningCommitParams) ([]byte, error) {
 	return BuildWENMiningCommitBatchMessage(WENMiningCommitBatchParams{
-		ProgramID: p.ProgramID,
-		LedgerID:  p.LedgerID,
-		Owner:     p.Owner,
-		Blockhash: p.Blockhash,
-		Slot:      p.Slot,
-		ShardID:   p.ShardID,
+		ProgramID:            p.ProgramID,
+		LedgerID:             p.LedgerID,
+		Owner:                p.Owner,
+		Blockhash:            p.Blockhash,
+		Slot:                 p.Slot,
+		ShardID:              p.ShardID,
+		PrependOpenRound:     p.PrependOpenRound,
+		GovernanceConfigAddr: p.GovernanceConfigAddr,
 		Legs: []WENMiningCommitLeg{{
 			EntryIndex: p.EntryIndex,
 			Amount:     p.Amount,
@@ -738,14 +902,27 @@ func BuildWENMiningCommitBatchMessage(p WENMiningCommitBatchParams) ([]byte, err
 	iOwner := addKey(p.Owner, true, true)
 	var ixs []legacyIxSpec
 	cu := p.ComputeCU
-	if cu == 0 && len(p.Legs) > 1 {
+	if cu == 0 && (len(p.Legs) > 1 || p.PrependOpenRound) {
 		cu = uint32(150_000 + 80_000*len(p.Legs))
+		if p.PrependOpenRound {
+			cu += 80_000
+		}
 	}
 	appendComputeBudgetIxs(&ixs, addKey, cu, p.MicroLam)
 
-	iRT := addKey(rtPK, false, false)
+	iRT := addKey(rtPK, false, p.PrependOpenRound)
 	iSys := addKey(sysPK, false, false)
 	_ = addKey(progPK, false, false)
+
+	if p.PrependOpenRound {
+		if p.ShardID != WENMiningUnshardedShardID {
+			return nil, errors.New("PrependOpenRound requires unsharded commit target")
+		}
+		iRKOpen := addKey(rkPK, false, true)
+		if err := appendWENMiningOpenRoundIx(&ixs, addKey, p.ProgramID, p.LedgerID, progPK, iRT, iRKOpen, iOwner, iSys, p.Slot, WENMiningTagOpenRound, 0, 0, 0, p.GovernanceConfigAddr); err != nil {
+			return nil, err
+		}
+	}
 
 	if p.ShardID == WENMiningUnshardedShardID {
 		iRK := addKey(rkPK, false, true)

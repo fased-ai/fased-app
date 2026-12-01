@@ -758,8 +758,10 @@ export function MineComposer({
                 role="group"
                 aria-label="Target start round"
               >
-                <div className="mine-start-left">
-                  <span className="mine-muted-note">Start</span>
+                <div
+                  className="mine-start-left"
+                  title="Choose which upcoming 10-minute round to start entering"
+                >
                   {(
                     [
                       ["now", liveEntrySlot > 0 ? `#${liveEntrySlot}` : "Now"],
@@ -778,6 +780,7 @@ export function MineComposer({
                       type="button"
                       className="mine-chip"
                       aria-pressed={startMode === k}
+                      title={`Start entering at ${lbl}`}
                       onClick={() => onStartModeChange(k)}
                     >
                       {lbl}
@@ -809,33 +812,36 @@ export function MineComposer({
 
             {/* 6. Deposit input, quick chips, rolling budget & 2.005x skip-risk */}
             <div className="mine-deposit-sec">
-              <div className="mine-deposit-head">
-                <label htmlFor="mine-amount-input">
-                  Deposit
-                  {effectiveRounds > 1 && budget.perRoundLamports > 0n && (
-                    <em className="wrx-deposit-split">
-                      {" "}
-                      · {effectiveRounds}r ×{" "}
-                      {formatSolHuman(budget.perRoundLamports.toString())} SOL
-                    </em>
-                  )}
-                </label>
-                <button
-                  type="button"
-                  className="mine-bal-btn"
-                  disabled={balanceLamports <= FEE_BUFFER_LAMPORTS}
-                  title={exactTip(balanceLamports.toString(), 9, "SOL")}
-                  onClick={() => {
-                    if (balanceLamports > 20_000_000n) {
-                      onAmountChange(
-                        formatSolChip(balanceLamports - 20_000_000n),
-                      );
-                    }
-                  }}
-                >
-                  Bal {formatSolHuman(balanceLamports.toString())} SOL
-                </button>
-              </div>
+              {(effectiveRounds > 1 || balanceLamports > 0n) && (
+                <div className="mine-deposit-head">
+                  <span
+                    className="wrx-deposit-split-wrap"
+                    title="Total SOL deposit for this round or multi-round session"
+                  >
+                    {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
+                      <em className="wrx-deposit-split">
+                        {effectiveRounds}r ×{" "}
+                        {formatSolHuman(budget.perRoundLamports.toString())} SOL
+                      </em>
+                    ) : null}
+                  </span>
+                  <button
+                    type="button"
+                    className="mine-bal-btn"
+                    disabled={balanceLamports <= FEE_BUFFER_LAMPORTS}
+                    title={exactTip(balanceLamports.toString(), 9, "SOL")}
+                    onClick={() => {
+                      if (balanceLamports > 20_000_000n) {
+                        onAmountChange(
+                          formatSolChip(balanceLamports - 20_000_000n),
+                        );
+                      }
+                    }}
+                  >
+                    Bal {formatSolHuman(balanceLamports.toString())} SOL
+                  </button>
+                </div>
+              )}
 
               <div className="mine-amount-box">
                 <input

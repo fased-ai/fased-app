@@ -420,6 +420,8 @@ export interface MineStrategiesPageProps {
   rounds?: LeaderboardRound[];
   tenMinCandles?: CandleBar[];
   walletOwner?: string | null;
+  initialPipeline?: StrategyPipelineSpec | null;
+  onConsumeInitialPipeline?: () => void;
   crowdWinPct?: number | null;
   online?: boolean;
   onSaveStrategy: (input: {
@@ -452,6 +454,8 @@ export function MineStrategiesPage({
   rounds = [],
   tenMinCandles = [],
   walletOwner = null,
+  initialPipeline = null,
+  onConsumeInitialPipeline,
   crowdWinPct = null,
   online = true,
   onSaveStrategy,
@@ -464,8 +468,15 @@ export function MineStrategiesPage({
   onRefresh,
 }: MineStrategiesPageProps) {
   const [tab, setTab] = useState<StratTab>(() =>
-    savedStrategies.length > 0 ? "saved" : "builtin",
+    initialPipeline
+      ? "pipeline"
+      : savedStrategies.length > 0
+        ? "saved"
+        : "builtin",
   );
+  useEffect(() => {
+    if (initialPipeline) setTab("pipeline");
+  }, [initialPipeline]);
   const [sortBy, setSortBy] = useState<SortKey>("default");
   const [query, setQuery] = useState("");
   const [replayWindow, setReplayWindow] = useState<ReplayWindow>("all");
@@ -962,6 +973,8 @@ export function MineStrategiesPage({
               walletOwner={walletOwner}
               settledRounds={rounds}
               tenMinBars={tenMinCandles}
+              initialPipeline={initialPipeline}
+              onConsumeInitialPipeline={onConsumeInitialPipeline}
               busy={busy}
               onApplyLiveSignal={(payload) => {
                 if (onApplyPipelineSignal) {

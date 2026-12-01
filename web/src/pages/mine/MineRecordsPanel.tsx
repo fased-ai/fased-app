@@ -28,6 +28,12 @@ import {
   RANGE_SPECTRUM_COLORS,
   type FocusedMarketRound,
 } from "./MineMarketChart";
+import {
+  ActionGlyph,
+  resolveOperationMeta,
+  resolveSessionStateMeta,
+  resolveTxStatusMeta,
+} from "./mine-trading-ux";
 
 const RANGE_TEXT = [
   "var(--wt-danger)",
@@ -1219,9 +1225,19 @@ function MineSessionsTable({
                       {shortSessionRef(sess.id, sess.sessionRef)}
                     </th>
                     <td data-label="State">
-                      <span className={`wrx-job-state ${st.cls}`}>
-                        {st.label}
-                      </span>
+                      {(() => {
+                        const meta = resolveSessionStateMeta(sess.status);
+                        return (
+                          <span className={`wrx-job-state ${st.cls}`}>
+                            <ActionGlyph
+                              kind={meta.icon}
+                              tone={meta.tone}
+                              size={11}
+                            />
+                            {st.label}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td
                       data-label="Balance"
@@ -2022,6 +2038,123 @@ export function MineRecordsPanel({
 
       {activeTab === "active" && (
         <div className="mine-active-dock" aria-label="Active round entries">
+          {(() => {
+            const runningSessions = sessions.filter(
+              (s) =>
+                s.status === "active" ||
+                s.status === "running" ||
+                s.status === "pending",
+            );
+            if (runningSessions.length === 0) return null;
+            return (
+              <div
+                className="wrx-session-ticker-stack"
+                aria-label="Live session progress"
+              >
+                {runningSessions.map((sess) => {
+                  const totalRounds = Math.max(
+                    1,
+                    sess.roundsCount ??
+                      (sess.selectedSlots?.length || sess.roundsPlayed || 1),
+                  );
+                  const doneRounds = Math.min(
+                    totalRounds,
+                    Math.max(0, sess.roundsPlayed ?? 0),
+                  );
+                  const pct = Math.min(
+                    100,
+                    Math.round((doneRounds / totalRounds) * 100),
+                  );
+                  const remRounds = Math.max(0, totalRounds - doneRounds);
+                  const estFinishMs = Date.now() + remRounds * 600_000;
+                  const estD = new Date(estFinishMs);
+                  const estHm = `${String(estD.getHours()).padStart(2, "0")}:${String(estD.getMinutes()).padStart(2, "0")}`;
+                  const retainedPct =
+                    sess.totalCommittedSol > 0
+                      ? Math.round(
+                          (sess.totalClaimedSol / sess.totalCommittedSol) *
+                            1000,
+                        ) / 10
+                      : null;
+                  const meta = resolveSessionStateMeta(sess.status);
+                  return (
+                    <div
+                      key={sess.id}
+                      className="wrx-session-ticker"
+                      data-session-ticker={sess.id}
+                    >
+                      <div className="wrx-session-ticker-top">
+                        <span className="wrx-session-ticker-name">
+                          <ActionGlyph
+                            kind={meta.icon}
+                            tone={meta.tone}
+                            size={12}
+                          />
+                          <strong>
+                            {sess.strategyId || "Session"} #
+                            {shortSessionRef(sess.id, sess.sessionRef)}
+                          </strong>
+                          {sess.lastPipelineBranch && (
+                            <span className="wrx-session-branch-pill">
+                              {sess.lastPipelineBranch}
+                            </span>
+                          )}
+                        </span>
+                        <span className="wrx-session-ticker-stats">
+                          <b>
+                            {doneRounds}/{totalRounds} rounds
+                          </b>
+                          {sess.totalClaimedSat > 0 && (
+                            <span className="is-ok">
+                              +{formatSatFloat(sess.totalClaimedSat)} WENSAT
+                            </span>
+                          )}
+                          {retainedPct !== null && (
+                            <span>{retainedPct.toFixed(1)}% retained</span>
+                          )}
+                          <span title="Estimated session completion time">
+                            Est. {estHm}
+                          </span>
+                        </span>
+                        <span className="wrx-session-ticker-actions">
+                          <button
+                            type="button"
+                            className="wrx-mini-cta"
+                            disabled={busy}
+                            onClick={() =>
+                              onDepositSession(
+                                sess.id,
+                                Math.max(0.05, sess.perRoundSol),
+                              )
+                            }
+                          >
+                            + Top up
+                          </button>
+                          <button
+                            type="button"
+                            className="wrx-mini-cta"
+                            disabled={busy}
+                            onClick={() => onStopSession(sess.id)}
+                          >
+                            Stop
+                          </button>
+                        </span>
+                      </div>
+                      <div
+                        className="wrx-session-ticker-bar"
+                        role="progressbar"
+                        aria-valuenow={pct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <span style={{ width: `${Math.max(4, pct)}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })()}
           {livePositions.length > 0 && (
             <div
               className="wrx-positions-box"
@@ -2716,33 +2849,48 @@ export function MineRecordsPanel({
               <tbody>
                 {history.slice(0, 16).map((h) => {
                   const st = humanizeStatus(h.status);
+                  const opMeta = resolveOperationMeta(h.kind);
+                  const txMeta = resolveTxStatusMeta(
+                    h.status,
+                    undefined,
+                    st.isFail,
+                  );
                   return (
                     <tr key={h.id}>
                       <th scope="row">{formatTxDateTime(h.createdAt)}</th>
                       <td>
-                        {humanizeAction(h.kind)}
-                        {h.amountSol ? (
-                          <span className="mine-muted-note">
-                            {" "}
-                            · {formatSolFloat(h.amountSol)} SOL
-                          </span>
-                        ) : h.amountSat ? (
-                          <span className="mine-muted-note">
-                            {" "}
-                            · {formatSatFloat(h.amountSat)} WENSAT
-                          </span>
-                        ) : h.amountBtc ? (
-                          <span className="mine-muted-note">
-                            {" "}
-                            · {formatBtcFloat(h.amountBtc)} BTC
-                          </span>
-                        ) : null}
+                        <span className="wrx-act-cell">
+                          <ActionGlyph
+                            kind={opMeta.icon}
+                            tone={opMeta.tone}
+                            size={12}
+                          />
+                          <span>{humanizeAction(h.kind)}</span>
+                          {h.amountSol ? (
+                            <span className="mine-muted-note">
+                              · {formatSolFloat(h.amountSol)} SOL
+                            </span>
+                          ) : h.amountSat ? (
+                            <span className="mine-muted-note">
+                              · {formatSatFloat(h.amountSat)} WENSAT
+                            </span>
+                          ) : h.amountBtc ? (
+                            <span className="mine-muted-note">
+                              · {formatBtcFloat(h.amountBtc)} BTC
+                            </span>
+                          ) : null}
+                        </span>
                       </td>
                       <td>{h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}</td>
                       <td>
                         <span
                           className={`wrx-tx-status ${st.isFail ? "is-fail" : "is-ok"}`}
                         >
+                          <ActionGlyph
+                            kind={txMeta.icon}
+                            tone={txMeta.tone}
+                            size={11}
+                          />
                           {st.label}
                         </span>
                       </td>

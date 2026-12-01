@@ -140,40 +140,42 @@ type WENMiningRevealItem struct {
 
 // WENMiningRequest parameterizes a mining.wen.* review.
 type WENMiningRequest struct {
-	Cluster           string                `json:"cluster,omitempty"`
-	ProgramID         string                `json:"programId,omitempty"`
-	LedgerID          string                `json:"ledgerId,omitempty"`
-	RoundSlot         uint64                `json:"roundSlot,string"`
-	ShardID           uint8                 `json:"shardId"`
-	Page              uint32                `json:"page"`
-	EntryIndex        uint32                `json:"entryIndex"`
-	EntryRow          uint8                 `json:"entryRow"`
-	Nonce             uint64                `json:"nonce,string"`
-	Selection         uint8                 `json:"selection"` // 0..4 (A..E bucket)
-	AmountLamports    uint64                `json:"amountLamports,string"`
-	SatAmountAtoms    uint64                `json:"satAmountAtoms,string,omitempty"`
-	SaltHex           string                `json:"saltHex,omitempty"`
-	CommitItems       []WENMiningCommitItem `json:"commitItems,omitempty"`
-	RevealItems       []WENMiningRevealItem `json:"revealItems,omitempty"`
-	EntriesMask       uint8                 `json:"entriesMask,omitempty"`
-	BtcMint           string                `json:"btcMint,omitempty"`
-	CreateATA         bool                  `json:"createAta,omitempty"`
-	SolEscape         bool                  `json:"solEscape,omitempty"`
-	PartialDualEscape bool                  `json:"partialDualEscape,omitempty"`
-	FallbackStep      string                `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
-	ShardIDs          []uint8               `json:"shardIds,omitempty"`
-	StartPage         uint32                `json:"startPage,omitempty"`
-	PageCount         uint8                 `json:"pageCount,omitempty"`
-	SessionAction     string                `json:"sessionAction,omitempty"` // open | deposit | stop | close
-	SessionRef        uint64                `json:"sessionRef,string,omitempty"`
-	MaxEntry          uint64                `json:"maxEntry,string,omitempty"`
-	MaxTurnover       uint64                `json:"maxTurnover,string,omitempty"`
-	FirstSlot         uint64                `json:"firstSlot,string,omitempty"`
-	LastSlot          uint64                `json:"lastSlot,string,omitempty"`
-	ExpiresAt         int64                 `json:"expiresAt,omitempty"`
-	ReturnToBudget    *bool                 `json:"returnToBudget,omitempty"`
-	StrategyRootHex   string                `json:"strategyRootHex,omitempty"`
-	StrategyID        string                `json:"strategyId,omitempty"`
+	Cluster              string                `json:"cluster,omitempty"`
+	ProgramID            string                `json:"programId,omitempty"`
+	LedgerID             string                `json:"ledgerId,omitempty"`
+	RoundSlot            uint64                `json:"roundSlot,string"`
+	ShardID              uint8                 `json:"shardId"`
+	Page                 uint32                `json:"page"`
+	EntryIndex           uint32                `json:"entryIndex"`
+	EntryRow             uint8                 `json:"entryRow"`
+	Nonce                uint64                `json:"nonce,string"`
+	Selection            uint8                 `json:"selection"` // 0..4 (A..E bucket)
+	AmountLamports       uint64                `json:"amountLamports,string"`
+	SatAmountAtoms       uint64                `json:"satAmountAtoms,string,omitempty"`
+	SaltHex              string                `json:"saltHex,omitempty"`
+	CommitItems          []WENMiningCommitItem `json:"commitItems,omitempty"`
+	RevealItems          []WENMiningRevealItem `json:"revealItems,omitempty"`
+	PrependOpenRound     bool                  `json:"prependOpenRound,omitempty"`
+	GovernanceConfigAddr string                `json:"governanceConfigAddr,omitempty"`
+	EntriesMask          uint8                 `json:"entriesMask,omitempty"`
+	BtcMint              string                `json:"btcMint,omitempty"`
+	CreateATA            bool                  `json:"createAta,omitempty"`
+	SolEscape            bool                  `json:"solEscape,omitempty"`
+	PartialDualEscape    bool                  `json:"partialDualEscape,omitempty"`
+	FallbackStep         string                `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
+	ShardIDs             []uint8               `json:"shardIds,omitempty"`
+	StartPage            uint32                `json:"startPage,omitempty"`
+	PageCount            uint8                 `json:"pageCount,omitempty"`
+	SessionAction        string                `json:"sessionAction,omitempty"` // open | deposit | stop | close
+	SessionRef           uint64                `json:"sessionRef,string,omitempty"`
+	MaxEntry             uint64                `json:"maxEntry,string,omitempty"`
+	MaxTurnover          uint64                `json:"maxTurnover,string,omitempty"`
+	FirstSlot            uint64                `json:"firstSlot,string,omitempty"`
+	LastSlot             uint64                `json:"lastSlot,string,omitempty"`
+	ExpiresAt            int64                 `json:"expiresAt,omitempty"`
+	ReturnToBudget       *bool                 `json:"returnToBudget,omitempty"`
+	StrategyRootHex      string                `json:"strategyRootHex,omitempty"`
+	StrategyID           string                `json:"strategyId,omitempty"`
 }
 
 // isMiningOperation returns true when op is one of the WEN mining native mining actions.
@@ -474,45 +476,47 @@ type preparedMiningCommitItem struct {
 }
 
 type preparedMiningDetails struct {
-	Cluster           string
-	ProgramID         string
-	LedgerID          string
-	RoundSlot         uint64
-	ShardID           uint8
-	Page              uint32
-	EntryIndex        uint32
-	EntryRow          uint8
-	Nonce             uint64
-	Selection         uint8
-	Salt              [32]byte
-	CommitItems       []preparedMiningCommitItem
-	RevealItems       []onchain.WENMiningRevealItem
-	StrategyRoot      [32]byte
-	AmountLamports    uint64
-	SatAmountAtoms    uint64
-	EntriesMask       uint8
-	BTCMint           string
-	CreateATA         bool
-	SolEscape         bool
-	PartialDualEscape bool
-	FallbackStep      string
-	ShardIDs          []uint8
-	StartPage         uint32
-	PageCount         uint8
-	SessionAction     string
-	SessionRef        uint64
-	FirstSlot         uint64
-	LastSlot          uint64
-	ExpiresAt         int64
-	MaxEntry          uint64
-	MaxTurnover       uint64
-	ReturnToBudget    bool
-	EstFeeLamports    uint64
-	EstimatedUSD      float64
-	DestAddr          string
-	Symbol            string
-	HumanAmount       string
-	Programs          []string
+	Cluster              string
+	ProgramID            string
+	LedgerID             string
+	RoundSlot            uint64
+	ShardID              uint8
+	Page                 uint32
+	EntryIndex           uint32
+	EntryRow             uint8
+	Nonce                uint64
+	Selection            uint8
+	Salt                 [32]byte
+	CommitItems          []preparedMiningCommitItem
+	RevealItems          []onchain.WENMiningRevealItem
+	PrependOpenRound     bool
+	GovernanceConfigAddr string
+	StrategyRoot         [32]byte
+	AmountLamports       uint64
+	SatAmountAtoms       uint64
+	EntriesMask          uint8
+	BTCMint              string
+	CreateATA            bool
+	SolEscape            bool
+	PartialDualEscape    bool
+	FallbackStep         string
+	ShardIDs             []uint8
+	StartPage            uint32
+	PageCount            uint8
+	SessionAction        string
+	SessionRef           uint64
+	FirstSlot            uint64
+	LastSlot             uint64
+	ExpiresAt            int64
+	MaxEntry             uint64
+	MaxTurnover          uint64
+	ReturnToBudget       bool
+	EstFeeLamports       uint64
+	EstimatedUSD         float64
+	DestAddr             string
+	Symbol               string
+	HumanAmount          string
+	Programs             []string
 }
 
 func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPublic, op string, req PrepareReviewRequest) (preparedMiningDetails, error) {
@@ -588,6 +592,17 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	out.EntriesMask = m.EntriesMask
 	out.CreateATA = m.CreateATA
 	out.SolEscape = m.SolEscape
+	out.PrependOpenRound = m.PrependOpenRound
+	if cleanGov := strings.TrimSpace(m.GovernanceConfigAddr); cleanGov != "" {
+		expectedGov, gErr := onchain.WENMiningGovernanceConfigPDA(progID, ledgerID)
+		if gErr != nil || cleanGov != expectedGov {
+			return out, fmt.Errorf("%w: governance config address mismatch", ErrPolicyDenied)
+		}
+		out.GovernanceConfigAddr = expectedGov
+	}
+	if out.PrependOpenRound && out.ShardID != onchain.WENMiningUnshardedShardID {
+		return out, fmt.Errorf("%w: prependOpenRound requires unsharded commit target", ErrPolicyDenied)
+	}
 	out.FallbackStep = strings.ToLower(strings.TrimSpace(m.FallbackStep))
 	out.ShardIDs = slices.Clone(m.ShardIDs)
 	out.StartPage = m.StartPage
@@ -934,14 +949,16 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 				})
 			}
 			return onchain.BuildWENMiningCommitBatchMessage(onchain.WENMiningCommitBatchParams{
-				ProgramID: md.ProgramID,
-				LedgerID:  md.LedgerID,
-				Owner:     feePayer,
-				Blockhash: bh,
-				Slot:      md.RoundSlot,
-				ShardID:   md.ShardID,
-				Legs:      legs,
-				MicroLam:  priorityFee,
+				ProgramID:            md.ProgramID,
+				LedgerID:             md.LedgerID,
+				Owner:                feePayer,
+				Blockhash:            bh,
+				Slot:                 md.RoundSlot,
+				ShardID:              md.ShardID,
+				Legs:                 legs,
+				PrependOpenRound:     md.PrependOpenRound,
+				GovernanceConfigAddr: md.GovernanceConfigAddr,
+				MicroLam:             priorityFee,
 			})
 		}
 		commit, err := onchain.WENMiningCommitmentHash(md.ProgramID, md.LedgerID, md.RoundSlot, ownerB58, md.AmountLamports, md.Nonce, md.Selection, md.Salt)
@@ -949,17 +966,19 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			return nil, err
 		}
 		return onchain.BuildWENMiningCommitMessage(onchain.WENMiningCommitParams{
-			ProgramID:  md.ProgramID,
-			LedgerID:   md.LedgerID,
-			Owner:      feePayer,
-			Blockhash:  bh,
-			Slot:       md.RoundSlot,
-			ShardID:    md.ShardID,
-			EntryIndex: md.EntryIndex,
-			Amount:     md.AmountLamports,
-			Nonce:      md.Nonce,
-			Commitment: commit,
-			MicroLam:   priorityFee,
+			ProgramID:            md.ProgramID,
+			LedgerID:             md.LedgerID,
+			Owner:                feePayer,
+			Blockhash:            bh,
+			Slot:                 md.RoundSlot,
+			ShardID:              md.ShardID,
+			EntryIndex:           md.EntryIndex,
+			Amount:               md.AmountLamports,
+			Nonce:                md.Nonce,
+			Commitment:           commit,
+			PrependOpenRound:     md.PrependOpenRound,
+			GovernanceConfigAddr: md.GovernanceConfigAddr,
+			MicroLam:             priorityFee,
 		})
 	case MiningOpReveal:
 		items := md.RevealItems

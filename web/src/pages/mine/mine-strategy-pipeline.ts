@@ -371,6 +371,149 @@ export function sanitizePipeline(raw: unknown): StrategyPipelineSpec {
   };
 }
 
+function toBase64Url(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromBase64Url(token: string): string {
+  const norm = token.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = norm + "=".repeat((4 - (norm.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+/** Encodes a wen-strategy-pipeline/1 spec into a WEN-compatible compact base64url query token. */
+export function encodePipelineShareParam(
+  pipeline: StrategyPipelineSpec,
+): string {
+  const s = sanitizePipeline(pipeline);
+  const indMask =
+    (s.indicators.emaCross ? 1 : 0) |
+    (s.indicators.rsi14 ? 2 : 0) |
+    (s.indicators.bbSqueeze ? 4 : 0) |
+    (s.indicators.supertrend ? 8 : 0) |
+    (s.indicators.atr10m ? 16 : 0) |
+    (s.indicators.pulseSkew ? 32 : 0);
+  const compact: Record<string, unknown> = {
+    v: 1,
+    n: s.name,
+    s: [s.schedule.durationHours, s.schedule.everyN, s.schedule.sessionWindow],
+    i: indMask,
+    t: [
+      s.thresholds.combinator === "and" ? 1 : 0,
+      s.thresholds.rsiHigh,
+      s.thresholds.rsiLow,
+      s.thresholds.atrHighBps,
+    ],
+    r: RULE_BRANCHES.map((b) => s.rules[b]),
+    z: [s.sizing.perRoundSol, s.sizing.maxDrawdownSol],
+  };
+  if (s.customWeights && Object.keys(s.customWeights).length > 0) {
+    compact.cw = Object.fromEntries(
+      Object.entries(s.customWeights).map(([k, w]) => [
+        k,
+        (w ?? []).map((v) => Math.round(v / 100)),
+      ]),
+    );
+  }
+  return toBase64Url(JSON.stringify(compact));
+}
+
+/** Decodes a WEN/Fased share token back into a sanitized StrategyPipelineSpec. */
+export function decodePipelineShareParam(
+  token: string | null | undefined,
+): StrategyPipelineSpec | null {
+  if (
+    typeof token !== "string" ||
+    token.length < 4 ||
+    token.length > 2048 ||
+    !/^[A-Za-z0-9_-]+$/.test(token)
+  ) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(fromBase64Url(token)) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return null;
+    if (parsed.schema === PIPELINE_SCHEMA) return sanitizePipeline(parsed);
+    if (
+      parsed.v !== 1 ||
+      !Array.isArray(parsed.s) ||
+      !Array.isArray(parsed.r) ||
+      parsed.r.length !== 5
+    ) {
+      return null;
+    }
+    const mask = Number(parsed.i);
+    const rawRules = parsed.r as unknown[];
+    const rules = Object.fromEntries(
+      RULE_BRANCHES.map((b, idx) => [b, rawRules[idx]]),
+    );
+    const customWeights: Record<string, number[]> = {};
+    if (parsed.cw && typeof parsed.cw === "object") {
+      const cwMap = parsed.cw as Record<string, unknown>;
+      for (const b of RULE_BRANCHES) {
+        if (Array.isArray(cwMap[b]) && (cwMap[b] as unknown[]).length === 5) {
+          customWeights[b] = (cwMap[b] as unknown[]).map((pct) =>
+            Math.round(Number(pct) * 100),
+          );
+        }
+      }
+    }
+    const tArr = Array.isArray(parsed.t) ? parsed.t : null;
+    const zArr = Array.isArray(parsed.z) ? parsed.z : null;
+    return sanitizePipeline({
+      schema: PIPELINE_SCHEMA,
+      id: `shared-${token.slice(0, 8)}`,
+      name: typeof parsed.n === "string" ? parsed.n : "Shared Pipeline",
+      schedule: {
+        durationHours: parsed.s[0],
+        everyN: parsed.s[1],
+        sessionWindow: parsed.s[2],
+      },
+      indicators: {
+        emaCross: Boolean(mask & 1),
+        rsi14: Boolean(mask & 2),
+        bbSqueeze: Boolean(mask & 4),
+        supertrend: Boolean(mask & 8),
+        atr10m: Boolean(mask & 16),
+        pulseSkew: Boolean(mask & 32),
+      },
+      thresholds: tArr
+        ? {
+            combinator: tArr[0] === 1 ? "and" : "or",
+            rsiHigh: tArr[1],
+            rsiLow: tArr[2],
+            atrHighBps: tArr[3],
+          }
+        : DEFAULT_THRESHOLDS,
+      rules,
+      customWeights,
+      sizing: zArr
+        ? { perRoundSol: zArr[0], maxDrawdownSol: zArr[1] }
+        : undefined,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts an encoded ?pipeline=... payload from a hash route (#mine?pipeline=... or #mine/strategies?pipeline=...). */
+export function extractPipelineFromHash(
+  hash: string | null | undefined,
+): StrategyPipelineSpec | null {
+  if (typeof hash !== "string") return null;
+  const qIdx = hash.indexOf("?");
+  if (qIdx < 0) return null;
+  const params = new URLSearchParams(hash.slice(qIdx + 1));
+  const raw = params.get("pipeline");
+  return raw ? decodePipelineShareParam(raw) : null;
+}
+
 export function loadSavedPipelines(
   owner: string | null | undefined,
   storage?: Storage | null,

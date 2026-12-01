@@ -1,11 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { CoreError } from "../core";
 import { Dialog } from "../components/shared";
 import { ShellFooterVersion } from "../components/ShellFooterVersion";
 import {
+  listServiceQuotas,
   listWallets,
   requestPasskeyStepUpToken,
   setLocalOwnerPassword,
+  type ServiceQuotaRule,
 } from "../wallets";
 import {
   ArrowUpRight,
@@ -90,7 +100,6 @@ import {
   rebalanceBucketsBps,
   weightsBpsToCurve80,
 } from "./MineAllocationCurve";
-import { MineAssetsPage } from "./mine/MineAssetsPage";
 import {
   classifyVolatilityRegime,
   computeMiningBudget,
@@ -119,7 +128,6 @@ import {
   type FocusedMarketRound,
   type UserChartMarker,
 } from "./mine/MineMarketChart";
-import { MinePortfolioPage } from "./mine/MinePortfolioPage";
 import {
   MineActiveSessionsStrip,
   MineRecordsPanel,
@@ -133,8 +141,6 @@ import {
   MineScheduleGrid,
   type ScheduleDraft,
 } from "./mine/MineScheduleGrid";
-import { MineStakePage } from "./mine/MineStakePage";
-import { MineStrategiesPage } from "./mine/MineStrategiesPage";
 import {
   DEFAULT_MINE_DISPLAY_PREFS,
   loadMineDisplayPrefs,
@@ -145,9 +151,11 @@ import {
   type MineDisplayPrefs,
 } from "./mine/mine-preferences";
 import {
+  ActionGlyph,
   formatAlertAge,
   loadAlertHistory,
   playTradingSound,
+  resolveAlertVisualMeta,
   saveAlertHistory,
   ThemedTooltipLayer,
   type AlertCategory,
@@ -155,9 +163,29 @@ import {
   type SoundMode,
   type TradingSoundKind,
 } from "./mine/mine-trading-ux";
-import type { StrategyPipelineSpec } from "./mine/mine-strategy-pipeline";
+import {
+  extractPipelineFromHash,
+  type StrategyPipelineSpec,
+} from "./mine/mine-strategy-pipeline";
 import "../vendor/wen-mining/wen-retail-scoped.css";
 import "./MineWorkspace.css";
+
+const MineAssetsPage = lazy(() =>
+  import("./mine/MineAssetsPage").then((m) => ({ default: m.MineAssetsPage })),
+);
+const MinePortfolioPage = lazy(() =>
+  import("./mine/MinePortfolioPage").then((m) => ({
+    default: m.MinePortfolioPage,
+  })),
+);
+const MineStakePage = lazy(() =>
+  import("./mine/MineStakePage").then((m) => ({ default: m.MineStakePage })),
+);
+const MineStrategiesPage = lazy(() =>
+  import("./mine/MineStrategiesPage").then((m) => ({
+    default: m.MineStrategiesPage,
+  })),
+);
 
 type ClusterChoice = "devnet" | "mainnet-beta";
 type MineSubRoute = "mine" | "assets" | "strategies" | "portfolio" | "stake";
@@ -309,7 +337,29 @@ function humanizeScheduleKind(kind: string): string {
 
 export function MineWorkspace() {
   const { t } = useUI();
-  const { core, streamClient, navigate, tab } = useWorkspace();
+  const { core, streamClient, navigate, tab, openSettingsModal } =
+    useWorkspace();
+  const [importedPipeline, setImportedPipeline] =
+    useState<StrategyPipelineSpec | null>(() =>
+      typeof window !== "undefined"
+        ? extractPipelineFromHash(window.location.hash)
+        : null,
+    );
+  const [heliusQuota, setHeliusQuota] = useState<ServiceQuotaRule | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const checkHashPipeline = () => {
+      const parsed = extractPipelineFromHash(window.location.hash);
+      if (parsed) {
+        setImportedPipeline(parsed);
+        if (tab !== "strategies") navigate("mine/strategies");
+      }
+    };
+    checkHashPipeline();
+    window.addEventListener("hashchange", checkHashPipeline);
+    return () => window.removeEventListener("hashchange", checkHashPipeline);
+  }, [navigate, tab]);
 
   const subRoute: MineSubRoute =
     tab === "assets" ||
@@ -1024,13 +1074,14 @@ export function MineWorkspace() {
           setSelectedWalletId(activeWalletId);
         }
 
-        const [pf, stk, lb, ss, mf, sk] = await Promise.all([
+        const [pf, stk, lb, ss, mf, sk, sq] = await Promise.all([
           fetchMiningPortfolio(core, cluster, activeWalletId).catch(() => null),
           fetchMiningStaking(core, cluster, activeWalletId).catch(() => null),
           fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
           listSavedMiningStrategies(core).catch(() => null),
           fetchMiningManifest(core).catch(() => null),
           fetchSelfKeeperStatus(core).catch(() => null),
+          listServiceQuotas(core).catch(() => null),
         ]);
         if (pf) setPortfolio(pf);
         if (stk) setStaking(stk);
@@ -1038,6 +1089,13 @@ export function MineWorkspace() {
         if (ss?.strategies) setSavedStrategies(ss.strategies);
         if (mf) setManifest(mf);
         if (sk) setSelfKeeper(sk);
+        if (sq?.quotas) {
+          const hel =
+            sq.quotas.find((q) =>
+              q.serviceId.toLowerCase().includes("helius"),
+            ) ?? null;
+          setHeliusQuota(hel);
+        }
       } catch (err) {
         setError(
           err instanceof Error
@@ -1286,11 +1344,18 @@ export function MineWorkspace() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Periodic protocol/round refresh + 3s candle HTTP fallback ONLY when stream is disconnected
+  // Periodic protocol/round refresh (60s when WS/SSE live, 15s disconnected) + 3s candle HTTP fallback ONLY when stream is disconnected
   useEffect(() => {
     if (core.mode !== "ready") return;
+    let lastFullSyncAt = Date.now();
     const id = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
+      const st = streamClient?.getStatus?.();
+      const connected = st === "ws" || st === "sse";
+      const minIntervalMs = connected ? 60_000 : 15_000;
+      const nowMs = Date.now();
+      if (nowMs - lastFullSyncAt < minIntervalMs) return;
+      lastFullSyncAt = nowMs;
       void reloadRef.current();
     }, 15_000);
     const fallbackId = window.setInterval(() => {
@@ -3654,56 +3719,60 @@ export function MineWorkspace() {
                         <p className="wrx-ap-empty">No recent mining alerts.</p>
                       );
                     }
-                    return filtered.map((entry) => (
-                      <div key={entry.id} className="wrx-ap-item">
-                        <i
-                          className={`wrx-toast-dot is-${entry.tone === "success" ? "ok" : entry.tone}`}
-                          aria-hidden="true"
-                        />
-                        <div className="wrx-ap-copy">
-                          <div className="wrx-ap-row">
-                            <b>{entry.title}</b>
-                            <span className="wrx-ap-age">
-                              {formatAlertAge(entry.at)}
-                            </span>
-                          </div>
-                          {entry.detail && (
-                            <span className="wrx-ap-detail">
-                              {entry.detail}
-                            </span>
-                          )}
-                          {(entry.roundSlot || entry.txSig) && (
-                            <div className="wrx-ap-links">
-                              {entry.roundSlot && (
-                                <button
-                                  type="button"
-                                  className="wrx-ap-link"
-                                  onClick={() => {
-                                    setAlertsOpen(false);
-                                    navigate("mine");
-                                    handleInspectUserRound(
-                                      Number(entry.roundSlot),
-                                    );
-                                  }}
-                                >
-                                  #{entry.roundSlot} →
-                                </button>
-                              )}
-                              {entry.txSig && (
-                                <a
-                                  className="wrx-ap-link"
-                                  href={`https://solscan.io/tx/${encodeURIComponent(entry.txSig)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  Tx ↗
-                                </a>
-                              )}
+                    return filtered.map((entry) => {
+                      const vis = resolveAlertVisualMeta(entry);
+                      return (
+                        <div key={entry.id} className="wrx-ap-item">
+                          <ActionGlyph
+                            kind={vis.icon}
+                            tone={vis.tone}
+                            size={12}
+                          />
+                          <div className="wrx-ap-copy">
+                            <div className="wrx-ap-row">
+                              <b>{entry.title}</b>
+                              <span className="wrx-ap-age">
+                                {formatAlertAge(entry.at)}
+                              </span>
                             </div>
-                          )}
+                            {entry.detail && (
+                              <span className="wrx-ap-detail">
+                                {entry.detail}
+                              </span>
+                            )}
+                            {(entry.roundSlot || entry.txSig) && (
+                              <div className="wrx-ap-links">
+                                {entry.roundSlot && (
+                                  <button
+                                    type="button"
+                                    className="wrx-ap-link"
+                                    onClick={() => {
+                                      setAlertsOpen(false);
+                                      navigate("mine");
+                                      handleInspectUserRound(
+                                        Number(entry.roundSlot),
+                                      );
+                                    }}
+                                  >
+                                    #{entry.roundSlot} →
+                                  </button>
+                                )}
+                                {entry.txSig && (
+                                  <a
+                                    className="wrx-ap-link"
+                                    href={`https://solscan.io/tx/${encodeURIComponent(entry.txSig)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    Tx ↗
+                                  </a>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    ));
+                      );
+                    });
                   })()}
                 </div>
               </div>
@@ -4313,145 +4382,163 @@ export function MineWorkspace() {
 
       {subRoute === "assets" && (
         <div className="mine-subpage-terminal">
-          <MineAssetsPage
-            leaderboard={leaderboard}
-            stats={protoStats}
-            staking={staking}
-            portfolio={portfolio}
-            round={round}
-            countdownSec={countdownSec}
-            cluster={cluster}
-            online={telemetryOnline}
-            loading={!leaderboard && core.mode === "ready"}
-            windowChoice={lbWindow}
-            onWindowChange={setLbWindow}
-            onNavigateMine={() => navigate("mine")}
-            onNavigateStake={() => navigate("mine/stake")}
-            onUseCurve={(weights) => {
-              setPresetId("custom");
-              setSelectedBucket(null);
-              setWeightsBps(weights);
-              navigate("mine");
-              setNotice("Loaded curve into Mine composer.");
-            }}
-          />
+          <Suspense
+            fallback={<div className="mine-subpage-loading">Loading…</div>}
+          >
+            <MineAssetsPage
+              leaderboard={leaderboard}
+              stats={protoStats}
+              staking={staking}
+              portfolio={portfolio}
+              round={round}
+              countdownSec={countdownSec}
+              cluster={cluster}
+              online={telemetryOnline}
+              loading={!leaderboard && core.mode === "ready"}
+              windowChoice={lbWindow}
+              onWindowChange={setLbWindow}
+              onNavigateMine={() => navigate("mine")}
+              onNavigateStake={() => navigate("mine/stake")}
+              onUseCurve={(weights) => {
+                setPresetId("custom");
+                setSelectedBucket(null);
+                setWeightsBps(weights);
+                navigate("mine");
+                setNotice("Loaded curve into Mine composer.");
+              }}
+            />
+          </Suspense>
         </div>
       )}
 
       {subRoute === "strategies" && (
         <div className="mine-subpage-terminal">
-          <MineStrategiesPage
-            presets={presets}
-            savedStrategies={savedStrategies}
-            currentWeightsBps={weightsBps}
-            rounds={
-              leaderboard?.roundsArchive?.length
-                ? leaderboard.roundsArchive
-                : (leaderboard?.rounds ?? [])
-            }
-            tenMinCandles={tenMinCandles}
-            walletOwner={walletOwner}
-            crowdWinPct={
-              leaderboard?.windows?.all?.avgWinRateBps != null
-                ? leaderboard.windows.all.avgWinRateBps / 100
-                : leaderboard?.avgWinRateBps != null
-                  ? leaderboard.avgWinRateBps / 100
-                  : null
-            }
-            online={telemetryOnline}
-            onSaveStrategy={async (inp) => {
-              await saveMiningStrategy(core, inp);
-              await loadState();
-            }}
-            onDeleteStrategy={async (id) => {
-              await deleteMiningStrategy(core, id);
-              await loadState();
-            }}
-            onUseInMine={(id, weights) => {
-              const matched = presets.some((p) => p.id === id);
-              setPresetId(matched ? id : "custom");
-              setSelectedBucket(null);
-              setWeightsBps([...weights]);
-              navigate("mine");
-              setNotice("Applied strategy to Mine composer.");
-            }}
-            onApplyPipelineSignal={handleApplyPipelineSignal}
-            onLaunchDynamicPipeline={(pipeline, liveWeights) =>
-              handleLaunchDynamicPipeline(pipeline, liveWeights)
-            }
-            onLaunchTask={openAutomateDialog}
-            onNavigateMine={() => navigate("mine")}
-            onRefresh={() => void loadState()}
-          />
+          <Suspense
+            fallback={<div className="mine-subpage-loading">Loading…</div>}
+          >
+            <MineStrategiesPage
+              presets={presets}
+              savedStrategies={savedStrategies}
+              currentWeightsBps={weightsBps}
+              rounds={
+                leaderboard?.roundsArchive?.length
+                  ? leaderboard.roundsArchive
+                  : (leaderboard?.rounds ?? [])
+              }
+              tenMinCandles={tenMinCandles}
+              walletOwner={walletOwner}
+              initialPipeline={importedPipeline}
+              onConsumeInitialPipeline={() => setImportedPipeline(null)}
+              crowdWinPct={
+                leaderboard?.windows?.all?.avgWinRateBps != null
+                  ? leaderboard.windows.all.avgWinRateBps / 100
+                  : leaderboard?.avgWinRateBps != null
+                    ? leaderboard.avgWinRateBps / 100
+                    : null
+              }
+              online={telemetryOnline}
+              onSaveStrategy={async (inp) => {
+                await saveMiningStrategy(core, inp);
+                await loadState();
+              }}
+              onDeleteStrategy={async (id) => {
+                await deleteMiningStrategy(core, id);
+                await loadState();
+              }}
+              onUseInMine={(id, weights) => {
+                const matched = presets.some((p) => p.id === id);
+                setPresetId(matched ? id : "custom");
+                setSelectedBucket(null);
+                setWeightsBps([...weights]);
+                navigate("mine");
+                setNotice("Applied strategy to Mine composer.");
+              }}
+              onApplyPipelineSignal={handleApplyPipelineSignal}
+              onLaunchDynamicPipeline={(pipeline, liveWeights) =>
+                handleLaunchDynamicPipeline(pipeline, liveWeights)
+              }
+              onLaunchTask={openAutomateDialog}
+              onNavigateMine={() => navigate("mine")}
+              onRefresh={() => void loadState()}
+            />
+          </Suspense>
         </div>
       )}
 
       {subRoute === "portfolio" && (
         <div className="mine-subpage-terminal">
-          <MinePortfolioPage
-            portfolio={portfolio}
-            staking={staking}
-            stats={protoStats}
-            leaderboard={leaderboard}
-            sessions={status?.sessions ?? []}
-            round={round}
-            wallet={currentWallet ?? undefined}
-            cluster={cluster}
-            online={telemetryOnline}
-            busy={busy}
-            onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
-            onClaimAll={() => void handleClaimAll()}
-            onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
-            onCloseNonce={(it) => void handleCloseNonce(it)}
-            onDepositSession={(id, sol) =>
-              void handleSessionAction("deposit", id, sol)
-            }
-            onStopSession={(id) => void handleSessionAction("stop", id)}
-            onCloseSession={(id) => void handleSessionAction("close", id)}
-            onOpenPolicy={openWalletPolicyModal}
-            onAddWallet={openAddMiningWallet}
-            onRefresh={() => void loadState()}
-            onNavigateMine={() => navigate("mine")}
-            onNavigateStake={() => navigate("mine/stake")}
-            onOpenRound={(slot) => {
-              setRecordsTab("rounds");
-              navigate("mine");
-              setNotice(`Opened Round #${slot} in Mine.`);
-            }}
-            onReplayCurve={(weights) => {
-              setPresetId("custom");
-              setSelectedBucket(null);
-              setWeightsBps(weights);
-              navigate("mine");
-              setNotice("Loaded round allocation into Mine composer.");
-            }}
-          />
+          <Suspense
+            fallback={<div className="mine-subpage-loading">Loading…</div>}
+          >
+            <MinePortfolioPage
+              portfolio={portfolio}
+              staking={staking}
+              stats={protoStats}
+              leaderboard={leaderboard}
+              sessions={status?.sessions ?? []}
+              round={round}
+              wallet={currentWallet ?? undefined}
+              cluster={cluster}
+              online={telemetryOnline}
+              busy={busy}
+              onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
+              onClaimAll={() => void handleClaimAll()}
+              onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
+              onCloseNonce={(it) => void handleCloseNonce(it)}
+              onDepositSession={(id, sol) =>
+                void handleSessionAction("deposit", id, sol)
+              }
+              onStopSession={(id) => void handleSessionAction("stop", id)}
+              onCloseSession={(id) => void handleSessionAction("close", id)}
+              onOpenPolicy={openWalletPolicyModal}
+              onAddWallet={openAddMiningWallet}
+              onRefresh={() => void loadState()}
+              onNavigateMine={() => navigate("mine")}
+              onNavigateStake={() => navigate("mine/stake")}
+              onOpenRound={(slot) => {
+                setRecordsTab("rounds");
+                navigate("mine");
+                setNotice(`Opened Round #${slot} in Mine.`);
+              }}
+              onReplayCurve={(weights) => {
+                setPresetId("custom");
+                setSelectedBucket(null);
+                setWeightsBps(weights);
+                navigate("mine");
+                setNotice("Loaded round allocation into Mine composer.");
+              }}
+            />
+          </Suspense>
         </div>
       )}
 
       {subRoute === "stake" && (
         <div className="mine-subpage-terminal">
-          <MineStakePage
-            staking={staking}
-            stats={protoStats}
-            rounds={
-              leaderboard?.roundsArchive?.length
-                ? leaderboard.roundsArchive
-                : (leaderboard?.rounds ?? [])
-            }
-            btcUsd={round?.markPriceUsd ?? null}
-            cluster={cluster}
-            selectedWalletId={selectedWalletId}
-            online={telemetryOnline}
-            mainnetLocked={mainnetLocked}
-            busy={busy}
-            onStake={(sat) => void handleStakeAction("stake", sat)}
-            onUnstake={(sat) => void handleStakeAction("unstake", sat)}
-            onActivate={() => void handleStakeAction("activate")}
-            onClaimBtc={() => void handleStakeAction("claim_btc")}
-            onAddWallet={openAddMiningWallet}
-            onNavigateMine={() => navigate("mine")}
-          />
+          <Suspense
+            fallback={<div className="mine-subpage-loading">Loading…</div>}
+          >
+            <MineStakePage
+              staking={staking}
+              stats={protoStats}
+              rounds={
+                leaderboard?.roundsArchive?.length
+                  ? leaderboard.roundsArchive
+                  : (leaderboard?.rounds ?? [])
+              }
+              btcUsd={round?.markPriceUsd ?? null}
+              cluster={cluster}
+              selectedWalletId={selectedWalletId}
+              online={telemetryOnline}
+              mainnetLocked={mainnetLocked}
+              busy={busy}
+              onStake={(sat) => void handleStakeAction("stake", sat)}
+              onUnstake={(sat) => void handleStakeAction("unstake", sat)}
+              onActivate={() => void handleStakeAction("activate")}
+              onClaimBtc={() => void handleStakeAction("claim_btc")}
+              onAddWallet={openAddMiningWallet}
+              onNavigateMine={() => navigate("mine")}
+            />
+          </Suspense>
         </div>
       )}
 
@@ -4499,6 +4586,23 @@ export function MineWorkspace() {
             >
               ~{formatSatFloat(liveEstSatPerRound, { compact: true })} WENSAT/r
             </span>
+            {heliusQuota && (
+              <button
+                type="button"
+                className={`wrx-tel-item wrx-tel-quota${heliusQuota.warning80Pct ? " is-warn" : ""}`}
+                title={`Solana RPC credits today (${heliusQuota.creditsToday.toLocaleString()}${heliusQuota.dailyCreditBudget ? ` / ${heliusQuota.dailyCreditBudget.toLocaleString()}` : ""}) — open Quotas`}
+                onClick={() => openSettingsModal("data")}
+              >
+                RPC{" "}
+                {heliusQuota.creditsToday >= 1000
+                  ? `${(heliusQuota.creditsToday / 1000).toFixed(1)}k`
+                  : heliusQuota.creditsToday}
+                {heliusQuota.dailyCreditBudget
+                  ? `/${Math.round(heliusQuota.dailyCreditBudget / 1000)}k`
+                  : ""}{" "}
+                cr
+              </button>
+            )}
             {selectedWalletId && claimBadgeCount > 0 && (
               <button
                 type="button"
@@ -4529,7 +4633,10 @@ export function MineWorkspace() {
           aria-label="Mining notifications"
         >
           {toastStack.map((item) => {
-            const dotCls = item.tone === "success" ? "ok" : item.tone;
+            const vis = resolveAlertVisualMeta({
+              tone: item.tone,
+              title: item.title,
+            });
             return (
               <div
                 key={item.id}
@@ -4538,10 +4645,7 @@ export function MineWorkspace() {
                 onMouseEnter={() => pauseToast(item.id)}
                 onMouseLeave={() => resumeToast(item.id, item.durationMs)}
               >
-                <i
-                  className={`wrx-toast-dot is-${dotCls}`}
-                  aria-hidden="true"
-                />
+                <ActionGlyph kind={vis.icon} tone={vis.tone} size={12} />
                 <div className="wrx-toast-copy">
                   <strong>{item.title}</strong>
                   {(item.detail || item.txSignature) && (
