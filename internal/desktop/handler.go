@@ -595,14 +595,16 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/cloud/") {
 		rel := strings.TrimPrefix(route, "/api/v1/cloud/")
 		switch rel {
-		case "status":
+		case "status", "runner/status":
 			return method == http.MethodGet
 		case "config":
 			return method == http.MethodPut
 		case "entitlement":
 			return method == http.MethodPost || method == http.MethodDelete
-		case "runner/sync":
+		case "runner/sync", "runner/alerts/test":
 			return method == http.MethodPost
+		case "runner/alerts":
+			return method == http.MethodGet || method == http.MethodPost
 		case "api-keys":
 			return method == http.MethodGet || method == http.MethodPost
 		default:
@@ -830,7 +832,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodPost
 	case "/api/v1/hub/packages", "/api/v1/swarm/status":
 		return method == http.MethodGet
-	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/export-task":
+	case "/api/v1/hub/publish", "/api/v1/hub/install", "/api/v1/hub/export-task", "/api/v1/hub/sync":
 		return method == http.MethodPost
 	case "/api/v1/swarm/config":
 		return method == http.MethodPut
@@ -838,7 +840,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPost
 	case "/api/v1/solana/tokens/search", "/api/v1/solana/tokens/meta", "/api/v1/solana/prices", "/api/v1/solana/token-icon", "/api/v1/solana/defi/pools":
 		return method == http.MethodGet
-	case "/api/v1/solana/defi/action/preview":
+	case "/api/v1/solana/defi/action/preview", "/api/v1/solana/defi/action/prepare":
 		return method == http.MethodPost
 	case "/api/v1/trade/state", "/api/v1/trade/accounts":
 		return method == http.MethodGet

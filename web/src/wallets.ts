@@ -1797,6 +1797,13 @@ export async function listSolanaDeFiPools(
   return core.request(`solana/defi/pools${qs ? `?${qs}` : ""}`, "GET");
 }
 
+export interface SolanaDeFiActionPrepareResponse {
+  preview: SolanaDeFiActionPreview;
+  review: WalletReview;
+  executionPath:
+    "direct_defi_tx" | "jupiter_lst_swap" | "devnet_rehearsal_intent" | string;
+}
+
 export async function previewSolanaDeFiAction(
   core: CoreRequestOnly,
   req: {
@@ -1809,6 +1816,22 @@ export async function previewSolanaDeFiAction(
   },
 ): Promise<SolanaDeFiActionPreview> {
   return core.request("solana/defi/action/preview", "POST", req);
+}
+
+export async function prepareSolanaDeFiAction(
+  core: CoreRequestOnly,
+  req: {
+    walletId: string;
+    poolId: string;
+    action?: string;
+    amountHuman: string;
+    rangeWidthPct?: number;
+    autopilotStrategy?: string;
+    slippageBps?: number;
+    rawUnsignedTxBase64?: string;
+  },
+): Promise<SolanaDeFiActionPrepareResponse> {
+  return core.request("solana/defi/action/prepare", "POST", req);
 }
 
 export async function listWalletDeFiPositions(

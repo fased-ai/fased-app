@@ -1881,6 +1881,22 @@
   font-size: 14px;
 }
 
+.trd-defi-action-chips,
+.trd-defi-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.trd-defi-btn-row > button {
+  flex: 1 1 0;
+}
+
+.trd-defi-sign-stack {
+  display: grid;
+  gap: 8px;
+}
+
 @media (max-width: 960px) {
   .trd-defi-body {
     grid-template-columns: minmax(0, 1fr);

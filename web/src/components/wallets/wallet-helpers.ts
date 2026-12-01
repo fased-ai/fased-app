@@ -15,6 +15,24 @@ export const TOKEN_2022_PROGRAM_ID =
 export const ATA_PROGRAM_ID = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
 export const JUPITER_V6_PROGRAM_ID =
   "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
+export const METEORA_DLMM_PROGRAM_ID =
+  "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+export const METEORA_DAMM_PROGRAM_ID =
+  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+export const RAYDIUM_CLMM_PROGRAM_ID =
+  "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK";
+export const ORCA_WHIRLPOOL_PROGRAM_ID =
+  "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc";
+export const KAMINO_LEND_PROGRAM_ID =
+  "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD";
+
+export const DEFI_SOLANA_PROGRAMS = [
+  METEORA_DLMM_PROGRAM_ID,
+  METEORA_DAMM_PROGRAM_ID,
+  RAYDIUM_CLMM_PROGRAM_ID,
+  ORCA_WHIRLPOOL_PROGRAM_ID,
+  KAMINO_LEND_PROGRAM_ID,
+] as const;
 
 export const CORE_SOLANA_PROGRAMS = [
   SYSTEM_PROGRAM_ID,
@@ -30,6 +48,11 @@ export const TRADING_DEFAULT_OPERATIONS = [
   "jupiter.swap",
   "jupiter.trigger",
   "trade.order",
+  "solana.defi.deposit",
+  "solana.defi.withdraw",
+  "solana.defi.claim",
+  "solana.defi.stake",
+  "solana.defi.supply",
 ] as const;
 
 export const TRADING_DEFAULT_PROGRAMS = [

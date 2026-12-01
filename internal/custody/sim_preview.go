@@ -25,7 +25,12 @@ func humanProgramName(progID string) string {
 		return "Jupiter Trigger V1"
 	case onchain.WENMiningDevnetProgramID:
 		return "WEN Mining"
+	case SolanaMemoProgram:
+		return "SPL Memo v2"
 	default:
+		if defiName := onchain.DeFiProgramName(progID); defiName != "" {
+			return defiName
+		}
 		if len(progID) > 10 {
 			return progID[:4] + "…" + progID[len(progID)-4:]
 		}
@@ -146,6 +151,41 @@ func buildReviewSimPreview(
 		}
 	case "jupiter.triggerV1":
 		summary = fmt.Sprintf("On-chain Jupiter Trigger V1 order (%s %s)", amountHuman, firstStr(symbol, "TOKEN"))
+	case DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
+		sym := firstStr(symbol, shortMintLabel(mintAddr))
+		if amountHuman != "" && amountHuman != "0" {
+			deltas = append(deltas, SimBalanceDelta{
+				Direction:   "out",
+				Symbol:      sym,
+				Mint:        mintAddr,
+				AmountHuman: amountHuman,
+				USD:         estimatedUSD,
+			})
+		}
+		switch op {
+		case DeFiOpStake:
+			summary = fmt.Sprintf("Stake %s %s via DeFi protocol", amountHuman, sym)
+		case DeFiOpSupply:
+			summary = fmt.Sprintf("Supply %s %s collateral", amountHuman, sym)
+		default:
+			summary = fmt.Sprintf("Deposit %s %s into LP", amountHuman, sym)
+		}
+	case DeFiOpWithdraw, DeFiOpClaim:
+		sym := firstStr(symbol, shortMintLabel(firstStr(outputMintAddr, mintAddr)))
+		if amountHuman != "" && amountHuman != "0" {
+			deltas = append(deltas, SimBalanceDelta{
+				Direction:   "in",
+				Symbol:      sym,
+				Mint:        firstStr(outputMintAddr, mintAddr),
+				AmountHuman: amountHuman,
+				USD:         estimatedUSD,
+			})
+		}
+		if op == DeFiOpClaim {
+			summary = fmt.Sprintf("Claim accrued DeFi yield (%s)", sym)
+		} else {
+			summary = fmt.Sprintf("Withdraw %s %s from LP", amountHuman, sym)
+		}
 	default:
 		if strings.HasPrefix(op, "mining.") {
 			if amountHuman != "" && amountHuman != "0" {

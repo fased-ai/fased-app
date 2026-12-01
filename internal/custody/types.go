@@ -37,7 +37,31 @@ const (
 	LedgerConfirmed = "confirmed"
 	LedgerFailed    = "failed"
 	LedgerUnknown   = "unknown"
+
+	DeFiOpDeposit  = "solana.defi.deposit"
+	DeFiOpWithdraw = "solana.defi.withdraw"
+	DeFiOpClaim    = "solana.defi.claim"
+	DeFiOpStake    = "solana.defi.stake"
+	DeFiOpSupply   = "solana.defi.supply"
 )
+
+func isSolanaDeFiOp(op string) bool {
+	switch op {
+	case DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
+		return true
+	default:
+		return false
+	}
+}
+
+func isSolanaDeFiOutgoingOp(op string) bool {
+	switch op {
+	case DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
+		return true
+	default:
+		return false
+	}
+}
 
 var (
 	ErrWalletNotFound    = errors.New("wallet not found")
@@ -402,6 +426,10 @@ type PrepareReviewRequest struct {
 	BatchCloseAccounts     []BatchCloseInput     `json:"batchCloseAccounts,omitempty"`
 	BatchBurnCloseAccounts []BatchBurnCloseInput `json:"batchBurnCloseAccounts,omitempty"`
 	WENMining              *WENMiningRequest     `json:"wenMining,omitempty"`
+	DeFiProgramID          string                `json:"defiProgramId,omitempty"`
+	DeFiPoolID             string                `json:"defiPoolId,omitempty"`
+	DeFiPoolName           string                `json:"defiPoolName,omitempty"`
+	Symbol                 string                `json:"symbol,omitempty"`
 }
 
 // TokenBalance holds a single SPL or Token-2022 account balance queried via signer RPC

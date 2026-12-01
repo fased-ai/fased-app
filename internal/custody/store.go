@@ -2239,6 +2239,14 @@ func reviewSOLDebit(rev WalletReview) (uint64, error) {
 			return rev.AmountRaw + rev.EstimatedFeeLamports, nil
 		}
 		return rev.EstimatedFeeLamports, nil
+	case DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
+		if rev.Mint == onchain.SOL && rev.AmountRaw > 0 {
+			if rev.AmountRaw > math.MaxUint64-rev.EstimatedFeeLamports {
+				return 0, errors.New("debit overflows uint64")
+			}
+			return rev.AmountRaw + rev.EstimatedFeeLamports, nil
+		}
+		return rev.EstimatedFeeLamports, nil
 	case "solana.closeTokenAccount", "solana.batchCloseTokenAccount", "solana.burnAndCloseTokenAccount":
 		// Closing empty or burned dust token accounts reclaims ~0.00203928 SOL rent per account (net positive SOL).
 		return 0, nil
@@ -2253,7 +2261,7 @@ func reviewSPLDebit(rev WalletReview) (mint string, amountRaw uint64) {
 		if rev.Mint != "" && rev.AmountRaw > 0 {
 			return rev.Mint, rev.AmountRaw
 		}
-	case "jupiter.swap":
+	case "jupiter.swap", DeFiOpDeposit, DeFiOpStake, DeFiOpSupply:
 		if rev.Mint != "" && rev.Mint != onchain.SOL && rev.AmountRaw > 0 {
 			return rev.Mint, rev.AmountRaw
 		}
@@ -2277,7 +2285,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	if op == "" {
 		op = "solana.nativeTransfer"
 	}
-	if op != "solana.nativeTransfer" && op != "solana.batchNativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "solana.batchCloseTokenAccount" && op != "solana.burnAndCloseTokenAccount" && op != "jupiter.swap" && op != "jupiter.triggerV1" && !isMiningOperation(op) {
+	if op != "solana.nativeTransfer" && op != "solana.batchNativeTransfer" && op != "solana.splTransferChecked" && op != "solana.closeTokenAccount" && op != "solana.batchCloseTokenAccount" && op != "solana.burnAndCloseTokenAccount" && op != "jupiter.swap" && op != "jupiter.triggerV1" && !isSolanaDeFiOp(op) && !isMiningOperation(op) {
 		return WalletReview{}, fmt.Errorf("%w: unsupported prepare operation %q", ErrPolicyDenied, op)
 	}
 
@@ -2429,6 +2437,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		opAllowed = slices.Contains(w.Policy.Operations, "solana.nativeTransfer")
 	}
 	if !opAllowed && op == "jupiter.triggerV1" {
+		opAllowed = slices.Contains(w.Policy.Operations, "jupiter.swap")
+	}
+	if !opAllowed && isSolanaDeFiOp(op) && !req.IsBotOrAuto {
 		opAllowed = slices.Contains(w.Policy.Operations, "jupiter.swap")
 	}
 	if !opAllowed {
@@ -3060,6 +3071,124 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}
 		programs = progList
 
+	case DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
+		progID := strings.TrimSpace(req.DeFiProgramID)
+		if progID == "" {
+			progID = strings.TrimSpace(req.Destination)
+		}
+		if !onchain.IsAllowedSolanaDeFiProgram(progID) {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: DeFi program %q is not in Fased pinned allowlist", ErrPolicyDenied, progID)
+		}
+		if req.IsBotOrAuto && !slices.Contains(w.Policy.Programs, progID) {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: autonomous DeFi execution requires program %s allowlisted in wallet policy", ErrPolicyDenied, progID)
+		}
+		rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
+		if rawTx != "" {
+			_, ownerPK, pkErr := ValidateSolanaPublicAddress(w.PublicKey)
+			if pkErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, pkErr
+			}
+			_, defiProgs, vErr := onchain.ExtractAndValidateSolanaDeFiMessage(rawTx, ownerPK, progID)
+			if vErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)
+			}
+			programs = defiProgs
+		} else {
+			isFixtureOrDevnet := s.cfg.FixtureMode || strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "devnet")
+			if !isFixtureOrDevnet {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: Mainnet DeFi %s requires rawUnsignedTxBase64 from protocol builder or LST Jupiter route", ErrPolicyDenied, op)
+			}
+			programs = []string{SolanaComputeBudget, SolanaMemoProgram, progID}
+		}
+		destAddr = progID
+		mintAddr = strings.TrimSpace(req.Mint)
+		if mintAddr == "" {
+			mintAddr = onchain.SOL
+		}
+		outputMintAddr = strings.TrimSpace(req.OutputMint)
+		symbol = firstStr(strings.TrimSpace(req.Symbol), shortMintLabel(mintAddr))
+		decimals = req.Decimals
+		if decimals == 0 {
+			if mintAddr == onchain.SOL {
+				decimals = 9
+			} else {
+				decimals = 6
+			}
+		}
+		amountHuman = strings.TrimSpace(req.AmountHuman)
+		if amountRaw == 0 && amountHuman != "" && amountHuman != "0" {
+			parsed, pErr := ParseHumanAmountToRaw(amountHuman, decimals)
+			if pErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, pErr
+			}
+			amountRaw = parsed
+		}
+		if isSolanaDeFiOutgoingOp(op) && amountRaw == 0 {
+			s.mu.Unlock()
+			return WalletReview{}, fmt.Errorf("%w: amount must be positive for %s", ErrPolicyDenied, op)
+		}
+		if amountHuman == "" {
+			amountHuman = FormatRawAmount(amountRaw, decimals)
+		}
+		estimatedUSD = req.EstimatedUSD
+		estFeeLamports = 15_000
+		if isSolanaDeFiOutgoingOp(op) {
+			if mintAddr == onchain.SOL {
+				if amountRaw > math.MaxUint64-estFeeLamports {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: DeFi SOL amount overflows uint64", ErrPolicyDenied)
+				}
+				solNeed := amountRaw + estFeeLamports
+				if w.Policy.SOLCap.MaxPerTxRaw < solNeed ||
+					w.DailySpentLamports > math.MaxUint64-w.DailyReservedLamports ||
+					w.DailySpentLamports+w.DailyReservedLamports > math.MaxUint64-solNeed ||
+					w.DailySpentLamports+w.DailyReservedLamports+solNeed > w.Policy.SOLCap.MaxDailyRaw {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: DeFi SOL amount exceeds wallet SOL cap", ErrPolicyDenied)
+				}
+			} else {
+				if tc, ok := findTokenCap(w.Policy.TokenCaps, mintAddr); ok {
+					if amountRaw > tc.MaxPerTxRaw {
+						s.mu.Unlock()
+						return WalletReview{}, fmt.Errorf("%w: DeFi token amount exceeds per-tx cap for %s", ErrPolicyDenied, mintAddr)
+					}
+					tokUse := w.DailyTokenUsage[mintAddr]
+					if tokUse.SpentRaw > math.MaxUint64-tokUse.ReservedRaw ||
+						tokUse.SpentRaw+tokUse.ReservedRaw > math.MaxUint64-amountRaw ||
+						tokUse.SpentRaw+tokUse.ReservedRaw+amountRaw > tc.MaxDailyRaw {
+						s.mu.Unlock()
+						return WalletReview{}, fmt.Errorf("%w: DeFi token amount exceeds daily cap for %s", ErrPolicyDenied, mintAddr)
+					}
+				} else if !w.Policy.AllowAnySwapToken && w.Policy.MaxDailyUSD <= 0 {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: DeFi token mint %s is not allowlisted in wallet token caps", ErrPolicyDenied, mintAddr)
+				}
+				if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
+					w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
+					s.mu.Unlock()
+					return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+				}
+			}
+		} else {
+			if w.Policy.SOLCap.MaxPerTxRaw < estFeeLamports ||
+				w.DailySpentLamports+w.DailyReservedLamports+estFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: fee lamports exceed remaining SOL cap", ErrPolicyDenied)
+			}
+		}
+		if w.Policy.MaxDailyUSD > 0 && estimatedUSD > 0 {
+			if w.Policy.MaxDailyUSD < estimatedUSD {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: DeFi action ($%.2f) exceeds max daily USD cap ($%.2f)", ErrPolicyDenied, estimatedUSD, w.Policy.MaxDailyUSD)
+			}
+		}
+
 	default:
 		if !isMiningOperation(op) {
 			break
@@ -3086,7 +3215,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	}
 
 	// Enforce minimum SOL gas/rent reserve floor (unlocked so RPC call never holds custody mutex).
-	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || op == MiningOpCommit) {
+	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit) {
 		solDebit := amountRaw + estFeeLamports
 		var curBal uint64
 		if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
@@ -3175,6 +3304,17 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		msgBytes, err = onchain.BuildBatchBurnAndCloseTokenAccountMessage(feePayerPK, destPK, bh, batchBurnLegs, 0, priorityFeeMicro)
 	case "jupiter.triggerV1":
 		msgBytes, _, err = onchain.ExtractAndValidateJupiterTriggerMessage(req.RawUnsignedTxBase64, feePayerPK)
+	case DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
+		if strings.TrimSpace(req.RawUnsignedTxBase64) != "" {
+			msgBytes, _, err = onchain.ExtractAndValidateSolanaDeFiMessage(req.RawUnsignedTxBase64, feePayerPK, destAddr)
+		} else {
+			bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+			if bErr != nil {
+				return WalletReview{}, bErr
+			}
+			bhBytes, lastValidBlockHeight = bh, lvh
+			msgBytes, err = onchain.BuildSolanaDeFiRehearsalMessage(feePayerPK, bh, destAddr, op, firstStr(strings.TrimSpace(req.DeFiPoolID), destAddr), amountHuman, 80_000, priorityFeeMicro)
+		}
 	case "jupiter.swap":
 		q := *req.JupiterQuote
 		q.Owner = w.PublicKey

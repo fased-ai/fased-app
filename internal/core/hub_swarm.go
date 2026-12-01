@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/fased-ai/fased-app/internal/cloud"
 	"github.com/fased-ai/fased-app/internal/desk"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
@@ -216,6 +217,7 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			Version          string  `json:"version,omitempty"`
 			PriceMonthlyUSD  float64 `json:"priceMonthlyUsd,omitempty"`
 			PriceMonthlyFCOD float64 `json:"priceMonthlyFcod,omitempty"`
+			PublishRemote    bool    `json:"publishRemote,omitempty"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return true
@@ -225,7 +227,29 @@ func (h *HTTPHandler) handleStage6Route(w http.ResponseWriter, r *http.Request, 
 			writeError(w, 400, expErr.Error())
 			return true
 		}
+		if req.PublishRemote {
+			if err := h.store.publishHubPackageRemote(r.Context(), pkg); err != nil {
+				writeError(w, 502, fmt.Sprintf("saved locally but remote publish failed: %v", err))
+				return true
+			}
+		}
 		writeJSON(w, 200, pkg)
+		return true
+
+	case "/api/v1/hub/sync":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return true
+		}
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return true
+		}
+		res, syncErr := h.store.syncRemoteHubCatalog(r.Context())
+		if syncErr != nil {
+			writeError(w, 502, syncErr.Error())
+			return true
+		}
+		writeJSON(w, 200, res)
 		return true
 
 	case "/api/v1/swarm/status":
@@ -913,6 +937,116 @@ func (s *Store) exportTaskAsHubPackage(ctx context.Context, taskID, authorName, 
 		Payload:          pkg.Payload,
 		SignatureHex:     pkg.SignatureHex,
 	})
+}
+
+type HubSyncResult struct {
+	Endpoint string        `json:"endpoint"`
+	Mode     string        `json:"mode"` // remote | local_fixture
+	Total    int           `json:"total"`
+	Synced   int           `json:"synced"`
+	Skipped  int           `json:"skipped"`
+	Rejected int           `json:"rejected"`
+	Packages []hub.Package `json:"packages"`
+}
+
+func (s *Store) publishHubPackageRemote(ctx context.Context, pkg hub.Package) error {
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+	if !useRemote {
+		return nil
+	}
+	return cloud.PublishRemoteHubPackage(ctx, nil, st.Config.APIBaseURL, cloud.RemoteHubPackage{
+		ID:               pkg.ID,
+		Kind:             pkg.Kind,
+		Name:             pkg.Name,
+		Version:          pkg.Version,
+		AuthorName:       pkg.AuthorName,
+		Description:      pkg.Description,
+		Category:         pkg.Category,
+		PriceMonthlyUSD:  pkg.PriceMonthlyUSD,
+		PriceMonthlyFCOD: pkg.PriceMonthlyFCOD,
+		PlatformFeePct:   pkg.PlatformFeePct,
+		Verified4Gate:    pkg.Verified4Gate,
+		AuthorPubKeyHex:  pkg.AuthorPubKeyHex,
+		SignatureHex:     pkg.SignatureHex,
+		Payload:          pkg.Payload,
+		PayloadSHA256:    pkg.PayloadSHA256,
+		CreatedAt:        pkg.CreatedAt,
+	})
+}
+
+func (s *Store) syncRemoteHubCatalog(ctx context.Context) (HubSyncResult, error) {
+	rt, err := s.ensureStage6Runtime()
+	if err != nil {
+		return HubSyncResult{}, err
+	}
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+
+	if !useRemote {
+		view, lErr := rt.hub.List(ctx)
+		if lErr != nil {
+			return HubSyncResult{}, lErr
+		}
+		return HubSyncResult{
+			Endpoint: st.Config.APIBaseURL,
+			Mode:     "local_fixture",
+			Total:    len(view.Packages),
+			Synced:   0,
+			Skipped:  len(view.Packages),
+			Rejected: 0,
+			Packages: view.Packages,
+		}, nil
+	}
+
+	remotePkgs, err := cloud.FetchRemoteHubCatalog(ctx, nil, st.Config.APIBaseURL)
+	if err != nil {
+		return HubSyncResult{}, err
+	}
+	synced, skipped, rejected := 0, 0, 0
+	for _, rp := range remotePkgs {
+		_, pubErr := rt.hub.Publish(ctx, hub.PublishRequest{
+			ID:               rp.ID,
+			Name:             rp.Name,
+			Kind:             rp.Kind,
+			Version:          rp.Version,
+			AuthorPubKeyHex:  rp.AuthorPubKeyHex,
+			AuthorName:       rp.AuthorName,
+			Description:      rp.Description,
+			Category:         rp.Category,
+			PriceMonthlyUSD:  rp.PriceMonthlyUSD,
+			PriceMonthlyFCOD: rp.PriceMonthlyFCOD,
+			PlatformFeePct:   rp.PlatformFeePct,
+			Verified4Gate:    rp.Verified4Gate,
+			Payload:          rp.Payload,
+			SignatureHex:     rp.SignatureHex,
+		})
+		if pubErr == nil {
+			synced++
+		} else if errors.Is(pubErr, hub.ErrAuthorMismatch) {
+			// Respect local TOFU author-key pinning without failing the sync batch.
+			skipped++
+		} else {
+			rejected++
+		}
+	}
+	view, lErr := rt.hub.List(ctx)
+	if lErr != nil {
+		return HubSyncResult{}, lErr
+	}
+	return HubSyncResult{
+		Endpoint: st.Config.APIBaseURL,
+		Mode:     "remote",
+		Total:    len(remotePkgs),
+		Synced:   synced,
+		Skipped:  skipped,
+		Rejected: rejected,
+		Packages: view.Packages,
+	}, nil
 }
 
 // handleSwarmRelay admits unauthenticated peer-to-peer HTTP POSTs authenticated solely by
