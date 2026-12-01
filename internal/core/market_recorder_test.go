@@ -144,7 +144,7 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	}
 
 	// 7. MCP resources & read tools work cleanly
-	for _, uri := range []string{"fased://market/recorder", "fased://market/composite"} {
+	for _, uri := range []string{"fased://market/recorder", "fased://market/composite", "fased://market/options"} {
 		res, rErr := readMCPResource(ctx, s, uri)
 		if rErr != nil || res == nil {
 			t.Fatalf("readMCPResource(%s) err=%v", uri, rErr)
@@ -156,6 +156,7 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 	}{
 		{"get_market_points", `{"dataset":"composite","base":"BTC","limit":10}`},
 		{"get_cross_exchange_composite", `{"base":"BTC","windowSec":3600}`},
+		{"get_options_gex", `{"base":"BTC","expiry":"all"}`},
 		{"get_orderbook_heatmap", `{"venue":"hyperliquid","symbol":"BTC","limit":12}`},
 		{"get_tpo_profile", `{"venue":"hyperliquid","symbol":"BTC","interval":"30m","limit":24}`},
 		{"get_recorder_status", `{}`},
@@ -169,6 +170,33 @@ func TestStepBMarketRecorderPointsLLMsMCPAndWorkflow(t *testing.T) {
 		if tErr != nil || out == nil {
 			t.Fatalf("execute %s failed: %v", tc.name, tErr)
 		}
+	}
+
+	// 7b. Options GEX HTTP route + /mcp scoped bearer alias work cleanly
+	gexW := call(http.MethodGet, "/api/v1/market/options/gex?base=BTC&expiry=all", "")
+	if gexW.Code != http.StatusOK || !strings.Contains(gexW.Body.String(), `"callWall"`) || !strings.Contains(gexW.Body.String(), `"gammaFlip"`) {
+		t.Fatalf("GET /api/v1/market/options/gex = %d: %s", gexW.Code, gexW.Body.String())
+	}
+	mcpTok, _, err := s.CreateMCPTokenWithScopes(ctx, "Alias Test", 0, []string{"read"})
+	if err != nil {
+		t.Fatalf("CreateMCPTokenWithScopes: %v", err)
+	}
+	aliasReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7332/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":77,"method":"ping"}`))
+	aliasReq.Host = "127.0.0.1:7332"
+	aliasReq.Header.Set("Authorization", "Bearer "+mcpTok)
+	aliasReq.Header.Set("Content-Type", "application/json")
+	aliasW := httptest.NewRecorder()
+	h.ServeHTTP(aliasW, aliasReq)
+	if aliasW.Code != http.StatusOK || !strings.Contains(aliasW.Body.String(), `"result":{}`) {
+		t.Fatalf("POST /mcp with scoped bearer = %d: %s", aliasW.Code, aliasW.Body.String())
+	}
+	gexScopedReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7332/api/v1/market/options/gex?base=SOL", nil)
+	gexScopedReq.Host = "127.0.0.1:7332"
+	gexScopedReq.Header.Set("Authorization", "Bearer "+mcpTok)
+	gexScopedW := httptest.NewRecorder()
+	h.ServeHTTP(gexScopedW, gexScopedReq)
+	if gexScopedW.Code != http.StatusOK || !strings.Contains(gexScopedW.Body.String(), `"base":"SOL"`) {
+		t.Fatalf("GET /api/v1/market/options/gex with scoped bearer = %d: %s", gexScopedW.Code, gexScopedW.Body.String())
 	}
 
 	// 8. WebSocket topic parser supports composite, liquidation, and heatmap topics

@@ -433,6 +433,22 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "get_options_gex",
+				Tier:        toolTierRead,
+				Description: "Fetch live free-public Deribit options dealer Gamma Exposure (GEX), Call Wall, Put Wall, Gamma Flip, Max Pain, ATM IV, 25-delta Skew, 1D/7D implied move, and expiry term structure for BTC, ETH, or SOL.",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"base":   map[string]any{"type": "string", "description": "Base asset ticker (BTC, ETH, or SOL)."},
+						"expiry": map[string]any{"type": "string", "description": "Optional Deribit expiry code (e.g. 26MAR27) or 'all' (default)."},
+					},
+					"required": []string{"base"},
+				},
+			},
+			execute: toolGetOptionsGEX,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "get_recorder_status",
 				Tier:        toolTierRead,
 				Description: "Inspect the opt-in 24/7 local SQLite Market Data Recorder state, tracked symbols, partition counts, captured rows, and disk usage.",

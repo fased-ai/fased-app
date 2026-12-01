@@ -9,6 +9,7 @@ import type {
 } from "lightweight-charts";
 import type {
   LiquidationEvent,
+  OptionsGEXSnapshot,
   OrderbookHeatmap,
   TPOSessionProfile,
 } from "../../market-data";
@@ -371,6 +372,161 @@ export class LiquidationOverlayPrimitive implements ISeriesPrimitive<Time> {
 
   setEvents(events: LiquidationEvent[]) {
     this.events = events;
+    this._attached?.requestUpdate();
+  }
+
+  updateAllViews() {}
+
+  paneViews(): readonly IPrimitivePaneView[] {
+    return [this.view];
+  }
+}
+
+/**
+ * Renders Deribit Options Net GEX bars per strike alongside Call Wall, Put Wall,
+ * Gamma Flip, and Max Pain price markers directly on the chart.
+ */
+export class OptionsGexPrimitive implements ISeriesPrimitive<Time> {
+  private _attached: SeriesAttachedParameter<Time> | null = null;
+  private snapshot: OptionsGEXSnapshot | null = null;
+  private readonly view: IPrimitivePaneView;
+
+  constructor() {
+    const self = this;
+    const renderer: IPrimitivePaneRenderer = {
+      draw(target) {
+        const param = self._attached;
+        const snap = self.snapshot;
+        if (!param || !snap || !snap.supported || snap.strikes.length === 0) {
+          return;
+        }
+
+        const colors = readPrimitiveTheme();
+        const series = param.series;
+
+        target.useMediaCoordinateSpace(({ context, mediaSize }) => {
+          const w = mediaSize.width;
+          const h = mediaSize.height;
+          if (w <= 90 || h <= 40) return;
+
+          let maxAbsGex = 1;
+          for (const st of snap.strikes) {
+            maxAbsGex = Math.max(maxAbsGex, Math.abs(st.netGexUsd));
+          }
+          const barMaxW = Math.min(96, w * 0.2);
+          const leftPad = 6;
+
+          context.save();
+
+          // Horizontal Net GEX bars anchored along the left edge (never collides with right-edge TPO).
+          for (const st of snap.strikes) {
+            const y = series.priceToCoordinate(st.strike);
+            if (y === null || y < -6 || y > h + 6) continue;
+            const bw = Math.max(
+              2,
+              (Math.abs(st.netGexUsd) / maxAbsGex) * barMaxW,
+            );
+            context.fillStyle = st.netGexUsd >= 0 ? colors.ok : colors.danger;
+            context.globalAlpha = 0.28;
+            context.fillRect(leftPad, y - 3, bw, 6);
+          }
+
+          // Key structural dealer levels: Call Wall, Put Wall, Gamma Flip, Max Pain.
+          const levels: {
+            price: number;
+            label: string;
+            color: string;
+            dash: number[];
+          }[] = [];
+          if (snap.callWall > 0) {
+            levels.push({
+              price: snap.callWall,
+              label: `CALL WALL ${snap.callWall}`,
+              color: colors.ok,
+              dash: [5, 3],
+            });
+          }
+          if (snap.putWall > 0) {
+            levels.push({
+              price: snap.putWall,
+              label: `PUT WALL ${snap.putWall}`,
+              color: colors.danger,
+              dash: [5, 3],
+            });
+          }
+          if (snap.gammaFlip > 0) {
+            levels.push({
+              price: snap.gammaFlip,
+              label: `GAMMA FLIP ${snap.gammaFlip}`,
+              color: colors.violet,
+              dash: [2, 2],
+            });
+          }
+          if (snap.maxPain > 0) {
+            levels.push({
+              price: snap.maxPain,
+              label: `MAX PAIN ${snap.maxPain}`,
+              color: colors.muted,
+              dash: [3, 4],
+            });
+          }
+
+          context.font = "600 10px ui-monospace, SFMono-Regular, monospace";
+          const usedYs: number[] = [];
+          for (const lv of levels) {
+            const y = series.priceToCoordinate(lv.price);
+            if (y === null || y < 8 || y > h - 8) continue;
+            context.strokeStyle = lv.color;
+            context.globalAlpha = 0.85;
+            context.lineWidth = 1.2;
+            context.setLineDash(lv.dash);
+            context.beginPath();
+            context.moveTo(leftPad, y);
+            context.lineTo(w - 6, y);
+            context.stroke();
+            context.setLineDash([]);
+
+            let labelY = y - 4;
+            for (const prevY of usedYs) {
+              if (Math.abs(labelY - prevY) < 12) {
+                labelY = prevY + 12;
+              }
+            }
+            usedYs.push(labelY);
+            const tw = context.measureText(lv.label).width;
+            context.fillStyle = colors.surface;
+            context.globalAlpha = 0.78;
+            context.fillRect(leftPad + 2, labelY - 9, tw + 8, 12);
+            context.fillStyle = lv.color;
+            context.globalAlpha = 0.95;
+            context.fillText(lv.label, leftPad + 6, labelY);
+          }
+
+          context.restore();
+        });
+      },
+    };
+
+    this.view = {
+      zOrder(): PrimitivePaneViewZOrder {
+        return "top";
+      },
+      renderer() {
+        return renderer;
+      },
+    };
+  }
+
+  attached(param: SeriesAttachedParameter<Time>) {
+    this._attached = param;
+  }
+
+  detached() {
+    this._attached = null;
+  }
+
+  setSnapshot(snapshot: OptionsGEXSnapshot | null) {
+    this.snapshot = snapshot;
     this._attached?.requestUpdate();
   }
 

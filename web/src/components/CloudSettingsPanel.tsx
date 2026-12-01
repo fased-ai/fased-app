@@ -31,6 +31,7 @@ import {
   Check,
   Copy,
   KeyRound,
+  Plug,
   RefreshCw,
   ShieldCheck,
   Sparkles,
@@ -39,6 +40,7 @@ import {
 } from "../icons";
 import { useUI } from "../ui-preferences";
 import { listWallets, type SolanaWallet } from "../wallets";
+import { ConnectAgentModal } from "./ConnectAgentModal";
 
 export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
   const { t } = useUI();
@@ -52,6 +54,7 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
   const [entJson, setEntJson] = useState("");
   const [entOpen, setEntOpen] = useState(false);
   const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [connectAgentOpen, setConnectAgentOpen] = useState(false);
   const [remoteStatus, setRemoteStatus] = useState<CloudRemoteStatus | null>(
     null,
   );
@@ -856,7 +859,18 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
       <div className="settings-modal-card">
         <div className="settings-modal-row">
           <strong>{t("Developer REST & Hosted MCP Keys")}</strong>
-          <span className="pill mono">{status?.apiKeys.length ?? 0}</span>
+          <div className="mcp-connect-badges">
+            <span className="pill mono">{status?.apiKeys.length ?? 0}</span>
+            <button
+              type="button"
+              className="secondary"
+              data-testid="cloud-connect-agent-btn"
+              onClick={() => setConnectAgentOpen(true)}
+            >
+              <Plug size={12} aria-hidden="true" />
+              <span>{t("Connect Agent")}</span>
+            </button>
+          </div>
         </div>
 
         <form
@@ -942,6 +956,13 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
           </div>
         )}
       </div>
+
+      <ConnectAgentModal
+        open={connectAgentOpen}
+        core={core}
+        onClose={() => setConnectAgentOpen(false)}
+        onTokenCreated={() => void load()}
+      />
     </div>
   );
 }

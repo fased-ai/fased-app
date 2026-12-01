@@ -30,6 +30,7 @@ import {
   type CrosshairSyncPoint,
   type DrawingToolMode,
   type LiquidationEvent,
+  type OptionsGEXSnapshot,
   type OrderbookHeatmap,
   type PaperOrderPreview,
   type TPOSessionProfile,
@@ -37,6 +38,7 @@ import {
 import {
   HeatmapPrimitive,
   LiquidationOverlayPrimitive,
+  OptionsGexPrimitive,
   TPOProfilePrimitive,
 } from "./orderflow-primitives";
 
@@ -161,10 +163,12 @@ export function FasedChartAdapter({
   tpoProfile = null,
   liquidations = [],
   compositeHistory = [],
+  optionsGex = null,
   showHeatmap = false,
   showTPO = false,
   showLiquidations = false,
   showCompositePane = false,
+  showOptionsGex = false,
   syncedCrosshair = null,
   crosshairBus,
   syncCrosshair = true,
@@ -190,10 +194,12 @@ export function FasedChartAdapter({
   tpoProfile?: TPOSessionProfile | null;
   liquidations?: LiquidationEvent[];
   compositeHistory?: CompositePoint[];
+  optionsGex?: OptionsGEXSnapshot | null;
   showHeatmap?: boolean;
   showTPO?: boolean;
   showLiquidations?: boolean;
   showCompositePane?: boolean;
+  showOptionsGex?: boolean;
   syncedCrosshair?: CrosshairSyncPoint | null;
   crosshairBus?: CrosshairBus;
   syncCrosshair?: boolean;
@@ -220,6 +226,7 @@ export function FasedChartAdapter({
   const heatmapPrimitiveRef = useRef<HeatmapPrimitive | null>(null);
   const tpoPrimitiveRef = useRef<TPOProfilePrimitive | null>(null);
   const liqPrimitiveRef = useRef<LiquidationOverlayPrimitive | null>(null);
+  const gexPrimitiveRef = useRef<OptionsGexPrimitive | null>(null);
   const compositeCvdSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
   const compositeDeltaSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const paletteRef = useRef<ChartPalette>(resolveThemePalette());
@@ -994,6 +1001,31 @@ export function FasedChartAdapter({
       liqPrimitiveRef.current = null;
     }
   }, [showLiquidations, liquidations]);
+
+  useEffect(() => {
+    const cSeries = candleSeriesRef.current;
+    if (!cSeries) return;
+    if (
+      showOptionsGex &&
+      optionsGex &&
+      optionsGex.supported &&
+      optionsGex.strikes.length > 0
+    ) {
+      if (!gexPrimitiveRef.current) {
+        const prim = new OptionsGexPrimitive();
+        cSeries.attachPrimitive(prim);
+        gexPrimitiveRef.current = prim;
+      }
+      gexPrimitiveRef.current.setSnapshot(optionsGex);
+    } else if (gexPrimitiveRef.current) {
+      try {
+        cSeries.detachPrimitive(gexPrimitiveRef.current);
+      } catch {
+        /* ignore */
+      }
+      gexPrimitiveRef.current = null;
+    }
+  }, [showOptionsGex, optionsGex]);
 
   useEffect(() => {
     const chart = chartRef.current;

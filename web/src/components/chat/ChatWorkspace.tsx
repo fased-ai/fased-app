@@ -15,6 +15,7 @@ import {
   History,
   PanelLeftOpen,
   Pencil,
+  Plug,
   Plus,
   RotateCcw,
   Settings,
@@ -26,6 +27,7 @@ import { previewModel } from "../../ui-language-preview";
 import { useUI } from "../../ui-preferences";
 import { useVoiceInput } from "../../voice-input";
 import { useWorkspace, type ChatModelDraft } from "../../workspace";
+import { ConnectAgentModal } from "../ConnectAgentModal";
 import { Dialog } from "../shared";
 import { ChatComposer } from "./ChatComposer";
 import { ChatMessageList, MarkdownMessage } from "./ChatMessageList";
@@ -104,6 +106,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
   const consumedPromptIds = useRef(new Set<string>());
   const consumedThreadIds = useRef(new Set<string>());
   const [railOpen, setRailOpen] = useState(false);
+  const [connectAgentOpen, setConnectAgentOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [toolsEnabled, setToolsEnabled] = useState(true);
   const [compactBusy, setCompactBusy] = useState(false);
@@ -797,7 +800,25 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
               </div>
             </>
           )}
+          <div className="cht-header-actions">
+            <button
+              type="button"
+              className="wt-btn-soft cht-compact-btn"
+              data-testid="chat-connect-agent-btn"
+              title={t("Connect External Agent")}
+              onClick={() => setConnectAgentOpen(true)}
+            >
+              <Plug size={13} aria-hidden="true" />
+              <span>{t("Connect Agent")}</span>
+            </button>
+          </div>
         </header>
+
+        <ConnectAgentModal
+          open={connectAgentOpen}
+          core={core}
+          onClose={() => setConnectAgentOpen(false)}
+        />
 
         {agents.error && (
           <div className="cht-error-banner" role="alert">

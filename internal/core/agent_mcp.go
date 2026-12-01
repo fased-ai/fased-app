@@ -42,6 +42,7 @@ var mcpReadTools = map[string]bool{
 	"get_cross_exchange_composite": true,
 	"get_orderbook_heatmap":        true,
 	"get_tpo_profile":              true,
+	"get_options_gex":              true,
 	"get_recorder_status":          true,
 	"jev_evaluate":                 true,
 	"call_external_mcp_tool":       true,
@@ -140,6 +141,12 @@ var mcpResources = []mcpResourceDescriptor{
 		URI:         "fased://market/composite",
 		Name:        "Cross-exchange orderflow composite",
 		Description: "Live USD-normalized BTC composite CVD, OI-weighted funding rate, total Open Interest, and forced liquidations across venues.",
+		MimeType:    "application/json",
+	},
+	{
+		URI:         "fased://market/options",
+		Name:        "Deribit options GEX and IV",
+		Description: "Live free-public BTC Deribit options Call Wall, Put Wall, Gamma Flip, Max Pain, ATM IV, 25-delta Skew, and expiry term structure.",
 		MimeType:    "application/json",
 	},
 	{
@@ -627,6 +634,8 @@ func readMCPResource(ctx context.Context, s *Store, uri string) (any, error) {
 		return toolGetRecorderStatus(ctx, s, "", []byte(`{}`))
 	case "fased://market/composite":
 		return toolGetCrossExchangeComposite(ctx, s, "", []byte(`{"base":"BTC","windowSec":3600}`))
+	case "fased://market/options":
+		return toolGetOptionsGEX(ctx, s, "", []byte(`{"base":"BTC","expiry":"all"}`))
 	case "fased://mcp/clients":
 		svc, err := s.mcpClientService()
 		if err != nil {

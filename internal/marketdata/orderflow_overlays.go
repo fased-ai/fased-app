@@ -700,8 +700,42 @@ func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (M
 			})
 		}
 
+	case "options_gex":
+		opt, err := s.GetOptionsGEX(ctx, base, "")
+		if err != nil {
+			return res, err
+		}
+		res.Venue = opt.Venue
+		res.Symbol = opt.Base
+		res.Source = opt.Source
+		res.Fixture = opt.Fixture
+		for _, st := range opt.Strikes {
+			res.Points = append(res.Points, MarketPoint{
+				Time:      opt.UpdatedAt,
+				Dataset:   "options_gex",
+				Venue:     opt.Venue,
+				Symbol:    opt.Base,
+				Price:     st.Strike,
+				Value:     st.NetGexUSD,
+				Secondary: st.CallOI - st.PutOI,
+				Meta: map[string]any{
+					"callGexUsd": st.CallGexUSD,
+					"putGexUsd":  st.PutGexUSD,
+					"callOi":     st.CallOI,
+					"putOi":      st.PutOI,
+					"callIv":     st.CallIV,
+					"putIv":      st.PutIV,
+					"spot":       opt.Spot,
+					"callWall":   opt.CallWall,
+					"putWall":    opt.PutWall,
+					"gammaFlip":  opt.GammaFlip,
+					"maxPain":    opt.MaxPain,
+				},
+			})
+		}
+
 	default:
-		return res, fmt.Errorf("unsupported dataset %q (use candles, trades, orderbook, funding, oi, liquidations, or composite)", ds)
+		return res, fmt.Errorf("unsupported dataset %q (use candles, trades, orderbook, funding, oi, liquidations, composite, or options_gex)", ds)
 	}
 
 	res.Count = len(res.Points)

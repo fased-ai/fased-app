@@ -24,6 +24,7 @@ func isScopedMarketReadPath(method, path string) bool {
 		"/api/v1/market/heatmap",
 		"/api/v1/market/tpo",
 		"/api/v1/market/liquidations",
+		"/api/v1/market/options/gex",
 		"/api/v1/market/recorder/status":
 		return true
 	default:
@@ -216,6 +217,22 @@ func (h *HTTPHandler) marketRecorderAPI(
 			"liquidations": liqs,
 			"count":        len(liqs),
 		})
+
+	case "options/gex":
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		if !h.store.isMarketVenueEnabled(marketdata.VenueDeribit) {
+			writeError(w, http.StatusPreconditionFailed, "Deribit data source disabled; enable in Settings -> Data & Feeds")
+			return
+		}
+		snap, err := svc.GetOptionsGEX(ctx, q.Get("base"), q.Get("expiry"))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
 
 	case "recorder/status":
 		if r.Method != http.MethodGet {
@@ -411,6 +428,24 @@ func toolGetTPOProfile(ctx context.Context, s *Store, _ string, rawArgs json.Raw
 		return nil, err
 	}
 	return svc.ComputeTPOProfile(ctx, args.Venue, args.Symbol, args.Interval, args.Limit)
+}
+
+func toolGetOptionsGEX(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
+	var args struct {
+		Base   string `json:"base"`
+		Expiry string `json:"expiry"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(args.Base) == "" {
+		args.Base = "BTC"
+	}
+	svc, err := s.marketDataService()
+	if err != nil {
+		return nil, err
+	}
+	return svc.GetOptionsGEX(ctx, args.Base, args.Expiry)
 }
 
 func toolGetRecorderStatus(ctx context.Context, s *Store, _ string, _ json.RawMessage) (any, error) {

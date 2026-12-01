@@ -142,7 +142,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "unexpected request host")
 		return
 	}
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/mcp" {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("Origin") != "" && !h.origins[r.Header.Get("Origin")] {
 			writeError(w, http.StatusForbidden, "cross-origin request refused")
@@ -390,7 +390,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 403, "origin or bearer auth required")
 		return
 	}
-	if r.URL.Path == "/api/v1/mcp" || isScopedMarketReadPath(r.Method, r.URL.Path) {
+	if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" || isScopedMarketReadPath(r.Method, r.URL.Path) {
 		if rawAuth := strings.TrimSpace(r.Header.Get("Authorization")); strings.HasPrefix(rawAuth, "Bearer "+mcpTokenPrefix) {
 			mcpTok := strings.TrimSpace(strings.TrimPrefix(rawAuth, "Bearer "))
 			ok, scopes, qErr := h.store.ValidateAndMeterMCPToken(r.Context(), mcpTok)
@@ -399,7 +399,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if ok {
-				if r.URL.Path == "/api/v1/mcp" {
+				if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" {
 					h.mcpAPIWithScopedToken(w, r.WithContext(context.WithValue(r.Context(), mcpTokenScopesKey{}, scopes)))
 					return
 				}
@@ -799,7 +799,7 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			h.streamWSAPI(w, r, token)
 			return
 		}
-		if r.URL.Path == "/api/v1/mcp" {
+		if r.URL.Path == "/api/v1/mcp" || r.URL.Path == "/mcp" {
 			h.mcpAPI(w, r, token)
 			return
 		}
