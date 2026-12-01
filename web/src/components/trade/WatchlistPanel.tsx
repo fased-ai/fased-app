@@ -22,7 +22,11 @@ const FILTER_VENUES: readonly { id: "all" | Venue; label: string }[] = [
   { id: "all", label: "All" },
   { id: "hyperliquid", label: "Hyperliquid" },
   { id: "binance", label: "Binance" },
+  { id: "bybit", label: "Bybit" },
+  { id: "okx", label: "OKX" },
+  { id: "coinbase", label: "Coinbase" },
   { id: "kraken", label: "Kraken" },
+  { id: "lighter", label: "Lighter" },
   { id: "solana", label: "Solana" },
 ];
 

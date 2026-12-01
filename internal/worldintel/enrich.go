@@ -85,31 +85,107 @@ var gazetteer = []geoHub{
 }
 
 var tickerAliases = map[string]string{
-	"BITCOIN":     "BTC",
-	"BTC":         "BTC",
-	"ETHEREUM":    "ETH",
-	"ETH":         "ETH",
-	"SOLANA":      "SOL",
-	"SOL":         "SOL",
-	"DOLLAR":      "DXY",
-	"DXY":         "DXY",
-	"USD":         "USD",
-	"SPY":         "SPY",
-	"NASDAQ":      "QQQ",
-	"QQQ":         "QQQ",
-	"GOLD":        "XAU",
-	"XAU":         "XAU",
-	"CRUDE":       "OIL",
-	"BRENT":       "OIL",
-	"WTI":         "OIL",
-	"OIL":         "OIL",
-	"TREASURY":    "TLT",
-	"YIELDS":      "TLT",
-	"TLT":         "TLT",
-	"NVIDIA":      "NVDA",
-	"NVDA":        "NVDA",
-	"SEMICONDUCT": "NVDA",
-	"WEN":         "WEN",
+	"BITCOIN":       "BTC",
+	"BTC":           "BTC",
+	"ETHEREUM":      "ETH",
+	"ETH":           "ETH",
+	"SOLANA":        "SOL",
+	"SOL":           "SOL",
+	"HYPERLIQUID":   "HYPE",
+	"HYPE":          "HYPE",
+	"RIPPLE":        "XRP",
+	"XRP":           "XRP",
+	"DOGECOIN":      "DOGE",
+	"DOGE":          "DOGE",
+	"SUI":           "SUI",
+	"BINANCE":       "BNB",
+	"BNB":           "BNB",
+	"AVALANCHE":     "AVAX",
+	"AVAX":          "AVAX",
+	"CHAINLINK":     "LINK",
+	"LINK":          "LINK",
+	"JUPITER":       "JUP",
+	"JUP":           "JUP",
+	"WENSAT":        "WENSAT",
+	"SATCOIN":       "WENSAT",
+	"FCOD":          "FCOD",
+	"FCODE":         "FCOD",
+	"BONK":          "BONK",
+	"WIF":           "WIF",
+	"RAYDIUM":       "RAY",
+	"PYTH":          "PYTH",
+	"AAVE":          "AAVE",
+	"UNISWAP":       "UNI",
+	"UNI":           "UNI",
+	"ARBITRUM":      "ARB",
+	"ARB":           "ARB",
+	"OPTIMISM":      "OP",
+	"LITECOIN":      "LTC",
+	"LTC":           "LTC",
+	"TONCOIN":       "TON",
+	"CARDANO":       "ADA",
+	"ADA":           "ADA",
+	"NEAR":          "NEAR",
+	"PEPE":          "PEPE",
+	"APTOS":         "APT",
+	"APT":           "APT",
+	"BITTENSOR":     "TAO",
+	"TAO":           "TAO",
+	"POLKADOT":      "DOT",
+	"ATOM":          "ATOM",
+	"COSMOS":        "ATOM",
+	"USDC":          "USDC",
+	"USDT":          "USDT",
+	"TETHER":        "USDT",
+	"DOLLAR":        "DXY",
+	"DXY":           "DXY",
+	"USD":           "USD",
+	"EURO":          "EUR",
+	"YEN":           "JPY",
+	"SPY":           "SPY",
+	"SP500":         "SPY",
+	"NASDAQ":        "QQQ",
+	"QQQ":           "QQQ",
+	"VIX":           "VIX",
+	"GOLD":          "XAU",
+	"XAU":           "XAU",
+	"SILVER":        "XAG",
+	"XAG":           "XAG",
+	"CRUDE":         "OIL",
+	"BRENT":         "OIL",
+	"WTI":           "OIL",
+	"OIL":           "OIL",
+	"TREASURY":      "TLT",
+	"YIELDS":        "TLT",
+	"TLT":           "TLT",
+	"NVIDIA":        "NVDA",
+	"NVDA":          "NVDA",
+	"SEMICONDUCT":   "NVDA",
+	"APPLE":         "AAPL",
+	"AAPL":          "AAPL",
+	"MICROSOFT":     "MSFT",
+	"MSFT":          "MSFT",
+	"TESLA":         "TSLA",
+	"TSLA":          "TSLA",
+	"AMAZON":        "AMZN",
+	"AMZN":          "AMZN",
+	"ALPHABET":      "GOOGL",
+	"GOOGLE":        "GOOGL",
+	"GOOGL":         "GOOGL",
+	"META":          "META",
+	"COINBASE":      "COIN",
+	"MICROSTRATEGY": "MSTR",
+	"MSTR":          "MSTR",
+	"PALANTIR":      "PLTR",
+	"PLTR":          "PLTR",
+	"AMD":           "AMD",
+	"SMCI":          "SMCI",
+	"WEN":           "WEN",
+}
+
+var cashtagStopwords = map[string]bool{
+	"USD": true, "EUR": true, "GBP": true, "JPY": true, "CAD": true, "AUD": true,
+	"CHF": true, "CNY": true, "HKD": true, "SGD": true,
 }
 
 func regionFallbackCoords(region string) (float64, float64) {
@@ -191,12 +267,42 @@ func InferLocation(text, defaultRegion string) (region, countryCode string, lat,
 	return normDefault, "", lat, lon
 }
 
-// ExtractTickers extracts sorted deduplicated market symbols mentioned in text.
+// ExtractTickers extracts sorted deduplicated market symbols mentioned in text,
+// including explicit $CASHTAG markers (e.g. $HYPE, $JUP, $COIN) alongside canonical aliases.
 func ExtractTickers(text string) []string {
-	tokens := strings.FieldsFunc(strings.ToUpper(text), func(r rune) bool {
+	upper := strings.ToUpper(text)
+	seen := make(map[string]bool)
+
+	// 1. Explicit $CASHTAG extraction (e.g. "$HYPE", "$WENSAT", "$MSTR").
+	for i := 0; i < len(upper); i++ {
+		if upper[i] != '$' {
+			continue
+		}
+		if i > 0 && (isASCIIWordChar(upper[i-1]) || upper[i-1] == '$') {
+			continue
+		}
+		j := i + 1
+		for j < len(upper) && upper[j] >= 'A' && upper[j] <= 'Z' && j-(i+1) < 10 {
+			j++
+		}
+		// Must not be followed by a digit (rules out $100K / $5M) or more letters beyond cap.
+		if j < len(upper) && isASCIIWordChar(upper[j]) {
+			continue
+		}
+		tag := upper[i+1 : j]
+		if len(tag) >= 2 && len(tag) <= 8 {
+			if mapped, ok := tickerAliases[tag]; ok {
+				seen[mapped] = true
+			} else if !cashtagStopwords[tag] {
+				seen[tag] = true
+			}
+		}
+	}
+
+	// 2. Canonical word-level ticker & asset alias extraction.
+	tokens := strings.FieldsFunc(upper, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
 	})
-	seen := make(map[string]bool)
 	for _, tok := range tokens {
 		if mapped, ok := tickerAliases[tok]; ok {
 			seen[mapped] = true
@@ -218,11 +324,17 @@ func ExtractTickers(text string) []string {
 }
 
 // ScoreEvent annotates an IntelEvent with urgency, sentiment, and confidence using Scorer or offline fallback.
+// Any higher pre-computed domain urgency (such as fatality-weighted conflict severity) is preserved.
 func ScoreEvent(ctx context.Context, scorer Scorer, evt IntelEvent) IntelEvent {
 	evt.Untrusted = true
+	priorUrgency := clamp01(evt.Urgency)
 	stateText := strings.TrimSpace(evt.Title + " " + evt.Summary)
 	if stateText == "" {
-		evt.Urgency = 0.25
+		if priorUrgency > 0.25 {
+			evt.Urgency = priorUrgency
+		} else {
+			evt.Urgency = 0.25
+		}
 		evt.Sentiment = "neutral"
 		evt.Confidence = 0.5
 		evt.ScoreProvider = "deterministic-fallback"
@@ -252,7 +364,12 @@ func ScoreEvent(ctx context.Context, scorer Scorer, evt IntelEvent) IntelEvent {
 	}
 	if err == nil {
 		if urg, ok := resp.Answers["urgency"]; ok && urg.Noul != nil {
-			evt.Urgency = clamp01(*urg.Noul)
+			scoredUrg := clamp01(*urg.Noul)
+			if priorUrgency > scoredUrg {
+				evt.Urgency = priorUrgency
+			} else {
+				evt.Urgency = scoredUrg
+			}
 			evt.Confidence = clamp01(urg.Confidence)
 		}
 		if sent, ok := resp.Answers["sentiment"]; ok && sent.Choice != "" {
@@ -262,6 +379,8 @@ func ScoreEvent(ctx context.Context, scorer Scorer, evt IntelEvent) IntelEvent {
 			}
 		}
 		evt.ScoreProvider = resp.Provider
+	} else if priorUrgency > evt.Urgency {
+		evt.Urgency = priorUrgency
 	}
 	if evt.Sentiment == "" {
 		evt.Sentiment = "neutral"

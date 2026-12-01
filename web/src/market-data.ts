@@ -4,9 +4,15 @@ export type Venue =
   | "hyperliquid"
   | "binance"
   | "bybit"
+  | "okx"
+  | "coinbase"
   | "kraken"
-  | "solana"
+  | "deribit"
   | "lighter"
+  | "solana"
+  | "bitstamp"
+  | "gemini"
+  | "alpaca"
   | "fred"
   | "sec"
   | "custom";
@@ -241,9 +247,15 @@ export const CHART_VENUES: readonly Venue[] = [
   "hyperliquid",
   "binance",
   "bybit",
+  "okx",
+  "coinbase",
   "kraken",
-  "solana",
+  "deribit",
   "lighter",
+  "solana",
+  "bitstamp",
+  "gemini",
+  "alpaca",
   "custom",
 ];
 
@@ -251,11 +263,19 @@ export const DOM_SUPPORTED_VENUES = new Set([
   "hyperliquid",
   "binance",
   "bybit",
+  "lighter",
+  "okx",
+  "coinbase",
+  "deribit",
 ]);
 export const TAPE_SUPPORTED_VENUES = new Set([
   "hyperliquid",
   "binance",
   "bybit",
+  "lighter",
+  "okx",
+  "coinbase",
+  "deribit",
   "kraken",
 ]);
 
@@ -362,6 +382,16 @@ export function venueDisplayName(venue: string): string {
       return "Bybit";
     case "okx":
       return "OKX";
+    case "deribit":
+      return "Deribit";
+    case "lighter":
+      return "Lighter";
+    case "bitstamp":
+      return "Bitstamp";
+    case "gemini":
+      return "Gemini";
+    case "alpaca":
+      return "Alpaca";
     case "solana":
       return "Solana";
     case "equities":

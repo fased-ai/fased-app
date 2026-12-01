@@ -155,6 +155,7 @@ export function FasedChartAdapter({
   onCrosshairMove,
   onAddDrawing,
   onAddPaperOrder,
+  onSelectEventPin,
 }: {
   tileId: string;
   seriesKey?: string;
@@ -175,6 +176,7 @@ export function FasedChartAdapter({
   onCrosshairMove?: (pt: CrosshairSyncPoint) => void;
   onAddDrawing: (d: ChartDrawing) => void;
   onAddPaperOrder: (o: PaperOrderPreview) => void;
+  onSelectEventPin?: (pin: ChartEventPin) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -196,17 +198,21 @@ export function FasedChartAdapter({
 
   const toolRef = useRef(tool);
   toolRef.current = tool;
+  const eventPinsRef = useRef(eventPins);
+  eventPinsRef.current = eventPins;
   const callbacksRef = useRef({
     onReadyHandle,
     onCrosshairMove,
     onAddDrawing,
     onAddPaperOrder,
+    onSelectEventPin,
   });
   callbacksRef.current = {
     onReadyHandle,
     onCrosshairMove,
     onAddDrawing,
     onAddPaperOrder,
+    onSelectEventPin,
   };
 
   useEffect(() => {
@@ -330,7 +336,35 @@ export function FasedChartAdapter({
 
     chart.subscribeClick((param) => {
       const activeTool = toolRef.current;
-      if (activeTool === "none" || !param.point) return;
+      if (activeTool === "none") {
+        const pins = eventPinsRef.current;
+        if (
+          typeof param.time === "number" &&
+          pins.length > 0 &&
+          callbacksRef.current.onSelectEventPin
+        ) {
+          const clickedTime = param.time;
+          let matched: ChartEventPin | null = null;
+          let bestDiff = Infinity;
+          for (const pin of pins) {
+            const diff = Math.abs(pin.time - clickedTime);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              matched = pin;
+            }
+          }
+          const bars = candlesRef.current;
+          const step =
+            bars.length >= 2
+              ? Math.max(60, Math.abs(bars[1].time - bars[0].time))
+              : 3600;
+          if (matched && bestDiff <= step) {
+            callbacksRef.current.onSelectEventPin(matched);
+          }
+        }
+        return;
+      }
+      if (!param.point) return;
       const price = cSeries.coordinateToPrice(param.point.y);
       if (typeof price !== "number" || !Number.isFinite(price)) return;
       const { precision } = pricePrecisionFor(price);
@@ -521,11 +555,13 @@ export function FasedChartAdapter({
             ? "arrowDown"
             : "circle",
       color:
-        pin.urgency >= 0.7 || pin.sentiment === "bearish"
-          ? p.coral
-          : pin.sentiment === "bullish"
-            ? p.cyan
-            : p.violet,
+        pin.sentiment === "bullish"
+          ? p.cyan
+          : pin.sentiment === "bearish"
+            ? p.coral
+            : pin.urgency >= 0.7
+              ? p.violet
+              : p.muted,
       text: pin.label,
     }));
 

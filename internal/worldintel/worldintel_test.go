@@ -315,3 +315,75 @@ func TestWorldBankConflictAndSECForm4ParsersAndFreshnessSLO(t *testing.T) {
 		}
 	}
 }
+
+func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *testing.T) {
+	t.Parallel()
+	// 1. Expanded aliases + explicit $CASHTAG extraction (ignoring $100K / $USD stopwords).
+	tickers := ExtractTickers("Hyperliquid $HYPE surges with $JUP, Satcoin WENSAT, MicroStrategy $MSTR and $CUSTOMX after $100K volume ($USD)")
+	want := map[string]bool{"HYPE": true, "JUP": true, "WENSAT": true, "MSTR": true, "CUSTOMX": true}
+	got := map[string]bool{}
+	for _, tk := range tickers {
+		got[tk] = true
+	}
+	for k := range want {
+		if !got[k] {
+			t.Fatalf("expected ticker %q in %v", k, tickers)
+		}
+	}
+	if got["100K"] {
+		t.Fatalf("unexpected numeric cashtag in %v", tickers)
+	}
+
+	// 2. ScoreEvent preserves fatality-weighted conflict urgency even if fallback scorer returns lower urgency.
+	conflictEvt := IntelEvent{
+		ID:       "ucdp-1",
+		Category: CategoryConflict,
+		Title:    "Routine border update",
+		Urgency:  0.90,
+	}
+	scored := ScoreEvent(context.Background(), nil, conflictEvt)
+	if scored.Urgency < 0.90 {
+		t.Fatalf("expected pre-computed conflict urgency >= 0.90 to be preserved, got %v", scored.Urgency)
+	}
+
+	// 3. Kalshi previous_price computes immediate Change24h AND SQLite baseline_prob tracks multi-poll deltas.
+	kalshiRaw := []byte(`{"markets":[{"ticker":"FED-2026","title":"Will Fed cut rates?","yes_bid":62,"yes_ask":66,"previous_price":58,"volume_24h":50000},{"ticker":"BTC-150K","title":"Bitcoin above 150k?","last_price":40,"volume_24h":90000}]}`)
+	parsed, err := ParseKalshiJSON(kalshiRaw, 1700000000)
+	if err != nil || len(parsed) != 2 {
+		t.Fatalf("ParseKalshiJSON: len=%d err=%v", len(parsed), err)
+	}
+	if parsed[0].Change24h <= 0.05 || parsed[0].Change24h >= 0.07 {
+		t.Fatalf("expected Kalshi previous_price delta ~0.06, got %v", parsed[0].Change24h)
+	}
+
+	st, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("openStore: %v", err)
+	}
+	defer st.close()
+	if err := st.upsertPredictions(context.Background(), parsed); err != nil {
+		t.Fatalf("upsertPredictions(1): %v", err)
+	}
+	// Second poll 1h later: BTC-150K rises from 0.40 -> 0.48 with no upstream change_24h.
+	poll2 := []PredictionMarket{parsed[1]}
+	poll2[0].YesProb = 0.48
+	poll2[0].NoProb = 0.52
+	poll2[0].Change24h = 0
+	poll2[0].UpdatedAt = 1700003600
+	if err := st.upsertPredictions(context.Background(), poll2); err != nil {
+		t.Fatalf("upsertPredictions(2): %v", err)
+	}
+	listed, err := st.listPredictions(context.Background(), PredictionFilter{Venue: VenueKalshi, Limit: 10})
+	if err != nil {
+		t.Fatalf("listPredictions: %v", err)
+	}
+	var btcDelta float64
+	for _, m := range listed {
+		if m.Slug == "BTC-150K" {
+			btcDelta = m.Change24h
+		}
+	}
+	if btcDelta < 0.079 || btcDelta > 0.081 {
+		t.Fatalf("expected SQLite baseline delta ~+0.08, got %v", btcDelta)
+	}
+}

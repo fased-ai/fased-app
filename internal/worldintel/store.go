@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -111,13 +112,22 @@ CREATE TABLE IF NOT EXISTS intel_predictions (
 	region TEXT NOT NULL,
 	lat REAL NOT NULL,
 	lon REAL NOT NULL,
-	updated_at INTEGER NOT NULL
+	updated_at INTEGER NOT NULL,
+	baseline_prob REAL NOT NULL DEFAULT -1,
+	baseline_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_intel_predictions_vol ON intel_predictions(volume_24h DESC);
 `
 	if _, err := db.Exec(ddl); err != nil {
 		_ = db.Close()
 		return nil, err
+	}
+	// Additive columns for existing databases created before Wave 11B.
+	for _, stmt := range []string{
+		`ALTER TABLE intel_predictions ADD COLUMN baseline_prob REAL NOT NULL DEFAULT -1`,
+		`ALTER TABLE intel_predictions ADD COLUMN baseline_at INTEGER NOT NULL DEFAULT 0`,
+	} {
+		_, _ = db.Exec(stmt)
 	}
 
 	st := &store{db: db}
@@ -389,8 +399,8 @@ func (s *store) upsertPredictions(ctx context.Context, markets []PredictionMarke
 	stmt, err := tx.PrepareContext(ctx, `
 INSERT INTO intel_predictions
 	(id, venue, slug, question, category, yes_prob, no_prob, volume_24h, liquidity,
-	 change_24h, url, end_date, tickers_json, region, lat, lon, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	 change_24h, url, end_date, tickers_json, region, lat, lon, updated_at, baseline_prob, baseline_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
 	question = excluded.question,
 	category = excluded.category,
@@ -402,7 +412,9 @@ ON CONFLICT(id) DO UPDATE SET
 	url = excluded.url,
 	end_date = excluded.end_date,
 	tickers_json = excluded.tickers_json,
-	updated_at = excluded.updated_at
+	updated_at = excluded.updated_at,
+	baseline_prob = excluded.baseline_prob,
+	baseline_at = excluded.baseline_at
 `)
 	if err != nil {
 		return err
@@ -410,11 +422,34 @@ ON CONFLICT(id) DO UPDATE SET
 	defer stmt.Close()
 
 	for _, m := range markets {
+		var prevBaseProb float64 = -1
+		var prevBaseAt int64
+		var prevYesProb float64
+		hasPrev := tx.QueryRowContext(ctx, `SELECT baseline_prob, baseline_at, yes_prob FROM intel_predictions WHERE id = ?`, m.ID).
+			Scan(&prevBaseProb, &prevBaseAt, &prevYesProb) == nil
+
+		baseProb := m.YesProb
+		baseAt := m.UpdatedAt
+		change24h := m.Change24h
+		if hasPrev {
+			if prevBaseProb < 0 {
+				prevBaseProb = prevYesProb
+				prevBaseAt = m.UpdatedAt
+			}
+			if m.UpdatedAt-prevBaseAt <= 86400 && m.UpdatedAt >= prevBaseAt {
+				baseProb = prevBaseProb
+				baseAt = prevBaseAt
+				if change24h == 0 {
+					change24h = math.Round((m.YesProb-baseProb)*10000) / 10000
+				}
+			}
+		}
+
 		tickBytes, _ := json.Marshal(m.Tickers)
 		if _, err := stmt.ExecContext(ctx,
 			m.ID, m.Venue, m.Slug, m.Question, m.Category, m.YesProb, m.NoProb,
-			m.Volume24h, m.Liquidity, m.Change24h, m.URL, m.EndDate, string(tickBytes),
-			m.Region, m.Lat, m.Lon, m.UpdatedAt,
+			m.Volume24h, m.Liquidity, change24h, m.URL, m.EndDate, string(tickBytes),
+			m.Region, m.Lat, m.Lon, m.UpdatedAt, baseProb, baseAt,
 		); err != nil {
 			return err
 		}

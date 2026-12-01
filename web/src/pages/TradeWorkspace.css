@@ -1125,10 +1125,20 @@
 
 .trade-dom-row {
   position: relative;
+  width: 100%;
+  border: 0;
+  color: var(--wt-text);
+  font: inherit;
+  cursor: pointer;
   padding: 3px 6px;
   background: var(--wt-raised);
   border-radius: var(--radius-xs);
   overflow: hidden;
+  transition: background 120ms ease;
+}
+
+.trade-dom-row:hover {
+  background: var(--wt-raised-2);
 }
 
 .trade-dom-row span {
@@ -1878,4 +1888,77 @@
   .trd-defi-drawer {
     width: 100%;
   }
+}
+
+.trade-source-pill.is-clickable {
+  cursor: pointer;
+  border: 0;
+  color: var(--wt-text-2);
+  font: inherit;
+  transition: background 120ms ease;
+}
+
+.trade-source-pill.is-clickable:hover,
+.trade-source-pill.is-clickable.is-selected {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.trade-source-pill.is-ok {
+  color: var(--wt-ok);
+}
+
+.trade-source-pill.is-danger {
+  color: var(--wt-danger);
+}
+
+.trade-catalyst-popover {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 12;
+  width: min(340px, calc(100% - 16px));
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  box-shadow: 0 12px 28px color-mix(in srgb, black 42%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trade-catalyst-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.trade-catalyst-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.trade-catalyst-title {
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--wt-text);
+}
+
+.trade-catalyst-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--wt-text-2);
+}
+
+.trade-catalyst-pills,
+.trade-catalyst-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }

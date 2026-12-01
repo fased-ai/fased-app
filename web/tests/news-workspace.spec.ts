@@ -97,26 +97,34 @@ test("News 3-pane terminal (#news), auto-reader, prediction venue filters, alert
   await page.keyboard.press("Escape");
   await expect(settingsDialog).toHaveCount(0);
 
-  // 4. Verify live "Create Alert" handoff from News reader into #tasks New Trigger modal.
+  // 4. Verify live "Create Task" handoff from News reader into #tasks Universal Task composer.
   await page
     .getByTestId("intel-inspector")
-    .getByRole("button", { name: "Create Alert", exact: true })
+    .getByRole("button", { name: "Create Task", exact: true })
     .click();
-  const triggerDlg = page.getByRole("dialog", {
-    name: "New Trigger",
+  const taskDlg = page.getByRole("dialog", {
+    name: "New Task",
     exact: true,
   });
-  await expect(triggerDlg).toBeVisible();
+  await expect(taskDlg).toBeVisible();
   await expect(
-    triggerDlg.getByLabel("Trigger name", { exact: true }),
+    taskDlg.getByLabel("Task name", { exact: true }),
   ).not.toHaveValue("");
   await page.keyboard.press("Escape");
-  await expect(triggerDlg).toHaveCount(0);
+  await expect(taskDlg).toHaveCount(0);
 
-  // 5. Verify Chart Event Pins in #trade and toggle Events button.
+  // 5. Verify Chart Event Pins in #trade, clickable Catalyst Popover, Open in News deep-link, and Events toggle.
   await page.goto(`${url}/#trade`);
   const eventsBtn = page.getByRole("button", { name: "Events", exact: true });
   await expect(eventsBtn).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
+  await page.getByTestId("chart-pins-tile-1").click();
+  const catalystPop = page.getByTestId("chart-catalyst-popover-tile-1");
+  await expect(catalystPop).toBeVisible();
+  await catalystPop.getByRole("button", { name: "Open in News" }).click();
+  await expect(page).toHaveURL(/#news\?event=/);
+  await expect(page.getByTestId("intel-inspector")).toBeVisible();
+  await page.goto(`${url}/#trade`);
   await expect(page.getByTestId("chart-pins-tile-1")).toContainText("pins");
   await eventsBtn.click();
   await expect(page.getByTestId("chart-pins-tile-1")).toHaveCount(0);

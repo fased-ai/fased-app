@@ -9747,4 +9747,23 @@ export const pageCopy = {
     "合作伙伴路由",
     "파트너 라우팅",
   ],
+  "Catalyst details": [
+    "Детали катализатора",
+    "Detalles del catalizador",
+    "催化剂详情",
+    "촉매 상세",
+  ],
+  "Open in News": [
+    "Открыть в Новостях",
+    "Abrir en Noticias",
+    "在新闻中打开",
+    "뉴스에서 열기",
+  ],
+  "Create Task": ["Создать задачу", "Crear tarea", "创建任务", "작업 생성"],
+  "Fill limit price": [
+    "Подставить лимитную цену",
+    "Rellenar precio límite",
+    "填充限价",
+    "지정가 입력",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

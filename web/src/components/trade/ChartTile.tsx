@@ -4,9 +4,12 @@ import { useUI } from "../../ui-preferences";
 import {
   CandlestickChart,
   ChevronDown,
+  ExternalLink,
   Pencil,
   SlidersHorizontal,
   Trash2,
+  X,
+  Zap,
 } from "../../icons";
 import type { CrosshairBus, FasedStreamClient } from "../../stream-store";
 import {
@@ -36,7 +39,9 @@ import {
 } from "../../market-data";
 import {
   buildChartEventPins,
+  formatRelativeTime,
   matchEventsForSymbol,
+  type ChartEventPin,
   type IntelEvent,
 } from "../../news";
 import type { TradeOrderPlan } from "../../trade-engine";
@@ -67,6 +72,8 @@ export function ChartTile({
   onAddDrawing,
   onAddPaperOrder,
   onClearOverlays,
+  onOpenNewsEvent,
+  onCreateTaskFromEvent,
 }: {
   tile: ChartTileConfig;
   active: boolean;
@@ -86,6 +93,8 @@ export function ChartTile({
   onAddDrawing?: (d: ChartDrawing) => void;
   onAddPaperOrder?: (o: PaperOrderPreview) => void;
   onClearOverlays?: () => void;
+  onOpenNewsEvent?: (eventId: string) => void;
+  onCreateTaskFromEvent?: (ev: IntelEvent) => void;
 }) {
   const { t } = useUI();
   const core = useCore();
@@ -97,6 +106,7 @@ export function ChartTile({
   const [error, setError] = useState("");
   const [tool, setTool] = useState<DrawingToolMode>("none");
   const [openMenu, setOpenMenu] = useState<TileMenu>(null);
+  const [selectedPin, setSelectedPin] = useState<ChartEventPin | null>(null);
   const [scriptTimes, setScriptTimes] = useState<number[]>([]);
   const [scriptPlots, setScriptPlots] = useState<ScriptPlotSeries[]>([]);
   const [scriptSignals, setScriptSignals] = useState<ScriptSignalMarker[]>([]);
@@ -545,12 +555,19 @@ export function ChartTile({
               </span>
             )}
             {matchedPins.length > 0 && (
-              <span
-                className="trade-source-pill"
+              <button
+                type="button"
+                className={`trade-source-pill is-clickable ${selectedPin ? "is-selected" : ""}`}
                 data-testid={`chart-pins-${tile.id}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedPin((prev) =>
+                    prev ? null : (matchedPins[matchedPins.length - 1] ?? null),
+                  );
+                }}
               >
                 {matchedPins.length} {t("pins")}
-              </span>
+              </button>
             )}
           </>
         ) : (
@@ -559,6 +576,115 @@ export function ChartTile({
       </div>
 
       <div className="trade-tile-canvas">
+        {selectedPin && (
+          <div
+            className="trade-catalyst-popover"
+            data-testid={`chart-catalyst-popover-${tile.id}`}
+            role="dialog"
+            aria-label={t("Catalyst details")}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="trade-catalyst-head">
+              <div className="trade-catalyst-badges">
+                <span
+                  className={`trade-source-pill ${
+                    selectedPin.sentiment === "bullish"
+                      ? "is-ok"
+                      : selectedPin.sentiment === "bearish"
+                        ? "is-danger"
+                        : ""
+                  }`}
+                >
+                  {t(
+                    selectedPin.sentiment === "bullish"
+                      ? "Bullish"
+                      : selectedPin.sentiment === "bearish"
+                        ? "Bearish"
+                        : "Neutral",
+                  )}
+                </span>
+                <span className="trade-source-pill mono">
+                  {`${Math.round(selectedPin.urgency * 100)}%`}
+                </span>
+                {typeof selectedPin.confidence === "number" &&
+                  selectedPin.confidence > 0 && (
+                    <span className="trade-source-pill mono">
+                      {`${t("Confidence")} ${Math.round(selectedPin.confidence * 100)}%`}
+                    </span>
+                  )}
+                {selectedPin.sourceName && (
+                  <span className="subtle">{selectedPin.sourceName}</span>
+                )}
+                {selectedPin.publishedAt ? (
+                  <span className="subtle mono">
+                    {formatRelativeTime(selectedPin.publishedAt)}
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={t("Close")}
+                onClick={() => setSelectedPin(null)}
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+            <strong className="trade-catalyst-title">
+              {selectedPin.title}
+            </strong>
+            {selectedPin.summary && (
+              <p className="trade-catalyst-summary">{selectedPin.summary}</p>
+            )}
+            {matchedPins.length > 1 && (
+              <div className="trade-catalyst-pills">
+                {matchedPins.slice(-5).map((p) => (
+                  <button
+                    key={p.eventId}
+                    type="button"
+                    className={`trade-mini-btn ${p.eventId === selectedPin.eventId ? "is-selected" : ""}`}
+                    onClick={() => setSelectedPin(p)}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="trade-catalyst-actions">
+              {onOpenNewsEvent && (
+                <button
+                  type="button"
+                  className="trade-mini-btn is-selected"
+                  onClick={() => {
+                    onOpenNewsEvent(selectedPin.eventId);
+                    setSelectedPin(null);
+                  }}
+                >
+                  <ExternalLink size={12} aria-hidden="true" />
+                  <span>{t("Open in News")}</span>
+                </button>
+              )}
+              {onCreateTaskFromEvent && (
+                <button
+                  type="button"
+                  className="trade-mini-btn"
+                  onClick={() => {
+                    const matchedEvt = intelEvents.find(
+                      (ev) => ev.id === selectedPin.eventId,
+                    );
+                    if (matchedEvt) {
+                      onCreateTaskFromEvent(matchedEvt);
+                      setSelectedPin(null);
+                    }
+                  }}
+                >
+                  <Zap size={12} aria-hidden="true" />
+                  <span>{t("Create Task")}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {isFootprint ? (
           <FootprintCanvas
             bars={footprint?.bars ?? []}
@@ -581,6 +707,7 @@ export function ChartTile({
             eventPins={matchedPins}
             crosshairBus={crosshairBus}
             syncCrosshair={syncCrosshair}
+            onSelectEventPin={(pin) => setSelectedPin(pin)}
             onReadyHandle={(handle) => {
               chartHandleRef.current = handle;
             }}

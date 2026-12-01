@@ -148,9 +148,70 @@ export type ChartEventPin = {
   time: number;
   label: string;
   title: string;
+  summary?: string;
+  sourceName?: string;
+  category?: string;
   urgency: number;
   sentiment: string;
+  confidence?: number;
+  scoreProvider?: string;
+  publishedAt?: number;
+  tickers?: string[];
+  eventsCount?: number;
 };
+
+export const NEWS_FOCUS_EVENT_KEY = "fased.news.focusEvent.v1";
+export const TRADE_NEWS_HANDOFF_KEY = "fased.trade.newsHandoff.v1";
+
+export type TradeNewsHandoff = {
+  symbol: string;
+  venue?: string;
+  side?: "buy" | "sell";
+  eventTitle?: string;
+};
+
+export function setNewsFocusEvent(eventId: string): void {
+  try {
+    sessionStorage.setItem(NEWS_FOCUS_EVENT_KEY, eventId);
+  } catch {}
+}
+
+export function consumeNewsFocusEvent(): string {
+  try {
+    const hash = window.location.hash || "";
+    const qIdx = hash.indexOf("?");
+    if (qIdx >= 0) {
+      const params = new URLSearchParams(hash.slice(qIdx + 1));
+      const fromHash = params.get("event")?.trim();
+      if (fromHash) return fromHash;
+    }
+    const raw = sessionStorage.getItem(NEWS_FOCUS_EVENT_KEY);
+    if (raw) {
+      sessionStorage.removeItem(NEWS_FOCUS_EVENT_KEY);
+      return raw.trim();
+    }
+  } catch {}
+  return "";
+}
+
+export function setTradeNewsHandoff(handoff: TradeNewsHandoff): void {
+  try {
+    sessionStorage.setItem(TRADE_NEWS_HANDOFF_KEY, JSON.stringify(handoff));
+  } catch {}
+}
+
+export function consumeTradeNewsHandoff(): TradeNewsHandoff | null {
+  try {
+    const raw = sessionStorage.getItem(TRADE_NEWS_HANDOFF_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(TRADE_NEWS_HANDOFF_KEY);
+    const parsed = JSON.parse(raw) as TradeNewsHandoff;
+    if (parsed && typeof parsed.symbol === "string" && parsed.symbol.trim()) {
+      return parsed;
+    }
+  } catch {}
+  return null;
+}
 
 type CoreRequestOnly = Pick<AgentV2CoreClient, "request">;
 
@@ -227,6 +288,7 @@ export function buildChartEventPins(
       }
     }
     const existing = byTime.get(best.time);
+    const nextCount = (existing?.eventsCount ?? 0) + 1;
     if (!existing || ev.urgency > existing.urgency) {
       const tag = ev.tickers?.[0] ?? ev.category.toUpperCase();
       byTime.set(best.time, {
@@ -234,9 +296,19 @@ export function buildChartEventPins(
         time: best.time,
         label: tag.slice(0, 8),
         title: ev.title,
+        summary: ev.summary,
+        sourceName: ev.sourceName,
+        category: ev.category,
         urgency: ev.urgency,
         sentiment: ev.sentiment,
+        confidence: ev.confidence,
+        scoreProvider: ev.scoreProvider,
+        publishedAt: ev.publishedAt,
+        tickers: ev.tickers,
+        eventsCount: nextCount,
       });
+    } else if (existing) {
+      byTime.set(best.time, { ...existing, eventsCount: nextCount });
     }
   }
 
