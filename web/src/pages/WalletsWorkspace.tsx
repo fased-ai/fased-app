@@ -1379,9 +1379,10 @@ export function WalletsWorkspace() {
     sourceWalletId: string;
     clusterId?: string;
     targetWalletIds?: string[];
-    mode: "equal" | "smart_top_up";
+    mode: "equal" | "custom" | "smart_top_up";
     totalSol?: string;
     targetBalanceSol?: string;
+    customAmountsSol?: Record<string, string>;
     dryRun: boolean;
   }): Promise<BatchDisperseResponse | null> {
     setBusy(true);
@@ -1413,6 +1414,7 @@ export function WalletsWorkspace() {
     sourceWalletIds?: string[];
     destinationVault: string;
     keepReserveSol?: string;
+    includeTokens?: boolean;
     dryRun: boolean;
   }): Promise<BatchConsolidateResponse | null> {
     setBusy(true);

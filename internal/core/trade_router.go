@@ -86,6 +86,22 @@ func (s *Store) tradeAccountsView(ctx context.Context) []TradeAccountOption {
 			})
 		}
 	}
+	if venues, vErr := s.ListVenueAccounts(ctx); vErr == nil {
+		for _, v := range venues {
+			if v.Policy.Frozen {
+				continue
+			}
+			out = append(out, TradeAccountOption{
+				ID:            "venue:" + v.ID,
+				Label:         v.Name,
+				Kind:          "exchange",
+				Cluster:       v.Network,
+				ExecutionMode: trade.ExecutionModeLive,
+				Address:       nonEmpty(v.MainAddress, v.AgentAddress),
+				Venue:         v.Venue,
+			})
+		}
+	}
 	return out
 }
 
@@ -110,6 +126,13 @@ func (s *Store) isTradingVenueEnabled(venue string) bool {
 			return true
 		}
 		return false
+	}
+	if venues, vErr := s.ListVenueAccounts(context.Background()); vErr == nil {
+		for _, v := range venues {
+			if strings.EqualFold(v.Venue, cleanVenue) && !v.Policy.Frozen {
+				return true
+			}
+		}
 	}
 	s.pluginsMu.Lock()
 	defer s.pluginsMu.Unlock()

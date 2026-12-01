@@ -1065,9 +1065,29 @@ export interface VenueAccountPublic {
   builderFeeApproved?: boolean;
   builderFeeRatePct?: string;
   builderAddress?: string;
+  approvedBuilderFeeTenthsBps?: number;
+  accountValueUsd?: number;
+  withdrawableUsd?: number;
+  marginUsedUsd?: number;
+  openPositions?: number;
+  openOrders?: number;
+  balanceFetchedAt?: number;
   policy: VenueAccountPolicy;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface VenueBuilderFeeApproveResponse {
+  account: VenueAccountPublic;
+  approved: boolean;
+  submitted?: boolean;
+  onchainApprovedTenthsBps?: number;
+  nonce?: number;
+  builderAddress?: string;
+  maxFeeRatePct?: string;
+  typedData?: Record<string, unknown>;
+  actionPayload?: Record<string, unknown>;
+  message?: string;
 }
 
 export interface CreateVenueAccountRequest {
@@ -1221,6 +1241,34 @@ export async function deleteVenueAccount(
   id: string,
 ): Promise<{ deleted: boolean; id: string }> {
   return core.request(`wallets/venues/${encodeURIComponent(id)}`, "DELETE");
+}
+
+export async function fetchVenueAccountBalance(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ account: VenueAccountPublic }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/balance`,
+    "GET",
+  );
+}
+
+export async function approveVenueBuilderFee(
+  core: CoreRequestOnly,
+  id: string,
+  req: {
+    verifyOnchainOnly?: boolean;
+    nonce?: number;
+    r?: string;
+    s?: string;
+    v?: number;
+  } = {},
+): Promise<VenueBuilderFeeApproveResponse> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/approve-builder-fee`,
+    "POST",
+    req,
+  );
 }
 
 export async function quoteHyperliquidBridge(
@@ -1438,6 +1486,8 @@ export async function runBatchConsolidate(
     sourceWalletIds?: string[];
     destinationVault: string;
     keepReserveSol?: string;
+    includeTokens?: boolean;
+    tokenMint?: string;
     dryRun: boolean;
   },
   stepUpToken?: string,

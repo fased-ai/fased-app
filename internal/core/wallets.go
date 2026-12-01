@@ -556,10 +556,23 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			return
 		}
 		id := strings.TrimSuffix(rel, "/balance")
+		if wal, wErr := svc.GetWallet(ctx, id); wErr == nil && strings.Contains(strings.ToLower(wal.RPC.Host), "helius") {
+			if qDec, qErr := h.store.CheckServiceQuota(ctx, "helius"); qErr == nil && !qDec.Allowed && qDec.FailClosed {
+				writeError(w, 429, "Helius RPC quota exceeded: "+qDec.Reason)
+				return
+			}
+		}
 		bal, err := svc.FetchBalance(ctx, id)
 		if err != nil {
 			writeCustodyError(w, err)
 			return
+		}
+		if strings.Contains(strings.ToLower(bal.RPCHost), "helius") {
+			credits := int64(1)
+			if bal.DASUsed {
+				credits = 10
+			}
+			_, _ = h.store.RecordServiceUsage(ctx, "helius", 0, credits)
 		}
 		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
 			bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, id))

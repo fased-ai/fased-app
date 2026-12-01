@@ -336,3 +336,125 @@ func HyperliquidAgentDigest(network string, connectionID [32]byte) ([32]byte, er
 	structHash := Keccak256(eip712AgentTypeHash[:], sourceHash[:], connectionID[:])
 	return EIP712Digest(domainSep, structHash), nil
 }
+
+var eip712ApproveBuilderFeeTypeHash = Keccak256([]byte("HyperliquidTransaction:ApproveBuilderFee(string hyperliquidChain,string maxFeeRate,address builder,uint64 nonce)"))
+
+// HyperliquidUserSignedDomain returns the EIP-712 domain for Hyperliquid L1 user-signed actions
+// (such as approveBuilderFee), bound to Arbitrum One (42161) on mainnet or Arbitrum Sepolia (421614) on testnet.
+func HyperliquidUserSignedDomain(network string) (EIP712Domain, string, error) {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "", "mainnet":
+		return EIP712Domain{
+			Name:              "HyperliquidSignTransaction",
+			Version:           "1",
+			ChainID:           big.NewInt(42161),
+			VerifyingContract: "0x0000000000000000000000000000000000000000",
+		}, "Mainnet", nil
+	case "testnet":
+		return EIP712Domain{
+			Name:              "HyperliquidSignTransaction",
+			Version:           "1",
+			ChainID:           big.NewInt(421614),
+			VerifyingContract: "0x0000000000000000000000000000000000000000",
+		}, "Testnet", nil
+	default:
+		return EIP712Domain{}, "", errors.New("Hyperliquid network must be mainnet or testnet")
+	}
+}
+
+// HyperliquidApproveBuilderFeeDigest computes the canonical EIP-712 digest for Hyperliquid's
+// user-signed ApproveBuilderFee action.
+func HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct string, nonce uint64) ([32]byte, error) {
+	if nonce == 0 {
+		return [32]byte{}, errors.New("approveBuilderFee requires non-zero nonce")
+	}
+	canonBuilder, err := ValidateEthereumAddress(builderAddress)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	rate := strings.TrimSpace(maxFeeRatePct)
+	if rate == "" {
+		rate = "0.03%"
+	}
+	domain, chainName, err := HyperliquidUserSignedDomain(network)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	domainSep, err := EIP712DomainSeparator(domain)
+	if err != nil {
+		return [32]byte{}, err
+	}
+	chainHash := Keccak256([]byte(chainName))
+	rateHash := Keccak256([]byte(rate))
+	builderRaw, _ := hex.DecodeString(canonBuilder[2:])
+	var builderWord [32]byte
+	copy(builderWord[12:], builderRaw)
+	var nonceWord [32]byte
+	binary.BigEndian.PutUint64(nonceWord[24:], nonce)
+	structHash := Keccak256(
+		eip712ApproveBuilderFeeTypeHash[:],
+		chainHash[:],
+		rateHash[:],
+		builderWord[:],
+		nonceWord[:],
+	)
+	return EIP712Digest(domainSep, structHash), nil
+}
+
+// VerifyHyperliquidApproveBuilderFeeSignature cryptographically verifies that an external EVM wallet's
+// EIP-712 signature (r, s, v) over ApproveBuilderFee was produced by expectedSigner.
+func VerifyHyperliquidApproveBuilderFeeSignature(expectedSigner, network, builderAddress, maxFeeRatePct string, nonce uint64, rHex, sHex string, v uint8) error {
+	canonSigner, err := ValidateEthereumAddress(expectedSigner)
+	if err != nil {
+		return err
+	}
+	digest, err := HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct, nonce)
+	if err != nil {
+		return err
+	}
+	rBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(rHex), "0x"))
+	if err != nil || len(rBytes) != 32 {
+		return errors.New("invalid signature r (expected 32-byte hex)")
+	}
+	sBytes, err := hex.DecodeString(strings.TrimPrefix(strings.TrimSpace(sHex), "0x"))
+	if err != nil || len(sBytes) != 32 {
+		return errors.New("invalid signature s (expected 32-byte hex)")
+	}
+	if v == 0 || v == 1 {
+		v += 27
+	}
+	var sig ECDSASignature
+	copy(sig.R[:], rBytes)
+	copy(sig.S[:], sBytes)
+	sig.V = v
+	return VerifySecp256k1Signature(canonSigner, digest, sig)
+}
+
+// SignHyperliquidApproveBuilderFeeWithKey signs an ApproveBuilderFee EIP-712 digest using an ephemeral
+// hex secp256k1 private key and zeroizes the key material immediately before returning.
+func SignHyperliquidApproveBuilderFeeWithKey(privKeyHex, network, builderAddress, maxFeeRatePct string, nonce uint64) (string, string, uint8, string, error) {
+	rawHex := strings.TrimPrefix(strings.TrimSpace(privKeyHex), "0x")
+	priv, err := hex.DecodeString(rawHex)
+	if err != nil || len(priv) != 32 {
+		clear(priv)
+		return "", "", 0, "", errors.New("invalid secp256k1 private key hex")
+	}
+	defer clear(priv)
+	uncompressed, _, err := Secp256k1PublicKey(priv)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	addr, err := EthereumAddressFromPublicKey(uncompressed)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	digest, err := HyperliquidApproveBuilderFeeDigest(network, builderAddress, maxFeeRatePct, nonce)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	sig, err := SignSecp256k1Digest(priv, digest)
+	if err != nil {
+		return "", "", 0, "", err
+	}
+	return "0x" + hex.EncodeToString(sig.R[:]), "0x" + hex.EncodeToString(sig.S[:]), sig.V, addr, nil
+}

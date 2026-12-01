@@ -702,6 +702,227 @@ func BuildBatchCloseTokenAccountMessage(
 	return msg, nil
 }
 
+// BurnAndCloseTokenAccountLeg specifies one dust SPL or Token-2022 ATA to burn (BurnChecked opcode 15)
+// and immediately close (CloseAccount opcode 9) to reclaim ~0.00203928 SOL rent atomically.
+type BurnAndCloseTokenAccountLeg struct {
+	Mint           [32]byte
+	AmountRaw      uint64
+	Decimals       uint8
+	TokenProgramID string
+}
+
+// BuildBurnAndCloseTokenAccountMessage builds a single-leg atomic BurnChecked + CloseAccount legacy message.
+func BuildBurnAndCloseTokenAccountMessage(
+	feePayer, destOwner, recentBlockhash, mint [32]byte,
+	amountRaw uint64,
+	decimals uint8,
+	tokenProgramID string,
+	cuLimit uint32,
+	cuPriceMicroLamports uint64,
+) ([]byte, error) {
+	return BuildBatchBurnAndCloseTokenAccountMessage(feePayer, destOwner, recentBlockhash, []BurnAndCloseTokenAccountLeg{
+		{
+			Mint:           mint,
+			AmountRaw:      amountRaw,
+			Decimals:       decimals,
+			TokenProgramID: tokenProgramID,
+		},
+	}, cuLimit, cuPriceMicroLamports)
+}
+
+// BuildBatchBurnAndCloseTokenAccountMessage packs 1..8 atomic (BurnChecked opcode 15 + CloseAccount opcode 9)
+// pairs for dust SPL & Token-2022 accounts into a single legacy Solana transaction.
+func BuildBatchBurnAndCloseTokenAccountMessage(
+	feePayer, destOwner, recentBlockhash [32]byte,
+	legs []BurnAndCloseTokenAccountLeg,
+	cuLimit uint32,
+	cuPriceMicroLamports uint64,
+) ([]byte, error) {
+	var zero [32]byte
+	if feePayer == zero || recentBlockhash == zero {
+		return nil, errors.New("fee payer and recent blockhash must be non-zero")
+	}
+	if destOwner == zero {
+		destOwner = feePayer
+	}
+	if len(legs) == 0 || len(legs) > 8 {
+		return nil, fmt.Errorf("batch burn-and-close leg count %d out of bounds (1..8)", len(legs))
+	}
+	if cuLimit == 0 {
+		cuLimit = uint32(25_000 + len(legs)*22_000)
+	}
+	limit, err := validateWithdrawalFeeBudget(cuLimit, cuPriceMicroLamports)
+	if err != nil {
+		return nil, err
+	}
+	computeKey, err := Key(Compute)
+	if err != nil {
+		return nil, err
+	}
+	sysKey, err := Key(System)
+	if err != nil {
+		return nil, err
+	}
+	splKey, err := Key(Token)
+	if err != nil {
+		return nil, err
+	}
+	t22Key, err := Key(Token2022)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(destOwner[:], computeKey) || bytes.Equal(destOwner[:], splKey) || bytes.Equal(destOwner[:], t22Key) || bytes.Equal(destOwner[:], sysKey) {
+		return nil, errors.New("rent reclaim destination cannot target a program account")
+	}
+
+	feePayerB58 := Base58(feePayer[:])
+	type resolvedBurnLeg struct {
+		ataIdx    byte
+		mintIdx   byte
+		amountRaw uint64
+		decimals  uint8
+		progStr   string
+	}
+	writableKeys := make([][32]byte, 0, len(legs)*2+1)
+	writableIdx := make(map[[32]byte]byte, len(legs)*2+1)
+	addWritable := func(k [32]byte) byte {
+		if idx, ok := writableIdx[k]; ok {
+			return idx
+		}
+		idx := byte(1 + len(writableKeys))
+		writableIdx[k] = idx
+		writableKeys = append(writableKeys, k)
+		return idx
+	}
+
+	resolved := make([]resolvedBurnLeg, 0, len(legs))
+	seenATA := make(map[[32]byte]bool, len(legs))
+	useSPL := false
+	useT22 := false
+	for i, leg := range legs {
+		if leg.Mint == zero {
+			return nil, fmt.Errorf("burn leg %d mint is zero", i)
+		}
+		if leg.AmountRaw == 0 {
+			return nil, fmt.Errorf("burn leg %d amountRaw must be positive", i)
+		}
+		if leg.Decimals > 18 {
+			return nil, fmt.Errorf("burn leg %d decimals out of bounds", i)
+		}
+		prog, pErr := normalizeTokenProgramID(leg.TokenProgramID)
+		if pErr != nil {
+			return nil, fmt.Errorf("burn leg %d: %w", i, pErr)
+		}
+		ataB58, aErr := TokenAccountForProgram(feePayerB58, Base58(leg.Mint[:]), prog)
+		if aErr != nil {
+			return nil, fmt.Errorf("burn leg %d derive ATA: %w", i, aErr)
+		}
+		ataRaw, kErr := Key(ataB58)
+		if kErr != nil {
+			return nil, kErr
+		}
+		var ataKey [32]byte
+		copy(ataKey[:], ataRaw)
+		if seenATA[ataKey] {
+			continue
+		}
+		seenATA[ataKey] = true
+		if prog == Token2022 {
+			useT22 = true
+		} else {
+			useSPL = true
+		}
+		resolved = append(resolved, resolvedBurnLeg{
+			ataIdx:    addWritable(ataKey),
+			mintIdx:   addWritable(leg.Mint),
+			amountRaw: leg.AmountRaw,
+			decimals:  leg.Decimals,
+			progStr:   prog,
+		})
+	}
+	if len(resolved) == 0 {
+		return nil, errors.New("at least one burn-and-close leg is required")
+	}
+
+	var destAcctIdx byte
+	if destOwner == feePayer {
+		destAcctIdx = 0
+	} else {
+		destAcctIdx = addWritable(destOwner)
+	}
+
+	roKeys := [][]byte{computeKey}
+	computeProgIdx := byte(1 + len(writableKeys))
+	var splProgIdx, t22ProgIdx byte
+	if useSPL {
+		splProgIdx = byte(1 + len(writableKeys) + len(roKeys))
+		roKeys = append(roKeys, splKey)
+	}
+	if useT22 {
+		t22ProgIdx = byte(1 + len(writableKeys) + len(roKeys))
+		roKeys = append(roKeys, t22Key)
+	}
+	acctCount := 1 + len(writableKeys) + len(roKeys)
+
+	cuData := make([]byte, 5)
+	cuData[0] = 2
+	binary.LittleEndian.PutUint32(cuData[1:], limit)
+
+	priceData := make([]byte, 9)
+	priceData[0] = 3
+	binary.LittleEndian.PutUint64(priceData[1:], cuPriceMicroLamports)
+
+	closeData := []byte{9}
+	ixCount := len(resolved)*2 + 1
+	if cuPriceMicroLamports > 0 {
+		ixCount++
+	}
+
+	msg := make([]byte, 0, 128+acctCount*32+len(resolved)*24)
+	msg = append(msg, 1, 0, byte(len(roKeys)))
+	msg = append(msg, short(acctCount)...)
+	msg = append(msg, feePayer[:]...)
+	for _, wk := range writableKeys {
+		msg = append(msg, wk[:]...)
+	}
+	for _, rk := range roKeys {
+		msg = append(msg, rk...)
+	}
+	msg = append(msg, recentBlockhash[:]...)
+
+	msg = append(msg, short(ixCount)...)
+	msg = append(msg, computeProgIdx, 0)
+	msg = append(msg, short(len(cuData))...)
+	msg = append(msg, cuData...)
+	if cuPriceMicroLamports > 0 {
+		msg = append(msg, computeProgIdx, 0)
+		msg = append(msg, short(len(priceData))...)
+		msg = append(msg, priceData...)
+	}
+	for _, rc := range resolved {
+		pIdx := splProgIdx
+		if rc.progStr == Token2022 {
+			pIdx = t22ProgIdx
+		}
+		// 1. Token::BurnChecked (opcode 15): [account(W), mint(W), owner(S)]
+		burnData := make([]byte, 10)
+		burnData[0] = 15
+		binary.LittleEndian.PutUint64(burnData[1:9], rc.amountRaw)
+		burnData[9] = rc.decimals
+		msg = append(msg, pIdx, 3, rc.ataIdx, rc.mintIdx, 0)
+		msg = append(msg, short(len(burnData))...)
+		msg = append(msg, burnData...)
+		// 2. Token::CloseAccount (opcode 9): [account(W), destination(W), owner(S)]
+		msg = append(msg, pIdx, 3, rc.ataIdx, destAcctIdx, 0)
+		msg = append(msg, short(len(closeData))...)
+		msg = append(msg, closeData...)
+	}
+	if len(msg)+65 > 1232 {
+		return nil, fmt.Errorf("batch burn-and-close message (%d bytes) exceeds Solana packet limit", len(msg))
+	}
+	return msg, nil
+}
+
 // ValidateWithdrawalMessage strictly verifies a legacy withdrawal message contains only
 // ComputeBudget, AssociatedToken CreateIdempotent, and a single SOL or SPL/Token-2022 TransferChecked.
 func ValidateWithdrawalMessage(messageBytes []byte, expectedFeePayer [32]byte) (*ParsedWithdrawal, error) {

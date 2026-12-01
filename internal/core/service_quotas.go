@@ -44,6 +44,7 @@ type ServiceQuotaDecision struct {
 	Allowed         bool   `json:"allowed"`
 	Reason          string `json:"reason,omitempty"`
 	FailoverService string `json:"failoverService,omitempty"`
+	FailClosed      bool   `json:"failClosed,omitempty"`
 	Warning80Pct    bool   `json:"warning80Pct"`
 }
 
@@ -207,18 +208,18 @@ func (s *Store) CheckServiceQuota(_ context.Context, serviceID string) (ServiceQ
 			continue
 		}
 		if r.Paused {
-			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s is paused by quota policy", r.Label), FailoverService: r.FailoverService}, nil
+			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s is paused by quota policy", r.Label), FailoverService: r.FailoverService, FailClosed: r.FailClosed}, nil
 		}
 		if r.MaxDailyUSD > 0 && r.SpentTodayUSD >= r.MaxDailyUSD {
-			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily USD cap ($%.2f / $%.2f)", r.Label, r.SpentTodayUSD, r.MaxDailyUSD), FailoverService: r.FailoverService, Warning80Pct: true}, nil
+			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily USD cap ($%.2f / $%.2f)", r.Label, r.SpentTodayUSD, r.MaxDailyUSD), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil
 		}
 		if r.MaxMonthlyUSD > 0 && r.SpentMonthUSD >= r.MaxMonthlyUSD {
-			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached monthly USD cap ($%.2f / $%.2f)", r.Label, r.SpentMonthUSD, r.MaxMonthlyUSD), FailoverService: r.FailoverService, Warning80Pct: true}, nil
+			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached monthly USD cap ($%.2f / $%.2f)", r.Label, r.SpentMonthUSD, r.MaxMonthlyUSD), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil
 		}
 		if r.DailyCreditBudget > 0 && r.CreditsToday >= r.DailyCreditBudget {
-			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily credit budget (%d / %d)", r.Label, r.CreditsToday, r.DailyCreditBudget), FailoverService: r.FailoverService, Warning80Pct: true}, nil
+			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily credit budget (%d / %d)", r.Label, r.CreditsToday, r.DailyCreditBudget), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil
 		}
-		return ServiceQuotaDecision{Allowed: true, Warning80Pct: r.Warning80Pct}, nil
+		return ServiceQuotaDecision{Allowed: true, FailClosed: r.FailClosed, Warning80Pct: r.Warning80Pct}, nil
 	}
 	return ServiceQuotaDecision{Allowed: true}, nil
 }

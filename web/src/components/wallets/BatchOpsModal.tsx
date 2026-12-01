@@ -34,9 +34,10 @@ export function BatchOpsModal({
     sourceWalletId: string;
     clusterId?: string;
     targetWalletIds?: string[];
-    mode: "equal" | "smart_top_up";
+    mode: "equal" | "custom" | "smart_top_up";
     totalSol?: string;
     targetBalanceSol?: string;
+    customAmountsSol?: Record<string, string>;
     dryRun: boolean;
   }) => Promise<BatchDisperseResponse | null>;
   onRunConsolidate: (req: {
@@ -44,6 +45,7 @@ export function BatchOpsModal({
     sourceWalletIds?: string[];
     destinationVault: string;
     keepReserveSol?: string;
+    includeTokens?: boolean;
     dryRun: boolean;
   }) => Promise<BatchConsolidateResponse | null>;
   onExecuteReclaimRent?: (req: {
@@ -62,15 +64,17 @@ export function BatchOpsModal({
   const [sourceWalletId, setSourceWalletId] = useState(
     vaultWallets[0]?.id ?? nativeWallets[0]?.id ?? "",
   );
-  const [disperseMode, setDisperseMode] = useState<"equal" | "smart_top_up">(
-    "equal",
-  );
+  const [disperseMode, setDisperseMode] = useState<
+    "equal" | "custom" | "smart_top_up"
+  >("equal");
   const [totalSol, setTotalSol] = useState("1.0");
   const [targetBalanceSol, setTargetBalanceSol] = useState("0.25");
+  const [customCsv, setCustomCsv] = useState("");
   const [destinationVault, setDestinationVault] = useState(
     vaultWallets[0] ? `@wallet:${vaultWallets[0].id}` : "",
   );
   const [keepReserveSol, setKeepReserveSol] = useState("0.005");
+  const [includeTokens, setIncludeTokens] = useState(false);
   const [includeDust, setIncludeDust] = useState(false);
 
   const [disperseRes, setDisperseRes] = useState<BatchDisperseResponse | null>(
@@ -82,10 +86,41 @@ export function BatchOpsModal({
   const [localBusy, setLocalBusy] = useState(false);
   const [error, setError] = useState("");
 
+  function parseCustomCsv(): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const rawLine of customCsv.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith("#")) continue;
+      const parts = line.split(/[,\s]+/).filter(Boolean);
+      if (parts.length < 2) continue;
+      const key = parts[0].trim();
+      const amt = parts[1].trim();
+      if (!key || !amt) continue;
+      const matched = wallets.find(
+        (w) =>
+          w.id === key ||
+          w.publicKey === key ||
+          w.handle.toLowerCase() === key.toLowerCase() ||
+          w.name.toLowerCase() === key.toLowerCase(),
+      );
+      out[matched ? matched.id : key] = amt;
+    }
+    return out;
+  }
+
   async function handleDisperse(dryRun: boolean, e?: FormEvent) {
     e?.preventDefault();
     setError("");
     try {
+      const customAmountsSol =
+        disperseMode === "custom" ? parseCustomCsv() : undefined;
+      if (
+        disperseMode === "custom" &&
+        (!customAmountsSol || Object.keys(customAmountsSol).length === 0)
+      ) {
+        setError(t("Enter at least one wallet,amount CSV line"));
+        return;
+      }
       const res = await onRunDisperse({
         sourceWalletId,
         clusterId: clusterId || undefined,
@@ -93,6 +128,7 @@ export function BatchOpsModal({
         totalSol: disperseMode === "equal" ? totalSol.trim() : undefined,
         targetBalanceSol:
           disperseMode === "smart_top_up" ? targetBalanceSol.trim() : undefined,
+        customAmountsSol,
         dryRun,
       });
       if (res) setDisperseRes(res);
@@ -109,6 +145,7 @@ export function BatchOpsModal({
         clusterId: clusterId || undefined,
         destinationVault: destinationVault.trim(),
         keepReserveSol: keepReserveSol.trim(),
+        includeTokens,
         dryRun,
       });
       if (res) setConsolidateRes(res);
@@ -214,7 +251,7 @@ export function BatchOpsModal({
                     value={disperseMode}
                     onChange={(e) =>
                       setDisperseMode(
-                        e.target.value as "equal" | "smart_top_up",
+                        e.target.value as "equal" | "custom" | "smart_top_up",
                       )
                     }
                   >
@@ -222,6 +259,7 @@ export function BatchOpsModal({
                     <option value="smart_top_up">
                       {t("Smart Top-Up to target")}
                     </option>
+                    <option value="custom">{t("Custom CSV amounts")}</option>
                   </select>
                 </label>
               </div>
@@ -235,13 +273,25 @@ export function BatchOpsModal({
                     required
                   />
                 </label>
-              ) : (
+              ) : disperseMode === "smart_top_up" ? (
                 <label className="wt-field">
                   <span>{t("Target SOL balance per wallet")}</span>
                   <input
                     value={targetBalanceSol}
                     onChange={(e) => setTargetBalanceSol(e.target.value)}
                     inputMode="decimal"
+                    required
+                  />
+                </label>
+              ) : (
+                <label className="wt-field">
+                  <span>{t("CSV (wallet or address, SOL)")}</span>
+                  <textarea
+                    rows={4}
+                    className="f-mono"
+                    value={customCsv}
+                    onChange={(e) => setCustomCsv(e.target.value)}
+                    placeholder={"@wallet_1, 0.25\n@wallet_2, 0.50"}
                     required
                   />
                 </label>
@@ -328,6 +378,14 @@ export function BatchOpsModal({
                   />
                 </label>
               </div>
+              <label className="wt-toggle-row">
+                <span>{t("Also sweep SPL / Token-2022 balances")}</span>
+                <input
+                  type="checkbox"
+                  checked={includeTokens}
+                  onChange={(e) => setIncludeTokens(e.target.checked)}
+                />
+              </label>
               <button type="submit" className="wt-btn-soft" disabled={isBusy}>
                 <ArrowDownLeft size={14} aria-hidden="true" />
                 <span>{t("Preview consolidate")}</span>
@@ -427,7 +485,7 @@ export function BatchOpsModal({
                   </div>
                 )}
                 {!rentRes.executed &&
-                  rentRes.items.some((i) => i.kind === "empty_ata") &&
+                  rentRes.items.length > 0 &&
                   onExecuteReclaimRent && (
                     <button
                       type="button"
@@ -452,7 +510,9 @@ export function BatchOpsModal({
                         }
                       }}
                     >
-                      {t("Close empty accounts & reclaim SOL")}
+                      {rentRes.items.some((i) => i.kind === "dust_token")
+                        ? t("Burn dust & reclaim SOL rent")
+                        : t("Close empty accounts & reclaim SOL")}
                     </button>
                   )}
               </div>
