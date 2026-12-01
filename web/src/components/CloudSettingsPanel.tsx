@@ -8,13 +8,21 @@ import {
   formatFeeRateBps,
   formatHyperliquidTenthsBps,
   getCloudStatus,
+  getRunnerAlerts,
+  getRunnerStatus,
   revokeCloudApiKey,
+  saveRunnerAlert,
   syncCloudRunner,
+  testRunnerAlert,
   updateCloudConfig,
   type CloudServiceConfig,
   type CloudStatusView,
+  type RunnerAlertsView,
+  type RunnerRemoteStatus,
 } from "../cloud";
 import {
+  ArrowUpRight,
+  Bell,
   Check,
   Copy,
   KeyRound,
@@ -42,15 +50,47 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
   const [mintedToken, setMintedToken] = useState("");
   const [tokenCopied, setTokenCopied] = useState(false);
 
+  const [alertsView, setAlertsView] = useState<RunnerAlertsView | null>(null);
+  const [runnerStatus, setRunnerStatus] = useState<RunnerRemoteStatus | null>(
+    null,
+  );
+  const [alertChannel, setAlertChannel] = useState<"webhook" | "telegram">(
+    "webhook",
+  );
+  const [alertWebhookUrl, setAlertWebhookUrl] = useState("");
+  const [alertTelegramId, setAlertTelegramId] = useState("");
+  const [alertMinUrgency, setAlertMinUrgency] = useState("85");
+
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const res = await getCloudStatus(core);
+      const [res, alerts, rStatus] = await Promise.all([
+        getCloudStatus(core),
+        getRunnerAlerts(core).catch(() => null),
+        getRunnerStatus(core).catch(() => null),
+      ]);
       setStatus(res);
       setCfg(res.config);
       if (res.entitlement.apiCallsPerMonth > 0) {
         setKeyLimit(String(res.entitlement.apiCallsPerMonth));
+      }
+      if (alerts) {
+        setAlertsView(alerts);
+        const first = alerts.targets[0];
+        if (first) {
+          setAlertChannel(
+            first.channel === "telegram" ? "telegram" : "webhook",
+          );
+          if (first.webhookUrl) setAlertWebhookUrl(first.webhookUrl);
+          if (first.telegramChatId) setAlertTelegramId(first.telegramChatId);
+          setAlertMinUrgency(
+            String(Math.round((first.minNewsUrgency || 0.85) * 100)),
+          );
+        }
+      }
+      if (rStatus) {
+        setRunnerStatus(rStatus);
       }
     } catch (err) {
       setError(
@@ -180,6 +220,61 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to revoke API key"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveAlert(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const urgency = Math.max(
+        0.5,
+        Math.min(0.99, (Number(alertMinUrgency) || 85) / 100),
+      );
+      await saveRunnerAlert(core, {
+        channel: alertChannel,
+        webhookUrl: alertChannel === "webhook" ? alertWebhookUrl.trim() : "",
+        telegramChatId:
+          alertChannel === "telegram" ? alertTelegramId.trim() : "",
+        minNewsUrgency: urgency,
+        enabled: true,
+      });
+      const refreshed = await getRunnerAlerts(core).catch(() => null);
+      if (refreshed) setAlertsView(refreshed);
+      setNotice(t("Wake-up alert saved."));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to save wake-up alert"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestAlert() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await testRunnerAlert(
+        core,
+        alertsView?.targets[0]?.targetId || "",
+      );
+      const refreshed = await getRunnerAlerts(core).catch(() => null);
+      if (refreshed) setAlertsView(refreshed);
+      setNotice(
+        res.delivered
+          ? `${t("Test alert delivered")} (${res.summary})`
+          : `${t("Test alert returned")} HTTP ${res.statusCode} (${res.summary})`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Wake-up test alert failed"),
       );
     } finally {
       setBusy(false);
@@ -407,6 +502,107 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
           </div>
         </form>
       )}
+
+      <form
+        className="settings-modal-card"
+        onSubmit={(e) => void handleSaveAlert(e)}
+      >
+        <div className="settings-modal-row">
+          <strong>
+            <Bell size={13} aria-hidden="true" />{" "}
+            {t("Cloud Runner Wake-Up Alerts")}
+          </strong>
+          <span className="pill mono">
+            {alertsView?.targets.length ?? 0} {t("Active")}
+          </span>
+        </div>
+
+        <div className="cloud-form-grid">
+          <label className="tsk-field">
+            <span>{t("Channel")}</span>
+            <select
+              value={alertChannel}
+              onChange={(e) =>
+                setAlertChannel(
+                  e.target.value === "telegram" ? "telegram" : "webhook",
+                )
+              }
+            >
+              <option value="webhook">{t("Signed Webhook")}</option>
+              <option value="telegram">Telegram</option>
+            </select>
+          </label>
+
+          {alertChannel === "webhook" ? (
+            <label className="tsk-field">
+              <span>{t("Webhook URL")}</span>
+              <input
+                type="url"
+                placeholder="https://your-host.example/api/v1/cloud/runner/wakeup"
+                value={alertWebhookUrl}
+                onChange={(e) => setAlertWebhookUrl(e.target.value)}
+              />
+            </label>
+          ) : (
+            <label className="tsk-field">
+              <span>{t("Telegram Chat ID")}</span>
+              <input
+                type="text"
+                placeholder="123456789"
+                value={alertTelegramId}
+                onChange={(e) => setAlertTelegramId(e.target.value)}
+              />
+            </label>
+          )}
+
+          <label className="tsk-field">
+            <span>{t("Min News Urgency (%)")}</span>
+            <input
+              type="number"
+              min="50"
+              max="99"
+              value={alertMinUrgency}
+              onChange={(e) => setAlertMinUrgency(e.target.value)}
+            />
+          </label>
+        </div>
+
+        <div className="agent-actions">
+          <button type="submit" className="primary" disabled={busy}>
+            {t("Save Alert")}
+          </button>
+          <button
+            type="button"
+            className="secondary"
+            disabled={busy}
+            onClick={() => void handleTestAlert()}
+          >
+            <ArrowUpRight size={13} aria-hidden="true" />
+            <span>{t("Send Test Alert")}</span>
+          </button>
+        </div>
+
+        {(alertsView?.deliveries ?? []).length > 0 && (
+          <div className="cloud-sync-meta mono">
+            {(alertsView?.deliveries ?? [])
+              .slice(0, 3)
+              .map(
+                (d) =>
+                  `${d.kind} · HTTP ${d.statusCode} · ${d.delivered ? "OK" : d.summary}`,
+              )
+              .join("  |  ")}
+          </div>
+        )}
+
+        {(runnerStatus?.recentTicks ?? []).length > 0 && (
+          <div className="cloud-sync-meta mono">
+            {`${t("Recent Cron ticks")}: ${runnerStatus!.recentTicks
+              .slice(0, 3)
+              .map((tk) => `${tk.dueTasks} due · ${tk.durationMs}ms`)
+              .join(" · ")}`}
+          </div>
+        )}
+      </form>
 
       <div className="settings-modal-card">
         <div className="settings-modal-row">

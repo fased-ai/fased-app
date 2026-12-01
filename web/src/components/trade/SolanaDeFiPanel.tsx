@@ -1,15 +1,32 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowLeftRight, Bot, Search, Sparkles } from "../../icons";
 import {
+  ArrowLeftRight,
+  Bot,
+  Check,
+  ExternalLink,
+  Search,
+  ShieldCheck,
+  Sparkles,
+} from "../../icons";
+import {
+  executeNativeWalletReview,
   listSolanaDeFiPools,
   listWalletDeFiPositions,
+  prepareSolanaDeFiAction,
   previewSolanaDeFiAction,
+  requestPasskeyStepUpToken,
+  requestStepUpToken,
   type CoreRequestOnly,
+  type LedgerEntry,
+  type SolanaDeFiActionPrepareResponse,
   type SolanaDeFiActionPreview,
   type SolanaDeFiPool,
   type SolanaWallet,
   type WalletDeFiPosition,
 } from "../../wallets";
+import { SimulationDiffCard } from "../wallets/SimulationDiffCard";
+import { StepUpModal } from "../wallets/StepUpModal";
+import { shortAddress, solscanTxUrl } from "../wallets/wallet-helpers";
 
 const CATEGORIES = [
   { id: "all", label: "All" },
@@ -20,6 +37,36 @@ const CATEGORIES = [
   { id: "kamino", label: "Kamino" },
   { id: "lst", label: "LSTs" },
 ] as const;
+
+type DeFiActionId =
+  | "deposit_lp"
+  | "withdraw_lp"
+  | "claim_fees"
+  | "stake_lst"
+  | "supply_collateral";
+
+function actionsForPool(
+  pool: SolanaDeFiPool,
+): { id: DeFiActionId; label: string }[] {
+  if (pool.kind === "lst_stake") {
+    return [
+      { id: "stake_lst", label: "Stake LST" },
+      { id: "withdraw_lp", label: "Withdraw LP" },
+    ];
+  }
+  if (pool.kind === "lending_rwa") {
+    return [
+      { id: "supply_collateral", label: "Supply Collateral" },
+      { id: "withdraw_lp", label: "Withdraw LP" },
+      { id: "claim_fees", label: "Claim Fees" },
+    ];
+  }
+  return [
+    { id: "deposit_lp", label: "Deposit LP" },
+    { id: "withdraw_lp", label: "Withdraw LP" },
+    { id: "claim_fees", label: "Claim Fees" },
+  ];
+}
 
 function formatCompactUSD(n: number): string {
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
@@ -55,12 +102,23 @@ export function SolanaDeFiPanel({
   const [positions, setPositions] = useState<WalletDeFiPosition[]>([]);
   const [walletId, setWalletId] = useState(nativeWallets[0]?.id ?? "");
   const [selectedPool, setSelectedPool] = useState<SolanaDeFiPool | null>(null);
-  const [amount, setAmount] = useState("100");
+  const [action, setAction] = useState<DeFiActionId>("deposit_lp");
+  const [amount, setAmount] = useState("1");
   const [rangeWidth, setRangeWidth] = useState("10");
   const [autopilot, setAutopilot] = useState("lp-auto-compound");
+  const [showRawTx, setShowRawTx] = useState(false);
+  const [rawUnsignedTx, setRawUnsignedTx] = useState("");
   const [preview, setPreview] = useState<SolanaDeFiActionPreview | null>(null);
+  const [prepared, setPrepared] =
+    useState<SolanaDeFiActionPrepareResponse | null>(null);
+  const [executedEntry, setExecutedEntry] = useState<LedgerEntry | null>(null);
   const [busy, setBusy] = useState(false);
+  const [execBusy, setExecBusy] = useState(false);
   const [error, setError] = useState("");
+
+  const [stepUpOpen, setStepUpOpen] = useState(false);
+  const [stepUpPassword, setStepUpPassword] = useState("");
+  const [stepUpError, setStepUpError] = useState("");
 
   useEffect(() => {
     if (!walletId && nativeWallets[0]?.id) {
@@ -100,17 +158,32 @@ export function SolanaDeFiPanel({
     };
   }, [core, walletId]);
 
-  async function handlePreview(e: FormEvent) {
-    e.preventDefault();
+  function selectPool(pool: SolanaDeFiPool) {
+    const acts = actionsForPool(pool);
+    setSelectedPool(pool);
+    setAction(acts[0].id);
+    setPreview(null);
+    setPrepared(null);
+    setExecutedEntry(null);
+    setRawUnsignedTx("");
+    setShowRawTx(false);
+    setError("");
+    setAutopilot(pool.autopilotModes[0] || "");
+  }
+
+  async function handleSimulateOnly() {
     if (!selectedPool || !walletId) return;
     setBusy(true);
     setError("");
     setPreview(null);
+    setPrepared(null);
+    setExecutedEntry(null);
     try {
       const res = await previewSolanaDeFiAction(core, {
         walletId,
         poolId: selectedPool.id,
-        amountHuman: amount.trim(),
+        action,
+        amountHuman: action === "claim_fees" ? "0" : amount.trim(),
         rangeWidthPct: selectedPool.supportsRange
           ? Number.parseInt(rangeWidth, 10) || 10
           : undefined,
@@ -125,6 +198,124 @@ export function SolanaDeFiPanel({
       setBusy(false);
     }
   }
+
+  async function handlePrepareSigned(e: FormEvent) {
+    e.preventDefault();
+    if (!selectedPool || !walletId) return;
+    setBusy(true);
+    setError("");
+    setPrepared(null);
+    setExecutedEntry(null);
+    try {
+      const res = await prepareSolanaDeFiAction(core, {
+        walletId,
+        poolId: selectedPool.id,
+        action,
+        amountHuman: action === "claim_fees" ? "0" : amount.trim(),
+        rangeWidthPct: selectedPool.supportsRange
+          ? Number.parseInt(rangeWidth, 10) || 10
+          : undefined,
+        autopilotStrategy: autopilot || undefined,
+        rawUnsignedTxBase64: rawUnsignedTx.trim() || undefined,
+      });
+      setPreview(res.preview);
+      setPrepared(res);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not prepare signed DeFi transaction",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function executePrepared(stepUpToken?: string) {
+    if (!prepared || !walletId) return;
+    setExecBusy(true);
+    setError("");
+    try {
+      const res = await executeNativeWalletReview(
+        core,
+        walletId,
+        prepared.review.id,
+        stepUpToken,
+      );
+      if (res.error) {
+        setError(res.error);
+      } else {
+        setExecutedEntry(res.entry);
+        setPrepared(null);
+        setStepUpOpen(false);
+        setStepUpPassword("");
+        setStepUpError("");
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Signed execution failed";
+      if (
+        !stepUpToken &&
+        (msg.toLowerCase().includes("step-up") ||
+          msg.toLowerCase().includes("step_up") ||
+          msg.toLowerCase().includes("owner authorization"))
+      ) {
+        setStepUpError("");
+        setStepUpOpen(true);
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setExecBusy(false);
+    }
+  }
+
+  async function submitStepUpPassword(e: FormEvent) {
+    e.preventDefault();
+    if (!prepared || !walletId) return;
+    setExecBusy(true);
+    setStepUpError("");
+    try {
+      const tok = await requestStepUpToken(
+        core,
+        stepUpPassword,
+        "wallet.execute",
+        walletId,
+        prepared.review.txDigest,
+      );
+      await executePrepared(tok.stepUpToken);
+    } catch (err) {
+      setStepUpError(
+        err instanceof Error ? err.message : t("Owner Confirmation"),
+      );
+    } finally {
+      setExecBusy(false);
+    }
+  }
+
+  async function submitStepUpPasskey() {
+    if (!prepared || !walletId) return;
+    setExecBusy(true);
+    setStepUpError("");
+    try {
+      const tok = await requestPasskeyStepUpToken(
+        core,
+        "wallet.execute",
+        walletId,
+        prepared.review.txDigest,
+      );
+      await executePrepared(tok.stepUpToken);
+    } catch (err) {
+      setStepUpError(
+        err instanceof Error ? err.message : t("Owner Confirmation"),
+      );
+    } finally {
+      setExecBusy(false);
+    }
+  }
+
+  const activeWallet = wallets.find((w) => w.id === walletId);
+  const poolActions = selectedPool ? actionsForPool(selectedPool) : [];
 
   return (
     <div className="trd-defi-root" data-testid="trade-defi-pools">
@@ -239,15 +430,10 @@ export function SolanaDeFiPanel({
                       <button
                         type="button"
                         className="wt-btn-rose-sm"
-                        onClick={() => {
-                          setSelectedPool(pool);
-                          setPreview(null);
-                          setError("");
-                          setAutopilot(pool.autopilotModes[0] || "");
-                        }}
+                        onClick={() => selectPool(pool)}
                       >
                         <Sparkles size={12} aria-hidden="true" />
-                        <span>{t("Preview")}</span>
+                        <span>{t("Manage")}</span>
                       </button>
                     </td>
                   </tr>
@@ -264,20 +450,46 @@ export function SolanaDeFiPanel({
               <span className="f-pill">{`${selectedPool.apy.toFixed(1)}% APY`}</span>
             </div>
 
+            <div className="trd-defi-action-chips" role="tablist">
+              {poolActions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={action === act.id}
+                  className={`trd-chip${action === act.id ? " is-selected" : ""}`}
+                  onClick={() => {
+                    setAction(act.id);
+                    setPrepared(null);
+                    setError("");
+                  }}
+                >
+                  {t(act.label)}
+                </button>
+              ))}
+            </div>
+
             {error && <div className="wt-notice-err">{error}</div>}
 
-            <form className="wt-wform" onSubmit={(e) => void handlePreview(e)}>
-              <label className="wt-field">
-                <span>{`${t("Amount")} (${selectedPool.tokenASymbol})`}</span>
-                <input
-                  value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
-                  inputMode="decimal"
-                  required
-                />
-              </label>
+            <form
+              className="wt-wform"
+              onSubmit={(e) => void handlePrepareSigned(e)}
+            >
+              {action !== "claim_fees" && (
+                <label className="wt-field">
+                  <span>
+                    {`${t("Amount")} (${selectedPool.kind === "lst_stake" && action === "stake_lst" ? "SOL" : selectedPool.tokenASymbol})`}
+                  </span>
+                  <input
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    inputMode="decimal"
+                    required
+                  />
+                </label>
+              )}
 
-              {selectedPool.supportsRange && (
+              {selectedPool.supportsRange && action === "deposit_lp" && (
                 <label className="wt-field">
                   <span>{t("Concentrated range (±%)")}</span>
                   <input
@@ -306,15 +518,94 @@ export function SolanaDeFiPanel({
               </label>
 
               <button
-                type="submit"
-                className="wt-btn-rose"
-                disabled={busy || !walletId}
+                type="button"
+                className="trd-chip"
+                onClick={() => setShowRawTx((v) => !v)}
               >
-                {walletId
-                  ? t("Simulate yield & route")
-                  : t("Create Solana wallet first")}
+                {showRawTx
+                  ? t("Hide unsigned tx")
+                  : t("Protocol unsigned tx (base64)")}
               </button>
+
+              {showRawTx && (
+                <label className="wt-field">
+                  <span>{t("Unsigned tx (base64)")}</span>
+                  <textarea
+                    rows={2}
+                    className="f-mono"
+                    value={rawUnsignedTx}
+                    onChange={(e) => setRawUnsignedTx(e.target.value)}
+                    placeholder="AQAAAA..."
+                  />
+                </label>
+              )}
+
+              <div className="trd-defi-btn-row">
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy || !walletId}
+                  onClick={() => void handleSimulateOnly()}
+                >
+                  {t("Preview")}
+                </button>
+                <button
+                  type="submit"
+                  className="wt-btn-rose"
+                  disabled={busy || !walletId}
+                >
+                  <ShieldCheck size={13} aria-hidden="true" />
+                  <span>
+                    {walletId
+                      ? t("Prepare & Sign")
+                      : t("Create Solana wallet first")}
+                  </span>
+                </button>
+              </div>
             </form>
+
+            {prepared && (
+              <div className="trd-defi-sign-stack">
+                <SimulationDiffCard review={prepared.review} t={t} />
+                <button
+                  type="button"
+                  className="wt-btn-rose"
+                  disabled={execBusy || !prepared.review.simulationOk}
+                  onClick={() => void executePrepared()}
+                >
+                  <ShieldCheck size={13} aria-hidden="true" />
+                  <span>{t("Sign & Broadcast")}</span>
+                </button>
+              </div>
+            )}
+
+            {executedEntry && (
+              <div className="wt-review-box" role="status">
+                <div className="wt-review-kv">
+                  <span>{t("Status")}</span>
+                  <strong className="f-pill is-ok">
+                    <Check size={11} aria-hidden="true" /> {executedEntry.state}
+                  </strong>
+                </div>
+                {executedEntry.txSignature && (
+                  <div className="wt-review-kv">
+                    <span>{t("Signature")}</span>
+                    <a
+                      href={solscanTxUrl(
+                        executedEntry.txSignature,
+                        activeWallet?.rpc.cluster,
+                      )}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="f-mono"
+                    >
+                      {shortAddress(executedEntry.txSignature, 6, 6)}{" "}
+                      <ExternalLink size={11} aria-hidden="true" />
+                    </a>
+                  </div>
+                )}
+              </div>
+            )}
 
             {preview && (
               <div className="wt-review-box">
@@ -339,9 +630,6 @@ export function SolanaDeFiPanel({
                     type="button"
                     className="wt-btn-soft"
                     onClick={() => {
-                      const activeWallet = wallets.find(
-                        (w) => w.id === walletId,
-                      );
                       onOpenTasks({
                         ...preview.autopilotDraft!,
                         walletHandle: activeWallet?.handle,
@@ -358,6 +646,39 @@ export function SolanaDeFiPanel({
           </aside>
         )}
       </div>
+
+      {stepUpOpen && prepared && (
+        <StepUpModal
+          mode="step_up"
+          summary={[
+            { label: t("Pool"), value: selectedPool?.name || "" },
+            {
+              label: t("Action"),
+              value:
+                prepared.review.simPreview?.summary ||
+                prepared.review.operation,
+            },
+          ]}
+          error={stepUpError}
+          password={stepUpPassword}
+          confirmPassword=""
+          securityPosture={null}
+          busy={execBusy}
+          t={t}
+          onPasswordChange={(val) => {
+            setStepUpPassword(val);
+            if (stepUpError) setStepUpError("");
+          }}
+          onConfirmPasswordChange={() => {}}
+          onSubmit={(e) => void submitStepUpPassword(e)}
+          onSubmitPasskey={() => void submitStepUpPasskey()}
+          onClose={() => {
+            setStepUpOpen(false);
+            setStepUpPassword("");
+            setStepUpError("");
+          }}
+        />
+      )}
     </div>
   );
 }

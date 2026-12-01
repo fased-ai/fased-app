@@ -22,6 +22,7 @@ import {
   exportTaskToHub,
   installHubPackage,
   listHubPackages,
+  syncLiveHub,
   type HubPackage,
 } from "../cloud";
 import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
@@ -125,6 +126,7 @@ export function TasksWorkspace() {
   const [libraries, setLibraries] = useState<TaskLibraries | null>(null);
   const [hubPackages, setHubPackages] = useState<HubPackage[]>([]);
   const [busyHubId, setBusyHubId] = useState("");
+  const [syncingHub, setSyncingHub] = useState(false);
   const [notice, setNotice] = useState("");
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [securityPosture, setSecurityPosture] =
@@ -472,6 +474,23 @@ export function TasksWorkspace() {
       );
     } finally {
       setBusyHubId("");
+    }
+  }
+
+  async function handleSyncLiveHub() {
+    setSyncingHub(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await syncLiveHub(reqCore);
+      setHubPackages(res.packages ?? []);
+      setNotice(
+        `${t("Live Hub synced")}: ${res.synced} ${t("new")} · ${res.packages.length} ${t("total")}`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Live Hub sync failed"));
+    } finally {
+      setSyncingHub(false);
     }
   }
 
@@ -1307,8 +1326,10 @@ export function TasksWorkspace() {
           hubPackages={hubPackages}
           busyTemplateId={busyTemplateId}
           busyHubId={busyHubId}
+          syncingHub={syncingHub}
           onUseTemplate={handleUseTemplate}
           onInstallHubPackage={handleInstallHubPackage}
+          onSyncLiveHub={handleSyncLiveHub}
           onClose={() => setLibraryOpen(false)}
         />
       )}

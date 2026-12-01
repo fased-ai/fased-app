@@ -49,6 +49,11 @@ const GENERAL_OPS = [
   { id: "jupiter.swap", label: "Swap" },
   { id: "jupiter.trigger", label: "Limit Orders" },
   { id: "trade.order", label: "Trade" },
+  { id: "solana.defi.deposit", label: "Deposit LP" },
+  { id: "solana.defi.withdraw", label: "Withdraw LP" },
+  { id: "solana.defi.claim", label: "Claim Fees" },
+  { id: "solana.defi.stake", label: "Stake LST" },
+  { id: "solana.defi.supply", label: "Supply Collateral" },
 ] as const;
 
 export function WalletLimitsTab({

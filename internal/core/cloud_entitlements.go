@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/cloud"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -18,9 +21,11 @@ import (
 )
 
 type persistedCloudState struct {
-	Entitlement *cloud.EntitlementClaims `json:"entitlement,omitempty"`
-	Config      cloud.ServiceConfig      `json:"config"`
-	LastSync    *cloud.RunnerSyncReceipt `json:"lastSync,omitempty"`
+	Entitlement     *cloud.EntitlementClaims    `json:"entitlement,omitempty"`
+	Config          cloud.ServiceConfig         `json:"config"`
+	LastSync        *cloud.RunnerSyncReceipt    `json:"lastSync,omitempty"`
+	AlertTargets    []cloud.RunnerAlertTarget   `json:"alertTargets,omitempty"`
+	AlertDeliveries []cloud.RunnerAlertDelivery `json:"alertDeliveries,omitempty"`
 }
 
 // CloudStatusView is the complete non-secret Cloud, Entitlements, Fee-Tier & Developer API view.
@@ -42,6 +47,7 @@ var (
 	cloudStateMu              sync.Mutex
 	cloudVerifierPubKeys      = map[*Store]string{}
 	cloudAllowLoopbackForTest = map[*Store]bool{}
+	cloudWakeupSeen           = map[*Store]map[string]int64{}
 )
 
 func init() {
@@ -49,8 +55,12 @@ func init() {
 		cloudStateMu.Lock()
 		delete(cloudVerifierPubKeys, s)
 		delete(cloudAllowLoopbackForTest, s)
+		delete(cloudWakeupSeen, s)
 		cloudStateMu.Unlock()
 	})
+	cloudWakeupHook = func(h *HTTPHandler, w http.ResponseWriter, r *http.Request) {
+		h.handleCloudRunnerWakeup(w, r)
+	}
 }
 
 func (s *Store) cloudStatePath() string {
@@ -417,6 +427,56 @@ func (h *HTTPHandler) handleCloudAPI(w http.ResponseWriter, r *http.Request, tok
 		}
 		writeJSON(w, 200, map[string]any{"receipt": rec})
 
+	case rel == "runner/alerts" && r.Method == http.MethodGet:
+		view, err := h.store.GetCloudRunnerAlerts(r.Context())
+		if err != nil {
+			writeError(w, 502, err.Error())
+			return
+		}
+		writeJSON(w, 200, view)
+
+	case rel == "runner/alerts" && r.Method == http.MethodPost:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req cloud.RunnerAlertUpsertRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+			return
+		}
+		res, err := h.store.SaveCloudRunnerAlert(r.Context(), req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "runner/alerts/test" && r.Method == http.MethodPost:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req struct {
+			TargetID string `json:"targetId"`
+		}
+		if r.ContentLength != 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &req) {
+				return
+			}
+		}
+		res, err := h.store.TestCloudRunnerAlert(r.Context(), req.TargetID)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "runner/status" && r.Method == http.MethodGet:
+		st, err := h.store.GetCloudRunnerStatus(r.Context())
+		if err != nil {
+			writeError(w, 502, err.Error())
+			return
+		}
+		writeJSON(w, 200, st)
+
 	case rel == "api-keys" && r.Method == http.MethodGet:
 		list, err := h.store.ListMCPTokens(r.Context())
 		if err != nil {
@@ -497,4 +557,303 @@ func toolCloudStatus(ctx context.Context, s *Store, _ string, rawArgs json.RawMe
 		return nil, err
 	}
 	return s.GetCloudStatus(ctx)
+}
+
+func (s *Store) cloudUseRemoteLocked() bool {
+	if s == nil {
+		return false
+	}
+	return !s.providerFixture || cloudAllowLoopbackForTest[s]
+}
+
+// GetCloudRunnerAlerts returns configured wake-up alert targets and recent deliveries.
+func (s *Store) GetCloudRunnerAlerts(ctx context.Context) (cloud.RunnerAlertsView, error) {
+	ent := s.ActiveEntitlement(ctx)
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	pub := s.cloudVerifierKeyLocked()
+	cloudStateMu.Unlock()
+
+	if useRemote {
+		if view, err := cloud.FetchRunnerAlerts(ctx, nil, st.Config.APIBaseURL, ent.TokenID); err == nil {
+			return view, nil
+		}
+	}
+	targets := st.AlertTargets
+	if targets == nil {
+		targets = []cloud.RunnerAlertTarget{}
+	}
+	deliveries := st.AlertDeliveries
+	if deliveries == nil {
+		deliveries = []cloud.RunnerAlertDelivery{}
+	}
+	return cloud.RunnerAlertsView{
+		SubjectKey:      ent.TokenID,
+		IssuerPubKeyHex: pub,
+		TelegramReady:   false,
+		Mode:            "local_cached",
+		Targets:         targets,
+		Deliveries:      deliveries,
+	}, nil
+}
+
+// SaveCloudRunnerAlert persists a wake-up alert target locally and (when live) syncs it to api.fased.ai.
+func (s *Store) SaveCloudRunnerAlert(ctx context.Context, req cloud.RunnerAlertUpsertRequest) (map[string]any, error) {
+	ent := s.ActiveEntitlement(ctx)
+	req.EntitlementTokenID = ent.TokenID
+	ch := strings.ToLower(strings.TrimSpace(req.Channel))
+	if ch != "telegram" {
+		ch = "webhook"
+	}
+	req.Channel = ch
+	targetID := strings.TrimSpace(req.TargetID)
+	if targetID == "" {
+		targetID = ent.TokenID + ":" + ch
+	}
+	req.TargetID = targetID
+	if !req.Delete {
+		if ch == "webhook" {
+			cloudStateMu.Lock()
+			allowLoopback := !onchain.IsReleaseBuild() && (s.providerFixture || cloudAllowLoopbackForTest[s])
+			cloudStateMu.Unlock()
+			cleanURL, err := cloud.ValidateCloudURL(req.WebhookURL, allowLoopback)
+			if err != nil {
+				return nil, fmt.Errorf("webhookUrl: %w", err)
+			}
+			req.WebhookURL = cleanURL
+		} else {
+			chat := strings.TrimSpace(req.TelegramChatID)
+			if len(chat) < 5 || len(chat) > 24 {
+				return nil, errors.New("valid numeric Telegram chat ID required")
+			}
+			req.TelegramChatID = chat
+		}
+		if req.MinNewsUrgency < 0.5 || req.MinNewsUrgency > 0.99 {
+			req.MinNewsUrgency = 0.85
+		}
+	}
+
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	pub := s.cloudVerifierKeyLocked()
+	cloudStateMu.Unlock()
+
+	var remoteRes map[string]any
+	if useRemote {
+		res, err := cloud.SaveRunnerAlert(ctx, nil, st.Config.APIBaseURL, req)
+		if err != nil {
+			return nil, err
+		}
+		remoteRes = res
+	}
+
+	nowSec := time.Now().UTC().Unix()
+	if s != nil && s.now != nil {
+		nowSec = s.now().UTC().Unix()
+	}
+	cloudStateMu.Lock()
+	st = s.loadCloudStateLocked()
+	nextTargets := make([]cloud.RunnerAlertTarget, 0, len(st.AlertTargets)+1)
+	for _, existing := range st.AlertTargets {
+		if existing.TargetID != targetID {
+			nextTargets = append(nextTargets, existing)
+		}
+	}
+	if !req.Delete {
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		nextTargets = append(nextTargets, cloud.RunnerAlertTarget{
+			TargetID:       targetID,
+			SubjectKey:     ent.TokenID,
+			Channel:        ch,
+			WebhookURL:     req.WebhookURL,
+			TelegramChatID: req.TelegramChatID,
+			MinNewsUrgency: req.MinNewsUrgency,
+			Enabled:        enabled,
+			CreatedAt:      nowSec,
+			UpdatedAt:      nowSec,
+		})
+	}
+	st.AlertTargets = nextTargets
+	_ = s.saveCloudStateLocked(st)
+	cloudStateMu.Unlock()
+
+	if remoteRes != nil {
+		return remoteRes, nil
+	}
+	return map[string]any{
+		"saved":           !req.Delete,
+		"deleted":         req.Delete,
+		"targetId":        targetID,
+		"subjectKey":      ent.TokenID,
+		"channel":         ch,
+		"minNewsUrgency":  req.MinNewsUrgency,
+		"issuerPubKeyHex": pub,
+		"mode":            "local_cached",
+	}, nil
+}
+
+// TestCloudRunnerAlert dispatches a signed wake-up test alert from api.fased.ai (or local rehearsal in fixture mode).
+func (s *Store) TestCloudRunnerAlert(ctx context.Context, targetID string) (cloud.RunnerAlertTestResult, error) {
+	ent := s.ActiveEntitlement(ctx)
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+
+	if useRemote {
+		return cloud.SendTestRunnerAlert(ctx, nil, st.Config.APIBaseURL, ent.TokenID, targetID)
+	}
+	if len(st.AlertTargets) == 0 {
+		return cloud.RunnerAlertTestResult{}, errors.New("configure a wake-up alert target first")
+	}
+	nowSec := time.Now().UTC().Unix()
+	if s != nil && s.now != nil {
+		nowSec = s.now().UTC().Unix()
+	}
+	dlv := cloud.RunnerAlertDelivery{
+		DeliveryID: fmt.Sprintf("dlv_local_%d", nowSec),
+		TargetID:   nonEmpty(strings.TrimSpace(targetID), st.AlertTargets[0].TargetID),
+		Kind:       "test",
+		TaskID:     "test-ping",
+		StatusCode: 200,
+		Delivered:  true,
+		Summary:    "local_fixture_verified",
+		CreatedAt:  nowSec,
+	}
+	cloudStateMu.Lock()
+	st = s.loadCloudStateLocked()
+	st.AlertDeliveries = append([]cloud.RunnerAlertDelivery{dlv}, st.AlertDeliveries...)
+	if len(st.AlertDeliveries) > 25 {
+		st.AlertDeliveries = st.AlertDeliveries[:25]
+	}
+	_ = s.saveCloudStateLocked(st)
+	cloudStateMu.Unlock()
+	return cloud.RunnerAlertTestResult{
+		Delivered:  true,
+		StatusCode: 200,
+		DeliveryID: dlv.DeliveryID,
+		Summary:    dlv.Summary,
+	}, nil
+}
+
+// GetCloudRunnerStatus queries live Cloud Runner metrics & recent Cron tick logs.
+func (s *Store) GetCloudRunnerStatus(ctx context.Context) (cloud.RunnerRemoteStatus, error) {
+	ent := s.ActiveEntitlement(ctx)
+	cloudStateMu.Lock()
+	st := s.loadCloudStateLocked()
+	useRemote := s.cloudUseRemoteLocked()
+	cloudStateMu.Unlock()
+
+	if useRemote {
+		return cloud.FetchRunnerStatus(ctx, nil, st.Config.APIBaseURL, ent.TokenID)
+	}
+	synced := 0
+	if st.LastSync != nil {
+		synced = st.LastSync.TaskCount
+	}
+	return cloud.RunnerRemoteStatus{
+		Status:           "local_fixture",
+		TotalSyncedTasks: synced,
+		ActiveWorkspaces: 1,
+		Regions:          []string{cloud.RegionUSEast, cloud.RegionEUCentral, cloud.RegionAPNortheast},
+		RecentTicks:      []cloud.RunnerTickRecord{},
+	}, nil
+}
+
+// handleCloudRunnerWakeup accepts inbound Ed25519-signed wake-up webhooks from api.fased.ai's
+// Cron Runner, enforces replay + timestamp guards, and records a local automation notification.
+func (h *HTTPHandler) handleCloudRunnerWakeup(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if !h.allowRate(r, "cloud-runner-wakeup", 30) {
+		writeError(w, 429, ErrRateLimited.Error())
+		return
+	}
+	if ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type"))); !strings.HasPrefix(ct, "application/json") {
+		writeError(w, 415, "JSON content type required")
+		return
+	}
+	cloudStateMu.Lock()
+	st := h.store.loadCloudStateLocked()
+	pub := h.store.cloudVerifierKeyLocked()
+	cloudStateMu.Unlock()
+	if !st.Config.CloudRunnerEnabled {
+		writeError(w, 403, "cloud runner wake-up receiver is disabled")
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+	rawBody, err := io.ReadAll(r.Body)
+	if err != nil || len(rawBody) == 0 {
+		writeError(w, 400, "wake-up payload required")
+		return
+	}
+	deliveryID := strings.TrimSpace(r.Header.Get("X-Fased-Cloud-Delivery-Id"))
+	timestampHdr := strings.TrimSpace(r.Header.Get("X-Fased-Cloud-Timestamp"))
+	sigHex := strings.TrimSpace(r.Header.Get("X-Fased-Cloud-Signature-Ed25519"))
+	now := time.Now().UTC()
+	if h.store != nil && h.store.now != nil {
+		now = h.store.now().UTC()
+	}
+	if err := cloud.VerifyRunnerWakeupSignature(pub, deliveryID, timestampHdr, rawBody, sigHex, now); err != nil {
+		writeError(w, 403, err.Error())
+		return
+	}
+	// Replay protection for seen delivery IDs within the 300s window.
+	cloudStateMu.Lock()
+	seen := cloudWakeupSeen[h.store]
+	if seen == nil {
+		seen = map[string]int64{}
+		cloudWakeupSeen[h.store] = seen
+	}
+	nowUnix := now.Unix()
+	for id, seenAt := range seen {
+		if nowUnix-seenAt > 600 {
+			delete(seen, id)
+		}
+	}
+	if _, dup := seen[deliveryID]; dup {
+		cloudStateMu.Unlock()
+		writeError(w, 409, "duplicate wake-up delivery id")
+		return
+	}
+	seen[deliveryID] = nowUnix
+	cloudStateMu.Unlock()
+
+	var env cloud.RunnerWakeupEnvelope
+	if err := json.Unmarshal(rawBody, &env); err != nil {
+		writeError(w, 400, "invalid wake-up envelope JSON")
+		return
+	}
+	title := nonEmpty(strings.TrimSpace(env.Title), "Cloud Runner wake-up alert")
+	body := nonEmpty(strings.TrimSpace(env.Detail), fmt.Sprintf("Cloud Runner signal (%s)", nonEmpty(env.Kind, "task_due")))
+	sev := automation.SeverityInfo
+	if env.Kind == "news_urgent" {
+		sev = automation.SeverityWarn
+	}
+	if autoSvc, aErr := h.store.automationService(); aErr == nil && autoSvc != nil {
+		_, _ = autoSvc.RecordNotification(r.Context(), automation.Notification{
+			TriggerID:    nonEmpty(env.TaskID, "cloud-runner"),
+			TriggerName:  "Cloud Runner",
+			Kind:         "cloud_runner",
+			Severity:     sev,
+			Title:        title,
+			Body:         body,
+			Untrusted:    false,
+			MetadataJSON: string(rawBody),
+			CreatedAt:    nowUnix,
+		})
+	}
+	writeJSON(w, 200, map[string]any{
+		"accepted":   true,
+		"deliveryId": deliveryID,
+		"kind":       env.Kind,
+		"verified":   true,
+	})
 }

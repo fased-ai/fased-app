@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { formatHubPrice, hubKindLabel, type HubPackage } from "../cloud";
 import { Dialog } from "../components/shared";
-import { Check, Download, Play, ShieldCheck } from "../icons";
+import { Check, Download, Play, RefreshCw, ShieldCheck } from "../icons";
 import {
   taskDomainLabel,
   taskExecModeLabel,
@@ -23,16 +23,20 @@ export function TaskLibraryModal({
   hubPackages = [],
   busyTemplateId,
   busyHubId = "",
+  syncingHub = false,
   onUseTemplate,
   onInstallHubPackage,
+  onSyncLiveHub,
   onClose,
 }: {
   libraries: TaskLibraries | null;
   hubPackages?: HubPackage[];
   busyTemplateId: string;
   busyHubId?: string;
+  syncingHub?: boolean;
   onUseTemplate: (tpl: TaskTemplate) => Promise<void>;
   onInstallHubPackage?: (pkg: HubPackage) => Promise<void>;
+  onSyncLiveHub?: () => Promise<void>;
   onClose: () => void;
 }) {
   const { t } = useUI();
@@ -148,58 +152,77 @@ export function TaskLibraryModal({
               </div>
             ))}
 
-          {tab === "hub" &&
-            (hubPackages.length === 0 ? (
-              <p className="tsk-muted-empty">
-                {t("No signed Hub packages available yet.")}
-              </p>
-            ) : (
-              hubPackages.map((pkg) => (
-                <div key={pkg.id} className="f-row tsk-lib-row">
+          {tab === "hub" && (
+            <>
+              {onSyncLiveHub && (
+                <div className="f-row tsk-lib-row">
                   <div className="tsk-lib-main">
-                    <div className="tsk-lib-title">
-                      <strong>{pkg.name}</strong>
-                      <span className="f-pill">
-                        {t(hubKindLabel(pkg.kind))}
-                      </span>
-                      <span className="f-pill f-mono">{pkg.version}</span>
-                      {pkg.verified && (
-                        <span className="f-pill is-ok">
-                          <ShieldCheck size={11} aria-hidden="true" />{" "}
-                          {t("Ed25519")}
-                        </span>
-                      )}
-                      {pkg.verified4Gate && (
-                        <span className="f-pill is-ok">{t("4-Gate")}</span>
-                      )}
-                      <span className="f-pill">{t(formatHubPrice(pkg))}</span>
-                    </div>
-                    <p className="tsk-lib-desc">
-                      {pkg.description ||
-                        `${pkg.authorName || pkg.authorPubKeyHex.slice(0, 12)} · ${pkg.id}`}
-                    </p>
+                    <strong>{t("Live Hub Catalog")}</strong>
                   </div>
-                  {onInstallHubPackage && (
-                    <button
-                      type="button"
-                      className="wt-btn-soft tsk-lib-use"
-                      aria-label={`${t("Install package")}: ${pkg.name}`}
-                      disabled={busyHubId === pkg.id}
-                      onClick={() => void onInstallHubPackage(pkg)}
-                    >
-                      {pkg.installed ? (
-                        <Check size={12} aria-hidden="true" />
-                      ) : (
-                        <Download size={12} aria-hidden="true" />
-                      )}
-                      <span>
-                        {pkg.installed ? t("Reinstall") : t("Install")}
-                      </span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="wt-btn-soft tsk-lib-use"
+                    disabled={syncingHub}
+                    onClick={() => void onSyncLiveHub()}
+                  >
+                    <RefreshCw size={12} aria-hidden="true" />
+                    <span>{t("Sync Live Hub")}</span>
+                  </button>
                 </div>
-              ))
-            ))}
+              )}
+              {hubPackages.length === 0 ? (
+                <p className="tsk-muted-empty">
+                  {t("No signed Hub packages available yet.")}
+                </p>
+              ) : (
+                hubPackages.map((pkg) => (
+                  <div key={pkg.id} className="f-row tsk-lib-row">
+                    <div className="tsk-lib-main">
+                      <div className="tsk-lib-title">
+                        <strong>{pkg.name}</strong>
+                        <span className="f-pill">
+                          {t(hubKindLabel(pkg.kind))}
+                        </span>
+                        <span className="f-pill f-mono">{pkg.version}</span>
+                        {pkg.verified && (
+                          <span className="f-pill is-ok">
+                            <ShieldCheck size={11} aria-hidden="true" />{" "}
+                            {t("Ed25519")}
+                          </span>
+                        )}
+                        {pkg.verified4Gate && (
+                          <span className="f-pill is-ok">{t("4-Gate")}</span>
+                        )}
+                        <span className="f-pill">{t(formatHubPrice(pkg))}</span>
+                      </div>
+                      <p className="tsk-lib-desc">
+                        {pkg.description ||
+                          `${pkg.authorName || pkg.authorPubKeyHex.slice(0, 12)} · ${pkg.id}`}
+                      </p>
+                    </div>
+                    {onInstallHubPackage && (
+                      <button
+                        type="button"
+                        className="wt-btn-soft tsk-lib-use"
+                        aria-label={`${t("Install package")}: ${pkg.name}`}
+                        disabled={busyHubId === pkg.id}
+                        onClick={() => void onInstallHubPackage(pkg)}
+                      >
+                        {pkg.installed ? (
+                          <Check size={12} aria-hidden="true" />
+                        ) : (
+                          <Download size={12} aria-hidden="true" />
+                        )}
+                        <span>
+                          {pkg.installed ? t("Reinstall") : t("Install")}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ))
+              )}
+            </>
+          )}
         </div>
       </div>
     </Dialog>

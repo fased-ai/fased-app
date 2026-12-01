@@ -278,6 +278,115 @@ export async function installHubPackage(
   return core.request<HubPackage>("hub/install", "POST", { id });
 }
 
+export type RunnerAlertTarget = {
+  targetId: string;
+  subjectKey?: string;
+  channel: "webhook" | "telegram" | string;
+  webhookUrl?: string;
+  telegramChatId?: string;
+  minNewsUrgency: number;
+  enabled: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+};
+
+export type RunnerAlertDelivery = {
+  deliveryId: string;
+  targetId: string;
+  kind: string;
+  taskId?: string;
+  statusCode: number;
+  delivered: boolean;
+  summary: string;
+  createdAt: number;
+};
+
+export type RunnerAlertsView = {
+  subjectKey: string;
+  issuerPubKeyHex?: string;
+  telegramReady: boolean;
+  mode?: string;
+  targets: RunnerAlertTarget[];
+  deliveries: RunnerAlertDelivery[];
+};
+
+export type RunnerTickRecord = {
+  tickAt: number;
+  region: string;
+  dueTasks: number;
+  dispatchedTasks: number;
+  newsRefreshed: number;
+  durationMs: number;
+  summary: string;
+};
+
+export type RunnerRemoteStatus = {
+  status: string;
+  totalSyncedTasks: number;
+  activeWorkspaces: number;
+  regions: string[];
+  recentTicks: RunnerTickRecord[];
+};
+
+export type HubSyncResult = {
+  endpoint: string;
+  mode: string;
+  total: number;
+  synced: number;
+  skipped: number;
+  rejected: number;
+  packages: HubPackage[];
+};
+
+export async function getRunnerAlerts(
+  core: AgentV2CoreClient,
+): Promise<RunnerAlertsView> {
+  return core.request<RunnerAlertsView>("cloud/runner/alerts", "GET");
+}
+
+export async function saveRunnerAlert(
+  core: AgentV2CoreClient,
+  req: {
+    targetId?: string;
+    channel: "webhook" | "telegram";
+    webhookUrl?: string;
+    telegramChatId?: string;
+    minNewsUrgency?: number;
+    enabled?: boolean;
+    delete?: boolean;
+  },
+): Promise<Record<string, unknown>> {
+  return core.request<Record<string, unknown>>(
+    "cloud/runner/alerts",
+    "POST",
+    req,
+  );
+}
+
+export async function testRunnerAlert(
+  core: AgentV2CoreClient,
+  targetId = "",
+): Promise<{
+  delivered: boolean;
+  statusCode: number;
+  deliveryId: string;
+  summary: string;
+}> {
+  return core.request("cloud/runner/alerts/test", "POST", { targetId });
+}
+
+export async function getRunnerStatus(
+  core: AgentV2CoreClient,
+): Promise<RunnerRemoteStatus> {
+  return core.request<RunnerRemoteStatus>("cloud/runner/status", "GET");
+}
+
+export async function syncLiveHub(
+  core: AgentV2CoreClient,
+): Promise<HubSyncResult> {
+  return core.request<HubSyncResult>("hub/sync", "POST", {});
+}
+
 export async function exportTaskToHub(
   core: AgentV2CoreClient,
   req: {
@@ -286,6 +395,7 @@ export async function exportTaskToHub(
     description?: string;
     priceMonthlyUsd?: number;
     priceMonthlyFcod?: number;
+    publishRemote?: boolean;
   },
 ): Promise<HubPackage> {
   return core.request<HubPackage>("hub/export-task", "POST", req);

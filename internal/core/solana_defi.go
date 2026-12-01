@@ -58,6 +58,23 @@ type SolanaDeFiActionPreviewRequest struct {
 	AutopilotStrategy string `json:"autopilotStrategy,omitempty"`
 }
 
+type SolanaDeFiActionPrepareRequest struct {
+	WalletID            string `json:"walletId"`
+	PoolID              string `json:"poolId"`
+	Action              string `json:"action"` // deposit_lp | withdraw_lp | stake_lst | supply_collateral | claim_fees
+	AmountHuman         string `json:"amountHuman"`
+	RangeWidthPct       int    `json:"rangeWidthPct,omitempty"`
+	AutopilotStrategy   string `json:"autopilotStrategy,omitempty"`
+	SlippageBps         uint32 `json:"slippageBps,omitempty"`
+	RawUnsignedTxBase64 string `json:"rawUnsignedTxBase64,omitempty"`
+}
+
+type SolanaDeFiActionPrepareResponse struct {
+	Preview       SolanaDeFiActionPreview `json:"preview"`
+	Review        custody.WalletReview    `json:"review"`
+	ExecutionPath string                  `json:"executionPath"` // direct_defi_tx | jupiter_lst_swap | devnet_rehearsal_intent
+}
+
 type SolanaDeFiTaskDraft struct {
 	Title       string `json:"title"`
 	Strategy    string `json:"strategy"`
@@ -415,9 +432,17 @@ func (s *Store) PreviewSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		}
 	}
 
-	amt, err := strconv.ParseFloat(strings.TrimSpace(req.AmountHuman), 64)
-	if err != nil || amt <= 0 {
-		return SolanaDeFiActionPreview{}, errors.New("amountHuman must be positive")
+	amtStr := strings.TrimSpace(req.AmountHuman)
+	var amt float64
+	if action == "claim_fees" && (amtStr == "" || amtStr == "0") {
+		amt = 0
+		amtStr = "0"
+	} else {
+		parsedAmt, pErr := strconv.ParseFloat(amtStr, 64)
+		if pErr != nil || parsedAmt <= 0 {
+			return SolanaDeFiActionPreview{}, errors.New("amountHuman must be positive")
+		}
+		amt = parsedAmt
 	}
 
 	// Estimate USD value cleanly (stablecoins ~ $1, SOL/LST ~ live or $150 estimate).
@@ -477,7 +502,7 @@ func (s *Store) PreviewSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		WalletName:        w.Name,
 		Pool:              *target,
 		Action:            action,
-		AmountHuman:       strings.TrimSpace(req.AmountHuman),
+		AmountHuman:       amtStr,
 		EstimatedUSD:      estUSD,
 		EstDailyYieldUSD:  estDaily,
 		EstAnnualYieldUSD: estAnnual,
@@ -486,6 +511,127 @@ func (s *Store) PreviewSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		RouteSummary:      fmt.Sprintf("%s → %s (%s, %s fee)", w.Name, target.Name, strings.ToUpper(target.Protocol), target.FeeTierPct),
 		AutopilotDraft:    draft,
 		Ready:             true,
+	}, nil
+}
+
+func defiTokenDecimals(mint, symbol string) uint8 {
+	switch strings.TrimSpace(mint) {
+	case onchain.SOL, jitoSOLMint, mSOLMint, infLSTMint:
+		return 9
+	case onchain.USDC:
+		return 6
+	}
+	if strings.EqualFold(strings.TrimSpace(symbol), "SOL") {
+		return 9
+	}
+	return 6
+}
+
+func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActionPrepareRequest) (SolanaDeFiActionPrepareResponse, error) {
+	prev, err := s.PreviewSolanaDeFiAction(ctx, SolanaDeFiActionPreviewRequest{
+		WalletID:          req.WalletID,
+		PoolID:            req.PoolID,
+		Action:            req.Action,
+		AmountHuman:       req.AmountHuman,
+		RangeWidthPct:     req.RangeWidthPct,
+		AutopilotStrategy: req.AutopilotStrategy,
+	})
+	if err != nil {
+		return SolanaDeFiActionPrepareResponse{}, err
+	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return SolanaDeFiActionPrepareResponse{}, errors.New("custody signer unavailable")
+	}
+	w, err := svc.GetWallet(ctx, prev.WalletID)
+	if err != nil {
+		return SolanaDeFiActionPrepareResponse{}, err
+	}
+
+	rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
+	// For live Mainnet LST stake/unstake without an explicit protocol packet, build a real atomic
+	// Jupiter SOL <-> JitoSOL/mSOL/INF swap review inside fased-signer.
+	if prev.Pool.Kind == "lst_stake" && rawTx == "" &&
+		(prev.Action == "stake_lst" || prev.Action == "withdraw_lp") &&
+		!s.providerFixture && s.fixture == nil &&
+		strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta") {
+		inMint, outMint := onchain.SOL, prev.Pool.TokenAMint
+		if prev.Action == "withdraw_lp" {
+			inMint, outMint = prev.Pool.TokenAMint, onchain.SOL
+		}
+		qRes, qErr := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
+			WalletID:       w.ID,
+			InputMint:      inMint,
+			OutputMint:     outMint,
+			AmountHuman:    prev.AmountHuman,
+			InputDecimals:  9,
+			OutputDecimals: 9,
+			SlippageBps:    req.SlippageBps,
+			PrepareReview:  true,
+		})
+		if qErr != nil {
+			return SolanaDeFiActionPrepareResponse{}, qErr
+		}
+		if qRes.Review == nil {
+			return SolanaDeFiActionPrepareResponse{}, errors.New("failed to prepare LST swap review")
+		}
+		return SolanaDeFiActionPrepareResponse{
+			Preview:       prev,
+			Review:        *qRes.Review,
+			ExecutionPath: "jupiter_lst_swap",
+		}, nil
+	}
+
+	var op string
+	switch prev.Action {
+	case "withdraw_lp":
+		op = custody.DeFiOpWithdraw
+	case "claim_fees":
+		op = custody.DeFiOpClaim
+	case "stake_lst":
+		op = custody.DeFiOpStake
+	case "supply_collateral":
+		op = custody.DeFiOpSupply
+	default:
+		op = custody.DeFiOpDeposit
+	}
+
+	mint := prev.Pool.TokenAMint
+	outMint := prev.Pool.TokenBMint
+	sym := prev.Pool.TokenASymbol
+	if prev.Pool.Kind == "lst_stake" && prev.Action == "stake_lst" {
+		mint = onchain.SOL
+		outMint = prev.Pool.TokenAMint
+		sym = "SOL"
+	}
+	dec := defiTokenDecimals(mint, sym)
+
+	rev, err := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:            w.ID,
+		Operation:           op,
+		Destination:         prev.Pool.ProgramID,
+		Mint:                mint,
+		OutputMint:          outMint,
+		Decimals:            dec,
+		AmountHuman:         prev.AmountHuman,
+		EstimatedUSD:        prev.EstimatedUSD,
+		RawUnsignedTxBase64: rawTx,
+		DeFiProgramID:       prev.Pool.ProgramID,
+		DeFiPoolID:          prev.Pool.ID,
+		DeFiPoolName:        prev.Pool.Name,
+		Symbol:              sym,
+	})
+	if err != nil {
+		return SolanaDeFiActionPrepareResponse{}, err
+	}
+	path := "devnet_rehearsal_intent"
+	if rawTx != "" {
+		path = "direct_defi_tx"
+	}
+	return SolanaDeFiActionPrepareResponse{
+		Preview:       prev,
+		Review:        rev,
+		ExecutionPath: path,
 	}, nil
 }
 
@@ -557,6 +703,29 @@ func (h *HTTPHandler) handleSolanaDeFiAPI(w http.ResponseWriter, r *http.Request
 			return
 		}
 		writeJSON(w, 200, prev)
+
+	case "/api/v1/solana/defi/action/prepare":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var req SolanaDeFiActionPrepareRequest
+		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
+			return
+		}
+		res, err := h.store.PrepareSolanaDeFiAction(ctx, req)
+		if err != nil {
+			code := 400
+			if errors.Is(err, custody.ErrPolicyDenied) || errors.Is(err, custody.ErrRoleDenied) {
+				code = 403
+			}
+			writeError(w, code, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
 
 	default:
 		writeError(w, 404, "not found")
