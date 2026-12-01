@@ -1138,6 +1138,9 @@
   transform: translate(-50%, -50%);
   height: auto;
   min-height: 20px;
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 2px 7px;
   border: 0;
   border-radius: 999px;
@@ -1147,7 +1150,7 @@
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
-  z-index: 4;
+  z-index: 6;
 }
 
 :root.wt button.tsk-wire-pill:hover,

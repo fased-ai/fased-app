@@ -946,7 +946,7 @@ export function autoLayoutWorkflowGraph(graph: WorkflowGraph): WorkflowGraph {
     );
     return {
       ...n,
-      x: 40 + col * 240,
+      x: 40 + col * 320,
       y: 48 + row * 124,
     };
   });
