@@ -140,13 +140,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   ).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
-  // Verify Target Start Round (Now | Next | +2), Schedule modal, & multi-round session creation.
+  // Verify Target Start Round exact #slot pills, Schedule modal, & multi-round session creation.
   const startGroup = page.getByRole("group", {
     name: "Target start round",
     exact: true,
   });
-  await startGroup.getByRole("button", { name: "Next", exact: true }).click();
-  await startGroup.getByRole("button", { name: "Now", exact: true }).click();
+  await expect(startGroup.locator("button")).toHaveCount(3);
+  await startGroup.locator("button").nth(1).click();
+  await startGroup.locator("button").nth(0).click();
 
   await presetsGroup
     .getByRole("button", { name: "Tails", exact: true })
@@ -159,7 +160,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   ).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
-  // Clicking 2r + Deposit 0.2 -> Mine · 2r · 0.2 SOL → creates a session cleanly.
+  // Clicking 2r + Deposit 0.2 -> Mine creates a session and surfaces the receipt toaster.
   const roundsGroup = page.getByRole("group", {
     name: "Round count",
     exact: true,
@@ -167,14 +168,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await roundsGroup.getByRole("button", { name: "2r", exact: true }).click();
   await page.getByLabel("Deposit amount in SOL", { exact: true }).fill("0.2");
   await page
-    .getByRole("button", { name: /^Mine · 2r · 0\.2 SOL/ })
+    .getByRole("button", { name: /^Mine · (?:2r · )?0\.2 SOL/ })
     .first()
     .click();
 
+  await expect(page.locator(".wrx-receipt-toast")).toBeVisible();
+
   if (isMobile) {
-    await mobileViews
-      .getByRole("button", { name: "Activity", exact: true })
-      .click();
+    await mobileViews.getByRole("button", { name: /^Activity/ }).click();
   }
 
   const sessionsTable = page.getByRole("table", {

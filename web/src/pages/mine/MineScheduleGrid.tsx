@@ -193,7 +193,8 @@ export function MineScheduleGrid({
 
   const startOffset =
     draft.startMode === "plus2" ? 2 : draft.startMode === "next" ? 1 : 0;
-  const startMs = openScheduleStartMs() + startOffset * ROUND_MS;
+  // Display real observation start timestamps (entryOpenMs + ROUND_MS, never 10m in the past!).
+  const startMs = openScheduleStartMs() + ROUND_MS + startOffset * ROUND_MS;
   const nowMs = Date.now();
 
   const isMulti = draft.maxRounds > 1 || draft.scheduleMode === "choose";

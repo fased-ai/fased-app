@@ -38,10 +38,17 @@ export interface RoundTelemetry {
   cluster: string;
   programId: string;
   ledgerId: string;
+  epoch?: number;
   roundSlot: number;
   phase: string;
   endsAt: number;
   remainingSec: number;
+  liveRaceSlot?: number;
+  liveRaceStartSec?: number;
+  liveRaceEndSec?: number;
+  liveOracleOpenUsd?: number;
+  liveRaceInnerBps?: number;
+  liveRaceOuterBps?: number;
   openPriceUsd: number;
   markPriceUsd: number;
   moveBps: number;

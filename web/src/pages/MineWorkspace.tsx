@@ -104,13 +104,10 @@ import {
   formatSolHuman,
   solToLamportsBig,
 } from "./mine/mine-format";
-import {
-  formatMobilePerRound,
-  MineComposer,
-  type ComposerTab,
-} from "./mine/MineComposer";
+import { MineComposer, type ComposerTab } from "./mine/MineComposer";
 import { LivePriceTick, MineLeftRail } from "./mine/MineLeftRail";
 import {
+  formatBarCountdown,
   MineMarketChart,
   MineRoundHeaderPill,
   RANGE_SPECTRUM_COLORS,
@@ -140,6 +137,44 @@ import "./MineWorkspace.css";
 
 type ClusterChoice = "devnet" | "mainnet-beta";
 type MineSubRoute = "mine" | "assets" | "strategies" | "portfolio" | "stake";
+
+interface MineReceipt {
+  id: number;
+  status: "ok" | "warn" | "error";
+  title: string;
+  detail?: string;
+  txSignature?: string;
+  showActivity?: boolean;
+}
+
+function extractTxSignature(res: unknown): string | undefined {
+  if (!res || typeof res !== "object") return undefined;
+  const r = res as Record<string, unknown>;
+  const ledger =
+    r.ledger && typeof r.ledger === "object"
+      ? (r.ledger as Record<string, unknown>)
+      : null;
+  const sig =
+    (typeof ledger?.txSignature === "string" && ledger.txSignature) ||
+    (typeof ledger?.signature === "string" && ledger.signature) ||
+    (typeof r.txSignature === "string" && r.txSignature) ||
+    (typeof r.signature === "string" && r.signature) ||
+    "";
+  return sig.trim() || undefined;
+}
+
+function classifyReceiptErrorStatus(msg: string): "warn" | "error" {
+  const low = msg.toLowerCase();
+  if (
+    low.includes("not included") ||
+    low.includes("expired") ||
+    low.includes("timed out") ||
+    low.includes("timeout")
+  ) {
+    return "warn";
+  }
+  return "error";
+}
 
 const DRAFT_STORAGE_KEY = "fased:mine:draft-v1";
 const UI_STORAGE_KEY = "fased:mine:ui-v1";
@@ -341,6 +376,14 @@ export function MineWorkspace() {
     sol: number;
     sat: number;
   } | null>(null);
+  const [lastReceipt, setLastReceipt] = useState<MineReceipt | null>(null);
+  const receiptSeqRef = useRef(0);
+  const emitReceipt = useCallback((r: Omit<MineReceipt, "id">) => {
+    receiptSeqRef.current += 1;
+    setLastReceipt({ ...r, id: receiptSeqRef.current });
+  }, []);
+  const clearLastReceipt = useCallback(() => setLastReceipt(null), []);
+  const [pulseHitRates, setPulseHitRates] = useState<number[]>([]);
   const seenClaimSlotsRef = useRef<Set<number> | null>(null);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(
     null,
@@ -484,6 +527,41 @@ export function MineWorkspace() {
     const timer = window.setTimeout(() => setNotice(""), 3500);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // Guaranteed monotonic receipt auto-dismiss (10s success, 14s warn/error; never cleared by loadState)
+  useEffect(() => {
+    if (!lastReceipt) return;
+    const ms = lastReceipt.status === "ok" ? 10_000 : 14_000;
+    const timer = window.setTimeout(() => setLastReceipt(null), ms);
+    return () => window.clearTimeout(timer);
+  }, [lastReceipt]);
+
+  // Auto-dismiss async settlement toast after 12s
+  useEffect(() => {
+    if (!settledToast) return;
+    const timer = window.setTimeout(() => setSettledToast(null), 12_000);
+    return () => window.clearTimeout(timer);
+  }, [settledToast]);
+
+  // Clear receipt only on explicit wallet switch
+  const prevWalletIdRef = useRef<string>("");
+  useEffect(() => {
+    if (
+      prevWalletIdRef.current &&
+      selectedWalletId &&
+      prevWalletIdRef.current !== selectedWalletId
+    ) {
+      setLastReceipt(null);
+    }
+    prevWalletIdRef.current = selectedWalletId;
+  }, [selectedWalletId]);
+
+  const handleComposerTabChange = useCallback((next: ComposerTab) => {
+    setComposerTab(next);
+    if (next === "mine") {
+      setInspectedMarketRound(null);
+    }
+  }, []);
 
   // Modals
   const [marketsOpen, setMarketsOpen] = useState(false);
@@ -927,6 +1005,27 @@ export function MineWorkspace() {
     };
   }, [core, streamClient]);
 
+  // Phase-boundary fast polling (2s) around COMMIT->REVEAL (60s), REVEAL->OBSERVE (30s), and rollover (0s)
+  const isLiveFeedRound = Boolean(
+    status?.round &&
+    status.round.source !== "simulation" &&
+    status.round.source !== "fixture" &&
+    status.round.source !== "gated",
+  );
+  const nearPhaseBoundary =
+    isLiveFeedRound &&
+    ((countdownSec <= 63 && countdownSec >= 55) ||
+      (countdownSec <= 33 && countdownSec >= 25) ||
+      countdownSec <= 2);
+  useEffect(() => {
+    if (core.mode !== "ready" || !nearPhaseBoundary) return;
+    const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void reloadRef.current();
+    }, 2_000);
+    return () => window.clearInterval(id);
+  }, [core.mode, nearPhaseBoundary]);
+
   // Detect newly settled rounds in portfolio claims and show a toast banner.
   useEffect(() => {
     const items = portfolio?.claimItems;
@@ -965,7 +1064,8 @@ export function MineWorkspace() {
     const slotToTime = (slot: number, fallbackTs?: number) => {
       if (fallbackTs && fallbackTs > 0) return fallbackTs;
       if (curSlot > 0 && curEndsAt > 0) {
-        return curEndsAt - (curSlot - slot) * 600 - 600;
+        // curEndsAt is the observation start of entry round curSlot (and end of live race curSlot - 1)
+        return curEndsAt + (slot - curSlot) * 600;
       }
       return Math.floor(Date.now() / 1000);
     };
@@ -1117,15 +1217,17 @@ export function MineWorkspace() {
     setBusy(true);
     setError("");
     setNotice("");
-    const isMultiRound = roundsCount > 1;
+    const isScheduledOrMulti =
+      roundsCount > 1 || scheduleDraft.startMode !== "now";
+    const entrySlot = status?.round.roundSlot ?? 0;
     try {
-      if (!isMultiRound) {
+      if (!isScheduledOrMulti) {
         if (!selectedWalletId) {
           setError(t("Create a Mining wallet in Wallets first."));
           return;
         }
         const activeBucketCount = weightsBps.filter((w) => w > 0).length;
-        await submitMiningCommit(
+        const res = await submitMiningCommit(
           core,
           {
             walletId: selectedWalletId,
@@ -1143,13 +1245,30 @@ export function MineWorkspace() {
           },
           stepUpToken,
         );
-        setNotice(
-          `Prepared commit for round #${status?.round.roundSlot ?? 0} (${amountStr} SOL).`,
-        );
+        emitReceipt({
+          status: "ok",
+          title:
+            entrySlot > 0 ? `Entered Round #${entrySlot}` : "Round entered",
+          detail: `${formatSolFloat(parsedAmount)} SOL`,
+          txSignature: extractTxSignature(res),
+          showActivity: true,
+        });
       } else {
         const wallet = wallets.find((w) => w.id === selectedWalletId);
         const perRound = parsedAmount / Math.max(1, roundsCount);
-        await createMiningSession(
+        const startOffset =
+          scheduleDraft.startMode === "now"
+            ? 0
+            : scheduleDraft.startMode === "next"
+              ? 1
+              : 2;
+        const slotsToSchedule =
+          plannedSlots.length > 0
+            ? plannedSlots
+            : entrySlot > 0
+              ? [entrySlot + startOffset]
+              : [];
+        const created = await createMiningSession(
           core,
           {
             walletId: selectedWalletId,
@@ -1160,7 +1279,7 @@ export function MineWorkspace() {
             scheduleMode: scheduleDraft.scheduleMode,
             horizonLabel: scheduleDraft.horizonLabel,
             startMode: scheduleDraft.startMode,
-            selectedSlots: plannedSlots,
+            selectedSlots: slotsToSchedule,
             roundsCount,
             perRoundSol: perRound,
             depositSol: parsedAmount,
@@ -1171,9 +1290,27 @@ export function MineWorkspace() {
           },
           stepUpToken,
         );
-        setNotice(
-          `Started ${roundsCount}r session (${presetId}, ${perRound.toFixed(3)} SOL/r).`,
-        );
+        if (scheduleDraft.startMode === "now") {
+          await triggerSelfKeeperSweep(core).catch(() => null);
+        }
+        const firstSlot = slotsToSchedule[0] ?? entrySlot + startOffset;
+        const lastSlot =
+          slotsToSchedule[slotsToSchedule.length - 1] ??
+          firstSlot + Math.max(0, roundsCount - 1);
+        const title =
+          roundsCount > 1 && firstSlot > 0 && lastSlot > firstSlot
+            ? `Entered Rounds #${firstSlot}–#${lastSlot}`
+            : firstSlot > 0
+              ? scheduleDraft.startMode === "now"
+                ? `Entered Round #${firstSlot}`
+                : `Scheduled Round #${firstSlot}`
+              : `Started ${created.roundsCount || roundsCount}r session`;
+        emitReceipt({
+          status: "ok",
+          title,
+          detail: `${formatSolFloat(parsedAmount)} SOL`,
+          showActivity: true,
+        });
         setRecordsTab("active");
       }
       setStepUpPending(null);
@@ -1181,12 +1318,25 @@ export function MineWorkspace() {
       setStepUpPasswordConfirm("");
       await loadState();
     } catch (err) {
-      maybeHandleStepUp(
+      const handled = maybeHandleStepUp(
         err,
-        isMultiRound ? "mining-session" : "execute",
+        isScheduledOrMulti ? "mining-session" : "execute",
         (tok) => runPrimaryAction(tok),
         stepUpToken,
       );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const st = classifyReceiptErrorStatus(msg);
+        emitReceipt({
+          status: st,
+          title:
+            st === "warn" ? "Mining entry not included" : "Mining entry failed",
+          detail:
+            st === "warn"
+              ? `${entrySlot > 0 ? `#${entrySlot} · ` : ""}No funds moved. Try again.`
+              : msg,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -1204,14 +1354,14 @@ export function MineWorkspace() {
     setBusy(true);
     setError("");
     setNotice("");
+    const slot =
+      item?.roundSlot ??
+      portfolio?.claimItems?.[0]?.roundSlot ??
+      status?.streak?.[0]?.roundSlot ??
+      status?.round.roundSlot ??
+      0;
     try {
-      const slot =
-        item?.roundSlot ??
-        portfolio?.claimItems?.[0]?.roundSlot ??
-        status?.streak?.[0]?.roundSlot ??
-        status?.round.roundSlot ??
-        0;
-      await submitMiningClaim(
+      const res = await submitMiningClaim(
         core,
         {
           walletId: selectedWalletId,
@@ -1225,18 +1375,34 @@ export function MineWorkspace() {
         },
         stepUpToken,
       );
-      setNotice(`Submitted ${asset.toUpperCase()} claim for round #${slot}.`);
+      const assetLabel = asset === "sat" ? "WENSAT" : asset.toUpperCase();
+      emitReceipt({
+        status: "ok",
+        title: `${assetLabel} claim confirmed`,
+        detail: slot > 0 ? `#${slot}` : undefined,
+        txSignature: extractTxSignature(res),
+      });
+      setInspectedMarketRound(null);
       setStepUpPending(null);
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
       await loadState();
     } catch (err) {
-      maybeHandleStepUp(
+      const handled = maybeHandleStepUp(
         err,
         "execute",
         (tok) => handleClaimAsset(asset, item, tok),
         stepUpToken,
       );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const st = classifyReceiptErrorStatus(msg);
+        emitReceipt({
+          status: st,
+          title: st === "warn" ? "Claim not included" : "Claim failed",
+          detail: msg,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -1249,12 +1415,26 @@ export function MineWorkspace() {
     setNotice("");
     try {
       const res = await submitMiningClaimAll(core, selectedWalletId, cluster);
-      setNotice(
-        `Submitted ${res.count} claim transactions across SOL/WENSAT/BTC.`,
-      );
+      const firstSig =
+        Array.isArray(res.ledgers) && res.ledgers.length > 0
+          ? extractTxSignature({ ledger: res.ledgers[0] })
+          : undefined;
+      emitReceipt({
+        status: "ok",
+        title: "Claim All confirmed",
+        detail: `${res.count} ${res.count === 1 ? "transaction" : "transactions"}`,
+        txSignature: firstSig,
+      });
+      setInspectedMarketRound(null);
       await loadState();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Claim All failed");
+      const msg = err instanceof Error ? err.message : "Claim All failed";
+      setError(msg);
+      emitReceipt({
+        status: classifyReceiptErrorStatus(msg),
+        title: "Claim All failed",
+        detail: msg,
+      });
     } finally {
       setBusy(false);
     }
@@ -1270,46 +1450,112 @@ export function MineWorkspace() {
     setError("");
     setNotice("");
     try {
+      let res: { review: unknown; ledger: unknown };
+      let title = "Staking confirmed";
+      let detail: string | undefined;
       if (kind === "stake") {
-        await submitMiningStake(
+        res = await submitMiningStake(
           core,
           { walletId: selectedWalletId, cluster, amountSat },
           stepUpToken,
         );
-        setNotice(`Staked ${amountSat} WENSAT.`);
+        title = "Stake confirmed";
+        detail = `${formatSatFloat(amountSat)} WENSAT`;
       } else if (kind === "unstake") {
-        await submitMiningUnstake(
+        res = await submitMiningUnstake(
           core,
           { walletId: selectedWalletId, cluster, amountSat, createAta: true },
           stepUpToken,
         );
-        setNotice(`Unstaked ${amountSat} WENSAT.`);
+        title = "Unstake confirmed";
+        detail = `${formatSatFloat(amountSat)} WENSAT`;
       } else if (kind === "activate") {
-        await submitMiningActivateStake(
+        res = await submitMiningActivateStake(
           core,
           { walletId: selectedWalletId, cluster },
           stepUpToken,
         );
-        setNotice("Activated matured stake position.");
+        title = "Stake activated";
       } else {
-        await submitMiningClaimStaking(
+        res = await submitMiningClaimStaking(
           core,
           { walletId: selectedWalletId, cluster, createAta: true },
           stepUpToken,
         );
-        setNotice("Claimed staking BTC rewards.");
+        title = "BTC rewards claimed";
       }
+      emitReceipt({
+        status: "ok",
+        title,
+        detail,
+        txSignature: extractTxSignature(res),
+      });
       setStepUpPending(null);
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
       await loadState();
     } catch (err) {
-      maybeHandleStepUp(
+      const handled = maybeHandleStepUp(
         err,
         "execute",
         (tok) => handleStakeAction(kind, amountSat, tok),
         stepUpToken,
       );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : String(err);
+        const st = classifyReceiptErrorStatus(msg);
+        emitReceipt({
+          status: st,
+          title: st === "warn" ? "Staking not included" : "Staking failed",
+          detail: msg,
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSessionAction(
+    kind: "deposit" | "stop" | "close",
+    id: string,
+    sol?: number,
+  ) {
+    if (core.mode !== "ready") return;
+    setBusy(true);
+    setError("");
+    try {
+      if (kind === "deposit") {
+        await depositMiningSession(core, id, sol ?? 0.1);
+        emitReceipt({
+          status: "ok",
+          title: "Session deposit confirmed",
+          detail: `+${formatSolFloat(sol ?? 0.1)} SOL`,
+          showActivity: true,
+        });
+      } else if (kind === "stop") {
+        await stopMiningSession(core, id);
+        emitReceipt({
+          status: "ok",
+          title: "Session stopped",
+          showActivity: true,
+        });
+      } else {
+        await closeMiningSession(core, id);
+        emitReceipt({
+          status: "ok",
+          title: "Session closed",
+          showActivity: true,
+        });
+      }
+      await loadState();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setError(msg);
+      emitReceipt({
+        status: classifyReceiptErrorStatus(msg),
+        title: `Session ${kind} failed`,
+        detail: msg,
+      });
     } finally {
       setBusy(false);
     }
@@ -1343,7 +1589,7 @@ export function MineWorkspace() {
     setError("");
     setNotice("");
     try {
-      await submitMiningCloseNonce(
+      const res = await submitMiningCloseNonce(
         core,
         {
           walletId: selectedWalletId,
@@ -1353,16 +1599,29 @@ export function MineWorkspace() {
         },
         stepUpToken,
       );
-      setNotice(`Reclaimed rent for round #${item.roundSlot}.`);
+      emitReceipt({
+        status: "ok",
+        title: "Rent reclaimed",
+        detail: `#${item.roundSlot}`,
+        txSignature: extractTxSignature(res),
+      });
       setStepUpPending(null);
       await loadState();
     } catch (err) {
-      maybeHandleStepUp(
+      const handled = maybeHandleStepUp(
         err,
         "execute",
         (tok) => handleCloseNonce(item, tok),
         stepUpToken,
       );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : String(err);
+        emitReceipt({
+          status: classifyReceiptErrorStatus(msg),
+          title: "Rent reclaim failed",
+          detail: msg,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -1549,6 +1808,9 @@ export function MineWorkspace() {
     setPresetId(matched ? matched.id : "custom");
     setSelectedBucket(null);
     setWeightsBps(fitted);
+    setMobileView("mine");
+    setComposerTab("mine");
+    setInspectedMarketRound(null);
     setNotice(
       sourceLabel
         ? `Applied ${sourceLabel} curve.`
@@ -1792,42 +2054,6 @@ export function MineWorkspace() {
     hasUnrevealedDirect,
   ]);
 
-  // Live browser tab countdown timer ("04:12 · C · Fased" or "[00:24 REVEAL] Fased" ONLY when user has unrevealed entries)
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const baseTitle = "Fased";
-    const r = status?.round;
-    if (!r || !r.roundSlot) {
-      if (document.title !== baseTitle) document.title = baseTitle;
-      return;
-    }
-    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
-      r.phase,
-      countdownSec,
-    );
-    const mins = Math.floor(Math.max(0, phaseSec) / 60);
-    const secs = Math.floor(Math.max(0, phaseSec) % 60);
-    const cd = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
-    const isReveal = livePhase === "REVEAL";
-    const mv =
-      r.openPriceUsd > 0 && r.markPriceUsd > 0
-        ? ((r.markPriceUsd - r.openPriceUsd) / r.openPriceUsd) * 10_000
-        : 0;
-    const inBps = r.innerBps || 5;
-    const outBps = r.outerBps || 20;
-    const rIdx =
-      mv < -outBps ? 0 : mv < -inBps ? 1 : mv < inBps ? 2 : mv < outBps ? 3 : 4;
-    const rangeLetter = String.fromCharCode(65 + rIdx);
-    const next =
-      isReveal && hasUnrevealedDirect
-        ? `[${cd} REVEAL] Fased`
-        : `${cd} · ${rangeLetter} · Fased`;
-    if (document.title !== next) document.title = next;
-    return () => {
-      document.title = baseTitle;
-    };
-  }, [status?.round, countdownSec, hasUnrevealedDirect]);
-
   // Global power-user keyboard shortcuts (1–5 subroutes, / search focus, ? shortcuts modal, Esc closes modals)
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -1921,6 +2147,10 @@ export function MineWorkspace() {
   const activeMiningTaskCount = miningTasks.filter(
     (tk) => tk.status === "active",
   ).length;
+  const activeSessionsCount = useMemo(
+    () => (status?.sessions ?? []).filter((s) => s.status === "active").length,
+    [status?.sessions],
+  );
   const candlesAreStale = candleFeedMeta.fixture
     ? false
     : Boolean(candleFeedMeta.stale) ||
@@ -1939,11 +2169,13 @@ export function MineWorkspace() {
     }
     if (candleFeedMeta.livePrice > 0) {
       const openP =
-        candleFeedMeta.open10m > 0
-          ? candleFeedMeta.open10m
-          : base.openPriceUsd > 0
-            ? base.openPriceUsd
-            : candleFeedMeta.livePrice;
+        typeof base.liveOracleOpenUsd === "number" && base.liveOracleOpenUsd > 0
+          ? base.liveOracleOpenUsd
+          : candleFeedMeta.open10m > 0
+            ? candleFeedMeta.open10m
+            : base.openPriceUsd > 0
+              ? base.openPriceUsd
+              : candleFeedMeta.livePrice;
       const moveBps =
         openP > 0
           ? Math.round(((candleFeedMeta.livePrice - openP) / openP) * 10_000)
@@ -1957,6 +2189,45 @@ export function MineWorkspace() {
     }
     return base;
   }, [status?.round, candleFeedMeta, candlesAreStale]);
+
+  // Live browser tab countdown timer aligned to live observing race ("04:12 · C · Fased" or "[00:24 REVEAL] Fased")
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const baseTitle = "Fased";
+    const r = round;
+    if (!r || !r.roundSlot) {
+      if (document.title !== baseTitle) document.title = baseTitle;
+      return;
+    }
+    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
+      r.phase,
+      countdownSec,
+    );
+    const isReveal = livePhase === "REVEAL";
+    const showSec = isReveal ? phaseSec : countdownSec;
+    const cd = formatBarCountdown(showSec);
+    const liveOpen =
+      typeof r.liveOracleOpenUsd === "number" && r.liveOracleOpenUsd > 0
+        ? r.liveOracleOpenUsd
+        : r.openPriceUsd;
+    const mv =
+      liveOpen > 0 && r.markPriceUsd > 0
+        ? ((r.markPriceUsd - liveOpen) / liveOpen) * 10_000
+        : (r.moveBps ?? 0);
+    const inBps = r.liveRaceInnerBps || r.innerBps || 5;
+    const outBps = r.liveRaceOuterBps || r.outerBps || 20;
+    const rIdx =
+      mv < -outBps ? 0 : mv < -inBps ? 1 : mv < inBps ? 2 : mv < outBps ? 3 : 4;
+    const rangeLetter = String.fromCharCode(65 + rIdx);
+    const next =
+      isReveal && hasUnrevealedDirect
+        ? `[${cd} REVEAL] Fased`
+        : `${cd} · ${rangeLetter} · Fased`;
+    if (document.title !== next) document.title = next;
+    return () => {
+      document.title = baseTitle;
+    };
+  }, [round, countdownSec, hasUnrevealedDirect]);
   const currentWallet = wallets.find((w) => w.id === selectedWalletId) ?? null;
   const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
   const stakedSat =
@@ -2049,16 +2320,55 @@ export function MineWorkspace() {
       }),
     [amountStr, weightsBps, roundsCount, scheduleHasConsecutive],
   );
-  const mobilePerRoundText = useMemo(
-    () =>
-      formatMobilePerRound(
-        amountStr,
-        weightsBps,
-        Math.max(1, roundsCount),
-        scheduleHasConsecutive,
-      ),
-    [amountStr, weightsBps, roundsCount, scheduleHasConsecutive],
-  );
+  const mobileTargetInfo = useMemo(() => {
+    const curSlot = round?.roundSlot ?? 0;
+    const offset =
+      scheduleDraft.startMode === "now"
+        ? 0
+        : scheduleDraft.startMode === "next"
+          ? 1
+          : 2;
+    const firstSlot = curSlot > 0 ? curSlot + offset : 0;
+    const lastSlot =
+      plannedSlots.length > 0
+        ? plannedSlots[plannedSlots.length - 1]
+        : firstSlot + Math.max(0, roundsCount - 1);
+    const heading =
+      firstSlot > 0
+        ? roundsCount > 1 && lastSlot > firstSlot
+          ? `#${firstSlot}–#${lastSlot}`
+          : `#${firstSlot} · Entry`
+        : roundsCount > 1
+          ? `${roundsCount} rounds`
+          : "Next round";
+    const { phaseSec } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
+    const isRolling = isLiveFeedRound && countdownSec <= 0;
+    const baseRaceStartMs =
+      round?.endsAt && round.endsAt > 0
+        ? round.endsAt * 1000
+        : Math.ceil(Date.now() / 600_000) * 600_000;
+    const startHm = new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).format(baseRaceStartMs + offset * 600_000);
+    const timer =
+      offset > 0
+        ? `Start · ${startHm}`
+        : isRolling
+          ? "Rolling…"
+          : formatBarCountdown(phaseSec);
+    return { heading, timer };
+  }, [
+    round?.roundSlot,
+    round?.phase,
+    round?.endsAt,
+    scheduleDraft.startMode,
+    plannedSlots,
+    roundsCount,
+    countdownSec,
+    isLiveFeedRound,
+  ]);
   const mobileBalanceLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
   const mobileDepositLamports = parseDecimalToLamports(amountStr);
   const mobileInsufficient =
@@ -2086,9 +2396,7 @@ export function MineWorkspace() {
           ? "+ Add Wallet"
           : mobileInsufficient
             ? "Insufficient SOL"
-            : roundsCount > 1
-              ? `Mine · ${roundsCount}r · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`
-              : `Mine · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`;
+            : `Mine · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`;
 
   const isBootstrap = protoStats?.phase === 0;
   const bootstrapSolPct =
@@ -2330,6 +2638,8 @@ export function MineWorkspace() {
               round={round}
               countdownSec={countdownSec}
               compact={true}
+              pinnedSlot={inspectedMarketRound?.roundSlot ?? null}
+              onUnpin={() => setInspectedMarketRound(null)}
             />
             <button
               type="button"
@@ -2339,10 +2649,10 @@ export function MineWorkspace() {
               aria-pressed={mobileView === "mine" && composerTab === "swap"}
               onClick={() => {
                 if (mobileView === "mine" && composerTab === "swap") {
-                  setComposerTab("mine");
+                  handleComposerTabChange("mine");
                 } else {
                   setMobileView("mine");
-                  setComposerTab("swap");
+                  handleComposerTabChange("swap");
                 }
               }}
             >
@@ -2372,7 +2682,7 @@ export function MineWorkspace() {
               aria-pressed={mobileView === "mine" && composerTab === "mine"}
               onClick={() => {
                 setMobileView("mine");
-                setComposerTab("mine");
+                handleComposerTabChange("mine");
               }}
             >
               Mine
@@ -2389,7 +2699,7 @@ export function MineWorkspace() {
               aria-pressed={mobileView === "mine" && composerTab === "claim"}
               onClick={() => {
                 setMobileView("mine");
-                setComposerTab("claim");
+                handleComposerTabChange("claim");
               }}
             >
               <span>Claim</span>
@@ -2402,7 +2712,10 @@ export function MineWorkspace() {
               aria-pressed={mobileView === "activity"}
               onClick={() => setMobileView("activity")}
             >
-              Activity
+              <span>Activity</span>
+              {activeSessionsCount > 0 && (
+                <em className="wrx-tab-count is-live">{activeSessionsCount}</em>
+              )}
             </button>
           </div>
           <div className={`mine-grid-3col mine-mobile-${mobileView}`}>
@@ -2491,6 +2804,7 @@ export function MineWorkspace() {
                 onClearExternalFocus={() => setInspectedMarketRound(null)}
                 onChange24hPct={setChange24hPct}
                 onApplyPresetFromTechnicals={applyFittedWeights}
+                onPulseHitRatesChange={setPulseHitRates}
               />
 
               {recordsTab !== "active" && !chartExpanded && (
@@ -2499,14 +2813,10 @@ export function MineWorkspace() {
                   currentSlot={round?.roundSlot ?? 0}
                   busy={busy}
                   onDepositSession={(id, sol) =>
-                    void depositMiningSession(core, id, sol).then(loadState)
+                    void handleSessionAction("deposit", id, sol)
                   }
-                  onStopSession={(id) =>
-                    void stopMiningSession(core, id).then(loadState)
-                  }
-                  onCloseSession={(id) =>
-                    void closeMiningSession(core, id).then(loadState)
-                  }
+                  onStopSession={(id) => void handleSessionAction("stop", id)}
+                  onCloseSession={(id) => void handleSessionAction("close", id)}
                   onOpenActive={() => setRecordsTab("active")}
                 />
               )}
@@ -2534,14 +2844,10 @@ export function MineWorkspace() {
                 onAddWallet={openAddMiningWallet}
                 onInspectMarketRound={setInspectedMarketRound}
                 onDepositSession={(id, sol) =>
-                  void depositMiningSession(core, id, sol).then(loadState)
+                  void handleSessionAction("deposit", id, sol)
                 }
-                onStopSession={(id) =>
-                  void stopMiningSession(core, id).then(loadState)
-                }
-                onCloseSession={(id) =>
-                  void closeMiningSession(core, id).then(loadState)
-                }
+                onStopSession={(id) => void handleSessionAction("stop", id)}
+                onCloseSession={(id) => void handleSessionAction("close", id)}
                 onClaimAsset={(asset, item) =>
                   void handleClaimAsset(asset, item)
                 }
@@ -2558,6 +2864,7 @@ export function MineWorkspace() {
                   setSelectedBucket(null);
                   setWeightsBps(weights);
                   setMobileView("mine");
+                  handleComposerTabChange("mine");
                   setNotice("Loaded round allocation into Mine.");
                 }}
                 onLoadCurveFromSlot={(sel) => {
@@ -2567,6 +2874,7 @@ export function MineWorkspace() {
                   setSelectedBucket(null);
                   setWeightsBps(next);
                   setMobileView("mine");
+                  handleComposerTabChange("mine");
                   setNotice(
                     `Loaded Range ${String.fromCharCode(65 + sel)} bias.`,
                   );
@@ -2577,7 +2885,7 @@ export function MineWorkspace() {
 
             <MineComposer
               composerTab={composerTab}
-              onComposerTabChange={setComposerTab}
+              onComposerTabChange={handleComposerTabChange}
               presets={presets}
               presetId={presetId}
               weightsBps={weightsBps}
@@ -2645,6 +2953,14 @@ export function MineWorkspace() {
               busy={busy}
               notice={notice}
               error={error}
+              pulseHitRates={pulseHitRates}
+              pinnedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
+              onReturnLive={() => setInspectedMarketRound(null)}
+              activeSessionsCount={activeSessionsCount}
+              onOpenMobileActivity={() => {
+                setMobileView("activity");
+                setRecordsTab("active");
+              }}
             />
           </div>
 
@@ -2655,12 +2971,13 @@ export function MineWorkspace() {
               aria-label="Round action bar"
             >
               <span>
-                <small>
-                  {roundsCount > 1 ? `${roundsCount} rounds` : "Per round"}
-                </small>
-                <b>
-                  {mobilePerRoundText} SOL{roundsCount > 1 ? " / r" : ""}
-                </b>
+                <small>{mobileTargetInfo.heading}</small>
+                <b className="mono">{mobileTargetInfo.timer}</b>
+                {(error || mobileInsufficient) && (
+                  <em className="mine-mobile-action-err" role="alert">
+                    {error || "Insufficient SOL balance"}
+                  </em>
+                )}
               </span>
               <button
                 type="button"
@@ -2765,14 +3082,10 @@ export function MineWorkspace() {
             onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
             onCloseNonce={(it) => void handleCloseNonce(it)}
             onDepositSession={(id, sol) =>
-              void depositMiningSession(core, id, sol).then(loadState)
+              void handleSessionAction("deposit", id, sol)
             }
-            onStopSession={(id) =>
-              void stopMiningSession(core, id).then(loadState)
-            }
-            onCloseSession={(id) =>
-              void closeMiningSession(core, id).then(loadState)
-            }
+            onStopSession={(id) => void handleSessionAction("stop", id)}
+            onCloseSession={(id) => void handleSessionAction("close", id)}
             onOpenPolicy={openWalletPolicyModal}
             onAddWallet={openAddMiningWallet}
             onRefresh={() => void loadState()}
@@ -2881,13 +3194,66 @@ export function MineWorkspace() {
         </footer>
       )}
 
-      {notice && (
+      {notice && !lastReceipt && (
         <p className="wrx-toast mine-floating-toast" role="status">
           {notice}
         </p>
       )}
 
-      {settledToast && (
+      {lastReceipt && (
+        <div
+          className={`wrx-receipt-toast is-${lastReceipt.status}`}
+          role={lastReceipt.status === "error" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          <i
+            className={`wrx-toast-dot is-${lastReceipt.status}`}
+            aria-hidden="true"
+          />
+          <div className="wrx-toast-copy">
+            <strong>{lastReceipt.title}</strong>
+            {(lastReceipt.detail || lastReceipt.txSignature) && (
+              <span className="wrx-toast-meta">
+                {lastReceipt.detail && <span>{lastReceipt.detail}</span>}
+                {lastReceipt.txSignature && (
+                  <a
+                    href={`https://solscan.io/tx/${encodeURIComponent(lastReceipt.txSignature)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="wrx-toast-link"
+                  >
+                    Tx ↗
+                  </a>
+                )}
+              </span>
+            )}
+          </div>
+          {lastReceipt.showActivity && (
+            <button
+              type="button"
+              className="wrx-primary wrx-toast-cta"
+              onClick={() => {
+                navigate("mine");
+                setRecordsTab("active");
+                setMobileView("activity");
+                clearLastReceipt();
+              }}
+            >
+              Activity →
+            </button>
+          )}
+          <button
+            type="button"
+            className="wrx-icon wrx-toast-close"
+            aria-label="Dismiss confirmation"
+            onClick={clearLastReceipt}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {settledToast && !lastReceipt && (
         <div
           className="wrx-settled-toast mine-settled-toast-fixed"
           role="status"

@@ -71,27 +71,34 @@ type RoundBucket struct {
 
 // RoundTelemetry captures the current or historical WEN mining round window.
 type RoundTelemetry struct {
-	Cluster        string        `json:"cluster"`
-	ProgramID      string        `json:"programId"`
-	LedgerID       string        `json:"ledgerId"`
-	RoundSlot      uint64        `json:"roundSlot"`
-	Phase          string        `json:"phase"` // commit | reveal | settle | settled
-	EndsAt         int64         `json:"endsAt"`
-	RemainingSec   int64         `json:"remainingSec"`
-	OpenPriceUSD   float64       `json:"openPriceUsd"`
-	MarkPriceUSD   float64       `json:"markPriceUsd"`
-	MoveBps        int           `json:"moveBps"`
-	WinningRange   *uint8        `json:"winningRange,omitempty"`
-	InnerBps       int           `json:"innerBps"`
-	OuterBps       int           `json:"outerBps"`
-	TotalPoolSOL   float64       `json:"totalPoolSol"`
-	MinerCount     uint32        `json:"minerCount"`
-	BTCVaultSat    uint64        `json:"btcVaultSat,omitempty"`
-	CrowdHidden    bool          `json:"crowdHidden,omitempty"`
-	Buckets        []RoundBucket `json:"buckets"`
-	Source         string        `json:"source"` // devnet-rpc | cached | simulation
-	BPFVerified    bool          `json:"bpfVerified"`
-	DeployedSHA256 string        `json:"deployedSha256"`
+	Cluster           string        `json:"cluster"`
+	ProgramID         string        `json:"programId"`
+	LedgerID          string        `json:"ledgerId"`
+	Epoch             int64         `json:"epoch,omitempty"`
+	RoundSlot         uint64        `json:"roundSlot"`
+	Phase             string        `json:"phase"` // commit | reveal | locked | settle | settled
+	EndsAt            int64         `json:"endsAt"`
+	RemainingSec      int64         `json:"remainingSec"`
+	LiveRaceSlot      uint64        `json:"liveRaceSlot,omitempty"`
+	LiveRaceStartSec  int64         `json:"liveRaceStartSec,omitempty"`
+	LiveRaceEndSec    int64         `json:"liveRaceEndSec,omitempty"`
+	LiveOracleOpenUSD float64       `json:"liveOracleOpenUsd,omitempty"`
+	LiveRaceInnerBps  int           `json:"liveRaceInnerBps,omitempty"`
+	LiveRaceOuterBps  int           `json:"liveRaceOuterBps,omitempty"`
+	OpenPriceUSD      float64       `json:"openPriceUsd"`
+	MarkPriceUSD      float64       `json:"markPriceUsd"`
+	MoveBps           int           `json:"moveBps"`
+	WinningRange      *uint8        `json:"winningRange,omitempty"`
+	InnerBps          int           `json:"innerBps"`
+	OuterBps          int           `json:"outerBps"`
+	TotalPoolSOL      float64       `json:"totalPoolSol"`
+	MinerCount        uint32        `json:"minerCount"`
+	BTCVaultSat       uint64        `json:"btcVaultSat,omitempty"`
+	CrowdHidden       bool          `json:"crowdHidden,omitempty"`
+	Buckets           []RoundBucket `json:"buckets"`
+	Source            string        `json:"source"` // devnet-rpc | cached | simulation
+	BPFVerified       bool          `json:"bpfVerified"`
+	DeployedSHA256    string        `json:"deployedSha256"`
 }
 
 // StreakEntry records one settled round chip for the 24-round streak strip.

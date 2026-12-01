@@ -31,7 +31,6 @@ import {
   solToLamportsBig,
 } from "./mine-format";
 import {
-  RANGE_SPECTRUM_COLORS,
   formatBarCountdown,
   resolveRoundPhaseCountdown,
 } from "./MineMarketChart";
@@ -193,6 +192,11 @@ export interface MineComposerProps {
   notice: string;
   error: string;
   claimProgress?: { current: number; total: number } | null;
+  pulseHitRates?: number[];
+  pinnedRoundSlot?: number | null;
+  onReturnLive?: () => void;
+  activeSessionsCount?: number;
+  onOpenMobileActivity?: () => void;
 }
 
 export function MineComposer({
@@ -248,6 +252,11 @@ export function MineComposer({
   busy,
   error,
   claimProgress = null,
+  pulseHitRates = [],
+  pinnedRoundSlot = null,
+  onReturnLive,
+  activeSessionsCount = 0,
+  onOpenMobileActivity,
 }: MineComposerProps) {
   const [hoveredRange, setHoveredRange] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState("");
@@ -324,9 +333,6 @@ export function MineComposer({
             : 4;
 
   const focusedRange = hoveredRange ?? highlightRange;
-  const previewIdx = focusedRange ?? liveRange;
-  const previewWeightBps = weightsBps[previewIdx] ?? 0;
-  const previewMult = previewWeightBps > 0 ? 10000 / previewWeightBps : 0;
 
   // Cutoff-aware schedule timestamps (60s commit cutoff before round end)
   const roundPeriodMs = (stats?.roundIntervalSec ?? 600) * 1000;
@@ -348,19 +354,39 @@ export function MineComposer({
     ? baseFloorMs + roundPeriodMs
     : baseFloorMs;
   const startOffset = startMode === "now" ? 0 : startMode === "next" ? 1 : 2;
-  const schedStartMs = effectiveNowFloorMs + startOffset * roundPeriodMs;
+  // Exact 10-minute BTC race observation window (start -> end):
+  // Entry closes at T-60s; observation always runs [T, T+10m] (never past entry-open clock!).
+  const liveEndsAtMs =
+    round?.endsAt && round.endsAt > 0
+      ? round.endsAt * 1000
+      : effectiveNowFloorMs + roundPeriodMs;
+  const baseRaceStartMs = pastCommitCutoff
+    ? liveEndsAtMs + roundPeriodMs
+    : liveEndsAtMs;
+  const schedStartMs = baseRaceStartMs + startOffset * roundPeriodMs;
   const lastSlotOffset =
     selectedSlotOffsets && selectedSlotOffsets.length > 0
       ? Math.max(...selectedSlotOffsets)
       : Math.max(0, effectiveRounds - 1);
-  const schedEndMs = schedStartMs + lastSlotOffset * roundPeriodMs;
+  // End of observation window for the last scheduled round (+1 full 10m race window, including 1r!)
+  const schedEndMs = schedStartMs + (lastSlotOffset + 1) * roundPeriodMs;
   const sameDaySpan =
     new Date(schedStartMs).toDateString() ===
     new Date(schedEndMs).toDateString();
 
+  const liveEntrySlot =
+    round?.roundSlot && round.roundSlot > 0
+      ? pastCommitCutoff
+        ? round.roundSlot + 1
+        : round.roundSlot
+      : 0;
+  const targetFirstSlot = liveEntrySlot > 0 ? liveEntrySlot + startOffset : 0;
+  const targetLastSlot =
+    targetFirstSlot > 0 ? targetFirstSlot + lastSlotOffset : 0;
+  const rollingNow = isLiveRound && phaseCountdownSec <= 0;
+
   // Live 5 SOL issuance gate & WENSAT/round estimate
   const poolSol = round?.totalPoolSol ?? 0;
-  const capGatePct = Math.min(100, Math.round((poolSol / POOL_GATE_SOL) * 100));
   const boostMult =
     stats &&
     stats.phase === 0 &&
@@ -497,6 +523,22 @@ export function MineComposer({
       {composerTab === "mine" && (
         <>
           <div className="mine-composer-body">
+            {activeSessionsCount > 0 && onOpenMobileActivity && (
+              <button
+                type="button"
+                className="wrx-mobile-session-banner"
+                onClick={onOpenMobileActivity}
+              >
+                <span className="wrx-msb-left">
+                  <i className="wrx-msb-dot" aria-hidden="true" />
+                  <b>{activeSessionsCount} Active</b>
+                  {round?.roundSlot ? (
+                    <span className="wrx-msb-slot">#{round.roundSlot}</span>
+                  ) : null}
+                </span>
+                <span className="wrx-msb-cta">Activity →</span>
+              </button>
+            )}
             {/* 1. Strategy header: title LEFT, 3 icons RIGHT */}
             <div className="wrx-strategy-title mine-sec-head">
               <span className="mine-sec-title">Strategy</span>
@@ -637,7 +679,12 @@ export function MineComposer({
                     onBlur={() => setHoveredRange(null)}
                     onClick={() => onOpenAllocationModal(i)}
                     aria-label={`Edit ${RANGE_NAMES[i]} allocation`}
-                    title={`${code} ${RANGE_NAMES[i]} — click to adjust`}
+                    title={
+                      typeof pulseHitRates[i] === "number" &&
+                      Number.isFinite(pulseHitRates[i])
+                        ? `${code} ${RANGE_NAMES[i]} · Recent hit rate ${Math.round(pulseHitRates[i])}% · Click to adjust`
+                        : `${code} ${RANGE_NAMES[i]} — click to adjust`
+                    }
                   >
                     <span className="mine-bucket-code">
                       {code}
@@ -715,9 +762,15 @@ export function MineComposer({
                   <span className="mine-muted-note">Start</span>
                   {(
                     [
-                      ["now", "Now"],
-                      ["next", "Next"],
-                      ["plus2", "+2"],
+                      ["now", liveEntrySlot > 0 ? `#${liveEntrySlot}` : "Now"],
+                      [
+                        "next",
+                        liveEntrySlot > 0 ? `#${liveEntrySlot + 1}` : "Next",
+                      ],
+                      [
+                        "plus2",
+                        liveEntrySlot > 0 ? `#${liveEntrySlot + 2}` : "+2",
+                      ],
                     ] as const
                   ).map(([k, lbl]) => (
                     <button
@@ -739,12 +792,11 @@ export function MineComposer({
                 <time
                   className="mine-start-clock"
                   dateTime={new Date(schedStartMs).toISOString()}
+                  title="Exact 10m BTC/USD price observation window"
                 >
-                  {effectiveRounds <= 1
-                    ? formatHm(schedStartMs)
-                    : sameDaySpan
-                      ? `${formatHm(schedStartMs)} → ${formatHm(schedEndMs)}`
-                      : `${formatDateHm(schedStartMs)} → ${formatDateHm(schedEndMs)}`}
+                  {sameDaySpan
+                    ? `${formatHm(schedStartMs)} → ${formatHm(schedEndMs)}`
+                    : `${formatDateHm(schedStartMs)} → ${formatDateHm(schedEndMs)}`}
                 </time>
               </div>
 
@@ -933,54 +985,27 @@ export function MineComposer({
             )}
           </div>
 
-          {/* 7. Sticky Composer Footer (exact 1:1 WEN readout + gradient gate bar + CTA) */}
+          {/* 7. Sticky Composer Footer — crisp single-line Round #slot + Entry timer + CTA (1:1 WEN) */}
           <div className="mine-composer-foot wrx-composer-foot">
             <div className="wrx-round-status-wrap">
               <div className="mine-foot-meta wrx-round-status" role="status">
-                <span className="mine-win-preview" title={poolTitle}>
-                  If{" "}
-                  <strong
-                    className="wrx-foot-preview-range"
-                    style={{
-                      color:
-                        previewIdx === 2
-                          ? "var(--wt-text-2)"
-                          : previewIdx === 1
-                            ? "var(--mine-range-b-text, var(--wt-range-b))"
-                            : (RANGE_SPECTRUM_COLORS[previewIdx] ??
-                              "var(--wt-text-2)"),
-                    }}
-                  >
-                    {RANGE_LABELS[previewIdx]}
-                  </strong>
-                  {previewWeightBps > 0 ? (
-                    <>
-                      {estSatText ? ` · ~${estSatText} WENSAT` : ""}
-                      {previewMult > 0
-                        ? ` · ${previewMult >= 10 ? previewMult.toFixed(0) : previewMult.toFixed(1)}×`
-                        : ""}
-                    </>
-                  ) : (
-                    " · 0%"
-                  )}
+                <span className="mine-foot-round-label" title={poolTitle}>
+                  {targetFirstSlot > 0
+                    ? effectiveRounds > 1 && targetLastSlot > targetFirstSlot
+                      ? `Rounds #${targetFirstSlot}–#${targetLastSlot}`
+                      : `Round #${targetFirstSlot}`
+                    : effectiveRounds > 1
+                      ? `${effectiveRounds} rounds`
+                      : "Next round"}
                 </span>
                 <b>
-                  {phaseLabel} · {formatBarCountdown(phaseCountdownSec)}
+                  {startMode !== "now"
+                    ? `Start · ${formatHm(schedStartMs)}`
+                    : rollingNow
+                      ? "Rolling…"
+                      : `${phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
                 </b>
               </div>
-              {poolSol < POOL_GATE_SOL && (
-                <div
-                  className="mine-gate-bar wrx-round-gate-bar"
-                  title={`Round issuance gate: ${capGatePct}% of 5 SOL`}
-                  aria-hidden="true"
-                >
-                  <i
-                    style={{
-                      width: `${Math.max(capGatePct > 0 ? 3 : 0, capGatePct)}%`,
-                    }}
-                  />
-                </div>
-              )}
             </div>
             <button
               type="button"
@@ -996,6 +1021,20 @@ export function MineComposer({
 
       {composerTab === "claim" && (
         <div className="mine-composer-body mine-composer-sub">
+          {pinnedRoundSlot !== null &&
+            pinnedRoundSlot !== (round?.roundSlot ?? 0) &&
+            onReturnLive && (
+              <div className="wrx-claim-pin-bar">
+                <span>Round #{pinnedRoundSlot}</span>
+                <button
+                  type="button"
+                  className="mine-link-btn"
+                  onClick={onReturnLive}
+                >
+                  Live round →
+                </button>
+              </div>
+            )}
           <MineClaimsPanel
             portfolio={portfolio}
             staking={staking}

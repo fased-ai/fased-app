@@ -159,6 +159,7 @@ export interface MineMarketChartProps {
   ) => void;
   lookback?: number;
   onLookbackChange?: (minutes: number) => void;
+  onPulseHitRatesChange?: (pcts: number[]) => void;
 }
 
 const INTERVALS: readonly [ChartInterval, string][] = [
@@ -341,24 +342,87 @@ export function MineRoundHeaderPill({
   round,
   countdownSec = 0,
   compact = false,
+  pinnedSlot = null,
+  onUnpin,
 }: {
   round?: RoundTelemetry | null;
   countdownSec?: number;
   compact?: boolean;
+  pinnedSlot?: number | null;
+  onUnpin?: () => void;
 }) {
-  const slot = round?.roundSlot;
+  const entrySlot = round?.roundSlot;
+  const liveRaceSlot =
+    typeof round?.liveRaceSlot === "number" && round.liveRaceSlot > 0
+      ? round.liveRaceSlot
+      : entrySlot != null && entrySlot > 0
+        ? entrySlot - 1
+        : null;
   const {
     phase,
     label: phaseLabel,
     phaseSec,
   } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
-  const cd = formatBarCountdown(phaseSec);
-  const roundLabel =
-    slot != null ? (compact ? `#${slot}` : `Round ${slot}`) : "Next round";
-  const timerText = compact ? cd : `${phaseLabel} · ${cd}`;
 
-  const innerBps = round?.innerBps ?? 5;
-  const outerBps = round?.outerBps ?? 20;
+  const isLiveFeed = Boolean(
+    round &&
+    round.source !== "simulation" &&
+    round.source !== "fixture" &&
+    round.source !== "gated",
+  );
+  const rollingNow = isLiveFeed && countdownSec <= 0;
+  const isPinned = pinnedSlot !== null && pinnedSlot !== entrySlot;
+
+  if (isPinned && onUnpin) {
+    return (
+      <button
+        type="button"
+        className="wrx-chart-round-pill is-pinned"
+        aria-label={`Round #${pinnedSlot} Claim — return to live round`}
+        title="Return to live round"
+        onClick={onUnpin}
+      >
+        <span className="wrx-crp-round">
+          {compact ? `#${pinnedSlot}` : `Round #${pinnedSlot}`}
+        </span>
+        <span className="wrx-crp-sep" aria-hidden="true">
+          ·
+        </span>
+        <b className="wrx-crp-timer">Claim ↺</b>
+      </button>
+    );
+  }
+
+  const showReveal = phase === "REVEAL";
+  const showLiveRace = !showReveal && liveRaceSlot !== null;
+  const cd = rollingNow
+    ? "Rolling…"
+    : showLiveRace
+      ? formatBarCountdown(countdownSec)
+      : formatBarCountdown(phaseSec);
+  const roundLabel = showReveal
+    ? entrySlot != null
+      ? compact
+        ? `#${entrySlot}`
+        : `Round #${entrySlot}`
+      : "Reveal"
+    : showLiveRace
+      ? compact
+        ? `#${liveRaceSlot}`
+        : `Live #${liveRaceSlot}`
+      : entrySlot != null
+        ? compact
+          ? `#${entrySlot}`
+          : `Round #${entrySlot}`
+        : "Next round";
+  const timerText = compact || showLiveRace ? cd : `${phaseLabel} · ${cd}`;
+
+  const innerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
+  const outerBps = round?.liveRaceOuterBps || round?.outerBps || 20;
+  const liveOpen =
+    round?.liveOracleOpenUsd && round.liveOracleOpenUsd > 0
+      ? round.liveOracleOpenUsd
+      : round?.openPriceUsd;
   const moveBps =
     typeof round?.moveBps === "number" && Number.isFinite(round.moveBps)
       ? round.moveBps
@@ -366,8 +430,8 @@ export function MineRoundHeaderPill({
   const hasLiveBucket =
     !compact &&
     moveBps !== null &&
-    typeof round?.openPriceUsd === "number" &&
-    round.openPriceUsd > 0;
+    typeof liveOpen === "number" &&
+    liveOpen > 0;
   const liveRange = hasLiveBucket
     ? classifyMoveBps(moveBps!, innerBps, outerBps)
     : null;
@@ -378,9 +442,15 @@ export function MineRoundHeaderPill({
 
   return (
     <span
-      className={`wrx-chart-round-pill${phase === "REVEAL" ? " is-reveal" : ""}`}
+      className={`wrx-chart-round-pill${showReveal ? " is-reveal" : ""}${showLiveRace ? " is-live-race" : ""}`}
       aria-label={`${roundLabel} ${timerText}`}
+      title={
+        showLiveRace && entrySlot != null
+          ? `Live 10m BTC race #${liveRaceSlot} (Entry open for #${entrySlot})`
+          : undefined
+      }
     >
+      {showLiveRace && <i className="wrx-crp-live-dot" aria-hidden="true" />}
       <span className="wrx-crp-round">{roundLabel}</span>
       <span className="wrx-crp-sep" aria-hidden="true">
         ·
@@ -1367,6 +1437,24 @@ function TradingViewCanvas({
           borderColor: theme0.border,
           scaleMargins: { top: 0.08, bottom: 0.22 },
         },
+        localization: {
+          timeFormatter: (t: Time) => {
+            if (typeof t !== "number" || !Number.isFinite(t)) return String(t);
+            const d = new Date(t * 1000);
+            if (interval === "1d") {
+              return new Intl.DateTimeFormat(undefined, {
+                month: "short",
+                day: "numeric",
+              }).format(d);
+            }
+            return new Intl.DateTimeFormat(undefined, {
+              hour: "2-digit",
+              minute: "2-digit",
+              ...(interval === "10s" ? { second: "2-digit" } : {}),
+              hourCycle: "h23",
+            }).format(d);
+          },
+        },
         timeScale: {
           borderColor: theme0.border,
           timeVisible: interval !== "1d",
@@ -1374,6 +1462,23 @@ function TradingViewCanvas({
           rightOffset: 6,
           barSpacing: 8,
           minBarSpacing: 3,
+          tickMarkFormatter: (t: Time, tickMarkType: number) => {
+            if (typeof t !== "number" || !Number.isFinite(t)) return "";
+            const d = new Date(t * 1000);
+            // DayOfMonth (2) or Month (1) or Year (0) -> show MMM DD in local timezone
+            if (tickMarkType <= 2 || interval === "1d") {
+              return new Intl.DateTimeFormat(undefined, {
+                month: "short",
+                day: "numeric",
+              }).format(d);
+            }
+            return new Intl.DateTimeFormat(undefined, {
+              hour: "2-digit",
+              minute: "2-digit",
+              ...(interval === "10s" ? { second: "2-digit" } : {}),
+              hourCycle: "h23",
+            }).format(d);
+          },
         },
         handleScroll: {
           mouseWheel: true,
@@ -1876,33 +1981,16 @@ function TradingViewCanvas({
         }
         for (const barTime of [...byBarTime.keys()].sort((a, b) => a - b)) {
           const list = byBarTime.get(barTime)!;
-          const hasUnclaimed = list.some((x) => x.hasUnclaimed);
-          const hasActive = list.some(
-            (x) => x.kind === "active" || (!x.settled && x.kind !== "planned"),
+          const isCurrentOrPlanned = list.some(
+            (x) => x.kind === "active" || x.kind === "planned" || !x.settled,
           );
-          const isPlannedOnly = list.every((x) => x.kind === "planned");
-          const prefix = hasUnclaimed
-            ? "★ "
-            : isPlannedOnly
-              ? "→ "
-              : hasActive
-                ? "● "
-                : "";
           const label =
-            list.length === 1
-              ? `${prefix}#${list[0].roundSlot}`
-              : `${prefix}${list.length}r`;
+            list.length === 1 ? String(list[0].roundSlot) : `${list.length}r`;
           mappedMarkers.push({
             time: barTime as UTCTimestamp,
             position: "belowBar",
-            color: hasUnclaimed
-              ? "#E0566F"
-              : isPlannedOnly
-                ? "#D4A24C"
-                : hasActive
-                  ? "#2FB88C"
-                  : "#6F7889",
-            shape: hasActive || isPlannedOnly ? "arrowUp" : "circle",
+            color: isCurrentOrPlanned ? "#D4A24C" : "#8A93A5",
+            shape: "circle",
             text: label,
             size: 1,
           });
@@ -2247,8 +2335,8 @@ function TradingViewCanvas({
               className="rmc-planned-pill"
               title="Your scheduled or planned upcoming mining rounds"
             >
-              <i>→</i> Planned:{" "}
-              {upcomingPlanned.map((m) => `#${m.roundSlot}`).join(" · ")}
+              <i className="rmc-planned-dot" aria-hidden="true" /> Planned:{" "}
+              {upcomingPlanned.map((m) => String(m.roundSlot)).join(" · ")}
             </span>
           )}
           {focusRange && onClearFocus && (
@@ -2297,6 +2385,7 @@ export function MineMarketChart({
   onApplyPresetFromTechnicals,
   lookback: controlledLookback,
   onLookbackChange,
+  onPulseHitRatesChange,
 }: MineMarketChartProps) {
   const topbarRef = useRef<HTMLDivElement | null>(null);
   const streakStripRef = useRef<HTMLDivElement | null>(null);
@@ -2636,8 +2725,51 @@ export function MineMarketChart({
     return sumAbs / outcomeStrip.length;
   }, [outcomeStrip]);
 
-  // Pulse lookback slice: e.g. 15m -> 3 rounds, 1h -> 6 rounds, 4h -> 24 rounds, 24h -> 144 rounds
-  const pulseBucketPcts = useMemo(() => {
+  // Canonical WEN rolling 10-minute return distribution (retailRangePulse parity from wen/retail-chart.mjs)
+  const pulseRolling = useMemo(() => {
+    const windowMs = 600_000;
+    const lookbackMs = Math.max(15, lookback) * 60_000;
+    const barsSource = prepared.length >= 4 ? prepared : preparedTenMin;
+    if (barsSource.length >= 4) {
+      const latestMs = barsSource[barsSource.length - 1].time * 1000;
+      const cutoffMs = latestMs - lookbackMs - windowMs;
+      const pts = barsSource
+        .filter(
+          (b) =>
+            b.time * 1000 >= cutoffMs &&
+            Number.isFinite(b.close) &&
+            b.close > 0,
+        )
+        .map((b) => ({ time: b.time * 1000, value: b.close }));
+      if (pts.length >= 2) {
+        const spanMs = pts[pts.length - 1].time - pts[0].time;
+        const effWin =
+          spanMs >= windowMs
+            ? windowMs
+            : Math.max(60_000, Math.floor(spanMs / 2));
+        const counts = [0, 0, 0, 0, 0];
+        let left = 0;
+        let sampleCount = 0;
+        const evalCutoff = latestMs - lookbackMs;
+        for (let right = 1; right < pts.length; right++) {
+          const target = pts[right].time - effWin;
+          while (left + 1 < right && pts[left + 1].time <= target) left++;
+          if (pts[right].time < evalCutoff) continue;
+          if (pts[right].time - pts[left].time < Math.min(effWin * 0.6, 60_000))
+            continue;
+          const bps =
+            ((pts[right].value - pts[left].value) / pts[left].value) * 10_000;
+          counts[classifyMoveBps(bps, innerBps, outerBps)]++;
+          sampleCount++;
+        }
+        if (sampleCount >= 4) {
+          return {
+            pcts: counts.map((c) => Math.round((c / sampleCount) * 1000) / 10),
+            sampleCount,
+          };
+        }
+      }
+    }
     const targetRounds = Math.max(2, Math.round(lookback / 10));
     const sample =
       chartRoundOutcomes.length >= 2
@@ -2649,10 +2781,30 @@ export function MineMarketChart({
         if (s.range >= 0 && s.range < 5) counts[s.range]++;
       }
       const total = counts.reduce((a, b) => a + b, 0);
-      if (total > 0) return counts.map((c) => (c / total) * 100);
+      if (total > 0) {
+        return {
+          pcts: counts.map((c) => Math.round((c / total) * 1000) / 10),
+          sampleCount: total,
+        };
+      }
     }
-    return crowdWeights.map((w) => w / 100);
-  }, [chartRoundOutcomes, lookback, crowdWeights]);
+    return { pcts: crowdWeights.map((w) => w / 100), sampleCount: 0 };
+  }, [
+    prepared,
+    preparedTenMin,
+    chartRoundOutcomes,
+    lookback,
+    crowdWeights,
+    innerBps,
+    outerBps,
+  ]);
+
+  const pulseBucketPcts = pulseRolling.pcts;
+  const pulseSampleCount = pulseRolling.sampleCount;
+
+  useEffect(() => {
+    onPulseHitRatesChange?.(pulseBucketPcts);
+  }, [pulseBucketPcts, onPulseHitRatesChange]);
 
   // Merge explicit userMarkers with plannedSlots fallback if plannedSlots passed separately
   const effectiveUserMarkers = useMemo<readonly UserChartMarker[]>(() => {
@@ -3316,6 +3468,8 @@ export function MineMarketChart({
                 <MineRoundHeaderPill
                   round={round}
                   countdownSec={countdownSec}
+                  pinnedSlot={externalFocusRound?.roundSlot ?? null}
+                  onUnpin={onClearExternalFocus}
                 />
               )}
             </div>
@@ -3350,6 +3504,14 @@ export function MineMarketChart({
               <span className={`rmc-regime is-${pulseSkew.toLowerCase()}`}>
                 {pulseSkew}
               </span>
+              {pulseSampleCount > 0 && (
+                <span
+                  className="rmc-pulse-samples"
+                  title={`${pulseSampleCount} rolling 10m samples across ${activeTimeLabel}`}
+                >
+                  {pulseSampleCount} samples
+                </span>
+              )}
               {validCurve && (
                 <span className="rmc-edge-legend">
                   <i className="is-hit" aria-hidden="true" />
@@ -3470,17 +3632,29 @@ export function MineMarketChart({
             </div>
           </div>
 
-          <div className="rmc-meter-axis">
+          <div
+            className="rmc-meter-axis"
+            role="group"
+            aria-label="Pulse range focus"
+          >
             {RANGE_LETTERS.map((code, idx) => {
               const hitPct = pulseBucketPcts[idx] ?? 20;
               const curvePct = validCurve ? validCurve[idx] : null;
               const delta =
                 curvePct !== null ? Math.round(hitPct - curvePct) : null;
               const isCurrent = hasLiveMove && idx === winIdx;
+              const isSelected = activeHighlightRange === idx;
               return (
-                <div
+                <button
                   key={code}
-                  className={`rmc-meter-col${isCurrent ? " is-current" : ""}`}
+                  type="button"
+                  aria-pressed={isSelected}
+                  className={`rmc-meter-col${isCurrent ? " is-current" : ""}${isSelected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    const next = isSelected ? null : idx;
+                    setLocalHighlightRange(next);
+                    onSelectHighlightRange?.(next);
+                  }}
                 >
                   <div className="rmc-meter-col-top">
                     <strong style={{ color: RANGE_TEXT_COLORS[idx] }}>
@@ -3501,7 +3675,7 @@ export function MineMarketChart({
                     </span>
                   </div>
                   <small>{rangePctLabels[idx]}</small>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -3611,7 +3785,11 @@ export function MineMarketChart({
           tab={tvMainTab}
           candleMode={candleMode}
           interval={effectiveBarInterval}
-          roundOpenPrice={round?.openPriceUsd ?? null}
+          roundOpenPrice={
+            round?.liveOracleOpenUsd && round.liveOracleOpenUsd > 0
+              ? round.liveOracleOpenUsd
+              : (round?.openPriceUsd ?? null)
+          }
           rangeInnerBps={innerBps}
           rangeOuterBps={outerBps}
           showRangeLines={showRanges}
