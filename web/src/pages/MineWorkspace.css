@@ -5928,6 +5928,23 @@ dialog.mine-dialog .wrx-dialog-done-sm {
   padding: 12px 14px 14px;
 }
 
+.wrx.fased-mine-root .retail-market-chart .rmc-meter-stage {
+  padding-top: 48px;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-meter-grid,
+.wrx.fased-mine-root .retail-market-chart .rmc-meter-bounds {
+  inset: 48px 0 0;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-meter-marker {
+  z-index: 4;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-meter-tag {
+  background: var(--wt-surface);
+}
+
 .wrx.fased-mine-root .retail-market-chart .rmc-meter-col {
   padding: 4px 6px;
   border-radius: 6px;
@@ -5964,6 +5981,17 @@ dialog.mine-dialog .wrx-dialog-done-sm {
 .wrx.fased-mine-root .retail-market-chart .rmc-pulse-pct em.is-neg {
   background: color-mix(in srgb, var(--wt-danger) 16%, transparent);
   color: var(--wt-danger);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-streak-cells {
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: repeat(24, minmax(0, 1fr));
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
 }
 
 .wrx.fased-mine-root .retail-market-chart button.rmc-streak-cell {
