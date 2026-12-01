@@ -173,3 +173,64 @@ func TestReleaseFeePinningIgnoresEnvOverride(t *testing.T) {
 		t.Fatalf("SECURITY FAILURE: release build accepted env Hyperliquid builder injection: %+v", s)
 	}
 }
+
+func TestVenueBrokerTagReleasePinningAndFormatting(t *testing.T) {
+	origRel := FasedReleaseBuild
+	origBin, origOKX, origByb, origKra, origCB, origLit :=
+		FasedBinanceBrokerID, FasedOKXBrokerTag, FasedBybitReferer, FasedKrakenPartnerID, FasedCoinbasePartnerID, FasedLighterIntegratorID
+	t.Cleanup(func() {
+		FasedReleaseBuild = origRel
+		FasedBinanceBrokerID = origBin
+		FasedOKXBrokerTag = origOKX
+		FasedBybitReferer = origByb
+		FasedKrakenPartnerID = origKra
+		FasedCoinbasePartnerID = origCB
+		FasedLighterIntegratorID = origLit
+	})
+
+	// 1. Dev build reads env broker tags cleanly and formats Binance 36-char clientOrderId.
+	FasedReleaseBuild = ""
+	FasedBinanceBrokerID = ""
+	FasedOKXBrokerTag = ""
+	FasedBybitReferer = ""
+	FasedKrakenPartnerID = ""
+	FasedCoinbasePartnerID = ""
+	FasedLighterIntegratorID = ""
+	t.Setenv("FASED_BINANCE_BROKER_ID", "FASED99")
+	t.Setenv("FASED_OKX_BROKER_TAG", "fasedokx01")
+	t.Setenv("FASED_BYBIT_REFERER", "FASED_BYBIT")
+	t.Setenv("FASED_KRAKEN_PARTNER_ID", "fasedkrk")
+	t.Setenv("FASED_COINBASE_PARTNER_ID", "fasedcb")
+	t.Setenv("FASED_LIGHTER_INTEGRATOR_ID", "fasedlt")
+
+	if bt := EffectiveVenueBrokerTag("binance"); !bt.Enabled || bt.ClientOrderPrefix != "x-FASED99" {
+		t.Fatalf("unexpected binance tag: %+v", bt)
+	}
+	cid := FormatBrokerClientOrderID("binance", "order12345678901234567890123456789012345")
+	if !strings.HasPrefix(cid, "x-FASED99") || len(cid) > 36 {
+		t.Fatalf("unexpected binance clientOrderId %q (len=%d)", cid, len(cid))
+	}
+	if bt := EffectiveVenueBrokerTag("okx"); !bt.Enabled || bt.Tag != "fasedokx01" {
+		t.Fatalf("unexpected okx tag: %+v", bt)
+	}
+	if bt := EffectiveVenueBrokerTag("bybit"); !bt.Enabled || bt.HeaderName != "Referer" || bt.HeaderValue != "FASED_BYBIT" {
+		t.Fatalf("unexpected bybit tag: %+v", bt)
+	}
+	if bt := EffectiveVenueBrokerTag("coinbase"); !bt.Enabled || bt.HeaderName != "X-CB-PARTNER-ID" {
+		t.Fatalf("unexpected coinbase tag: %+v", bt)
+	}
+	if bt := EffectiveVenueBrokerTag("lighter"); !bt.Enabled || bt.HeaderName != "X-Lighter-Integrator" || bt.HeaderValue != "fasedlt" {
+		t.Fatalf("unexpected lighter tag: %+v", bt)
+	}
+
+	// 2. Release build pins compile-time constants and strictly ignores attacker env overrides.
+	FasedReleaseBuild = "true"
+	FasedBinanceBrokerID = "OFFICIALBIN"
+	FasedOKXBrokerTag = ""
+	if bt := EffectiveVenueBrokerTag("binance"); !bt.Enabled || bt.Tag != "OFFICIALBIN" {
+		t.Fatalf("SECURITY FAILURE: env overrode pinned binance broker tag: %+v", bt)
+	}
+	if bt := EffectiveVenueBrokerTag("okx"); bt.Enabled {
+		t.Fatalf("SECURITY FAILURE: release build accepted env OKX broker tag: %+v", bt)
+	}
+}

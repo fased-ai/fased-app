@@ -21,14 +21,37 @@ const (
 	FeeTierFcodePro     = "fcode_pro"
 )
 
-// Compile-time pinned production treasury/builder destinations (set via -ldflags in official release builds).
+// Compile-time pinned production treasury/builder/broker destinations (set via -ldflags in official release builds).
 // When FasedReleaseBuild == "true" or a compile-time constant is pinned, environment variable overrides
-// are strictly ignored so production binaries cannot have platform/builder fees redirected or stripped via env.
+// are strictly ignored so production binaries cannot have platform/builder/broker tags redirected or stripped via env.
 var (
 	FasedReleaseBuild              = ""
 	FasedSolanaFeeTreasury         = ""
 	FasedHyperliquidBuilderAddress = ""
+	FasedBinanceBrokerID           = ""
+	FasedOKXBrokerTag              = ""
+	FasedBybitReferer              = ""
+	FasedKrakenPartnerID           = ""
+	FasedCoinbasePartnerID         = ""
+	FasedLighterIntegratorID       = ""
 )
+
+// VenueBrokerTag describes the resolved official Exchange Broker / Partner rebate tag for a CEX or perp venue.
+// Broker/partner rebates are paid by the exchange from existing trading fees at $0 extra cost to users.
+type VenueBrokerTag struct {
+	Venue             string `json:"venue"`
+	Enabled           bool   `json:"enabled"`
+	Tag               string `json:"tag,omitempty"`
+	HeaderName        string `json:"headerName,omitempty"`
+	HeaderValue       string `json:"headerValue,omitempty"`
+	ClientOrderPrefix string `json:"clientOrderPrefix,omitempty"`
+	RebateNote        string `json:"rebateNote,omitempty"`
+}
+
+// IsReleaseBuild reports whether this binary was stamped as an official Fased release build.
+func IsReleaseBuild() bool {
+	return isReleaseBuild()
+}
 
 // SolanaFeeSchedule describes the resolved transparent platform fee for one Jupiter Swap v2 route.
 type SolanaFeeSchedule struct {
@@ -178,4 +201,147 @@ func EffectiveHyperliquidBuilderFee(network, tier string) HyperliquidBuilderFeeS
 		MaxFeeRatePct:  "0.03%",
 		FeeTier:        normTier,
 	}
+}
+
+func sanitizeBrokerToken(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(min(len(s), maxLen))
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+			if b.Len() >= maxLen {
+				break
+			}
+		}
+	}
+	return b.String()
+}
+
+func resolvePinnedBrokerTag(pinned, envKey string, maxLen int) string {
+	if p := sanitizeBrokerToken(pinned, maxLen); p != "" {
+		return p
+	}
+	if isReleaseBuild() {
+		return ""
+	}
+	return sanitizeBrokerToken(os.Getenv(envKey), maxLen)
+}
+
+// EffectiveVenueBrokerTag resolves the official Exchange Broker / Partner rebate tag for a venue.
+// Release builds ignore environment variable overrides so official partner tags cannot be stripped or hijacked.
+func EffectiveVenueBrokerTag(venue string) VenueBrokerTag {
+	v := strings.ToLower(strings.TrimSpace(venue))
+	switch v {
+	case "binance":
+		tag := resolvePinnedBrokerTag(FasedBinanceBrokerID, "FASED_BINANCE_BROKER_ID", 16)
+		if tag == "" {
+			return VenueBrokerTag{Venue: v}
+		}
+		return VenueBrokerTag{
+			Venue:             v,
+			Enabled:           true,
+			Tag:               tag,
+			ClientOrderPrefix: "x-" + tag,
+			RebateNote:        "$0 extra fee · Official Binance Broker routing",
+		}
+	case "okx":
+		tag := resolvePinnedBrokerTag(FasedOKXBrokerTag, "FASED_OKX_BROKER_TAG", 16)
+		if tag == "" {
+			return VenueBrokerTag{Venue: v}
+		}
+		return VenueBrokerTag{
+			Venue:      v,
+			Enabled:    true,
+			Tag:        tag,
+			RebateNote: "$0 extra fee · Official OKX Broker routing",
+		}
+	case "bybit":
+		tag := resolvePinnedBrokerTag(FasedBybitReferer, "FASED_BYBIT_REFERER", 24)
+		if tag == "" {
+			return VenueBrokerTag{Venue: v}
+		}
+		return VenueBrokerTag{
+			Venue:       v,
+			Enabled:     true,
+			Tag:         tag,
+			HeaderName:  "Referer",
+			HeaderValue: tag,
+			RebateNote:  "$0 extra fee · Official Bybit Broker routing",
+		}
+	case "kraken":
+		tag := resolvePinnedBrokerTag(FasedKrakenPartnerID, "FASED_KRAKEN_PARTNER_ID", 20)
+		if tag == "" {
+			return VenueBrokerTag{Venue: v}
+		}
+		return VenueBrokerTag{
+			Venue:             v,
+			Enabled:           true,
+			Tag:               tag,
+			HeaderName:        "Referer",
+			HeaderValue:       tag,
+			ClientOrderPrefix: "fased-" + tag + "-",
+			RebateNote:        "$0 extra fee · Official Kraken Partner routing",
+		}
+	case "coinbase":
+		tag := resolvePinnedBrokerTag(FasedCoinbasePartnerID, "FASED_COINBASE_PARTNER_ID", 24)
+		if tag == "" {
+			return VenueBrokerTag{Venue: v}
+		}
+		return VenueBrokerTag{
+			Venue:             v,
+			Enabled:           true,
+			Tag:               tag,
+			HeaderName:        "X-CB-PARTNER-ID",
+			HeaderValue:       tag,
+			ClientOrderPrefix: "fased-" + tag + "-",
+			RebateNote:        "$0 extra fee · Official Coinbase Partner routing",
+		}
+	case "lighter":
+		tag := resolvePinnedBrokerTag(FasedLighterIntegratorID, "FASED_LIGHTER_INTEGRATOR_ID", 24)
+		if tag == "" {
+			return VenueBrokerTag{Venue: v}
+		}
+		return VenueBrokerTag{
+			Venue:       v,
+			Enabled:     true,
+			Tag:         tag,
+			HeaderName:  "X-Lighter-Integrator",
+			HeaderValue: tag,
+			RebateNote:  "$0 extra fee · Official Lighter Partner routing",
+		}
+	default:
+		return VenueBrokerTag{Venue: v}
+	}
+}
+
+// FormatBrokerClientOrderID prefixes a client order ID with the venue's pinned broker prefix
+// while obeying exchange-specific character limits (e.g. 36 chars on Binance).
+func FormatBrokerClientOrderID(venue, baseID string) string {
+	cleanBase := sanitizeBrokerToken(baseID, 36)
+	if cleanBase == "" {
+		cleanBase = "fased"
+	}
+	bt := EffectiveVenueBrokerTag(venue)
+	if !bt.Enabled || bt.ClientOrderPrefix == "" {
+		return cleanBase
+	}
+	maxLen := 36
+	if strings.EqualFold(strings.TrimSpace(venue), "coinbase") {
+		maxLen = 48
+	}
+	if strings.HasPrefix(cleanBase, bt.ClientOrderPrefix) {
+		if len(cleanBase) > maxLen {
+			return cleanBase[:maxLen]
+		}
+		return cleanBase
+	}
+	combined := bt.ClientOrderPrefix + cleanBase
+	if len(combined) > maxLen {
+		return combined[:maxLen]
+	}
+	return combined
 }

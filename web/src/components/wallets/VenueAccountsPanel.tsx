@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import {
+  Activity,
   ArrowLeftRight,
   LockKeyhole,
   Plus,
@@ -12,6 +13,7 @@ import {
   createVenueAccount,
   deleteVenueAccount,
   fetchVenueAccountBalance,
+  testVenueAccountConnection,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
   type VenueAccountPublic,
@@ -52,6 +54,7 @@ export function VenueAccountsPanel({
   const [agentPrivateKey, setAgentPrivateKey] = useState("");
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
+  const [passphrase, setPassphrase] = useState("");
   const [withdrawalsEnabled, setWithdrawalsEnabled] = useState(false);
   const [maxOrderUsd, setMaxOrderUsd] = useState("500");
   const [maxDailyLossUsd, setMaxDailyLossUsd] = useState("250");
@@ -78,6 +81,7 @@ export function VenueAccountsPanel({
         agentPrivateKey: isHL ? agentPrivateKey.trim() : undefined,
         apiKey: !isHL ? apiKey.trim() : undefined,
         apiSecret: !isHL ? apiSecret.trim() : undefined,
+        passphrase: !isHL && passphrase.trim() ? passphrase.trim() : undefined,
         withdrawalsEnabled: !isHL && withdrawalsEnabled,
         policy: {
           approvalMode: withdrawalsEnabled ? "manual_review" : "semi_auto",
@@ -100,6 +104,7 @@ export function VenueAccountsPanel({
       setAgentPrivateKey("");
       setApiKey("");
       setApiSecret("");
+      setPassphrase("");
       setWithdrawalsEnabled(false);
     } catch (err) {
       setError(
@@ -136,6 +141,27 @@ export function VenueAccountsPanel({
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not refresh venue balance",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestConnection(acct: VenueAccountPublic) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await testVenueAccountConnection(core, acct.id);
+      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      if (res.probe.ok) {
+        setNotice(res.probe.message || "Connection verified");
+      } else {
+        setError(res.probe.message || "Connection test failed");
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not test venue connection",
       );
     } finally {
       setBusy(false);
@@ -281,19 +307,31 @@ export function VenueAccountsPanel({
               />
             </label>
             {addingKind === "cex_api" ? (
-              <label className="wt-field">
-                <span>{t("Exchange")}</span>
-                <select
-                  value={venue}
-                  onChange={(e) => setVenue(e.target.value)}
-                >
-                  {CEX_VENUES.map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="wt-wform-row2">
+                <label className="wt-field">
+                  <span>{t("Exchange")}</span>
+                  <select
+                    value={venue}
+                    onChange={(e) => setVenue(e.target.value)}
+                  >
+                    {CEX_VENUES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="wt-field">
+                  <span>{t("Network")}</span>
+                  <select
+                    value={network}
+                    onChange={(e) => setNetwork(e.target.value)}
+                  >
+                    <option value="mainnet">Mainnet</option>
+                    <option value="testnet">Testnet</option>
+                  </select>
+                </label>
+              </div>
             ) : (
               <label className="wt-field">
                 <span>{t("Network")}</span>
@@ -362,6 +400,21 @@ export function VenueAccountsPanel({
                   />
                 </label>
               </div>
+              {(venue === "okx" || venue === "coinbase") && (
+                <label className="wt-field">
+                  <span>
+                    {venue === "okx"
+                      ? t("API passphrase")
+                      : t("API passphrase (optional)")}
+                  </span>
+                  <input
+                    type="password"
+                    value={passphrase}
+                    onChange={(e) => setPassphrase(e.target.value)}
+                    required={venue === "okx"}
+                  />
+                </label>
+              )}
               <label className="wt-toggle-row">
                 <span>{t("API key has withdrawals enabled")}</span>
                 <input
@@ -447,6 +500,9 @@ export function VenueAccountsPanel({
                   />
                   <strong>{acct.name}</strong>
                   <span className="f-pill">{acct.venue}</span>
+                  {acct.network && acct.network !== "mainnet" && (
+                    <span className="f-pill">{acct.network}</span>
+                  )}
                   {acct.policy.frozen && (
                     <span className="f-pill is-danger">{t("Frozen")}</span>
                   )}
@@ -456,20 +512,46 @@ export function VenueAccountsPanel({
                       <span>{t("Trade-only")}</span>
                     </span>
                   )}
+                  {acct.brokerTagEnabled && (
+                    <span
+                      className="f-pill is-ok"
+                      title={acct.brokerRebateNote || t("Partner routing")}
+                    >
+                      {t("Partner")}
+                    </span>
+                  )}
+                  {acct.lastTestedAt ? (
+                    <span
+                      className={`f-pill${acct.lastConnectionOk ? " is-ok" : " is-danger"}`}
+                      title={acct.lastConnectionNote || ""}
+                    >
+                      {acct.lastConnectionOk ? t("Connected") : t("Error")}
+                    </span>
+                  ) : null}
                 </div>
                 <div className="wt-venue-actions">
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Test connection")}
+                    title={t("Test connection")}
+                    disabled={busy}
+                    onClick={() => void handleTestConnection(acct)}
+                  >
+                    <Activity size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="f-icon-btn"
+                    aria-label={t("Refresh balance")}
+                    title={t("Refresh balance")}
+                    disabled={busy}
+                    onClick={() => void handleRefreshBalance(acct)}
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                  </button>
                   {acct.accountType === "hyperliquid_api" && (
                     <>
-                      <button
-                        type="button"
-                        className="f-icon-btn"
-                        aria-label={t("Refresh balance")}
-                        title={t("Refresh live Hyperliquid equity")}
-                        disabled={busy}
-                        onClick={() => void handleRefreshBalance(acct)}
-                      >
-                        <RefreshCw size={13} aria-hidden="true" />
-                      </button>
                       <button
                         type="button"
                         className="wt-btn-soft"
@@ -513,9 +595,14 @@ export function VenueAccountsPanel({
                 </div>
               </div>
               <div className="wt-venue-meta f-mono">
-                {acct.accountType === "hyperliquid_api" &&
-                (acct.balanceFetchedAt || acct.accountValueUsd) ? (
+                {acct.balanceFetchedAt || acct.accountValueUsd ? (
                   <span>{`Equity: ${formatUsdValue(acct.accountValueUsd || 0)} (Avail: ${formatUsdValue(acct.withdrawableUsd || 0)})`}</span>
+                ) : null}
+                {acct.openPositions ? (
+                  <span>{`${acct.openPositions} pos`}</span>
+                ) : null}
+                {acct.openOrders ? (
+                  <span>{`${acct.openOrders} orders`}</span>
                 ) : null}
                 {acct.mainAddress && (
                   <span>{`Main: ${shortAddress(acct.mainAddress, 6, 4)}`}</span>

@@ -210,6 +210,18 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		effPrice = refPrice
 	}
 
+	var resolvedVenueRec *venueAccountRecord
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(req.AccountID)), "venue:") {
+		vRec, vErr := s.loadVenueAccountRecord(req.AccountID)
+		if vErr != nil {
+			return trade.LiveExecReceipt{}, vErr
+		}
+		if pErr := validateVenueAccountOrderPolicy(vRec, req, req.Quantity*effPrice); pErr != nil {
+			return trade.LiveExecReceipt{}, fmt.Errorf("%w: %v", trade.ErrRiskRejected, pErr)
+		}
+		resolvedVenueRec = &vRec
+	}
+
 	switch strings.ToLower(strings.TrimSpace(req.Venue)) {
 	case marketdata.VenueHyperliquid:
 		rec, err = s.executeLiveHyperliquidOrder(ctx, req, effPrice)
@@ -402,15 +414,31 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		if sym != "" && !strings.ContainsAny(sym, "-/") && !strings.HasSuffix(sym, "USD") && !strings.HasSuffix(sym, "USDT") && !strings.HasSuffix(sym, "USDC") {
 			sym += "-USD"
 		}
-		cexRec, cErr := st5.cex.SubmitOrder(ctx, cex.OrderRequest{
+		cexReq := cex.OrderRequest{
 			Venue:       strings.ToLower(strings.TrimSpace(req.Venue)),
 			Symbol:      sym,
 			Side:        strings.ToUpper(req.Side),
 			OrderType:   orderType,
+			TimeInForce: strings.ToUpper(strings.TrimSpace(req.TimeInForce)),
 			Quantity:    req.Quantity,
 			Price:       effPrice,
 			Environment: env,
-		})
+		}
+		var cexRec cex.OrderReceipt
+		var cErr error
+		if resolvedVenueRec != nil && resolvedVenueRec.AccountType == "cex_api" && !s.providerFixture {
+			if creds, uErr := s.unsealVenueCEXCreds(*resolvedVenueRec); uErr == nil {
+				// Record signed audit entry + enforce mainnet-capped daily spend before live HTTPS submit.
+				if _, auditErr := st5.cex.SubmitOrder(ctx, cexReq); auditErr != nil {
+					return trade.LiveExecReceipt{}, auditErr
+				}
+				cexRec, cErr = st5.cex.Client().SubmitLiveOrder(ctx, env, creds, cexReq)
+			} else {
+				cexRec, cErr = st5.cex.SubmitOrder(ctx, cexReq)
+			}
+		} else {
+			cexRec, cErr = st5.cex.SubmitOrder(ctx, cexReq)
+		}
 		if cErr != nil {
 			return trade.LiveExecReceipt{}, cErr
 		}
@@ -419,11 +447,15 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			fillPx = effPrice
 		}
 		estUSD = cexRec.Quantity * fillPx
+		ordID := cexRec.ExchangeOrderID
+		if ordID == "" {
+			ordID = cexRec.ID
+		}
 		rec = trade.LiveExecReceipt{
-			VenueOrderID: cexRec.ID,
+			VenueOrderID: ordID,
 			TxSignature:  cexRec.Digest,
 			FilledPrice:  fillPx,
-			Immediate:    true,
+			Immediate:    orderType == "MARKET" || cexRec.Simulated,
 		}
 
 	case marketdata.VenueAlpaca, "ibkr":

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/signer"
 )
 
@@ -192,6 +193,9 @@ func (c *Client) doRequest(ctx context.Context, method, pathAndQuery, contentTyp
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	if bt := onchain.EffectiveVenueBrokerTag("lighter"); bt.Enabled && bt.HeaderName != "" {
+		req.Header.Set(bt.HeaderName, bt.HeaderValue)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {

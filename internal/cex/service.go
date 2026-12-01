@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
 
@@ -196,6 +197,10 @@ func (s *Service) SubmitOrder(ctx context.Context, req OrderRequest) (OrderRecei
 	idBytes := make([]byte, 8)
 	_, _ = rand.Read(idBytes)
 	orderID := "cex-" + hex.EncodeToString(idBytes)
+	if req.ClientOrderID == "" {
+		req.ClientOrderID = orderID
+	}
+	broker := onchain.EffectiveVenueBrokerTag(req.Venue)
 
 	status := "paper_simulated"
 	msg := fmt.Sprintf("%s %s %.6g %s recorded in paper mode (mainnet locked)", req.Venue, req.Side, req.Quantity, req.Symbol)
@@ -219,6 +224,7 @@ func (s *Service) SubmitOrder(ctx context.Context, req OrderRequest) (OrderRecei
 		Status:      status,
 		Simulated:   true,
 		Digest:      digest,
+		BrokerTag:   broker.Tag,
 		Message:     msg,
 		CreatedAt:   now.Unix(),
 	}
@@ -226,4 +232,12 @@ func (s *Service) SubmitOrder(ctx context.Context, req OrderRequest) (OrderRecei
 		return OrderReceipt{}, err
 	}
 	return rec, nil
+}
+
+// Client returns the underlying SSRF-hardened CEX HTTP client.
+func (s *Service) Client() *Client {
+	if s == nil {
+		return NewClient()
+	}
+	return s.client
 }

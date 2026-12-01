@@ -932,3 +932,39 @@ func TestNativeWENMiningMiningRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestWalletVenueAccountSubRoutes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		method string
+		url    string
+		want   bool
+	}{
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues", true},
+		{http.MethodPatch, "http://wails.localhost/api/v1/wallets/venues/ven_123", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/wallets/venues/ven_123", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/balance", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/balance", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/approve-builder-fee", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/approve-builder-fee", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/test", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/test", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/positions", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/positions", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/venues/ven_123/orders", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/orders/ord_1/cancel", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/wallets/venues/ven_123/orders/ord_1/cancel", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/orders/../cancel", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/venues/ven_123/unknown", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if got := PublicRequestAllowed(req); got != tc.want {
+			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
+		}
+	}
+	if RequestBodyLimit("/api/v1/cex/order") != 64*1024 || RequestBodyLimit("/api/v1/equities/order") != 64*1024 {
+		t.Fatal("expected 64 KiB request limit on /api/v1/cex and /api/v1/equities routes")
+	}
+}

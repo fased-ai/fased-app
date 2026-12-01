@@ -39,6 +39,7 @@ type VenueSpec struct {
 	Venue             string `json:"venue"`
 	DisplayName       string `json:"displayName"`
 	AuthScheme        string `json:"authScheme"`
+	MainnetOrigin     string `json:"mainnetOrigin"`
 	TestnetOrigin     string `json:"testnetOrigin"`
 	TradeOnlyEnforced bool   `json:"tradeOnlyEnforced"`
 }
@@ -48,6 +49,7 @@ var supportedVenues = []VenueSpec{
 		Venue:             VenueBinance,
 		DisplayName:       "Binance",
 		AuthScheme:        "hmac-sha256",
+		MainnetOrigin:     "https://api.binance.com",
 		TestnetOrigin:     "https://testnet.binance.vision",
 		TradeOnlyEnforced: true,
 	},
@@ -55,6 +57,7 @@ var supportedVenues = []VenueSpec{
 		Venue:             VenueBybit,
 		DisplayName:       "Bybit",
 		AuthScheme:        "hmac-sha256-v5",
+		MainnetOrigin:     "https://api.bybit.com",
 		TestnetOrigin:     "https://api-testnet.bybit.com",
 		TradeOnlyEnforced: true,
 	},
@@ -62,6 +65,7 @@ var supportedVenues = []VenueSpec{
 		Venue:             VenueOKX,
 		DisplayName:       "OKX",
 		AuthScheme:        "hmac-sha256-base64",
+		MainnetOrigin:     "https://www.okx.com",
 		TestnetOrigin:     "https://www.okx.com",
 		TradeOnlyEnforced: true,
 	},
@@ -69,6 +73,7 @@ var supportedVenues = []VenueSpec{
 		Venue:             VenueKraken,
 		DisplayName:       "Kraken",
 		AuthScheme:        "hmac-sha512",
+		MainnetOrigin:     "https://api.kraken.com",
 		TestnetOrigin:     "https://demo-futures.kraken.com",
 		TradeOnlyEnforced: true,
 	},
@@ -76,6 +81,7 @@ var supportedVenues = []VenueSpec{
 		Venue:             VenueCoinbase,
 		DisplayName:       "Coinbase Advanced",
 		AuthScheme:        "hmac-sha256 / ed25519",
+		MainnetOrigin:     "https://api.coinbase.com",
 		TestnetOrigin:     "https://api-sandbox.exchange.coinbase.com",
 		TradeOnlyEnforced: true,
 	},
@@ -83,6 +89,7 @@ var supportedVenues = []VenueSpec{
 		Venue:             VenueDeribit,
 		DisplayName:       "Deribit",
 		AuthScheme:        "ed25519",
+		MainnetOrigin:     "https://www.deribit.com",
 		TestnetOrigin:     "https://test.deribit.com",
 		TradeOnlyEnforced: true,
 	},
@@ -154,19 +161,91 @@ type OrderRequest struct {
 
 // OrderReceipt records the outcome and cryptographic signature digest of a CEX order request.
 type OrderReceipt struct {
-	ID          string  `json:"id"`
-	Venue       string  `json:"venue"`
-	Symbol      string  `json:"symbol"`
-	Side        string  `json:"side"`
-	OrderType   string  `json:"orderType"`
-	Quantity    float64 `json:"quantity"`
-	Price       float64 `json:"price,omitempty"`
-	Environment string  `json:"environment"`
-	Status      string  `json:"status"`
-	Simulated   bool    `json:"simulated"`
-	Digest      string  `json:"digest"`
-	Message     string  `json:"message"`
-	CreatedAt   int64   `json:"createdAt"`
+	ID              string  `json:"id"`
+	Venue           string  `json:"venue"`
+	Symbol          string  `json:"symbol"`
+	Side            string  `json:"side"`
+	OrderType       string  `json:"orderType"`
+	Quantity        float64 `json:"quantity"`
+	Price           float64 `json:"price,omitempty"`
+	Environment     string  `json:"environment"`
+	Status          string  `json:"status"`
+	Simulated       bool    `json:"simulated"`
+	Digest          string  `json:"digest"`
+	BrokerTag       string  `json:"brokerTag,omitempty"`
+	ExchangeOrderID string  `json:"exchangeOrderId,omitempty"`
+	Message         string  `json:"message"`
+	CreatedAt       int64   `json:"createdAt"`
+}
+
+// LiveCredentials carries ephemeral unsealed credentials for a single signed CEX HTTP request.
+type LiveCredentials struct {
+	APIKey     string
+	APISecret  string
+	Passphrase string
+}
+
+// AssetBalance represents one exchange asset balance returned from a live balance query.
+type AssetBalance struct {
+	Asset    string  `json:"asset"`
+	Free     float64 `json:"free"`
+	Locked   float64 `json:"locked,omitempty"`
+	USDValue float64 `json:"usdValue,omitempty"`
+}
+
+// VenueBalanceSnapshot summarizes live equity and balances for one CEX account.
+type VenueBalanceSnapshot struct {
+	Venue         string         `json:"venue"`
+	Environment   string         `json:"environment"`
+	EquityUSD     float64        `json:"equityUsd"`
+	AvailableUSD  float64        `json:"availableUsd"`
+	MarginUsedUSD float64        `json:"marginUsedUsd,omitempty"`
+	Assets        []AssetBalance `json:"assets,omitempty"`
+	OpenPositions int            `json:"openPositions"`
+	OpenOrders    int            `json:"openOrders"`
+	FetchedAt     int64          `json:"fetchedAt"`
+}
+
+// VenuePosition represents one live open position returned from an exchange API.
+type VenuePosition struct {
+	Venue         string  `json:"venue"`
+	Symbol        string  `json:"symbol"`
+	Side          string  `json:"side"` // long | short
+	Quantity      float64 `json:"quantity"`
+	EntryPrice    float64 `json:"entryPrice"`
+	MarkPrice     float64 `json:"markPrice,omitempty"`
+	UnrealizedPnL float64 `json:"unrealizedPnl"`
+	Leverage      float64 `json:"leverage,omitempty"`
+	MarginMode    string  `json:"marginMode,omitempty"`
+}
+
+// VenueOpenOrder represents one resting live order on an exchange.
+type VenueOpenOrder struct {
+	Venue         string  `json:"venue"`
+	OrderID       string  `json:"orderId"`
+	ClientOrderID string  `json:"clientOrderId,omitempty"`
+	Symbol        string  `json:"symbol"`
+	Side          string  `json:"side"`
+	OrderType     string  `json:"orderType"`
+	Price         float64 `json:"price"`
+	Quantity      float64 `json:"quantity"`
+	Filled        float64 `json:"filled,omitempty"`
+	Status        string  `json:"status"`
+	CreatedAt     int64   `json:"createdAt,omitempty"`
+}
+
+// ConnectionProbeResult summarizes a live read-only auth & permission probe for a CEX account.
+type ConnectionProbeResult struct {
+	OK                  bool    `json:"ok"`
+	Venue               string  `json:"venue"`
+	Environment         string  `json:"environment"`
+	LatencyMs           int64   `json:"latencyMs"`
+	EquityUSD           float64 `json:"equityUsd"`
+	AvailableUSD        float64 `json:"availableUsd"`
+	WithdrawalsDetected bool    `json:"withdrawalsDetected"`
+	BrokerTagEnabled    bool    `json:"brokerTagEnabled"`
+	BrokerTag           string  `json:"brokerTag,omitempty"`
+	Message             string  `json:"message"`
 }
 
 // StatusView summarizes Stage 5 CEX router state and non-secret credential metadata.

@@ -9728,4 +9728,23 @@ export const pageCopy = {
     "启用紧急逃生单",
     "긴급 탈출 설정",
   ],
+  "API passphrase": [
+    "Кодовая фраза API",
+    "Frase de paso de API",
+    "API 口令",
+    "API 패스프레이즈",
+  ],
+  "API passphrase (optional)": [
+    "Кодовая фраза API (необязательно)",
+    "Frase de paso de API (opcional)",
+    "API 口令（可选）",
+    "API 패스프레이즈(선택)",
+  ],
+  Partner: ["Партнёр", "Socio", "合作伙伴", "파트너"],
+  "Partner routing": [
+    "Партнёрская маршрутизация",
+    "Enrutamiento de socios",
+    "合作伙伴路由",
+    "파트너 라우팅",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

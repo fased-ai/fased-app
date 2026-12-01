@@ -18,12 +18,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/trade"
 )
 
 const (
@@ -70,6 +72,11 @@ type VenueAccountPublic struct {
 	OpenPositions               int                `json:"openPositions,omitempty"`
 	OpenOrders                  int                `json:"openOrders,omitempty"`
 	BalanceFetchedAt            int64              `json:"balanceFetchedAt,omitempty"`
+	BrokerTagEnabled            bool               `json:"brokerTagEnabled,omitempty"`
+	BrokerRebateNote            string             `json:"brokerRebateNote,omitempty"`
+	LastConnectionOK            bool               `json:"lastConnectionOk,omitempty"`
+	LastConnectionNote          string             `json:"lastConnectionNote,omitempty"`
+	LastTestedAt                int64              `json:"lastTestedAt,omitempty"`
 	Policy                      VenueAccountPolicy `json:"policy"`
 	CreatedAt                   int64              `json:"createdAt"`
 	UpdatedAt                   int64              `json:"updatedAt"`
@@ -101,9 +108,10 @@ type VenueBuilderFeeApproveResponse struct {
 
 type venueAccountRecord struct {
 	VenueAccountPublic
-	SealedAPIKey    *sealedPluginSecret `json:"sealedApiKey,omitempty"`
-	SealedAPISecret *sealedPluginSecret `json:"sealedApiSecret,omitempty"`
-	SealedAgentKey  *sealedPluginSecret `json:"sealedAgentKey,omitempty"`
+	SealedAPIKey     *sealedPluginSecret `json:"sealedApiKey,omitempty"`
+	SealedAPISecret  *sealedPluginSecret `json:"sealedApiSecret,omitempty"`
+	SealedPassphrase *sealedPluginSecret `json:"sealedPassphrase,omitempty"`
+	SealedAgentKey   *sealedPluginSecret `json:"sealedAgentKey,omitempty"`
 }
 
 type CreateVenueAccountRequest struct {
@@ -115,6 +123,7 @@ type CreateVenueAccountRequest struct {
 	AgentAddress       string             `json:"agentAddress,omitempty"`
 	APIKey             string             `json:"apiKey,omitempty"`
 	APISecret          string             `json:"apiSecret,omitempty"`
+	Passphrase         string             `json:"passphrase,omitempty"`
 	AgentPrivateKey    string             `json:"agentPrivateKey,omitempty"`
 	WithdrawalsEnabled bool               `json:"withdrawalsEnabled,omitempty"`
 	BuilderFeeApproved bool               `json:"builderFeeApproved,omitempty"`
@@ -236,6 +245,16 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 	return out, nil
 }
 
+func enrichVenueBrokerPublic(pub *VenueAccountPublic) {
+	if pub == nil {
+		return
+	}
+	if bt := onchain.EffectiveVenueBrokerTag(pub.Venue); bt.Enabled {
+		pub.BrokerTagEnabled = true
+		pub.BrokerRebateNote = bt.RebateNote
+	}
+}
+
 func (s *Store) ListVenueAccounts(_ context.Context) ([]VenueAccountPublic, error) {
 	venueAccountsMu.Lock()
 	defer venueAccountsMu.Unlock()
@@ -245,7 +264,9 @@ func (s *Store) ListVenueAccounts(_ context.Context) ([]VenueAccountPublic, erro
 	}
 	out := make([]VenueAccountPublic, 0, len(recs))
 	for _, r := range recs {
-		out = append(out, r.VenueAccountPublic)
+		pub := r.VenueAccountPublic
+		enrichVenueBrokerPublic(&pub)
+		out = append(out, pub)
 	}
 	return out, nil
 }
@@ -333,8 +354,12 @@ func (s *Store) CreateVenueAccount(_ context.Context, req CreateVenueAccountRequ
 	} else {
 		key := strings.TrimSpace(req.APIKey)
 		sec := strings.TrimSpace(req.APISecret)
+		pass := strings.TrimSpace(req.Passphrase)
 		if key == "" || sec == "" {
 			return VenueAccountPublic{}, errors.New("API key and secret are required for exchange accounts")
+		}
+		if venue == cex.VenueOKX && pass == "" {
+			return VenueAccountPublic{}, errors.New("OKX API accounts require a passphrase")
 		}
 		sKey, kErr := s.sealPluginValue("venue:"+id, "apiKey", key)
 		if kErr != nil {
@@ -344,10 +369,18 @@ func (s *Store) CreateVenueAccount(_ context.Context, req CreateVenueAccountRequ
 		if scErr != nil {
 			return VenueAccountPublic{}, scErr
 		}
+		if pass != "" {
+			sPass, pErr := s.sealPluginValue("venue:"+id, "passphrase", pass)
+			if pErr != nil {
+				return VenueAccountPublic{}, pErr
+			}
+			rec.SealedPassphrase = sPass
+		}
 		rec.SealedAPIKey = sKey
 		rec.SealedAPISecret = sSec
 		rec.MaskedKey = maskSecretKey(key)
 		rec.HasCredentials = true
+		enrichVenueBrokerPublic(&rec.VenueAccountPublic)
 	}
 
 	venueAccountsMu.Lock()
@@ -445,29 +478,169 @@ func (s *Store) hyperliquidInfoClient(network string) (*hyperliquid.Client, erro
 	return hyperliquid.NewClient(netName)
 }
 
-// FetchVenueAccountBalance queries live Hyperliquid clearinghouseState, openOrders, and on-chain
-// maxBuilderFee for a connected Hyperliquid API account and persists the fresh snapshot.
-func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueAccountPublic, error) {
-	clean := strings.TrimSpace(id)
+func (s *Store) loadVenueAccountRecord(id string) (venueAccountRecord, error) {
+	clean := strings.TrimPrefix(strings.TrimSpace(id), "venue:")
 	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
 	list, err := s.loadVenueAccountsLocked()
 	if err != nil {
-		venueAccountsMu.Unlock()
-		return VenueAccountPublic{}, err
+		return venueAccountRecord{}, err
 	}
-	idx := -1
 	for i := range list {
 		if list[i].ID == clean {
-			idx = i
-			break
+			enrichVenueBrokerPublic(&list[i].VenueAccountPublic)
+			return list[i], nil
 		}
 	}
-	if idx < 0 {
-		venueAccountsMu.Unlock()
-		return VenueAccountPublic{}, errors.New("venue account not found")
+	return venueAccountRecord{}, errors.New("venue account not found")
+}
+
+func (s *Store) unsealVenueCEXCreds(rec venueAccountRecord) (cex.LiveCredentials, error) {
+	if rec.SealedAPIKey == nil || rec.SealedAPISecret == nil {
+		return cex.LiveCredentials{}, errors.New("exchange API credentials not stored")
 	}
-	acct := list[idx].VenueAccountPublic
-	venueAccountsMu.Unlock()
+	key, err := s.unsealPluginValue("venue:"+rec.ID, "apiKey", rec.SealedAPIKey)
+	if err != nil {
+		return cex.LiveCredentials{}, err
+	}
+	sec, err := s.unsealPluginValue("venue:"+rec.ID, "apiSecret", rec.SealedAPISecret)
+	if err != nil {
+		return cex.LiveCredentials{}, err
+	}
+	pass := ""
+	if rec.SealedPassphrase != nil {
+		pass, _ = s.unsealPluginValue("venue:"+rec.ID, "passphrase", rec.SealedPassphrase)
+	}
+	return cex.LiveCredentials{
+		APIKey:     strings.TrimSpace(key),
+		APISecret:  strings.TrimSpace(sec),
+		Passphrase: strings.TrimSpace(pass),
+	}, nil
+}
+
+func (s *Store) venueCEXClient() *cex.Client {
+	if st5, err := s.ensureStage5Runtime(); err == nil && st5 != nil && st5.cex != nil {
+		return st5.cex.Client()
+	}
+	return cex.NewClient()
+}
+
+// validateVenueAccountOrderPolicy enforces per-account capital, pair, freeze, and withdrawal-safety
+// guardrails on every order targeting a connected venue:ven_* account.
+func validateVenueAccountOrderPolicy(rec venueAccountRecord, req trade.OrderRequest, estUSD float64) error {
+	if rec.Policy.Frozen {
+		return fmt.Errorf("venue account %q is frozen", rec.Name)
+	}
+	isAuto := req.Mode == trade.ModeBot || req.Mode == trade.ModeAIAgent
+	if isAuto {
+		if rec.WithdrawalsEnabled {
+			return fmt.Errorf("venue account %q has withdrawals enabled — autonomous orders are blocked", rec.Name)
+		}
+		if !rec.Policy.AllowTasks && !rec.Policy.AllowAgents {
+			return fmt.Errorf("venue account %q does not allow automated tasks or agents", rec.Name)
+		}
+	}
+	if rec.Policy.MaxOrderUSD > 0 && estUSD > rec.Policy.MaxOrderUSD {
+		return fmt.Errorf("order notional ($%.2f) exceeds %q max order limit ($%.2f)", estUSD, rec.Name, rec.Policy.MaxOrderUSD)
+	}
+	if len(rec.Policy.AllowedPairs) > 0 {
+		sym := strings.ToUpper(strings.TrimSpace(req.Symbol))
+		allowed := false
+		for _, p := range rec.Policy.AllowedPairs {
+			normP := strings.ToUpper(strings.TrimSpace(p))
+			if normP == "" {
+				continue
+			}
+			if normP == sym || strings.ReplaceAll(normP, "-", "") == strings.ReplaceAll(sym, "-", "") {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("symbol %q is not in %q allowed pairs", req.Symbol, rec.Name)
+		}
+	}
+	if rec.Policy.SpotOnly && req.Leverage > 1 {
+		return fmt.Errorf("venue account %q is configured spot-only (leverage > 1x denied)", rec.Name)
+	}
+	if rec.Policy.MaxLeverage > 0 && req.Leverage > rec.Policy.MaxLeverage {
+		return fmt.Errorf("requested leverage (%dx) exceeds %q max leverage (%dx)", req.Leverage, rec.Name, rec.Policy.MaxLeverage)
+	}
+	return nil
+}
+
+// FetchVenueAccountBalance queries live Hyperliquid clearinghouseState or signed CEX balances
+// and persists the fresh equity/order/position snapshot.
+func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueAccountPublic, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return VenueAccountPublic{}, err
+	}
+	acct := rec.VenueAccountPublic
+	clean := rec.ID
+	now := time.Now().UTC().Unix()
+
+	if acct.AccountType == "cex_api" {
+		if !cex.ValidVenue(acct.Venue) {
+			return acct, nil
+		}
+		if s.providerFixture {
+			acct.AccountValueUSD = 2480.75
+			acct.WithdrawableUSD = 2150.00
+			acct.MarginUsedUSD = 330.75
+			acct.OpenPositions = 1
+			acct.OpenOrders = 2
+			acct.BalanceFetchedAt = now
+		} else {
+			creds, cErr := s.unsealVenueCEXCreds(rec)
+			if cErr != nil {
+				return acct, cErr
+			}
+			cli := s.venueCEXClient()
+			snap, withdrawalsDetected, bErr := cli.FetchBalances(ctx, acct.Venue, acct.Network, creds)
+			if bErr != nil {
+				return acct, bErr
+			}
+			acct.AccountValueUSD = snap.EquityUSD
+			acct.WithdrawableUSD = snap.AvailableUSD
+			acct.MarginUsedUSD = snap.MarginUsedUSD
+			acct.BalanceFetchedAt = now
+			if pos, pErr := cli.FetchPositions(ctx, acct.Venue, acct.Network, creds); pErr == nil {
+				acct.OpenPositions = len(pos)
+			}
+			if ords, oErr := cli.FetchOpenOrders(ctx, acct.Venue, acct.Network, creds); oErr == nil {
+				acct.OpenOrders = len(ords)
+			}
+			if withdrawalsDetected {
+				acct.WithdrawalsEnabled = true
+				acct.Policy.AllowTasks = false
+				acct.Policy.AllowAgents = false
+				acct.Policy.ApprovalMode = "manual_review"
+			}
+		}
+		venueAccountsMu.Lock()
+		defer venueAccountsMu.Unlock()
+		if fresh, lErr := s.loadVenueAccountsLocked(); lErr == nil {
+			for i := range fresh {
+				if fresh[i].ID == clean {
+					fresh[i].AccountValueUSD = acct.AccountValueUSD
+					fresh[i].WithdrawableUSD = acct.WithdrawableUSD
+					fresh[i].MarginUsedUSD = acct.MarginUsedUSD
+					fresh[i].OpenPositions = acct.OpenPositions
+					fresh[i].OpenOrders = acct.OpenOrders
+					fresh[i].WithdrawalsEnabled = acct.WithdrawalsEnabled
+					fresh[i].Policy = acct.Policy
+					fresh[i].BalanceFetchedAt = now
+					fresh[i].UpdatedAt = now
+					_ = s.saveVenueAccountsLocked(fresh)
+					pub := fresh[i].VenueAccountPublic
+					enrichVenueBrokerPublic(&pub)
+					return pub, nil
+				}
+			}
+		}
+		return acct, nil
+	}
 
 	if acct.AccountType != "hyperliquid_api" {
 		return acct, nil
@@ -476,7 +649,6 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 	if queryAddr == "" {
 		return acct, errors.New("Hyperliquid address missing")
 	}
-	now := time.Now().UTC().Unix()
 	if s.providerFixture && s.hyperliquidRuntime() == nil {
 		acct.AccountValueUSD = 1250.50
 		acct.WithdrawableUSD = 980.25
@@ -533,11 +705,268 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 				fresh[i].BalanceFetchedAt = acct.BalanceFetchedAt
 				fresh[i].UpdatedAt = now
 				_ = s.saveVenueAccountsLocked(fresh)
-				return fresh[i].VenueAccountPublic, nil
+				pub := fresh[i].VenueAccountPublic
+				enrichVenueBrokerPublic(&pub)
+				return pub, nil
 			}
 		}
 	}
 	return acct, nil
+}
+
+// TestVenueAccountConnection probes live auth, latency, equity, and withdrawal permissions.
+// If the exchange reports withdrawal capability, WithdrawalsEnabled is automatically forced true
+// and automated tasks/agents are disabled fail-closed.
+func (s *Store) TestVenueAccountConnection(ctx context.Context, id string) (VenueAccountPublic, cex.ConnectionProbeResult, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return VenueAccountPublic{}, cex.ConnectionProbeResult{}, err
+	}
+	now := time.Now().UTC().Unix()
+	if rec.AccountType == "hyperliquid_api" {
+		start := time.Now()
+		updated, fErr := s.FetchVenueAccountBalance(ctx, rec.ID)
+		lat := time.Since(start).Milliseconds()
+		probe := cex.ConnectionProbeResult{
+			OK:           fErr == nil,
+			Venue:        "hyperliquid",
+			Environment:  rec.Network,
+			LatencyMs:    lat,
+			EquityUSD:    updated.AccountValueUSD,
+			AvailableUSD: updated.WithdrawableUSD,
+			Message:      fmt.Sprintf("Connected to Hyperliquid (%s) in %dms", rec.Network, lat),
+		}
+		if fErr != nil {
+			probe.Message = fErr.Error()
+		}
+		s.persistVenueProbeState(rec.ID, probe, now)
+		updated, _ = s.getVenueAccountPublic(rec.ID)
+		return updated, probe, fErr
+	}
+
+	if !cex.ValidVenue(rec.Venue) {
+		return rec.VenueAccountPublic, cex.ConnectionProbeResult{
+			OK:          true,
+			Venue:       rec.Venue,
+			Environment: rec.Network,
+			Message:     fmt.Sprintf("%s account stored (live read probe N/A)", rec.Venue),
+		}, nil
+	}
+
+	var probe cex.ConnectionProbeResult
+	var pErr error
+	if s.providerFixture {
+		bt := onchain.EffectiveVenueBrokerTag(rec.Venue)
+		probe = cex.ConnectionProbeResult{
+			OK:               true,
+			Venue:            rec.Venue,
+			Environment:      rec.Network,
+			LatencyMs:        24,
+			EquityUSD:        2480.75,
+			AvailableUSD:     2150.00,
+			BrokerTagEnabled: bt.Enabled,
+			BrokerTag:        bt.Tag,
+			Message:          fmt.Sprintf("Connected to %s (%s) in 24ms", rec.Venue, rec.Network),
+		}
+	} else {
+		creds, cErr := s.unsealVenueCEXCreds(rec)
+		if cErr != nil {
+			return rec.VenueAccountPublic, cex.ConnectionProbeResult{}, cErr
+		}
+		probe, pErr = s.venueCEXClient().TestConnection(ctx, rec.Venue, rec.Network, creds)
+	}
+	s.persistVenueProbeState(rec.ID, probe, now)
+	pub, _ := s.getVenueAccountPublic(rec.ID)
+	return pub, probe, pErr
+}
+
+func (s *Store) getVenueAccountPublic(id string) (VenueAccountPublic, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return VenueAccountPublic{}, err
+	}
+	return rec.VenueAccountPublic, nil
+}
+
+func (s *Store) persistVenueProbeState(id string, probe cex.ConnectionProbeResult, now int64) {
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	fresh, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		return
+	}
+	for i := range fresh {
+		if fresh[i].ID != id {
+			continue
+		}
+		fresh[i].LastConnectionOK = probe.OK
+		fresh[i].LastConnectionNote = probe.Message
+		fresh[i].LastTestedAt = now
+		if probe.OK {
+			fresh[i].AccountValueUSD = probe.EquityUSD
+			fresh[i].WithdrawableUSD = probe.AvailableUSD
+			fresh[i].BalanceFetchedAt = now
+		}
+		if probe.WithdrawalsDetected {
+			fresh[i].WithdrawalsEnabled = true
+			fresh[i].Policy.AllowTasks = false
+			fresh[i].Policy.AllowAgents = false
+			fresh[i].Policy.ApprovalMode = "manual_review"
+		}
+		fresh[i].UpdatedAt = now
+		_ = s.saveVenueAccountsLocked(fresh)
+		return
+	}
+}
+
+// FetchVenueAccountPositions returns live open positions for a Hyperliquid or CEX venue account.
+func (s *Store) FetchVenueAccountPositions(ctx context.Context, id string) ([]cex.VenuePosition, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.providerFixture {
+		return []cex.VenuePosition{{
+			Venue:         rec.Venue,
+			Symbol:        "BTC-USD",
+			Side:          "long",
+			Quantity:      0.02,
+			EntryPrice:    60100,
+			MarkPrice:     60450,
+			UnrealizedPnL: 7.0,
+			Leverage:      3,
+			MarginMode:    "isolated",
+		}}, nil
+	}
+	if rec.AccountType == "hyperliquid_api" {
+		queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+		if queryAddr == "" {
+			return []cex.VenuePosition{}, nil
+		}
+		cli, cErr := s.hyperliquidInfoClient(rec.Network)
+		if cErr != nil {
+			return nil, cErr
+		}
+		state, stErr := cli.FetchAccountState(ctx, queryAddr)
+		if stErr != nil {
+			return nil, stErr
+		}
+		out := make([]cex.VenuePosition, 0, len(state.Positions))
+		for _, p := range state.Positions {
+			sz, _ := strconv.ParseFloat(strings.TrimSpace(p.Size), 64)
+			if sz == 0 {
+				continue
+			}
+			side := "long"
+			if sz < 0 {
+				side = "short"
+				sz = -sz
+			}
+			entryPx, _ := strconv.ParseFloat(strings.TrimSpace(p.EntryPrice), 64)
+			upnl, _ := strconv.ParseFloat(strings.TrimSpace(p.UnrealizedPnL), 64)
+			out = append(out, cex.VenuePosition{
+				Venue:         "hyperliquid",
+				Symbol:        p.Symbol,
+				Side:          side,
+				Quantity:      sz,
+				EntryPrice:    entryPx,
+				UnrealizedPnL: upnl,
+				Leverage:      float64(p.Leverage),
+				MarginMode:    p.MarginMode,
+			})
+		}
+		return out, nil
+	}
+	if !cex.ValidVenue(rec.Venue) {
+		return []cex.VenuePosition{}, nil
+	}
+	creds, cErr := s.unsealVenueCEXCreds(rec)
+	if cErr != nil {
+		return nil, cErr
+	}
+	return s.venueCEXClient().FetchPositions(ctx, rec.Venue, rec.Network, creds)
+}
+
+// FetchVenueAccountOpenOrders returns live resting open orders for a Hyperliquid or CEX venue account.
+func (s *Store) FetchVenueAccountOpenOrders(ctx context.Context, id string) ([]cex.VenueOpenOrder, error) {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.providerFixture {
+		return []cex.VenueOpenOrder{{
+			Venue:     rec.Venue,
+			OrderID:   "ord-fixture-1",
+			Symbol:    "BTC-USD",
+			Side:      "buy",
+			OrderType: "limit",
+			Price:     59500,
+			Quantity:  0.01,
+			Status:    "open",
+		}}, nil
+	}
+	if rec.AccountType == "hyperliquid_api" {
+		queryAddr := nonEmpty(strings.TrimSpace(rec.MainAddress), strings.TrimSpace(rec.AgentAddress))
+		if queryAddr == "" {
+			return []cex.VenueOpenOrder{}, nil
+		}
+		cli, cErr := s.hyperliquidInfoClient(rec.Network)
+		if cErr != nil {
+			return nil, cErr
+		}
+		state, stErr := cli.FetchAccountState(ctx, queryAddr)
+		if stErr != nil {
+			return nil, stErr
+		}
+		out := make([]cex.VenueOpenOrder, 0, len(state.OpenOrders))
+		for _, o := range state.OpenOrders {
+			px, _ := strconv.ParseFloat(strings.TrimSpace(o.LimitPrice), 64)
+			sz, _ := strconv.ParseFloat(strings.TrimSpace(o.Size), 64)
+			side := "buy"
+			if strings.EqualFold(o.Side, "a") || strings.EqualFold(o.Side, "sell") {
+				side = "sell"
+			}
+			out = append(out, cex.VenueOpenOrder{
+				Venue:         "hyperliquid",
+				OrderID:       strconv.FormatUint(o.OrderID, 10),
+				ClientOrderID: o.ClientOrderID,
+				Symbol:        o.Symbol,
+				Side:          side,
+				OrderType:     "limit",
+				Price:         px,
+				Quantity:      sz,
+				Status:        "open",
+			})
+		}
+		return out, nil
+	}
+	if !cex.ValidVenue(rec.Venue) {
+		return []cex.VenueOpenOrder{}, nil
+	}
+	creds, cErr := s.unsealVenueCEXCreds(rec)
+	if cErr != nil {
+		return nil, cErr
+	}
+	return s.venueCEXClient().FetchOpenOrders(ctx, rec.Venue, rec.Network, creds)
+}
+
+// CancelVenueAccountOrder cancels one resting live exchange order on a CEX venue account.
+func (s *Store) CancelVenueAccountOrder(ctx context.Context, id, symbol, orderID string) error {
+	rec, err := s.loadVenueAccountRecord(id)
+	if err != nil {
+		return err
+	}
+	if s.providerFixture {
+		return nil
+	}
+	if rec.AccountType != "cex_api" || !cex.ValidVenue(rec.Venue) {
+		return fmt.Errorf("direct order cancel unsupported for venue %q", rec.Venue)
+	}
+	creds, cErr := s.unsealVenueCEXCreds(rec)
+	if cErr != nil {
+		return cErr
+	}
+	return s.venueCEXClient().CancelLiveOrder(ctx, rec.Venue, rec.Network, creds, symbol, orderID)
 }
 
 // ApproveVenueBuilderFee handles the real Hyperliquid L1 EIP-712 approveBuilderFee lifecycle:
@@ -1102,6 +1531,72 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"account": acct})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/test"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, false) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/test")
+		acct, probe, err := h.store.TestVenueAccountConnection(ctx, id)
+		if err != nil {
+			writeJSON(w, 200, map[string]any{"account": acct, "probe": probe, "error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"account": acct, "probe": probe})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/positions"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/positions")
+		positions, err := h.store.FetchVenueAccountPositions(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"positions": positions, "count": len(positions)})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/orders"):
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/orders")
+		orders, err := h.store.FetchVenueAccountOpenOrders(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"orders": orders, "count": len(orders)})
+	case strings.HasPrefix(rel, "venues/") && strings.Contains(rel, "/orders/") && strings.HasSuffix(rel, "/cancel"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		rest := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/cancel")
+		parts := strings.Split(rest, "/orders/")
+		if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+			writeError(w, 400, "invalid cancel route")
+			return
+		}
+		var in struct {
+			Symbol string `json:"symbol"`
+		}
+		if r.ContentLength > 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+				return
+			}
+		}
+		if err := h.store.CancelVenueAccountOrder(ctx, parts[0], in.Symbol, parts[1]); err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"cancelled": true, "orderId": parts[1]})
 	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/approve-builder-fee"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

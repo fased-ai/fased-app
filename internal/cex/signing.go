@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 // SignBinanceHMAC computes the lowercase hex HMAC-SHA256 query signature expected by Binance APIs.
@@ -94,15 +96,18 @@ func SignOrderDigest(venue, apiKey, secret, tsMs string, req OrderRequest) (stri
 		return "0x" + hex.EncodeToString(sum[:]), nil
 	}
 	var rawSig string
-	payload := fmt.Sprintf(`{"symbol":%q,"side":%q,"type":%q,"qty":%.8f,"price":%.8f}`, req.Symbol, req.Side, req.OrderType, req.Quantity, req.Price)
+	broker := onchain.EffectiveVenueBrokerTag(venue)
+	clientOrdID := onchain.FormatBrokerClientOrderID(venue, req.ClientOrderID)
+	payload := fmt.Sprintf(`{"symbol":%q,"side":%q,"type":%q,"qty":%.8f,"price":%.8f,"clientOrderId":%q,"tag":%q}`, req.Symbol, req.Side, req.OrderType, req.Quantity, req.Price, clientOrdID, broker.Tag)
 	switch venue {
 	case VenueBinance:
 		q := url.Values{
-			"symbol":    {req.Symbol},
-			"side":      {req.Side},
-			"type":      {req.OrderType},
-			"quantity":  {fmt.Sprintf("%.8f", req.Quantity)},
-			"timestamp": {tsMs},
+			"symbol":           {req.Symbol},
+			"side":             {req.Side},
+			"type":             {req.OrderType},
+			"quantity":         {fmt.Sprintf("%.8f", req.Quantity)},
+			"newClientOrderId": {clientOrdID},
+			"timestamp":        {tsMs},
 		}.Encode()
 		rawSig = SignBinanceHMAC(secret, q)
 	case VenueBybit:
@@ -110,7 +115,11 @@ func SignOrderDigest(venue, apiKey, secret, tsMs string, req OrderRequest) (stri
 	case VenueOKX:
 		rawSig = SignOKXV5(secret, tsMs, "POST", "/api/v5/trade/order", payload)
 	case VenueKraken:
-		sig, err := SignKraken(secret, "/0/private/AddOrder", tsMs, "nonce="+tsMs+"&pair="+url.QueryEscape(req.Symbol))
+		rawBody := "nonce=" + tsMs + "&pair=" + url.QueryEscape(req.Symbol)
+		if clientOrdID != "" {
+			rawBody += "&cl_ord_id=" + url.QueryEscape(clientOrdID)
+		}
+		sig, err := SignKraken(secret, "/0/private/AddOrder", tsMs, rawBody)
 		if err != nil {
 			return "", err
 		}
@@ -118,7 +127,7 @@ func SignOrderDigest(venue, apiKey, secret, tsMs string, req OrderRequest) (stri
 	case VenueCoinbase:
 		rawSig = SignCoinbaseHMAC(secret, tsMs, "POST", "/api/v3/brokerage/orders", payload)
 	case VenueDeribit:
-		if sig, err := SignDeribitEd25519(secret, tsMs, req.ClientOrderID, "POST", "/api/v2/private/"+strings.ToLower(req.Side), payload); err == nil {
+		if sig, err := SignDeribitEd25519(secret, tsMs, clientOrdID, "POST", "/api/v2/private/"+strings.ToLower(req.Side), payload); err == nil {
 			rawSig = sig
 		} else {
 			// Fallback deterministic HMAC digest when secret is a sandbox HMAC token rather than raw Ed25519 seed.

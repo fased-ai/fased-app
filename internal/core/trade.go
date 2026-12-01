@@ -350,6 +350,9 @@ func (h *HTTPHandler) tradeAPI(w http.ResponseWriter, r *http.Request, token str
 			writeError(w, 400, err.Error())
 			return
 		}
+		if plan.ExecutionMode == trade.ExecutionModeLive && plan.VenueOrderID != "" && strings.HasPrefix(strings.ToLower(strings.TrimSpace(plan.AccountID)), "venue:") {
+			_ = h.store.CancelVenueAccountOrder(ctx, plan.AccountID, plan.Symbol, plan.VenueOrderID)
+		}
 		writeJSON(w, 200, plan)
 
 	case rel == "evaluate":

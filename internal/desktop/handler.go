@@ -385,7 +385,7 @@ func RequestBodyLimit(route string) int64 {
 		return 512 * 1024
 	case strings.HasPrefix(route, "/api/v1/agents/v2/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining"):
 		return 256 * 1024
-	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || route == "/api/v1/settings/service-quotas":
+	case route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/lab/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/data-plugins") || strings.HasPrefix(route, "/api/v1/wallets") || route == "/api/v1/settings/service-quotas":
 		return 64 * 1024
 	default:
 		return 16 * 1024
@@ -607,7 +607,29 @@ func allowed(method, route string) bool {
 			return method == http.MethodDelete && validPathSegment(strings.TrimPrefix(rel, "address-book/"))
 		}
 		if strings.HasPrefix(rel, "venues/") {
-			return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(strings.TrimPrefix(rel, "venues/"))
+			vParts := strings.Split(strings.TrimPrefix(rel, "venues/"), "/")
+			switch len(vParts) {
+			case 1:
+				return (method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(vParts[0])
+			case 2:
+				if !validPathSegment(vParts[0]) {
+					return false
+				}
+				switch vParts[1] {
+				case "balance":
+					return method == http.MethodGet || method == http.MethodPost
+				case "positions", "orders":
+					return method == http.MethodGet
+				case "approve-builder-fee", "test":
+					return method == http.MethodPost
+				default:
+					return false
+				}
+			case 4:
+				return method == http.MethodPost && validPathSegment(vParts[0]) && vParts[1] == "orders" && validPathSegment(vParts[2]) && vParts[3] == "cancel"
+			default:
+				return false
+			}
 		}
 		parts := strings.Split(rel, "/")
 		switch len(parts) {
