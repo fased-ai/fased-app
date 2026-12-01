@@ -161,6 +161,9 @@ export interface SessionRecord {
   autoClaim: boolean;
   stopOnReversal: boolean;
   curve: number[];
+  pipeline?: Record<string, unknown>;
+  startSlot?: number;
+  lastPipelineBranch?: string;
   sessionRef?: number;
   lastRoundSlot?: number;
   lastTxSignature?: string;

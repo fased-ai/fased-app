@@ -47,6 +47,23 @@ import {
   simulateStrategyOnRounds,
   summarizeStrategyWeights,
 } from "./pages/mine/MineStrategiesPage";
+import {
+  DEFAULT_MINE_DISPLAY_PREFS,
+  sanitizeMineDisplayPrefs,
+} from "./pages/mine/mine-preferences";
+import {
+  computeBbSqueeze,
+  computeMacd,
+  computeRangeProbabilities,
+  computeSupertrend,
+} from "./pages/mine/mine-chart-pro-tools";
+import { computeTradingJournal } from "./pages/mine/mine-journal-analytics";
+import {
+  backtestPipeline,
+  DEFAULT_PIPELINES,
+  evaluatePipelineLive,
+  sanitizePipeline,
+} from "./pages/mine/mine-strategy-pipeline";
 
 const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
@@ -63,8 +80,10 @@ const mineFiles = [
   "./pages/mine/MineAssetsPage.tsx",
   "./pages/mine/MineShareCardModal.tsx",
   "./pages/mine/MinePortfolioPage.tsx",
+  "./pages/mine/MineTradingJournal.tsx",
   "./pages/mine/MineStakePage.tsx",
   "./pages/mine/MineStrategiesPage.tsx",
+  "./pages/mine/MineStrategyPipeline.tsx",
 ] as const;
 
 describe("Mine terminal Design Freeze & end-user copy invariants", () => {
@@ -554,16 +573,18 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(perf.costSolPerSat).toBeCloseTo(0.0105 / 5, 5);
     expect(perf.rangeAvgPcts).toEqual([50, 0, 50, 0, 0]);
 
-    // 10-column WEN Portfolio CSV export
-    const csv = buildPortfolioCsv(rounds, protoBySlot);
+    // 11-column WEN Portfolio CSV export (including Stage 3 Journal round note column)
+    const csv = buildPortfolioCsv(rounds, protoBySlot, {
+      "215": "Tight center, Asia",
+    });
     const lines = csv.split("\n");
     expect(lines).toHaveLength(3);
     expect(lines[0]).toBe(
-      "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed",
+      "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed,note",
     );
-    expect(lines[0].split(",")).toHaveLength(10);
+    expect(lines[0].split(",")).toHaveLength(11);
     expect(lines[2]).toContain(
-      "Satcoin,215,2023-11-14T22:13:20.000Z,1,0.100000,0.099500,-0.000500,5.000000,0.00001500,no",
+      'Satcoin,215,2023-11-14T22:13:20.000Z,1,0.100000,0.099500,-0.000500,5.000000,0.00001500,no,"Tight center, Asia"',
     );
   });
 
@@ -824,5 +845,123 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(shellCss).toMatch(
       /\.wt\s+button\.shell-update-alert\s*\{[^}]*color:\s*var\(--wt-danger\)/s,
     );
+  });
+
+  it("verifies Stage 0-4 display preferences, chart pro indicators, journal analytics, and zero-lookahead pipeline engine", () => {
+    // Stage 0/1 Display preferences sanitization (Sharp default, strict bounds)
+    expect(DEFAULT_MINE_DISPLAY_PREFS.cornerStyle).toBe("sharp");
+    const cleanPrefs = sanitizeMineDisplayPrefs({
+      fontScale: "bogus",
+      cornerStyle: "soft",
+      layoutPreset: "trader",
+      chartHeightPx: 380,
+      soundMode: "important",
+      showPreviewBands: false,
+      highContrast: true,
+    });
+    expect(cleanPrefs.fontScale).toBe("default");
+    expect(cleanPrefs.cornerStyle).toBe("soft");
+    expect(cleanPrefs.layoutPreset).toBe("trader");
+    expect(cleanPrefs.chartHeightPx).toBe(380);
+    expect(
+      sanitizeMineDisplayPrefs({ chartHeightPx: 999 }).chartHeightPx,
+    ).toBeNull();
+
+    // Stage 2 Chart Pro indicators (MACD, SuperTrend, BB Squeeze, Live Range Probabilities)
+    const synthBars = Array.from({ length: 48 }, (_, i) => {
+      const base = 90_000 + i * 28 + (i % 4 === 0 ? -12 : 14);
+      return {
+        time: 1_730_000_000 + i * 600,
+        open: base - 10,
+        high: base + 35,
+        low: base - 30,
+        close: base + 12,
+      };
+    });
+    const macd = computeMacd(synthBars);
+    expect(macd.macd.length).toBeGreaterThan(10);
+    expect(macd.histogram.length).toBeGreaterThan(5);
+    const st = computeSupertrend(synthBars);
+    expect(st.length).toBeGreaterThan(15);
+    expect(st[st.length - 1].direction).toBe(1);
+    const sqz = computeBbSqueeze(synthBars);
+    expect(sqz.ready).toBe(true);
+    expect(sqz.widthBps).toBeGreaterThan(0);
+
+    const probs = computeRangeProbabilities({
+      openPrice: 90_000,
+      currentPrice: 90_000,
+      innerBps: 5,
+      outerBps: 20,
+      remainingSec: 300,
+      bars: synthBars,
+    });
+    expect(probs).not.toBeNull();
+    expect(probs!.reduce((a, b) => a + b, 0)).toBe(100);
+    expect(probs![2]).toBeGreaterThan(0);
+
+    // Stage 3 Trading Journal analytics
+    const journal = computeTradingJournal({
+      rounds: [
+        {
+          roundSlot: 1001,
+          committedSol: 0.1,
+          returnedSol: 0.0995,
+          exactStakeSol: 0.1,
+          satAwarded: 5,
+          btcAwarded: 0.000012,
+          curveWeightsBps: [0, 0, 10000, 0, 0],
+          winningRange: 2,
+          startSec: 1_730_000_000,
+          innerBps: 5,
+          outerBps: 20,
+        },
+        {
+          roundSlot: 1002,
+          committedSol: 0.1,
+          returnedSol: 0.09,
+          exactStakeSol: 0,
+          satAwarded: 0,
+          btcAwarded: 0,
+          curveWeightsBps: [0, 0, 0, 0, 10000],
+          winningRange: 1,
+          startSec: 1_730_000_600,
+          innerBps: 8,
+          outerBps: 30,
+        },
+      ],
+      sessions: [],
+    });
+    expect(journal.roundsCount).toBe(2);
+    expect(journal.hitRatePct).toBeCloseTo(50, 1);
+    expect(journal.rangeMatrix).toHaveLength(5);
+    expect(journal.byPreset.length).toBeGreaterThan(0);
+    expect(journal.byRegime.length).toBeGreaterThan(0);
+
+    // Stage 4 Visual Strategy Pipeline live evaluator + zero-lookahead backtester
+    expect(DEFAULT_PIPELINES).toHaveLength(3);
+    const pipe = sanitizePipeline(DEFAULT_PIPELINES[0]);
+    const liveEval = evaluatePipelineLive(pipe, synthBars);
+    expect(liveEval.readings.ready).toBe(true);
+    expect(liveEval.recommendedWeights.reduce((a, b) => a + b, 0)).toBe(10000);
+
+    const btRounds = synthBars.slice(24).map((b, idx) => ({
+      roundSlot: 2000 + idx,
+      start: b.time,
+      openPriceUsd: b.open,
+      closePriceUsd: b.close,
+      winningRange: 3,
+      innerBps: 5,
+      outerBps: 20,
+      minerSat: 28.5,
+    }));
+    const bt = backtestPipeline({
+      pipeline: pipe,
+      rounds: btRounds,
+      tenMinBars: synthBars,
+    });
+    expect(bt.roundsTested).toBeGreaterThan(0);
+    expect(bt.equityPoints.length).toBe(bt.roundsTested);
+    expect(bt.baselineWideRetainedPct).toBeGreaterThan(80);
   });
 });

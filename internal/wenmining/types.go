@@ -157,35 +157,38 @@ type CandleResponse struct {
 
 // SessionRecord tracks an active or closed local/managed WEN mining session.
 type SessionRecord struct {
-	ID              string    `json:"id"`
-	WalletID        string    `json:"walletId"`
-	WalletHandle    string    `json:"walletHandle"`
-	Cluster         string    `json:"cluster"`
-	StrategyID      string    `json:"strategyId"`
-	Mode            string    `json:"mode"`         // manual | semi_auto | auto
-	Status          string    `json:"status"`       // active | paused | stopped | closed
-	ScheduleMode    string    `json:"scheduleMode"` // every | choose | cycle | random
-	HorizonLabel    string    `json:"horizonLabel"` // 4h | 12h | 24h | 7d | 30d
-	StartMode       string    `json:"startMode"`    // now | next | plus2
-	SelectedSlots   []uint64  `json:"selectedSlots,omitempty"`
-	RoundsCount     int       `json:"roundsCount"`
-	PerRoundSOL     float64   `json:"perRoundSol"`
-	DepositSOL      float64   `json:"depositSol"`
-	RollingBudget   bool      `json:"rollingBudget"`
-	SkipRiskWarning string    `json:"skipRiskWarning,omitempty"`
-	TotalCommitted  float64   `json:"totalCommittedSol"`
-	TotalClaimedSOL float64   `json:"totalClaimedSol"`
-	TotalClaimedSAT float64   `json:"totalClaimedSat"`
-	RoundsPlayed    int       `json:"roundsPlayed"`
-	AutoClaim       bool      `json:"autoClaim"`
-	StopOnReversal  bool      `json:"stopOnReversal"`
-	Curve           []float64 `json:"curve"`
-	SessionRef      uint64    `json:"sessionRef,omitempty"`
-	LastRoundSlot   uint64    `json:"lastRoundSlot,omitempty"`
-	LastTxSignature string    `json:"lastTxSignature,omitempty"`
-	LastDecision    string    `json:"lastDecision,omitempty"`
-	CreatedAt       int64     `json:"createdAt"`
-	UpdatedAt       int64     `json:"updatedAt"`
+	ID                 string        `json:"id"`
+	WalletID           string        `json:"walletId"`
+	WalletHandle       string        `json:"walletHandle"`
+	Cluster            string        `json:"cluster"`
+	StrategyID         string        `json:"strategyId"`
+	Mode               string        `json:"mode"`         // manual | semi_auto | auto
+	Status             string        `json:"status"`       // active | paused | stopped | closed
+	ScheduleMode       string        `json:"scheduleMode"` // every | choose | cycle | random
+	HorizonLabel       string        `json:"horizonLabel"` // 4h | 12h | 24h | 7d | 30d
+	StartMode          string        `json:"startMode"`    // now | next | plus2
+	SelectedSlots      []uint64      `json:"selectedSlots,omitempty"`
+	RoundsCount        int           `json:"roundsCount"`
+	PerRoundSOL        float64       `json:"perRoundSol"`
+	DepositSOL         float64       `json:"depositSol"`
+	RollingBudget      bool          `json:"rollingBudget"`
+	SkipRiskWarning    string        `json:"skipRiskWarning,omitempty"`
+	TotalCommitted     float64       `json:"totalCommittedSol"`
+	TotalClaimedSOL    float64       `json:"totalClaimedSol"`
+	TotalClaimedSAT    float64       `json:"totalClaimedSat"`
+	RoundsPlayed       int           `json:"roundsPlayed"`
+	AutoClaim          bool          `json:"autoClaim"`
+	StopOnReversal     bool          `json:"stopOnReversal"`
+	Curve              []float64     `json:"curve"`
+	Pipeline           *PipelineSpec `json:"pipeline,omitempty"`
+	StartSlot          uint64        `json:"startSlot,omitempty"`
+	LastPipelineBranch string        `json:"lastPipelineBranch,omitempty"`
+	SessionRef         uint64        `json:"sessionRef,omitempty"`
+	LastRoundSlot      uint64        `json:"lastRoundSlot,omitempty"`
+	LastTxSignature    string        `json:"lastTxSignature,omitempty"`
+	LastDecision       string        `json:"lastDecision,omitempty"`
+	CreatedAt          int64         `json:"createdAt"`
+	UpdatedAt          int64         `json:"updatedAt"`
 }
 
 // LPMarketStats captures live Raydium WENSAT/SOL market pricing & liquidity from DexScreener/indexer.

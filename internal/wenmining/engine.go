@@ -2063,7 +2063,22 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	}
 	schedMode := normalizeScheduleMode(in.ScheduleMode)
 	startMode := normalizeStartMode(in.StartMode)
+	var sanitizedPipe *PipelineSpec
+	if in.Pipeline != nil {
+		cleanP := SanitizePipeline(*in.Pipeline)
+		sanitizedPipe = &cleanP
+		if in.PerRoundSOL <= 0 && cleanP.Sizing.PerRoundSol > 0 {
+			perRound = cleanP.Sizing.PerRoundSol
+		}
+		if in.RoundsCount <= 0 && len(in.SelectedSlots) == 0 && cleanP.Schedule.DurationHours > 0 {
+			roundsCount = max(1, (cleanP.Schedule.DurationHours*6)/max(1, cleanP.Schedule.EveryN))
+		}
+		if in.DepositSOL <= 0 {
+			deposit = float64(roundsCount) * perRound
+		}
+	}
 	selectedSlots := append([]uint64(nil), in.SelectedSlots...)
+	startSlot := in.StartSlot
 	if len(selectedSlots) == 0 && roundsCount > 0 && roundsCount <= 144 {
 		cur := e.CurrentRound(ctx, c)
 		var offset uint64
@@ -2075,9 +2090,20 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 		}
 		if cur.RoundSlot > 0 {
 			base := cur.RoundSlot + offset
-			selectedSlots = make([]uint64, 0, roundsCount)
-			for i := 0; i < roundsCount; i++ {
-				selectedSlots = append(selectedSlots, base+uint64(i))
+			if startSlot == 0 {
+				startSlot = base
+			}
+			// If a pipeline filters by a UTC sessionWindow (asia/london/ny), keep selectedSlots dynamic
+			// so dispatchActiveSessionsForWallet evaluates live windows until RoundsPlayed == RoundsCount.
+			if sanitizedPipe == nil || sanitizedPipe.Schedule.SessionWindow == "all" {
+				step := uint64(1)
+				if sanitizedPipe != nil && sanitizedPipe.Schedule.EveryN > 1 {
+					step = uint64(sanitizedPipe.Schedule.EveryN)
+				}
+				selectedSlots = make([]uint64, 0, roundsCount)
+				for i := 0; i < roundsCount; i++ {
+					selectedSlots = append(selectedSlots, base+uint64(i)*step)
+				}
 			}
 		}
 	}
@@ -2105,6 +2131,8 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 		AutoClaim:       in.AutoClaim,
 		StopOnReversal:  in.StopOnReversal,
 		Curve:           NormalizeCurve(in.Curve),
+		Pipeline:        sanitizedPipe,
+		StartSlot:       startSlot,
 		SessionRef:      in.SessionRef,
 		CreatedAt:       now,
 		UpdatedAt:       now,

@@ -172,7 +172,20 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .first()
     .click();
 
-  await expect(page.locator(".wrx-receipt-toast")).toBeVisible();
+  await expect(
+    page.locator(".wrx-toast-stack .wrx-stack-toast").first(),
+  ).toBeVisible();
+
+  // Verify Stage 1 Bell Alerts popover & Display popover open cleanly
+  await page.getByRole("button", { name: "Mining alerts history" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Mining alerts history" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Terminal display settings" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "Terminal display settings" }),
+  ).toBeVisible();
+  await page.keyboard.press("Escape");
 
   if (isMobile) {
     await mobileViews.getByRole("button", { name: /^Activity/ }).click();
@@ -321,6 +334,15 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   ).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
 
+  // Stage 4 Visual Strategy Pipeline tab
+  await stratCollections
+    .getByRole("button", { name: "Pipeline", exact: true })
+    .click();
+  await expect(page.locator(".wrx-pipe-dag")).toBeVisible();
+  await stratCollections
+    .getByRole("button", { name: "Built-in", exact: true })
+    .click();
+
   // Direct WCAG AA contrast check on #mine/strategies
   const strategiesA11y = await auditPageAccessibility(page, {
     checkContrast: true,
@@ -362,11 +384,20 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .getByRole("button", { name: /All Assets/ })
     .click();
 
-  // Middle History | Sessions | Activity tabs
+  // Middle History | Journal | Sessions | Activity tabs
   const portfolioSections = page.getByRole("group", {
     name: "Portfolio sections",
     exact: true,
   });
+  await portfolioSections.getByRole("button", { name: /Journal/ }).click();
+  await expect(
+    portfolioSections.getByRole("button", { name: /Journal/ }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page
+      .locator(".wrx-journal")
+      .or(page.getByRole("heading", { name: "No mining wallet selected" })),
+  ).toBeVisible();
   await portfolioSections.getByRole("button", { name: /Sessions/ }).click();
   await portfolioSections.getByRole("button", { name: /Activity/ }).click();
   await portfolioSections.getByRole("button", { name: /History/ }).click();

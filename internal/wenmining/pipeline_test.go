@@ -1,0 +1,249 @@
+package wenmining
+
+import (
+	"math"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+)
+
+func makePipelineTestBars(count int, startClose, stepPerBar, spread float64) []CandleBar {
+	bars := make([]CandleBar, count)
+	price := startClose
+	baseTime := int64(1_750_000_000)
+	for i := 0; i < count; i++ {
+		open := price
+		closeP := price + stepPerBar
+		high := math.Max(open, closeP) + spread
+		low := math.Min(open, closeP) - spread
+		bars[i] = CandleBar{
+			Time:   baseTime + int64(i)*600,
+			Open:   open,
+			High:   high,
+			Low:    low,
+			Close:  closeP,
+			Volume: 100,
+		}
+		price = closeP
+	}
+	return bars
+}
+
+func TestPipelineEvaluateAndSessionWindows(t *testing.T) {
+	t.Parallel()
+
+	// 1. Session window checks (UTC hours: Asia 0..7, London 7..15, NY 13..21).
+	tAsia := time.Date(2026, 6, 1, 3, 30, 0, 0, time.UTC).Unix()
+	tNY := time.Date(2026, 6, 1, 17, 0, 0, 0, time.UTC).Unix()
+	if !IsInSessionWindow(tAsia, "asia") || IsInSessionWindow(tAsia, "ny") {
+		t.Fatalf("unexpected asia/ny session window check for 03:30 UTC")
+	}
+	if !IsInSessionWindow(tNY, "ny") || IsInSessionWindow(tNY, "asia") {
+		t.Fatalf("unexpected ny/asia session window check for 17:00 UTC")
+	}
+
+	// 2. Bullish uptrend with custom branch weights fires bullish branch under AND consensus.
+	bullBars := makePipelineTestBars(60, 100_000, 90, 25)
+	spec := PipelineSpec{
+		Schema: PipelineSchemaV1,
+		ID:     "center-core-test",
+		Name:   "Center Core Test",
+		Schedule: PipelineSchedule{
+			DurationHours: 4,
+			EveryN:        1,
+			SessionWindow: "all",
+		},
+		Indicators: PipelineIndicators{
+			EmaCross:   true,
+			Rsi14:      true,
+			BbSqueeze:  false,
+			Supertrend: true,
+			Atr10m:     true,
+		},
+		Thresholds: PipelineThresholds{
+			Combinator: "and",
+			RsiHigh:    60,
+			RsiLow:     40,
+			AtrHighBps: 50,
+		},
+		Rules: PipelineRules{
+			Squeeze: "center",
+			HighVol: "wide",
+			Bullish: "custom",
+			Bearish: "trendDown",
+			Neutral: "center",
+		},
+		CustomWeights: map[string][]int{
+			"bullish": {0, 1000, 4500, 3500, 1000},
+		},
+		Sizing: PipelineSizing{PerRoundSol: 0.2},
+	}
+	res := EvaluatePipelineLive(spec, bullBars, 5, 20)
+	if !res.Readings.Ready {
+		t.Fatalf("expected indicator readings ready")
+	}
+	if res.ActiveBranch != "bullish" || res.PresetKey != "custom" {
+		t.Fatalf("expected bullish/custom, got %s/%s (readings=%+v)", res.ActiveBranch, res.PresetKey, res.Readings)
+	}
+	wantBull := [5]int{0, 1000, 4500, 3500, 1000}
+	if res.RecommendedWeights != wantBull {
+		t.Fatalf("expected custom bull weights %v, got %v", wantBull, res.RecommendedWeights)
+	}
+
+	// 3. High volatility bars trigger highVol branch ahead of directional votes.
+	highVolBars := makePipelineTestBars(60, 100_000, 350, 200)
+	spec.Thresholds.AtrHighBps = 20
+	hvRes := EvaluatePipelineLive(spec, highVolBars, 5, 20)
+	if hvRes.ActiveBranch != "highVol" || hvRes.PresetKey != "wide" {
+		t.Fatalf("expected highVol/wide, got %s/%s (atr=%.1f)", hvRes.ActiveBranch, hvRes.PresetKey, hvRes.Readings.Atr10mBps)
+	}
+}
+
+func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	custSvc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = custSvc.Close() })
+
+	w, err := custSvc.CreateNativeWallet(ctx, "Pipeline Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := w.Policy
+	pol.ApprovalMode = custody.ApprovalBoundedAuto
+	pol.Operations = []string{custody.MiningOpCommit, custody.MiningOpReveal, custody.MiningOpClaim}
+	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.EffectiveDevnetProgramID()}
+	pol.SOLCap = custody.AssetCap{MaxPerTxRaw: 1_000_000_000, MaxDailyRaw: 5_000_000_000}
+	pol.Mining = &custody.MiningPolicy{
+		Cluster:               "devnet",
+		MaxSOLPerRoundLamport: 500_000_000,
+		MaxDailySOLLamports:   2_000_000_000,
+		AllowedStrategies:     []string{"wide", "center", "trend-up"},
+		AutoClaim:             true,
+	}
+	if _, err := custSvc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start inside UTC 03:01 (Asia session, RemainingSec = 500s > 65s).
+	var curNow atomic.Int64
+	asiaStart := time.Date(2026, 6, 1, 3, 0, 0, 0, time.UTC).Unix()
+	curNow.Store(asiaStart + 100)
+
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		Custody:     custSvc,
+		FixtureMode: true,
+		Now:         func() time.Time { return time.Unix(curNow.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Seed 60 bullish 10m bars into SQLite so dynamic pipeline picks the bullish branch.
+	if err := eng.UpsertPersistedBars(ctx, "10m", makePipelineTestBars(60, 100_000, 90, 25), "test"); err != nil {
+		t.Fatal(err)
+	}
+
+	maxDD := 0.015 // smaller than PerRoundSOL (0.02) so round 2 triggers maxDrawdownSol circuit breaker!
+	asiaPipe := &PipelineSpec{
+		Schema: PipelineSchemaV1,
+		ID:     "asia-dyn",
+		Name:   "Asia Dynamic",
+		Schedule: PipelineSchedule{
+			DurationHours: 2,
+			EveryN:        1,
+			SessionWindow: "asia",
+		},
+		Indicators: PipelineIndicators{EmaCross: true, Rsi14: true, Supertrend: true},
+		Thresholds: PipelineThresholds{Combinator: "or", RsiHigh: 58, RsiLow: 42, AtrHighBps: 50},
+		Rules: PipelineRules{
+			Squeeze: "center",
+			HighVol: "wide",
+			Bullish: "trendUp",
+			Bearish: "trendDown",
+			Neutral: "center",
+		},
+		Sizing: PipelineSizing{
+			PerRoundSol:    0.05,
+			MaxDrawdownSol: &maxDD,
+		},
+	}
+
+	// Also create an NY-only pipeline session that MUST stay paused during 03:00 UTC Asia hours!
+	nyPipe := *asiaPipe
+	nyPipe.ID = "ny-dyn"
+	nyPipe.Schedule.SessionWindow = "ny"
+
+	sAsia, err := eng.CreateSession(ctx, SessionRecord{
+		WalletID:    w.ID,
+		Cluster:     "devnet",
+		StrategyID:  "wide",
+		Mode:        "auto",
+		RoundsCount: 3,
+		PerRoundSOL: 0.02,
+		DepositSOL:  0.06,
+		Pipeline:    asiaPipe,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(asia): %v", err)
+	}
+	sNY, err := eng.CreateSession(ctx, SessionRecord{
+		WalletID:    w.ID,
+		Cluster:     "devnet",
+		StrategyID:  "wide",
+		Mode:        "auto",
+		RoundsCount: 3,
+		PerRoundSOL: 0.02,
+		DepositSOL:  0.06,
+		Pipeline:    &nyPipe,
+	})
+	if err != nil {
+		t.Fatalf("CreateSession(ny): %v", err)
+	}
+
+	// Sweep #1 at 03:01 UTC: Asia enters round 1 dynamically; NY pauses outside NY window.
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatalf("Sweep 1: %v", err)
+	}
+	list1, err := eng.ListSessionsForWallet(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]SessionRecord{}
+	for _, s := range list1 {
+		byID[s.ID] = s
+	}
+	if byID[sAsia.ID].RoundsPlayed != 1 || byID[sAsia.ID].LastPipelineBranch != "bullish" {
+		t.Fatalf("expected Asia dynamic session to play 1 round with bullish branch, got %+v", byID[sAsia.ID])
+	}
+	wantBuckets := [5]uint16{0, 1000, 2000, 4000, 3000}
+	if gotBuckets := BucketsFromCurve(byID[sAsia.ID].Curve); gotBuckets != wantBuckets {
+		t.Fatalf("expected dynamically selected trendUp weights %v, got %v", wantBuckets, gotBuckets)
+	}
+	if byID[sNY.ID].RoundsPlayed != 0 {
+		t.Fatalf("expected NY pipeline to stay paused at 03:01 UTC, got %+v", byID[sNY.ID])
+	}
+
+	// Sweep #2 at next round (+600s): Asia realized drawdown (0.02 >= 0.015) triggers maxDrawdownSol stop!
+	curNow.Store(asiaStart + 700)
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatalf("Sweep 2: %v", err)
+	}
+	list2, err := eng.ListSessionsForWallet(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list2 {
+		byID[s.ID] = s
+	}
+	if byID[sAsia.ID].Status != "stopped" || byID[sAsia.ID].RoundsPlayed != 1 {
+		t.Fatalf("expected maxDrawdownSol circuit breaker to stop Asia session before round 2, got %+v", byID[sAsia.ID])
+	}
+}

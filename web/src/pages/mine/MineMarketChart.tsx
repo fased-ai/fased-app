@@ -26,6 +26,17 @@ import {
   rangeMicrobarColor,
 } from "../MineAllocationCurve";
 import { MineTechnicalsView } from "./MineTechnicalsView";
+import {
+  computeBbSqueeze,
+  computeMacd,
+  computeRangeProbabilities,
+  computeSupertrend,
+  loadChartDrawings,
+  saveChartDrawings,
+  type ChartDrawingsState,
+} from "./mine-chart-pro-tools";
+
+export type ChartToolMode = "ruler" | "alert" | "trendline" | null;
 
 export type ChartInterval = "10s" | "1m" | "5m" | "10m" | "1h" | "1d";
 export type ChartStyleMode =
@@ -55,11 +66,21 @@ export interface FocusedMarketRound {
 export interface UserChartMarker {
   time: number;
   roundSlot: number;
-  kind: "settled" | "active" | "planned";
+  kind: "live" | "queued" | "settled" | "active" | "planned";
   settled?: boolean;
   hasUnclaimed?: boolean;
   committedSol?: string | null;
+  solReturned?: string | null;
   satAwarded?: string | null;
+  btcAwarded?: string | null;
+  ranges?: number[];
+  rangeSol?: (string | null)[];
+  openPrice?: number | null;
+  closePrice?: number | null;
+  winningRange?: number | null;
+  exactHit?: boolean;
+  innerBps?: number | null;
+  outerBps?: number | null;
 }
 
 type TvCandleMode = "ohlc" | "ha" | "hollow" | "rounds" | "bars" | "renko";
@@ -110,6 +131,11 @@ interface StoredChartPrefs {
   showVwap?: boolean;
   showAtr?: boolean;
   showRsi?: boolean;
+  showMacd?: boolean;
+  showSupertrend?: boolean;
+  showBbSqueeze?: boolean;
+  showPrevRoundHL?: boolean;
+  showRangeProb?: boolean;
 }
 
 function loadStoredChartPrefs(): StoredChartPrefs {
@@ -160,6 +186,16 @@ export interface MineMarketChartProps {
   lookback?: number;
   onLookbackChange?: (minutes: number) => void;
   onPulseHitRatesChange?: (pcts: number[]) => void;
+  walletOwner?: string | null;
+  showPreviewBands?: boolean;
+  chartHeightPx?: number | null;
+  onClaimUserRound?: (roundSlot: number) => void;
+  onInspectUserRound?: (roundSlot: number) => void;
+  onCloneUserRound?: (marker: UserChartMarker) => void;
+  onPriceAlertTriggered?: (alert: {
+    price: number;
+    direction: "above" | "below";
+  }) => void;
 }
 
 const INTERVALS: readonly [ChartInterval, string][] = [
@@ -1022,6 +1058,46 @@ function pulseWeightsFromShares(shares: readonly number[]): number[] {
   return raw;
 }
 
+function formatRangesShort(ranges?: readonly number[]): string {
+  if (!ranges || ranges.length === 0) return "";
+  if (ranges.length === 5) return "Wide";
+  return ranges.map((r) => RANGE_LETTERS[r] ?? "").join("·");
+}
+
+function formatClockHHMM(sec: number): string {
+  return new Intl.DateTimeFormat(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(sec * 1000);
+}
+
+function formatUsdShort(p: number): string {
+  if (!Number.isFinite(p) || p <= 0) return "—";
+  return `$${p.toLocaleString(undefined, { maximumFractionDigits: 1 })}`;
+}
+
+function estimateLiveReturnSol(
+  rangeSol: readonly (string | null)[] | undefined,
+  winRange: number | null,
+): { sol: string; pct: string } | null {
+  if (!rangeSol || rangeSol.length !== 5 || winRange === null) return null;
+  let total = 0;
+  let est = 0;
+  for (let i = 0; i < 5; i++) {
+    const v = Number(String(rangeSol[i] ?? "0").replace(/,/g, ""));
+    if (!Number.isFinite(v) || v <= 0) continue;
+    total += v;
+    const dist = Math.abs(i - winRange);
+    est += v * (dist === 0 ? 0.995 : dist === 1 ? 0.925 : 0.9);
+  }
+  if (total <= 0) return null;
+  return {
+    sol: est >= 1 ? est.toFixed(3) : est.toFixed(4),
+    pct: `${((est / total) * 100).toFixed(1)}%`,
+  };
+}
+
 interface TradingViewCanvasProps {
   bars: readonly CandleBar[];
   tab: TvMainTab;
@@ -1038,6 +1114,10 @@ interface TradingViewCanvasProps {
   showVwap: boolean;
   showAtr10m: boolean;
   showRsi14: boolean;
+  showMacd: boolean;
+  showSupertrend: boolean;
+  showPrevRoundHL: boolean;
+  showRangeProb: boolean;
   avgMoveBps10m: number | null;
   resetSeq: number;
   roundOutcomes: readonly TenMinOutcome[];
@@ -1054,6 +1134,21 @@ interface TradingViewCanvasProps {
   highlightRange: number | null;
   onClearFocus?: () => void;
   userMarkers: readonly UserChartMarker[];
+  allocationWeights?: readonly number[];
+  showPreviewBands?: boolean;
+  chartHeightPx?: number | null;
+  walletOwner?: string | null;
+  activeTool: ChartToolMode;
+  onClearTool?: () => void;
+  drawings: ChartDrawingsState;
+  onChangeDrawings: (next: ChartDrawingsState) => void;
+  onPriceAlertTriggered?: (alert: {
+    price: number;
+    direction: "above" | "below";
+  }) => void;
+  onClaimUserRound?: (roundSlot: number) => void;
+  onInspectUserRound?: (roundSlot: number) => void;
+  onCloneUserRound?: (marker: UserChartMarker) => void;
   topOverlay: ReactNode;
   onHover: (pt: TvHoverPoint | null) => void;
 }
@@ -1074,6 +1169,10 @@ function TradingViewCanvas({
   showVwap,
   showAtr10m,
   showRsi14,
+  showMacd,
+  showSupertrend,
+  showPrevRoundHL,
+  showRangeProb,
   avgMoveBps10m,
   resetSeq,
   roundOutcomes,
@@ -1081,6 +1180,18 @@ function TradingViewCanvas({
   highlightRange,
   onClearFocus,
   userMarkers,
+  allocationWeights,
+  showPreviewBands = true,
+  chartHeightPx = null,
+  walletOwner = null,
+  activeTool,
+  onClearTool,
+  drawings,
+  onChangeDrawings,
+  onPriceAlertTriggered,
+  onClaimUserRound,
+  onInspectUserRound,
+  onCloneUserRound,
   topOverlay,
   onHover,
 }: TradingViewCanvasProps) {
@@ -1100,7 +1211,11 @@ function TradingViewCanvas({
   const bbBasisRef = useRef<ISeriesApi<"Line"> | null>(null);
   const bbLowerRef = useRef<ISeriesApi<"Line"> | null>(null);
   const vwapSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const supertrendRef = useRef<ISeriesApi<"Line"> | null>(null);
   const rsiSeriesRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const macdLineRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const macdSigRef = useRef<ISeriesApi<"Line"> | null>(null);
+  const macdHistRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const seriesKindRef = useRef<MainSeriesKind | null>(null);
@@ -1118,6 +1233,68 @@ function TradingViewCanvas({
   const lookupRef = useRef<Map<number, TvHoverPoint>>(new Map());
   const onHoverRef = useRef(onHover);
   onHoverRef.current = onHover;
+  const userMarkersRef = useRef(userMarkers);
+  userMarkersRef.current = userMarkers;
+
+  const [overlayTick, setOverlayTick] = useState(0);
+  const [pinnedSlot, setPinnedSlot] = useState<number | null>(null);
+  const [hoveredTagSlot, setHoveredTagSlot] = useState<number | null>(null);
+  const [crosshairSlot, setCrosshairSlot] = useState<number | null>(null);
+  const hoverGraceTimerRef = useRef<number | null>(null);
+  const overlayRafRef = useRef<number | null>(null);
+  const scheduleOverlaySync = useRef(() => {
+    if (overlayRafRef.current !== null) return;
+    overlayRafRef.current = window.requestAnimationFrame(() => {
+      overlayRafRef.current = null;
+      setOverlayTick((n) => (n + 1) % 1_000_000);
+    });
+  });
+  const [rulerState, setRulerState] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    p1: number;
+    p2: number;
+    t1: number | null;
+    t2: number | null;
+    dragging: boolean;
+  } | null>(null);
+  const [trendDraft, setTrendDraft] = useState<{
+    t1: number;
+    p1: number;
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+
+  const enterHover = (slot: number) => {
+    if (hoverGraceTimerRef.current !== null) {
+      window.clearTimeout(hoverGraceTimerRef.current);
+      hoverGraceTimerRef.current = null;
+    }
+    setHoveredTagSlot(slot);
+  };
+  const leaveHover = (slot: number) => {
+    if (hoverGraceTimerRef.current !== null) {
+      window.clearTimeout(hoverGraceTimerRef.current);
+    }
+    hoverGraceTimerRef.current = window.setTimeout(() => {
+      hoverGraceTimerRef.current = null;
+      setHoveredTagSlot((prev) => (prev === slot ? null : prev));
+    }, 200);
+  };
+  useEffect(() => {
+    return () => {
+      if (hoverGraceTimerRef.current !== null) {
+        window.clearTimeout(hoverGraceTimerRef.current);
+      }
+      if (overlayRafRef.current !== null) {
+        window.cancelAnimationFrame(overlayRafRef.current);
+      }
+    };
+  }, []);
 
   const prepared = useMemo(() => {
     const working =
@@ -1156,6 +1333,31 @@ function TradingViewCanvas({
     const rsiData = showRsi14 ? computeRsi(working, 14) : [];
     const rsiByTime = new Map<number, number>();
     for (const pt of rsiData) rsiByTime.set(Number(pt.time), pt.value);
+    const supertrendData = showSupertrend
+      ? computeSupertrend(working, 10, 3).map((pt) => ({
+          time: pt.time as UTCTimestamp,
+          value: pt.value,
+          color: pt.color,
+        }))
+      : [];
+    const macdRaw = showMacd
+      ? computeMacd(working, 12, 26, 9)
+      : { macd: [], signal: [], histogram: [] };
+    const macdData = {
+      macd: macdRaw.macd.map((p) => ({
+        time: p.time as UTCTimestamp,
+        value: p.value,
+      })),
+      signal: macdRaw.signal.map((p) => ({
+        time: p.time as UTCTimestamp,
+        value: p.value,
+      })),
+      histogram: macdRaw.histogram.map((p) => ({
+        time: p.time as UTCTimestamp,
+        value: p.value,
+        color: p.color,
+      })),
+    };
 
     if (tab === "Line" || tab === "Baseline") {
       const lineData = working.map((b) => {
@@ -1183,6 +1385,8 @@ function TradingViewCanvas({
         bb,
         vwapData,
         rsiData,
+        supertrendData,
+        macdData,
         hasVolume,
         lookup,
         rawBars: bars,
@@ -1238,6 +1442,8 @@ function TradingViewCanvas({
         bb,
         vwapData,
         rsiData,
+        supertrendData,
+        macdData,
         hasVolume,
         lookup,
         rawBars: bars,
@@ -1280,6 +1486,8 @@ function TradingViewCanvas({
         bb,
         vwapData,
         rsiData,
+        supertrendData,
+        macdData,
         hasVolume,
         lookup,
         rawBars: bars,
@@ -1327,6 +1535,8 @@ function TradingViewCanvas({
         bb,
         vwapData,
         rsiData,
+        supertrendData,
+        macdData,
         hasVolume,
         lookup,
         rawBars: bars,
@@ -1364,6 +1574,8 @@ function TradingViewCanvas({
       bb,
       vwapData,
       rsiData,
+      supertrendData,
+      macdData,
       hasVolume,
       lookup,
       rawBars: bars,
@@ -1379,6 +1591,8 @@ function TradingViewCanvas({
     showBollinger,
     showVwap,
     showRsi14,
+    showMacd,
+    showSupertrend,
   ]);
 
   lookupRef.current = prepared.lookup;
@@ -1552,6 +1766,13 @@ function TradingViewCanvas({
       lastValueVisible: false,
       crosshairMarkerVisible: false,
     });
+    const stSeries = chart.addSeries(LineSeries, {
+      color: "#2FB88C",
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: false,
+      crosshairMarkerVisible: false,
+    });
 
     chartRef.current = chart;
     volumeSeriesRef.current = volSeries;
@@ -1561,6 +1782,7 @@ function TradingViewCanvas({
     emaFastRef.current = emaFast;
     emaSlowRef.current = emaSlow;
     vwapSeriesRef.current = vwapSeries;
+    supertrendRef.current = stSeries;
 
     const handleCrosshair = (param: {
       time?: Time;
@@ -1568,13 +1790,21 @@ function TradingViewCanvas({
     }) => {
       if (!param || param.time === undefined || !param.point) {
         onHoverRef.current?.(null);
+        setCrosshairSlot(null);
         return;
       }
       const key =
         typeof param.time === "number" ? param.time : Number(param.time);
       onHoverRef.current?.(lookupRef.current.get(key) ?? null);
+      const hit = userMarkersRef.current.find(
+        (m) => key >= m.time && key < m.time + 600,
+      );
+      setCrosshairSlot(hit ? hit.roundSlot : null);
     };
     chart.subscribeCrosshairMove(handleCrosshair);
+
+    const handleRangeSync = () => scheduleOverlaySync.current();
+    chart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeSync);
 
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
@@ -1583,6 +1813,7 @@ function TradingViewCanvas({
           width: Math.floor(rect.width),
           height: Math.floor(rect.height),
         });
+        scheduleOverlaySync.current();
       }
     });
     ro.observe(el.parentElement ?? el);
@@ -1602,6 +1833,9 @@ function TradingViewCanvas({
         chart.unsubscribeCrosshairMove(handleCrosshair);
       } catch {}
       try {
+        chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeSync);
+      } catch {}
+      try {
         markersPluginRef.current?.detach();
       } catch {}
       markersPluginRef.current = null;
@@ -1617,7 +1851,11 @@ function TradingViewCanvas({
       emaFastRef.current = null;
       emaSlowRef.current = null;
       vwapSeriesRef.current = null;
+      supertrendRef.current = null;
       rsiSeriesRef.current = null;
+      macdLineRef.current = null;
+      macdSigRef.current = null;
+      macdHistRef.current = null;
       seriesKindRef.current = null;
       seriesSyncRef.current = {
         key: "",
@@ -1642,62 +1880,129 @@ function TradingViewCanvas({
     });
   }, [interval]);
 
-  // Mount/unmount native Lightweight Charts v5 RSI (14) sub-pane (Pane 1)
+  // Unified native Lightweight Charts v5 sub-pane lifecycle for RSI (14) + MACD (12, 26, 9)
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-    if (showRsi14) {
-      if (!rsiSeriesRef.current) {
+    // Tear down any existing sub-pane series & extra panes cleanly so toggling RSI/MACD in any order never leaks panes
+    for (const ref of [rsiSeriesRef, macdLineRef, macdSigRef, macdHistRef]) {
+      if (ref.current) {
         try {
-          const rsi = chart.addSeries(
-            LineSeries,
-            {
-              color: "#33A9B8",
-              lineWidth: 2,
-              priceLineVisible: false,
-              lastValueVisible: true,
-              priceFormat: { type: "price", precision: 1, minMove: 0.1 },
-              autoscaleInfoProvider: () => ({
-                priceRange: { minValue: 10, maxValue: 90 },
-              }),
-            },
-            1,
-          );
-          rsi.createPriceLine({
-            price: 70,
-            color: "rgba(224, 86, 111, 0.50)",
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: "70",
-          });
-          rsi.createPriceLine({
-            price: 30,
-            color: "rgba(47, 184, 140, 0.50)",
-            lineWidth: 1,
-            lineStyle: LineStyle.Dashed,
-            axisLabelVisible: true,
-            title: "30",
-          });
-          rsiSeriesRef.current = rsi;
-          const panes = chart.panes();
-          if (panes.length >= 2) {
-            panes[0].setStretchFactor(3);
-            panes[1].setStretchFactor(1);
-          }
+          chart.removeSeries(ref.current);
         } catch {}
+        ref.current = null;
       }
-      rsiSeriesRef.current?.setData(prepared.rsiData);
-    } else if (rsiSeriesRef.current) {
+    }
+    try {
+      while (chart.panes().length > 1) {
+        chart.removePane(chart.panes().length - 1);
+      }
+    } catch {}
+
+    let nextPane = 1;
+    if (showRsi14) {
       try {
-        chart.removeSeries(rsiSeriesRef.current);
-      } catch {}
-      rsiSeriesRef.current = null;
-      try {
-        if (chart.panes().length > 1) chart.removePane(1);
+        const rsi = chart.addSeries(
+          LineSeries,
+          {
+            color: "#33A9B8",
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: true,
+            priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+            autoscaleInfoProvider: () => ({
+              priceRange: { minValue: 10, maxValue: 90 },
+            }),
+          },
+          nextPane,
+        );
+        rsi.createPriceLine({
+          price: 70,
+          color: "rgba(224, 86, 111, 0.50)",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "70",
+        });
+        rsi.createPriceLine({
+          price: 30,
+          color: "rgba(47, 184, 140, 0.50)",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: "30",
+        });
+        rsiSeriesRef.current = rsi;
+        nextPane += 1;
       } catch {}
     }
+
+    if (showMacd) {
+      try {
+        const hist = chart.addSeries(
+          HistogramSeries,
+          {
+            priceLineVisible: false,
+            lastValueVisible: false,
+            priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+          },
+          nextPane,
+        );
+        const line = chart.addSeries(
+          LineSeries,
+          {
+            color: "#33A9B8",
+            lineWidth: 2,
+            priceLineVisible: false,
+            lastValueVisible: true,
+            priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+          },
+          nextPane,
+        );
+        const sig = chart.addSeries(
+          LineSeries,
+          {
+            color: "#D98466",
+            lineWidth: 1,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            priceFormat: { type: "price", precision: 1, minMove: 0.1 },
+          },
+          nextPane,
+        );
+        macdHistRef.current = hist;
+        macdLineRef.current = line;
+        macdSigRef.current = sig;
+      } catch {}
+    }
+
+    try {
+      const panes = chart.panes();
+      if (panes.length === 2) {
+        panes[0].setStretchFactor(3);
+        panes[1].setStretchFactor(1);
+      } else if (panes.length >= 3) {
+        panes[0].setStretchFactor(3.2);
+        panes[1].setStretchFactor(1);
+        panes[2].setStretchFactor(1);
+      }
+    } catch {}
+    scheduleOverlaySync.current();
+  }, [showRsi14, showMacd]);
+
+  useEffect(() => {
+    if (showRsi14 && rsiSeriesRef.current) {
+      rsiSeriesRef.current.setData(prepared.rsiData);
+    }
   }, [showRsi14, prepared.rsiData]);
+
+  useEffect(() => {
+    if (showMacd) {
+      macdHistRef.current?.setData(prepared.macdData.histogram);
+      macdLineRef.current?.setData(prepared.macdData.macd);
+      macdSigRef.current?.setData(prepared.macdData.signal);
+    }
+  }, [showMacd, prepared.macdData]);
 
   // Sync main series, volume, overlays, markers & viewport incrementally
   useEffect(() => {
@@ -1800,7 +2105,7 @@ function TradingViewCanvas({
         ? prepared.lineData
         : prepared.candleData;
     const seriesKey = `${desiredKind}:${tab}:${candleMode}:${interval}`;
-    const indSig = `${prepared.hasVolume ? 1 : 0}:${showEmaCross ? 1 : 0}:${showBollinger ? 1 : 0}:${showVwap ? 1 : 0}`;
+    const indSig = `${prepared.hasVolume ? 1 : 0}:${showEmaCross ? 1 : 0}:${showBollinger ? 1 : 0}:${showVwap ? 1 : 0}:${showSupertrend ? 1 : 0}`;
     const firstT0 = mainData.length ? Number(mainData[0].time) : 0;
     const lastT0 = mainData.length
       ? Number(mainData[mainData.length - 1].time)
@@ -1859,6 +2164,11 @@ function TradingViewCanvas({
           prepared.vwapData[prepared.vwapData.length - 1],
         );
       }
+      if (prepared.supertrendData.length) {
+        supertrendRef.current?.update(
+          prepared.supertrendData[prepared.supertrendData.length - 1],
+        );
+      }
     } else {
       if (desiredKind === "Area") {
         (series as ISeriesApi<"Area">).setData(prepared.lineData);
@@ -1885,6 +2195,7 @@ function TradingViewCanvas({
       emaFastRef.current?.setData(prepared.emaFastData);
       emaSlowRef.current?.setData(prepared.emaSlowData);
       vwapSeriesRef.current?.setData(prepared.vwapData);
+      supertrendRef.current?.setData(prepared.supertrendData);
     }
 
     seriesSyncRef.current = {
@@ -1959,43 +2270,7 @@ function TradingViewCanvas({
         }
       }
 
-      if (userMarkers.length > 0) {
-        const byBarTime = new Map<number, UserChartMarker[]>();
-        for (const m of userMarkers) {
-          if (
-            !Number.isFinite(m.time) ||
-            m.time < firstT - 600 ||
-            m.time > lastT + Math.max(stepSec, 600)
-          ) {
-            continue;
-          }
-          const barTime = findBarTime(
-            visibleTimes,
-            m.time,
-            Math.max(stepSec, 600),
-          );
-          if (barTime === null) continue;
-          const list = byBarTime.get(barTime) ?? [];
-          if (!list.some((x) => x.roundSlot === m.roundSlot)) list.push(m);
-          byBarTime.set(barTime, list);
-        }
-        for (const barTime of [...byBarTime.keys()].sort((a, b) => a - b)) {
-          const list = byBarTime.get(barTime)!;
-          const isCurrentOrPlanned = list.some(
-            (x) => x.kind === "active" || x.kind === "planned" || !x.settled,
-          );
-          const label =
-            list.length === 1 ? String(list[0].roundSlot) : `${list.length}r`;
-          mappedMarkers.push({
-            time: barTime as UTCTimestamp,
-            position: "belowBar",
-            color: isCurrentOrPlanned ? "#D4A24C" : "#8A93A5",
-            shape: "circle",
-            text: label,
-            size: 1,
-          });
-        }
-      }
+      // User positions now render in coordinate-synced Perp-Order-Style `.rmc-pos-layer`
     }
 
     mappedMarkers.sort((a, b) => Number(a.time) - Number(b.time));
@@ -2028,6 +2303,7 @@ function TradingViewCanvas({
         }
       }
     }
+    scheduleOverlaySync.current();
   }, [
     prepared,
     tab,
@@ -2038,6 +2314,7 @@ function TradingViewCanvas({
     showEmaCross,
     showBollinger,
     showVwap,
+    showSupertrend,
     roundOutcomes,
     focusRange,
     userMarkers,
@@ -2216,6 +2493,69 @@ function TradingViewCanvas({
         }),
       );
     }
+
+    // Stage 2: Previous Round High / Low / Open (PRH / PRL / PRO)
+    if (showPrevRoundHL && interval !== "1d" && prepared.rawBars.length >= 2) {
+      const latestSec = prepared.rawBars[prepared.rawBars.length - 1].time;
+      const prevStart = Math.floor(latestSec / 600) * 600 - 600;
+      const prevEnd = prevStart + 600;
+      const prevBars = prepared.rawBars.filter(
+        (b) => b.time >= prevStart && b.time < prevEnd,
+      );
+      if (prevBars.length > 0) {
+        const prOpen = prevBars[0].open;
+        let prHigh = prevBars[0].high;
+        let prLow = prevBars[0].low;
+        for (const b of prevBars) {
+          if (b.high > prHigh) prHigh = b.high;
+          if (b.low < prLow) prLow = b.low;
+        }
+        priceLinesRef.current.push(
+          series.createPriceLine({
+            price: prHigh,
+            color: "rgba(47, 184, 140, 0.58)",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "PRH",
+          }),
+          series.createPriceLine({
+            price: prLow,
+            color: "rgba(224, 86, 111, 0.58)",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dashed,
+            axisLabelVisible: true,
+            title: "PRL",
+          }),
+          series.createPriceLine({
+            price: prOpen,
+            color: "rgba(139, 149, 168, 0.50)",
+            lineWidth: 1,
+            lineStyle: LineStyle.Dotted,
+            axisLabelVisible: false,
+            title: "PRO",
+          }),
+        );
+      }
+    }
+
+    // Stage 2: User-placed Horizontal Price Alert Lines
+    for (const al of drawings.alerts) {
+      priceLinesRef.current.push(
+        series.createPriceLine({
+          price: al.price,
+          color: al.triggered ? "rgba(139, 149, 168, 0.55)" : "#D4A24C",
+          lineWidth: 1,
+          lineStyle: LineStyle.Dashed,
+          axisLabelVisible: true,
+          title: al.triggered
+            ? "Alert ✓"
+            : al.direction === "below"
+              ? "Alert ↓"
+              : "Alert ↑",
+        }),
+      );
+    }
   }, [
     tab,
     candleMode,
@@ -2225,9 +2565,12 @@ function TradingViewCanvas({
     rangeOuterBps,
     showRangeLines,
     showAtr10m,
+    showPrevRoundHL,
     avgMoveBps10m,
     focusRange,
     highlightRange,
+    prepared.rawBars,
+    drawings.alerts,
   ]);
 
   // Reset chart view (zoom, pan, vertical auto-scale) without wiping style/indicators
@@ -2312,42 +2655,1542 @@ function TradingViewCanvas({
   const lastBarSec = prepared.rawBars.length
     ? prepared.rawBars[prepared.rawBars.length - 1].time
     : Math.floor(Date.now() / 1000);
-  const upcomingPlanned = useMemo(
+  const currentPrice = prepared.rawBars.length
+    ? prepared.rawBars[prepared.rawBars.length - 1].close
+    : null;
+
+  // Trigger any crossed user horizontal price alert lines
+  useEffect(() => {
+    if (currentPrice === null || !Number.isFinite(currentPrice)) return;
+    const crossed = drawings.alerts.filter(
+      (al) =>
+        !al.triggered &&
+        ((al.direction === "above" && currentPrice >= al.price) ||
+          (al.direction === "below" && currentPrice <= al.price)),
+    );
+    if (crossed.length === 0) return;
+    const crossedIds = new Set(crossed.map((c) => c.id));
+    const next: ChartDrawingsState = {
+      ...drawings,
+      alerts: drawings.alerts.map((al) =>
+        crossedIds.has(al.id) ? { ...al, triggered: true } : al,
+      ),
+    };
+    onChangeDrawings(next);
+    saveChartDrawings(walletOwner, next);
+    for (const al of crossed) {
+      onPriceAlertTriggered?.({ price: al.price, direction: al.direction });
+    }
+  }, [
+    currentPrice,
+    drawings,
+    walletOwner,
+    onChangeDrawings,
+    onPriceAlertTriggered,
+  ]);
+
+  const outcomeByStart = useMemo(() => {
+    const map = new Map<number, TenMinOutcome>();
+    for (const oc of roundOutcomes) map.set(oc.startSec, oc);
+    return map;
+  }, [roundOutcomes]);
+
+  const rangeProbs = useMemo(() => {
+    if (!showRangeProb) return null;
+    const remSec = 600 - (Math.floor(Date.now() / 1000) % 600);
+    return computeRangeProbabilities({
+      openPrice: anchorOpenPrice,
+      currentPrice,
+      remainingSec: remSec,
+      bars: prepared.rawBars,
+      innerBps: rangeInnerBps,
+      outerBps: rangeOuterBps,
+    });
+  }, [
+    showRangeProb,
+    anchorOpenPrice,
+    currentPrice,
+    prepared.rawBars,
+    rangeInnerBps,
+    rangeOuterBps,
+  ]);
+
+  const subpaneCount = (showRsi14 ? 1 : 0) + (showMacd ? 1 : 0);
+
+  useEffect(() => {
+    scheduleOverlaySync.current();
+  }, [
+    userMarkers,
+    anchorOpenPrice,
+    focusRange,
+    showRsi14,
+    showMacd,
+    interval,
+    tab,
+    candleMode,
+    allocationWeights,
+    showPreviewBands,
+    chartHeightPx,
+    drawings.trendlines,
+  ]);
+
+  const activeInspectSlot = pinnedSlot ?? hoveredTagSlot ?? crosshairSlot;
+
+  const overlayModel = useMemo(() => {
+    const chart = chartRef.current;
+    const series = seriesRef.current;
+    const host = hostRef.current;
+    const hasPreview = Boolean(
+      showPreviewBands &&
+      interval !== "1d" &&
+      Array.isArray(allocationWeights) &&
+      allocationWeights.length === 5,
+    );
+    const hasDrawings =
+      drawings.trendlines.length > 0 ||
+      Boolean(rulerState) ||
+      Boolean(trendDraft);
+    if (
+      !chart ||
+      !series ||
+      !host ||
+      (!userMarkers.length && !hasPreview && !hasDrawings) ||
+      !prepared.rawBars.length
+    ) {
+      return {
+        plotW: 0,
+        plotH: 0,
+        priceScaleW: 66,
+        liveTag: null as null | {
+          marker: UserChartMarker;
+          x1: number | null;
+          x2: number | null;
+          yOpen: number;
+          openPrice: number;
+          liveRange: number | null;
+          liveMoveBps: number | null;
+          inRange: boolean | null;
+          rangesLabel: string;
+        },
+        settledBadges: [] as Array<{
+          marker: UserChartMarker;
+          x1: number;
+          x2: number;
+          y: number;
+          compact: boolean;
+          tone: "win" | "claim" | "miss";
+        }>,
+        queuedRail: [] as UserChartMarker[],
+        extraQueued: 0,
+        bands: [] as Array<{
+          key: string;
+          x: number;
+          w: number;
+          y: number;
+          h: number;
+          color: string;
+          opacity: number;
+          stroke?: string;
+        }>,
+        previewBands: [] as Array<{
+          key: string;
+          x: number;
+          w: number;
+          y: number;
+          h: number;
+          color: string;
+          opacity: number;
+          letter: string;
+          pctLabel: string;
+        }>,
+        entryLines: [] as Array<{
+          key: string;
+          x1: number;
+          x2: number | null;
+          color: string;
+          strong: boolean;
+        }>,
+        trendlineSegments: [] as Array<{
+          id: string;
+          x1: number;
+          y1: number;
+          x2: number;
+          y2: number;
+        }>,
+      };
+    }
+
+    const hostW = host.clientWidth || 640;
+    const hostH = host.clientHeight || 310;
+    let priceScaleW = 66;
+    try {
+      const w = chart.priceScale("right").width();
+      if (Number.isFinite(w) && w > 24 && w < 140) priceScaleW = Math.round(w);
+    } catch {}
+    const plotW = Math.max(80, hostW - priceScaleW);
+    const mainRatio = subpaneCount === 2 ? 0.56 : subpaneCount === 1 ? 0.72 : 1;
+    const plotH = Math.max(80, Math.round(hostH * mainRatio) - 28);
+    const mainData =
+      tab === "Line" || tab === "Baseline"
+        ? prepared.lineData
+        : prepared.candleData;
+    const visibleTimes = mainData.map((d) => Number(d.time));
+    const stepSec = effectiveStepSec;
+    const ts = chart.timeScale();
+    const lastVisibleT = visibleTimes.length
+      ? visibleTimes[visibleTimes.length - 1]
+      : lastBarSec;
+    const lastVisibleX = visibleTimes.length
+      ? ts.timeToCoordinate(lastVisibleT as UTCTimestamp)
+      : null;
+    const prevVisibleT =
+      visibleTimes.length >= 2 ? visibleTimes[visibleTimes.length - 2] : null;
+    const prevVisibleX =
+      prevVisibleT !== null
+        ? ts.timeToCoordinate(prevVisibleT as UTCTimestamp)
+        : null;
+    const pxPerSec =
+      lastVisibleX !== null &&
+      prevVisibleX !== null &&
+      lastVisibleT > (prevVisibleT ?? 0)
+        ? (Number(lastVisibleX) - Number(prevVisibleX)) /
+          (lastVisibleT - (prevVisibleT as number))
+        : 8 / Math.max(10, stepSec);
+
+    const projectTime = (sec: number): number | null => {
+      try {
+        const exact = ts.timeToCoordinate(sec as UTCTimestamp);
+        if (exact !== null && Number.isFinite(Number(exact))) {
+          return Number(exact);
+        }
+      } catch {}
+      if (!visibleTimes.length) return null;
+      if (sec > lastVisibleT && lastVisibleX !== null) {
+        return Number(lastVisibleX) + (sec - lastVisibleT) * pxPerSec;
+      }
+      const snapped = findBarTime(visibleTimes, sec, Math.max(stepSec, 600));
+      if (snapped !== null) {
+        try {
+          const coord = ts.timeToCoordinate(snapped as UTCTimestamp);
+          if (coord !== null && Number.isFinite(Number(coord))) {
+            return Number(coord) + (sec - snapped) * pxPerSec;
+          }
+        } catch {}
+      }
+      return null;
+    };
+
+    const projectPrice = (p: number): number | null => {
+      try {
+        const y = series.priceToCoordinate(p);
+        return y !== null && Number.isFinite(Number(y)) ? Number(y) : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const resolveRoundPrices = (m: UserChartMarker) => {
+      const oc = outcomeByStart.get(m.time);
+      const isLive =
+        m.kind === "live" ||
+        (m.kind === "active" &&
+          m.time <= lastBarSec &&
+          m.time + 600 > lastBarSec);
+      const barAtStart = prepared.rawBars.find(
+        (b) => b.time >= m.time && b.time < m.time + 600,
+      );
+      const openP =
+        m.openPrice ??
+        (isLive ? anchorOpenPrice : null) ??
+        oc?.open ??
+        barAtStart?.open ??
+        null;
+      const closeP =
+        m.closePrice ?? (isLive ? currentPrice : null) ?? oc?.close ?? null;
+      const inBps = m.innerBps ?? rangeInnerBps;
+      const outBps = m.outerBps ?? rangeOuterBps;
+      const moveBps =
+        openP && closeP && openP > 0
+          ? Math.round(((closeP - openP) / openP) * 10_000)
+          : (oc?.moveBps ?? null);
+      const winRange =
+        m.winningRange ??
+        (moveBps !== null
+          ? classifyMoveBps(moveBps, inBps, outBps)
+          : (oc?.range ?? null));
+      let minLow = barAtStart?.low ?? openP ?? null;
+      for (const b of prepared.rawBars) {
+        if (b.time >= m.time && b.time < m.time + 600) {
+          if (minLow === null || b.low < minLow) minLow = b.low;
+        }
+      }
+      return {
+        openP,
+        closeP,
+        inBps,
+        outBps,
+        moveBps,
+        winRange,
+        minLow,
+        isLive,
+      };
+    };
+
+    const bands: Array<{
+      key: string;
+      x: number;
+      w: number;
+      y: number;
+      h: number;
+      color: string;
+      opacity: number;
+      stroke?: string;
+    }> = [];
+    const entryLines: Array<{
+      key: string;
+      x1: number;
+      x2: number | null;
+      color: string;
+      strong: boolean;
+    }> = [];
+
+    const addBandsFor = (m: UserChartMarker, highlighted: boolean) => {
+      const rp = resolveRoundPrices(m);
+      if (!rp.openP || interval === "1d") return;
+      const rawX1 = projectTime(m.time);
+      const rawX2 = projectTime(m.time + 600);
+      if (rawX1 === null && rawX2 === null) return;
+      const x1 = rawX1 ?? rawX2! - 600 * pxPerSec;
+      const x2 = rawX2 ?? x1 + 600 * pxPerSec;
+      const bx1 = Math.max(0, Math.min(plotW, x1));
+      const bx2 = Math.max(0, Math.min(plotW, Math.max(x2, x1 + 6)));
+      const bw = bx2 - bx1;
+      if (bw < 2) return;
+
+      const isWide =
+        !m.ranges || m.ranges.length === 0 || m.ranges.length === 5;
+      const lineColor = rp.isLive
+        ? rp.winRange !== null && m.ranges?.includes(rp.winRange)
+          ? "#2FB88C"
+          : "#D4A24C"
+        : m.hasUnclaimed
+          ? "#E5476A"
+          : m.exactHit
+            ? "#2FB88C"
+            : "#8A93A5";
+      if (x1 >= 0 && x1 <= plotW) {
+        entryLines.push({
+          key: `el-${m.roundSlot}`,
+          x1,
+          x2: x2 <= plotW ? x2 : null,
+          color: lineColor,
+          strong: highlighted || rp.isLive,
+        });
+      }
+
+      const inRel = rp.inBps / 10_000;
+      const outRel = rp.outBps / 10_000;
+      const yTop = 28;
+      const yBot = plotH;
+      const clampY = (val: number | null, fb: number) =>
+        val === null ? fb : Math.max(yTop, Math.min(yBot, val));
+      const yPosOut = clampY(projectPrice(rp.openP * (1 + outRel)), yTop);
+      const yPosIn = clampY(projectPrice(rp.openP * (1 + inRel)), yTop);
+      const yNegIn = clampY(projectPrice(rp.openP * (1 - inRel)), yBot);
+      const yNegOut = clampY(projectPrice(rp.openP * (1 - outRel)), yBot);
+
+      const rangeInterval = (r: number): [number, number] => {
+        if (r === 4) return [yTop, yPosOut];
+        if (r === 3) return [yPosOut, yPosIn];
+        if (r === 2) return [yPosIn, yNegIn];
+        if (r === 1) return [yNegIn, yNegOut];
+        return [yNegOut, yBot];
+      };
+
+      if (isWide) {
+        bands.push({
+          key: `win-${m.roundSlot}`,
+          x: bx1,
+          w: bw,
+          y: yTop,
+          h: Math.max(0, yBot - yTop),
+          color: "#8B95A8",
+          opacity: highlighted ? 0.09 : 0.045,
+        });
+        if (rp.winRange !== null) {
+          const [ry1, ry2] = rangeInterval(rp.winRange);
+          if (ry2 - ry1 >= 2) {
+            bands.push({
+              key: `wide-hit-${m.roundSlot}`,
+              x: bx1,
+              w: bw,
+              y: ry1,
+              h: ry2 - ry1,
+              color: RANGE_SPECTRUM_COLORS[rp.winRange] ?? "#2FB88C",
+              opacity: highlighted ? 0.16 : 0.09,
+            });
+          }
+        }
+      } else {
+        for (const r of m.ranges!) {
+          const [ry1, ry2] = rangeInterval(r);
+          if (ry2 - ry1 < 2) continue;
+          const c = RANGE_SPECTRUM_COLORS[r] ?? "#2FB88C";
+          bands.push({
+            key: `rng-${m.roundSlot}-${r}`,
+            x: bx1,
+            w: bw,
+            y: ry1,
+            h: ry2 - ry1,
+            color: c,
+            opacity: highlighted ? 0.17 : 0.1,
+            stroke: c,
+          });
+        }
+      }
+    };
+
+    let liveTag: {
+      marker: UserChartMarker;
+      x1: number | null;
+      x2: number | null;
+      yOpen: number;
+      openPrice: number;
+      liveRange: number | null;
+      liveMoveBps: number | null;
+      inRange: boolean | null;
+      rangesLabel: string;
+    } | null = null;
+    const queuedAll: UserChartMarker[] = [];
+    const settledRaw: Array<{
+      marker: UserChartMarker;
+      x1: number;
+      x2: number;
+      y: number;
+      tone: "win" | "claim" | "miss";
+    }> = [];
+
+    for (const m of userMarkers) {
+      if (!Number.isFinite(m.time)) continue;
+      const isLive =
+        m.kind === "live" ||
+        (m.kind === "active" &&
+          m.time <= lastBarSec &&
+          m.time + 600 > lastBarSec);
+      const isQueuedOrPlanned =
+        m.kind === "queued" ||
+        m.kind === "planned" ||
+        (m.kind === "active" && m.time > lastBarSec);
+      if (isLive) {
+        const rp = resolveRoundPrices(m);
+        if (rp.openP) {
+          const yRaw = projectPrice(rp.openP);
+          const yOpen =
+            yRaw !== null
+              ? Math.max(36, Math.min(plotH - 52, yRaw))
+              : Math.round(plotH * 0.42);
+          const x1 = projectTime(m.time);
+          const x2 = projectTime(m.time + 600);
+          const inRange =
+            rp.winRange !== null && m.ranges && m.ranges.length > 0
+              ? m.ranges.includes(rp.winRange)
+              : null;
+          liveTag = {
+            marker: m,
+            x1,
+            x2,
+            yOpen,
+            openPrice: rp.openP,
+            liveRange: rp.winRange,
+            liveMoveBps: rp.moveBps,
+            inRange,
+            rangesLabel: formatRangesShort(m.ranges),
+          };
+          addBandsFor(m, activeInspectSlot === m.roundSlot);
+        }
+      } else if (isQueuedOrPlanned) {
+        queuedAll.push(m);
+      } else {
+        const x1 = projectTime(m.time);
+        if (x1 === null || x1 < -20 || x1 > plotW + 10) continue;
+        const x2 = projectTime(m.time + 600) ?? x1 + 600 * pxPerSec;
+        const rp = resolveRoundPrices(m);
+        const yLow = rp.minLow !== null ? projectPrice(rp.minLow) : null;
+        const y =
+          yLow !== null
+            ? Math.max(38, Math.min(plotH - 32, yLow + 10))
+            : plotH - 38;
+        const tone: "win" | "claim" | "miss" = m.hasUnclaimed
+          ? "claim"
+          : m.exactHit
+            ? "win"
+            : "miss";
+        settledRaw.push({ marker: m, x1, x2, y, tone });
+        if (activeInspectSlot === m.roundSlot) {
+          addBandsFor(m, true);
+        }
+      }
+    }
+
+    const orderedSettled = [...settledRaw].sort((a, b) => a.x1 - b.x1);
+    const hasTightPair = orderedSettled.some(
+      (it, i) => i > 0 && Math.abs(it.x1 - orderedSettled[i - 1].x1) < 76,
+    );
+    const compactBadges = plotW < 460 || settledRaw.length > 6 || hasTightPair;
+    const minGap = compactBadges ? 44 : 74;
+    const settledBadges: Array<{
+      marker: UserChartMarker;
+      x1: number;
+      x2: number;
+      y: number;
+      compact: boolean;
+      tone: "win" | "claim" | "miss";
+    }> = [];
+    for (const item of orderedSettled) {
+      const clampedX = Math.max(
+        24,
+        Math.min(plotW - (compactBadges ? 26 : 42), item.x1),
+      );
+      const isInspected = activeInspectSlot === item.marker.roundSlot;
+      const prev = settledBadges[settledBadges.length - 1];
+      if (prev && Math.abs(clampedX - prev.x1) < minGap) {
+        if (
+          Math.abs(clampedX - prev.x1) >= 22 &&
+          Math.abs(item.y - prev.y) < 22
+        ) {
+          const staggeredY =
+            prev.y > 64 ? prev.y - 23 : Math.min(plotH - 32, prev.y + 23);
+          settledBadges.push({
+            ...item,
+            x1: clampedX,
+            y: staggeredY,
+            compact: compactBadges,
+          });
+          continue;
+        }
+        const prevPri =
+          (activeInspectSlot === prev.marker.roundSlot ? 3 : 0) +
+          (prev.tone === "claim" ? 2 : prev.tone === "win" ? 1 : 0);
+        const curPri =
+          (isInspected ? 3 : 0) +
+          (item.tone === "claim" ? 2 : item.tone === "win" ? 1 : 0);
+        if (curPri >= prevPri) {
+          settledBadges[settledBadges.length - 1] = {
+            ...item,
+            x1: clampedX,
+            compact: compactBadges,
+          };
+        }
+        continue;
+      }
+      settledBadges.push({ ...item, x1: clampedX, compact: compactBadges });
+    }
+
+    const previewBands: Array<{
+      key: string;
+      x: number;
+      w: number;
+      y: number;
+      h: number;
+      color: string;
+      opacity: number;
+      letter: string;
+      pctLabel: string;
+    }> = [];
+    if (hasPreview && allocationWeights) {
+      const refP = currentPrice ?? anchorOpenPrice;
+      if (refP && refP > 0) {
+        const inRel = rangeInnerBps / 10_000;
+        const outRel = rangeOuterBps / 10_000;
+        const yTop = 28;
+        const yBot = plotH;
+        const clampY = (val: number | null, fb: number) =>
+          val === null ? fb : Math.max(yTop, Math.min(yBot, val));
+        const yPosOut = clampY(projectPrice(refP * (1 + outRel)), yTop);
+        const yPosIn = clampY(projectPrice(refP * (1 + inRel)), yTop);
+        const yNegIn = clampY(projectPrice(refP * (1 - inRel)), yBot);
+        const yNegOut = clampY(projectPrice(refP * (1 - outRel)), yBot);
+        const segs: [number, number][] = [
+          [yNegOut, yBot],
+          [yNegIn, yNegOut],
+          [yPosIn, yNegIn],
+          [yPosOut, yPosIn],
+          [yTop, yPosOut],
+        ];
+        const stripW = plotW < 420 ? 34 : 46;
+        const stripX = Math.max(0, plotW - stripW);
+        for (let r = 0; r < 5; r++) {
+          const wBps = Number(allocationWeights[r] ?? 0);
+          if (!Number.isFinite(wBps) || wBps <= 0) continue;
+          const [ry1, ry2] = segs[r];
+          const rh = ry2 - ry1;
+          if (rh < 3) continue;
+          const pct = Math.round(wBps / 100);
+          const isHl = highlightRange === r;
+          previewBands.push({
+            key: `prev-${r}`,
+            x: stripX,
+            w: stripW,
+            y: ry1,
+            h: rh,
+            color: RANGE_SPECTRUM_COLORS[r] ?? "#2FB88C",
+            opacity: isHl
+              ? 0.28
+              : Math.min(0.24, 0.08 + (wBps / 10_000) * 0.22),
+            letter: RANGE_LETTERS[r],
+            pctLabel: `${pct}%`,
+          });
+        }
+      }
+    }
+
+    const trendlineSegments: Array<{
+      id: string;
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+    }> = [];
+    for (const tl of drawings.trendlines) {
+      const x1 = projectTime(tl.t1);
+      const y1 = projectPrice(tl.p1);
+      const x2 = projectTime(tl.t2);
+      const y2 = projectPrice(tl.p2);
+      if (x1 !== null && y1 !== null && x2 !== null && y2 !== null) {
+        trendlineSegments.push({ id: tl.id, x1, y1, x2, y2 });
+      }
+    }
+
+    const sortedQueued = queuedAll.sort((a, b) => a.time - b.time);
+    return {
+      plotW,
+      plotH,
+      priceScaleW,
+      liveTag,
+      settledBadges,
+      queuedRail: sortedQueued.slice(0, 2),
+      extraQueued: Math.max(0, sortedQueued.length - 2),
+      bands,
+      previewBands,
+      entryLines,
+      trendlineSegments,
+    };
+  }, [
+    overlayTick,
+    userMarkers,
+    prepared.rawBars,
+    prepared.candleData,
+    prepared.lineData,
+    anchorOpenPrice,
+    currentPrice,
+    rangeInnerBps,
+    rangeOuterBps,
+    outcomeByStart,
+    effectiveStepSec,
+    interval,
+    tab,
+    subpaneCount,
+    lastBarSec,
+    activeInspectSlot,
+    allocationWeights,
+    showPreviewBands,
+    highlightRange,
+    chartHeightPx,
+    drawings.trendlines,
+    rulerState,
+    trendDraft,
+  ]);
+
+  const inspectedMarker = useMemo(
     () =>
-      userMarkers
-        .filter((m) => m.kind === "planned" && m.time > lastBarSec + 60)
-        .slice(0, 4),
-    [userMarkers, lastBarSec],
+      activeInspectSlot !== null
+        ? (userMarkers.find((m) => m.roundSlot === activeInspectSlot) ?? null)
+        : null,
+    [activeInspectSlot, userMarkers],
   );
 
+  const inspectedDetails = useMemo(() => {
+    if (!inspectedMarker) return null;
+    const oc = outcomeByStart.get(inspectedMarker.time);
+    const isLive =
+      inspectedMarker.kind === "live" ||
+      (inspectedMarker.kind === "active" &&
+        inspectedMarker.time <= lastBarSec &&
+        inspectedMarker.time + 600 > lastBarSec);
+    const isQueued =
+      inspectedMarker.kind === "queued" ||
+      (inspectedMarker.kind === "active" && inspectedMarker.time > lastBarSec);
+    const isPlanned = inspectedMarker.kind === "planned";
+    const barAtStart = prepared.rawBars.find(
+      (b) =>
+        b.time >= inspectedMarker.time && b.time < inspectedMarker.time + 600,
+    );
+    const openP =
+      inspectedMarker.openPrice ??
+      (isLive ? anchorOpenPrice : null) ??
+      oc?.open ??
+      barAtStart?.open ??
+      null;
+    const closeP =
+      inspectedMarker.closePrice ??
+      (isLive ? currentPrice : null) ??
+      oc?.close ??
+      null;
+    const inBps = inspectedMarker.innerBps ?? rangeInnerBps;
+    const outBps = inspectedMarker.outerBps ?? rangeOuterBps;
+    const moveBps =
+      openP && closeP && openP > 0
+        ? Math.round(((closeP - openP) / openP) * 10_000)
+        : (oc?.moveBps ?? null);
+    const winRange =
+      inspectedMarker.winningRange ??
+      (moveBps !== null
+        ? classifyMoveBps(moveBps, inBps, outBps)
+        : (oc?.range ?? null));
+    const inRange =
+      winRange !== null &&
+      inspectedMarker.ranges &&
+      inspectedMarker.ranges.length > 0
+        ? inspectedMarker.ranges.includes(winRange)
+        : null;
+    const estLive = isLive
+      ? estimateLiveReturnSol(inspectedMarker.rangeSol, winRange)
+      : null;
+    const retPct = (() => {
+      if (!inspectedMarker.committedSol || !inspectedMarker.solReturned) {
+        return null;
+      }
+      const c = Number(String(inspectedMarker.committedSol).replace(/,/g, ""));
+      const r = Number(String(inspectedMarker.solReturned).replace(/,/g, ""));
+      if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(r)) return null;
+      return `${((r / c) * 100).toFixed(1)}%`;
+    })();
+    return {
+      isLive,
+      isQueued,
+      isPlanned,
+      openP,
+      closeP,
+      moveBps,
+      winRange,
+      inRange,
+      estLive,
+      retPct,
+    };
+  }, [
+    inspectedMarker,
+    outcomeByStart,
+    lastBarSec,
+    prepared.rawBars,
+    anchorOpenPrice,
+    currentPrice,
+    rangeInnerBps,
+    rangeOuterBps,
+  ]);
+
+  const togglePin = (slot: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setPinnedSlot((prev) => (prev === slot ? null : slot));
+  };
+
+  const coordToChartValues = (clientX: number, clientY: number) => {
+    const host = hostRef.current;
+    const chart = chartRef.current;
+    const series = seriesRef.current;
+    if (!host || !chart || !series) return null;
+    const rect = host.getBoundingClientRect();
+    const x = Math.max(0, Math.min(rect.width, clientX - rect.left));
+    const y = Math.max(0, Math.min(rect.height, clientY - rect.top));
+    let p: number | null = null;
+    try {
+      const rawP = series.coordinateToPrice(y);
+      if (rawP !== null && Number.isFinite(Number(rawP)) && Number(rawP) > 0) {
+        p = Number(rawP);
+      }
+    } catch {}
+    let tSec: number | null = null;
+    try {
+      const rawT = chart.timeScale().coordinateToTime(x);
+      if (typeof rawT === "number" && Number.isFinite(rawT)) tSec = rawT;
+    } catch {}
+    return { x, y, p, tSec };
+  };
+
+  const handleWrapPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as Element | null;
+    if (target?.closest("button, .rmc-pos-card")) return;
+    const wantRuler = activeTool === "ruler" || (e.shiftKey && !activeTool);
+    if (!activeTool && !wantRuler) {
+      if (rulerState) setRulerState(null);
+      return;
+    }
+    const pt = coordToChartValues(e.clientX, e.clientY);
+    if (!pt || pt.p === null) return;
+    if (activeTool === "alert") {
+      e.preventDefault();
+      e.stopPropagation();
+      const priceVal = Math.round(pt.p * 100) / 100;
+      const direction: "above" | "below" =
+        currentPrice !== null && priceVal < currentPrice ? "below" : "above";
+      const next: ChartDrawingsState = {
+        ...drawings,
+        alerts: [
+          {
+            id: `al-${Date.now().toString(36)}`,
+            price: priceVal,
+            direction,
+            triggered: false,
+          },
+          ...drawings.alerts,
+        ].slice(0, 12),
+      };
+      onChangeDrawings(next);
+      saveChartDrawings(walletOwner, next);
+      onClearTool?.();
+      return;
+    }
+    if (activeTool === "trendline") {
+      e.preventDefault();
+      e.stopPropagation();
+      const tVal = pt.tSec ?? lastBarSec;
+      if (!trendDraft) {
+        setTrendDraft({
+          t1: tVal,
+          p1: pt.p,
+          x1: pt.x,
+          y1: pt.y,
+          x2: pt.x,
+          y2: pt.y,
+        });
+      } else {
+        const next: ChartDrawingsState = {
+          ...drawings,
+          trendlines: [
+            {
+              id: `tl-${Date.now().toString(36)}`,
+              t1: trendDraft.t1,
+              p1: trendDraft.p1,
+              t2: tVal,
+              p2: pt.p,
+            },
+            ...drawings.trendlines,
+          ].slice(0, 16),
+        };
+        onChangeDrawings(next);
+        saveChartDrawings(walletOwner, next);
+        setTrendDraft(null);
+        onClearTool?.();
+      }
+      return;
+    }
+    if (wantRuler) {
+      e.preventDefault();
+      e.stopPropagation();
+      setRulerState({
+        x1: pt.x,
+        y1: pt.y,
+        x2: pt.x,
+        y2: pt.y,
+        p1: pt.p,
+        p2: pt.p,
+        t1: pt.tSec,
+        t2: pt.tSec,
+        dragging: true,
+      });
+    }
+  };
+
+  const handleWrapPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (rulerState?.dragging) {
+      const pt = coordToChartValues(e.clientX, e.clientY);
+      if (!pt) return;
+      setRulerState((prev) =>
+        prev
+          ? {
+              ...prev,
+              x2: pt.x,
+              y2: pt.y,
+              p2: pt.p ?? prev.p2,
+              t2: pt.tSec ?? prev.t2,
+            }
+          : null,
+      );
+    } else if (trendDraft) {
+      const pt = coordToChartValues(e.clientX, e.clientY);
+      if (!pt) return;
+      setTrendDraft((prev) => (prev ? { ...prev, x2: pt.x, y2: pt.y } : null));
+    }
+  };
+
+  const handleWrapPointerUp = () => {
+    if (rulerState?.dragging) {
+      setRulerState((prev) => (prev ? { ...prev, dragging: false } : null));
+      if (activeTool === "ruler") onClearTool?.();
+    }
+  };
+
+  const rulerMetrics = useMemo(() => {
+    if (!rulerState || !Number.isFinite(rulerState.p1) || rulerState.p1 <= 0) {
+      return null;
+    }
+    const delta = rulerState.p2 - rulerState.p1;
+    const pct = (delta / rulerState.p1) * 100;
+    const bps = pct * 100;
+    const rangeIdx = classifyMoveBps(bps, rangeInnerBps, rangeOuterBps);
+    const durSec =
+      rulerState.t1 !== null && rulerState.t2 !== null
+        ? Math.abs(rulerState.t2 - rulerState.t1)
+        : null;
+    const durLabel =
+      durSec !== null && durSec > 0
+        ? durSec >= 3600
+          ? `${(durSec / 3600).toFixed(1)}h`
+          : durSec >= 60
+            ? `${Math.round(durSec / 60)}m`
+            : `${Math.round(durSec)}s`
+        : null;
+    return {
+      delta,
+      pct,
+      bps,
+      rangeIdx,
+      letter: RANGE_LETTERS[rangeIdx],
+      durLabel,
+    };
+  }, [rulerState, rangeInnerBps, rangeOuterBps]);
+
+  const activeToolHint =
+    activeTool === "ruler"
+      ? "Drag on chart to measure price move & WEN range (or hold Shift+Drag)"
+      : activeTool === "alert"
+        ? "Click chart at any price level to drop a crossing alert line"
+        : activeTool === "trendline"
+          ? trendDraft
+            ? "Click second point to place trendline"
+            : "Click start point to draw trendline"
+          : null;
+
   return (
-    <div className={`rmc-tv-wrap${showRsi14 ? " has-subpane" : ""}`}>
+    <div
+      className={`rmc-tv-wrap${subpaneCount === 2 ? " has-two-subpanes" : subpaneCount === 1 ? " has-subpane" : ""}${activeTool ? " is-tool-active" : ""}`}
+      style={
+        chartHeightPx
+          ? { height: chartHeightPx + subpaneCount * 72 }
+          : undefined
+      }
+      onPointerDownCapture={handleWrapPointerDown}
+      onPointerMove={handleWrapPointerMove}
+      onPointerUp={handleWrapPointerUp}
+      onClick={() => {
+        if (pinnedSlot !== null) setPinnedSlot(null);
+      }}
+    >
       {topOverlay}
+      {activeToolHint && (
+        <div className="rmc-tool-hint" role="status">
+          <span>{activeToolHint}</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setTrendDraft(null);
+              setRulerState(null);
+              onClearTool?.();
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
+      {rangeProbs && (
+        <div className="rmc-prob-bar" aria-label="Live 10m Range Odds">
+          <small>Odds</small>
+          {RANGE_LETTERS.map((ltr, idx) => (
+            <span key={ltr}>
+              <b style={{ color: RANGE_SPECTRUM_COLORS[idx] }}>{ltr}</b>
+              <em>{rangeProbs[idx]}%</em>
+            </span>
+          ))}
+        </div>
+      )}
       <div
         ref={hostRef}
         className="rmc-tv-canvas"
         aria-label={`BTC/USD ${interval} interactive chart`}
       />
-      {(upcomingPlanned.length > 0 || focusRange) && (
+      {overlayModel.plotW > 0 && (
+        <div
+          className="rmc-pos-layer"
+          style={{ width: overlayModel.plotW, height: overlayModel.plotH }}
+          aria-label="Mining round positions"
+        >
+          {(overlayModel.bands.length > 0 ||
+            overlayModel.previewBands.length > 0 ||
+            overlayModel.entryLines.length > 0 ||
+            overlayModel.liveTag ||
+            overlayModel.trendlineSegments.length > 0 ||
+            Boolean(trendDraft) ||
+            Boolean(rulerState)) && (
+            <svg
+              className="rmc-pos-svg"
+              width={overlayModel.plotW}
+              height={overlayModel.plotH}
+              aria-hidden="true"
+            >
+              {overlayModel.previewBands.map((pb) => (
+                <g key={pb.key}>
+                  <rect
+                    x={pb.x}
+                    y={pb.y}
+                    width={pb.w}
+                    height={pb.h}
+                    fill={pb.color}
+                    fillOpacity={pb.opacity}
+                  />
+                  <line
+                    x1={pb.x}
+                    x2={pb.x}
+                    y1={pb.y}
+                    y2={pb.y + pb.h}
+                    stroke={pb.color}
+                    strokeOpacity={0.55}
+                    strokeWidth={1.5}
+                  />
+                  {pb.h >= 13 && (
+                    <text
+                      x={pb.x + pb.w - 4}
+                      y={pb.y + pb.h / 2 + 3.5}
+                      textAnchor="end"
+                      fill={pb.color}
+                      fillOpacity={0.92}
+                      fontSize="9.5"
+                      fontWeight="700"
+                    >
+                      {pb.letter} {pb.pctLabel}
+                    </text>
+                  )}
+                </g>
+              ))}
+              {overlayModel.bands.map((b) => (
+                <g key={b.key}>
+                  <rect
+                    x={b.x}
+                    y={b.y}
+                    width={b.w}
+                    height={b.h}
+                    fill={b.color}
+                    fillOpacity={b.opacity}
+                  />
+                  {b.stroke && (
+                    <>
+                      <line
+                        x1={b.x}
+                        x2={b.x + b.w}
+                        y1={b.y}
+                        y2={b.y}
+                        stroke={b.stroke}
+                        strokeOpacity={0.35}
+                        strokeWidth={1}
+                      />
+                      <line
+                        x1={b.x}
+                        x2={b.x + b.w}
+                        y1={b.y + b.h}
+                        y2={b.y + b.h}
+                        stroke={b.stroke}
+                        strokeOpacity={0.35}
+                        strokeWidth={1}
+                      />
+                    </>
+                  )}
+                </g>
+              ))}
+              {overlayModel.entryLines.map((l) => (
+                <g key={l.key}>
+                  <line
+                    x1={l.x1}
+                    x2={l.x1}
+                    y1={28}
+                    y2={overlayModel.plotH}
+                    stroke={l.color}
+                    strokeOpacity={l.strong ? 0.55 : 0.3}
+                    strokeWidth={l.strong ? 1.5 : 1}
+                    strokeDasharray="3 3"
+                  />
+                  {l.x2 !== null && (
+                    <line
+                      x1={l.x2}
+                      x2={l.x2}
+                      y1={28}
+                      y2={overlayModel.plotH}
+                      stroke={l.color}
+                      strokeOpacity={0.22}
+                      strokeWidth={1}
+                      strokeDasharray="2 4"
+                    />
+                  )}
+                </g>
+              ))}
+              {overlayModel.liveTag &&
+                overlayModel.liveTag.x1 !== null &&
+                overlayModel.liveTag.x1 > 120 &&
+                overlayModel.liveTag.x1 <= overlayModel.plotW && (
+                  <line
+                    x1={10}
+                    x2={overlayModel.liveTag.x1}
+                    y1={overlayModel.liveTag.yOpen}
+                    y2={overlayModel.liveTag.yOpen}
+                    stroke={
+                      overlayModel.liveTag.inRange === true
+                        ? "#2FB88C"
+                        : overlayModel.liveTag.inRange === false
+                          ? "#E0566F"
+                          : "#D4A24C"
+                    }
+                    strokeOpacity={0.55}
+                    strokeWidth={1}
+                    strokeDasharray="3 3"
+                  />
+                )}
+              {overlayModel.trendlineSegments.map((tl) => (
+                <g key={tl.id}>
+                  <line
+                    x1={tl.x1}
+                    y1={tl.y1}
+                    x2={tl.x2}
+                    y2={tl.y2}
+                    stroke="#E5476A"
+                    strokeWidth={1.6}
+                    strokeOpacity={0.85}
+                  />
+                  <circle cx={tl.x1} cy={tl.y1} r={3} fill="#E5476A" />
+                  <circle cx={tl.x2} cy={tl.y2} r={3} fill="#E5476A" />
+                </g>
+              ))}
+              {trendDraft && (
+                <g>
+                  <line
+                    x1={trendDraft.x1}
+                    y1={trendDraft.y1}
+                    x2={trendDraft.x2}
+                    y2={trendDraft.y2}
+                    stroke="#E5476A"
+                    strokeWidth={1.5}
+                    strokeDasharray="4 3"
+                  />
+                  <circle
+                    cx={trendDraft.x1}
+                    cy={trendDraft.y1}
+                    r={3.5}
+                    fill="#E5476A"
+                  />
+                </g>
+              )}
+              {rulerState && rulerMetrics && (
+                <g>
+                  <rect
+                    x={Math.min(rulerState.x1, rulerState.x2)}
+                    y={Math.min(rulerState.y1, rulerState.y2)}
+                    width={Math.max(2, Math.abs(rulerState.x2 - rulerState.x1))}
+                    height={Math.max(
+                      2,
+                      Math.abs(rulerState.y2 - rulerState.y1),
+                    )}
+                    fill={
+                      RANGE_SPECTRUM_COLORS[rulerMetrics.rangeIdx] ?? "#2FB88C"
+                    }
+                    fillOpacity={0.14}
+                    stroke={
+                      RANGE_SPECTRUM_COLORS[rulerMetrics.rangeIdx] ?? "#2FB88C"
+                    }
+                    strokeOpacity={0.7}
+                    strokeWidth={1}
+                    strokeDasharray="3 3"
+                  />
+                  <line
+                    x1={rulerState.x1}
+                    y1={rulerState.y1}
+                    x2={rulerState.x2}
+                    y2={rulerState.y2}
+                    stroke={
+                      RANGE_SPECTRUM_COLORS[rulerMetrics.rangeIdx] ?? "#2FB88C"
+                    }
+                    strokeWidth={1.5}
+                  />
+                </g>
+              )}
+            </svg>
+          )}
+          {rulerState && rulerMetrics && (
+            <div
+              className="rmc-ruler-box"
+              style={{
+                left: Math.max(
+                  8,
+                  Math.min(
+                    Math.max(8, overlayModel.plotW - 196),
+                    Math.max(rulerState.x1, rulerState.x2) + 8,
+                  ),
+                ),
+                top: Math.max(
+                  36,
+                  Math.min(
+                    Math.max(36, overlayModel.plotH - 64),
+                    Math.min(rulerState.y1, rulerState.y2),
+                  ),
+                ),
+              }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRulerState(null);
+              }}
+            >
+              <strong
+                style={{ color: RANGE_SPECTRUM_COLORS[rulerMetrics.rangeIdx] }}
+              >
+                Range {rulerMetrics.letter}
+              </strong>
+              <span>
+                {rulerMetrics.delta >= 0 ? "+" : "−"}$
+                {Math.abs(rulerMetrics.delta).toFixed(2)} (
+                {rulerMetrics.pct >= 0 ? "+" : ""}
+                {rulerMetrics.pct.toFixed(2)}%)
+              </span>
+              <small>
+                {rulerMetrics.bps >= 0 ? "+" : ""}
+                {rulerMetrics.bps.toFixed(1)} bps
+                {rulerMetrics.durLabel ? ` · ${rulerMetrics.durLabel}` : ""}
+              </small>
+            </div>
+          )}
+
+          {/* Hyperliquid-style Live Position Perp Tag anchored at Open price */}
+          {overlayModel.liveTag &&
+            (() => {
+              const lt = overlayModel.liveTag;
+              const tone =
+                lt.inRange === true
+                  ? "is-win"
+                  : lt.inRange === false
+                    ? "is-miss"
+                    : "is-queued";
+              const isActive = activeInspectSlot === lt.marker.roundSlot;
+              return (
+                <button
+                  type="button"
+                  className={`rmc-pos-live-tag ${tone}${isActive ? " is-selected" : ""}`}
+                  style={{ top: lt.yOpen }}
+                  onMouseEnter={() => enterHover(lt.marker.roundSlot)}
+                  onMouseLeave={() => leaveHover(lt.marker.roundSlot)}
+                  onClick={(e) => togglePin(lt.marker.roundSlot, e)}
+                >
+                  <i className="rmc-pos-dot" aria-hidden="true" />
+                  <b>#{lt.marker.roundSlot}</b>
+                  {lt.marker.committedSol && (
+                    <span className="rmc-pos-size">
+                      {lt.marker.committedSol} SOL
+                    </span>
+                  )}
+                  {lt.rangesLabel && (
+                    <span className="rmc-pos-rng">{lt.rangesLabel}</span>
+                  )}
+                  {lt.liveRange !== null && (
+                    <em
+                      className={`rmc-pos-live-state ${lt.inRange === false ? "is-out" : "is-in"}`}
+                    >
+                      {RANGE_LETTERS[lt.liveRange]}
+                      {lt.liveMoveBps !== null
+                        ? ` ${lt.liveMoveBps >= 0 ? "+" : ""}${(lt.liveMoveBps / 100).toFixed(2)}%`
+                        : ""}
+                    </em>
+                  )}
+                </button>
+              );
+            })()}
+
+          {/* Historical Settled Perp Execution Badges */}
+          {overlayModel.settledBadges.map((b) => {
+            const isActive = activeInspectSlot === b.marker.roundSlot;
+            return (
+              <button
+                key={b.marker.roundSlot}
+                type="button"
+                className={`rmc-pos-badge is-${b.tone}${isActive ? " is-selected" : ""}`}
+                style={{ left: b.x1, top: b.y }}
+                onMouseEnter={() => enterHover(b.marker.roundSlot)}
+                onMouseLeave={() => leaveHover(b.marker.roundSlot)}
+                onClick={(e) => togglePin(b.marker.roundSlot, e)}
+                aria-label={`Round #${b.marker.roundSlot}${b.marker.committedSol ? ` ${b.marker.committedSol} SOL` : ""}`}
+              >
+                {b.tone === "claim" && (
+                  <i className="rmc-pos-claim-dot" aria-hidden="true" />
+                )}
+                <b>#{b.marker.roundSlot}</b>
+                {!b.compact && b.marker.committedSol && (
+                  <span>{b.marker.committedSol}</span>
+                )}
+              </button>
+            );
+          })}
+
+          {/* Queued / Scheduled Pending Order Strip */}
+          {overlayModel.queuedRail.length > 0 && (
+            <div
+              className={`rmc-pos-queued-rail${focusRange && onClearFocus ? " has-live-snap" : ""}`}
+            >
+              {overlayModel.queuedRail.map((m) => {
+                const isQueued = m.kind === "queued" || m.kind === "active";
+                const isActive = activeInspectSlot === m.roundSlot;
+                return (
+                  <button
+                    key={m.roundSlot}
+                    type="button"
+                    className={`rmc-pos-queued-chip${isQueued ? " is-queued" : " is-planned"}${isActive ? " is-selected" : ""}`}
+                    onMouseEnter={() => enterHover(m.roundSlot)}
+                    onMouseLeave={() => leaveHover(m.roundSlot)}
+                    onClick={(e) => togglePin(m.roundSlot, e)}
+                  >
+                    <i className="rmc-pos-dot" aria-hidden="true" />
+                    <b>#{m.roundSlot}</b>
+                    {m.committedSol && <span>{m.committedSol} SOL</span>}
+                    <small>{formatClockHHMM(m.time)}</small>
+                  </button>
+                );
+              })}
+              {overlayModel.extraQueued > 0 && (
+                <span className="rmc-pos-queued-more">
+                  +{overlayModel.extraQueued}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Rich Perp Position Hover / Tap Detail Card */}
+          {inspectedMarker && inspectedDetails && (
+            <div
+              className={`rmc-pos-card${pinnedSlot === inspectedMarker.roundSlot || hoveredTagSlot === inspectedMarker.roundSlot ? " is-interactive" : ""}`}
+              onMouseEnter={() => enterHover(inspectedMarker.roundSlot)}
+              onMouseLeave={() => leaveHover(inspectedMarker.roundSlot)}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="rmc-pos-card-head">
+                <span className="rmc-pos-card-title">
+                  <i
+                    className={`rmc-pos-dot ${
+                      inspectedDetails.isLive
+                        ? inspectedDetails.inRange === false
+                          ? "is-miss"
+                          : "is-win"
+                        : inspectedDetails.isQueued ||
+                            inspectedDetails.isPlanned
+                          ? "is-queued"
+                          : inspectedMarker.hasUnclaimed
+                            ? "is-claim"
+                            : inspectedMarker.exactHit
+                              ? "is-win"
+                              : "is-miss"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  <b>#{inspectedMarker.roundSlot}</b>
+                  <span className="rmc-pos-card-status">
+                    {inspectedDetails.isLive
+                      ? "Live"
+                      : inspectedDetails.isQueued
+                        ? "Queued"
+                        : inspectedDetails.isPlanned
+                          ? "Scheduled"
+                          : inspectedMarker.hasUnclaimed
+                            ? "Unclaimed"
+                            : inspectedMarker.exactHit
+                              ? "Won"
+                              : "Settled"}
+                  </span>
+                </span>
+                <span className="rmc-pos-card-clock">
+                  {formatClockHHMM(inspectedMarker.time)} →{" "}
+                  {formatClockHHMM(inspectedMarker.time + 600)}
+                </span>
+                {pinnedSlot === inspectedMarker.roundSlot && (
+                  <button
+                    type="button"
+                    className="rmc-pos-card-x"
+                    aria-label="Close position card"
+                    onClick={() => setPinnedSlot(null)}
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
+
+              {inspectedDetails.openP !== null && (
+                <div className="rmc-pos-card-price">
+                  <span>{formatUsdShort(inspectedDetails.openP)}</span>
+                  {inspectedDetails.closeP !== null && (
+                    <>
+                      <small>→</small>
+                      <span>{formatUsdShort(inspectedDetails.closeP)}</span>
+                    </>
+                  )}
+                  {inspectedDetails.winRange !== null &&
+                    inspectedDetails.moveBps !== null && (
+                      <b
+                        style={{
+                          color:
+                            RANGE_SPECTRUM_COLORS[inspectedDetails.winRange],
+                        }}
+                      >
+                        {RANGE_LETTERS[inspectedDetails.winRange]}{" "}
+                        {inspectedDetails.moveBps >= 0 ? "+" : ""}
+                        {(inspectedDetails.moveBps / 100).toFixed(2)}%
+                      </b>
+                    )}
+                </div>
+              )}
+
+              {(inspectedMarker.committedSol || inspectedMarker.rangeSol) && (
+                <div className="rmc-pos-card-size">
+                  <div className="rmc-pos-card-row">
+                    <small>Size</small>
+                    <b>
+                      {inspectedMarker.committedSol
+                        ? `${inspectedMarker.committedSol} SOL`
+                        : "—"}
+                    </b>
+                  </div>
+                  {inspectedMarker.rangeSol && (
+                    <div className="rmc-pos-card-ranges">
+                      {RANGE_LETTERS.map((ltr, idx) => {
+                        const val = inspectedMarker.rangeSol?.[idx];
+                        if (!val) return null;
+                        const isHit = inspectedDetails.winRange === idx;
+                        return (
+                          <span
+                            key={ltr}
+                            className={`rmc-pos-rng-chip${isHit ? " is-hit" : ""}`}
+                            style={{
+                              borderColor: isHit
+                                ? RANGE_SPECTRUM_COLORS[idx]
+                                : undefined,
+                            }}
+                          >
+                            <i
+                              style={{ background: RANGE_SPECTRUM_COLORS[idx] }}
+                              aria-hidden="true"
+                            />
+                            <b>{ltr}</b>
+                            <span>{val}</span>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(inspectedMarker.solReturned ||
+                inspectedMarker.satAwarded ||
+                inspectedMarker.btcAwarded ||
+                inspectedDetails.estLive) && (
+                <div className="rmc-pos-card-pnl">
+                  {inspectedMarker.solReturned ? (
+                    <div className="rmc-pos-card-row">
+                      <small>Returned</small>
+                      <b>
+                        {inspectedMarker.solReturned} SOL
+                        {inspectedDetails.retPct ? (
+                          <em> ({inspectedDetails.retPct})</em>
+                        ) : null}
+                      </b>
+                    </div>
+                  ) : inspectedDetails.estLive ? (
+                    <div className="rmc-pos-card-row">
+                      <small>Est. return</small>
+                      <b>
+                        ~{inspectedDetails.estLive.sol} SOL{" "}
+                        <em>({inspectedDetails.estLive.pct})</em>
+                      </b>
+                    </div>
+                  ) : null}
+                  {(inspectedMarker.satAwarded ||
+                    inspectedMarker.btcAwarded) && (
+                    <div className="rmc-pos-card-rewards">
+                      {inspectedMarker.satAwarded && (
+                        <span className="is-sat">
+                          +{inspectedMarker.satAwarded} WENSAT
+                        </span>
+                      )}
+                      {inspectedMarker.btcAwarded && (
+                        <span className="is-btc">
+                          +{inspectedMarker.btcAwarded} BTC
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {(pinnedSlot === inspectedMarker.roundSlot ||
+                hoveredTagSlot === inspectedMarker.roundSlot) &&
+                (inspectedMarker.hasUnclaimed ||
+                  (!inspectedDetails.isPlanned && onInspectUserRound) ||
+                  (inspectedMarker.rangeSol && onCloneUserRound)) && (
+                  <div className="rmc-pos-card-actions">
+                    {inspectedMarker.hasUnclaimed && onClaimUserRound && (
+                      <button
+                        type="button"
+                        className="rmc-pos-btn-claim"
+                        onClick={() => {
+                          setPinnedSlot(null);
+                          setHoveredTagSlot(null);
+                          onClaimUserRound(inspectedMarker.roundSlot);
+                        }}
+                      >
+                        Claim →
+                      </button>
+                    )}
+                    {!inspectedDetails.isPlanned && onInspectUserRound && (
+                      <button
+                        type="button"
+                        className="rmc-pos-btn-inspect"
+                        onClick={() => {
+                          setPinnedSlot(null);
+                          setHoveredTagSlot(null);
+                          onInspectUserRound(inspectedMarker.roundSlot);
+                        }}
+                      >
+                        Inspect
+                      </button>
+                    )}
+                    {inspectedMarker.rangeSol && onCloneUserRound && (
+                      <button
+                        type="button"
+                        className="rmc-pos-btn-clone"
+                        onClick={() => {
+                          setPinnedSlot(null);
+                          setHoveredTagSlot(null);
+                          onCloneUserRound(inspectedMarker);
+                        }}
+                      >
+                        ↺ Mine again
+                      </button>
+                    )}
+                  </div>
+                )}
+            </div>
+          )}
+        </div>
+      )}
+      {focusRange && onClearFocus && (
         <div className="rmc-tv-bottom-pills">
-          {upcomingPlanned.length > 0 && (
-            <span
-              className="rmc-planned-pill"
-              title="Your scheduled or planned upcoming mining rounds"
-            >
-              <i className="rmc-planned-dot" aria-hidden="true" /> Planned:{" "}
-              {upcomingPlanned.map((m) => String(m.roundSlot)).join(" · ")}
-            </span>
-          )}
-          {focusRange && onClearFocus && (
-            <button
-              type="button"
-              className="rmc-live-snap"
-              onClick={onClearFocus}
-            >
-              Live ↦
-            </button>
-          )}
+          <button
+            type="button"
+            className="rmc-live-snap"
+            onClick={onClearFocus}
+          >
+            Live ↦
+          </button>
         </div>
       )}
       <BarCountdown stepSec={effectiveStepSec} tag={countdownTag} />
@@ -2386,6 +4229,13 @@ export function MineMarketChart({
   lookback: controlledLookback,
   onLookbackChange,
   onPulseHitRatesChange,
+  walletOwner = null,
+  showPreviewBands = true,
+  chartHeightPx = null,
+  onClaimUserRound,
+  onInspectUserRound,
+  onCloneUserRound,
+  onPriceAlertTriggered,
 }: MineMarketChartProps) {
   const topbarRef = useRef<HTMLDivElement | null>(null);
   const streakStripRef = useRef<HTMLDivElement | null>(null);
@@ -2398,7 +4248,7 @@ export function MineMarketChart({
     () => initialPrefs.lookback ?? 60,
   );
   const [openMenu, setOpenMenu] = useState<
-    "interval" | "style" | "indicators" | null
+    "interval" | "style" | "indicators" | "tools" | null
   >(null);
   const [showRanges, setShowRanges] = useState(
     () => initialPrefs.showRanges ?? true,
@@ -2420,6 +4270,28 @@ export function MineMarketChart({
   );
   const [showAtr, setShowAtr] = useState(() => initialPrefs.showAtr ?? false);
   const [showRsi, setShowRsi] = useState(() => initialPrefs.showRsi ?? false);
+  const [showMacd, setShowMacd] = useState(
+    () => initialPrefs.showMacd ?? false,
+  );
+  const [showSupertrend, setShowSupertrend] = useState(
+    () => initialPrefs.showSupertrend ?? false,
+  );
+  const [showBbSqueeze, setShowBbSqueeze] = useState(
+    () => initialPrefs.showBbSqueeze ?? false,
+  );
+  const [showPrevRoundHL, setShowPrevRoundHL] = useState(
+    () => initialPrefs.showPrevRoundHL ?? false,
+  );
+  const [showRangeProb, setShowRangeProb] = useState(
+    () => initialPrefs.showRangeProb ?? false,
+  );
+  const [activeTool, setActiveTool] = useState<ChartToolMode>(null);
+  const [drawings, setDrawings] = useState<ChartDrawingsState>(() =>
+    loadChartDrawings(walletOwner),
+  );
+  useEffect(() => {
+    setDrawings(loadChartDrawings(walletOwner));
+  }, [walletOwner]);
   const [resetSeq, setResetSeq] = useState(0);
   const [tvHover, setTvHover] = useState<TvHoverPoint | null>(null);
   const [selectedStreakStartSec, setSelectedStreakStartSec] = useState<
@@ -2455,6 +4327,11 @@ export function MineMarketChart({
             showVwap,
             showAtr,
             showRsi,
+            showMacd,
+            showSupertrend,
+            showBbSqueeze,
+            showPrevRoundHL,
+            showRangeProb,
           }),
         );
       }
@@ -2470,6 +4347,11 @@ export function MineMarketChart({
     showVwap,
     showAtr,
     showRsi,
+    showMacd,
+    showSupertrend,
+    showBbSqueeze,
+    showPrevRoundHL,
+    showRangeProb,
   ]);
 
   useEffect(() => {
@@ -3010,8 +4892,48 @@ export function MineMarketChart({
       active: showRsi,
       toggle: () => setShowRsi((v) => !v),
     },
+    {
+      key: "macd",
+      label: "MACD (12, 26, 9)",
+      color: "#33A9B8",
+      active: showMacd,
+      toggle: () => setShowMacd((v) => !v),
+    },
+    {
+      key: "supertrend",
+      label: "SuperTrend",
+      color: "#2FB88C",
+      active: showSupertrend,
+      toggle: () => setShowSupertrend((v) => !v),
+    },
+    {
+      key: "bbsqueeze",
+      label: "BB Squeeze",
+      color: "#D4A24C",
+      active: showBbSqueeze,
+      toggle: () => setShowBbSqueeze((v) => !v),
+    },
+    {
+      key: "prevhl",
+      label: "Prev Round H/L/O",
+      color: "#8B95A8",
+      active: showPrevRoundHL,
+      toggle: () => setShowPrevRoundHL((v) => !v),
+    },
+    {
+      key: "rangeprob",
+      label: "10m Range Odds",
+      color: "#E5476A",
+      active: showRangeProb,
+      toggle: () => setShowRangeProb((v) => !v),
+    },
   ];
   const activeIndicatorCount = indicatorList.filter((i) => i.active).length;
+  const drawingsCount = drawings.alerts.length + drawings.trendlines.length;
+  const bbSqueeze = useMemo(
+    () => (showBbSqueeze ? computeBbSqueeze(prepared, 20, 2, 40) : null),
+    [showBbSqueeze, prepared],
+  );
 
   const lastBar = prepared[prepared.length - 1] ?? null;
   const legendBar: TvHoverPoint | null =
@@ -3200,6 +5122,18 @@ export function MineMarketChart({
               {typeof legendBar.rsi === "number"
                 ? ` ${legendBar.rsi.toFixed(1)}`
                 : " 14"}
+            </span>
+          )}
+          {showBbSqueeze && bbSqueeze?.ready && (
+            <span
+              className={`rmc-ind-tag${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
+              style={{
+                color: bbSqueeze.isSqueeze ? "#D4A24C" : "var(--wt-text-2)",
+              }}
+            >
+              {bbSqueeze.isSqueeze
+                ? "BB Squeeze"
+                : `BBW ${bbSqueeze.widthBps}bps`}
             </span>
           )}
           {tvHover && (
@@ -3430,6 +5364,112 @@ export function MineMarketChart({
                       <span className="rmc-dd-label">{ind.label}</span>
                     </button>
                   ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 3b. Drawing Tools dropdown (Range Ruler, Price Alert, Trendline, Clear) */}
+          {styleMode !== "pulse" && styleMode !== "technicals" && (
+            <div className="rmc-dd-wrap">
+              <button
+                type="button"
+                className={`rmc-dd-trigger rmc-dd-icon${openMenu === "tools" ? " is-open" : ""}${activeTool || drawingsCount > 0 ? " has-active" : ""}`}
+                aria-label="Chart drawing tools"
+                title="Tools: Range Ruler (Shift+Drag), Price Alerts, Trendline"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === "tools"}
+                onClick={() =>
+                  setOpenMenu((v) => (v === "tools" ? null : "tools"))
+                }
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="M16 4l4 4-11 11-5 1 1-5L16 4z" />
+                  <path d="M13.5 6.5l4 4" />
+                </svg>
+                {drawingsCount > 0 && (
+                  <em className="rmc-dd-badge">{drawingsCount}</em>
+                )}
+                <i className="rmc-dd-caret" aria-hidden="true">
+                  ▾
+                </i>
+              </button>
+              {openMenu === "tools" && (
+                <div
+                  className="rmc-dd-menu"
+                  role="menu"
+                  aria-label="Chart drawing tools"
+                >
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeTool === "ruler"}
+                    className={`rmc-dd-item${activeTool === "ruler" ? " is-selected" : ""}`}
+                    onClick={() => {
+                      setActiveTool((cur) =>
+                        cur === "ruler" ? null : "ruler",
+                      );
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span className="rmc-dd-label">WEN Range Ruler</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeTool === "alert"}
+                    className={`rmc-dd-item${activeTool === "alert" ? " is-selected" : ""}`}
+                    onClick={() => {
+                      setActiveTool((cur) =>
+                        cur === "alert" ? null : "alert",
+                      );
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span className="rmc-dd-label">Price Alert Line</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={activeTool === "trendline"}
+                    className={`rmc-dd-item${activeTool === "trendline" ? " is-selected" : ""}`}
+                    onClick={() => {
+                      setActiveTool((cur) =>
+                        cur === "trendline" ? null : "trendline",
+                      );
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <span className="rmc-dd-label">Trendline</span>
+                  </button>
+                  {drawingsCount > 0 && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="rmc-dd-item"
+                      onClick={() => {
+                        const empty = { alerts: [], trendlines: [] };
+                        setDrawings(empty);
+                        saveChartDrawings(walletOwner, empty);
+                        setActiveTool(null);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      <span className="rmc-dd-label">
+                        Clear drawings ({drawingsCount})
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -3800,6 +5840,10 @@ export function MineMarketChart({
           showVwap={showVwap}
           showAtr10m={showAtr}
           showRsi14={showRsi}
+          showMacd={showMacd}
+          showSupertrend={showSupertrend}
+          showPrevRoundHL={showPrevRoundHL}
+          showRangeProb={showRangeProb}
           avgMoveBps10m={avgMoveBps10m}
           resetSeq={resetSeq}
           roundOutcomes={chartRoundOutcomes}
@@ -3807,6 +5851,18 @@ export function MineMarketChart({
           highlightRange={activeHighlightRange}
           onClearFocus={clearFocusAll}
           userMarkers={effectiveUserMarkers}
+          allocationWeights={userWeightsBps}
+          showPreviewBands={showPreviewBands}
+          chartHeightPx={chartHeightPx}
+          walletOwner={walletOwner}
+          activeTool={activeTool}
+          onClearTool={() => setActiveTool(null)}
+          drawings={drawings}
+          onChangeDrawings={setDrawings}
+          onPriceAlertTriggered={onPriceAlertTriggered}
+          onClaimUserRound={onClaimUserRound}
+          onInspectUserRound={onInspectUserRound}
+          onCloneUserRound={onCloneUserRound}
           topOverlay={hoverLegend}
           onHover={setTvHover}
         />

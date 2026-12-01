@@ -9,6 +9,7 @@ import {
 } from "../wallets";
 import {
   ArrowUpRight,
+  Bell,
   Check,
   ChevronDown,
   Clock3,
@@ -16,6 +17,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Settings2,
   SlidersHorizontal,
   Wallet,
   Zap,
@@ -99,6 +101,7 @@ import {
 } from "./mine/mine-budget";
 import {
   exactTip,
+  formatBtcFloat,
   formatSatFloat,
   formatSolFloat,
   formatSolHuman,
@@ -132,6 +135,27 @@ import {
 } from "./mine/MineScheduleGrid";
 import { MineStakePage } from "./mine/MineStakePage";
 import { MineStrategiesPage } from "./mine/MineStrategiesPage";
+import {
+  DEFAULT_MINE_DISPLAY_PREFS,
+  loadMineDisplayPrefs,
+  saveMineDisplayPrefs,
+  type CornerStylePref,
+  type FontScalePref,
+  type LayoutPresetPref,
+  type MineDisplayPrefs,
+} from "./mine/mine-preferences";
+import {
+  formatAlertAge,
+  loadAlertHistory,
+  playTradingSound,
+  saveAlertHistory,
+  ThemedTooltipLayer,
+  type AlertCategory,
+  type AlertHistoryEntry,
+  type SoundMode,
+  type TradingSoundKind,
+} from "./mine/mine-trading-ux";
+import type { StrategyPipelineSpec } from "./mine/mine-strategy-pipeline";
 import "../vendor/wen-mining/wen-retail-scoped.css";
 import "./MineWorkspace.css";
 
@@ -145,6 +169,21 @@ interface MineReceipt {
   detail?: string;
   txSignature?: string;
   showActivity?: boolean;
+  roundSlot?: number;
+  category?: AlertCategory;
+  sound?: TradingSoundKind;
+}
+
+interface MineToastItem {
+  id: number;
+  tone: "success" | "warn" | "error" | "info";
+  title: string;
+  detail?: string;
+  txSignature?: string;
+  roundSlot?: number;
+  actionLabel?: string;
+  onAction?: () => void;
+  durationMs: number;
 }
 
 function extractTxSignature(res: unknown): string | undefined {
@@ -237,30 +276,6 @@ function loadStoredUi(): {
   } catch {
     return {};
   }
-}
-
-function playRevealChime() {
-  try {
-    const Ctx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext?: typeof AudioContext })
-        .webkitAudioContext;
-    if (!Ctx) return;
-    const ctx = new Ctx();
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(660, ctx.currentTime);
-    gain.gain.setValueAtTime(0.08, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start();
-    osc.stop(ctx.currentTime + 0.36);
-    window.setTimeout(() => {
-      void ctx.close().catch(() => {});
-    }, 450);
-  } catch {}
 }
 
 function formatRangeBoundLabels(
@@ -371,20 +386,11 @@ export function MineWorkspace() {
   const initialDraft = useMemo(() => loadStoredDraft(), []);
   const initialUi = useMemo(() => loadStoredUi(), []);
 
-  const [settledToast, setSettledToast] = useState<{
-    roundSlot: number;
-    sol: number;
-    sat: number;
-  } | null>(null);
-  const [lastReceipt, setLastReceipt] = useState<MineReceipt | null>(null);
-  const receiptSeqRef = useRef(0);
-  const emitReceipt = useCallback((r: Omit<MineReceipt, "id">) => {
-    receiptSeqRef.current += 1;
-    setLastReceipt({ ...r, id: receiptSeqRef.current });
-  }, []);
-  const clearLastReceipt = useCallback(() => setLastReceipt(null), []);
   const [pulseHitRates, setPulseHitRates] = useState<number[]>([]);
   const seenClaimSlotsRef = useRef<Set<number> | null>(null);
+  const warnedClosingSlotRef = useRef<number | null>(null);
+  const seenLiveRaceSlotRef = useRef<number | null>(null);
+  const seenMaturedStakeRef = useRef<boolean>(false);
   const [leaderboard, setLeaderboard] = useState<LeaderboardResponse | null>(
     null,
   );
@@ -395,29 +401,166 @@ export function MineWorkspace() {
 
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedWalletId, setSelectedWalletId] = useState("");
+  const currentWallet = useMemo(
+    () => wallets.find((w) => w.id === selectedWalletId) ?? null,
+    [wallets, selectedWalletId],
+  );
+  const walletOwner = currentWallet?.publicKey ?? null;
+  const walletOwnerRef = useRef<string | null>(walletOwner);
+  walletOwnerRef.current = walletOwner;
+
   const [walletMenuOpen, setWalletMenuOpen] = useState(false);
   const walletMenuRef = useRef<HTMLDivElement>(null);
 
+  const [displayPrefs, setDisplayPrefs] = useState<MineDisplayPrefs>(() =>
+    loadMineDisplayPrefs(null),
+  );
+  const displayPrefsRef = useRef<MineDisplayPrefs>(displayPrefs);
+  displayPrefsRef.current = displayPrefs;
+  const [displayOpen, setDisplayOpen] = useState(false);
+  const displayMenuRef = useRef<HTMLDivElement>(null);
+
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertsFilter, setAlertsFilter] = useState<"all" | AlertCategory>(
+    "all",
+  );
+  const alertsMenuRef = useRef<HTMLDivElement>(null);
+  const [alertHistory, setAlertHistory] = useState<AlertHistoryEntry[]>(() =>
+    loadAlertHistory(null),
+  );
+  const unreadAlertCount = useMemo(
+    () => alertHistory.filter((item) => !item.read).length,
+    [alertHistory],
+  );
+
+  // Sync per-wallet display prefs & alert history on wallet change
   useEffect(() => {
-    if (!walletMenuOpen) return;
-    function onPointerDown(e: MouseEvent) {
-      if (
-        walletMenuRef.current &&
-        !walletMenuRef.current.contains(e.target as Node)
-      ) {
-        setWalletMenuOpen(false);
-      }
+    setDisplayPrefs(loadMineDisplayPrefs(walletOwner));
+    setAlertHistory(loadAlertHistory(walletOwner));
+  }, [walletOwner]);
+
+  const updateDisplayPrefs = useCallback((patch: Partial<MineDisplayPrefs>) => {
+    const next = saveMineDisplayPrefs(walletOwnerRef.current, patch);
+    setDisplayPrefs(next);
+  }, []);
+
+  // Mark alerts read when opening the Alerts popover
+  useEffect(() => {
+    if (!alertsOpen) return;
+    setAlertHistory((prev) => {
+      if (!prev.some((x) => !x.read)) return prev;
+      const next = prev.map((x) => (x.read ? x : { ...x, read: true }));
+      saveAlertHistory(walletOwnerRef.current, next);
+      return next;
+    });
+  }, [alertsOpen]);
+
+  const [toastStack, setToastStack] = useState<MineToastItem[]>([]);
+  const toastSeqRef = useRef(0);
+  const toastTimersRef = useRef<Map<number, number>>(new Map());
+
+  const dismissToast = useCallback((id: number) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
     }
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setWalletMenuOpen(false);
+    setToastStack((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const scheduleToastDismiss = useCallback((id: number, ms: number) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing !== undefined) window.clearTimeout(existing);
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setToastStack((prev) => prev.filter((item) => item.id !== id));
+    }, ms);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  const pauseToast = useCallback((id: number) => {
+    const existing = toastTimersRef.current.get(id);
+    if (existing !== undefined) {
+      window.clearTimeout(existing);
+      toastTimersRef.current.delete(id);
     }
-    document.addEventListener("mousedown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
+  }, []);
+
+  const resumeToast = useCallback(
+    (id: number, durationMs: number) => {
+      scheduleToastDismiss(id, Math.min(4500, Math.max(2500, durationMs / 2)));
+    },
+    [scheduleToastDismiss],
+  );
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
     return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
+      for (const timer of timers.values()) window.clearTimeout(timer);
+      timers.clear();
     };
-  }, [walletMenuOpen]);
+  }, []);
+
+  const pushToast = useCallback(
+    (opts: {
+      tone: "success" | "warn" | "error" | "info";
+      title: string;
+      detail?: string;
+      txSignature?: string;
+      roundSlot?: number;
+      actionLabel?: string;
+      onAction?: () => void;
+      durationMs?: number;
+      category?: AlertCategory;
+      sound?: TradingSoundKind;
+      record?: boolean;
+    }) => {
+      toastSeqRef.current += 1;
+      const id = toastSeqRef.current;
+      const durationMs =
+        opts.durationMs ??
+        (opts.tone === "error" || opts.tone === "warn" ? 12_000 : 8_000);
+      const nextItem: MineToastItem = {
+        id,
+        tone: opts.tone,
+        title: opts.title,
+        detail: opts.detail,
+        txSignature: opts.txSignature,
+        roundSlot: opts.roundSlot,
+        actionLabel: opts.actionLabel,
+        onAction: opts.onAction,
+        durationMs,
+      };
+      setToastStack((prev) => [...prev.slice(-3), nextItem]);
+      scheduleToastDismiss(id, durationMs);
+      if (opts.sound) {
+        playTradingSound(opts.sound, displayPrefsRef.current.soundMode);
+      }
+      if (opts.record !== false) {
+        const entry: AlertHistoryEntry = {
+          id: `al-${Date.now()}-${id}`,
+          at: Date.now(),
+          category: opts.category ?? "alert",
+          tone: opts.tone,
+          title: opts.title,
+          detail: opts.detail,
+          txSig: opts.txSignature ?? null,
+          roundSlot:
+            typeof opts.roundSlot === "number" && opts.roundSlot > 0
+              ? String(opts.roundSlot)
+              : null,
+          read: false,
+        };
+        setAlertHistory((prev) => {
+          const next = [entry, ...prev].slice(0, 40);
+          saveAlertHistory(walletOwnerRef.current, next);
+          return next;
+        });
+      }
+    },
+    [scheduleToastDismiss],
+  );
+
   const [composerTab, setComposerTab] = useState<ComposerTab>(
     () => initialUi.composerTab ?? "mine",
   );
@@ -427,6 +570,118 @@ export function MineWorkspace() {
   const [mobileView, setMobileView] = useState<"mine" | "chart" | "activity">(
     () => initialUi.mobileView ?? "mine",
   );
+  const [highlightedSlot, setHighlightedSlot] = useState<number | null>(null);
+  const highlightTimerRef = useRef<number | null>(null);
+  const highlightSlotTemporarily = useCallback((slot: number) => {
+    setHighlightedSlot(slot);
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current);
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedSlot(null);
+      highlightTimerRef.current = null;
+    }, 2600);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current);
+      }
+    };
+  }, []);
+
+  const [recordsResetSeq, setRecordsResetSeq] = useState(0);
+  const [draggingSplit, setDraggingSplit] = useState(false);
+  const chartPaneHostRef = useRef<HTMLDivElement>(null);
+
+  const emitReceipt = useCallback(
+    (r: Omit<MineReceipt, "id">) => {
+      const tone: MineToastItem["tone"] =
+        r.status === "ok" ? "success" : r.status === "warn" ? "warn" : "error";
+      const lowTitle = r.title.toLowerCase();
+      const inferredCategory: AlertCategory =
+        r.category ??
+        (lowTitle.includes("claim") ||
+        lowTitle.includes("rent") ||
+        lowTitle.includes("stake")
+          ? "claim"
+          : lowTitle.includes("enter") ||
+              lowTitle.includes("schedul") ||
+              lowTitle.includes("session") ||
+              lowTitle.includes("pipeline")
+            ? "fill"
+            : "alert");
+      const inferredSound: TradingSoundKind =
+        r.sound ??
+        (r.status === "error" || r.status === "warn"
+          ? "error"
+          : lowTitle.includes("claim")
+            ? "win"
+            : lowTitle.includes("sweep") || lowTitle.includes("rent")
+              ? "sweep"
+              : "fill");
+      pushToast({
+        tone,
+        title: r.title,
+        detail: r.detail,
+        txSignature: r.txSignature,
+        roundSlot: r.roundSlot,
+        category: inferredCategory,
+        sound: inferredSound,
+        durationMs: r.status === "ok" ? 9_000 : 13_000,
+        actionLabel: r.showActivity ? "Activity →" : undefined,
+        onAction: r.showActivity
+          ? () => {
+              navigate("mine");
+              setRecordsTab("active");
+              setMobileView("activity");
+            }
+          : undefined,
+      });
+    },
+    [navigate, pushToast],
+  );
+
+  useEffect(() => {
+    if (!walletMenuOpen && !displayOpen && !alertsOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      const node = e.target as Node;
+      if (
+        walletMenuOpen &&
+        walletMenuRef.current &&
+        !walletMenuRef.current.contains(node)
+      ) {
+        setWalletMenuOpen(false);
+      }
+      if (
+        displayOpen &&
+        displayMenuRef.current &&
+        !displayMenuRef.current.contains(node)
+      ) {
+        setDisplayOpen(false);
+      }
+      if (
+        alertsOpen &&
+        alertsMenuRef.current &&
+        !alertsMenuRef.current.contains(node)
+      ) {
+        setAlertsOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setWalletMenuOpen(false);
+        setDisplayOpen(false);
+        setAlertsOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [walletMenuOpen, displayOpen, alertsOpen]);
   const [revealAlertEnabled, setRevealAlertEnabled] = useState<boolean>(() => {
     try {
       return (
@@ -528,22 +783,7 @@ export function MineWorkspace() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // Guaranteed monotonic receipt auto-dismiss (10s success, 14s warn/error; never cleared by loadState)
-  useEffect(() => {
-    if (!lastReceipt) return;
-    const ms = lastReceipt.status === "ok" ? 10_000 : 14_000;
-    const timer = window.setTimeout(() => setLastReceipt(null), ms);
-    return () => window.clearTimeout(timer);
-  }, [lastReceipt]);
-
-  // Auto-dismiss async settlement toast after 12s
-  useEffect(() => {
-    if (!settledToast) return;
-    const timer = window.setTimeout(() => setSettledToast(null), 12_000);
-    return () => window.clearTimeout(timer);
-  }, [settledToast]);
-
-  // Clear receipt only on explicit wallet switch
+  // Clear toasts & reset watcher baselines on explicit wallet switch
   const prevWalletIdRef = useRef<string>("");
   useEffect(() => {
     if (
@@ -551,7 +791,9 @@ export function MineWorkspace() {
       selectedWalletId &&
       prevWalletIdRef.current !== selectedWalletId
     ) {
-      setLastReceipt(null);
+      setToastStack([]);
+      seenClaimSlotsRef.current = null;
+      seenMaturedStakeRef.current = false;
     }
     prevWalletIdRef.current = selectedWalletId;
   }, [selectedWalletId]);
@@ -560,6 +802,7 @@ export function MineWorkspace() {
     setComposerTab(next);
     if (next === "mine") {
       setInspectedMarketRound(null);
+      setRecordsResetSeq((n) => n + 1);
     }
   }, []);
 
@@ -1119,7 +1362,7 @@ export function MineWorkspace() {
     return () => window.clearInterval(id);
   }, [core.mode, nearPhaseBoundary, countdownSec, currentRoundSlotNum]);
 
-  // Detect newly settled rounds in portfolio claims and show a toast banner.
+  // Detect newly settled rounds (1r and 2r+ sessions) and emit cascading win toast + sound + alert history.
   useEffect(() => {
     const items = portfolio?.claimItems;
     if (!items) return;
@@ -1128,33 +1371,112 @@ export function MineWorkspace() {
       return;
     }
     const seen = seenClaimSlotsRef.current;
-    const newlySettled = items.find((c) => !seen.has(c.roundSlot));
-    for (const c of items) seen.add(c.roundSlot);
-    if (newlySettled) {
-      const slotItems = items.filter(
-        (c) => c.roundSlot === newlySettled.roundSlot,
-      );
+    const newlySettledSlots: number[] = [];
+    for (const c of items) {
+      if (!seen.has(c.roundSlot)) {
+        seen.add(c.roundSlot);
+        newlySettledSlots.push(c.roundSlot);
+      }
+    }
+    for (const slot of newlySettledSlots.slice(0, 3)) {
+      const slotItems = items.filter((c) => c.roundSlot === slot);
       const totalSol = slotItems.reduce(
         (acc, c) => acc + Number(c.solLamports) / 1e9,
         0,
       );
       const totalSat = slotItems.reduce(
-        (acc, c) => acc + Number(c.vestedSatAtoms) / 1e9,
+        (acc, c) => acc + Number(c.vestedSatAtoms || c.satAtoms) / 1e9,
         0,
       );
-      setSettledToast({
-        roundSlot: newlySettled.roundSlot,
-        sol: totalSol,
-        sat: totalSat,
+      pushToast({
+        tone: "success",
+        title: `Round #${slot} settled`,
+        detail: `+${formatSolFloat(totalSol)} SOL · +${formatSatFloat(totalSat)} WENSAT`,
+        roundSlot: slot,
+        category: "claim",
+        sound: "win",
+        durationMs: 12_000,
+        actionLabel: "Claim →",
+        onAction: () => {
+          navigate("mine");
+          setRecordsTab("claims");
+          setComposerTab("claim");
+        },
       });
     }
-  }, [portfolio?.claimItems]);
+  }, [portfolio?.claimItems, navigate, pushToast]);
+
+  // Detect matured pending WENSAT stake ready to activate.
+  useEffect(() => {
+    const readyToActivate = Boolean(
+      staking && staking.userPendingSat > 0 && staking.canActivate,
+    );
+    if (readyToActivate && !seenMaturedStakeRef.current) {
+      seenMaturedStakeRef.current = true;
+      pushToast({
+        tone: "success",
+        title: "Stake ready to activate",
+        detail: `${formatSatFloat(staking!.userPendingSat)} WENSAT matured`,
+        category: "claim",
+        sound: "win",
+        durationMs: 12_000,
+        actionLabel: "Activate →",
+        onAction: () => {
+          navigate("mine/stake");
+        },
+      });
+    } else if (!readyToActivate) {
+      seenMaturedStakeRef.current = false;
+    }
+  }, [staking, navigate, pushToast]);
 
   const userChartMarkers = useMemo<UserChartMarker[]>(() => {
     const curSlot = status?.round?.roundSlot ?? 0;
+    const liveRaceSlot = curSlot > 1 ? curSlot - 1 : 0;
     const curEndsAt = status?.round?.endsAt ?? Math.floor(Date.now() / 1000);
     const bySlot = new Map<number, UserChartMarker>();
+
+    const roundMetaBySlot = new Map<
+      number,
+      {
+        start?: number;
+        openPriceUsd?: number;
+        closePriceUsd?: number;
+        winningRange?: number;
+        innerBps?: number;
+        outerBps?: number;
+      }
+    >();
+    for (const r of [
+      ...(leaderboard?.roundsArchive ?? []),
+      ...(leaderboard?.rounds ?? []),
+    ]) {
+      if (r.roundSlot > 0) {
+        roundMetaBySlot.set(r.roundSlot, {
+          start: r.start,
+          openPriceUsd: r.openPriceUsd,
+          closePriceUsd: r.closePriceUsd,
+          winningRange: r.winningRange,
+          innerBps: r.innerBps,
+          outerBps: r.outerBps,
+        });
+      }
+    }
+    for (const s of status?.streak ?? []) {
+      if (s.roundSlot > 0 && !roundMetaBySlot.has(s.roundSlot)) {
+        roundMetaBySlot.set(s.roundSlot, {
+          openPriceUsd: s.openPriceUsd,
+          closePriceUsd: s.closePriceUsd,
+          winningRange: s.winningRange,
+          innerBps: s.innerBps,
+          outerBps: s.outerBps,
+        });
+      }
+    }
+
     const slotToTime = (slot: number, fallbackTs?: number) => {
+      const meta = roundMetaBySlot.get(slot);
+      if (meta?.start && meta.start > 0) return meta.start;
       if (fallbackTs && fallbackTs > 0) return fallbackTs;
       if (curSlot > 0 && curEndsAt > 0) {
         // curEndsAt is the observation start of entry round curSlot (and end of live race curSlot - 1)
@@ -1162,12 +1484,14 @@ export function MineWorkspace() {
       }
       return Math.floor(Date.now() / 1000);
     };
+
     const claimBySlot = new Map<number, ClaimableRoundItem[]>();
     for (const c of portfolio?.claimItems ?? []) {
       const arr = claimBySlot.get(c.roundSlot) ?? [];
       arr.push(c);
       claimBySlot.set(c.roundSlot, arr);
     }
+
     for (const [slot, list] of claimBySlot.entries()) {
       const unclaimed = list.some(
         (c) =>
@@ -1175,33 +1499,184 @@ export function MineWorkspace() {
           Number(c.vestedSatAtoms) > 0 ||
           (!c.btcClaimed && Number(c.btcAtoms) > 0),
       );
-      const totalCommitted = list.reduce((s, c) => s + (c.stakedSol || 0), 0);
-      const totalSat = list.reduce(
-        (s, c) => s + Number(c.satAtoms || c.vestedSatAtoms) / 1e9,
-        0,
+      const perRangeSol = [0, 0, 0, 0, 0];
+      const rangeSet = new Set<number>();
+      let totalCommitted = 0;
+      let totalSolRet = 0;
+      let totalSat = 0;
+      let totalBtc = 0;
+      let exactFlag = false;
+      let winFromItem: number | null = null;
+      for (const c of list) {
+        const staked = Number(c.stakedSol) || 0;
+        totalCommitted += staked;
+        totalSolRet += Number(c.solLamports) / 1e9;
+        totalSat += Number(c.satAtoms || c.vestedSatAtoms) / 1e9;
+        totalBtc += Number(c.btcAtoms) / 1e8;
+        if (c.selection >= 0 && c.selection <= 4) {
+          rangeSet.add(c.selection);
+          perRangeSol[c.selection] += staked;
+        }
+        if (c.exact) exactFlag = true;
+        if (typeof c.winningRange === "number" && c.winningRange >= 0) {
+          winFromItem = c.winningRange;
+        }
+      }
+      const meta = roundMetaBySlot.get(slot);
+      const winningRange =
+        meta?.winningRange !== undefined ? meta.winningRange : winFromItem;
+      const ranges = [...rangeSet].sort((a, b) => a - b);
+      const rangeSol = perRangeSol.map((v) =>
+        v > 0 ? formatSolFloat(v) : null,
       );
+      const isLive = slot === liveRaceSlot && winningRange === null;
+      const isQueued = slot >= curSlot;
       bySlot.set(slot, {
         time: slotToTime(slot),
         roundSlot: slot,
-        kind: "settled",
-        settled: true,
+        kind: isLive ? "live" : isQueued ? "queued" : "settled",
+        settled: !isLive && !isQueued,
         hasUnclaimed: unclaimed,
         committedSol:
           totalCommitted > 0 ? formatSolFloat(totalCommitted) : null,
+        solReturned: totalSolRet > 0 ? formatSolFloat(totalSolRet) : null,
         satAwarded: totalSat > 0 ? formatSatFloat(totalSat) : null,
+        btcAwarded: totalBtc > 0 ? formatBtcFloat(totalBtc) : null,
+        ranges,
+        rangeSol,
+        openPrice: meta?.openPriceUsd ?? null,
+        closePrice: meta?.closePriceUsd ?? null,
+        winningRange,
+        exactHit:
+          exactFlag || (winningRange !== null && ranges.includes(winningRange)),
+        innerBps: meta?.innerBps ?? status?.round?.innerBps ?? 5,
+        outerBps: meta?.outerBps ?? status?.round?.outerBps ?? 20,
       });
     }
+
+    // Group recent commits from history (captures LIVE race & queued entries before settlement)
+    const histBySlot = new Map<
+      number,
+      {
+        createdAt: number;
+        totalSol: number;
+        totalSat: number;
+        perRangeSol: number[];
+        ranges: Set<number>;
+      }
+    >();
     for (const h of portfolio?.history ?? []) {
       if (h.roundSlot <= 0 || bySlot.has(h.roundSlot)) continue;
-      bySlot.set(h.roundSlot, {
-        time: slotToTime(h.roundSlot, h.createdAt),
-        roundSlot: h.roundSlot,
-        kind: h.roundSlot === curSlot ? "active" : "settled",
-        settled: h.roundSlot !== curSlot,
-        committedSol: h.amountSol ? formatSolFloat(h.amountSol) : null,
-        satAwarded: h.amountSat ? formatSatFloat(h.amountSat) : null,
+      const k = h.kind.toLowerCase();
+      if (
+        !k.includes("commit") &&
+        !k.includes("mine") &&
+        !k.includes("enter")
+      ) {
+        continue;
+      }
+      let acc = histBySlot.get(h.roundSlot);
+      if (!acc) {
+        acc = {
+          createdAt: h.createdAt,
+          totalSol: 0,
+          totalSat: 0,
+          perRangeSol: [0, 0, 0, 0, 0],
+          ranges: new Set<number>(),
+        };
+        histBySlot.set(h.roundSlot, acc);
+      }
+      const amt = Number(h.amountSol) || 0;
+      acc.totalSol += amt;
+      acc.totalSat += Number(h.amountSat) || 0;
+      if (
+        typeof h.selection === "number" &&
+        h.selection >= 0 &&
+        h.selection <= 4
+      ) {
+        acc.ranges.add(h.selection);
+        acc.perRangeSol[h.selection] += amt;
+      }
+    }
+    for (const [slot, acc] of histBySlot.entries()) {
+      const meta = roundMetaBySlot.get(slot);
+      const isLive = slot === liveRaceSlot;
+      const isQueued = slot >= curSlot;
+      const ranges = [...acc.ranges].sort((a, b) => a - b);
+      bySlot.set(slot, {
+        time: slotToTime(slot, acc.createdAt),
+        roundSlot: slot,
+        kind: isLive ? "live" : isQueued ? "queued" : "settled",
+        settled: !isLive && !isQueued,
+        committedSol: acc.totalSol > 0 ? formatSolFloat(acc.totalSol) : null,
+        satAwarded: acc.totalSat > 0 ? formatSatFloat(acc.totalSat) : null,
+        ranges,
+        rangeSol: acc.perRangeSol.map((v) =>
+          v > 0 ? formatSolFloat(v) : null,
+        ),
+        openPrice: isLive
+          ? (status?.round?.liveOracleOpenUsd ??
+            status?.round?.openPriceUsd ??
+            meta?.openPriceUsd ??
+            null)
+          : (meta?.openPriceUsd ?? null),
+        closePrice: meta?.closePriceUsd ?? null,
+        winningRange: meta?.winningRange ?? null,
+        innerBps: isLive
+          ? (status?.round?.liveRaceInnerBps ?? status?.round?.innerBps ?? 5)
+          : (meta?.innerBps ?? status?.round?.innerBps ?? 5),
+        outerBps: isLive
+          ? (status?.round?.liveRaceOuterBps ?? status?.round?.outerBps ?? 20)
+          : (meta?.outerBps ?? status?.round?.outerBps ?? 20),
       });
     }
+
+    // Active sessions queued slots (future or current entry round)
+    for (const s of status?.sessions ?? []) {
+      if (s.status !== "active") continue;
+      const targetSlots =
+        Array.isArray(s.selectedSlots) && s.selectedSlots.length > 0
+          ? s.selectedSlots.filter((sl) => sl >= curSlot).slice(0, 6)
+          : curSlot > 0
+            ? [curSlot]
+            : [];
+      // Derive active ranges from session 80-bar curve if present
+      const activeRanges: number[] = [];
+      const rangeSol: (string | null)[] = [null, null, null, null, null];
+      if (Array.isArray(s.curve) && s.curve.length >= 5) {
+        const chunk = Math.floor(s.curve.length / 5);
+        const rawSums = [0, 1, 2, 3, 4].map((idx) =>
+          s.curve
+            .slice(idx * chunk, (idx + 1) * chunk)
+            .reduce((sum, v) => sum + Math.max(0, v), 0),
+        );
+        const total = rawSums.reduce((a, b) => a + b, 0);
+        if (total > 0) {
+          rawSums.forEach((v, idx) => {
+            if (v > 0) {
+              activeRanges.push(idx);
+              rangeSol[idx] = formatSolFloat((s.perRoundSol * v) / total);
+            }
+          });
+        }
+      }
+      for (const slot of targetSlots) {
+        if (bySlot.has(slot)) continue;
+        bySlot.set(slot, {
+          time: slotToTime(slot),
+          roundSlot: slot,
+          kind: "queued",
+          settled: false,
+          committedSol:
+            s.perRoundSol > 0 ? formatSolFloat(s.perRoundSol) : null,
+          ranges: activeRanges,
+          rangeSol,
+          innerBps: status?.round?.innerBps ?? 5,
+          outerBps: status?.round?.outerBps ?? 20,
+        });
+      }
+    }
+
     for (const slot of plannedSlots) {
       if (slot > curSlot && !bySlot.has(slot)) {
         bySlot.set(slot, {
@@ -1215,10 +1690,61 @@ export function MineWorkspace() {
   }, [
     status?.round?.roundSlot,
     status?.round?.endsAt,
+    status?.round?.liveOracleOpenUsd,
+    status?.round?.openPriceUsd,
+    status?.round?.liveRaceInnerBps,
+    status?.round?.liveRaceOuterBps,
+    status?.round?.innerBps,
+    status?.round?.outerBps,
+    status?.streak,
+    status?.sessions,
+    leaderboard?.rounds,
+    leaderboard?.roundsArchive,
     portfolio?.claimItems,
     portfolio?.history,
     plannedSlots,
   ]);
+
+  // Live race entry start + final-60s closing warning for user's live position
+  useEffect(() => {
+    const curSlot = status?.round?.roundSlot ?? 0;
+    const liveSlot = curSlot > 1 ? curSlot - 1 : 0;
+    if (liveSlot <= 0) return;
+    const hasLivePos = userChartMarkers.some(
+      (m) => m.roundSlot === liveSlot && m.kind === "live",
+    );
+    if (!hasLivePos) return;
+    if (seenLiveRaceSlotRef.current === null) {
+      seenLiveRaceSlotRef.current = liveSlot;
+    } else if (seenLiveRaceSlotRef.current !== liveSlot) {
+      seenLiveRaceSlotRef.current = liveSlot;
+      pushToast({
+        tone: "info",
+        title: `Round #${liveSlot} is LIVE`,
+        detail: "10m observation window active",
+        roundSlot: liveSlot,
+        category: "alert",
+        sound: "live",
+        durationMs: 7_000,
+      });
+    }
+    if (
+      countdownSec > 4 &&
+      countdownSec <= 60 &&
+      warnedClosingSlotRef.current !== liveSlot
+    ) {
+      warnedClosingSlotRef.current = liveSlot;
+      pushToast({
+        tone: "warn",
+        title: `Round #${liveSlot} closing in <60s`,
+        detail: "Final minute of live BTC observation",
+        roundSlot: liveSlot,
+        category: "alert",
+        sound: "closing",
+        durationMs: 7_000,
+      });
+    }
+  }, [status?.round?.roundSlot, countdownSec, userChartMarkers, pushToast]);
 
   function applyPreset(p: StrategyPreset) {
     setPresetId(p.id);
@@ -1474,8 +2000,12 @@ export function MineWorkspace() {
         title: `${assetLabel} claim confirmed`,
         detail: slot > 0 ? `#${slot}` : undefined,
         txSignature: extractTxSignature(res),
+        roundSlot: slot > 0 ? slot : undefined,
+        category: "claim",
+        sound: "win",
       });
       setInspectedMarketRound(null);
+      setRecordsResetSeq((n) => n + 1);
       setStepUpPending(null);
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
@@ -1517,8 +2047,11 @@ export function MineWorkspace() {
         title: "Claim All confirmed",
         detail: `${res.count} ${res.count === 1 ? "transaction" : "transactions"}`,
         txSignature: firstSig,
+        category: "claim",
+        sound: "win",
       });
       setInspectedMarketRound(null);
+      setRecordsResetSeq((n) => n + 1);
       await loadState();
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Claim All failed";
@@ -1911,6 +2444,316 @@ export function MineWorkspace() {
     );
   }
 
+  function handleInspectUserRound(slot: number) {
+    if (slot <= 0) return;
+    const allRounds = [
+      ...(leaderboard?.roundsArchive ?? []),
+      ...(leaderboard?.rounds ?? []),
+    ];
+    const found = allRounds.find((r) => r.roundSlot === slot);
+    const streakFound = (status?.streak ?? []).find(
+      (s) => s.roundSlot === slot,
+    );
+    if (found) {
+      setInspectedMarketRound({
+        roundSlot: found.roundSlot,
+        startSec: found.start,
+        endSec: found.start ? found.start + 600 : undefined,
+        openPriceUsd: found.openPriceUsd,
+        closePriceUsd: found.closePriceUsd,
+        moveBps: found.moveBps,
+        winningRange: found.winningRange ?? 2,
+        code: found.code || RANGE_LABELS[found.winningRange ?? 2] || "C",
+      });
+    } else if (streakFound) {
+      setInspectedMarketRound({
+        roundSlot: streakFound.roundSlot,
+        openPriceUsd: streakFound.openPriceUsd,
+        closePriceUsd: streakFound.closePriceUsd,
+        moveBps: streakFound.moveBps,
+        winningRange: streakFound.winningRange ?? 2,
+        code:
+          streakFound.code ||
+          RANGE_LABELS[streakFound.winningRange ?? 2] ||
+          "C",
+      });
+    }
+    const isLiveOrQueued =
+      slot >= Math.max(0, (status?.round?.roundSlot ?? 0) - 1) ||
+      (portfolio?.claimItems ?? []).some(
+        (c) =>
+          c.roundSlot === slot &&
+          ((!c.solClaimed && Number(c.solLamports) > 0) ||
+            Number(c.vestedSatAtoms) > 0 ||
+            (!c.btcClaimed && Number(c.btcAtoms) > 0)),
+      );
+    setRecordsTab(isLiveOrQueued ? "active" : "rounds");
+    setMobileView("activity");
+    highlightSlotTemporarily(slot);
+  }
+
+  function handleClaimUserRound(slot: number) {
+    if (slot <= 0) return;
+    const slotItems = (portfolio?.claimItems ?? []).filter(
+      (c) => c.roundSlot === slot,
+    );
+    const unclaimedSol = slotItems.find(
+      (c) => !c.solClaimed && Number(c.solLamports) > 0,
+    );
+    const unclaimedSat = slotItems.find((c) => Number(c.vestedSatAtoms) > 0);
+    const unclaimedBtc = slotItems.find(
+      (c) => !c.btcClaimed && Number(c.btcAtoms) > 0,
+    );
+    const count =
+      (unclaimedSol ? 1 : 0) + (unclaimedSat ? 1 : 0) + (unclaimedBtc ? 1 : 0);
+    if (count === 1) {
+      if (unclaimedSol) void handleClaimAsset("sol", unclaimedSol);
+      else if (unclaimedSat) void handleClaimAsset("sat", unclaimedSat);
+      else if (unclaimedBtc) void handleClaimAsset("btc", unclaimedBtc);
+      return;
+    }
+    setComposerTab("claim");
+    setRecordsTab("claims");
+    setMobileView("mine");
+    highlightSlotTemporarily(slot);
+  }
+
+  function handleClonePosition(weights: number[], amountSol?: string) {
+    if (amountSol && Number(amountSol) > 0) {
+      setAmountStr(amountSol);
+    }
+    const depLamports = parseDecimalToLamports(amountSol || amountStr);
+    const fitted =
+      depLamports && depLamports > 0n
+        ? fitAllocationWeightsToBudget(weights, depLamports)
+        : weights;
+    const matched = presets.find(
+      (p) => p.id !== "custom" && p.bucketsBps.every((v, i) => v === fitted[i]),
+    );
+    setPresetId(matched ? matched.id : "custom");
+    setSelectedBucket(null);
+    setWeightsBps(fitted);
+    setMobileView("mine");
+    setComposerTab("mine");
+    setInspectedMarketRound(null);
+    pushToast({
+      tone: "info",
+      title: "Cloned position into Mine",
+      detail: amountSol ? `${amountSol} SOL` : undefined,
+      category: "alert",
+      durationMs: 4500,
+      record: false,
+    });
+  }
+
+  function handleCloneUserRound(marker: UserChartMarker) {
+    let rawWeights = [2000, 2000, 2000, 2000, 2000];
+    if (Array.isArray(marker.rangeSol) && marker.rangeSol.length === 5) {
+      const nums = marker.rangeSol.map((s) => Math.max(0, Number(s) || 0));
+      const sum = nums.reduce((a, b) => a + b, 0);
+      if (sum > 0) {
+        const bps = nums.map((v) => Math.round((v / sum) * 10000));
+        const bSum = bps.reduce((a, b) => a + b, 0);
+        if (bSum !== 10000) {
+          const maxIdx = bps.indexOf(Math.max(...bps));
+          bps[maxIdx] = Math.max(0, bps[maxIdx] + (10000 - bSum));
+        }
+        rawWeights = bps;
+      }
+    } else if (Array.isArray(marker.ranges) && marker.ranges.length > 0) {
+      const bps = [0, 0, 0, 0, 0];
+      const share = Math.floor(10000 / marker.ranges.length);
+      for (const r of marker.ranges) {
+        if (r >= 0 && r <= 4) bps[r] = share;
+      }
+      const rem = 10000 - bps.reduce((a, b) => a + b, 0);
+      if (rem !== 0) bps[marker.ranges[0]] += rem;
+      rawWeights = bps;
+    }
+    handleClonePosition(rawWeights, marker.committedSol ?? undefined);
+  }
+
+  function handlePriceAlertTriggered(alert: {
+    price: number;
+    direction: "above" | "below";
+  }) {
+    pushToast({
+      tone: "warn",
+      title: `BTC crossed ${alert.direction === "above" ? "above" : "below"} $${Math.round(alert.price).toLocaleString()}`,
+      detail: "Chart price alert triggered",
+      category: "alert",
+      sound: "closing",
+      durationMs: 10_000,
+    });
+  }
+
+  function handleApplyPipelineSignal(payload: {
+    weightsBps: number[];
+    amount: string;
+    hours: number;
+    cadence: number;
+    sourceLabel: string;
+  }) {
+    const cleanCadence = Math.max(1, Math.min(6, Math.round(payload.cadence)));
+    const totalRounds = Math.max(
+      1,
+      Math.round((Math.max(1, payload.hours) * 6) / cleanCadence),
+    );
+    const totalDeposit = +(
+      Math.max(0.01, Number(payload.amount) || 0.1) * totalRounds
+    ).toFixed(4);
+    const matched = presets.find(
+      (p) =>
+        p.id !== "custom" &&
+        p.bucketsBps.every((v, i) => v === payload.weightsBps[i]),
+    );
+    setPresetId(matched ? matched.id : "custom");
+    setSelectedBucket(null);
+    setWeightsBps([...payload.weightsBps]);
+    setAmountStr(String(totalDeposit));
+    setRoundsCount(totalRounds);
+    const horizonChoice: ScheduleDraft["horizonLabel"] =
+      payload.hours <= 4
+        ? "4h"
+        : payload.hours <= 12
+          ? "12h"
+          : payload.hours <= 24
+            ? "24h"
+            : payload.hours <= 168
+              ? "7d"
+              : "30d";
+    setScheduleDraft((d) => ({
+      ...d,
+      horizonLabel: horizonChoice,
+      scheduleMode: "every",
+      everyN: cleanCadence,
+      maxRounds: totalRounds,
+    }));
+    navigate("mine");
+    setMobileView("mine");
+    setComposerTab("mine");
+    pushToast({
+      tone: "info",
+      title: `Loaded ${payload.sourceLabel}`,
+      detail: `${totalRounds}r · ${totalDeposit} SOL`,
+      category: "alert",
+      durationMs: 6000,
+    });
+  }
+
+  async function handleLaunchDynamicPipeline(
+    pipeline: StrategyPipelineSpec,
+    liveWeightsBps: number[],
+    stepUpToken?: string,
+  ) {
+    if (core.mode !== "ready") return;
+    if (cluster === "mainnet-beta" && !status?.mainnetEnabled) {
+      setError(
+        status?.mainnetGateNote || t("Mainnet mining is not enabled yet."),
+      );
+      return;
+    }
+    if (!selectedWalletId) {
+      setError(t("Create a Mining wallet in Wallets first."));
+      navigate("wallets/accounts");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const everyN = Math.max(1, Math.min(6, pipeline.schedule.everyN || 1));
+      const durationHours = Math.max(1, pipeline.schedule.durationHours || 4);
+      const count = Math.max(1, Math.round((durationHours * 6) / everyN));
+      const perRound = Math.max(0.01, pipeline.sizing.perRoundSol || 0.05);
+      const depositSol = +(perRound * count).toFixed(4);
+      const wallet = wallets.find((w) => w.id === selectedWalletId);
+      const created = await createMiningSession(
+        core,
+        {
+          walletId: selectedWalletId,
+          walletHandle: wallet?.handle ?? "",
+          cluster,
+          strategyId: `pipeline:${pipeline.id}`,
+          mode: "semi_auto",
+          scheduleMode: "every",
+          horizonLabel: `${durationHours}h`,
+          startMode: "now",
+          roundsCount: count,
+          perRoundSol: perRound,
+          depositSol,
+          rollingBudget: true,
+          autoClaim: policyAutoClaim,
+          stopOnReversal: false,
+          curve: weightsBpsToCurve80(liveWeightsBps),
+          pipeline: pipeline as unknown as Record<string, unknown>,
+        },
+        stepUpToken,
+      );
+      await triggerSelfKeeperSweep(core).catch(() => null);
+      emitReceipt({
+        status: "ok",
+        title: `Dynamic pipeline active: ${pipeline.name}`,
+        detail: `${created.roundsCount || count}r · ${formatSolFloat(perRound)} SOL/r`,
+        showActivity: true,
+        category: "fill",
+        sound: "fill",
+      });
+      setStepUpPending(null);
+      setStepUpPassword("");
+      setStepUpPasswordConfirm("");
+      navigate("mine");
+      setRecordsTab("active");
+      await loadState();
+    } catch (err) {
+      const handled = maybeHandleStepUp(
+        err,
+        "mining-session",
+        (tok) => handleLaunchDynamicPipeline(pipeline, liveWeightsBps, tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : String(err);
+        emitReceipt({
+          status: classifyReceiptErrorStatus(msg),
+          title: "Dynamic pipeline failed",
+          detail: msg,
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleSplitPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (chartExpanded) return;
+    e.preventDefault();
+    const host = chartPaneHostRef.current;
+    const startY = e.clientY;
+    const startHeight =
+      displayPrefs.chartHeightPx ??
+      (host ? Math.round(host.getBoundingClientRect().height) : 340);
+    setDraggingSplit(true);
+    let latestH = startHeight;
+    const onMove = (ev: PointerEvent) => {
+      latestH = Math.max(
+        220,
+        Math.min(560, Math.round(startHeight + (ev.clientY - startY))),
+      );
+      setDisplayPrefs((prev) => ({ ...prev, chartHeightPx: latestH }));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      setDraggingSplit(false);
+      updateDisplayPrefs({ chartHeightPx: latestH });
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  }
+
   function toggleRevealAlert() {
     setRevealAlertEnabled((prev) => {
       const next = !prev;
@@ -2129,7 +2972,15 @@ export function MineWorkspace() {
       return;
     }
     lastAlertedRevealSlotRef.current = curSlot;
-    playRevealChime();
+    playTradingSound("reveal", displayPrefsRef.current.soundMode);
+    pushToast({
+      tone: "warn",
+      title: `Round #${curSlot} Reveal Open`,
+      detail: "Your committed entry is ready to reveal",
+      roundSlot: curSlot,
+      category: "alert",
+      durationMs: 10_000,
+    });
     try {
       if (
         typeof Notification !== "undefined" &&
@@ -2179,9 +3030,23 @@ export function MineWorkspace() {
         setMarketsOpen(false);
         setRulesOpen(false);
         setCurveInfoOpen(false);
+        setDisplayOpen(false);
+        setAlertsOpen(false);
         return;
       }
       if (anyModalOpen) return;
+      // Shift+1..5 switches curve preset directly on #mine
+      if (e.shiftKey && subRoute === "mine") {
+        const shiftIdx = ["!", "@", "#", "$", "%"].indexOf(e.key);
+        const digitIdx = ["1", "2", "3", "4", "5"].indexOf(e.key);
+        const idx = shiftIdx >= 0 ? shiftIdx : digitIdx;
+        if (idx >= 0 && presets[idx]) {
+          e.preventDefault();
+          applyPreset(presets[idx]);
+          setNotice(`Curve: ${presets[idx].name}`);
+          return;
+        }
+      }
       if (e.key === "1") {
         navigate("mine");
         return;
@@ -2200,6 +3065,37 @@ export function MineWorkspace() {
       }
       if (e.key === "5") {
         navigate("mine/strategies");
+        return;
+      }
+      if (subRoute === "mine" && (e.key === "m" || e.key === "M")) {
+        e.preventDefault();
+        handleComposerTabChange("mine");
+        const amtInput = document.querySelector<HTMLInputElement>(
+          ".fased-mine-root .mine-amount-input, .fased-mine-root .wrx-amount-input",
+        );
+        if (amtInput) amtInput.focus();
+        return;
+      }
+      if (subRoute === "mine" && (e.key === "c" || e.key === "C")) {
+        e.preventDefault();
+        handleComposerTabChange("claim");
+        setRecordsTab("claims");
+        return;
+      }
+      if (subRoute === "mine" && (e.key === "f" || e.key === "F")) {
+        e.preventDefault();
+        setChartExpanded((v) => !v);
+        return;
+      }
+      if (e.key === "s" || e.key === "S") {
+        e.preventDefault();
+        const order: SoundMode[] = ["all", "important", "muted"];
+        const curIdx = order.indexOf(displayPrefsRef.current.soundMode);
+        const nextMode = order[(curIdx + 1) % order.length];
+        updateDisplayPrefs({ soundMode: nextMode });
+        setNotice(
+          `Sound: ${nextMode === "all" ? "All cues" : nextMode === "important" ? "Key alerts only" : "Muted"}`,
+        );
         return;
       }
       if (e.key === "?") {
@@ -2222,6 +3118,10 @@ export function MineWorkspace() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     navigate,
+    subRoute,
+    presets,
+    handleComposerTabChange,
+    updateDisplayPrefs,
     marketsOpen,
     rulesOpen,
     curveInfoOpen,
@@ -2321,7 +3221,6 @@ export function MineWorkspace() {
       document.title = baseTitle;
     };
   }, [round, countdownSec, hasUnrevealedDirect]);
-  const currentWallet = wallets.find((w) => w.id === selectedWalletId) ?? null;
   const revealUntilStr = formatRevealTime(selfKeeper?.nextRevealAt);
   const stakedSat =
     (staking?.userActiveSat ?? 0) + (staking?.userPendingSat ?? 0);
@@ -2421,6 +3320,11 @@ export function MineWorkspace() {
         : scheduleDraft.startMode === "next"
           ? 1
           : 2;
+    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
+      round?.phase,
+      countdownSec,
+    );
+    const isRevealNow = offset === 0 && livePhase === "REVEAL";
     const firstSlot = curSlot > 0 ? curSlot + offset : 0;
     const lastSlot =
       plannedSlots.length > 0
@@ -2430,11 +3334,10 @@ export function MineWorkspace() {
       firstSlot > 0
         ? roundsCount > 1 && lastSlot > firstSlot
           ? `#${firstSlot}–#${lastSlot}`
-          : `#${firstSlot} · Entry`
+          : `Round #${firstSlot}`
         : roundsCount > 1
           ? `${roundsCount} rounds`
           : "Next round";
-    const { phaseSec } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
     const isRolling = isLiveFeedRound && countdownSec <= 0;
     const baseRaceStartMs =
       round?.endsAt && round.endsAt > 0
@@ -2450,7 +3353,9 @@ export function MineWorkspace() {
         ? `Start · ${startHm}`
         : isRolling
           ? "Rolling…"
-          : formatBarCountdown(phaseSec);
+          : isRevealNow
+            ? `Reveal · ${formatBarCountdown(phaseSec)}`
+            : `Cutoff · ${formatBarCountdown(phaseSec)}`;
     return { heading, timer };
   }, [
     round?.roundSlot,
@@ -2503,9 +3408,14 @@ export function MineWorkspace() {
 
   return (
     <section
-      className="wrx fased-mine-root mine-shell is-mine-terminal"
+      className={`wrx fased-mine-root mine-shell is-mine-terminal${draggingSplit ? " is-dragging-split" : ""}`}
+      data-corners={displayPrefs.cornerStyle}
+      data-font-scale={displayPrefs.fontScale}
+      data-layout={displayPrefs.layoutPreset}
+      data-contrast={displayPrefs.highContrast ? "high" : "normal"}
       aria-label={t("Mine")}
     >
+      <ThemedTooltipLayer />
       <h1 className="sr-only">{t("Mine")}</h1>
 
       <header className="mine-topbar">
@@ -2670,6 +3580,289 @@ export function MineWorkspace() {
               <span>Add Wallet</span>
             </button>
           )}
+
+          <div className="wrx-alerts-wrap" ref={alertsMenuRef}>
+            <button
+              type="button"
+              className={`icon-btn wrx-alerts-btn${alertsOpen ? " is-active" : ""}`}
+              aria-label="Mining alerts history"
+              aria-expanded={alertsOpen}
+              title="Alerts & trade history"
+              onClick={() => {
+                setAlertsOpen((v) => !v);
+                setDisplayOpen(false);
+                setWalletMenuOpen(false);
+              }}
+            >
+              <Bell size={14} aria-hidden="true" />
+              {unreadAlertCount > 0 && (
+                <i className="wrx-unread-dot" aria-hidden="true" />
+              )}
+            </button>
+            {alertsOpen && (
+              <div
+                className="wrx-alerts-popover"
+                role="dialog"
+                aria-label="Mining alerts history"
+              >
+                <div className="wrx-ap-head">
+                  <strong>Alerts</strong>
+                  <div className="wrx-ap-tabs" role="tablist">
+                    {(
+                      [
+                        ["all", "All"],
+                        ["fill", "Fills"],
+                        ["claim", "Claims"],
+                        ["alert", "Signals"],
+                      ] as const
+                    ).map(([cat, label]) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        role="tab"
+                        aria-selected={alertsFilter === cat}
+                        className={alertsFilter === cat ? "is-active" : ""}
+                        onClick={() => setAlertsFilter(cat)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {alertHistory.length > 0 && (
+                    <button
+                      type="button"
+                      className="wrx-ap-clear"
+                      onClick={() => {
+                        setAlertHistory([]);
+                        saveAlertHistory(walletOwner, []);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="wrx-ap-list">
+                  {(() => {
+                    const filtered =
+                      alertsFilter === "all"
+                        ? alertHistory
+                        : alertHistory.filter(
+                            (x) => x.category === alertsFilter,
+                          );
+                    if (filtered.length === 0) {
+                      return (
+                        <p className="wrx-ap-empty">No recent mining alerts.</p>
+                      );
+                    }
+                    return filtered.map((entry) => (
+                      <div key={entry.id} className="wrx-ap-item">
+                        <i
+                          className={`wrx-toast-dot is-${entry.tone === "success" ? "ok" : entry.tone}`}
+                          aria-hidden="true"
+                        />
+                        <div className="wrx-ap-copy">
+                          <div className="wrx-ap-row">
+                            <b>{entry.title}</b>
+                            <span className="wrx-ap-age">
+                              {formatAlertAge(entry.at)}
+                            </span>
+                          </div>
+                          {entry.detail && (
+                            <span className="wrx-ap-detail">
+                              {entry.detail}
+                            </span>
+                          )}
+                          {(entry.roundSlot || entry.txSig) && (
+                            <div className="wrx-ap-links">
+                              {entry.roundSlot && (
+                                <button
+                                  type="button"
+                                  className="wrx-ap-link"
+                                  onClick={() => {
+                                    setAlertsOpen(false);
+                                    navigate("mine");
+                                    handleInspectUserRound(
+                                      Number(entry.roundSlot),
+                                    );
+                                  }}
+                                >
+                                  #{entry.roundSlot} →
+                                </button>
+                              )}
+                              {entry.txSig && (
+                                <a
+                                  className="wrx-ap-link"
+                                  href={`https://solscan.io/tx/${encodeURIComponent(entry.txSig)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  Tx ↗
+                                </a>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    ));
+                  })()}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="wrx-display-wrap" ref={displayMenuRef}>
+            <button
+              type="button"
+              className={`icon-btn wrx-display-btn${displayOpen ? " is-active" : ""}`}
+              aria-label="Terminal display settings"
+              aria-expanded={displayOpen}
+              title="Display & layout"
+              onClick={() => {
+                setDisplayOpen((v) => !v);
+                setAlertsOpen(false);
+                setWalletMenuOpen(false);
+              }}
+            >
+              <Settings2 size={14} aria-hidden="true" />
+            </button>
+            {displayOpen && (
+              <div
+                className="wrx-display-popover"
+                role="dialog"
+                aria-label="Terminal display settings"
+              >
+                <div className="wrx-dp-head">
+                  <strong>Display</strong>
+                  <button
+                    type="button"
+                    className="wrx-dp-reset"
+                    onClick={() => {
+                      updateDisplayPrefs({ ...DEFAULT_MINE_DISPLAY_PREFS });
+                      setNotice("Reset terminal display preferences.");
+                    }}
+                  >
+                    Reset layout
+                  </button>
+                </div>
+
+                <div className="wrx-dp-row">
+                  <span>Text size</span>
+                  <div className="wrx-dp-seg" role="group">
+                    {(
+                      [
+                        ["compact", "90%"],
+                        ["default", "100%"],
+                        ["large", "112%"],
+                      ] as [FontScalePref, string][]
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={displayPrefs.fontScale === val}
+                        onClick={() => updateDisplayPrefs({ fontScale: val })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="wrx-dp-row">
+                  <span>Corners</span>
+                  <div className="wrx-dp-seg" role="group">
+                    {(
+                      [
+                        ["sharp", "Sharp"],
+                        ["soft", "Soft"],
+                      ] as [CornerStylePref, string][]
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={displayPrefs.cornerStyle === val}
+                        onClick={() => updateDisplayPrefs({ cornerStyle: val })}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="wrx-dp-row">
+                  <span>Layout</span>
+                  <div className="wrx-dp-seg" role="group">
+                    {(
+                      [
+                        ["standard", "Standard"],
+                        ["trader", "Trader"],
+                        ["focus", "Focus"],
+                      ] as [LayoutPresetPref, string][]
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={displayPrefs.layoutPreset === val}
+                        onClick={() =>
+                          updateDisplayPrefs({ layoutPreset: val })
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="wrx-dp-row">
+                  <span>Sound</span>
+                  <div className="wrx-dp-seg" role="group">
+                    {(
+                      [
+                        ["all", "All"],
+                        ["important", "Key"],
+                        ["muted", "Muted"],
+                      ] as [SoundMode, string][]
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        aria-pressed={displayPrefs.soundMode === val}
+                        onClick={() => {
+                          updateDisplayPrefs({ soundMode: val });
+                          if (val !== "muted") {
+                            playTradingSound("fill", val);
+                          }
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <label className="wrx-dp-toggle">
+                  <span>Curve preview bands</span>
+                  <input
+                    type="checkbox"
+                    checked={displayPrefs.showPreviewBands}
+                    onChange={(e) =>
+                      updateDisplayPrefs({ showPreviewBands: e.target.checked })
+                    }
+                  />
+                </label>
+
+                <label className="wrx-dp-toggle">
+                  <span>High contrast</span>
+                  <input
+                    type="checkbox"
+                    checked={displayPrefs.highContrast}
+                    onChange={(e) =>
+                      updateDisplayPrefs({ highContrast: e.target.checked })
+                    }
+                  />
+                </label>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"
@@ -2866,39 +4059,66 @@ export function MineWorkspace() {
                 </div>
               )}
 
-              <MineMarketChart
-                candles={candles}
-                tenMinCandles={tenMinCandles}
-                interval={candleInterval}
-                onIntervalChange={setCandleInterval}
-                round={round}
-                countdownSec={countdownSec}
-                observedAtMs={candlesObservedAtMs}
-                isStale={candlesAreStale}
-                source={
-                  candleFeedMeta.fixture
-                    ? "fixture"
-                    : candlesAreStale
-                      ? "unavailable"
-                      : "live"
-                }
-                activeFeed={candleFeedMeta.activeFeed}
-                tickerChange24hPct={candleFeedMeta.change24hPct}
-                streak={status?.streak ?? []}
-                crowdWeights={crowdWeightsBps}
-                userWeightsBps={weightsBps}
-                plannedSlots={plannedSlots}
-                userMarkers={userChartMarkers}
-                highlightRange={highlightRange}
-                onSelectHighlightRange={setHighlightRange}
-                expanded={chartExpanded}
-                onToggleExpand={() => setChartExpanded((v) => !v)}
-                externalFocusRound={inspectedMarketRound}
-                onClearExternalFocus={() => setInspectedMarketRound(null)}
-                onChange24hPct={setChange24hPct}
-                onApplyPresetFromTechnicals={applyFittedWeights}
-                onPulseHitRatesChange={setPulseHitRates}
-              />
+              <div ref={chartPaneHostRef} className="mine-chart-pane-host">
+                <MineMarketChart
+                  candles={candles}
+                  tenMinCandles={tenMinCandles}
+                  interval={candleInterval}
+                  onIntervalChange={setCandleInterval}
+                  round={round}
+                  countdownSec={countdownSec}
+                  observedAtMs={candlesObservedAtMs}
+                  isStale={candlesAreStale}
+                  source={
+                    candleFeedMeta.fixture
+                      ? "fixture"
+                      : candlesAreStale
+                        ? "unavailable"
+                        : "live"
+                  }
+                  activeFeed={candleFeedMeta.activeFeed}
+                  tickerChange24hPct={candleFeedMeta.change24hPct}
+                  streak={status?.streak ?? []}
+                  crowdWeights={crowdWeightsBps}
+                  userWeightsBps={weightsBps}
+                  plannedSlots={plannedSlots}
+                  userMarkers={userChartMarkers}
+                  highlightRange={highlightRange}
+                  onSelectHighlightRange={setHighlightRange}
+                  expanded={chartExpanded}
+                  onToggleExpand={() => setChartExpanded((v) => !v)}
+                  externalFocusRound={inspectedMarketRound}
+                  onClearExternalFocus={() => setInspectedMarketRound(null)}
+                  onChange24hPct={setChange24hPct}
+                  onApplyPresetFromTechnicals={applyFittedWeights}
+                  onPulseHitRatesChange={setPulseHitRates}
+                  walletOwner={walletOwner}
+                  showPreviewBands={displayPrefs.showPreviewBands}
+                  chartHeightPx={
+                    chartExpanded ? null : displayPrefs.chartHeightPx
+                  }
+                  onClaimUserRound={handleClaimUserRound}
+                  onInspectUserRound={handleInspectUserRound}
+                  onCloneUserRound={handleCloneUserRound}
+                  onPriceAlertTriggered={handlePriceAlertTriggered}
+                />
+              </div>
+
+              {!chartExpanded && (
+                <div
+                  className={`wrx-split-handle${draggingSplit ? " is-dragging" : ""}`}
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Resize chart and positions panes"
+                  title="Drag to resize chart · Double-click to reset"
+                  onPointerDown={handleSplitPointerDown}
+                  onDoubleClick={() =>
+                    updateDisplayPrefs({ chartHeightPx: null })
+                  }
+                >
+                  <i aria-hidden="true" />
+                </div>
+              )}
 
               {recordsTab !== "active" && !chartExpanded && (
                 <MineActiveSessionsStrip
@@ -2930,6 +4150,8 @@ export function MineWorkspace() {
                 busy={busy}
                 error={error}
                 inspectedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
+                highlightedSlot={highlightedSlot}
+                resetFocusSeq={recordsResetSeq}
                 revealAlertEnabled={revealAlertEnabled}
                 onToggleRevealAlert={toggleRevealAlert}
                 onRevealRound={() => void handleTriggerSweep()}
@@ -2947,6 +4169,7 @@ export function MineWorkspace() {
                 onClaimAll={() => void handleClaimAll()}
                 onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
                 onCloseNonce={(it) => void handleCloseNonce(it)}
+                onClonePosition={handleClonePosition}
                 onLoadCurveWeights={(weights) => {
                   const matched = presets.find(
                     (p) =>
@@ -3126,6 +4349,8 @@ export function MineWorkspace() {
                 ? leaderboard.roundsArchive
                 : (leaderboard?.rounds ?? [])
             }
+            tenMinCandles={tenMinCandles}
+            walletOwner={walletOwner}
             crowdWinPct={
               leaderboard?.windows?.all?.avgWinRateBps != null
                 ? leaderboard.windows.all.avgWinRateBps / 100
@@ -3150,6 +4375,10 @@ export function MineWorkspace() {
               navigate("mine");
               setNotice("Applied strategy to Mine composer.");
             }}
+            onApplyPipelineSignal={handleApplyPipelineSignal}
+            onLaunchDynamicPipeline={(pipeline, liveWeights) =>
+              handleLaunchDynamicPipeline(pipeline, liveWeights)
+            }
             onLaunchTask={openAutomateDialog}
             onNavigateMine={() => navigate("mine")}
             onRefresh={() => void loadState()}
@@ -3287,95 +4516,78 @@ export function MineWorkspace() {
         </footer>
       )}
 
-      {notice && !lastReceipt && (
+      {notice && toastStack.length === 0 && (
         <p className="wrx-toast mine-floating-toast" role="status">
           {notice}
         </p>
       )}
 
-      {lastReceipt && (
+      {toastStack.length > 0 && (
         <div
-          className={`wrx-receipt-toast is-${lastReceipt.status}`}
-          role={lastReceipt.status === "error" ? "alert" : "status"}
+          className="wrx-toast-stack"
           aria-live="polite"
+          aria-label="Mining notifications"
         >
-          <i
-            className={`wrx-toast-dot is-${lastReceipt.status}`}
-            aria-hidden="true"
-          />
-          <div className="wrx-toast-copy">
-            <strong>{lastReceipt.title}</strong>
-            {(lastReceipt.detail || lastReceipt.txSignature) && (
-              <span className="wrx-toast-meta">
-                {lastReceipt.detail && <span>{lastReceipt.detail}</span>}
-                {lastReceipt.txSignature && (
-                  <a
-                    href={`https://solscan.io/tx/${encodeURIComponent(lastReceipt.txSignature)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="wrx-toast-link"
+          {toastStack.map((item) => {
+            const dotCls = item.tone === "success" ? "ok" : item.tone;
+            return (
+              <div
+                key={item.id}
+                className={`wrx-settled-toast wrx-stack-toast is-${item.tone}`}
+                role={item.tone === "error" ? "alert" : "status"}
+                onMouseEnter={() => pauseToast(item.id)}
+                onMouseLeave={() => resumeToast(item.id, item.durationMs)}
+              >
+                <i
+                  className={`wrx-toast-dot is-${dotCls}`}
+                  aria-hidden="true"
+                />
+                <div className="wrx-toast-copy">
+                  <strong>{item.title}</strong>
+                  {(item.detail || item.txSignature) && (
+                    <span className="wrx-toast-meta">
+                      {item.detail && <span>{item.detail}</span>}
+                      {item.txSignature && (
+                        <a
+                          href={`https://solscan.io/tx/${encodeURIComponent(item.txSignature)}${cluster === "devnet" ? "?cluster=devnet" : ""}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="wrx-toast-link"
+                        >
+                          Tx ↗
+                        </a>
+                      )}
+                    </span>
+                  )}
+                </div>
+                {item.actionLabel && item.onAction && (
+                  <button
+                    type="button"
+                    className="wrx-primary wrx-toast-cta"
+                    onClick={() => {
+                      item.onAction?.();
+                      dismissToast(item.id);
+                    }}
                   >
-                    Tx ↗
-                  </a>
+                    {item.actionLabel}
+                  </button>
                 )}
-              </span>
-            )}
-          </div>
-          {lastReceipt.showActivity && (
-            <button
-              type="button"
-              className="wrx-primary wrx-toast-cta"
-              onClick={() => {
-                navigate("mine");
-                setRecordsTab("active");
-                setMobileView("activity");
-                clearLastReceipt();
-              }}
-            >
-              Activity →
-            </button>
-          )}
-          <button
-            type="button"
-            className="wrx-icon wrx-toast-close"
-            aria-label="Dismiss confirmation"
-            onClick={clearLastReceipt}
-          >
-            ×
-          </button>
-        </div>
-      )}
-
-      {settledToast && !lastReceipt && (
-        <div
-          className="wrx-settled-toast mine-settled-toast-fixed"
-          role="status"
-        >
-          <span>
-            <b>Round #{settledToast.roundSlot} settled</b> · +
-            {formatSolFloat(settledToast.sol)} SOL · +
-            {formatSatFloat(settledToast.sat)} WENSAT
-          </span>
-          <button
-            type="button"
-            className="wrx-primary"
-            onClick={() => {
-              navigate("mine");
-              setRecordsTab("claims");
-              setComposerTab("claim");
-              setSettledToast(null);
-            }}
-          >
-            Claim →
-          </button>
-          <button
-            type="button"
-            className="wrx-icon"
-            aria-label="Dismiss settlement notice"
-            onClick={() => setSettledToast(null)}
-          >
-            ×
-          </button>
+                <button
+                  type="button"
+                  className="wrx-icon wrx-toast-close"
+                  aria-label="Dismiss notification"
+                  onClick={() => dismissToast(item.id)}
+                >
+                  ×
+                </button>
+                <span
+                  className="wrx-toast-progress"
+                  style={{ animationDuration: `${item.durationMs}ms` }}
+                  aria-hidden="true"
+                />
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -3636,6 +4848,42 @@ export function MineWorkspace() {
               <dt>Strategies</dt>
               <dd>
                 <kbd>5</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Switch curve preset (1–5)</dt>
+              <dd>
+                <kbd>Shift</kbd>+<kbd>1–5</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Focus Mine composer</dt>
+              <dd>
+                <kbd>M</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Open Claims</dt>
+              <dd>
+                <kbd>C</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Expand / collapse chart</dt>
+              <dd>
+                <kbd>F</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Cycle sound alerts</dt>
+              <dd>
+                <kbd>S</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Measure WEN range</dt>
+              <dd>
+                <kbd>Shift</kbd>+Drag
               </dd>
             </div>
             <div>
