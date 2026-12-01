@@ -322,7 +322,7 @@ export function VisualFlowCanvas({
     const anchor =
       (selectedNodeId ? nodeMap.get(selectedNodeId) : undefined) ??
       graph.nodes[graph.nodes.length - 1];
-    const x = anchor ? snapGrid(anchor.x + 240) : 40;
+    const x = anchor ? snapGrid(anchor.x + 320) : 40;
     const y = anchor ? snapGrid(anchor.y) : 60;
     const newNode: WorkflowNode = {
       id: newId,

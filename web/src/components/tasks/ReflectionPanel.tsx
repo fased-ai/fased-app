@@ -305,11 +305,12 @@ export function ReflectionPanel({
                   </div>
 
                   <p className="tsk-rev-summary">{rev.summary}</p>
-                  {rev.validationSummary && (
-                    <div className="tsk-rev-valid f-mono">
-                      {rev.validationSummary}
-                    </div>
-                  )}
+                  {rev.validationSummary &&
+                    rev.validationSummary !== rev.summary && (
+                      <div className="tsk-rev-valid f-mono">
+                        {rev.validationSummary}
+                      </div>
+                    )}
                 </div>
               );
             })}
