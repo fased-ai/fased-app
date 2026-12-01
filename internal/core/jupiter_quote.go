@@ -454,7 +454,11 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 	if strings.EqualFold(outMeta.TokenProgram, "token-2022") {
 		outProg = onchain.Token2022
 	}
-	feeSched := onchain.EffectiveSolanaPlatformFee(w.RPC.Cluster, inMint, outMint, inProg, outProg, req.FeeTier)
+	effectiveTier := strings.TrimSpace(req.FeeTier)
+	if effectiveTier == "" {
+		effectiveTier = s.ActiveFeeTier(ctx)
+	}
+	feeSched := onchain.EffectiveSolanaPlatformFee(w.RPC.Cluster, inMint, outMint, inProg, outProg, effectiveTier)
 
 	if s.providerFixture && s.marketDataTransport == nil {
 		swapEngine = "fixture"

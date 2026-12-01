@@ -16,7 +16,13 @@ const (
 	KindDeskBlueprint = "desk_blueprint"
 	KindSkill         = "skill"
 	KindWatchlistPack = "watchlist_pack"
+	KindTaskFlow      = "task_flow"
+	KindWENCurve      = "wen_curve"
 	StatusDeferredWEN = "deferred_wen_hold"
+
+	DefaultPlatformFeePct = 15
+	MinPlatformFeePct     = 10
+	MaxPlatformFeePct     = 20
 )
 
 var (
@@ -38,32 +44,46 @@ type SATBondMetadata struct {
 
 // Package describes an Ed25519-signed community artifact verified before installation.
 type Package struct {
-	ID              string          `json:"id"`
-	Name            string          `json:"name"`
-	Kind            string          `json:"kind"`
-	Version         string          `json:"version"`
-	AuthorPubKeyHex string          `json:"authorPubKeyHex"`
-	Payload         string          `json:"payload"`
-	PayloadSHA256   string          `json:"payloadSha256"`
-	SignatureHex    string          `json:"signatureHex"`
-	SATBond         SATBondMetadata `json:"satBond"`
-	Verified        bool            `json:"verified"`
-	Installed       bool            `json:"installed"`
-	DeployedTarget  string          `json:"deployedTarget,omitempty"`
-	DeployedSummary string          `json:"deployedSummary,omitempty"`
-	CreatedAt       int64           `json:"createdAt"`
+	ID               string          `json:"id"`
+	Name             string          `json:"name"`
+	Kind             string          `json:"kind"`
+	Version          string          `json:"version"`
+	AuthorPubKeyHex  string          `json:"authorPubKeyHex"`
+	AuthorName       string          `json:"authorName,omitempty"`
+	Description      string          `json:"description,omitempty"`
+	Category         string          `json:"category,omitempty"`
+	PriceMonthlyUSD  float64         `json:"priceMonthlyUsd,omitempty"`
+	PriceMonthlyFCOD float64         `json:"priceMonthlyFcod,omitempty"`
+	PlatformFeePct   int             `json:"platformFeePct,omitempty"`
+	Verified4Gate    bool            `json:"verified4Gate,omitempty"`
+	Payload          string          `json:"payload"`
+	PayloadSHA256    string          `json:"payloadSha256"`
+	SignatureHex     string          `json:"signatureHex"`
+	SATBond          SATBondMetadata `json:"satBond"`
+	Verified         bool            `json:"verified"`
+	Installed        bool            `json:"installed"`
+	DeployedTarget   string          `json:"deployedTarget,omitempty"`
+	DeployedSummary  string          `json:"deployedSummary,omitempty"`
+	CreatedAt        int64           `json:"createdAt"`
 }
 
 // PublishRequest submits a signed community package to the local verified registry.
 type PublishRequest struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Kind            string `json:"kind"`
-	Version         string `json:"version"`
-	AuthorPubKeyHex string `json:"authorPubKeyHex"`
-	Payload         string `json:"payload"`
-	SignatureHex    string `json:"signatureHex"`
-	AmountSAT       int64  `json:"amountSat,omitempty"`
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Kind             string  `json:"kind"`
+	Version          string  `json:"version"`
+	AuthorPubKeyHex  string  `json:"authorPubKeyHex"`
+	AuthorName       string  `json:"authorName,omitempty"`
+	Description      string  `json:"description,omitempty"`
+	Category         string  `json:"category,omitempty"`
+	PriceMonthlyUSD  float64 `json:"priceMonthlyUsd,omitempty"`
+	PriceMonthlyFCOD float64 `json:"priceMonthlyFcod,omitempty"`
+	PlatformFeePct   int     `json:"platformFeePct,omitempty"`
+	Verified4Gate    bool    `json:"verified4Gate,omitempty"`
+	Payload          string  `json:"payload"`
+	SignatureHex     string  `json:"signatureHex"`
+	AmountSAT        int64   `json:"amountSat,omitempty"`
 }
 
 // InstallRequest marks a verified community package as installed.
@@ -82,7 +102,7 @@ type ListView struct {
 // ValidKind reports whether a Community Hub package kind is supported.
 func ValidKind(kind string) bool {
 	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case KindFasedScript, KindDeskBlueprint, KindSkill, KindWatchlistPack:
+	case KindFasedScript, KindDeskBlueprint, KindSkill, KindWatchlistPack, KindTaskFlow, KindWENCurve:
 		return true
 	default:
 		return false
@@ -124,6 +144,29 @@ func ValidatePackageFields(pkg *Package) error {
 	}
 	pkg.AuthorPubKeyHex = strings.ToLower(strings.TrimSpace(pkg.AuthorPubKeyHex))
 	pkg.SignatureHex = strings.ToLower(strings.TrimSpace(pkg.SignatureHex))
+	pkg.AuthorName = strings.TrimSpace(pkg.AuthorName)
+	if len(pkg.AuthorName) > 64 {
+		pkg.AuthorName = pkg.AuthorName[:64]
+	}
+	pkg.Description = strings.TrimSpace(pkg.Description)
+	if len(pkg.Description) > 280 {
+		pkg.Description = pkg.Description[:280]
+	}
+	pkg.Category = strings.ToLower(strings.TrimSpace(pkg.Category))
+	if len(pkg.Category) > 32 {
+		pkg.Category = pkg.Category[:32]
+	}
+	if pkg.PriceMonthlyUSD < 0 {
+		pkg.PriceMonthlyUSD = 0
+	}
+	if pkg.PriceMonthlyFCOD < 0 {
+		pkg.PriceMonthlyFCOD = 0
+	}
+	if pkg.PriceMonthlyUSD > 0 || pkg.PriceMonthlyFCOD > 0 {
+		if pkg.PlatformFeePct < MinPlatformFeePct || pkg.PlatformFeePct > MaxPlatformFeePct {
+			pkg.PlatformFeePct = DefaultPlatformFeePct
+		}
+	}
 	pkg.PayloadSHA256 = HashPayload(pkg.Payload)
 	if pkg.SATBond.AmountSAT < 0 {
 		pkg.SATBond.AmountSAT = 0

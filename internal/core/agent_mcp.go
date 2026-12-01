@@ -58,6 +58,7 @@ var mcpReadTools = map[string]bool{
 	"list_hub_packages":        true,
 	"get_swarm_status":         true,
 	"list_swarm_signals":       true,
+	"cloud_status":             true,
 	"get_trade_state":          true,
 	"list_watchlists":          true,
 	"get_kill_switch_status":   true,

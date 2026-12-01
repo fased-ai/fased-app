@@ -982,3 +982,31 @@ func TestWalletVenueAccountSubRoutes(t *testing.T) {
 		t.Fatal("expected 64 KiB request limit on /api/v1/cex and /api/v1/equities routes")
 	}
 }
+
+func TestWave13CloudAndHubDesktopRoutes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		method string
+		url    string
+		want   bool
+	}{
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/status", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/status", false},
+		{http.MethodPut, "http://wails.localhost/api/v1/cloud/config", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/entitlement", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/entitlement", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/runner/sync", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/cloud/api-keys", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/cloud/api-keys", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/api-keys/mcptok-abc123", true},
+		{http.MethodDelete, "http://wails.localhost/api/v1/cloud/api-keys/../bad", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/hub/export-task", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/hub/export-task", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if got := PublicRequestAllowed(req); got != tc.want {
+			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
+		}
+	}
+}

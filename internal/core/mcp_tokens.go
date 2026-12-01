@@ -16,13 +16,20 @@ const (
 	mcpTokenMaxTTL     = 90 * 24 * time.Hour
 )
 
-// MCPTokenView is the non-secret projection of a dedicated, read/draft-scoped MCP token.
+// ErrMCPQuotaExceeded indicates a metered external API/MCP key reached its monthly call budget.
+var ErrMCPQuotaExceeded = errors.New("API key monthly call quota exceeded")
+
+// MCPTokenView is the non-secret projection of a dedicated, read/draft-scoped MCP/API token.
 type MCPTokenView struct {
-	ID        string   `json:"id"`
-	Label     string   `json:"label"`
-	Scopes    []string `json:"scopes"`
-	CreatedAt int64    `json:"createdAt"`
-	ExpiresAt int64    `json:"expiresAt"`
+	ID           string   `json:"id"`
+	Label        string   `json:"label"`
+	Scopes       []string `json:"scopes"`
+	Tier         string   `json:"tier,omitempty"`
+	MonthlyLimit int64    `json:"monthlyLimit,omitempty"`
+	CallsMonth   int64    `json:"callsMonth,omitempty"`
+	MonthUTC     string   `json:"monthUtc,omitempty"`
+	CreatedAt    int64    `json:"createdAt"`
+	ExpiresAt    int64    `json:"expiresAt"`
 }
 
 func (s *Store) ensureMCPTokensTable(ctx context.Context) error {
@@ -38,7 +45,18 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
 	created_at INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL
 );`)
-	return err
+	if err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE mcp_tokens ADD COLUMN tier TEXT NOT NULL DEFAULT 'free'`,
+		`ALTER TABLE mcp_tokens ADD COLUMN monthly_limit INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mcp_tokens ADD COLUMN calls_month INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mcp_tokens ADD COLUMN month_utc TEXT NOT NULL DEFAULT ''`,
+	} {
+		_, _ = s.db.ExecContext(ctx, stmt)
+	}
+	return nil
 }
 
 // CreateMCPToken mints a dedicated, revocable MCP-only bearer token (`fased_mcp_...`)
@@ -49,6 +67,11 @@ func (s *Store) CreateMCPToken(ctx context.Context, label string, ttl time.Durat
 
 // CreateMCPTokenWithScopes mints a dedicated MCP token with explicit scopes ("read" or "read,draft").
 func (s *Store) CreateMCPTokenWithScopes(ctx context.Context, label string, ttl time.Duration, scopes []string) (string, MCPTokenView, error) {
+	return s.CreateMCPTokenWithPlan(ctx, label, ttl, scopes, "free", 0)
+}
+
+// CreateMCPTokenWithPlan mints a metered developer MCP/API key bound to a tier and monthly quota.
+func (s *Store) CreateMCPTokenWithPlan(ctx context.Context, label string, ttl time.Duration, scopes []string, tier string, monthlyLimit int64) (string, MCPTokenView, error) {
 	if err := s.ensureMCPTokensTable(ctx); err != nil {
 		return "", MCPTokenView{}, err
 	}
@@ -77,6 +100,13 @@ func (s *Store) CreateMCPTokenWithScopes(ctx context.Context, label string, ttl 
 	if len(normScopes) == 0 {
 		normScopes = []string{"read"}
 	}
+	cleanTier := strings.ToLower(strings.TrimSpace(tier))
+	if cleanTier == "" {
+		cleanTier = "free"
+	}
+	if monthlyLimit < 0 {
+		monthlyLimit = 0
+	}
 	raw, err := randomToken()
 	if err != nil {
 		return "", MCPTokenView{}, err
@@ -87,20 +117,26 @@ func (s *Store) CreateMCPTokenWithScopes(ctx context.Context, label string, ttl 
 	}
 	fullTok := mcpTokenPrefix + raw
 	id := "mcptok-" + idRaw[:12]
-	nowSec := s.now().UTC().Unix()
-	expSec := s.now().UTC().Add(ttl).Unix()
+	nowUTC := s.now().UTC()
+	nowSec := nowUTC.Unix()
+	expSec := nowUTC.Add(ttl).Unix()
+	monthUTC := nowUTC.Format("2006-01")
 	if _, err := s.db.ExecContext(ctx,
-		`INSERT INTO mcp_tokens (id, label, token_hash, scopes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		id, cleanLabel, tokenHash(fullTok), strings.Join(normScopes, ","), nowSec, expSec,
+		`INSERT INTO mcp_tokens (id, label, token_hash, scopes, tier, monthly_limit, calls_month, month_utc, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, cleanLabel, tokenHash(fullTok), strings.Join(normScopes, ","), cleanTier, monthlyLimit, 0, monthUTC, nowSec, expSec,
 	); err != nil {
 		return "", MCPTokenView{}, err
 	}
 	return fullTok, MCPTokenView{
-		ID:        id,
-		Label:     cleanLabel,
-		Scopes:    normScopes,
-		CreatedAt: nowSec,
-		ExpiresAt: expSec,
+		ID:           id,
+		Label:        cleanLabel,
+		Scopes:       normScopes,
+		Tier:         cleanTier,
+		MonthlyLimit: monthlyLimit,
+		CallsMonth:   0,
+		MonthUTC:     monthUTC,
+		CreatedAt:    nowSec,
+		ExpiresAt:    expSec,
 	}, nil
 }
 
@@ -135,6 +171,46 @@ func (s *Store) ValidateMCPTokenWithScopes(ctx context.Context, raw string) (boo
 	return true, out
 }
 
+// ValidateAndMeterMCPToken validates a dedicated MCP/API token, enforces its monthly quota, and records 1 call.
+func (s *Store) ValidateAndMeterMCPToken(ctx context.Context, raw string) (bool, map[string]bool, error) {
+	trimmed := strings.TrimSpace(raw)
+	if !strings.HasPrefix(trimmed, mcpTokenPrefix) || len(trimmed) < len(mcpTokenPrefix)+32 {
+		return false, nil, nil
+	}
+	if err := s.ensureMCPTokensTable(ctx); err != nil {
+		return false, nil, nil
+	}
+	var id, scopeStr, monthUTC string
+	var exp, monthlyLimit, callsMonth int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, expires_at, scopes, monthly_limit, calls_month, month_utc FROM mcp_tokens WHERE token_hash = ?`,
+		tokenHash(trimmed),
+	).Scan(&id, &exp, &scopeStr, &monthlyLimit, &callsMonth, &monthUTC)
+	nowUTC := s.now().UTC()
+	if err != nil || nowUTC.Unix() >= exp {
+		return false, nil, nil
+	}
+	curMonth := nowUTC.Format("2006-01")
+	if monthUTC != curMonth {
+		callsMonth = 0
+	}
+	if monthlyLimit > 0 && callsMonth >= monthlyLimit {
+		return false, nil, ErrMCPQuotaExceeded
+	}
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE mcp_tokens SET calls_month = ?, month_utc = ? WHERE id = ?`,
+		callsMonth+1, curMonth, id,
+	)
+	out := map[string]bool{}
+	for _, sc := range strings.Split(scopeStr, ",") {
+		sc = strings.ToLower(strings.TrimSpace(sc))
+		if sc != "" {
+			out[sc] = true
+		}
+	}
+	return true, out, nil
+}
+
 type mcpTokenScopesKey struct{}
 
 func mcpScopesFromContext(ctx context.Context) map[string]bool {
@@ -150,8 +226,13 @@ func (s *Store) ListMCPTokens(ctx context.Context) ([]MCPTokenView, error) {
 	if err := s.ensureMCPTokensTable(ctx); err != nil {
 		return nil, err
 	}
-	nowSec := s.now().UTC().Unix()
-	rows, err := s.db.QueryContext(ctx, `SELECT id, label, scopes, created_at, expires_at FROM mcp_tokens WHERE expires_at > ? ORDER BY created_at DESC`, nowSec)
+	nowUTC := s.now().UTC()
+	nowSec := nowUTC.Unix()
+	curMonth := nowUTC.Format("2006-01")
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, label, scopes, tier, monthly_limit, calls_month, month_utc, created_at, expires_at FROM mcp_tokens WHERE expires_at > ? ORDER BY created_at DESC`,
+		nowSec,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -160,8 +241,12 @@ func (s *Store) ListMCPTokens(ctx context.Context) ([]MCPTokenView, error) {
 	for rows.Next() {
 		var v MCPTokenView
 		var scopeStr string
-		if err := rows.Scan(&v.ID, &v.Label, &scopeStr, &v.CreatedAt, &v.ExpiresAt); err == nil {
+		if err := rows.Scan(&v.ID, &v.Label, &scopeStr, &v.Tier, &v.MonthlyLimit, &v.CallsMonth, &v.MonthUTC, &v.CreatedAt, &v.ExpiresAt); err == nil {
 			v.Scopes = strings.Split(scopeStr, ",")
+			if v.MonthUTC != curMonth {
+				v.CallsMonth = 0
+				v.MonthUTC = curMonth
+			}
 			out = append(out, v)
 		}
 	}

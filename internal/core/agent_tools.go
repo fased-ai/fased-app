@@ -358,6 +358,18 @@ func agentV2ToolRegistry() []agentToolEntry {
 		},
 		{
 			spec: AgentToolSpec{
+				Name:        "cloud_status",
+				Tier:        toolTierRead,
+				Description: "Read-only inspection of verified Fased Cloud entitlement tier, active Solana/Hyperliquid/WEN fee schedule, Cloud Runner sync status, and metered external MCP/API key counts.",
+				Parameters: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+			execute: toolCloudStatus,
+		},
+		{
+			spec: AgentToolSpec{
 				Name:        "jev_evaluate",
 				Tier:        toolTierRead,
 				Description: "Evaluate structured state and market text with TypeSafe Jev (System-1 probabilistic noul, choice, or score triage with automatic offline fallback).",

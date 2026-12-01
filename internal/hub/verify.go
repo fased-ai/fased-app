@@ -3,10 +3,13 @@ package hub
 import (
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/fased-ai/fased-app/internal/fasedscript"
+	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 // CanonicalManifestBytes builds the canonical Ed25519 message covered by SignatureHex.
@@ -61,6 +64,46 @@ func VerifyPackage(pkg *Package) error {
 	if pkg.Kind == KindFasedScript {
 		if _, err := fasedscript.Compile(pkg.Payload); err != nil {
 			return fmt.Errorf("fasedscript AST verification failed: %w", err)
+		}
+	}
+	if pkg.Kind == KindTaskFlow {
+		var flow struct {
+			Name          string               `json:"name"`
+			GoalDomain    string               `json:"goalDomain"`
+			WorkflowGraph *tasks.WorkflowGraph `json:"workflowGraph"`
+		}
+		if err := json.Unmarshal([]byte(pkg.Payload), &flow); err != nil {
+			return fmt.Errorf("task_flow JSON verification failed: %w", err)
+		}
+		if strings.TrimSpace(flow.Name) == "" {
+			return errors.New("task_flow payload requires name")
+		}
+		if flow.WorkflowGraph != nil {
+			if err := tasks.ValidateWorkflowGraph(flow.WorkflowGraph); err != nil {
+				return fmt.Errorf("task_flow workflowGraph validation failed: %w", err)
+			}
+		}
+	}
+	if pkg.Kind == KindWENCurve {
+		var curve struct {
+			Name    string    `json:"name"`
+			Weights []float64 `json:"weights"`
+		}
+		if err := json.Unmarshal([]byte(pkg.Payload), &curve); err != nil {
+			return fmt.Errorf("wen_curve JSON verification failed: %w", err)
+		}
+		if len(curve.Weights) != 5 {
+			return errors.New("wen_curve payload requires exactly 5 bucket weights")
+		}
+		sum := 0.0
+		for _, w := range curve.Weights {
+			if w < 0 || w > 100 {
+				return errors.New("wen_curve weights must be 0..100")
+			}
+			sum += w
+		}
+		if sum < 99.5 || sum > 100.5 {
+			return errors.New("wen_curve weights must sum to 100")
 		}
 	}
 	pkg.Verified = true
