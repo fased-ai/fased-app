@@ -188,7 +188,7 @@ test("full race groups retain every package and require parallel scenarios and d
     "core-packages": 10,
     "core-scenarios": 10,
     browser: 15,
-    signer: 5,
+    signer: 10,
     handoff: 5,
     "handoff-uid": 5,
     "inspection-installed": 10,
@@ -347,7 +347,7 @@ test("ordinary admission checks run once in parallel without consuming the manag
       `privileged managed journey stays intact: ${name}`,
     );
   assert.match(scenarios, /timeout-minutes: 10/);
-  assert.match(signer, /timeout-minutes: 5/);
+  assert.match(signer, /timeout-minutes: 10/);
 });
 
 test("browser coverage runs once for every selected core path", async () => {
