@@ -1072,9 +1072,53 @@ export interface VenueAccountPublic {
   openPositions?: number;
   openOrders?: number;
   balanceFetchedAt?: number;
+  brokerTagEnabled?: boolean;
+  brokerRebateNote?: string;
+  lastConnectionOk?: boolean;
+  lastConnectionNote?: string;
+  lastTestedAt?: number;
   policy: VenueAccountPolicy;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface VenuePosition {
+  venue: string;
+  symbol: string;
+  side: "long" | "short" | string;
+  quantity: number;
+  entryPrice: number;
+  markPrice?: number;
+  unrealizedPnl: number;
+  leverage?: number;
+  marginMode?: string;
+}
+
+export interface VenueOpenOrder {
+  venue: string;
+  orderId: string;
+  clientOrderId?: string;
+  symbol: string;
+  side: "buy" | "sell" | string;
+  orderType: string;
+  price: number;
+  quantity: number;
+  filled?: number;
+  status: string;
+  createdAt?: number;
+}
+
+export interface ConnectionProbeResult {
+  ok: boolean;
+  venue: string;
+  environment: string;
+  latencyMs: number;
+  equityUsd: number;
+  availableUsd: number;
+  withdrawalsDetected: boolean;
+  brokerTagEnabled: boolean;
+  brokerTag?: string;
+  message: string;
 }
 
 export interface VenueBuilderFeeApproveResponse {
@@ -1099,6 +1143,7 @@ export interface CreateVenueAccountRequest {
   agentAddress?: string;
   apiKey?: string;
   apiSecret?: string;
+  passphrase?: string;
   agentPrivateKey?: string;
   withdrawalsEnabled?: boolean;
   builderFeeApproved?: boolean;
@@ -1250,6 +1295,47 @@ export async function fetchVenueAccountBalance(
   return core.request(
     `wallets/venues/${encodeURIComponent(id)}/balance`,
     "GET",
+  );
+}
+
+export async function testVenueAccountConnection(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ probe: ConnectionProbeResult; account: VenueAccountPublic }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/test`,
+    "POST",
+    {},
+  );
+}
+
+export async function fetchVenueAccountPositions(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ positions: VenuePosition[]; count: number }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/positions`,
+    "GET",
+  );
+}
+
+export async function fetchVenueAccountOpenOrders(
+  core: CoreRequestOnly,
+  id: string,
+): Promise<{ orders: VenueOpenOrder[]; count: number }> {
+  return core.request(`wallets/venues/${encodeURIComponent(id)}/orders`, "GET");
+}
+
+export async function cancelVenueAccountOrder(
+  core: CoreRequestOnly,
+  id: string,
+  orderId: string,
+  symbol: string,
+): Promise<{ canceled: boolean; id: string; orderId: string }> {
+  return core.request(
+    `wallets/venues/${encodeURIComponent(id)}/orders/${encodeURIComponent(orderId)}/cancel`,
+    "POST",
+    { symbol },
   );
 }
 

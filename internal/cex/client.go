@@ -123,6 +123,11 @@ func NewClient() *Client {
 
 // ValidateTestnetURL ensures requests stay pinned to the configured venue testnet/sandbox origin.
 func ValidateTestnetURL(venue, rawURL string) error {
+	return ValidateOriginURL(venue, "testnet", rawURL)
+}
+
+// ValidateOriginURL ensures requests stay strictly pinned to the venue's official testnet or mainnet HTTPS origin.
+func ValidateOriginURL(venue, env, rawURL string) error {
 	spec, ok := LookupVenueSpec(venue)
 	if !ok {
 		return errors.New("unsupported cex venue")
@@ -131,10 +136,38 @@ func ValidateTestnetURL(venue, rawURL string) error {
 	if err != nil || u.Scheme != "https" || u.User != nil {
 		return errors.New("invalid cex url")
 	}
-	if "https://"+strings.ToLower(u.Host) != spec.TestnetOrigin {
+	origin := "https://" + strings.ToLower(u.Host)
+	normEnv := strings.ToLower(strings.TrimSpace(env))
+	if normEnv == "mainnet" {
+		if origin != spec.MainnetOrigin {
+			return errors.New("untrusted cex mainnet origin denied")
+		}
+		return nil
+	}
+	if origin != spec.TestnetOrigin {
 		return errors.New("untrusted or non-testnet cex origin denied")
 	}
 	return nil
+}
+
+// NewClientWithHTTP builds a Client using an injected *http.Client (used by deterministic unit tests).
+func NewClientWithHTTP(hc *http.Client) *Client {
+	if hc == nil {
+		return NewClient()
+	}
+	return &Client{http: hc}
+}
+
+// OriginForVenue returns the pinned official HTTPS origin for a venue and environment.
+func OriginForVenue(venue, env string) (string, error) {
+	spec, ok := LookupVenueSpec(venue)
+	if !ok {
+		return "", errors.New("unsupported cex venue")
+	}
+	if strings.EqualFold(strings.TrimSpace(env), "mainnet") {
+		return spec.MainnetOrigin, nil
+	}
+	return spec.TestnetOrigin, nil
 }
 
 // ReadBoundedBody reads at most maxResponseBytes from an HTTP response body.
