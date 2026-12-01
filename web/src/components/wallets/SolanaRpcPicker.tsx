@@ -29,6 +29,13 @@ export function SolanaRpcPicker({
         </button>
         <button
           type="button"
+          aria-pressed={state.provider === "fased"}
+          onClick={() => onChange({ ...state, provider: "fased" })}
+        >
+          {t("Fased Fast-Lane")}
+        </button>
+        <button
+          type="button"
           aria-pressed={state.provider === "public"}
           onClick={() => onChange({ ...state, provider: "public" })}
         >
@@ -58,7 +65,7 @@ export function SolanaRpcPicker({
             required={required}
           />
         </label>
-      ) : state.provider === "public" ? (
+      ) : state.provider === "public" || state.provider === "fased" ? (
         <label className="wt-field">
           <span>{t(urlLabel)}</span>
           <input type="text" readOnly value={resolveRpcUrl(state)} />

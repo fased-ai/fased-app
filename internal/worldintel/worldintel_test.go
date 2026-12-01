@@ -387,3 +387,29 @@ func TestWave11BExpandedTickersCashtagsConflictUrgencyAndPredictionDeltas(t *tes
 		t.Fatalf("expected SQLite baseline delta ~+0.08, got %v", btcDelta)
 	}
 }
+
+func TestFasedCuratedNewsOptInParser(t *testing.T) {
+	found := false
+	for _, s := range DefaultSources() {
+		if s.ID == "fased-curated-news" {
+			found = true
+			if s.Enabled {
+				t.Fatal("fased-curated-news must default to disabled (opt-in)")
+			}
+			if s.Kind != KindFasedCloudNews {
+				t.Fatalf("unexpected kind %q", s.Kind)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("missing built-in fased-curated-news source")
+	}
+	raw := []byte(`{"service":"fased-curated-news","count":1,"items":[{"id":"fed_123","source":"Federal Reserve","category":"central_bank","title":"FOMC holds benchmark rate steady","url":"https://www.federalreserve.gov/newsevents/pressreleases/monetary2026.htm","tickers":["FED","BTC"],"urgency":0.92,"sentiment":"neutral","publishedAt":1760000000}]}`)
+	events, err := ParseFasedCloudNewsJSON(raw, SourceConfig{ID: "fased-curated-news", Name: "Fased Curated News", Region: RegionGlobal}, 1760000100)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("ParseFasedCloudNewsJSON: len=%d err=%v", len(events), err)
+	}
+	if events[0].Category != CategoryPolicy || !events[0].Untrusted || events[0].Urgency < 0.9 {
+		t.Fatalf("unexpected parsed event: %+v", events[0])
+	}
+}

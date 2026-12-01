@@ -566,6 +566,13 @@ func (s *Service) ingestPayload(ctx context.Context, src SourceConfig, raw []byt
 		}
 		return s.scoreAndStoreEvents(ctx, events, false, nowSec)
 
+	case KindFasedCloudNews:
+		events, err := ParseFasedCloudNewsJSON(raw, src, nowSec)
+		if err != nil {
+			return 0, 0, err
+		}
+		return s.scoreAndStoreEvents(ctx, events, true, nowSec)
+
 	default:
 		return 0, 0, fmt.Errorf("unsupported source kind %q", src.Kind)
 	}

@@ -69,7 +69,7 @@ export const TRADING_VENUES: readonly { id: string; label: string }[] = [
 ];
 
 export type RpcClusterChoice = "mainnet-beta" | "devnet";
-export type RpcProviderChoice = "helius" | "public" | "custom";
+export type RpcProviderChoice = "helius" | "fased" | "public" | "custom";
 
 export interface RpcFieldState {
   cluster: RpcClusterChoice;
@@ -100,13 +100,15 @@ export function detectClusterFromUrl(url: string): RpcClusterChoice | null {
   if (!lower) return null;
   if (
     lower.includes("devnet.helius-rpc.com") ||
-    lower.includes("api.devnet.solana.com")
+    lower.includes("api.devnet.solana.com") ||
+    (lower.includes("rpc.fased.ai") && lower.includes("cluster=devnet"))
   ) {
     return "devnet";
   }
   if (
     lower.includes("mainnet.helius-rpc.com") ||
-    lower.includes("api.mainnet-beta.solana.com")
+    lower.includes("api.mainnet-beta.solana.com") ||
+    lower.includes("rpc.fased.ai")
   ) {
     return "mainnet-beta";
   }
@@ -114,6 +116,11 @@ export function detectClusterFromUrl(url: string): RpcClusterChoice | null {
 }
 
 export function resolveRpcUrl(state: RpcFieldState): string {
+  if (state.provider === "fased") {
+    return state.cluster === "devnet"
+      ? "https://rpc.fased.ai/?cluster=devnet"
+      : "https://rpc.fased.ai";
+  }
   if (state.provider === "public") {
     return state.cluster === "devnet"
       ? "https://api.devnet.solana.com"
@@ -274,6 +281,7 @@ export function rpcProviderLabel(host?: string): string {
   const clean = (host ?? "").toLowerCase().trim();
   if (!clean) return "Not configured";
   if (clean.includes("helius")) return "Helius";
+  if (clean.includes("rpc.fased.ai")) return "Fased Fast-Lane";
   if (
     clean.includes("api.mainnet-beta.solana.com") ||
     clean.includes("api.devnet.solana.com")

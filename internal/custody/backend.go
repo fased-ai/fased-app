@@ -50,6 +50,7 @@ type Backend interface {
 	GetReview(ctx context.Context, walletID, reviewID string) (WalletReview, error)
 	ExecuteNativeReview(ctx context.Context, walletID, reviewID, actor string) (LedgerEntry, error)
 	SubmitHardwareSignedReview(ctx context.Context, walletID, reviewID, signedTxB64, actor string) (LedgerEntry, error)
+	SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error)
 	ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error)
 	ReconcileWalletPending(ctx context.Context, walletID string) ([]LedgerEntry, error)
 	ListActivity(ctx context.Context, walletID string) (reviews []WalletReview, ledger []LedgerEntry, audit []AuditEntry, err error)

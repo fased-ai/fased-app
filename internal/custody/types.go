@@ -118,6 +118,20 @@ type RawKeyExport struct {
 	SolanaCLIJSON    []int  `json:"solanaCliJson"`
 }
 
+// OwnershipProof is a strictly domain-separated Ed25519 signature proving control of a Solana
+// wallet for Fased Cloud tier claims ("fased-ownership-v1\naction:claim_tier\n..."). It can
+// never sign arbitrary text or Solana transaction wire bytes.
+type OwnershipProof struct {
+	WalletID     string `json:"walletId"`
+	WalletPubkey string `json:"walletPubkey"`
+	Tier         string `json:"tier"`
+	Nonce        string `json:"nonce"`
+	IssuedAt     int64  `json:"issuedAt"`
+	Issuer       string `json:"issuer"`
+	Message      string `json:"message"`
+	SignatureHex string `json:"signatureHex"`
+}
+
 // SweepTokenItem represents one token balance eligible for sweeping to a Vault/cold address.
 type SweepTokenItem struct {
 	Mint         string `json:"mint"`

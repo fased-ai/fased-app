@@ -3435,6 +3435,92 @@ func (s *Service) ExecuteNativeReview(ctx context.Context, walletID, reviewID, a
 	return s.executePreparedReview(ctx, walletID, reviewID, "", firstStr(actor, "owner"))
 }
 
+// SignOwnershipProof signs ONLY the strictly domain-separated Fased Cloud tier-claim message
+// ("fased-ownership-v1\naction:claim_tier\n...") using the wallet's sealed Ed25519 key inside
+// fased-signer. Arbitrary messages and Solana transaction wire formats are never accepted.
+func (s *Service) SignOwnershipProof(ctx context.Context, walletID, tier, nonce, issuer string) (OwnershipProof, error) {
+	cleanTier := strings.ToLower(strings.TrimSpace(tier))
+	if cleanTier != "wensat_staker" && cleanTier != "pro" {
+		return OwnershipProof{}, fmt.Errorf("%w: ownership proof tier must be wensat_staker or pro", ErrPolicyDenied)
+	}
+	cleanIssuer := strings.ToLower(strings.TrimSpace(issuer))
+	if cleanIssuer == "" {
+		cleanIssuer = "api.fased.ai"
+	}
+	if len(cleanIssuer) > 128 || strings.ContainsAny(cleanIssuer, " \t\r\n/\\") {
+		return OwnershipProof{}, fmt.Errorf("%w: invalid ownership proof issuer", ErrPolicyDenied)
+	}
+	cleanNonce := strings.TrimSpace(nonce)
+	if cleanNonce == "" {
+		var rnd [16]byte
+		if _, err := rand.Read(rnd[:]); err != nil {
+			return OwnershipProof{}, err
+		}
+		cleanNonce = hex.EncodeToString(rnd[:])
+	}
+	if len(cleanNonce) < 12 || len(cleanNonce) > 64 {
+		return OwnershipProof{}, fmt.Errorf("%w: ownership proof nonce must be 12..64 safe chars", ErrPolicyDenied)
+	}
+	for _, r := range cleanNonce {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_') {
+			return OwnershipProof{}, fmt.Errorf("%w: ownership proof nonce contains invalid characters", ErrPolicyDenied)
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return OwnershipProof{}, errors.New("custody store closed")
+	}
+	w, err := s.getWalletLocked(ctx, walletID)
+	if err != nil {
+		return OwnershipProof{}, err
+	}
+	if w.Custody != CustodyNativeSigner || w.Role == RoleWatch {
+		return OwnershipProof{}, fmt.Errorf("%w: ownership proof requires a native signer wallet", ErrRoleDenied)
+	}
+	if w.Policy.Frozen {
+		return OwnershipProof{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
+	}
+	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen {
+		return OwnershipProof{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
+	}
+
+	var kn, kc []byte
+	if err := s.db.QueryRowContext(ctx, `SELECT key_nonce, key_ciphertext FROM wallet_keys WHERE wallet_id = ?`, w.ID).Scan(&kn, &kc); err != nil {
+		return OwnershipProof{}, err
+	}
+	seed, oErr := s.openBytes("custody-key:"+w.ID+":"+w.PublicKey, kn, kc)
+	if oErr != nil {
+		return OwnershipProof{}, oErr
+	}
+	nowUnix := s.now().UTC().Unix()
+	canonical := fmt.Sprintf(
+		"fased-ownership-v1\naction:claim_tier\ntier:%s\nwallet:%s\nnonce:%s\nissuedAt:%d\nissuer:%s",
+		cleanTier,
+		w.PublicKey,
+		cleanNonce,
+		nowUnix,
+		cleanIssuer,
+	)
+	priv := ed25519.NewKeyFromSeed(seed)
+	clear(seed)
+	sig := ed25519.Sign(priv, []byte(canonical))
+	clear(priv)
+
+	_ = s.appendAuditLocked(ctx, w.ID, "wallet.ownership_proof", "owner", fmt.Sprintf("Signed domain-separated ownership proof for %s (%s)", cleanTier, cleanIssuer), w.Policy.PolicyHash)
+	return OwnershipProof{
+		WalletID:     w.ID,
+		WalletPubkey: w.PublicKey,
+		Tier:         cleanTier,
+		Nonce:        cleanNonce,
+		IssuedAt:     nowUnix,
+		Issuer:       cleanIssuer,
+		Message:      canonical,
+		SignatureHex: hex.EncodeToString(sig),
+	}, nil
+}
+
 // SubmitHardwareSignedReview verifies a hardware/Wallet-Standard signed transaction matches
 // the prepared message byte-for-byte, reserves daily allowance atomically, and broadcasts once.
 func (s *Service) SubmitHardwareSignedReview(ctx context.Context, walletID, reviewID, signedTxBase64, actor string) (LedgerEntry, error) {
@@ -3736,7 +3822,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	splMint, splDebitRaw := reviewSPLDebit(review)
 	if splMint != "" && splDebitRaw > 0 {
 		tc, ok := findTokenCap(w.Policy.TokenCaps, splMint)
-		openSwapOK := (review.Operation == "jupiter.swap" || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
+		openSwapOK := (review.Operation == "jupiter.swap" || isSolanaDeFiOutgoingOp(review.Operation) || (!review.IsBotOrAuto && review.Operation == "solana.splTransferChecked")) && (panicToVaultOK || w.Policy.AllowAnySwapToken || w.Policy.MaxDailyUSD > 0)
 		sweepTokenOK := false
 		if review.Operation == "solana.splTransferChecked" && w.Policy.Sweep != nil && w.Policy.Sweep.Enabled && w.Policy.Sweep.SweepTokens && strings.TrimSpace(w.Policy.Sweep.Destination) != "" {
 			if sd, _, _, sErr := s.resolveDestinationAddressLocked(ctx, w.Policy.Sweep.Destination); sErr == nil && sd == review.Destination {

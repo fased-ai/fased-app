@@ -15,6 +15,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/automation"
 	"github.com/fased-ai/fased-app/internal/cloud"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/tasks"
@@ -406,5 +407,99 @@ func TestCloudRunnerWakeupAlertsAndLiveHubSync(t *testing.T) {
 	pubRec := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/hub/export-task", `{"taskId":"`+tk.ID+`","publishRemote":true}`, token, srv.URL, csrf)
 	if pubRec.Code != 200 || publishedToRemote != 1 {
 		t.Fatalf("POST /api/v1/hub/export-task publishRemote failed (%d, remoteCount=%d): %s", pubRec.Code, publishedToRemote, pubRec.Body.String())
+	}
+}
+
+func TestCloudLiveWalletClaimAndRemoteStatus(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t)
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close(context.Background())
+	srv.Store.providerFixture = true
+	token := claimFixture(t, srv.Store)
+	csrf := csrfToken(token)
+	h := srv.HTTP.Handler.(*HTTPHandler)
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	srv.Store.SetCloudEntitlementVerifierKey(pubHex)
+	srv.Store.SetCloudAllowLoopbackForTest(true)
+
+	cs, err := srv.Store.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := cs.CreateNativeWallet(t.Context(), "Staker Wallet", custody.RoleTrading, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Direct ownership-proof endpoint produces domain-separated Ed25519 proof.
+	proofRec := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/wallets/"+w.ID+"/ownership-proof", `{"tier":"wensat_staker","issuer":"api.fased.ai"}`, token, srv.URL, csrf)
+	if proofRec.Code != 200 || !strings.Contains(proofRec.Body.String(), "fased-ownership-v1") {
+		t.Fatalf("POST /api/v1/wallets/{id}/ownership-proof failed (%d): %s", proofRec.Code, proofRec.Body.String())
+	}
+
+	// 2. Mock api.fased.ai verifying the signed ownership proof and returning a signed WENSAT Staker entitlement.
+	mockCloud := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/health":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"service": "fased-cloud-control-plane", "status": "ok", "edgeColo": "DFW", "issuerSigningReady": true})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/pricing":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"currency": "USD", "fcodDiscountPct": 25, "tiers": []map[string]any{{"tier": "pro", "name": "Fased Pro", "monthlyUsd": 39}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/runner/status":
+			_ = json.NewEncoder(rw).Encode(map[string]any{"status": "ok", "totalSyncedTasks": 1, "activeWorkspaces": 1, "recentTicks": []any{}})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/billing/wallet/claim":
+			var p cloud.WalletClaimPayload
+			if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+				rw.WriteHeader(400)
+				return
+			}
+			_, pkBytes, pkErr := custody.ValidateSolanaPublicAddress(p.WalletPubkey)
+			sigBytes, sigErr := hex.DecodeString(p.SignatureHex)
+			msg := "fased-ownership-v1\naction:claim_tier\ntier:" + p.Tier + "\nwallet:" + p.WalletPubkey + "\nnonce:" + p.Nonce + "\nissuedAt:" + strconv.FormatInt(p.IssuedAt, 10) + "\nissuer:api.fased.ai"
+			if pkErr != nil || sigErr != nil || !ed25519.Verify(pkBytes[:], []byte(msg), sigBytes) {
+				rw.WriteHeader(403)
+				_ = json.NewEncoder(rw).Encode(map[string]any{"error": "wallet_ownership_signature_invalid"})
+				return
+			}
+			ent := cloud.EntitlementClaims{
+				TokenID:          "ent-wallet-claim-1",
+				Subject:          p.WalletPubkey,
+				Tier:             cloud.TierWensatStaker,
+				PaymentRail:      cloud.RailNone,
+				Features:         cloud.DefaultFeaturesForTier(cloud.TierWensatStaker),
+				APICallsPerMonth: 10000,
+				IssuedAt:         time.Now().UTC().Unix() - 10,
+				ExpiresAt:        time.Now().UTC().Unix() + 86400,
+			}
+			_ = cloud.SignEntitlement(priv, &ent)
+			_ = json.NewEncoder(rw).Encode(map[string]any{"verified": true, "walletPubkey": p.WalletPubkey, "tier": ent.Tier, "entitlement": ent})
+		default:
+			rw.WriteHeader(404)
+		}
+	}))
+	defer mockCloud.Close()
+
+	cfgBody := `{"apiBaseUrl":"` + mockCloud.URL + `","rpcBaseUrl":"` + mockCloud.URL + `","cloudRunnerEnabled":false,"mevRelayMode":"standard","cloudRunnerRegion":"us-east"}`
+	if rec := stage4Req(h, http.MethodPut, srv.URL, "/api/v1/cloud/config", cfgBody, token, srv.URL, csrf); rec.Code != 200 {
+		t.Fatalf("PUT /api/v1/cloud/config failed (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	remoteRec := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/cloud/remote-status", "", token, srv.URL, csrf)
+	if remoteRec.Code != 200 || !strings.Contains(remoteRec.Body.String(), `"reachable":true`) || !strings.Contains(remoteRec.Body.String(), `"edgeColo":"DFW"`) {
+		t.Fatalf("GET /api/v1/cloud/remote-status failed (%d): %s", remoteRec.Code, remoteRec.Body.String())
+	}
+
+	// 3. 1-click wallet tier claim signs proof, verifies remotely, and auto-activates WENSAT Staker (10 bps).
+	claimRec := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/cloud/claim/wallet", `{"walletId":"`+w.ID+`","tier":"wensat_staker"}`, token, srv.URL, csrf)
+	if claimRec.Code != 200 || !strings.Contains(claimRec.Body.String(), `"solanaFeeBps":10`) {
+		t.Fatalf("POST /api/v1/cloud/claim/wallet failed (%d): %s", claimRec.Code, claimRec.Body.String())
 	}
 }

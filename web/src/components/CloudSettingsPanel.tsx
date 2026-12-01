@@ -2,19 +2,24 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { AgentV2CoreClient } from "../agents-v2";
 import {
   activateCloudEntitlement,
+  claimCloudCryptoPayment,
+  claimCloudWalletTier,
   clearCloudEntitlement,
   cloudTierLabel,
   createCloudApiKey,
   formatFeeRateBps,
   formatHyperliquidTenthsBps,
+  getCloudRemoteStatus,
   getCloudStatus,
   getRunnerAlerts,
   getRunnerStatus,
   revokeCloudApiKey,
   saveRunnerAlert,
+  startCloudStripeCheckout,
   syncCloudRunner,
   testRunnerAlert,
   updateCloudConfig,
+  type CloudRemoteStatus,
   type CloudServiceConfig,
   type CloudStatusView,
   type RunnerAlertsView,
@@ -28,9 +33,12 @@ import {
   KeyRound,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
+  Wallet,
 } from "../icons";
 import { useUI } from "../ui-preferences";
+import { listWallets, type SolanaWallet } from "../wallets";
 
 export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
   const { t } = useUI();
@@ -43,6 +51,17 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
 
   const [entJson, setEntJson] = useState("");
   const [entOpen, setEntOpen] = useState(false);
+  const [upgradeOpen, setUpgradeOpen] = useState(false);
+  const [remoteStatus, setRemoteStatus] = useState<CloudRemoteStatus | null>(
+    null,
+  );
+  const [nativeWallets, setNativeWallets] = useState<SolanaWallet[]>([]);
+  const [claimWalletId, setClaimWalletId] = useState("");
+  const [cryptoRail, setCryptoRail] = useState<"usdc_solana" | "fcod">(
+    "usdc_solana",
+  );
+  const [cryptoTier, setCryptoTier] = useState<"pro" | "business">("pro");
+  const [cryptoTxSig, setCryptoTxSig] = useState("");
 
   const [keyLabel, setKeyLabel] = useState("");
   const [keyScope, setKeyScope] = useState<"read" | "read_draft">("read");
@@ -65,13 +84,27 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
     setLoading(true);
     setError("");
     try {
-      const [res, alerts, rStatus] = await Promise.all([
+      const [res, alerts, rStatus, remote, walletRes] = await Promise.all([
         getCloudStatus(core),
         getRunnerAlerts(core).catch(() => null),
         getRunnerStatus(core).catch(() => null),
+        getCloudRemoteStatus(core).catch(() => null),
+        listWallets(core).catch(() => null),
       ]);
       setStatus(res);
       setCfg(res.config);
+      if (remote) setRemoteStatus(remote);
+      if (walletRes?.wallets) {
+        const natives = walletRes.wallets.filter(
+          (w) => w.custody === "native_signer" && !w.policy.frozen,
+        );
+        setNativeWallets(natives);
+        setClaimWalletId((prev) =>
+          prev && natives.some((w) => w.id === prev)
+            ? prev
+            : (natives[0]?.id ?? ""),
+        );
+      }
       if (res.entitlement.apiCallsPerMonth > 0) {
         setKeyLimit(String(res.entitlement.apiCallsPerMonth));
       }
@@ -180,6 +213,84 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to clear entitlement"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleWalletTierClaim(tier: "wensat_staker" | "pro") {
+    if (!claimWalletId) {
+      setError(t("Create a Solana wallet first to sign an ownership proof."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await claimCloudWalletTier(core, {
+        walletId: claimWalletId,
+        tier,
+      });
+      if (res.status) setStatus(res.status);
+      setNotice(
+        res.claim.verified
+          ? t("Wallet tier verified and activated.")
+          : res.claim.message || t("Wallet ownership proof signed."),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Wallet tier claim failed"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStripeUpgrade(tier: "pro" | "business") {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await startCloudStripeCheckout(core, { tier });
+      if (res.checkoutUrl) {
+        window.open(res.checkoutUrl, "_blank", "noopener,noreferrer");
+        setNotice(t("Stripe checkout opened in a new tab."));
+      } else {
+        setNotice(t("Stripe checkout session created."));
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Stripe checkout unavailable"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCryptoVerify(e: FormEvent) {
+    e.preventDefault();
+    if (!cryptoTxSig.trim()) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const activeW = nativeWallets.find((w) => w.id === claimWalletId);
+      const res = await claimCloudCryptoPayment(core, {
+        rail: cryptoRail,
+        tier: cryptoTier,
+        txSignature: cryptoTxSig.trim(),
+        walletAddress: activeW?.publicKey,
+      });
+      if (res.status) setStatus(res.status);
+      setCryptoTxSig("");
+      setUpgradeOpen(false);
+      setNotice(t("On-chain payment verified and tier activated."));
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t("Crypto payment verification failed"),
       );
     } finally {
       setBusy(false);
@@ -302,10 +413,17 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
         <div className="settings-modal-card">
           <div className="settings-modal-row">
             <strong>{t("Plan & Fee Tier")}</strong>
-            <span className="pill">
-              <ShieldCheck size={12} aria-hidden="true" />{" "}
-              {t(cloudTierLabel(status.entitlement.tier))}
-            </span>
+            <div className="agent-actions">
+              <span className="pill mono">
+                {remoteStatus?.reachable
+                  ? `api.fased.ai · ${remoteStatus.health?.edgeColo || "edge"}`
+                  : t("Self-Hosted Local")}
+              </span>
+              <span className="pill">
+                <ShieldCheck size={12} aria-hidden="true" />{" "}
+                {t(cloudTierLabel(status.entitlement.tier))}
+              </span>
+            </div>
           </div>
 
           <dl className="settings-detail-kv cloud-kv-grid">
@@ -329,7 +447,53 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
             </div>
           </dl>
 
+          {nativeWallets.length > 0 && (
+            <div className="cloud-form-grid">
+              <label className="tsk-field">
+                <span>{t("Claim wallet")}</span>
+                <select
+                  value={claimWalletId}
+                  onChange={(e) => setClaimWalletId(e.target.value)}
+                >
+                  {nativeWallets.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="agent-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void handleWalletTierClaim("wensat_staker")}
+                >
+                  <Wallet size={13} aria-hidden="true" />
+                  <span>{t("Claim WENSAT Staker (50% off)")}</span>
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void handleWalletTierClaim("pro")}
+                >
+                  <Sparkles size={13} aria-hidden="true" />
+                  <span>{t("Claim xFCOD Pro (0% fee)")}</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="agent-actions">
+            <button
+              type="button"
+              className="primary"
+              onClick={() => setUpgradeOpen((v) => !v)}
+            >
+              <Sparkles size={13} aria-hidden="true" />
+              <span>{t("Upgrade to Pro")}</span>
+            </button>
             <button
               type="button"
               className="secondary"
@@ -348,6 +512,91 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
               </button>
             )}
           </div>
+
+          {upgradeOpen && (
+            <form
+              className="cloud-ent-form"
+              onSubmit={(e) => void handleCryptoVerify(e)}
+            >
+              <div className="cloud-sync-meta mono">
+                {remoteStatus?.pricing?.tiers
+                  ?.filter((tr) => tr.tier === "pro" || tr.tier === "business")
+                  .map(
+                    (tr) =>
+                      `${tr.name}: $${tr.monthlyUsd}/mo ($${tr.monthlyFcodUsdEquivalent} FCOD)`,
+                  )
+                  .join("  ·  ") ||
+                  "Fased Pro: $39/mo ($29.25 FCOD)  ·  Business: $199/mo"}
+              </div>
+              <div className="agent-actions">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void handleStripeUpgrade("pro")}
+                >
+                  {t("Pay with Card (Pro)")}
+                </button>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy}
+                  onClick={() => void handleStripeUpgrade("business")}
+                >
+                  {t("Pay with Card (Business)")}
+                </button>
+              </div>
+              <div className="cloud-form-grid">
+                <label className="tsk-field">
+                  <span>{t("Crypto rail")}</span>
+                  <select
+                    value={cryptoRail}
+                    onChange={(e) =>
+                      setCryptoRail(
+                        e.target.value === "fcod" ? "fcod" : "usdc_solana",
+                      )
+                    }
+                  >
+                    <option value="usdc_solana">USDC (Solana)</option>
+                    <option value="fcod">FCOD (25% off)</option>
+                  </select>
+                </label>
+                <label className="tsk-field">
+                  <span>{t("Plan tier")}</span>
+                  <select
+                    value={cryptoTier}
+                    onChange={(e) =>
+                      setCryptoTier(
+                        e.target.value === "business" ? "business" : "pro",
+                      )
+                    }
+                  >
+                    <option value="pro">Pro</option>
+                    <option value="business">Business</option>
+                  </select>
+                </label>
+                <label className="tsk-field">
+                  <span>{t("Transaction signature")}</span>
+                  <input
+                    type="text"
+                    className="mono"
+                    placeholder="Solana tx signature..."
+                    value={cryptoTxSig}
+                    onChange={(e) => setCryptoTxSig(e.target.value)}
+                  />
+                </label>
+              </div>
+              <div className="agent-actions">
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || !cryptoTxSig.trim()}
+                >
+                  {t("Verify on-chain payment")}
+                </button>
+              </div>
+            </form>
+          )}
 
           {entOpen && (
             <form
