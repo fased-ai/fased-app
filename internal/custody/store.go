@@ -51,6 +51,8 @@ type Config struct {
 	SocketPath         string                 // Optional explicit socket path reported in status
 	RPCTransport       http.RoundTripper      // Tests only
 	ManifestVerifyKeys map[string]string      // Optional test-only manifest trust key overrides
+	OnRPCUsage         RPCUsageFunc           // Optional telemetry/quota hook invoked on upstream RPC calls
+	CheckRPCQuota      RPCQuotaCheckFunc      // Optional fail-closed quota guard evaluated before upstream RPC calls
 	Now                func() time.Time
 }
 
@@ -64,6 +66,7 @@ type Service struct {
 	kekProtection     string
 	cfg               Config
 	now               func() time.Time
+	rpcRT             *rpcRuntime
 	mu                sync.Mutex
 	proofMu           sync.Mutex
 	ownerProofs       map[string]ownerProofEntry
@@ -262,6 +265,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 		kekProtection:     kekProt,
 		cfg:               cfg,
 		now:               nowFn,
+		rpcRT:             newRPCRuntime(cfg.OnRPCUsage, cfg.CheckRPCQuota),
 		ownerProofs:       make(map[string]ownerProofEntry),
 		passkeyChallenges: make(map[string]passkeyChallengeEntry),
 		bpfVerified:       make(map[string]int64),
@@ -1646,7 +1650,8 @@ func (s *Service) unsealRPCLocked(ctx context.Context, walletID string) (sealedR
 
 // FetchBalance queries SOL, SPL, and Token-2022 balances using the wallet's signer-encrypted RPC.
 // On Helius RPC endpoints it uses a 1-call DAS getAssetsByOwner fast path with seamless fallback
-// to getBalance + dual-program (SPL + Token-2022) getTokenAccountsByOwner.
+// to getBalance + dual-program (SPL + Token-2022) getTokenAccountsByOwner, guarded by a 20s TTL
+// cache + singleflight coalescer so parallel UI/task callers never burst Helius DAS RPS limits.
 func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceResult, error) {
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
@@ -1659,6 +1664,23 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 		return BalanceResult{}, err
 	}
 
+	if s.rpcRT != nil {
+		now := s.now()
+		s.rpcRT.mu.Lock()
+		if hit, ok := s.rpcRT.balanceCache[w.ID]; ok && now.Before(hit.expiresAt) {
+			s.rpcRT.mu.Unlock()
+			return hit.val, nil
+		}
+		s.rpcRT.mu.Unlock()
+		return s.rpcRT.balanceFlight.Do(w.ID, func() (BalanceResult, error) {
+			return s.fetchBalanceUncached(ctx, w, rpcCreds)
+		})
+	}
+	return s.fetchBalanceUncached(ctx, w, rpcCreds)
+}
+
+func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcCreds sealedRPCPayload) (BalanceResult, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	var lamports uint64
 	var latency int64
 	var solPriceUSD, solValueUSD float64
@@ -1685,6 +1707,7 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 	} else {
 		activeURL := rpcCreds.PrimaryURL
 		dasOK := false
+		var primaryDASErr error
 		if isHeliusRPCHost(activeURL) {
 			if das, dErr := fetchDASAssetsRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); dErr == nil {
 				lamports = das.Lamports
@@ -1694,16 +1717,19 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 				tokens = das.Tokens
 				dasUsed = true
 				dasOK = true
+			} else {
+				primaryDASErr = dErr
 			}
 		}
 		if !dasOK {
-			var out struct {
-				Value uint64 `json:"value"`
-			}
-			lat, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getBalance", []any{w.PublicKey}, &out)
-			if rErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-				if isHeliusRPCHost(rpcCreds.FallbackURL) {
-					if das, dErr := fetchDASAssetsRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); dErr == nil {
+			// Never amplify a 429 rate-limited primary Helius host with getBalance + 2x getTokenAccountsByOwner on the same host.
+			if primaryDASErr != nil && isRateLimitError(primaryDASErr) {
+				if strings.TrimSpace(rpcCreds.FallbackURL) == "" {
+					return BalanceResult{}, primaryDASErr
+				}
+				activeURL = rpcCreds.FallbackURL
+				if isHeliusRPCHost(activeURL) {
+					if das, dErr := fetchDASAssetsRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); dErr == nil {
 						lamports = das.Lamports
 						latency = das.LatencyMs
 						solPriceUSD = das.SOLPriceUSD
@@ -1711,27 +1737,59 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 						tokens = das.Tokens
 						dasUsed = true
 						dasOK = true
-						rErr = nil
 					}
 				}
 				if !dasOK {
-					if fbLat, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &out); fbErr == nil {
-						activeURL = rpcCreds.FallbackURL
-						lat, rErr = fbLat, nil
+					var out struct {
+						Value uint64 `json:"value"`
+					}
+					fbLat, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getBalance", []any{w.PublicKey}, &out)
+					if fbErr != nil {
+						return BalanceResult{}, primaryDASErr
+					}
+					lamports = out.Value
+					latency = fbLat
+					if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); sErr == nil {
+						tokens = splTokens
 					}
 				}
-			}
-			if rErr != nil {
-				return BalanceResult{}, rErr
-			}
-			if !dasOK {
-				lamports = out.Value
-				latency = lat
-				if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); sErr == nil {
-					tokens = splTokens
-				} else if activeURL == rpcCreds.PrimaryURL && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-					if splTokens, fbErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); fbErr == nil {
+			} else {
+				var out struct {
+					Value uint64 `json:"value"`
+				}
+				lat, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getBalance", []any{w.PublicKey}, &out)
+				if rErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+					if isHeliusRPCHost(rpcCreds.FallbackURL) {
+						if das, dErr := fetchDASAssetsRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); dErr == nil {
+							lamports = das.Lamports
+							latency = das.LatencyMs
+							solPriceUSD = das.SOLPriceUSD
+							solValueUSD = das.SOLValueUSD
+							tokens = das.Tokens
+							dasUsed = true
+							dasOK = true
+							rErr = nil
+						}
+					}
+					if !dasOK {
+						if fbLat, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &out); fbErr == nil {
+							activeURL = rpcCreds.FallbackURL
+							lat, rErr = fbLat, nil
+						}
+					}
+				}
+				if rErr != nil {
+					return BalanceResult{}, rErr
+				}
+				if !dasOK {
+					lamports = out.Value
+					latency = lat
+					if splTokens, sErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, activeURL, w.PublicKey); sErr == nil {
 						tokens = splTokens
+					} else if !isRateLimitError(sErr) && activeURL == rpcCreds.PrimaryURL && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+						if splTokens, fbErr := fetchSPLBalancesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey); fbErr == nil {
+							tokens = splTokens
+						}
 					}
 				}
 			}
@@ -1741,7 +1799,7 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 	for _, tok := range tokens {
 		totalUSD += tok.ValueUSD
 	}
-	return BalanceResult{
+	res := BalanceResult{
 		WalletID:    w.ID,
 		PublicKey:   w.PublicKey,
 		Cluster:     w.RPC.Cluster,
@@ -1754,13 +1812,26 @@ func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceRes
 		DASUsed:     dasUsed,
 		Tokens:      tokens,
 		LatencyMs:   latency,
-	}, nil
+	}
+	if s.rpcRT != nil {
+		s.rpcRT.mu.Lock()
+		if len(s.rpcRT.balanceCache) > 256 {
+			clear(s.rpcRT.balanceCache)
+		}
+		s.rpcRT.balanceCache[w.ID] = cachedBalanceEntry{
+			val:       res,
+			expiresAt: s.now().Add(balanceCacheTTL),
+		}
+		s.rpcRT.mu.Unlock()
+	}
+	return res, nil
 }
 
 // FetchClosableTokenAccounts returns all SPL & Token-2022 accounts owned by walletID including
 // 0-balance Associated Token Accounts (showZeroBalance: true on DAS; retain amt == 0 on RPC fallback)
 // so Rent Reclaim & Token Incinerator find real closable accounts on live RPC.
 func (s *Service) FetchClosableTokenAccounts(ctx context.Context, walletID string) ([]TokenBalance, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
 	var rpcCreds sealedRPCPayload
@@ -1803,6 +1874,7 @@ func (s *Service) FetchClosableTokenAccounts(ctx context.Context, walletID strin
 // FetchWalletPrivacyRecords invokes Helius getUserRecords inside fased-signer using the wallet's
 // decrypted full Helius RPC URL + API key so credentials never leak to Core.
 func (s *Service) FetchWalletPrivacyRecords(ctx context.Context, walletID, programID, ringID string) ([]PrivacyRecordRPC, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
 	var rpcCreds sealedRPCPayload
@@ -1840,7 +1912,8 @@ func (s *Service) FetchWalletPrivacyRecords(ctx context.Context, walletID, progr
 }
 
 // FetchWalletHistory queries recent on-chain transactions (including incoming receives and swaps)
-// via the wallet's signer-encrypted RPC.
+// via the wallet's signer-encrypted RPC, using a 60s TTL cache + singleflight + incremental
+// `until` signature cursor and immutable per-signature decoded tx cache.
 func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
@@ -1873,9 +1946,88 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 			},
 		}, nil
 	}
-	txs, err := fetchWalletHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit)
-	if err != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-		if fbTxs, fbErr := fetchWalletHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit); fbErr == nil {
+	if s.rpcRT != nil {
+		now := s.now()
+		s.rpcRT.mu.Lock()
+		prev, hasPrev := s.rpcRT.historyCache[w.ID]
+		s.rpcRT.mu.Unlock()
+		if hasPrev && now.Before(prev.expiresAt) && prev.limit >= limit {
+			out := prev.records
+			if len(out) > limit {
+				out = out[:limit]
+			}
+			cp := make([]OnchainTxRecord, len(out))
+			copy(cp, out)
+			return cp, nil
+		}
+		return s.rpcRT.historyFlight.Do(w.ID, func() ([]OnchainTxRecord, error) {
+			rCtx, _ := withRPCRuntime(ctx, s.rpcRT)
+			untilSig := ""
+			if hasPrev && prev.limit >= limit && prev.newestSig != "" {
+				untilSig = prev.newestSig
+			}
+			fresh, rErr := fetchWalletHistoryIncrementalRPC(rCtx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit, untilSig)
+			if rErr != nil && !isRateLimitError(rErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				if fbTxs, fbErr := fetchWalletHistoryIncrementalRPC(rCtx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit, untilSig); fbErr == nil {
+					fresh, rErr = fbTxs, nil
+				}
+			}
+			if rErr != nil {
+				if hasPrev {
+					out := prev.records
+					if len(out) > limit {
+						out = out[:limit]
+					}
+					cp := make([]OnchainTxRecord, len(out))
+					copy(cp, out)
+					return cp, nil
+				}
+				return nil, rErr
+			}
+			merged := fresh
+			if untilSig != "" && len(prev.records) > 0 {
+				seen := make(map[string]bool, len(fresh)+len(prev.records))
+				merged = make([]OnchainTxRecord, 0, min(limit, len(fresh)+len(prev.records)))
+				for _, r := range fresh {
+					if !seen[r.Signature] {
+						seen[r.Signature] = true
+						merged = append(merged, r)
+					}
+				}
+				for _, r := range prev.records {
+					if len(merged) >= limit {
+						break
+					}
+					if !seen[r.Signature] {
+						seen[r.Signature] = true
+						merged = append(merged, r)
+					}
+				}
+			}
+			newest := ""
+			if len(merged) > 0 {
+				newest = merged[0].Signature
+			}
+			s.rpcRT.mu.Lock()
+			if len(s.rpcRT.historyCache) > 256 {
+				clear(s.rpcRT.historyCache)
+			}
+			s.rpcRT.historyCache[w.ID] = cachedHistoryEntry{
+				records:   merged,
+				newestSig: newest,
+				limit:     limit,
+				expiresAt: s.now().Add(historyCacheTTL),
+			}
+			s.rpcRT.mu.Unlock()
+			cp := make([]OnchainTxRecord, len(merged))
+			copy(cp, merged)
+			return cp, nil
+		})
+	}
+	rCtx, _ := withRPCRuntime(ctx, s.rpcRT)
+	txs, err := fetchWalletHistoryRPC(rCtx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit)
+	if err != nil && !isRateLimitError(err) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+		if fbTxs, fbErr := fetchWalletHistoryRPC(rCtx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit); fbErr == nil {
 			return fbTxs, nil
 		}
 	}
@@ -1999,6 +2151,44 @@ func (s *Service) fetchBlockhashOrFixture(ctx context.Context, walletID, primary
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
 		return sha256.Sum256([]byte("fixture-blockhash-" + walletID + "-" + fmt.Sprintf("%d", s.now().UnixNano()))), 0, nil
 	}
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	cacheKey := rpcURLHashKey(primaryURL)
+	if s.rpcRT != nil {
+		now := s.now()
+		s.rpcRT.mu.Lock()
+		if hit, ok := s.rpcRT.blockhashCache[cacheKey]; ok && now.Before(hit.expiresAt) {
+			s.rpcRT.mu.Unlock()
+			return hit.blockhash, hit.lastValidBlockHeight, nil
+		}
+		s.rpcRT.mu.Unlock()
+		entry, err := s.rpcRT.blockhashFlight.Do(cacheKey, func() (cachedBlockhashEntry, error) {
+			b, lvh, fErr := s.fetchBlockhashUncached(ctx, primaryURL, fallbackURL)
+			if fErr != nil {
+				return cachedBlockhashEntry{}, fErr
+			}
+			ent := cachedBlockhashEntry{
+				blockhash:            b,
+				lastValidBlockHeight: lvh,
+				expiresAt:            s.now().Add(blockhashCacheTTL),
+			}
+			s.rpcRT.mu.Lock()
+			if len(s.rpcRT.blockhashCache) > 64 {
+				clear(s.rpcRT.blockhashCache)
+			}
+			s.rpcRT.blockhashCache[cacheKey] = ent
+			s.rpcRT.mu.Unlock()
+			return ent, nil
+		})
+		if err != nil {
+			return bh, 0, err
+		}
+		return entry.blockhash, entry.lastValidBlockHeight, nil
+	}
+	return s.fetchBlockhashUncached(ctx, primaryURL, fallbackURL)
+}
+
+func (s *Service) fetchBlockhashUncached(ctx context.Context, primaryURL, fallbackURL string) ([32]byte, uint64, error) {
+	var bh [32]byte
 	var bhResp struct {
 		Value struct {
 			Blockhash            string `json:"blockhash"`
@@ -2919,6 +3109,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	priorityFeeMicro := uint64(0)
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap" {
 		var feeAccts []string
@@ -2927,9 +3118,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				feeAccts = append(feeAccts, rtAddr)
 			}
 		}
-		priorityFeeMicro = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
-		if priorityFeeMicro == 0 && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-			priorityFeeMicro = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, feeAccts...)
+		var feeErr error
+		priorityFeeMicro, feeErr = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
+		if feeErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+			if fbFee, fbErr := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, feeAccts...); fbErr == nil {
+				priorityFeeMicro = fbFee
+			}
 		}
 	}
 
@@ -3593,12 +3787,98 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if err := postTx.Commit(); err != nil {
 		return entry, err
 	}
+	if s.rpcRT != nil {
+		s.rpcRT.invalidateWallet(w.ID)
+	}
 	return entry, sendErr
+}
+
+// ReconcileWalletPending batches all pending (broadcast/unknown) ledger entries for walletID
+// into ONE getSignatureStatuses RPC call (up to 256 signatures for 1 Helius credit) and only
+// falls back to single-entry archival/witness reconciliation for entries that changed or aged >60s.
+func (s *Service) ReconcileWalletPending(ctx context.Context, walletID string) ([]LedgerEntry, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT payload_json FROM ledger WHERE wallet_id = ? AND state IN (?, ?) ORDER BY created_at DESC LIMIT 64`, w.ID, LedgerBroadcast, LedgerUnknown)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	var pending []LedgerEntry
+	for rows.Next() {
+		var raw string
+		if rows.Scan(&raw) == nil {
+			var e LedgerEntry
+			if json.Unmarshal([]byte(raw), &e) == nil && strings.TrimSpace(e.TxSignature) != "" {
+				pending = append(pending, e)
+			}
+		}
+	}
+	_ = rows.Close()
+	if len(pending) == 0 {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	rpcCreds, err := s.unsealRPCLocked(ctx, w.ID)
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		out := make([]LedgerEntry, 0, len(pending))
+		for _, p := range pending {
+			if rec, rErr := s.ReconcileLedgerEntry(ctx, w.ID, p.ID); rErr == nil {
+				out = append(out, rec)
+			}
+		}
+		return out, nil
+	}
+	sigs := make([]string, len(pending))
+	for i, p := range pending {
+		sigs[i] = p.TxSignature
+	}
+	batchRes, bErr := checkSignatureStatusesBatchRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, sigs, false)
+	if bErr != nil && !isRateLimitError(bErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+		if fbRes, fbErr := checkSignatureStatusesBatchRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, sigs, false); fbErr == nil {
+			batchRes, bErr = fbRes, nil
+		}
+	}
+	if bErr != nil {
+		return nil, bErr
+	}
+	nowUnix := s.now().UTC().Unix()
+	updated := make([]LedgerEntry, 0, len(pending))
+	for i, p := range pending {
+		st := batchRes[i]
+		// If confirmed directly in the 1-credit batch check, commit immediately without re-querying RPC.
+		if st.State == LedgerConfirmed {
+			if rec, cErr := s.finalizeLedgerEntryState(ctx, w, p, LedgerConfirmed, ""); cErr == nil {
+				updated = append(updated, rec)
+			}
+			continue
+		}
+		// Only perform single-entry archival/expiry/witness checks on explicit failure or entries older than 45s.
+		if st.State == LedgerFailed || (st.State == LedgerUnknown && nowUnix-p.CreatedAt >= 45) {
+			if rec, rErr := s.reconcileLedgerEntryWithHint(ctx, w, p, rpcCreds, &st); rErr == nil {
+				updated = append(updated, rec)
+			}
+		}
+	}
+	if len(updated) > 0 && s.rpcRT != nil {
+		s.rpcRT.invalidateWallet(w.ID)
+	}
+	return updated, nil
 }
 
 // ReconcileLedgerEntry checks getSignatureStatuses on the signer execution RPC and transitions
 // broadcast/unknown entries cleanly without rebroadcasting.
 func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID string) (LedgerEntry, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
 	if err != nil {
@@ -3641,24 +3921,38 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 	if err != nil {
 		return LedgerEntry{}, err
 	}
+	return s.reconcileLedgerEntryWithHint(ctx, w, entry, rpcCreds, nil)
+}
 
+func (s *Service) reconcileLedgerEntryWithHint(ctx context.Context, w WalletPublic, entry LedgerEntry, rpcCreds sealedRPCPayload, hint *sigStatusResult) (LedgerEntry, error) {
 	nextState := LedgerConfirmed
 	statusErr := ""
 	var checkErr error
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-		nextState, statusErr, checkErr = checkSignatureStatusRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, entry.TxSignature)
-		if checkErr != nil && rpcCreds.FallbackURL != "" {
-			if fbState, fbStatusErr, fbErr := checkSignatureStatusRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, entry.TxSignature); fbErr == nil {
-				nextState, statusErr, checkErr = fbState, fbStatusErr, nil
+		if hint != nil {
+			nextState, statusErr = hint.State, hint.Err
+		} else {
+			// Use 1-credit fast check first; only pay 10-credit archival searchTransactionHistory on entries >= 60s old.
+			nextState, statusErr, checkErr = checkSignatureStatusWithHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, entry.TxSignature, false)
+			if checkErr != nil && !isRateLimitError(checkErr) && rpcCreds.FallbackURL != "" {
+				if fbState, fbStatusErr, fbErr := checkSignatureStatusWithHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, entry.TxSignature, false); fbErr == nil {
+					nextState, statusErr, checkErr = fbState, fbStatusErr, nil
+				}
+			}
+			if checkErr != nil {
+				return entry, checkErr
 			}
 		}
-		if checkErr != nil {
-			return entry, checkErr
+		if nextState == LedgerUnknown && s.now().UTC().Unix()-entry.CreatedAt >= 60 {
+			archState, archErrStr, archErr := checkSignatureStatusWithHistoryRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, entry.TxSignature, true)
+			if archErr == nil {
+				nextState, statusErr = archState, archErrStr
+			}
 		}
 		expiredDropped := false
 		if nextState == LedgerUnknown && entry.LastValidBlockHeight > 0 && entry.Blockhash != "" {
 			exp, expErr := checkBlockhashExpiredRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, entry.Blockhash, entry.LastValidBlockHeight)
-			if expErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+			if expErr != nil && !isRateLimitError(expErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
 				exp, expErr = checkBlockhashExpiredRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, entry.Blockhash, entry.LastValidBlockHeight)
 			}
 			if expErr == nil && exp {
@@ -3678,7 +3972,7 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 			if witnessURL == "" {
 				return entry, errors.New("no independent witness RPC configured to corroborate failure; keeping cap reservation")
 			}
-			wState, wStatusErr, wErr := checkSignatureStatusRPC(ctx, s.cfg.RPCTransport, witnessURL, entry.TxSignature)
+			wState, wStatusErr, wErr := checkSignatureStatusWithHistoryRPC(ctx, s.cfg.RPCTransport, witnessURL, entry.TxSignature, true)
 			if wErr != nil {
 				return entry, errors.New("independent witness RPC unreachable to corroborate failure; keeping cap reservation")
 			}
@@ -3696,6 +3990,10 @@ func (s *Service) ReconcileLedgerEntry(ctx context.Context, walletID, entryID st
 			}
 		}
 	}
+	return s.finalizeLedgerEntryState(ctx, w, entry, nextState, statusErr)
+}
+
+func (s *Service) finalizeLedgerEntryState(ctx context.Context, w WalletPublic, entry LedgerEntry, nextState, statusErr string) (LedgerEntry, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

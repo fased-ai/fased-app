@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -989,5 +990,204 @@ VALUES ('ent-hist-w1', ?, 'devnet', ?, 0, 0, 0, 'commit', ?, 0.02, '', 'sig-hist
 	}
 	if !strings.Contains(sk.LastSweepSummary, "swept") {
 		t.Fatalf("expected post-claim auto-sweep summary for Miner One -> Vault, got %q", sk.LastSweepSummary)
+	}
+}
+
+// Stage 3 RPC Regression Guard (fased-rpc-testing-and-overuse-guide.md):
+// 1. Idle sweep with 0 active mining wallets issues 0 RPC calls.
+// 2. 1 idle mining wallet with Sweep.Enabled issues 0 getAssetsByOwner DAS calls when nothing was claimed.
+// 3. BPF ProgramData upgrade-authority read uses dataSlice (offset=0, length=45, rxBytes <= 1 KiB, never full ~860 KiB ELF).
+// 4. 2nd sweep within 15s TTL hits global + wallet snapshot caches (0 extra getMultipleAccounts calls).
+func TestSelfKeeperRPCBudgetIdleSweepDataSliceAndCache(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var rpcMu sync.Mutex
+	methodCounts := map[string]int{}
+	var totalCalls atomic.Int64
+	var totalRxBytes atomic.Int64
+	var sawProgDataSlice atomic.Bool
+	var sawProgDataUnsliced atomic.Bool
+
+	prog := onchain.WENMiningDevnetProgramID
+	ledger := onchain.WENMiningDevnetLedgerID
+	mint, _ := onchain.WENMiningMintPDA(prog, ledger)
+	rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
+	progDataPub, _, _ := ed25519.GenerateKey(nil)
+	progDataAddr := onchain.Base58(progDataPub)
+	authPub, _, _ := ed25519.GenerateKey(nil)
+
+	// Build 36-byte BPF Loader Upgradeable Program account pointing to progDataAddr.
+	progAcc := make([]byte, 36)
+	binary.LittleEndian.PutUint32(progAcc[0:4], 2)
+	copy(progAcc[4:36], progDataPub)
+
+	// Build 45-byte ProgramData header (variant=3, slot=100, hasAuth=1, auth=authPub).
+	progDataHeader := make([]byte, 45)
+	binary.LittleEndian.PutUint32(progDataHeader[0:4], 3)
+	binary.LittleEndian.PutUint64(progDataHeader[4:12], 100)
+	progDataHeader[12] = 1
+	copy(progDataHeader[13:45], authPub)
+
+	nowVal := int64(1796068800)
+	rtFrame := buildTestRuntimeFrame(ledger, mint, onchain.WENMiningDevnetBTCMint, nowVal-6000, 1)
+
+	mockRT := testRT(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		totalCalls.Add(1)
+		rpcMu.Lock()
+		methodCounts[req.Method]++
+		rpcMu.Unlock()
+
+		var body string
+		switch req.Method {
+		case "getGenesisHash":
+			body = `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
+		case "getSlot":
+			body = `{"jsonrpc":"2.0","id":1,"result":12345}`
+		case "getMultipleAccounts":
+			var params []json.RawMessage
+			_ = json.Unmarshal(req.Params, &params)
+			var addrs []string
+			if len(params) > 0 {
+				_ = json.Unmarshal(params[0], &addrs)
+			}
+			var opts struct {
+				DataSlice *struct {
+					Offset int `json:"offset"`
+					Length int `json:"length"`
+				} `json:"dataSlice"`
+			}
+			if len(params) > 1 {
+				_ = json.Unmarshal(params[1], &opts)
+			}
+			vals := make([]any, len(addrs))
+			for i, a := range addrs {
+				switch a {
+				case prog:
+					vals[i] = map[string]any{"owner": "BPFLoaderUpgradeab1e11111111111111111111111", "lamports": 1000, "data": []string{base64.StdEncoding.EncodeToString(progAcc), "base64"}}
+				case rtAddr:
+					vals[i] = map[string]any{"owner": prog, "lamports": 1000, "data": []string{base64.StdEncoding.EncodeToString(rtFrame), "base64"}}
+				case progDataAddr:
+					if opts.DataSlice != nil && opts.DataSlice.Offset == 0 && opts.DataSlice.Length <= 64 {
+						sawProgDataSlice.Store(true)
+						vals[i] = map[string]any{"owner": "BPFLoaderUpgradeab1e11111111111111111111111", "lamports": 1000, "data": []string{base64.StdEncoding.EncodeToString(progDataHeader), "base64"}}
+					} else {
+						sawProgDataUnsliced.Store(true)
+						vals[i] = map[string]any{"owner": "BPFLoaderUpgradeab1e11111111111111111111111", "lamports": 1000, "data": []string{base64.StdEncoding.EncodeToString(make([]byte, 860*1024)), "base64"}}
+					}
+				default:
+					// Return 50_000_000 lamports (0.05 SOL, below sweep trigger) for wallet pubkey reads, nil for closed slots.
+					vals[i] = map[string]any{"owner": custody.SolanaSystemProgram, "lamports": 50_000_000, "data": []string{"", "base64"}}
+				}
+			}
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"value": vals}})
+			body = string(b)
+		default:
+			body = `{"jsonrpc":"2.0","id":1,"result":null}`
+		}
+		totalRxBytes.Add(int64(len(body)))
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	custSvc, err := custody.NewService(custody.Config{
+		DataDir:      t.TempDir(),
+		FixtureMode:  true,
+		FastKDF:      true,
+		RPCTransport: mockRT,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer custSvc.Close()
+
+	eng, err := NewEngine(Config{
+		DataDir:     t.TempDir(),
+		Custody:     custSvc,
+		FixtureMode: false,
+		HTTPClient:  &http.Client{Transport: mockRT},
+		Now:         func() time.Time { return time.Unix(nowVal, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// 1. 0 active mining wallets -> strictly 0 RPC calls!
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatalf("idle sweep failed: %v", err)
+	}
+	if got := totalCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 RPC calls when 0 mining wallets exist, got %d (%+v)", got, methodCounts)
+	}
+
+	// 2. Add 1 mining wallet on Helius with Auto-Sweep ON (trigger above 0.5 SOL, wallet holds 0.05 SOL).
+	vaultW, err := custSvc.CreateNativeWallet(ctx, "Vault", custody.RoleVault, "https://devnet.helius-rpc.com/?api-key=test-budget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	minerW, err := custSvc.CreateNativeWallet(ctx, "Idle Miner", custody.RoleMining, "https://devnet.helius-rpc.com/?api-key=test-budget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := minerW.Policy
+	pol.ApprovalMode = custody.ApprovalBoundedAuto
+	pol.Sweep = &custody.SweepPolicy{
+		Enabled:              true,
+		Destination:          vaultW.PublicKey,
+		TriggerAboveLamports: 500_000_000,
+		KeepReserveLamports:  100_000_000,
+	}
+	if _, err := custSvc.UpdatePolicy(ctx, minerW.ID, pol, true, minerW.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reset counters after wallet creation verify calls.
+	totalCalls.Store(0)
+	totalRxBytes.Store(0)
+	rpcMu.Lock()
+	clear(methodCounts)
+	rpcMu.Unlock()
+
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatalf("1-wallet idle sweep 1 failed: %v", err)
+	}
+	rpcMu.Lock()
+	dasCalls := methodCounts["getAssetsByOwner"]
+	firstSweepGMA := methodCounts["getMultipleAccounts"]
+	rpcMu.Unlock()
+	if dasCalls != 0 {
+		t.Fatalf("expected 0 getAssetsByOwner DAS calls for idle wallet with Sweep.Enabled, got %d", dasCalls)
+	}
+	if !sawProgDataSlice.Load() || sawProgDataUnsliced.Load() {
+		t.Fatalf("expected ProgramData read to use dataSlice <=64B (sliced=%v unsliced=%v)", sawProgDataSlice.Load(), sawProgDataUnsliced.Load())
+	}
+	if totalRxBytes.Load() > 64*1024 {
+		t.Fatalf("unexpected large RPC rxBytes=%d (ELF likely fetched without dataSlice)", totalRxBytes.Load())
+	}
+
+	// 3. 2nd sweep 5s later (within 15s TTL) must hit caches with 0 extra getMultipleAccounts & 0 DAS calls!
+	nowVal += 5
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatalf("1-wallet idle sweep 2 failed: %v", err)
+	}
+	rpcMu.Lock()
+	secondSweepGMA := methodCounts["getMultipleAccounts"]
+	secondSweepDAS := methodCounts["getAssetsByOwner"]
+	rpcMu.Unlock()
+	if secondSweepDAS != 0 {
+		t.Fatalf("expected 0 DAS calls on 2nd idle sweep, got %d", secondSweepDAS)
+	}
+	if secondSweepGMA != firstSweepGMA {
+		t.Fatalf("expected 2nd sweep within TTL to hit global+wallet caches (first=%d, after2nd=%d)", firstSweepGMA, secondSweepGMA)
 	}
 }

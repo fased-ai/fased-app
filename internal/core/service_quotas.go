@@ -48,7 +48,62 @@ type ServiceQuotaDecision struct {
 	Warning80Pct    bool   `json:"warning80Pct"`
 }
 
-var serviceQuotasMu sync.Mutex
+var (
+	serviceQuotasMu  sync.Mutex
+	serviceRPMWindow = map[string][]int64{}
+)
+
+func serviceRPMKey(dir, sid string) string {
+	return dir + "\x00" + sid
+}
+
+func pruneServiceRPMLocked(key string, nowUnix int64) []int64 {
+	cutoff := nowUnix - 60
+	ts := serviceRPMWindow[key]
+	if len(ts) == 0 {
+		return nil
+	}
+	keep := ts[:0]
+	for _, v := range ts {
+		if v > cutoff {
+			keep = append(keep, v)
+		}
+	}
+	if len(keep) == 0 {
+		delete(serviceRPMWindow, key)
+		return nil
+	}
+	serviceRPMWindow[key] = keep
+	return keep
+}
+
+// recordSolanaRPCUsage records real upstream Solana/Helius RPC calls into ServiceQuotas ("helius")
+// whenever the sanitized host targets Helius (or any Solana RPC when explicitly metered).
+func (s *Store) recordSolanaRPCUsage(host, _ string, credits int64) {
+	if s == nil || credits <= 0 {
+		return
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if !strings.Contains(h, "helius") {
+		return
+	}
+	_, _ = s.RecordServiceUsage(context.Background(), "helius", 0, credits)
+}
+
+func (s *Store) checkSolanaRPCQuota(host, _ string) error {
+	if s == nil {
+		return nil
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if !strings.Contains(h, "helius") {
+		return nil
+	}
+	dec, err := s.CheckServiceQuota(context.Background(), "helius")
+	if err == nil && !dec.Allowed && dec.FailClosed {
+		return errors.New("Helius RPC quota exceeded: " + dec.Reason)
+	}
+	return nil
+}
 
 func defaultServiceQuotas(now time.Time) []ServiceQuotaRule {
 	day := now.UTC().Format("2006-01-02")
@@ -219,6 +274,18 @@ func (s *Store) CheckServiceQuota(_ context.Context, serviceID string) (ServiceQ
 		if r.DailyCreditBudget > 0 && r.CreditsToday >= r.DailyCreditBudget {
 			return ServiceQuotaDecision{Allowed: false, Reason: fmt.Sprintf("%s reached daily credit budget (%d / %d)", r.Label, r.CreditsToday, r.DailyCreditBudget), FailoverService: r.FailoverService, FailClosed: r.FailClosed, Warning80Pct: true}, nil
 		}
+		if r.MaxRequestsPerMin > 0 {
+			recent := pruneServiceRPMLocked(serviceRPMKey(s.dir, sid), now.Unix())
+			if len(recent) >= r.MaxRequestsPerMin {
+				return ServiceQuotaDecision{
+					Allowed:         false,
+					Reason:          fmt.Sprintf("%s reached RPM limit (%d / %d req/min)", r.Label, len(recent), r.MaxRequestsPerMin),
+					FailoverService: r.FailoverService,
+					FailClosed:      r.FailClosed,
+					Warning80Pct:    true,
+				}, nil
+			}
+		}
 		return ServiceQuotaDecision{Allowed: true, FailClosed: r.FailClosed, Warning80Pct: r.Warning80Pct}, nil
 	}
 	return ServiceQuotaDecision{Allowed: true}, nil
@@ -245,6 +312,9 @@ func (s *Store) RecordServiceUsage(_ context.Context, serviceID string, spentUSD
 			if credits > 0 {
 				list[i].CreditsToday += credits
 			}
+			rpmKey := serviceRPMKey(s.dir, sid)
+			recent := pruneServiceRPMLocked(rpmKey, now.Unix())
+			serviceRPMWindow[rpmKey] = append(recent, now.Unix())
 			list[i].UpdatedAt = now.Unix()
 			refreshQuotaRollover(&list[i], now)
 			_ = s.saveServiceQuotasLocked(list)

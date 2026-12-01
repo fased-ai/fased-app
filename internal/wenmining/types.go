@@ -31,8 +31,9 @@ type Config struct {
 	KeeperInterval       time.Duration          // optional self-keeper poll cadence (defaults to 10s)
 	ManifestSyncInterval time.Duration          // optional manifest sync interval (defaults to 6h)
 	FixtureMode          bool
-	HTTPClient           any // optional *http.Client
-	Now                  any // optional func() time.Time
+	OnRPCUsage           func(host, method string, credits int64) // optional telemetry/quota callback for direct RPC calls
+	HTTPClient           any                                      // optional *http.Client
+	Now                  any                                      // optional func() time.Time
 }
 
 // StrategyPreset defines a named 80-range distribution shape matching WEN's allocation curve.

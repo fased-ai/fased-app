@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -20,6 +22,18 @@ import (
 type SocketClient struct {
 	sockPath string
 	client   *http.Client
+	obsMu    sync.RWMutex
+	onUsage  RPCUsageFunc
+}
+
+// SetRPCUsageObserver attaches a callback receiving exact upstream RPC credits reported by fased-signer.
+func (c *SocketClient) SetRPCUsageObserver(fn RPCUsageFunc) {
+	if c == nil {
+		return
+	}
+	c.obsMu.Lock()
+	c.onUsage = fn
+	c.obsMu.Unlock()
 }
 
 // NewSocketClient connects to a running fased-signer Unix domain socket.
@@ -105,6 +119,20 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 		return fmt.Errorf("signer daemon unreachable at %s: %w", c.sockPath, err)
 	}
 	defer resp.Body.Close()
+	if rawCr := strings.TrimSpace(resp.Header.Get("X-Fased-RPC-Credits")); rawCr != "" {
+		if cr, pErr := strconv.ParseInt(rawCr, 10, 64); pErr == nil && cr > 0 {
+			c.obsMu.RLock()
+			fn := c.onUsage
+			c.obsMu.RUnlock()
+			if fn != nil {
+				host := "rpc"
+				if resp.Header.Get("X-Fased-RPC-Helius") == "1" {
+					host = "https://helius-rpc.com"
+				}
+				fn(host, path, cr)
+			}
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return err
@@ -436,6 +464,16 @@ func (c *SocketClient) ReadWalletAccountsRPC(ctx context.Context, walletID strin
 	return out, err
 }
 
+func (c *SocketClient) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID string, addrs []string, offset, length int) (WalletAccountsRPCResult, error) {
+	var out WalletAccountsRPCResult
+	body := map[string]any{"addrs": addrs}
+	if offset >= 0 && length > 0 {
+		body["dataSlice"] = map[string]int{"offset": offset, "length": length}
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc-accounts", body, &out)
+	return out, err
+}
+
 func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error) {
 	var out onchain.WENMiningVerifiedManifest
 	err := c.do(ctx, http.MethodPost, "/v1/mining/manifest", map[string]any{
@@ -484,6 +522,14 @@ func (c *SocketClient) ReconcileLedgerEntry(ctx context.Context, walletID, entry
 	var out LedgerEntry
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/"+url.PathEscape(entryID)+"/reconcile", nil, &out)
 	return out, err
+}
+
+func (c *SocketClient) ReconcileWalletPending(ctx context.Context, walletID string) ([]LedgerEntry, error) {
+	var resp struct {
+		Entries []LedgerEntry `json:"entries"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/ledger/reconcile-pending", nil, &resp)
+	return resp.Entries, err
 }
 
 func (c *SocketClient) ListActivity(ctx context.Context, walletID string) ([]WalletReview, []LedgerEntry, []AuditEntry, error) {

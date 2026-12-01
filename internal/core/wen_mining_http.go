@@ -281,6 +281,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		DataDir:     s.dir,
 		Custody:     cust,
 		FixtureMode: isFixture,
+		OnRPCUsage:  s.recordSolanaRPCUsage,
 	})
 	if err != nil {
 		wenMiningMu.Unlock()

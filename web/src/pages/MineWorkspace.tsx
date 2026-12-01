@@ -678,120 +678,170 @@ export function MineWorkspace() {
     return computeScheduledSlots(scheduleDraft, cur);
   }, [status?.round?.roundSlot, scheduleDraft, roundsCount]);
 
-  const loadState = useCallback(async () => {
-    if (core.mode !== "ready") return;
-    setError("");
-    try {
-      const [st, miningWallets, hasPasskey, ps, cd, cd10m, mTasks] =
-        await Promise.all([
-          fetchMiningStatus(core, cluster, selectedWalletId),
-          listRoleMiningWallets(core, cluster).catch(
-            () => [] as SolanaWallet[],
-          ),
-          listWallets(core)
-            .then((r) => Boolean(r.security?.passkeyEnabled))
-            .catch(() => false),
-          fetchMiningProtocolStats(core, cluster).catch(() => null),
-          fetchMiningCandles(core, candleInterval, 300).catch(() => null),
-          candleInterval === "10m"
-            ? Promise.resolve(null)
-            : fetchMiningCandles(core, "10m", 144).catch(() => null),
-          listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
-            () => [] as UniversalTask[],
-          ),
+  const selectedWalletIdRef = useRef(selectedWalletId);
+  selectedWalletIdRef.current = selectedWalletId;
+  const lastLoadedWalletIdRef = useRef<string | null>(null);
+  const dirtyWhileHiddenRef = useRef(false);
+  const boundaryZeroTicksRef = useRef<{ slot: number; count: number }>({
+    slot: 0,
+    count: 0,
+  });
+
+  const loadState = useCallback(
+    async (explicitWalletId?: string) => {
+      if (core.mode !== "ready") return;
+      setError("");
+      const reqWalletId = explicitWalletId ?? selectedWalletIdRef.current;
+      try {
+        const [st, miningWallets, hasPasskey, ps, cd, cd10m, mTasks] =
+          await Promise.all([
+            fetchMiningStatus(core, cluster, reqWalletId),
+            listRoleMiningWallets(core, cluster).catch(
+              () => [] as SolanaWallet[],
+            ),
+            listWallets(core)
+              .then((r) => Boolean(r.security?.passkeyEnabled))
+              .catch(() => false),
+            fetchMiningProtocolStats(core, cluster).catch(() => null),
+            fetchMiningCandles(core, candleInterval, 300).catch(() => null),
+            candleInterval === "10m"
+              ? Promise.resolve(null)
+              : fetchMiningCandles(core, "10m", 144).catch(() => null),
+            listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
+              () => [] as UniversalTask[],
+            ),
+          ]);
+        setStatus(st);
+        setCountdownSec(st.round.remainingSec);
+        setWallets(miningWallets);
+        setPasskeyEnabled(hasPasskey);
+        setMiningTasks(mTasks);
+        if (ps) setProtoStats(ps);
+        if (cd) {
+          if (Array.isArray(cd.candles)) {
+            setCandles(cd.candles);
+            if (candleInterval === "10m") {
+              setTenMinCandles(cd.candles);
+            }
+          }
+          const obsMs =
+            typeof cd.observedAtMs === "number" && cd.observedAtMs > 0
+              ? cd.observedAtMs
+              : cd.stale
+                ? null
+                : Date.now();
+          if (obsMs !== null) {
+            setCandlesObservedAtMs(obsMs);
+          }
+          setCandleFeedMeta((prev) => ({
+            activeFeed: cd.activeFeed ?? cd.source ?? prev.activeFeed,
+            source: cd.source ?? prev.source,
+            connection:
+              cd.connection ?? (cd.stale ? "disconnected" : "connected"),
+            stale: Boolean(cd.stale),
+            fixture: Boolean(cd.fixture || cd.source === "fixture"),
+            livePrice:
+              typeof cd.livePrice === "number" && cd.livePrice > 0
+                ? cd.livePrice
+                : prev.livePrice,
+            open10m: prev.open10m,
+            moveBps10m: prev.moveBps10m,
+            change24hPct:
+              typeof cd.change24hPct === "number" &&
+              Number.isFinite(cd.change24hPct)
+                ? cd.change24hPct
+                : prev.change24hPct,
+            volume24h:
+              typeof cd.volume24h === "number" && Number.isFinite(cd.volume24h)
+                ? cd.volume24h
+                : prev.volume24h,
+            high24h:
+              typeof cd.high24h === "number" && Number.isFinite(cd.high24h)
+                ? cd.high24h
+                : prev.high24h,
+            low24h:
+              typeof cd.low24h === "number" && Number.isFinite(cd.low24h)
+                ? cd.low24h
+                : prev.low24h,
+          }));
+        }
+        if (cd10m?.candles) {
+          setTenMinCandles(cd10m.candles);
+        }
+        if (st.savedStrategies) setSavedStrategies(st.savedStrategies);
+
+        const activeWalletId =
+          reqWalletId && miningWallets.some((w) => w.id === reqWalletId)
+            ? reqWalletId
+            : (miningWallets[0]?.id ?? "");
+        const prevWalletId = selectedWalletIdRef.current;
+        lastLoadedWalletIdRef.current = activeWalletId;
+        selectedWalletIdRef.current = activeWalletId;
+        if (activeWalletId !== prevWalletId) {
+          setSelectedWalletId(activeWalletId);
+        }
+
+        const [pf, stk, lb, ss, mf, sk] = await Promise.all([
+          fetchMiningPortfolio(core, cluster, activeWalletId).catch(() => null),
+          fetchMiningStaking(core, cluster, activeWalletId).catch(() => null),
+          fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
+          listSavedMiningStrategies(core).catch(() => null),
+          fetchMiningManifest(core).catch(() => null),
+          fetchSelfKeeperStatus(core).catch(() => null),
         ]);
+        if (pf) setPortfolio(pf);
+        if (stk) setStaking(stk);
+        if (lb) setLeaderboard(lb);
+        if (ss?.strategies) setSavedStrategies(ss.strategies);
+        if (mf) setManifest(mf);
+        if (sk) setSelfKeeper(sk);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : t("Failed to load mining status"),
+        );
+      }
+    },
+    [core, cluster, candleInterval, t],
+  );
+
+  // Lightweight round-only refresh for phase boundaries (avoids hammering Portfolio/Leaderboard/Staking every 2s).
+  const loadLiveRound = useCallback(async () => {
+    if (core.mode !== "ready") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    try {
+      const st = await fetchMiningStatus(
+        core,
+        cluster,
+        selectedWalletIdRef.current,
+      );
       setStatus(st);
       setCountdownSec(st.round.remainingSec);
-      setWallets(miningWallets);
-      setPasskeyEnabled(hasPasskey);
-      setMiningTasks(mTasks);
-      if (ps) setProtoStats(ps);
-      if (cd) {
-        if (Array.isArray(cd.candles)) {
-          setCandles(cd.candles);
-          if (candleInterval === "10m") {
-            setTenMinCandles(cd.candles);
-          }
-        }
-        const obsMs =
-          typeof cd.observedAtMs === "number" && cd.observedAtMs > 0
-            ? cd.observedAtMs
-            : cd.stale
-              ? null
-              : Date.now();
-        if (obsMs !== null) {
-          setCandlesObservedAtMs(obsMs);
-        }
-        setCandleFeedMeta((prev) => ({
-          activeFeed: cd.activeFeed ?? cd.source ?? prev.activeFeed,
-          source: cd.source ?? prev.source,
-          connection:
-            cd.connection ?? (cd.stale ? "disconnected" : "connected"),
-          stale: Boolean(cd.stale),
-          fixture: Boolean(cd.fixture || cd.source === "fixture"),
-          livePrice:
-            typeof cd.livePrice === "number" && cd.livePrice > 0
-              ? cd.livePrice
-              : prev.livePrice,
-          open10m: prev.open10m,
-          moveBps10m: prev.moveBps10m,
-          change24hPct:
-            typeof cd.change24hPct === "number" &&
-            Number.isFinite(cd.change24hPct)
-              ? cd.change24hPct
-              : prev.change24hPct,
-          volume24h:
-            typeof cd.volume24h === "number" && Number.isFinite(cd.volume24h)
-              ? cd.volume24h
-              : prev.volume24h,
-          high24h:
-            typeof cd.high24h === "number" && Number.isFinite(cd.high24h)
-              ? cd.high24h
-              : prev.high24h,
-          low24h:
-            typeof cd.low24h === "number" && Number.isFinite(cd.low24h)
-              ? cd.low24h
-              : prev.low24h,
-        }));
-      }
-      if (cd10m?.candles) {
-        setTenMinCandles(cd10m.candles);
-      }
-      if (st.savedStrategies) setSavedStrategies(st.savedStrategies);
-
-      const activeWalletId =
-        selectedWalletId && miningWallets.some((w) => w.id === selectedWalletId)
-          ? selectedWalletId
-          : (miningWallets[0]?.id ?? "");
-      setSelectedWalletId(activeWalletId);
-
-      const [pf, stk, lb, ss, mf, sk] = await Promise.all([
-        fetchMiningPortfolio(core, cluster, activeWalletId).catch(() => null),
-        fetchMiningStaking(core, cluster, activeWalletId).catch(() => null),
-        fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
-        listSavedMiningStrategies(core).catch(() => null),
-        fetchMiningManifest(core).catch(() => null),
-        fetchSelfKeeperStatus(core).catch(() => null),
-      ]);
-      if (pf) setPortfolio(pf);
-      if (stk) setStaking(stk);
-      if (lb) setLeaderboard(lb);
-      if (ss?.strategies) setSavedStrategies(ss.strategies);
-      if (mf) setManifest(mf);
-      if (sk) setSelfKeeper(sk);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Failed to load mining status"),
-      );
+    } catch {
+      // ignore transient boundary poll errors
     }
-  }, [core, cluster, candleInterval, selectedWalletId, t]);
+  }, [core, cluster]);
 
   useEffect(() => {
     void loadState();
   }, [loadState]);
 
+  useEffect(() => {
+    if (
+      selectedWalletId &&
+      lastLoadedWalletIdRef.current !== null &&
+      selectedWalletId !== lastLoadedWalletIdRef.current
+    ) {
+      void loadState(selectedWalletId);
+    }
+  }, [selectedWalletId, loadState]);
+
   const reloadRef = useRef(loadState);
   reloadRef.current = loadState;
+
+  const liveRoundReloadRef = useRef(loadLiveRound);
+  liveRoundReloadRef.current = loadLiveRound;
 
   const candleIntervalRef = useRef(candleInterval);
   candleIntervalRef.current = candleInterval;
@@ -800,12 +850,33 @@ export function MineWorkspace() {
     if (!streamClient || core.mode !== "ready") return;
     let timer: number | undefined;
     const scheduleReload = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        dirtyWhileHiddenRef.current = true;
+        return;
+      }
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
+        if (typeof document !== "undefined" && document.hidden) {
+          dirtyWhileHiddenRef.current = true;
+          return;
+        }
         void reloadRef.current();
       }, 250);
     };
+    const onVisibilityChange = () => {
+      if (
+        typeof document !== "undefined" &&
+        !document.hidden &&
+        dirtyWhileHiddenRef.current
+      ) {
+        dirtyWhileHiddenRef.current = false;
+        scheduleReload();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
     const patchTipBar = (
       prev: CandleBar[],
       stepSec: number,
@@ -930,11 +1001,23 @@ export function MineWorkspace() {
       }
     };
 
+    const onTasksEvent = (msg: { event?: string; payload?: unknown }) => {
+      if (msg?.event === "task.log") return;
+      const p = msg?.payload as
+        { task?: { goalDomain?: string }; goalDomain?: string } | undefined;
+      const domain = (p?.task?.goalDomain ?? p?.goalDomain ?? "").toLowerCase();
+      if (domain !== "mining") return;
+      scheduleReload();
+    };
+
     const unsubMining = streamClient.subscribe("mining", scheduleReload);
     const unsubPrice = streamClient.subscribe("mining:price", onPriceTick);
-    const unsubTasks = streamClient.subscribe("tasks", scheduleReload);
+    const unsubTasks = streamClient.subscribe("tasks", onTasksEvent);
     return () => {
       if (timer !== undefined) window.clearTimeout(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
       unsubMining();
       unsubPrice();
       unsubTasks();
@@ -1005,13 +1088,14 @@ export function MineWorkspace() {
     };
   }, [core, streamClient]);
 
-  // Phase-boundary fast polling (2s) around COMMIT->REVEAL (60s), REVEAL->OBSERVE (30s), and rollover (0s)
+  // Phase-boundary fast polling (lightweight status-only, capped at 5 zero-countdown ticks per slot)
   const isLiveFeedRound = Boolean(
     status?.round &&
     status.round.source !== "simulation" &&
     status.round.source !== "fixture" &&
     status.round.source !== "gated",
   );
+  const currentRoundSlotNum = status?.round?.roundSlot ?? 0;
   const nearPhaseBoundary =
     isLiveFeedRound &&
     ((countdownSec <= 63 && countdownSec >= 55) ||
@@ -1021,10 +1105,19 @@ export function MineWorkspace() {
     if (core.mode !== "ready" || !nearPhaseBoundary) return;
     const id = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
-      void reloadRef.current();
-    }, 2_000);
+      if (countdownSec <= 2) {
+        const tracker = boundaryZeroTicksRef.current;
+        if (tracker.slot !== currentRoundSlotNum) {
+          tracker.slot = currentRoundSlotNum;
+          tracker.count = 0;
+        }
+        tracker.count += 1;
+        if (tracker.count > 5) return;
+      }
+      void liveRoundReloadRef.current();
+    }, 3_000);
     return () => window.clearInterval(id);
-  }, [core.mode, nearPhaseBoundary]);
+  }, [core.mode, nearPhaseBoundary, countdownSec, currentRoundSlotNum]);
 
   // Detect newly settled rounds in portfolio claims and show a toast banner.
   useEffect(() => {

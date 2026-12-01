@@ -1,0 +1,338 @@
+package custody
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	balanceCacheTTL         = 20 * time.Second
+	historyCacheTTL         = 60 * time.Second
+	blockhashCacheTTL       = 10 * time.Second
+	altCacheTTL             = 5 * time.Minute
+	maxTxBySigCacheEntries  = 1000
+	maxDASConcurrencyPerURL = 2
+	maxRetryAfterWait       = 15 * time.Second
+)
+
+// RPCUsageFunc is invoked whenever a real upstream Solana JSON-RPC call is issued.
+// host is sanitized to scheme://host (never includes query params or API keys).
+type RPCUsageFunc func(host, method string, credits int64)
+
+// RPCQuotaCheckFunc optionally gates upstream RPC calls when a service quota is tripped.
+type RPCQuotaCheckFunc func(host, method string) error
+
+// rpcRateLimitError distinguishes HTTP 429 / JSON-RPC rate-limit errors so callers
+// do not amplify a rate-limited primary host with redundant fallback methods on the same host.
+type rpcRateLimitError struct {
+	Host       string
+	StatusCode int
+	RetryAfter time.Duration
+	Detail     string
+}
+
+func (e *rpcRateLimitError) Error() string {
+	if e.Detail != "" {
+		return e.Detail
+	}
+	return fmt.Sprintf("RPC HTTP %d", e.StatusCode)
+}
+
+func isRateLimitError(err error) bool {
+	var rl *rpcRateLimitError
+	return errors.As(err, &rl)
+}
+
+// ClassifyHeliusCredits mirrors Helius's documented credit weights (aligned with WEN's helius-usage meter).
+func ClassifyHeliusCredits(method string, params any) int64 {
+	switch method {
+	case "getAssetsByOwner", "getProgramAccounts", "getSignaturesForAddress", "getTransaction", "getBlock", "getBlockTime":
+		return 10
+	case "getSignatureStatuses":
+		if arr, ok := params.([]any); ok && len(arr) > 1 {
+			if cfg, ok := arr[1].(map[string]any); ok {
+				if v, ok := cfg["searchTransactionHistory"].(bool); ok && v {
+					return 10
+				}
+			}
+		}
+		return 1
+	case "getProgramAccountsV2":
+		return 1
+	default:
+		return 1
+	}
+}
+
+func sanitizedRPCHostOnly(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "rpc"
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
+}
+
+func rpcURLHashKey(raw string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
+	return hex.EncodeToString(sum[:8])
+}
+
+// callFlight is a zero-dependency generic singleflight coalescer.
+type callFlight[T any] struct {
+	mu    sync.Mutex
+	calls map[string]*flightCall[T]
+}
+
+type flightCall[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+}
+
+func (g *callFlight[T]) Do(key string, fn func() (T, error)) (T, error) {
+	g.mu.Lock()
+	if g.calls == nil {
+		g.calls = make(map[string]*flightCall[T])
+	}
+	if c, ok := g.calls[key]; ok {
+		g.mu.Unlock()
+		<-c.done
+		return c.val, c.err
+	}
+	c := &flightCall[T]{done: make(chan struct{})}
+	g.calls[key] = c
+	g.mu.Unlock()
+
+	defer func() {
+		g.mu.Lock()
+		delete(g.calls, key)
+		g.mu.Unlock()
+		close(c.done)
+	}()
+
+	c.val, c.err = fn()
+	return c.val, c.err
+}
+
+type cachedBalanceEntry struct {
+	val       BalanceResult
+	expiresAt time.Time
+}
+
+type cachedHistoryEntry struct {
+	records   []OnchainTxRecord
+	newestSig string
+	limit     int
+	expiresAt time.Time
+}
+
+type cachedBlockhashEntry struct {
+	blockhash            [32]byte
+	lastValidBlockHeight uint64
+	expiresAt            time.Time
+}
+
+type cachedALTEntry struct {
+	addrs     []string
+	expiresAt time.Time
+}
+
+// rpcRuntime holds per-Service RPC caches, DAS concurrency semaphores, 429 cooldowns,
+// and usage/quota hooks so parallel tests never share mutable package globals.
+type rpcRuntime struct {
+	onUsage    RPCUsageFunc
+	checkQuota RPCQuotaCheckFunc
+
+	mu             sync.Mutex
+	hostCooldown   map[string]time.Time
+	dasSem         map[string]chan struct{}
+	balanceCache   map[string]cachedBalanceEntry
+	historyCache   map[string]cachedHistoryEntry
+	txBySig        map[string]OnchainTxRecord
+	txBySigOrder   []string
+	blockhashCache map[string]cachedBlockhashEntry
+	altCache       map[string]cachedALTEntry
+
+	balanceFlight   callFlight[BalanceResult]
+	historyFlight   callFlight[[]OnchainTxRecord]
+	blockhashFlight callFlight[cachedBlockhashEntry]
+}
+
+func newRPCRuntime(onUsage RPCUsageFunc, checkQuota RPCQuotaCheckFunc) *rpcRuntime {
+	return &rpcRuntime{
+		onUsage:        onUsage,
+		checkQuota:     checkQuota,
+		hostCooldown:   make(map[string]time.Time),
+		dasSem:         make(map[string]chan struct{}),
+		balanceCache:   make(map[string]cachedBalanceEntry),
+		historyCache:   make(map[string]cachedHistoryEntry),
+		txBySig:        make(map[string]OnchainTxRecord),
+		blockhashCache: make(map[string]cachedBlockhashEntry),
+		altCache:       make(map[string]cachedALTEntry),
+	}
+}
+
+type rpcCtxKey struct{}
+
+type rpcMeterScope struct {
+	rt      *rpcRuntime
+	credits atomic.Int64
+	helius  atomic.Bool
+}
+
+func withRPCRuntime(ctx context.Context, rt *rpcRuntime) (context.Context, *rpcMeterScope) {
+	if existing, ok := ctx.Value(rpcCtxKey{}).(*rpcMeterScope); ok && existing != nil && existing.rt == rt {
+		return ctx, existing
+	}
+	scope := &rpcMeterScope{rt: rt}
+	return context.WithValue(ctx, rpcCtxKey{}, scope), scope
+}
+
+func rpcScopeFromContext(ctx context.Context) *rpcMeterScope {
+	if ctx == nil {
+		return nil
+	}
+	if sc, ok := ctx.Value(rpcCtxKey{}).(*rpcMeterScope); ok {
+		return sc
+	}
+	return nil
+}
+
+func (rt *rpcRuntime) checkHostCooldown(host string) (time.Duration, bool) {
+	if rt == nil || host == "" {
+		return 0, false
+	}
+	rt.mu.Lock()
+	until := rt.hostCooldown[host]
+	rt.mu.Unlock()
+	if rem := time.Until(until); rem > 0 {
+		return rem, true
+	}
+	return 0, false
+}
+
+func (rt *rpcRuntime) tripHostCooldown(host string, wait time.Duration) {
+	if rt == nil || host == "" || wait <= 0 {
+		return
+	}
+	if wait > maxRetryAfterWait {
+		wait = maxRetryAfterWait
+	}
+	until := time.Now().Add(wait)
+	rt.mu.Lock()
+	if until.After(rt.hostCooldown[host]) {
+		rt.hostCooldown[host] = until
+	}
+	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) acquireDAS(ctx context.Context, host string) (func(), error) {
+	if rt == nil || host == "" {
+		return func() {}, nil
+	}
+	rt.mu.Lock()
+	sem := rt.dasSem[host]
+	if sem == nil {
+		sem = make(chan struct{}, maxDASConcurrencyPerURL)
+		rt.dasSem[host] = sem
+	}
+	rt.mu.Unlock()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (rt *rpcRuntime) invalidateWallet(walletID string) {
+	if rt == nil || walletID == "" {
+		return
+	}
+	rt.mu.Lock()
+	delete(rt.balanceCache, walletID)
+	// Expire history freshness while preserving immutable txBySig cache.
+	if hc, ok := rt.historyCache[walletID]; ok {
+		hc.expiresAt = time.Time{}
+		rt.historyCache[walletID] = hc
+	}
+	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) getCachedTx(sig string) (OnchainTxRecord, bool) {
+	if rt == nil || sig == "" {
+		return OnchainTxRecord{}, false
+	}
+	rt.mu.Lock()
+	rec, ok := rt.txBySig[sig]
+	rt.mu.Unlock()
+	return rec, ok
+}
+
+func (rt *rpcRuntime) putCachedTx(rec OnchainTxRecord) {
+	if rt == nil || rec.Signature == "" || (rec.Status != "confirmed" && rec.Status != "failed") {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if _, exists := rt.txBySig[rec.Signature]; !exists {
+		if len(rt.txBySigOrder) >= maxTxBySigCacheEntries {
+			evict := rt.txBySigOrder[0]
+			rt.txBySigOrder = rt.txBySigOrder[1:]
+			delete(rt.txBySig, evict)
+		}
+		rt.txBySigOrder = append(rt.txBySigOrder, rec.Signature)
+	}
+	rt.txBySig[rec.Signature] = rec
+}
+
+func (rt *rpcRuntime) getCachedALT(key string) ([]string, bool) {
+	if rt == nil || key == "" {
+		return nil, false
+	}
+	rt.mu.Lock()
+	hit, ok := rt.altCache[key]
+	rt.mu.Unlock()
+	if !ok || time.Now().After(hit.expiresAt) {
+		return nil, false
+	}
+	return hit.addrs, true
+}
+
+func (rt *rpcRuntime) putCachedALT(key string, addrs []string) {
+	if rt == nil || key == "" {
+		return
+	}
+	cp := make([]string, len(addrs))
+	copy(cp, addrs)
+	rt.mu.Lock()
+	if len(rt.altCache) > 256 {
+		clear(rt.altCache)
+	}
+	rt.altCache[key] = cachedALTEntry{addrs: cp, expiresAt: time.Now().Add(altCacheTTL)}
+	rt.mu.Unlock()
+}
+
+func recordRPCUsageFromContext(ctx context.Context, rpcURL, method string, params any) {
+	sc := rpcScopeFromContext(ctx)
+	if sc == nil {
+		return
+	}
+	credits := ClassifyHeliusCredits(method, params)
+	sc.credits.Add(credits)
+	host := sanitizedRPCHostOnly(rpcURL)
+	if isHeliusRPCHost(rpcURL) {
+		sc.helius.Store(true)
+	}
+	if sc.rt != nil && sc.rt.onUsage != nil {
+		sc.rt.onUsage(host, method, credits)
+	}
+}

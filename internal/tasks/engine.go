@@ -445,13 +445,18 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 			e.runMu.Unlock()
 			continue
 		}
-		if t.Constraints.CooldownSec > 0 {
-			cd := time.Duration(t.Constraints.CooldownSec) * time.Second
+		cooldownSec := t.Constraints.CooldownSec
+		// Guard high-frequency market.tick event tasks from firing continuously when CooldownSec is unset.
+		if cooldownSec <= 0 && cleanTopic == "market.tick" {
+			cooldownSec = 15
+		}
+		if cooldownSec > 0 {
+			cd := time.Duration(cooldownSec) * time.Second
 			if prev, ok := e.lastEmit[t.ID]; ok && nowTime.Sub(prev) < cd {
 				e.runMu.Unlock()
 				continue
 			}
-			if t.LastRunAt > 0 && nowUnix-t.LastRunAt < t.Constraints.CooldownSec {
+			if t.LastRunAt > 0 && nowUnix-t.LastRunAt < cooldownSec {
 				e.runMu.Unlock()
 				continue
 			}

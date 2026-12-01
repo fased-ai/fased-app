@@ -22,7 +22,7 @@ You **may not**, without a separate written [Commercial License](COMMERCIAL.md) 
 
 1. **No Competing or Hosted Service:** Provide, host, operate, resell, or make the software (or any derivative work) available to third parties as a hosted service, managed service, SaaS, trading bot service, agent-as-a-service, API, or competing product, whether free or paid.
 2. **No Circumvention of Fee, Billing, or Tier Controls:** Remove, disable, bypass, redirect, or circumvent any license key, subscription entitlement, API quota gate, platform fee schedule, or builder fee schedule in any version provided to or used on behalf of others.
-3. **No Distribution of Modified Copies:** Distribute, publish, re-package, or share modified copies, forks, or re-compiled binaries of the software to third parties. (Sharing unmodified official links to official Fased releases is permitted.)
+3. **No Distribution of Modified Copies:** Distribute, publish, re-package, or share modified copies, forks, or re-compiled binaries of the software to third parties. (Sharing unmodified official links to official Fased releases is permitted.) Creating public forks solely to submit bug fixes, security reports, or Pull Requests back to `fased-ai/fased-app` — and sharing your own FasedScript strategies, Visual Task Flows, watchlists, and WEN Curves — are explicitly permitted.
 4. **No Removal of Notices:** Remove, obscure, or alter any copyright notice, license text, `NOTICE` attribution, or required disclaimer.
 5. **No Trademark Rights:** Use the Fased, Fased AI, Fcode AI, WEN, or related names, logos, domains, or visual identity except as expressly permitted under the [Trademark Policy](TRADEMARK.md).
 

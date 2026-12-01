@@ -20,6 +20,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,11 @@ import (
 
 const buildURL = "https://api.jup.ag/swap/v2/build"
 
+type cachedALT struct {
+	table     AddressLookupTable
+	expiresAt time.Time
+}
+
 type Client struct {
 	rpc      string
 	key      string
@@ -36,6 +42,13 @@ type Client struct {
 	sequence atomic.Uint64
 	network  string
 	valid    func() error
+
+	cacheMu       sync.Mutex
+	cachedGenesis string
+	genesisExp    time.Time
+	cachedRent165 uint64
+	rent165Exp    time.Time
+	cachedALTs    map[string]cachedALT
 }
 
 // ControlledTransport is a Go-only test dependency. It has fixed inert RPC
@@ -248,6 +261,13 @@ func (c *Client) ResolveAddressLookupTable(ctx context.Context, address string) 
 	if _, e := Key(address); e != nil {
 		return AddressLookupTable{}, e
 	}
+	now := time.Now()
+	c.cacheMu.Lock()
+	if hit, ok := c.cachedALTs[address]; ok && now.Before(hit.expiresAt) {
+		c.cacheMu.Unlock()
+		return hit.table, nil
+	}
+	c.cacheMu.Unlock()
 	var r struct {
 		Value *rpcAccount `json:"value"`
 	}
@@ -281,7 +301,17 @@ func (c *Client) ResolveAddressLookupTable(ctx context.Context, address string) 
 		start := 56 + i*32
 		addrs[i] = Base58(raw[start : start+32])
 	}
-	return AddressLookupTable{AccountKey: address, Addresses: addrs}, nil
+	tbl := AddressLookupTable{AccountKey: address, Addresses: addrs}
+	c.cacheMu.Lock()
+	if c.cachedALTs == nil {
+		c.cachedALTs = make(map[string]cachedALT)
+	}
+	if len(c.cachedALTs) > 128 {
+		clear(c.cachedALTs)
+	}
+	c.cachedALTs[address] = cachedALT{table: tbl, expiresAt: time.Now().Add(5 * time.Minute)}
+	c.cacheMu.Unlock()
+	return tbl, nil
 }
 
 func (c *Client) Prepare(ctx context.Context, q Quote) (Quote, error) {
@@ -301,8 +331,25 @@ func (c *Client) Prepare(ctx context.Context, q Quote) (Quote, error) {
 		return q, errors.New("invalid swap request")
 	}
 	genesis := map[string]string{"mainnet-beta": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d", "devnet": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"}[q.Network]
+	if genesis == "" {
+		return q, errors.New("RPC network differs from wallet")
+	}
 	var actualGenesis string
-	if genesis == "" || c.rpcCall(ctx, "getGenesisHash", []any{}, &actualGenesis) != nil || actualGenesis != genesis {
+	c.cacheMu.Lock()
+	if c.cachedGenesis != "" && time.Now().Before(c.genesisExp) {
+		actualGenesis = c.cachedGenesis
+	}
+	c.cacheMu.Unlock()
+	if actualGenesis == "" {
+		if c.rpcCall(ctx, "getGenesisHash", []any{}, &actualGenesis) != nil {
+			return q, errors.New("RPC network differs from wallet")
+		}
+		c.cacheMu.Lock()
+		c.cachedGenesis = actualGenesis
+		c.genesisExp = time.Now().Add(10 * time.Minute)
+		c.cacheMu.Unlock()
+	}
+	if actualGenesis != genesis {
 		return q, errors.New("RPC network differs from wallet")
 	}
 	values := url.Values{"inputMint": {q.InputMint}, "outputMint": {q.OutputMint}, "amount": {q.Amount}, "taker": {q.Owner}, "slippageBps": {strconv.Itoa(int(q.SlippageBPS))}, "wrapAndUnwrapSol": {strconv.FormatBool(q.WrapAndUnwrapSol)}, "maxAccounts": {"24"}, "transactionVersion": {"0"}}
@@ -414,8 +461,19 @@ func (c *Client) Prepare(ctx context.Context, q Quote) (Quote, error) {
 	}
 	if needsRentCount > 0 {
 		var perAccountRent uint64
-		if e = c.rpcCall(ctx, "getMinimumBalanceForRentExemption", []any{165, map[string]any{"commitment": "confirmed"}}, &perAccountRent); e != nil {
-			return q, e
+		c.cacheMu.Lock()
+		if c.cachedRent165 > 0 && time.Now().Before(c.rent165Exp) {
+			perAccountRent = c.cachedRent165
+		}
+		c.cacheMu.Unlock()
+		if perAccountRent == 0 {
+			if e = c.rpcCall(ctx, "getMinimumBalanceForRentExemption", []any{165, map[string]any{"commitment": "confirmed"}}, &perAccountRent); e != nil {
+				return q, e
+			}
+			c.cacheMu.Lock()
+			c.cachedRent165 = perAccountRent
+			c.rent165Exp = time.Now().Add(10 * time.Minute)
+			c.cacheMu.Unlock()
 		}
 		q.RentLamports = perAccountRent * needsRentCount
 		if q.RentLamports > 6_000_000 {

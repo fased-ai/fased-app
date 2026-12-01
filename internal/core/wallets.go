@@ -99,6 +99,7 @@ func (s *Store) custodyBackend() (custody.Backend, error) {
 			s.custodyMu.Unlock()
 			return nil, err
 		}
+		client.SetRPCUsageObserver(s.recordSolanaRPCUsage)
 		s.custodyClient = client
 		s.custodyMu.Unlock()
 		return client, nil
@@ -147,6 +148,8 @@ func (s *Store) custodyService() (*custody.Service, error) {
 		FastKDF:           s.providerFixture,
 		MinOwnerPassChars: 6,
 		RPCTransport:      s.marketDataTransport,
+		OnRPCUsage:        s.recordSolanaRPCUsage,
+		CheckRPCQuota:     s.checkSolanaRPCQuota,
 		Now:               s.now,
 	})
 	if err != nil {
@@ -566,13 +569,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		if err != nil {
 			writeCustodyError(w, err)
 			return
-		}
-		if strings.Contains(strings.ToLower(bal.RPCHost), "helius") {
-			credits := int64(1)
-			if bal.DASUsed {
-				credits = 10
-			}
-			_, _ = h.store.RecordServiceUsage(ctx, "helius", 0, credits)
 		}
 		if eng, eErr := h.store.solTokens(); eErr == nil && eng != nil {
 			bal = eng.EnrichBalance(ctx, bal, h.store.walletAccountReader(svc, id))

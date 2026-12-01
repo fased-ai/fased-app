@@ -120,9 +120,13 @@ func computeClaimableStakingBtcAtoms(st *onchain.WENMiningStakingStateAccount, p
 // and bootstrap/graduation state.
 func (e *Engine) ProtocolStats(ctx context.Context, cluster string) (ProtocolStats, error) {
 	c := normalizeCluster(cluster)
+	snap := e.readSnapshot(ctx, c, "")
+	return e.protocolStatsFromSnapshot(ctx, c, snap)
+}
+
+func (e *Engine) protocolStatsFromSnapshot(ctx context.Context, c string, snap rpcSnapshot) (ProtocolStats, error) {
 	nowSec := e.now().UTC().Unix()
 	bind := e.resolveClusterBinding(ctx, c)
-	snap := e.readSnapshot(ctx, c, "")
 	prog := snap.ProgramID
 	ledger := snap.LedgerID
 	rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
@@ -457,7 +461,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	snap := e.readSnapshot(ctx, c, walletID)
 	pub := e.resolveWalletPublicKey(ctx, walletID)
 
-	pStats, _ := e.ProtocolStats(ctx, c)
+	pStats, _ := e.protocolStatsFromSnapshot(ctx, c, snap)
 	sessions, _ := e.ListSessionsForWallet(ctx, walletID)
 	history, _ := e.ListEntries(ctx, walletID, 50)
 	settledItems, _ := e.ListSettledItemsForCluster(ctx, c, walletID)
