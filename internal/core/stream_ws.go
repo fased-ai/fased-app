@@ -281,6 +281,14 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "task", symbol: taskID}, nil
 	}
+	if strings.HasPrefix(trimmed, "composite:") || strings.HasPrefix(trimmed, "liquidation:") {
+		parts2 := strings.SplitN(trimmed, ":", 2)
+		if len(parts2) != 2 || strings.TrimSpace(parts2[1]) == "" {
+			return parsedStreamTopic{}, errors.New("topic expects <composite|liquidation>:<base>")
+		}
+		base := marketdata.NormalizeBaseAsset(parts2[1])
+		return parsedStreamTopic{raw: trimmed, kind: parts2[0], symbol: base}, nil
+	}
 	parts := strings.Split(trimmed, ":")
 	if len(parts) < 3 {
 		return parsedStreamTopic{}, errors.New("invalid topic format")
@@ -320,7 +328,7 @@ func parseStreamTopic(raw string) (parsedStreamTopic, error) {
 			return parsedStreamTopic{}, err
 		}
 		return parsedStreamTopic{raw: trimmed, kind: "footprint", venue: v, symbol: sym, interval: iv}, nil
-	case "orderbook", "trade":
+	case "orderbook", "trade", "heatmap":
 		if len(parts) != 3 {
 			return parsedStreamTopic{}, errors.New("topic expects <kind>:<venue>:<symbol>")
 		}
@@ -674,6 +682,49 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 					}
 				}
 			}()
+		case "composite", "liquidation":
+			svc, sErr := h.store.marketDataService()
+			if sErr != nil {
+				stopEntry()
+				return errors.New("market data service unavailable")
+			}
+			ch, unsub := svc.Subscribe(marketdata.Filter{Type: parsed.kind, Symbol: parsed.symbol})
+			subWG.Add(1)
+			go func() {
+				defer subWG.Done()
+				defer unsub()
+				if parsed.kind == "composite" {
+					initCtx, initCancel := context.WithTimeout(subCtx, 10*time.Second)
+					snap, snapErr := svc.GetCrossExchangeComposite(initCtx, parsed.symbol, 3600)
+					initCancel()
+					if snapErr == nil {
+						enqueue(streamOutboundFrame{
+							Type:      "event",
+							Topic:     parsed.raw,
+							Event:     "composite",
+							Timestamp: snap.UpdatedAt * 1000,
+							Payload:   snap,
+						})
+					}
+				}
+				for {
+					select {
+					case <-subCtx.Done():
+						return
+					case evt, ok := <-ch:
+						if !ok {
+							return
+						}
+						enqueue(streamOutboundFrame{
+							Type:      "event",
+							Topic:     parsed.raw,
+							Event:     evt.Type,
+							Timestamp: evt.Timestamp,
+							Payload:   evt.Payload,
+						})
+					}
+				}
+			}()
 		default:
 			svc, sErr := h.store.marketDataService()
 			if sErr != nil {
@@ -684,7 +735,7 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 			switch parsed.kind {
 			case "candle":
 				filter = marketdata.Filter{Type: "candle", Venue: parsed.venue, Symbol: parsed.symbol, Interval: parsed.interval}
-			case "orderbook":
+			case "orderbook", "heatmap":
 				filter = marketdata.Filter{Type: "orderbook", Venue: parsed.venue, Symbol: parsed.symbol}
 			case "trade":
 				filter = marketdata.Filter{Type: "trade", Venue: parsed.venue, Symbol: parsed.symbol}

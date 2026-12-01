@@ -1,0 +1,709 @@
+package marketdata
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+)
+
+func nicePriceStep(span float64, targetBins int) float64 {
+	if !isFiniteFloat(span) || span <= 0 {
+		return 1
+	}
+	if targetBins <= 0 {
+		targetBins = 28
+	}
+	raw := span / float64(targetBins)
+	exp := math.Floor(math.Log10(raw))
+	base := math.Pow(10, exp)
+	frac := raw / base
+	switch {
+	case frac <= 1.25:
+		return base
+	case frac <= 2.5:
+		return 2 * base
+	case frac <= 5.5:
+		return 5 * base
+	default:
+		return 10 * base
+	}
+}
+
+// GetOrderbookHeatmap builds resting-liquidity heatmap slices from recorded L2 snapshots
+// (or gracefully synthesizes a live/fixture depth evolution when no recorded snapshots exist yet).
+func (s *Service) GetOrderbookHeatmap(ctx context.Context, venue, symbol string, fromSec, toSec int64, limit int) (OrderbookHeatmap, error) {
+	v, err := NormalizeVenue(venue)
+	if err != nil {
+		return OrderbookHeatmap{}, err
+	}
+	sym, err := NormalizeSymbol(symbol)
+	if err != nil {
+		return OrderbookHeatmap{}, err
+	}
+	if limit <= 0 || limit > 240 {
+		limit = 96
+	}
+	nowSec := s.now().UTC().Unix()
+	if toSec <= 0 {
+		toSec = nowSec
+	}
+	if fromSec <= 0 {
+		fromSec = toSec - 3600*4
+	}
+
+	snaps, _ := s.store.QueryRecordedBookSnapshots(ctx, v, sym, fromSec, toSec, limit)
+	source := "recorder-sqlite"
+	if len(snaps) == 0 {
+		// Synthesize evolution aligned to recent candles + current L2 depth so the heatmap overlay renders cleanly immediately.
+		series, err := s.GetCandles(ctx, v, sym, "15m", TransformOptions{Style: StyleStandard}, min(limit, 64))
+		if err != nil {
+			return OrderbookHeatmap{}, err
+		}
+		book, _ := s.GetOrderBook(ctx, v, sym, 24)
+		snaps = synthesizeHeatmapSnapshots(v, sym, series.Candles, book)
+		if s.fixtureMode {
+			source = "fixture"
+		} else {
+			source = "live-orderbook"
+		}
+	}
+
+	minP, maxP := math.Inf(1), math.Inf(-1)
+	for _, sn := range snaps {
+		for _, b := range sn.Bids {
+			if b.Price > 0 {
+				minP = math.Min(minP, b.Price)
+				maxP = math.Max(maxP, b.Price)
+			}
+		}
+		for _, a := range sn.Asks {
+			if a.Price > 0 {
+				minP = math.Min(minP, a.Price)
+				maxP = math.Max(maxP, a.Price)
+			}
+		}
+	}
+	if math.IsInf(minP, 1) || math.IsInf(maxP, -1) || maxP <= minP {
+		return OrderbookHeatmap{
+			Venue:     v,
+			Symbol:    sym,
+			From:      fromSec,
+			To:        toSec,
+			Source:    source,
+			Fixture:   s.fixtureMode,
+			UpdatedAt: nowSec,
+		}, nil
+	}
+
+	step := nicePriceStep(maxP-minP, 32)
+	slices := make([]HeatmapSlice, 0, len(snaps))
+	maxNotional := 0.0
+	for _, sn := range snaps {
+		binMap := make(map[int64]*HeatmapLevel)
+		addSide := func(levels []OrderBookLevel, side string) {
+			for _, lv := range levels {
+				if lv.Price <= 0 || lv.Size <= 0 {
+					continue
+				}
+				idx := int64(math.Round(lv.Price / step))
+				binP := float64(idx) * step
+				cell, ok := binMap[idx]
+				if !ok {
+					cell = &HeatmapLevel{Price: binP, Side: side}
+					binMap[idx] = cell
+				}
+				ntl := lv.Price * lv.Size
+				if side == "bid" {
+					cell.BidUSD += ntl
+				} else {
+					cell.AskUSD += ntl
+				}
+				cell.NotionalUSD += ntl
+				if cell.AskUSD > cell.BidUSD {
+					cell.Side = "ask"
+				} else {
+					cell.Side = "bid"
+				}
+			}
+		}
+		addSide(sn.Bids, "bid")
+		addSide(sn.Asks, "ask")
+
+		lvList := make([]HeatmapLevel, 0, len(binMap))
+		for _, c := range binMap {
+			c.BidUSD = round2(c.BidUSD)
+			c.AskUSD = round2(c.AskUSD)
+			c.NotionalUSD = round2(c.NotionalUSD)
+			if c.NotionalUSD > maxNotional {
+				maxNotional = c.NotionalUSD
+			}
+			lvList = append(lvList, *c)
+		}
+		sort.Slice(lvList, func(i, j int) bool { return lvList[i].Price < lvList[j].Price })
+		slices = append(slices, HeatmapSlice{
+			Time:   sn.Time / 1000,
+			Mid:    sn.MidPrice,
+			Levels: lvList,
+		})
+	}
+
+	return OrderbookHeatmap{
+		Venue:          v,
+		Symbol:         sym,
+		From:           fromSec,
+		To:             toSec,
+		StepSize:       step,
+		MaxNotionalUSD: round2(maxNotional),
+		Slices:         slices,
+		Source:         source,
+		Fixture:        s.fixtureMode,
+		UpdatedAt:      nowSec,
+	}, nil
+}
+
+func synthesizeHeatmapSnapshots(venue, symbol string, candles []Candle, book OrderBookSnapshot) []OrderBookSnapshot {
+	if len(candles) == 0 {
+		return nil
+	}
+	baseDepthUSD := 250_000.0
+	if len(book.Bids) > 0 {
+		var sum float64
+		for _, b := range book.Bids {
+			sum += b.Price * b.Size
+		}
+		if sum > 1000 {
+			baseDepthUSD = sum / float64(len(book.Bids))
+		}
+	}
+	out := make([]OrderBookSnapshot, 0, len(candles))
+	for i, c := range candles {
+		if c.Close <= 0 {
+			continue
+		}
+		span := math.Max(c.High-c.Low, c.Close*0.0025)
+		step := span / 5.0
+		bids := make([]OrderBookLevel, 0, 8)
+		asks := make([]OrderBookLevel, 0, 8)
+		for lv := 1; lv <= 8; lv++ {
+			offset := step * float64(lv) * 0.8
+			wallFactor := 1.0
+			if lv == 3 || lv == 6 {
+				wallFactor = 2.4 + 0.6*math.Abs(math.Sin(float64(i+lv)*0.55))
+			} else {
+				wallFactor = 0.6 + 0.5*math.Abs(math.Cos(float64(i*3+lv)*0.37))
+			}
+			bidP := math.Max(0.0001, c.Close-offset)
+			askP := c.Close + offset
+			bids = append(bids, OrderBookLevel{Price: bidP, Size: (baseDepthUSD * wallFactor) / bidP})
+			asks = append(asks, OrderBookLevel{Price: askP, Size: (baseDepthUSD * wallFactor * 0.95) / askP})
+		}
+		out = append(out, OrderBookSnapshot{
+			Venue:    venue,
+			Symbol:   symbol,
+			Time:     c.Time * 1000,
+			MidPrice: c.Close,
+			Spread:   step * 0.4,
+			Bids:     bids,
+			Asks:     asks,
+		})
+	}
+	return out
+}
+
+const tpoAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+// ComputeTPOProfile builds a 30-minute Market Profile (TPO) with POC, 70% Value Area (VAH/VAL),
+// Initial Balance (IBH/IBL from first 2 periods), and single prints.
+func (s *Service) ComputeTPOProfile(ctx context.Context, venue, symbol, interval string, limit int) (TPOSessionProfile, error) {
+	v, err := NormalizeVenue(venue)
+	if err != nil {
+		return TPOSessionProfile{}, err
+	}
+	sym, err := NormalizeSymbol(symbol)
+	if err != nil {
+		return TPOSessionProfile{}, err
+	}
+	iv := strings.TrimSpace(interval)
+	if iv == "" {
+		iv = "15m"
+	}
+	if _, err := NormalizeInterval(iv); err != nil {
+		iv = "15m"
+	}
+	if limit <= 0 || limit > 300 {
+		limit = 96
+	}
+	series, err := s.GetCandles(ctx, v, sym, iv, TransformOptions{Style: StyleStandard}, limit)
+	if err != nil {
+		return TPOSessionProfile{}, err
+	}
+	nowSec := s.now().UTC().Unix()
+	if len(series.Candles) == 0 {
+		return TPOSessionProfile{Venue: v, Symbol: sym, Interval: iv, Source: series.Source, Fixture: series.Fixture, UpdatedAt: nowSec}, nil
+	}
+
+	// Group candles into 30-minute TPO periods (up to 48 periods = 24h session).
+	type tpoPeriod struct {
+		letter string
+		bucket int64
+		high   float64
+		low    float64
+		volume float64
+	}
+	periodMap := make(map[int64]*tpoPeriod)
+	var periodKeys []int64
+	for _, c := range series.Candles {
+		if c.High <= 0 || c.Low <= 0 {
+			continue
+		}
+		bk := (c.Time / 1800) * 1800
+		p, ok := periodMap[bk]
+		if !ok {
+			p = &tpoPeriod{bucket: bk, high: c.High, low: c.Low}
+			periodMap[bk] = p
+			periodKeys = append(periodKeys, bk)
+		} else {
+			if c.High > p.high {
+				p.high = c.High
+			}
+			if c.Low < p.low {
+				p.low = c.Low
+			}
+		}
+		p.volume += c.Volume
+	}
+	sort.Slice(periodKeys, func(i, j int) bool { return periodKeys[i] < periodKeys[j] })
+	if len(periodKeys) > len(tpoAlphabet) {
+		periodKeys = periodKeys[len(periodKeys)-len(tpoAlphabet):]
+	}
+
+	minP, maxP := math.Inf(1), math.Inf(-1)
+	periods := make([]*tpoPeriod, 0, len(periodKeys))
+	for i, bk := range periodKeys {
+		p := periodMap[bk]
+		p.letter = string(tpoAlphabet[i%len(tpoAlphabet)])
+		minP = math.Min(minP, p.low)
+		maxP = math.Max(maxP, p.high)
+		periods = append(periods, p)
+	}
+	if len(periods) == 0 || maxP <= minP {
+		return TPOSessionProfile{Venue: v, Symbol: sym, Interval: iv, Source: series.Source, Fixture: series.Fixture, UpdatedAt: nowSec}, nil
+	}
+
+	step := nicePriceStep(maxP-minP, 30)
+	loIdx := int64(math.Floor(minP / step))
+	hiIdx := int64(math.Ceil(maxP / step))
+	if hiIdx-loIdx > 80 {
+		step = (maxP - minP) / 40.0
+		loIdx = int64(math.Floor(minP / step))
+		hiIdx = int64(math.Ceil(maxP / step))
+	}
+
+	rows := make([]TPOBracket, 0, hiIdx-loIdx+1)
+	totalTPOs := 0
+	for idx := loIdx; idx <= hiIdx; idx++ {
+		price := float64(idx) * step
+		var sb strings.Builder
+		var pList []string
+		var rowVol float64
+		for _, p := range periods {
+			if price >= p.low-step*0.49 && price <= p.high+step*0.49 {
+				sb.WriteString(p.letter)
+				pList = append(pList, p.letter)
+				rowVol += p.volume / math.Max(1, (p.high-p.low)/step)
+			}
+		}
+		cnt := len(pList)
+		if cnt == 0 {
+			continue
+		}
+		totalTPOs += cnt
+		rows = append(rows, TPOBracket{
+			Price:   round2(price),
+			Letters: sb.String(),
+			Count:   cnt,
+			Volume:  round2(rowVol),
+			Periods: pList,
+		})
+	}
+	if len(rows) == 0 {
+		return TPOSessionProfile{Venue: v, Symbol: sym, Interval: iv, Source: series.Source, Fixture: series.Fixture, UpdatedAt: nowSec}, nil
+	}
+
+	// Find POC (highest TPO count, tie-break closest to midpoint).
+	midPrice := (minP + maxP) / 2
+	pocIdx := 0
+	for i := range rows {
+		if rows[i].Count > rows[pocIdx].Count ||
+			(rows[i].Count == rows[pocIdx].Count && math.Abs(rows[i].Price-midPrice) < math.Abs(rows[pocIdx].Price-midPrice)) {
+			pocIdx = i
+		}
+	}
+	rows[pocIdx].IsPOC = true
+	rows[pocIdx].InValueArea = true
+
+	// Expand 70% Value Area outward from POC (standard CME Market Profile algorithm).
+	targetTPOs := int(math.Ceil(float64(totalTPOs) * 0.70))
+	vaTPOs := rows[pocIdx].Count
+	loVA, hiVA := pocIdx, pocIdx
+	for vaTPOs < targetTPOs && (loVA > 0 || hiVA < len(rows)-1) {
+		upCnt, dnCnt := -1, -1
+		if hiVA < len(rows)-1 {
+			upCnt = rows[hiVA+1].Count
+		}
+		if loVA > 0 {
+			dnCnt = rows[loVA-1].Count
+		}
+		if upCnt >= dnCnt && hiVA < len(rows)-1 {
+			hiVA++
+			rows[hiVA].InValueArea = true
+			vaTPOs += rows[hiVA].Count
+		} else if loVA > 0 {
+			loVA--
+			rows[loVA].InValueArea = true
+			vaTPOs += rows[loVA].Count
+		} else {
+			break
+		}
+	}
+
+	// Single prints: interior rows (not top/bottom extremes) with count == 1.
+	var singlePrints []float64
+	for i := 1; i < len(rows)-1; i++ {
+		if rows[i].Count == 1 {
+			rows[i].IsSinglePrint = true
+			singlePrints = append(singlePrints, rows[i].Price)
+		}
+	}
+
+	// Initial Balance: high/low of first 2 periods (A + B = first 60 minutes).
+	ibh, ibl := periods[0].high, periods[0].low
+	if len(periods) >= 2 {
+		ibh = math.Max(ibh, periods[1].high)
+		ibl = math.Min(ibl, periods[1].low)
+	}
+
+	return TPOSessionProfile{
+		Venue:        v,
+		Symbol:       sym,
+		Interval:     iv,
+		StartTime:    periods[0].bucket,
+		EndTime:      periods[len(periods)-1].bucket + 1800,
+		StepSize:     step,
+		POC:          rows[pocIdx].Price,
+		VAH:          rows[hiVA].Price,
+		VAL:          rows[loVA].Price,
+		IBH:          round2(ibh),
+		IBL:          round2(ibl),
+		TotalTPOs:    totalTPOs,
+		SinglePrints: singlePrints,
+		Rows:         rows,
+		Source:       series.Source,
+		Fixture:      series.Fixture,
+		UpdatedAt:    nowSec,
+	}, nil
+}
+
+// GetLiquidations returns recorded forced liquidations or deterministic fixture cascade prints.
+func (s *Service) GetLiquidations(ctx context.Context, rawBase, venue string, fromMs, toMs int64, limit int) ([]LiquidationEvent, error) {
+	base := NormalizeBaseAsset(rawBase)
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	v := ""
+	if strings.TrimSpace(venue) != "" {
+		normV, err := NormalizeVenue(venue)
+		if err != nil {
+			return nil, err
+		}
+		v = normV
+	}
+	items, err := s.store.QueryRecordedLiquidations(ctx, v, base, fromMs, toMs, limit)
+	if err == nil && len(items) > 0 {
+		return items, nil
+	}
+	if s.fixtureMode {
+		return buildFixtureLiquidations(base, v, s.now().UTC().Unix(), limit), nil
+	}
+	return []LiquidationEvent{}, nil
+}
+
+func buildFixtureLiquidations(base, venueFilter string, nowSec int64, limit int) []LiquidationEvent {
+	refPrice := 95000.0
+	switch base {
+	case "ETH":
+		refPrice = 3450.0
+	case "SOL":
+		refPrice = 185.0
+	}
+	venues := []string{VenueBinance, VenueBybit, VenueOKX, VenueHyperliquid}
+	n := min(limit, 18)
+	out := make([]LiquidationEvent, 0, n)
+	for i := 0; i < n; i++ {
+		vn := venues[i%len(venues)]
+		if venueFilter != "" && vn != venueFilter {
+			continue
+		}
+		tsSec := nowSec - int64((n-i)*300)
+		side := "long"
+		offset := -0.004 * float64((i%4)+1)
+		if i%2 == 0 {
+			side = "short"
+			offset = 0.004 * float64((i%3)+1)
+		}
+		price := round2(refPrice * (1 + offset))
+		notional := round2(float64(85_000 + (i%5)*145_000))
+		size := math.Round((notional/price)*10000) / 10000
+		out = append(out, LiquidationEvent{
+			ID:          fmt.Sprintf("fix-liq-%s-%d", base, i),
+			Venue:       vn,
+			Symbol:      base + "USDT",
+			Base:        base,
+			Time:        tsSec * 1000,
+			Side:        side,
+			Price:       price,
+			Size:        size,
+			NotionalUSD: notional,
+		})
+	}
+	return out
+}
+
+// QueryMarketPoints serves the unified GET /api/v1/market/points API across all 7 datasets.
+func (s *Service) QueryMarketPoints(ctx context.Context, q MarketPointsQuery) (MarketPointsResponse, error) {
+	ds := strings.ToLower(strings.TrimSpace(q.Dataset))
+	if ds == "" {
+		ds = "candles"
+	}
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	venue := strings.TrimSpace(q.Venue)
+	symbol := strings.TrimSpace(q.Symbol)
+	base := NormalizeBaseAsset(firstNonEmptyStr(q.Base, symbol, "BTC"))
+	interval := firstNonEmptyStr(q.Interval, "15m")
+	nowSec := s.now().UTC().Unix()
+
+	res := MarketPointsResponse{
+		Dataset:   ds,
+		Venue:     venue,
+		Symbol:    symbol,
+		Base:      base,
+		Interval:  interval,
+		UpdatedAt: nowSec,
+		Fixture:   s.fixtureMode,
+	}
+
+	switch ds {
+	case "candles":
+		v := firstNonEmptyStr(venue, VenueHyperliquid)
+		sym := firstNonEmptyStr(symbol, base)
+		series, err := s.GetCandles(ctx, v, sym, interval, TransformOptions{Style: StyleStandard}, limit)
+		if err != nil {
+			return res, err
+		}
+		res.Venue = series.Venue
+		res.Symbol = series.Symbol
+		res.Source = series.Source
+		res.Fixture = series.Fixture
+		for _, c := range series.Candles {
+			if q.From > 0 && c.Time < q.From {
+				continue
+			}
+			if q.To > 0 && c.Time > q.To {
+				continue
+			}
+			res.Points = append(res.Points, MarketPoint{
+				Time:      c.Time,
+				Dataset:   "candles",
+				Venue:     series.Venue,
+				Symbol:    series.Symbol,
+				Price:     c.Close,
+				Value:     c.Volume,
+				Secondary: c.BuyVolume - c.SellVolume,
+				Meta: map[string]any{
+					"open": c.Open, "high": c.High, "low": c.Low, "close": c.Close,
+					"volume": c.Volume, "buyVolume": c.BuyVolume, "sellVolume": c.SellVolume,
+				},
+			})
+		}
+
+	case "trades":
+		fromMs, toMs := q.From*1000, q.To*1000
+		rec, _ := s.store.QueryRecordedTrades(ctx, venue, symbol, base, fromMs, toMs, limit)
+		if len(rec) > 0 {
+			res.Source = "recorder-sqlite"
+			for _, tr := range rec {
+				res.Points = append(res.Points, MarketPoint{
+					Time:      tr.TimeMs / 1000,
+					Dataset:   "trades",
+					Venue:     tr.Venue,
+					Symbol:    tr.Symbol,
+					Price:     tr.Price,
+					Value:     tr.NotionalUSD,
+					Secondary: tr.Size,
+					Side:      tr.Side,
+					Meta:      map[string]any{"timeMs": tr.TimeMs, "tradeId": tr.TradeID},
+				})
+			}
+		} else {
+			v := firstNonEmptyStr(venue, VenueHyperliquid)
+			sym := firstNonEmptyStr(symbol, base)
+			live, err := s.GetTrades(ctx, v, sym, min(limit, 200))
+			if err != nil {
+				return res, err
+			}
+			res.Venue = v
+			res.Symbol = sym
+			res.Source = "live-trades"
+			for _, tr := range live {
+				res.Points = append(res.Points, MarketPoint{
+					Time:      tr.Time / 1000,
+					Dataset:   "trades",
+					Venue:     v,
+					Symbol:    sym,
+					Price:     tr.Price,
+					Value:     round2(tr.Price * tr.Size),
+					Secondary: tr.Size,
+					Side:      tr.Side,
+					Meta:      map[string]any{"timeMs": tr.Time, "tradeId": tr.ID},
+				})
+			}
+		}
+
+	case "orderbook":
+		v := firstNonEmptyStr(venue, VenueHyperliquid)
+		sym := firstNonEmptyStr(symbol, base)
+		hm, err := s.GetOrderbookHeatmap(ctx, v, sym, q.From, q.To, min(limit, 180))
+		if err != nil {
+			return res, err
+		}
+		res.Venue = hm.Venue
+		res.Symbol = hm.Symbol
+		res.Source = hm.Source
+		res.Fixture = hm.Fixture
+		for _, sl := range hm.Slices {
+			var bidSum, askSum float64
+			for _, lv := range sl.Levels {
+				bidSum += lv.BidUSD
+				askSum += lv.AskUSD
+			}
+			res.Points = append(res.Points, MarketPoint{
+				Time:      sl.Time,
+				Dataset:   "orderbook",
+				Venue:     hm.Venue,
+				Symbol:    hm.Symbol,
+				Price:     sl.Mid,
+				Value:     round2(bidSum),
+				Secondary: round2(askSum),
+				Meta:      map[string]any{"levels": len(sl.Levels), "stepSize": hm.StepSize},
+			})
+		}
+
+	case "funding", "oi":
+		derivs, _ := s.store.QueryRecordedDerivatives(ctx, venue, base, q.From, q.To, limit)
+		if len(derivs) > 0 {
+			res.Source = "recorder-sqlite"
+			for _, d := range derivs {
+				val := d.FundingRate
+				sec := d.OpenInterestUSD
+				if ds == "oi" {
+					val = d.OpenInterestUSD
+					sec = d.FundingRate
+				}
+				res.Points = append(res.Points, MarketPoint{
+					Time:      d.Time,
+					Dataset:   ds,
+					Venue:     d.Venue,
+					Symbol:    d.Symbol,
+					Price:     d.MarkPrice,
+					Value:     val,
+					Secondary: sec,
+				})
+			}
+		} else {
+			comp, err := s.GetCrossExchangeComposite(ctx, base, 3600)
+			if err != nil {
+				return res, err
+			}
+			res.Source = comp.Source
+			res.Fixture = comp.Fixture
+			for _, leg := range comp.Venues {
+				if leg.Status != "ok" {
+					continue
+				}
+				val := leg.FundingRate
+				sec := leg.OpenInterestUSD
+				if ds == "oi" {
+					val = leg.OpenInterestUSD
+					sec = leg.FundingRate
+				}
+				res.Points = append(res.Points, MarketPoint{
+					Time:      leg.UpdatedAt,
+					Dataset:   ds,
+					Venue:     leg.Venue,
+					Symbol:    leg.Symbol,
+					Price:     leg.MarkPrice,
+					Value:     val,
+					Secondary: sec,
+				})
+			}
+		}
+
+	case "liquidations":
+		liqs, err := s.GetLiquidations(ctx, base, venue, q.From*1000, q.To*1000, limit)
+		if err != nil {
+			return res, err
+		}
+		res.Source = "recorder+aggregator"
+		for _, l := range liqs {
+			res.Points = append(res.Points, MarketPoint{
+				Time:      l.Time / 1000,
+				Dataset:   "liquidations",
+				Venue:     l.Venue,
+				Symbol:    l.Symbol,
+				Price:     l.Price,
+				Value:     l.NotionalUSD,
+				Secondary: l.Size,
+				Side:      l.Side,
+				Meta:      map[string]any{"id": l.ID, "timeMs": l.Time},
+			})
+		}
+
+	case "composite":
+		comp, err := s.GetCrossExchangeComposite(ctx, base, 3600)
+		if err != nil {
+			return res, err
+		}
+		res.Source = comp.Source
+		res.Fixture = comp.Fixture
+		for _, pt := range comp.History {
+			res.Points = append(res.Points, MarketPoint{
+				Time:      pt.Time,
+				Dataset:   "composite",
+				Venue:     "composite",
+				Symbol:    comp.Base,
+				Value:     pt.CVDUSD,
+				Secondary: pt.OpenInterestUSD,
+				Meta: map[string]any{
+					"deltaUsd":    pt.DeltaUSD,
+					"fundingRate": pt.FundingRate,
+					"longLiqUsd":  pt.LongLiqUSD,
+					"shortLiqUsd": pt.ShortLiqUSD,
+				},
+			})
+		}
+
+	default:
+		return res, fmt.Errorf("unsupported dataset %q (use candles, trades, orderbook, funding, oi, liquidations, or composite)", ds)
+	}
+
+	res.Count = len(res.Points)
+	return res, nil
+}

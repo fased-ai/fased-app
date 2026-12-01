@@ -5,6 +5,7 @@ import {
   CandlestickChart,
   ChevronDown,
   ExternalLink,
+  Layers,
   Pencil,
   SlidersHorizontal,
   Trash2,
@@ -20,11 +21,16 @@ import {
   type ScriptSignalMarker,
 } from "../../quantlab-desk";
 import {
+  baseAssetFromSymbol,
   CANDLE_STYLES,
   CHART_INTERVALS,
   CHART_VENUES,
   fetchCandles,
+  fetchCrossExchangeComposite,
   fetchFootprint,
+  fetchLiquidations,
+  fetchOrderbookHeatmap,
+  fetchTPOProfile,
   formatCompactVolume,
   formatMarketPrice,
   venueDisplayName,
@@ -32,10 +38,14 @@ import {
   type CandleStyle,
   type ChartDrawing,
   type ChartTileConfig,
+  type CompositePoint,
   type DrawingToolMode,
   type FootprintBar,
   type FootprintSeries,
+  type LiquidationEvent,
+  type OrderbookHeatmap,
   type PaperOrderPreview,
+  type TPOSessionProfile,
 } from "../../market-data";
 import {
   buildChartEventPins,
@@ -51,7 +61,7 @@ import {
 } from "./FasedChartAdapter";
 import { FootprintCanvas } from "./OrderflowPane";
 
-type TileMenu = "symbol" | "style" | "tools" | "indicators" | null;
+type TileMenu = "symbol" | "style" | "tools" | "layers" | "indicators" | null;
 
 export function ChartTile({
   tile,
@@ -110,6 +120,26 @@ export function ChartTile({
   const [scriptTimes, setScriptTimes] = useState<number[]>([]);
   const [scriptPlots, setScriptPlots] = useState<ScriptPlotSeries[]>([]);
   const [scriptSignals, setScriptSignals] = useState<ScriptSignalMarker[]>([]);
+  const [heatmap, setHeatmap] = useState<OrderbookHeatmap | null>(null);
+  const [tpoProfile, setTpoProfile] = useState<TPOSessionProfile | null>(null);
+  const [liquidations, setLiquidations] = useState<LiquidationEvent[]>([]);
+  const [compositeHistory, setCompositeHistory] = useState<CompositePoint[]>(
+    [],
+  );
+
+  const showHeatmap = Boolean(tile.overlays?.heatmap);
+  const showTPO = Boolean(tile.overlays?.tpo);
+  const showLiquidations = Boolean(tile.overlays?.liquidations);
+  const showCompositePane = Boolean(tile.overlays?.compositePane);
+  const activeLayerCount =
+    (showHeatmap ? 1 : 0) +
+    (showTPO ? 1 : 0) +
+    (showLiquidations ? 1 : 0) +
+    (showCompositePane ? 1 : 0);
+  const baseAsset = useMemo(
+    () => baseAssetFromSymbol(tile.symbol),
+    [tile.symbol],
+  );
 
   const headerRef = useRef<HTMLElement | null>(null);
   const chartHandleRef = useRef<ChartAdapterHandle | null>(null);
@@ -301,6 +331,139 @@ export function ChartTile({
     isFootprint,
   ]);
 
+  useEffect(() => {
+    if (!showHeatmap || isFootprint) {
+      setHeatmap(null);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchOrderbookHeatmap(core, tile.venue, tile.symbol, 48, controller.signal)
+      .then((res) => {
+        if (mounted) setHeatmap(res);
+      })
+      .catch(() => {
+        if (mounted) setHeatmap(null);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [
+    core.mode,
+    core.request,
+    showHeatmap,
+    isFootprint,
+    tile.venue,
+    tile.symbol,
+  ]);
+
+  useEffect(() => {
+    if (!showTPO || isFootprint) {
+      setTpoProfile(null);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchTPOProfile(core, tile.venue, tile.symbol, "30m", 48, controller.signal)
+      .then((res) => {
+        if (mounted) setTpoProfile(res);
+      })
+      .catch(() => {
+        if (mounted) setTpoProfile(null);
+      });
+    return () => {
+      mounted = false;
+      controller.abort();
+    };
+  }, [core.mode, core.request, showTPO, isFootprint, tile.venue, tile.symbol]);
+
+  useEffect(() => {
+    if (!showLiquidations || isFootprint) {
+      setLiquidations([]);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchLiquidations(core, baseAsset, "", 80, controller.signal)
+      .then((rows) => {
+        if (mounted) setLiquidations(rows);
+      })
+      .catch(() => {
+        if (mounted) setLiquidations([]);
+      });
+    let unsub: (() => void) | undefined;
+    if (streamClient && core.mode === "ready") {
+      unsub = streamClient.subscribe(`liquidation:${baseAsset}`, (msg) => {
+        const ev = msg.payload as LiquidationEvent | undefined;
+        if (!ev || typeof ev.price !== "number") return;
+        setLiquidations((prev) => [...prev.slice(-79), ev]);
+      });
+    }
+    return () => {
+      mounted = false;
+      controller.abort();
+      unsub?.();
+    };
+  }, [
+    core.mode,
+    core.request,
+    streamClient,
+    showLiquidations,
+    isFootprint,
+    baseAsset,
+  ]);
+
+  useEffect(() => {
+    if (!showCompositePane || isFootprint) {
+      setCompositeHistory([]);
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
+      .then((snap) => {
+        if (mounted) setCompositeHistory(snap.history ?? []);
+      })
+      .catch(() => {
+        if (mounted) setCompositeHistory([]);
+      });
+    let unsub: (() => void) | undefined;
+    if (streamClient && core.mode === "ready") {
+      unsub = streamClient.subscribe(`composite:${baseAsset}`, (msg) => {
+        const snap = msg.payload as { history?: CompositePoint[] } | undefined;
+        if (snap && Array.isArray(snap.history) && snap.history.length > 0) {
+          setCompositeHistory(snap.history);
+        }
+      });
+    }
+    return () => {
+      mounted = false;
+      controller.abort();
+      unsub?.();
+    };
+  }, [
+    core.mode,
+    core.request,
+    streamClient,
+    showCompositePane,
+    isFootprint,
+    baseAsset,
+  ]);
+
+  function toggleOverlay(
+    key: "heatmap" | "tpo" | "liquidations" | "compositePane",
+  ) {
+    const cur = tile.overlays ?? {};
+    onChangeTile({
+      ...tile,
+      overlays: {
+        ...cur,
+        [key]: !cur[key],
+      },
+    });
+  }
+
   const latest = useMemo(() => {
     if (isFootprint) {
       const bar = footprint?.bars?.[footprint.bars.length - 1];
@@ -469,6 +632,55 @@ export function ChartTile({
             )}
           </div>
 
+          {!isFootprint && (
+            <div className="trade-tile-menu-anchor">
+              <button
+                type="button"
+                className={`icon-button ${activeLayerCount > 0 ? "is-selected" : ""}`}
+                aria-label={t("Orderflow layers")}
+                title={t("Orderflow layers")}
+                data-testid={`chart-layers-btn-${tile.id}`}
+                onClick={() =>
+                  setOpenMenu((m) => (m === "layers" ? null : "layers"))
+                }
+              >
+                <Layers size={14} aria-hidden="true" />
+              </button>
+              {openMenu === "layers" && (
+                <div
+                  className="trade-tile-popover is-list"
+                  data-testid={`chart-layers-menu-${tile.id}`}
+                >
+                  {(
+                    [
+                      { key: "heatmap", label: "Heatmap", active: showHeatmap },
+                      { key: "tpo", label: "TPO Profile", active: showTPO },
+                      {
+                        key: "liquidations",
+                        label: "Liquidations",
+                        active: showLiquidations,
+                      },
+                      {
+                        key: "compositePane",
+                        label: "Composite Flow",
+                        active: showCompositePane,
+                      },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      className={item.active ? "is-selected" : ""}
+                      onClick={() => toggleOverlay(item.key)}
+                    >
+                      {t(item.label)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {labScripts.length > 0 && (
             <div className="trade-tile-menu-anchor">
               <button
@@ -546,6 +758,16 @@ export function ChartTile({
             )}
             {isFootprint && (
               <span className="trade-source-pill">{t("Footprint")}</span>
+            )}
+            {showTPO && tpoProfile && tpoProfile.poc > 0 && (
+              <span className="trade-source-pill mono">
+                POC {formatMarketPrice(tpoProfile.poc)}
+              </span>
+            )}
+            {showLiquidations && liquidations.length > 0 && (
+              <span className="trade-source-pill mono">
+                {t("Liquidations")} {liquidations.length}
+              </span>
             )}
             {overlayCount > 0 && (
               <span>
@@ -705,6 +927,14 @@ export function ChartTile({
             deskPositions={deskPositions}
             tradePlans={tradePlans}
             eventPins={matchedPins}
+            heatmap={heatmap}
+            tpoProfile={tpoProfile}
+            liquidations={liquidations}
+            compositeHistory={compositeHistory}
+            showHeatmap={showHeatmap}
+            showTPO={showTPO}
+            showLiquidations={showLiquidations}
+            showCompositePane={showCompositePane}
             crosshairBus={crosshairBus}
             syncCrosshair={syncCrosshair}
             onSelectEventPin={(pin) => setSelectedPin(pin)}

@@ -801,6 +801,24 @@ export const NODE_PALETTE_TEMPLATES: ReadonlyArray<{
     category: "Data",
   },
   {
+    kind: "data",
+    subtype: "orderflow_composite",
+    label: "Cross-Exchange Composite",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "liquidation_feed",
+    label: "Liquidation Feed",
+    category: "Data",
+  },
+  {
+    kind: "data",
+    subtype: "tpo_profile",
+    label: "TPO Profile",
+    category: "Data",
+  },
+  {
     kind: "condition",
     subtype: "threshold",
     label: "Signal Filter",

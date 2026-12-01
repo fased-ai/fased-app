@@ -68,7 +68,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "unexpected desktop origin")
 		return
 	}
-	if !strings.HasPrefix(r.URL.Path, "/api/") {
+	if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/llms.txt" {
 		if r.Method != "GET" && r.Method != "HEAD" {
 			fail(w, 405, "method not allowed")
 			return
@@ -773,9 +773,14 @@ func allowed(method, route string) bool {
 		return method == "GET" || method == "POST"
 	case "/api/v1/auth/devices", "/api/v1/auth/pair/devices":
 		return method == "GET" || method == "POST"
-	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/custom-feeds", "/api/v1/market/stream":
+	case "/llms.txt":
+		return method == http.MethodGet || method == http.MethodHead
+	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/custom-feeds", "/api/v1/market/stream",
+		"/api/v1/market/points", "/api/v1/market/composite", "/api/v1/market/heatmap", "/api/v1/market/tpo", "/api/v1/market/liquidations", "/api/v1/market/recorder/status":
 		return method == http.MethodGet
-	case "/api/v1/market/ingest":
+	case "/api/v1/market/recorder/config":
+		return method == http.MethodPut
+	case "/api/v1/market/ingest", "/api/v1/market/recorder/prune":
 		return method == http.MethodPost
 	case "/api/v1/market/watchlists", "/api/v1/market/drawings":
 		return method == http.MethodGet || method == http.MethodPut
@@ -1029,6 +1034,43 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/stream":
 		for key := range q {
 			if key != "venue" && key != "symbol" && key != "interval" && key != "style" && key != "subs" && key != "noSnapshot" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/points":
+		for key := range q {
+			switch key {
+			case "dataset", "venue", "symbol", "base", "interval", "from", "to", "limit", "format":
+			default:
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/composite":
+		for key := range q {
+			if key != "base" && key != "windowSec" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/heatmap":
+		for key := range q {
+			if key != "venue" && key != "symbol" && key != "from" && key != "to" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/tpo":
+		for key := range q {
+			if key != "venue" && key != "symbol" && key != "interval" && key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/market/liquidations":
+		for key := range q {
+			if key != "base" && key != "venue" && key != "from" && key != "to" && key != "limit" {
 				return false
 			}
 		}
