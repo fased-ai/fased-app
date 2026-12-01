@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/trade"
 )
 
@@ -47,7 +49,7 @@ type PanicEvacuateResponse struct {
 }
 
 // BuildTaxExportCSV builds a PnL & tax-ready CSV ledger (standard, cointracker, or koinly format)
-// across all custody wallet ledgers and trade fills.
+// across custody wallet ledgers, decoded on-chain receives, trade fills, and Hyperliquid fills.
 func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, string, error) {
 	fmtMode := strings.ToLower(strings.TrimSpace(format))
 	switch fmtMode {
@@ -64,42 +66,168 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 	case "koinly":
 		_ = cw.Write([]string{"Date", "Sent Amount", "Sent Currency", "Received Amount", "Received Currency", "Fee Amount", "Fee Currency", "Label", "Description", "TxHash"})
 	default:
-		_ = cw.Write([]string{"TimestampUTC", "Source", "WalletOrAccount", "Operation", "Asset", "Amount", "Destination", "Status", "TxSignature"})
+		_ = cw.Write([]string{"TimestampUTC", "Source", "WalletOrAccount", "Operation", "Asset", "Amount", "Destination", "Status", "TxSignature", "Direction", "ReceivedAsset", "ReceivedAmount", "FeeSOL", "SpotUSD"})
+	}
+
+	writeRow := func(ts time.Time, source, account, op, direction, sentAmt, sentAsset, recvAmt, recvAsset, feeAmt, feeAsset, spotUSD, dest, status, txHash, ctTag, koinlyLabel string) {
+		switch fmtMode {
+		case "cointracker":
+			_ = cw.Write([]string{ts.Format("01/02/2006 15:04:05"), recvAmt, recvAsset, sentAmt, sentAsset, feeAmt, feeAsset, ctTag})
+		case "koinly":
+			_ = cw.Write([]string{ts.Format("2006-01-02 15:04:05 UTC"), sentAmt, sentAsset, recvAmt, recvAsset, feeAmt, feeAsset, koinlyLabel, op, txHash})
+		default:
+			primaryAsset := nonEmpty(sentAsset, recvAsset)
+			primaryAmt := nonEmpty(sentAmt, recvAmt)
+			_ = cw.Write([]string{ts.Format(time.RFC3339), source, account, op, primaryAsset, primaryAmt, dest, status, txHash, direction, recvAsset, recvAmt, feeAmt, spotUSD})
+		}
 	}
 
 	if svc, err := s.custodyBackend(); err == nil && svc != nil {
 		if wallets, wErr := svc.ListWallets(ctx); wErr == nil {
 			for _, w := range wallets {
-				_, ledger, _, lErr := svc.ListActivity(ctx, w.ID)
-				if lErr != nil {
-					continue
+				seenSigs := make(map[string]bool)
+				tokenDecByMint := map[string]uint8{
+					onchain.SOL:  9,
+					onchain.USDC: 6,
 				}
-				for _, entry := range ledger {
-					if entry.State != custody.LedgerConfirmed && entry.State != custody.LedgerBroadcast {
-						continue
-					}
-					ts := time.Unix(entry.CreatedAt, 0).UTC()
-					sym := "SOL"
-					amt := custody.FormatLamportsToSOL(entry.AmountRaw)
-					if entry.Asset != "" && entry.Asset != "solana:native" {
-						sym = entry.Asset
-						amt = fmt.Sprintf("%d", entry.AmountRaw)
-					}
-					switch fmtMode {
-					case "cointracker":
-						tag := ""
-						if strings.HasPrefix(entry.Operation, "mining.") {
-							tag = "mined"
+				tokenSymByMint := map[string]string{
+					onchain.SOL:  "SOL",
+					onchain.USDC: "USDC",
+				}
+				tokenPriceByMint := map[string]float64{}
+				var solPriceUSD float64
+				if bal, bErr := svc.FetchBalance(ctx, w.ID); bErr == nil {
+					solPriceUSD = bal.SOLPriceUSD
+					for _, tok := range bal.Tokens {
+						tokenDecByMint[tok.Mint] = tok.Decimals
+						if tok.Symbol != "" {
+							tokenSymByMint[tok.Mint] = tok.Symbol
 						}
-						_ = cw.Write([]string{ts.Format("01/02/2006 15:04:05"), "", "", amt, sym, "0.000005", "SOL", tag})
-					case "koinly":
-						lbl := ""
-						if strings.HasPrefix(entry.Operation, "mining.") {
-							lbl = "mining"
+						if tok.PriceUSD > 0 {
+							tokenPriceByMint[tok.Mint] = tok.PriceUSD
 						}
-						_ = cw.Write([]string{ts.Format("2006-01-02 15:04:05 UTC"), amt, sym, "", "", "0.000005", "SOL", lbl, entry.Operation, entry.TxSignature})
-					default:
-						_ = cw.Write([]string{ts.Format(time.RFC3339), "solana", w.Name, entry.Operation, sym, amt, entry.Destination, entry.State, entry.TxSignature})
+					}
+				}
+				_, ledger, _, lErr := svc.ListActivity(ctx, w.ID)
+				if lErr == nil {
+					for _, entry := range ledger {
+						if entry.State != custody.LedgerConfirmed && entry.State != custody.LedgerBroadcast {
+							continue
+						}
+						if entry.TxSignature != "" {
+							seenSigs[entry.TxSignature] = true
+						}
+						ts := time.Unix(entry.CreatedAt, 0).UTC()
+						feeLam := entry.FeeLamports
+						if feeLam == 0 {
+							feeLam = 5_000
+						}
+						feeSOL := custody.FormatLamportsToSOL(feeLam)
+						sym := nonEmpty(entry.Asset, "SOL")
+						if sym == "solana:native" {
+							sym = "SOL"
+						}
+						amt := strings.TrimSpace(entry.AmountHuman)
+						if amt == "" {
+							if sym == "SOL" || entry.Mint == "" || entry.Mint == onchain.SOL {
+								amt = custody.FormatLamportsToSOL(entry.AmountRaw)
+							} else if dec, ok := tokenDecByMint[entry.Mint]; ok {
+								amt = custody.FormatRawAmount(entry.AmountRaw, dec)
+							} else {
+								amt = fmt.Sprintf("%d", entry.AmountRaw)
+							}
+						}
+						spotUSD := ""
+						if entry.EstimatedUSD > 0 {
+							spotUSD = fmt.Sprintf("%.2f", entry.EstimatedUSD)
+						} else if sym == "SOL" && solPriceUSD > 0 {
+							if v, pErr := strconv.ParseFloat(amt, 64); pErr == nil && v > 0 {
+								spotUSD = fmt.Sprintf("%.2f", v*solPriceUSD)
+							}
+						} else if px := tokenPriceByMint[entry.Mint]; px > 0 {
+							if v, pErr := strconv.ParseFloat(amt, 64); pErr == nil && v > 0 {
+								spotUSD = fmt.Sprintf("%.2f", v*px)
+							}
+						}
+
+						switch {
+						case entry.Operation == "jupiter.swap":
+							outSym := tokenSymByMint[entry.OutputMint]
+							if outSym == "" && len(entry.OutputMint) >= 6 {
+								outSym = entry.OutputMint[:6]
+							}
+							outAmt := ""
+							if entry.QuotedOutRaw > 0 {
+								outDec := tokenDecByMint[entry.OutputMint]
+								if outDec == 0 && entry.OutputMint == onchain.SOL {
+									outDec = 9
+								} else if outDec == 0 && entry.OutputMint == onchain.USDC {
+									outDec = 6
+								}
+								outAmt = custody.FormatRawAmount(entry.QuotedOutRaw, outDec)
+							}
+							writeRow(ts, "solana", w.Name, entry.Operation, "swap", amt, sym, outAmt, outSym, feeSOL, "SOL", spotUSD, entry.Destination, entry.State, entry.TxSignature, "", "trade")
+						case entry.Operation == custody.MiningOpClaim || entry.Operation == custody.MiningOpClaimStaking:
+							tag := "mined"
+							lbl := "mining"
+							if entry.Operation == custody.MiningOpClaimStaking {
+								tag = "staked"
+								lbl = "reward"
+							}
+							writeRow(ts, "solana", w.Name, entry.Operation, "receive", "", "", amt, sym, feeSOL, "SOL", spotUSD, entry.Destination, entry.State, entry.TxSignature, tag, lbl)
+						case entry.Operation == "solana.closeTokenAccount" || entry.Operation == "solana.batchCloseTokenAccount" || entry.Operation == "solana.burnAndCloseTokenAccount":
+							writeRow(ts, "solana", w.Name, entry.Operation, "receive", "", "", amt, "SOL", feeSOL, "SOL", spotUSD, entry.Destination, entry.State, entry.TxSignature, "", "reward")
+						case strings.HasPrefix(entry.Operation, "mining."):
+							writeRow(ts, "solana", w.Name, entry.Operation, "send", amt, sym, "", "", feeSOL, "SOL", spotUSD, entry.Destination, entry.State, entry.TxSignature, "mined", "mining")
+						default:
+							writeRow(ts, "solana", w.Name, entry.Operation, "send", amt, sym, "", "", feeSOL, "SOL", spotUSD, entry.Destination, entry.State, entry.TxSignature, "", "")
+						}
+					}
+				}
+
+				// Capture confirmed on-chain incoming deposits/receives not initiated from Fased's local ledger.
+				if hist, hErr := svc.FetchWalletHistory(ctx, w.ID, 50); hErr == nil {
+					for _, tx := range hist {
+						if tx.Status != "confirmed" || tx.Signature == "" || seenSigs[tx.Signature] {
+							continue
+						}
+						if tx.Direction != "in" {
+							continue
+						}
+						ts := time.Unix(tx.BlockTime, 0).UTC()
+						if tx.BlockTime <= 0 {
+							ts = time.Now().UTC()
+						}
+						feeSOL := custody.FormatLamportsToSOL(tx.FeeLamports)
+						wroteToken := false
+						for _, td := range tx.TokenDeltas {
+							cleanDelta := strings.TrimPrefix(strings.TrimSpace(td.DeltaHuman), "+")
+							if strings.HasPrefix(cleanDelta, "-") || cleanDelta == "" || cleanDelta == "0" {
+								continue
+							}
+							sym := nonEmpty(td.Symbol, tokenSymByMint[td.Mint])
+							if sym == "" && len(td.Mint) >= 6 {
+								sym = td.Mint[:6]
+							}
+							spotUSD := ""
+							if px := tokenPriceByMint[td.Mint]; px > 0 {
+								if v, pErr := strconv.ParseFloat(cleanDelta, 64); pErr == nil && v > 0 {
+									spotUSD = fmt.Sprintf("%.2f", v*px)
+								}
+							}
+							writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", cleanDelta, sym, feeSOL, "SOL", spotUSD, w.PublicKey, "confirmed", tx.Signature, "", "deposit")
+							wroteToken = true
+						}
+						if !wroteToken && tx.SOLDeltaLamports > 0 {
+							recvSOL := custody.FormatLamportsToSOL(uint64(tx.SOLDeltaLamports))
+							spotUSD := ""
+							if solPriceUSD > 0 {
+								if v, pErr := strconv.ParseFloat(recvSOL, 64); pErr == nil && v > 0 {
+									spotUSD = fmt.Sprintf("%.2f", v*solPriceUSD)
+								}
+							}
+							writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", recvSOL, "SOL", feeSOL, "SOL", spotUSD, w.PublicKey, "confirmed", tx.Signature, "", "deposit")
+						}
 					}
 				}
 			}
@@ -119,18 +247,50 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 				}
 				qty := fmt.Sprintf("%.6f", qtyVal)
 				txRef := nonEmpty(ord.TxSignature, ord.ID)
-				switch fmtMode {
-				case "cointracker":
-					if ord.Side == "buy" {
-						_ = cw.Write([]string{t.Format("01/02/2006 15:04:05"), qty, ord.Symbol, "", "", "", "", ""})
-					} else {
-						_ = cw.Write([]string{t.Format("01/02/2006 15:04:05"), "", "", qty, ord.Symbol, "", "", ""})
-					}
-				case "koinly":
-					_ = cw.Write([]string{t.Format("2006-01-02 15:04:05 UTC"), qty, ord.Symbol, "", "", "", "", "trade", ord.Venue + " " + ord.Side, txRef})
-				default:
-					_ = cw.Write([]string{t.Format(time.RFC3339), "trade:" + ord.Venue, ord.AccountID, ord.Side + ":" + ord.Strategy, ord.Symbol, qty, "", ord.Status, txRef})
+				spotUSD := ""
+				px := ord.AvgFillPrice
+				if px <= 0 {
+					px = ord.EntryPrice
 				}
+				if px > 0 && qtyVal > 0 {
+					spotUSD = fmt.Sprintf("%.2f", px*qtyVal)
+				}
+				if strings.EqualFold(ord.Side, "buy") {
+					writeRow(t, "trade:"+ord.Venue, ord.AccountID, ord.Side+":"+ord.Strategy, "buy", spotUSD, "USD", qty, ord.Symbol, "", "", spotUSD, "", ord.Status, txRef, "", "trade")
+				} else {
+					writeRow(t, "trade:"+ord.Venue, ord.AccountID, ord.Side+":"+ord.Strategy, "sell", qty, ord.Symbol, spotUSD, "USD", "", "", spotUSD, "", ord.Status, txRef, "", "trade")
+				}
+			}
+		}
+	}
+
+	// Merge Hyperliquid L1 filled order records when configured.
+	if hl := s.hyperliquidRuntime(); hl != nil {
+		hl.mu.Lock()
+		hlOrders := append([]HyperliquidOrderRecord(nil), hl.orders...)
+		hlAddr := hl.address
+		hl.mu.Unlock()
+		for _, ho := range hlOrders {
+			if ho.State != "filled" {
+				continue
+			}
+			t := time.Unix(ho.UpdatedAt, 0).UTC()
+			szStr := nonEmpty(strings.TrimSpace(ho.FilledSize), strings.TrimSpace(ho.Size))
+			pxStr := nonEmpty(strings.TrimSpace(ho.AvgPrice), strings.TrimSpace(ho.LimitPrice))
+			spotUSD := ""
+			if szF, sErr := strconv.ParseFloat(szStr, 64); sErr == nil {
+				if pxF, pErr := strconv.ParseFloat(pxStr, 64); pErr == nil && szF > 0 && pxF > 0 {
+					spotUSD = fmt.Sprintf("%.2f", szF*pxF)
+				}
+			}
+			txRef := fmt.Sprintf("hl-%d", ho.OrderID)
+			if ho.OrderID == 0 {
+				txRef = ho.ID
+			}
+			if ho.IsBuy {
+				writeRow(t, "hyperliquid", hlAddr, "hyperliquid.buy", "buy", spotUSD, "USDC", szStr, ho.Asset, "", "USDC", spotUSD, "", ho.State, txRef, "", "trade")
+			} else {
+				writeRow(t, "hyperliquid", hlAddr, "hyperliquid.sell", "sell", szStr, ho.Asset, spotUSD, "USDC", "", "USDC", spotUSD, "", ho.State, txRef, "", "trade")
 			}
 		}
 	}

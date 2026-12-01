@@ -77,8 +77,14 @@ func ValidateInstructions(q Quote) error {
 	swaps := 0
 	setup := map[string]bool{}
 	systemTransfers := 0
+	mevTips := 0
 	syncNatives := 0
 	closes := 0
+	hasTrailingTip := len(q.Instructions) >= 2 && isValidatedMEVTipInstruction(q.Instructions[len(q.Instructions)-1], q.Owner)
+	swapTailEnd := len(q.Instructions) - 1
+	if hasTrailingTip {
+		swapTailEnd = len(q.Instructions) - 2
+	}
 	for i, ix := range q.Instructions {
 		data, e := base64.StdEncoding.Strict().DecodeString(ix.Data)
 		if e != nil || len(data) > 1024 || len(ix.Accounts) > 64 {
@@ -109,6 +115,10 @@ func ValidateInstructions(q Quote) error {
 			}
 			setup[ata] = true
 		case System:
+			if swaps == 1 && i == len(q.Instructions)-1 && mevTips == 0 && isValidatedMEVTipInstruction(ix, q.Owner) {
+				mevTips++
+				continue
+			}
 			if !q.WrapAndUnwrapSol || q.InputMint != SOL || swaps != 0 || systemTransfers != 0 || len(data) != 12 || binary.LittleEndian.Uint32(data[:4]) != 2 || binary.LittleEndian.Uint64(data[4:12]) != amount || len(ix.Accounts) != 2 {
 				return errors.New("unsupported system setup instruction")
 			}
@@ -127,7 +137,7 @@ func ValidateInstructions(q Quote) error {
 				}
 				syncNatives++
 			} else {
-				if closes != 0 || i != len(q.Instructions)-1 || len(data) != 1 || data[0] != 9 || len(ix.Accounts) != 3 {
+				if closes != 0 || i != swapTailEnd || len(data) != 1 || data[0] != 9 || len(ix.Accounts) != 3 {
 					return errors.New("invalid post-swap token close instruction")
 				}
 				a := ix.Accounts
@@ -137,7 +147,7 @@ func ValidateInstructions(q Quote) error {
 				closes++
 			}
 		case Jupiter:
-			atEnd := i == len(q.Instructions)-1 || (q.WrapAndUnwrapSol && i == len(q.Instructions)-2)
+			atEnd := i == swapTailEnd || (q.WrapAndUnwrapSol && i == swapTailEnd-1)
 			if swaps != 0 || !atEnd || len(data) < 38 {
 				return errors.New("one final Jupiter RouteV2 required")
 			}
@@ -647,4 +657,105 @@ func ExtractAndValidateJupiterTriggerMessage(txBase64 string, expectedOwner [32]
 	out := make([]byte, len(msg))
 	copy(out, msg)
 	return out, programs, nil
+}
+
+// MaxMEVTipLamports caps any optional Jito or Helius Sender tip embedded inside a swap tx to 0.0005 SOL.
+const MaxMEVTipLamports uint64 = 500_000
+
+// DefaultMEVTipLamports is the bounded tip (0.0001 SOL) added to mainnet jito_turbo / helius_sender swaps.
+const DefaultMEVTipLamports uint64 = 100_000
+
+// Official Jito Block Engine mainnet tip accounts (https://docs.jito.wtf/lowlatencytxnsend/#gettipaccounts).
+var jitoMainnetTipAccounts = []string{
+	"96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5",
+	"HFqU5x63VTqvQss8hp11i4wVV8bD44PvwucfZ2bU7gRe",
+	"Cw8CFyM9FkoMi7K7Crf6HNQqf4uEMzpKw6QNghXLvLkY",
+	"ADaUMid9yfUytqMBgopwjb2DTLSokTSzL1zt6iGPaS49",
+	"DfXygSm4jCyNCybVYYK6DwvWqjKee8pbDmJGcLWNDXjh",
+	"ADuUkR4vqLUMWXxW9gh6D6L8pMSawimctcNZ5pGwDcEt",
+	"DttWaMuVvTiduZRnguLF7jNxTgiMBZ1hyAumKUiL2KRL",
+	"3AVi9Tg9Uo68tJfuvoKvqKNWKkC5wPdSSdeBnizKZ6jT",
+}
+
+// Official Helius Sender tip accounts (https://www.helius.dev/docs/sending-transactions/sender).
+var heliusSenderTipAccounts = []string{
+	"4ACfpUFoaSD9bfPdeu6DBt89gB6ENTeHBXCAi87NhDEE",
+	"D2L6yPZ2FmmmTKPgzaMKdhu6EWZcTpLy1Vhx8uvZe7NZ",
+	"9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta",
+	"5VY91ws6B2hMmBFRsXkoAAdsPHBJwRfBht4DXox3xkwn",
+	"2nyhqdwKcJZR2vcqCyrYsaPVdAnFoJjiksCXJ7hfEYgD",
+	"2q5pghRs6arqVjRvT5gfgWfWcHWmw1ZuCzphgd5KfWGJ",
+	"wyvPkWjVZz1M8fHQnMMCDTQDbkManefNNhweYk5WkcF",
+	"3KCKozbAaF75qEU33jtzozcJ29yJuaLJTy2jFdzUY8bT",
+	"4vieeGHPYPG2MmyPRcYjdiDmmhN3ww7hsFNap8pVN3Ey",
+	"4TQLFNWK8AovT1gFvda5jfw2oJeRMKEmw7aH6MGBJ3or",
+}
+
+// IsOfficialMEVTipAccount reports whether addr is a pinned official Jito or Helius Sender tip destination.
+func IsOfficialMEVTipAccount(addr string) bool {
+	for _, a := range jitoMainnetTipAccounts {
+		if a == addr {
+			return true
+		}
+	}
+	for _, a := range heliusSenderTipAccounts {
+		if a == addr {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultMEVTipAccount returns a canonical pinned tip account for jito_turbo or helius_sender.
+func DefaultMEVTipAccount(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "helius_sender":
+		return heliusSenderTipAccounts[0]
+	case "jito_turbo":
+		return jitoMainnetTipAccounts[0]
+	default:
+		return ""
+	}
+}
+
+// BuildMEVTipInstruction builds a bounded System::Transfer instruction paying tipLamports
+// from owner to an allowlisted official Jito or Helius Sender tip account.
+func BuildMEVTipInstruction(owner, tipAccount string, tipLamports uint64) (Instruction, error) {
+	if _, err := Key(owner); err != nil {
+		return Instruction{}, errors.New("invalid owner pubkey for MEV tip")
+	}
+	if !IsOfficialMEVTipAccount(tipAccount) {
+		return Instruction{}, errors.New("tip account is not an official Jito or Helius Sender tip address")
+	}
+	if tipLamports == 0 || tipLamports > MaxMEVTipLamports {
+		return Instruction{}, errors.New("MEV tip lamports out of safety bounds")
+	}
+	data := make([]byte, 12)
+	binary.LittleEndian.PutUint32(data[0:4], 2) // System::Transfer
+	binary.LittleEndian.PutUint64(data[4:12], tipLamports)
+	return Instruction{
+		ProgramID: System,
+		Accounts: []Meta{
+			{Pubkey: owner, IsSigner: true, IsWritable: true},
+			{Pubkey: tipAccount, IsSigner: false, IsWritable: true},
+		},
+		Data: base64.StdEncoding.EncodeToString(data),
+	}, nil
+}
+
+func isValidatedMEVTipInstruction(ix Instruction, owner string) bool {
+	if ix.ProgramID != System || len(ix.Accounts) != 2 {
+		return false
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(ix.Data)
+	if err != nil || len(data) != 12 || binary.LittleEndian.Uint32(data[0:4]) != 2 {
+		return false
+	}
+	lamports := binary.LittleEndian.Uint64(data[4:12])
+	if lamports == 0 || lamports > MaxMEVTipLamports {
+		return false
+	}
+	a := ix.Accounts
+	return a[0].Pubkey == owner && a[0].IsSigner && a[0].IsWritable &&
+		IsOfficialMEVTipAccount(a[1].Pubkey) && a[1].IsWritable && !a[1].IsSigner
 }

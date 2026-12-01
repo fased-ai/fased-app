@@ -190,42 +190,76 @@ func streamProviderV2(ctx context.Context, s *Store, target resolvedAgentProvide
 	if target.Fixture && s.agentV2TransportOverride == nil {
 		return runFixtureProviderV2(ctx, prompt, cb)
 	}
+	if s != nil && target.Provider != "" {
+		if dec, qErr := s.CheckServiceQuota(ctx, target.Provider); qErr == nil && !dec.Allowed {
+			switched := false
+			if fo := strings.TrimSpace(dec.FailoverService); fo != "" && fo != target.Provider {
+				if v, cErr := s.AIConnection(); cErr == nil {
+					for _, conn := range v.Connections {
+						if strings.EqualFold(conn.Provider, fo) && !conn.Locked && !conn.Disabled && !conn.PlanPaused {
+							if foTarget, rErr := resolveAgentV2Provider(ctx, s, conn.Ref, "", "", "", ""); rErr == nil {
+								if foDec, foErr := s.CheckServiceQuota(ctx, foTarget.Provider); foErr != nil || foDec.Allowed {
+									target = foTarget
+									switched = true
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+			if !switched && dec.FailClosed {
+				return providerTurnResult{}, errors.New("AI provider quota exceeded: " + dec.Reason)
+			}
+		}
+	}
+	var (
+		res providerTurnResult
+		err error
+	)
 	if target.AuthMethod == "cli" {
 		if !s.cliSubscriptionsAvailable() {
 			return providerTurnResult{}, errors.New("provider calls are disabled on this instance")
 		}
-		return streamProviderCLIV2(ctx, s, target, prompt, cb)
-	}
-	if !s.aiExecutionAvailable(s.providerFixture) && s.agentV2TransportOverride == nil {
-		return providerTurnResult{}, errors.New("provider calls are disabled on this instance")
-	}
-	baseRT := s.agentV2TransportOverride
-	if baseRT == nil {
-		baseRT = s.providerRuntimeTransport()
-	}
-	rt := authenticatedAITransport{
-		store:   s,
-		ref:     target.Ref,
-		next:    baseRT,
-		agentV2: true,
-	}
-	client := &http.Client{
-		Transport: rt,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return errors.New("provider redirect refused")
-		},
-	}
+		res, err = streamProviderCLIV2(ctx, s, target, prompt, cb)
+	} else {
+		if !s.aiExecutionAvailable(s.providerFixture) && s.agentV2TransportOverride == nil {
+			return providerTurnResult{}, errors.New("provider calls are disabled on this instance")
+		}
+		baseRT := s.agentV2TransportOverride
+		if baseRT == nil {
+			baseRT = s.providerRuntimeTransport()
+		}
+		rt := authenticatedAITransport{
+			store:   s,
+			ref:     target.Ref,
+			next:    baseRT,
+			agentV2: true,
+		}
+		client := &http.Client{
+			Transport: rt,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return errors.New("provider redirect refused")
+			},
+		}
 
-	switch {
-	case target.Provider == "anthropic":
-		return callAnthropicV2(ctx, client, target, prompt, cb)
-	case target.Provider == "local":
-		return callLocalV2(ctx, client, target, prompt, cb)
-	case compatibleProvider(target.Provider):
-		return callCompatibleV2(ctx, client, target, prompt, cb)
-	default:
-		return callResponsesV2(ctx, client, target, prompt, cb)
+		switch {
+		case target.Provider == "anthropic":
+			res, err = callAnthropicV2(ctx, client, target, prompt, cb)
+		case target.Provider == "local":
+			res, err = callLocalV2(ctx, client, target, prompt, cb)
+		case compatibleProvider(target.Provider):
+			res, err = callCompatibleV2(ctx, client, target, prompt, cb)
+		default:
+			res, err = callResponsesV2(ctx, client, target, prompt, cb)
+		}
 	}
+	if err == nil && s != nil && target.Provider != "" {
+		// Conservative token-cost accounting when provider pricing is not attached ($3/1M in, $15/1M out).
+		estUSD := (float64(res.InputTokens)*3.0 + float64(res.OutputTokens)*15.0) / 1_000_000.0
+		_, _ = s.RecordServiceUsage(ctx, target.Provider, estUSD, res.InputTokens+res.OutputTokens)
+	}
+	return res, err
 }
 
 func callLocalV2(ctx context.Context, client *http.Client, target resolvedAgentProvider, prompt providerV2Prompt, cb providerStreamCallbacks) (providerTurnResult, error) {

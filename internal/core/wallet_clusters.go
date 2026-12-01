@@ -85,6 +85,8 @@ type BatchConsolidateRequest struct {
 	SourceWalletIDs  []string `json:"sourceWalletIds,omitempty"`
 	DestinationVault string   `json:"destinationVault"` // @wallet:<id> or Solana Base58 address
 	KeepReserveSol   string   `json:"keepReserveSol,omitempty"`
+	IncludeTokens    bool     `json:"includeTokens,omitempty"`
+	TokenMint        string   `json:"tokenMint,omitempty"` // optional single mint filter when IncludeTokens=true
 	DryRun           bool     `json:"dryRun"`
 }
 
@@ -93,6 +95,7 @@ type BatchConsolidateResponse struct {
 	DestinationAddress string              `json:"destinationAddress"`
 	TotalLamports      string              `json:"totalLamports"`
 	TotalSol           string              `json:"totalSol"`
+	TokensConsolidated int                 `json:"tokensConsolidated,omitempty"`
 	ExecutedCount      int                 `json:"executedCount"`
 	Items              []BatchTransferItem `json:"items"`
 }
@@ -686,6 +689,19 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 		if bal.Lamports > reserve {
 			sweep = bal.Lamports - reserve
 		}
+		var tokensToSweep []custody.TokenBalance
+		if req.IncludeTokens || strings.TrimSpace(req.TokenMint) != "" {
+			filterMint := strings.TrimSpace(req.TokenMint)
+			for _, tok := range bal.Tokens {
+				if tok.AmountRaw == 0 {
+					continue
+				}
+				if filterMint != "" && tok.Mint != filterMint {
+					continue
+				}
+				tokensToSweep = append(tokensToSweep, tok)
+			}
+		}
 		item := BatchTransferItem{
 			WalletID:       w.ID,
 			WalletName:     w.Name,
@@ -694,7 +710,7 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 			AmountLamports: fmt.Sprintf("%d", sweep),
 			AmountSol:      custody.FormatLamportsToSOL(sweep),
 		}
-		if sweep == 0 {
+		if sweep == 0 && len(tokensToSweep) == 0 {
 			item.Status = "skipped"
 			item.Message = "Balance at or below reserve"
 			out.Items = append(out.Items, item)
@@ -703,36 +719,78 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 		totalLam += sweep
 		if req.DryRun {
 			item.Status = "planned"
-			item.Message = fmt.Sprintf("Ready to consolidate %s SOL", item.AmountSol)
+			if len(tokensToSweep) > 0 {
+				item.Message = fmt.Sprintf("Ready to consolidate %s SOL + %d token(s)", item.AmountSol, len(tokensToSweep))
+			} else {
+				item.Message = fmt.Sprintf("Ready to consolidate %s SOL", item.AmountSol)
+			}
 			out.Items = append(out.Items, item)
 			continue
 		}
-		rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
-			WalletID:    w.ID,
-			Operation:   "solana.nativeTransfer",
-			Destination: destAddr,
-			AmountRaw:   sweep,
-		})
-		if rErr != nil {
-			item.Status = "failed"
-			item.Message = rErr.Error()
-			out.Items = append(out.Items, item)
-			continue
+		var (
+			didAny  bool
+			lastSig string
+			errMsgs []string
+		)
+		// 1. Consolidate SPL/Token-2022 tokens FIRST while source wallet still has SOL for fees/ATA creation.
+		for _, tok := range tokensToSweep {
+			tRev, trErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:      w.ID,
+				Operation:     "solana.splTransferChecked",
+				Destination:   destAddr,
+				Mint:          tok.Mint,
+				TokenProgram:  tok.TokenProgram,
+				Decimals:      tok.Decimals,
+				AmountRaw:     tok.AmountRaw,
+				CreateDestATA: true,
+			})
+			if trErr != nil {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), trErr))
+				continue
+			}
+			if !tRev.SimulationOK {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %s", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), nonEmpty(tRev.SimulationError, "simulation failed")))
+				continue
+			}
+			tLed, teErr := svc.ExecuteNativeReview(ctx, w.ID, tRev.ID, "batch-consolidate")
+			if teErr != nil {
+				errMsgs = append(errMsgs, fmt.Sprintf("%s: %v", nonEmpty(tok.Symbol, tok.Mint[:min(6, len(tok.Mint))]), teErr))
+				continue
+			}
+			didAny = true
+			out.TokensConsolidated++
+			lastSig = nonEmpty(tLed.TxSignature, tRev.ID)
+			waitCustodyLedgerTerminal(ctx, svc, w.ID, tLed, 20*time.Second)
 		}
-		if !rev.SimulationOK {
-			item.Status = "failed"
-			item.Message = nonEmpty(rev.SimulationError, "simulation failed")
-			out.Items = append(out.Items, item)
-			continue
+		// 2. Consolidate SOL above keepReserveSol.
+		if sweep > 0 {
+			rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+				WalletID:    w.ID,
+				Operation:   "solana.nativeTransfer",
+				Destination: destAddr,
+				AmountRaw:   sweep,
+			})
+			if rErr != nil {
+				errMsgs = append(errMsgs, "SOL: "+rErr.Error())
+			} else if !rev.SimulationOK {
+				errMsgs = append(errMsgs, "SOL: "+nonEmpty(rev.SimulationError, "simulation failed"))
+			} else if led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "batch-consolidate"); eErr != nil {
+				errMsgs = append(errMsgs, "SOL: "+eErr.Error())
+			} else {
+				didAny = true
+				lastSig = nonEmpty(led.TxSignature, rev.ID)
+			}
 		}
-		led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "batch-consolidate")
-		if eErr != nil {
-			item.Status = "failed"
-			item.Message = eErr.Error()
-		} else {
+		if didAny {
 			item.Status = "executed"
-			item.TxSignature = nonEmpty(led.TxSignature, rev.ID)
+			item.TxSignature = lastSig
+			if len(errMsgs) > 0 {
+				item.Message = "Partial consolidation (" + strings.Join(errMsgs, "; ") + ")"
+			}
 			out.ExecutedCount++
+		} else {
+			item.Status = "failed"
+			item.Message = nonEmpty(strings.Join(errMsgs, "; "), "consolidation failed")
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -793,7 +851,15 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 			mint         string
 			tokenProgram string
 		}
+		type dustBurnTarget struct {
+			itemIdx      int
+			mint         string
+			amountRaw    uint64
+			decimals     uint8
+			tokenProgram string
+		}
 		emptyForWallet := make([]emptyCloseTarget, 0)
+		dustForWallet := make([]dustBurnTarget, 0)
 		for _, tok := range closableToks {
 			isEmpty := tok.AmountRaw == 0
 			isDust := !isEmpty && req.IncludeDust && tok.ValueUSD > 0 && tok.ValueUSD < 0.01
@@ -817,16 +883,20 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 				RentSol:      custody.FormatLamportsToSOL(solanaTokenAccountRentLamports),
 				Status:       "planned",
 			}
-			if req.Execute && !isEmpty {
-				item.Status = "skipped"
-				item.Message = "Burn/swap non-zero dust before CloseAccount"
-			}
 			idx := len(out.Items)
 			out.Items = append(out.Items, item)
 			if req.Execute && isEmpty {
 				emptyForWallet = append(emptyForWallet, emptyCloseTarget{
 					itemIdx:      idx,
 					mint:         tok.Mint,
+					tokenProgram: tok.TokenProgram,
+				})
+			} else if req.Execute && isDust {
+				dustForWallet = append(dustForWallet, dustBurnTarget{
+					itemIdx:      idx,
+					mint:         tok.Mint,
+					amountRaw:    tok.AmountRaw,
+					decimals:     tok.Decimals,
 					tokenProgram: tok.TokenProgram,
 				})
 			}
@@ -895,7 +965,65 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 					out.Items[ec.itemIdx].TxSignature = sig
 					out.ClosedCount++
 				}
-				if end < len(emptyForWallet) {
+				if end < len(emptyForWallet) || len(dustForWallet) > 0 {
+					waitCustodyLedgerTerminal(ctx, svc, w.ID, led, 20*time.Second)
+				}
+			}
+		}
+		if req.Execute && len(dustForWallet) > 0 {
+			const maxBurnBatch = 8
+			for start := 0; start < len(dustForWallet); start += maxBurnBatch {
+				end := start + maxBurnBatch
+				if end > len(dustForWallet) {
+					end = len(dustForWallet)
+				}
+				chunk := dustForWallet[start:end]
+				burnLegs := make([]custody.BatchBurnCloseInput, 0, len(chunk))
+				for _, dc := range chunk {
+					burnLegs = append(burnLegs, custody.BatchBurnCloseInput{
+						Mint:         dc.mint,
+						AmountRaw:    dc.amountRaw,
+						Decimals:     dc.decimals,
+						TokenProgram: dc.tokenProgram,
+					})
+				}
+				rev, rErr := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+					WalletID:               w.ID,
+					Operation:              "solana.burnAndCloseTokenAccount",
+					Destination:            destAddr,
+					BatchBurnCloseAccounts: burnLegs,
+				})
+				if rErr != nil {
+					for _, dc := range chunk {
+						out.Items[dc.itemIdx].Status = "failed"
+						out.Items[dc.itemIdx].Message = rErr.Error()
+					}
+					continue
+				}
+				if !rev.SimulationOK {
+					msg := nonEmpty(rev.SimulationError, "simulation failed")
+					for _, dc := range chunk {
+						out.Items[dc.itemIdx].Status = "failed"
+						out.Items[dc.itemIdx].Message = msg
+					}
+					continue
+				}
+				led, eErr := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "token-incinerator")
+				if eErr != nil {
+					for _, dc := range chunk {
+						out.Items[dc.itemIdx].Status = "failed"
+						out.Items[dc.itemIdx].Message = eErr.Error()
+					}
+					continue
+				}
+				sig := nonEmpty(led.TxSignature, rev.ID)
+				for _, dc := range chunk {
+					out.Items[dc.itemIdx].Status = "executed"
+					out.Items[dc.itemIdx].TxSignature = sig
+					out.Items[dc.itemIdx].Message = "Burned dust & reclaimed rent"
+					out.ClosedCount++
+				}
+				if end < len(dustForWallet) {
 					waitCustodyLedgerTerminal(ctx, svc, w.ID, led, 20*time.Second)
 				}
 			}

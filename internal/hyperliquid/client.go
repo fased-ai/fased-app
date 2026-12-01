@@ -513,6 +513,120 @@ func BuildApproveBuilderFeePayload(network, builderAddress, maxFeeRatePct string
 	}, nil
 }
 
+// BuildApproveBuilderFeeTypedData constructs the full EIP-712 typed-data JSON object ready for
+// browser wallets (eth_signTypedData_v4) to sign Hyperliquid's approveBuilderFee authorization.
+func BuildApproveBuilderFeeTypedData(network, builderAddress, maxFeeRatePct string, nonce uint64) (map[string]any, error) {
+	canonBuilder, err := signer.ValidateEthereumAddress(builderAddress)
+	if err != nil {
+		return nil, err
+	}
+	rate := strings.TrimSpace(maxFeeRatePct)
+	if rate == "" {
+		rate = "0.03%"
+	}
+	chain := "Mainnet"
+	chainID := 42161
+	if strings.EqualFold(strings.TrimSpace(network), "testnet") {
+		chain = "Testnet"
+		chainID = 421614
+	}
+	return map[string]any{
+		"domain": map[string]any{
+			"name":              "HyperliquidSignTransaction",
+			"version":           "1",
+			"chainId":           chainID,
+			"verifyingContract": "0x0000000000000000000000000000000000000000",
+		},
+		"primaryType": "HyperliquidTransaction:ApproveBuilderFee",
+		"types": map[string]any{
+			"EIP712Domain": []map[string]string{
+				{"name": "name", "type": "string"},
+				{"name": "version", "type": "string"},
+				{"name": "chainId", "type": "uint256"},
+				{"name": "verifyingContract", "type": "address"},
+			},
+			"HyperliquidTransaction:ApproveBuilderFee": []map[string]string{
+				{"name": "hyperliquidChain", "type": "string"},
+				{"name": "maxFeeRate", "type": "string"},
+				{"name": "builder", "type": "address"},
+				{"name": "nonce", "type": "uint64"},
+			},
+		},
+		"message": map[string]any{
+			"hyperliquidChain": chain,
+			"maxFeeRate":       rate,
+			"builder":          strings.ToLower(canonBuilder),
+			"nonce":            nonce,
+		},
+	}, nil
+}
+
+// FetchMaxBuilderFee queries POST /info {"type":"maxBuilderFee"} and returns the approved ceiling
+// in tenths of a basis point (e.g., 30 = 0.03%).
+func (c *Client) FetchMaxBuilderFee(ctx context.Context, userAddress, builderAddress string) (uint64, error) {
+	canonUser, err := signer.ValidateEthereumAddress(userAddress)
+	if err != nil {
+		return 0, err
+	}
+	canonBuilder, err := signer.ValidateEthereumAddress(builderAddress)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := c.postJSON(ctx, "/info", map[string]any{
+		"type":    "maxBuilderFee",
+		"user":    canonUser,
+		"builder": strings.ToLower(canonBuilder),
+	})
+	if err != nil {
+		return 0, err
+	}
+	var approved uint64
+	if err := json.Unmarshal(raw, &approved); err != nil {
+		return 0, errors.New("malformed maxBuilderFee response")
+	}
+	return approved, nil
+}
+
+// SubmitApproveBuilderFee posts a signed EIP-712 approveBuilderFee action to Hyperliquid L1 POST /exchange.
+func (c *Client) SubmitApproveBuilderFee(ctx context.Context, network, builderAddress, maxFeeRatePct string, nonce uint64, rHex, sHex string, v uint8) error {
+	action, err := BuildApproveBuilderFeePayload(network, builderAddress, maxFeeRatePct, nonce)
+	if err != nil {
+		return err
+	}
+	if v == 0 || v == 1 {
+		v += 27
+	}
+	body := map[string]any{
+		"action": action,
+		"nonce":  nonce,
+		"signature": map[string]any{
+			"r": rHex,
+			"s": sHex,
+			"v": v,
+		},
+	}
+	raw, err := c.postJSON(ctx, "/exchange", body)
+	if err != nil {
+		return err
+	}
+	var env struct {
+		Status   string          `json:"status"`
+		Response json.RawMessage `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return errors.New("malformed approveBuilderFee response")
+	}
+	if env.Status != "ok" {
+		msg := fmt.Sprintf("approveBuilderFee status %q", env.Status)
+		var text string
+		if json.Unmarshal(env.Response, &text) == nil && text != "" {
+			msg = text
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
 // BuildUpdateLeverageWirePayload constructs the JSON body for POST /exchange updateLeverage.
 func BuildUpdateLeverageWirePayload(intent signer.HyperliquidUpdateLeverageIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
 	if signed == nil || intent.Leverage == 0 || intent.AssetIndex > 10000 {

@@ -108,6 +108,15 @@ func buildReviewSimPreview(
 			AmountHuman: amountHuman,
 		})
 		summary = fmt.Sprintf("Batch close %s empty accounts & reclaim ~%s SOL rent", firstStr(symbol, "token"), amountHuman)
+	case "solana.burnAndCloseTokenAccount":
+		deltas = append(deltas, SimBalanceDelta{
+			Direction:   "in",
+			Symbol:      "SOL",
+			Mint:        onchain.SOL,
+			AmountHuman: amountHuman,
+		})
+		warnings = append(warnings, "Irreversibly burns dust token balance(s) and closes account(s) to reclaim SOL rent")
+		summary = fmt.Sprintf("Burn dust & close %s account(s) to reclaim ~%s SOL rent", firstStr(symbol, "1"), amountHuman)
 	case "jupiter.swap":
 		inSym := firstStr(symbol, "IN")
 		deltas = append(deltas, SimBalanceDelta{

@@ -3,17 +3,20 @@ import {
   ArrowLeftRight,
   LockKeyhole,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Trash2,
 } from "../../icons";
 import {
+  approveVenueBuilderFee,
   createVenueAccount,
   deleteVenueAccount,
+  fetchVenueAccountBalance,
   updateVenueAccountPolicy,
   type CoreRequestOnly,
   type VenueAccountPublic,
 } from "../../wallets";
-import { shortAddress } from "./wallet-helpers";
+import { formatUsdValue, shortAddress } from "./wallet-helpers";
 
 const CEX_VENUES = [
   { id: "binance", label: "Binance" },
@@ -56,6 +59,7 @@ export function VenueAccountsPanel({
   const [allowTasks, setAllowTasks] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault();
@@ -122,19 +126,77 @@ export function VenueAccountsPanel({
     }
   }
 
+  async function handleRefreshBalance(acct: VenueAccountPublic) {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetchVenueAccountBalance(core, acct.id);
+      onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Could not refresh venue balance",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleApproveBuilderFee(acct: VenueAccountPublic) {
     setBusy(true);
     setError("");
+    setNotice("");
     try {
-      const res = await updateVenueAccountPolicy(
-        core,
-        acct.id,
-        acct.policy,
-        !acct.builderFeeApproved,
-      );
+      const eth = (
+        window as unknown as {
+          ethereum?: {
+            request: (arg: {
+              method: string;
+              params?: unknown[];
+            }) => Promise<unknown>;
+          };
+        }
+      ).ethereum;
+      if (eth && acct.mainAddress) {
+        const prep = await approveVenueBuilderFee(core, acct.id, {});
+        if (prep.typedData && prep.nonce) {
+          const accountsResp = (await eth.request({
+            method: "eth_requestAccounts",
+          })) as string[];
+          const signerAddr = accountsResp?.[0] || acct.mainAddress;
+          const sigHex = (await eth.request({
+            method: "eth_signTypedData_v4",
+            params: [signerAddr, JSON.stringify(prep.typedData)],
+          })) as string;
+          const clean = sigHex.replace(/^0x/i, "");
+          if (clean.length !== 130) {
+            throw new Error("Unexpected EIP-712 signature length from wallet");
+          }
+          const r = "0x" + clean.slice(0, 64);
+          const s = "0x" + clean.slice(64, 128);
+          let v = parseInt(clean.slice(128, 130), 16);
+          if (v < 27) v += 27;
+          const sub = await approveVenueBuilderFee(core, acct.id, {
+            nonce: prep.nonce,
+            r,
+            s,
+            v,
+          });
+          onChanged(accounts.map((a) => (a.id === acct.id ? sub.account : a)));
+          if (sub.message) setNotice(sub.message);
+          return;
+        }
+      }
+      // Fallback when no injected EVM wallet is active: verify live on-chain maxBuilderFee directly from Hyperliquid L1.
+      const res = await approveVenueBuilderFee(core, acct.id, {
+        verifyOnchainOnly: true,
+      });
       onChanged(accounts.map((a) => (a.id === acct.id ? res.account : a)));
+      if (res.message) setNotice(res.message);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update status");
+      setError(
+        err instanceof Error ? err.message : "Could not verify builder fee",
+      );
     } finally {
       setBusy(false);
     }
@@ -197,6 +259,7 @@ export function VenueAccountsPanel({
       </div>
 
       {error && <div className="wt-notice-err">{error}</div>}
+      {notice && <div className="wt-notice-ok">{notice}</div>}
 
       {addingKind && (
         <form
@@ -399,6 +462,16 @@ export function VenueAccountsPanel({
                     <>
                       <button
                         type="button"
+                        className="f-icon-btn"
+                        aria-label={t("Refresh balance")}
+                        title={t("Refresh live Hyperliquid equity")}
+                        disabled={busy}
+                        onClick={() => void handleRefreshBalance(acct)}
+                      >
+                        <RefreshCw size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
                         className="wt-btn-soft"
                         onClick={() => onOpenBridge(acct)}
                       >
@@ -440,6 +513,10 @@ export function VenueAccountsPanel({
                 </div>
               </div>
               <div className="wt-venue-meta f-mono">
+                {acct.accountType === "hyperliquid_api" &&
+                (acct.balanceFetchedAt || acct.accountValueUsd) ? (
+                  <span>{`Equity: ${formatUsdValue(acct.accountValueUsd || 0)} (Avail: ${formatUsdValue(acct.withdrawableUsd || 0)})`}</span>
+                ) : null}
                 {acct.mainAddress && (
                   <span>{`Main: ${shortAddress(acct.mainAddress, 6, 4)}`}</span>
                 )}

@@ -498,6 +498,9 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			WrapAndUnwrapSol: inMint == onchain.SOL || outMint == onchain.SOL,
 		}
 	} else {
+		if qDec, qErr := s.CheckServiceQuota(ctx, "jupiter"); qErr == nil && !qDec.Allowed {
+			return JupiterSwapQuoteResponse{}, errors.New("Jupiter API quota exceeded: " + qDec.Reason)
+		}
 		apiKey := s.jupiterAPIKey()
 		client := s.jupiterHTTPClient()
 		wrapSOL := inMint == onchain.SOL || outMint == onchain.SOL
@@ -547,11 +550,16 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				WrapAndUnwrapSol: wrapSOL,
 			}
 			if req.PrepareReview {
-				ixs := make([]onchain.Instruction, 0, len(v2Build.SetupInstructions)+2)
+				ixs := make([]onchain.Instruction, 0, len(v2Build.SetupInstructions)+3)
 				ixs = append(ixs, v2Build.SetupInstructions...)
 				ixs = append(ixs, v2Build.SwapInstruction)
 				if v2Build.CleanupInstruction != nil && v2Build.CleanupInstruction.ProgramID != "" {
 					ixs = append(ixs, *v2Build.CleanupInstruction)
+				}
+				if w.RPC.Cluster == "mainnet-beta" && (mevMode == "jito_turbo" || mevMode == "helius_sender") {
+					if tipIx, tipErr := onchain.BuildMEVTipInstruction(w.PublicKey, onchain.DefaultMEVTipAccount(mevMode), onchain.DefaultMEVTipLamports); tipErr == nil {
+						ixs = append(ixs, tipIx)
+					}
 				}
 				quoteObj.Instructions = ixs
 				if len(v2Build.AddressLookupTableAddresses) > 0 {
@@ -678,11 +686,16 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				if err := json.Unmarshal(rawSwap, &swapIx); err != nil || swapIx.SwapInstruction.ProgramID == "" {
 					return JupiterSwapQuoteResponse{}, errors.New("malformed jupiter swap instructions")
 				}
-				ixs := make([]onchain.Instruction, 0, len(swapIx.SetupInstructions)+2)
+				ixs := make([]onchain.Instruction, 0, len(swapIx.SetupInstructions)+3)
 				ixs = append(ixs, swapIx.SetupInstructions...)
 				ixs = append(ixs, swapIx.SwapInstruction)
 				if swapIx.CleanupInstruction != nil && swapIx.CleanupInstruction.ProgramID != "" {
 					ixs = append(ixs, *swapIx.CleanupInstruction)
+				}
+				if w.RPC.Cluster == "mainnet-beta" && (mevMode == "jito_turbo" || mevMode == "helius_sender") {
+					if tipIx, tipErr := onchain.BuildMEVTipInstruction(w.PublicKey, onchain.DefaultMEVTipAccount(mevMode), onchain.DefaultMEVTipLamports); tipErr == nil {
+						ixs = append(ixs, tipIx)
+					}
 				}
 				quoteObj.Instructions = ixs
 				if len(swapIx.AddressLookupTableAddresses) > 0 {
@@ -694,6 +707,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 				}
 			}
 		}
+		_, _ = s.RecordServiceUsage(ctx, "jupiter", 0, 1)
 	}
 
 	if hops == nil {
@@ -789,6 +803,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			OutputFreezeAuthority: outFreezeActive,
 			OutputOrganicScore:    outMeta.OrganicScore,
 			IsBotOrAuto:           req.IsBotOrAuto,
+			MevProtectMode:        mevMode,
 			AgentID:               req.AgentID,
 			Venue:                 req.Venue,
 			JupiterQuote:          quoteObj,

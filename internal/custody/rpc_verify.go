@@ -437,6 +437,31 @@ func simulateRPCMessage(ctx context.Context, transport http.RoundTripper, rpcURL
 	return true, ""
 }
 
+const (
+	jitoBlockEngineTxURL = "https://mainnet.block-engine.jito.wtf/api/v1/transactions?bundleOnly=true"
+	heliusSenderFastURL  = "https://sender.helius-rpc.com/fast"
+)
+
+func sendSignedRPCTxWithMEV(ctx context.Context, transport http.RoundTripper, rpcURL, cluster, mevMode string, signedPacket []byte) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(mevMode))
+	cl := strings.ToLower(strings.TrimSpace(cluster))
+	if cl == "mainnet-beta" && (mode == "jito_turbo" || mode == "helius_sender") {
+		b64 := base64.StdEncoding.EncodeToString(signedPacket)
+		targetURL := jitoBlockEngineTxURL
+		params := []any{b64, map[string]any{"encoding": "base64"}}
+		if mode == "helius_sender" {
+			targetURL = heliusSenderFastURL
+			params = []any{b64, map[string]any{"encoding": "base64", "skipPreflight": true, "maxRetries": 0}}
+		}
+		var mevSig string
+		if _, err := rpcJSONCall(ctx, transport, targetURL, "sendTransaction", params, &mevSig); err == nil && strings.TrimSpace(mevSig) != "" {
+			return strings.TrimSpace(mevSig), nil
+		}
+		// If MEV relay rejects or times out before forwarding, fall back cleanly to the wallet's primary RPC.
+	}
+	return sendSignedRPCTx(ctx, transport, rpcURL, signedPacket)
+}
+
 func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
 	b64 := base64.StdEncoding.EncodeToString(signedPacket)
 	params := []any{

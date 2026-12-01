@@ -50,22 +50,53 @@ type VenueAccountPolicy struct {
 
 // VenueAccountPublic is the safe API representation of a Hyperliquid API wallet or CEX API account.
 type VenueAccountPublic struct {
-	ID                 string             `json:"id"`
-	Name               string             `json:"name"`
-	AccountType        string             `json:"accountType"` // hyperliquid_api | cex_api
-	Venue              string             `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit | lighter | polymarket
-	Network            string             `json:"network,omitempty"`
-	MainAddress        string             `json:"mainAddress,omitempty"`
-	AgentAddress       string             `json:"agentAddress,omitempty"`
-	MaskedKey          string             `json:"maskedKey,omitempty"`
-	HasCredentials     bool               `json:"hasCredentials"`
-	WithdrawalsEnabled bool               `json:"withdrawalsEnabled"`
-	BuilderFeeApproved bool               `json:"builderFeeApproved,omitempty"`
-	BuilderFeeRatePct  string             `json:"builderFeeRatePct,omitempty"`
-	BuilderAddress     string             `json:"builderAddress,omitempty"`
-	Policy             VenueAccountPolicy `json:"policy"`
-	CreatedAt          int64              `json:"createdAt"`
-	UpdatedAt          int64              `json:"updatedAt"`
+	ID                          string             `json:"id"`
+	Name                        string             `json:"name"`
+	AccountType                 string             `json:"accountType"` // hyperliquid_api | cex_api
+	Venue                       string             `json:"venue"`       // hyperliquid | binance | kraken | coinbase | okx | bybit | lighter | polymarket
+	Network                     string             `json:"network,omitempty"`
+	MainAddress                 string             `json:"mainAddress,omitempty"`
+	AgentAddress                string             `json:"agentAddress,omitempty"`
+	MaskedKey                   string             `json:"maskedKey,omitempty"`
+	HasCredentials              bool               `json:"hasCredentials"`
+	WithdrawalsEnabled          bool               `json:"withdrawalsEnabled"`
+	BuilderFeeApproved          bool               `json:"builderFeeApproved,omitempty"`
+	BuilderFeeRatePct           string             `json:"builderFeeRatePct,omitempty"`
+	BuilderAddress              string             `json:"builderAddress,omitempty"`
+	ApprovedBuilderFeeTenthsBps uint64             `json:"approvedBuilderFeeTenthsBps,omitempty"`
+	AccountValueUSD             float64            `json:"accountValueUsd,omitempty"`
+	WithdrawableUSD             float64            `json:"withdrawableUsd,omitempty"`
+	MarginUsedUSD               float64            `json:"marginUsedUsd,omitempty"`
+	OpenPositions               int                `json:"openPositions,omitempty"`
+	OpenOrders                  int                `json:"openOrders,omitempty"`
+	BalanceFetchedAt            int64              `json:"balanceFetchedAt,omitempty"`
+	Policy                      VenueAccountPolicy `json:"policy"`
+	CreatedAt                   int64              `json:"createdAt"`
+	UpdatedAt                   int64              `json:"updatedAt"`
+}
+
+// VenueBuilderFeeApproveRequest either prepares EIP-712 typed-data, verifies on-chain maxBuilderFee,
+// or submits a cryptographically verified main-wallet EIP-712 signature to Hyperliquid L1 /exchange.
+type VenueBuilderFeeApproveRequest struct {
+	VerifyOnchainOnly bool   `json:"verifyOnchainOnly,omitempty"`
+	Nonce             uint64 `json:"nonce,omitempty"`
+	SignatureR        string `json:"r,omitempty"`
+	SignatureS        string `json:"s,omitempty"`
+	SignatureV        uint8  `json:"v,omitempty"`
+}
+
+// VenueBuilderFeeApproveResponse returns EIP-712 typed-data for external signing or the verified approval status.
+type VenueBuilderFeeApproveResponse struct {
+	Account                  VenueAccountPublic `json:"account"`
+	Approved                 bool               `json:"approved"`
+	Submitted                bool               `json:"submitted,omitempty"`
+	OnchainApprovedTenthsBps uint64             `json:"onchainApprovedTenthsBps,omitempty"`
+	Nonce                    uint64             `json:"nonce,omitempty"`
+	BuilderAddress           string             `json:"builderAddress,omitempty"`
+	MaxFeeRatePct            string             `json:"maxFeeRatePct,omitempty"`
+	TypedData                map[string]any     `json:"typedData,omitempty"`
+	ActionPayload            map[string]any     `json:"actionPayload,omitempty"`
+	Message                  string             `json:"message,omitempty"`
 }
 
 type venueAccountRecord struct {
@@ -401,6 +432,274 @@ func (s *Store) DeleteVenueAccount(_ context.Context, id string) error {
 		return errors.New("venue account not found")
 	}
 	return s.saveVenueAccountsLocked(next)
+}
+
+func (s *Store) hyperliquidInfoClient(network string) (*hyperliquid.Client, error) {
+	netName := strings.ToLower(strings.TrimSpace(network))
+	if netName != "testnet" {
+		netName = "mainnet"
+	}
+	if rt := s.hyperliquidRuntime(); rt != nil && rt.client != nil && strings.EqualFold(rt.client.Network(), netName) {
+		return rt.client, nil
+	}
+	return hyperliquid.NewClient(netName)
+}
+
+// FetchVenueAccountBalance queries live Hyperliquid clearinghouseState, openOrders, and on-chain
+// maxBuilderFee for a connected Hyperliquid API account and persists the fresh snapshot.
+func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueAccountPublic, error) {
+	clean := strings.TrimSpace(id)
+	venueAccountsMu.Lock()
+	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		venueAccountsMu.Unlock()
+		return VenueAccountPublic{}, err
+	}
+	idx := -1
+	for i := range list {
+		if list[i].ID == clean {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		venueAccountsMu.Unlock()
+		return VenueAccountPublic{}, errors.New("venue account not found")
+	}
+	acct := list[idx].VenueAccountPublic
+	venueAccountsMu.Unlock()
+
+	if acct.AccountType != "hyperliquid_api" {
+		return acct, nil
+	}
+	queryAddr := nonEmpty(strings.TrimSpace(acct.MainAddress), strings.TrimSpace(acct.AgentAddress))
+	if queryAddr == "" {
+		return acct, errors.New("Hyperliquid address missing")
+	}
+	now := time.Now().UTC().Unix()
+	if s.providerFixture && s.hyperliquidRuntime() == nil {
+		acct.AccountValueUSD = 1250.50
+		acct.WithdrawableUSD = 980.25
+		acct.MarginUsedUSD = 270.25
+		acct.OpenPositions = 1
+		acct.OpenOrders = 2
+		acct.BalanceFetchedAt = now
+	} else {
+		cli, cErr := s.hyperliquidInfoClient(acct.Network)
+		if cErr != nil {
+			return acct, cErr
+		}
+		state, stErr := cli.FetchAccountState(ctx, queryAddr)
+		if stErr != nil {
+			return acct, stErr
+		}
+		acct.AccountValueUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.AccountValue), 64)
+		acct.WithdrawableUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.Withdrawable), 64)
+		acct.MarginUsedUSD, _ = strconv.ParseFloat(strings.TrimSpace(state.TotalMargin), 64)
+		acct.OpenPositions = len(state.Positions)
+		acct.OpenOrders = len(state.OpenOrders)
+		acct.BalanceFetchedAt = now
+
+		builderAddr := strings.TrimSpace(acct.BuilderAddress)
+		if builderAddr == "" {
+			if sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, onchain.FeeTierStandard); sched.BuilderAddress != "" {
+				builderAddr = sched.BuilderAddress
+				acct.BuilderAddress = builderAddr
+			}
+		}
+		if builderAddr != "" {
+			if approvedTenths, mErr := cli.FetchMaxBuilderFee(ctx, queryAddr, builderAddr); mErr == nil {
+				acct.ApprovedBuilderFeeTenthsBps = approvedTenths
+				if approvedTenths >= 30 {
+					acct.BuilderFeeApproved = true
+				}
+			}
+		}
+	}
+
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	fresh, lErr := s.loadVenueAccountsLocked()
+	if lErr == nil {
+		for i := range fresh {
+			if fresh[i].ID == clean {
+				fresh[i].AccountValueUSD = acct.AccountValueUSD
+				fresh[i].WithdrawableUSD = acct.WithdrawableUSD
+				fresh[i].MarginUsedUSD = acct.MarginUsedUSD
+				fresh[i].OpenPositions = acct.OpenPositions
+				fresh[i].OpenOrders = acct.OpenOrders
+				fresh[i].ApprovedBuilderFeeTenthsBps = acct.ApprovedBuilderFeeTenthsBps
+				fresh[i].BuilderFeeApproved = acct.BuilderFeeApproved
+				fresh[i].BalanceFetchedAt = acct.BalanceFetchedAt
+				fresh[i].UpdatedAt = now
+				_ = s.saveVenueAccountsLocked(fresh)
+				return fresh[i].VenueAccountPublic, nil
+			}
+		}
+	}
+	return acct, nil
+}
+
+// ApproveVenueBuilderFee handles the real Hyperliquid L1 EIP-712 approveBuilderFee lifecycle:
+// 1) Prepares EIP-712 typed-data for main-wallet eth_signTypedData_v4 signing when no signature is sent.
+// 2) Verifies on-chain maxBuilderFee directly from Hyperliquid L1 /info when verifyOnchainOnly=true.
+// 3) Verifies the EIP-712 signature against acct.MainAddress and posts approveBuilderFee to L1 /exchange.
+func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req VenueBuilderFeeApproveRequest) (VenueBuilderFeeApproveResponse, error) {
+	clean := strings.TrimSpace(id)
+	venueAccountsMu.Lock()
+	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		venueAccountsMu.Unlock()
+		return VenueBuilderFeeApproveResponse{}, err
+	}
+	var acct VenueAccountPublic
+	found := false
+	for _, r := range list {
+		if r.ID == clean {
+			acct = r.VenueAccountPublic
+			found = true
+			break
+		}
+	}
+	venueAccountsMu.Unlock()
+	if !found {
+		return VenueBuilderFeeApproveResponse{}, errors.New("venue account not found")
+	}
+	if acct.AccountType != "hyperliquid_api" {
+		return VenueBuilderFeeApproveResponse{}, errors.New("builder fee approval only applies to Hyperliquid accounts")
+	}
+	builderAddr := strings.TrimSpace(acct.BuilderAddress)
+	ratePct := nonEmpty(strings.TrimSpace(acct.BuilderFeeRatePct), "0.03%")
+	if builderAddr == "" {
+		sched := onchain.EffectiveHyperliquidBuilderFee(acct.Network, onchain.FeeTierStandard)
+		builderAddr = strings.TrimSpace(sched.BuilderAddress)
+		if sched.MaxFeeRatePct != "" {
+			ratePct = sched.MaxFeeRatePct
+		}
+	}
+	if builderAddr == "" {
+		return VenueBuilderFeeApproveResponse{}, errors.New("Fased Hyperliquid builder address is not configured on this build")
+	}
+	mainAddr := strings.TrimSpace(acct.MainAddress)
+	if mainAddr == "" {
+		return VenueBuilderFeeApproveResponse{}, errors.New("Hyperliquid main 0x address is required to verify or submit approveBuilderFee")
+	}
+
+	saveApproved := func(approved bool, tenths uint64) VenueAccountPublic {
+		now := time.Now().UTC().Unix()
+		venueAccountsMu.Lock()
+		defer venueAccountsMu.Unlock()
+		fresh, lErr := s.loadVenueAccountsLocked()
+		if lErr == nil {
+			for i := range fresh {
+				if fresh[i].ID == clean {
+					fresh[i].BuilderAddress = builderAddr
+					fresh[i].BuilderFeeRatePct = ratePct
+					fresh[i].BuilderFeeApproved = approved
+					if tenths > 0 {
+						fresh[i].ApprovedBuilderFeeTenthsBps = tenths
+					}
+					fresh[i].UpdatedAt = now
+					_ = s.saveVenueAccountsLocked(fresh)
+					return fresh[i].VenueAccountPublic
+				}
+			}
+		}
+		acct.BuilderFeeApproved = approved
+		acct.ApprovedBuilderFeeTenthsBps = tenths
+		return acct
+	}
+
+	// Path A: Verify live on-chain maxBuilderFee without submitting a new signature.
+	if req.VerifyOnchainOnly {
+		if s.providerFixture && s.hyperliquidRuntime() == nil {
+			updated := saveApproved(true, 30)
+			return VenueBuilderFeeApproveResponse{
+				Account:                  updated,
+				Approved:                 true,
+				OnchainApprovedTenthsBps: 30,
+				BuilderAddress:           builderAddr,
+				MaxFeeRatePct:            ratePct,
+				Message:                  "Verified on-chain builder fee approval (0.03%)",
+			}, nil
+		}
+		cli, cErr := s.hyperliquidInfoClient(acct.Network)
+		if cErr != nil {
+			return VenueBuilderFeeApproveResponse{}, cErr
+		}
+		tenths, mErr := cli.FetchMaxBuilderFee(ctx, mainAddr, builderAddr)
+		if mErr != nil {
+			return VenueBuilderFeeApproveResponse{}, mErr
+		}
+		ok := tenths >= 30
+		updated := saveApproved(ok, tenths)
+		msg := "Builder fee not yet approved on Hyperliquid L1 — sign with your main wallet"
+		if ok {
+			msg = fmt.Sprintf("Verified on-chain builder fee approval (%.2f%%)", float64(tenths)/1000.0)
+		}
+		return VenueBuilderFeeApproveResponse{
+			Account:                  updated,
+			Approved:                 ok,
+			OnchainApprovedTenthsBps: tenths,
+			BuilderAddress:           builderAddr,
+			MaxFeeRatePct:            ratePct,
+			Message:                  msg,
+		}, nil
+	}
+
+	// Path B: Signature provided — cryptographically verify EIP-712 signer == MainAddress and submit to Hyperliquid L1!
+	if strings.TrimSpace(req.SignatureR) != "" && strings.TrimSpace(req.SignatureS) != "" {
+		if req.Nonce == 0 {
+			return VenueBuilderFeeApproveResponse{}, errors.New("nonce required with EIP-712 signature")
+		}
+		if err := signer.VerifyHyperliquidApproveBuilderFeeSignature(mainAddr, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); err != nil {
+			return VenueBuilderFeeApproveResponse{}, fmt.Errorf("EIP-712 signature verification failed: %w", err)
+		}
+		if !(s.providerFixture && s.hyperliquidRuntime() == nil) {
+			cli, cErr := s.hyperliquidInfoClient(acct.Network)
+			if cErr != nil {
+				return VenueBuilderFeeApproveResponse{}, cErr
+			}
+			if subErr := cli.SubmitApproveBuilderFee(ctx, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); subErr != nil {
+				return VenueBuilderFeeApproveResponse{}, subErr
+			}
+		}
+		updated := saveApproved(true, 30)
+		return VenueBuilderFeeApproveResponse{
+			Account:                  updated,
+			Approved:                 true,
+			Submitted:                true,
+			OnchainApprovedTenthsBps: 30,
+			Nonce:                    req.Nonce,
+			BuilderAddress:           builderAddr,
+			MaxFeeRatePct:            ratePct,
+			Message:                  "EIP-712 approveBuilderFee verified and submitted to Hyperliquid L1",
+		}, nil
+	}
+
+	// Path C: Prepare fresh EIP-712 typed data for browser wallet (eth_signTypedData_v4) signing.
+	nonce := req.Nonce
+	if nonce == 0 {
+		nonce = uint64(time.Now().UTC().UnixMilli())
+	}
+	typedData, err := hyperliquid.BuildApproveBuilderFeeTypedData(acct.Network, builderAddr, ratePct, nonce)
+	if err != nil {
+		return VenueBuilderFeeApproveResponse{}, err
+	}
+	actionPayload, err := hyperliquid.BuildApproveBuilderFeePayload(acct.Network, builderAddr, ratePct, nonce)
+	if err != nil {
+		return VenueBuilderFeeApproveResponse{}, err
+	}
+	return VenueBuilderFeeApproveResponse{
+		Account:        acct,
+		Approved:       acct.BuilderFeeApproved,
+		Nonce:          nonce,
+		BuilderAddress: builderAddr,
+		MaxFeeRatePct:  ratePct,
+		TypedData:      typedData,
+		ActionPayload:  actionPayload,
+		Message:        "Sign EIP-712 typed data with your Hyperliquid main wallet to approve builder fee",
+	}, nil
 }
 
 func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridgeQuoteRequest) (HyperliquidBridgeQuoteResponse, error) {
@@ -791,6 +1090,39 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		writeJSON(w, 200, map[string]any{"review": rev})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/balance"):
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/balance")
+		acct, err := h.store.FetchVenueAccountBalance(ctx, id)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, map[string]any{"account": acct})
+	case strings.HasPrefix(rel, "venues/") && strings.HasSuffix(rel, "/approve-builder-fee"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(strings.TrimPrefix(rel, "venues/"), "/approve-builder-fee")
+		var req VenueBuilderFeeApproveRequest
+		if r.ContentLength > 0 {
+			if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
+				return
+			}
+		}
+		res, err := h.store.ApproveVenueBuilderFee(ctx, id, req)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, res)
 	case strings.HasPrefix(rel, "venues/"):
 		id := strings.TrimPrefix(rel, "venues/")
 		switch r.Method {
