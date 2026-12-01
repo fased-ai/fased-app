@@ -248,6 +248,9 @@ func walletRPC(ctx context.Context, endpoint string, rt http.RoundTripper, valid
 	sort.Slice(out.Tokens, func(i, j int) bool {
 		return out.Tokens[i].Program+out.Tokens[i].Mint < out.Tokens[j].Program+out.Tokens[j].Mint
 	})
+	if selection == nil && walletReadShouldSkipActivity(ctx) {
+		return out, nil
+	}
 	var signatures []struct {
 		Signature string          `json:"signature"`
 		Slot      *uint64         `json:"slot"`

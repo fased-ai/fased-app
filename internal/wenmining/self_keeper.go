@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -61,6 +62,9 @@ func (e *Engine) Start(ctx context.Context) {
 			case <-runCtx.Done():
 				timer.Stop()
 				return
+			case <-e.keeperWakeCh:
+				timer.Stop()
+				_, _ = e.TriggerSelfKeeperSweep(runCtx)
 			case <-timer.C:
 				_, _ = e.TriggerSelfKeeperSweep(runCtx)
 			}
@@ -69,25 +73,42 @@ func (e *Engine) Start(ctx context.Context) {
 }
 
 // nextKeeperDelay steps sweep cadence down to <= 4s while locally sealed commits
-// are approaching or inside the 30s on-chain reveal window (30s < remaining <= 90s).
+// are approaching or inside the 30s on-chain reveal window (30s < remaining <= 90s),
+// and relaxes idle cadence to 30s when zero active commits, sessions, or pending claims exist.
 func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.Duration {
 	if base <= revealFastPollInterval {
 		return base
 	}
 	e.keeperMu.Lock()
 	activeCommits := e.lastKeeperStatus.ActiveRoundCommits
+	pendingClaims := e.lastKeeperStatus.PendingClaimsCount
+	sweptWallets := e.lastKeeperStatus.SweptWallets
 	nextRev := e.lastKeeperStatus.NextRevealAt
 	e.keeperMu.Unlock()
-	if activeCommits <= 0 || nextRev <= 0 {
+	if activeCommits > 0 && nextRev > 0 {
+		nowSec := e.now().UTC().Unix()
+		endsAt := nextRev + revealWindowStartRemSec
+		rem := endsAt - nowSec
+		if rem > revealWindowEndRemSec && rem <= 90 {
+			return revealFastPollInterval
+		}
+	}
+	// When no mining wallets are active OR no active commits/claims/running sessions exist, sleep 30s between sweeps.
+	if sweptWallets == 0 {
+		if base < 30*time.Second {
+			return 30 * time.Second
+		}
 		return base
 	}
-	nowSec := e.now().UTC().Unix()
-	endsAt := nextRev + revealWindowStartRemSec
-	rem := endsAt - nowSec
-	if rem > revealWindowEndRemSec && rem <= 90 {
-		return revealFastPollInterval
+	if activeCommits == 0 && pendingClaims == 0 {
+		var runningSessions int
+		if e.db != nil {
+			_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_sessions WHERE status = 'active'`).Scan(&runningSessions)
+		}
+		if runningSessions == 0 && base < 30*time.Second {
+			return 30 * time.Second
+		}
 	}
-	_ = ctx
 	return base
 }
 
@@ -243,15 +264,7 @@ func (e *Engine) reconcileWalletPending(ctx context.Context, walletID string) {
 	if e.custody == nil || strings.TrimSpace(walletID) == "" {
 		return
 	}
-	_, ledger, _, err := e.custody.ListActivity(ctx, walletID)
-	if err != nil {
-		return
-	}
-	for _, entry := range ledger {
-		if entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerUnknown {
-			_, _ = e.custody.ReconcileLedgerEntry(ctx, walletID, entry.ID)
-		}
-	}
+	_, _ = e.custody.ReconcileWalletPending(ctx, walletID)
 }
 
 // SelfKeeperStatus returns the latest telemetry, next Auto-Reveal timestamp, and manifest health.
@@ -319,13 +332,6 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 // 7. Periodic 6h signed manifest sync
 func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, error) {
 	nowSec := e.now().UTC().Unix()
-	e.keeperMu.Lock()
-	dueManifest := len(e.manifestURLs) > 0 || !e.fixture
-	sinceSync := nowSec - e.lastManifestSync
-	e.keeperMu.Unlock()
-	if dueManifest && (e.lastManifestSync == 0 || sinceSync >= int64(e.manifestSyncInterval.Seconds())) {
-		_, _ = e.SyncManifest(ctx)
-	}
 
 	type sweepTarget struct {
 		cluster string
@@ -348,6 +354,15 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		}
 	}
 
+	e.keeperMu.Lock()
+	// Sync manifest when explicit URLs are configured OR at least 1 active mining wallet exists (never burn idle HTTP/RPC on 0-wallet installs).
+	dueManifest := len(e.manifestURLs) > 0 || (!e.fixture && len(targets) > 0)
+	sinceSync := nowSec - e.lastManifestSync
+	e.keeperMu.Unlock()
+	if dueManifest && (e.lastManifestSync == 0 || sinceSync >= int64(e.manifestSyncInterval.Seconds())) {
+		_, _ = e.SyncManifest(ctx)
+	}
+
 	primaryCluster := "devnet"
 	var primaryWallet *custody.WalletPublic
 	if len(targets) > 0 {
@@ -362,20 +377,30 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	var totalActiveCommits int
 	var totalPendingClaims int
 
+	// Zero active mining wallets -> strictly 0 Solana RPC calls while idle.
 	if len(targets) == 0 {
-		round := e.CurrentRound(ctx, primaryCluster)
-		e.emitUniqueEvent(fmt.Sprintf("opened:%s:%d", primaryCluster, round.RoundSlot), MiningEvent{
-			Event:     "round.opened",
-			Cluster:   primaryCluster,
-			RoundSlot: round.RoundSlot,
-		})
-		if round.RemainingSec <= 60 {
-			e.emitUniqueEvent(fmt.Sprintf("reveal:%s:%d", primaryCluster, round.RoundSlot), MiningEvent{
-				Event:     "round.reveal_window",
-				Cluster:   primaryCluster,
-				RoundSlot: round.RoundSlot,
-			})
+		ms := e.GetManifestStatus(ctx)
+		if ms.LastSyncError != "" {
+			lastErr = ms.LastSyncError
 		}
+		e.keeperMu.Lock()
+		st := SelfKeeperStatus{
+			Running:            e.keeperStarted,
+			Cluster:            primaryCluster,
+			LastSweepAt:        nowSec,
+			LastSweepSummary:   "idle (0 mining wallets)",
+			SweptWallets:       0,
+			ManifestSequence:   ms.Sequence,
+			ManifestStatus:     nonEmptyStr(ms.MainnetStatus, ms.Status),
+			ManifestVerifiedAt: ms.VerifiedAt,
+			ManifestCompatible: ms.Compatible,
+			ManifestError:      ms.CompatibilityError,
+			LastManifestSyncAt: e.lastManifestSync,
+			LastError:          lastErr,
+		}
+		e.lastKeeperStatus = st
+		e.keeperMu.Unlock()
+		return st, nil
 	}
 
 	for _, tgt := range targets {
@@ -455,7 +480,7 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		e.reconcileWalletPending(ctx, wid)
 	}
 	snap := e.readSnapshot(ctx, cluster, wid)
-	round := e.CurrentRound(ctx, cluster)
+	round := e.roundTelemetryFromSnapshot(ctx, cluster, snap)
 	bind := e.resolveClusterBinding(ctx, cluster)
 
 	// Emit round lifecycle events.
@@ -472,28 +497,49 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		})
 	}
 	if round.RoundSlot > 1 && !e.fixture {
-		checkSlots := []uint64{round.RoundSlot - 1}
+		// Reuse snap.LiveRaceRound (slot-1) already fetched by readSnapshot; only query slot-2 if not already emitted/settled.
+		if snap.LiveRaceRound != nil && snap.LiveRaceRound.Stage >= 3 {
+			e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, round.RoundSlot-1), MiningEvent{
+				Event:     "round.settled",
+				Cluster:   cluster,
+				RoundSlot: round.RoundSlot - 1,
+			})
+		}
 		if round.RoundSlot > 2 {
-			checkSlots = append(checkSlots, round.RoundSlot-2)
-		}
-		checkAddrs := make([]string, 0, len(checkSlots))
-		validSlots := make([]uint64, 0, len(checkSlots))
-		for _, s := range checkSlots {
-			if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, s); err == nil {
-				checkAddrs = append(checkAddrs, rkAddr)
-				validSlots = append(validSlots, s)
-			}
-		}
-		if len(checkAddrs) > 0 {
-			if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, checkAddrs); fErr == nil {
-				for idx, s := range validSlots {
-					if idx < len(raws) && len(raws[idx]) == onchain.WENMiningSpaceRound {
-						if prevRk, dErr := onchain.DecodeWENMiningRound(raws[idx]); dErr == nil && prevRk.Stage >= 3 {
-							e.emitUniqueEvent(fmt.Sprintf("settled:%s:%d", cluster, s), MiningEvent{
-								Event:     "round.settled",
-								Cluster:   cluster,
-								RoundSlot: s,
-							})
+			prev2 := round.RoundSlot - 2
+			evKey := fmt.Sprintf("settled:%s:%d", cluster, prev2)
+			e.keeperMu.Lock()
+			_, alreadyEmitted := e.emittedEvents[evKey]
+			e.keeperMu.Unlock()
+			if !alreadyEmitted {
+				var settledStage int
+				if e.db.QueryRowContext(ctx, `SELECT stage FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND round_slot = ?`,
+					normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, int64(prev2)).Scan(&settledStage) == nil && settledStage >= 3 {
+					e.emitUniqueEvent(evKey, MiningEvent{
+						Event:     "round.settled",
+						Cluster:   cluster,
+						RoundSlot: prev2,
+					})
+				} else {
+					checkKey := "prev2chk:" + evKey
+					e.keeperMu.Lock()
+					prevChk := e.emittedEvents[checkKey]
+					dueChk := nowSec < prevChk || nowSec-prevChk >= globalSnapshotTTLSec
+					if dueChk {
+						e.emittedEvents[checkKey] = nowSec
+					}
+					e.keeperMu.Unlock()
+					if dueChk {
+						if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, prev2); err == nil {
+							if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr}); fErr == nil && len(raws) > 0 && len(raws[0]) == onchain.WENMiningSpaceRound {
+								if prevRk, dErr := onchain.DecodeWENMiningRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
+									e.emitUniqueEvent(evKey, MiningEvent{
+										Event:     "round.settled",
+										Cluster:   cluster,
+										RoundSlot: prev2,
+									})
+								}
+							}
 						}
 					}
 				}
@@ -695,6 +741,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 	}
 
 	// 2. Auto-Claim (SOL + Vested SAT + cbBTC w/ SolEscape) + CloseNonce(18).
+	didClaimOrUnstake := false
 	items, _ := e.ListClaimableItemsForCluster(ctx, cluster, wid)
 	res.pendingClaims = len(items)
 	if mPol.AutoClaim && len(items) > 0 {
@@ -709,6 +756,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					Autonomous: true,
 				}); cErr == nil {
 					claimedCnt++
+					didClaimOrUnstake = true
 					if !e.fixture {
 						e.reconcileWalletPending(ctx, wid)
 					}
@@ -723,6 +771,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					Autonomous: true,
 				}); cErr == nil {
 					claimedCnt++
+					didClaimOrUnstake = true
 					if !e.fixture {
 						e.reconcileWalletPending(ctx, wid)
 					}
@@ -739,6 +788,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					Autonomous: true,
 				}); cErr == nil {
 					claimedCnt++
+					didClaimOrUnstake = true
 					if !e.fixture {
 						e.reconcileWalletPending(ctx, wid)
 					}
@@ -754,6 +804,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 						WalletID: wid, Cluster: cluster, RoundSlot: it.RoundSlot, Nonce: it.Nonce, Autonomous: true,
 					}); nErr == nil {
 						closedNonces++
+						didClaimOrUnstake = true
 						if !e.fixture {
 							e.reconcileWalletPending(ctx, wid)
 						}
@@ -786,6 +837,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		if computeClaimableStakingBtcAtoms(snap.Staking, snap.StakePos, nowSec) > 0 {
 			if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, CreateATA: true}, custody.MiningOpClaimStaking, "claim_staking", true, ""); sErr == nil {
 				res.summaryParts = append(res.summaryParts, "claimed staking btc")
+				didClaimOrUnstake = true
 				if !e.fixture {
 					e.reconcileWalletPending(ctx, wid)
 				}
@@ -818,107 +870,161 @@ ORDER BY round_slot DESC LIMIT 4`,
 			for rows.Next() {
 				var sl uint64
 				if rows.Scan(&sl) == nil {
+					var settledStage int
+					if e.db.QueryRowContext(ctx, `SELECT stage FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND round_slot = ?`,
+						normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, int64(sl)).Scan(&settledStage) == nil && settledStage >= 3 {
+						continue
+					}
 					slots = append(slots, sl)
 				}
 			}
 			_ = rows.Close()
-			for _, candSlot := range slots {
-				rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, candSlot)
-				if err != nil {
-					continue
-				}
-				raws, _, _, rErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr})
-				if rErr != nil || len(raws) == 0 || len(raws[0]) != onchain.WENMiningSpaceRound {
-					continue
-				}
-				rk, dErr := onchain.DecodeWENMiningRound(raws[0])
-				if dErr != nil || rk.Stage >= 3 {
-					continue
-				}
-				expectedEnd := rk.Start + onchain.WENMiningRoundIntervalSec
-				if expectedEnd <= 0 || nowSec-expectedEnd <= 180 {
-					continue
-				}
-				req, ok := e.planTier2FallbackStep(ctx, cluster, wid, bind.ProgramID, rkAddr, candSlot, rk, snap.Runtime)
-				if !ok {
-					continue
-				}
-				if _, _, crErr := e.SubmitFallbackSettle(ctx, req); crErr == nil {
-					res.summaryParts = append(res.summaryParts, fmt.Sprintf("fallback %s #%d", req.FallbackStep, candSlot))
-					if !e.fixture {
-						e.reconcileWalletPending(ctx, wid)
+			if len(slots) > 0 {
+				candAddrs := make([]string, 0, len(slots))
+				candSlots := make([]uint64, 0, len(slots))
+				for _, candSlot := range slots {
+					if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, candSlot); err == nil {
+						candAddrs = append(candAddrs, rkAddr)
+						candSlots = append(candSlots, candSlot)
 					}
-				} else {
-					res.lastErr = crErr.Error()
 				}
-				break
+				if len(candAddrs) > 0 {
+					if raws, _, _, rErr := e.fetchAccounts(ctx, cluster, wid, candAddrs); rErr == nil {
+						for idx, candSlot := range candSlots {
+							if idx >= len(raws) || len(raws[idx]) != onchain.WENMiningSpaceRound {
+								continue
+							}
+							rk, dErr := onchain.DecodeWENMiningRound(raws[idx])
+							if dErr != nil || rk.Stage >= 3 {
+								continue
+							}
+							expectedEnd := rk.Start + onchain.WENMiningRoundIntervalSec
+							if expectedEnd <= 0 || nowSec-expectedEnd <= 180 {
+								continue
+							}
+							req, ok := e.planTier2FallbackStep(ctx, cluster, wid, bind.ProgramID, candAddrs[idx], candSlot, rk, snap.Runtime)
+							if !ok {
+								continue
+							}
+							if _, _, crErr := e.SubmitFallbackSettle(ctx, req); crErr == nil {
+								res.summaryParts = append(res.summaryParts, fmt.Sprintf("fallback %s #%d", req.FallbackStep, candSlot))
+								if !e.fixture {
+									e.reconcileWalletPending(ctx, wid)
+								}
+							} else {
+								res.lastErr = crErr.Error()
+							}
+							break
+						}
+					}
+				}
 			}
 		}
 	}
 
 	// 5. Post-Claim Auto-Sweep to Vault when enabled on non-manual wallet policy.
+	// Guarded so idle wallets NEVER burn 10-credit Helius DAS getAssetsByOwner every 10s:
+	// only check PlanWalletSweep right after a claim/unstake OR once every 15 minutes (and pre-check snap.WalletSol first!).
 	if wallet.Policy.Sweep != nil && wallet.Policy.Sweep.Enabled && wallet.Policy.ApprovalMode != custody.ApprovalManualReview && e.custody != nil {
-		if plan, pErr := e.custody.PlanWalletSweep(ctx, wid); pErr == nil && plan.Eligible && plan.Destination != "" {
-			reconcileSweep := func(entry custody.LedgerEntry) {
-				if entry.ID == "" || entry.State == custody.LedgerConfirmed || entry.State == custody.LedgerFailed {
-					return
+		e.keeperMu.Lock()
+		lastCheck := e.lastSweepCheckAt[wid]
+		e.keeperMu.Unlock()
+		dueSweep := didClaimOrUnstake || (lastCheck > 0 && nowSec-lastCheck >= autoSweepFallbackIntervalSec)
+		// Also run if we have never checked yet AND snap.WalletSol already exceeds the trigger (or tokens sweep enabled).
+		if !dueSweep && lastCheck == 0 {
+			if snap.WalletSol > 0 {
+				solLamports := uint64(math.Round(snap.WalletSol * 1e9))
+				if wallet.Policy.Sweep.TriggerAboveLamports > 0 && solLamports > wallet.Policy.Sweep.TriggerAboveLamports {
+					dueSweep = true
 				}
-				deadline := time.Now().Add(20 * time.Second)
-				for time.Now().Before(deadline) && ctx.Err() == nil {
-					if rec, err := e.custody.ReconcileLedgerEntry(ctx, wid, entry.ID); err == nil {
-						if rec.State == custody.LedgerConfirmed || rec.State == custody.LedgerFailed {
-							return
-						}
-					}
-					select {
-					case <-ctx.Done():
+			} else if e.fixture {
+				dueSweep = true
+			}
+			if !dueSweep {
+				e.keeperMu.Lock()
+				e.lastSweepCheckAt[wid] = nowSec
+				e.keeperMu.Unlock()
+			}
+		}
+		if dueSweep && !didClaimOrUnstake && !wallet.Policy.Sweep.SweepTokens && !e.fixture && snap.WalletSol > 0 {
+			solLamports := uint64(math.Round(snap.WalletSol * 1e9))
+			if wallet.Policy.Sweep.TriggerAboveLamports > 0 && solLamports <= wallet.Policy.Sweep.TriggerAboveLamports {
+				dueSweep = false
+				e.keeperMu.Lock()
+				e.lastSweepCheckAt[wid] = nowSec
+				e.keeperMu.Unlock()
+			}
+		}
+		if dueSweep {
+			e.keeperMu.Lock()
+			e.lastSweepCheckAt[wid] = nowSec
+			e.keeperMu.Unlock()
+		}
+		if dueSweep {
+			if plan, pErr := e.custody.PlanWalletSweep(ctx, wid); pErr == nil && plan.Eligible && plan.Destination != "" {
+				reconcileSweep := func(entry custody.LedgerEntry) {
+					if entry.ID == "" || entry.State == custody.LedgerConfirmed || entry.State == custody.LedgerFailed {
 						return
-					case <-time.After(650 * time.Millisecond):
 					}
-				}
-			}
-			sweptCount := 0
-			if plan.SweepLamports > 0 {
-				if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
-					WalletID:    wid,
-					Operation:   "solana.nativeTransfer",
-					Destination: plan.Destination,
-					AmountRaw:   plan.SweepLamports,
-					IsBotOrAuto: true,
-				}); rErr == nil && rev.SimulationOK {
-					if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
-						sweptCount++
-						if len(plan.TokenSweeps) > 0 {
-							reconcileSweep(led)
+					deadline := time.Now().Add(20 * time.Second)
+					pollDelays := []time.Duration{1 * time.Second, 2 * time.Second, 3 * time.Second}
+					for attempt := 0; time.Now().Before(deadline) && ctx.Err() == nil; attempt++ {
+						if rec, err := e.custody.ReconcileLedgerEntry(ctx, wid, entry.ID); err == nil {
+							if rec.State == custody.LedgerConfirmed || rec.State == custody.LedgerFailed {
+								return
+							}
+						}
+						delay := pollDelays[min(attempt, len(pollDelays)-1)]
+						select {
+						case <-ctx.Done():
+							return
+						case <-time.After(delay):
 						}
 					}
 				}
-			}
-			for idx, tok := range plan.TokenSweeps {
-				if tok.AmountRaw == 0 {
-					continue
-				}
-				if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
-					WalletID:      wid,
-					Operation:     "solana.splTransferChecked",
-					Destination:   plan.Destination,
-					Mint:          tok.Mint,
-					TokenProgram:  tok.TokenProgram,
-					Decimals:      tok.Decimals,
-					AmountRaw:     tok.AmountRaw,
-					CreateDestATA: true,
-					IsBotOrAuto:   true,
-				}); rErr == nil && rev.SimulationOK {
-					if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
-						sweptCount++
-						if idx+1 < len(plan.TokenSweeps) {
-							reconcileSweep(led)
+				sweptCount := 0
+				if plan.SweepLamports > 0 {
+					if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+						WalletID:    wid,
+						Operation:   "solana.nativeTransfer",
+						Destination: plan.Destination,
+						AmountRaw:   plan.SweepLamports,
+						IsBotOrAuto: true,
+					}); rErr == nil && rev.SimulationOK {
+						if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
+							sweptCount++
+							if len(plan.TokenSweeps) > 0 {
+								reconcileSweep(led)
+							}
 						}
 					}
 				}
-			}
-			if sweptCount > 0 {
-				res.summaryParts = append(res.summaryParts, fmt.Sprintf("swept %d to vault", sweptCount))
+				for idx, tok := range plan.TokenSweeps {
+					if tok.AmountRaw == 0 {
+						continue
+					}
+					if rev, rErr := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+						WalletID:      wid,
+						Operation:     "solana.splTransferChecked",
+						Destination:   plan.Destination,
+						Mint:          tok.Mint,
+						TokenProgram:  tok.TokenProgram,
+						Decimals:      tok.Decimals,
+						AmountRaw:     tok.AmountRaw,
+						CreateDestATA: true,
+						IsBotOrAuto:   true,
+					}); rErr == nil && rev.SimulationOK {
+						if led, eErr := e.custody.ExecuteNativeReview(ctx, wid, rev.ID, "self-keeper:auto-sweep"); eErr == nil {
+							sweptCount++
+							if idx+1 < len(plan.TokenSweeps) {
+								reconcileSweep(led)
+							}
+						}
+					}
+				}
+				if sweptCount > 0 {
+					res.summaryParts = append(res.summaryParts, fmt.Sprintf("swept %d to vault", sweptCount))
+				}
 			}
 		}
 	}

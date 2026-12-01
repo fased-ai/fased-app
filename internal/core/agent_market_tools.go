@@ -288,7 +288,7 @@ func fetchMarketJSON(ctx context.Context, client *http.Client, targetURL string,
 	return errors.New("market request retry exhausted")
 }
 
-func readWalletBalanceSnapshot(ctx context.Context, s *Store, chosen *Account, revision int64, rpcRefOverride string, maxTokens int) (map[string]any, error) {
+func readWalletBalanceSnapshot(ctx context.Context, s *Store, chosen *Account, revision int64, rpcRefOverride string, maxTokens int, skipActivity bool) (map[string]any, error) {
 	address := ""
 	if pub, decErr := hex.DecodeString(chosen.PublicKey); decErr == nil && len(pub) == 32 && hex.EncodeToString(pub) == chosen.PublicKey {
 		address = onchain.Base58(pub)
@@ -351,9 +351,10 @@ func readWalletBalanceSnapshot(ctx context.Context, s *Store, chosen *Account, r
 	}
 
 	snap, err := s.ReadWallet(ctx, WalletReadCommand{
-		AccountID: chosen.ID,
-		Revision:  revision,
-		Ref:       rpcRef,
+		AccountID:    chosen.ID,
+		Revision:     revision,
+		Ref:          rpcRef,
+		SkipActivity: skipActivity,
 	})
 	if err != nil {
 		return nil, err
@@ -460,7 +461,7 @@ func toolGetWalletBalances(ctx context.Context, s *Store, _ string, rawArgs json
 		}
 		chosen = &view.Record.Accounts[0]
 	}
-	return readWalletBalanceSnapshot(ctx, s, chosen, view.Record.Revision, "", 25)
+	return readWalletBalanceSnapshot(ctx, s, chosen, view.Record.Revision, "", 25, false)
 }
 
 func toolGetPortfolioSummary(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
@@ -488,7 +489,7 @@ func toolGetPortfolioSummary(ctx context.Context, s *Store, profileID string, ra
 		if len(wallets) >= 10 {
 			break
 		}
-		snap, readErr := readWalletBalanceSnapshot(ctx, s, acc, view.Record.Revision, args.RPCRef, 10)
+		snap, readErr := readWalletBalanceSnapshot(ctx, s, acc, view.Record.Revision, args.RPCRef, 10, true)
 		if readErr != nil {
 			wallets = append(wallets, map[string]any{
 				"accountId": acc.ID,

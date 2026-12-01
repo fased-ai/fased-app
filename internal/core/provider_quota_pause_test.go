@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 // A provider rejection or uncertain use must stop the shared account, including
@@ -108,5 +110,97 @@ func TestQuotaAPIFailurePausesSharedAccount(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// Stage 3 RPC Regression Guard (fased-rpc-testing-and-overuse-guide.md):
+// 1. MaxRequestsPerMin is enforced inside CheckServiceQuota.
+// 2. custody + wenmining Helius RPC calls automatically increment "helius" CreditsToday & RequestsToday.
+func TestHeliusServiceQuotaRPMAndUsageWiring(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	s := fixtureStore(t)
+
+	// 1. Verify MaxRequestsPerMin enforcement.
+	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{
+		ServiceID:         "helius",
+		Category:          "data_api",
+		Label:             "Helius Solana RPC & DAS",
+		DailyCreditBudget: 100_000,
+		MaxRequestsPerMin: 2,
+		FailClosed:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if dec, err := s.CheckServiceQuota(ctx, "helius"); err != nil || !dec.Allowed {
+		t.Fatalf("expected 1st RPM check allowed, got %+v err=%v", dec, err)
+	}
+	_, _ = s.RecordServiceUsage(ctx, "helius", 0, 1)
+	_, _ = s.RecordServiceUsage(ctx, "helius", 0, 1)
+	if dec, err := s.CheckServiceQuota(ctx, "helius"); err != nil || dec.Allowed || !strings.Contains(dec.Reason, "RPM limit") {
+		t.Fatalf("expected 3rd request blocked by MaxRequestsPerMin=2, got %+v err=%v", dec, err)
+	}
+
+	// 2. Raise RPM cap and verify real custody FetchBalance (DAS 10 cr) + ReadWalletAccountsRPC (1 cr) increment Helius credits!
+	if _, err := s.UpsertServiceQuota(ctx, ServiceQuotaRule{
+		ServiceID:         "helius",
+		Category:          "data_api",
+		Label:             "Helius Solana RPC & DAS",
+		DailyCreditBudget: 100_000,
+		MaxRequestsPerMin: 120,
+		FailClosed:        true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s.marketDataTransport = aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var body string
+		switch {
+		case strings.Contains(string(raw), `"getGenesisHash"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
+		case strings.Contains(string(raw), `"getSlot"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":12345}`
+		case strings.Contains(string(raw), `"getAssetsByOwner"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":{"nativeBalance":{"lamports":500000000,"price_per_sol":150,"total_price":75},"items":[]}}`
+		default:
+			body = `{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}`
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+	svc, err := s.custodyService()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := svc.CreateNativeWallet(ctx, "Metered Helius", custody.RoleMining, "https://devnet.helius-rpc.com/?api-key=test-quota")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeRules, _ := s.ListServiceQuotas(ctx)
+	var beforeCredits int64
+	for _, r := range beforeRules {
+		if r.ServiceID == "helius" {
+			beforeCredits = r.CreditsToday
+		}
+	}
+	if _, err := svc.FetchBalance(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{w.PublicKey}); err != nil {
+		t.Fatal(err)
+	}
+	afterRules, _ := s.ListServiceQuotas(ctx)
+	var afterCredits int64
+	for _, r := range afterRules {
+		if r.ServiceID == "helius" {
+			afterCredits = r.CreditsToday
+		}
+	}
+	// Expect +10 (getAssetsByOwner) + 1 (getMultipleAccounts) = +11 credits!
+	if delta := afterCredits - beforeCredits; delta != 11 {
+		t.Fatalf("expected custody DAS(10)+getMultipleAccounts(1) = +11 Helius credits, got delta=%d (before=%d after=%d)", delta, beforeCredits, afterCredits)
 	}
 }

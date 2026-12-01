@@ -877,17 +877,17 @@ func TestMiningRevealBatchDecoupledAndBoundedPriorityFees(t *testing.T) {
 			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(body))}, nil
 		}
 	}
-	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{0, 0, 0}), "https://api.devnet.solana.com"); fee != 0 {
-		t.Fatalf("expected 0 priority fee when uncongested, got %d", fee)
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{0, 0, 0}), "https://api.devnet.solana.com"); fErr != nil || fee != 0 {
+		t.Fatalf("expected 0 priority fee when uncongested, got %d err=%v", fee, fErr)
 	}
-	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{100, 200, 300, 400}), "https://api.devnet.solana.com"); fee != 5_000 {
-		t.Fatalf("expected congested floor 5_000, got %d", fee)
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{100, 200, 300, 400}), "https://api.devnet.solana.com"); fErr != nil || fee != 5_000 {
+		t.Fatalf("expected congested floor 5_000, got %d err=%v", fee, fErr)
 	}
-	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{10_000, 20_000, 30_000, 40_000}), "https://api.devnet.solana.com"); fee != 30_000 {
-		t.Fatalf("expected P75=30_000, got %d", fee)
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{10_000, 20_000, 30_000, 40_000}), "https://api.devnet.solana.com"); fErr != nil || fee != 30_000 {
+		t.Fatalf("expected P75=30_000, got %d err=%v", fee, fErr)
 	}
-	if fee := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{80_000, 120_000, 500_000}), "https://api.devnet.solana.com"); fee != 50_000 {
-		t.Fatalf("expected congested cap 50_000, got %d", fee)
+	if fee, fErr := estimatePriorityFeeRPC(ctx, makeFeeRT([]uint64{80_000, 120_000, 500_000}), "https://api.devnet.solana.com"); fErr != nil || fee != 50_000 {
+		t.Fatalf("expected congested cap 50_000, got %d err=%v", fee, fErr)
 	}
 
 	// 2. Decoupled Auto-Reveal (AutoClaim=false + ApprovalManualReview) & batched RevealPageBatch(37).

@@ -2,9 +2,15 @@ package wenmining
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"io"
 	"math"
+	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,5 +531,94 @@ func TestSubmitCommitRejectsClosedEntryWindow(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "entry window closed") {
 		t.Fatalf("expected entry window closed error during reveal phase, got %v", err)
+	}
+}
+
+// Stage 3 RPC Regression Guard (fased-rpc-testing-and-overuse-guide.md):
+// 1. 5 concurrent readSnapshot calls coalesce to 1 upstream batch via singleflight.
+// 2. Closed/nil round slots older than currentSlot-2 are tombstoned and never re-fetched on subsequent syncRecentRoundsOnChain.
+func TestReadSnapshotSingleflightAndClosedSlotTombstones(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	prog := onchain.WENMiningDevnetProgramID
+	ledger := onchain.WENMiningDevnetLedgerID
+	mint, _ := onchain.WENMiningMintPDA(prog, ledger)
+	rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
+	nowVal := int64(1796068800)
+	rtFrame := buildTestRuntimeFrame(ledger, mint, onchain.WENMiningDevnetBTCMint, nowVal-600*20, 1)
+
+	var rtBatches atomic.Int64
+	var syncCalls atomic.Int64
+	mockRT := testRT(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		if req.Method == "getMultipleAccounts" {
+			var params []json.RawMessage
+			_ = json.Unmarshal(req.Params, &params)
+			var addrs []string
+			if len(params) > 0 {
+				_ = json.Unmarshal(params[0], &addrs)
+			}
+			// Simulate brief network latency so all 5 concurrent callers overlap in flight.
+			time.Sleep(15 * time.Millisecond)
+			vals := make([]any, len(addrs))
+			hasRT := false
+			for i, a := range addrs {
+				if a == rtAddr {
+					hasRT = true
+					vals[i] = map[string]any{"owner": prog, "lamports": 1000, "data": []string{base64.StdEncoding.EncodeToString(rtFrame), "base64"}}
+				} else {
+					vals[i] = nil
+				}
+			}
+			if hasRT {
+				rtBatches.Add(1)
+			} else if len(addrs) > 5 {
+				syncCalls.Add(1)
+			}
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"value": vals}})
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(b)))}, nil
+		}
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":null}`))}, nil
+	})
+
+	eng, err := NewEngine(Config{
+		DataDir:      t.TempDir(),
+		DevnetRPCURL: "https://devnet.helius-rpc.com/?api-key=test-sf",
+		FixtureMode:  false,
+		HTTPClient:   &http.Client{Transport: mockRT},
+		Now:          func() time.Time { return time.Unix(nowVal, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// 1. Fire 5 concurrent readSnapshot calls -> must coalesce to 1 singleflight global batch!
+	var wg sync.WaitGroup
+	for range 5 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_ = eng.readSnapshot(ctx, "devnet", "")
+		}()
+	}
+	wg.Wait()
+	if got := rtBatches.Load(); got != 1 {
+		t.Fatalf("expected 5 concurrent readSnapshot calls to coalesce to 1 upstream batch, got %d", got)
+	}
+
+	// 2. Advance clock past streakSyncThrottleSec (30s) and re-run syncRecentRoundsOnChain for same slot:
+	// all nil closed slots (< currentSlot-2) were tombstoned on the 1st pass, so syncCalls must NOT increase!
+	beforeSync := syncCalls.Load()
+	nowVal += 45
+	eng.syncRecentRoundsOnChain(ctx, "devnet", "", prog, ledger, 20, 20, true)
+	if afterSync := syncCalls.Load(); afterSync != beforeSync {
+		t.Fatalf("expected tombstoned nil slots not to be re-scanned (before=%d after=%d)", beforeSync, afterSync)
 	}
 }

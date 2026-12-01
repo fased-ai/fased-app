@@ -123,8 +123,14 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/wallets/", ss.handleWalletSubroute)
 	mux.HandleFunc("/v1/mining/manifest", ss.handleMiningManifest)
 
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mCtx, scope := withRPCRuntime(r.Context(), ss.svc.rpcRT)
+		mw := &rpcMeterResponseWriter{ResponseWriter: w, scope: scope}
+		mux.ServeHTTP(mw, r.WithContext(mCtx))
+	})
+
 	srv := &http.Server{
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      35 * time.Second,
@@ -912,13 +918,25 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		var req struct {
-			Addrs []string `json:"addrs"`
+			Addrs     []string `json:"addrs"`
+			DataSlice *struct {
+				Offset int `json:"offset"`
+				Length int `json:"length"`
+			} `json:"dataSlice,omitempty"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
 			return
 		}
-		out, err := s.svc.ReadWalletAccountsRPC(r.Context(), walletID, req.Addrs)
+		var (
+			out WalletAccountsRPCResult
+			err error
+		)
+		if req.DataSlice != nil && req.DataSlice.Offset >= 0 && req.DataSlice.Length > 0 {
+			out, err = s.svc.ReadWalletAccountsSlicedRPC(r.Context(), walletID, req.Addrs, req.DataSlice.Offset, req.DataSlice.Length)
+		} else {
+			out, err = s.svc.ReadWalletAccountsRPC(r.Context(), walletID, req.Addrs)
+		}
 		if err != nil {
 			writeSockErr(w, err)
 			return
@@ -1105,6 +1123,15 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 		}
 		w.WriteHeader(http.StatusNotFound)
 	case "ledger":
+		if len(parts) == 3 && parts[2] == "reconcile-pending" && r.Method == http.MethodPost {
+			entries, err := s.svc.ReconcileWalletPending(r.Context(), walletID)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, map[string]any{"entries": entries})
+			return
+		}
 		if len(parts) == 4 && parts[3] == "reconcile" && r.Method == http.MethodPost {
 			entryID, err := url.PathUnescape(parts[2])
 			if err != nil {
@@ -1184,4 +1211,33 @@ func (s *SocketServer) handleMiningManifest(w http.ResponseWriter, r *http.Reque
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+type rpcMeterResponseWriter struct {
+	http.ResponseWriter
+	scope       *rpcMeterScope
+	wroteHeader bool
+}
+
+func (rw *rpcMeterResponseWriter) stampHeaders() {
+	if rw.wroteHeader || rw.scope == nil {
+		return
+	}
+	rw.wroteHeader = true
+	if c := rw.scope.credits.Load(); c > 0 {
+		rw.Header().Set("X-Fased-RPC-Credits", strconv.FormatInt(c, 10))
+		if rw.scope.helius.Load() {
+			rw.Header().Set("X-Fased-RPC-Helius", "1")
+		}
+	}
+}
+
+func (rw *rpcMeterResponseWriter) WriteHeader(code int) {
+	rw.stampHeaders()
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *rpcMeterResponseWriter) Write(p []byte) (int, error) {
+	rw.stampHeaders()
+	return rw.ResponseWriter.Write(p)
 }

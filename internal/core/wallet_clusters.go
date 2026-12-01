@@ -385,7 +385,8 @@ func waitCustodyLedgerTerminal(ctx context.Context, svc custody.Backend, walletI
 	}
 	deadline := time.Now().Add(maxWait)
 	cur := entry
-	for time.Now().Before(deadline) {
+	delays := []time.Duration{1 * time.Second, 1500 * time.Millisecond, 2500 * time.Millisecond, 3 * time.Second}
+	for attempt := 0; time.Now().Before(deadline); attempt++ {
 		if ctx.Err() != nil {
 			return cur
 		}
@@ -395,10 +396,11 @@ func waitCustodyLedgerTerminal(ctx context.Context, svc custody.Backend, walletI
 				return cur
 			}
 		}
+		wait := delays[min(attempt, len(delays)-1)]
 		select {
 		case <-ctx.Done():
 			return cur
-		case <-time.After(650 * time.Millisecond):
+		case <-time.After(wait):
 		}
 	}
 	return cur
@@ -482,6 +484,30 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 		Items:            make([]BatchTransferItem, 0, len(filteredTargets)),
 	}
 
+	// Pre-batch SOL balances for smart_top_up targets using 1-credit getMultipleAccounts (ReadWalletAccountsRPC)
+	// instead of N × 10-credit Helius DAS FetchBalance calls!
+	targetLamports := make(map[string]uint64, len(filteredTargets))
+	targetLamportsOK := make(map[string]bool, len(filteredTargets))
+	if mode == "smart_top_up" && len(filteredTargets) > 0 {
+		for off := 0; off < len(filteredTargets); off += 100 {
+			end := min(off+100, len(filteredTargets))
+			chunk := filteredTargets[off:end]
+			addrs := make([]string, len(chunk))
+			for i, tw := range chunk {
+				addrs[i] = tw.PublicKey
+			}
+			if res, rErr := svc.ReadWalletAccountsRPC(ctx, src.ID, addrs); rErr == nil && len(res.Lamports) == len(chunk) {
+				// Fixture mode returns empty 0 lamports for ReadWalletAccountsRPC; only trust live RPC lamports when non-fixture.
+				if !(s.providerFixture && s.marketDataTransport == nil) {
+					for i, tw := range chunk {
+						targetLamports[tw.ID] = res.Lamports[i]
+						targetLamportsOK[tw.ID] = true
+					}
+				}
+			}
+		}
+	}
+
 	type pendingLeg struct {
 		itemIdx int
 		dest    string
@@ -508,14 +534,22 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 				amt = v
 			}
 		case "smart_top_up":
-			tb, bErr := svc.FetchBalance(ctx, tw.ID)
-			if bErr == nil {
-				curStr = custody.FormatLamportsToSOL(tb.Lamports)
-				if tb.Lamports < targetBalLam {
-					amt = targetBalLam - tb.Lamports
+			if targetLamportsOK[tw.ID] {
+				lamps := targetLamports[tw.ID]
+				curStr = custody.FormatLamportsToSOL(lamps)
+				if lamps < targetBalLam {
+					amt = targetBalLam - lamps
 				}
 			} else {
-				amt = targetBalLam
+				tb, bErr := svc.FetchBalance(ctx, tw.ID)
+				if bErr == nil {
+					curStr = custody.FormatLamportsToSOL(tb.Lamports)
+					if tb.Lamports < targetBalLam {
+						amt = targetBalLam - tb.Lamports
+					}
+				} else {
+					amt = targetBalLam
+				}
 			}
 		}
 

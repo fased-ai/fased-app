@@ -6,7 +6,10 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
@@ -215,5 +218,242 @@ func TestToken2022ManualSendBatchOpsAndPanicEvacuateToVault(t *testing.T) {
 	}
 	if _, err := svc.ExecuteNativeReview(t.Context(), trader.ID, panicRev.ID, "owner-panic"); err != nil {
 		t.Fatalf("expected PanicEvacuate execution to owned Vault to succeed: %v", err)
+	}
+}
+
+// Stage 3 RPC Regression Guard (fased-rpc-testing-and-overuse-guide.md):
+// 1. Repeat FetchBalance and FetchWalletHistory within TTL return cached results (0 extra RPC calls).
+// 2. After history TTL expires, already-seen confirmed signatures incur 0 extra getTransaction calls.
+// 3. ReconcileWalletPending batches N signatures into 1 getSignatureStatuses call (searchTransactionHistory=false).
+// 4. estimatePriorityFeeRPC returning 0 from primary does NOT trigger FallbackURL.
+// 5. HTTP 429 on primary Helius DAS produces <= 3 upstream attempts (no same-host amplification storm).
+func TestCustodyRPCBudgetCachesBatchReconcileFeeAnd429(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	var mu sync.Mutex
+	counts := map[string]int{}
+	var fallbackFeeCalls atomic.Int64
+	var sawSearchHistoryTrue atomic.Bool
+	var lastSigBatchLen atomic.Int64
+	var force429 atomic.Bool
+
+	nowSec := atomic.Int64{}
+	nowSec.Store(1796068800)
+
+	tr := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.Unmarshal(raw, &req)
+		mu.Lock()
+		counts[req.Method]++
+		mu.Unlock()
+
+		if force429.Load() && req.Method != "getGenesisHash" && req.Method != "getSlot" {
+			return &http.Response{
+				StatusCode: http.StatusTooManyRequests,
+				Header:     http.Header{"Content-Type": {"application/json"}, "Retry-After": {"1"}},
+				Body:       io.NopCloser(strings.NewReader(`{"error":{"code":429,"message":"rate limited"}}`)),
+			}, nil
+		}
+
+		if strings.Contains(r.URL.Host, "fallback") && req.Method == "getRecentPrioritizationFees" {
+			fallbackFeeCalls.Add(1)
+		}
+
+		var body string
+		switch req.Method {
+		case "getGenesisHash":
+			body = `{"jsonrpc":"2.0","id":1,"result":"` + SolanaDevnetGenesis + `"}`
+		case "getSlot":
+			body = `{"jsonrpc":"2.0","id":1,"result":12345}`
+		case "getAssetsByOwner":
+			body = `{"jsonrpc":"2.0","id":1,"result":{"nativeBalance":{"lamports":900000000,"price_per_sol":150,"total_price":135},"items":[]}}`
+		case "getSignaturesForAddress":
+			body = `{"jsonrpc":"2.0","id":1,"result":[{"signature":"5SigCached1111111111111111111111111111111111111111111111111111111111111111111111111111","slot":100,"err":null,"blockTime":1796068700}]}`
+		case "getTransaction":
+			body = `{"jsonrpc":"2.0","id":1,"result":{"slot":100,"blockTime":1796068700,"meta":{"err":null,"fee":5000,"preBalances":[1000000000],"postBalances":[999995000],"preTokenBalances":[],"postTokenBalances":[]},"transaction":{"message":{"accountKeys":[]}}}}`
+		case "getSignatureStatuses":
+			var p []json.RawMessage
+			_ = json.Unmarshal(req.Params, &p)
+			var sigs []string
+			if len(p) > 0 {
+				_ = json.Unmarshal(p[0], &sigs)
+			}
+			lastSigBatchLen.Store(int64(len(sigs)))
+			if len(p) > 1 && strings.Contains(string(p[1]), `"searchTransactionHistory":true`) {
+				sawSearchHistoryTrue.Store(true)
+			}
+			vals := make([]any, len(sigs))
+			for i := range sigs {
+				vals[i] = map[string]any{"confirmationStatus": "confirmed", "err": nil}
+			}
+			b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"value": vals}})
+			body = string(b)
+		case "getRecentPrioritizationFees":
+			body = `{"jsonrpc":"2.0","id":1,"result":[{"prioritizationFee":0},{"prioritizationFee":0}]}`
+		case "getLatestBlockhash":
+			body = `{"jsonrpc":"2.0","id":1,"result":{"value":{"blockhash":"` + SolanaDevnetGenesis + `","lastValidBlockHeight":999999}}}`
+		case "simulateTransaction":
+			body = `{"jsonrpc":"2.0","id":1,"result":{"value":{"err":null,"unitsConsumed":5000}}}`
+		default:
+			body = `{"jsonrpc":"2.0","id":1,"result":{}}`
+		}
+		return &http.Response{
+			StatusCode: 200,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+
+	svc, err := NewService(Config{
+		DataDir:      t.TempDir(),
+		FixtureMode:  true,
+		FastKDF:      true,
+		RPCTransport: tr,
+		Now:          func() time.Time { return time.Unix(nowSec.Load(), 0).UTC() },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	w, err := svc.CreateNativeWallet(ctx, "Budget Desk", RoleTrading, "https://devnet.helius-rpc.com/?api-key=test-p0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err = svc.SetWalletRPC(ctx, w.ID, "https://devnet.helius-rpc.com/?api-key=test-p0", "https://fallback.rpc.example", "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Repeat FetchBalance within 20s TTL -> 0 extra DAS calls!
+	mu.Lock()
+	clear(counts)
+	mu.Unlock()
+	if _, err := svc.FetchBalance(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FetchBalance(ctx, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	dasCount := counts["getAssetsByOwner"]
+	mu.Unlock()
+	if dasCount != 1 {
+		t.Fatalf("expected repeat FetchBalance within TTL to hit cache (want 1 DAS call, got %d)", dasCount)
+	}
+
+	// 2. Repeat FetchWalletHistory within 60s TTL -> 0 extra RPC calls!
+	//    After 65s TTL expiry -> 1 getSignaturesForAddress, 0 extra getTransaction (immutable txBySig cache)!
+	if _, err := svc.FetchWalletHistory(ctx, w.ID, 15); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.FetchWalletHistory(ctx, w.ID, 15); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	sigCalls1 := counts["getSignaturesForAddress"]
+	txCalls1 := counts["getTransaction"]
+	mu.Unlock()
+	if sigCalls1 != 1 || txCalls1 != 1 {
+		t.Fatalf("expected cached FetchWalletHistory (want 1 sig + 1 tx, got sig=%d tx=%d)", sigCalls1, txCalls1)
+	}
+	nowSec.Add(65)
+	if _, err := svc.FetchWalletHistory(ctx, w.ID, 15); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	txCalls2 := counts["getTransaction"]
+	mu.Unlock()
+	if txCalls2 != 1 {
+		t.Fatalf("expected immutable txBySig cache to prevent repeat getTransaction (want 1, got %d)", txCalls2)
+	}
+
+	// 3. ReconcileWalletPending batches 3 pending entries into ONE 1-credit getSignatureStatuses call (searchTransactionHistory=false).
+	for i := range 3 {
+		id := "led-batch-" + string(rune('a'+i))
+		entry := LedgerEntry{
+			ID:          id,
+			WalletID:    w.ID,
+			ReviewID:    "rev-" + id,
+			Operation:   "solana.nativeTransfer",
+			State:       LedgerBroadcast,
+			TxSignature: "5BatchSig" + string(rune('1'+i)) + strings.Repeat("A", 78),
+			CreatedAt:   nowSec.Load() - 5,
+			UpdatedAt:   nowSec.Load() - 5,
+		}
+		b, _ := json.Marshal(entry)
+		if _, err := svc.db.ExecContext(ctx, `INSERT INTO ledger (id, wallet_id, review_id, state, payload_json, created_at, updated_at, cluster) VALUES (?, ?, ?, ?, ?, ?, ?, 'devnet')`,
+			entry.ID, w.ID, entry.ReviewID, entry.State, string(b), entry.CreatedAt, entry.UpdatedAt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mu.Lock()
+	counts["getSignatureStatuses"] = 0
+	mu.Unlock()
+	recs, err := svc.ReconcileWalletPending(ctx, w.ID)
+	if err != nil {
+		t.Fatalf("ReconcileWalletPending failed: %v", err)
+	}
+	mu.Lock()
+	statusCalls := counts["getSignatureStatuses"]
+	mu.Unlock()
+	if len(recs) != 3 || statusCalls != 1 || lastSigBatchLen.Load() != 3 || sawSearchHistoryTrue.Load() {
+		t.Fatalf("expected 3 entries reconciled in 1 fast getSignatureStatuses batch (recs=%d calls=%d batchLen=%d searchHist=%v)",
+			len(recs), statusCalls, lastSigBatchLen.Load(), sawSearchHistoryTrue.Load())
+	}
+
+	// 4. PrepareReview with uncongested primary priority fee (0) must NOT invoke FallbackURL!
+	dest, err := svc.CreateNativeWallet(ctx, "Dest", RoleVault, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := w.Policy
+	pol.Operations = append(pol.Operations, "solana.nativeTransfer")
+	pol.Programs = append(pol.Programs, SolanaSystemProgram, SolanaComputeBudget)
+	pol.SOLCap.MaxPerTxRaw = 100_000_000
+	pol.SOLCap.MaxDailyRaw = 500_000_000
+	if _, err := svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	fallbackFeeCalls.Store(0)
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    w.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: dest.PublicKey,
+		AmountRaw:   10_000_000,
+	}); err != nil {
+		t.Fatalf("PrepareReview failed: %v", err)
+	}
+	if got := fallbackFeeCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 fallback priority-fee calls when primary returned 0 uncongested, got %d", got)
+	}
+
+	// 5. HTTP 429 on primary Helius DAS (without fallback) must make <= 3 upstream attempts (no 12-24x amplification storm!).
+	wNoFb, err := svc.CreateNativeWallet(ctx, "NoFB Desk", RoleTrading, "https://devnet.helius-rpc.com/?api-key=test-429")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	clear(counts)
+	mu.Unlock()
+	force429.Store(true)
+	_, err = svc.FetchBalance(ctx, wNoFb.ID)
+	force429.Store(false)
+	if err == nil {
+		t.Fatal("expected error when primary returns 429")
+	}
+	mu.Lock()
+	total429Attempts := 0
+	for _, n := range counts {
+		total429Attempts += n
+	}
+	mu.Unlock()
+	if total429Attempts > 3 {
+		t.Fatalf("expected <= 3 upstream RPC attempts on 429 (anti-amplification), got %d (%+v)", total429Attempts, counts)
 	}
 }

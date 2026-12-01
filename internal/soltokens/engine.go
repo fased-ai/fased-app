@@ -95,6 +95,7 @@ type Engine struct {
 	mu         sync.RWMutex
 	pinned     map[string]TokenMeta
 	pinnedList []TokenMeta
+	negMeta    map[string]int64 // mint -> unix expiry for bare/Devnet mints without metadata (15m TTL)
 }
 
 // ProxyIconPath returns the canonical same-origin icon proxy URL for a mint.
@@ -944,6 +945,12 @@ func (e *Engine) LookupMints(ctx context.Context, mints []string, reader Account
 			out[mint] = m
 			continue
 		}
+		e.mu.RLock()
+		negExp := e.negMeta[mint]
+		e.mu.RUnlock()
+		if negExp > now {
+			continue
+		}
 		missing = append(missing, mint)
 	}
 
@@ -1032,6 +1039,15 @@ func (e *Engine) resolveOnchainMetadata(ctx context.Context, mints []string, rea
 			name, symbol, uri, source = n, s, u, "onchain-metaplex"
 		}
 		if name == "" && symbol == "" {
+			e.mu.Lock()
+			if e.negMeta == nil {
+				e.negMeta = make(map[string]int64)
+			}
+			if len(e.negMeta) > 512 {
+				clear(e.negMeta)
+			}
+			e.negMeta[mint] = now + 900 // 15m negative cache for bare/Devnet mints
+			e.mu.Unlock()
 			continue
 		}
 		var remoteImg string

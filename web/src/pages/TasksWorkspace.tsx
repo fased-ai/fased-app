@@ -26,6 +26,7 @@ import {
 } from "../cloud";
 import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
 import { Dialog } from "../components/shared";
+import { mapWithConcurrency } from "../lib/rpc-pace";
 import { StepUpModal } from "../components/wallets/StepUpModal";
 import { Layers, Plus, RefreshCw, Search, Settings, Shield, X } from "../icons";
 import {
@@ -367,15 +368,18 @@ export function TasksWorkspace() {
     )
       return;
     let cancelled = false;
-    void Promise.all(
-      internalWallets.slice(0, 8).map(async (w) => {
+    void mapWithConcurrency(
+      internalWallets.slice(0, 8),
+      2,
+      async (w) => {
         try {
           const bal = await fetchWalletBalance(reqCore, w.id);
           if (!cancelled) {
             setWalletBalances((prev) => ({ ...prev, [w.id]: bal }));
           }
         } catch {}
-      }),
+      },
+      { minWaveDelayMs: 550, isCancelled: () => cancelled },
     );
     return () => {
       cancelled = true;

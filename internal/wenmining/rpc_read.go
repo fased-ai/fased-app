@@ -141,6 +141,9 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 		return nil, fmt.Errorf("rpc request init failed (%s)", sanitizeRPCHost(e.devnetRPC))
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if e.onRPCUsage != nil {
+		e.onRPCUsage(sanitizeRPCHost(e.devnetRPC), method, custody.ClassifyHeliusCredits(method, params))
+	}
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("rpc unreachable (%s)", sanitizeRPCHost(e.devnetRPC))
@@ -166,10 +169,15 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 }
 
 func (e *Engine) getMultipleAccountsRaw(ctx context.Context, addrs []string) ([][]byte, []string, []uint64, error) {
-	raw, err := e.callSolanaRPC(ctx, "getMultipleAccounts", []any{
-		addrs,
-		map[string]any{"encoding": "base64", "commitment": "confirmed"},
-	})
+	return e.getMultipleAccountsSlicedRaw(ctx, addrs, -1, 0)
+}
+
+func (e *Engine) getMultipleAccountsSlicedRaw(ctx context.Context, addrs []string, offset, length int) ([][]byte, []string, []uint64, error) {
+	opts := map[string]any{"encoding": "base64", "commitment": "confirmed"}
+	if offset >= 0 && length > 0 {
+		opts["dataSlice"] = map[string]int{"offset": offset, "length": length}
+	}
+	raw, err := e.callSolanaRPC(ctx, "getMultipleAccounts", []any{addrs, opts})
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -290,6 +298,10 @@ func (e *Engine) fetchAccounts(ctx context.Context, cluster, walletID string, ad
 }
 
 func (e *Engine) fetchAccountsWithOwners(ctx context.Context, cluster, walletID string, addrs []string) ([][]byte, []string, []uint64, string, error) {
+	return e.fetchAccountsSlicedWithOwners(ctx, cluster, walletID, addrs, -1, 0)
+}
+
+func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, walletID string, addrs []string, offset, length int) ([][]byte, []string, []uint64, string, error) {
 	if len(addrs) == 0 {
 		return nil, nil, nil, normalizeCluster(cluster), nil
 	}
@@ -302,7 +314,15 @@ func (e *Engine) fetchAccountsWithOwners(ctx context.Context, cluster, walletID 
 			}
 		}
 		if wid != "" {
-			res, err := e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
+			var (
+				res custody.WalletAccountsRPCResult
+				err error
+			)
+			if offset >= 0 && length > 0 {
+				res, err = e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, addrs, offset, length)
+			} else {
+				res, err = e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
+			}
 			if err == nil {
 				rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
 				if rawResCluster != "" && rawResCluster != "custom" && normalizeCluster(rawResCluster) != c {
@@ -326,7 +346,7 @@ func (e *Engine) fetchAccountsWithOwners(ctx context.Context, cluster, walletID 
 	if c == "mainnet-beta" {
 		return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet")
 	}
-	accts, owners, lamps, err := e.getMultipleAccountsRaw(ctx, addrs)
+	accts, owners, lamps, err := e.getMultipleAccountsSlicedRaw(ctx, addrs, offset, length)
 	return accts, owners, lamps, "devnet-rpc", err
 }
 
@@ -649,7 +669,7 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 	return rangeStake, shares, miners, uint32(len(byOwner))
 }
 
-func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID, prog, ledger string, currentSlot uint64, limit int) {
+func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID, prog, ledger string, currentSlot uint64, limit int, liveSlotSettled bool) {
 	if e.fixture || currentSlot <= 1 || limit <= 0 {
 		return
 	}
@@ -658,12 +678,14 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	key := "streak:" + c + ":" + prog + ":" + ledger
 	e.cacheMu.RLock()
 	lastSync := e.streakSyncAt[key]
+	lastSlot := e.streakSyncSlot[key]
 	e.cacheMu.RUnlock()
-	if nowSec-lastSync < 15 {
+	if lastSlot == currentSlot && nowSec >= lastSync && nowSec-lastSync < streakSyncThrottleSec {
 		return
 	}
 	e.cacheMu.Lock()
 	e.streakSyncAt[key] = nowSec
+	e.streakSyncSlot[key] = currentSlot
 	e.cacheMu.Unlock()
 
 	// Purge stale future/pre-redeploy streak slots >= currentSlot so live Devnet/Mainnet never mixes old fixture slots.
@@ -690,11 +712,22 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 		_ = rows.Close()
 	}
 
+	tombPrefix := c + ":" + prog + ":" + ledger + ":"
+	e.cacheMu.RLock()
 	missingSlots := make([]uint64, 0, limit)
 	missingAddrs := make([]string, 0, limit)
 	// Scan NEWEST-FIRST so live just-settled rounds are captured immediately before keeper CloseRound reclaims them.
-	for s := currentSlot - 1; ; s-- {
-		if !existing[s] {
+	// Skip currentSlot-1 when readGlobalSnapshot already saw it as nil or live (< Stage 3) to avoid wasted re-reads.
+	scanStart := currentSlot - 1
+	if !liveSlotSettled {
+		if currentSlot <= 2 {
+			e.cacheMu.RUnlock()
+			return
+		}
+		scanStart = currentSlot - 2
+	}
+	for s := scanStart; s >= startSlot; s-- {
+		if !existing[s] && !e.nilSlotTombstones[tombPrefix+strconv.FormatUint(s, 10)] {
 			if rkAddr, err := onchain.WENMiningRoundPDA(prog, ledger, s); err == nil {
 				missingSlots = append(missingSlots, s)
 				missingAddrs = append(missingAddrs, rkAddr)
@@ -704,6 +737,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 			break
 		}
 	}
+	e.cacheMu.RUnlock()
 	if len(missingAddrs) == 0 {
 		return
 	}
@@ -722,6 +756,16 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 		}
 		for i := range batchSlots {
 			if i >= len(raws) || len(raws[i]) != onchain.WENMiningSpaceRound {
+				// Reclaimed / permanently closed round slots older than currentSlot-2 will never reappear on-chain;
+				// tombstone them so subsequent sweeps do not burn RPC credits re-scanning empty PDAs forever.
+				if batchSlots[i]+2 < currentSlot {
+					e.cacheMu.Lock()
+					if len(e.nilSlotTombstones) > 2048 {
+						clear(e.nilSlotTombstones)
+					}
+					e.nilSlotTombstones[tombPrefix+strconv.FormatUint(batchSlots[i], 10)] = true
+					e.cacheMu.Unlock()
+				}
 				continue
 			}
 			rk, dErr := onchain.DecodeWENMiningRound(raws[i])
@@ -838,26 +882,364 @@ ON CONFLICT(round_slot) DO UPDATE SET
 	}
 }
 
-func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpcSnapshot {
-	c := normalizeCluster(cluster)
-	bind := e.resolveClusterBinding(ctx, c)
+func (e *Engine) readProgramUpgradeAuthority(ctx context.Context, cluster, walletID, progDataAddr string) (string, bool) {
+	if strings.TrimSpace(progDataAddr) == "" {
+		return "", false
+	}
+	nowSec := e.now().UTC().Unix()
+	e.cacheMu.RLock()
+	cached, ok := e.progAuthCache[progDataAddr]
+	e.cacheMu.RUnlock()
+	if ok && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < progAuthorityTTLSec {
+		return cached.authority, cached.known
+	}
+	// Read ONLY the 45-byte BPF Loader Upgradeable ProgramData header (dataSlice) instead of downloading the ~860 KiB ELF!
+	raws, _, _, _, err := e.fetchAccountsSlicedWithOwners(ctx, cluster, walletID, []string{progDataAddr}, 0, bpfProgramDataSliceLen)
+	if err != nil || len(raws) == 0 {
+		if ok {
+			return cached.authority, cached.known
+		}
+		return "", false
+	}
+	auth, known := onchain.DecodeBPFUpgradeAuthority(raws[0])
+	if known {
+		e.cacheMu.Lock()
+		if len(e.progAuthCache) > 32 {
+			clear(e.progAuthCache)
+		}
+		e.progAuthCache[progDataAddr] = cachedProgramAuthority{
+			fetchedAt: nowSec,
+			authority: auth,
+			known:     true,
+		}
+		e.cacheMu.Unlock()
+	}
+	return auth, known
+}
+
+func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bind clusterBinding) rpcSnapshot {
 	prog := bind.ProgramID
 	ledger := bind.LedgerID
 	mintAddr := bind.Mint
 	btcMint := bind.BTCMint
 	nowSec := e.now().UTC().Unix()
+	globalKey := c + ":" + prog + ":" + ledger
+
+	e.cacheMu.RLock()
+	cached, hasCache := e.globalCache[globalKey]
+	e.cacheMu.RUnlock()
+	if hasCache && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < globalSnapshotTTLSec {
+		return cached.data
+	}
+
+	snap, _ := e.globalFlight.Do(globalKey, func() (rpcSnapshot, error) {
+		nowInner := e.now().UTC().Unix()
+		e.cacheMu.RLock()
+		if hit, ok := e.globalCache[globalKey]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < globalSnapshotTTLSec {
+			e.cacheMu.RUnlock()
+			return hit.data, nil
+		}
+		e.cacheMu.RUnlock()
+
+		rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
+		stAddr, _ := onchain.WENMiningStakingStatePDA(prog, ledger)
+		trAddr, _ := onchain.WENMiningTreasuryStatePDA(prog, ledger)
+
+		addrs := []string{prog, rtAddr, stAddr, trAddr}
+		mintIdx := -1
+		if mintAddr != "" {
+			mintIdx = len(addrs)
+			addrs = append(addrs, mintAddr)
+		}
+
+		// Fold current round, shard 0, and live race (slot-1) PDAs directly into this same 1-credit
+		// getMultipleAccounts call whenever the runtime epoch is already known from cache!
+		var prefetchedSlot uint64
+		prefetchedRKIdx, prefetchedSHIdx, prefetchedLRIdx := -1, -1, -1
+		prefetchedRKAddr := ""
+		if hasCache && cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
+			prefetchedSlot, _ = deriveWENMiningSlot(nowInner, cached.data.Runtime)
+			if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot); rkErr == nil && rkAddr != "" {
+				prefetchedRKAddr = rkAddr
+				prefetchedRKIdx = len(addrs)
+				addrs = append(addrs, rkAddr)
+				if sh0Addr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, 0); sErr == nil && sh0Addr != "" {
+					prefetchedSHIdx = len(addrs)
+					addrs = append(addrs, sh0Addr)
+				}
+				if prefetchedSlot > 0 {
+					if lrAddr, lrErr := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot-1); lrErr == nil && lrAddr != "" {
+						prefetchedLRIdx = len(addrs)
+						addrs = append(addrs, lrAddr)
+					}
+				}
+			}
+		}
+
+		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		raws, _, rpcSource, err := e.fetchAccounts(rCtx, c, walletID, addrs)
+		if err != nil {
+			if hasCache {
+				out := cached.data
+				out.Source = "cached"
+				return out, nil
+			}
+			slot, endsAt := deriveWENMiningSlot(nowInner, nil)
+			return rpcSnapshot{
+				Source:        "cached",
+				ProgramID:     prog,
+				LedgerID:      ledger,
+				Mint:          mintAddr,
+				BTCMint:       btcMint,
+				MainnetActive: bind.Enabled && c == "mainnet-beta",
+				RoundSlot:     slot,
+				EndsAt:        endsAt,
+			}, nil
+		}
+
+		out := rpcSnapshot{
+			Source:        rpcSource,
+			ProgramID:     prog,
+			LedgerID:      ledger,
+			Mint:          mintAddr,
+			BTCMint:       btcMint,
+			MainnetActive: bind.Enabled && c == "mainnet-beta",
+			ProgramLive:   len(raws) > 0 && len(raws[0]) > 0,
+		}
+		if len(raws) > 1 && len(raws[1]) == onchain.WENMiningSpaceRuntime {
+			if rt, dErr := onchain.DecodeWENMiningRuntime(raws[1]); dErr == nil {
+				out.Runtime = &rt
+				if strings.TrimSpace(rt.BTCMint) != "" {
+					out.BTCMint = rt.BTCMint
+				}
+				if strings.TrimSpace(rt.Mint) != "" {
+					out.Mint = rt.Mint
+				}
+			}
+		}
+		if len(raws) > 2 && len(raws[2]) == onchain.WENMiningSpaceStakingState {
+			if st, dErr := onchain.DecodeWENMiningStakingState(raws[2]); dErr == nil {
+				out.Staking = &st
+			}
+		}
+		if len(raws) > 3 && len(raws[3]) == onchain.WENMiningSpaceTreasuryState {
+			if tr, dErr := onchain.DecodeWENMiningTreasuryState(raws[3]); dErr == nil {
+				out.Treasury = &tr
+			}
+		}
+		if mintIdx >= 0 && mintIdx < len(raws) {
+			if sup, ok := onchain.DecodeSPLMintSupplyLE(raws[mintIdx]); ok {
+				out.SupplyAtoms = sup
+			}
+		}
+
+		slot, endsAt := deriveWENMiningSlot(nowInner, out.Runtime)
+		out.RoundSlot = slot
+		out.EndsAt = endsAt
+
+		if len(raws) > 0 {
+			if progDataAddr, ok := onchain.DecodeBPFProgramDataAddress(raws[0]); ok && progDataAddr != "" {
+				out.UpgradeAuthority, out.UpgradeAuthorityKnown = e.readProgramUpgradeAuthority(rCtx, c, walletID, progDataAddr)
+			}
+		}
+
+		var rkAddrForShards string
+		if prefetchedRKIdx >= 0 && slot == prefetchedSlot && prefetchedRKIdx < len(raws) {
+			rkAddrForShards = prefetchedRKAddr
+			if len(raws[prefetchedRKIdx]) == onchain.WENMiningSpaceRound {
+				if rk, dErr := onchain.DecodeWENMiningRound(raws[prefetchedRKIdx]); dErr == nil {
+					out.Round = &rk
+				}
+			}
+			if prefetchedLRIdx >= 0 && prefetchedLRIdx < len(raws) && len(raws[prefetchedLRIdx]) == onchain.WENMiningSpaceRound {
+				if lrk, dErr := onchain.DecodeWENMiningRound(raws[prefetchedLRIdx]); dErr == nil {
+					out.LiveRaceRound = &lrk
+				}
+			}
+			if prefetchedSHIdx >= 0 && prefetchedSHIdx < len(raws) && len(raws[prefetchedSHIdx]) == onchain.WENMiningSpaceRoundShard {
+				if sh, dErr := onchain.DecodeWENMiningRoundShard(raws[prefetchedSHIdx]); dErr == nil {
+					out.Shard = &sh
+					if out.Shards == nil {
+						out.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount)
+					}
+					shCopy := sh
+					out.Shards[sh.ShardID] = &shCopy
+				}
+			}
+		} else if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, slot); rkErr == nil {
+			rkAddrForShards = rkAddr
+			sh0Addr, _ := onchain.WENMiningShardPDA(prog, rkAddr, 0)
+			roundAddrs := []string{rkAddr}
+			shIdx := -1
+			if sh0Addr != "" {
+				shIdx = len(roundAddrs)
+				roundAddrs = append(roundAddrs, sh0Addr)
+			}
+			liveRaceIdx := -1
+			if slot > 0 {
+				if lrAddr, lrErr := onchain.WENMiningRoundPDA(prog, ledger, slot-1); lrErr == nil && lrAddr != "" {
+					liveRaceIdx = len(roundAddrs)
+					roundAddrs = append(roundAddrs, lrAddr)
+				}
+			}
+			if r2, _, _, r2Err := e.fetchAccounts(rCtx, c, walletID, roundAddrs); r2Err == nil && len(r2) > 0 {
+				if len(r2[0]) == onchain.WENMiningSpaceRound {
+					if rk, dErr := onchain.DecodeWENMiningRound(r2[0]); dErr == nil {
+						out.Round = &rk
+					}
+				}
+				if liveRaceIdx >= 0 && liveRaceIdx < len(r2) && len(r2[liveRaceIdx]) == onchain.WENMiningSpaceRound {
+					if lrk, dErr := onchain.DecodeWENMiningRound(r2[liveRaceIdx]); dErr == nil {
+						out.LiveRaceRound = &lrk
+					}
+				}
+				if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.WENMiningSpaceRoundShard {
+					if sh, dErr := onchain.DecodeWENMiningRoundShard(r2[shIdx]); dErr == nil {
+						out.Shard = &sh
+						if out.Shards == nil {
+							out.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount)
+						}
+						shCopy := sh
+						out.Shards[sh.ShardID] = &shCopy
+					}
+				}
+			}
+		}
+
+		if rkAddrForShards != "" && out.Round != nil && out.Round.ShardCount > 1 {
+			if out.Shards == nil {
+				out.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount, int(out.Round.ShardCount))
+			}
+			remIDs := make([]uint8, 0, int(out.Round.ShardCount)-1)
+			remAddrs := make([]string, 0, int(out.Round.ShardCount)-1)
+			for sid := uint8(1); sid < out.Round.ShardCount; sid++ {
+				if out.Round.Stage > 0 && out.Round.ActiveShardsMask != 0 && (out.Round.ActiveShardsMask&(1<<sid)) == 0 {
+					continue
+				}
+				if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddrForShards, sid); sErr == nil {
+					remIDs = append(remIDs, sid)
+					remAddrs = append(remAddrs, shAddr)
+				}
+			}
+			if len(remAddrs) > 0 {
+				if shRaws, _, _, shErr := e.fetchAccounts(rCtx, c, walletID, remAddrs); shErr == nil {
+					for idx, raw := range shRaws {
+						if idx < len(remIDs) && len(raw) == onchain.WENMiningSpaceRoundShard {
+							if sh, dErr := onchain.DecodeWENMiningRoundShard(raw); dErr == nil {
+								shCopy := sh
+								out.Shards[sh.ShardID] = &shCopy
+							}
+						}
+					}
+				}
+			}
+		}
+
+		liveSlotSettled := out.LiveRaceRound != nil && out.LiveRaceRound.Stage >= 3
+		e.syncRecentRoundsOnChain(ctx, c, walletID, prog, ledger, slot, 144, liveSlotSettled)
+
+		e.cacheMu.Lock()
+		e.globalCache[globalKey] = cachedGlobalSnapshot{fetchedAt: nowInner, cluster: c, data: out}
+		e.cacheMu.Unlock()
+		return out, nil
+	})
+	return snap
+}
+
+func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub string, bind clusterBinding, satMint, btcMint string) cachedWalletOverlay {
+	if walletPub == "" {
+		return cachedWalletOverlay{}
+	}
+	prog := bind.ProgramID
+	ledger := bind.LedgerID
+	nowSec := e.now().UTC().Unix()
+	wKey := c + ":" + prog + ":" + ledger + ":" + walletID
+	e.cacheMu.RLock()
+	cached, hasCache := e.walletCache[wKey]
+	e.cacheMu.RUnlock()
+	if hasCache && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < walletSnapshotTTLSec {
+		return cached
+	}
+	ov, _ := e.walletFlight.Do(wKey, func() (cachedWalletOverlay, error) {
+		nowInner := e.now().UTC().Unix()
+		e.cacheMu.RLock()
+		if hit, ok := e.walletCache[wKey]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < walletSnapshotTTLSec {
+			e.cacheMu.RUnlock()
+			return hit, nil
+		}
+		e.cacheMu.RUnlock()
+
+		// Fold [walletPub, satATA, btcATA, stakePosPDA] into ONE single 1-credit getMultipleAccounts call!
+		addrs := []string{walletPub}
+		satIdx, btcIdx, posIdx := -1, -1, -1
+		if satMint != "" {
+			if ata, err := onchain.WENMiningAssociatedTokenAddress(walletPub, satMint); err == nil {
+				satIdx = len(addrs)
+				addrs = append(addrs, ata)
+			}
+		}
+		if btcMint != "" {
+			if ata, err := onchain.WENMiningAssociatedTokenAddress(walletPub, btcMint); err == nil {
+				btcIdx = len(addrs)
+				addrs = append(addrs, ata)
+			}
+		}
+		if posAddr, err := onchain.WENMiningStakePositionPDA(prog, ledger, walletPub); err == nil {
+			posIdx = len(addrs)
+			addrs = append(addrs, posAddr)
+		}
+
+		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		out := cachedWalletOverlay{fetchedAt: nowInner, cluster: c, walletID: walletID}
+		accts, owners, lamps, _, err := e.fetchAccountsWithOwners(rCtx, c, walletID, addrs)
+		if err == nil && len(lamps) > 0 {
+			out.walletSol = float64(lamps[0]) / 1e9
+			if satIdx > 0 && satIdx < len(accts) && satIdx < len(owners) {
+				out.walletSat = float64(parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, walletPub)) / 1e9
+			}
+			if btcIdx > 0 && btcIdx < len(accts) && btcIdx < len(owners) {
+				out.walletBtc = float64(parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, walletPub)) / 1e8
+			}
+			if posIdx > 0 && posIdx < len(accts) && len(accts[posIdx]) == onchain.WENMiningSpaceStakePosition {
+				if pos, dErr := onchain.DecodeWENMiningStakePosition(accts[posIdx]); dErr == nil {
+					out.stakePos = &pos
+				}
+			}
+		} else if hasCache {
+			return cached, nil
+		} else {
+			out.walletSol, out.walletSat, out.walletBtc = e.fetchWalletBalances(rCtx, c, walletID, walletPub, satMint, btcMint)
+		}
+
+		e.cacheMu.Lock()
+		if len(e.walletCache) > 128 {
+			clear(e.walletCache)
+		}
+		e.walletCache[wKey] = out
+		e.cacheMu.Unlock()
+		return out, nil
+	})
+	return ov
+}
+
+func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpcSnapshot {
+	c := normalizeCluster(cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	nowSec := e.now().UTC().Unix()
 
 	if c == "mainnet-beta" && !bind.Enabled {
-		return rpcSnapshot{Source: "gated", ProgramID: prog, LedgerID: ledger, Mint: mintAddr, BTCMint: btcMint}
+		return rpcSnapshot{Source: "gated", ProgramID: bind.ProgramID, LedgerID: bind.LedgerID, Mint: bind.Mint, BTCMint: bind.BTCMint}
 	}
 	if e.fixture {
 		slot, endsAt := deriveWENMiningSlot(nowSec, nil)
 		return rpcSnapshot{
 			Source:        "simulation",
-			ProgramID:     prog,
-			LedgerID:      ledger,
-			Mint:          mintAddr,
-			BTCMint:       btcMint,
+			ProgramID:     bind.ProgramID,
+			LedgerID:      bind.LedgerID,
+			Mint:          bind.Mint,
+			BTCMint:       bind.BTCMint,
 			MainnetActive: bind.Enabled && c == "mainnet-beta",
 			RoundSlot:     slot,
 			EndsAt:        endsAt,
@@ -873,199 +1255,19 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		walletPub = w.PublicKey
 	}
 
-	key := c + ":" + prog + ":" + ledger + ":" + walletID
-	e.cacheMu.RLock()
-	cached, hasCache := e.rpcCache[key]
-	e.cacheMu.RUnlock()
-	if hasCache && nowSec-cached.fetchedAt <= 3 {
-		return cached.data
-	}
-
-	rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
-	stAddr, _ := onchain.WENMiningStakingStatePDA(prog, ledger)
-	trAddr, _ := onchain.WENMiningTreasuryStatePDA(prog, ledger)
-
-	addrs := []string{prog, rtAddr, stAddr, trAddr}
-	mintIdx := -1
-	if mintAddr != "" {
-		mintIdx = len(addrs)
-		addrs = append(addrs, mintAddr)
-	}
-	posIdx := -1
+	snap := e.readGlobalSnapshot(ctx, c, walletID, bind)
 	if walletPub != "" {
-		if posAddr, err := onchain.WENMiningStakePositionPDA(prog, ledger, walletPub); err == nil {
-			posIdx = len(addrs)
-			addrs = append(addrs, posAddr)
-		}
+		ov := e.readWalletOverlay(ctx, c, walletID, walletPub, bind, snap.Mint, snap.BTCMint)
+		snap.WalletSol = ov.walletSol
+		snap.WalletSat = ov.walletSat
+		snap.WalletBtc = ov.walletBtc
+		snap.StakePos = ov.stakePos
 	}
-
-	rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	raws, _, rpcSource, err := e.fetchAccounts(rCtx, c, walletID, addrs)
-	if err != nil {
-		if hasCache {
-			out := cached.data
-			out.Source = "cached"
-			return out
-		}
-		slot, endsAt := deriveWENMiningSlot(nowSec, nil)
-		return rpcSnapshot{
-			Source:        "cached",
-			ProgramID:     prog,
-			LedgerID:      ledger,
-			Mint:          mintAddr,
-			BTCMint:       btcMint,
-			MainnetActive: bind.Enabled && c == "mainnet-beta",
-			RoundSlot:     slot,
-			EndsAt:        endsAt,
-		}
-	}
-
-	snap := rpcSnapshot{
-		Source:        rpcSource,
-		ProgramID:     prog,
-		LedgerID:      ledger,
-		Mint:          mintAddr,
-		BTCMint:       btcMint,
-		MainnetActive: bind.Enabled && c == "mainnet-beta",
-		ProgramLive:   len(raws) > 0 && len(raws[0]) > 0,
-	}
-	if len(raws) > 1 && len(raws[1]) == onchain.WENMiningSpaceRuntime {
-		if rt, dErr := onchain.DecodeWENMiningRuntime(raws[1]); dErr == nil {
-			snap.Runtime = &rt
-			if strings.TrimSpace(rt.BTCMint) != "" {
-				snap.BTCMint = rt.BTCMint
-			}
-			if strings.TrimSpace(rt.Mint) != "" {
-				snap.Mint = rt.Mint
-			}
-		}
-	}
-	if len(raws) > 2 && len(raws[2]) == onchain.WENMiningSpaceStakingState {
-		if st, dErr := onchain.DecodeWENMiningStakingState(raws[2]); dErr == nil {
-			snap.Staking = &st
-		}
-	}
-	if len(raws) > 3 && len(raws[3]) == onchain.WENMiningSpaceTreasuryState {
-		if tr, dErr := onchain.DecodeWENMiningTreasuryState(raws[3]); dErr == nil {
-			snap.Treasury = &tr
-		}
-	}
-	if mintIdx >= 0 && mintIdx < len(raws) {
-		if sup, ok := onchain.DecodeSPLMintSupplyLE(raws[mintIdx]); ok {
-			snap.SupplyAtoms = sup
-		}
-	}
-	if posIdx >= 0 && posIdx < len(raws) && len(raws[posIdx]) == onchain.WENMiningSpaceStakePosition {
-		if pos, dErr := onchain.DecodeWENMiningStakePosition(raws[posIdx]); dErr == nil {
-			snap.StakePos = &pos
-		}
-	}
-
-	slot, endsAt := deriveWENMiningSlot(nowSec, snap.Runtime)
-	snap.RoundSlot = slot
-	snap.EndsAt = endsAt
-
-	progDataAddr := ""
-	if len(raws) > 0 {
-		if pd, ok := onchain.DecodeBPFProgramDataAddress(raws[0]); ok {
-			progDataAddr = pd
-		}
-	}
-
-	if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, slot); rkErr == nil {
-		sh0Addr, _ := onchain.WENMiningShardPDA(prog, rkAddr, 0)
-		roundAddrs := []string{rkAddr}
-		shIdx := -1
-		if sh0Addr != "" {
-			shIdx = len(roundAddrs)
-			roundAddrs = append(roundAddrs, sh0Addr)
-		}
-		pdIdx := -1
-		if progDataAddr != "" {
-			pdIdx = len(roundAddrs)
-			roundAddrs = append(roundAddrs, progDataAddr)
-		}
-		liveRaceIdx := -1
-		if slot > 0 {
-			if lrAddr, lrErr := onchain.WENMiningRoundPDA(prog, ledger, slot-1); lrErr == nil && lrAddr != "" {
-				liveRaceIdx = len(roundAddrs)
-				roundAddrs = append(roundAddrs, lrAddr)
-			}
-		}
-		if r2, _, _, r2Err := e.fetchAccounts(rCtx, c, walletID, roundAddrs); r2Err == nil && len(r2) > 0 {
-			if len(r2[0]) == onchain.WENMiningSpaceRound {
-				if rk, dErr := onchain.DecodeWENMiningRound(r2[0]); dErr == nil {
-					snap.Round = &rk
-				}
-			}
-			if liveRaceIdx >= 0 && liveRaceIdx < len(r2) && len(r2[liveRaceIdx]) == onchain.WENMiningSpaceRound {
-				if lrk, dErr := onchain.DecodeWENMiningRound(r2[liveRaceIdx]); dErr == nil {
-					snap.LiveRaceRound = &lrk
-				}
-			}
-			if shIdx >= 0 && shIdx < len(r2) && len(r2[shIdx]) == onchain.WENMiningSpaceRoundShard {
-				if sh, dErr := onchain.DecodeWENMiningRoundShard(r2[shIdx]); dErr == nil {
-					snap.Shard = &sh
-					if snap.Shards == nil {
-						snap.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount)
-					}
-					shCopy := sh
-					snap.Shards[sh.ShardID] = &shCopy
-				}
-			}
-			if pdIdx >= 0 && pdIdx < len(r2) {
-				if auth, known := onchain.DecodeBPFUpgradeAuthority(r2[pdIdx]); known {
-					snap.UpgradeAuthority = auth
-					snap.UpgradeAuthorityKnown = true
-				}
-			}
-			// Fetch all remaining RoundShard[1..ShardCount-1] PDAs in one getMultipleAccounts batch
-			// so active pool SOL (AcceptedStake), entry count, and commit shard selection reflect all shards.
-			if snap.Round != nil && snap.Round.ShardCount > 1 {
-				if snap.Shards == nil {
-					snap.Shards = make(map[uint8]*onchain.WENMiningRoundShardAccount, int(snap.Round.ShardCount))
-				}
-				remIDs := make([]uint8, 0, int(snap.Round.ShardCount)-1)
-				remAddrs := make([]string, 0, int(snap.Round.ShardCount)-1)
-				for sid := uint8(1); sid < snap.Round.ShardCount; sid++ {
-					if snap.Round.Stage > 0 && snap.Round.ActiveShardsMask != 0 && (snap.Round.ActiveShardsMask&(1<<sid)) == 0 {
-						continue
-					}
-					if shAddr, sErr := onchain.WENMiningShardPDA(prog, rkAddr, sid); sErr == nil {
-						remIDs = append(remIDs, sid)
-						remAddrs = append(remAddrs, shAddr)
-					}
-				}
-				if len(remAddrs) > 0 {
-					if shRaws, _, _, shErr := e.fetchAccounts(rCtx, c, walletID, remAddrs); shErr == nil {
-						for idx, raw := range shRaws {
-							if idx < len(remIDs) && len(raw) == onchain.WENMiningSpaceRoundShard {
-								if sh, dErr := onchain.DecodeWENMiningRoundShard(raw); dErr == nil {
-									shCopy := sh
-									snap.Shards[sh.ShardID] = &shCopy
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-
-	e.syncRecentRoundsOnChain(ctx, c, walletID, prog, ledger, slot, 144)
-
-	if walletPub != "" {
-		snap.WalletSol, snap.WalletSat, snap.WalletBtc = e.fetchWalletBalances(rCtx, c, walletID, walletPub, snap.Mint, snap.BTCMint)
-	}
-
-	e.cacheMu.Lock()
-	e.rpcCache[key] = cachedRPCSnapshot{fetchedAt: nowSec, cluster: c, walletID: walletID, data: snap}
-	e.cacheMu.Unlock()
 	return snap
 }
 
-// invalidateRPCCache clears cached RPC snapshots for cluster so reveal/commit sweeps read fresh on-chain state.
+// invalidateRPCCache clears cached RPC snapshots and claimable-item caches for cluster so
+// reveal/commit/claim mutations always read fresh on-chain state.
 func (e *Engine) invalidateRPCCache(cluster string) {
 	c := normalizeCluster(cluster)
 	e.cacheMu.Lock()
@@ -1074,7 +1276,27 @@ func (e *Engine) invalidateRPCCache(cluster string) {
 			delete(e.rpcCache, k)
 		}
 	}
+	for k, v := range e.globalCache {
+		if v.cluster == c {
+			delete(e.globalCache, k)
+		}
+	}
+	for k, v := range e.walletCache {
+		if v.cluster == c {
+			delete(e.walletCache, k)
+		}
+	}
+	for k, v := range e.roundItemsCache {
+		if v.cluster == c {
+			delete(e.roundItemsCache, k)
+		}
+	}
 	e.cacheMu.Unlock()
+	// Also wake idle Self-Keeper promptly on state mutation.
+	select {
+	case e.keeperWakeCh <- struct{}{}:
+	default:
+	}
 }
 
 // readFreshRoundAndShards bypasses rpcCache and reads the latest Round + all RoundShard[0..ShardCount-1] accounts.

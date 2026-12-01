@@ -18,12 +18,21 @@ import (
 const WalletReadResponseLimit int64 = 2 * 1024 * 1024
 
 type WalletReadCommand struct {
-	Selection  *WalletSelection `json:"selection,omitempty"`
-	AccountID  string           `json:"accountId"`
-	Revision   int64            `json:"revision"`
-	Ref        string           `json:"ref"`
-	Passphrase string           `json:"passphrase"`
+	Selection    *WalletSelection `json:"selection,omitempty"`
+	AccountID    string           `json:"accountId"`
+	Revision     int64            `json:"revision"`
+	Ref          string           `json:"ref"`
+	Passphrase   string           `json:"passphrase"`
+	SkipActivity bool             `json:"skipActivity,omitempty"`
 }
+
+type walletReadSkipActivityCtxKey struct{}
+
+func walletReadShouldSkipActivity(ctx context.Context) bool {
+	v, _ := ctx.Value(walletReadSkipActivityCtxKey{}).(bool)
+	return v
+}
+
 type walletReader func(context.Context, Account, string, []byte, func() error, *WalletSelection) (WalletSnapshot, error)
 
 func (s *Store) ReadWallet(ctx context.Context, in WalletReadCommand) (WalletSnapshot, error) {
@@ -43,6 +52,9 @@ func (s *Store) readWallet(ctx context.Context, in WalletReadCommand, authorized
 	}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if in.SkipActivity && in.Selection == nil {
+		ctx = context.WithValue(ctx, walletReadSkipActivityCtxKey{}, true)
+	}
 	pauseBinding := ""
 	lookup := func() (Account, error) {
 		if ctx.Err() != nil || (authorized != nil && !authorized()) || (in.Selection != nil && time.Now().Unix() >= in.Selection.ExpiresAt) {

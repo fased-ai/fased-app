@@ -1380,6 +1380,10 @@ func fetchMultipleAccountsRPC(ctx context.Context, tr http.RoundTripper, rpcURL 
 }
 
 func fetchMultipleAccountsWithExecRPC(ctx context.Context, tr http.RoundTripper, rpcURL string, addrs []string) ([][]byte, []string, []uint64, []bool, error) {
+	return fetchMultipleAccountsSlicedWithExecRPC(ctx, tr, rpcURL, addrs, -1, 0)
+}
+
+func fetchMultipleAccountsSlicedWithExecRPC(ctx context.Context, tr http.RoundTripper, rpcURL string, addrs []string, sliceOffset, sliceLength int) ([][]byte, []string, []uint64, []bool, error) {
 	var rpcOut struct {
 		Value []*struct {
 			Owner      string   `json:"owner"`
@@ -1388,7 +1392,11 @@ func fetchMultipleAccountsWithExecRPC(ctx context.Context, tr http.RoundTripper,
 			Data       []string `json:"data"`
 		} `json:"value"`
 	}
-	if _, err := rpcJSONCall(ctx, tr, rpcURL, "getMultipleAccounts", []any{addrs, map[string]any{"encoding": "base64", "commitment": "confirmed"}}, &rpcOut); err != nil {
+	opts := map[string]any{"encoding": "base64", "commitment": "confirmed"}
+	if sliceOffset >= 0 && sliceLength > 0 {
+		opts["dataSlice"] = map[string]int{"offset": sliceOffset, "length": sliceLength}
+	}
+	if _, err := rpcJSONCall(ctx, tr, rpcURL, "getMultipleAccounts", []any{addrs, opts}, &rpcOut); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	accts := make([][]byte, len(addrs))
@@ -1415,6 +1423,13 @@ func fetchMultipleAccountsWithExecRPC(ctx context.Context, tr http.RoundTripper,
 // ReadWalletAccountsRPC reads read-only Solana account frames through the specified wallet's
 // encrypted Primary/Fallback RPC without ever exposing RPC credentials to callers.
 func (s *Service) ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error) {
+	return s.ReadWalletAccountsSlicedRPC(ctx, walletID, addrs, -1, 0)
+}
+
+// ReadWalletAccountsSlicedRPC reads read-only Solana account frames with an optional dataSlice
+// (e.g. offset=0, length=45 for BPF ProgramData headers instead of downloading full ~860 KiB ELFs).
+func (s *Service) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID string, addrs []string, offset, length int) (WalletAccountsRPCResult, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	if len(addrs) == 0 || len(addrs) > 100 {
 		return WalletAccountsRPCResult{}, errors.New("addrs must contain 1..100 public keys")
 	}
@@ -1445,9 +1460,9 @@ func (s *Service) ReadWalletAccountsRPC(ctx context.Context, walletID string, ad
 			Lamports: make([]uint64, len(clean)),
 		}, nil
 	}
-	accts, owners, lamps, err := fetchMultipleAccountsRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, clean)
-	if err != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-		accts, owners, lamps, err = fetchMultipleAccountsRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, clean)
+	accts, owners, lamps, _, err := fetchMultipleAccountsSlicedWithExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, clean, offset, length)
+	if err != nil && !isRateLimitError(err) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+		accts, owners, lamps, _, err = fetchMultipleAccountsSlicedWithExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, clean, offset, length)
 	}
 	if err != nil {
 		return WalletAccountsRPCResult{}, err

@@ -41,23 +41,36 @@ type Engine struct {
 	keeperInterval       time.Duration
 	manifestSyncInterval time.Duration
 	fixture              bool
+	onRPCUsage           func(host, method string, credits int64)
 	httpClient           *http.Client
 	now                  func() time.Time
 
-	cacheMu       sync.RWMutex
-	rpcCache      map[string]cachedRPCSnapshot
-	streakSyncAt  map[string]int64
-	indexerCache  map[string]cachedIndexerPayload
-	lpMarketCache map[string]cachedLPMarket
+	cacheMu           sync.RWMutex
+	rpcCache          map[string]cachedRPCSnapshot
+	globalCache       map[string]cachedGlobalSnapshot
+	walletCache       map[string]cachedWalletOverlay
+	progAuthCache     map[string]cachedProgramAuthority
+	roundItemsCache   map[string]cachedRoundItems
+	nilSlotTombstones map[string]bool
+	streakSyncAt      map[string]int64
+	streakSyncSlot    map[string]uint64
+	indexerCache      map[string]cachedIndexerPayload
+	lpMarketCache     map[string]cachedLPMarket
+
+	globalFlight     callFlight[rpcSnapshot]
+	walletFlight     callFlight[cachedWalletOverlay]
+	roundItemsFlight callFlight[[]ClaimableRoundItem]
 
 	keeperMu         sync.Mutex
 	keeperStarted    bool
 	keeperStop       context.CancelFunc
 	keeperWG         sync.WaitGroup
+	keeperWakeCh     chan struct{}
 	lastKeeperStatus SelfKeeperStatus
 	lastManifestSync int64
 	lastSyncErr      string
 	emittedEvents    map[string]int64
+	lastSweepCheckAt map[string]int64
 
 	mu     sync.RWMutex
 	subs   map[chan MiningEvent]struct{}
@@ -271,13 +284,22 @@ CREATE TABLE IF NOT EXISTS mining_pending_commits (
 		keeperInterval:       kInterval,
 		manifestSyncInterval: mInterval,
 		fixture:              cfg.FixtureMode,
+		onRPCUsage:           cfg.OnRPCUsage,
 		httpClient:           hc,
 		now:                  nowFn,
 		rpcCache:             make(map[string]cachedRPCSnapshot),
+		globalCache:          make(map[string]cachedGlobalSnapshot),
+		walletCache:          make(map[string]cachedWalletOverlay),
+		progAuthCache:        make(map[string]cachedProgramAuthority),
+		roundItemsCache:      make(map[string]cachedRoundItems),
+		nilSlotTombstones:    make(map[string]bool),
 		streakSyncAt:         make(map[string]int64),
+		streakSyncSlot:       make(map[string]uint64),
 		indexerCache:         make(map[string]cachedIndexerPayload),
 		lpMarketCache:        make(map[string]cachedLPMarket),
+		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
+		lastSweepCheckAt:     make(map[string]int64),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
 	if eng.fixture {
@@ -416,9 +438,13 @@ func (e *Engine) liveBTCPrices(ctx context.Context) (openPrice float64, markPric
 
 func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetry {
 	c := normalizeCluster(cluster)
-	now := e.now().UTC().Unix()
-
 	snap := e.readSnapshot(ctx, c, "")
+	return e.roundTelemetryFromSnapshot(ctx, c, snap)
+}
+
+func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string, snap rpcSnapshot) RoundTelemetry {
+	c := normalizeCluster(cluster)
+	now := e.now().UTC().Unix()
 	prog := nonEmptyStr(snap.ProgramID, custody.EffectiveDevnetProgramID())
 	ledger := nonEmptyStr(snap.LedgerID, custody.EffectiveDevnetLedgerID())
 	slot := snap.RoundSlot
@@ -908,6 +934,43 @@ func weightedShareU64(pool uint64, weight, totalWeight *big.Int) uint64 {
 
 func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
 	c := normalizeCluster(cluster)
+	wid := strings.TrimSpace(walletID)
+	nowSec := e.now().UTC().Unix()
+	cacheKey := fmt.Sprintf("%s:%s:%t", c, wid, includeClaimed)
+	if !e.fixture {
+		e.cacheMu.RLock()
+		hit, ok := e.roundItemsCache[cacheKey]
+		e.cacheMu.RUnlock()
+		if ok && nowSec >= hit.fetchedAt && nowSec-hit.fetchedAt < roundItemsCacheTTLSec {
+			cp := make([]ClaimableRoundItem, len(hit.items))
+			copy(cp, hit.items)
+			return cp, nil
+		}
+		return e.roundItemsFlight.Do(cacheKey, func() ([]ClaimableRoundItem, error) {
+			items, err := e.listRoundItemsForClusterUncached(ctx, c, wid, includeClaimed)
+			if err != nil {
+				return nil, err
+			}
+			cp := make([]ClaimableRoundItem, len(items))
+			copy(cp, items)
+			e.cacheMu.Lock()
+			if len(e.roundItemsCache) > 128 {
+				clear(e.roundItemsCache)
+			}
+			e.roundItemsCache[cacheKey] = cachedRoundItems{
+				fetchedAt: e.now().UTC().Unix(),
+				cluster:   c,
+				walletID:  wid,
+				items:     cp,
+			}
+			e.cacheMu.Unlock()
+			return items, nil
+		})
+	}
+	return e.listRoundItemsForClusterUncached(ctx, c, wid, includeClaimed)
+}
+
+func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
 	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM mining_entries WHERE kind = 'commit' AND cluster = ?`
 	args := []any{c}
 	if clean := strings.TrimSpace(walletID); clean != "" {
@@ -1150,8 +1213,28 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 		}
 		solLamps := matched.Principal + matched.StakingRefund
 		solDone := solClaimed || solLamps == 0
-		btcDone := btcClaimed || rk.OriginalPhase == 0 || matched.CreditPpm == 0 || (btcAwarded == 0 && escapeSol == 0)
+		btcDone := btcClaimed || rk.OriginalPhase == 0 || matched.CreditPpm == 0 || (rk.MinerBtcRemaining == 0 && btcAwarded == 0 && escapeSol == 0)
+		satDone := satTotal == 0
 		nonceDone := r.nonceClose || matched.Nonce == 0
+		// Persist proven terminal completion flags back to SQLite so future sweeps skip settled/bootstrap rows with 0 RPC.
+		if (solDone && !r.solClaimed) || (satDone && !r.satClaimed) || (btcDone && !r.btcClaimed) || (nonceDone && !r.nonceClose) {
+			b2i := func(v bool) int {
+				if v {
+					return 1
+				}
+				return 0
+			}
+			_, _ = e.db.ExecContext(ctx, `
+UPDATE mining_entries
+SET sol_claimed = MAX(sol_claimed, ?),
+    sat_claimed = MAX(sat_claimed, ?),
+    btc_claimed = MAX(btc_claimed, ?),
+    nonce_closed = MAX(nonce_closed, ?)
+WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`,
+				b2i(solDone), b2i(satDone), b2i(btcDone), b2i(nonceDone),
+				c, walletID, int64(r.slot), int(r.shardID), int(r.page), int(r.entryRow),
+			)
+		}
 		if !includeClaimed && solDone && btcDone && vestedAtoms == 0 && nonceDone {
 			continue
 		}

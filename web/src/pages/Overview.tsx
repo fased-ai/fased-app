@@ -13,6 +13,7 @@ import {
   Wallet,
 } from "../icons";
 import { useWorkspace } from "../workspace";
+import { mapWithConcurrency } from "../lib/rpc-pace";
 import {
   fetchWalletBalance,
   listWallets,
@@ -281,13 +282,16 @@ export function Overview() {
 
       if (walletList.length > 0 && !cancelled) {
         const balanceTargets = walletList.slice(0, 4);
-        const balResults = await Promise.allSettled(
-          balanceTargets.map((w) => fetchWalletBalance(reqCore, w.id)),
+        const balResults = await mapWithConcurrency(
+          balanceTargets,
+          2,
+          (w) => fetchWalletBalance(reqCore, w.id),
+          { minWaveDelayMs: 550, isCancelled: () => cancelled },
         );
         if (!cancelled) {
           const nextBalances: Record<string, WalletBalanceResult> = {};
           balResults.forEach((res, idx) => {
-            if (res.status === "fulfilled") {
+            if (res && res.status === "fulfilled") {
               nextBalances[balanceTargets[idx].id] = res.value;
             }
           });

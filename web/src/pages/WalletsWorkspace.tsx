@@ -6,6 +6,7 @@ import {
   type FormEvent,
 } from "react";
 import { CoreError, useCore } from "../core";
+import { mapWithConcurrency } from "../lib/rpc-pace";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import {
@@ -326,14 +327,25 @@ export function WalletsWorkspace() {
     }
   }, [core.mode, core.request]);
 
+  const historyCacheRef = useRef<
+    Map<string, { fetchedAt: number; txs: OnchainTxRecord[] }>
+  >(new Map());
+
   const loadHistory = useCallback(
-    async (walletId: string) => {
+    async (walletId: string, force = false) => {
       if (!walletId || core.mode !== "ready") return;
+      const cached = historyCacheRef.current.get(walletId);
+      if (!force && cached && Date.now() - cached.fetchedAt < 60_000) {
+        setHistory(cached.txs);
+        return;
+      }
       try {
         const res = await fetchWalletHistory(core, walletId, 15);
-        setHistory(res.transactions ?? []);
+        const txs = res.transactions ?? [];
+        historyCacheRef.current.set(walletId, { fetchedAt: Date.now(), txs });
+        setHistory(txs);
       } catch {
-        setHistory([]);
+        setHistory(cached?.txs ?? []);
       }
     },
     [core.mode, core.request],
@@ -381,6 +393,7 @@ export function WalletsWorkspace() {
   }, [loadWallets]);
 
   // Auto-load balances when wallets list appears so users never stare at "SOL —".
+  // Pace to max 2 concurrent waves (>= 550ms spacing) so multi-wallet mounts stay <= Helius Free's 2 DAS RPS cap.
   useEffect(() => {
     if (core.mode !== "ready" || wallets.length === 0) return;
     let active = true;
@@ -390,14 +403,16 @@ export function WalletsWorkspace() {
     if (toFetch.length === 0) return;
     for (const w of toFetch) {
       balanceFetchedRef.current.add(w.id);
-      void fetchWalletBalance(core, w.id)
-        .then((bal) => {
-          if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
-        })
-        .catch(() => {
-          // keep silent on initial background fetch
-        });
     }
+    void mapWithConcurrency(
+      toFetch,
+      2,
+      async (w) => {
+        const bal = await fetchWalletBalance(core, w.id);
+        if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
+      },
+      { minWaveDelayMs: 550, isCancelled: () => !active },
+    );
     return () => {
       active = false;
     };
@@ -411,7 +426,8 @@ export function WalletsWorkspace() {
       setHistory([]);
       return;
     }
-    setHistory([]);
+    const cachedHist = historyCacheRef.current.get(selected.id);
+    setHistory(cachedHist ? cachedHist.txs : []);
     void loadActivity(selected.id);
     if (activeTab === "activity") {
       void loadHistory(selected.id);
@@ -423,16 +439,22 @@ export function WalletsWorkspace() {
     setError("");
     try {
       const list = await loadWallets();
-      await Promise.all(
-        list
-          .filter((w) => w.rpc.configured)
-          .map((w) =>
-            fetchWalletBalance(core, w.id)
-              .then((bal) => setBalances((prev) => ({ ...prev, [w.id]: bal })))
-              .catch(() => {}),
-          ),
+      const configured = list.filter((w) => w.rpc.configured);
+      await mapWithConcurrency(
+        configured,
+        2,
+        async (w) => {
+          const bal = await fetchWalletBalance(core, w.id);
+          setBalances((prev) => ({ ...prev, [w.id]: bal }));
+        },
+        { minWaveDelayMs: 550 },
       );
-      if (selected) await loadActivity(selected.id);
+      if (selected) {
+        await loadActivity(selected.id);
+        if (activeTab === "activity") {
+          await loadHistory(selected.id, true);
+        }
+      }
     } finally {
       setBusy(false);
     }

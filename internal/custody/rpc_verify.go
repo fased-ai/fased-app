@@ -161,12 +161,21 @@ func parseRetryAfter(val string, fallback time.Duration) time.Duration {
 		if d < 150*time.Millisecond {
 			return 150 * time.Millisecond
 		}
-		if d > 1500*time.Millisecond {
-			return 1500 * time.Millisecond
+		if d > maxRetryAfterWait {
+			return maxRetryAfterWait
 		}
 		return d
 	}
 	return fallback
+}
+
+func jitterDuration(base time.Duration) time.Duration {
+	if base <= 0 {
+		return 0
+	}
+	// Deterministic-cost ±20% jitter using monotonic nanosecond phase to spread synchronized bursts.
+	pct := int64(80 + (time.Now().UnixNano() % 41))
+	return time.Duration((int64(base) * pct) / 100)
 }
 
 type rpcCallError struct {
@@ -198,6 +207,23 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 	if transport == nil {
 		transport = getPooledRPCTransport(rpcURL)
 	}
+	sc := rpcScopeFromContext(ctx)
+	hostOnly := sanitizedRPCHostOnly(rpcURL)
+	if sc != nil && sc.rt != nil {
+		if sc.rt.checkQuota != nil {
+			if qErr := sc.rt.checkQuota(hostOnly, method); qErr != nil {
+				return 0, qErr
+			}
+		}
+		if rem, cooling := sc.rt.checkHostCooldown(hostOnly); cooling && method != "sendTransaction" {
+			return 0, &rpcRateLimitError{
+				Host:       hostOnly,
+				StatusCode: http.StatusTooManyRequests,
+				RetryAfter: rem,
+				Detail:     fmt.Sprintf("RPC rate-limit cooldown active for %s (%dms remaining)", hostOnly, rem.Milliseconds()),
+			}
+		}
+	}
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -209,7 +235,7 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   12 * time.Second,
+		Timeout:   15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return errors.New("RPC redirects blocked")
 		},
@@ -219,7 +245,7 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 	if method == "sendTransaction" {
 		maxAttempts = 1
 	}
-	backoffs := []time.Duration{250 * time.Millisecond, 600 * time.Millisecond}
+	backoffs := []time.Duration{300 * time.Millisecond, 800 * time.Millisecond}
 	var lastLatency int64
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -228,12 +254,13 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 			return 0, sanitizeRPCError(rErr, rpcURL)
 		}
 		req.Header.Set("Content-Type", "application/json")
+		recordRPCUsageFromContext(ctx, rpcURL, method, params)
 		start := time.Now()
 		resp, doErr := client.Do(req)
 		if doErr != nil {
 			lastErr = sanitizeRPCError(doErr, rpcURL)
 			if attempt+1 < maxAttempts && ctx.Err() == nil {
-				wait := backoffs[min(attempt, len(backoffs)-1)]
+				wait := jitterDuration(backoffs[min(attempt, len(backoffs)-1)])
 				select {
 				case <-time.After(wait):
 					continue
@@ -247,15 +274,38 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 		_ = resp.Body.Close()
 		lastLatency = time.Since(start).Milliseconds()
 		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable {
-			lastErr = fmt.Errorf("RPC HTTP %d", resp.StatusCode)
+			wait := parseRetryAfter(resp.Header.Get("Retry-After"), backoffs[min(attempt, len(backoffs)-1)])
+			if resp.StatusCode == http.StatusTooManyRequests {
+				lastErr = &rpcRateLimitError{
+					Host:       hostOnly,
+					StatusCode: resp.StatusCode,
+					RetryAfter: wait,
+					Detail:     fmt.Sprintf("RPC HTTP %d", resp.StatusCode),
+				}
+			} else {
+				lastErr = fmt.Errorf("RPC HTTP %d", resp.StatusCode)
+			}
 			if attempt+1 < maxAttempts && ctx.Err() == nil {
-				wait := parseRetryAfter(resp.Header.Get("Retry-After"), backoffs[min(attempt, len(backoffs)-1)])
+				// Respect Retry-After with small jitter; if Retry-After exceeds context budget, trip cooldown and bail cleanly.
+				sleepWait := wait
+				if resp.Header.Get("Retry-After") == "" {
+					sleepWait = jitterDuration(wait)
+				}
+				if dl, ok := ctx.Deadline(); ok && time.Until(dl) < sleepWait {
+					if resp.StatusCode == http.StatusTooManyRequests && sc != nil && sc.rt != nil {
+						sc.rt.tripHostCooldown(hostOnly, wait)
+					}
+					return lastLatency, lastErr
+				}
 				select {
-				case <-time.After(wait):
+				case <-time.After(sleepWait):
 					continue
 				case <-ctx.Done():
 					return lastLatency, ctx.Err()
 				}
+			}
+			if resp.StatusCode == http.StatusTooManyRequests && sc != nil && sc.rt != nil {
+				sc.rt.tripHostCooldown(hostOnly, wait)
 			}
 			return lastLatency, lastErr
 		}
@@ -273,18 +323,30 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 			return lastLatency, errors.New("invalid JSON-RPC response")
 		}
 		if env.Error != nil {
+			if env.Error.Code == -32016 || env.Error.Code == -32005 {
+				wait := jitterDuration(backoffs[min(attempt, len(backoffs)-1)])
+				lastErr = &rpcRateLimitError{
+					Host:       hostOnly,
+					StatusCode: http.StatusTooManyRequests,
+					RetryAfter: wait,
+					Detail:     fmt.Sprintf("RPC error %d: %s", env.Error.Code, scrubRPCSecrets(env.Error.Message)),
+				}
+				if attempt+1 < maxAttempts && ctx.Err() == nil {
+					select {
+					case <-time.After(wait):
+						continue
+					case <-ctx.Done():
+						return lastLatency, ctx.Err()
+					}
+				}
+				if sc != nil && sc.rt != nil {
+					sc.rt.tripHostCooldown(hostOnly, wait)
+				}
+				return lastLatency, lastErr
+			}
 			lastErr = &rpcCallError{
 				Code:    env.Error.Code,
 				Message: scrubRPCSecrets(env.Error.Message),
-			}
-			if (env.Error.Code == -32016 || env.Error.Code == -32005) && attempt+1 < maxAttempts && ctx.Err() == nil {
-				wait := backoffs[min(attempt, len(backoffs)-1)]
-				select {
-				case <-time.After(wait):
-					continue
-				case <-ctx.Done():
-					return lastLatency, ctx.Err()
-				}
 			}
 			return lastLatency, lastErr
 		}
@@ -489,31 +551,64 @@ func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL st
 	return sig, err
 }
 
-func checkSignatureStatusRPC(ctx context.Context, transport http.RoundTripper, rpcURL, sig string) (string, string, error) {
+type sigStatusResult struct {
+	State string
+	Err   string
+}
+
+func checkSignatureStatusesBatchRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, sigs []string, searchHistory bool) ([]sigStatusResult, error) {
+	if len(sigs) == 0 {
+		return nil, nil
+	}
 	var out struct {
 		Value []*struct {
 			ConfirmationStatus string `json:"confirmationStatus"`
 			Err                any    `json:"err"`
 		} `json:"value"`
 	}
-	_, err := rpcJSONCall(ctx, transport, rpcURL, "getSignatureStatuses", []any{
-		[]string{sig},
-		map[string]any{"searchTransactionHistory": true},
-	}, &out)
+	params := []any{sigs}
+	if searchHistory {
+		params = append(params, map[string]any{"searchTransactionHistory": true})
+	} else {
+		params = append(params, map[string]any{"searchTransactionHistory": false})
+	}
+	_, err := rpcJSONCall(ctx, transport, rpcURL, "getSignatureStatuses", params, &out)
+	if err != nil {
+		return nil, err
+	}
+	res := make([]sigStatusResult, len(sigs))
+	for i := range sigs {
+		if i >= len(out.Value) || out.Value[i] == nil || (out.Value[i].ConfirmationStatus == "" && out.Value[i].Err == nil) {
+			res[i] = sigStatusResult{State: LedgerUnknown, Err: "transaction not yet observed on chain"}
+			continue
+		}
+		if out.Value[i].Err != nil {
+			b, _ := json.Marshal(out.Value[i].Err)
+			res[i] = sigStatusResult{State: LedgerFailed, Err: string(b)}
+			continue
+		}
+		if out.Value[i].ConfirmationStatus == "confirmed" || out.Value[i].ConfirmationStatus == "finalized" {
+			res[i] = sigStatusResult{State: LedgerConfirmed}
+			continue
+		}
+		res[i] = sigStatusResult{State: LedgerBroadcast}
+	}
+	return res, nil
+}
+
+func checkSignatureStatusWithHistoryRPC(ctx context.Context, transport http.RoundTripper, rpcURL, sig string, searchHistory bool) (string, string, error) {
+	batch, err := checkSignatureStatusesBatchRPC(ctx, transport, rpcURL, []string{sig}, searchHistory)
 	if err != nil {
 		return LedgerUnknown, err.Error(), err
 	}
-	if len(out.Value) == 0 || out.Value[0] == nil || (out.Value[0].ConfirmationStatus == "" && out.Value[0].Err == nil) {
+	if len(batch) == 0 {
 		return LedgerUnknown, "transaction not yet observed on chain", nil
 	}
-	if out.Value[0].Err != nil {
-		b, _ := json.Marshal(out.Value[0].Err)
-		return LedgerFailed, string(b), nil
-	}
-	if out.Value[0].ConfirmationStatus == "confirmed" || out.Value[0].ConfirmationStatus == "finalized" {
-		return LedgerConfirmed, "", nil
-	}
-	return LedgerBroadcast, "", nil
+	return batch[0].State, batch[0].Err, nil
+}
+
+func checkSignatureStatusRPC(ctx context.Context, transport http.RoundTripper, rpcURL, sig string) (string, string, error) {
+	return checkSignatureStatusWithHistoryRPC(ctx, transport, rpcURL, sig, false)
 }
 
 // checkBlockhashExpiredRPC returns true only when finalized block height has passed
@@ -577,14 +672,42 @@ func DecodeAddressLookupTableData(raw []byte) ([]string, error) {
 	return addrs, nil
 }
 
-// verifyAddressLookupTablesRPC fetches each referenced Address Lookup Table account from the
-// wallet's pinned execution RPC and verifies every caller-supplied address matches the actual
-// on-chain table contents byte-for-byte, preventing v0 ALT account substitution.
+// verifyAddressLookupTablesRPC fetches all uncached Address Lookup Table accounts in ONE
+// batched getMultipleAccounts call from the wallet's pinned execution RPC (cached 5m per host)
+// and verifies every caller-supplied address matches the actual on-chain table contents byte-for-byte.
 func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, tables []onchain.AddressLookupTable) error {
+	if len(tables) == 0 {
+		return nil
+	}
+	sc := rpcScopeFromContext(ctx)
+	var rt *rpcRuntime
+	if sc != nil {
+		rt = sc.rt
+	}
+	urlKey := rpcURLHashKey(rpcURL)
+	resolved := make(map[string][]string, len(tables))
+	missingKeys := make([]string, 0, len(tables))
+	missingSeen := make(map[string]bool, len(tables))
+
 	for _, tbl := range tables {
 		if _, _, err := ValidateSolanaPublicAddress(tbl.AccountKey); err != nil {
 			return fmt.Errorf("invalid ALT account key %q", tbl.AccountKey)
 		}
+		cacheKey := urlKey + "|" + tbl.AccountKey
+		if rt != nil {
+			if hit, ok := rt.getCachedALT(cacheKey); ok {
+				resolved[tbl.AccountKey] = hit
+				continue
+			}
+		}
+		if !missingSeen[tbl.AccountKey] {
+			missingSeen[tbl.AccountKey] = true
+			missingKeys = append(missingKeys, tbl.AccountKey)
+		}
+	}
+
+	if len(missingKeys) == 1 {
+		key := missingKeys[0]
 		var out struct {
 			Value *struct {
 				Owner      string   `json:"owner"`
@@ -593,31 +716,71 @@ func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripp
 			} `json:"value"`
 		}
 		if _, err := rpcJSONCall(ctx, transport, rpcURL, "getAccountInfo", []any{
-			tbl.AccountKey,
+			key,
 			map[string]any{"encoding": "base64", "commitment": "confirmed"},
 		}, &out); err != nil {
-			return fmt.Errorf("verify ALT %s failed: %w", tbl.AccountKey, err)
+			return fmt.Errorf("verify ALT %s failed: %w", key, err)
 		}
 		if out.Value == nil || out.Value.Owner != solanaALTProgramID || out.Value.Executable || len(out.Value.Data) < 1 || (len(out.Value.Data) >= 2 && out.Value.Data[1] != "base64") {
-			return fmt.Errorf("ALT %s is missing, executable, or not owned by AddressLookupTable program", tbl.AccountKey)
+			return fmt.Errorf("ALT %s is missing, executable, or not owned by AddressLookupTable program", key)
 		}
 		raw, err := base64.StdEncoding.DecodeString(out.Value.Data[0])
-		if err != nil || len(raw) < solanaALTHeaderBytes || (len(raw)-solanaALTHeaderBytes)%32 != 0 {
-			return fmt.Errorf("ALT %s has invalid on-chain data layout", tbl.AccountKey)
+		if err != nil {
+			return fmt.Errorf("ALT %s has invalid on-chain data layout", key)
 		}
-		// Verify Solana AddressLookupTableState header: type == 1 (LookupTable) and active (deactivation_slot == u64::MAX).
-		if binary.LittleEndian.Uint32(raw[0:4]) != 1 || binary.LittleEndian.Uint64(raw[4:12]) != math.MaxUint64 {
-			return fmt.Errorf("ALT %s is uninitialized or deactivating", tbl.AccountKey)
+		addrs, err := DecodeAddressLookupTableData(raw)
+		if err != nil {
+			return fmt.Errorf("ALT %s: %w", key, err)
 		}
-		onchainCount := (len(raw) - solanaALTHeaderBytes) / 32
-		if len(tbl.Addresses) > onchainCount {
-			return fmt.Errorf("ALT %s caller address count (%d) exceeds on-chain table (%d)", tbl.AccountKey, len(tbl.Addresses), onchainCount)
+		resolved[key] = addrs
+		if rt != nil {
+			rt.putCachedALT(urlKey+"|"+key, addrs)
+		}
+	} else if len(missingKeys) > 1 {
+		var out struct {
+			Value []*struct {
+				Owner      string   `json:"owner"`
+				Executable bool     `json:"executable"`
+				Data       []string `json:"data"`
+			} `json:"value"`
+		}
+		if _, err := rpcJSONCall(ctx, transport, rpcURL, "getMultipleAccounts", []any{
+			missingKeys,
+			map[string]any{"encoding": "base64", "commitment": "confirmed"},
+		}, &out); err != nil {
+			return fmt.Errorf("verify ALTs failed: %w", err)
+		}
+		for i, key := range missingKeys {
+			if i >= len(out.Value) || out.Value[i] == nil {
+				return fmt.Errorf("ALT %s is missing, executable, or not owned by AddressLookupTable program", key)
+			}
+			v := out.Value[i]
+			if v.Owner != solanaALTProgramID || v.Executable || len(v.Data) < 1 || (len(v.Data) >= 2 && v.Data[1] != "base64") {
+				return fmt.Errorf("ALT %s is missing, executable, or not owned by AddressLookupTable program", key)
+			}
+			raw, err := base64.StdEncoding.DecodeString(v.Data[0])
+			if err != nil {
+				return fmt.Errorf("ALT %s has invalid on-chain data layout", key)
+			}
+			addrs, err := DecodeAddressLookupTableData(raw)
+			if err != nil {
+				return fmt.Errorf("ALT %s: %w", key, err)
+			}
+			resolved[key] = addrs
+			if rt != nil {
+				rt.putCachedALT(urlKey+"|"+key, addrs)
+			}
+		}
+	}
+
+	for _, tbl := range tables {
+		onchainAddrs := resolved[tbl.AccountKey]
+		if len(tbl.Addresses) > len(onchainAddrs) {
+			return fmt.Errorf("ALT %s caller address count (%d) exceeds on-chain table (%d)", tbl.AccountKey, len(tbl.Addresses), len(onchainAddrs))
 		}
 		for pos, expectedAddr := range tbl.Addresses {
-			offset := solanaALTHeaderBytes + pos*32
-			actualAddr := Base58Encode(raw[offset : offset+32])
-			if actualAddr != expectedAddr {
-				return fmt.Errorf("ALT %s index %d mismatch: caller=%s onchain=%s", tbl.AccountKey, pos, expectedAddr, actualAddr)
+			if onchainAddrs[pos] != expectedAddr {
+				return fmt.Errorf("ALT %s index %d mismatch: caller=%s onchain=%s", tbl.AccountKey, pos, expectedAddr, onchainAddrs[pos])
 			}
 		}
 	}
@@ -625,9 +788,9 @@ func verifyAddressLookupTablesRPC(ctx context.Context, transport http.RoundTripp
 }
 
 // estimatePriorityFeeRPC queries recent prioritization fees matching WEN's bounded fee policy:
-// returns 0 when uncongested/all-zero/error, or P75 clamped to [5_000, 50_000] micro-lamports/CU
-// when congested, cached for 15s per (rpcURL, accounts).
-func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, accounts ...string) uint64 {
+// returns (0, nil) when uncongested/all-zero, (0, err) on RPC failure, or P75 clamped to
+// [5_000, 50_000] micro-lamports/CU when congested, cached for 15s per (rpcURL, accounts).
+func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rpcURL string, accounts ...string) (uint64, error) {
 	cleanAccts := make([]string, 0, len(accounts))
 	for _, a := range accounts {
 		if t := strings.TrimSpace(a); t != "" {
@@ -642,7 +805,7 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 		priorityFeeCacheMu.Lock()
 		if hit, ok := priorityFeeCache[cacheKey]; ok && now.Before(hit.expiresAt) {
 			priorityFeeCacheMu.Unlock()
-			return hit.microLamports
+			return hit.microLamports, nil
 		}
 		priorityFeeCacheMu.Unlock()
 	}
@@ -650,8 +813,11 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 	var fees []struct {
 		PrioritizationFee uint64 `json:"prioritizationFee"`
 	}
-	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getRecentPrioritizationFees", []any{cleanAccts}, &fees); err != nil || len(fees) == 0 {
-		return 0
+	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getRecentPrioritizationFees", []any{cleanAccts}, &fees); err != nil {
+		return 0, err
+	}
+	if len(fees) == 0 {
+		return 0, nil
 	}
 	vals := make([]uint64, 0, len(fees))
 	for _, f := range fees {
@@ -682,7 +848,7 @@ func estimatePriorityFeeRPC(ctx context.Context, transport http.RoundTripper, rp
 		}
 		priorityFeeCacheMu.Unlock()
 	}
-	return result
+	return result, nil
 }
 
 // isHeliusRPCHost reports whether rpcURL points to a Helius RPC endpoint supporting DAS.
@@ -710,6 +876,13 @@ func fetchDASAssetsRPC(ctx context.Context, transport http.RoundTripper, rpcURL,
 }
 
 func fetchDASAssetsRPCWithOptions(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey string, includeZero bool) (dasBalanceSnapshot, error) {
+	if sc := rpcScopeFromContext(ctx); sc != nil && sc.rt != nil {
+		release, aErr := sc.rt.acquireDAS(ctx, sanitizedRPCHostOnly(rpcURL))
+		if aErr != nil {
+			return dasBalanceSnapshot{}, aErr
+		}
+		defer release()
+	}
 	var out struct {
 		NativeBalance *struct {
 			Lamports    uint64  `json:"lamports"`
@@ -954,11 +1127,21 @@ func fetchSPLBalancesRPCWithOptions(ctx context.Context, transport http.RoundTri
 
 // fetchWalletHistoryRPC queries recent confirmed/failed on-chain transactions for ownerPubkey.
 func fetchWalletHistoryRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int) ([]OnchainTxRecord, error) {
+	return fetchWalletHistoryIncrementalRPC(ctx, transport, rpcURL, ownerPubkey, cluster, limit, "")
+}
+
+// fetchWalletHistoryIncrementalRPC uses an optional untilSig cursor and immutable per-signature cache
+// from rpcRuntime so repeat refreshes never pay N×10-credit getTransaction fees on already-decoded txs.
+func fetchWalletHistoryIncrementalRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int, untilSig string) ([]OnchainTxRecord, error) {
 	if limit <= 0 {
 		limit = 15
 	}
 	if limit > 20 {
 		limit = 20
+	}
+	sigParams := map[string]any{"limit": limit}
+	if strings.TrimSpace(untilSig) != "" {
+		sigParams["until"] = strings.TrimSpace(untilSig)
 	}
 	var sigs []struct {
 		Signature string `json:"signature"`
@@ -968,12 +1151,16 @@ func fetchWalletHistoryRPC(ctx context.Context, transport http.RoundTripper, rpc
 	}
 	if _, err := rpcJSONCall(ctx, transport, rpcURL, "getSignaturesForAddress", []any{
 		ownerPubkey,
-		map[string]any{"limit": limit},
+		sigParams,
 	}, &sigs); err != nil {
 		return nil, err
 	}
 	if len(sigs) == 0 {
 		return []OnchainTxRecord{}, nil
+	}
+	var rt *rpcRuntime
+	if sc := rpcScopeFromContext(ctx); sc != nil {
+		rt = sc.rt
 	}
 	records := make([]OnchainTxRecord, len(sigs))
 	sem := make(chan struct{}, 4)
@@ -981,6 +1168,12 @@ func fetchWalletHistoryRPC(ctx context.Context, transport http.RoundTripper, rpc
 	for i, s := range sigs {
 		idx := i
 		sigInfo := s
+		if rt != nil {
+			if cachedRec, ok := rt.getCachedTx(sigInfo.Signature); ok {
+				records[idx] = cachedRec
+				continue
+			}
+		}
 		var bt int64
 		if sigInfo.BlockTime != nil {
 			bt = *sigInfo.BlockTime
@@ -1188,6 +1381,9 @@ func fetchWalletHistoryRPC(ctx context.Context, transport http.RoundTripper, rpc
 				rec.Direction = "contract"
 			}
 			records[idx] = rec
+			if rt != nil {
+				rt.putCachedTx(rec)
+			}
 		}()
 	}
 	wg.Wait()
