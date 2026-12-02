@@ -196,12 +196,17 @@ function validate(files, documentationOnly) {
       )
     ) {
       errors.push(
-        "docs/satcoin-mining.md: contains obsolete Oct-26 PM1 math; reconcile with WEN NOT READY hold",
+        "docs/satcoin-mining.md: contains obsolete Oct-26 PM1 math; remove stale fixture parameters",
       );
     }
-    if (!/NOT READY|not ready/i.test(sat)) {
+    if (!/Mainnet[\s\S]{0,60}gated|gated[\s\S]{0,60}Mainnet/i.test(sat)) {
       errors.push(
-        "docs/satcoin-mining.md: missing explicit NOT READY hold notice",
+        "docs/satcoin-mining.md: missing explicit Mainnet safety gate notice",
+      );
+    }
+    if (/internal\/wenpm1/i.test(sat)) {
+      errors.push(
+        "docs/satcoin-mining.md: must not cite deleted legacy internal/wenpm1 package",
       );
     }
   }
@@ -227,6 +232,11 @@ function validate(files, documentationOnly) {
     if (/News & Intel|World Intel/i.test(readme)) {
       errors.push(
         "docs/README.md: must use canonical 'News' label rather than News & Intel / World Intel",
+      );
+    }
+    if (/Fcode Lab\b/i.test(readme)) {
+      errors.push(
+        "docs/README.md: must use canonical 'Fcode AI' brand rather than retired 'Fcode Lab'",
       );
     }
   }
