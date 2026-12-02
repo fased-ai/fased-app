@@ -301,6 +301,9 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			}
 			break
 		}
+		if !s.providerFixture && rt.profile == signer.ExecutionProfileMainnetCapped {
+			return trade.LiveExecReceipt{}, errors.New("live Mainnet Solana spot execution requires a @wallet:<id> custody account")
+		}
 		estMicro := uint64(math.Max(1000, math.Round(req.Quantity*refPrice*1_000_000)))
 		memo := fmt.Sprintf("fased-%s-%s-%s", req.Symbol, req.Side, strconv.FormatFloat(req.Quantity, 'f', -1, 64))
 		if len(memo) > 64 {
@@ -319,7 +322,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 				VenueOrderID: res.OperationID,
 				TxSignature:  res.Signature,
 				FilledPrice:  refPrice,
-				Immediate:    res.Confirmed || res.Broadcasted,
+				Immediate:    false,
 			}
 		} else {
 			res, dErr := s.rehearseSolanaDevnet(ctx, SolanaDevnetRehearseRequest{
@@ -334,17 +337,21 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 				VenueOrderID: res.OperationID,
 				TxSignature:  res.Signature,
 				FilledPrice:  refPrice,
-				Immediate:    res.Confirmed || res.Broadcasted,
+				Immediate:    false,
 			}
 		}
 
 	case marketdata.VenueLighter:
+		lighterOrderType := "LIMIT"
+		if req.Strategy == trade.StrategyMarket {
+			lighterOrderType = "MARKET"
+		}
 		res, lErr := s.rehearseLighter(ctx, LighterRehearseRequest{
 			Symbol:    req.Symbol,
 			Side:      strings.ToUpper(req.Side),
 			Price:     strconv.FormatFloat(refPrice, 'f', -1, 64),
 			Size:      strconv.FormatFloat(req.Quantity, 'f', -1, 64),
-			OrderType: strings.ToUpper(req.Strategy),
+			OrderType: lighterOrderType,
 			Submit:    true,
 		})
 		if lErr != nil {
@@ -353,7 +360,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		rec = trade.LiveExecReceipt{
 			VenueOrderID: res.OperationID,
 			FilledPrice:  refPrice,
-			Immediate:    res.Submission != nil,
+			Immediate:    res.Submission != nil && res.Submission.Submitted,
 		}
 
 	case "polymarket":
@@ -370,13 +377,20 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		rec = trade.LiveExecReceipt{
 			VenueOrderID: res.OperationID,
 			FilledPrice:  refPrice,
-			Immediate:    res.Submission != nil,
+			Immediate:    res.Submission != nil && res.Submission.Submitted,
 		}
 
 	case "kalshi":
+		kalshiSide := strings.ToLower(strings.TrimSpace(req.Side))
+		switch kalshiSide {
+		case "buy":
+			kalshiSide = "bid"
+		case "sell":
+			kalshiSide = "ask"
+		}
 		res, kErr := s.rehearseKalshi(ctx, KalshiRehearseRequest{
 			Ticker: req.Symbol,
-			Side:   strings.ToLower(req.Side),
+			Side:   kalshiSide,
 			Count:  strconv.FormatFloat(math.Max(1, math.Round(req.Quantity)), 'f', 0, 64),
 			Price:  strconv.FormatFloat(refPrice, 'f', -1, 64),
 			Submit: true,
@@ -387,7 +401,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		rec = trade.LiveExecReceipt{
 			VenueOrderID: res.OperationID,
 			FilledPrice:  refPrice,
-			Immediate:    res.Submission != nil,
+			Immediate:    res.Submission != nil && res.Submission.Submitted,
 		}
 
 	case marketdata.VenueBinance, marketdata.VenueCoinbase, marketdata.VenueKraken, marketdata.VenueBybit, marketdata.VenueOKX:
@@ -426,18 +440,27 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		}
 		var cexRec cex.OrderReceipt
 		var cErr error
-		if resolvedVenueRec != nil && resolvedVenueRec.AccountType == "cex_api" && !s.providerFixture {
-			if creds, uErr := s.unsealVenueCEXCreds(*resolvedVenueRec); uErr == nil {
-				// Record signed audit entry + enforce mainnet-capped daily spend before live HTTPS submit.
-				if _, auditErr := st5.cex.SubmitOrder(ctx, cexReq); auditErr != nil {
-					return trade.LiveExecReceipt{}, auditErr
-				}
-				cexRec, cErr = st5.cex.Client().SubmitLiveOrder(ctx, env, creds, cexReq)
-			} else {
-				cexRec, cErr = st5.cex.SubmitOrder(ctx, cexReq)
-			}
-		} else {
+		if s.providerFixture {
 			cexRec, cErr = st5.cex.SubmitOrder(ctx, cexReq)
+		} else {
+			if resolvedVenueRec == nil || resolvedVenueRec.AccountType != "cex_api" {
+				return trade.LiveExecReceipt{}, fmt.Errorf("live %s execution requires a connected CEX API account (venue:<id>); switch account to Paper for simulated fills", cexReq.Venue)
+			}
+			creds, uErr := s.unsealVenueCEXCreds(*resolvedVenueRec)
+			if uErr != nil {
+				return trade.LiveExecReceipt{}, fmt.Errorf("failed to unseal %s API credentials (fail-closed, no paper fallback): %w", cexReq.Venue, uErr)
+			}
+			// Validate order bounds & daily mainnet spend cap BEFORE sending live HTTP,
+			// and only record into cex.sqlite after the exchange accepts the order.
+			if vErr := st5.cex.ValidateLiveOrderPolicy(ctx, cexReq); vErr != nil {
+				return trade.LiveExecReceipt{}, vErr
+			}
+			cexRec, cErr = st5.cex.Client().SubmitLiveOrder(ctx, env, creds, cexReq)
+			if cErr == nil {
+				if rErr := st5.cex.RecordLiveOrder(ctx, cexRec); rErr != nil {
+					return trade.LiveExecReceipt{}, fmt.Errorf("live order submitted (%s) but audit persistence failed: %w", cexRec.ExchangeOrderID, rErr)
+				}
+			}
 		}
 		if cErr != nil {
 			return trade.LiveExecReceipt{}, cErr
@@ -455,10 +478,13 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			VenueOrderID: ordID,
 			TxSignature:  cexRec.Digest,
 			FilledPrice:  fillPx,
-			Immediate:    orderType == "MARKET" || cexRec.Simulated,
+			Immediate:    orderType == "MARKET" || (s.providerFixture && cexRec.Simulated),
 		}
 
 	case marketdata.VenueAlpaca, "ibkr":
+		if !s.providerFixture {
+			return trade.LiveExecReceipt{}, fmt.Errorf("live %s equities execution is not yet enabled; switch account to Paper", strings.ToLower(strings.TrimSpace(req.Venue)))
+		}
 		st5, sErr := s.ensureStage5Runtime()
 		if sErr != nil {
 			return trade.LiveExecReceipt{}, sErr
@@ -479,15 +505,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			env = "live"
 		}
 		acct := strings.TrimSpace(req.AccountID)
-		if strings.EqualFold(req.Venue, "ibkr") {
-			if acct == "" || strings.HasPrefix(strings.ToLower(acct), "plugin:") {
-				if env == "live" {
-					acct = "U0000001"
-				} else {
-					acct = "DU0000001"
-				}
-			}
-		} else if strings.HasPrefix(strings.ToLower(acct), "plugin:") {
+		if strings.HasPrefix(strings.ToLower(acct), "plugin:") {
 			acct = ""
 		}
 		eqRec, eErr := st5.equities.SubmitOrder(ctx, equities.OrderRequest{
@@ -647,7 +665,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 	return trade.LiveExecReceipt{
 		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
 		FilledPrice:  filledPx,
-		Immediate:    res.State == "filled" || req.Strategy == trade.StrategyMarket,
+		Immediate:    res.State == "filled",
 	}, nil
 }
 

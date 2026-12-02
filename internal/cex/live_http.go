@@ -187,11 +187,12 @@ func (c *Client) doSignedRequest(
 			headers.Set("Content-Type", "application/json")
 		}
 		nonce := tsMs
-		sig, sErr := SignDeribitEd25519(creds.APISecret, tsMs, nonce, method, reqPath, body)
-		if sErr != nil {
-			sig = SignCoinbaseHMAC(creds.APISecret, tsMs, method, reqPath, body)
+		if sig, sErr := SignDeribitEd25519(creds.APISecret, tsMs, nonce, method, reqPath, body); sErr == nil {
+			headers.Set("Authorization", fmt.Sprintf("deri-sig id=%s,ts=%s,nonce=%s,sig=%s", creds.APIKey, tsMs, nonce, sig))
+		} else {
+			sig = SignDeribitHMAC(creds.APISecret, tsMs, nonce, method, reqPath, body)
+			headers.Set("Authorization", fmt.Sprintf("deri-hmac-sha256 id=%s,ts=%s,nonce=%s,sig=%s", creds.APIKey, tsMs, nonce, sig))
 		}
-		headers.Set("Authorization", fmt.Sprintf("deri-hmac-sha256 id=%s,ts=%s,nonce=%s,sig=%s", creds.APIKey, tsMs, nonce, sig))
 	default:
 		return 0, nil, errors.New("unsupported cex venue")
 	}
@@ -838,6 +839,9 @@ func (c *Client) SubmitLiveOrder(ctx context.Context, env string, creds LiveCred
 	if status < 200 || status >= 300 {
 		return OrderReceipt{}, fmt.Errorf("%s order rejected (HTTP %d): %s", v, status, strings.TrimSpace(string(raw)))
 	}
+	if respErr := checkVenueResponseError(v, raw); respErr != nil {
+		return OrderReceipt{}, fmt.Errorf("%s order rejected: %w", v, respErr)
+	}
 
 	exchOrderID := extractExchangeOrderID(v, raw, clientOrdID)
 	now := time.Now().UTC()
@@ -896,6 +900,86 @@ func (c *Client) CancelLiveOrder(ctx context.Context, venue, env string, creds L
 	}
 	if status < 200 || status >= 300 {
 		return fmt.Errorf("%s cancel rejected (HTTP %d): %s", v, status, strings.TrimSpace(string(raw)))
+	}
+	if respErr := checkVenueResponseError(v, raw); respErr != nil {
+		return fmt.Errorf("%s cancel rejected: %w", v, respErr)
+	}
+	return nil
+}
+
+// checkVenueResponseError detects exchange-level rejection payloads returned inside HTTP 200 JSON responses.
+func checkVenueResponseError(venue string, raw []byte) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(trimmed, &m); err != nil {
+		return fmt.Errorf("malformed JSON response from %s", venue)
+	}
+	switch venue {
+	case VenueBinance:
+		if code, ok := m["code"].(float64); ok && code < 0 {
+			msg, _ := m["msg"].(string)
+			return fmt.Errorf("code %.0f: %s", code, strings.TrimSpace(msg))
+		}
+	case VenueBybit:
+		if rc, ok := m["retCode"].(float64); ok && rc != 0 {
+			msg, _ := m["retMsg"].(string)
+			return fmt.Errorf("retCode %.0f: %s", rc, strings.TrimSpace(msg))
+		}
+		if rcs, ok := m["retCode"].(string); ok && rcs != "" && rcs != "0" {
+			msg, _ := m["retMsg"].(string)
+			return fmt.Errorf("retCode %s: %s", rcs, strings.TrimSpace(msg))
+		}
+	case VenueOKX:
+		if code, ok := m["code"].(string); ok && code != "" && code != "0" {
+			msg, _ := m["msg"].(string)
+			return fmt.Errorf("code %s: %s", code, strings.TrimSpace(msg))
+		}
+		if data, ok := m["data"].([]any); ok && len(data) > 0 {
+			if row, ok := data[0].(map[string]any); ok {
+				if sc, ok := row["sCode"].(string); ok && sc != "" && sc != "0" {
+					sm, _ := row["sMsg"].(string)
+					return fmt.Errorf("sCode %s: %s", sc, strings.TrimSpace(sm))
+				}
+			}
+		}
+	case VenueKraken:
+		if errs, ok := m["error"].([]any); ok && len(errs) > 0 {
+			parts := make([]string, 0, len(errs))
+			for _, e := range errs {
+				if s := strings.TrimSpace(fmt.Sprintf("%v", e)); s != "" {
+					parts = append(parts, s)
+				}
+			}
+			if len(parts) > 0 {
+				return errors.New(strings.Join(parts, "; "))
+			}
+		}
+	case VenueCoinbase:
+		if succ, ok := m["success"].(bool); ok && !succ {
+			if er, ok := m["error_response"].(map[string]any); ok {
+				msg, _ := er["message"].(string)
+				errCode, _ := er["error"].(string)
+				return fmt.Errorf("%s: %s", strings.TrimSpace(errCode), strings.TrimSpace(msg))
+			}
+			return errors.New("coinbase reported success=false")
+		}
+		if results, ok := m["results"].([]any); ok && len(results) > 0 {
+			for _, r := range results {
+				if row, ok := r.(map[string]any); ok {
+					if succ, ok := row["success"].(bool); ok && !succ {
+						reason, _ := row["failure_reason"].(string)
+						return fmt.Errorf("batch cancel failed: %s", strings.TrimSpace(reason))
+					}
+				}
+			}
+		}
+	case VenueDeribit:
+		if errObj, ok := m["error"]; ok && errObj != nil {
+			return fmt.Errorf("deribit error: %v", errObj)
+		}
 	}
 	return nil
 }

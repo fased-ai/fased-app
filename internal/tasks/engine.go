@@ -86,6 +86,8 @@ type Engine struct {
 	reflecting map[string]bool
 
 	loopMu     sync.Mutex
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
 	loopCancel context.CancelFunc
 	wg         sync.WaitGroup
 }
@@ -99,6 +101,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if err != nil {
 		return nil, err
 	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
 	return &Engine{
 		store:        store,
 		now:          cfg.Now,
@@ -111,6 +114,8 @@ func NewEngine(cfg Config) (*Engine, error) {
 		inFlight:     make(map[string]context.CancelFunc),
 		lastEmit:     make(map[string]time.Time),
 		reflecting:   make(map[string]bool),
+		baseCtx:      baseCtx,
+		baseCancel:   baseCancel,
 	}, nil
 }
 
@@ -163,9 +168,13 @@ func (e *Engine) Stop() {
 	e.loopMu.Lock()
 	cancel := e.loopCancel
 	e.loopCancel = nil
+	baseCancel := e.baseCancel
 	e.loopMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if baseCancel != nil {
+		baseCancel()
 	}
 	e.runMu.Lock()
 	for id, fn := range e.inFlight {
@@ -503,37 +512,41 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 	nowTime := e.now().UTC()
 	if t.Constraints.DailyLossCapUSD > 0 {
 		dayStart := time.Date(nowTime.Year(), nowTime.Month(), nowTime.Day(), 0, 0, 0, 0, time.UTC).Unix()
-		if dailyLossMicro, lErr := e.store.DailyLossMicroUSD(ctx, t.ID, dayStart); lErr == nil {
-			capMicro := int64(t.Constraints.DailyLossCapUSD * 1_000_000)
-			if dailyLossMicro >= capMicro {
-				reason := fmt.Sprintf("daily loss cap reached ($%.2f / $%.2f)", float64(dailyLossMicro)/1e6, t.Constraints.DailyLossCapUSD)
-				_, _ = e.Pause(ctx, t.ID, reason)
-				_, _ = e.store.AddLesson(ctx, TaskLesson{
-					TaskID:          t.ID,
-					Category:        "risk",
-					Severity:        "critical",
-					Lesson:          "Auto-paused: " + reason,
-					RevisionVersion: t.ActiveRevision,
-				})
-				return TaskRun{}, errors.New(reason)
-			}
+		dailyLossMicro, lErr := e.store.DailyLossMicroUSD(ctx, t.ID, dayStart)
+		if lErr != nil {
+			return TaskRun{}, fmt.Errorf("daily loss cap verification failed (fail-closed): %w", lErr)
+		}
+		capMicro := int64(t.Constraints.DailyLossCapUSD * 1_000_000)
+		if dailyLossMicro >= capMicro {
+			reason := fmt.Sprintf("daily loss cap reached ($%.2f / $%.2f)", float64(dailyLossMicro)/1e6, t.Constraints.DailyLossCapUSD)
+			_, _ = e.Pause(ctx, t.ID, reason)
+			_, _ = e.store.AddLesson(ctx, TaskLesson{
+				TaskID:          t.ID,
+				Category:        "risk",
+				Severity:        "critical",
+				Lesson:          "Auto-paused: " + reason,
+				RevisionVersion: t.ActiveRevision,
+			})
+			return TaskRun{}, errors.New(reason)
 		}
 	}
 	if t.Constraints.MaxSpendUSD > 0 {
-		if spentMicro, sErr := e.store.CumulativeCostMicroUSD(ctx, t.ID); sErr == nil {
-			capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
-			if spentMicro >= capMicro {
-				reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
-				_, _ = e.Pause(ctx, t.ID, reason)
-				_, _ = e.store.AddLesson(ctx, TaskLesson{
-					TaskID:          t.ID,
-					Category:        "risk",
-					Severity:        "critical",
-					Lesson:          "Auto-paused: " + reason,
-					RevisionVersion: t.ActiveRevision,
-				})
-				return TaskRun{}, errors.New(reason)
-			}
+		spentMicro, sErr := e.store.CumulativeCostMicroUSD(ctx, t.ID)
+		if sErr != nil {
+			return TaskRun{}, fmt.Errorf("max spend cap verification failed (fail-closed): %w", sErr)
+		}
+		capMicro := int64(t.Constraints.MaxSpendUSD * 1_000_000)
+		if spentMicro >= capMicro {
+			reason := fmt.Sprintf("max spend cap reached ($%.2f / $%.2f)", float64(spentMicro)/1e6, t.Constraints.MaxSpendUSD)
+			_, _ = e.Pause(ctx, t.ID, reason)
+			_, _ = e.store.AddLesson(ctx, TaskLesson{
+				TaskID:          t.ID,
+				Category:        "risk",
+				Severity:        "critical",
+				Lesson:          "Auto-paused: " + reason,
+				RevisionVersion: t.ActiveRevision,
+			})
+			return TaskRun{}, errors.New(reason)
 		}
 	}
 
@@ -679,10 +692,14 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
 		if e.notifyHook != nil && len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed") {
 			taskSnap, runSnap := updatedTask, run
+			parentCtx := e.baseCtx
+			if parentCtx == nil {
+				parentCtx = context.Background()
+			}
 			e.wg.Add(1)
 			go func() {
 				defer e.wg.Done()
-				nCtx, nCancel := context.WithTimeout(context.Background(), 10*time.Second)
+				nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
 				defer nCancel()
 				e.notifyHook(nCtx, taskSnap, runSnap)
 			}()
@@ -701,6 +718,10 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 				e.runMu.Unlock()
 				if !already {
 					taskSnap, runSnap := updatedTask, run
+					parentCtx := e.baseCtx
+					if parentCtx == nil {
+						parentCtx = context.Background()
+					}
 					e.wg.Add(1)
 					go func() {
 						defer e.wg.Done()
@@ -709,7 +730,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 							delete(e.reflecting, taskSnap.ID)
 							e.runMu.Unlock()
 						}()
-						rCtx, rCancel := context.WithTimeout(context.Background(), 60*time.Second)
+						rCtx, rCancel := context.WithTimeout(parentCtx, 60*time.Second)
 						defer rCancel()
 						e.reflectHook(rCtx, taskSnap, runSnap)
 					}()

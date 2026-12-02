@@ -95,10 +95,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "mining.sqlite")
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(1)
 	if err := migrateLegacyMiningTables(db); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -642,15 +643,6 @@ func (e *Engine) ListStreakForWallet(ctx context.Context, limit int, walletID st
 	if limit <= 0 || limit > 48 {
 		limit = 24
 	}
-	rows, err := e.db.QueryContext(
-		ctx,
-		`SELECT round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, COALESCE(inner_bps, 5), COALESCE(outer_bps, 20) FROM mining_streak ORDER BY round_slot DESC LIMIT ?`,
-		limit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
 	wid := strings.TrimSpace(walletID)
 	walletSlots := map[uint64]bool{}
 	walletSelections := map[uint64]map[uint8]bool{}
@@ -672,6 +664,15 @@ func (e *Engine) ListStreakForWallet(ctx context.Context, limit int, walletID st
 			_ = wRows.Close()
 		}
 	}
+	rows, err := e.db.QueryContext(
+		ctx,
+		`SELECT round_slot, winning_range, code, move_bps, pool_sol, user_staked, user_won, sat_reward, settled_at, COALESCE(inner_bps, 5), COALESCE(outer_bps, 20) FROM mining_streak ORDER BY round_slot DESC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var rev []StreakEntry
 	for rows.Next() {
 		var item StreakEntry

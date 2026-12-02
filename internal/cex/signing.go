@@ -73,6 +73,15 @@ func SignDeribitEd25519(secretSeed string, timestampMs, nonce, method, uri, body
 	return base64.RawURLEncoding.EncodeToString(sig), nil
 }
 
+// SignDeribitHMAC signs a Deribit request payload using Deribit's canonical newline-delimited
+// HMAC-SHA256 string (ts\nnonce\nMETHOD\nuri\nbody\n).
+func SignDeribitHMAC(secret, timestampMs, nonce, method, uri, body string) string {
+	canonical := fmt.Sprintf("%s\n%s\n%s\n%s\n%s\n", timestampMs, nonce, strings.ToUpper(method), uri, body)
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write([]byte(canonical))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
 func parseEd25519Seed(raw string) ([]byte, error) {
 	trimmed := strings.TrimSpace(raw)
 	if b, err := hex.DecodeString(strings.TrimPrefix(trimmed, "0x")); err == nil && len(b) == ed25519.SeedSize {

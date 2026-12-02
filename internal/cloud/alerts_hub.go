@@ -16,7 +16,24 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
+
+var (
+	safeCloudHTTPClient         = netguard.NewSafeClient(8*time.Second, netguard.Options{})
+	safeCloudLoopbackHTTPClient = netguard.NewSafeClient(8*time.Second, netguard.Options{AllowLoopback: true})
+)
+
+// NewHTTPClient returns an SSRF-hardened *http.Client for Fased Cloud calls.
+// Loopback hosts are denied unless allowLoopbackForTest is explicitly true;
+// redirects, proxy env overrides, and non-public/metadata IPs are always blocked.
+func NewHTTPClient(allowLoopbackForTest bool) *http.Client {
+	if allowLoopbackForTest {
+		return safeCloudLoopbackHTTPClient
+	}
+	return safeCloudHTTPClient
+}
 
 const (
 	maxCloudRelayRespBytes = 512 * 1024
@@ -205,7 +222,7 @@ func defaultCloudHTTPClient(client *http.Client) *http.Client {
 	if client != nil {
 		return client
 	}
-	return &http.Client{Timeout: 8 * time.Second}
+	return safeCloudHTTPClient
 }
 
 // FetchRunnerAlerts queries configured wake-up targets and recent deliveries from api.fased.ai.

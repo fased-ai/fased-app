@@ -957,7 +957,7 @@ func (s *Store) publishHubPackageRemote(ctx context.Context, pkg hub.Package) er
 	if !useRemote {
 		return nil
 	}
-	return cloud.PublishRemoteHubPackage(ctx, nil, st.Config.APIBaseURL, cloud.RemoteHubPackage{
+	return cloud.PublishRemoteHubPackage(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, cloud.RemoteHubPackage{
 		ID:               pkg.ID,
 		Kind:             pkg.Kind,
 		Name:             pkg.Name,
@@ -1003,7 +1003,7 @@ func (s *Store) syncRemoteHubCatalog(ctx context.Context) (HubSyncResult, error)
 		}, nil
 	}
 
-	remotePkgs, err := cloud.FetchRemoteHubCatalog(ctx, nil, st.Config.APIBaseURL)
+	remotePkgs, err := cloud.FetchRemoteHubCatalog(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL)
 	if err != nil {
 		return HubSyncResult{}, err
 	}

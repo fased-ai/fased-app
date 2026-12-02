@@ -234,6 +234,43 @@ func (s *Service) SubmitOrder(ctx context.Context, req OrderRequest) (OrderRecei
 	return rec, nil
 }
 
+// ValidateLiveOrderPolicy validates order bounds and enforces the $1,000/day mainnet-capped
+// spend budget without recording a simulated order beforehand (so failed live submissions
+// do not permanently consume the daily budget).
+func (s *Service) ValidateLiveOrderPolicy(ctx context.Context, req OrderRequest) error {
+	if s == nil || s.store == nil {
+		return errors.New("cex service closed")
+	}
+	_, maxUSD := s.cappedPolicy()
+	if err := validateOrderRequest(&req, maxUSD); err != nil {
+		return err
+	}
+	now := s.now().UTC()
+	if req.Environment == "mainnet" && maxUSD > 0 {
+		dayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC).Unix()
+		dayEnd := dayStart + 86400
+		spentUSD, spendErr := s.store.dailyMainnetSpendUSD(ctx, dayStart, dayEnd)
+		if spendErr != nil {
+			return spendErr
+		}
+		const maxDailyMainnetUSD = 1000.0
+		orderUSD := req.Quantity * req.Price
+		if spentUSD+orderUSD > maxDailyMainnetUSD {
+			return fmt.Errorf("cex mainnet daily spend cap ($%.0f) exceeded (spent=$%.2f, order=$%.2f)", maxDailyMainnetUSD, spentUSD, orderUSD)
+		}
+	}
+	return nil
+}
+
+// RecordLiveOrder persists a confirmed/submitted live exchange order receipt (including
+// its real ExchangeOrderID) into cex.sqlite for audit and daily mainnet spend accounting.
+func (s *Service) RecordLiveOrder(ctx context.Context, rec OrderReceipt) error {
+	if s == nil || s.store == nil {
+		return errors.New("cex service closed")
+	}
+	return s.store.appendOrder(ctx, rec)
+}
+
 // Client returns the underlying SSRF-hardened CEX HTTP client.
 func (s *Service) Client() *Client {
 	if s == nil {
