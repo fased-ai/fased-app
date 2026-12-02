@@ -488,6 +488,9 @@ export interface FcodStakingState {
   streamEndTs: number;
   streamDurationSecs: number;
   xfcodSupply: number;
+  totalShares?: number;
+  pendingActionHash?: string;
+  pendingActionEta?: number;
   totalRewardsFunded: number;
   totalExitFeesRetained: number;
   epochCount: number;

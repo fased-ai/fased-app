@@ -160,6 +160,17 @@ export function MineFcodStakingPanel({
 
   const effectiveAssetsFcod = fcodState?.effectiveAssetsFcod ?? 0;
   const xfcodSupply = fcodState?.xfcodSupply ?? 0;
+  const totalShares =
+    typeof fcodState?.totalShares === "number" && fcodState.totalShares > 0
+      ? fcodState.totalShares
+      : xfcodSupply;
+  const fcodDecimals =
+    typeof fcodState?.decimals === "number" &&
+    fcodState.decimals > 0 &&
+    fcodState.decimals <= 12
+      ? fcodState.decimals
+      : 9;
+  const virtualUnits = 1_000 / Math.pow(10, fcodDecimals);
   const totalPooledFcod = effectiveAssetsFcod + streamRemainingFcod;
   const walletFcod = fcodState?.walletFcodBalance ?? 0;
   const walletXfcod = fcodState?.walletXfcodBalance ?? 0;
@@ -168,8 +179,8 @@ export function MineFcodStakingPanel({
 
   // Honest real share percentage (never multiplied or inflated)
   const realWalletSharePct =
-    configured && hasWallet && xfcodSupply > 0 && walletXfcod > 0
-      ? Math.min(100, Math.max(0, (walletXfcod / xfcodSupply) * 100))
+    configured && hasWallet && totalShares > 0 && walletXfcod > 0
+      ? Math.min(100, Math.max(0, (walletXfcod / totalShares) * 100))
       : configured &&
           hasWallet &&
           typeof fcodState?.walletSharePct === "number" &&
@@ -233,9 +244,13 @@ export function MineFcodStakingPanel({
     if (mode === "stake") {
       return !paused && parsedAmount >= 1 && parsedAmount <= walletFcod + 1e-9;
     }
-    if (parsedAmount > walletXfcod + 1e-9 || xfcodSupply <= 0) return false;
-    const remSupply = xfcodSupply - parsedAmount;
-    return remSupply <= 1e-9 || remSupply >= 1 - 1e-9;
+    // Wave 3 fcode-staking: RedeemInstant is never gated by paused and vault dust floor is removed.
+    return (
+      parsedAmount > 0 &&
+      parsedAmount <= walletXfcod + 1e-9 &&
+      totalShares > 0 &&
+      parsedAmount <= totalShares + 1e-9
+    );
   }, [
     configured,
     hasWallet,
@@ -245,24 +260,24 @@ export function MineFcodStakingPanel({
     paused,
     walletFcod,
     walletXfcod,
-    xfcodSupply,
+    totalShares,
   ]);
 
   const estOut = useMemo(() => {
     if (!configured || parsedAmount === null) return null;
     if (mode === "stake") {
       const shares =
-        xfcodSupply <= 0 || effectiveAssetsFcod <= 0
-          ? parsedAmount
-          : (parsedAmount * xfcodSupply) / effectiveAssetsFcod;
+        (parsedAmount * (totalShares + virtualUnits)) /
+        (effectiveAssetsFcod + virtualUnits);
       return { out: shares, fee: 0, symbol: "xFCOD" };
     }
-    if (xfcodSupply <= 0 || parsedAmount > xfcodSupply + 1e-9) return null;
-    const rem = Math.max(0, xfcodSupply - parsedAmount);
+    if (totalShares <= 0 || parsedAmount > totalShares + 1e-9) return null;
+    const rem = Math.max(0, totalShares - parsedAmount);
     const gross =
       rem <= 1e-9
         ? effectiveAssetsFcod
-        : (parsedAmount * effectiveAssetsFcod) / xfcodSupply;
+        : (parsedAmount * (effectiveAssetsFcod + virtualUnits)) /
+          (totalShares + virtualUnits);
     const fee =
       rem <= 1e-9 || exitFeeBps === 0 ? 0 : (gross * exitFeeBps) / 10_000;
     return { out: Math.max(0, gross - fee), fee, symbol: "FCOD" };
@@ -270,7 +285,8 @@ export function MineFcodStakingPanel({
     configured,
     parsedAmount,
     mode,
-    xfcodSupply,
+    totalShares,
+    virtualUnits,
     effectiveAssetsFcod,
     exitFeeBps,
   ]);
@@ -278,38 +294,29 @@ export function MineFcodStakingPanel({
   const projectedSharePct = useMemo(() => {
     if (!configured || parsedAmount === null || !estOut) return null;
     if (mode === "stake") {
-      const nextSup = xfcodSupply + estOut.out;
+      const nextSup = totalShares + estOut.out;
       if (nextSup <= 0) return null;
       return Math.min(100, ((walletXfcod + estOut.out) / nextSup) * 100);
     }
     if (
       parsedAmount > walletXfcod + 1e-9 ||
-      parsedAmount > xfcodSupply + 1e-9
+      parsedAmount > totalShares + 1e-9
     ) {
       return null;
     }
-    const nextSup = Math.max(0, xfcodSupply - parsedAmount);
+    const nextSup = Math.max(0, totalShares - parsedAmount);
     if (nextSup <= 1e-9) return 0;
     return Math.min(
       100,
       (Math.max(0, walletXfcod - parsedAmount) / nextSup) * 100,
     );
-  }, [configured, parsedAmount, estOut, mode, xfcodSupply, walletXfcod]);
+  }, [configured, parsedAmount, estOut, mode, totalShares, walletXfcod]);
 
   const applyPct = (pct: number) => {
     if (sourceBalance <= 0) return;
     let target = pct >= 100 ? sourceBalance : (sourceBalance * pct) / 100;
     if (mode === "stake" && sourceBalance >= 1 && target < 1) {
       target = 1;
-    }
-    if (mode === "unstake" && xfcodSupply > 0) {
-      const rem = xfcodSupply - target;
-      if (rem > 1e-9 && rem < 1) {
-        target =
-          pct >= 90 && sourceBalance >= xfcodSupply
-            ? xfcodSupply
-            : Math.max(0, xfcodSupply - 1);
-      }
     }
     if (target > 0) setAmountInput(formatExactInput(target));
   };
@@ -806,6 +813,7 @@ export function MineFcodStakingPanel({
                 <div
                   className="wrx-stake-conduit-track"
                   role="progressbar"
+                  aria-label="7-day FCOD buyback stream progress"
                   aria-valuenow={streamElapsedPct}
                   aria-valuemin={0}
                   aria-valuemax={100}
@@ -1414,14 +1422,12 @@ export function MineFcodStakingPanel({
                           <dd>{formatCompactNum(estOut.fee)} FCOD</dd>
                         </div>
                       )}
-                      <div>
-                        <dt>
-                          {mode === "stake" ? "Minimum" : "Vault dust rule"}
-                        </dt>
-                        <dd>
-                          {mode === "stake" ? "1 FCOD" : "0 or ≥ 1 xFCOD left"}
-                        </dd>
-                      </div>
+                      {mode === "stake" && (
+                        <div>
+                          <dt>Minimum</dt>
+                          <dd>1 FCOD</dd>
+                        </div>
+                      )}
                     </dl>
                   </>
                 )}
@@ -1438,8 +1444,8 @@ export function MineFcodStakingPanel({
                       else onRedeem(parsedAmount);
                     }}
                   >
-                    {paused
-                      ? "Paused"
+                    {mode === "stake" && paused
+                      ? "Vault paused"
                       : mode === "stake"
                         ? "Deposit FCOD"
                         : "Redeem xFCOD"}

@@ -93,7 +93,29 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wt * {
+  .wt *,
+  .wt *::before,
+  .wt *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
     transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  :root.wt {
+    --wt-muted: #A7B0C2;
+    --wt-border: rgba(255, 255, 255, 0.22);
+    --wt-border-strong: rgba(255, 255, 255, 0.36);
+  }
+
+  :root[data-theme="light"],
+  :root.wt[data-theme="light"] {
+    --wt-muted: #3F4756;
+    --wt-border: rgba(16, 24, 40, 0.22);
+    --wt-border-strong: rgba(16, 24, 40, 0.36);
   }
 }

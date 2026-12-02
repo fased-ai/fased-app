@@ -223,15 +223,49 @@ interface TipState {
   place: "top" | "bottom";
 }
 
+const NAMED_ARIA_TAGS = new Set([
+  "BUTTON",
+  "A",
+  "INPUT",
+  "SELECT",
+  "TEXTAREA",
+  "SUMMARY",
+  "SVG",
+]);
+
 /**
  * Intercepts native browser `title` attributes inside `.mine-shell` (walking `Element`
  * so SVG icon children resolve cleanly) and renders a single Muted Pro themed glass tooltip.
  */
 export function ThemedTooltipLayer() {
   const [tip, setTip] = useState<TipState | null>(null);
+  const tipNodeRef = useRef<HTMLDivElement | null>(null);
   const activeElRef = useRef<Element | null>(null);
   const tipTextRef = useRef<string>("");
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const node = tipNodeRef.current as
+      | (HTMLDivElement & {
+          showPopover?: () => void;
+          hidePopover?: () => void;
+        })
+      | null;
+    if (!node) return;
+    if (tip) {
+      try {
+        node.showPopover?.();
+      } catch {
+        // Fallback to fixed z-index positioning if Popover API is unsupported
+      }
+    } else {
+      try {
+        node.hidePopover?.();
+      } catch {
+        // Ignore if already hidden
+      }
+    }
+  }, [tip]);
 
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -257,9 +291,25 @@ export function ThemedTooltipLayer() {
     const promoteTitle = (el: Element): string => {
       const nativeTitle = el.getAttribute("title");
       if (nativeTitle && nativeTitle.trim()) {
-        el.setAttribute("data-wrx-tip", nativeTitle.trim());
+        const clean = nativeTitle.trim();
+        el.setAttribute("data-wrx-tip", clean);
+        const role = el.getAttribute("role");
+        const canReceiveAriaLabel =
+          NAMED_ARIA_TAGS.has(el.tagName.toUpperCase()) ||
+          (!!role &&
+            role !== "presentation" &&
+            role !== "none" &&
+            role !== "generic");
+        if (
+          canReceiveAriaLabel &&
+          !el.hasAttribute("aria-label") &&
+          !el.hasAttribute("aria-labelledby") &&
+          !(el.textContent && el.textContent.trim())
+        ) {
+          el.setAttribute("aria-label", clean);
+        }
         el.removeAttribute("title");
-        return nativeTitle.trim();
+        return clean;
       }
       return el.getAttribute("data-wrx-tip")?.trim() ?? "";
     };
@@ -359,6 +409,8 @@ export function ThemedTooltipLayer() {
   if (!tip) return null;
   return (
     <div
+      ref={tipNodeRef}
+      popover="manual"
       className={`wrx-tip is-${tip.place}`}
       role="tooltip"
       style={{ left: tip.x, top: tip.y }}

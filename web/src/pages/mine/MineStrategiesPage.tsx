@@ -942,7 +942,7 @@ export function MineStrategiesPage({
           <button
             type="button"
             className="wrx-asset-select wrx-assets-picker-btn"
-            aria-label="Select strategy asset"
+            aria-label="Satcoin — Select strategy asset"
             aria-haspopup="dialog"
             onClick={() => setShowAssetModal(true)}
           >

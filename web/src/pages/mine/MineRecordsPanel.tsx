@@ -1038,7 +1038,9 @@ export function MineClaimsPanel({
                         title={btcReason}
                         onClick={() => onClaimAsset("btc", item)}
                       >
-                        Claim BTC
+                        {item.solEscape && bigStr(item.btcAtoms) === 0n
+                          ? "Claim SOL"
+                          : "Claim BTC"}
                       </button>
                       {canReclaimRent && onCloseNonce && (
                         <button
@@ -2134,19 +2136,34 @@ export function MineRecordsPanel({
                           </span>
                         </span>
                         <span className="wrx-session-ticker-actions">
-                          <button
-                            type="button"
-                            className="wrx-mini-cta"
-                            disabled={busy}
-                            onClick={() =>
-                              onDepositSession(
-                                sess.id,
-                                Math.max(0.05, sess.perRoundSol),
-                              )
-                            }
-                          >
-                            + Top up
-                          </button>
+                          {(() => {
+                            const depositBlocked = Boolean(
+                              stats?.paused ||
+                              stats?.bootstrapWinddown ||
+                              stats?.phase === 2 ||
+                              stats?.phase === 3,
+                            );
+                            return (
+                              <button
+                                type="button"
+                                className="wrx-mini-cta"
+                                disabled={busy || depositBlocked}
+                                title={
+                                  depositBlocked
+                                    ? "Deposits are paused while the protocol is paused, draining, or in wind-down"
+                                    : undefined
+                                }
+                                onClick={() =>
+                                  onDepositSession(
+                                    sess.id,
+                                    Math.max(0.05, sess.perRoundSol),
+                                  )
+                                }
+                              >
+                                + Top up
+                              </button>
+                            );
+                          })()}
                           <button
                             type="button"
                             className="wrx-mini-cta"
@@ -2373,7 +2390,6 @@ export function MineRecordsPanel({
           {activeRangeStatus && (
             <div
               className={`mine-active-live-status${activeRangeStatus.queued ? " is-queued" : activeRangeStatus.inMoney ? " is-winning" : activeRangeStatus.hasAnyKnown ? " is-losing" : ""}`}
-              role="status"
             >
               <i
                 className="mine-active-live-dot"
@@ -2646,24 +2662,27 @@ export function MineRecordsPanel({
                   >
                     Claim WENSAT
                   </button>
-                  {canClaimViewedBtc && (
-                    <button
-                      type="button"
-                      className="wrx-primary"
-                      disabled={busy}
-                      onClick={() =>
-                        onClaimAsset(
-                          "btc",
-                          activeEntries.find(
-                            (e) =>
-                              e.claimItem && itemHasUnclaimedBtc(e.claimItem),
-                          )?.claimItem,
-                        )
-                      }
-                    >
-                      Claim BTC
-                    </button>
-                  )}
+                  {canClaimViewedBtc &&
+                    (() => {
+                      const targetBtc = activeEntries.find(
+                        (e) => e.claimItem && itemHasUnclaimedBtc(e.claimItem),
+                      )?.claimItem;
+                      const label =
+                        targetBtc?.solEscape &&
+                        bigStr(targetBtc.btcAtoms) === 0n
+                          ? "Claim SOL"
+                          : "Claim BTC";
+                      return (
+                        <button
+                          type="button"
+                          className="wrx-primary"
+                          disabled={busy}
+                          onClick={() => onClaimAsset("btc", targetBtc)}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })()}
                   <button
                     type="button"
                     className="mine-link-btn"
@@ -2831,7 +2850,7 @@ export function MineRecordsPanel({
       {activeTab === "activity" && (
         <div className="mine-table-scroll" aria-label="Activity">
           <div className="wrx-activity-header">
-            <h3>On-chain activity</h3>
+            <h2>On-chain activity</h2>
             {portfolio?.walletPublicKey && (
               <a
                 className="wrx-icon-btn"

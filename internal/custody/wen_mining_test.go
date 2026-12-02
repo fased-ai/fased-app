@@ -985,7 +985,7 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	// 1. R1: 641,664-byte ELF (~855 KiB base64 > old 256 KiB cap) verifies cleanly under 4 MiB limit.
+	// 1. R1: 642,624-byte ELF (~857 KiB base64 > old 256 KiB cap) verifies cleanly under 4 MiB limit.
 	largeELF := make([]byte, onchain.WENMiningDevnetELFBytes)
 	for i := range largeELF {
 		largeELF[i] = byte((i*31 + 7) & 0xff)
@@ -1133,7 +1133,7 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 	}
 	defer svc.Close()
 
-	// R1: Verify 641,664-byte ELF (~855 KiB base64 > old 256 KiB cap) passes under 4 MiB cap.
+	// R1: Verify 642,624-byte ELF (~857 KiB base64 > old 256 KiB cap) passes under 4 MiB cap.
 	if err := svc.verifyMiningProgramOnChain(
 		ctx,
 		"https://primary.helius-rpc.com/?api-key=secret-1",
@@ -1152,7 +1152,7 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 			AllowImmutable:     true,
 		},
 	); err != nil {
-		t.Fatalf("verifyMiningProgramOnChain 641KiB ELF failed: %v", err)
+		t.Fatalf("verifyMiningProgramOnChain 642KiB ELF failed: %v", err)
 	}
 
 	w, err := svc.CreateNativeWallet(ctx, "Helius Devnet Miner", RoleMining, "https://primary.helius-rpc.com/?api-key=secret-primary")

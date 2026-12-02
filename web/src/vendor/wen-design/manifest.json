@@ -2,11 +2,11 @@
   "schema": "wen-design-artifact/2",
   "version": "0.2.0",
   "source": "wen/src/features/mining/retail-theme.css",
-  "sourceRevision": "a8990c913ff4a52b2cd8a29595979995b7d40f9e",
+  "sourceRevision": "145d8b5",
   "sourceWorkingTree": true,
-  "sourceSHA256": "f83b7883964cfe9d0d11926056885f5d81e51ba9f64629db9c687ed97e2724cb",
+  "sourceSHA256": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22",
   "files": {
-    "style.css": "f83b7883964cfe9d0d11926056885f5d81e51ba9f64629db9c687ed97e2724cb"
+    "style.css": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22"
   },
   "scope": "Canonical shared WEN Muted Pro presentation tokens; no terminal JavaScript, data, scheduler or execution adapter",
   "license": "Private owner-controlled WEN source, reused with owner authorization; no new distribution grant. Fased PolyForm Perimeter terms remain unchanged.",

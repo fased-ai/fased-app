@@ -189,6 +189,8 @@ function MinerFormDots({
   return (
     <span
       className="wrx-miner-form"
+      role="img"
+      aria-label={`${wins} wins in last ${shown.length} rounds`}
       title={`Newest ${shown.length}r form: ${wins} exact${near > 0 ? ` · ${near} near` : ""} · ${shown.length - wins - near} miss`}
     >
       {shown.map((f, i) => (
@@ -295,33 +297,44 @@ function VolatilityArcGauge({
   outerBps,
   label,
 }: {
-  avgAbsBps: number;
+  avgAbsBps: number | null;
   outerBps: number;
-  label: "Calm" | "Normal" | "Volatile";
+  label: "Calm" | "Normal" | "Volatile" | "—";
 }) {
   const safeOuter = Math.max(10, outerBps);
   const maxScale = safeOuter * 1.4;
-  const frac = Math.max(0, Math.min(1, avgAbsBps / maxScale));
+  const frac =
+    avgAbsBps !== null ? Math.max(0, Math.min(1, avgAbsBps / maxScale)) : 0;
   const r = 46;
   const cx = 60;
   const cy = 56;
   const halfCirc = Math.PI * r;
   const dash = halfCirc * frac;
   const strokeCol =
-    label === "Calm"
-      ? "var(--mine-w2-sky)"
-      : label === "Volatile"
-        ? "var(--mine-w2-neg)"
-        : "var(--mine-w2-pos)";
+    label === "—"
+      ? "var(--wt-muted)"
+      : label === "Calm"
+        ? "var(--mine-w2-sky)"
+        : label === "Volatile"
+          ? "var(--mine-w2-neg)"
+          : "var(--mine-w2-pos)";
   return (
     <div
       className="wrx-vol-gauge"
-      title={`Avg |10m move|: ${(avgAbsBps / 100).toFixed(2)}% vs outer bound ±${(safeOuter / 100).toFixed(2)}% (${label})`}
+      title={
+        avgAbsBps !== null
+          ? `Avg |10m move|: ${(avgAbsBps / 100).toFixed(2)}% vs outer bound ±${(safeOuter / 100).toFixed(2)}% (${label})`
+          : `Waiting for settled rounds · outer bound ±${(safeOuter / 100).toFixed(2)}%`
+      }
     >
       <svg
         viewBox="0 0 120 66"
         role="img"
-        aria-label={`10m volatility ${(avgAbsBps / 100).toFixed(2)}%, ${label} regime`}
+        aria-label={
+          avgAbsBps !== null
+            ? `10m volatility ${(avgAbsBps / 100).toFixed(2)}%, ${label} regime`
+            : "10m volatility unavailable"
+        }
       >
         <path
           d={`M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}`}
@@ -340,19 +353,20 @@ function VolatilityArcGauge({
         />
       </svg>
       <div className="wrx-vol-gauge-val">
-        <b>{(avgAbsBps / 100).toFixed(2)}%</b>
+        <b>{avgAbsBps !== null ? `${(avgAbsBps / 100).toFixed(2)}%` : "—"}</b>
         <span>{label}</span>
       </div>
     </div>
   );
 }
 
-/** 124x124 Segmented Radial Yield Flow Donut (72/13/10/5 with explicit SOL + BTC center units). */
+/** 124x124 Segmented Radial Yield Flow Donut (90/10 Bootstrap or 72/13/10/5 Graduated). */
 function YieldFlowDonut({
   segments,
   totalSol,
   btcTotal,
   hasFlow,
+  fallbackSplitLabel,
   hoveredKey,
   onHover,
 }: {
@@ -366,6 +380,7 @@ function YieldFlowDonut({
   totalSol: string;
   btcTotal: number;
   hasFlow: boolean;
+  fallbackSplitLabel: string;
   hoveredKey: string | null;
   onHover: (k: string | null) => void;
 }) {
@@ -374,13 +389,10 @@ function YieldFlowDonut({
   const gap = 3;
   let offset = 0;
   const activeSeg = segments.find((s) => s.key === hoveredKey) ?? null;
+  const ariaSplit = segments.map((s) => `${s.pct}% ${s.label}`).join(", ");
   return (
     <div className="wrx-yield-donut-ring">
-      <svg
-        viewBox="0 0 124 124"
-        role="img"
-        aria-label="72% Miner BTC, 13% Staker BTC, 10% Ops, 5% LP Burn"
-      >
+      <svg viewBox="0 0 124 124" role="img" aria-label={ariaSplit}>
         <circle
           cx="62"
           cy="62"
@@ -424,7 +436,7 @@ function YieldFlowDonut({
             ? `${activeSeg.pct}%`
             : hasFlow
               ? `${totalSol} SOL`
-              : "72/13/10/5"}
+              : fallbackSplitLabel}
         </strong>
         <span>
           {activeSeg
@@ -632,6 +644,7 @@ function AssetPhaseIcon({ tone, title }: { tone: PhaseTone; title: string }) {
   return (
     <span
       className={`wrx-rail-head-ico mine-assets-phase-ico is-${tone}`}
+      role="img"
       title={title}
       aria-label={title}
     >
@@ -1021,12 +1034,12 @@ export function MineAssetsPage({
     if (n === 0) {
       return {
         n: 0,
-        avgAbsBps: 0,
-        avgAbsMovePct: 0,
+        avgAbsBps: null as number | null,
+        avgAbsMovePct: null as number | null,
         outerBps: Math.max(10, round?.outerBps ?? 20),
-        tailPct: 0,
+        tailPct: null as number | null,
         gateHits: 0,
-        label: "Normal" as "Calm" | "Normal" | "Volatile",
+        label: "—" as "Calm" | "Normal" | "Volatile" | "—",
         cls: "is-normal",
       };
     }
@@ -1378,15 +1391,42 @@ export function MineAssetsPage({
     return { cells, sessions, totalRounds };
   }, [archiveRounds]);
 
-  // 4. Forfeiture Yield Flow (72 / 13 / 10 / 5)
+  // 4. Forfeiture Yield Flow (90/10 Bootstrap/Draining or 72/13/10/5 Graduated)
   const yieldFlow = useMemo(() => {
     const fSol = Math.max(0, activeWin?.forfeituresSol ?? 0);
     const partSol = (pct: number) =>
       formatSolFloat((fSol * pct) / 100, { compact: true });
+    if (isPreGraduation) {
+      return {
+        totalSol: formatSolFloat(fSol, { compact: true }),
+        btcTotal: 0,
+        hasFlow: fSol > 0,
+        splitHeader: "90 / 10",
+        splitCenter: "90/10",
+        segments: [
+          {
+            key: "lp-bootstrap",
+            label: "LP Bootstrap",
+            pct: 90,
+            sol: partSol(90),
+            color: "var(--wt-range-e)",
+          },
+          {
+            key: "ops",
+            label: "Ops",
+            pct: 10,
+            sol: partSol(10),
+            color: "var(--wt-muted)",
+          },
+        ],
+      };
+    }
     return {
       totalSol: formatSolFloat(fSol, { compact: true }),
       btcTotal: activeWin?.minerBtcTotal ?? 0,
       hasFlow: fSol > 0,
+      splitHeader: "72 / 13 / 10 / 5",
+      splitCenter: "72/13/10/5",
       segments: [
         {
           key: "miners",
@@ -1418,7 +1458,7 @@ export function MineAssetsPage({
         },
       ],
     };
-  }, [activeWin?.forfeituresSol, activeWin?.minerBtcTotal]);
+  }, [activeWin?.forfeituresSol, activeWin?.minerBtcTotal, isPreGraduation]);
 
   const visibleMiners = useMemo(() => {
     const base =
@@ -1731,10 +1771,11 @@ export function MineAssetsPage({
             ? `$${Math.round(btcSpotUsd).toLocaleString("en-US")}`
             : "—",
         volText: `${formatSolFloat(windowVolumeSol, { compact: true })} SOL`,
-        winText: `${crowdWinRatePct.toFixed(1)}%`,
+        winText:
+          settledRoundsCount > 0 ? `${crowdWinRatePct.toFixed(1)}%` : "—",
       },
     ],
-    [btcSpotUsd, windowVolumeSol, crowdWinRatePct],
+    [btcSpotUsd, windowVolumeSol, crowdWinRatePct, settledRoundsCount],
   );
 
   const filteredAssets = useMemo(() => {
@@ -1857,7 +1898,7 @@ export function MineAssetsPage({
             type="button"
             className="mine-asset-picker-btn wrx-assets-picker-btn"
             onClick={() => setAssetModalOpen(true)}
-            aria-label="Select asset"
+            aria-label="Satcoin — Select asset"
           >
             <img
               src="/wen/sat-icon-small.svg"
@@ -2311,7 +2352,9 @@ export function MineAssetsPage({
                 <div className="wrx-assets-kpi">
                   <span>Win rate</span>
                   <b className="mono wrx-lb-pos">
-                    {crowdWinRatePct.toFixed(1)}%
+                    {settledRoundsCount > 0
+                      ? `${crowdWinRatePct.toFixed(1)}%`
+                      : "—"}
                   </b>
                 </div>
                 <div className="wrx-assets-kpi">
@@ -2713,12 +2756,18 @@ export function MineAssetsPage({
                     <div>
                       <span>Avg |10m move|</span>
                       <b className="mono">
-                        {marketRegime.avgAbsMovePct.toFixed(2)}%
+                        {marketRegime.avgAbsMovePct !== null
+                          ? `${marketRegime.avgAbsMovePct.toFixed(2)}%`
+                          : "—"}
                       </b>
                     </div>
                     <div>
                       <span>Tail rate (A+E)</span>
-                      <b className="mono">{marketRegime.tailPct}%</b>
+                      <b className="mono">
+                        {marketRegime.tailPct !== null
+                          ? `${marketRegime.tailPct}%`
+                          : "—"}
+                      </b>
                     </div>
                     <div>
                       <span>5 SOL gate</span>
@@ -3058,7 +3107,7 @@ export function MineAssetsPage({
                   <span className="mono wrx-lb-muted">
                     {yieldFlow.hasFlow
                       ? `${yieldFlow.totalSol} SOL`
-                      : "72 / 13 / 10 / 5"}
+                      : yieldFlow.splitHeader}
                     {yieldFlow.btcTotal > 0
                       ? ` · ${formatBtcFloat(yieldFlow.btcTotal)} BTC`
                       : ""}
@@ -3070,6 +3119,7 @@ export function MineAssetsPage({
                     totalSol={yieldFlow.totalSol}
                     btcTotal={yieldFlow.btcTotal}
                     hasFlow={yieldFlow.hasFlow}
+                    fallbackSplitLabel={yieldFlow.splitCenter}
                     hoveredKey={hoveredYieldSeg}
                     onHover={setHoveredYieldSeg}
                   />
@@ -4064,7 +4114,8 @@ export function MineAssetsPage({
         </span>
         <span className="wrx-tel-group-right">
           <span className="wrx-tel-item wrx-tel-hide-lg">
-            Reward / Vol {rewardRatioPct.toFixed(1)}%
+            Reward / Vol{" "}
+            {settledRoundsCount > 0 ? `${rewardRatioPct.toFixed(1)}%` : "—"}
           </span>
           <span className="wrx-tel-item wrx-tel-hide-md">
             Issued {formatSatFloat(issuedWensat, { compact: true })} WENSAT

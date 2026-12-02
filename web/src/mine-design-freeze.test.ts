@@ -1027,9 +1027,11 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(journalSrc).toContain("Sync archive");
     expect(journalSrc).toContain("QUICK_SETUP_TAGS");
 
-    // FCOD Staking Wave 2 + honest guards (no synthetic curve, accurate Redeem dust rule)
+    // FCOD Staking Wave 3 + honest guards (ERC-4626 virtual offsets, dust rule removed, Redeem allowed while paused)
     expect(fcodSrc).toContain("xFCOD Share Vault");
-    expect(fcodSrc).toContain("0 or ≥ 1 xFCOD left");
+    expect(fcodSrc).toContain("virtualUnits");
+    expect(fcodSrc).toContain("totalShares");
+    expect(fcodSrc).not.toContain("0 or ≥ 1 xFCOD left");
     expect(fcodSrc).toContain("realWalletSharePct");
 
     // Strategies & Pipeline Wave 2 + honest Max Drawdown label
