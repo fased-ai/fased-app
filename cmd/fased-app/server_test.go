@@ -734,10 +734,12 @@ func TestDeploySystemdUnitsHardening(t *testing.T) {
 		{
 			rel: filepath.Join("..", "..", "deploy", "systemd", "fased-signer.service"),
 			want: []string{
+				"Type=notify\n",
+				"NotifyAccess=main\n",
 				"Group=fased-signer\n",
 				"SupplementaryGroups=fased-ipc\n",
-				"ExecStartPost=+",
-				"chgrp fased-ipc /run/fased-signer /run/fased-signer/app.sock",
+				"--socket-group fased-ipc",
+				"IPAddressAllow=127.0.0.53/32 127.0.0.54/32\n",
 				"DevicePolicy=closed\n",
 				"LimitCORE=0\n",
 				"SystemCallFilter=@system-service\n",

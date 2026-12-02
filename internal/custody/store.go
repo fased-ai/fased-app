@@ -41,6 +41,7 @@ const (
 // Config configures the isolated custody signer vault.
 type Config struct {
 	DataDir              string
+	DaemonMode           bool // Always true when launched via fased-signer daemon / fased-app signer-daemon
 	FixtureMode          bool
 	FastKDF              bool
 	RequireOSKEK         bool
@@ -63,6 +64,7 @@ type Config struct {
 // immutable transaction reviews, and the durable broadcast ledger.
 type Service struct {
 	dir               string
+	lockFile          *os.File
 	db                *sql.DB
 	masterKey         []byte
 	auditHMACKey      []byte
@@ -121,11 +123,16 @@ func NewService(cfg Config) (*Service, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
+	lockFile, err := acquireVaultLock(dir)
+	if err != nil {
+		return nil, err
+	}
 
 	ctxInit, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
 	masterKey, kekProt, err := loadOrCreateMasterKeyWithKEK(ctxInit, dir, cfg)
 	cancelInit()
 	if err != nil {
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 
@@ -134,6 +141,7 @@ func NewService(cfg Config) (*Service, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		clear(masterKey)
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
@@ -260,11 +268,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
 		clear(masterKey)
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 	if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
 		_ = db.Close()
 		clear(masterKey)
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 
@@ -274,6 +284,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 	}
 	svc := &Service{
 		dir:               dir,
+		lockFile:          lockFile,
 		db:                db,
 		masterKey:         masterKey,
 		kekProtection:     kekProt,
@@ -643,12 +654,16 @@ func (s *Service) Close() error {
 	clear(s.ownerProofs)
 	clear(s.passkeyChallenges)
 	s.proofMu.Unlock()
+	var dbErr error
 	if s.db != nil {
-		err := s.db.Close()
+		dbErr = s.db.Close()
 		s.db = nil
-		return err
 	}
-	return nil
+	if s.lockFile != nil {
+		releaseVaultLock(s.lockFile)
+		s.lockFile = nil
+	}
+	return dbErr
 }
 
 type sealedRPCPayload struct {
@@ -2517,7 +2532,7 @@ func (s *Service) mainnetCustodyBlocked(w WalletPublic, op string) bool {
 	if !strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta") {
 		return false
 	}
-	if (s.cfg.RequireOwnerAuth || strings.TrimSpace(s.cfg.SocketPath) != "") && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody {
+	if (s.cfg.DaemonMode || s.cfg.RequireOwnerAuth || strings.TrimSpace(s.cfg.SocketPath) != "") && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody {
 		return true
 	}
 	return false

@@ -4,7 +4,8 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 User=fased-signer
 Group=fased-signer
 SupplementaryGroups=fased-ipc
@@ -14,8 +15,7 @@ RuntimeDirectoryMode=0750
 StateDirectory=fased-signer
 StateDirectoryMode=0700
 LoadCredentialEncrypted=fased-signer-kek:/etc/credstore.encrypted/fased-signer-kek
-ExecStart=/usr/local/bin/fased-app signer-daemon --data-dir /var/lib/fased-signer --socket /run/fased-signer/app.sock --socket-mode 0660 --allowed-app-user fased-app --owner-socket /run/fased-signer/owner.sock --require-os-kek --require-owner-auth
-ExecStartPost=+/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /run/fased-signer/app.sock ] && break; sleep 0.2; done; chgrp fased-ipc /run/fased-signer /run/fased-signer/app.sock'
+ExecStart=/usr/local/bin/fased-app signer-daemon --data-dir /var/lib/fased-signer --socket /run/fased-signer/app.sock --socket-mode 0660 --socket-group fased-ipc --allowed-app-user fased-app --owner-socket /run/fased-signer/owner.sock --require-os-kek --require-owner-auth
 Restart=on-failure
 RestartSec=3
 
@@ -48,6 +48,7 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 127.0.0.0/8 ::1/128 fc00::/7 fe80::/10
+IPAddressAllow=127.0.0.53/32 127.0.0.54/32
 ReadWritePaths=/var/lib/fased-signer /run/fased-signer
 
 [Install]
