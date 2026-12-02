@@ -51,14 +51,14 @@ function actionsForPool(
   if (pool.kind === "lst_stake") {
     return [
       { id: "stake_lst", label: "Stake LST" },
-      { id: "withdraw_lp", label: "Withdraw LP" },
+      { id: "withdraw_lp", label: "Unstake LST" },
     ];
   }
   if (pool.kind === "lending_rwa") {
     return [
       { id: "supply_collateral", label: "Supply Collateral" },
-      { id: "withdraw_lp", label: "Withdraw LP" },
-      { id: "claim_fees", label: "Claim Fees" },
+      { id: "withdraw_lp", label: "Withdraw Collateral" },
+      { id: "claim_fees", label: "Claim Rewards" },
     ];
   }
   return [
@@ -105,6 +105,7 @@ export function SolanaDeFiPanel({
   const [action, setAction] = useState<DeFiActionId>("deposit_lp");
   const [amount, setAmount] = useState("1");
   const [rangeWidth, setRangeWidth] = useState("10");
+  const [slippageBps, setSlippageBps] = useState("50");
   const [autopilot, setAutopilot] = useState("lp-auto-compound");
   const [showRawTx, setShowRawTx] = useState(false);
   const [rawUnsignedTx, setRawUnsignedTx] = useState("");
@@ -215,6 +216,7 @@ export function SolanaDeFiPanel({
         rangeWidthPct: selectedPool.supportsRange
           ? Number.parseInt(rangeWidth, 10) || 10
           : undefined,
+        slippageBps: Number.parseInt(slippageBps, 10) || 50,
         autopilotStrategy: autopilot || undefined,
         rawUnsignedTxBase64: rawUnsignedTx.trim() || undefined,
       });
@@ -502,6 +504,19 @@ export function SolanaDeFiPanel({
                 </label>
               )}
 
+              {action !== "claim_fees" && (
+                <label className="wt-field">
+                  <span>{t("Max slippage (bps)")}</span>
+                  <input
+                    type="number"
+                    min="5"
+                    max="1000"
+                    value={slippageBps}
+                    onChange={(e) => setSlippageBps(e.target.value)}
+                  />
+                </label>
+              )}
+
               <label className="wt-field">
                 <span>{t("Yield Autopilot Task")}</span>
                 <select
@@ -566,6 +581,14 @@ export function SolanaDeFiPanel({
 
             {prepared && (
               <div className="trd-defi-sign-stack">
+                {prepared.executionPath && (
+                  <div className="wt-review-kv">
+                    <span>{t("Execution path")}</span>
+                    <strong className="f-pill f-mono">
+                      {prepared.executionPath}
+                    </strong>
+                  </div>
+                )}
                 <SimulationDiffCard review={prepared.review} t={t} />
                 <button
                   type="button"

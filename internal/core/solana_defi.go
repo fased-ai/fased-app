@@ -47,6 +47,7 @@ type SolanaDeFiPool struct {
 	AutopilotModes []string `json:"autopilotModes"` // lp-auto-compound | lp-rebalance-watch | lp-sweep-yield
 	Highlight      string   `json:"highlight,omitempty"`
 	LiveEnriched   bool     `json:"liveEnriched,omitempty"`
+	PreviewOnly    bool     `json:"previewOnly,omitempty"`
 }
 
 type SolanaDeFiActionPreviewRequest struct {
@@ -121,7 +122,6 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 	if wensatMint == "" {
 		wensatMint, _ = onchain.WENMiningMintPDA(onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetLedgerID)
 	}
-	const fcodMintPlaceholder = "FCod111111111111111111111111111111111111111"
 	return []SolanaDeFiPool{
 		{
 			ID:             "meteora-wensat-sol",
@@ -129,18 +129,19 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "meteora",
 			Category:       "wen_fcode",
 			Kind:           "dlmm_lp",
-			ProgramID:      "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-			TokenAMint:     nonEmpty(wensatMint, onchain.USDC),
+			ProgramID:      onchain.MeteoraDLMMProgram,
+			TokenAMint:     nonEmpty(wensatMint, onchain.SOL),
 			TokenASymbol:   "WENSAT",
 			TokenBMint:     onchain.SOL,
 			TokenBSymbol:   "SOL",
-			APY:            42.5,
-			TVLUSD:         1_850_000,
-			Volume24hUSD:   620_000,
+			APY:            0,
+			TVLUSD:         0,
+			Volume24hUSD:   0,
 			FeeTierPct:     "0.25%",
 			SupportsRange:  true,
 			AutopilotModes: []string{"lp-auto-compound", "lp-rebalance-watch", "lp-sweep-yield"},
-			Highlight:      "WEN Ecosystem",
+			Highlight:      "WEN Ecosystem (Pre-Launch)",
+			PreviewOnly:    true,
 		},
 		{
 			ID:             "meteora-fcode-sol",
@@ -148,18 +149,19 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "meteora",
 			Category:       "wen_fcode",
 			Kind:           "damm_lp",
-			ProgramID:      "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
-			TokenAMint:     fcodMintPlaceholder,
+			ProgramID:      onchain.MeteoraDAMMProgram,
+			TokenAMint:     "",
 			TokenASymbol:   "FCOD",
 			TokenBMint:     onchain.SOL,
 			TokenBSymbol:   "SOL",
-			APY:            36.8,
-			TVLUSD:         1_420_000,
-			Volume24hUSD:   480_000,
+			APY:            0,
+			TVLUSD:         0,
+			Volume24hUSD:   0,
 			FeeTierPct:     "0.25%",
 			SupportsRange:  true,
 			AutopilotModes: []string{"lp-auto-compound", "lp-sweep-yield"},
-			Highlight:      "FCOD Ecosystem",
+			Highlight:      "FCOD Ecosystem (Pre-Launch)",
+			PreviewOnly:    true,
 		},
 		{
 			ID:             "meteora-sol-usdc-dlmm",
@@ -167,8 +169,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "meteora",
 			Category:       "meteora",
 			Kind:           "dlmm_lp",
-			ProgramID:      "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",
-			PoolAddress:    "BGm1tav58oGcsQJehL9WXBFXF7D27vZsKefj4xJKD5Y",
+			ProgramID:      onchain.MeteoraDLMMProgram,
+			PoolAddress:    onchain.MeteoraMainnetSOLUSDCDLMM,
 			TokenAMint:     onchain.SOL,
 			TokenASymbol:   "SOL",
 			TokenBMint:     onchain.USDC,
@@ -186,7 +188,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "raydium",
 			Category:       "raydium",
 			Kind:           "clmm_lp",
-			ProgramID:      "CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK",
+			ProgramID:      onchain.RaydiumCLMMProgram,
+			PoolAddress:    onchain.RaydiumMainnetSOLUSDCCLMM,
 			TokenAMint:     onchain.SOL,
 			TokenASymbol:   "SOL",
 			TokenBMint:     onchain.USDC,
@@ -204,7 +207,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "orca",
 			Category:       "orca",
 			Kind:           "clmm_lp",
-			ProgramID:      "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",
+			ProgramID:      onchain.OrcaWhirlpoolProgram,
+			PoolAddress:    onchain.OrcaMainnetSOLUSDCWhirl,
 			TokenAMint:     onchain.SOL,
 			TokenASymbol:   "SOL",
 			TokenBMint:     onchain.USDC,
@@ -222,7 +226,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "kamino",
 			Category:       "kamino",
 			Kind:           "lending_rwa",
-			ProgramID:      "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+			ProgramID:      onchain.KaminoLendProgram,
+			PoolAddress:    onchain.KaminoMainnetUSDCReserve,
 			TokenAMint:     onchain.USDC,
 			TokenASymbol:   "USDC",
 			APY:            8.9,
@@ -238,7 +243,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "kamino",
 			Category:       "kamino",
 			Kind:           "lending_rwa",
-			ProgramID:      "KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD",
+			ProgramID:      onchain.KaminoLendProgram,
+			PoolAddress:    onchain.KaminoMainnetMarket,
 			TokenAMint:     nvdaxMint,
 			TokenASymbol:   "NVDAx",
 			TokenBMint:     onchain.USDC,
@@ -257,7 +263,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "jito",
 			Category:       "lst",
 			Kind:           "lst_stake",
-			ProgramID:      "SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy",
+			ProgramID:      onchain.JitoStakePoolProgram,
+			PoolAddress:    onchain.JitoMainnetStakePool,
 			TokenAMint:     jitoSOLMint,
 			TokenASymbol:   "JitoSOL",
 			TokenBMint:     onchain.SOL,
@@ -275,7 +282,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "marinade",
 			Category:       "lst",
 			Kind:           "lst_stake",
-			ProgramID:      "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD",
+			ProgramID:      onchain.MarinadeFinanceProgram,
+			PoolAddress:    onchain.MarinadeMainnetState,
 			TokenAMint:     mSOLMint,
 			TokenASymbol:   "mSOL",
 			TokenBMint:     onchain.SOL,
@@ -293,7 +301,8 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Protocol:       "sanctum",
 			Category:       "lst",
 			Kind:           "lst_stake",
-			ProgramID:      "5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx",
+			ProgramID:      onchain.SanctumRouterProgram,
+			PoolAddress:    onchain.SanctumRouterProgram,
 			TokenAMint:     infLSTMint,
 			TokenASymbol:   "INF",
 			TokenBMint:     onchain.SOL,
@@ -320,9 +329,9 @@ func (s *Store) ListSolanaDeFiPools(ctx context.Context, category, query string)
 		copy(pools, cached)
 	} else {
 		pools = curatedSolanaDeFiPools()
-		// Optional live Meteora DLMM enrichment for SOL/USDC pool when live networking is enabled.
+		// Optional live pool enrichment across Meteora, Raydium, Orca, and Sanctum when live networking is enabled.
 		if !s.providerFixture && s.fixture == nil {
-			s.enrichMeteoraPoolLive(ctx, pools)
+			s.enrichDeFiPoolsLive(ctx, pools)
 		}
 		defiCacheMu.Lock()
 		defiCachePools = make([]SolanaDeFiPool, len(pools))
@@ -349,45 +358,110 @@ func (s *Store) ListSolanaDeFiPools(ctx context.Context, category, query string)
 	return out
 }
 
-func (s *Store) enrichMeteoraPoolLive(ctx context.Context, pools []SolanaDeFiPool) {
+func (s *Store) enrichDeFiPoolsLive(ctx context.Context, pools []SolanaDeFiPool) {
 	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
-	for i := range pools {
-		if pools[i].Protocol != "meteora" || pools[i].PoolAddress == "" {
-			continue
-		}
-		url := "https://dlmm-api.meteora.ag/pair/" + pools[i].PoolAddress
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	fetchJSON := func(u string, out any) bool {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			continue
+			return false
 		}
 		req.Header.Set("Accept", "application/json")
 		resp, err := client.Do(req)
 		if err != nil {
-			continue
+			return false
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 128*1024))
 		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
+			return false
+		}
+		return json.Unmarshal(raw, out) == nil
+	}
+	for i := range pools {
+		if pools[i].PreviewOnly || pools[i].PoolAddress == "" {
 			continue
 		}
-		var parsed struct {
-			Liquidity      string  `json:"liquidity"`
-			TradeVolume24h float64 `json:"trade_volume_24h"`
-			APY            float64 `json:"apy"`
-			APR            float64 `json:"apr"`
-		}
-		if json.Unmarshal(raw, &parsed) == nil {
-			if tvl, err := strconv.ParseFloat(parsed.Liquidity, 64); err == nil && tvl > 0 {
-				pools[i].TVLUSD = tvl
-				pools[i].LiveEnriched = true
+		switch pools[i].Protocol {
+		case "meteora":
+			var parsed struct {
+				Liquidity      string  `json:"liquidity"`
+				TradeVolume24h float64 `json:"trade_volume_24h"`
+				APY            float64 `json:"apy"`
+				APR            float64 `json:"apr"`
 			}
-			if parsed.TradeVolume24h > 0 {
-				pools[i].Volume24hUSD = parsed.TradeVolume24h
+			if fetchJSON("https://dlmm-api.meteora.ag/pair/"+pools[i].PoolAddress, &parsed) {
+				if tvl, err := strconv.ParseFloat(parsed.Liquidity, 64); err == nil && tvl > 0 {
+					pools[i].TVLUSD = tvl
+					pools[i].LiveEnriched = true
+				}
+				if parsed.TradeVolume24h > 0 {
+					pools[i].Volume24hUSD = parsed.TradeVolume24h
+				}
+				if parsed.APY > 0 && parsed.APY < 5000 {
+					pools[i].APY = parsed.APY
+				} else if parsed.APR > 0 && parsed.APR < 5000 {
+					pools[i].APY = parsed.APR
+				}
 			}
-			if parsed.APY > 0 && parsed.APY < 5000 {
-				pools[i].APY = parsed.APY
-			} else if parsed.APR > 0 && parsed.APR < 5000 {
-				pools[i].APY = parsed.APR
+		case "raydium":
+			var parsed struct {
+				Data []struct {
+					TVL float64 `json:"tvl"`
+					Day struct {
+						Volume float64 `json:"volume"`
+						APR    float64 `json:"apr"`
+					} `json:"day"`
+				} `json:"data"`
+			}
+			if fetchJSON("https://api-v3.raydium.io/pools/info/ids?ids="+pools[i].PoolAddress, &parsed) && len(parsed.Data) > 0 {
+				d := parsed.Data[0]
+				if d.TVL > 0 {
+					pools[i].TVLUSD = d.TVL
+					pools[i].LiveEnriched = true
+				}
+				if d.Day.Volume > 0 {
+					pools[i].Volume24hUSD = d.Day.Volume
+				}
+				if d.Day.APR > 0 && d.Day.APR < 5000 {
+					pools[i].APY = d.Day.APR
+				}
+			}
+		case "orca":
+			var parsed struct {
+				Data struct {
+					TVLUsdc string `json:"tvlUsdc"`
+					Stats   struct {
+						H24 struct {
+							Volume string `json:"volume"`
+							Yield  string `json:"yieldOverTvl"`
+						} `json:"24h"`
+					} `json:"stats"`
+				} `json:"data"`
+			}
+			if fetchJSON("https://api.orca.so/v2/solana/pools/"+pools[i].PoolAddress, &parsed) {
+				if tvl, err := strconv.ParseFloat(parsed.Data.TVLUsdc, 64); err == nil && tvl > 0 {
+					pools[i].TVLUSD = tvl
+					pools[i].LiveEnriched = true
+				}
+				if vol, err := strconv.ParseFloat(parsed.Data.Stats.H24.Volume, 64); err == nil && vol > 0 {
+					pools[i].Volume24hUSD = vol
+				}
+				if y, err := strconv.ParseFloat(parsed.Data.Stats.H24.Yield, 64); err == nil && y > 0 {
+					apy := y * 365 * 100
+					if apy < 5000 {
+						pools[i].APY = apy
+					}
+				}
+			}
+		case "jito", "marinade", "sanctum":
+			var parsed struct {
+				APYs map[string]float64 `json:"apys"`
+			}
+			if fetchJSON("https://extra-api.sanctum.so/v1/apy/latest?lst="+pools[i].TokenAMint, &parsed) {
+				if apy, ok := parsed.APYs[pools[i].TokenAMint]; ok && apy > 0 && apy < 5 {
+					pools[i].APY = apy * 100.0
+					pools[i].LiveEnriched = true
+				}
 			}
 		}
 	}
@@ -555,37 +629,138 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 	}
 
 	rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
-	// For live Mainnet LST stake/unstake without an explicit protocol packet, build a real atomic
-	// Jupiter SOL <-> JitoSOL/mSOL/INF swap review inside fased-signer.
-	if prev.Pool.Kind == "lst_stake" && rawTx == "" &&
-		(prev.Action == "stake_lst" || prev.Action == "withdraw_lp") &&
-		!s.providerFixture && s.fixture == nil &&
-		strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta") {
-		inMint, outMint := onchain.SOL, prev.Pool.TokenAMint
-		if prev.Action == "withdraw_lp" {
-			inMint, outMint = prev.Pool.TokenAMint, onchain.SOL
+	isMainnetLive := !s.providerFixture && s.fixture == nil && strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta")
+	slipBps := req.SlippageBps
+	if slipBps == 0 || slipBps > 1000 {
+		slipBps = 50 // 0.50% default slippage protection
+	}
+	var builtExecPath string
+	var minOutRaw uint64
+
+	// Native pure-Go Mainnet DeFi builders (zero third-party SDKs, strictly validated inside fased-signer):
+	//   - Jito Stake Pool: live StakePool read via wallet RPC -> DepositSolWithSlippage(25) / WithdrawSolWithSlippage(26)
+	//   - Marinade Finance: live State read via wallet RPC -> deposit / liquid_unstake
+	//   - Meteora DLMM: live pair metadata -> 1-signer PDA initialize_position_pda + add_liquidity_by_strategy2
+	//   - Sanctum INF (or fallback): atomic Jupiter SOL <-> LST route via onchain.ValidateInstructions
+	if isMainnetLive && rawTx == "" {
+		if prev.Pool.PreviewOnly {
+			return SolanaDeFiActionPrepareResponse{}, errors.New("this ecosystem pool is pre-launch preview-only until its Mainnet pool address is published")
 		}
-		qRes, qErr := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
-			WalletID:       w.ID,
-			InputMint:      inMint,
-			OutputMint:     outMint,
-			AmountHuman:    prev.AmountHuman,
-			InputDecimals:  9,
-			OutputDecimals: 9,
-			SlippageBps:    req.SlippageBps,
-			PrepareReview:  true,
-		})
-		if qErr != nil {
-			return SolanaDeFiActionPrepareResponse{}, qErr
+		_, ownerPK, pkErr := custody.ValidateSolanaPublicAddress(w.PublicKey)
+		if pkErr != nil {
+			return SolanaDeFiActionPrepareResponse{}, pkErr
 		}
-		if qRes.Review == nil {
-			return SolanaDeFiActionPrepareResponse{}, errors.New("failed to prepare LST swap review")
+		var placeholderBH [32]byte
+		placeholderBH[0] = 1
+		switch {
+		case prev.Pool.Protocol == "jito" && (prev.Action == "stake_lst" || prev.Action == "withdraw_lp"):
+			if acctRes, aErr := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{prev.Pool.PoolAddress}); aErr == nil && len(acctRes.Accounts) == 1 && len(acctRes.Accounts[0]) >= 274 {
+				if jp, dErr := onchain.DecodeJitoStakePoolAccount(prev.Pool.PoolAddress, acctRes.Accounts[0]); dErr == nil {
+					amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, 9)
+					if pErr == nil && amtRaw > 0 {
+						var msgBytes []byte
+						var bErr error
+						if prev.Action == "stake_lst" {
+							_, minOutRaw = onchain.QuoteJitoDepositOut(jp, amtRaw, slipBps)
+							msgBytes, bErr = onchain.BuildJitoDepositSolWithSlippageMessage(onchain.JitoStakeParams{
+								Owner: ownerPK, Blockhash: placeholderBH, Pool: jp, AmountIn: amtRaw, MinAmountOut: minOutRaw, CreateATA: true,
+							})
+						} else {
+							_, minOutRaw = onchain.QuoteJitoWithdrawOut(jp, amtRaw, slipBps)
+							msgBytes, bErr = onchain.BuildJitoWithdrawSolWithSlippageMessage(onchain.JitoStakeParams{
+								Owner: ownerPK, Blockhash: placeholderBH, Pool: jp, AmountIn: amtRaw, MinAmountOut: minOutRaw,
+							})
+						}
+						if bErr == nil {
+							if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+								rawTx = b64
+								builtExecPath = "native_jito_stake_pool"
+							}
+						}
+					}
+				}
+			}
+		case prev.Pool.Protocol == "marinade" && (prev.Action == "stake_lst" || prev.Action == "withdraw_lp"):
+			stCfg := onchain.DefaultMainnetMarinadeState()
+			if acctRes, aErr := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{prev.Pool.PoolAddress}); aErr == nil && len(acctRes.Accounts) == 1 && len(acctRes.Accounts[0]) >= 136 {
+				if dec, dErr := onchain.DecodeMarinadeStateAccount(prev.Pool.PoolAddress, acctRes.Accounts[0]); dErr == nil {
+					stCfg = dec
+				}
+			}
+			if amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, 9); pErr == nil && amtRaw > 0 {
+				var msgBytes []byte
+				var bErr error
+				if prev.Action == "stake_lst" {
+					msgBytes, bErr = onchain.BuildMarinadeDepositMessage(onchain.MarinadeTxParams{
+						Owner: ownerPK, Blockhash: placeholderBH, State: stCfg, AmountIn: amtRaw, CreateATA: true,
+					})
+				} else {
+					msgBytes, bErr = onchain.BuildMarinadeLiquidUnstakeMessage(onchain.MarinadeTxParams{
+						Owner: ownerPK, Blockhash: placeholderBH, State: stCfg, AmountIn: amtRaw,
+					})
+				}
+				if bErr == nil {
+					if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+						rawTx = b64
+						builtExecPath = "native_marinade_lst"
+					}
+				}
+			}
+		case prev.Pool.Protocol == "meteora" && prev.Pool.Kind == "dlmm_lp" && prev.Action == "deposit_lp" && prev.Pool.PoolAddress != "":
+			if meta, mErr := s.fetchMeteoraDLMMPoolMeta(ctx, prev.Pool.PoolAddress); mErr == nil {
+				amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, defiTokenDecimals(prev.Pool.TokenAMint, prev.Pool.TokenASymbol))
+				if pErr == nil && amtRaw > 0 {
+					width := int32(20)
+					if req.RangeWidthPct >= 2 && req.RangeWidthPct <= 60 {
+						width = int32(req.RangeWidthPct)
+					}
+					lowerBin := meta.ActiveID - width/2
+					var amtX, amtY uint64
+					if meta.MintX == prev.Pool.TokenAMint {
+						amtX = amtRaw
+					} else {
+						amtY = amtRaw
+					}
+					if msgBytes, bErr := onchain.BuildMeteoraDLMMAddLiquidityPDAMessage(onchain.MeteoraDLMMAddLiquidityParams{
+						Owner: ownerPK, Blockhash: placeholderBH, Pool: meta,
+						AmountX: amtX, AmountY: amtY, LowerBinID: lowerBin, Width: width, MaxActiveBinSlippage: 10,
+					}); bErr == nil {
+						if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+							rawTx = b64
+							builtExecPath = "native_meteora_dlmm"
+						}
+					}
+				}
+			}
 		}
-		return SolanaDeFiActionPrepareResponse{
-			Preview:       prev,
-			Review:        *qRes.Review,
-			ExecutionPath: "jupiter_lst_swap",
-		}, nil
+		// Fallback for Sanctum INF (or if live stake-pool read failed on LST): atomic Jupiter SOL <-> LST swap.
+		if rawTx == "" && prev.Pool.Kind == "lst_stake" && (prev.Action == "stake_lst" || prev.Action == "withdraw_lp") {
+			inMint, outMint := onchain.SOL, prev.Pool.TokenAMint
+			if prev.Action == "withdraw_lp" {
+				inMint, outMint = prev.Pool.TokenAMint, onchain.SOL
+			}
+			qRes, qErr := s.quoteJupiterSwap(ctx, w.ID, JupiterSwapQuoteRequest{
+				WalletID:       w.ID,
+				InputMint:      inMint,
+				OutputMint:     outMint,
+				AmountHuman:    prev.AmountHuman,
+				InputDecimals:  9,
+				OutputDecimals: 9,
+				SlippageBps:    slipBps,
+				PrepareReview:  true,
+			})
+			if qErr != nil {
+				return SolanaDeFiActionPrepareResponse{}, qErr
+			}
+			if qRes.Review == nil {
+				return SolanaDeFiActionPrepareResponse{}, errors.New("failed to prepare LST swap review")
+			}
+			return SolanaDeFiActionPrepareResponse{
+				Preview:       prev,
+				Review:        *qRes.Review,
+				ExecutionPath: "jupiter_lst_swap",
+			}, nil
+		}
 	}
 
 	var op string
@@ -619,6 +794,8 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		Mint:                mint,
 		OutputMint:          outMint,
 		Decimals:            dec,
+		SlippageBps:         slipBps,
+		MinOutputRaw:        minOutRaw,
 		AmountHuman:         prev.AmountHuman,
 		EstimatedUSD:        prev.EstimatedUSD,
 		RawUnsignedTxBase64: rawTx,
@@ -631,13 +808,57 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		return SolanaDeFiActionPrepareResponse{}, err
 	}
 	path := "devnet_rehearsal_intent"
-	if rawTx != "" {
+	if builtExecPath != "" {
+		path = builtExecPath
+	} else if rawTx != "" {
 		path = "direct_defi_tx"
 	}
 	return SolanaDeFiActionPrepareResponse{
 		Preview:       prev,
 		Review:        rev,
 		ExecutionPath: path,
+	}, nil
+}
+
+func (s *Store) fetchMeteoraDLMMPoolMeta(ctx context.Context, poolAddr string) (onchain.MeteoraDLMMPoolMeta, error) {
+	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dlmm-api.meteora.ag/pair/"+strings.TrimSpace(poolAddr), nil)
+	if err != nil {
+		return onchain.MeteoraDLMMPoolMeta{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return onchain.MeteoraDLMMPoolMeta{}, err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return onchain.MeteoraDLMMPoolMeta{}, fmt.Errorf("meteora pair lookup failed (%d)", resp.StatusCode)
+	}
+	var parsed struct {
+		Address  string `json:"address"`
+		MintX    string `json:"mint_x"`
+		MintY    string `json:"mint_y"`
+		ReserveX string `json:"reserve_x"`
+		ReserveY string `json:"reserve_y"`
+		BinStep  uint16 `json:"bin_step"`
+		ActiveID int32  `json:"active_id"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return onchain.MeteoraDLMMPoolMeta{}, err
+	}
+	if parsed.MintX == "" || parsed.MintY == "" || parsed.ReserveX == "" || parsed.ReserveY == "" {
+		return onchain.MeteoraDLMMPoolMeta{}, errors.New("incomplete Meteora DLMM pair metadata")
+	}
+	return onchain.MeteoraDLMMPoolMeta{
+		LbPair:   nonEmpty(parsed.Address, poolAddr),
+		MintX:    parsed.MintX,
+		MintY:    parsed.MintY,
+		ReserveX: parsed.ReserveX,
+		ReserveY: parsed.ReserveY,
+		ActiveID: parsed.ActiveID,
+		BinStep:  parsed.BinStep,
 	}, nil
 }
 

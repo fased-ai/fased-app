@@ -63,10 +63,10 @@ func TestWave10SolanaDeFiPoolsFilteringActionPreviewAndWalletPositions(t *testin
 	}
 	_ = json.Unmarshal(rawW, &wWrap)
 
-	// 4. Preview LP deposit + lp-auto-compound autopilot draft.
+	// 4. Preview LP deposit + lp-auto-compound autopilot draft on live Mainnet-pinned SOL/USDC DLMM pool.
 	prevResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/solana/defi/action/preview", ts.URL, token, csrf, `{
 		"walletId": "`+wWrap.Wallet.ID+`",
-		"poolId": "meteora-wensat-sol",
+		"poolId": "meteora-sol-usdc-dlmm",
 		"action": "deposit_lp",
 		"amountHuman": "500",
 		"rangeWidthPct": 15,
@@ -80,6 +80,23 @@ func TestWave10SolanaDeFiPoolsFilteringActionPreviewAndWalletPositions(t *testin
 	var prev SolanaDeFiActionPreview
 	if err := json.Unmarshal(rawPrev, &prev); err != nil || !prev.Ready || prev.EstAnnualYieldUSD <= 0 || prev.AutopilotDraft == nil || prev.AutopilotDraft.Strategy != "lp-auto-compound" {
 		t.Fatalf("unexpected DeFi preview response: %+v (%s)", prev, rawPrev)
+	}
+
+	// 4b. Pre-launch WENSAT/SOL pool must be honestly marked previewOnly with zero fabricated APY.
+	preLaunchResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/solana/defi/action/preview", ts.URL, token, csrf, `{
+		"walletId": "`+wWrap.Wallet.ID+`",
+		"poolId": "meteora-wensat-sol",
+		"action": "deposit_lp",
+		"amountHuman": "500"
+	}`, "application/json")
+	rawPreLaunch, _ := io.ReadAll(preLaunchResp.Body)
+	preLaunchResp.Body.Close()
+	if preLaunchResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST defi/action/preview (pre-launch) failed: %d %s", preLaunchResp.StatusCode, rawPreLaunch)
+	}
+	var preLaunchPrev SolanaDeFiActionPreview
+	if err := json.Unmarshal(rawPreLaunch, &preLaunchPrev); err != nil || !preLaunchPrev.Pool.PreviewOnly || preLaunchPrev.Pool.APY != 0 {
+		t.Fatalf("expected previewOnly=true and APY=0 for pre-launch meteora-wensat-sol, got %+v", preLaunchPrev)
 	}
 
 	// 5. GET wallet DeFi positions succeeds cleanly.

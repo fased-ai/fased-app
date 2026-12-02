@@ -41,7 +41,14 @@ func StartSocketServer(svc *Service) (*SocketServer, error) {
 // OS peer UID verification (SO_PEERCRED on Linux), socket file permissions, and in-signer owner proofs
 // for privileged operations.
 func StartSocketServerAt(svc *Service, sockPath string, allowedPeerUID int, mode os.FileMode) (*SocketServer, error) {
-	return startSocketServer(svc, sockPath, allowedPeerUID, mode, false)
+	return startSocketServer(svc, sockPath, allowedPeerUID, mode, -1, false)
+}
+
+// StartSocketServerAtWithGroup starts the isolated app-facing Unix socket custody server and,
+// when socketGID >= 0, assigns group ownership on the runtime parent dir (when owned by the
+// signer process) and socket file before setting permissions and serving.
+func StartSocketServerAtWithGroup(svc *Service, sockPath string, allowedPeerUID int, mode os.FileMode, socketGID int) (*SocketServer, error) {
+	return startSocketServer(svc, sockPath, allowedPeerUID, mode, socketGID, false)
 }
 
 // StartOwnerSocketServerAt starts a dedicated owner-only (0600) Unix socket for local/admin CLI operations
@@ -50,10 +57,10 @@ func StartOwnerSocketServerAt(svc *Service, sockPath string, allowedPeerUID int,
 	if mode == 0 {
 		mode = 0o600
 	}
-	return startSocketServer(svc, sockPath, allowedPeerUID, mode, true)
+	return startSocketServer(svc, sockPath, allowedPeerUID, mode, -1, true)
 }
 
-func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode os.FileMode, isOwnerSocket bool) (*SocketServer, error) {
+func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode os.FileMode, socketGID int, isOwnerSocket bool) (*SocketServer, error) {
 	if svc == nil {
 		return nil, errors.New("custody service required")
 	}
@@ -72,6 +79,9 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	if err := os.MkdirAll(parent, 0o750); err != nil {
 		return nil, err
 	}
+	if socketGID >= 0 && parent != "/" && parent != "/tmp" && parent != "/run" && parent != "/var/run" {
+		_ = os.Chown(parent, -1, socketGID)
+	}
 	if st, sErr := os.Lstat(targetSock); sErr == nil {
 		if st.Mode()&os.ModeSocket == 0 {
 			return nil, errors.New("refusing to unlink non-socket file at custody socket path")
@@ -85,6 +95,13 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	rawLn, err := net.Listen("unix", targetSock)
 	if err != nil {
 		return nil, err
+	}
+	if socketGID >= 0 {
+		if err := os.Chown(targetSock, -1, socketGID); err != nil {
+			_ = rawLn.Close()
+			_ = os.Remove(targetSock)
+			return nil, fmt.Errorf("chgrp custody socket: %w", err)
+		}
 	}
 	if err := os.Chmod(targetSock, mode); err != nil {
 		_ = rawLn.Close()

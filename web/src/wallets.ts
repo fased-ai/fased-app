@@ -1751,6 +1751,7 @@ export interface SolanaDeFiPool {
   autopilotModes: string[];
   highlight?: string;
   liveEnriched?: boolean;
+  previewOnly?: boolean;
 }
 
 export interface SolanaDeFiTaskDraft {

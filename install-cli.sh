@@ -149,7 +149,7 @@ needs_tty=0
 if [[ -z $profile || $profile == connect ]]; then
   needs_tty=1
 elif [[ $profile == server ]]; then
-  if [[ -z $server_transport || ( ( $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ) ]]; then
+  if [[ -z $server_transport || ( ( $server_transport == tailscale || $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ) ]]; then
     needs_tty=1
   fi
 fi
@@ -179,8 +179,12 @@ if [[ $profile == server ]]; then
       *) die 'Choose ssh, tailscale, cloudflare, or domain.' ;;
     esac
   fi
-  if [[ ( $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ]]; then
-    printf 'HTTPS domain (e.g. fased.example.com): ' >&3
+  if [[ ( $server_transport == tailscale || $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ]]; then
+    if [[ $server_transport == tailscale ]]; then
+      printf 'Tailscale MagicDNS domain (e.g. box.tailnet.ts.net): ' >&3
+    else
+      printf 'HTTPS domain (e.g. fased.example.com): ' >&3
+    fi
     IFS= read -r server_domain <&3
     [[ ${#server_domain} -le 253 && $server_domain == *.* && $server_domain =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]] || die 'Invalid server HTTPS domain.'
   fi

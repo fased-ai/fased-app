@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -28,6 +29,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	allowedUser := flags.String("allowed-app-user", "", "OS username permitted to connect over SO_PEERCRED (overrides -1)")
 	ownerUID := flags.Int("owner-uid", -1, "OS peer UID permitted on --owner-socket (default current UID)")
 	sockModeStr := flags.String("socket-mode", "0600", "octal Unix socket file permissions (0600 or 0660)")
+	sockGroup := flags.String("socket-group", "", "optional OS group name for app socket (and its runtime dir) chgrp before serving")
 	requireOSKEK := flags.Bool("require-os-kek", false, "require systemd-creds or OS keychain KEK to unwrap signer master key")
 	requireOwnerAuth := flags.Bool("require-owner-auth", false, "require in-signer owner authorization proofs for all privileged IPC actions")
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..12 allowed in single-UID local mode; multi-UID remote always enforces 12)")
@@ -60,9 +62,28 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		peerUID = os.Getuid()
 	}
 
+	socketGID := -1
+	if gName := strings.TrimSpace(*sockGroup); gName != "" {
+		grp, err := user.LookupGroup(gName)
+		if err != nil {
+			return err
+		}
+		parsedGID, err := strconv.Atoi(grp.Gid)
+		if err != nil {
+			return err
+		}
+		socketGID = parsedGID
+	}
+
 	parsedMode, err := strconv.ParseUint(strings.TrimSpace(*sockModeStr), 8, 32)
 	if err != nil || (parsedMode != 0o600 && parsedMode != 0o660) {
 		return errors.New("--socket-mode must be 0600 or 0660")
+	}
+
+	cleanDataDir := strings.TrimSpace(*dataDir)
+	effectiveSocketPath := strings.TrimSpace(*socketPath)
+	if effectiveSocketPath == "" {
+		effectiveSocketPath = filepath.Join(cleanDataDir, vaultDirName, "app.sock")
 	}
 
 	effectiveRequireOwnerAuth := *requireOwnerAuth || peerUID != os.Getuid()
@@ -71,7 +92,8 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		effectiveMinOwnerPass = *minOwnerPassword
 	}
 	svc, err := NewService(Config{
-		DataDir:             strings.TrimSpace(*dataDir),
+		DataDir:             cleanDataDir,
+		DaemonMode:          true,
 		RequireOSKEK:        *requireOSKEK,
 		RequireOwnerAuth:    effectiveRequireOwnerAuth,
 		MinOwnerPassChars:   effectiveMinOwnerPass,
@@ -79,14 +101,14 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		AllowMainnetCustody: *allowMainnetCustody,
 		FixtureMode:         *fixtureRPC,
 		FastKDF:             *fixtureRPC,
-		SocketPath:          strings.TrimSpace(*socketPath),
+		SocketPath:          effectiveSocketPath,
 	})
 	if err != nil {
 		return err
 	}
 	defer svc.Close()
 
-	sockSrv, err := StartSocketServerAt(svc, strings.TrimSpace(*socketPath), peerUID, os.FileMode(parsedMode))
+	sockSrv, err := StartSocketServerAtWithGroup(svc, effectiveSocketPath, peerUID, os.FileMode(parsedMode), socketGID)
 	if err != nil {
 		return err
 	}
@@ -102,6 +124,9 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 			return err
 		}
 	}
+
+	// Signal systemd Type=notify readiness once sockets are bound, chowned, and serving.
+	sdNotifyReady()
 
 	sec, _ := svc.SecurityStatus(context.Background())
 	_ = json.NewEncoder(out).Encode(map[string]any{

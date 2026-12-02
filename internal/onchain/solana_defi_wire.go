@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,6 +21,80 @@ const (
 	MarinadeFinanceProgram = "MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD"
 	SanctumRouterProgram   = "5ocnV1qiCgaQR8Jb8xWnVbApfaygJ8tNoZfgPwsgx9kx"
 )
+
+// Canonical SPL StakePool & Anchor 8-byte instruction discriminators (sha256("global:<name>")[:8]).
+var (
+	// Marinade Finance
+	discMarinadeDeposit       = [8]byte{0xf2, 0x23, 0xc6, 0x89, 0x52, 0xe1, 0xf2, 0xb6}
+	discMarinadeLiquidUnstake = [8]byte{0x1e, 0x1e, 0x77, 0xf0, 0xbf, 0xe3, 0x0c, 0x10}
+	discMarinadeOrderUnstake  = [8]byte{0x61, 0xa7, 0x90, 0x6b, 0x75, 0xbe, 0x80, 0x24}
+	discMarinadeClaim         = [8]byte{0x3e, 0xc6, 0xd6, 0xc1, 0xd5, 0x9f, 0x6c, 0xd2}
+
+	// Kamino Lend
+	discKaminoInitUserMeta     = [8]byte{0x75, 0xa9, 0xb0, 0x45, 0xc5, 0x17, 0x0f, 0xa2}
+	discKaminoInitObligation   = [8]byte{0xfb, 0x0a, 0xe7, 0x4c, 0x1b, 0x0b, 0x9f, 0x60}
+	discKaminoRefreshReserve   = [8]byte{0x02, 0xda, 0x8a, 0xeb, 0x4f, 0xc9, 0x19, 0x66}
+	discKaminoRefreshOblig     = [8]byte{0x21, 0x84, 0x93, 0xe4, 0x97, 0xc0, 0x48, 0x59}
+	discKaminoDepositReserve   = [8]byte{0xa9, 0xc9, 0x1e, 0x7e, 0x06, 0xcd, 0x66, 0x44}
+	discKaminoDepositCollat    = [8]byte{0x81, 0xc7, 0x04, 0x02, 0xde, 0x27, 0x1a, 0x2e}
+	discKaminoDepositCollatV2  = [8]byte{0xd8, 0xe0, 0xbf, 0x1b, 0xcc, 0x97, 0x66, 0xaf}
+	discKaminoWithdrawCollat   = [8]byte{0x4b, 0x5d, 0x5d, 0xdc, 0x22, 0x96, 0xda, 0xc4}
+	discKaminoWithdrawCollatV2 = [8]byte{0xeb, 0x34, 0x77, 0x98, 0x95, 0xc5, 0x14, 0x07}
+	discKaminoRedeemReserve    = [8]byte{0xea, 0x75, 0xb5, 0x7d, 0xb9, 0x8e, 0xdc, 0x1d}
+
+	// Meteora DLMM
+	discMeteoraInitPos         = [8]byte{0xdb, 0xc0, 0xea, 0x47, 0xbe, 0xbf, 0x66, 0x50}
+	discMeteoraInitPosPDA      = [8]byte{0x2e, 0x52, 0x7d, 0x92, 0x55, 0x8d, 0xe4, 0x99}
+	discMeteoraAddLiqStrategy  = [8]byte{0x07, 0x03, 0x96, 0x7f, 0x94, 0x28, 0x3d, 0xc8}
+	discMeteoraAddLiqStrategy2 = [8]byte{0x03, 0xdd, 0x95, 0xda, 0x6f, 0x8d, 0x76, 0xd5}
+	discMeteoraAddLiqWeight    = [8]byte{0x1c, 0x8c, 0xee, 0x63, 0xe7, 0xa2, 0x15, 0x95}
+	discMeteoraAddLiq2         = [8]byte{0xe4, 0xa2, 0x4e, 0x1c, 0x46, 0xdb, 0x74, 0x73}
+	discMeteoraRemoveLiqRange  = [8]byte{0x1a, 0x52, 0x66, 0x98, 0xf0, 0x4a, 0x69, 0x1a}
+	discMeteoraRemoveLiqRange2 = [8]byte{0xcc, 0x02, 0xc3, 0x91, 0x35, 0x91, 0x91, 0xcd}
+	discMeteoraClaimFee        = [8]byte{0xa9, 0x20, 0x4f, 0x89, 0x88, 0xe8, 0x46, 0x89}
+	discMeteoraClaimFee2       = [8]byte{0x70, 0xbf, 0x65, 0xab, 0x1c, 0x90, 0x7f, 0xbb}
+	discMeteoraClaimReward     = [8]byte{0x95, 0x5f, 0xb5, 0xf2, 0x5e, 0x5a, 0x9e, 0xa2}
+	discMeteoraClaimReward2    = [8]byte{0xbe, 0x03, 0x7f, 0x77, 0xb2, 0x57, 0x9d, 0xb7}
+	discMeteoraClosePos        = [8]byte{0x7b, 0x86, 0x51, 0x00, 0x31, 0x44, 0x62, 0x62}
+	discMeteoraClosePos2       = [8]byte{0xae, 0x5a, 0x23, 0x73, 0xba, 0x28, 0x93, 0xe2}
+	discMeteoraClosePosIfEmpty = [8]byte{0x3b, 0x7c, 0xd4, 0x76, 0x5b, 0x98, 0x6e, 0x9d}
+
+	// Meteora DAMM v2 (CP-AMM)
+	discDAMMCreatePos    = [8]byte{0x30, 0xd7, 0xc5, 0x99, 0x60, 0xcb, 0xb4, 0x85}
+	discDAMMAddLiq       = [8]byte{0xb5, 0x9d, 0x59, 0x43, 0x8f, 0xb6, 0x34, 0x48}
+	discDAMMRemoveLiq    = [8]byte{0x50, 0x55, 0xd1, 0x48, 0x18, 0xce, 0xb1, 0x6c}
+	discDAMMRemoveAllLiq = [8]byte{0x0a, 0x33, 0x3d, 0x23, 0x70, 0x69, 0x18, 0x55}
+	discDAMMClaimPosFee  = [8]byte{0xb4, 0x26, 0x9a, 0x11, 0x85, 0x21, 0xa2, 0xd3}
+
+	// Raydium CLMM & Orca Whirlpools (shared Anchor names share discriminators)
+	discCLMMOpenPos          = [8]byte{0x87, 0x80, 0x2f, 0x4d, 0x0f, 0x98, 0xf0, 0x31}
+	discRaydiumOpenPosV2     = [8]byte{0x4d, 0xb8, 0x4a, 0xd6, 0x70, 0x56, 0xf1, 0xc7}
+	discRaydiumOpenPosT22NFT = [8]byte{0x4d, 0xff, 0xae, 0x52, 0x7d, 0x1d, 0xc9, 0x2e}
+	discOrcaOpenPosMeta      = [8]byte{0xf2, 0x1d, 0x86, 0x30, 0x3a, 0x6e, 0x0e, 0x3c}
+	discOrcaOpenPosT22       = [8]byte{0xd4, 0x2f, 0x5f, 0x5c, 0x72, 0x66, 0x83, 0xfa}
+	discCLMMIncreaseLiq      = [8]byte{0x2e, 0x9c, 0xf3, 0x76, 0x0d, 0xcd, 0xfb, 0xb2}
+	discCLMMIncreaseLiqV2    = [8]byte{0x85, 0x1d, 0x59, 0xdf, 0x45, 0xee, 0xb0, 0x0a}
+	discCLMMDecreaseLiq      = [8]byte{0xa0, 0x26, 0xd0, 0x6f, 0x68, 0x5b, 0x2c, 0x01}
+	discCLMMDecreaseLiqV2    = [8]byte{0x3a, 0x7f, 0xbc, 0x3e, 0x4f, 0x52, 0xc4, 0x60}
+	discOrcaUpdateFees       = [8]byte{0x9a, 0xe6, 0xfa, 0x0d, 0xec, 0xd1, 0x4b, 0xdf}
+	discOrcaCollectFees      = [8]byte{0xa4, 0x98, 0xcf, 0x63, 0x1e, 0xba, 0x13, 0xb6}
+	discOrcaCollectFeesV2    = [8]byte{0xcf, 0x75, 0x5f, 0xbf, 0xe5, 0xb4, 0xe2, 0x0f}
+	discOrcaCollectReward    = [8]byte{0x46, 0x05, 0x84, 0x57, 0x56, 0xeb, 0xb1, 0x22}
+	discOrcaCollectRewardV2  = [8]byte{0xb1, 0x6b, 0x25, 0xb4, 0xa0, 0x13, 0x31, 0xd1}
+	discOrcaClosePosT22      = [8]byte{0x01, 0xb6, 0x87, 0x3b, 0x9b, 0x19, 0x63, 0xdf}
+)
+
+// DeFiValidationSpec binds a custody review's policy caps and intent to the raw Solana DeFi wire bytes.
+type DeFiValidationSpec struct {
+	Owner             [32]byte
+	Op                string // optional: solana.defi.deposit | withdraw | claim | stake | supply
+	ExpectedProgramID string
+	InputMint         string
+	OutputMint        string
+	MaxInputRaw       uint64
+	MinOutputRaw      uint64
+	MaxSlippageBps    uint32
+}
 
 // IsAllowedSolanaDeFiProgram reports whether progID is one of Fased's pinned Solana DeFi protocols.
 func IsAllowedSolanaDeFiProgram(progID string) bool {
@@ -44,28 +119,44 @@ func DeFiProgramName(progID string) string {
 	case MarinadeFinanceProgram:
 		return "Marinade Finance"
 	case SanctumRouterProgram:
-		return "Sanctum Router"
+		return "Sanctum Infinity"
 	default:
 		return ""
 	}
 }
 
-// ExtractAndValidateSolanaDeFiMessage decodes a base64-encoded unsigned Solana transaction
-// targeting one of Fased's pinned DeFi protocols, verifies expectedOwner is account[0] (fee payer),
-// inspects System/Token/Token2022 instructions against blind-signing drains, rejects any program
-// outside {ComputeBudget, System, Token, Token2022, AssociatedToken, Memo, Jupiter, <pinned DeFi programs>},
-// and requires expectedProgramID to be invoked when specified.
+// ExtractAndValidateSolanaDeFiMessage validates a base64-encoded unsigned Solana DeFi transaction
+// using fail-closed discriminator and account verification.
 func ExtractAndValidateSolanaDeFiMessage(txBase64 string, expectedOwner [32]byte, expectedProgramID string) ([]byte, []string, error) {
-	pkt, err := ExtractAndValidateSolanaDeFiPacket(txBase64, expectedOwner, expectedProgramID)
+	pkt, err := ExtractAndValidateSolanaDeFiPacketStrict(txBase64, DeFiValidationSpec{
+		Owner:             expectedOwner,
+		ExpectedProgramID: expectedProgramID,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
 	return pkt.Message, pkt.Programs, nil
 }
 
-// ExtractAndValidateSolanaDeFiPacket validates a Solana DeFi transaction and returns its
-// message bytes, invoked programs, referenced v0 ALT keys, and required signature count.
+// ExtractAndValidateSolanaDeFiPacket validates a Solana DeFi transaction with strict discriminator
+// and auxiliary instruction checks (without amount caps; prefer ExtractAndValidateSolanaDeFiPacketStrict
+// in signer policy flows).
 func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte, expectedProgramID string) (ValidatedSolanaPacket, error) {
+	return ExtractAndValidateSolanaDeFiPacketStrict(txBase64, DeFiValidationSpec{
+		Owner:             expectedOwner,
+		ExpectedProgramID: expectedProgramID,
+	})
+}
+
+// ExtractAndValidateSolanaDeFiPacketStrict decodes and strictly validates a base64-encoded unsigned
+// (or partially co-signed) Solana DeFi transaction:
+//   - Fee payer (account[0]) MUST match spec.Owner.
+//   - Rejects Jupiter and any program outside {ComputeBudget, System, Token, Token2022, AssociatedToken, Memo, <8 pinned DeFi programs>}.
+//   - Enforces cumulative System::CreateAccount <= 0.1 SOL, ALT-closed static account checks,
+//     ATA owner/payer binding, and WSOL wrap <= spec.MaxInputRaw.
+//   - Parses EVERY DeFi instruction's Anchor (8-byte) or Borsh (1-byte) discriminator, verifies op
+//     compatibility, owner signer & owner ATA binding, and enforces MaxInputRaw / MinOutputRaw bounds.
+func ExtractAndValidateSolanaDeFiPacketStrict(txBase64 string, spec DeFiValidationSpec) (ValidatedSolanaPacket, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(txBase64))
 	if err != nil {
 		return ValidatedSolanaPacket{}, errors.New("invalid base64 Solana DeFi transaction")
@@ -112,7 +203,7 @@ func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte,
 		copy(accounts[i][:], msg[pos:pos+32])
 		pos += 32
 	}
-	if accounts[0] != expectedOwner {
+	if accounts[0] != spec.Owner {
 		return ValidatedSolanaPacket{}, errors.New("Solana DeFi fee payer does not match wallet")
 	}
 	pos += 32 // skip recent blockhash
@@ -122,6 +213,8 @@ func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte,
 		return ValidatedSolanaPacket{}, errors.New("Solana DeFi instruction count out of bounds")
 	}
 	pos += k
+	// Note: Jupiter is intentionally EXCLUDED from arbitrary DeFi transactions — Jupiter swaps MUST
+	// go through onchain.ValidateInstructions inside the dedicated jupiter.swap review path.
 	allowed := map[string]bool{
 		Compute:                true,
 		System:                 true,
@@ -129,7 +222,6 @@ func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte,
 		Token2022:              true,
 		AssociatedToken:        true,
 		MemoProgram:            true,
-		Jupiter:                true,
 		MeteoraDLMMProgram:     true,
 		MeteoraDAMMProgram:     true,
 		RaydiumCLMMProgram:     true,
@@ -139,10 +231,15 @@ func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte,
 		MarinadeFinanceProgram: true,
 		SanctumRouterProgram:   true,
 	}
-	wantProg := strings.TrimSpace(expectedProgramID)
+	wantProg := strings.TrimSpace(spec.ExpectedProgramID)
 	if wantProg != "" && !IsAllowedSolanaDeFiProgram(wantProg) {
 		return ValidatedSolanaPacket{}, fmt.Errorf("expected DeFi program %s is not in Fased pinned allowlist", wantProg)
 	}
+	maxWrapLamports := uint64(0)
+	if strings.TrimSpace(spec.InputMint) == "" || strings.TrimSpace(spec.InputMint) == SOL {
+		maxWrapLamports = spec.MaxInputRaw
+	}
+	var totalCreateLamports uint64
 	seenProg := map[string]bool{}
 	programs := make([]string, 0, 8)
 	hasExpectedProg := wantProg == ""
@@ -182,8 +279,14 @@ func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte,
 		}
 		ixData := msg[pos+m : pos+m+dLen]
 		pos += m + dLen
-		if err := validateAuxSolanaInstruction(progID, ixAccts, ixData, accounts, expectedOwner); err != nil {
+
+		if err := validateAuxSolanaInstructionWithBudget(progID, ixAccts, ixData, accounts, spec.Owner, maxWrapLamports, &totalCreateLamports); err != nil {
 			return ValidatedSolanaPacket{}, err
+		}
+		if IsAllowedSolanaDeFiProgram(progID) {
+			if err := validateDeFiProtocolInstruction(progID, ixAccts, ixData, accounts, spec); err != nil {
+				return ValidatedSolanaPacket{}, err
+			}
 		}
 	}
 	if !hasExpectedProg {
@@ -228,6 +331,535 @@ func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte,
 		AddressLookupTables: altKeys,
 		RequiredSignatures:  numReq,
 	}, nil
+}
+
+func validateDeFiProtocolInstruction(progID string, ixAccts, ixData []byte, accounts [][32]byte, spec DeFiValidationSpec) error {
+	lookup := func(pos int) ([32]byte, bool) {
+		if pos < 0 || pos >= len(ixAccts) {
+			return [32]byte{}, false
+		}
+		idx := int(ixAccts[pos])
+		if idx < 0 || idx >= len(accounts) {
+			return [32]byte{}, false
+		}
+		return accounts[idx], true
+	}
+	hasOwnerAccount := func() bool {
+		for _, idx := range ixAccts {
+			if int(idx) < len(accounts) && accounts[idx] == spec.Owner {
+				return true
+			}
+		}
+		return false
+	}
+	isOwnerATAForMint := func(acct [32]byte, mint [32]byte) bool {
+		ataProg, _ := Key(AssociatedToken)
+		for _, tokProgStr := range []string{Token, Token2022} {
+			tokProg, _ := Key(tokProgStr)
+			if derived, err := deriveAssociatedTokenAccount(spec.Owner[:], mint[:], tokProg, ataProg); err == nil && bytes.Equal(acct[:], derived) {
+				return true
+			}
+		}
+		return false
+	}
+	op := strings.TrimSpace(spec.Op)
+	allowOp := func(allowedOps ...string) error {
+		if op == "" {
+			return nil
+		}
+		for _, a := range allowedOps {
+			if op == a {
+				return nil
+			}
+		}
+		return fmt.Errorf("DeFi instruction does not match reviewed operation %q", op)
+	}
+
+	switch progID {
+	case JitoStakePoolProgram:
+		if len(ixData) < 9 {
+			return errors.New("truncated Jito Stake Pool instruction")
+		}
+		tag := ixData[0]
+		switch tag {
+		case 14, 25: // DepositSol, DepositSolWithSlippage
+			if err := allowOp("solana.defi.stake", "solana.defi.deposit"); err != nil {
+				return err
+			}
+			lamports := binary.LittleEndian.Uint64(ixData[1:9])
+			if spec.MaxInputRaw > 0 && lamports > spec.MaxInputRaw {
+				return fmt.Errorf("Jito DepositSol amount (%d) exceeds reviewed cap (%d)", lamports, spec.MaxInputRaw)
+			}
+			if tag == 25 {
+				if len(ixData) < 17 {
+					return errors.New("truncated Jito DepositSolWithSlippage instruction")
+				}
+				minOut := binary.LittleEndian.Uint64(ixData[9:17])
+				if spec.MinOutputRaw > 0 && minOut < spec.MinOutputRaw {
+					return fmt.Errorf("Jito DepositSolWithSlippage minOut (%d) below floor (%d)", minOut, spec.MinOutputRaw)
+				}
+			}
+			if from, ok := lookup(3); !ok || from != spec.Owner {
+				return errors.New("Jito DepositSol funding account must match wallet owner")
+			}
+			destATA, okD := lookup(4)
+			poolMint, okM := lookup(7)
+			if !okD || !okM || !isOwnerATAForMint(destATA, poolMint) {
+				return errors.New("Jito DepositSol destination must be wallet owner's pool token ATA")
+			}
+			return nil
+		case 16, 26: // WithdrawSol, WithdrawSolWithSlippage
+			if err := allowOp("solana.defi.withdraw"); err != nil {
+				return err
+			}
+			poolTokens := binary.LittleEndian.Uint64(ixData[1:9])
+			if spec.MaxInputRaw > 0 && poolTokens > spec.MaxInputRaw {
+				return fmt.Errorf("Jito WithdrawSol amount (%d) exceeds reviewed cap (%d)", poolTokens, spec.MaxInputRaw)
+			}
+			if tag == 26 {
+				if len(ixData) < 17 {
+					return errors.New("truncated Jito WithdrawSolWithSlippage instruction")
+				}
+				minOut := binary.LittleEndian.Uint64(ixData[9:17])
+				if spec.MinOutputRaw > 0 && minOut < spec.MinOutputRaw {
+					return fmt.Errorf("Jito WithdrawSolWithSlippage minOut (%d) below floor (%d)", minOut, spec.MinOutputRaw)
+				}
+			}
+			if auth, ok := lookup(2); !ok || auth != spec.Owner {
+				return errors.New("Jito WithdrawSol transfer authority must match wallet owner")
+			}
+			if dstSol, ok := lookup(5); !ok || dstSol != spec.Owner {
+				return errors.New("Jito WithdrawSol SOL destination must match wallet owner")
+			}
+			srcATA, okS := lookup(3)
+			poolMint, okM := lookup(7)
+			if !okS || !okM || !isOwnerATAForMint(srcATA, poolMint) {
+				return errors.New("Jito WithdrawSol source must be wallet owner's pool token ATA")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Jito Stake Pool instruction tag %d", tag)
+		}
+
+	case MarinadeFinanceProgram:
+		if len(ixData) < 8 {
+			return errors.New("truncated Marinade instruction discriminator")
+		}
+		var disc [8]byte
+		copy(disc[:], ixData[:8])
+		switch disc {
+		case discMarinadeDeposit:
+			if err := allowOp("solana.defi.stake", "solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) < 16 {
+				return errors.New("truncated Marinade deposit instruction")
+			}
+			lamports := binary.LittleEndian.Uint64(ixData[8:16])
+			if spec.MaxInputRaw > 0 && lamports > spec.MaxInputRaw {
+				return fmt.Errorf("Marinade deposit amount (%d) exceeds reviewed cap (%d)", lamports, spec.MaxInputRaw)
+			}
+			if from, ok := lookup(6); !ok || from != spec.Owner {
+				return errors.New("Marinade deposit funding account must match wallet owner")
+			}
+			msolMint, okM := lookup(1)
+			destATA, okD := lookup(7)
+			if !okM || !okD || !isOwnerATAForMint(destATA, msolMint) {
+				return errors.New("Marinade deposit destination must be wallet owner's mSOL ATA")
+			}
+			return nil
+		case discMarinadeLiquidUnstake:
+			if err := allowOp("solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if len(ixData) < 16 {
+				return errors.New("truncated Marinade liquid_unstake instruction")
+			}
+			amt := binary.LittleEndian.Uint64(ixData[8:16])
+			if spec.MaxInputRaw > 0 && amt > spec.MaxInputRaw {
+				return fmt.Errorf("Marinade liquid_unstake amount (%d) exceeds reviewed cap (%d)", amt, spec.MaxInputRaw)
+			}
+			msolMint, okM := lookup(1)
+			srcATA, okS := lookup(5)
+			auth, okA := lookup(6)
+			dstSol, okD := lookup(7)
+			if !okA || auth != spec.Owner || !okD || dstSol != spec.Owner {
+				return errors.New("Marinade liquid_unstake authority and SOL destination must match wallet owner")
+			}
+			if !okM || !okS || !isOwnerATAForMint(srcATA, msolMint) {
+				return errors.New("Marinade liquid_unstake source must be wallet owner's mSOL ATA")
+			}
+			return nil
+		case discMarinadeOrderUnstake:
+			if err := allowOp("solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if len(ixData) < 16 {
+				return errors.New("truncated Marinade order_unstake instruction")
+			}
+			amt := binary.LittleEndian.Uint64(ixData[8:16])
+			if spec.MaxInputRaw > 0 && amt > spec.MaxInputRaw {
+				return fmt.Errorf("Marinade order_unstake amount (%d) exceeds reviewed cap (%d)", amt, spec.MaxInputRaw)
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Marinade order_unstake missing wallet owner account")
+			}
+			return nil
+		case discMarinadeClaim:
+			if err := allowOp("solana.defi.claim", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Marinade claim missing wallet owner account")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Marinade instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+
+	case KaminoLendProgram:
+		if len(ixData) < 8 {
+			return errors.New("truncated Kamino Lend instruction discriminator")
+		}
+		var disc [8]byte
+		copy(disc[:], ixData[:8])
+		switch disc {
+		case discKaminoRefreshReserve, discKaminoRefreshOblig:
+			return nil
+		case discKaminoInitUserMeta, discKaminoInitObligation:
+			if ownerAcct, ok := lookup(0); !ok || ownerAcct != spec.Owner {
+				return errors.New("Kamino init instruction owner must match wallet owner")
+			}
+			return nil
+		case discKaminoDepositReserve, discKaminoDepositCollat, discKaminoDepositCollatV2:
+			if err := allowOp("solana.defi.supply", "solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) < 16 {
+				return errors.New("truncated Kamino deposit instruction")
+			}
+			amt := binary.LittleEndian.Uint64(ixData[8:16])
+			if spec.MaxInputRaw > 0 && amt > spec.MaxInputRaw {
+				return fmt.Errorf("Kamino deposit amount (%d) exceeds reviewed cap (%d)", amt, spec.MaxInputRaw)
+			}
+			if ownerAcct, ok := lookup(0); !ok || ownerAcct != spec.Owner {
+				return errors.New("Kamino deposit owner must match wallet owner")
+			}
+			if strings.TrimSpace(spec.InputMint) != "" {
+				if mintB, err := Key(spec.InputMint); err == nil {
+					var m32 [32]byte
+					copy(m32[:], mintB)
+					// user_source_liquidity is acct[9] in deposit_reserve_liquidity_and_obligation_collateral[_v2]
+					// or acct[4] in deposit_reserve_liquidity. Verify at least one account matches owner ATA.
+					matched := false
+					for _, pos := range []int{4, 9} {
+						if a, ok := lookup(pos); ok && isOwnerATAForMint(a, m32) {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						return errors.New("Kamino deposit source liquidity account must match wallet owner's ATA")
+					}
+				}
+			}
+			return nil
+		case discKaminoWithdrawCollat, discKaminoWithdrawCollatV2, discKaminoRedeemReserve:
+			if err := allowOp("solana.defi.withdraw", "solana.defi.claim"); err != nil {
+				return err
+			}
+			if len(ixData) < 16 {
+				return errors.New("truncated Kamino withdraw instruction")
+			}
+			if ownerAcct, ok := lookup(0); !ok || ownerAcct != spec.Owner {
+				return errors.New("Kamino withdraw owner must match wallet owner")
+			}
+			checkMint := firstNonEmptyStr(spec.OutputMint, spec.InputMint)
+			if checkMint != "" {
+				if mintB, err := Key(checkMint); err == nil {
+					var m32 [32]byte
+					copy(m32[:], mintB)
+					matched := false
+					for _, pos := range []int{4, 9} {
+						if a, ok := lookup(pos); ok && isOwnerATAForMint(a, m32) {
+							matched = true
+							break
+						}
+					}
+					if !matched {
+						return errors.New("Kamino withdraw destination liquidity account must match wallet owner's ATA")
+					}
+				}
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Kamino Lend instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+
+	case MeteoraDLMMProgram:
+		if len(ixData) < 8 {
+			return errors.New("truncated Meteora DLMM instruction discriminator")
+		}
+		var disc [8]byte
+		copy(disc[:], ixData[:8])
+		switch disc {
+		case discMeteoraInitPos, discMeteoraInitPosPDA:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DLMM initialize_position missing wallet owner account")
+			}
+			return nil
+		case discMeteoraAddLiqStrategy, discMeteoraAddLiqStrategy2, discMeteoraAddLiqWeight, discMeteoraAddLiq2:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) < 24 {
+				return errors.New("truncated Meteora DLMM add_liquidity instruction")
+			}
+			amtX := binary.LittleEndian.Uint64(ixData[8:16])
+			amtY := binary.LittleEndian.Uint64(ixData[16:24])
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DLMM add_liquidity missing wallet owner account")
+			}
+			if spec.MaxInputRaw > 0 {
+				if amtX > spec.MaxInputRaw && amtY > spec.MaxInputRaw {
+					return fmt.Errorf("Meteora DLMM add_liquidity amounts (%d, %d) exceed reviewed cap (%d)", amtX, amtY, spec.MaxInputRaw)
+				}
+				if strings.TrimSpace(spec.InputMint) != "" {
+					if mX, okX := lookup(7); okX && Base58(mX[:]) == spec.InputMint && amtX > spec.MaxInputRaw {
+						return fmt.Errorf("Meteora DLMM amount_x (%d) exceeds reviewed cap (%d)", amtX, spec.MaxInputRaw)
+					}
+					if mY, okY := lookup(8); okY && Base58(mY[:]) == spec.InputMint && amtY > spec.MaxInputRaw {
+						return fmt.Errorf("Meteora DLMM amount_y (%d) exceeds reviewed cap (%d)", amtY, spec.MaxInputRaw)
+					}
+				}
+			}
+			// When full standard Meteora account layout (>= 10 accounts) is present, bind user ATAs [3,4] to mints [7,8].
+			if len(ixAccts) >= 10 {
+				uX, okUX := lookup(3)
+				uY, okUY := lookup(4)
+				mX, okMX := lookup(7)
+				mY, okMY := lookup(8)
+				if !okUX || !okUY || !okMX || !okMY || !isOwnerATAForMint(uX, mX) || !isOwnerATAForMint(uY, mY) {
+					return errors.New("Meteora DLMM user token X/Y accounts must match wallet owner's ATAs")
+				}
+			}
+			return nil
+		case discMeteoraRemoveLiqRange, discMeteoraRemoveLiqRange2:
+			if err := allowOp("solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DLMM remove_liquidity missing wallet owner account")
+			}
+			if len(ixAccts) >= 10 {
+				uX, okUX := lookup(3)
+				uY, okUY := lookup(4)
+				mX, okMX := lookup(7)
+				mY, okMY := lookup(8)
+				if !okUX || !okUY || !okMX || !okMY || !isOwnerATAForMint(uX, mX) || !isOwnerATAForMint(uY, mY) {
+					return errors.New("Meteora DLMM withdraw destination accounts must match wallet owner's ATAs")
+				}
+			}
+			return nil
+		case discMeteoraClaimFee, discMeteoraClaimFee2, discMeteoraClaimReward, discMeteoraClaimReward2:
+			if err := allowOp("solana.defi.claim", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DLMM claim instruction missing wallet owner account")
+			}
+			return nil
+		case discMeteoraClosePos, discMeteoraClosePos2, discMeteoraClosePosIfEmpty:
+			if err := allowOp("solana.defi.withdraw", "solana.defi.claim"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DLMM close_position missing wallet owner account")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Meteora DLMM instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+
+	case MeteoraDAMMProgram:
+		if len(ixData) < 8 {
+			return errors.New("truncated Meteora DAMM instruction discriminator")
+		}
+		var disc [8]byte
+		copy(disc[:], ixData[:8])
+		switch disc {
+		case discDAMMCreatePos:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DAMM create_position missing wallet owner account")
+			}
+			return nil
+		case discDAMMAddLiq:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) < 40 {
+				return errors.New("truncated Meteora DAMM add_liquidity instruction")
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DAMM add_liquidity missing wallet owner account")
+			}
+			threshA := binary.LittleEndian.Uint64(ixData[24:32])
+			threshB := binary.LittleEndian.Uint64(ixData[32:40])
+			if spec.MaxInputRaw > 0 && threshA > spec.MaxInputRaw && threshB > spec.MaxInputRaw {
+				return fmt.Errorf("Meteora DAMM add_liquidity thresholds (%d, %d) exceed reviewed cap (%d)", threshA, threshB, spec.MaxInputRaw)
+			}
+			return nil
+		case discDAMMRemoveLiq, discDAMMRemoveAllLiq, discMeteoraClosePos:
+			if err := allowOp("solana.defi.withdraw", "solana.defi.claim"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DAMM withdraw/close missing wallet owner account")
+			}
+			return nil
+		case discDAMMClaimPosFee:
+			if err := allowOp("solana.defi.claim", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Meteora DAMM claim_position_fee missing wallet owner account")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Meteora DAMM instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+
+	case RaydiumCLMMProgram:
+		if len(ixData) < 8 {
+			return errors.New("truncated Raydium CLMM instruction discriminator")
+		}
+		var disc [8]byte
+		copy(disc[:], ixData[:8])
+		switch disc {
+		case discCLMMOpenPos, discRaydiumOpenPosV2, discRaydiumOpenPosT22NFT:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Raydium CLMM open_position missing wallet owner account")
+			}
+			return nil
+		case discCLMMIncreaseLiq, discCLMMIncreaseLiqV2:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) < 40 {
+				return errors.New("truncated Raydium CLMM increase_liquidity instruction")
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Raydium CLMM increase_liquidity missing wallet owner account")
+			}
+			max0 := binary.LittleEndian.Uint64(ixData[24:32])
+			max1 := binary.LittleEndian.Uint64(ixData[32:40])
+			if spec.MaxInputRaw > 0 && max0 > spec.MaxInputRaw && max1 > spec.MaxInputRaw {
+				return fmt.Errorf("Raydium CLMM increase_liquidity max (%d, %d) exceeds reviewed cap (%d)", max0, max1, spec.MaxInputRaw)
+			}
+			return nil
+		case discCLMMDecreaseLiq, discCLMMDecreaseLiqV2, discMeteoraClosePos:
+			// Note: Raydium CLMM collects fees via decrease_liquidity_v2(liquidity=0, min=0).
+			if err := allowOp("solana.defi.withdraw", "solana.defi.claim"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Raydium CLMM decrease/close missing wallet owner account")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Raydium CLMM instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+
+	case OrcaWhirlpoolProgram:
+		if len(ixData) < 8 {
+			return errors.New("truncated Orca Whirlpool instruction discriminator")
+		}
+		var disc [8]byte
+		copy(disc[:], ixData[:8])
+		switch disc {
+		case discCLMMOpenPos, discOrcaOpenPosMeta, discOrcaOpenPosT22:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Orca Whirlpool open_position missing wallet owner account")
+			}
+			return nil
+		case discCLMMIncreaseLiq, discCLMMIncreaseLiqV2:
+			if err := allowOp("solana.defi.deposit"); err != nil {
+				return err
+			}
+			if len(ixData) < 40 {
+				return errors.New("truncated Orca Whirlpool increase_liquidity instruction")
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Orca Whirlpool increase_liquidity missing wallet owner account")
+			}
+			maxA := binary.LittleEndian.Uint64(ixData[24:32])
+			maxB := binary.LittleEndian.Uint64(ixData[32:40])
+			if spec.MaxInputRaw > 0 && maxA > spec.MaxInputRaw && maxB > spec.MaxInputRaw {
+				return fmt.Errorf("Orca Whirlpool increase_liquidity max (%d, %d) exceeds reviewed cap (%d)", maxA, maxB, spec.MaxInputRaw)
+			}
+			return nil
+		case discCLMMDecreaseLiq, discCLMMDecreaseLiqV2, discMeteoraClosePos, discOrcaClosePosT22:
+			if err := allowOp("solana.defi.withdraw", "solana.defi.claim"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Orca Whirlpool decrease/close missing wallet owner account")
+			}
+			return nil
+		case discOrcaUpdateFees:
+			if err := allowOp("solana.defi.claim", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			return nil
+		case discOrcaCollectFees, discOrcaCollectFeesV2, discOrcaCollectReward, discOrcaCollectRewardV2:
+			if err := allowOp("solana.defi.claim", "solana.defi.withdraw"); err != nil {
+				return err
+			}
+			if !hasOwnerAccount() {
+				return errors.New("Orca Whirlpool collect instruction missing wallet owner account")
+			}
+			return nil
+		default:
+			return fmt.Errorf("disallowed Orca Whirlpool instruction discriminator %s", hex.EncodeToString(disc[:]))
+		}
+
+	case SanctumRouterProgram:
+		if len(ixData) < 1 {
+			return errors.New("truncated Sanctum Infinity instruction")
+		}
+		// S-Controller 1-byte enum: 0=SwapExactIn, 1=SwapExactOut, 2=AddLiquidity, 3=RemoveLiquidity
+		if ixData[0] > 3 {
+			return fmt.Errorf("disallowed Sanctum Infinity instruction tag %d", ixData[0])
+		}
+		if !hasOwnerAccount() {
+			return errors.New("Sanctum Infinity instruction missing wallet owner account")
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unrecognized DeFi program %s", progID)
+	}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // BuildSolanaDeFiRehearsalMessage constructs a strictly non-draining legacy Solana message

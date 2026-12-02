@@ -36,8 +36,14 @@ func buildUnsignedDeFiTxForWallet(t *testing.T, ownerBase58 string, progIDs []st
 	}
 	msg = append(msg, bh[:]...)
 	msg = append(msg, byte(len(progIDs)))
-	for i := range progIDs {
-		msg = append(msg, byte(i+1), 1, 0, 4, 1, 2, 3, 4)
+	claimFee2Disc := []byte{0x70, 0xbf, 0x65, 0xab, 0x1c, 0x90, 0x7f, 0xbb, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}
+	for i, id := range progIDs {
+		data := []byte{2, 0x40, 0x0d, 0x03, 0x00} // ComputeBudget SetComputeUnitLimit
+		if id == onchain.MeteoraDLMMProgram {
+			data = claimFee2Disc
+		}
+		msg = append(msg, byte(i+1), 1, 0, byte(len(data)))
+		msg = append(msg, data...)
 	}
 	pkt := make([]byte, 0, 1+64+len(msg))
 	pkt = append(pkt, 1)

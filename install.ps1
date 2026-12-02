@@ -285,8 +285,9 @@ if ($Profile -eq 'server') {
       default      { Fail 'Choose ssh, tailscale, cloudflare, or domain.' }
     }
   }
-  if (($Transport -in @('cloudflare', 'domain')) -and [string]::IsNullOrEmpty($Domain)) {
-    $Domain = (Read-Host 'HTTPS domain (e.g. fased.example.com)').Trim()
+  if (($Transport -in @('tailscale', 'cloudflare', 'domain')) -and [string]::IsNullOrEmpty($Domain)) {
+    $prompt = if ($Transport -eq 'tailscale') { 'Tailscale MagicDNS domain (e.g. box.tailnet.ts.net)' } else { 'HTTPS domain (e.g. fased.example.com)' }
+    $Domain = (Read-Host $prompt).Trim()
     if ($Domain.Length -gt 253 -or -not ($Domain -match '\.') -or -not ($Domain -match '^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$')) {
       Fail 'Invalid server HTTPS domain.'
     }
@@ -311,7 +312,10 @@ try {
   if ($ActualHash -ne $ArchiveSha256) {
     Fail 'Windows archive checksum differs; nothing was executed.'
   }
-  if ($DevelopmentOnly -eq '0' -and ($env:FASED_REQUIRE_ATTESTATION -eq '1') -and (Get-Command gh -ErrorAction SilentlyContinue)) {
+  if ($DevelopmentOnly -eq '0' -and ($env:FASED_REQUIRE_ATTESTATION -eq '1')) {
+    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+      Fail 'FASED_REQUIRE_ATTESTATION=1 requires GitHub CLI (gh).'
+    }
     & gh attestation verify $ZipPath --repo 'fased-ai/fased-app'
     if ($LASTEXITCODE -ne 0) {
       Fail 'GitHub build provenance attestation verification failed.'

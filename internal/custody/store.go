@@ -41,6 +41,7 @@ const (
 // Config configures the isolated custody signer vault.
 type Config struct {
 	DataDir              string
+	DaemonMode           bool // Always true when launched via fased-signer daemon / fased-app signer-daemon
 	FixtureMode          bool
 	FastKDF              bool
 	RequireOSKEK         bool
@@ -63,6 +64,7 @@ type Config struct {
 // immutable transaction reviews, and the durable broadcast ledger.
 type Service struct {
 	dir               string
+	lockFile          *os.File
 	db                *sql.DB
 	masterKey         []byte
 	auditHMACKey      []byte
@@ -121,11 +123,16 @@ func NewService(cfg Config) (*Service, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
+	lockFile, err := acquireVaultLock(dir)
+	if err != nil {
+		return nil, err
+	}
 
 	ctxInit, cancelInit := context.WithTimeout(context.Background(), 5*time.Second)
 	masterKey, kekProt, err := loadOrCreateMasterKeyWithKEK(ctxInit, dir, cfg)
 	cancelInit()
 	if err != nil {
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 
@@ -134,6 +141,7 @@ func NewService(cfg Config) (*Service, error) {
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		clear(masterKey)
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
@@ -260,11 +268,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
 		clear(masterKey)
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 	if err := os.Chmod(dbPath, 0o600); err != nil && !os.IsNotExist(err) {
 		_ = db.Close()
 		clear(masterKey)
+		releaseVaultLock(lockFile)
 		return nil, err
 	}
 
@@ -274,6 +284,7 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 	}
 	svc := &Service{
 		dir:               dir,
+		lockFile:          lockFile,
 		db:                db,
 		masterKey:         masterKey,
 		kekProtection:     kekProt,
@@ -643,12 +654,16 @@ func (s *Service) Close() error {
 	clear(s.ownerProofs)
 	clear(s.passkeyChallenges)
 	s.proofMu.Unlock()
+	var dbErr error
 	if s.db != nil {
-		err := s.db.Close()
+		dbErr = s.db.Close()
 		s.db = nil
-		return err
 	}
-	return nil
+	if s.lockFile != nil {
+		releaseVaultLock(s.lockFile)
+		s.lockFile = nil
+	}
+	return dbErr
 }
 
 type sealedRPCPayload struct {
@@ -2517,7 +2532,7 @@ func (s *Service) mainnetCustodyBlocked(w WalletPublic, op string) bool {
 	if !strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta") {
 		return false
 	}
-	if (s.cfg.RequireOwnerAuth || strings.TrimSpace(s.cfg.SocketPath) != "") && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody {
+	if (s.cfg.DaemonMode || s.cfg.RequireOwnerAuth || strings.TrimSpace(s.cfg.SocketPath) != "") && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody {
 		return true
 	}
 	return false
@@ -3483,32 +3498,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: DeFi program %q is not in Fased pinned allowlist", ErrPolicyDenied, progID)
 		}
-		if req.IsBotOrAuto && !slices.Contains(w.Policy.Programs, progID) {
+		if !slices.Contains(w.Policy.Programs, progID) {
 			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: autonomous DeFi execution requires program %s allowlisted in wallet policy", ErrPolicyDenied, progID)
-		}
-		rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
-		if rawTx != "" {
-			_, ownerPK, pkErr := ValidateSolanaPublicAddress(w.PublicKey)
-			if pkErr != nil {
-				s.mu.Unlock()
-				return WalletReview{}, pkErr
-			}
-			defiPkt, vErr := onchain.ExtractAndValidateSolanaDeFiPacket(rawTx, ownerPK, progID)
-			if vErr != nil {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)
-			}
-			extMsgBytes = defiPkt.Message
-			extALTKeys = defiPkt.AddressLookupTables
-			programs = defiPkt.Programs
-		} else {
-			isFixtureOrDevnet := s.cfg.FixtureMode || strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "devnet")
-			if !isFixtureOrDevnet {
-				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: Mainnet DeFi %s requires rawUnsignedTxBase64 from protocol builder or LST Jupiter route", ErrPolicyDenied, op)
-			}
-			programs = []string{SolanaComputeBudget, SolanaMemoProgram, progID}
+			return WalletReview{}, fmt.Errorf("%w: DeFi execution requires program %s allowlisted in wallet policy", ErrPolicyDenied, progID)
 		}
 		destAddr = progID
 		mintAddr = strings.TrimSpace(req.Mint)
@@ -3540,6 +3532,40 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}
 		if amountHuman == "" {
 			amountHuman = FormatRawAmount(amountRaw, decimals)
+		}
+		minOutRaw = req.MinOutputRaw
+		slippageBps = req.SlippageBps
+		rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
+		if rawTx != "" {
+			_, ownerPK, pkErr := ValidateSolanaPublicAddress(w.PublicKey)
+			if pkErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, pkErr
+			}
+			defiPkt, vErr := onchain.ExtractAndValidateSolanaDeFiPacketStrict(rawTx, onchain.DeFiValidationSpec{
+				Owner:             ownerPK,
+				Op:                op,
+				ExpectedProgramID: progID,
+				InputMint:         mintAddr,
+				OutputMint:        outputMintAddr,
+				MaxInputRaw:       amountRaw,
+				MinOutputRaw:      req.MinOutputRaw,
+				MaxSlippageBps:    req.SlippageBps,
+			})
+			if vErr != nil {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)
+			}
+			extMsgBytes = defiPkt.Message
+			extALTKeys = defiPkt.AddressLookupTables
+			programs = defiPkt.Programs
+		} else {
+			isFixtureOrDevnet := s.cfg.FixtureMode || strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "devnet")
+			if !isFixtureOrDevnet {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: Mainnet DeFi %s requires rawUnsignedTxBase64 from protocol builder or LST Jupiter route", ErrPolicyDenied, op)
+			}
+			programs = []string{SolanaComputeBudget, SolanaMemoProgram, progID}
 		}
 		estimatedUSD = req.EstimatedUSD
 		estFeeLamports = 15_000
@@ -3599,9 +3625,13 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			return WalletReview{}, fmt.Errorf("%w: outgoing DeFi action requires non-zero USD valuation when USD caps are configured", ErrPolicyDenied)
 		}
 		if w.Policy.MaxDailyUSD > 0 && estimatedUSD > 0 {
-			if w.Policy.MaxDailyUSD < estimatedUSD {
+			var usdSpent, usdReserved uint64
+			usdCluster := firstStr(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta")
+			_ = s.db.QueryRowContext(ctx, `SELECT spent_raw, reserved_raw FROM daily_asset_usage WHERE wallet_id = ? AND cluster = ? AND asset_key = 'usd:daily' AND day_utc = ?`, w.ID, usdCluster, w.DayUTC).Scan(&usdSpent, &usdReserved)
+			usedUSD := float64(usdSpent+usdReserved) / 1_000_000.0
+			if usedUSD+estimatedUSD > w.Policy.MaxDailyUSD {
 				s.mu.Unlock()
-				return WalletReview{}, fmt.Errorf("%w: DeFi action ($%.2f) exceeds max daily USD cap ($%.2f)", ErrPolicyDenied, estimatedUSD, w.Policy.MaxDailyUSD)
+				return WalletReview{}, fmt.Errorf("%w: DeFi action ($%.2f + $%.2f used today) exceeds max daily USD cap ($%.2f)", ErrPolicyDenied, estimatedUSD, usedUSD, w.Policy.MaxDailyUSD)
 			}
 		}
 
