@@ -80,13 +80,13 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   await expect(hitbarGroup.locator("button")).toHaveCount(5);
 
-  await page.getByRole("button", { name: "Timeframe", exact: true }).click();
+  await page.getByRole("button", { name: /Timeframe/ }).click();
   await page
     .getByRole("menu", { name: "Select timeframe", exact: true })
     .getByRole("menuitemradio", { name: "1h", exact: true })
     .click();
 
-  await page.getByRole("button", { name: "Indicators", exact: true }).click();
+  await page.getByRole("button", { name: /Indicators/ }).click();
   const indMenu = page.getByRole("menu", {
     name: "Toggle chart indicators",
     exact: true,
@@ -152,19 +152,17 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await presetsGroup
     .getByRole("button", { name: "Tails", exact: true })
     .click();
-  await page
-    .getByRole("button", { name: "Choose schedule", exact: true })
-    .click();
+  const roundsGroup = page.getByRole("group", {
+    name: "Round count",
+    exact: true,
+  });
+  await roundsGroup.getByRole("button", { name: /^Edit/ }).click();
   await expect(
     page.getByRole("heading", { name: "Schedule", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
 
   // Clicking 2r + Deposit 0.2 -> Mine creates a session and surfaces the receipt toaster.
-  const roundsGroup = page.getByRole("group", {
-    name: "Round count",
-    exact: true,
-  });
   await roundsGroup.getByRole("button", { name: "2r", exact: true }).click();
   await page.getByLabel("Deposit amount in SOL", { exact: true }).fill("0.2");
   await page
@@ -364,7 +362,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
 
   // Portfolio Scope modal: All Assets -> Satcoin -> All Assets
   await page
-    .getByRole("button", { name: "Select portfolio asset scope", exact: true })
+    .getByRole("button", { name: /Select portfolio asset scope/ })
     .click();
   await expect(
     page.getByRole("heading", { name: "Portfolio Scope", exact: true }),
@@ -377,7 +375,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     page.getByRole("heading", { name: "Staking position", exact: true }),
   ).toBeVisible();
   await page
-    .getByRole("button", { name: "Select portfolio asset scope", exact: true })
+    .getByRole("button", { name: /Select portfolio asset scope/ })
     .click();
   await page
     .getByRole("dialog", { name: "Portfolio Scope" })
