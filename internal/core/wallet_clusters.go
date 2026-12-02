@@ -230,9 +230,11 @@ func (s *Store) CreateWalletCluster(ctx context.Context, req CreateWalletCluster
 			if m := strings.ToLower(strings.TrimSpace(req.ApprovalMode)); m == custody.ApprovalManualReview || m == custody.ApprovalSemiAuto || m == custody.ApprovalBoundedAuto {
 				pol.ApprovalMode = m
 			}
-			if updated, uErr := svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "cluster-create"); uErr == nil {
-				w = updated
+			updated, uErr := svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "cluster-create")
+			if uErr != nil {
+				return WalletCluster{}, created, fmt.Errorf("apply cluster policy on wallet #%d: %w", i+1, uErr)
 			}
+			w = updated
 		}
 		created = append(created, w)
 		walletIDs = append(walletIDs, w.ID)
@@ -292,10 +294,18 @@ func (s *Store) SetWalletClusterFreeze(ctx context.Context, clusterID string, fr
 	}
 
 	updated := 0
+	var firstErr error
 	for _, wid := range list[idx].WalletIDs {
-		if _, fErr := svc.SetFreeze(ctx, wid, frozen, nonEmpty(strings.TrimSpace(reason), "Cluster freeze"), "owner-cluster"); fErr == nil {
+		if _, fErr := svc.SetFreeze(ctx, wid, frozen, nonEmpty(strings.TrimSpace(reason), "Cluster freeze"), "owner-cluster"); fErr != nil {
+			if firstErr == nil {
+				firstErr = fErr
+			}
+		} else {
 			updated++
 		}
+	}
+	if len(list[idx].WalletIDs) > 0 && firstErr != nil {
+		return list[idx], updated, fmt.Errorf("cluster freeze update failed (%d/%d wallets updated): %w", updated, len(list[idx].WalletIDs), firstErr)
 	}
 
 	walletClustersMu.Lock()
@@ -427,6 +437,14 @@ func (s *Store) RunBatchDisperse(ctx context.Context, req BatchDisperseRequest) 
 	}
 	if src.Custody != custody.CustodyNativeSigner {
 		return BatchDisperseResponse{}, errors.New("batch disperse requires a native signer source wallet")
+	}
+	if !req.DryRun {
+		if s.isGlobalKillActive(ctx) {
+			return BatchDisperseResponse{}, errGlobalKillSwitchActive
+		}
+		if err := s.checkMainnetCustodyAllowed(ctx, svc, src.ID); err != nil {
+			return BatchDisperseResponse{}, err
+		}
 	}
 
 	targets, err := s.resolveTargetWallets(ctx, req.ClusterID, req.TargetWalletIDs, allWallets)
@@ -697,6 +715,19 @@ func (s *Store) RunBatchConsolidate(ctx context.Context, req BatchConsolidateReq
 	if err != nil {
 		return BatchConsolidateResponse{}, err
 	}
+	if !req.DryRun {
+		if s.isGlobalKillActive(ctx) {
+			return BatchConsolidateResponse{}, errGlobalKillSwitchActive
+		}
+		for _, w := range sources {
+			if w.Custody != custody.CustodyNativeSigner || w.ID == destID || w.PublicKey == destAddr {
+				continue
+			}
+			if err := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); err != nil {
+				return BatchConsolidateResponse{}, err
+			}
+		}
+	}
 
 	out := BatchConsolidateResponse{
 		DryRun:             req.DryRun,
@@ -847,6 +878,19 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 	targets, err := s.resolveTargetWallets(ctx, req.ClusterID, req.WalletIDs, allWallets)
 	if err != nil {
 		return RentReclaimResponse{}, err
+	}
+	if req.Execute {
+		if s.isGlobalKillActive(ctx) {
+			return RentReclaimResponse{}, errGlobalKillSwitchActive
+		}
+		for _, w := range targets {
+			if w.Custody != custody.CustodyNativeSigner {
+				continue
+			}
+			if err := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); err != nil {
+				return RentReclaimResponse{}, err
+			}
+		}
 	}
 
 	destAddr := ""
@@ -1092,18 +1136,21 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !h.v2Mutation(w, r, token, true) {
 			return
 		}
-		if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-			if _, ok := h.requireStepUpCtx(w, r, token, "wallet-create", "*"); !ok {
+		callCtx := ctx
+		if h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "wallet-create", "*")
+			if !ok {
 				return
 			}
+			callCtx = authCtx
 		}
 		var req CreateWalletClusterRequest
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
 			return
 		}
-		cluster, wallets, err := h.store.CreateWalletCluster(ctx, req)
+		cluster, wallets, err := h.store.CreateWalletCluster(callCtx, req)
 		if err != nil {
-			writeError(w, 400, err.Error())
+			writeCustodyError(w, err)
 			return
 		}
 		writeJSON(w, 201, map[string]any{"cluster": cluster, "wallets": wallets})
@@ -1126,9 +1173,21 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
 				return
 			}
-			cluster, updated, err := h.store.SetWalletClusterFreeze(ctx, cid, in.Frozen, in.Reason)
+			callCtx := ctx
+			if !in.Frozen && h.hasAnyOwnerAuth(ctx) {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "unfreeze-cluster", "*")
+				if !ok {
+					return
+				}
+				callCtx = authCtx
+			}
+			cluster, updated, err := h.store.SetWalletClusterFreeze(callCtx, cid, in.Frozen, in.Reason)
 			if err != nil {
-				writeError(w, 404, err.Error())
+				if strings.Contains(strings.ToLower(err.Error()), "not found") {
+					writeError(w, 404, err.Error())
+				} else {
+					writeCustodyError(w, err)
+				}
 				return
 			}
 			writeJSON(w, 200, map[string]any{"cluster": cluster, "updatedWallets": updated})
@@ -1159,14 +1218,15 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 			return
 		}
-		if !req.DryRun {
-			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-				if _, ok := h.requireStepUpCtx(w, r, token, "execute", req.SourceWalletID); !ok {
-					return
-				}
+		callCtx := ctx
+		if !req.DryRun && h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
+			if !ok {
+				return
 			}
+			callCtx = authCtx
 		}
-		res, err := h.store.RunBatchDisperse(ctx, req)
+		res, err := h.store.RunBatchDisperse(callCtx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1185,14 +1245,15 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 			return
 		}
-		if !req.DryRun {
-			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-				if _, ok := h.requireStepUpCtx(w, r, token, "execute", "*"); !ok {
-					return
-				}
+		callCtx := ctx
+		if !req.DryRun && h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
+			if !ok {
+				return
 			}
+			callCtx = authCtx
 		}
-		res, err := h.store.RunBatchConsolidate(ctx, req)
+		res, err := h.store.RunBatchConsolidate(callCtx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -1211,14 +1272,15 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
 			return
 		}
-		if req.Execute {
-			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-				if _, ok := h.requireStepUpCtx(w, r, token, "execute", "*"); !ok {
-					return
-				}
+		callCtx := ctx
+		if req.Execute && h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "execute-batch", "*")
+			if !ok {
+				return
 			}
+			callCtx = authCtx
 		}
-		res, err := h.store.ScanReclaimRent(ctx, req)
+		res, err := h.store.ScanReclaimRent(callCtx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return

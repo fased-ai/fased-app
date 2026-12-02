@@ -431,7 +431,7 @@ func (s *Service) BeginPasskeyAssertion(ctx context.Context, rpID, origin, actio
 	if act == "" {
 		return PasskeyAssertOptions{}, errors.New("owner authorization action required")
 	}
-	if wid == "*" && act != "restore" && act != "passkey-register" && act != "passkey-delete" {
+	if wid == "*" && !isWildcardAllowedOwnerAction(act) {
 		return PasskeyAssertOptions{}, fmt.Errorf("%w: explicit walletId required for %s authorization", ErrOwnerAuthRequired, act)
 	}
 	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))

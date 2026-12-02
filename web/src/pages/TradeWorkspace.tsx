@@ -968,11 +968,30 @@ export function TradeWorkspace() {
     setTradeError("");
     setTradeNotice("");
     try {
-      const created = await createSolanaTrigger(core, req);
-      setTradeNotice(
-        `${t("Trigger armed")}: ${created.kind.toUpperCase()} (${created.inputSymbol} → ${created.outputSymbol})`,
-      );
-      await refreshTrade();
+      const submit = async (stepUp?: string) => {
+        const created = await createSolanaTrigger(core, req, stepUp);
+        setTradeNotice(
+          `${t("Trigger armed")}: ${created.kind.toUpperCase()} (${created.inputSymbol} → ${created.outputSymbol})`,
+        );
+        await refreshTrade();
+      };
+      if (req.engine === "onchain_jupiter_v1") {
+        await runTradeWithStepUp(
+          "trigger-order",
+          req.walletId,
+          submit,
+          undefined,
+          undefined,
+          [
+            {
+              label: t("Action"),
+              value: t("Order"),
+            },
+          ],
+        );
+      } else {
+        await submit();
+      }
     } catch (err) {
       setTradeError(
         err instanceof Error ? err.message : t("Failed to arm trigger"),
@@ -1007,8 +1026,28 @@ export function TradeWorkspace() {
     setTradeBusy(true);
     setTradeError("");
     try {
-      await cancelSolanaTrigger(core, id);
-      await refreshTrade();
+      const target = solanaTriggers.find((tr) => tr.id === id);
+      const submit = async (stepUp?: string) => {
+        await cancelSolanaTrigger(core, id, stepUp);
+        await refreshTrade();
+      };
+      if (target?.engine === "onchain_jupiter_v1" && target.walletId) {
+        await runTradeWithStepUp(
+          "trigger-order",
+          target.walletId,
+          submit,
+          undefined,
+          undefined,
+          [
+            {
+              label: t("Action"),
+              value: t("Cancel"),
+            },
+          ],
+        );
+      } else {
+        await submit();
+      }
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Cancel failed"));
     } finally {

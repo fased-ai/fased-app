@@ -816,7 +816,10 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if !req.Frozen {
-			if !s.requireOwnerProof(w, r, "unfreeze", walletID) {
+			proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
+			clusterUnfreezeOK := strings.TrimSpace(req.Actor) == "owner-cluster" &&
+				s.svc.VerifyReusableOwnerProof("unfreeze-cluster", "*", proof) == nil
+			if !clusterUnfreezeOK && !s.requireOwnerProof(w, r, "unfreeze", walletID) {
 				return
 			}
 		}
@@ -1071,7 +1074,10 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 				// ceilings all verify proceed without interactive owner proof.
 				needOwnerProof := true
 				txDigest := ""
+				var loadedRev *WalletReview
 				if rev, rErr := s.svc.GetReview(r.Context(), walletID, revID); rErr == nil {
+					revCopy := rev
+					loadedRev = &revCopy
 					txDigest = rev.TxDigest
 					if wPub, wErr := s.svc.GetWallet(r.Context(), walletID); wErr == nil {
 						if rev.IsBotOrAuto {
@@ -1091,6 +1097,8 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 								actorAllowed = actorClean == "agent:"+rev.AgentID && slices.Contains(wPub.Connections.AgentIDs, rev.AgentID)
 							} else if rev.SkillGrantID != "" && matchedGrant != nil && matchedGrant.ScheduledAllowed {
 								actorAllowed = actorClean == "skill:"+rev.SkillGrantID || actorClean == "trade-bot"
+							} else if strings.HasPrefix(actorClean, "sovereign-trigger:") && len(actorClean) > len("sovereign-trigger:") && rev.Operation == "jupiter.swap" {
+								actorAllowed = true
 							}
 							connMatch := rev.ConnectionsHash != "" && rev.ConnectionsHash == ComputeConnectionsHash(wPub.Connections)
 							usdAllowed := wPub.Policy.AutoApproveMaxUSD > 0 && rev.EstimatedUSD > 0 && rev.EstimatedUSD <= wPub.Policy.AutoApproveMaxUSD
@@ -1112,7 +1120,24 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 					}
 				}
 				if needOwnerProof {
-					if !s.requireOwnerProofBound(w, r, "execute", walletID, txDigest) {
+					proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
+					actorClean := strings.TrimSpace(req.Actor)
+					altProofOK := false
+					if loadedRev != nil && proof != "" {
+						switch {
+						case loadedRev.PanicEvacuate && actorClean == "owner-panic-evacuate":
+							altProofOK = s.svc.VerifyReusableOwnerProof("panic-evacuate", "*", proof) == nil
+						case actorClean == "batch-disperse" && (loadedRev.Operation == "solana.batchNativeTransfer" || loadedRev.Operation == "solana.nativeTransfer"):
+							altProofOK = s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+						case actorClean == "batch-consolidate" && (loadedRev.Operation == "solana.nativeTransfer" || loadedRev.Operation == "solana.splTransferChecked"):
+							altProofOK = s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+						case actorClean == "rent-reclaim" && (loadedRev.Operation == "solana.closeTokenAccount" || loadedRev.Operation == "solana.batchCloseTokenAccount" || loadedRev.Operation == "solana.burnAndCloseTokenAccount"):
+							altProofOK = s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
+						case loadedRev.Operation == "jupiter.triggerV1" && (actorClean == "owner:jupiter-trigger-v1-create" || actorClean == "owner:jupiter-trigger-v1-cancel"):
+							altProofOK = s.svc.ConsumeOwnerProof("trigger-order", walletID, proof) == nil
+						}
+					}
+					if !altProofOK && !s.requireOwnerProofBound(w, r, "execute", walletID, txDigest) {
 						return
 					}
 				}

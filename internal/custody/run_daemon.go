@@ -32,6 +32,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	requireOwnerAuth := flags.Bool("require-owner-auth", false, "require in-signer owner authorization proofs for all privileged IPC actions")
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..12 allowed in single-UID local mode; multi-UID remote always enforces 12)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
+	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "explicitly unlock non-WEN Mainnet native custody signing inside fased-signer")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -70,14 +71,15 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		effectiveMinOwnerPass = *minOwnerPassword
 	}
 	svc, err := NewService(Config{
-		DataDir:           strings.TrimSpace(*dataDir),
-		RequireOSKEK:      *requireOSKEK,
-		RequireOwnerAuth:  effectiveRequireOwnerAuth,
-		MinOwnerPassChars: effectiveMinOwnerPass,
-		AllowLoopbackRPC:  *allowLoopbackRPC,
-		FixtureMode:       *fixtureRPC,
-		FastKDF:           *fixtureRPC,
-		SocketPath:        strings.TrimSpace(*socketPath),
+		DataDir:             strings.TrimSpace(*dataDir),
+		RequireOSKEK:        *requireOSKEK,
+		RequireOwnerAuth:    effectiveRequireOwnerAuth,
+		MinOwnerPassChars:   effectiveMinOwnerPass,
+		AllowLoopbackRPC:    *allowLoopbackRPC,
+		AllowMainnetCustody: *allowMainnetCustody,
+		FixtureMode:         *fixtureRPC,
+		FastKDF:             *fixtureRPC,
+		SocketPath:          strings.TrimSpace(*socketPath),
 	})
 	if err != nil {
 		return err

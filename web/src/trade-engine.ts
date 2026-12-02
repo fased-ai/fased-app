@@ -482,8 +482,15 @@ export async function listSolanaTriggers(
 export async function createSolanaTrigger(
   core: CoreRequestOnly,
   req: CreateSolanaTriggerRequest,
+  stepUpToken?: string,
 ): Promise<SolanaTrigger> {
-  return core.request<SolanaTrigger>("trade/solana/triggers", "POST", req);
+  return core.request<SolanaTrigger>(
+    "trade/solana/triggers",
+    "POST",
+    req,
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
+  );
 }
 
 export async function updateSolanaTrigger(
@@ -510,11 +517,14 @@ export async function updateSolanaTrigger(
 export async function cancelSolanaTrigger(
   core: CoreRequestOnly,
   id: string,
+  stepUpToken?: string,
 ): Promise<SolanaTrigger> {
   return core.request<SolanaTrigger>(
     `trade/solana/triggers/${encodeURIComponent(id)}/cancel`,
     "POST",
     {},
+    undefined,
+    stepUpToken ? { "X-Fased-Step-Up": stepUpToken } : undefined,
   );
 }
 
