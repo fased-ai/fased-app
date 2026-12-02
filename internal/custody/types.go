@@ -311,6 +311,7 @@ type WalletReview struct {
 	PanicEvacuate        bool        `json:"panicEvacuate,omitempty"`
 	AllowBridgeDeposit   bool        `json:"allowBridgeDeposit,omitempty"`
 	HasExternalRawTx     bool        `json:"hasExternalRawTx,omitempty"`
+	HasCoSignerSigs      bool        `json:"hasCoSignerSigs,omitempty"`
 	MevProtectMode       string      `json:"mevProtectMode,omitempty"`
 	AgentID              string      `json:"agentId,omitempty"`
 	SkillGrantID         string      `json:"skillGrantId,omitempty"`

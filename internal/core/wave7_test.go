@@ -125,7 +125,7 @@ func TestWave7MultiVenueAccountsWithdrawalGuardAndHyperliquidBridge(t *testing.T
 		"venue": "hyperliquid",
 		"network": "mainnet",
 		"mainAddress": "0x2222222222222222222222222222222222222222",
-		"agentAddress": "0x3333333333333333333333333333333333333333",
+		"agentAddress": "0xC96aAa54E2d44c299564da76e1cD3184A2386B8D",
 		"agentPrivateKey": "0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
 		"policy": {"approvalMode":"semi_auto","maxOrderUsd":1000,"maxDailyVolumeUsd":5000,"maxDailyLossUsd":250,"maxLeverage":5,"marginMode":"isolated","allowTasks":true}
 	}`, "application/json")

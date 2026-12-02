@@ -26,6 +26,7 @@ const (
 	KaminoMainnetUSDCReserve  = "D6q6wuQSrifJKZYpR1M8R4YawnLDtDsMmWM1NbBmgJ59"
 	SolanaSysvarClock         = "SysvarC1ock11111111111111111111111111111111"
 	SolanaSysvarRent          = "SysvarRent111111111111111111111111111111111"
+	SolanaSysvarInstructions  = "Sysvar1nstructions1111111111111111111111111"
 	SolanaSysvarStakeHistory  = "SysvarStakeHistory1111111111111111111111111"
 	SolanaStakeProgramID      = "Stake11111111111111111111111111111111111111"
 )
@@ -559,6 +560,7 @@ type MeteoraDLMMAddLiquidityParams struct {
 	Width                int32
 	MaxActiveBinSlippage int32
 	StrategyType         uint8 // 0=Spot, 1=Curve, 2=BidAsk
+	SkipInitPosition     bool  // true when adding liquidity to an already-initialized position PDA
 	ComputeCU            uint32
 	MicroLam             uint64
 }
@@ -680,18 +682,20 @@ func BuildMeteoraDLMMAddLiquidityPDAMessage(p MeteoraDLMMAddLiquidityParams) ([]
 	iRent := b.addKey(rentPK, false, false)
 	iProg := b.addKey(progPK, false, false)
 
-	// Ix A: initialize_position_pda (1-signer PDA)
-	var initData [16]byte
-	copy(initData[:8], discMeteoraInitPosPDA[:])
-	binary.LittleEndian.PutUint32(initData[8:12], uint32(p.LowerBinID))
-	binary.LittleEndian.PutUint32(initData[12:16], uint32(width))
-	b.ixs = append(b.ixs, legacyIxSpec{
-		program:  progPK,
-		accounts: []int{iPayer, iPayer, iPos, iLbPair, iPayer, iSys, iRent, iEvAuth, iProg},
-		data:     initData[:],
-	})
+	// Ix A: initialize_position_pda (1-signer PDA) — skip when position already exists on-chain.
+	if !p.SkipInitPosition {
+		var initData [16]byte
+		copy(initData[:8], discMeteoraInitPosPDA[:])
+		binary.LittleEndian.PutUint32(initData[8:12], uint32(p.LowerBinID))
+		binary.LittleEndian.PutUint32(initData[12:16], uint32(width))
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  progPK,
+			accounts: []int{iPayer, iPayer, iPos, iLbPair, iPayer, iSys, iRent, iEvAuth, iProg},
+			data:     initData[:],
+		})
+	}
 
-	// Ix B: add_liquidity_by_strategy2
+	// Ix B: add_liquidity_by_strategy2 (exact Meteora DLMM Anchor IDL order; deduplicate bin_array when lo == hi)
 	slippage := p.MaxActiveBinSlippage
 	if slippage <= 0 || slippage > 50 {
 		slippage = 10
@@ -705,28 +709,19 @@ func BuildMeteoraDLMMAddLiquidityPDAMessage(p MeteoraDLMMAddLiquidityParams) ([]
 	binary.LittleEndian.PutUint32(addData[32:36], uint32(p.LowerBinID))
 	binary.LittleEndian.PutUint32(addData[36:40], uint32(upperBinID))
 	addData[40] = p.StrategyType
-	b.ixs = append(b.ixs, legacyIxSpec{
-		program: progPK,
-		accounts: []int{
-			iPos, iLbPair, iProg, // bin_array_bitmap_extension = None (program ID)
-			iAtaX, iAtaY, iResX, iResY, iMintX, iMintY,
-			iLoArr, iHiArr, iPayer, iTok, iTok, iEvAuth, iProg,
-		},
-		data: addData,
-	})
-	// Note: adjust Meteora standard indices [4]=userTokenX, [5]=userTokenY, [8]=tokenXMint, [9]=tokenYMint?
-	// Standard add_liquidity_by_strategy2 account layout is:
-	// [0] position, [1] lb_pair, [2] bin_array_bitmap_extension, [3] user_token_x, [4] user_token_y, ...
-	// Wait: let's match exact Meteora DLMM Anchor IDL order:
-	// [0] position [w], [1] lb_pair [w], [2] bin_array_bitmap_extension (opt),
-	// [3] user_token_x [w], [4] user_token_y [w], [5] reserve_x [w], [6] reserve_y [w],
-	// [7] token_x_mint, [8] token_y_mint, [9] sender [s],
-	// [10] token_x_program, [11] token_y_program, [12] event_authority, [13] program, [14..] bin_arrays.
-	b.ixs[len(b.ixs)-1].accounts = []int{
+	addAccts := []int{
 		iPos, iLbPair, iProg,
 		iAtaX, iAtaY, iResX, iResY, iMintX, iMintY,
-		iPayer, iTok, iTok, iEvAuth, iProg, iLoArr, iHiArr,
+		iPayer, iTok, iTok, iEvAuth, iProg, iLoArr,
 	}
+	if hiArrPK != loArrPK {
+		addAccts = append(addAccts, iHiArr)
+	}
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: addAccts,
+		data:     addData,
+	})
 
 	if wrappedSOLIdx >= 0 {
 		// Reclaim unused WSOL back to owner's native SOL balance.
@@ -789,6 +784,7 @@ func BuildMeteoraDLMMRemoveLiquidityMessage(owner, blockhash [32]byte, pool Mete
 	loArrPK, _ := mustKey32(loArrAddr)
 	hiArrPK, _ := mustKey32(hiArrAddr)
 	tokPK, _ := mustKey32(Token)
+	memoPK, _ := mustKey32(MemoProgram)
 	progPK, _ := mustKey32(MeteoraDLMMProgram)
 	if cu == 0 {
 		cu = 260_000
@@ -806,6 +802,7 @@ func BuildMeteoraDLMMRemoveLiquidityMessage(owner, blockhash [32]byte, pool Mete
 	iMintX := b.addKey(mintXPK, false, false)
 	iMintY := b.addKey(mintYPK, false, false)
 	iTok := b.addKey(tokPK, false, false)
+	iMemo := b.addKey(memoPK, false, false)
 	iEvAuth := b.addKey(evAuthPK, false, false)
 	iProg := b.addKey(progPK, false, false)
 	iLoArr := b.addKey(loArrPK, false, true)
@@ -816,13 +813,17 @@ func BuildMeteoraDLMMRemoveLiquidityMessage(owner, blockhash [32]byte, pool Mete
 	binary.LittleEndian.PutUint32(data[8:12], uint32(fromBinID))
 	binary.LittleEndian.PutUint32(data[12:16], uint32(toBinID))
 	binary.LittleEndian.PutUint16(data[16:18], bpsToRemove)
+	rmAccts := []int{
+		iPos, iLbPair, iProg, iAtaX, iAtaY, iResX, iResY,
+		iMintX, iMintY, iPayer, iTok, iTok, iMemo, iEvAuth, iProg, iLoArr,
+	}
+	if hiArrPK != loArrPK {
+		rmAccts = append(rmAccts, iHiArr)
+	}
 	b.ixs = append(b.ixs, legacyIxSpec{
-		program: progPK,
-		accounts: []int{
-			iPos, iLbPair, iProg, iAtaX, iAtaY, iResX, iResY,
-			iMintX, iMintY, iPayer, iTok, iTok, iProg, iEvAuth, iProg, iLoArr, iHiArr,
-		},
-		data: data[:],
+		program:  progPK,
+		accounts: rmAccts,
+		data:     data[:],
 	})
 	return encodeLegacyMessage(owner, blockhash, b.specs, b.ixs)
 }
@@ -866,7 +867,15 @@ func BuildMeteoraDLMMClaimFeeMessage(owner, blockhash [32]byte, pool MeteoraDLMM
 	ataYPK, _ := mustKey32(ataYAddr)
 	evAuthAddr, _, _ := FindProgramAddress(MeteoraDLMMProgram, []byte("__event_authority"))
 	evAuthPK, _ := mustKey32(evAuthAddr)
+	var loIdxBytes, hiIdxBytes [8]byte
+	binary.LittleEndian.PutUint64(loIdxBytes[:], uint64(MeteoraBinArrayIndex(minBinID)))
+	binary.LittleEndian.PutUint64(hiIdxBytes[:], uint64(MeteoraBinArrayIndex(maxBinID)))
+	loArrAddr, _, _ := FindProgramAddress(MeteoraDLMMProgram, []byte("bin_array"), lbPK[:], loIdxBytes[:])
+	hiArrAddr, _, _ := FindProgramAddress(MeteoraDLMMProgram, []byte("bin_array"), lbPK[:], hiIdxBytes[:])
+	loArrPK, _ := mustKey32(loArrAddr)
+	hiArrPK, _ := mustKey32(hiArrAddr)
 	tokPK, _ := mustKey32(Token)
+	memoPK, _ := mustKey32(MemoProgram)
 	progPK, _ := mustKey32(MeteoraDLMMProgram)
 	if cu == 0 {
 		cu = 180_000
@@ -884,20 +893,27 @@ func BuildMeteoraDLMMClaimFeeMessage(owner, blockhash [32]byte, pool MeteoraDLMM
 	iMintX := b.addKey(mintXPK, false, false)
 	iMintY := b.addKey(mintYPK, false, false)
 	iTok := b.addKey(tokPK, false, false)
+	iMemo := b.addKey(memoPK, false, false)
 	iEvAuth := b.addKey(evAuthPK, false, false)
 	iProg := b.addKey(progPK, false, false)
+	iLoArr := b.addKey(loArrPK, false, true)
+	iHiArr := b.addKey(hiArrPK, false, true)
 
 	var data [8 + 4 + 4 + 4]byte
 	copy(data[:8], discMeteoraClaimFee2[:])
 	binary.LittleEndian.PutUint32(data[8:12], uint32(minBinID))
 	binary.LittleEndian.PutUint32(data[12:16], uint32(maxBinID))
+	claimAccts := []int{
+		iLbPair, iPos, iPayer, iResX, iResY, iAtaX, iAtaY,
+		iMintX, iMintY, iTok, iTok, iMemo, iEvAuth, iProg, iLoArr,
+	}
+	if hiArrPK != loArrPK {
+		claimAccts = append(claimAccts, iHiArr)
+	}
 	b.ixs = append(b.ixs, legacyIxSpec{
-		program: progPK,
-		accounts: []int{
-			iLbPair, iPos, iPayer, iResX, iResY, iAtaX, iAtaY,
-			iMintX, iMintY, iTok, iTok, iProg, iEvAuth, iProg,
-		},
-		data: data[:],
+		program:  progPK,
+		accounts: claimAccts,
+		data:     data[:],
 	})
 	return encodeLegacyMessage(owner, blockhash, b.specs, b.ixs)
 }
@@ -917,10 +933,59 @@ type KaminoReserveParams struct {
 	ReserveCollateralMint  string
 	ReserveCollateralVault string
 	PythOracle             string
+	SwitchboardOracle      string
+	ScopeOracle            string
 	Amount                 uint64
 	InitObligation         bool
 	ComputeCU              uint32
 	MicroLam               uint64
+}
+
+// DeriveKaminoVanillaObligationPDA derives the deterministic vanilla Kamino Lend Obligation PDA.
+func DeriveKaminoVanillaObligationPDA(owner [32]byte, lendingMarket string) (string, error) {
+	mktPK, err := mustKey32(firstNonEmptyStr(lendingMarket, KaminoMainnetMarket))
+	if err != nil {
+		return "", err
+	}
+	var zeroSeed [32]byte
+	addr, _, err := FindProgramAddress(KaminoLendProgram, []byte{0}, []byte{0}, owner[:], mktPK[:], zeroSeed[:], zeroSeed[:])
+	return addr, err
+}
+
+// DecodeKaminoReserveAccount decodes live Kamino Lend Reserve fields (market, vaults, collateral mint,
+// and Scope/Switchboard/Pyth oracle addresses) from a raw on-chain Kamino Reserve account (>= 5256 bytes).
+func DecodeKaminoReserveAccount(reserveAddr string, raw []byte) (KaminoReserveParams, error) {
+	if len(raw) < 5256 {
+		return KaminoReserveParams{}, fmt.Errorf("Kamino reserve account too short (%d < 5256)", len(raw))
+	}
+	optKey := func(slice []byte) string {
+		allZero := true
+		for _, b := range slice {
+			if b != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return ""
+		}
+		addr := Base58(slice)
+		if addr == System {
+			return ""
+		}
+		return addr
+	}
+	return KaminoReserveParams{
+		LendingMarket:          Base58(raw[32:64]),
+		Reserve:                strings.TrimSpace(reserveAddr),
+		LiquidityMint:          Base58(raw[128:160]),
+		ReserveLiquiditySupply: Base58(raw[160:192]),
+		ReserveCollateralMint:  Base58(raw[2560:2592]),
+		ReserveCollateralVault: Base58(raw[2600:2632]),
+		ScopeOracle:            optKey(raw[5112:5144]),
+		SwitchboardOracle:      optKey(raw[5160:5192]),
+		PythOracle:             optKey(raw[5224:5256]),
+	}, nil
 }
 
 // BuildKaminoSupplyV2Message builds a real 1-signer Kamino Lend refresh_reserve + deposit_v2 message.
@@ -972,10 +1037,21 @@ func BuildKaminoSupplyV2Message(p KaminoReserveParams) ([]byte, error) {
 	tokPK, _ := mustKey32(Token)
 	sysPK, _ := mustKey32(System)
 	rentPK, _ := mustKey32(SolanaSysvarRent)
-	oraclePK := progPK
+	sysInstrPK, _ := mustKey32(SolanaSysvarInstructions)
+	oraclePK, sbOraclePK, scopeOraclePK := progPK, progPK, progPK
 	if strings.TrimSpace(p.PythOracle) != "" {
 		if pk, oErr := mustKey32(p.PythOracle); oErr == nil {
 			oraclePK = pk
+		}
+	}
+	if strings.TrimSpace(p.SwitchboardOracle) != "" {
+		if pk, oErr := mustKey32(p.SwitchboardOracle); oErr == nil {
+			sbOraclePK = pk
+		}
+	}
+	if strings.TrimSpace(p.ScopeOracle) != "" {
+		if pk, oErr := mustKey32(p.ScopeOracle); oErr == nil {
+			scopeOraclePK = pk
 		}
 	}
 
@@ -994,15 +1070,18 @@ func BuildKaminoSupplyV2Message(p KaminoReserveParams) ([]byte, error) {
 	iCollatVault := b.addKey(collatVaultPK, false, true)
 	iUserLiq := b.addKey(userLiqATA, false, true)
 	iOracle := b.addKey(oraclePK, false, false)
+	iSBOracle := b.addKey(sbOraclePK, false, false)
+	iScopeOracle := b.addKey(scopeOraclePK, false, false)
 	iTok := b.addKey(tokPK, false, false)
 	iSys := b.addKey(sysPK, false, false)
 	iRent := b.addKey(rentPK, false, false)
+	iSysInstr := b.addKey(sysInstrPK, false, false)
 	iProg := b.addKey(progPK, false, false)
 
-	// Ix 1: refresh_reserve
+	// Ix 1: refresh_reserve (pyth, switchboard_price, switchboard_twap=None, scope)
 	b.ixs = append(b.ixs, legacyIxSpec{
 		program:  progPK,
-		accounts: []int{iRes, iMkt, iOracle, iProg, iProg, iProg},
+		accounts: []int{iRes, iMkt, iOracle, iSBOracle, iProg, iScopeOracle},
 		data:     discKaminoRefreshReserve[:],
 	})
 	if p.InitObligation {
@@ -1013,8 +1092,15 @@ func BuildKaminoSupplyV2Message(p KaminoReserveParams) ([]byte, error) {
 			accounts: []int{iPayer, iPayer, iOblig, iMkt, iProg, iProg, iRent, iSys},
 			data:     initData[:],
 		})
+	} else {
+		// Existing obligation must be refreshed in the same slot before deposit_v2.
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  progPK,
+			accounts: []int{iMkt, iOblig, iRes},
+			data:     discKaminoRefreshOblig[:],
+		})
 	}
-	// Ix 2: deposit_reserve_liquidity_and_obligation_collateral_v2
+	// Ix 2: deposit_reserve_liquidity_and_obligation_collateral_v2 (slot 13 = instruction_sysvar_account)
 	var depData [16]byte
 	copy(depData[:8], discKaminoDepositCollatV2[:])
 	binary.LittleEndian.PutUint64(depData[8:16], p.Amount)
@@ -1023,7 +1109,7 @@ func BuildKaminoSupplyV2Message(p KaminoReserveParams) ([]byte, error) {
 		accounts: []int{
 			iPayer, iOblig, iMkt, iMktAuth, iRes, iMint,
 			iLiqSupply, iCollatMint, iCollatVault, iUserLiq,
-			iProg, iTok, iTok, iProg, iProg, iProg,
+			iProg, iTok, iTok, iSysInstr, iProg, iProg,
 		},
 		data: depData[:],
 	})
@@ -1071,10 +1157,21 @@ func BuildKaminoWithdrawV2Message(p KaminoReserveParams) ([]byte, error) {
 	userLiqATA, _ := mustKey32(userLiqATAB58)
 	progPK, _ := mustKey32(KaminoLendProgram)
 	tokPK, _ := mustKey32(Token)
-	oraclePK := progPK
+	sysInstrPK, _ := mustKey32(SolanaSysvarInstructions)
+	oraclePK, sbOraclePK, scopeOraclePK := progPK, progPK, progPK
 	if strings.TrimSpace(p.PythOracle) != "" {
 		if pk, oErr := mustKey32(p.PythOracle); oErr == nil {
 			oraclePK = pk
+		}
+	}
+	if strings.TrimSpace(p.SwitchboardOracle) != "" {
+		if pk, oErr := mustKey32(p.SwitchboardOracle); oErr == nil {
+			sbOraclePK = pk
+		}
+	}
+	if strings.TrimSpace(p.ScopeOracle) != "" {
+		if pk, oErr := mustKey32(p.ScopeOracle); oErr == nil {
+			scopeOraclePK = pk
 		}
 	}
 
@@ -1094,12 +1191,15 @@ func BuildKaminoWithdrawV2Message(p KaminoReserveParams) ([]byte, error) {
 	iCollatVault := b.addKey(collatVaultPK, false, true)
 	iUserLiq := b.addKey(userLiqATA, false, true)
 	iOracle := b.addKey(oraclePK, false, false)
+	iSBOracle := b.addKey(sbOraclePK, false, false)
+	iScopeOracle := b.addKey(scopeOraclePK, false, false)
 	iTok := b.addKey(tokPK, false, false)
+	iSysInstr := b.addKey(sysInstrPK, false, false)
 	iProg := b.addKey(progPK, false, false)
 
 	b.ixs = append(b.ixs, legacyIxSpec{
 		program:  progPK,
-		accounts: []int{iRes, iMkt, iOracle, iProg, iProg, iProg},
+		accounts: []int{iRes, iMkt, iOracle, iSBOracle, iProg, iScopeOracle},
 		data:     discKaminoRefreshReserve[:],
 	})
 	b.ixs = append(b.ixs, legacyIxSpec{
@@ -1115,7 +1215,7 @@ func BuildKaminoWithdrawV2Message(p KaminoReserveParams) ([]byte, error) {
 		accounts: []int{
 			iPayer, iOblig, iMkt, iMktAuth, iRes, iMint,
 			iCollatVault, iCollatMint, iLiqSupply, iUserLiq,
-			iProg, iTok, iTok, iProg, iProg, iProg,
+			iProg, iTok, iTok, iSysInstr, iProg, iProg,
 		},
 		data: wdData[:],
 	})
@@ -1139,6 +1239,7 @@ type CLMMLiquidityParams struct {
 	Mint1        string
 	TickLower    int32
 	TickUpper    int32
+	TickSpacing  int32  // default 10 for Raydium, 64 for Orca
 	Liquidity    uint64 // lower 64 bits of u128 liquidity delta
 	Amount0Bound uint64 // max for increase/open, min for decrease
 	Amount1Bound uint64
@@ -1146,14 +1247,28 @@ type CLMMLiquidityParams struct {
 	MicroLam     uint64
 }
 
+func clmmTickArrayStartIndex(tick, ticksInArray, spacing int32) int32 {
+	if spacing <= 0 {
+		spacing = 1
+	}
+	span := ticksInArray * spacing
+	q := tick / span
+	if tick < 0 && tick%span != 0 {
+		q--
+	}
+	return q * span
+}
+
 // BuildRaydiumCLMMOpenPositionNFTPacket generates an ephemeral Token-2022 NFT mint keypair, builds
-// open_position_with_token22_nft, pre-signs with the ephemeral NFT mint co-signer, and returns a
-// base64 packet preserving the co-signature (with slot 0 blank for fased-signer owner signing).
+// open_position_with_token22_nft with all 20 Anchor IDL accounts (incl. protocol_position & tick arrays),
+// creates ATAs + wraps native SOL when needed, pre-signs with the ephemeral NFT mint co-signer, zeroes
+// the ephemeral private key immediately, and returns a base64 packet preserving the co-signature.
 func BuildRaydiumCLMMOpenPositionNFTPacket(p CLMMLiquidityParams) (txBase64 string, nftMintPub string, err error) {
 	nftPub, nftPriv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return "", "", err
 	}
+	defer clear(nftPriv)
 	var nftPK [32]byte
 	copy(nftPK[:], nftPub)
 	poolPK, err := mustKey32(p.PoolAddress)
@@ -1176,6 +1291,34 @@ func BuildRaydiumCLMMOpenPositionNFTPacket(p CLMMLiquidityParams) (txBase64 stri
 	if err != nil {
 		return "", "", err
 	}
+	spacing := p.TickSpacing
+	if spacing <= 0 {
+		spacing = 10
+	}
+	startLo := clmmTickArrayStartIndex(p.TickLower, 60, spacing)
+	startHi := clmmTickArrayStartIndex(p.TickUpper, 60, spacing)
+	var loTickBE, hiTickBE, startLoBE, startHiBE [4]byte
+	binary.BigEndian.PutUint32(loTickBE[:], uint32(p.TickLower))
+	binary.BigEndian.PutUint32(hiTickBE[:], uint32(p.TickUpper))
+	binary.BigEndian.PutUint32(startLoBE[:], uint32(startLo))
+	binary.BigEndian.PutUint32(startHiBE[:], uint32(startHi))
+
+	protoPosAddr, _, err := FindProgramAddress(RaydiumCLMMProgram, []byte("position"), poolPK[:], loTickBE[:], hiTickBE[:])
+	if err != nil {
+		return "", "", err
+	}
+	protoPosPK, _ := mustKey32(protoPosAddr)
+	taLoAddr, _, err := FindProgramAddress(RaydiumCLMMProgram, []byte("tick_array"), poolPK[:], startLoBE[:])
+	if err != nil {
+		return "", "", err
+	}
+	taHiAddr, _, err := FindProgramAddress(RaydiumCLMMProgram, []byte("tick_array"), poolPK[:], startHiBE[:])
+	if err != nil {
+		return "", "", err
+	}
+	taLoPK, _ := mustKey32(taLoAddr)
+	taHiPK, _ := mustKey32(taHiAddr)
+
 	personalPosAddr, _, err := FindProgramAddress(RaydiumCLMMProgram, []byte("position"), nftPK[:])
 	if err != nil {
 		return "", "", err
@@ -1197,20 +1340,43 @@ func BuildRaydiumCLMMOpenPositionNFTPacket(p CLMMLiquidityParams) (txBase64 stri
 
 	cu := p.ComputeCU
 	if cu == 0 {
-		cu = 400_000
+		cu = 420_000
 	}
 	b, iPayer := newWENMiningMsgBuilder(p.Owner, cu, p.MicroLam)
+	_ = b.appendCreateATAIdempotent(iPayer, ata0PK, p.Owner, mint0PK)
+	_ = b.appendCreateATAIdempotent(iPayer, ata1PK, p.Owner, mint1PK)
+	iSys := b.addKey(sysPK, false, false)
+	iTok := b.addKey(tokPK, false, false)
+	iAta0 := b.addKey(ata0PK, false, true)
+	iAta1 := b.addKey(ata1PK, false, true)
+
+	wrappedSOLIdx := -1
+	if p.Mint0 == SOL && p.Amount0Bound > 0 {
+		var xfer [12]byte
+		binary.LittleEndian.PutUint32(xfer[:4], 2)
+		binary.LittleEndian.PutUint64(xfer[4:12], p.Amount0Bound)
+		b.ixs = append(b.ixs, legacyIxSpec{program: sysPK, accounts: []int{iPayer, iAta0}, data: xfer[:]})
+		b.ixs = append(b.ixs, legacyIxSpec{program: tokPK, accounts: []int{iAta0}, data: []byte{17}})
+		wrappedSOLIdx = iAta0
+	} else if p.Mint1 == SOL && p.Amount1Bound > 0 {
+		var xfer [12]byte
+		binary.LittleEndian.PutUint32(xfer[:4], 2)
+		binary.LittleEndian.PutUint64(xfer[4:12], p.Amount1Bound)
+		b.ixs = append(b.ixs, legacyIxSpec{program: sysPK, accounts: []int{iPayer, iAta1}, data: xfer[:]})
+		b.ixs = append(b.ixs, legacyIxSpec{program: tokPK, accounts: []int{iAta1}, data: []byte{17}})
+		wrappedSOLIdx = iAta1
+	}
+
 	iNftMint := b.addKey(nftPK, true, true) // 2nd signer (ephemeral NFT mint)
 	iNftATA := b.addKey(nftATAPK, false, true)
 	iPool := b.addKey(poolPK, false, true)
+	iProtoPos := b.addKey(protoPosPK, false, true)
+	iTaLo := b.addKey(taLoPK, false, true)
+	iTaHi := b.addKey(taHiPK, false, true)
 	iPersonal := b.addKey(personalPosPK, false, true)
-	iAta0 := b.addKey(ata0PK, false, true)
-	iAta1 := b.addKey(ata1PK, false, true)
 	iV0 := b.addKey(v0PK, false, true)
 	iV1 := b.addKey(v1PK, false, true)
 	iRent := b.addKey(rentPK, false, false)
-	iSys := b.addKey(sysPK, false, false)
-	iTok := b.addKey(tokPK, false, false)
 	iATAProg := b.addKey(ataProgPK, false, false)
 	iTok22 := b.addKey(tok22PK, false, false)
 	iM0 := b.addKey(mint0PK, false, false)
@@ -1222,20 +1388,30 @@ func BuildRaydiumCLMMOpenPositionNFTPacket(p CLMMLiquidityParams) (txBase64 stri
 	copy(data[:8], discRaydiumOpenPosT22NFT[:])
 	binary.LittleEndian.PutUint32(data[8:12], uint32(p.TickLower))
 	binary.LittleEndian.PutUint32(data[12:16], uint32(p.TickUpper))
+	binary.LittleEndian.PutUint32(data[16:20], uint32(startLo))
+	binary.LittleEndian.PutUint32(data[20:24], uint32(startHi))
 	binary.LittleEndian.PutUint64(data[24:32], p.Liquidity)
 	binary.LittleEndian.PutUint64(data[40:48], p.Amount0Bound)
 	binary.LittleEndian.PutUint64(data[48:56], p.Amount1Bound)
 	data[56] = 0 // with_metadata = false
 	data[57] = 0 // Option::None
 
+	// Exact 20-account Raydium CLMM open_position_with_token22_nft Anchor IDL order:
 	b.ixs = append(b.ixs, legacyIxSpec{
 		program: progPK,
 		accounts: []int{
-			iPayer, iPayer, iNftMint, iNftATA, iPool, iPersonal,
+			iPayer, iPayer, iNftMint, iNftATA, iPool, iProtoPos, iTaLo, iTaHi, iPersonal,
 			iAta0, iAta1, iV0, iV1, iRent, iSys, iTok, iATAProg, iTok22, iM0, iM1,
 		},
 		data: data,
 	})
+	if wrappedSOLIdx >= 0 {
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  tokPK,
+			accounts: []int{wrappedSOLIdx, iPayer, iPayer},
+			data:     []byte{9}, // Token::CloseAccount
+		})
+	}
 	msg, err := encodeLegacyMessage(p.Owner, p.Blockhash, b.specs, b.ixs)
 	if err != nil {
 		return "", "", err
@@ -1249,13 +1425,14 @@ func BuildRaydiumCLMMOpenPositionNFTPacket(p CLMMLiquidityParams) (txBase64 stri
 	return base64.StdEncoding.EncodeToString(pkt), Base58(nftPK[:]), nil
 }
 
-// BuildOrcaWhirlpoolCollectFeesV2Message builds a real 1-signer Orca Whirlpool update_fees_and_rewards + collect_fees_v2 tx.
-func BuildOrcaWhirlpoolCollectFeesV2Message(p CLMMLiquidityParams) ([]byte, error) {
+// BuildRaydiumCLMMDecreaseLiquidityV2Message builds a 1-signer Raydium CLMM decrease_liquidity_v2 message
+// (pass Liquidity=0 to collect accrued LP fees cleanly without closing the position).
+func BuildRaydiumCLMMDecreaseLiquidityV2Message(p CLMMLiquidityParams) ([]byte, error) {
 	poolPK, err := mustKey32(p.PoolAddress)
 	if err != nil {
 		return nil, err
 	}
-	posPK, err := mustKey32(p.PositionAddr)
+	nftMintPK, err := mustKey32(p.PositionMint)
 	if err != nil {
 		return nil, err
 	}
@@ -1275,7 +1452,137 @@ func BuildOrcaWhirlpoolCollectFeesV2Message(p CLMMLiquidityParams) ([]byte, erro
 	if err != nil {
 		return nil, err
 	}
+	spacing := p.TickSpacing
+	if spacing <= 0 {
+		spacing = 10
+	}
+	startLo := clmmTickArrayStartIndex(p.TickLower, 60, spacing)
+	startHi := clmmTickArrayStartIndex(p.TickUpper, 60, spacing)
+	var loTickBE, hiTickBE, startLoBE, startHiBE [4]byte
+	binary.BigEndian.PutUint32(loTickBE[:], uint32(p.TickLower))
+	binary.BigEndian.PutUint32(hiTickBE[:], uint32(p.TickUpper))
+	binary.BigEndian.PutUint32(startLoBE[:], uint32(startLo))
+	binary.BigEndian.PutUint32(startHiBE[:], uint32(startHi))
+	protoPosAddr, _, _ := FindProgramAddress(RaydiumCLMMProgram, []byte("position"), poolPK[:], loTickBE[:], hiTickBE[:])
+	protoPosPK, _ := mustKey32(protoPosAddr)
+	taLoAddr, _, _ := FindProgramAddress(RaydiumCLMMProgram, []byte("tick_array"), poolPK[:], startLoBE[:])
+	taHiAddr, _, _ := FindProgramAddress(RaydiumCLMMProgram, []byte("tick_array"), poolPK[:], startHiBE[:])
+	taLoPK, _ := mustKey32(taLoAddr)
+	taHiPK, _ := mustKey32(taHiAddr)
+	personalPosAddr := strings.TrimSpace(p.PositionAddr)
+	if personalPosAddr == "" {
+		personalPosAddr, _, _ = FindProgramAddress(RaydiumCLMMProgram, []byte("position"), nftMintPK[:])
+	}
+	personalPosPK, err := mustKey32(personalPosAddr)
+	if err != nil {
+		return nil, err
+	}
 	ownerB58 := Base58(p.Owner[:])
+	ata0Addr, _ := WENMiningAssociatedTokenAddress(ownerB58, p.Mint0)
+	ata1Addr, _ := WENMiningAssociatedTokenAddress(ownerB58, p.Mint1)
+	ata0PK, _ := mustKey32(ata0Addr)
+	ata1PK, _ := mustKey32(ata1Addr)
+	tok22PK, _ := mustKey32(Token2022)
+	nftATAAddr, _, _ := FindProgramAddress(AssociatedToken, p.Owner[:], tok22PK[:], nftMintPK[:])
+	nftATAPK, _ := mustKey32(nftATAAddr)
+	tokPK, _ := mustKey32(Token)
+	memoPK, _ := mustKey32(MemoProgram)
+	progPK, _ := mustKey32(RaydiumCLMMProgram)
+
+	cu := p.ComputeCU
+	if cu == 0 {
+		cu = 300_000
+	}
+	b, iPayer := newWENMiningMsgBuilder(p.Owner, cu, p.MicroLam)
+	_ = b.appendCreateATAIdempotent(iPayer, ata0PK, p.Owner, mint0PK)
+	_ = b.appendCreateATAIdempotent(iPayer, ata1PK, p.Owner, mint1PK)
+	iNftATA := b.addKey(nftATAPK, false, false)
+	iPersonal := b.addKey(personalPosPK, false, true)
+	iPool := b.addKey(poolPK, false, true)
+	iProtoPos := b.addKey(protoPosPK, false, true)
+	iV0 := b.addKey(v0PK, false, true)
+	iV1 := b.addKey(v1PK, false, true)
+	iTaLo := b.addKey(taLoPK, false, true)
+	iTaHi := b.addKey(taHiPK, false, true)
+	iAta0 := b.addKey(ata0PK, false, true)
+	iAta1 := b.addKey(ata1PK, false, true)
+	iTok := b.addKey(tokPK, false, false)
+	iTok22 := b.addKey(tok22PK, false, false)
+	iMemo := b.addKey(memoPK, false, false)
+	iM0 := b.addKey(mint0PK, false, false)
+	iM1 := b.addKey(mint1PK, false, false)
+	_ = b.addKey(progPK, false, false)
+
+	// decrease_liquidity_v2 data: disc(8) | liquidity(u128) | amount_0_min(u64) | amount_1_min(u64)
+	data := make([]byte, 8+16+8+8)
+	copy(data[:8], discCLMMDecreaseLiqV2[:])
+	binary.LittleEndian.PutUint64(data[8:16], p.Liquidity)
+	binary.LittleEndian.PutUint64(data[24:32], p.Amount0Bound)
+	binary.LittleEndian.PutUint64(data[32:40], p.Amount1Bound)
+
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program: progPK,
+		accounts: []int{
+			iPayer, iNftATA, iPersonal, iPool, iProtoPos, iV0, iV1,
+			iTaLo, iTaHi, iAta0, iAta1, iTok, iTok22, iMemo, iM0, iM1,
+		},
+		data: data,
+	})
+	return encodeLegacyMessage(p.Owner, p.Blockhash, b.specs, b.ixs)
+}
+
+// BuildOrcaWhirlpoolCollectFeesV2Message builds a real 1-signer Orca Whirlpool
+// update_fees_and_rewards + collect_fees_v2 tx with exact 13-account IDL order.
+func BuildOrcaWhirlpoolCollectFeesV2Message(p CLMMLiquidityParams) ([]byte, error) {
+	poolPK, err := mustKey32(p.PoolAddress)
+	if err != nil {
+		return nil, err
+	}
+	posPK, err := mustKey32(p.PositionAddr)
+	if err != nil {
+		return nil, err
+	}
+	posMint := strings.TrimSpace(p.PositionMint)
+	if posMint == "" {
+		return nil, errors.New("Orca collect_fees_v2 requires PositionMint to derive position_token_account")
+	}
+	posMintPK, err := mustKey32(posMint)
+	if err != nil {
+		return nil, err
+	}
+	mint0PK, err := mustKey32(p.Mint0)
+	if err != nil {
+		return nil, err
+	}
+	mint1PK, err := mustKey32(p.Mint1)
+	if err != nil {
+		return nil, err
+	}
+	v0PK, err := mustKey32(p.TokenVault0)
+	if err != nil {
+		return nil, err
+	}
+	v1PK, err := mustKey32(p.TokenVault1)
+	if err != nil {
+		return nil, err
+	}
+	spacing := p.TickSpacing
+	if spacing <= 0 {
+		spacing = 64
+	}
+	startLo := clmmTickArrayStartIndex(p.TickLower, 88, spacing)
+	startHi := clmmTickArrayStartIndex(p.TickUpper, 88, spacing)
+	taLoAddr, _, _ := FindProgramAddress(OrcaWhirlpoolProgram, []byte("tick_array"), poolPK[:], []byte(fmt.Sprintf("%d", startLo)))
+	taHiAddr, _, _ := FindProgramAddress(OrcaWhirlpoolProgram, []byte("tick_array"), poolPK[:], []byte(fmt.Sprintf("%d", startHi)))
+	taLoPK, _ := mustKey32(taLoAddr)
+	taHiPK, _ := mustKey32(taHiAddr)
+
+	ownerB58 := Base58(p.Owner[:])
+	posATAAddr, err := WENMiningAssociatedTokenAddress(ownerB58, Base58(posMintPK[:]))
+	if err != nil {
+		return nil, err
+	}
+	posATAPK, _ := mustKey32(posATAAddr)
 	ata0Addr, _ := WENMiningAssociatedTokenAddress(ownerB58, p.Mint0)
 	ata1Addr, _ := WENMiningAssociatedTokenAddress(ownerB58, p.Mint1)
 	ata0PK, _ := mustKey32(ata0Addr)
@@ -1286,13 +1593,115 @@ func BuildOrcaWhirlpoolCollectFeesV2Message(p CLMMLiquidityParams) ([]byte, erro
 
 	cu := p.ComputeCU
 	if cu == 0 {
-		cu = 200_000
+		cu = 240_000
 	}
 	b, iPayer := newWENMiningMsgBuilder(p.Owner, cu, p.MicroLam)
 	_ = b.appendCreateATAIdempotent(iPayer, ata0PK, p.Owner, mint0PK)
 	_ = b.appendCreateATAIdempotent(iPayer, ata1PK, p.Owner, mint1PK)
 	iPool := b.addKey(poolPK, false, true)
 	iPos := b.addKey(posPK, false, true)
+	iPosATA := b.addKey(posATAPK, false, false)
+	iTaLo := b.addKey(taLoPK, false, false)
+	iTaHi := b.addKey(taHiPK, false, false)
+	iM0 := b.addKey(mint0PK, false, false)
+	iM1 := b.addKey(mint1PK, false, false)
+	iAta0 := b.addKey(ata0PK, false, true)
+	iAta1 := b.addKey(ata1PK, false, true)
+	iV0 := b.addKey(v0PK, false, true)
+	iV1 := b.addKey(v1PK, false, true)
+	iTok := b.addKey(tokPK, false, false)
+	iMemo := b.addKey(memoPK, false, false)
+	_ = b.addKey(progPK, false, false)
+
+	// Ix 1: update_fees_and_rewards (must precede collect_fees_v2 so accrued fees aren't stale 0)
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: []int{iPool, iPos, iTaLo, iTaHi},
+		data:     append([]byte{}, discOrcaUpdateFees[:]...),
+	})
+	// Ix 2: collect_fees_v2 — exact 13-account Orca Whirlpool IDL order:
+	// [0] whirlpool, [1] position_authority, [2] position, [3] position_token_account,
+	// [4] token_mint_a, [5] token_mint_b, [6] token_owner_account_a, [7] token_vault_a,
+	// [8] token_owner_account_b, [9] token_vault_b, [10] token_program_a, [11] token_program_b, [12] memo_program
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: []int{iPool, iPayer, iPos, iPosATA, iM0, iM1, iAta0, iV0, iAta1, iV1, iTok, iTok, iMemo},
+		data:     append(append([]byte{}, discOrcaCollectFeesV2[:]...), 0), // Option::None remaining_accounts_info
+	})
+	return encodeLegacyMessage(p.Owner, p.Blockhash, b.specs, b.ixs)
+}
+
+// BuildOrcaWhirlpoolDecreaseLiquidityV2Message builds a real 1-signer Orca Whirlpool
+// update_fees_and_rewards + decrease_liquidity_v2 message.
+func BuildOrcaWhirlpoolDecreaseLiquidityV2Message(p CLMMLiquidityParams) ([]byte, error) {
+	if p.Liquidity == 0 {
+		return nil, errors.New("Orca decrease_liquidity_v2 requires liquidity > 0")
+	}
+	poolPK, err := mustKey32(p.PoolAddress)
+	if err != nil {
+		return nil, err
+	}
+	posPK, err := mustKey32(p.PositionAddr)
+	if err != nil {
+		return nil, err
+	}
+	posMint := strings.TrimSpace(p.PositionMint)
+	if posMint == "" {
+		return nil, errors.New("Orca decrease_liquidity_v2 requires PositionMint")
+	}
+	posMintPK, err := mustKey32(posMint)
+	if err != nil {
+		return nil, err
+	}
+	mint0PK, err := mustKey32(p.Mint0)
+	if err != nil {
+		return nil, err
+	}
+	mint1PK, err := mustKey32(p.Mint1)
+	if err != nil {
+		return nil, err
+	}
+	v0PK, err := mustKey32(p.TokenVault0)
+	if err != nil {
+		return nil, err
+	}
+	v1PK, err := mustKey32(p.TokenVault1)
+	if err != nil {
+		return nil, err
+	}
+	spacing := p.TickSpacing
+	if spacing <= 0 {
+		spacing = 64
+	}
+	startLo := clmmTickArrayStartIndex(p.TickLower, 88, spacing)
+	startHi := clmmTickArrayStartIndex(p.TickUpper, 88, spacing)
+	taLoAddr, _, _ := FindProgramAddress(OrcaWhirlpoolProgram, []byte("tick_array"), poolPK[:], []byte(fmt.Sprintf("%d", startLo)))
+	taHiAddr, _, _ := FindProgramAddress(OrcaWhirlpoolProgram, []byte("tick_array"), poolPK[:], []byte(fmt.Sprintf("%d", startHi)))
+	taLoPK, _ := mustKey32(taLoAddr)
+	taHiPK, _ := mustKey32(taHiAddr)
+	ownerB58 := Base58(p.Owner[:])
+	posATAAddr, _ := WENMiningAssociatedTokenAddress(ownerB58, Base58(posMintPK[:]))
+	posATAPK, _ := mustKey32(posATAAddr)
+	ata0Addr, _ := WENMiningAssociatedTokenAddress(ownerB58, p.Mint0)
+	ata1Addr, _ := WENMiningAssociatedTokenAddress(ownerB58, p.Mint1)
+	ata0PK, _ := mustKey32(ata0Addr)
+	ata1PK, _ := mustKey32(ata1Addr)
+	tokPK, _ := mustKey32(Token)
+	memoPK, _ := mustKey32(MemoProgram)
+	progPK, _ := mustKey32(OrcaWhirlpoolProgram)
+
+	cu := p.ComputeCU
+	if cu == 0 {
+		cu = 300_000
+	}
+	b, iPayer := newWENMiningMsgBuilder(p.Owner, cu, p.MicroLam)
+	_ = b.appendCreateATAIdempotent(iPayer, ata0PK, p.Owner, mint0PK)
+	_ = b.appendCreateATAIdempotent(iPayer, ata1PK, p.Owner, mint1PK)
+	iPool := b.addKey(poolPK, false, true)
+	iPos := b.addKey(posPK, false, true)
+	iPosATA := b.addKey(posATAPK, false, false)
+	iTaLo := b.addKey(taLoPK, false, true)
+	iTaHi := b.addKey(taHiPK, false, true)
 	iM0 := b.addKey(mint0PK, false, false)
 	iM1 := b.addKey(mint1PK, false, false)
 	iAta0 := b.addKey(ata0PK, false, true)
@@ -1305,8 +1714,20 @@ func BuildOrcaWhirlpoolCollectFeesV2Message(p CLMMLiquidityParams) ([]byte, erro
 
 	b.ixs = append(b.ixs, legacyIxSpec{
 		program:  progPK,
-		accounts: []int{iPool, iPos, iPayer, iM0, iM1, iAta0, iV0, iAta1, iV1, iTok, iTok, iMemo},
-		data:     append(append([]byte{}, discOrcaCollectFeesV2[:]...), 0), // Option::None remaining_accounts_info
+		accounts: []int{iPool, iPos, iTaLo, iTaHi},
+		data:     append([]byte{}, discOrcaUpdateFees[:]...),
+	})
+	// decrease_liquidity_v2: disc(8) | liquidity_amount(u128) | token_min_a(u64) | token_min_b(u64) | Option<RemainingAccountsInfo>(1)
+	data := make([]byte, 8+16+8+8+1)
+	copy(data[:8], discCLMMDecreaseLiqV2[:])
+	binary.LittleEndian.PutUint64(data[8:16], p.Liquidity)
+	binary.LittleEndian.PutUint64(data[24:32], p.Amount0Bound)
+	binary.LittleEndian.PutUint64(data[32:40], p.Amount1Bound)
+	data[40] = 0
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: []int{iPool, iTok, iTok, iMemo, iPayer, iPos, iPosATA, iM0, iM1, iAta0, iAta1, iV0, iV1, iTaLo, iTaHi},
+		data:     data,
 	})
 	return encodeLegacyMessage(p.Owner, p.Blockhash, b.specs, b.ixs)
 }

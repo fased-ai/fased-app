@@ -78,8 +78,8 @@ func (s *Store) checkMainnetCustodyAllowed(ctx context.Context, svc custody.Back
 	if err != nil {
 		return nil
 	}
-	if w.Custody == custody.CustodyNativeSigner && w.RPC.Cluster == "mainnet-beta" {
-		return fmt.Errorf("%w: mainnet native custody signing is locked while --execution-profile=off (start with --allow-live-custody or --execution-profile=mainnet-capped)", custody.ErrPolicyDenied)
+	if (w.Custody == custody.CustodyNativeSigner || w.Custody == custody.CustodyHardware) && w.RPC.Cluster == "mainnet-beta" {
+		return fmt.Errorf("%w: mainnet custody execution is locked while --execution-profile=off (start with --allow-live-custody or --execution-profile=mainnet-capped)", custody.ErrPolicyDenied)
 	}
 	return nil
 }
@@ -957,6 +957,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeJSON(w, 200, map[string]any{"entry": entry})
 		case "submit-signed":
 			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			if err := h.store.checkMainnetCustodyAllowed(ctx, svc, walletID); err != nil {
+				writeCustodyError(w, err)
 				return
 			}
 			var in struct {

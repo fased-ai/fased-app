@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/signer"
 )
 
 // SocketServer exposes ONLY typed custody operations over <dataDir>/signer-vault/app.sock
@@ -135,10 +137,13 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
 	mux.HandleFunc("/v1/wallets/create", ss.handleCreateWallet)
 	mux.HandleFunc("/v1/wallets/cluster", ss.handleCreateWalletCluster)
+	mux.HandleFunc("/v1/wallets/clusters/", ss.handleWalletClusterSubroute)
 	mux.HandleFunc("/v1/wallets/attach", ss.handleAttachWallet)
 	mux.HandleFunc("/v1/wallets/resolve", ss.handleResolveWallet)
 	mux.HandleFunc("/v1/wallets/restore", ss.handleRestoreWallet)
 	mux.HandleFunc("/v1/wallets/", ss.handleWalletSubroute)
+	mux.HandleFunc("/v1/hyperliquid/keys", ss.handleHyperliquidKeys)
+	mux.HandleFunc("/v1/hyperliquid/keys/", ss.handleHyperliquidKeySubroute)
 	mux.HandleFunc("/v1/mining/manifest", ss.handleMiningManifest)
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -719,6 +724,219 @@ func (s *SocketServer) handleCreateWalletCluster(w http.ResponseWriter, r *http.
 	writeSockJSON(w, http.StatusOK, map[string]any{"rootId": rootID, "wallets": wallets})
 }
 
+func (s *SocketServer) handleWalletClusterSubroute(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/wallets/clusters/"), "/")
+	if rel == "import-recovery" {
+		if !s.requireOwnerProof(w, r, "restore", "*") {
+			return
+		}
+		var req struct {
+			Archive       json.RawMessage `json:"archive"`
+			Passphrase    string          `json:"passphrase"`
+			NamePrefix    string          `json:"namePrefix"`
+			Count         int             `json:"count"`
+			Role          string          `json:"role"`
+			PrimaryRPCURL string          `json:"primaryRpcUrl"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		rootID, wallets, err := s.svc.ImportEncryptedHDRootRecovery(r.Context(), req.Archive, req.Passphrase, req.NamePrefix, req.Count, req.Role, req.PrimaryRPCURL)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"rootId": rootID, "wallets": wallets})
+		return
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) != 2 || parts[0] == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	hdRootID, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	switch parts[1] {
+	case "derive":
+		var req struct {
+			Name          string                 `json:"name"`
+			Role          string                 `json:"role"`
+			PrimaryRPCURL string                 `json:"primaryRpcUrl"`
+			Policy        *ClusterPolicyTemplate `json:"policy,omitempty"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		var tmpl []ClusterPolicyTemplate
+		if req.Policy != nil && (req.Policy.MaxPerTxLamports > 0 || req.Policy.MaxDailyLamports > 0 || strings.TrimSpace(req.Policy.ApprovalMode) != "") {
+			cleanRole := strings.ToLower(strings.TrimSpace(req.Role))
+			if !ValidRole(cleanRole) || cleanRole == RoleWatch {
+				writeSockErr(w, errors.New("wallet role must be agent, trading, vault, or mining"))
+				return
+			}
+			baseline := DefaultBaselinePolicy(cleanRole)
+			cand, pErr := ApplyClusterPolicyTemplate(cleanRole, *req.Policy)
+			if pErr != nil {
+				writeSockErr(w, pErr)
+				return
+			}
+			if !IsPolicyTighterOrEqual(baseline, cand) {
+				if !s.requireOwnerProof(w, r, "wallet-create", "*") {
+					return
+				}
+			}
+			tmpl = []ClusterPolicyTemplate{*req.Policy}
+		}
+		wp, err := s.svc.DeriveNextClusterWallet(r.Context(), hdRootID, req.Name, req.Role, req.PrimaryRPCURL, tmpl...)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, wp)
+	case "export-recovery":
+		var req struct {
+			Passphrase string `json:"passphrase"`
+			Actor      string `json:"actor"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if !s.requireOwnerProof(w, r, "backup", hdRootID) {
+			return
+		}
+		archive, fp, err := s.svc.ExportEncryptedHDRootRecovery(r.Context(), hdRootID, req.Passphrase, req.Actor)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"archive": json.RawMessage(archive), "fingerprint": fp})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (s *SocketServer) handleHyperliquidKeys(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		keys, err := s.svc.ListHyperliquidAgentKeys(r.Context())
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"keys": keys})
+	case http.MethodPost:
+		var req HyperliquidKeyRegisterRequest
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+			return
+		}
+		pub, err := s.svc.RegisterHyperliquidAgentKey(r.Context(), req)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, pub)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *http.Request) {
+	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/hyperliquid/keys/"), "/")
+	parts := strings.Split(rel, "/")
+	if len(parts) == 0 || parts[0] == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	accountID, err := url.PathUnescape(parts[0])
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	if len(parts) == 1 {
+		if r.Method != http.MethodDelete {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.requireOwnerProof(w, r, "hyperliquid-key", "*") {
+			return
+		}
+		deleted, err := s.svc.DeleteHyperliquidAgentKey(r.Context(), accountID)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+		return
+	}
+	if len(parts) != 2 || r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	switch parts[1] {
+	case "sign-order":
+		var req struct {
+			Intent signer.HyperliquidOrderIntent `json:"intent"`
+			Policy signer.HyperliquidPolicy      `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		out, err := s.svc.SignHyperliquidOrder(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-cancel":
+		var req struct {
+			Intent signer.HyperliquidCancelIntent `json:"intent"`
+			Policy signer.HyperliquidPolicy       `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		out, err := s.svc.SignHyperliquidCancel(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	case "sign-leverage":
+		var req struct {
+			Intent signer.HyperliquidUpdateLeverageIntent `json:"intent"`
+			Policy signer.HyperliquidPolicy               `json:"policy"`
+		}
+		if err := decodeSockBody(r, &req); err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		out, err := s.svc.SignHyperliquidUpdateLeverage(r.Context(), accountID, req.Intent, req.Policy)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, out)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
 func (s *SocketServer) handleAttachWallet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -1007,6 +1225,20 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeSockJSON(w, http.StatusOK, out)
+	case "rpc-blockhash":
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		bh, lvh, err := s.svc.ReadWalletRecentBlockhashRPC(r.Context(), walletID)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, map[string]any{
+			"blockhash":            Base58Encode(bh[:]),
+			"lastValidBlockHeight": lvh,
+		})
 	case "activity":
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)

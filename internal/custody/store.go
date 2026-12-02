@@ -174,6 +174,19 @@ CREATE TABLE IF NOT EXISTS hd_roots (
 	next_index INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS hyperliquid_keys (
+	account_id TEXT PRIMARY KEY,
+	main_address TEXT NOT NULL DEFAULT '',
+	agent_address TEXT NOT NULL,
+	network TEXT NOT NULL DEFAULT 'testnet',
+	key_nonce BLOB NOT NULL,
+	key_ciphertext BLOB NOT NULL,
+	last_nonce INTEGER NOT NULL DEFAULT 0,
+	max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+	max_leverage INTEGER NOT NULL DEFAULT 5,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS wallet_keys (
 	wallet_id TEXT PRIMARY KEY REFERENCES wallets(id) ON DELETE CASCADE,
@@ -331,6 +344,19 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 		seed_ciphertext BLOB NOT NULL,
 		next_index INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL
+	)`)
+	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_keys (
+		account_id TEXT PRIMARY KEY,
+		main_address TEXT NOT NULL DEFAULT '',
+		agent_address TEXT NOT NULL,
+		network TEXT NOT NULL DEFAULT 'testnet',
+		key_nonce BLOB NOT NULL,
+		key_ciphertext BLOB NOT NULL,
+		last_nonce INTEGER NOT NULL DEFAULT 0,
+		max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+		max_leverage INTEGER NOT NULL DEFAULT 5,
+		created_at INTEGER NOT NULL,
+		updated_at INTEGER NOT NULL
 	)`)
 	if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
 		return err
@@ -2837,6 +2863,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		batchBurnLegs     []onchain.BurnAndCloseTokenAccountLeg
 		extMsgBytes       []byte
 		extALTKeys        []string
+		extHasCoSigs      bool
 		usedBridgeDest    bool
 	)
 
@@ -3247,6 +3274,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}
 		extMsgBytes = trigPkt.Message
 		extALTKeys = trigPkt.AddressLookupTables
+		extHasCoSigs = trigPkt.RequiredSignatures > 1
 		destAddr = onchain.JupiterTriggerV1
 		mintAddr = strings.TrimSpace(req.Mint)
 		outputMintAddr = strings.TrimSpace(req.OutputMint)
@@ -3591,6 +3619,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 			extMsgBytes = defiPkt.Message
 			extALTKeys = defiPkt.AddressLookupTables
+			extHasCoSigs = defiPkt.RequiredSignatures > 1
 			programs = defiPkt.Programs
 		} else {
 			isFixtureOrDevnet := s.cfg.FixtureMode || strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "devnet")
@@ -3812,6 +3841,16 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				}
 			}
 			msgBytes = extMsgBytes
+			if !extHasCoSigs && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
+				bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+				if bErr != nil {
+					return WalletReview{}, bErr
+				}
+				if updatedMsg, repErr := ReplaceSolanaMessageBlockhash(msgBytes, bh); repErr == nil {
+					msgBytes = updatedMsg
+					bhBytes, lastValidBlockHeight = bh, lvh
+				}
+			}
 		} else {
 			bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
 			if bErr != nil {
@@ -3905,6 +3944,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		PanicEvacuate:        panicToVaultOK,
 		AllowBridgeDeposit:   usedBridgeDest,
 		HasExternalRawTx:     strings.TrimSpace(req.RawUnsignedTxBase64) != "",
+		HasCoSignerSigs:      extHasCoSigs,
 		MevProtectMode:       strings.ToLower(strings.TrimSpace(req.MevProtectMode)),
 		AgentID:              reqAgentID,
 		SkillGrantID:         strings.TrimSpace(req.SkillGrantID),
@@ -4162,7 +4202,15 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	// Interactive owner step-up reviews (password/passkey) can sit pending for 20-80s while
 	// the user reviews details. Refresh ONLY the 32-byte recentBlockhash right before native
 	// signing when the prepared review is >=10s old so Solana never rejects with BlockhashNotFound.
-	if hardwareSignedB64 == "" && w.Custody == CustodyNativeSigner && !review.HasExternalRawTx && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && nowSec-review.CreatedAt >= 10 {
+	// Never mutate blockhash on multi-signer co-signed packets (e.g., ephemeral NFT mint co-signers)
+	// or Jupiter Trigger V1 API packets.
+	canRefreshBlockhash := !review.HasExternalRawTx || (review.Operation != "jupiter.triggerV1" && !review.HasCoSignerSigs)
+	if canRefreshBlockhash {
+		if nSigs, sErr := messageRequiredSignatures(msgBytes); sErr != nil || nSigs != 1 {
+			canRefreshBlockhash = false
+		}
+	}
+	if hardwareSignedB64 == "" && w.Custody == CustodyNativeSigner && canRefreshBlockhash && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && nowSec-review.CreatedAt >= 10 {
 		rpcRefresh, rErr := s.unsealRPCLocked(ctx, w.ID)
 		if rErr == nil && strings.TrimSpace(rpcRefresh.PrimaryURL) != "" {
 			s.mu.Unlock()

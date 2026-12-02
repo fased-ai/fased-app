@@ -810,7 +810,7 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "batch/disperse", "batch/consolidate", "batch/reclaim-rent":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent":
 			return method == http.MethodPost
 		case "rpc/default":
 			return method == http.MethodGet || method == http.MethodPut
@@ -823,6 +823,12 @@ func allowed(method, route string) bool {
 			tail := strings.TrimPrefix(rel, "clusters/")
 			if strings.HasSuffix(tail, "/freeze") {
 				return method == http.MethodPost && validPathSegment(strings.TrimSuffix(tail, "/freeze"))
+			}
+			if strings.HasSuffix(tail, "/derive") {
+				return method == http.MethodPost && validPathSegment(strings.TrimSuffix(tail, "/derive"))
+			}
+			if strings.HasSuffix(tail, "/export-recovery") {
+				return method == http.MethodPost && validPathSegment(strings.TrimSuffix(tail, "/export-recovery"))
 			}
 			return method == http.MethodDelete && validPathSegment(tail)
 		}
