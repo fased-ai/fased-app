@@ -56,10 +56,43 @@ const (
 	MiningOpUnstake        = "mining.wen.unstake"
 	MiningOpClaimStaking   = "mining.wen.claim_staking"
 	MiningOpFallbackSettle = "mining.wen.fallback_settle"
+	MiningOpFcodDeposit    = "mining.fcod.deposit"
+	MiningOpFcodRedeem     = "mining.fcod.redeem"
 
 	// MaxDailyFallbackGasLamports enforces the 0.005 SOL/day Tier 2 crank ceiling inside fased-signer.
 	MaxDailyFallbackGasLamports = uint64(5_000_000)
 )
+
+// EffectiveFcodStakingConfig returns the configured FCOD/xFCOD SPL Share Vault
+// (programID, fcodMint) for a cluster, or ok=false when the vault is in read-only preview mode.
+func EffectiveFcodStakingConfig(cluster string) (programID, fcodMint string, ok bool) {
+	c := strings.ToLower(strings.TrimSpace(cluster))
+	if c == "" {
+		c = "devnet"
+	}
+	var prog, mint string
+	switch c {
+	case "mainnet-beta":
+		if strings.ToLower(strings.TrimSpace(os.Getenv("FASED_FCOD_MAINNET_ENABLED"))) != "true" {
+			return "", "", false
+		}
+		prog = strings.TrimSpace(os.Getenv("FASED_FCOD_MAINNET_STAKING_PROGRAM_ID"))
+		mint = strings.TrimSpace(os.Getenv("FASED_FCOD_MAINNET_MINT"))
+	default:
+		prog = firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID")), strings.TrimSpace(os.Getenv("FASED_FCOD_STAKING_PROGRAM_ID")))
+		mint = firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_DEVNET_MINT")), strings.TrimSpace(os.Getenv("FASED_FCOD_MINT")))
+	}
+	if prog == "" || mint == "" {
+		return "", "", false
+	}
+	if _, _, err := ValidateSolanaPublicAddress(prog); err != nil {
+		return "", "", false
+	}
+	if _, _, err := ValidateSolanaPublicAddress(mint); err != nil {
+		return "", "", false
+	}
+	return prog, mint, true
+}
 
 // AllMiningOperations returns all WEN mining native RoleMining custody operations.
 func AllMiningOperations() []string {
@@ -79,6 +112,8 @@ func AllMiningOperations() []string {
 		MiningOpUnstake,
 		MiningOpClaimStaking,
 		MiningOpFallbackSettle,
+		MiningOpFcodDeposit,
+		MiningOpFcodRedeem,
 	}
 }
 
@@ -176,6 +211,10 @@ type WENMiningRequest struct {
 	ReturnToBudget       *bool                 `json:"returnToBudget,omitempty"`
 	StrategyRootHex      string                `json:"strategyRootHex,omitempty"`
 	StrategyID           string                `json:"strategyId,omitempty"`
+	FcodProgramID        string                `json:"fcodProgramId,omitempty"`
+	FcodMint             string                `json:"fcodMint,omitempty"`
+	FcodAmountAtoms      uint64                `json:"fcodAmountAtoms,string,omitempty"`
+	FcodMinOutAtoms      uint64                `json:"fcodMinOutAtoms,string,omitempty"`
 }
 
 // isMiningOperation returns true when op is one of the WEN mining native mining actions.
@@ -184,7 +223,7 @@ func isMiningOperation(op string) bool {
 	case MiningOpCommit, MiningOpReveal, MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc,
 		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpReclaimLp, MiningOpCloseNonce,
 		MiningOpSession, MiningOpStake, MiningOpActivateStake, MiningOpUnstake, MiningOpClaimStaking,
-		MiningOpFallbackSettle:
+		MiningOpFallbackSettle, MiningOpFcodDeposit, MiningOpFcodRedeem:
 		return true
 	default:
 		return false
@@ -370,7 +409,7 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if w.Policy.ApprovalMode == ApprovalManualReview {
 		return false
 	}
-	if rev.Operation == MiningOpUnstake {
+	if rev.Operation == MiningOpUnstake || rev.Operation == MiningOpFcodDeposit || rev.Operation == MiningOpFcodRedeem {
 		return false
 	}
 	if rev.Operation == MiningOpFallbackSettle {
@@ -511,6 +550,10 @@ type preparedMiningDetails struct {
 	MaxEntry             uint64
 	MaxTurnover          uint64
 	ReturnToBudget       bool
+	FcodProgramID        string
+	FcodMint             string
+	FcodAmountAtoms      uint64
+	FcodMinOutAtoms      uint64
 	EstFeeLamports       uint64
 	EstimatedUSD         float64
 	DestAddr             string
@@ -555,6 +598,51 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		if !ok || cl.Status != "active" || !mPol.AllowMainnet || cl.ProgramID == "" {
 			return out, fmt.Errorf("%w: Mainnet WEN mining is gated off", ErrPolicyDenied)
 		}
+	}
+	if op == MiningOpFcodDeposit || op == MiningOpFcodRedeem {
+		fcodProg, fcodMint, fcodOK := EffectiveFcodStakingConfig(cluster)
+		if !fcodOK {
+			return out, fmt.Errorf("%w: FCOD staking vault is not configured for cluster %q (preview mode only)", ErrPolicyDenied, cluster)
+		}
+		if reqProg := strings.TrimSpace(m.FcodProgramID); reqProg != "" && reqProg != fcodProg {
+			return out, fmt.Errorf("%w: FCOD staking program mismatch configured vault pin", ErrPolicyDenied)
+		}
+		if reqMint := strings.TrimSpace(m.FcodMint); reqMint != "" && reqMint != fcodMint {
+			return out, fmt.Errorf("%w: FCOD mint mismatch configured vault pin", ErrPolicyDenied)
+		}
+		if m.FcodAmountAtoms == 0 {
+			return out, fmt.Errorf("%w: FCOD staking amount must be > 0", ErrPolicyDenied)
+		}
+		if !slices.Contains(w.Policy.Programs, SolanaTokenProgram) || !slices.Contains(w.Policy.Programs, SolanaATAProgram) {
+			return out, fmt.Errorf("%w: SPL Token and Associated Token programs must be allowed in wallet policy", ErrPolicyDenied)
+		}
+		pdas, pErr := onchain.DeriveFcodVaultPDAs(fcodProg, fcodMint)
+		if pErr != nil {
+			return out, fmt.Errorf("%w: invalid FCOD vault configuration: %v", ErrPolicyDenied, pErr)
+		}
+		minOut := m.FcodMinOutAtoms
+		if minOut == 0 {
+			minOut = 1
+		}
+		out.Cluster = cluster
+		out.ProgramID = fcodProg
+		out.LedgerID = mPol.LedgerID
+		out.FcodProgramID = fcodProg
+		out.FcodMint = fcodMint
+		out.FcodAmountAtoms = m.FcodAmountAtoms
+		out.FcodMinOutAtoms = minOut
+		out.CreateATA = true
+		out.EstFeeLamports = 10_000
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.DestAddr = pdas.VaultState
+		out.Programs = []string{SolanaComputeBudget, SolanaSystemProgram, SolanaTokenProgram, SolanaATAProgram, fcodProg}
+		if op == MiningOpFcodDeposit {
+			out.Symbol = "FCOD"
+		} else {
+			out.Symbol = "xFCOD"
+		}
+		out.HumanAmount = fmt.Sprintf("%.4f", float64(m.FcodAmountAtoms)/1e9)
+		return out, nil
 	}
 	progID := firstStr(strings.TrimSpace(m.ProgramID), mPol.ProgramID)
 	ledgerID := firstStr(strings.TrimSpace(m.LedgerID), mPol.LedgerID)
@@ -915,6 +1003,10 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 				w.DailySpentLamports+w.DailyReservedLamports+amt+out.EstFeeLamports > w.Policy.SOLCap.MaxDailyRaw {
 				return out, fmt.Errorf("%w: session deposit exceeds SOL caps", ErrPolicyDenied)
 			}
+			if mPol != nil && mPol.MaxDailySOLLamports > 0 &&
+				w.DailySpentLamports+w.DailyReservedLamports+amt+out.EstFeeLamports > mPol.MaxDailySOLLamports {
+				return out, fmt.Errorf("%w: session deposit exceeds mining daily SOL cap", ErrPolicyDenied)
+			}
 			out.AmountLamports = amt
 			out.EstimatedUSD = (float64(amt) / 1e9) * 250.0
 			out.HumanAmount = FormatLamportsToSOL(amt)
@@ -1179,6 +1271,28 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			Deposit:        md.AmountLamports,
 			Action:         md.SessionAction,
 			MicroLam:       priorityFee,
+		})
+	case MiningOpFcodDeposit:
+		return onchain.BuildFcodDepositMessage(onchain.FcodStakeTxParams{
+			ProgramID: md.FcodProgramID,
+			FcodMint:  md.FcodMint,
+			Owner:     feePayer,
+			Blockhash: bh,
+			Amount:    md.FcodAmountAtoms,
+			MinOut:    md.FcodMinOutAtoms,
+			CreateATA: md.CreateATA,
+			MicroLam:  priorityFee,
+		})
+	case MiningOpFcodRedeem:
+		return onchain.BuildFcodRedeemInstantMessage(onchain.FcodStakeTxParams{
+			ProgramID: md.FcodProgramID,
+			FcodMint:  md.FcodMint,
+			Owner:     feePayer,
+			Blockhash: bh,
+			Amount:    md.FcodAmountAtoms,
+			MinOut:    md.FcodMinOutAtoms,
+			CreateATA: md.CreateATA,
+			MicroLam:  priorityFee,
 		})
 	default:
 		return nil, errors.New("unsupported mining operation")

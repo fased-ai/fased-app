@@ -740,7 +740,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		}
 	}
 
-	// 2. Auto-Claim (SOL + Vested SAT + cbBTC w/ SolEscape) + CloseNonce(18).
+	// 2. Auto-Claim (SOL + Vested SAT + BTC w/ SolEscape, coalesced per page) + CloseNonce(18).
 	didClaimOrUnstake := false
 	items, _ := e.ListClaimableItemsForCluster(ctx, cluster, wid)
 	res.pendingClaims = len(items)
@@ -748,54 +748,28 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		claimedCnt := 0
 		closedNonces := 0
 		closedGroups := make(map[string]bool)
+		for _, asset := range []string{"sol", "sat", "btc"} {
+			for _, b := range coalesceClaimItemsByPage(items, asset) {
+				createATA := asset == "sat" || (asset == "btc" && (!b.SolEscape || b.PartialDualEscape))
+				if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
+					WalletID: wid, Cluster: cluster, Asset: asset,
+					RoundSlot: b.RoundSlot, ShardID: b.ShardID, Page: b.Page,
+					EntryRow: b.FirstEntryRow, EntriesMask: b.EntriesMask,
+					Batch: true, SolEscape: b.SolEscape, PartialDualEscape: b.PartialDualEscape,
+					CreateATA:  createATA,
+					Autonomous: true,
+				}); cErr == nil {
+					claimedCnt++
+					didClaimOrUnstake = true
+					if !e.fixture {
+						e.reconcileWalletPending(ctx, wid)
+					}
+				} else {
+					res.lastErr = cErr.Error()
+				}
+			}
+		}
 		for _, it := range items {
-			if !it.SolClaimed && it.SolLamports > 0 {
-				if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
-					WalletID: wid, Cluster: cluster, Asset: "sol",
-					RoundSlot: it.RoundSlot, ShardID: it.ShardID, Page: it.Page, EntryRow: it.EntryRow, EntriesMask: it.EntriesMask,
-					Autonomous: true,
-				}); cErr == nil {
-					claimedCnt++
-					didClaimOrUnstake = true
-					if !e.fixture {
-						e.reconcileWalletPending(ctx, wid)
-					}
-				} else {
-					res.lastErr = cErr.Error()
-				}
-			}
-			if it.VestedAtoms > 0 {
-				if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
-					WalletID: wid, Cluster: cluster, Asset: "sat",
-					RoundSlot: it.RoundSlot, ShardID: it.ShardID, Page: it.Page, EntryRow: it.EntryRow, EntriesMask: it.EntriesMask, Batch: true, CreateATA: true,
-					Autonomous: true,
-				}); cErr == nil {
-					claimedCnt++
-					didClaimOrUnstake = true
-					if !e.fixture {
-						e.reconcileWalletPending(ctx, wid)
-					}
-				} else {
-					res.lastErr = cErr.Error()
-				}
-			}
-			if !it.BtcClaimed && (it.BtcAtoms > 0 || it.EscapeSolLamports > 0) {
-				if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
-					WalletID: wid, Cluster: cluster, Asset: "btc",
-					RoundSlot: it.RoundSlot, ShardID: it.ShardID, Page: it.Page, EntryRow: it.EntryRow, EntriesMask: it.EntriesMask,
-					Batch: true, SolEscape: it.SolEscape, PartialDualEscape: it.PartialDualEscape,
-					CreateATA:  !it.SolEscape || it.PartialDualEscape,
-					Autonomous: true,
-				}); cErr == nil {
-					claimedCnt++
-					didClaimOrUnstake = true
-					if !e.fixture {
-						e.reconcileWalletPending(ctx, wid)
-					}
-				} else {
-					res.lastErr = cErr.Error()
-				}
-			}
 			if !it.NonceClosed && it.Nonce > 0 {
 				gk := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce/64)
 				if !closedGroups[gk] {
@@ -1322,17 +1296,36 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 				}
 			}
 			if pipe.Sizing.MaxDrawdownSol != nil && *pipe.Sizing.MaxDrawdownSol > 0 {
-				realizedDD := sess.TotalCommitted - sess.TotalClaimedSOL
-				if sess.RoundsPlayed > 0 && realizedDD >= *pipe.Sizing.MaxDrawdownSol {
+				realizedDD, totalClaimedSOL, settledRounds := e.sessionRealizedDrawdownSOL(ctx, cluster, wallet.ID, sess, round.RoundSlot)
+				if totalClaimedSOL > sess.TotalClaimedSOL {
+					sess.TotalClaimedSOL = totalClaimedSOL
+					saveSession(sess)
+				}
+				if settledRounds > 0 && realizedDD >= *pipe.Sizing.MaxDrawdownSol {
 					sess.Status = "stopped"
-					sess.LastDecision = fmt.Sprintf("Stopped by max drawdown guard (%.3f >= %.3f SOL)", realizedDD, *pipe.Sizing.MaxDrawdownSol)
+					sess.LastDecision = fmt.Sprintf("Stopped by max drawdown guard (%.3f >= %.3f SOL across %d settled rounds)", realizedDD, *pipe.Sizing.MaxDrawdownSol, settledRounds)
 					saveSession(sess)
 					continue
 				}
 			}
 			var bars []CandleBar
 			if cResp, cErr := e.GetCandles(ctx, "10m", 96); cErr == nil && len(cResp.Candles) > 0 {
-				bars = cResp.Candles
+				// Slice strictly to closed 10m bars before the current round start so in-progress candles never cause intra-bar signal flicker.
+				cutoffSec := round.EndsAt - onchain.WENMiningRoundIntervalSec
+				if cutoffSec <= 0 {
+					cutoffSec = nowSec
+				}
+				closed := make([]CandleBar, 0, len(cResp.Candles))
+				for _, b := range cResp.Candles {
+					if b.Time+onchain.WENMiningRoundIntervalSec <= cutoffSec {
+						closed = append(closed, b)
+					}
+				}
+				if len(closed) >= 22 {
+					bars = closed
+				} else {
+					bars = cResp.Candles
+				}
 			}
 			eval := EvaluatePipelineLive(pipe, bars, round.InnerBps, round.OuterBps)
 			commitCurve = WeightsBpsToCurve(eval.RecommendedWeights)
@@ -1390,4 +1383,101 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			snap.WalletSol -= sess.PerRoundSOL
 		}
 	}
+}
+
+// sessionRealizedDrawdownSOL computes the peak-to-trough realized net SOL drawdown
+// across settled rounds committed during this session, plus total claimed SOL.
+// Open/unsettled rounds (>= activeSlot unless already claimed) are excluded so
+// Round 1 never falsely registers as a 100% loss before settlement.
+func (e *Engine) sessionRealizedDrawdownSOL(ctx context.Context, cluster, walletID string, sess SessionRecord, activeSlot uint64) (maxDrawdownSOL float64, totalClaimedSOL float64, settledRounds int) {
+	if e == nil || e.db == nil || strings.TrimSpace(walletID) == "" {
+		return 0, sess.TotalClaimedSOL, 0
+	}
+	c := normalizeCluster(cluster)
+	committedBySlot := map[uint64]float64{}
+	rows, err := e.db.QueryContext(ctx, `
+SELECT round_slot, SUM(amount_sol)
+FROM mining_entries
+WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND created_at >= ?
+GROUP BY round_slot`, walletID, c, sess.CreatedAt)
+	if err == nil {
+		for rows.Next() {
+			var slot uint64
+			var amt float64
+			if sErr := rows.Scan(&slot, &amt); sErr == nil {
+				if sess.StartSlot == 0 || slot >= sess.StartSlot {
+					committedBySlot[slot] += amt
+				}
+			}
+		}
+		_ = rows.Close()
+	}
+	if len(committedBySlot) == 0 {
+		return 0, sess.TotalClaimedSOL, 0
+	}
+
+	claimedBySlot := map[uint64]float64{}
+	cRows, err := e.db.QueryContext(ctx, `
+SELECT round_slot, SUM(amount_sol)
+FROM mining_entries
+WHERE wallet_id = ? AND cluster = ? AND kind = 'claim_sol' AND created_at >= ?
+GROUP BY round_slot`, walletID, c, sess.CreatedAt)
+	if err == nil {
+		for cRows.Next() {
+			var slot uint64
+			var amt float64
+			if sErr := cRows.Scan(&slot, &amt); sErr == nil {
+				if _, ok := committedBySlot[slot]; ok {
+					claimedBySlot[slot] += amt
+					totalClaimedSOL += amt
+				}
+			}
+		}
+		_ = cRows.Close()
+	}
+
+	unclaimedReturnBySlot := map[uint64]float64{}
+	settledSet := map[uint64]bool{}
+	for slot := range claimedBySlot {
+		settledSet[slot] = true
+	}
+	if items, iErr := e.ListSettledItemsForCluster(ctx, c, walletID); iErr == nil {
+		for _, it := range items {
+			if _, ok := committedBySlot[it.RoundSlot]; !ok {
+				continue
+			}
+			if activeSlot > 0 && it.RoundSlot >= activeSlot && claimedBySlot[it.RoundSlot] == 0 {
+				continue
+			}
+			if it.WinningRange != nil || it.SolClaimed || it.SolLamports > 0 {
+				settledSet[it.RoundSlot] = true
+				if !it.SolClaimed && it.SolLamports > 0 {
+					unclaimedReturnBySlot[it.RoundSlot] += float64(it.SolLamports) / 1e9
+				}
+			}
+		}
+	}
+
+	if len(settledSet) == 0 {
+		return 0, totalClaimedSOL, 0
+	}
+	slots := make([]uint64, 0, len(settledSet))
+	for s := range settledSet {
+		slots = append(slots, s)
+	}
+	sort.Slice(slots, func(i, j int) bool { return slots[i] < slots[j] })
+
+	cumNet := 0.0
+	peak := 0.0
+	for _, slot := range slots {
+		returned := claimedBySlot[slot] + unclaimedReturnBySlot[slot]
+		cumNet += returned - committedBySlot[slot]
+		if cumNet > peak {
+			peak = cumNet
+		}
+		if dd := peak - cumNet; dd > maxDrawdownSOL {
+			maxDrawdownSOL = dd
+		}
+	}
+	return maxDrawdownSOL, totalClaimedSOL, len(slots)
 }

@@ -419,6 +419,121 @@ export interface EntryHistoryItem {
   createdAt: number;
 }
 
+export interface ArchivedWalletRound {
+  roundSlot: number;
+  start: number;
+  phase?: string;
+  winningRange?: number;
+  winningLetter?: string;
+  moveBps: number;
+  rangeInnerBps: number;
+  rangeOuterBps: number;
+  stakeSol: number;
+  returnedSol: number;
+  exactStakeSol?: number;
+  satAwarded: number;
+  btcAwarded: number;
+  entries: number;
+  exactHits: number;
+  favoriteRange?: number;
+  rangeStakeSol?: number[];
+}
+
+export interface JournalNoteRecord {
+  roundSlot: number;
+  note: string;
+  tags: string[];
+  updatedAt: number;
+}
+
+export interface FcodStakingPolicy {
+  labSharePct: number;
+  fcodShareBaselinePct: number;
+  fcodShareTargetCeilingPct: number;
+  exitFeeBps: number;
+  streamDays: number;
+  totalSupplyRemaining: string;
+  burnedSupply: string;
+}
+
+export interface FcodRatePoint {
+  ts: number;
+  rate: number;
+}
+
+export interface FcodBuybackEvent {
+  signature: string;
+  blockTime: number;
+  solSpent: number;
+  fcodBought: number;
+  epoch?: number;
+  source?: string;
+}
+
+export interface FcodStakingState {
+  cluster: string;
+  mode: "live" | "preview";
+  configured: boolean;
+  paused: boolean;
+  programId?: string;
+  fcodMint?: string;
+  xfcodMint?: string;
+  vaultAddress?: string;
+  vaultFcodAta?: string;
+  decimals: number;
+  exitFeeBps: number;
+  exchangeRate: number;
+  effectiveAssetsFcod: number;
+  streamRemainingFcod: number;
+  streamEndTs: number;
+  streamDurationSecs: number;
+  xfcodSupply: number;
+  totalRewardsFunded: number;
+  totalExitFeesRetained: number;
+  epochCount: number;
+  annualizedApyPct: number;
+  walletFcodBalance: number;
+  walletXfcodBalance: number;
+  walletPositionFcod: number;
+  walletSharePct: number;
+  rateHistory: FcodRatePoint[];
+  buybacks: FcodBuybackEvent[];
+  totalBuybackSol: number;
+  totalBuybackFcod: number;
+  policy: FcodStakingPolicy;
+  source: string;
+  observedAt: number;
+}
+
+export interface PipelineBacktestPoint {
+  roundSlot: number;
+  time: number;
+  branch: string;
+  presetKey: string;
+  winningRange: number;
+  moveBps: number;
+  returnedSol: number;
+  netSol: number;
+  cumulativeNetSol: number;
+  wideNetSol: number;
+  hit: boolean;
+}
+
+export interface PipelineBacktestResult {
+  roundsEvaluated: number;
+  roundsPlayed: number;
+  stoppedByDrawdown: boolean;
+  totalCommittedSol: number;
+  totalReturnedSol: number;
+  netSol: number;
+  wideNetSol: number;
+  edgeVsWideSol: number;
+  maxDrawdownSol: number;
+  hitRatePct: number;
+  branchCounts: Record<string, number>;
+  points: PipelineBacktestPoint[];
+}
+
 export interface PortfolioResponse {
   cluster: string;
   walletId: string;
@@ -434,6 +549,8 @@ export interface PortfolioResponse {
   vestingEndsAt: number;
   claimItems: ClaimableRoundItem[];
   settledItems?: ClaimableRoundItem[];
+  archivedRounds?: ArchivedWalletRound[];
+  journalNotes?: Record<string, JournalNoteRecord>;
   history: EntryHistoryItem[];
   sessions: SessionRecord[];
   source: string;
@@ -999,7 +1116,8 @@ export async function listRoleMiningWallets(
 export async function requestMiningStepUpToken(
   core: CoreReq,
   password: string,
-  action: "policy" | "execute" | "mining-session" | "wallet",
+  action:
+    "policy" | "execute" | "mining-session" | "mining-claim-all" | "wallet",
   walletId: string,
   bindingDigest = "",
 ): Promise<string> {
@@ -1092,6 +1210,107 @@ export async function submitMiningCloseNonce(
 ): Promise<{ review: unknown; ledger: unknown }> {
   return core.request(
     "mining/close-nonce",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function fetchMiningWalletLedger(
+  core: CoreReq,
+  walletId: string,
+  cluster = "devnet",
+  sync = false,
+  limit = 200,
+): Promise<{ rounds: ArchivedWalletRound[] }> {
+  const qs = new URLSearchParams({
+    cluster,
+    walletId,
+    limit: String(limit),
+  });
+  if (sync) qs.set("sync", "1");
+  return core.request(`mining/wallet-ledger?${qs.toString()}`);
+}
+
+export async function fetchMiningJournalNotes(
+  core: CoreReq,
+  walletId: string,
+  cluster = "devnet",
+): Promise<{ notes: Record<string, JournalNoteRecord> }> {
+  const qs = new URLSearchParams({ cluster, walletId });
+  return core.request(`mining/journal-notes?${qs.toString()}`);
+}
+
+export async function upsertMiningJournalNote(
+  core: CoreReq,
+  req: {
+    cluster?: string;
+    walletId: string;
+    roundSlot: number;
+    note: string;
+    tags: string[];
+  },
+): Promise<{ note: JournalNoteRecord }> {
+  return core.request("mining/journal-notes", "PUT", req);
+}
+
+export async function runMiningPipelineBacktest(
+  core: CoreReq,
+  req: {
+    cluster?: string;
+    pipeline: unknown;
+    limit?: number;
+    innerBps?: number;
+    outerBps?: number;
+  },
+): Promise<PipelineBacktestResult> {
+  return core.request("mining/pipeline/backtest", "POST", req);
+}
+
+export async function fetchFcodStakingState(
+  core: CoreReq,
+  cluster = "devnet",
+  walletId = "",
+): Promise<FcodStakingState> {
+  const qs = new URLSearchParams({ cluster });
+  if (walletId) qs.set("walletId", walletId);
+  return core.request(`mining/fcod-staking/state?${qs.toString()}`);
+}
+
+export async function submitFcodStakeDeposit(
+  core: CoreReq,
+  req: {
+    walletId: string;
+    cluster?: string;
+    amount: number;
+    minOut?: number;
+    slippageBps?: number;
+  },
+  stepUpToken?: string,
+): Promise<{ review: unknown; ledger: unknown }> {
+  return core.request(
+    "mining/fcod-staking/deposit",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function submitFcodStakeRedeem(
+  core: CoreReq,
+  req: {
+    walletId: string;
+    cluster?: string;
+    amount: number;
+    minOut?: number;
+    slippageBps?: number;
+  },
+  stepUpToken?: string,
+): Promise<{ review: unknown; ledger: unknown }> {
+  return core.request(
+    "mining/fcod-staking/redeem",
     "POST",
     req,
     undefined,

@@ -39,7 +39,7 @@ import { MineClaimsPanel } from "./MineRecordsPanel";
 export type ComposerTab = "mine" | "claim" | "swap";
 
 const POOL_GATE_SOL = 5;
-const BASE_ROUND_SAT = 28.5;
+const BASE_ROUND_SAT = 1_500_000 / 52_560;
 
 function shortAddr(addr: string): string {
   if (!addr || addr.length <= 10) return addr;

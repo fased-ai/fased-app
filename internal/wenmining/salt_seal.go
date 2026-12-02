@@ -244,6 +244,13 @@ func (e *Engine) ImportSaltBackup(ctx context.Context, req SaltBackupImportReque
 	if b.WalletPublicKey != "" && w.PublicKey != "" && b.WalletPublicKey != w.PublicKey {
 		return SaltBackupImportResult{}, errors.New("salt backup belongs to a different wallet public key")
 	}
+	bind := e.resolveClusterBinding(ctx, c)
+	if strings.TrimSpace(b.ProgramID) != "" && bind.ProgramID != "" && strings.TrimSpace(b.ProgramID) != bind.ProgramID {
+		return SaltBackupImportResult{}, fmt.Errorf("salt backup programId %q does not match active %s deployment %q", b.ProgramID, c, bind.ProgramID)
+	}
+	if strings.TrimSpace(b.LedgerID) != "" && bind.LedgerID != "" && strings.TrimSpace(b.LedgerID) != bind.LedgerID {
+		return SaltBackupImportResult{}, fmt.Errorf("salt backup ledgerId %q does not match active %s deployment %q", b.LedgerID, c, bind.LedgerID)
+	}
 
 	kdfSalt, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b.KDFSaltB64))
 	if err != nil || len(kdfSalt) != 16 {
@@ -278,7 +285,7 @@ func (e *Engine) ImportSaltBackup(ctx context.Context, req SaltBackupImportReque
 
 	var res SaltBackupImportResult
 	for _, it := range payload.Entries {
-		if it.RoundSlot == 0 || it.Selection > 4 || len(strings.TrimSpace(it.SaltHex)) != 64 {
+		if it.Selection > 4 || len(strings.TrimSpace(it.SaltHex)) != 64 {
 			res.Skipped++
 			continue
 		}

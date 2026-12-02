@@ -62,6 +62,7 @@ type rpcSnapshot struct {
 	UpgradeAuthority      string
 	UpgradeAuthorityKnown bool
 	ProgramLive           bool
+	MinerBTCVaultFrozen   bool
 	ClaimableItems        []ClaimableRoundItem
 }
 
@@ -670,7 +671,7 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 }
 
 func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID, prog, ledger string, currentSlot uint64, limit int, liveSlotSettled bool) {
-	if e.fixture || currentSlot <= 1 || limit <= 0 {
+	if e.fixture || currentSlot == 0 || limit <= 0 {
 		return
 	}
 	c := normalizeCluster(cluster)
@@ -694,7 +695,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	if limit > 144 {
 		limit = 144
 	}
-	startSlot := uint64(1)
+	startSlot := uint64(0)
 	if currentSlot > uint64(limit) {
 		startSlot = currentSlot - uint64(limit)
 	}
@@ -944,12 +945,18 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		rtAddr, _ := onchain.WENMiningRuntimePDA(prog, ledger)
 		stAddr, _ := onchain.WENMiningStakingStatePDA(prog, ledger)
 		trAddr, _ := onchain.WENMiningTreasuryStatePDA(prog, ledger)
+		mbvAddr, _ := onchain.WENMiningMinerBTCVaultPDA(prog, ledger)
 
 		addrs := []string{prog, rtAddr, stAddr, trAddr}
 		mintIdx := -1
 		if mintAddr != "" {
 			mintIdx = len(addrs)
 			addrs = append(addrs, mintAddr)
+		}
+		mbvIdx := -1
+		if mbvAddr != "" {
+			mbvIdx = len(addrs)
+			addrs = append(addrs, mbvAddr)
 		}
 
 		// Fold current round, shard 0, and live race (slot-1) PDAs directly into this same 1-credit
@@ -1032,6 +1039,10 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			if sup, ok := onchain.DecodeSPLMintSupplyLE(raws[mintIdx]); ok {
 				out.SupplyAtoms = sup
 			}
+		}
+		if mbvIdx >= 0 && mbvIdx < len(raws) && len(raws[mbvIdx]) > 108 {
+			// SPL TokenAccount state byte offset 108: 0=Uninitialized, 1=Initialized, 2=Frozen.
+			out.MinerBTCVaultFrozen = raws[mbvIdx][108] == 2
 		}
 
 		slot, endsAt := deriveWENMiningSlot(nowInner, out.Runtime)

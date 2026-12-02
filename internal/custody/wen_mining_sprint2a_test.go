@@ -1,0 +1,161 @@
+package custody
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
+	"testing"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
+)
+
+func TestMiningSessionEnforcesMaxDailySolCap(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	w, err := svc.CreateNativeWallet(ctx, "Session Cap Miner", RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := WalletPolicy{
+		Role:              RoleMining,
+		ApprovalMode:      ApprovalBoundedAuto,
+		AutoApproveMaxUSD: 50,
+		Operations:        AllMiningOperations(),
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.WENMiningDevnetProgramID},
+		SOLCap: AssetCap{
+			Asset:       "solana:native",
+			Symbol:      "SOL",
+			Decimals:    9,
+			MaxPerTxRaw: 500_000_000, // 0.5 SOL general wallet cap
+			MaxDailyRaw: 500_000_000,
+		},
+		Mining: &MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 50_000_000,
+			MaxDailySOLLamports:   100_000_000, // Tighter 0.10 SOL mining daily cap!
+		},
+	}
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// Opening a session with 0.20 SOL (below 0.50 SOL wallet cap, above 0.10 SOL mining daily cap) MUST be denied!
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: MiningOpSession,
+		WENMining: &WENMiningRequest{
+			Cluster:        "devnet",
+			SessionAction:  "open",
+			SessionRef:     1,
+			AmountLamports: 200_000_000,
+			MaxEntry:       50_000_000,
+			MaxTurnover:    200_000_000,
+			FirstSlot:      1,
+			LastSlot:       10,
+			ExpiresAt:      2_000_000_000,
+		},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied when session open exceeds mPol.MaxDailySOLLamports, got %v", err)
+	}
+
+	// Opening a session with 0.05 SOL (within both caps) MUST succeed!
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: MiningOpSession,
+		WENMining: &WENMiningRequest{
+			Cluster:        "devnet",
+			SessionAction:  "open",
+			SessionRef:     2,
+			AmountLamports: 50_000_000,
+			MaxEntry:       50_000_000,
+			MaxTurnover:    50_000_000,
+			FirstSlot:      1,
+			LastSlot:       10,
+			ExpiresAt:      2_000_000_000,
+		},
+	}); err != nil {
+		t.Fatalf("expected in-cap session open to succeed, got %v", err)
+	}
+}
+
+func TestFcodCustodyOpsRequireEnvConfigAndOwnerAuth(t *testing.T) {
+	// Uses t.Setenv, so intentionally NOT t.Parallel().
+	ctx := context.Background()
+	svc, err := NewService(Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	w, err := svc.CreateNativeWallet(ctx, "FCOD Miner", RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := WalletPolicy{
+		Role:              RoleMining,
+		ApprovalMode:      ApprovalBoundedAuto,
+		AutoApproveMaxUSD: 50,
+		Operations:        AllMiningOperations(),
+		Programs:          []string{SolanaSystemProgram, SolanaComputeBudget, SolanaTokenProgram, SolanaATAProgram, onchain.WENMiningDevnetProgramID},
+		SOLCap:            AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 500_000_000, MaxDailyRaw: 500_000_000},
+		Mining: &MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 50_000_000,
+			MaxDailySOLLamports:   500_000_000,
+		},
+	}
+	w, err = svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// 1. Without env config -> MUST fail closed with ErrPolicyDenied.
+	t.Setenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID", "")
+	t.Setenv("FASED_FCOD_STAKING_PROGRAM_ID", "")
+	t.Setenv("FASED_FCOD_DEVNET_MINT", "")
+	t.Setenv("FASED_FCOD_MINT", "")
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: MiningOpFcodDeposit,
+		WENMining: &WENMiningRequest{Cluster: "devnet", FcodAmountAtoms: 1_000_000_000},
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected ErrPolicyDenied without FCOD config, got %v", err)
+	}
+
+	// 2. With valid Devnet FCOD vault env config -> owner PrepareReview succeeds, autonomous actor denied!
+	progPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	mintPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	fcodProg := Base58Encode(progPub)
+	fcodMint := Base58Encode(mintPub)
+	t.Setenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID", fcodProg)
+	t.Setenv("FASED_FCOD_DEVNET_MINT", fcodMint)
+
+	rev, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: MiningOpFcodDeposit,
+		WENMining: &WENMiningRequest{Cluster: "devnet", FcodProgramID: fcodProg, FcodMint: fcodMint, FcodAmountAtoms: 2_000_000_000, FcodMinOutAtoms: 1_900_000_000},
+	})
+	if err != nil {
+		t.Fatalf("expected owner FCOD deposit review to succeed, got %v", err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "task:autonomous-bot"); !errors.Is(err, ErrRoleDenied) {
+		t.Fatalf("expected autonomous FCOD deposit execution to be rejected with ErrRoleDenied, got %v", err)
+	}
+	if _, err := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner"); err != nil {
+		t.Fatalf("expected owner FCOD deposit execution to succeed, got %v", err)
+	}
+}

@@ -465,6 +465,8 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	sessions, _ := e.ListSessionsForWallet(ctx, walletID)
 	history, _ := e.ListEntries(ctx, walletID, 500)
 	settledItems, _ := e.ListSettledItemsForCluster(ctx, c, walletID)
+	archivedRounds, _ := e.ListArchivedWalletRounds(ctx, c, walletID, 200)
+	journalNotes, _ := e.GetJournalNotes(ctx, c, walletID)
 
 	claimItems := make([]ClaimableRoundItem, 0, len(settledItems))
 	var claimSOL, claimSAT, vestedSAT, claimBTC float64
@@ -515,6 +517,8 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 		VestingEndsAt:      vestEnd,
 		ClaimItems:         claimItems,
 		SettledItems:       settledItems,
+		ArchivedRounds:     archivedRounds,
+		JournalNotes:       journalNotes,
 		History:            history,
 		Sessions:           sessions,
 		Source:             snap.Source,

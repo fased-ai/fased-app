@@ -823,19 +823,19 @@ export function MineClaimsPanel({
         <>
           <div className="wrx-claims-summary">
             <div>
-              <span>SOL ready</span>
+              <span>SOL</span>
               <b title={exactTip(totalSolReadyLamports.toString(), 9, "SOL")}>
                 {formatSolHuman(totalSolReadyLamports.toString())}
               </b>
             </div>
             <div>
-              <span>WENSAT ready</span>
+              <span>WENSAT</span>
               <b title={exactTip(totalSatReadyAtoms.toString(), 9, "WENSAT")}>
                 {formatSatHuman(totalSatReadyAtoms.toString())}
               </b>
             </div>
             <div>
-              <span>BTC ready</span>
+              <span>BTC</span>
               <b title={exactTip(totalBtcReadyAtoms.toString(), 8, "BTC")}>
                 {formatBtcHuman(totalBtcReadyAtoms.toString())}
               </b>

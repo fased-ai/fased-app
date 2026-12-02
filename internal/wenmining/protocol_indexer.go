@@ -1,13 +1,16 @@
 package wenmining
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -373,13 +376,13 @@ func (e *Engine) persistIndexerRounds(ctx context.Context, cluster string, bind 
 	bySlot := make(map[uint64]LeaderboardRound, len(payload.Rounds)+len(payload.RecentRounds))
 	for _, r := range payload.Rounds {
 		conv := convertIndexerRound(r)
-		if conv.RoundSlot > 0 {
+		if conv.Start > 0 || conv.SettledAt > 0 || conv.RoundSlot > 0 {
 			bySlot[conv.RoundSlot] = conv
 		}
 	}
 	for _, r := range payload.RecentRounds {
 		conv := convertIndexerRound(r)
-		if conv.RoundSlot > 0 {
+		if conv.Start > 0 || conv.SettledAt > 0 || conv.RoundSlot > 0 {
 			bySlot[conv.RoundSlot] = conv
 		}
 	}
@@ -1060,4 +1063,217 @@ func buildLeaderboardFromSettledRounds(cluster, window string, roundsDesc []Lead
 		Source:             source,
 		ObservedAt:         nowSec,
 	}
+}
+
+const (
+	wenWalletLedgerSchema = "wen-wallet-ledger/1"
+	walletLedgerTTLSec    = 60
+)
+
+type wenWalletLedgerPayload struct {
+	Schema       string `json:"schema"`
+	ObservedAtMs int64  `json:"observedAtMs"`
+	Wallet       string `json:"wallet"`
+	Rounds       []struct {
+		RoundSlot          flexUint64 `json:"roundSlot"`
+		Start              int64      `json:"start"`
+		Phase              string     `json:"phase"`
+		WinningRange       *uint8     `json:"winningRange"`
+		WinningLetter      string     `json:"winningLetter"`
+		MoveBps            int        `json:"moveBps"`
+		RangeInnerBps      int        `json:"rangeInnerBps"`
+		RangeOuterBps      int        `json:"rangeOuterBps"`
+		StakeLamports      string     `json:"stakeLamports"`
+		ReturnedLamports   string     `json:"returnedLamports"`
+		ExactStakeLamports string     `json:"exactStakeLamports"`
+		SatAtoms           string     `json:"satAtoms"`
+		BtcAtoms           string     `json:"btcAtoms"`
+		Entries            int        `json:"entries"`
+		ExactHits          int        `json:"exactHits"`
+		FavoriteRange      *uint8     `json:"favoriteRange"`
+		RangeStakeLamports []string   `json:"rangeStakeLamports"`
+	} `json:"rounds"`
+}
+
+func (e *Engine) walletLedgerEndpoints(cluster string) ([]string, bool) {
+	statsURLs, isCustom := e.protocolStatsEndpoints(cluster)
+	out := make([]string, 0, len(statsURLs))
+	for _, raw := range statsURLs {
+		clean := strings.TrimSpace(raw)
+		if clean == "" {
+			continue
+		}
+		if strings.HasSuffix(clean, "/protocol-stats") {
+			out = append(out, strings.TrimSuffix(clean, "/protocol-stats")+"/wallet-ledger")
+			continue
+		}
+		if u, err := url.Parse(clean); err == nil && u.Scheme != "" && u.Host != "" {
+			u.Path = "/__wen/mining-read/wallet-ledger"
+			u.RawQuery = ""
+			u.Fragment = ""
+			out = append(out, u.String())
+		}
+	}
+	return out, isCustom
+}
+
+// ListArchivedWalletRounds loads durably cached archived wallet rounds from local SQLite
+// without performing any network traffic.
+func (e *Engine) ListArchivedWalletRounds(ctx context.Context, cluster, walletID string, limit int) ([]ArchivedWalletRound, error) {
+	if e == nil || e.db == nil {
+		return nil, nil
+	}
+	c := normalizeCluster(cluster)
+	pub := strings.TrimSpace(e.resolveWalletPublicKey(ctx, walletID))
+	if pub == "" {
+		return []ArchivedWalletRound{}, nil
+	}
+	bind := e.resolveClusterBinding(ctx, c)
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := e.db.QueryContext(ctx, `
+SELECT payload_json
+FROM mining_wallet_ledger
+WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND wallet_pubkey = ?
+ORDER BY round_slot DESC
+LIMIT ?`, c, bind.ProgramID, bind.LedgerID, pub, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ArchivedWalletRound, 0)
+	for rows.Next() {
+		var raw string
+		if sErr := rows.Scan(&raw); sErr != nil {
+			continue
+		}
+		var rec ArchivedWalletRound
+		if json.Unmarshal([]byte(raw), &rec) == nil {
+			out = append(out, rec)
+		}
+	}
+	return out, rows.Err()
+}
+
+// SyncWalletLedger performs an opt-in sync of archived wallet history from WEN's
+// /__wen/mining-read/wallet-ledger endpoint, caches results in SQLite mining_wallet_ledger,
+// and returns the merged persisted history.
+func (e *Engine) SyncWalletLedger(ctx context.Context, cluster, walletID string, force bool) ([]ArchivedWalletRound, error) {
+	if e == nil || e.db == nil {
+		return nil, errors.New("mining engine unavailable")
+	}
+	c := normalizeCluster(cluster)
+	pub := strings.TrimSpace(e.resolveWalletPublicKey(ctx, walletID))
+	if pub == "" {
+		return []ArchivedWalletRound{}, nil
+	}
+	if e.fixture {
+		return e.ListArchivedWalletRounds(ctx, c, walletID, 200)
+	}
+	bind := e.resolveClusterBinding(ctx, c)
+	nowSec := e.now().UTC().Unix()
+	cacheKey := c + ":" + bind.ProgramID + ":" + bind.LedgerID + ":" + pub
+	if !force {
+		e.cacheMu.RLock()
+		lastSync := e.walletLedgerSyncAt[cacheKey]
+		e.cacheMu.RUnlock()
+		if lastSync > 0 && nowSec-lastSync < walletLedgerTTLSec {
+			return e.ListArchivedWalletRounds(ctx, c, walletID, 200)
+		}
+	}
+
+	pkBytes, err := onchain.Key(pub)
+	if err != nil {
+		return e.ListArchivedWalletRounds(ctx, c, walletID, 200)
+	}
+	reqBody, _ := json.Marshal(map[string]any{
+		"wallet": hex.EncodeToString(pkBytes[:]),
+		"limit":  200,
+	})
+
+	urls, isCustom := e.walletLedgerEndpoints(c)
+	cli := e.indexerHTTPClient(isCustom)
+	var synced bool
+	for _, rawURL := range urls {
+		clean := strings.TrimSpace(rawURL)
+		if clean == "" {
+			continue
+		}
+		if !isCustom {
+			if _, vErr := netguard.ValidatePublicHTTPURL(clean, false); vErr != nil {
+				continue
+			}
+		}
+		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		req, rErr := http.NewRequestWithContext(rCtx, http.MethodPost, clean, bytes.NewReader(reqBody))
+		if rErr != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json")
+		resp, dErr := cli.Do(req)
+		if dErr != nil {
+			cancel()
+			continue
+		}
+		body, bErr := io.ReadAll(io.LimitReader(resp.Body, indexerMaxBodyBytes))
+		_ = resp.Body.Close()
+		cancel()
+		if bErr != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		var payload wenWalletLedgerPayload
+		if uErr := json.Unmarshal(body, &payload); uErr != nil {
+			continue
+		}
+		if payload.Schema != wenWalletLedgerSchema {
+			continue
+		}
+		for _, r := range payload.Rounds {
+			rec := ArchivedWalletRound{
+				RoundSlot:     uint64(r.RoundSlot),
+				Start:         r.Start,
+				Phase:         r.Phase,
+				WinningRange:  r.WinningRange,
+				WinningLetter: r.WinningLetter,
+				MoveBps:       r.MoveBps,
+				RangeInnerBps: r.RangeInnerBps,
+				RangeOuterBps: r.RangeOuterBps,
+				StakeSOL:      parseAtomsFloat(r.StakeLamports, 1e9),
+				ReturnedSOL:   parseAtomsFloat(r.ReturnedLamports, 1e9),
+				ExactStakeSOL: parseAtomsFloat(r.ExactStakeLamports, 1e9),
+				SatAwarded:    parseAtomsFloat(r.SatAtoms, 1e9),
+				BtcAwarded:    parseAtomsFloat(r.BtcAtoms, 1e8),
+				Entries:       r.Entries,
+				ExactHits:     r.ExactHits,
+				FavoriteRange: r.FavoriteRange,
+			}
+			for i := 0; i < 5 && i < len(r.RangeStakeLamports); i++ {
+				rec.RangeStakeSOL[i] = parseAtomsFloat(r.RangeStakeLamports[i], 1e9)
+			}
+			rawJSON, mErr := json.Marshal(rec)
+			if mErr != nil {
+				continue
+			}
+			_, _ = e.db.ExecContext(ctx, `
+INSERT INTO mining_wallet_ledger(cluster, program_id, ledger_id, wallet_pubkey, round_slot, start_sec, payload_json, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(cluster, program_id, ledger_id, wallet_pubkey, round_slot) DO UPDATE SET
+  start_sec = excluded.start_sec,
+  payload_json = excluded.payload_json,
+  updated_at = excluded.updated_at`,
+				c, bind.ProgramID, bind.LedgerID, pub, int64(rec.RoundSlot), rec.Start, string(rawJSON), nowSec,
+			)
+		}
+		synced = true
+		break
+	}
+	e.cacheMu.Lock()
+	if synced {
+		e.walletLedgerSyncAt[cacheKey] = nowSec
+	}
+	e.cacheMu.Unlock()
+	return e.ListArchivedWalletRounds(ctx, c, walletID, 200)
 }

@@ -1135,6 +1135,8 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 							altProofOK = s.svc.VerifyReusableOwnerProof("execute-batch", "*", proof) == nil
 						case loadedRev.Operation == "jupiter.triggerV1" && (actorClean == "owner:jupiter-trigger-v1-create" || actorClean == "owner:jupiter-trigger-v1-cancel"):
 							altProofOK = s.svc.ConsumeOwnerProof("trigger-order", walletID, proof) == nil
+						case actorClean == "owner" && (loadedRev.Operation == MiningOpClaim || loadedRev.Operation == MiningOpClaimSat || loadedRev.Operation == MiningOpClaimBtc || loadedRev.Operation == MiningOpClaimSatBatch || loadedRev.Operation == MiningOpClaimBtcBatch || loadedRev.Operation == MiningOpReclaimLp || loadedRev.Operation == MiningOpCloseNonce):
+							altProofOK = s.svc.VerifyReusableOwnerProof("mining-claim-all", walletID, proof) == nil
 						}
 					}
 					if !altProofOK && !s.requireOwnerProofBound(w, r, "execute", walletID, txDigest) {

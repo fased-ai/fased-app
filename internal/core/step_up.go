@@ -252,7 +252,7 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 	} else if entry.bindingDigest != "" {
 		digestOK = false
 	}
-	walletScoped := act == "execute" || act == "policy" || act == "unfreeze" || act == "connections" || act == "rpc" || act == "backup" || act == "delete" || act == "bot" || act == "export-raw-key" || act == "trigger-order"
+	walletScoped := act == "execute" || act == "policy" || act == "unfreeze" || act == "connections" || act == "rpc" || act == "backup" || act == "delete" || act == "bot" || act == "export-raw-key" || act == "trigger-order" || act == "mining-claim-all"
 	walletOK := entry.walletID == wid || (!walletScoped && entry.walletID == "*")
 	valid := ok && subtle.ConstantTimeCompare([]byte(entry.sessionHash), []byte(sessHash)) == 1 && now.Before(entry.expiresAt) &&
 		entry.action == act && walletOK && digestOK
@@ -299,7 +299,7 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 
 func signerActionRequiresOwnerProof(act string) bool {
 	switch act {
-	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "trigger-order", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete":
+	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete":
 		return true
 	default:
 		return false
@@ -415,7 +415,7 @@ func (h *HTTPHandler) stepUpAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 400, "step-up action scope required")
 		return
 	}
-	walletScoped := act == "execute" || act == "policy" || act == "unfreeze" || act == "connections" || act == "rpc" || act == "backup" || act == "delete" || act == "bot" || act == "export-raw-key" || act == "trigger-order"
+	walletScoped := act == "execute" || act == "policy" || act == "unfreeze" || act == "connections" || act == "rpc" || act == "backup" || act == "delete" || act == "bot" || act == "export-raw-key" || act == "trigger-order" || act == "mining-claim-all"
 	if walletScoped && wid == "*" {
 		writeError(w, 400, "explicit walletId required for "+act+" step-up")
 		return

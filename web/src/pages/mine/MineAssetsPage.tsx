@@ -1140,14 +1140,14 @@ export function MineAssetsPage({
       segments: [
         {
           key: "miners",
-          label: "Miner cbBTC",
+          label: "Miner BTC",
           pct: 72,
           sol: partSol(72),
           color: "var(--wt-range-e)",
         },
         {
           key: "stakers",
-          label: "Staker cbBTC",
+          label: "Staker BTC",
           pct: 13,
           sol: partSol(13),
           color: "var(--wt-ok)",
@@ -1344,7 +1344,7 @@ export function MineAssetsPage({
             kind: "token",
           },
           {
-            label: "cbBTC Mint",
+            label: "BTC Mint",
             address: stats?.btcMintAddress ?? "",
             kind: "token",
           },
@@ -2593,14 +2593,14 @@ export function MineAssetsPage({
                       ? `${yieldFlow.totalSol} SOL`
                       : "72 / 13 / 10 / 5"}
                     {yieldFlow.btcTotal > 0
-                      ? ` · ${formatBtcFloat(yieldFlow.btcTotal)} cbBTC`
+                      ? ` · ${formatBtcFloat(yieldFlow.btcTotal)} BTC`
                       : ""}
                   </span>
                 </div>
                 <div
                   className="wrx-stacked-bar is-lg"
                   role="img"
-                  aria-label="72% Miner cbBTC, 13% Staker cbBTC, 10% Ops, 5% LP Burn"
+                  aria-label="72% Miner BTC, 13% Staker BTC, 10% Ops, 5% LP Burn"
                 >
                   {yieldFlow.segments.map((seg) => (
                     <span

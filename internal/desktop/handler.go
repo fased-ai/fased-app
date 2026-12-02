@@ -568,15 +568,15 @@ func allowed(method, route string) bool {
 		rel := strings.TrimPrefix(route, "/api/v1/mining")
 		rel = strings.TrimPrefix(rel, "/")
 		switch rel {
-		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper":
+		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper", "wallet-ledger", "fcod-staking/state":
 			return method == http.MethodGet
-		case "preview", "commit", "reveal", "claim", "claim-all", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "salts/export", "salts/import":
+		case "preview", "commit", "reveal", "claim", "claim-all", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "salts/export", "salts/import", "pipeline/backtest", "fcod-staking/deposit", "fcod-staking/redeem":
 			return method == http.MethodPost
 		case "strategies":
 			return method == http.MethodGet || method == http.MethodPost
 		case "sessions":
 			return method == http.MethodGet || method == http.MethodPost
-		case "policy":
+		case "policy", "journal-notes":
 			return method == http.MethodGet || method == http.MethodPut
 		default:
 			parts := strings.Split(rel, "/")
@@ -1220,9 +1220,16 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/portfolio" || r.URL.Path == "/api/v1/mining/staking"):
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/portfolio" || r.URL.Path == "/api/v1/mining/staking" || r.URL.Path == "/api/v1/mining/journal-notes" || r.URL.Path == "/api/v1/mining/fcod-staking/state"):
 		for key := range q {
 			if key != "cluster" && key != "walletId" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/wallet-ledger":
+		for key := range q {
+			if key != "cluster" && key != "walletId" && key != "sync" && key != "limit" {
 				return false
 			}
 		}

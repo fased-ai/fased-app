@@ -1,6 +1,7 @@
 package wenmining
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"strings"
@@ -24,6 +25,35 @@ type PipelineIndicators struct {
 	Supertrend bool `json:"supertrend"`
 	Atr10m     bool `json:"atr10m"`
 	PulseSkew  bool `json:"pulseSkew"`
+}
+
+// UnmarshalJSON preserves WEN JS sanitizePipeline defaults when indicator bool fields are omitted:
+// emaCross/rsi14/bbSqueeze/supertrend/atr10m default to true; pulseSkew defaults to false.
+func (ind *PipelineIndicators) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		EmaCross   *bool `json:"emaCross"`
+		Rsi14      *bool `json:"rsi14"`
+		BbSqueeze  *bool `json:"bbSqueeze"`
+		Supertrend *bool `json:"supertrend"`
+		Atr10m     *bool `json:"atr10m"`
+		PulseSkew  *bool `json:"pulseSkew"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	boolOr := func(p *bool, def bool) bool {
+		if p == nil {
+			return def
+		}
+		return *p
+	}
+	ind.EmaCross = boolOr(raw.EmaCross, true)
+	ind.Rsi14 = boolOr(raw.Rsi14, true)
+	ind.BbSqueeze = boolOr(raw.BbSqueeze, true)
+	ind.Supertrend = boolOr(raw.Supertrend, true)
+	ind.Atr10m = boolOr(raw.Atr10m, true)
+	ind.PulseSkew = boolOr(raw.PulseSkew, false)
+	return nil
 }
 
 // PipelineThresholds configures indicator thresholds and directional voting logic.
@@ -134,6 +164,14 @@ func normalizePipelineWeightsBps(raw []int, fallback [5]int) [5]int {
 	return scaled
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	r := []rune(s)
+	if len(r) <= maxRunes {
+		return s
+	}
+	return string(r[:maxRunes])
+}
+
 // SanitizePipeline clamps and normalizes any incoming wen-strategy-pipeline/1 payload.
 func SanitizePipeline(in PipelineSpec) PipelineSpec {
 	out := in
@@ -141,14 +179,14 @@ func SanitizePipeline(in PipelineSpec) PipelineSpec {
 	out.ID = strings.TrimSpace(out.ID)
 	if out.ID == "" {
 		out.ID = "custom-pipeline"
-	} else if len(out.ID) > 48 {
-		out.ID = out.ID[:48]
+	} else {
+		out.ID = truncateRunes(out.ID, 48)
 	}
 	out.Name = strings.TrimSpace(out.Name)
 	if out.Name == "" {
 		out.Name = "Custom Pipeline"
-	} else if len(out.Name) > 48 {
-		out.Name = out.Name[:48]
+	} else {
+		out.Name = truncateRunes(out.Name, 48)
 	}
 
 	if out.Schedule.DurationHours < 1 {
@@ -569,7 +607,9 @@ func EvaluatePipelineLive(p PipelineSpec, bars []CandleBar, innerBps, outerBps i
 			}
 		}
 
-		isHighVol := readings.Atr10mBps >= float64(th.AtrHighBps) || readings.IsHighVol
+		// Respect the configured atrHighBps threshold strictly (do NOT OR with hardcoded outerBps*0.92
+		// which silently overrode every atrHighBps > 18.4 bps including canonical 26/20/22 presets).
+		isHighVol := readings.Atr10mBps >= float64(th.AtrHighBps)
 		isAnd := th.Combinator == "and"
 		var isBull, isBear bool
 		if isAnd {
@@ -637,4 +677,166 @@ func EvaluatePipelineLive(p PipelineSpec, bars []CandleBar, innerBps, outerBps i
 		TriggeredTags:      tags,
 		Readings:           readings,
 	}
+}
+
+// PipelineBacktestPoint represents a single chronologically evaluated round in a zero-lookahead backtest.
+type PipelineBacktestPoint struct {
+	RoundSlot        uint64  `json:"roundSlot"`
+	Time             int64   `json:"time"`
+	Branch           string  `json:"branch"`
+	PresetKey        string  `json:"presetKey"`
+	WinningRange     uint8   `json:"winningRange"`
+	MoveBps          int     `json:"moveBps"`
+	ReturnedSOL      float64 `json:"returnedSol"`
+	NetSOL           float64 `json:"netSol"`
+	CumulativeNetSOL float64 `json:"cumulativeNetSol"`
+	WideNetSOL       float64 `json:"wideNetSol"`
+	Hit              bool    `json:"hit"`
+}
+
+// PipelineBacktestResult summarizes a zero-lookahead chronological backtest of a PipelineSpec.
+type PipelineBacktestResult struct {
+	RoundsEvaluated int                     `json:"roundsEvaluated"`
+	RoundsPlayed    int                     `json:"roundsPlayed"`
+	StoppedByDD     bool                    `json:"stoppedByDrawdown"`
+	TotalCommitted  float64                 `json:"totalCommittedSol"`
+	TotalReturned   float64                 `json:"totalReturnedSol"`
+	NetSOL          float64                 `json:"netSol"`
+	WideNetSOL      float64                 `json:"wideNetSol"`
+	EdgeVsWideSOL   float64                 `json:"edgeVsWideSol"`
+	MaxDrawdownSOL  float64                 `json:"maxDrawdownSol"`
+	HitRatePct      float64                 `json:"hitRatePct"`
+	BranchCounts    map[string]int          `json:"branchCounts"`
+	Points          []PipelineBacktestPoint `json:"points"`
+}
+
+// BacktestPipeline runs a strict zero-lookahead chronological backtest over ascending 10m BTC bars.
+// For every bar i, EvaluatePipelineLive sees ONLY strictly prior closed bars bars[:i].
+func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) PipelineBacktestResult {
+	safe := SanitizePipeline(p)
+	if innerBps < 4 {
+		innerBps = 5
+	}
+	if outerBps < innerBps*2 {
+		outerBps = 20
+	}
+	out := PipelineBacktestResult{
+		BranchCounts: map[string]int{},
+		Points:       make([]PipelineBacktestPoint, 0, len(bars)),
+	}
+	const warmup = 22
+	if len(bars) <= warmup {
+		return out
+	}
+
+	bounds := [4]float64{float64(-outerBps), float64(-innerBps), float64(innerBps), float64(outerBps)}
+	scoreWeights := func(wBps [5]int, win uint8, moveBpsExact float64) (retFrac float64, hit bool) {
+		for sel := 0; sel < 5; sel++ {
+			wf := float64(wBps[sel]) / 10000.0
+			if wf <= 0 {
+				continue
+			}
+			dist := sel - int(win)
+			if dist < 0 {
+				dist = -dist
+			}
+			switch dist {
+			case 0:
+				retFrac += wf * 0.995
+				hit = true
+			case 1:
+				var edge float64
+				if sel < int(win) {
+					edge = bounds[sel]
+				} else {
+					edge = bounds[sel-1]
+				}
+				width := math.Max(1, math.Min(float64(2*innerBps), float64(outerBps-innerBps)))
+				prox := math.Max(0, math.Min(1, 1.0-math.Abs(moveBpsExact-edge)/width))
+				retFrac += wf * (0.94 + 0.045*prox)
+			default:
+				retFrac += wf * 0.85
+			}
+		}
+		return retFrac, hit
+	}
+
+	wideBps := pipelinePresetBps["wide"]
+	cumNet, wideCumNet, peak, maxDD := 0.0, 0.0, 0.0, 0.0
+	hits := 0
+	slotStepIdx := 0
+
+	for i := warmup; i < len(bars); i++ {
+		bar := bars[i]
+		if bar.Open <= 0 {
+			continue
+		}
+		out.RoundsEvaluated++
+		if !IsInSessionWindow(bar.Time, safe.Schedule.SessionWindow) {
+			continue
+		}
+		if safe.Schedule.EveryN > 1 && slotStepIdx%safe.Schedule.EveryN != 0 {
+			slotStepIdx++
+			continue
+		}
+		slotStepIdx++
+
+		// Zero-lookahead: strictly prior closed bars bars[:i].
+		eval := EvaluatePipelineLive(safe, bars[:i], innerBps, outerBps)
+		moveExact := ((bar.Close - bar.Open) / bar.Open) * 10000.0
+		moveBps := int(math.Round(moveExact))
+		win := winningBucketFromMoveBps(moveBps, innerBps, outerBps)
+		if bar.WinningRange != nil && *bar.WinningRange <= 4 {
+			win = *bar.WinningRange
+		}
+
+		retFrac, hit := scoreWeights(eval.RecommendedWeights, win, moveExact)
+		wideFrac, _ := scoreWeights(wideBps, win, moveExact)
+		perRound := safe.Sizing.PerRoundSol
+		retSol := perRound * retFrac
+		roundNet := retSol - perRound
+		wideRoundNet := perRound*wideFrac - perRound
+
+		out.RoundsPlayed++
+		out.TotalCommitted += perRound
+		out.TotalReturned += retSol
+		cumNet += roundNet
+		wideCumNet += wideRoundNet
+		if hit {
+			hits++
+		}
+		if cumNet > peak {
+			peak = cumNet
+		}
+		if dd := peak - cumNet; dd > maxDD {
+			maxDD = dd
+		}
+		out.BranchCounts[eval.ActiveBranch]++
+		out.Points = append(out.Points, PipelineBacktestPoint{
+			RoundSlot:        bar.RoundSlot,
+			Time:             bar.Time,
+			Branch:           eval.ActiveBranch,
+			PresetKey:        eval.PresetKey,
+			WinningRange:     win,
+			MoveBps:          moveBps,
+			ReturnedSOL:      math.Round(retSol*1e6) / 1e6,
+			NetSOL:           math.Round(roundNet*1e6) / 1e6,
+			CumulativeNetSOL: math.Round(cumNet*1e6) / 1e6,
+			WideNetSOL:       math.Round(wideCumNet*1e6) / 1e6,
+			Hit:              hit,
+		})
+		if safe.Sizing.MaxDrawdownSol != nil && *safe.Sizing.MaxDrawdownSol > 0 && maxDD >= *safe.Sizing.MaxDrawdownSol {
+			out.StoppedByDD = true
+			break
+		}
+	}
+
+	out.NetSOL = math.Round(cumNet*1e6) / 1e6
+	out.WideNetSOL = math.Round(wideCumNet*1e6) / 1e6
+	out.EdgeVsWideSOL = math.Round((cumNet-wideCumNet)*1e6) / 1e6
+	out.MaxDrawdownSOL = math.Round(maxDD*1e6) / 1e6
+	if out.RoundsPlayed > 0 {
+		out.HitRatePct = math.Round((float64(hits)/float64(out.RoundsPlayed))*1000) / 10
+	}
+	return out
 }

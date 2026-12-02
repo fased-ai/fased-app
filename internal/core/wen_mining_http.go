@@ -623,8 +623,10 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 400, "walletId is required")
 			return
 		}
+		// Never trust client-supplied Autonomous over HTTP; only internal Self-Keeper/Tasks loops run autonomously.
+		in.Autonomous = false
 		execCtx := ctx
-		if !in.DryRunPreview && !in.Autonomous {
+		if !in.DryRunPreview {
 			authCtx, revID, ok := h.resolveMiningExecuteStepUp(w, r, token, in.WalletID, func(pCtx context.Context) (custody.WalletReview, error) {
 				dry := in
 				dry.DryRunPreview = true
@@ -659,8 +661,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 400, "walletId is required")
 			return
 		}
+		in.Autonomous = false
 		execCtx := ctx
-		if !in.DryRunPreview && !in.Autonomous {
+		if !in.DryRunPreview {
 			authCtx, revID, ok := h.resolveMiningExecuteStepUp(w, r, token, in.WalletID, func(pCtx context.Context) (custody.WalletReview, error) {
 				dry := in
 				dry.DryRunPreview = true
@@ -699,8 +702,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 400, "walletId is required")
 			return
 		}
+		in.Autonomous = false
 		execCtx := ctx
-		if !in.DryRunPreview && !in.Autonomous {
+		if !in.DryRunPreview {
 			authCtx, revID, ok := h.resolveMiningExecuteStepUp(w, r, token, in.WalletID, func(pCtx context.Context) (custody.WalletReview, error) {
 				dry := in
 				dry.DryRunPreview = true
@@ -735,7 +739,28 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			writeError(w, 400, "walletId is required")
 			return
 		}
-		ledgers, cErr := eng.SubmitClaimAll(ctx, in)
+		in.Autonomous = false
+		execCtx := ctx
+		if h.miningStepUpNeeded(ctx) {
+			autoAllowed := false
+			if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
+				if wPub, wErr := cs.GetWallet(ctx, in.WalletID); wErr == nil {
+					if wPub.Custody == custody.CustodyNativeSigner && !wPub.Policy.Frozen &&
+						wPub.Role != custody.RoleWatch && wPub.Role != custody.RoleVault &&
+						wPub.Policy.AutoConfirmManual && wPub.Policy.ApprovalMode == custody.ApprovalBoundedAuto {
+						autoAllowed = true
+					}
+				}
+			}
+			if !autoAllowed {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "mining-claim-all", in.WalletID)
+				if !ok {
+					return
+				}
+				execCtx = authCtx
+			}
+		}
+		ledgers, cErr := eng.SubmitClaimAll(execCtx, in)
 		if cErr != nil {
 			writeMiningErr(w, cErr)
 			return
@@ -967,6 +992,157 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		default:
 			writeError(w, 405, "method not allowed")
 		}
+
+	case rel == "wallet-ledger":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		cluster := r.URL.Query().Get("cluster")
+		walletID := r.URL.Query().Get("walletId")
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 500 {
+			limit = 200
+		}
+		syncParam := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("sync")))
+		var rounds []wenmining.ArchivedWalletRound
+		var lErr error
+		if syncParam == "1" || syncParam == "true" {
+			rounds, lErr = eng.SyncWalletLedger(ctx, cluster, walletID, true)
+		} else {
+			rounds, lErr = eng.ListArchivedWalletRounds(ctx, cluster, walletID, limit)
+		}
+		if lErr != nil {
+			writeMiningErr(w, lErr)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"rounds": rounds})
+
+	case rel == "journal-notes":
+		switch r.Method {
+		case http.MethodGet:
+			notes, nErr := eng.GetJournalNotes(ctx, r.URL.Query().Get("cluster"), r.URL.Query().Get("walletId"))
+			if nErr != nil {
+				writeMiningErr(w, nErr)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"notes": notes})
+		case http.MethodPut:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				Cluster   string   `json:"cluster"`
+				WalletID  string   `json:"walletId"`
+				RoundSlot uint64   `json:"roundSlot"`
+				Note      string   `json:"note"`
+				Tags      []string `json:"tags"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
+				return
+			}
+			rec, uErr := eng.UpsertJournalNote(ctx, in.Cluster, in.WalletID, in.RoundSlot, in.Note, in.Tags)
+			if uErr != nil {
+				writeMiningErr(w, uErr)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"note": rec})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case rel == "pipeline/backtest":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			Cluster  string                 `json:"cluster"`
+			Pipeline wenmining.PipelineSpec `json:"pipeline"`
+			Limit    int                    `json:"limit"`
+			InnerBps int                    `json:"innerBps"`
+			OuterBps int                    `json:"outerBps"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			return
+		}
+		lim := in.Limit
+		if lim <= 0 || lim > 500 {
+			lim = 144
+		}
+		cResp, cErr := eng.GetCandles(ctx, "10m", lim+24)
+		if cErr != nil {
+			writeMiningErr(w, cErr)
+			return
+		}
+		innerBps, outerBps := in.InnerBps, in.OuterBps
+		if innerBps < 4 || outerBps < innerBps*2 {
+			rnd := eng.CurrentRound(ctx, in.Cluster)
+			if innerBps < 4 {
+				innerBps = rnd.InnerBps
+			}
+			if outerBps < innerBps*2 {
+				outerBps = rnd.OuterBps
+			}
+		}
+		res := wenmining.BacktestPipeline(in.Pipeline, cResp.Candles, innerBps, outerBps)
+		writeJSON(w, 200, res)
+
+	case rel == "fcod-staking/state":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		st, fErr := eng.GetFcodStakingState(ctx, r.URL.Query().Get("cluster"), r.URL.Query().Get("walletId"))
+		if fErr != nil {
+			writeMiningErr(w, fErr)
+			return
+		}
+		writeJSON(w, 200, st)
+
+	case rel == "fcod-staking/deposit", rel == "fcod-staking/redeem":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenmining.FcodStakeActionRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		if strings.TrimSpace(in.WalletID) == "" {
+			writeError(w, 400, "walletId is required")
+			return
+		}
+		act := strings.TrimPrefix(rel, "fcod-staking/")
+		execCtx := ctx
+		if !in.DryRunPreview {
+			authCtx, revID, ok := h.resolveMiningExecuteStepUp(w, r, token, in.WalletID, func(pCtx context.Context) (custody.WalletReview, error) {
+				dry := in
+				dry.DryRunPreview = true
+				dry.ReviewID = ""
+				rev, _, err := eng.SubmitFcodStakeAction(pCtx, act, dry)
+				return rev, err
+			})
+			if !ok {
+				return
+			}
+			execCtx = authCtx
+			if revID != "" {
+				in.ReviewID = revID
+			}
+		}
+		rev, led, fErr := eng.SubmitFcodStakeAction(execCtx, act, in)
+		if fErr != nil {
+			writeMiningErr(w, fErr)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"review": rev, "ledger": led})
 
 	default:
 		writeError(w, 404, "not found")

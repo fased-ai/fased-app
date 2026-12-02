@@ -151,7 +151,7 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	maxDD := 0.015 // smaller than PerRoundSOL (0.02) so round 2 triggers maxDrawdownSol circuit breaker!
+	maxDD := 0.003 // > 1-round near-miss loss (~0.002 SOL) so Round 2 plays, <= 2-round cumulative realized drawdown so Round 3 stops!
 	asiaPipe := &PipelineSpec{
 		Schema: PipelineSchemaV1,
 		ID:     "asia-dyn",
@@ -231,7 +231,8 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		t.Fatalf("expected NY pipeline to stay paused at 03:01 UTC, got %+v", byID[sNY.ID])
 	}
 
-	// Sweep #2 at next round (+600s): Asia realized drawdown (0.02 >= 0.015) triggers maxDrawdownSol stop!
+	// Sweep #2 at next round (+700s): Round 1 realized drawdown (~0.002 SOL < 0.003) MUST NOT
+	// falsely trip maxDrawdownSol (unlike gross committed 0.02), and MUST populate TotalClaimedSOL.
 	curNow.Store(asiaStart + 700)
 	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
 		t.Fatalf("Sweep 2: %v", err)
@@ -243,7 +244,23 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 	for _, s := range list2 {
 		byID[s.ID] = s
 	}
-	if byID[sAsia.ID].Status != "stopped" || byID[sAsia.ID].RoundsPlayed != 1 {
-		t.Fatalf("expected maxDrawdownSol circuit breaker to stop Asia session before round 2, got %+v", byID[sAsia.ID])
+	if byID[sAsia.ID].Status != "active" || byID[sAsia.ID].RoundsPlayed != 2 || byID[sAsia.ID].TotalClaimedSOL <= 0 {
+		t.Fatalf("expected Asia session to stay active through round 2 with populated TotalClaimedSOL, got %+v", byID[sAsia.ID])
+	}
+
+	// Sweep #3 at +1400s: cumulative realized drawdown across settled rounds 1+2 exceeds 0.003 SOL -> stops before round 3!
+	curNow.Store(asiaStart + 1400)
+	if _, err := eng.TriggerSelfKeeperSweep(ctx); err != nil {
+		t.Fatalf("Sweep 3: %v", err)
+	}
+	list3, err := eng.ListSessionsForWallet(ctx, w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range list3 {
+		byID[s.ID] = s
+	}
+	if byID[sAsia.ID].Status != "stopped" || byID[sAsia.ID].RoundsPlayed != 2 {
+		t.Fatalf("expected maxDrawdownSol circuit breaker to stop Asia session before round 3, got %+v", byID[sAsia.ID])
 	}
 }

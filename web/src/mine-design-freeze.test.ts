@@ -69,6 +69,10 @@ const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
   "utf8",
 );
+const wenRetailScopedCss = readFileSync(
+  new URL("./vendor/wen-mining/wen-retail-scoped.css", import.meta.url),
+  "utf8",
+);
 const shellCss = readFileSync(new URL("./shell.css", import.meta.url), "utf8");
 
 const mineFiles = [
@@ -106,13 +110,15 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(mineCss).toMatch(/::-webkit-scrollbar\s*\{[^}]*width:\s*7px/s);
     expect(mineCss).toContain("@supports not selector(::-webkit-scrollbar)");
 
-    const withoutComments = mineCss.replace(/\/\*[\s\S]*?\*\//g, "");
-    const withoutSupports = withoutComments.replace(
-      /@supports\s+not\s+selector\(::-webkit-scrollbar\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g,
-      "",
-    );
-    expect(withoutSupports).not.toMatch(/\bscrollbar-width\s*:/);
-    expect(withoutSupports).not.toMatch(/\bscrollbar-color\s*:/);
+    for (const cssSource of [mineCss, wenRetailScopedCss]) {
+      const withoutComments = cssSource.replace(/\/\*[\s\S]*?\*\//g, "");
+      const withoutSupports = withoutComments.replace(
+        /@supports\s+not\s+selector\(::-webkit-scrollbar\)\s*\{(?:[^{}]|\{[^{}]*\})*\}/g,
+        "",
+      );
+      expect(withoutSupports).not.toMatch(/\bscrollbar-width\s*:/);
+      expect(withoutSupports).not.toMatch(/\bscrollbar-color\s*:/);
+    }
   });
 
   it("keeps the hit-rate bar trend label as plain borderless text", () => {
