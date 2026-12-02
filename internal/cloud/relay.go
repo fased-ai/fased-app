@@ -7,11 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strings"
-	"time"
+
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
 const (
@@ -88,37 +87,20 @@ type RunnerSyncReceipt struct {
 	Tasks           []RunnerTaskSnapshot `json:"tasks"`
 }
 
-// ValidateCloudURL enforces HTTPS on public hosts and rejects private/link-local/metadata IPs
-// to prevent SSRF. Loopback HTTP is permitted only when allowLoopbackForTest is explicitly true.
+// ValidateCloudURL enforces HTTPS on public hosts and rejects private/CGNAT/link-local/metadata IPs
+// via netguard to prevent SSRF. Loopback HTTP is permitted only when allowLoopbackForTest is explicitly true.
 func ValidateCloudURL(raw string, allowLoopbackForTest bool) (string, error) {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
 	if trimmed == "" {
 		return "", errors.New("cloud endpoint URL required")
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil || u.Host == "" {
-		return "", errors.New("invalid cloud endpoint URL")
+	u, err := netguard.ValidatePublicHTTPURL(trimmed, allowLoopbackForTest)
+	if err != nil {
+		return "", fmt.Errorf("cloud endpoint rejected: %w", err)
 	}
-	if u.User != nil {
-		return "", errors.New("credentials in cloud endpoint URL are forbidden")
-	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
-	if host == "" {
-		return "", errors.New("cloud endpoint host required")
-	}
-	if allowLoopbackForTest && (host == "127.0.0.1" || host == "localhost" || host == "::1") && (u.Scheme == "http" || u.Scheme == "https") {
-		return trimmed, nil
-	}
-	if u.Scheme != "https" {
-		return "", errors.New("cloud endpoint URL must use https://")
-	}
-	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+	host := strings.ToLower(strings.TrimSpace(strings.TrimSuffix(u.Hostname(), ".")))
+	if !allowLoopbackForTest && (host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal")) {
 		return "", errors.New("cloud endpoint must not target local/internal hostnames")
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return "", errors.New("cloud endpoint must not target private or loopback IP ranges")
-		}
 	}
 	return trimmed, nil
 }
@@ -169,9 +151,7 @@ func NormalizeServiceConfig(in ServiceConfig, allowLoopbackForTest bool) (Servic
 
 // PushRunnerSync sends a strictly non-custodial task snapshot bundle to a Cloud Runner relay endpoint.
 func PushRunnerSync(ctx context.Context, client *http.Client, endpointURL string, entitlementTokenID string, region string, tasks []RunnerTaskSnapshot) (string, error) {
-	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second}
-	}
+	client = defaultCloudHTTPClient(client)
 	body, err := json.Marshal(map[string]any{
 		"entitlementTokenId": entitlementTokenID,
 		"region":             region,

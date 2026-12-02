@@ -149,7 +149,7 @@ func (s *Store) ensureAgentV2(ctx context.Context) (*agentV2Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	db.SetMaxOpenConns(1)
 	cleanup := true
 	defer func() {
 		if cleanup {

@@ -331,7 +331,7 @@ func (s *Store) SyncCloudRunner(ctx context.Context, taskIDs []string, pushRemot
 		if !ent.Features.CloudRunner {
 			return cloud.RunnerSyncReceipt{}, errors.New("cloud runner remote relay requires a verified Pro or Business entitlement")
 		}
-		status, pErr := cloud.PushRunnerSync(ctx, nil, cfg.APIBaseURL, ent.TokenID, cfg.CloudRunnerRegion, snapshots)
+		status, pErr := cloud.PushRunnerSync(ctx, s.cloudHTTPClient(), cfg.APIBaseURL, ent.TokenID, cfg.CloudRunnerRegion, snapshots)
 		if pErr != nil {
 			return cloud.RunnerSyncReceipt{}, pErr
 		}
@@ -640,7 +640,7 @@ func (s *Store) GetCloudRunnerAlerts(ctx context.Context) (cloud.RunnerAlertsVie
 	cloudStateMu.Unlock()
 
 	if useRemote {
-		if view, err := cloud.FetchRunnerAlerts(ctx, nil, st.Config.APIBaseURL, ent.TokenID); err == nil {
+		if view, err := cloud.FetchRunnerAlerts(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, ent.TokenID); err == nil {
 			return view, nil
 		}
 	}
@@ -706,7 +706,7 @@ func (s *Store) SaveCloudRunnerAlert(ctx context.Context, req cloud.RunnerAlertU
 
 	var remoteRes map[string]any
 	if useRemote {
-		res, err := cloud.SaveRunnerAlert(ctx, nil, st.Config.APIBaseURL, req)
+		res, err := cloud.SaveRunnerAlert(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, req)
 		if err != nil {
 			return nil, err
 		}
@@ -770,7 +770,7 @@ func (s *Store) TestCloudRunnerAlert(ctx context.Context, targetID string) (clou
 	cloudStateMu.Unlock()
 
 	if useRemote {
-		return cloud.SendTestRunnerAlert(ctx, nil, st.Config.APIBaseURL, ent.TokenID, targetID)
+		return cloud.SendTestRunnerAlert(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, ent.TokenID, targetID)
 	}
 	if len(st.AlertTargets) == 0 {
 		return cloud.RunnerAlertTestResult{}, errors.New("configure a wake-up alert target first")
@@ -814,7 +814,7 @@ func (s *Store) GetCloudRunnerStatus(ctx context.Context) (cloud.RunnerRemoteSta
 	cloudStateMu.Unlock()
 
 	if useRemote {
-		return cloud.FetchRunnerStatus(ctx, nil, st.Config.APIBaseURL, ent.TokenID)
+		return cloud.FetchRunnerStatus(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, ent.TokenID)
 	}
 	synced := 0
 	if st.LastSync != nil {
@@ -856,20 +856,28 @@ func (s *Store) GetCloudRemoteStatus(ctx context.Context) cloud.RemoteStatusBund
 		}
 		return bundle
 	}
-	health, err := cloud.FetchRemoteHealth(ctx, nil, st.Config.APIBaseURL)
+	httpClient := s.cloudHTTPClient()
+	health, err := cloud.FetchRemoteHealth(ctx, httpClient, st.Config.APIBaseURL)
 	if err != nil {
 		bundle.Error = err.Error()
 		return bundle
 	}
 	bundle.Reachable = true
 	bundle.Health = &health
-	if pricing, pErr := cloud.FetchRemotePricing(ctx, nil, st.Config.APIBaseURL); pErr == nil {
+	if pricing, pErr := cloud.FetchRemotePricing(ctx, httpClient, st.Config.APIBaseURL); pErr == nil {
 		bundle.Pricing = &pricing
 	}
-	if runner, rErr := cloud.FetchRunnerStatus(ctx, nil, st.Config.APIBaseURL, ent.TokenID); rErr == nil {
+	if runner, rErr := cloud.FetchRunnerStatus(ctx, httpClient, st.Config.APIBaseURL, ent.TokenID); rErr == nil {
 		bundle.Runner = &runner
 	}
 	return bundle
+}
+
+func (s *Store) cloudHTTPClient() *http.Client {
+	cloudStateMu.Lock()
+	allowLoopback := !onchain.IsReleaseBuild() && (s.providerFixture || cloudAllowLoopbackForTest[s])
+	cloudStateMu.Unlock()
+	return cloud.NewHTTPClient(allowLoopback)
 }
 
 // StartCloudStripeCheckout proxies a Stripe checkout creation request to api.fased.ai.
@@ -884,7 +892,7 @@ func (s *Store) StartCloudStripeCheckout(ctx context.Context, req cloud.StripeCh
 	if strings.TrimSpace(req.Subject) == "" {
 		req.Subject = nonEmpty(s.instanceID, "fased-owner")
 	}
-	return cloud.RequestStripeCheckout(ctx, nil, st.Config.APIBaseURL, req)
+	return cloud.RequestStripeCheckout(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, req)
 }
 
 // ClaimCloudCryptoPayment verifies an on-chain USDC/FCOD payment on api.fased.ai and activates the signed entitlement.
@@ -896,7 +904,7 @@ func (s *Store) ClaimCloudCryptoPayment(ctx context.Context, req cloud.CryptoCla
 	if !useRemote {
 		return cloud.WalletClaimResponse{}, http.StatusServiceUnavailable, errors.New("crypto payment verification requires live api.fased.ai connectivity")
 	}
-	res, code, err := cloud.VerifyCryptoPayment(ctx, nil, st.Config.APIBaseURL, req)
+	res, code, err := cloud.VerifyCryptoPayment(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, req)
 	if err != nil {
 		return res, code, err
 	}
@@ -941,7 +949,7 @@ func (s *Store) ClaimCloudWalletTier(ctx context.Context, walletID, tier string)
 			Message:        "Ownership proof signed locally; connect to live api.fased.ai to claim on-chain tier.",
 		}, http.StatusOK, nil
 	}
-	res, code, err := cloud.SubmitWalletClaim(ctx, nil, st.Config.APIBaseURL, cloud.WalletClaimPayload{
+	res, code, err := cloud.SubmitWalletClaim(ctx, s.cloudHTTPClient(), st.Config.APIBaseURL, cloud.WalletClaimPayload{
 		WalletPubkey: proof.WalletPubkey,
 		Tier:         proof.Tier,
 		Nonce:        proof.Nonce,

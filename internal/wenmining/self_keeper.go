@@ -866,19 +866,23 @@ ORDER BY round_slot DESC LIMIT 4`,
 			wid, cluster, int64(round.RoundSlot),
 		)
 		if fErr == nil {
-			var slots []uint64
+			var rawSlots []uint64
 			for rows.Next() {
 				var sl uint64
 				if rows.Scan(&sl) == nil {
-					var settledStage int
-					if e.db.QueryRowContext(ctx, `SELECT stage FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND round_slot = ?`,
-						normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, int64(sl)).Scan(&settledStage) == nil && settledStage >= 3 {
-						continue
-					}
-					slots = append(slots, sl)
+					rawSlots = append(rawSlots, sl)
 				}
 			}
 			_ = rows.Close()
+			var slots []uint64
+			for _, sl := range rawSlots {
+				var settledStage int
+				if e.db.QueryRowContext(ctx, `SELECT stage FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND round_slot = ?`,
+					normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, int64(sl)).Scan(&settledStage) == nil && settledStage >= 3 {
+					continue
+				}
+				slots = append(slots, sl)
+			}
 			if len(slots) > 0 {
 				candAddrs := make([]string, 0, len(slots))
 				candSlots := make([]uint64, 0, len(slots))
