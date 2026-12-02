@@ -16,6 +16,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 const solanaTokenAccountRentLamports uint64 = 2_039_280 // ~0.00203928 SOL per SPL / Token-2022 account
@@ -25,6 +26,7 @@ type WalletCluster struct {
 	ID                 string   `json:"id"`
 	Name               string   `json:"name"`
 	Role               string   `json:"role"` // trading | agent | mining | vault
+	HDRootID           string   `json:"hdRootId,omitempty"`
 	DerivationPathBase string   `json:"derivationPathBase"`
 	WalletIDs          []string `json:"walletIds"`
 	Frozen             bool     `json:"frozen"`
@@ -211,14 +213,13 @@ func (s *Store) CreateWalletCluster(ctx context.Context, req CreateWalletCluster
 		dailyLamports = v
 	}
 
-	created := make([]custody.WalletPublic, 0, req.Count)
-	walletIDs := make([]string, 0, req.Count)
-	for i := 0; i < req.Count; i++ {
-		wName := fmt.Sprintf("%s #%d", name, i+1)
-		w, cErr := svc.CreateNativeWallet(ctx, wName, role, strings.TrimSpace(req.RPCURL))
-		if cErr != nil {
-			return WalletCluster{}, created, fmt.Errorf("create cluster wallet #%d: %w", i+1, cErr)
-		}
+	rootID, derivedWallets, cErr := svc.CreateNativeWalletCluster(ctx, name, req.Count, role, strings.TrimSpace(req.RPCURL))
+	if cErr != nil {
+		return WalletCluster{}, nil, fmt.Errorf("create HD wallet cluster: %w", cErr)
+	}
+	created := make([]custody.WalletPublic, 0, len(derivedWallets))
+	walletIDs := make([]string, 0, len(derivedWallets))
+	for i, w := range derivedWallets {
 		if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(req.ApprovalMode) != "" {
 			pol := w.Policy
 			if perTxLamports > 0 {
@@ -247,6 +248,7 @@ func (s *Store) CreateWalletCluster(ctx context.Context, req CreateWalletCluster
 		ID:                 "clu_" + hex.EncodeToString(b[:]),
 		Name:               name,
 		Role:               role,
+		HDRootID:           rootID,
 		DerivationPathBase: "m/44'/501'/i'/0'",
 		WalletIDs:          walletIDs,
 		Frozen:             false,
@@ -924,6 +926,17 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 		if bErr != nil {
 			continue
 		}
+		if req.IncludeDust && len(closableToks) > 0 {
+			if tokEng, tErr := s.solTokens(); tErr == nil && tokEng != nil {
+				enriched := tokEng.EnrichBalance(ctx, custody.BalanceResult{
+					WalletID:  w.ID,
+					PublicKey: w.PublicKey,
+					Cluster:   w.RPC.Cluster,
+					Tokens:    closableToks,
+				}, s.walletAccountReader(svc, w.ID))
+				closableToks = enriched.Tokens
+			}
+		}
 		type emptyCloseTarget struct {
 			itemIdx      int
 			mint         string
@@ -940,7 +953,15 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 		dustForWallet := make([]dustBurnTarget, 0)
 		for _, tok := range closableToks {
 			isEmpty := tok.AmountRaw == 0
-			isDust := !isEmpty && req.IncludeDust && tok.ValueUSD > 0 && tok.ValueUSD < 0.01
+			isProtectedMint := tok.Mint == onchain.SOL ||
+				tok.Mint == onchain.USDC ||
+				tok.Mint == "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" ||
+				tok.Mint == onchain.WENMiningMainnetBTCMint ||
+				tok.Mint == onchain.WENMiningDevnetBTCMint
+			isVerified := tok.Verified != nil && *tok.Verified
+			isPricedDust := tok.ValueUSD > 0 && tok.ValueUSD < 0.01
+			isUnpricedSpam := tok.ValueUSD == 0 && !isVerified && !isProtectedMint
+			isDust := !isEmpty && req.IncludeDust && !isProtectedMint && (isPricedDust || isUnpricedSpam)
 			if !isEmpty && !isDust {
 				continue
 			}

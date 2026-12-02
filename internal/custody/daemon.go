@@ -117,6 +117,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
 	mux.HandleFunc("/v1/wallets/create", ss.handleCreateWallet)
+	mux.HandleFunc("/v1/wallets/cluster", ss.handleCreateWalletCluster)
 	mux.HandleFunc("/v1/wallets/attach", ss.handleAttachWallet)
 	mux.HandleFunc("/v1/wallets/resolve", ss.handleResolveWallet)
 	mux.HandleFunc("/v1/wallets/restore", ss.handleRestoreWallet)
@@ -657,6 +658,29 @@ func (s *SocketServer) handleCreateWallet(w http.ResponseWriter, r *http.Request
 	writeSockJSON(w, http.StatusOK, map[string]any{"wallet": wallet})
 }
 
+func (s *SocketServer) handleCreateWalletCluster(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		NamePrefix    string `json:"namePrefix"`
+		Count         int    `json:"count"`
+		Role          string `json:"role"`
+		PrimaryRPCURL string `json:"primaryRpcUrl"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	rootID, wallets, err := s.svc.CreateNativeWalletCluster(r.Context(), req.NamePrefix, req.Count, req.Role, req.PrimaryRPCURL)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, map[string]any{"rootId": rootID, "wallets": wallets})
+}
+
 func (s *SocketServer) handleAttachWallet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -961,13 +985,38 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			w.WriteHeader(http.StatusMethodNotAllowed)
 			return
 		}
+		beforeSig := strings.TrimSpace(r.URL.Query().Get("before"))
+		rawLim := strings.TrimSpace(r.URL.Query().Get("limit"))
+		if beforeSig != "" {
+			limit := 50
+			if rawLim != "" {
+				if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 100 {
+					limit = n
+				}
+			}
+			txs, err := s.svc.FetchWalletHistoryPage(r.Context(), walletID, limit, beforeSig)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, map[string]any{"transactions": txs})
+			return
+		}
 		limit := 15
-		if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
-			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 20 {
+		if rawLim != "" {
+			if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 100 {
 				limit = n
 			}
 		}
-		txs, err := s.svc.FetchWalletHistory(r.Context(), walletID, limit)
+		var (
+			txs []OnchainTxRecord
+			err error
+		)
+		if limit > 20 || strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("page")), "1") {
+			txs, err = s.svc.FetchWalletHistoryPage(r.Context(), walletID, limit, "")
+		} else {
+			txs, err = s.svc.FetchWalletHistory(r.Context(), walletID, limit)
+		}
 		if err != nil {
 			writeSockErr(w, err)
 			return
@@ -1170,6 +1219,28 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 		}
 		w.WriteHeader(http.StatusNotFound)
 	case "ledger":
+		if len(parts) == 2 && r.Method == http.MethodGet {
+			limit := 200
+			if rawLim := strings.TrimSpace(r.URL.Query().Get("limit")); rawLim != "" {
+				if n, pErr := strconv.Atoi(rawLim); pErr == nil && n > 0 && n <= 1000 {
+					limit = n
+				}
+			}
+			var beforeCreatedAt int64
+			if rawTS := strings.TrimSpace(r.URL.Query().Get("beforeCreatedAt")); rawTS != "" {
+				if ts, pErr := strconv.ParseInt(rawTS, 10, 64); pErr == nil && ts > 0 {
+					beforeCreatedAt = ts
+				}
+			}
+			beforeID := strings.TrimSpace(r.URL.Query().Get("beforeId"))
+			entries, err := s.svc.ListLedgerEntries(r.Context(), walletID, limit, beforeCreatedAt, beforeID)
+			if err != nil {
+				writeSockErr(w, err)
+				return
+			}
+			writeSockJSON(w, http.StatusOK, map[string]any{"entries": entries})
+			return
+		}
 		if len(parts) == 3 && parts[2] == "reconcile-pending" && r.Method == http.MethodPost {
 			entries, err := s.svc.ReconcileWalletPending(r.Context(), walletID)
 			if err != nil {

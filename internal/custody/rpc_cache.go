@@ -18,6 +18,7 @@ const (
 	historyCacheTTL         = 60 * time.Second
 	blockhashCacheTTL       = 10 * time.Second
 	altCacheTTL             = 5 * time.Minute
+	solPriceCacheTTL        = 5 * time.Minute
 	maxTxBySigCacheEntries  = 1000
 	maxDASConcurrencyPerURL = 2
 	maxRetryAfterWait       = 15 * time.Second
@@ -160,6 +161,8 @@ type rpcRuntime struct {
 	txBySigOrder   []string
 	blockhashCache map[string]cachedBlockhashEntry
 	altCache       map[string]cachedALTEntry
+	solPriceUSD    float64
+	solPriceAt     time.Time
 
 	balanceFlight   callFlight[BalanceResult]
 	historyFlight   callFlight[[]OnchainTxRecord]
@@ -319,6 +322,36 @@ func (rt *rpcRuntime) putCachedALT(key string, addrs []string) {
 	}
 	rt.altCache[key] = cachedALTEntry{addrs: cp, expiresAt: time.Now().Add(altCacheTTL)}
 	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) recordSOLPrice(price float64, now time.Time) {
+	if rt == nil || price <= 0 {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rt.mu.Lock()
+	rt.solPriceUSD = price
+	rt.solPriceAt = now
+	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) cachedSOLPrice(now time.Time) float64 {
+	if rt == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	rt.mu.Lock()
+	px := rt.solPriceUSD
+	at := rt.solPriceAt
+	rt.mu.Unlock()
+	if px <= 0 || at.IsZero() || now.Sub(at) > solPriceCacheTTL {
+		return 0
+	}
+	return px
 }
 
 func recordRPCUsageFromContext(ctx context.Context, rpcURL, method string, params any) {

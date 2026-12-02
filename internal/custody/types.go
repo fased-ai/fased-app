@@ -229,6 +229,8 @@ type WalletPublic struct {
 	Role                  string                     `json:"role"`
 	Capabilities          []string                   `json:"capabilities,omitempty"`
 	PublicKey             string                     `json:"publicKey"`
+	HDRootID              string                     `json:"hdRootId,omitempty"`
+	DerivationPath        string                     `json:"derivationPath,omitempty"`
 	Policy                WalletPolicy               `json:"policy"`
 	PolicyAcknowledged    bool                       `json:"policyAcknowledged"`
 	Connections           WalletConnections          `json:"connections"`

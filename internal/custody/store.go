@@ -40,21 +40,23 @@ const (
 
 // Config configures the isolated custody signer vault.
 type Config struct {
-	DataDir             string
-	FixtureMode         bool
-	FastKDF             bool
-	RequireOSKEK        bool
-	RequireOwnerAuth    bool
-	AllowMainnetCustody bool // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
-	MinOwnerPassChars   int  // Optional local-only minimum owner password length (6..12; defaults to 12)
-	AllowLoopbackRPC    bool
-	KEKSource           providersecrets.Source // Optional override in tests
-	SocketPath          string                 // Optional explicit socket path reported in status
-	RPCTransport        http.RoundTripper      // Tests only
-	ManifestVerifyKeys  map[string]string      // Optional test-only manifest trust key overrides
-	OnRPCUsage          RPCUsageFunc           // Optional telemetry/quota hook invoked on upstream RPC calls
-	CheckRPCQuota       RPCQuotaCheckFunc      // Optional fail-closed quota guard evaluated before upstream RPC calls
-	Now                 func() time.Time
+	DataDir              string
+	FixtureMode          bool
+	FastKDF              bool
+	RequireOSKEK         bool
+	RequireOwnerAuth     bool
+	AllowMainnetCustody  bool // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
+	MinOwnerPassChars    int  // Optional local-only minimum owner password length (6..12; defaults to 12)
+	AllowLoopbackRPC     bool
+	KEKSource            providersecrets.Source        // Optional override in tests
+	SocketPath           string                        // Optional explicit socket path reported in status
+	RPCTransport         http.RoundTripper             // Tests only
+	ManifestVerifyKeys   map[string]string             // Optional test-only manifest trust key overrides
+	OnRPCUsage           RPCUsageFunc                  // Optional telemetry/quota hook invoked on upstream RPC calls
+	CheckRPCQuota        RPCQuotaCheckFunc             // Optional fail-closed quota guard evaluated before upstream RPC calls
+	SOLPriceUSD          func(context.Context) float64 // Optional live SOL/USD oracle callback (falls back to 5m DAS cache then $250 ceiling)
+	BroadcastRebroadcast *onchain.RebroadcastConfig    // Optional override for bounded broadcast retries (tests/tuning)
+	Now                  func() time.Time
 }
 
 // Service owns private wallet keys, encrypted execution RPCs, fail-closed policies,
@@ -146,12 +148,23 @@ CREATE TABLE IF NOT EXISTS wallets (
 	custody TEXT NOT NULL,
 	role TEXT NOT NULL,
 	public_key TEXT UNIQUE NOT NULL,
+	hd_root_id TEXT NOT NULL DEFAULT '',
+	derivation_path TEXT NOT NULL DEFAULT '',
 	policy_json TEXT NOT NULL,
 	policy_acknowledged INTEGER NOT NULL DEFAULT 1,
 	connections_json TEXT NOT NULL,
 	rpc_status_json TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hd_roots (
+	id TEXT PRIMARY KEY,
+	name TEXT NOT NULL,
+	seed_nonce BLOB NOT NULL,
+	seed_ciphertext BLOB NOT NULL,
+	next_index INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS wallet_keys (
@@ -298,6 +311,16 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_nonce BLOB`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_ciphertext BLOB`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE ledger ADD COLUMN cluster TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN hd_root_id TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN derivation_path TEXT NOT NULL DEFAULT ''`)
+	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hd_roots (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		seed_nonce BLOB NOT NULL,
+		seed_ciphertext BLOB NOT NULL,
+		next_index INTEGER NOT NULL DEFAULT 0,
+		created_at INTEGER NOT NULL
+	)`)
 	if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
 		return err
 	}
@@ -834,9 +857,10 @@ func (s *Service) getWalletLocked(ctx context.Context, idOrHandle string) (Walle
 		rpcRaw string
 	)
 	err := s.db.QueryRowContext(ctx, `
-SELECT id, handle, name, custody, role, public_key, policy_json, policy_acknowledged, connections_json, rpc_status_json, created_at, updated_at
+SELECT id, handle, name, custody, role, public_key, hd_root_id, derivation_path, policy_json, policy_acknowledged, connections_json, rpc_status_json, created_at, updated_at
 FROM wallets WHERE id = ? OR handle = ?`, cleanID, clean).Scan(
 		&w.ID, &w.Handle, &w.Name, &w.Custody, &w.Role, &w.PublicKey,
+		&w.HDRootID, &w.DerivationPath,
 		&polRaw, &ackInt, &conRaw, &rpcRaw, &w.CreatedAt, &w.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1033,6 +1057,184 @@ func (s *Service) CreateNativeWallet(ctx context.Context, name, role, primaryRPC
 
 	pubB58 := Base58Encode(pub)
 	return s.insertWalletRecord(ctx, cleanName, CustodyNativeSigner, cleanRole, pubB58, seed, rpcStatus, canonRPC, "", "owner-create")
+}
+
+// CreateNativeWalletCluster generates a single 64-byte CSPRNG master seed sealed inside
+// signer-vault's hd_roots table and derives count Ed25519 wallets along SLIP-0010 hardened
+// Solana paths m/44'/501'/0'/0' .. m/44'/501'/(count-1)'/0' atomically in one transaction.
+func (s *Service) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string) (string, []WalletPublic, error) {
+	if count < 1 || count > 25 {
+		return "", nil, errors.New("HD wallet cluster count must be between 1 and 25")
+	}
+	cleanRole := strings.ToLower(strings.TrimSpace(role))
+	if !ValidRole(cleanRole) || cleanRole == RoleWatch {
+		return "", nil, errors.New("wallet role must be agent, trading, vault, or mining")
+	}
+	cleanPrefix := strings.TrimSpace(namePrefix)
+	if cleanPrefix == "" {
+		cleanPrefix = strings.ToUpper(cleanRole[:1]) + cleanRole[1:] + " Cluster"
+	}
+	if len(cleanPrefix) > 54 {
+		cleanPrefix = cleanPrefix[:54]
+	}
+
+	rpcStatus, canonRPC, err := s.resolveWalletCreateRPC(ctx, primaryRPCURL)
+	if err != nil {
+		return "", nil, err
+	}
+
+	var rootSeed [64]byte
+	if _, err := rand.Read(rootSeed[:]); err != nil {
+		return "", nil, err
+	}
+	defer clear(rootSeed[:])
+
+	rootID, err := randomHexID("hdroot", 8)
+	if err != nil {
+		return "", nil, err
+	}
+
+	type derivedSpec struct {
+		name           string
+		pubB58         string
+		seed           []byte
+		derivationPath string
+	}
+	specs := make([]derivedSpec, 0, count)
+	defer func() {
+		for i := range specs {
+			clear(specs[i].seed)
+		}
+	}()
+	for i := 0; i < count; i++ {
+		child, dErr := DeriveSLIP10Ed25519(rootSeed[:], SolanaDerivationPath(uint32(i)))
+		if dErr != nil {
+			return "", nil, dErr
+		}
+		pub, priv := child.Ed25519KeyPair()
+		seedCopy := append([]byte(nil), priv.Seed()...)
+		clear(priv)
+		child.Clear()
+		wName := fmt.Sprintf("%s #%d", cleanPrefix, i+1)
+		if len(wName) > 64 {
+			wName = wName[:64]
+		}
+		specs = append(specs, derivedSpec{
+			name:           wName,
+			pubB58:         Base58Encode(pub),
+			seed:           seedCopy,
+			derivationPath: FormatSolanaDerivationPath(uint32(i)),
+		})
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return "", nil, errors.New("custody store closed")
+	}
+
+	rootNonce, rootCT, err := s.sealBytes("custody-hd-root:"+rootID, rootSeed[:])
+	if err != nil {
+		return "", nil, err
+	}
+	pol := DefaultBaselinePolicy(cleanRole)
+	con := DefaultConnections()
+	polBytes, _ := json.Marshal(pol)
+	conBytes, _ := json.Marshal(con)
+	rpcBytes, _ := json.Marshal(rpcStatus)
+	nowSec := s.now().UTC().Unix()
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `
+INSERT INTO hd_roots (id, name, seed_nonce, seed_ciphertext, next_index, created_at)
+VALUES (?, ?, ?, ?, ?, ?)`,
+		rootID, cleanPrefix, rootNonce, rootCT, count, nowSec,
+	); err != nil {
+		return "", nil, err
+	}
+
+	createdIDs := make([]string, 0, count)
+	reservedIDs := make(map[string]bool, count)
+	for _, sp := range specs {
+		base := normalizeWalletSlug(sp.name, cleanRole)
+		candidate := base
+		found := false
+		for suffix := 0; suffix < 100; suffix++ {
+			if suffix > 0 {
+				candidate = fmt.Sprintf("%s-%d", base, suffix+1)
+			}
+			if reservedIDs[candidate] {
+				continue
+			}
+			var exists int
+			if qErr := tx.QueryRowContext(ctx, `SELECT 1 FROM wallets WHERE id = ?`, candidate).Scan(&exists); errors.Is(qErr, sql.ErrNoRows) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			candidate, err = randomHexID(base, 4)
+			if err != nil {
+				return "", nil, err
+			}
+		}
+		reservedIDs[candidate] = true
+		handle := "@wallet:" + candidate
+
+		keyNonce, keyCT, sErr := s.sealBytes("custody-key:"+candidate+":"+sp.pubB58, sp.seed)
+		if sErr != nil {
+			return "", nil, sErr
+		}
+		rpcNonce, rpcCT := []byte{}, []byte{}
+		if strings.TrimSpace(canonRPC) != "" {
+			rpcSecretBytes, _ := json.Marshal(sealedRPCPayload{PrimaryURL: canonRPC})
+			rpcNonce, rpcCT, sErr = s.sealBytes("custody-rpc:"+candidate, rpcSecretBytes)
+			clear(rpcSecretBytes)
+			if sErr != nil {
+				return "", nil, sErr
+			}
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO wallets (id, handle, name, custody, role, public_key, hd_root_id, derivation_path, policy_json, policy_acknowledged, connections_json, rpc_status_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+			candidate, handle, sp.name, CustodyNativeSigner, cleanRole, sp.pubB58, rootID, sp.derivationPath,
+			string(polBytes), string(conBytes), string(rpcBytes), nowSec, nowSec,
+		); err != nil {
+			return "", nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+INSERT INTO wallet_keys (wallet_id, key_nonce, key_ciphertext, rpc_nonce, rpc_ciphertext)
+VALUES (?, ?, ?, ?, ?)`,
+			candidate, keyNonce, keyCT, rpcNonce, rpcCT,
+		); err != nil {
+			return "", nil, err
+		}
+		if err := s.appendAuditExecLocked(ctx, tx, candidate, "wallet_created", "owner-cluster-hd",
+			fmt.Sprintf("Derived SLIP-0010 %s wallet %s (%s, root=%s) pinned to %s", cleanRole, sp.derivationPath, sp.pubB58, rootID, rpcStatus.Cluster),
+			pol.PolicyHash); err != nil {
+			return "", nil, err
+		}
+		createdIDs = append(createdIDs, candidate)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return "", nil, err
+	}
+	wallets := make([]WalletPublic, 0, len(createdIDs))
+	for _, id := range createdIDs {
+		w, gErr := s.getWalletLocked(ctx, id)
+		if gErr != nil {
+			return rootID, wallets, gErr
+		}
+		wallets = append(wallets, w)
+	}
+	return rootID, wallets, nil
 }
 
 // AttachExternalWallet attaches a Hardware Wallet Standard account or Watch-Only address (public key only).
@@ -1815,6 +2017,9 @@ func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcC
 		LatencyMs:   latency,
 	}
 	if s.rpcRT != nil {
+		if dasUsed && solPriceUSD > 0 && !math.IsNaN(solPriceUSD) && !math.IsInf(solPriceUSD, 0) {
+			s.rpcRT.recordSOLPrice(solPriceUSD, s.now())
+		}
 		s.rpcRT.mu.Lock()
 		if len(s.rpcRT.balanceCache) > 256 {
 			clear(s.rpcRT.balanceCache)
@@ -2033,6 +2238,86 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 		}
 	}
 	return txs, err
+}
+
+// FetchWalletHistoryPage fetches a paginated slice of decoded on-chain transactions (up to 100 per page)
+// using an optional `beforeSig` cursor while reusing the immutable per-signature rpcRuntime.txBySig cache.
+func (s *Service) FetchWalletHistoryPage(ctx context.Context, walletID string, limit int, beforeSig string) ([]OnchainTxRecord, error) {
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	var rpcCreds sealedRPCPayload
+	if err == nil {
+		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		if strings.TrimSpace(beforeSig) != "" {
+			return []OnchainTxRecord{}, nil
+		}
+		return []OnchainTxRecord{
+			{
+				Signature:        "5FixtureReceiveTx11111111111111111111111111111111111111111111111111111111111111111111",
+				Slot:             300_000_001,
+				BlockTime:        time.Now().Add(-5 * time.Minute).Unix(),
+				Status:           "confirmed",
+				FeeLamports:      5000,
+				Direction:        "in",
+				SOLDeltaLamports: 500_000_000,
+				Counterparty:     "11111111111111111111111111111111",
+				Cluster:          w.RPC.Cluster,
+			},
+		}, nil
+	}
+	rCtx, _ := withRPCRuntime(ctx, s.rpcRT)
+	txs, err := fetchWalletHistoryCursorRPC(rCtx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, w.PublicKey, w.RPC.Cluster, limit, "", beforeSig, 100)
+	if err != nil && !isRateLimitError(err) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+		if fbTxs, fbErr := fetchWalletHistoryCursorRPC(rCtx, s.cfg.RPCTransport, rpcCreds.FallbackURL, w.PublicKey, w.RPC.Cluster, limit, "", beforeSig, 100); fbErr == nil {
+			return fbTxs, nil
+		}
+	}
+	return txs, err
+}
+
+const fallbackSOLPriceUSD = 250.0
+
+// effectiveSOLPriceUSD returns the live SOL/USD price for policy USD cap checks,
+// preferring cfg.SOLPriceUSD, then the 5-minute Helius DAS price cache, and falling
+// back to a conservative $250/SOL offline ceiling when unpriced. Must be called outside s.mu.
+func (s *Service) effectiveSOLPriceUSD(ctx context.Context) float64 {
+	if s != nil && s.cfg.SOLPriceUSD != nil {
+		if px := s.cfg.SOLPriceUSD(ctx); px > 0 && !math.IsNaN(px) && !math.IsInf(px, 0) {
+			if s.rpcRT != nil {
+				s.rpcRT.recordSOLPrice(px, s.now())
+			}
+			return px
+		}
+	}
+	if s != nil && s.rpcRT != nil {
+		if px := s.rpcRT.cachedSOLPrice(s.now()); px > 0 && !math.IsNaN(px) && !math.IsInf(px, 0) {
+			return px
+		}
+	}
+	return fallbackSOLPriceUSD
+}
+
+func effectiveSOLValuationUSD(solPriceUSD float64, lamports uint64, callerHintUSD float64) float64 {
+	if solPriceUSD <= 0 || math.IsNaN(solPriceUSD) || math.IsInf(solPriceUSD, 0) {
+		solPriceUSD = fallbackSOLPriceUSD
+	}
+	signerEst := (float64(lamports) / 1e9) * solPriceUSD
+	if callerHintUSD > signerEst && !math.IsNaN(callerHintUSD) && !math.IsInf(callerHintUSD, 0) {
+		return callerHintUSD
+	}
+	return signerEst
 }
 
 // ResolveWallet enforces deterministic wallet selection precedence and role boundaries.
@@ -2314,6 +2599,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, fmt.Errorf("%w: unsupported prepare operation %q", ErrPolicyDenied, op)
 	}
 
+	solPriceUSD := s.effectiveSOLPriceUSD(ctx)
+
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, req.WalletID)
 	if err != nil {
@@ -2559,9 +2846,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 		amountHuman = FormatLamportsToSOL(amountRaw)
-		// Conservative signer-side upper-bound USD valuation for SOL native transfers ($250/SOL ceiling)
-		// so bounded_auto AutoApproveMaxUSD and SkillGrant.MaxPerTxUSD are strictly enforced.
-		estimatedUSD = (float64(amountRaw) / 1e9) * 250.0
+		estimatedUSD = effectiveSOLValuationUSD(solPriceUSD, amountRaw, req.EstimatedUSD)
 		programs = []string{SolanaComputeBudget, SolanaSystemProgram}
 
 	case "solana.batchNativeTransfer":
@@ -2624,7 +2909,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			return WalletReview{}, fmt.Errorf("%w: batch amount+fee exceeds remaining daily cap", ErrPolicyDenied)
 		}
 		amountHuman = FormatLamportsToSOL(amountRaw)
-		estimatedUSD = (float64(amountRaw) / 1e9) * 250.0
+		estimatedUSD = effectiveSOLValuationUSD(solPriceUSD, amountRaw, req.EstimatedUSD)
 		programs = []string{SolanaComputeBudget, SolanaSystemProgram}
 
 	case "solana.splTransferChecked":
@@ -2955,7 +3240,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 					return WalletReview{}, fmt.Errorf("%w: Trigger V1 SOL amount exceeds wallet SOL cap", ErrPolicyDenied)
 				}
 				if estimatedUSD <= 0 {
-					estimatedUSD = (float64(amountRaw) / 1e9) * 250.0
+					estimatedUSD = effectiveSOLValuationUSD(solPriceUSD, amountRaw, 0)
 				}
 			} else if mintAddr != "" {
 				if tc, ok := findTokenCap(w.Policy.TokenCaps, mintAddr); ok {
@@ -3099,7 +3384,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		} else if req.EstimatedUSD > 0 {
 			estimatedUSD = req.EstimatedUSD
 		} else if q.InputMint == onchain.SOL {
-			estimatedUSD = (float64(inRaw) / 1e9) * 250.0
+			estimatedUSD = effectiveSOLValuationUSD(solPriceUSD, inRaw, 0)
 		}
 		if w.Policy.MaxDailyUSD > 0 && estimatedUSD > w.Policy.MaxDailyUSD {
 			s.mu.Unlock()
@@ -3306,7 +3591,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			if mintAddr == onchain.USDC {
 				estimatedUSD = float64(amountRaw) / 1_000_000.0
 			} else if mintAddr == onchain.SOL {
-				estimatedUSD = (float64(amountRaw) / 1e9) * 250.0
+				estimatedUSD = effectiveSOLValuationUSD(solPriceUSD, amountRaw, 0)
 			}
 		}
 		if isSolanaDeFiOutgoingOp(op) && (w.Policy.MaxDailyUSD > 0 || w.Policy.MaxWeeklyUSD > 0 || w.Policy.DailyLossCapUSD > 0) && estimatedUSD <= 0 {
@@ -3324,7 +3609,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		if !isMiningOperation(op) {
 			break
 		}
-		md, mErr := s.validateMiningPrepareLocked(ctx, w, op, req)
+		md, mErr := s.validateMiningPrepareLocked(ctx, w, op, req, solPriceUSD)
 		if mErr != nil {
 			s.mu.Unlock()
 			return WalletReview{}, mErr
@@ -4130,19 +4415,31 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
 		nextState = LedgerConfirmed
 	} else {
-		rpcSig, bErr := sendSignedRPCTxWithMEV(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, entryCluster, review.MevProtectMode, signedRawTx)
+		var rbCfg onchain.RebroadcastConfig
+		if s.cfg.BroadcastRebroadcast != nil {
+			rbCfg = *s.cfg.BroadcastRebroadcast
+		}
+		rpcSig, stateHint, bErr := sendSignedRPCTxWithRebroadcast(
+			ctx, s.cfg.RPCTransport,
+			rpcCreds.PrimaryURL, rpcCreds.FallbackURL,
+			entryCluster, review.MevProtectMode,
+			sigStr, review.Blockhash, review.LastValidBlockHeight,
+			signedRawTx, rbCfg,
+		)
 		if bErr != nil {
 			sendErr = bErr
-			// Synchronous -32002 preflight rejection guarantees the RPC node never forwarded
-			// the transaction to leaders, so fail immediately and release reservations instead
-			// of locking the wallet in LedgerUnknown until blockhash expiry.
-			if isPreflightRejectedError(bErr) {
+			if stateHint == LedgerFailed {
 				nextState = LedgerFailed
 			} else {
 				nextState = LedgerUnknown
 			}
-		} else if rpcSig != "" {
-			sigStr = rpcSig
+		} else {
+			if stateHint == LedgerConfirmed {
+				nextState = LedgerConfirmed
+			}
+			if rpcSig != "" {
+				sigStr = rpcSig
+			}
 		}
 	}
 
@@ -4586,6 +4883,62 @@ func (s *Service) ListActivity(ctx context.Context, walletID string) (reviews []
 		_ = rows.Close()
 	}
 	return reviews, ledger, audit, nil
+}
+
+// ListLedgerEntries returns a cursor-paginated page of durable ledger entries (up to 1000/page)
+// ordered newest-first by (created_at DESC, id DESC), eliminating silent 50-row tax export truncation.
+func (s *Service) ListLedgerEntries(ctx context.Context, walletID string, limit int, beforeCreatedAt int64, beforeID string) ([]LedgerEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return nil, errors.New("custody store closed")
+	}
+	w, err := s.getWalletLocked(ctx, walletID)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	var (
+		rows *sql.Rows
+		qErr error
+	)
+	cleanBeforeID := strings.TrimSpace(beforeID)
+	if beforeCreatedAt > 0 {
+		if cleanBeforeID != "" {
+			rows, qErr = s.db.QueryContext(ctx,
+				`SELECT payload_json FROM ledger WHERE wallet_id = ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
+				w.ID, beforeCreatedAt, beforeCreatedAt, cleanBeforeID, limit,
+			)
+		} else {
+			rows, qErr = s.db.QueryContext(ctx,
+				`SELECT payload_json FROM ledger WHERE wallet_id = ? AND created_at < ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+				w.ID, beforeCreatedAt, limit,
+			)
+		}
+	} else {
+		rows, qErr = s.db.QueryContext(ctx,
+			`SELECT payload_json FROM ledger WHERE wallet_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+			w.ID, limit,
+		)
+	}
+	if qErr != nil {
+		return nil, qErr
+	}
+	defer rows.Close()
+	out := make([]LedgerEntry, 0, min(limit, 64))
+	for rows.Next() {
+		var r string
+		var item LedgerEntry
+		if rows.Scan(&r) == nil && json.Unmarshal([]byte(r), &item) == nil {
+			out = append(out, item)
+		}
+	}
+	return out, nil
 }
 
 func recoveryV2AAD(pkg RecoveryPackage) []byte {

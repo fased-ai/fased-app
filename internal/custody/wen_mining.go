@@ -562,7 +562,10 @@ type preparedMiningDetails struct {
 	Programs             []string
 }
 
-func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPublic, op string, req PrepareReviewRequest) (preparedMiningDetails, error) {
+func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPublic, op string, req PrepareReviewRequest, solPriceUSD float64) (preparedMiningDetails, error) {
+	if solPriceUSD <= 0 || math.IsNaN(solPriceUSD) || math.IsInf(solPriceUSD, 0) {
+		solPriceUSD = fallbackSOLPriceUSD
+	}
 	var out preparedMiningDetails
 	if w.Role != RoleMining {
 		return out, fmt.Errorf("%w: operation %q requires a mining role wallet", ErrRoleDenied, op)
@@ -633,7 +636,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.FcodMinOutAtoms = minOut
 		out.CreateATA = true
 		out.EstFeeLamports = 10_000
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.DestAddr = pdas.VaultState
 		out.Programs = []string{SolanaComputeBudget, SolanaSystemProgram, SolanaTokenProgram, SolanaATAProgram, fcodProg}
 		if op == MiningOpFcodDeposit {
@@ -798,7 +801,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			return out, err
 		}
 		out.AmountLamports = amt
-		out.EstimatedUSD = (float64(amt) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(amt) / 1e9) * solPriceUSD
 		out.Symbol = "SOL"
 		out.HumanAmount = FormatLamportsToSOL(amt)
 		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
@@ -845,7 +848,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.Selection = out.RevealItems[0].Selection
 		out.Salt = out.RevealItems[0].Salt
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.Symbol = "SOL"
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
@@ -856,7 +859,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			out.EntriesMask = 0x01
 		}
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.Symbol = "SOL"
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		out.DestAddr = w.PublicKey
@@ -869,7 +872,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			out.EntriesMask = 0x01
 		}
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		if op == MiningOpReclaimLp {
 			out.Symbol = "SOL"
 		} else {
@@ -907,7 +910,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		}
 		out.BTCMint = btcMint
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		if fullSolEscape {
 			out.Symbol = "SOL"
 		} else {
@@ -918,7 +921,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 
 	case MiningOpCloseNonce:
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.Symbol = "SOL"
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
@@ -939,7 +942,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			return out, err
 		}
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.Symbol = "SOL"
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
@@ -961,7 +964,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		}
 		out.SatAmountAtoms = atoms
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.Symbol = "SAT"
 		out.HumanAmount = fmt.Sprintf("%.4f SAT", float64(atoms)/1e9)
 		stAddr, _ := onchain.WENMiningStakingStatePDA(progID, ledgerID)
@@ -969,7 +972,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 
 	case MiningOpActivateStake:
 		out.AmountLamports = 0
-		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 		out.Symbol = "SAT"
 		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		stAddr, _ := onchain.WENMiningStakingStatePDA(progID, ledgerID)
@@ -1008,11 +1011,11 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 				return out, fmt.Errorf("%w: session deposit exceeds mining daily SOL cap", ErrPolicyDenied)
 			}
 			out.AmountLamports = amt
-			out.EstimatedUSD = (float64(amt) / 1e9) * 250.0
+			out.EstimatedUSD = (float64(amt) / 1e9) * solPriceUSD
 			out.HumanAmount = FormatLamportsToSOL(amt)
 		} else {
 			out.AmountLamports = 0
-			out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * 250.0
+			out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
 			out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
 		}
 		out.Symbol = "SOL"

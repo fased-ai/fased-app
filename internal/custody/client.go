@@ -320,6 +320,17 @@ func (c *SocketClient) CreateNativeWallet(ctx context.Context, name, role, prima
 	return resp.Wallet, err
 }
 
+func (c *SocketClient) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string) (string, []WalletPublic, error) {
+	var resp struct {
+		RootID  string         `json:"rootId"`
+		Wallets []WalletPublic `json:"wallets"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/cluster", map[string]any{
+		"namePrefix": namePrefix, "count": count, "role": role, "primaryRpcUrl": primaryRPCURL,
+	}, &resp)
+	return resp.RootID, resp.Wallets, err
+}
+
 func (c *SocketClient) AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error) {
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/attach", map[string]string{
@@ -448,6 +459,60 @@ func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, 
 		return []OnchainTxRecord{}, nil
 	}
 	return resp.Transactions, nil
+}
+
+func (c *SocketClient) FetchWalletHistoryPage(ctx context.Context, walletID string, limit int, beforeSig string) ([]OnchainTxRecord, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	q.Set("page", "1")
+	if b := strings.TrimSpace(beforeSig); b != "" {
+		q.Set("before", b)
+	}
+	var resp struct {
+		Transactions []OnchainTxRecord `json:"transactions"`
+	}
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/wallets/%s/history?%s", url.PathEscape(walletID), q.Encode()), nil, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Transactions == nil {
+		return []OnchainTxRecord{}, nil
+	}
+	return resp.Transactions, nil
+}
+
+func (c *SocketClient) ListLedgerEntries(ctx context.Context, walletID string, limit int, beforeCreatedAt int64, beforeID string) ([]LedgerEntry, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	if limit > 1000 {
+		limit = 1000
+	}
+	q := url.Values{}
+	q.Set("limit", strconv.Itoa(limit))
+	if beforeCreatedAt > 0 {
+		q.Set("beforeCreatedAt", strconv.FormatInt(beforeCreatedAt, 10))
+	}
+	if b := strings.TrimSpace(beforeID); b != "" {
+		q.Set("beforeId", b)
+	}
+	var resp struct {
+		Entries []LedgerEntry `json:"entries"`
+	}
+	err := c.do(ctx, http.MethodGet, fmt.Sprintf("/v1/wallets/%s/ledger?%s", url.PathEscape(walletID), q.Encode()), nil, &resp)
+	if err != nil {
+		return nil, err
+	}
+	if resp.Entries == nil {
+		return []LedgerEntry{}, nil
+	}
+	return resp.Entries, nil
 }
 
 func (c *SocketClient) PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error) {
