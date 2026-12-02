@@ -497,6 +497,7 @@ export function MineComposer({
       className="wt-wpanel mine-composer wrx-card wrx-composer"
       aria-label="Mining composer"
     >
+      <h2 className="sr-only">Mining composer</h2>
       <div
         className="wt-tabs-underline mine-composer-tabs wrx-composer-tabs"
         role="tablist"
@@ -737,7 +738,6 @@ export function MineComposer({
                     onFocus={() => setHoveredRange(i)}
                     onBlur={() => setHoveredRange(null)}
                     onClick={() => onOpenAllocationModal(i)}
-                    aria-label={`Edit ${RANGE_NAMES[i]} allocation`}
                     title={
                       typeof pulseHitRates[i] === "number" &&
                       Number.isFinite(pulseHitRates[i])
@@ -801,7 +801,7 @@ export function MineComposer({
                     type="button"
                     className="mine-chip mine-edit-sched-chip"
                     aria-pressed={isCustomSchedule}
-                    aria-label="Choose schedule"
+                    title="Choose schedule"
                     onClick={onOpenScheduleGrid}
                   >
                     <Clock3 size={11} aria-hidden="true" />
@@ -1053,7 +1053,7 @@ export function MineComposer({
           {/* 7. Sticky Composer Footer — crisp single-line Round #slot + Cutoff/Reveal timer + CTA (1:1 WEN) */}
           <div className="mine-composer-foot wrx-composer-foot">
             <div className="wrx-round-status-wrap">
-              <div className="mine-foot-meta wrx-round-status" role="status">
+              <div className="mine-foot-meta wrx-round-status" role="timer">
                 <span className="mine-foot-round-label" title={poolTitle}>
                   {startMode === "now" &&
                   phaseUpper === "REVEAL" &&
@@ -1247,27 +1247,33 @@ export function MineComposer({
                 {formatSatFloat(stats?.lpSatMin ?? 200000, { compact: true })}{" "}
                 WENSAT).
               </p>
-            ) : !isMainnet ? (
+            ) : !isMainnet || !poolAddress ? (
               <div className="wrx-swap-foot">
                 <div className="wrx-swap-actions-grid">
                   <button
                     type="button"
                     className="wrx-swap-btn is-disabled"
                     disabled
-                    title="Available on Mainnet"
+                    title={
+                      !isMainnet ? "Available on Mainnet" : "Pool unavailable"
+                    }
                   >
-                    Jupiter ↗
+                    {!isMainnet ? "Jupiter ↗" : "Pool unavailable"}
                   </button>
                   <button
                     type="button"
                     className="wrx-swap-btn is-disabled"
                     disabled
-                    title="Available on Mainnet"
+                    title={
+                      !isMainnet ? "Available on Mainnet" : "Pool unavailable"
+                    }
                   >
-                    LP ↗
+                    {!isMainnet ? "LP ↗" : "Pool unavailable"}
                   </button>
                 </div>
-                <span className="wrx-swap-cluster-note">Mainnet only</span>
+                <span className="wrx-swap-cluster-note">
+                  {!isMainnet ? "Mainnet only" : "Pool unavailable"}
+                </span>
                 {poolAddress && (
                   <a
                     className="wrx-swap-solscan-btn"

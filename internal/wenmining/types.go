@@ -826,6 +826,9 @@ type FcodStakingState struct {
 	StreamEndTs           int64              `json:"streamEndTs"`
 	StreamDurationSecs    int64              `json:"streamDurationSecs"`
 	XfcodSupply           float64            `json:"xfcodSupply"`
+	TotalShares           float64            `json:"totalShares,omitempty"`
+	PendingActionHash     string             `json:"pendingActionHash,omitempty"`
+	PendingActionEta      int64              `json:"pendingActionEta,omitempty"`
 	TotalRewardsFunded    float64            `json:"totalRewardsFunded"`
 	TotalExitFeesRetained float64            `json:"totalExitFeesRetained"`
 	EpochCount            uint64             `json:"epochCount"`

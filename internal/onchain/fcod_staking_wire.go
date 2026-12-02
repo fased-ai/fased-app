@@ -14,10 +14,17 @@ import (
 const (
 	FcodVaultMagic            = "FCODVLT!"
 	FcodVaultSpace            = 320
-	FcodIxInitialize    uint8 = 0
-	FcodIxDeposit       uint8 = 1
+	FcodVirtualShares  uint64 = 1_000
+	FcodVirtualAssets  uint64 = 1_000
+	FcodTimelockSecs   int64  = 86_400
+	FcodIxInitialize   uint8  = 0
+	FcodIxDeposit      uint8  = 1
 	FcodIxRedeemInstant uint8 = 2
-	FcodIxFundRewards   uint8 = 3
+	FcodIxFundRewards  uint8  = 3
+	FcodIxSetPause     uint8  = 4
+	FcodIxSetConfig    uint8  = 5
+	FcodIxSyncStream   uint8  = 6
+	FcodIxRotateAdmins uint8  = 7
 )
 
 // FcodVaultPDAs holds the canonical PDAs for the Fcode Lab Liquid xFCOD SPL Share Vault.
@@ -79,9 +86,12 @@ type FcodVaultState struct {
 	TotalRewardsFunded    uint64
 	TotalExitFeesRetained uint64
 	EpochCount            uint64
+	TotalShares           uint64
+	PendingActionHash     [32]byte
+	PendingActionEta      int64
 }
 
-// DecodeFcodVaultState parses the 320-byte FCODVLT! account state.
+// DecodeFcodVaultState parses the 320-byte FCODVLT! account state (including Wave 3 total_shares & timelock fields).
 func DecodeFcodVaultState(raw []byte) (FcodVaultState, error) {
 	if len(raw) != FcodVaultSpace {
 		return FcodVaultState{}, fmt.Errorf("invalid fcod vault length: %d", len(raw))
@@ -89,6 +99,8 @@ func DecodeFcodVaultState(raw []byte) (FcodVaultState, error) {
 	if string(raw[:8]) != FcodVaultMagic {
 		return FcodVaultState{}, fmt.Errorf("invalid fcod vault magic: %q", string(raw[:8]))
 	}
+	var pendingHash [32]byte
+	copy(pendingHash[:], raw[280:312])
 	return FcodVaultState{
 		Version:               raw[8],
 		Paused:                raw[9] == 1,
@@ -109,6 +121,9 @@ func DecodeFcodVaultState(raw []byte) (FcodVaultState, error) {
 		TotalRewardsFunded:    binary.LittleEndian.Uint64(raw[248:256]),
 		TotalExitFeesRetained: binary.LittleEndian.Uint64(raw[256:264]),
 		EpochCount:            binary.LittleEndian.Uint64(raw[264:272]),
+		TotalShares:           binary.LittleEndian.Uint64(raw[272:280]),
+		PendingActionHash:     pendingHash,
+		PendingActionEta:      int64(binary.LittleEndian.Uint64(raw[312:320])),
 	}, nil
 }
 
@@ -117,6 +132,7 @@ type FcodVaultProjection struct {
 	TotalPooledFcod     uint64
 	StreamRemainingFcod uint64
 	EffectiveAssetsFcod uint64
+	TotalShares         uint64
 	XfcodSupply         uint64
 	ExchangeRateE9      uint64
 	ExchangeRate        float64
@@ -124,12 +140,17 @@ type FcodVaultProjection struct {
 }
 
 // ProjectFcodVaultAt linearly releases streamed FCOD rewards up to nowSec and
-// calculates exact exchange rate and annualized APY over remaining stream time
-// (guarding against zero effective assets and avoiding full-epoch inflation).
+// calculates exact exchange rate (with ERC-4626 virtual offsets) and annualized APY
+// over remaining stream time, preferring internally tracked state.TotalShares with
+// one-time legacy fallback to xfcodSupply on pre-upgrade vaults.
 func ProjectFcodVaultAt(state FcodVaultState, xfcodSupply uint64, nowSec int64) FcodVaultProjection {
 	totalPooled := state.TotalPooledFcod
 	streamRem := state.StreamRemainingFcod
-	if streamRem > 0 && xfcodSupply > 0 && (nowSec > state.StreamLastTs || nowSec >= state.StreamEndTs) {
+	totalShares := state.TotalShares
+	if totalShares == 0 && totalPooled > 0 && xfcodSupply > 0 {
+		totalShares = xfcodSupply
+	}
+	if streamRem > 0 && totalShares > 0 && (nowSec > state.StreamLastTs || nowSec >= state.StreamEndTs) {
 		var release uint64
 		if nowSec >= state.StreamEndTs || state.StreamEndTs <= state.StreamLastTs {
 			release = streamRem
@@ -154,9 +175,11 @@ func ProjectFcodVaultAt(state FcodVaultState, xfcodSupply uint64, nowSec int64) 
 		effectiveAssets = totalPooled - streamRem
 	}
 	exchangeRateE9 := uint64(1_000_000_000)
-	if xfcodSupply > 0 {
-		num := new(big.Int).Mul(new(big.Int).SetUint64(effectiveAssets), big.NewInt(1_000_000_000))
-		q := new(big.Int).Div(num, new(big.Int).SetUint64(xfcodSupply))
+	if totalShares > 0 {
+		numAssets := new(big.Int).Add(new(big.Int).SetUint64(effectiveAssets), new(big.Int).SetUint64(FcodVirtualAssets))
+		denShares := new(big.Int).Add(new(big.Int).SetUint64(totalShares), new(big.Int).SetUint64(FcodVirtualShares))
+		num := new(big.Int).Mul(numAssets, big.NewInt(1_000_000_000))
+		q := new(big.Int).Div(num, denShares)
 		if q.IsUint64() {
 			exchangeRateE9 = q.Uint64()
 		}
@@ -180,11 +203,63 @@ func ProjectFcodVaultAt(state FcodVaultState, xfcodSupply uint64, nowSec int64) 
 		TotalPooledFcod:     totalPooled,
 		StreamRemainingFcod: streamRem,
 		EffectiveAssetsFcod: effectiveAssets,
+		TotalShares:         totalShares,
 		XfcodSupply:         xfcodSupply,
 		ExchangeRateE9:      exchangeRateE9,
 		ExchangeRate:        float64(exchangeRateE9) / 1e9,
 		AnnualizedApyPct:    apyPct,
 	}
+}
+
+// QuoteFcodDepositShares mirrors on-chain fcode-staking quote_deposit_shares with ERC-4626 virtual offsets.
+func QuoteFcodDepositShares(amount, effectiveAssets, totalShares uint64) uint64 {
+	if amount == 0 {
+		return 0
+	}
+	numShares := new(big.Int).Add(new(big.Int).SetUint64(totalShares), new(big.Int).SetUint64(FcodVirtualShares))
+	denAssets := new(big.Int).Add(new(big.Int).SetUint64(effectiveAssets), new(big.Int).SetUint64(FcodVirtualAssets))
+	num := new(big.Int).Mul(new(big.Int).SetUint64(amount), numShares)
+	q := new(big.Int).Div(num, denAssets)
+	if !q.IsUint64() {
+		return math.MaxUint64
+	}
+	return q.Uint64()
+}
+
+// QuoteFcodRedeemInstant mirrors on-chain fcode-staking quote_redeem_instant (ERC-4626 virtual offsets,
+// ceiling exit fee, 0% exit fee when redeeming all remaining shares, and zero dust floor).
+func QuoteFcodRedeemInstant(shares, effectiveAssets, totalShares uint64, exitFeeBps uint16) (gross, fee, net uint64) {
+	if shares == 0 || totalShares == 0 || shares > totalShares {
+		return 0, 0, 0
+	}
+	remaining := totalShares - shares
+	if remaining == 0 {
+		return effectiveAssets, 0, effectiveAssets
+	}
+	numAssets := new(big.Int).Add(new(big.Int).SetUint64(effectiveAssets), new(big.Int).SetUint64(FcodVirtualAssets))
+	denShares := new(big.Int).Add(new(big.Int).SetUint64(totalShares), new(big.Int).SetUint64(FcodVirtualShares))
+	gBig := new(big.Int).Div(new(big.Int).Mul(new(big.Int).SetUint64(shares), numAssets), denShares)
+	if gBig.IsUint64() {
+		gross = gBig.Uint64()
+	} else {
+		gross = effectiveAssets
+	}
+	if gross > effectiveAssets {
+		gross = effectiveAssets
+	}
+	if exitFeeBps > 0 && gross > 0 {
+		fBig := new(big.Int).Mul(new(big.Int).SetUint64(gross), new(big.Int).SetUint64(uint64(exitFeeBps)))
+		fBig.Add(fBig, big.NewInt(9_999))
+		fBig.Div(fBig, big.NewInt(10_000))
+		if fBig.IsUint64() {
+			fee = fBig.Uint64()
+		}
+		if fee > gross {
+			fee = gross
+		}
+	}
+	net = gross - fee
+	return gross, fee, net
 }
 
 // FcodBuybackMemo is the decoded SPL-Memo JSON receipt attached to FundRewards transactions.

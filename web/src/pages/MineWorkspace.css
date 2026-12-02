@@ -5361,12 +5361,13 @@ dialog.mine-dialog .wrx-dialog-done-sm {
 .wrx.fased-mine-root button.wrx-tel-action.mine-tel-action {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  padding: 0 7px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 8px;
   border: 0;
   border-radius: 5px;
   background: color-mix(in srgb, var(--wt-coral) 16%, transparent);
-  color: var(--wt-coral);
+  color: var(--wt-danger);
   font-size: 11px;
   font-weight: 640;
   cursor: pointer;
@@ -9603,7 +9604,7 @@ dialog.mine-dialog .wrx-share-action-btn.wrx-primary {
   }
 }
 
-@media (max-width: 520px) {
+@media (max-width: 640px) {
   dialog.mine-dialog .wrx-share-actions {
     grid-template-columns: 1fr;
   }
@@ -13401,6 +13402,8 @@ dialog.mine-dialog .wrx-strat-import-area {
 /* 1. Themed Glass Tooltip Layer */
 .wrx.fased-mine-root .wrx-tip {
   position: fixed;
+  inset: auto;
+  margin: 0;
   z-index: 120;
   max-width: 280px;
   padding: 6px 10px;
@@ -14404,7 +14407,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
+  min-height: 24px;
+  height: 24px;
   padding: 0 6px;
   border-radius: 0 4px 4px 0;
   border: 1px solid var(--wt-border-strong);
@@ -15874,7 +15878,9 @@ dialog.mine-dialog .wrx-strat-import-area {
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-tool-split-caret {
-  padding: 0 4px 0 2px;
+  min-width: 24px;
+  min-height: 24px;
+  padding: 0 6px;
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-tool-split-main:hover,
@@ -15930,6 +15936,13 @@ dialog.mine-dialog .wrx-strat-import-area {
   border: 0;
   background: transparent;
   color: var(--wt-muted);
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 14px;
   line-height: 1;
   padding: 0 2px;
@@ -15949,7 +15962,7 @@ dialog.mine-dialog .wrx-strat-import-area {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 22px;
+  height: 24px;
   padding: 0 6px;
   border-radius: 4px;
   border: 1px solid var(--wt-border-strong);
@@ -15976,6 +15989,13 @@ dialog.mine-dialog .wrx-strat-import-area {
   background: transparent;
   color: var(--wt-muted);
   cursor: pointer;
+  min-width: 24px;
+  min-height: 24px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 12px;
   line-height: 1;
   padding: 0 2px;
@@ -15992,6 +16012,11 @@ dialog.mine-dialog .wrx-strat-import-area {
   appearance: none;
   border: 0;
   border-radius: 4px;
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   padding: 2px 6px;
   background: color-mix(in srgb, var(--wt-raised) 90%, transparent);
   color: var(--wt-muted);
@@ -16349,12 +16374,16 @@ dialog.mine-dialog .wrx-strat-import-area {
 }
 
 .wrx.fased-mine-root .wrx-miner-form i.is-near {
-  background: var(--wt-warn-fill);
+  background: transparent;
+  box-shadow: inset 0 0 0 1.4px var(--wt-warn-fill);
 }
 
 .wrx.fased-mine-root .wrx-miner-form i.is-loss {
-  background: var(--wt-danger-fill);
-  opacity: 0.72;
+  width: 6px;
+  height: 2.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--wt-muted) 55%, transparent);
+  opacity: 1;
 }
 
 @media (max-width: 900px) {
@@ -16718,8 +16747,8 @@ dialog.mine-dialog .wrx-strat-import-area {
 }
 
 .wrx.fased-mine-root .wrx-rc-edge-pill.is-neg {
-  background: color-mix(in srgb, var(--mine-w2-neg) 14%, transparent);
-  color: var(--mine-w2-neg);
+  background: color-mix(in srgb, var(--wt-danger-fill) 14%, transparent);
+  color: var(--wt-danger);
 }
 
 .wrx.fased-mine-root .wrx-rc-col.is-v2 .wrx-rc-track i.is-hit-bar {

@@ -3,6 +3,7 @@ package wenmining
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -177,16 +178,32 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	proj := onchain.ProjectFcodVaultAt(vs, xfcodSupplyAtoms, nowSec)
 
 	var walletFcod, walletXfcod float64
+	var walletXfcodAtoms uint64
 	if userFcodIdx >= 0 && userFcodIdx < len(raws) && len(raws[userFcodIdx]) >= 165 {
 		walletFcod = float64(binary.LittleEndian.Uint64(raws[userFcodIdx][64:72])) / scale
 	}
 	if userXfcodIdx >= 0 && userXfcodIdx < len(raws) && len(raws[userXfcodIdx]) >= 165 {
-		walletXfcod = float64(binary.LittleEndian.Uint64(raws[userXfcodIdx][64:72])) / scale
+		walletXfcodAtoms = binary.LittleEndian.Uint64(raws[userXfcodIdx][64:72])
+		walletXfcod = float64(walletXfcodAtoms) / scale
 	}
 	supplyHuman := float64(xfcodSupplyAtoms) / scale
+	totalSharesHuman := float64(proj.TotalShares) / scale
+	if totalSharesHuman <= 0 {
+		totalSharesHuman = supplyHuman
+	}
 	sharePct := 0.0
-	if supplyHuman > 0 && walletXfcod > 0 {
-		sharePct = (walletXfcod / supplyHuman) * 100.0
+	if totalSharesHuman > 0 && walletXfcod > 0 {
+		sharePct = (walletXfcod / totalSharesHuman) * 100.0
+	}
+	walletPosFcod := walletXfcod * proj.ExchangeRate
+	if walletXfcodAtoms > 0 && proj.TotalShares > 0 {
+		grossAtoms, _, _ := onchain.QuoteFcodRedeemInstant(walletXfcodAtoms, proj.EffectiveAssetsFcod, proj.TotalShares, vs.ExitFeeBps)
+		walletPosFcod = float64(grossAtoms) / scale
+	}
+	pendingHashHex := ""
+	var zeroHash [32]byte
+	if vs.PendingActionHash != zeroHash {
+		pendingHashHex = hex.EncodeToString(vs.PendingActionHash[:])
 	}
 	pol := defaultFcodPreviewPolicy()
 	pol.ExitFeeBps = vs.ExitFeeBps
@@ -211,13 +228,16 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 		StreamEndTs:           vs.StreamEndTs,
 		StreamDurationSecs:    vs.StreamDurationSecs,
 		XfcodSupply:           supplyHuman,
+		TotalShares:           totalSharesHuman,
+		PendingActionHash:     pendingHashHex,
+		PendingActionEta:      vs.PendingActionEta,
 		TotalRewardsFunded:    float64(vs.TotalRewardsFunded) / scale,
 		TotalExitFeesRetained: float64(vs.TotalExitFeesRetained) / scale,
 		EpochCount:            vs.EpochCount,
 		AnnualizedApyPct:      proj.AnnualizedApyPct,
 		WalletFcodBalance:     walletFcod,
 		WalletXfcodBalance:    walletXfcod,
-		WalletPositionFcod:    walletXfcod * proj.ExchangeRate,
+		WalletPositionFcod:    walletPosFcod,
 		WalletSharePct:        sharePct,
 		RateHistory:           []FcodRatePoint{{Ts: nowSec, Rate: proj.ExchangeRate}},
 		Buybacks:              []FcodBuybackEvent{},
@@ -284,6 +304,9 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				StreamEndTs           int64   `json:"streamEndTs"`
 				StreamDurationSecs    int64   `json:"streamDurationSecs"`
 				XfcodSupply           string  `json:"xfcodSupply"`
+				TotalShares           string  `json:"totalShares"`
+				PendingActionHash     string  `json:"pendingActionHash"`
+				PendingActionEta      int64   `json:"pendingActionEta"`
 				TotalRewardsFunded    string  `json:"totalRewardsFunded"`
 				TotalExitFeesRetained string  `json:"totalExitFeesRetained"`
 				EpochCount            string  `json:"epochCount"`
@@ -319,6 +342,10 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 		effAssets := parseAtomsFloat(payload.Vault.EffectiveAssetsFcod, scale)
 		streamRem := parseAtomsFloat(payload.Vault.StreamRemainingFcod, scale)
 		supply := parseAtomsFloat(payload.Vault.XfcodSupply, scale)
+		totalShares := parseAtomsFloat(payload.Vault.TotalShares, scale)
+		if totalShares <= 0 {
+			totalShares = supply
+		}
 		rate := payload.Vault.ExchangeRate
 		if rate <= 0 {
 			rate = 1.0
@@ -329,8 +356,8 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			userXfcod = parseAtomsFloat(payload.User.XfcodBalance, scale)
 		}
 		sharePct := 0.0
-		if supply > 0 && userXfcod > 0 {
-			sharePct = (userXfcod / supply) * 100.0
+		if totalShares > 0 && userXfcod > 0 {
+			sharePct = (userXfcod / totalShares) * 100.0
 		}
 		epochCount, _ := strconv.ParseUint(strings.TrimSpace(payload.Vault.EpochCount), 10, 64)
 		hist := make([]FcodRatePoint, 0, len(payload.RateHistory))
@@ -377,6 +404,9 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			StreamEndTs:           payload.Vault.StreamEndTs,
 			StreamDurationSecs:    payload.Vault.StreamDurationSecs,
 			XfcodSupply:           supply,
+			TotalShares:           totalShares,
+			PendingActionHash:     strings.TrimSpace(payload.Vault.PendingActionHash),
+			PendingActionEta:      payload.Vault.PendingActionEta,
 			TotalRewardsFunded:    parseAtomsFloat(payload.Vault.TotalRewardsFunded, scale),
 			TotalExitFeesRetained: parseAtomsFloat(payload.Vault.TotalExitFeesRetained, scale),
 			EpochCount:            epochCount,
@@ -458,18 +488,31 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		if slipBps == 0 || slipBps > 5000 {
 			slipBps = 50 // 0.50% default slippage guard
 		}
-		rate := st.ExchangeRate
-		if rate <= 0 {
-			rate = 1.0
+		effAssetsAtoms := uint64(math.Round(max(0, st.EffectiveAssetsFcod) * scale))
+		totalSharesHuman := st.TotalShares
+		if totalSharesHuman <= 0 {
+			totalSharesHuman = st.XfcodSupply
 		}
-		var expected float64
-		if op == custody.MiningOpFcodDeposit {
-			expected = req.Amount / rate
+		totalSharesAtoms := uint64(math.Round(max(0, totalSharesHuman) * scale))
+		var expectedAtoms uint64
+		if effAssetsAtoms > 0 || totalSharesAtoms > 0 || st.ExchangeRate == 1.0 || st.ExchangeRate <= 0 {
+			if op == custody.MiningOpFcodDeposit {
+				expectedAtoms = onchain.QuoteFcodDepositShares(amtAtoms, effAssetsAtoms, totalSharesAtoms)
+			} else {
+				_, _, expectedAtoms = onchain.QuoteFcodRedeemInstant(amtAtoms, effAssetsAtoms, totalSharesAtoms, st.ExitFeeBps)
+			}
+			minOutAtoms = expectedAtoms * uint64(10_000-slipBps) / 10_000
 		} else {
-			exitFee := float64(st.ExitFeeBps) / 10000.0
-			expected = req.Amount * rate * (1.0 - exitFee)
+			rate := st.ExchangeRate
+			var expected float64
+			if op == custody.MiningOpFcodDeposit {
+				expected = req.Amount / rate
+			} else {
+				exitFee := float64(st.ExitFeeBps) / 10000.0
+				expected = req.Amount * rate * (1.0 - exitFee)
+			}
+			minOutAtoms = uint64(math.Floor(expected * (1.0 - float64(slipBps)/10000.0) * scale))
 		}
-		minOutAtoms = uint64(math.Floor(expected * (1.0 - float64(slipBps)/10000.0) * scale))
 	}
 	if minOutAtoms == 0 {
 		minOutAtoms = 1

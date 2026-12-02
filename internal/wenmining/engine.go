@@ -1414,10 +1414,14 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 	var cands []cand
 	bestFits := false
 	bestCount := uint32(math.MaxUint32)
+	maxShardEntries := uint32(onchain.WENMiningMaxPagesPerShard * onchain.WENMiningPageEntries)
 	for sid := uint8(0); sid < rk.ShardCount; sid++ {
 		var cnt uint32
 		if sh := shards[sid]; sh != nil {
 			cnt = sh.Count
+		}
+		if cnt+uint32(legCount) > maxShardEntries {
+			continue
 		}
 		remOnPage := int(onchain.WENMiningPageEntries) - int(cnt%uint32(onchain.WENMiningPageEntries))
 		fits := legCount <= remOnPage
@@ -1562,7 +1566,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		startSec := rt.Epoch + int64(round.RoundSlot)*onchain.WENMiningRoundIntervalSec
 		cutSec := startSec - onchain.WENMiningRoundIntervalSec
 		latestOK := rt.Issuance.LatestSlot == nil || round.RoundSlot > *rt.Issuance.LatestSlot
-		if !rt.Paused && (rt.Phase == 0 || rt.Phase == 1) && rt.Epoch > 0 && latestOK && nowSec >= cutSec && nowSec < cutSec+onchain.WENMiningOpenRoundWindowSec {
+		if !rt.Paused && (rt.Phase == 0 || rt.Phase == 1) && rt.Epoch > 0 && latestOK && nowSec >= cutSec+onchain.WENMiningOpenRoundPublicDelaySec && nowSec < cutSec+onchain.WENMiningOpenRoundWindowSec {
 			prependOpenRound = true
 			shardID = onchain.WENMiningUnshardedShardID
 			baseEntryIndex = 0

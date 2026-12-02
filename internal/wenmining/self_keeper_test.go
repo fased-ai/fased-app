@@ -799,14 +799,28 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 	unshardedRk.Stage = 2
 	unshardedRk.Scanned = 12
 	unshardedRk.Allocated = 12
-	// Predecessor 40 != settled 39 -> must NOT submit finish yet!
-	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled}); ok {
-		t.Fatal("expected finish blocked when previous_slot != runtime.settled_slot")
+	// Wave 3 HoL decoupling:
+	// 1. Bootstrap (OriginalPhase == 0): Predecessor 40 != settled 39 -> must NOT submit finish yet!
+	unshardedRk.OriginalPhase = 0
+	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{Phase: 0, SettledSlot: &rtSettled}); ok {
+		t.Fatal("expected bootstrap finish blocked when previous_slot != runtime.settled_slot")
 	}
+	// 2. Normal (OriginalPhase == 1): blocked if runtime is still Bootstrap (0) or Draining (2),
+	//    allowed out-of-order once runtime is Normal (Phase == 1) even when settled_slot (39) != previous_slot (40).
+	unshardedRk.OriginalPhase = 1
+	if _, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{Phase: 0, SettledSlot: &rtSettled}); ok {
+		t.Fatal("expected normal finish blocked while runtime is in bootstrap phase 0")
+	}
+	reqFinNormal, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{Phase: 1, SettledSlot: &rtSettled})
+	if !ok || reqFinNormal.FallbackStep != "finish" {
+		t.Fatalf("expected normal finish allowed out-of-order when runtime phase==1: ok=%v req=%+v", ok, reqFinNormal)
+	}
+	// 3. Bootstrap finish succeeds once predecessor settled.
+	unshardedRk.OriginalPhase = 0
 	rtSettled = 40
-	reqFin, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{SettledSlot: &rtSettled})
+	reqFin, ok := eng.planTier2FallbackStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", 41, unshardedRk, &onchain.WENMiningRuntimeAccount{Phase: 0, SettledSlot: &rtSettled})
 	if !ok || reqFin.FallbackStep != "finish" {
-		t.Fatalf("expected finish once predecessor settled: ok=%v req=%+v", ok, reqFin)
+		t.Fatalf("expected bootstrap finish once predecessor settled: ok=%v req=%+v", ok, reqFin)
 	}
 
 	// 7. Verify MasterChef pending staking BTC computation (even when UnclaimedBtc == 0).

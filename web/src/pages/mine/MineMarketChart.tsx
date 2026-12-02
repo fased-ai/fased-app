@@ -3941,6 +3941,7 @@ function TradingViewCanvas({
       <div
         ref={hostRef}
         className="rmc-tv-canvas"
+        role="img"
         aria-label={`BTC/USD ${interval} interactive chart`}
       />
       {overlayModel.plotW > 0 && (
@@ -5894,7 +5895,7 @@ export function MineMarketChart({
             <button
               type="button"
               className={`rmc-dd-trigger rmc-dd-tf${openMenu === "interval" ? " is-open" : ""}`}
-              aria-label="Timeframe"
+              aria-label={`${activeTimeLabel} — Timeframe`}
               title="Timeframe"
               aria-haspopup="menu"
               aria-expanded={openMenu === "interval"}
@@ -6004,7 +6005,11 @@ export function MineMarketChart({
               <button
                 type="button"
                 className={`rmc-dd-trigger rmc-dd-icon${openMenu === "indicators" ? " is-open" : ""}${activeIndicatorCount > 0 ? " has-active" : ""}`}
-                aria-label="Indicators"
+                aria-label={
+                  activeIndicatorCount > 0
+                    ? `${activeIndicatorCount} Indicators`
+                    : "Indicators"
+                }
                 title="Indicators"
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "indicators"}
@@ -6124,7 +6129,11 @@ export function MineMarketChart({
                 <button
                   type="button"
                   className={`rmc-tool-split-caret${openMenu === "tools" ? " is-open" : ""}`}
-                  aria-label="Chart drawing tools"
+                  aria-label={
+                    drawingsCount > 0
+                      ? `${drawingsCount} Chart drawing tools`
+                      : "Chart drawing tools"
+                  }
                   title="Choose drawing tool or toggle sticky mode"
                   aria-haspopup="menu"
                   aria-expanded={openMenu === "tools"}

@@ -322,62 +322,97 @@ export function MineLeftRail({
           </div>
         </dl>
 
-        {/* Bootstrap mode replaces protocol cards (1:1 WEN) */}
+        {/* Bootstrap mode replaces global 2x2 protocol card; personal stake (if funded) & claim stay accessible */}
         {isBootstrap && stats ? (
-          <section
-            className="mine-rail-box-card mine-rail-bootstrap-card"
-            aria-label="Bootstrap graduation progress"
-          >
-            <dl className="mine-asset-dl">
-              <div>
-                <dt>Status</dt>
-                <dd>{phaseLabel}</dd>
-              </div>
-            </dl>
-            <div className="mine-rail-prog-row">
-              <span>SOL</span>
-              <b>
-                {formatSolFloat(stats.lpSol)} / {formatSolFloat(stats.lpSolMin)}
-              </b>
-            </div>
-            <progress
-              className="mine-bootstrap-progress"
-              max={10000}
-              value={Math.round(lpSolPct * 100)}
-              aria-label="SOL bootstrap target"
-            />
-            <div className="mine-rail-prog-row">
-              <span>WENSAT</span>
-              <b>
-                {formatSatFloat(stats.lpSat, { compact: true })} /{" "}
-                {formatSatFloat(stats.lpSatMin, { compact: true })}
-              </b>
-            </div>
-            <progress
-              className="mine-bootstrap-progress"
-              max={10000}
-              value={Math.round(lpSatPct * 100)}
-              aria-label="WENSAT bootstrap target"
-            />
-            <dl className="mine-asset-dl">
-              {boostLeft !== null && (
+          <div className="mine-rail-protocol">
+            <section
+              className="mine-rail-box-card mine-rail-bootstrap-card"
+              aria-label="Bootstrap graduation progress"
+            >
+              <dl className="mine-asset-dl">
                 <div>
-                  <dt>{stats.boostMultiplier || 24}× Boost left</dt>
+                  <dt>Status</dt>
+                  <dd>{phaseLabel}</dd>
+                </div>
+              </dl>
+              <div className="mine-rail-prog-row">
+                <span>SOL</span>
+                <b>
+                  {formatSolFloat(stats.lpSol)} /{" "}
+                  {formatSolFloat(stats.lpSolMin)}
+                </b>
+              </div>
+              <progress
+                className="mine-bootstrap-progress"
+                max={10000}
+                value={Math.round(lpSolPct * 100)}
+                aria-label="SOL bootstrap target"
+              />
+              <div className="mine-rail-prog-row">
+                <span>WENSAT</span>
+                <b>
+                  {formatSatFloat(stats.lpSat, { compact: true })} /{" "}
+                  {formatSatFloat(stats.lpSatMin, { compact: true })}
+                </b>
+              </div>
+              <progress
+                className="mine-bootstrap-progress"
+                max={10000}
+                value={Math.round(lpSatPct * 100)}
+                aria-label="WENSAT bootstrap target"
+              />
+              <dl className="mine-asset-dl">
+                {boostLeft !== null && (
+                  <div>
+                    <dt>{stats.boostMultiplier || 24}× Boost left</dt>
+                    <dd>
+                      {boostLeft <= 0
+                        ? "Retired"
+                        : `${formatSatFloat(boostLeft, { compact: true })} WENSAT`}
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt>Vesting</dt>
                   <dd>
-                    {boostLeft <= 0
-                      ? "Retired"
-                      : `${formatSatFloat(boostLeft, { compact: true })} WENSAT`}
+                    {tgePct}% TGE · {vestDays}d
                   </dd>
                 </div>
-              )}
-              <div>
-                <dt>Vesting</dt>
-                <dd>
-                  {tgePct}% TGE · {vestDays}d
-                </dd>
+              </dl>
+            </section>
+
+            {selectedWalletId && (walletSat > 0 || stakedSat > 0) && (
+              <div className="mine-rail-box-card mine-rail-stake-card">
+                <dl className="mine-rail-stats-grid">
+                  <div>
+                    <dt>WENSAT</dt>
+                    <dd title={exactFloatTip(walletSat, 9, "WENSAT")}>
+                      {formatSatFloat(walletSat, { compact: true })}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Staked</dt>
+                    <dd
+                      title={
+                        userPoolSharePct !== null && userPoolSharePct > 0
+                          ? `Pool share: ${userPoolSharePct.toFixed(1)}%`
+                          : exactFloatTip(stakedSat, 9, "WENSAT")
+                      }
+                    >
+                      {formatSatFloat(stakedSat, { compact: true })}
+                    </dd>
+                  </div>
+                </dl>
+                <button
+                  type="button"
+                  className="mine-rail-card-btn"
+                  onClick={() => onNavigateSub("stake")}
+                >
+                  Stake
+                </button>
               </div>
-            </dl>
-          </section>
+            )}
+          </div>
         ) : (
           <div className="mine-rail-protocol">
             {/* Card 1: Global Protocol 2x2 Stats */}
@@ -461,61 +496,59 @@ export function MineLeftRail({
                 Stake
               </button>
             </div>
+          </div>
+        )}
 
-            {/* Card 3: Claimable Rewards — shown only when rewards are ready (1:1 WEN) */}
-            {hasClaimable && (
-              <div
-                className="mine-rail-box-card mine-rail-claim-card"
-                aria-label="Claim"
-              >
-                <div className="mine-rail-claim-head">
-                  <span>
-                    Claim
-                    {claimBadgeCount > 0 && (
-                      <em className="mine-tab-badge is-alert">
-                        {claimBadgeCount}
-                      </em>
-                    )}
-                  </span>
-                </div>
-                <div className="mine-rail-claim-vals">
-                  {claimSol > 0 && (
-                    <b title={exactFloatTip(claimSol, 9, "SOL")}>
-                      {formatSolFloat(claimSol, { compact: true })}{" "}
-                      <small>SOL</small>
-                    </b>
-                  )}
-                  {claimSol > 0 && claimSat > 0 && (
-                    <i className="mine-rail-claim-dot" aria-hidden="true">
-                      ·
-                    </i>
-                  )}
-                  {claimSat > 0 && (
-                    <b title={exactFloatTip(claimSat, 9, "WENSAT")}>
-                      {formatSatFloat(claimSat, { compact: true })}{" "}
-                      <small>WENSAT</small>
-                    </b>
-                  )}
-                  {(claimSol > 0 || claimSat > 0) && claimBtc > 0 && (
-                    <i className="mine-rail-claim-dot" aria-hidden="true">
-                      ·
-                    </i>
-                  )}
-                  {claimBtc > 0 && (
-                    <b title={exactFloatTip(claimBtc, 8, "BTC")}>
-                      {formatBtcFloat(claimBtc)} <small>BTC</small>
-                    </b>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="mine-rail-card-btn is-claim"
-                  onClick={onOpenClaim}
-                >
-                  Claim
-                </button>
-              </div>
-            )}
+        {/* Claimable Rewards — always accessible in both Bootstrap and Graduated phases */}
+        {hasClaimable && (
+          <div
+            className="mine-rail-box-card mine-rail-claim-card"
+            aria-label="Claim"
+          >
+            <div className="mine-rail-claim-head">
+              <span>
+                Claim
+                {claimBadgeCount > 0 && (
+                  <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
+                )}
+              </span>
+            </div>
+            <div className="mine-rail-claim-vals">
+              {claimSol > 0 && (
+                <b title={exactFloatTip(claimSol, 9, "SOL")}>
+                  {formatSolFloat(claimSol, { compact: true })}{" "}
+                  <small>SOL</small>
+                </b>
+              )}
+              {claimSol > 0 && claimSat > 0 && (
+                <i className="mine-rail-claim-dot" aria-hidden="true">
+                  ·
+                </i>
+              )}
+              {claimSat > 0 && (
+                <b title={exactFloatTip(claimSat, 9, "WENSAT")}>
+                  {formatSatFloat(claimSat, { compact: true })}{" "}
+                  <small>WENSAT</small>
+                </b>
+              )}
+              {(claimSol > 0 || claimSat > 0) && claimBtc > 0 && (
+                <i className="mine-rail-claim-dot" aria-hidden="true">
+                  ·
+                </i>
+              )}
+              {claimBtc > 0 && (
+                <b title={exactFloatTip(claimBtc, 8, "BTC")}>
+                  {formatBtcFloat(claimBtc)} <small>BTC</small>
+                </b>
+              )}
+            </div>
+            <button
+              type="button"
+              className="mine-rail-card-btn is-claim"
+              onClick={onOpenClaim}
+            >
+              Claim
+            </button>
           </div>
         )}
       </article>

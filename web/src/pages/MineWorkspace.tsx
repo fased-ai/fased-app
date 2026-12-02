@@ -4389,6 +4389,7 @@ export function MineWorkspace() {
             <button
               type="button"
               className="mine-rail-asset-select"
+              aria-label="Satcoin — Select asset"
               onClick={() => setMarketsOpen(true)}
             >
               <img
@@ -4865,11 +4866,16 @@ export function MineWorkspace() {
               initialPipeline={importedPipeline}
               onConsumeInitialPipeline={() => setImportedPipeline(null)}
               crowdWinPct={
-                leaderboard?.windows?.all?.avgWinRateBps != null
-                  ? leaderboard.windows.all.avgWinRateBps / 100
-                  : leaderboard?.avgWinRateBps != null
-                    ? leaderboard.avgWinRateBps / 100
-                    : null
+                (leaderboard?.roundsArchive?.length ||
+                  leaderboard?.rounds?.length ||
+                  leaderboard?.windows?.all?.roundsCount ||
+                  0) === 0
+                  ? null
+                  : leaderboard?.windows?.all?.avgWinRateBps != null
+                    ? leaderboard.windows.all.avgWinRateBps / 100
+                    : leaderboard?.avgWinRateBps != null
+                      ? leaderboard.avgWinRateBps / 100
+                      : null
               }
               online={telemetryOnline}
               onSaveStrategy={async (inp) => {

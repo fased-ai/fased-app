@@ -695,8 +695,10 @@ export function buildPortfolioCsv(
     "asset,round,start_utc,entries,committed_sol,returned_sol,net_sol,wensat_awarded,btc_acquired,unclaimed,note";
   const fSol = (v: bigint) => (Number(v) / 1e9).toFixed(6);
   const fBtc = (v: bigint) => (Number(v) / 1e8).toFixed(8);
-  const escCsv = (val: string) =>
-    /[",\n\r]/.test(val) ? `"${val.replace(/"/g, '""')}"` : val;
+  const escCsv = (val: string) => {
+    const safe = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
   const rows = pastRounds.map((s) => {
     const pr = protoRoundBySlot.get(s.roundSlot);
     const startSec = pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : 0);
@@ -1247,7 +1249,7 @@ export function MinePortfolioPage({
           <button
             type="button"
             className="wrx-asset-select wrx-assets-picker-btn"
-            aria-label="Select portfolio asset scope"
+            aria-label={`${isAllScope ? "All Assets" : "Satcoin"} — Select portfolio asset scope`}
             aria-haspopup="dialog"
             onClick={() => setShowAssetModal(true)}
           >

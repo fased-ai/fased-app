@@ -27,27 +27,30 @@ const (
 	WENMiningDefaultBoostMult    = uint16(24)                  // 24x bootstrap multiplier
 	WENMiningBootstrapVestingSec = uint32(2_592_000)           // 30d vest
 	WENMiningDefaultTGEBps       = uint16(1000)                // 10% TGE
-	WENMiningRoundIntervalSec    = int64(600)
-	WENMiningOpenRoundWindowSec  = int64(30)
-	WENMiningSlotsPerYear        = uint64(52_560)
-	WENMiningMaxShards           = 32
-	WENMiningUnshardedShardID    = uint8(255)
-	WENMiningPageEntries         = 8
-	BPFLoaderUpgradeableID       = "BPFLoaderUpgradeab1e11111111111111111111111"
-	SolanaTokenProgramID         = Token
-	SolanaAssociatedTokenID      = AssociatedToken
-	WENMiningDevnetELFBytes      = 641_664
-	WENMiningMainnetELFBytes     = 643_840
+	WENMiningRoundIntervalSec        = int64(600)
+	WENMiningOpenRoundWindowSec      = int64(30)
+	WENMiningOpenRoundPublicDelaySec = int64(15)
+	WENMiningSlotsPerYear            = uint64(52_560)
+	WENMiningMaxShards               = 32
+	WENMiningUnshardedShardID        = uint8(255)
+	WENMiningPageEntries             = 8
+	WENMiningMaxPagesPerShard        = 128
+	WENMiningMaxUnshardedPages       = 768
+	BPFLoaderUpgradeableID           = "BPFLoaderUpgradeab1e11111111111111111111111"
+	SolanaTokenProgramID             = Token
+	SolanaAssociatedTokenID          = AssociatedToken
+	WENMiningDevnetELFBytes          = 642_624
+	WENMiningMainnetELFBytes         = 644_896
 
 	// Pinned Devnet & Zero-Pyth Mainnet ELF metadata (Mainnet addresses come from signed manifest).
 	WENMiningDevnetProgramID        = "WAcbznz9veHLEU4qup2eqvwQcGzLeV7hYvAtfaQTrVY"
 	WENMiningDevnetProgramDataID    = "6YHn2R8rauQs5JT1ACd6oyrZ5PsJ2SKEP6oZLdvx1S7z"
 	WENMiningDevnetLedgerID         = "DXYmEs4veeHR5sFXMdnsfmrjL3gEuGhuawcQwxgb5V46"
 	WENMiningDevnetBTCMint          = "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9"
-	WENMiningDevnetELFSHA256        = "944c26aa5ba1644bdfbed1fe697ab1cf25473b04ec0e2c2cb7da8ab5d6342612"
-	WENMiningDevnetVendorELFSHA256  = "944c26aa5ba1644bdfbed1fe697ab1cf25473b04ec0e2c2cb7da8ab5d6342612"
-	WENMiningMainnetELFSHA256       = "db7172b08c93b5136b83383bcaef183c1b8f31b269beb847a4ffe0521293af4d"
-	WENMiningMainnetVendorELFSHA256 = "db7172b08c93b5136b83383bcaef183c1b8f31b269beb847a4ffe0521293af4d"
+	WENMiningDevnetELFSHA256        = "0f1a356ce4960f2fa50d3792f79eb41c9a1e8c4f94f1ccf94c81ebef8e44bb46"
+	WENMiningDevnetVendorELFSHA256  = "0f1a356ce4960f2fa50d3792f79eb41c9a1e8c4f94f1ccf94c81ebef8e44bb46"
+	WENMiningMainnetELFSHA256       = "260e34771cdad30e0cb8d86aa19c7145bee9b0b295f39b62645514896cfd34c6"
+	WENMiningMainnetVendorELFSHA256 = "260e34771cdad30e0cb8d86aa19c7145bee9b0b295f39b62645514896cfd34c6"
 	WENMiningMainnetBTCMint         = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"
 
 	// Mainnet remains intentionally empty until unlocked via signed manifest + BPF check + owner step-up.

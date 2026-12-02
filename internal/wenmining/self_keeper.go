@@ -1016,7 +1016,9 @@ ORDER BY round_slot DESC LIMIT 4`,
 //	Stage 0: MergeShardsBatch(38) until MergedShardsMask == fullMask, then BeginSettlement(9)
 //	Stage 1: ScanPagesBatch(40) per active unscanned shard (or unsharded Scanned/8)
 //	Stage 2: AllocatePagesBatch(41) per active unallocated shard (or unsharded Allocated/8),
-//	         then FinishSettlement(12) once PreviousSlot == Runtime.SettledSlot
+//	         then FinishSettlement(12): Normal rounds (OriginalPhase==1) decouple from
+//	         PreviousSlot once Runtime.Phase != 0 && != 2; Bootstrap rounds still require
+//	         PreviousSlot == Runtime.SettledSlot.
 func (e *Engine) planTier2FallbackStep(
 	ctx context.Context,
 	cluster, walletID, prog, rkAddr string,
@@ -1124,8 +1126,14 @@ func (e *Engine) planTier2FallbackStep(
 			base.PageCount = min(uint32(8), totalPages-startPg)
 			return base, true
 		}
-		// Verify predecessor slot settled before calling FinishSettlement(12) to avoid guaranteed revert.
-		if rk.PreviousSlot != nil {
+		// Wave 3 settlement.rs HoL decoupling:
+		// - Normal rounds (OriginalPhase == 1): only require rt.Phase != 0 && rt.Phase != 2 (no PreviousSlot lock).
+		// - Bootstrap rounds (OriginalPhase == 0): still require PreviousSlot == Runtime.SettledSlot.
+		if rk.OriginalPhase == 1 {
+			if rt == nil || rt.Phase == 0 || rt.Phase == 2 {
+				return FallbackSettleRequest{}, false
+			}
+		} else if rk.PreviousSlot != nil {
 			if rt == nil || rt.SettledSlot == nil || *rk.PreviousSlot != *rt.SettledSlot {
 				return FallbackSettleRequest{}, false
 			}

@@ -1993,6 +1993,13 @@ export function MineStakePage({
                     </div>
                   )}
                 </dl>
+                {mode === "stake" && (walletSatBig ?? 0n) < minStakeAtoms && (
+                  <p className="wrx-muted-line">
+                    {(walletSatBig ?? 0n) === 0n
+                      ? "Mine or acquire at least 1 WENSAT to stake."
+                      : "Minimum stake is 1 WENSAT."}
+                  </p>
+                )}
               </>
             )}
           </div>
