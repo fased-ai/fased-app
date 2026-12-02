@@ -1157,9 +1157,8 @@ test("bounded news inputs retain provenance across UI CLI and restart, hold depe
   });
 });
 
-test("WEN paper journey shares UI and CLI review, cancel and restart receipts without live authority", async ({
+test("legacy WEN paper actions are retired while #terminals/satcoin redirects cleanly to #mine", async ({
   page,
-  isMobile,
 }) => {
   test.setTimeout(60000);
   await page.goto(url);
@@ -1189,281 +1188,30 @@ test("WEN paper journey shares UI and CLI review, cancel and restart receipts wi
   const ordinary = await privateCLI(["agents"]);
   expect(ordinary.providerCallsEnabled).toBe(true);
   expect(ordinary.financialExecution).toBe(false);
-  const listen = new URL(url).host;
-  await stop();
-  await start(true, listen);
-  await page.reload();
-  await expect(
-    page.getByRole("button", { name: "Sign out", exact: true }),
-  ).toBeVisible();
-  const fixtureView = await privateCLI(["agents"]);
-  expect(fixtureView.tasks).toEqual(ordinary.tasks);
-  expect(fixtureView.runs).toEqual(ordinary.runs);
-  const command = async (c: object) => {
-    const prior = await privateCLI(["agents"]);
-    return privateCLI(["agents", "--request-stdin"], {
-      revision: prior.revision,
-      ...c,
-    });
-  };
-  let v = await command({
-    action: "wen-paper-prepare",
-    name: "UI range C",
-    wen: { budgetSOL: "0.25", selection: "2", validForSeconds: 300 },
-  });
-  expect(v.tasks).toHaveLength(1);
-  expect(v.runs).toHaveLength(0);
-  expect(v.tasks[0].wen.budgetSOL).toBe("0.25");
-  expect(v.providerCallsEnabled).toBe(false);
-  expect(v.financialExecution).toBe(false);
-  const task = v.tasks[0];
-  v = await command({
-    action: "wen-paper-approve",
-    id: task.id,
-    consentDigest: task.wen.digest,
-  });
-  v = await command({ action: "task-pause", id: task.id });
-  expect(v.tasks[0].state).toBe("paused");
-  v = await command({ action: "task-resume", id: task.id });
-  expect(v.tasks[0].state).toBe("scheduled");
-  v = await command({ action: "task-run", id: task.id });
-  expect(v.runs).toHaveLength(1);
-  expect(v.notices).toHaveLength(1);
-  const result = v.runs[0].wen;
-  expect(result.receipt.amount).toBe("250000000");
-  expect(result.receipt.settled).toBe(false);
-  expect(result.receipt.sat).toBe("0");
-  expect(result.receipt.principal).toBe("0");
-  expect(result.receipt.outcome).toBeNull();
-  expect(result.planDigest).toBe(task.wen.digest);
-  expect(
-    result.instructions.map((i: { operation: string }) => i.operation),
-  ).toEqual(["open", "commit", "reveal"]);
-  v = await command({
-    action: "wen-paper-prepare",
-    name: "CLI cancel",
-    wen: { budgetSOL: "0.01", selection: "0", validForSeconds: 300 },
-  });
-  const cliCancelTask = v.tasks.find(
-    (item: { name: string }) => item.name === "CLI cancel",
-  );
-  v = await command({ action: "wen-paper-cancel", id: cliCancelTask.id });
-  expect(
-    v.tasks.find((item: { name: string }) => item.name === "CLI cancel")?.state,
-  ).toBe("cancelled");
-  const other = await privateCLI(["agents", "--profile", "news-researcher"]);
-  expect(other.tasks).toHaveLength(0);
-  expect(other.runs).toHaveLength(0);
-  await stop();
-  await start(true);
-  await page.goto(url + "/#mine");
-  await revealControl(
-    page,
-    page.getByLabel("Owner password", { exact: true }),
-    "",
-  );
-  await page
-    .getByLabel("Owner password", { exact: true })
-    .fill(fixturePassword);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("region", { name: "Mine" })).toBeVisible();
-  v = await privateCLI(["agents"]);
-  expect(v.runs).toHaveLength(1);
-  expect(v.runs[0].wen.receiptSha256).toBe(result.receiptSha256);
-  expect(external).toEqual([]);
-  expect(
-    await page.evaluate(
-      () => document.documentElement.scrollWidth <= window.innerWidth,
-    ),
-  ).toBe(true);
-  await mkdir(".evidence/wen-paper", { recursive: true });
-  await captureScreenshot(page, {
-    path: `.evidence/wen-paper/${isMobile ? "mobile" : "desktop"}.png`,
-    fullPage: true,
-  });
-});
-
-test("WEN paper context hands off UI and CLI to frozen same-profile chat with optional consented fixture AI", async ({
-  page,
-  isMobile,
-}) => {
-  test.setTimeout(60000);
-  await stop();
-  await start(true);
-  await page.goto(url);
-  const claim = JSON.parse(
-    await readFile(join(dir, "claim-code.json"), "utf8"),
-  );
-  await openOwnerSetup(page, claim.code);
-  await revealControl(page, page.getByLabel("Create owner password"), "");
-  await page.getByLabel("Create owner password").fill(fixturePassword);
-  await page.getByRole("button", { name: "Claim workspace" }).click();
-  await expect(
-    page.getByRole("button", { name: "Sign out", exact: true }),
-  ).toBeVisible();
-  const login = spawn(binary, ["login", "--data-dir", dir, "--password-stdin"]);
-  login.stdin!.end(fixturePassword + "\n");
-  expect((await once(login, "exit"))[0]).toBe(0);
-  const external: string[] = [];
-  const fixtureOrigins = new Set([new URL(url).origin]);
-  page.on("request", (r) => {
-    if (!fixtureOrigins.has(new URL(r.url()).origin)) external.push(r.url());
-  });
-  const command = async (c: object) => {
-    const v = await privateCLI(["agents"]);
-    return privateCLI(["agents", "--request-stdin"], {
-      revision: v.revision,
-      ...c,
-    });
-  };
-  let v = await command({
-    action: "wen-paper-prepare",
-    name: "UI explained entry",
-    wen: { budgetSOL: "0.25", selection: "2", validForSeconds: 300 },
-  });
-  const task = v.tasks[0];
-  await command({
-    action: "wen-paper-approve",
-    id: task.id,
-    consentDigest: task.wen.digest,
-  });
-  v = await command({ action: "task-run", id: task.id });
-  const receiptHash = v.runs[0].wen.receiptSha256;
-  await command({ action: "wen-paper-explain", id: task.id });
-  await page.goto(url + "/#agents/review");
-  const snapshot = page
-    .locator(".local-messages article")
-    .filter({ hasText: "Frozen WEN paper context v1" });
-  await expect(snapshot).toContainText(receiptHash);
-  await expect(snapshot).toContainText(task.wen.digest);
-  await expect(snapshot).toContainText("not current state");
-  v = await privateCLI(["agents"]);
-  const originalText = v.messages[0].text;
-  expect(await snapshot.locator("p").textContent()).toBe(originalText);
-  const review = page.getByRole("region", {
-    name: "Optional AI request review",
-  });
-  await revealControl(page, review.getByLabel("Message", { exact: true }), "");
-  await review
-    .getByLabel("Message", { exact: true })
-    .fill("Explain these frozen paper facts and their limitations");
-  await exactReplyReview(page);
-  await review.getByRole("button", { name: /Send|Prepare/ }).click();
-  let request = review.locator(".ai-request").last();
-  await request.locator("summary").first().click();
-  await expect(request.locator("pre")).toContainText(task.wen.digest);
-  await expect(
-    request.getByRole("button", {
-      name: "Run preview",
-      exact: true,
-    }),
-  ).toBeDisabled();
-  await request.getByRole("button", { name: "Stop", exact: true }).click();
-  v = await privateCLI(["agents"]);
-  expect(v.aiRequests[0].state).toBe("cancelled");
-  await revealControl(page, review.getByLabel("Message", { exact: true }), "");
-  await review
-    .getByLabel("Message", { exact: true })
-    .fill(
-      "Explain the captured range and pending receipt, without predicted rewards",
-    );
-  await exactReplyReview(page);
-  await review.getByRole("button", { name: /Send|Prepare/ }).click();
-  request = review.locator(".ai-request").last();
-  await revealControl(
-    page,
-    request.getByLabel("I reviewed this context and these limits"),
-    "",
-  );
-  await request.getByLabel("I reviewed this context and these limits").check();
-  await request
-    .getByRole("button", { name: "Run preview", exact: true })
-    .click();
-  await expect
-    .poll(async () => {
-      v = await privateCLI(["agents"]);
-      return v.aiRequests.at(-1)?.state;
-    })
-    .toBe("completed");
-  expect(v.messages[0].text).toBe(originalText);
-  expect(v.runs).toHaveLength(1);
-  expect(v.bots).toHaveLength(0);
-  expect(v.tasks[0].wen.approved).toBe(true);
-  v = await command({
-    action: "wen-paper-prepare",
-    name: "CLI explained entry",
-    wen: { budgetSOL: "0.02", selection: "0", validForSeconds: 300 },
-  });
-  const pending = v.tasks[1];
-  const stale = v.revision;
-  v = await command({ action: "wen-paper-explain", id: pending.id });
-  const cliText = v.messages.at(-2).text;
   await expect(
     privateCLI(["agents", "--request-stdin"], {
-      revision: stale,
-      action: "wen-paper-explain",
-      id: pending.id,
+      revision: ordinary.revision,
+      action: "wen-paper-prepare",
+      name: "Retired paper entry",
+      wen: { budgetSOL: "0.25", selection: "2", validForSeconds: 300 },
     }),
   ).rejects.toThrow();
   await expect(
-    command({
-      action: "wen-paper-explain",
-      id: pending.id,
-      profileId: "news-researcher",
+    privateCLI(["agents", "--request-stdin"], {
+      revision: ordinary.revision,
+      action: "wen-mining-prepare",
+      name: "Retired mining entry",
     }),
   ).rejects.toThrow();
-  await command({ action: "wen-paper-cancel", id: pending.id });
-  await command({
-    action: "profile-update",
-    name: "WEN snapshot operator",
-    text: "Keep scoped history",
-    ...(await fixtureProviderSelection("xai")),
-  });
-  await stop();
-  await start(true);
-  // The old page may still issue an in-flight read during restart. Only the
-  // exact two disposable core origins belong to this fixture, never arbitrary
-  // loopback or external services.
-  fixtureOrigins.add(new URL(url).origin);
-  await page.goto(url + "/#agents/review");
-  await revealControl(
-    page,
-    page.getByLabel("Owner password", { exact: true }),
-    "",
-  );
-  await page
-    .getByLabel("Owner password", { exact: true })
-    .fill(fixturePassword);
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(snapshot).toContainText("Captured task state: review");
-  expect(await snapshot.locator("p").textContent()).toBe(cliText);
-  v = await privateCLI(["agents"]);
-  expect(v.tasks[1].state).toBe("cancelled");
-  expect(v.messages[0].text).toBe(originalText);
-  expect(v.aiRequests).toHaveLength(2);
-  expect(v.runs).toHaveLength(1);
-  expect(v.notices).toHaveLength(1);
-  expect(v.providerCallsEnabled).toBe(false);
-  expect(v.financialExecution).toBe(false);
-  const other = await privateCLI(["agents", "--profile", "news-researcher"]);
-  expect(other.messages).toHaveLength(0);
-  expect(other.sessions).toHaveLength(0);
-  expect(
-    await snapshot
-      .locator("p")
-      .evaluate((e) => e.getBoundingClientRect().width),
-  ).toBeGreaterThan(160);
+  const after = await privateCLI(["agents"]);
+  expect(after.tasks).toEqual(ordinary.tasks);
+  expect(after.runs).toEqual(ordinary.runs);
+  expect(external).toEqual([]);
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
-  expect(external).toEqual([]);
-  await mkdir(".evidence/wen-paper-chat", { recursive: true });
-  await captureScreenshot(page, {
-    path: `.evidence/wen-paper-chat/${isMobile ? "mobile" : "desktop"}.png`,
-    fullPage: true,
-  });
 });
 
 test("news chat shares saved headline UI and CLI capture, reviewed memory, explicit fixture explanation and restart", async ({
