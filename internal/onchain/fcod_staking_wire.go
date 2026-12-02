@@ -12,19 +12,19 @@ import (
 )
 
 const (
-	FcodVaultMagic            = "FCODVLT!"
-	FcodVaultSpace            = 320
-	FcodVirtualShares  uint64 = 1_000
-	FcodVirtualAssets  uint64 = 1_000
-	FcodTimelockSecs   int64  = 86_400
-	FcodIxInitialize   uint8  = 0
-	FcodIxDeposit      uint8  = 1
-	FcodIxRedeemInstant uint8 = 2
-	FcodIxFundRewards  uint8  = 3
-	FcodIxSetPause     uint8  = 4
-	FcodIxSetConfig    uint8  = 5
-	FcodIxSyncStream   uint8  = 6
-	FcodIxRotateAdmins uint8  = 7
+	FcodVaultMagic             = "FCODVLT!"
+	FcodVaultSpace             = 320
+	FcodVirtualShares   uint64 = 1_000
+	FcodVirtualAssets   uint64 = 1_000
+	FcodTimelockSecs    int64  = 86_400
+	FcodIxInitialize    uint8  = 0
+	FcodIxDeposit       uint8  = 1
+	FcodIxRedeemInstant uint8  = 2
+	FcodIxFundRewards   uint8  = 3
+	FcodIxSetPause      uint8  = 4
+	FcodIxSetConfig     uint8  = 5
+	FcodIxSyncStream    uint8  = 6
+	FcodIxRotateAdmins  uint8  = 7
 )
 
 // FcodVaultPDAs holds the canonical PDAs for the Fcode Lab Liquid xFCOD SPL Share Vault.

@@ -15,18 +15,18 @@ import (
 
 const (
 	// Canonical Lean V1 (WEN mining) protocol constants matching token/sat freeze/mainnet-v1-rc1.
-	WENMiningMagic               = "LV1X"
-	WENMiningVersion             = 1
-	WENMiningProtocolSchemaHash  = "76d3a86010f7e22a02006fdce70b79b7773dd2cd0f0462bef28548bbcb7d5d72"
-	WENMiningMinCommitLamports   = uint64(10_000_000)
-	WENMiningMinStakeAtoms       = uint64(1_000_000_000) // 1 SAT (9 decimals)
-	WENMiningLifetimeSatAtoms    = uint64(30_000_000_000_000_000)
-	WENMiningDefaultLPSolMin     = uint64(200_000_000_000)     // 200 SOL Balanced-A
-	WENMiningDefaultLPSatMin     = uint64(200_000_000_000_000) // 200,000 WENSAT Balanced-A
-	WENMiningDefaultBoostBudget  = uint64(400_000)             // 400,000 WENSAT boost pool
-	WENMiningDefaultBoostMult    = uint16(24)                  // 24x bootstrap multiplier
-	WENMiningBootstrapVestingSec = uint32(2_592_000)           // 30d vest
-	WENMiningDefaultTGEBps       = uint16(1000)                // 10% TGE
+	WENMiningMagic                   = "LV1X"
+	WENMiningVersion                 = 1
+	WENMiningProtocolSchemaHash      = "76d3a86010f7e22a02006fdce70b79b7773dd2cd0f0462bef28548bbcb7d5d72"
+	WENMiningMinCommitLamports       = uint64(10_000_000)
+	WENMiningMinStakeAtoms           = uint64(1_000_000_000) // 1 SAT (9 decimals)
+	WENMiningLifetimeSatAtoms        = uint64(30_000_000_000_000_000)
+	WENMiningDefaultLPSolMin         = uint64(200_000_000_000)     // 200 SOL Balanced-A
+	WENMiningDefaultLPSatMin         = uint64(200_000_000_000_000) // 200,000 WENSAT Balanced-A
+	WENMiningDefaultBoostBudget      = uint64(400_000)             // 400,000 WENSAT boost pool
+	WENMiningDefaultBoostMult        = uint16(24)                  // 24x bootstrap multiplier
+	WENMiningBootstrapVestingSec     = uint32(2_592_000)           // 30d vest
+	WENMiningDefaultTGEBps           = uint16(1000)                // 10% TGE
 	WENMiningRoundIntervalSec        = int64(600)
 	WENMiningOpenRoundWindowSec      = int64(30)
 	WENMiningOpenRoundPublicDelaySec = int64(15)
