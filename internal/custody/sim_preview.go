@@ -2,6 +2,7 @@ package custody
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -181,6 +182,9 @@ func buildReviewSimPreview(
 				USD:         estimatedUSD,
 			})
 		}
+		if slices.Contains(programs, SolanaMemoProgram) && !slices.Contains(programs, SolanaTokenProgram) && !slices.Contains(programs, SolanaToken2022) {
+			warnings = append(warnings, "Devnet/Fixture rehearsal memo — no protocol funds moved")
+		}
 		switch op {
 		case DeFiOpStake:
 			summary = fmt.Sprintf("Stake %s %s via DeFi protocol", amountHuman, sym)
@@ -200,10 +204,13 @@ func buildReviewSimPreview(
 				USD:         estimatedUSD,
 			})
 		}
+		if slices.Contains(programs, SolanaMemoProgram) && !slices.Contains(programs, SolanaTokenProgram) && !slices.Contains(programs, SolanaToken2022) {
+			warnings = append(warnings, "Devnet/Fixture rehearsal memo — no protocol funds moved")
+		}
 		if op == DeFiOpClaim {
 			summary = fmt.Sprintf("Claim accrued DeFi yield (%s)", sym)
 		} else {
-			summary = fmt.Sprintf("Withdraw %s %s from LP", amountHuman, sym)
+			summary = fmt.Sprintf("Withdraw %s %s from DeFi position", amountHuman, sym)
 		}
 	default:
 		if strings.HasPrefix(op, "mining.") {

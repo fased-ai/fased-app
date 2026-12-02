@@ -531,11 +531,25 @@ type ValidatedSolanaPacket struct {
 	RequiredSignatures  int
 }
 
-// validateAuxSolanaInstruction inspects System, Token, and Token2022 instructions inside
-// externally-supplied Jupiter Trigger V1 or Solana DeFi transactions so a malicious upstream
+// validateAuxSolanaInstruction inspects System, Token, Token2022, and AssociatedToken instructions
+// inside externally-supplied Jupiter Trigger V1 or Solana DeFi transactions so a malicious upstream
 // cannot smuggle arbitrary System::Transfer drains, Token::Transfer drains, Approve delegations,
-// Burn instructions, or SetAuthority takeovers alongside a legitimate DeFi/Trigger instruction.
+// Burn instructions, SetAuthority takeovers, ATA rent griefing, or ALT-obscured account mutations.
 func validateAuxSolanaInstruction(progID string, ixAccounts []byte, ixData []byte, staticAccounts [][32]byte, expectedOwner [32]byte) error {
+	var totalCreate uint64
+	return validateAuxSolanaInstructionWithBudget(progID, ixAccounts, ixData, staticAccounts, expectedOwner, 0, &totalCreate)
+}
+
+func validateAuxSolanaInstructionWithBudget(
+	progID string,
+	ixAccounts []byte,
+	ixData []byte,
+	staticAccounts [][32]byte,
+	expectedOwner [32]byte,
+	maxWrapLamports uint64,
+	totalCreateLamports *uint64,
+) error {
+	const maxTotalCreateLamports = uint64(100_000_000) // 0.1 SOL total rent budget across tx
 	lookupAcct := func(pos int) ([32]byte, bool) {
 		if pos < 0 || pos >= len(ixAccounts) {
 			return [32]byte{}, false
@@ -558,12 +572,25 @@ func validateAuxSolanaInstruction(progID string, ixAccounts []byte, ixData []byt
 				return errors.New("truncated System::CreateAccount instruction")
 			}
 			lamports := binary.LittleEndian.Uint64(ixData[4:12])
-			// Cap CreateAccount funding at 0.1 SOL rent ceiling to prevent SOL draining into attacker accounts.
-			if lamports > 100_000_000 {
+			// Fail closed on ALT-obscured accounts and cap cumulative CreateAccount funding at 0.1 SOL.
+			if _, ok := lookupAcct(0); !ok {
+				return errors.New("System::CreateAccount funding account must be a static account")
+			}
+			dst, ok := lookupAcct(1)
+			if !ok {
+				return errors.New("System::CreateAccount destination must be a static account")
+			}
+			if dst == expectedOwner {
+				return errors.New("System::CreateAccount cannot target wallet owner")
+			}
+			if lamports > maxTotalCreateLamports {
 				return errors.New("System::CreateAccount lamports exceeds 0.1 SOL rent ceiling")
 			}
-			if dst, ok := lookupAcct(1); ok && dst == expectedOwner {
-				return errors.New("System::CreateAccount cannot target wallet owner")
+			if totalCreateLamports != nil {
+				if *totalCreateLamports > maxTotalCreateLamports-lamports {
+					return errors.New("cumulative System::CreateAccount lamports exceeds 0.1 SOL rent ceiling")
+				}
+				*totalCreateLamports += lamports
 			}
 			return nil
 		case 3: // CreateAccountWithSeed
@@ -576,14 +603,34 @@ func validateAuxSolanaInstruction(progID string, ixAccounts []byte, ixData []byt
 				return errors.New("invalid System::CreateAccountWithSeed seed or payload length")
 			}
 			lamports := binary.LittleEndian.Uint64(ixData[44+seedLen : 44+seedLen+8])
-			if lamports > 100_000_000 {
+			if _, ok := lookupAcct(0); !ok {
+				return errors.New("System::CreateAccountWithSeed funding account must be a static account")
+			}
+			dst, ok := lookupAcct(1)
+			if !ok {
+				return errors.New("System::CreateAccountWithSeed destination must be a static account")
+			}
+			if dst == expectedOwner {
+				return errors.New("System::CreateAccountWithSeed cannot target wallet owner")
+			}
+			if lamports > maxTotalCreateLamports {
 				return errors.New("System::CreateAccountWithSeed lamports exceeds 0.1 SOL rent ceiling")
 			}
-			if dst, ok := lookupAcct(1); ok && dst == expectedOwner {
-				return errors.New("System::CreateAccountWithSeed cannot target wallet owner")
+			if totalCreateLamports != nil {
+				if *totalCreateLamports > maxTotalCreateLamports-lamports {
+					return errors.New("cumulative System::CreateAccount lamports exceeds 0.1 SOL rent ceiling")
+				}
+				*totalCreateLamports += lamports
 			}
 			return nil
 		case 2: // Transfer — permitted ONLY for wrapping SOL into the owner's own WSOL ATA
+			if len(ixData) < 12 {
+				return errors.New("truncated System::Transfer instruction")
+			}
+			src, ok := lookupAcct(0)
+			if !ok || src != expectedOwner {
+				return errors.New("System::Transfer source must be wallet owner static account")
+			}
 			dst, ok := lookupAcct(1)
 			if !ok {
 				return errors.New("System::Transfer destination must be a static account")
@@ -595,20 +642,43 @@ func validateAuxSolanaInstruction(progID string, ixAccounts []byte, ixData []byt
 			if aErr != nil || !bytes.Equal(dst[:], wsolATA) {
 				return errors.New("disallowed System::Transfer to non-WSOL-ATA destination in external transaction")
 			}
+			lamports := binary.LittleEndian.Uint64(ixData[4:12])
+			if maxWrapLamports > 0 && lamports > maxWrapLamports {
+				return fmt.Errorf("System::Transfer WSOL wrap (%d lamports) exceeds reviewed cap (%d lamports)", lamports, maxWrapLamports)
+			}
 			return nil
 		case 1, 10: // Assign / AssignWithSeed
-			if target, ok := lookupAcct(0); ok && target == expectedOwner {
+			target, ok := lookupAcct(0)
+			if !ok {
+				return errors.New("System::Assign target must be a static account")
+			}
+			if target == expectedOwner {
 				return errors.New("System::Assign cannot reassign wallet owner account")
 			}
 			return nil
 		case 8, 9: // Allocate / AllocateWithSeed
-			if target, ok := lookupAcct(0); ok && target == expectedOwner {
+			target, ok := lookupAcct(0)
+			if !ok {
+				return errors.New("System::Allocate target must be a static account")
+			}
+			if target == expectedOwner {
 				return errors.New("System::Allocate cannot target wallet owner account")
 			}
 			return nil
 		default:
 			return fmt.Errorf("disallowed System opcode %d in external transaction", op)
 		}
+	case AssociatedToken:
+		// Permit ONLY Create (empty data or [0]) or CreateIdempotent ([1]) for expectedOwner's own ATA.
+		if len(ixData) > 1 || (len(ixData) == 1 && ixData[0] != 0 && ixData[0] != 1) {
+			return errors.New("disallowed AssociatedToken instruction opcode in external transaction")
+		}
+		payer, okP := lookupAcct(0)
+		wallet, okW := lookupAcct(2)
+		if !okP || !okW || payer != expectedOwner || wallet != expectedOwner {
+			return errors.New("AssociatedToken instruction payer and wallet must match wallet owner")
+		}
+		return nil
 	case Token, Token2022:
 		if len(ixData) < 1 {
 			return errors.New("empty Token instruction in external transaction")
@@ -727,6 +797,7 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 	seenProg := map[string]bool{}
 	programs := make([]string, 0, 6)
 	hasTriggerProg := false
+	var totalCreateLamports uint64
 	for i := 0; i < ixCount; i++ {
 		if pos >= len(msg) {
 			return ValidatedSolanaPacket{}, errors.New("truncated Jupiter Trigger instruction")
@@ -759,7 +830,7 @@ func ExtractAndValidateJupiterTriggerPacket(txBase64 string, expectedOwner [32]b
 		}
 		ixData := msg[pos+m : pos+m+dLen]
 		pos += m + dLen
-		if err := validateAuxSolanaInstruction(progID, ixAccts, ixData, accounts, expectedOwner); err != nil {
+		if err := validateAuxSolanaInstructionWithBudget(progID, ixAccts, ixData, accounts, expectedOwner, 0, &totalCreateLamports); err != nil {
 			return ValidatedSolanaPacket{}, err
 		}
 	}
