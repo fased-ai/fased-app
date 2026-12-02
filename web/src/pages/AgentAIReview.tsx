@@ -11,7 +11,6 @@ type ChatComposer = {
   onSubmittedMount?: () => void;
 };
 import { ChatPermissionReview } from "./ChatPermission";
-import type { ResearchSelection } from "./ResearchReadPanel";
 import {
   AIModelPicker,
   useAIConnection,
@@ -37,8 +36,6 @@ export function AgentAIReview({
   view,
   sessionId,
   onReviewStrategy,
-  researchSelection,
-  onClearResearch,
   composer,
   initialSelection,
   onSelectionChange,
@@ -46,8 +43,6 @@ export function AgentAIReview({
   view: AgentView;
   sessionId: string;
   onReviewStrategy?: (requestId: string, cardId: string) => void;
-  researchSelection?: ResearchSelection;
-  onClearResearch?: () => void;
   composer?: ChatComposer;
   initialSelection?: ChatModelDraft;
   onSelectionChange?: (selection?: ChatModelDraft) => void;
@@ -58,8 +53,6 @@ export function AgentAIReview({
       view={view}
       sessionId={sessionId}
       onReviewStrategy={onReviewStrategy}
-      researchSelection={researchSelection}
-      onClearResearch={onClearResearch}
       composer={composer}
       initialSelection={initialSelection}
       onSelectionChange={onSelectionChange}
@@ -70,8 +63,6 @@ function AgentAIForm({
   view,
   sessionId,
   onReviewStrategy,
-  researchSelection,
-  onClearResearch,
   composer,
   initialSelection,
   onSelectionChange,
@@ -79,8 +70,6 @@ function AgentAIForm({
   view: AgentView;
   sessionId: string;
   onReviewStrategy?: (requestId: string, cardId: string) => void;
-  researchSelection?: ResearchSelection;
-  onClearResearch?: () => void;
   composer?: ChatComposer;
   initialSelection?: ChatModelDraft;
   onSelectionChange?: (selection?: ChatModelDraft) => void;
@@ -144,12 +133,6 @@ function AgentAIForm({
   const [output, setOutput] = useState(1024);
   const [deadline, setDeadline] = useState(3);
   const [budget, setBudget] = useState(30000);
-  const [modelAttempts, setModelAttempts] = useState(3);
-  const [toolAttempts, setToolAttempts] = useState(8);
-  const [turnSeconds, setTurnSeconds] = useState(90);
-  const [turnBudget, setTurnBudget] = useState(90000);
-  const [researchPreparing, setResearchPreparing] = useState(false);
-  const [researchMode, setResearchMode] = useState("single");
   const [consent, setConsent] = useState("");
   const [memoryMode, setMemoryMode] = useState<
     AIMemorySelection["mode"] | "legacy"
@@ -232,20 +215,6 @@ function AgentAIForm({
   currentPrompt.current = prompt;
   const messagesRef = useRef<HTMLDivElement>(null);
   const followReplies = useRef(true);
-  useEffect(() => {
-    generation.current++;
-    setResearchPreparing(false);
-    setConsent("");
-    if (researchSelection) {
-      setNewsSourceId("");
-      setEvidenceSelection(undefined);
-      setEvidencePreview(null);
-      setLegacyDraft(false);
-      setMemoryMode("all");
-      setDraftSource("");
-      questionRef.current?.focus();
-    }
-  }, [researchSelection]);
   useEffect(
     () => () => {
       generation.current++;
@@ -275,7 +244,6 @@ function AgentAIForm({
   }
   async function useDraft(id: string) {
     closeOptions();
-    onClearResearch?.();
     const epoch = ++generation.current;
     setDraftBusy(true);
     setDraftError("");
@@ -369,7 +337,6 @@ function AgentAIForm({
   const currentPermission = view.sessions.find((s) => s.id === sessionId)?.chat;
   const normalChat =
     !reviewEach &&
-    !researchSelection &&
     !evidenceSelection &&
     !newsSourceId &&
     !draftSource &&
@@ -666,57 +633,6 @@ function AgentAIForm({
               }
               return;
             }
-            if (researchSelection) {
-              if (researchPreparing) {
-                preparing.current = false;
-                return;
-              }
-              const epoch = generation.current;
-              setResearchPreparing(true);
-              setDraftError("");
-              void core
-                .request("wen/research/ai-prepare", "POST", {
-                  schema:
-                    researchMode === "loop"
-                      ? "wen-research-ai-prepare/2"
-                      : "wen-research-ai-prepare/1",
-                  selection: { ...researchSelection, revision: view.revision },
-                  prompt,
-                  model: model || "fixture-openai-v1",
-                  ...(connectionRef ? { connectionRef } : {}),
-                  memorySelection: {
-                    mode: memoryMode,
-                    ...(memoryMode === "selected" ? { ids: memoryIds } : {}),
-                  },
-                  limits: {
-                    maxInputTokens: input,
-                    maxOutputTokens: output,
-                    deadlineSeconds: deadline,
-                    budgetMicrousd: requestBudget,
-                  },
-                  bounds: {
-                    maxModelAttempts: modelAttempts,
-                    maxToolAttempts: toolAttempts,
-                    wallSeconds: turnSeconds,
-                    budgetMicrousd: planUsage ? 0 : turnBudget,
-                  },
-                })
-                .then(() => {
-                  if (epoch === generation.current) {
-                    onClearResearch?.();
-                    setPrompt("");
-                  }
-                  void agents.refresh().catch(() => {});
-                })
-                .catch((err: Error) => {
-                  if (epoch === generation.current) setDraftError(err.message);
-                })
-                .finally(() => {
-                  preparing.current = false;
-                  if (epoch === generation.current) setResearchPreparing(false);
-                });
-              return;
-            }
             void agents
               .change({
                 action: "ai-prepare",
@@ -760,24 +676,10 @@ function AgentAIForm({
           }}
         >
           <AgentAIContextFields
-            researchSelection={researchSelection}
-            researchMode={researchMode}
-            setResearchMode={setResearchMode}
-            researchPreparing={researchPreparing}
-            onClearResearch={onClearResearch}
             evidenceSelection={evidenceSelection}
             evidenceAvailable={evidenceAvailable}
             evidencePreview={evidencePreview}
             removeEvidence={removeEvidence}
-            modelAttempts={modelAttempts}
-            setModelAttempts={setModelAttempts}
-            toolAttempts={toolAttempts}
-            setToolAttempts={setToolAttempts}
-            turnSeconds={turnSeconds}
-            setTurnSeconds={setTurnSeconds}
-            planUsage={planUsage}
-            turnBudget={turnBudget}
-            setTurnBudget={setTurnBudget}
           />
           <label className="chat-input">
             <span>{composer ? tr("Message") : uiText("AI request")}</span>
@@ -888,7 +790,6 @@ function AgentAIForm({
               closeOptions={closeOptions}
               view={view}
               sessionId={sessionId}
-              researchSelection={researchSelection}
               generation={generation}
               setDraftBusy={setDraftBusy}
               setDraftError={setDraftError}
@@ -943,26 +844,13 @@ function AgentAIForm({
             ) : (
               <button
                 className="primary composer-submit"
-                aria-label={
-                  remembering
-                    ? tr("Remember")
-                    : researchSelection
-                      ? uiText("Prepare research disclosure")
-                      : tr("Send")
-                }
-                title={
-                  remembering
-                    ? tr("Remember")
-                    : researchSelection
-                      ? uiText("Prepare research disclosure")
-                      : tr("Send")
-                }
+                aria-label={remembering ? tr("Remember") : tr("Send")}
+                title={remembering ? tr("Remember") : tr("Send")}
                 disabled={
                   agents.busy ||
                   !prompt.trim() ||
                   (!remembering && !replyReady) ||
                   prompt.length > 2000 ||
-                  researchPreparing ||
                   draftBusy ||
                   (!remembering &&
                     memoryMode === "selected" &&

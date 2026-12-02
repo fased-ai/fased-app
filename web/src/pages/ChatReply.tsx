@@ -8,7 +8,6 @@ import {
   hasReportedProviderUsage,
 } from "../agents";
 import { useWorkspace } from "../workspace";
-import { ResearchTurnReview } from "./ResearchTurnReview";
 import { ChatMemoryReview } from "./ChatMemoryReview";
 import { ReminderDraftReview } from "./ReminderDraftReview";
 import { AIAdmissionReview } from "./AIConnection";
@@ -16,7 +15,6 @@ import { AIAdmissionReview } from "./AIConnection";
 const money = (n: number) => `$${(n / 1_000_000).toFixed(6)}`;
 export function ChatReply({
   q,
-  requests,
   view,
   draftBusy,
   consent,
@@ -25,7 +23,7 @@ export function ChatReply({
   onReviewStrategy,
 }: {
   q: AgentAIRequest;
-  requests: AgentAIRequest[];
+  requests?: AgentAIRequest[];
   view: AgentView;
   draftBusy: boolean;
   consent: string;
@@ -47,21 +45,6 @@ export function ChatReply({
       {q.state === "prepared" && (
         <h5 className="reply-review-title">{uiText("Review reply")}</h5>
       )}
-      {q.researchTurnId &&
-        !requests.some(
-          (other) =>
-            other.researchTurnId === q.researchTurnId &&
-            (other.researchStep ?? 0) > (q.researchStep ?? 0),
-        ) && (
-          <ResearchTurnReview
-            request={q}
-            revision={view.revision}
-            fixtureAvailable={
-              view.aiExecutionAvailable ?? view.aiFixtureAvailable
-            }
-            onChanged={() => agents.refresh()}
-          />
-        )}
       <div
         className="response-status"
         hidden={!!q.chatPermissionId && q.state === "completed"}

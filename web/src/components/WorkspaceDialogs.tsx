@@ -1,7 +1,7 @@
 import { ApplicationUpdateNotice } from "./ApplicationUpdateNotice";
 import { NoticeResult } from "./NoticeResult";
 import { AIModelPicker, useAIConnection } from "../pages/AIConnection";
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useUI } from "../ui-preferences";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
 import {
@@ -24,8 +24,11 @@ import {
   type WalletMode,
 } from "../state";
 import { Badge, Dialog } from "../components/shared";
-import { SettingsModal } from "./SettingsModal";
 import { useWorkspace } from "../workspace";
+
+const SettingsModal = lazy(() =>
+  import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
+);
 export function WorkspaceDialogs() {
   const [updateReadEpoch, setUpdateReadEpoch] = useState(0);
   const { t: uiText } = useUI();
@@ -123,7 +126,11 @@ export function WorkspaceDialogs() {
   ]);
   return (
     <>
-      <SettingsModal />
+      {settingsModalTab && (
+        <Suspense fallback={null}>
+          <SettingsModal />
+        </Suspense>
+      )}
       {setupOpen &&
         (connected ? (
           <Dialog

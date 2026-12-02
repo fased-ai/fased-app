@@ -5,14 +5,22 @@ import { UIProvider, useUI } from "./ui-preferences";
 import { Check, X } from "./icons";
 import { useWorkspace, WorkspaceProvider } from "./workspace";
 import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
-import { Overview } from "./pages/Overview";
-import { Wallets } from "./pages/Wallets";
-import { LocalAgents } from "./pages/LocalAgents";
-import { Terminals } from "./pages/Terminals";
 import { CoreProvider } from "./core";
 import { CoreGate } from "./components/CoreGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 
+const Overview = lazy(() =>
+  import("./pages/Overview").then((m) => ({ default: m.Overview })),
+);
+const Wallets = lazy(() =>
+  import("./pages/Wallets").then((m) => ({ default: m.Wallets })),
+);
+const LocalAgents = lazy(() =>
+  import("./pages/LocalAgents").then((m) => ({ default: m.LocalAgents })),
+);
+const Terminals = lazy(() =>
+  import("./pages/Terminals").then((m) => ({ default: m.Terminals })),
+);
 const Agents = lazy(() =>
   import("./pages/Agents").then((m) => ({ default: m.Agents })),
 );
@@ -113,11 +121,15 @@ function WorkspaceShell() {
           <main id="main-content" tabIndex={-1} className="main-content">
             {core.mode === "ready" && agentsMounted && (
               <div className="agent-page" hidden={section !== "agents"}>
-                <LocalAgents />
+                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                  <LocalAgents />
+                </Suspense>
               </div>
             )}
             {section === "overview" ? (
-              <Overview />
+              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Overview />
+              </Suspense>
             ) : section === "mine" ? (
               <Suspense fallback={<p role="status">{t("Loading")}</p>}>
                 <MineWorkspace />
@@ -145,7 +157,9 @@ function WorkspaceShell() {
                 </Suspense>
               )
             ) : section === "wallets" ? (
-              <Wallets />
+              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Wallets />
+              </Suspense>
             ) : section === "agents" ? (
               core.mode === "ready" ? null : (
                 <Suspense fallback={<p role="status">{t("Loading")}</p>}>
@@ -153,9 +167,13 @@ function WorkspaceShell() {
                 </Suspense>
               )
             ) : section === "terminals" ? (
-              <Terminals />
+              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Terminals />
+              </Suspense>
             ) : (
-              <Overview />
+              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Overview />
+              </Suspense>
             )}
           </main>
           <footer className="shell-footer" aria-label={t("Status")}>
