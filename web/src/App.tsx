@@ -5,13 +5,11 @@ import { UIProvider, useUI } from "./ui-preferences";
 import { Check, X } from "./icons";
 import { useWorkspace, WorkspaceProvider } from "./workspace";
 import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
+import { Overview } from "./pages/Overview";
 import { CoreProvider } from "./core";
 import { CoreGate } from "./components/CoreGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 
-const Overview = lazy(() =>
-  import("./pages/Overview").then((m) => ({ default: m.Overview })),
-);
 const Wallets = lazy(() =>
   import("./pages/Wallets").then((m) => ({ default: m.Wallets })),
 );
@@ -127,53 +125,76 @@ function WorkspaceShell() {
               </div>
             )}
             {section === "overview" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
-                <Overview />
-              </Suspense>
+              <Overview />
             ) : section === "mine" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <Suspense
+                key="mine"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
                 <MineWorkspace />
               </Suspense>
             ) : section === "trade" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <Suspense
+                key="trade"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
                 <TradeWorkspace />
               </Suspense>
             ) : section === "tasks" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <Suspense
+                key="tasks"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
                 <TasksWorkspace />
               </Suspense>
             ) : section === "news" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <Suspense
+                key="news"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
                 <NewsWorkspace />
               </Suspense>
             ) : section === "chat" ? (
               core.mode === "ready" ? (
-                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Suspense
+                  key="chat"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
                   <ChatWorkspace />
                 </Suspense>
               ) : (
-                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Suspense
+                  key="agents-preview"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
                   <Agents />
                 </Suspense>
               )
             ) : section === "wallets" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <Suspense
+                key="wallets"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
                 <Wallets />
               </Suspense>
             ) : section === "agents" ? (
               core.mode === "ready" ? null : (
-                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+                <Suspense
+                  key="agents"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
                   <Agents />
                 </Suspense>
               )
             ) : section === "terminals" ? (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
+              <Suspense
+                key="terminals"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
                 <Terminals />
               </Suspense>
             ) : (
-              <Suspense fallback={<p role="status">{t("Loading")}</p>}>
-                <Overview />
-              </Suspense>
+              <Overview />
             )}
           </main>
           <footer className="shell-footer" aria-label={t("Status")}>
