@@ -72,26 +72,86 @@ func (e *Engine) Start(ctx context.Context) {
 	}()
 }
 
+type keeperOpBackoff struct {
+	failures  int
+	nextTryAt int64
+}
+
+func (e *Engine) keeperOpBackedOff(key string, nowSec int64) bool {
+	e.keeperMu.Lock()
+	defer e.keeperMu.Unlock()
+	if b, ok := e.keeperFailBackoff[key]; ok && nowSec < b.nextTryAt {
+		return true
+	}
+	return false
+}
+
+func (e *Engine) recordKeeperOpOutcome(key string, ok bool, nowSec int64) {
+	e.keeperMu.Lock()
+	defer e.keeperMu.Unlock()
+	if e.keeperFailBackoff == nil {
+		e.keeperFailBackoff = make(map[string]keeperOpBackoff)
+	}
+	if ok {
+		delete(e.keeperFailBackoff, key)
+		return
+	}
+	if len(e.keeperFailBackoff) > 512 {
+		clear(e.keeperFailBackoff)
+	}
+	cur := e.keeperFailBackoff[key]
+	cur.failures++
+	delaySec := int64(15) << min(cur.failures-1, 4) // 15s, 30s, 60s, 120s, 240s
+	if delaySec > 240 {
+		delaySec = 240
+	}
+	cur.nextTryAt = nowSec + delaySec
+	e.keeperFailBackoff[key] = cur
+}
+
 // nextKeeperDelay steps sweep cadence down to <= 4s while locally sealed commits
 // are approaching or inside the 30s on-chain reveal window (30s < remaining <= 90s),
-// and relaxes idle cadence to 30s when zero active commits, sessions, or pending claims exist.
+// backs off exponentially on consecutive sweep errors (capped at 30s, or 5s in reveal window),
+// and relaxes idle or paused-runtime cadence to >= 30s.
 func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.Duration {
-	if base <= revealFastPollInterval {
-		return base
-	}
 	e.keeperMu.Lock()
 	activeCommits := e.lastKeeperStatus.ActiveRoundCommits
 	pendingClaims := e.lastKeeperStatus.PendingClaimsCount
 	sweptWallets := e.lastKeeperStatus.SweptWallets
 	nextRev := e.lastKeeperStatus.NextRevealAt
+	errStreak := e.keeperErrStreak
+	paused := e.keeperRuntimePaused
 	e.keeperMu.Unlock()
+
+	inRevealWindow := false
 	if activeCommits > 0 && nextRev > 0 {
 		nowSec := e.now().UTC().Unix()
 		endsAt := nextRev + revealWindowStartRemSec
 		rem := endsAt - nowSec
 		if rem > revealWindowEndRemSec && rem <= 90 {
-			return revealFastPollInterval
+			inRevealWindow = true
 		}
+	}
+	if errStreak > 0 {
+		backoff := min(30*time.Second, time.Duration(1<<min(errStreak-1, 4))*2*time.Second)
+		if inRevealWindow && backoff > 5*time.Second {
+			backoff = 5 * time.Second
+		}
+		if backoff > base {
+			return backoff
+		}
+	}
+	if paused {
+		if base < 30*time.Second {
+			return 30 * time.Second
+		}
+		return base
+	}
+	if base <= revealFastPollInterval {
+		return base
+	}
+	if inRevealWindow {
+		return revealFastPollInterval
 	}
 	// When no mining wallets are active OR no active commits/claims/running sessions exist, sleep 30s between sweeps.
 	if sweptWallets == 0 {
@@ -376,6 +436,8 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	var earliestReveal int64
 	var totalActiveCommits int
 	var totalPendingClaims int
+	anyPaused := false
+	allPaused := len(targets) > 0
 
 	// Zero active mining wallets -> strictly 0 Solana RPC calls while idle.
 	if len(targets) == 0 {
@@ -407,6 +469,11 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		wRes := e.sweepMiningWallet(ctx, tgt.cluster, tgt.wallet, nowSec)
 		totalActiveCommits += wRes.activeCommits
 		totalPendingClaims += wRes.pendingClaims
+		if wRes.runtimePaused {
+			anyPaused = true
+		} else {
+			allPaused = false
+		}
 		if wRes.nextReveal > 0 && (earliestReveal == 0 || wRes.nextReveal < earliestReveal) {
 			earliestReveal = wRes.nextReveal
 		}
@@ -459,6 +526,12 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 			st.AllowFallbackCrank = primaryWallet.Policy.Mining.AllowFallbackCrank
 		}
 	}
+	if lastErr != "" {
+		e.keeperErrStreak++
+	} else {
+		e.keeperErrStreak = 0
+	}
+	e.keeperRuntimePaused = anyPaused && allPaused
 	e.lastKeeperStatus = st
 	e.keeperMu.Unlock()
 
@@ -471,6 +544,7 @@ type walletSweepResult struct {
 	nextReveal    int64
 	activeCommits int
 	pendingClaims int
+	runtimePaused bool
 }
 
 func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet custody.WalletPublic, nowSec int64) walletSweepResult {
@@ -480,6 +554,9 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		e.reconcileWalletPending(ctx, wid)
 	}
 	snap := e.readSnapshot(ctx, cluster, wid)
+	if snap.Runtime != nil && snap.Runtime.Paused {
+		res.runtimePaused = true
+	}
 	round := e.roundTelemetryFromSnapshot(ctx, cluster, snap)
 	bind := e.resolveClusterBinding(ctx, cluster)
 
@@ -709,7 +786,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				if len(items) == 0 {
 					continue
 				}
-				_, _, rErr := e.SubmitReveal(ctx, RevealRequest{
+				_, revLedger, rErr := e.SubmitReveal(ctx, RevealRequest{
 					WalletID:   wid,
 					Cluster:    cluster,
 					RoundSlot:  round.RoundSlot,
@@ -724,12 +801,18 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				if rErr != nil {
 					res.lastErr = rErr.Error()
 				} else {
-					for _, j := range batchJobs {
-						_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
-					}
-					revealedCnt += len(batchJobs)
 					if !e.fixture {
 						e.reconcileWalletPending(ctx, wid)
+					}
+					if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
+						for _, j := range batchJobs {
+							_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
+						}
+						revealedCnt += len(batchJobs)
+					} else {
+						for _, j := range batchJobs {
+							_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
+						}
 					}
 				}
 			}
@@ -750,6 +833,10 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 		closedGroups := make(map[string]bool)
 		for _, asset := range []string{"sol", "sat", "btc"} {
 			for _, b := range coalesceClaimItemsByPage(items, asset) {
+				opKey := fmt.Sprintf("claim:%s:%s:%s:%d:%d:%d", wid, cluster, asset, b.RoundSlot, b.ShardID, b.Page)
+				if e.keeperOpBackedOff(opKey, nowSec) {
+					continue
+				}
 				createATA := asset == "sat" || (asset == "btc" && (!b.SolEscape || b.PartialDualEscape))
 				if _, _, cErr := e.SubmitClaim(ctx, ClaimRequest{
 					WalletID: wid, Cluster: cluster, Asset: asset,
@@ -759,12 +846,14 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 					CreateATA:  createATA,
 					Autonomous: true,
 				}); cErr == nil {
+					e.recordKeeperOpOutcome(opKey, true, nowSec)
 					claimedCnt++
 					didClaimOrUnstake = true
 					if !e.fixture {
 						e.reconcileWalletPending(ctx, wid)
 					}
 				} else {
+					e.recordKeeperOpOutcome(opKey, false, nowSec)
 					res.lastErr = cErr.Error()
 				}
 			}
@@ -774,15 +863,21 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				gk := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce/64)
 				if !closedGroups[gk] {
 					closedGroups[gk] = true
+					opKey := fmt.Sprintf("closenonce:%s:%s:%s", wid, cluster, gk)
+					if e.keeperOpBackedOff(opKey, nowSec) {
+						continue
+					}
 					if _, _, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{
 						WalletID: wid, Cluster: cluster, RoundSlot: it.RoundSlot, Nonce: it.Nonce, Autonomous: true,
 					}); nErr == nil {
+						e.recordKeeperOpOutcome(opKey, true, nowSec)
 						closedNonces++
 						didClaimOrUnstake = true
 						if !e.fixture {
 							e.reconcileWalletPending(ctx, wid)
 						}
 					} else {
+						e.recordKeeperOpOutcome(opKey, false, nowSec)
 						res.lastErr = nErr.Error()
 					}
 				}

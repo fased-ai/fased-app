@@ -772,9 +772,9 @@ func TestSelfKeeperDecoupledRevealLockedGuardStepUpSaltAndBackup(t *testing.T) {
 		2: {ShardID: 2, Count: 8},  // 8 slots left on page 1 -> FITS 4 legs!
 		3: {ShardID: 3, Count: 10}, // 6 slots left on page 1 -> fits, higher count than shard 2
 	}
-	picked, baseIdx := selectBestCommitShard(rk, shards, 0, false, 4)
-	if picked != 2 || baseIdx != 8 {
-		t.Fatalf("expected shard 2 (count 8, fits 4 legs on 1 page), got shard=%d baseIdx=%d", picked, baseIdx)
+	picked, baseIdx, pickErr := selectBestCommitShard(rk, shards, 0, false, 4)
+	if pickErr != nil || picked != 2 || baseIdx != 8 {
+		t.Fatalf("expected shard 2 (count 8, fits 4 legs on 1 page), got shard=%d baseIdx=%d err=%v", picked, baseIdx, pickErr)
 	}
 
 	// 6. Verify planTier2FallbackStep handles unsharded Stage 1/2 entry counts (NOT page counts!) & predecessor checks.

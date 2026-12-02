@@ -269,7 +269,7 @@ func (e *Engine) protocolStatsEndpoints(cluster string) ([]string, bool) {
 		return []string{env}, true
 	}
 	return []string{
-		"https://app.wen.network/__wen/mining-read/protocol-stats",
+		"https://devnet.app.wen.network/__wen/mining-read/protocol-stats",
 	}, false
 }
 
@@ -1189,7 +1189,6 @@ func (e *Engine) SyncWalletLedger(ctx context.Context, cluster, walletID string,
 	}
 	reqBody, _ := json.Marshal(map[string]any{
 		"wallet": hex.EncodeToString(pkBytes[:]),
-		"limit":  200,
 	})
 
 	urls, isCustom := e.walletLedgerEndpoints(c)
@@ -1213,6 +1212,9 @@ func (e *Engine) SyncWalletLedger(ctx context.Context, cluster, walletID string,
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Accept", "application/json")
+		if parsedURL, uErr := url.Parse(clean); uErr == nil && parsedURL.Scheme != "" && parsedURL.Host != "" {
+			req.Header.Set("Origin", parsedURL.Scheme+"://"+parsedURL.Host)
+		}
 		resp, dErr := cli.Do(req)
 		if dErr != nil {
 			cancel()

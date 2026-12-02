@@ -63,16 +63,19 @@ type Engine struct {
 	walletFlight     callFlight[cachedWalletOverlay]
 	roundItemsFlight callFlight[[]ClaimableRoundItem]
 
-	keeperMu         sync.Mutex
-	keeperStarted    bool
-	keeperStop       context.CancelFunc
-	keeperWG         sync.WaitGroup
-	keeperWakeCh     chan struct{}
-	lastKeeperStatus SelfKeeperStatus
-	lastManifestSync int64
-	lastSyncErr      string
-	emittedEvents    map[string]int64
-	lastSweepCheckAt map[string]int64
+	keeperMu            sync.Mutex
+	keeperStarted       bool
+	keeperStop          context.CancelFunc
+	keeperWG            sync.WaitGroup
+	keeperWakeCh        chan struct{}
+	lastKeeperStatus    SelfKeeperStatus
+	lastManifestSync    int64
+	lastSyncErr         string
+	emittedEvents       map[string]int64
+	lastSweepCheckAt    map[string]int64
+	keeperErrStreak     int
+	keeperRuntimePaused bool
+	keeperFailBackoff   map[string]keeperOpBackoff
 
 	mu     sync.RWMutex
 	subs   map[chan MiningEvent]struct{}
@@ -327,6 +330,7 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
 		lastSweepCheckAt:     make(map[string]int64),
+		keeperFailBackoff:    make(map[string]keeperOpBackoff),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
 	if eng.fixture {
@@ -630,6 +634,25 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 		}
 	}
 
+	roundAvailable := e.fixture || snap.Round != nil
+	canOpenRound := false
+	var publicOpenInSec int64
+	if !e.fixture && snap.Round == nil && snap.Runtime != nil {
+		rt := snap.Runtime
+		nowSec := e.now().UTC().Unix()
+		phaseOK := isOpenRoundPhaseEligible(rt, slot)
+		latestOK := rt.Issuance.LatestSlot == nil || slot > *rt.Issuance.LatestSlot
+		if !rt.Paused && phaseOK && rt.Epoch > 0 && latestOK {
+			startSec := rt.Epoch + int64(slot)*onchain.WENMiningRoundIntervalSec
+			cutSec := startSec - onchain.WENMiningRoundIntervalSec
+			if nowSec < cutSec+onchain.WENMiningOpenRoundPublicDelaySec {
+				publicOpenInSec = max(int64(1), cutSec+onchain.WENMiningOpenRoundPublicDelaySec-nowSec)
+			} else if nowSec < cutSec+onchain.WENMiningOpenRoundWindowSec {
+				canOpenRound = true
+			}
+		}
+	}
+
 	return RoundTelemetry{
 		Cluster:           c,
 		ProgramID:         prog,
@@ -658,6 +681,9 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 		Source:            source,
 		BPFVerified:       bpfVerified,
 		DeployedSHA256:    deployedSHA,
+		RoundAvailable:    roundAvailable,
+		CanOpenRound:      canOpenRound,
+		PublicOpenInSec:   publicOpenInSec,
 	}
 }
 
@@ -1390,19 +1416,30 @@ func computeCommitLegs(req CommitRequest, preview CommitPreview) []commitLeg {
 	return legs
 }
 
-func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, reqShard uint8, explicit bool, legCount int) (uint8, uint32) {
+func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount, reqShard uint8, explicit bool, legCount int) (uint8, uint32, error) {
 	if rk == nil {
-		return reqShard, 0
+		return reqShard, 0, nil
 	}
 	if rk.ShardCount == 0 {
-		return onchain.WENMiningUnshardedShardID, rk.Count
+		maxUnshardedEntries := uint32(onchain.WENMiningMaxUnshardedPages * onchain.WENMiningPageEntries)
+		if rk.Count+uint32(legCount) > maxUnshardedEntries {
+			return onchain.WENMiningUnshardedShardID, rk.Count, fmt.Errorf("round is at capacity (%d/%d entries)", rk.Count, maxUnshardedEntries)
+		}
+		return onchain.WENMiningUnshardedShardID, rk.Count, nil
 	}
+	maxShardEntries := uint32(onchain.WENMiningMaxPagesPerShard * onchain.WENMiningPageEntries)
 	if explicit || reqShard != 0 {
 		sid := reqShard % rk.ShardCount
+		var cnt uint32
 		if sh := shards[sid]; sh != nil {
-			return sid, sh.Count
+			cnt = sh.Count
 		}
-		return sid, 0
+		if cnt+uint32(legCount) <= maxShardEntries {
+			return sid, cnt, nil
+		}
+		if explicit {
+			return sid, cnt, fmt.Errorf("shard %d is at capacity (%d/%d entries)", sid, cnt, maxShardEntries)
+		}
 	}
 	// Prefer shards where all legs fit on the same 8-row page (single-tx RevealPageBatch)
 	// with minimum load, breaking ties randomly across equally loaded shards.
@@ -1414,7 +1451,6 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 	var cands []cand
 	bestFits := false
 	bestCount := uint32(math.MaxUint32)
-	maxShardEntries := uint32(onchain.WENMiningMaxPagesPerShard * onchain.WENMiningPageEntries)
 	for sid := uint8(0); sid < rk.ShardCount; sid++ {
 		var cnt uint32
 		if sh := shards[sid]; sh != nil {
@@ -1435,7 +1471,7 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 		}
 	}
 	if len(cands) == 0 {
-		return 0, 0
+		return 0, 0, fmt.Errorf("all %d shards in this round are at capacity (%d entries/shard)", rk.ShardCount, maxShardEntries)
 	}
 	pick := 0
 	if len(cands) > 1 {
@@ -1443,7 +1479,20 @@ func selectBestCommitShard(rk *onchain.WENMiningRoundAccount, shards map[uint8]*
 		_, _ = rand.Read(rb[:])
 		pick = int(rb[0]) % len(cands)
 	}
-	return cands[pick].sid, cands[pick].count
+	return cands[pick].sid, cands[pick].count, nil
+}
+
+func isOpenRoundPhaseEligible(rt *onchain.WENMiningRuntimeAccount, roundSlot uint64) bool {
+	if rt == nil {
+		return false
+	}
+	if rt.Phase == 0 {
+		return true
+	}
+	if rt.Phase == 1 {
+		return rt.Issuance.BoostRetired && roundSlot >= rt.NormalFrom
+	}
+	return false
 }
 
 func isCommitPageCollisionErr(err error) bool {
@@ -1460,7 +1509,7 @@ func isCommitPageCollisionErr(err error) bool {
 // SubmitCommit prepares and (when owner/auto-authorized) executes a RoleMining WEN mining commit,
 // splitting multi-bucket strategy distributions cleanly into per-bucket commits with sealed salts.
 func formatUnopenedRoundWindowError(rt *onchain.WENMiningRuntimeAccount, roundSlot uint64, nowSec int64) error {
-	if rt == nil || rt.Paused || (rt.Phase != 0 && rt.Phase != 1) || rt.Epoch <= 0 {
+	if rt == nil || rt.Paused || !isOpenRoundPhaseEligible(rt, roundSlot) || rt.Epoch <= 0 {
 		return nil
 	}
 	if rt.Issuance.LatestSlot != nil && roundSlot <= *rt.Issuance.LatestSlot {
@@ -1577,7 +1626,10 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		rk = snap.Round
 		shards = snap.Shards
 	}
-	shardID, baseEntryIndex := selectBestCommitShard(rk, shards, req.ShardID, req.ExplicitShard, len(legs))
+	shardID, baseEntryIndex, shardErr := selectBestCommitShard(rk, shards, req.ShardID, req.ExplicitShard, len(legs))
+	if shardErr != nil {
+		return custody.WalletReview{}, nil, shardErr
+	}
 	prependOpenRound := false
 	govConfigAddr := ""
 	var unopenedRoundErr error
@@ -1587,7 +1639,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		startSec := rt.Epoch + int64(round.RoundSlot)*onchain.WENMiningRoundIntervalSec
 		cutSec := startSec - onchain.WENMiningRoundIntervalSec
 		latestOK := rt.Issuance.LatestSlot == nil || round.RoundSlot > *rt.Issuance.LatestSlot
-		if !rt.Paused && (rt.Phase == 0 || rt.Phase == 1) && rt.Epoch > 0 && latestOK && nowSec >= cutSec+onchain.WENMiningOpenRoundPublicDelaySec && nowSec < cutSec+onchain.WENMiningOpenRoundWindowSec {
+		if !rt.Paused && isOpenRoundPhaseEligible(rt, round.RoundSlot) && rt.Epoch > 0 && latestOK && nowSec >= cutSec+onchain.WENMiningOpenRoundPublicDelaySec && nowSec < cutSec+onchain.WENMiningOpenRoundWindowSec {
 			prependOpenRound = true
 			shardID = onchain.WENMiningUnshardedShardID
 			baseEntryIndex = 0
@@ -1824,16 +1876,31 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 	if execErr != nil {
 		return rev, nil, execErr
 	}
-	for _, it := range items {
-		_, _ = e.db.ExecContext(
-			ctx,
-			`UPDATE mining_entries SET revealed = 1
-			 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`,
-			req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(it.EntryRow),
-		)
-		sel := it.Selection
-		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, it.EntryRow, 0, true, false, "reveal", &sel, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	if !e.fixture && entry.State == custody.LedgerBroadcast {
+		e.reconcileWalletPending(ctx, req.WalletID)
+		if recent, lErr := e.custody.ListLedgerEntries(ctx, req.WalletID, 12, 0, ""); lErr == nil {
+			for _, rec := range recent {
+				if rec.ID == entry.ID || (entry.TxSignature != "" && rec.TxSignature == entry.TxSignature) {
+					entry = rec
+					break
+				}
+			}
+		}
 	}
+	confirmedReveal := entry.State == custody.LedgerConfirmed
+	for _, it := range items {
+		if confirmedReveal {
+			_, _ = e.db.ExecContext(
+				ctx,
+				`UPDATE mining_entries SET revealed = 1
+				 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`,
+				req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(it.EntryRow),
+			)
+		}
+		sel := it.Selection
+		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, it.EntryRow, 0, confirmedReveal, false, "reveal", &sel, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	}
+	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "reveal.submitted", Cluster: c, RoundSlot: req.RoundSlot})
 	return rev, &entry, nil
 }

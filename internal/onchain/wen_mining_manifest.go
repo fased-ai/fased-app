@@ -17,7 +17,7 @@ import (
 const (
 	WENMiningManifestDomain       = "wen-lean-v1-deployment-manifest:v1\x00"
 	WENMiningManifestSchema       = "wen-lean-v1-deployment-manifest/1"
-	WENMiningClientCompatVersion  = "0.5.0"
+	WENMiningClientCompatVersion  = "0.5.1"
 	WENMiningManifestDefaultURL   = "https://wen.network/.well-known/wen-lean-v1.json"
 	WENMiningManifestMirrorURL    = "https://app.wen.network/.well-known/wen-lean-v1.json"
 	wenMiningManifestMaxSkewSec   = int64(300)

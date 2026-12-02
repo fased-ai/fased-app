@@ -629,7 +629,7 @@ func (c *Client) Reconcile(ctx context.Context, q Quote, packet []byte) (Observa
 			Slot         uint64          `json:"slot"`
 		} `json:"value"`
 	}
-	if e = c.rpcCall(ctx, "getSignatureStatuses", []any{[]string{signature}, map[string]any{"searchTransactionHistory": true}}, &status); e != nil {
+	if e = c.rpcCall(ctx, "getSignatureStatuses", []any{[]string{signature}, map[string]any{"searchTransactionHistory": false}}, &status); e != nil {
 		return Observation{}, e
 	}
 	if len(status.Value) != 1 {

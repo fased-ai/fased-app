@@ -740,7 +740,7 @@ func (d *DevnetExecutor) SendWithRebroadcast(ctx context.Context, signedTx []byt
 	res := RebroadcastResult{Signature: expectedSig}
 	txB64 := base64.StdEncoding.EncodeToString(signedTx)
 
-	checkStatus := func() (confirmed, failedOnChain bool, statusErr error) {
+	checkStatus := func(searchHistory bool) (confirmed, failedOnChain bool, statusErr error) {
 		var status struct {
 			Value []*struct {
 				Err          json.RawMessage `json:"err"`
@@ -749,7 +749,7 @@ func (d *DevnetExecutor) SendWithRebroadcast(ctx context.Context, signedTx []byt
 		}
 		if callErr := d.rpcCall(ctx, "getSignatureStatuses", []any{
 			[]string{expectedSig},
-			map[string]any{"searchTransactionHistory": true},
+			map[string]any{"searchTransactionHistory": searchHistory},
 		}, &status); callErr != nil {
 			return false, false, callErr
 		}
@@ -771,7 +771,10 @@ func (d *DevnetExecutor) SendWithRebroadcast(ctx context.Context, signedTx []byt
 			return res, err
 		}
 		if attempt > 1 {
-			confirmed, failedOnChain, statusErr := checkStatus()
+			confirmed, failedOnChain, statusErr := checkStatus(false)
+			if statusErr == nil && !confirmed && !failedOnChain && attempt == maxAttempts {
+				confirmed, failedOnChain, statusErr = checkStatus(true)
+			}
 			if statusErr == nil {
 				if confirmed {
 					res.Confirmed = true
@@ -812,7 +815,10 @@ func (d *DevnetExecutor) SendWithRebroadcast(ctx context.Context, signedTx []byt
 			if actual != "" && expectedSig != "" && actual != expectedSig {
 				return res, errors.New("RPC returned unexpected transaction signature")
 			}
-			confirmed, failedOnChain, statusErr := checkStatus()
+			confirmed, failedOnChain, statusErr := checkStatus(false)
+			if statusErr == nil && !confirmed && !failedOnChain && attempt == maxAttempts {
+				confirmed, failedOnChain, statusErr = checkStatus(true)
+			}
 			if statusErr == nil {
 				if confirmed {
 					res.Confirmed = true

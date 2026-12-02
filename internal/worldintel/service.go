@@ -56,10 +56,16 @@ func NewService(cfg Config) (*Service, error) {
 	}, nil
 }
 
-// Close closes the pub/sub bus and SQLite handles cleanly.
+// Close closes the pub/sub bus, idle HTTP connections, and SQLite handles cleanly.
 func (s *Service) Close() error {
 	if s.bus != nil {
 		s.bus.Close()
+	}
+	if s.publicClient != nil {
+		s.publicClient.CloseIdleConnections()
+	}
+	if s.localClient != nil {
+		s.localClient.CloseIdleConnections()
 	}
 	if s.store != nil {
 		return s.store.close()

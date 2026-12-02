@@ -76,8 +76,29 @@ func (h *HTTPHandler) resolveMiningExecuteStepUp(
 	}
 	presented := strings.TrimSpace(r.Header.Get("X-Fased-Step-Up"))
 	if presented != "" {
-		digest := h.presentedStepUpDigest(r, token, "execute", walletID)
+		digest := strings.TrimSpace(h.presentedStepUpDigest(r, token, "execute", walletID))
+		if digest == "" {
+			// Never accept an unbound step-up token on mining execute; force fresh dry-run WYSIWYS challenge.
+			rev, err := prepareFn(ctx)
+			if err != nil {
+				writeMiningErr(w, err)
+				return nil, "", false
+			}
+			rememberMiningReview(walletID, rev.TxDigest, rev.ID)
+			h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
+			return nil, "", false
+		}
 		revID := consumeMiningReview(walletID, digest)
+		if revID == "" {
+			rev, err := prepareFn(ctx)
+			if err != nil {
+				writeMiningErr(w, err)
+				return nil, "", false
+			}
+			rememberMiningReview(walletID, rev.TxDigest, rev.ID)
+			h.requireStepUpCtxBound(w, r, token, "execute", walletID, rev.TxDigest)
+			return nil, "", false
+		}
 		authCtx, ok := h.requireStepUpCtxBound(w, r, token, "execute", walletID, digest)
 		if !ok {
 			return nil, "", false

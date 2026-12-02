@@ -63,6 +63,9 @@ export interface RoundTelemetry {
   source: string;
   bpfVerified: boolean;
   deployedSha256: string;
+  roundAvailable?: boolean;
+  canOpenRound?: boolean;
+  publicOpenInSec?: number;
 }
 
 export interface StreakEntry {
@@ -401,6 +404,8 @@ export interface ClaimableRoundItem {
   exact?: boolean;
   winningRange?: number;
   isBootstrap?: boolean;
+  partialDualEscape?: boolean;
+  escapeSolLamports?: string;
 }
 
 export interface EntryHistoryItem {
@@ -673,6 +678,7 @@ export interface ClaimRequest {
   entriesMask?: number;
   batch?: boolean;
   solEscape?: boolean;
+  partialDualEscape?: boolean;
   createAta?: boolean;
 }
 

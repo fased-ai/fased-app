@@ -880,14 +880,38 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		if !httpapi.DecodeStrictJSON(w, r, 128*1024, &in) {
 			return
 		}
-		if in.Overrides.Status == tasks.StatusActive && in.Overrides.NeedsOwnerStepUpToActivate() {
+		tplID := strings.TrimSpace(in.TemplateID)
+		// Compute effective merged task from stored/seeded template + overrides BEFORE checking owner step-up.
+		effectiveTask := in.Overrides
+		if tpl, tErr := eng.Store().GetTemplate(ctx, tplID); tErr == nil {
+			merged := tpl.DefaultTask
+			if in.Overrides.Name != "" {
+				merged.Name = in.Overrides.Name
+			}
+			if in.Overrides.GoalDomain != "" {
+				merged.GoalDomain = in.Overrides.GoalDomain
+			}
+			if in.Overrides.ApprovalPolicy != "" {
+				merged.ApprovalPolicy = in.Overrides.ApprovalPolicy
+			}
+			if in.Overrides.ExecutionBinding.WalletHandle != "" || in.Overrides.ExecutionBinding.AccountID != "" || in.Overrides.ExecutionBinding.Venue != "" || in.Overrides.ExecutionBinding.Symbol != "" {
+				merged.ExecutionBinding = in.Overrides.ExecutionBinding
+			}
+			if in.Overrides.Status != "" {
+				merged.Status = in.Overrides.Status
+			} else {
+				merged.Status = tasks.StatusDraft
+			}
+			effectiveTask = merged
+		}
+		if effectiveTask.Status == tasks.StatusActive && effectiveTask.NeedsOwnerStepUpToActivate() {
 			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-				if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", in.TemplateID); !ok {
+				if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", tplID); !ok {
 					return
 				}
 			}
 		}
-		created, err := eng.InstantiateTemplate(ctx, strings.TrimSpace(in.TemplateID), in.Overrides)
+		created, err := eng.InstantiateTemplate(ctx, tplID, in.Overrides)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
@@ -977,7 +1001,23 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 					return
 				}
 				in.ID = taskID
-				if in.Status == tasks.StatusActive && in.NeedsOwnerStepUpToActivate() {
+				// Evaluate effective post-merge task state (inheriting cur.Status & cur.Tainted) BEFORE enforcing step-up.
+				effectivePatch := in
+				if curTask, gErr := eng.Store().GetTask(ctx, taskID); gErr == nil {
+					if effectivePatch.Status == "" {
+						effectivePatch.Status = curTask.Status
+					}
+					if effectivePatch.GoalDomain == "" {
+						effectivePatch.GoalDomain = curTask.GoalDomain
+					}
+					if effectivePatch.ApprovalPolicy == "" {
+						effectivePatch.ApprovalPolicy = curTask.ApprovalPolicy
+					}
+					if curTask.Tainted {
+						effectivePatch.Tainted = true
+					}
+				}
+				if effectivePatch.Status == tasks.StatusActive && effectivePatch.NeedsOwnerStepUpToActivate() {
 					if hasPW, _ := h.store.hasPassword(ctx); hasPW {
 						if _, ok := h.requireStepUpCtx(w, r, token, "task-activate", taskID); !ok {
 							return

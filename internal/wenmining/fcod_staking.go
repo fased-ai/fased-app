@@ -224,11 +224,13 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 		ExitFeeBps:            vs.ExitFeeBps,
 		ExchangeRate:          proj.ExchangeRate,
 		EffectiveAssetsFcod:   float64(proj.EffectiveAssetsFcod) / scale,
+		EffectiveAssetsAtoms:  strconv.FormatUint(proj.EffectiveAssetsFcod, 10),
 		StreamRemainingFcod:   float64(proj.StreamRemainingFcod) / scale,
 		StreamEndTs:           vs.StreamEndTs,
 		StreamDurationSecs:    vs.StreamDurationSecs,
 		XfcodSupply:           supplyHuman,
 		TotalShares:           totalSharesHuman,
+		TotalSharesAtoms:      strconv.FormatUint(proj.TotalShares, 10),
 		PendingActionHash:     pendingHashHex,
 		PendingActionEta:      vs.PendingActionEta,
 		TotalRewardsFunded:    float64(vs.TotalRewardsFunded) / scale,
@@ -311,6 +313,18 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				TotalExitFeesRetained string  `json:"totalExitFeesRetained"`
 				EpochCount            string  `json:"epochCount"`
 			} `json:"vault"`
+			Projection *struct {
+				ExchangeRate        float64 `json:"exchangeRate"`
+				EffectiveAssetsFcod string  `json:"effectiveAssetsFcod"`
+				StreamRemainingFcod string  `json:"streamRemainingFcod"`
+				XfcodSupply         string  `json:"xfcodSupply"`
+				TotalShares         string  `json:"totalShares"`
+				AnnualizedApyPct    float64 `json:"annualizedApyPct"`
+			} `json:"projection"`
+			WalletBalances *struct {
+				FcodAtoms  string `json:"fcodAtoms"`
+				XfcodAtoms string `json:"xfcodAtoms"`
+			} `json:"walletBalances"`
 			User *struct {
 				FcodBalance  string `json:"fcodBalance"`
 				XfcodBalance string `json:"xfcodBalance"`
@@ -319,6 +333,16 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				Ts   int64   `json:"ts"`
 				Rate float64 `json:"rate"`
 			} `json:"rateHistory"`
+			RecentBuybacks []struct {
+				Signature    string  `json:"signature"`
+				BlockTime    int64   `json:"blockTime"`
+				BuybackSol   float64 `json:"buybackSol"`
+				FcodStreamed float64 `json:"fcodStreamed"`
+				SolSpent     float64 `json:"solSpent"`
+				FcodBought   float64 `json:"fcodBought"`
+				Epoch        uint64  `json:"epoch"`
+				Source       string  `json:"source"`
+			} `json:"recentBuybacks"`
 			Buybacks []struct {
 				Signature  string  `json:"signature"`
 				BlockTime  int64   `json:"blockTime"`
@@ -331,7 +355,7 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 		if err := json.Unmarshal(body, &payload); err != nil {
 			continue
 		}
-		if payload.Mode != "live" || payload.Vault == nil {
+		if (payload.Mode != "live" && payload.Mode != "devnet-live") || payload.Vault == nil {
 			return previewFcodStakingState(cluster, nowSec, "remote-preview"), true
 		}
 		dec := payload.Vault.Decimals
@@ -339,19 +363,48 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			dec = 9
 		}
 		scale := math.Pow10(int(dec))
-		effAssets := parseAtomsFloat(payload.Vault.EffectiveAssetsFcod, scale)
-		streamRem := parseAtomsFloat(payload.Vault.StreamRemainingFcod, scale)
-		supply := parseAtomsFloat(payload.Vault.XfcodSupply, scale)
-		totalShares := parseAtomsFloat(payload.Vault.TotalShares, scale)
+		effAssetsRaw := strings.TrimSpace(payload.Vault.EffectiveAssetsFcod)
+		streamRemRaw := strings.TrimSpace(payload.Vault.StreamRemainingFcod)
+		supplyRaw := strings.TrimSpace(payload.Vault.XfcodSupply)
+		totalSharesRaw := strings.TrimSpace(payload.Vault.TotalShares)
+		rate := payload.Vault.ExchangeRate
+		var projApy float64
+		if payload.Projection != nil {
+			if s := strings.TrimSpace(payload.Projection.EffectiveAssetsFcod); s != "" {
+				effAssetsRaw = s
+			}
+			if s := strings.TrimSpace(payload.Projection.StreamRemainingFcod); s != "" {
+				streamRemRaw = s
+			}
+			if s := strings.TrimSpace(payload.Projection.XfcodSupply); s != "" {
+				supplyRaw = s
+			}
+			if s := strings.TrimSpace(payload.Projection.TotalShares); s != "" {
+				totalSharesRaw = s
+			}
+			if payload.Projection.ExchangeRate > 0 {
+				rate = payload.Projection.ExchangeRate
+			}
+			if payload.Projection.AnnualizedApyPct > 0 {
+				projApy = payload.Projection.AnnualizedApyPct
+			}
+		}
+		effAssets := parseAtomsFloat(effAssetsRaw, scale)
+		streamRem := parseAtomsFloat(streamRemRaw, scale)
+		supply := parseAtomsFloat(supplyRaw, scale)
+		totalShares := parseAtomsFloat(totalSharesRaw, scale)
 		if totalShares <= 0 {
 			totalShares = supply
+			totalSharesRaw = supplyRaw
 		}
-		rate := payload.Vault.ExchangeRate
 		if rate <= 0 {
 			rate = 1.0
 		}
 		var userFcod, userXfcod float64
-		if payload.User != nil {
+		if payload.WalletBalances != nil {
+			userFcod = parseAtomsFloat(payload.WalletBalances.FcodAtoms, scale)
+			userXfcod = parseAtomsFloat(payload.WalletBalances.XfcodAtoms, scale)
+		} else if payload.User != nil {
 			userFcod = parseAtomsFloat(payload.User.FcodBalance, scale)
 			userXfcod = parseAtomsFloat(payload.User.XfcodBalance, scale)
 		}
@@ -366,24 +419,51 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				hist = append(hist, FcodRatePoint{Ts: pt.Ts, Rate: pt.Rate})
 			}
 		}
-		buybacks := make([]FcodBuybackEvent, 0, len(payload.Buybacks))
+		buybacks := make([]FcodBuybackEvent, 0, len(payload.RecentBuybacks)+len(payload.Buybacks))
 		var totalSol, totalFcod float64
-		for _, bb := range payload.Buybacks {
-			buybacks = append(buybacks, FcodBuybackEvent{
-				Signature:  bb.Signature,
-				BlockTime:  bb.BlockTime,
-				SolSpent:   bb.SolSpent,
-				FcodBought: bb.FcodBought,
-				Epoch:      bb.Epoch,
-				Source:     bb.Source,
-			})
-			totalSol += bb.SolSpent
-			totalFcod += bb.FcodBought
+		if len(payload.RecentBuybacks) > 0 {
+			for _, bb := range payload.RecentBuybacks {
+				sol := bb.BuybackSol
+				if sol == 0 {
+					sol = bb.SolSpent
+				}
+				fcodAmt := bb.FcodStreamed
+				if fcodAmt == 0 {
+					fcodAmt = bb.FcodBought
+				}
+				buybacks = append(buybacks, FcodBuybackEvent{
+					Signature:  bb.Signature,
+					BlockTime:  bb.BlockTime,
+					SolSpent:   sol,
+					FcodBought: fcodAmt,
+					Epoch:      bb.Epoch,
+					Source:     bb.Source,
+				})
+				totalSol += sol
+				totalFcod += fcodAmt
+			}
+		} else {
+			for _, bb := range payload.Buybacks {
+				buybacks = append(buybacks, FcodBuybackEvent{
+					Signature:  bb.Signature,
+					BlockTime:  bb.BlockTime,
+					SolSpent:   bb.SolSpent,
+					FcodBought: bb.FcodBought,
+					Epoch:      bb.Epoch,
+					Source:     bb.Source,
+				})
+				totalSol += bb.SolSpent
+				totalFcod += bb.FcodBought
+			}
 		}
 		pol := defaultFcodPreviewPolicy()
 		pol.ExitFeeBps = payload.Vault.ExitFeeBps
 		if payload.Vault.StreamDurationSecs > 0 {
 			pol.StreamDays = max(1, int(math.Round(float64(payload.Vault.StreamDurationSecs)/86400.0)))
+		}
+		apy := projApy
+		if apy <= 0 {
+			apy = computeFcodRemainingApyPct(streamRem, effAssets, payload.Vault.StreamEndTs, nowSec)
 		}
 		_, _, localConfigured := custody.EffectiveFcodStakingConfig(cluster)
 		return FcodStakingState{
@@ -400,17 +480,19 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			ExitFeeBps:            payload.Vault.ExitFeeBps,
 			ExchangeRate:          rate,
 			EffectiveAssetsFcod:   effAssets,
+			EffectiveAssetsAtoms:  effAssetsRaw,
 			StreamRemainingFcod:   streamRem,
 			StreamEndTs:           payload.Vault.StreamEndTs,
 			StreamDurationSecs:    payload.Vault.StreamDurationSecs,
 			XfcodSupply:           supply,
 			TotalShares:           totalShares,
+			TotalSharesAtoms:      totalSharesRaw,
 			PendingActionHash:     strings.TrimSpace(payload.Vault.PendingActionHash),
 			PendingActionEta:      payload.Vault.PendingActionEta,
 			TotalRewardsFunded:    parseAtomsFloat(payload.Vault.TotalRewardsFunded, scale),
 			TotalExitFeesRetained: parseAtomsFloat(payload.Vault.TotalExitFeesRetained, scale),
 			EpochCount:            epochCount,
-			AnnualizedApyPct:      computeFcodRemainingApyPct(streamRem, effAssets, payload.Vault.StreamEndTs, nowSec),
+			AnnualizedApyPct:      apy,
 			WalletFcodBalance:     userFcod,
 			WalletXfcodBalance:    userXfcod,
 			WalletPositionFcod:    userXfcod * rate,
@@ -471,6 +553,9 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		return custody.WalletReview{}, nil, errors.New("amount must be > 0")
 	}
 	st, _ := e.GetFcodStakingState(ctx, c, req.WalletID)
+	if st.Paused {
+		return custody.WalletReview{}, nil, errors.New("FCOD staking vault is currently paused")
+	}
 	dec := st.Decimals
 	if dec == 0 || dec > 12 {
 		dec = 9
@@ -480,6 +565,12 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 	if amtAtoms == 0 {
 		return custody.WalletReview{}, nil, errors.New("amount below minimum atomic unit")
 	}
+	if op == custody.MiningOpFcodDeposit {
+		minDepositAtoms := uint64(math.Round(scale))
+		if amtAtoms < minDepositAtoms {
+			return custody.WalletReview{}, nil, errors.New("minimum FCOD deposit is 1 FCOD")
+		}
+	}
 	minOutAtoms := uint64(1)
 	if req.MinOut > 0 {
 		minOutAtoms = uint64(math.Floor(req.MinOut * scale))
@@ -488,12 +579,18 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		if slipBps == 0 || slipBps > 5000 {
 			slipBps = 50 // 0.50% default slippage guard
 		}
-		effAssetsAtoms := uint64(math.Round(max(0, st.EffectiveAssetsFcod) * scale))
-		totalSharesHuman := st.TotalShares
-		if totalSharesHuman <= 0 {
-			totalSharesHuman = st.XfcodSupply
+		effAssetsAtoms, effParsedErr := strconv.ParseUint(strings.TrimSpace(st.EffectiveAssetsAtoms), 10, 64)
+		if effParsedErr != nil {
+			effAssetsAtoms = uint64(math.Round(max(0, st.EffectiveAssetsFcod) * scale))
 		}
-		totalSharesAtoms := uint64(math.Round(max(0, totalSharesHuman) * scale))
+		totalSharesAtoms, shParsedErr := strconv.ParseUint(strings.TrimSpace(st.TotalSharesAtoms), 10, 64)
+		if shParsedErr != nil {
+			totalSharesHuman := st.TotalShares
+			if totalSharesHuman <= 0 {
+				totalSharesHuman = st.XfcodSupply
+			}
+			totalSharesAtoms = uint64(math.Round(max(0, totalSharesHuman) * scale))
+		}
 		var expectedAtoms uint64
 		if effAssetsAtoms > 0 || totalSharesAtoms > 0 || st.ExchangeRate == 1.0 || st.ExchangeRate <= 0 {
 			if op == custody.MiningOpFcodDeposit {

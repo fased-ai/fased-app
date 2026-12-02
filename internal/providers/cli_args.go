@@ -290,6 +290,57 @@ func resolveExistingAncestor(p string) (string, error) {
 	}
 }
 
+func stripTOMLComment(line string) string {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if c == '\\' && inDouble {
+			escaped = true
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '#' && !inSingle && !inDouble {
+			return line[:i]
+		}
+	}
+	return line
+}
+
+func isForbiddenCodexTOMLKey(rawKey string) bool {
+	k := strings.ToLower(strings.TrimSpace(rawKey))
+	k = strings.Trim(k, `"'`)
+	if k == "" {
+		return false
+	}
+	if firstSeg, _, hasDot := strings.Cut(k, "."); hasDot {
+		seg := strings.Trim(strings.TrimSpace(firstSeg), `"'`)
+		if seg == "mcp_servers" || seg == "shell_environment_policy" ||
+			seg == "model_providers" || seg == "profiles" ||
+			seg == "execpolicy" || seg == "sandbox" {
+			return true
+		}
+	}
+	return strings.HasPrefix(k, "sandbox") || strings.HasPrefix(k, "approval") ||
+		strings.HasPrefix(k, "notify") || strings.HasPrefix(k, "execpolicy") ||
+		strings.HasPrefix(k, "mcp_") || strings.HasPrefix(k, "model_providers") ||
+		strings.HasPrefix(k, "profiles") || strings.HasPrefix(k, "shell_environment_policy") ||
+		strings.HasSuffix(k, "base_url") ||
+		k == "experimental_instructions_file" || k == "project_doc_fallback_paths"
+}
+
 func sanitizeCodexConfigTOML(raw []byte) []byte {
 	if len(raw) == 0 {
 		return nil
@@ -299,10 +350,14 @@ func sanitizeCodexConfigTOML(raw []byte) []byte {
 	kept := make([]string, 0, len(lines))
 	skipSection := false
 	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		lower := strings.ToLower(trimmed)
+		noComment := strings.TrimSpace(stripTOMLComment(line))
+		lower := strings.ToLower(noComment)
 		if strings.HasPrefix(lower, "[") && strings.HasSuffix(lower, "]") {
 			sec := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(lower, "["), "]"))
+			if strings.HasPrefix(sec, "[") && strings.HasSuffix(sec, "]") {
+				sec = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(sec, "["), "]"))
+			}
+			sec = strings.Trim(sec, `"'`)
 			skipSection = strings.HasPrefix(sec, "mcp_servers") ||
 				strings.HasPrefix(sec, "shell_environment_policy") ||
 				strings.HasPrefix(sec, "model_providers") ||
@@ -316,12 +371,8 @@ func sanitizeCodexConfigTOML(raw []byte) []byte {
 		if skipSection {
 			continue
 		}
-		if k, _, hasEq := strings.Cut(lower, "="); hasEq {
-			key := strings.TrimSpace(k)
-			if strings.HasPrefix(key, "sandbox") || strings.HasPrefix(key, "approval") ||
-				strings.HasPrefix(key, "notify") || strings.HasPrefix(key, "execpolicy") ||
-				strings.HasPrefix(key, "mcp_") || strings.HasSuffix(key, "base_url") ||
-				key == "experimental_instructions_file" || key == "project_doc_fallback_paths" {
+		if k, _, hasEq := strings.Cut(noComment, "="); hasEq {
+			if isForbiddenCodexTOMLKey(k) {
 				continue
 			}
 		}
@@ -423,7 +474,6 @@ func PrepareCodexShadowHome(configDir, shadowHome string) (string, error) {
 		if dstInfo.Mode()&os.ModeSymlink != 0 || !dstInfo.Mode().IsRegular() {
 			return "", errors.New("refusing symlink or non-regular shadow config.toml")
 		}
-		return shadowDir, nil
 	} else if !errors.Is(dstErr, os.ErrNotExist) {
 		return "", dstErr
 	}

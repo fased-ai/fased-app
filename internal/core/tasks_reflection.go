@@ -198,25 +198,58 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			}
 
 		case tasks.NodeKindCondition:
+			_, hasMinUrg := node.Config["minUrgency"]
+			_, hasMinPrice := node.Config["minPrice"]
+			_, hasMaxPrice := node.Config["maxPrice"]
 			minUrg := configFloat(node.Config, "minUrgency", 0.70)
-			if urg, ok := graphContext["topUrgency"].(float64); ok && urg >= minUrg {
-				finalOut.SignalEmitted = true
-				finalOut.ThresholdHit = true
-				trace.Summary = fmt.Sprintf("Condition met (urgency %.2f >= %.2f)", urg, minUrg)
+			condPassed := false
+			if urg, ok := graphContext["topUrgency"].(float64); ok || hasMinUrg {
+				if !ok {
+					urg = 0
+				}
+				if urg >= minUrg {
+					condPassed = true
+					finalOut.SignalEmitted = true
+					finalOut.ThresholdHit = true
+					trace.Summary = fmt.Sprintf("Condition met (urgency %.2f >= %.2f)", urg, minUrg)
+				} else {
+					trace.Status = "skipped"
+					trace.Summary = fmt.Sprintf("Condition not met (urgency %.2f < %.2f)", urg, minUrg)
+				}
 			} else if task.Attachments.ScriptID != "" {
 				subOut, subErr := s.runTaskTradingCore(ctx, task)
 				if subErr != nil {
 					trace.Status = "failed"
 					trace.Summary = subErr.Error()
 				} else {
+					condPassed = subOut.SignalEmitted || subOut.ThresholdHit
 					finalOut.SignalEmitted = finalOut.SignalEmitted || subOut.SignalEmitted
 					finalOut.ThresholdHit = finalOut.ThresholdHit || subOut.ThresholdHit
 					trace.Summary = subOut.DecisionSummary
 				}
+			} else if lp, ok := graphContext["lastPrice"].(float64); (ok && (configFloat(node.Config, "minPrice", 0) > 0 || configFloat(node.Config, "maxPrice", 0) > 0)) || hasMinPrice || hasMaxPrice {
+				if !ok {
+					trace.Status = "skipped"
+					trace.Summary = "Price condition not met (no market price)"
+				} else {
+					minP := configFloat(node.Config, "minPrice", 0)
+					maxP := configFloat(node.Config, "maxPrice", 0)
+					condPassed = (minP <= 0 || lp >= minP) && (maxP <= 0 || lp <= maxP)
+					if condPassed {
+						finalOut.SignalEmitted = true
+						finalOut.ThresholdHit = true
+						trace.Summary = fmt.Sprintf("Price condition met (%.4f)", lp)
+					} else {
+						trace.Status = "skipped"
+						trace.Summary = fmt.Sprintf("Price condition not met (%.4f)", lp)
+					}
+				}
 			} else {
+				condPassed = true
 				finalOut.SignalEmitted = true
 				trace.Summary = "Condition evaluated (signal passed)"
 			}
+			graphContext["conditionFailed"] = !condPassed
 
 		case tasks.NodeKindAIGovernor:
 			if task.ExecMode == tasks.ExecStandalone {
@@ -261,6 +294,16 @@ func (s *Store) executeTaskWorkflowGraph(ctx context.Context, task tasks.Task, i
 			}
 
 		case tasks.NodeKindAction:
+			if failed, _ := graphContext["conditionFailed"].(bool); failed {
+				trace.Status = "skipped"
+				trace.Summary = "Skipped (upstream condition not met)"
+				break
+			}
+			if finalOut.RecommendPause {
+				trace.Status = "skipped"
+				trace.Summary = nonEmpty(finalOut.PauseReason, "Skipped (AI governor vetoed action)")
+				break
+			}
 			// Strip workflow graph on cloned task so domain action executes the concrete strategy cleanly without recursion.
 			plainTask := task
 			plainTask.WorkflowGraph = nil
