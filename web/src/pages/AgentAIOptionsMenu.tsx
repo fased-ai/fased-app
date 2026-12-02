@@ -12,7 +12,6 @@ import type {
 import type { Connection } from "../ai-connection";
 import { AgentEvidenceInspector } from "./AgentEvidence";
 import { NewsSourcePicker } from "./NewsInputs";
-import type { ResearchSelection } from "./ResearchReadPanel";
 
 export function AgentAIOptionsMenu({
   optionsMenu,
@@ -22,7 +21,6 @@ export function AgentAIOptionsMenu({
   closeOptions,
   view,
   sessionId,
-  researchSelection,
   generation,
   setDraftBusy,
   setDraftError,
@@ -65,7 +63,6 @@ export function AgentAIOptionsMenu({
   closeOptions: () => void;
   view: AgentView;
   sessionId: string;
-  researchSelection?: ResearchSelection;
   generation: MutableRefObject<number>;
   setDraftBusy: (busy: boolean) => void;
   setDraftError: (err: string) => void;
@@ -121,28 +118,26 @@ export function AgentAIOptionsMenu({
       <div className="message-options-panel">
         <details className="chat-evidence">
           <summary>{uiText("Sources")}</summary>
-          {!researchSelection && (
-            <AgentEvidenceInspector
-              view={view}
-              sessionId={sessionId}
-              onUse={(e) => {
-                generation.current++;
-                setDraftBusy(false);
-                setDraftError("");
-                setDraftSource("");
-                setEvidenceSelection({
-                  kind: e.kind,
-                  id: e.id,
-                  ...(e.itemId ? { itemId: e.itemId } : {}),
-                  sha256: e.sha256,
-                });
-                setEvidencePreview(e);
-                setConsent("");
-                closeOptions();
-                questionRef.current?.focus();
-              }}
-            />
-          )}
+          <AgentEvidenceInspector
+            view={view}
+            sessionId={sessionId}
+            onUse={(e) => {
+              generation.current++;
+              setDraftBusy(false);
+              setDraftError("");
+              setDraftSource("");
+              setEvidenceSelection({
+                kind: e.kind,
+                id: e.id,
+                ...(e.itemId ? { itemId: e.itemId } : {}),
+                sha256: e.sha256,
+              });
+              setEvidencePreview(e);
+              setConsent("");
+              closeOptions();
+              questionRef.current?.focus();
+            }}
+          />
         </details>
         <label className="ai-consent">
           <input
@@ -190,15 +185,13 @@ export function AgentAIOptionsMenu({
             {uiText("Save message")}
           </button>
         )}
-        {!researchSelection && (
-          <NewsSourcePicker
-            view={view}
-            value={newsSourceId}
-            onChange={setNewsSourceId}
-            age={newsAge}
-            onAge={setNewsAge}
-          />
-        )}
+        <NewsSourcePicker
+          view={view}
+          value={newsSourceId}
+          onChange={setNewsSourceId}
+          age={newsAge}
+          onAge={setNewsAge}
+        />
         <label>
           {uiText("Memory")}
           <select

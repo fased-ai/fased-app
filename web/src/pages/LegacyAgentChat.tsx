@@ -11,7 +11,6 @@ import {
   useAIConnection,
 } from "./AIConnection";
 import { AgentAIReview } from "./AgentAIReview";
-import { ResearchReadPanel, type ResearchSelection } from "./ResearchReadPanel";
 import { TaskHistory } from "./TaskHistory";
 import type { AgentView } from "../agents";
 
@@ -46,11 +45,8 @@ export function LegacyAgentChat({
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [archiveSearch, setArchiveSearch] = useState("");
   const [archiveSource, setArchiveSource] = useState("");
-  const [researchOpen, setResearchOpen] = useState(false);
   const [newConversation, setNewConversation] = useState(false);
   const [railOpen, setRailOpen] = useState(false);
-  const [researchSelection, setResearchSelection] =
-    useState<ResearchSelection>();
   const [sessionName, setSessionName] = useState("");
   const [firstSend, setFirstSend] = useState<{
     sessionId: string;
@@ -291,9 +287,7 @@ export function LegacyAgentChat({
             )}
           </div>
         </aside>
-        <div
-          className={`agent-record-body chat-workspace ${researchOpen ? "with-inspector" : ""}`}
-        >
+        <div className="agent-record-body chat-workspace">
           {activeSession ? (
             <>
               <div className="chat-thread">
@@ -319,12 +313,6 @@ export function LegacyAgentChat({
                     }}
                   >
                     <History size={15} />
-                  </button>
-                  <button
-                    className="text-button chat-context-button"
-                    onClick={() => setResearchOpen(!researchOpen)}
-                  >
-                    {t("Sources")}
                   </button>
                 </div>
                 <AgentAIReview
@@ -378,32 +366,8 @@ export function LegacyAgentChat({
                         });
                     },
                   }}
-                  researchSelection={
-                    researchSelection?.profile === v.profileId &&
-                    researchSelection?.sessionId === activeSession.id
-                      ? researchSelection
-                      : undefined
-                  }
-                  onClearResearch={() => setResearchSelection(undefined)}
                 />
               </div>
-              {researchOpen && core.mode === "ready" && (
-                <aside
-                  className="chat-review"
-                  aria-label={uiText("Source inspector")}
-                >
-                  <ResearchReadPanel
-                    key={`research:${v.profileId}:${activeSession.id}`}
-                    view={v}
-                    sessionId={activeSession.id}
-                    onClose={() => setResearchOpen(false)}
-                    onUseAI={(selection) => {
-                      setResearchSelection(selection);
-                      setResearchOpen(false);
-                    }}
-                  />
-                </aside>
-              )}
             </>
           ) : (
             <div className="chat-thread">

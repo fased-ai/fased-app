@@ -101,9 +101,32 @@ export function Dialog({
     if (el) {
       const existing = openDialogStack.indexOf(el);
       if (existing >= 0) openDialogStack.splice(existing, 1);
-      openDialogStack.push(el);
+      // React runs child effects before parent effects, so when nested dialogs
+      // mount in the same commit, keep ancestor dialogs below their descendants
+      // in both openDialogStack and the browser top layer.
+      const descendantIdx = openDialogStack.findIndex(
+        (other) => other !== el && el.contains(other),
+      );
+      if (descendantIdx >= 0) {
+        openDialogStack.splice(descendantIdx, 0, el);
+      } else {
+        openDialogStack.push(el);
+      }
       if (!el.open && typeof el.showModal === "function") {
         el.showModal();
+      }
+      if (descendantIdx >= 0) {
+        for (let i = descendantIdx + 1; i < openDialogStack.length; i++) {
+          const other = openDialogStack[i];
+          if (
+            other.open &&
+            typeof other.close === "function" &&
+            typeof other.showModal === "function"
+          ) {
+            other.close();
+            other.showModal();
+          }
+        }
       }
       syncDialogStackVisibility();
     }

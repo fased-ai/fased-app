@@ -176,20 +176,27 @@ export function TasksWorkspace() {
 
   // Pick up cross-page TRIGGER_DRAFT_KEY or fased.task.draft.v1 handoff from News / Trade / DeFi Pools.
   useEffect(() => {
-    if (hasPendingTriggerDraft()) {
-      setActiveTab("triggers");
-    }
-    try {
-      const raw = sessionStorage.getItem("fased.task.draft.v1");
-      if (raw) {
-        sessionStorage.removeItem("fased.task.draft.v1");
-        const parsed = JSON.parse(raw) as TaskComposerDraftSeed;
-        if (parsed && typeof parsed === "object") {
-          setActiveTab("tasks");
-          setComposerState({ mode: "single", draft: parsed });
-        }
+    const consumeDraftHandoffs = () => {
+      if (hasPendingTriggerDraft()) {
+        setActiveTab("triggers");
       }
-    } catch {}
+      try {
+        const raw = sessionStorage.getItem("fased.task.draft.v1");
+        if (raw) {
+          sessionStorage.removeItem("fased.task.draft.v1");
+          const parsed = JSON.parse(raw) as TaskComposerDraftSeed;
+          if (parsed && typeof parsed === "object") {
+            setActiveTab("tasks");
+            setComposerState({ mode: "single", draft: parsed });
+          }
+        }
+      } catch {}
+    };
+    consumeDraftHandoffs();
+    window.addEventListener("hashchange", consumeDraftHandoffs);
+    return () => {
+      window.removeEventListener("hashchange", consumeDraftHandoffs);
+    };
   }, []);
 
   const loadTasks = useCallback(async () => {
