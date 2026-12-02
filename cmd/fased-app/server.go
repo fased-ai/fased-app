@@ -198,7 +198,7 @@ func installServerBinary(targetPath string) (string, error) {
 
 func serverCommand(args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: fased-app server init|install|uninstall|status [options]")
+		return errors.New("usage: fased-app server init|install|start|stop|restart|uninstall|status [options]")
 	}
 	base, err := defaultDir()
 	if err != nil {
@@ -209,12 +209,14 @@ func serverCommand(args []string, out, errOut io.Writer) error {
 		return serverInitCommand(args[1:], base, out, errOut)
 	case "install":
 		return serverInstallCommand(args[1:], base, out, errOut)
+	case "start", "stop", "restart":
+		return serverControlCommand(args[0], args[1:], base, out, errOut)
 	case "uninstall":
 		return serverUninstallCommand(args[1:], base, out, errOut)
 	case "status":
 		return serverStatusCommand(args[1:], base, out, errOut)
 	default:
-		return errors.New("usage: fased-app server init|install|uninstall|status [options]")
+		return errors.New("usage: fased-app server init|install|start|stop|restart|uninstall|status [options]")
 	}
 }
 
@@ -420,6 +422,7 @@ WantedBy=%s
 }
 
 func buildUserServiceUnit(plan serverInitPlan, binPath, encryptedCredPath string) string {
+	sockPath := filepath.Join(plan.DataDir, "signer-vault", "app.sock")
 	execArgs := []string{
 		binPath,
 		"serve",
@@ -427,13 +430,48 @@ func buildUserServiceUnit(plan serverInitPlan, binPath, encryptedCredPath string
 		"--remote-transport", plan.Transport,
 		"--listen", plan.Listen,
 		"--data-dir", plan.DataDir,
+		"--custody-socket", sockPath,
 	}
 	if plan.PublicOrigin != "" {
 		execArgs = append(execArgs, "--public-origin", plan.PublicOrigin)
 	}
 	home, _ := os.UserHomeDir()
 	inHome := home != "" && (strings.HasPrefix(plan.DataDir, home+string(os.PathSeparator)) || strings.HasPrefix(binPath, home+string(os.PathSeparator)))
-	return formatServerUnit(plan.Transport, quoteSystemdArgs(execArgs), plan.DataDir, !inHome, "default.target", encryptedCredPath)
+	unit := formatServerUnit(plan.Transport, quoteSystemdArgs(execArgs), plan.DataDir, !inHome, "default.target", encryptedCredPath)
+	unit = strings.Replace(unit, "After=network-online.target\n", "After=network-online.target fased-server-signer.service\nRequires=fased-server-signer.service\n", 1)
+	return unit
+}
+
+func buildUserSignerServiceUnit(dataDir, binPath string) string {
+	vaultDir := filepath.Join(dataDir, "signer-vault")
+	sockPath := filepath.Join(vaultDir, "app.sock")
+	execArgs := []string{
+		binPath,
+		"signer-daemon",
+		"--data-dir", dataDir,
+		"--socket", sockPath,
+	}
+	return fmt.Sprintf(`[Unit]
+Description=Fased Custody Signer Daemon (Isolated)
+PartOf=fased-server.service
+
+[Service]
+Type=simple
+ExecStart=%s
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+UMask=0077
+LimitCORE=0
+LockPersonality=yes
+RestrictSUIDSGID=yes
+ReadWritePaths=%s
+
+[Install]
+WantedBy=default.target
+`, quoteSystemdArgs(execArgs), vaultDir)
 }
 
 func serverInitCommand(args []string, defaultDataDir string, out, errOut io.Writer) error {
@@ -628,6 +666,15 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 	if err = os.MkdirAll(absServiceDir, 0700); err != nil {
 		return err
 	}
+	if manager == "systemd" && absServiceDir != "/etc/systemd/system" {
+		if err = core.EnsurePrivateDirectory(filepath.Join(absData, "signer-vault")); err != nil {
+			return err
+		}
+		signerUnitPath := filepath.Join(absServiceDir, "fased-server-signer.service")
+		if err = os.WriteFile(signerUnitPath, []byte(buildUserSignerServiceUnit(absData, resolvedBin)), 0600); err != nil {
+			return err
+		}
+	}
 	unitPath := filepath.Join(absServiceDir, plan.ServiceFile)
 	unitBytes := []byte(plan.ServiceUnit)
 	if manager == "windows" {
@@ -773,6 +820,50 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 	return nil
 }
 
+func serverControlCommand(action string, args []string, defaultDataDir string, out, errOut io.Writer) error {
+	f := flag.NewFlagSet("server "+action, flag.ContinueOnError)
+	f.SetOutput(errOut)
+	dataDir := f.String("data-dir", defaultDataDir, "private instance state directory")
+	serviceManager := f.String("service-manager", "auto", "service manager: auto, systemd, launchd, or windows")
+	jsonOut := f.Bool("json", false, "output JSON")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return errors.New("unexpected positional arguments")
+	}
+	absData, err := filepath.Abs(*dataDir)
+	if err != nil {
+		return err
+	}
+	manager, err := normalizeServerServiceManager(*serviceManager)
+	if err != nil {
+		return err
+	}
+	unitPath := ""
+	if raw, rErr := core.ReadPrivateFile(filepath.Join(absData, serverConfigFile)); rErr == nil {
+		var cfg serverConfig
+		if json.Unmarshal(raw, &cfg) == nil {
+			unitPath = cfg.UnitPath
+			if (strings.TrimSpace(*serviceManager) == "" || strings.EqualFold(*serviceManager, "auto")) && cfg.ServiceManager != "" {
+				if norm, nErr := normalizeServerServiceManager(cfg.ServiceManager); nErr == nil {
+					manager = norm
+				}
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if err := controlServerService(ctx, manager, unitPath, action); err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(out).Encode(map[string]any{"action": action, "serviceManager": manager, "ok": true})
+	}
+	fmt.Fprintf(out, "Server %s completed (%s)\n", action, manager)
+	return nil
+}
+
 func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server uninstall", flag.ContinueOnError)
 	f.SetOutput(errOut)
@@ -841,6 +932,12 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 			removedUnit = true
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return statErr
+		}
+		if manager == "systemd" {
+			signerUnit := filepath.Join(filepath.Dir(cleanUnit), "fased-server-signer.service")
+			if sfi, sErr := os.Lstat(signerUnit); sErr == nil && sfi.Mode()&os.ModeSymlink == 0 {
+				_ = os.Remove(signerUnit)
+			}
 		}
 	}
 	_ = os.RemoveAll(filepath.Join(absData, "server"))

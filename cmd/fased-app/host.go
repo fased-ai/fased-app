@@ -289,10 +289,11 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			return err
 		}
 		signerPath := ""
-		if inventory.Files["fased-signer"].SHA256 != "" {
-			signerPath = filepath.Join(filepath.Dir(engine), "fased-signer")
+		signerSHA := inventory.Files[localinstall.SignerName()].SHA256
+		if signerSHA != "" {
+			signerPath = filepath.Join(filepath.Dir(engine), localinstall.SignerName())
 		}
-		m, err := localinstall.Install(ctx, paths, localinstall.Options{ApplicationSequence: sequence, ApplicationReleaseSHA256: release, Engine: engine, EngineSHA256: inventory.Files[localinstall.EngineName()].SHA256, Desktop: *desktop, DesktopSHA256: inventory.Files[localinstall.DesktopName()].SHA256, Signer: signerPath, SignerSHA256: inventory.Files["fased-signer"].SHA256, Listen: *listen, PublicOrigin: *origin, Start: *start, Autostart: *autostart, Upgrade: *upgrade, Location: installLocation(*vps)})
+		m, err := localinstall.Install(ctx, paths, localinstall.Options{ApplicationSequence: sequence, ApplicationReleaseSHA256: release, Engine: engine, EngineSHA256: inventory.Files[localinstall.EngineName()].SHA256, Desktop: *desktop, DesktopSHA256: inventory.Files[localinstall.DesktopName()].SHA256, Signer: signerPath, SignerSHA256: signerSHA, Listen: *listen, PublicOrigin: *origin, Start: *start, Autostart: *autostart, Upgrade: *upgrade, Location: installLocation(*vps)})
 		if err != nil {
 			return err
 		}

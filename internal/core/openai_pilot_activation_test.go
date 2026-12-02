@@ -134,11 +134,11 @@ func TestOpenAIPilotActivationRuntimeOptions(t *testing.T) {
 		t.Fatal(e)
 	}
 	server := &Server{Store: s, HTTP: &http.Server{Handler: h}}
-	if server.ConfigureConnection("local") != nil || server.ConfigureWENResearch("") != nil {
+	if server.ConfigureConnection("local") != nil {
 		t.Fatal("closed external inputs broke Local setup")
 	}
-	if server.ConfigureConnection("remote") == nil || server.ConfigureWENResearch("http://127.0.0.1:1234") == nil {
-		t.Fatal("target widened to Remote/external research")
+	if server.ConfigureConnection("remote") == nil {
+		t.Fatal("target widened to Remote")
 	}
 }
 

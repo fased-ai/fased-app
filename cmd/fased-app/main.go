@@ -43,7 +43,29 @@ func main() {
 		os.Exit(1)
 	}
 }
+func printCLIHelp(out io.Writer) {
+	fmt.Fprint(out, `Fased Unified Trading OS
+
+Usage:
+  fased <command> [options]
+
+Core commands:
+  serve       Run the local Fased Core server in the foreground
+  service     Manage the background service (install|start|stop|restart|status|uninstall)
+  update      Check for and apply verified updates (including 'update self')
+  uninstall   Remove the Fased service and binaries (--purge deletes state)
+  version     Print installed Fased version (--json)
+
+Additional commands:
+  open, status, doctor, pair, connect, server, backup, restore, wallet, tasks, agents, signer-daemon
+`)
+}
+
 func run(args []string, in *os.File, out, errOut io.Writer) error {
+	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h" || args[0] == "help") {
+		printCLIHelp(out)
+		return nil
+	}
 	if len(args) > 0 && (args[0] == "private-ingress-capability" || args[0] == "private-ingress-check") {
 		return privateIngressCommand(args, out)
 	}
@@ -162,15 +184,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) > 0 && args[0] == "ai-connection" {
 		return aiConnectionCommand(args[1:], in, out, errOut)
 	}
-	if len(args) > 0 && args[0] == "wen-market-data" {
-		return wenMarketDataCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "wen-research" {
-		return wenResearchCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "wen-session" {
-		return wenSessionCommand(args[1:], in, out, errOut)
-	}
 	if len(args) > 0 && args[0] == "agents" {
 		return agentsCommand(args[1:], in, out, errOut)
 	}
@@ -190,7 +203,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		return custodyCommand(args[1:], in, out, errOut)
 	}
 	if len(args) == 0 {
-		return errors.New("usage: fased-app wen-session|wen-research|wen-market-data|agents|update|updates|accounts|install|connect|pair|server|custody|service|open|access|recover|uninstall|serve|status|claim-code|claim|login|logout|setup|version [options]")
+		return errors.New("usage: fased-app serve|service|update|uninstall|version [options]")
 	}
 	if args[0] == "install" || args[0] == "uninstall" || args[0] == "service" || args[0] == "open" {
 		return hostCommand(args, out, errOut)
@@ -605,8 +618,8 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 			err = server.ConfigureInstallationSource(projectionSource)
 		}
 	}
-	if err == nil {
-		err = server.ConfigureWENResearch(researchOrigin)
+	if err == nil && researchOrigin != "" {
+		err = errors.New("legacy WEN research service is retired")
 	}
 	if err == nil {
 		if len(custodyConfig) == 1 && custodyConfig[0] != "" {

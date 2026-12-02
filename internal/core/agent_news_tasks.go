@@ -102,7 +102,9 @@ func evaluateAgentTask(d *agentDocument, i int, now int64, fixture bool) error {
 		return nil
 	}
 	if t.WEN != nil {
-		return runWENPaper(d, i, now)
+		d.Tasks[i].State = "held"
+		d.Tasks[i].NextAt = 0
+		return nil
 	}
 	if t.AI != nil && !typedAnalysis(t) {
 		if !fixture {

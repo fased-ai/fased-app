@@ -103,9 +103,9 @@ func main() {
 						pkgEngine := m.Files[localinstall.EngineName()].SHA256
 						if pkgEngine != "" && installed.Files[localinstall.EngineName()] != pkgEngine {
 							signerPath := ""
-							signerSHA := m.Files["fased-signer"].SHA256
+							signerSHA := m.Files[localinstall.SignerName()].SHA256
 							if signerSHA != "" {
-								signerPath = filepath.Join(packageDir, "fased-signer")
+								signerPath = filepath.Join(packageDir, localinstall.SignerName())
 							}
 							if _, upErr := localinstall.Install(ctx, paths, localinstall.Options{
 								Engine:        filepath.Join(packageDir, localinstall.EngineName()),
@@ -164,8 +164,9 @@ func main() {
 						e = verifyErr
 					} else {
 						signerPath := ""
-						if verified.Files["fased-signer"].SHA256 != "" {
-							signerPath = filepath.Join(firstPackage, "fased-signer")
+						signerSHA := verified.Files[localinstall.SignerName()].SHA256
+						if signerSHA != "" {
+							signerPath = filepath.Join(firstPackage, localinstall.SignerName())
 						}
 						var installed localinstall.Manifest
 						installed, e = localinstall.Install(ctx, paths, localinstall.Options{
@@ -174,7 +175,7 @@ func main() {
 							Desktop:       filepath.Join(firstPackage, localinstall.DesktopName()),
 							DesktopSHA256: verified.Files[localinstall.DesktopName()].SHA256,
 							Signer:        signerPath,
-							SignerSHA256:  verified.Files["fased-signer"].SHA256,
+							SignerSHA256:  signerSHA,
 							Listen:        "127.0.0.1:7331",
 							Start:         true,
 							Location:      "local",

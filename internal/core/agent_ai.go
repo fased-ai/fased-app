@@ -104,7 +104,6 @@ type AgentAIRequest struct {
 	ChatPermissionID  string             `json:"chatPermissionId,omitempty"`
 	Stream            bool               `json:"stream,omitempty"`
 	PartialAnswer     string             `json:"partialAnswer,omitempty"`
-	researchFrame     *researchLoopFrame // transient parsed result, persisted only in the turn ledger
 	ResearchTurnID    string             `json:"researchTurnId,omitempty"`
 	ResearchStep      int                `json:"researchStep,omitempty"`
 	CachedInputTokens int64              `json:"cachedInputTokens,omitempty"`
@@ -462,7 +461,7 @@ func changeAgentAI(d *agentDocument, c AgentCommand, profile, id string, now int
 			return nil
 		case "ai-cancel":
 			if isResearchAI(*q) {
-				return cancelResearch(d, profile, q.ResearchTurnID, now)
+				return errors.New("legacy WEN research dispatch is retired")
 			}
 			switch q.State {
 			case "prepared", "queued":
@@ -482,10 +481,6 @@ func aiWire(q AgentAIRequest) ([]byte, error) {
 	card := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"kind": map[string]any{"type": "string", "enum": []string{"reminder-draft", "paper-strategy-draft"}}, "title": map[string]any{"type": "string"}, "text": map[string]any{"type": "string"}}, "required": []string{"kind", "title", "text"}}
 	schema := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"answer": map[string]any{"type": "string"}, "cards": map[string]any{"type": "array", "items": card}}, "required": []string{"answer", "cards"}}
 	wire := map[string]any{"model": q.Model, "instructions": aiInstructions, "input": q.Context, "store": false, "background": false, "service_tier": "default", "tools": []any{}, "tool_choice": "none", "max_output_tokens": q.Limits.MaxOutputTokens, "text": map[string]any{"format": map[string]any{"type": "json_schema", "name": "fased_review", "strict": true, "schema": schema}}}
-	if isResearchLoop(q) {
-		wire["instructions"] = researchLoopInstructions
-		wire["text"] = map[string]any{"format": map[string]any{"type": "json_schema", "name": "fased_research_step_v1", "strict": true, "schema": loopOutputSchema()}}
-	}
 
 	if q.Stream {
 		wire["stream"] = true
@@ -716,20 +711,6 @@ func callReviewedAgentAIStreamAt(ctx context.Context, q AgentAIRequest, rt http.
 	if o.Type != "message" || o.Role != "assistant" || o.Status != "completed" || len(o.Content) != 1 || o.Content[0].Type != "output_text" {
 		return q, nil
 	}
-	if isResearchLoop(q) {
-		f, e := loopFrame(q, []byte(o.Content[0].Text))
-		if e != nil {
-			q.Failure = e.Error()
-			return q, nil
-		}
-		q.researchFrame = f
-		q.State, q.Answer, q.Failure = "completed", f.Answer, ""
-		q.Cards = []AIActionCard{}
-		for _, c := range f.Cards {
-			q.Cards = append(q.Cards, AIActionCard{ID: q.ID + ":" + string(rune('1'+len(q.Cards))), Kind: c.Kind, Title: c.Title, Text: c.Text, Review: "unreviewed"})
-		}
-		return q, nil
-	}
 	var out struct {
 		Answer string `json:"answer"`
 		Cards  []struct {
@@ -812,27 +793,18 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 		return e
 	}
 	beforeRuns := len(d.Runs)
-	changed := recoverLoopReads(&d, s.now().Unix())
+	changed := false
 	var dispatch *AgentAIRequest
 	for i := range d.AIRequests {
 		q := &d.AIRequests[i]
 		if isResearchAI(*q) {
-			ti := researchTurnIndex(d, q.ProfileID, q.ResearchTurnID)
-			if q.State == "queued" && q.DispatchBoot == "" && (ti < 0 || d.ResearchTurns[ti].ConsentBoot != s.bootID) {
-				q.State, q.Failure, q.HeldMicrousd = "cancelled", "Research approval does not cross core restart; prepare a fresh review.", 0
-				settleResearchAI(&d, *q, s.now().Unix())
+			if q.State == "queued" {
+				q.State, q.Failure, q.HeldMicrousd = "cancelled", "Legacy WEN research dispatch is retired.", 0
 				changed = true
 				continue
 			}
-			if q.State == "running" || (q.State == "queued" && (ti < 0 || d.ResearchTurns[ti].State != "queued")) {
-				q.State, q.Failure = "unknown", "Research dispatch interrupted or lacks consent; usage held without replay."
-				settleResearchAI(&d, *q, s.now().Unix())
-				changed = true
-				continue
-			}
-			if !enabled && q.State == "queued" {
-				q.State, q.HeldMicrousd, q.Failure = "cancelled", 0, "Development fixture disabled before dispatch."
-				settleResearchAI(&d, *q, s.now().Unix())
+			if q.State == "running" {
+				q.State, q.Failure = "unknown", "Legacy WEN research dispatch interrupted; usage held without replay."
 				changed = true
 				continue
 			}
@@ -857,13 +829,10 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 		}
 		if dispatch == nil && enabled && q.State == "queued" {
 			current, e := reviewedAIContext(ctx, tx, d, r, *q, s.now().Unix())
-			if !s.providerDispatchAllowed(d, *q, fixture) || e != nil || validateAIModelPolicy(*q, s.now().Unix()) != nil || current != q.Context || aiDigest(*q) != q.Digest || s.now().Unix() < q.CreatedAt || s.now().Unix()-q.CreatedAt > 600 || taskAIRequestValid(d, *q, s.now().Unix()) != nil || !s.aiRequestConnectionValid(*q) || !s.chatRequestValid(d, *q, s.now().Unix()) || (isResearchLoop(*q) && !loopFit(d.ResearchTurns[researchTurnIndex(d, q.ProfileID, q.ResearchTurnID)], researchFrameLimit)) {
+			if !s.providerDispatchAllowed(d, *q, fixture) || e != nil || validateAIModelPolicy(*q, s.now().Unix()) != nil || current != q.Context || aiDigest(*q) != q.Digest || s.now().Unix() < q.CreatedAt || s.now().Unix()-q.CreatedAt > 600 || taskAIRequestValid(d, *q, s.now().Unix()) != nil || !s.aiRequestConnectionValid(*q) || !s.chatRequestValid(d, *q, s.now().Unix()) {
 				q.State = "cancelled"
 				q.HeldMicrousd = 0
 				q.Failure = "Undispatched request changed, expired or stopped; prepare a fresh review."
-				if isResearchAI(*q) {
-					settleResearchAI(&d, *q, s.now().Unix())
-				}
 				if e = settleTaskAI(&d, q.TaskID, s.now().Unix()); e != nil {
 					return e
 				}
@@ -883,14 +852,6 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 			}
 			q.State = "running"
 			q.DispatchBoot = s.bootID
-			if isResearchAI(*q) {
-				t := &d.ResearchTurns[researchTurnIndex(d, q.ProfileID, q.ResearchTurnID)]
-				t.State, t.Models[q.ResearchStep-1].Attempted, t.LastObservedAt = "running", true, s.now().Unix()
-				if t.StartedAt == 0 {
-					t.StartedAt = s.now().Unix()
-					t.DeadlineAt = t.StartedAt + t.Bounds.WallSeconds
-				}
-			}
 			copy := *q
 			dispatch = &copy
 			changed = true
@@ -910,18 +871,11 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 		return nil
 	}
 	var observed *atomic.Int64
-	if isResearchAI(*dispatch) || dispatch.ChatPermissionID != "" || dispatch.taskAccessID != "" {
+	if dispatch.ChatPermissionID != "" || dispatch.taskAccessID != "" {
 		observed = &atomic.Int64{}
 		observed.Store(s.now().Unix())
 	}
 	callLimit := time.Duration(dispatch.Limits.DeadlineSeconds) * time.Second
-	if isResearchAI(*dispatch) {
-		t := d.ResearchTurns[researchTurnIndex(d, dispatch.ProfileID, dispatch.ResearchTurnID)]
-		remaining := time.Unix(t.DeadlineAt, 0).Sub(s.now())
-		if remaining < callLimit {
-			callLimit = remaining
-		}
-	}
 	callCtx, cancel := context.WithTimeout(ctx, callLimit)
 	monitorDone := make(chan struct{})
 	go func() {
@@ -1007,8 +961,7 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 	beforeRuns = len(d.Runs)
 	for i, q := range d.AIRequests {
 		cancelledPlanReceipt := callErr == nil && cancelledPlanUsageMatches(q, *dispatch, result)
-		if q.ID == dispatch.ID && (q.State == "running" || (isResearchAI(q) && q.State == "cancelled") || cancelledPlanReceipt) && q.DispatchBoot == dispatch.DispatchBoot {
-			cancelled := q.State == "cancelled"
+		if q.ID == dispatch.ID && (q.State == "running" || cancelledPlanReceipt) && q.DispatchBoot == dispatch.DispatchBoot {
 			if cancelledPlanReceipt {
 				// Preserve owner Stop and every original scope/authority field. A
 				// verified receipt settles usage only; it can never revive output.
@@ -1039,16 +992,6 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 					return e
 				}
 			}
-			if isResearchAI(q) {
-				if cancelled {
-					q.State, q.Failure, q.Answer, q.Cards = "cancelled", "Research cancelled; verified usage reconciled, uncertain usage held.", "", []AIActionCard{}
-				}
-				last := s.now().Unix()
-				if observed != nil && observed.Load() > last {
-					last = observed.Load()
-				}
-				settleResearchAI(&d, q, last)
-			}
 			d.AIRequests[i] = q
 			if e = settleTaskAI(&d, q.TaskID, s.now().Unix()); e != nil {
 				return e
@@ -1060,11 +1003,62 @@ func (s *Store) advanceAgentAI(ctx context.Context, rt http.RoundTripper, fixtur
 				return e
 			}
 			mirrorTaskRunsToV2(finish, s, d, beforeRuns)
-			if isResearchLoop(q) && q.State == "completed" {
-				return s.runLoopReadsLocked(ctx, q.ResearchTurnID)
-			}
 			return nil
 		}
+	}
+	return nil
+}
+
+// reviewedAIContext re-derives the reviewed disclosure context within an open
+// read snapshot before provider dispatch or completion.
+func reviewedAIContext(ctx context.Context, r snapshotReader, d agentDocument, _ int64, q AgentAIRequest, now int64) (string, error) {
+	if isResearchAI(q) {
+		return "", errors.New("legacy WEN research dispatch is retired")
+	}
+	if aiHasEvidence(q) {
+		e, err := frozenAIEvidence(q)
+		if err != nil {
+			return "", err
+		}
+		source, err := evidenceSourceDocument(ctx, r, d, q.ProfileID, e.Selection.Kind, e.Selection.ID)
+		if err != nil {
+			return "", err
+		}
+		return aiEvidenceSourceContext(d, source, q, now)
+	}
+	return aiRequestContext(d, q, now)
+}
+
+// reviewAIRequest revalidates a consistent source snapshot immediately before
+// each provider access, token-count, or create operation.
+func (s *Store) reviewAIRequest(ctx context.Context, q AgentAIRequest) error {
+	if isResearchAI(q) {
+		return errors.New("legacy WEN research dispatch is retired")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	d, rev, err := readAgents(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if q.ChatPermissionID != "" {
+		active := false
+		for _, current := range d.AIRequests {
+			if current.ID == q.ID && current.State == "running" && current.DispatchBoot == q.DispatchBoot && current.Digest == q.Digest {
+				active = true
+			}
+		}
+		var phase string
+		if !active || !s.chatRequestValid(d, q, s.now().Unix()) || !s.aiRequestConnectionValid(q) || tx.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase) != nil || phase == "paused" {
+			return errors.New("Chat stopped before provider operation")
+		}
+	}
+	current, err := reviewedAIContext(ctx, tx, d, rev, q, s.now().Unix())
+	if err != nil || current != q.Context {
+		return errors.New("reviewed context changed before provider operation")
 	}
 	return nil
 }
@@ -1156,7 +1150,6 @@ func (fixtureAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		inputTokens = 256
 	}
 	output, _ := json.Marshal(map[string]any{"answer": "Development fixture response. Compare the fixed paper inputs and inspect the journal before changing a strategy. No model, market feed or wallet was contacted.", "cards": []any{map[string]string{"kind": "reminder-draft", "title": "Review paper journal", "text": "Draft only: review the recorded paper outcomes. Create any task separately after checking its limits."}}})
-	var loop researchLoopEnvelope
 	var input string
 	if json.Unmarshal(request.Input, &input) != nil {
 		var messages []struct {
@@ -1169,10 +1162,6 @@ func (fixtureAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if json.Unmarshal(request.Input, &messages) != nil || len(messages) != 1 || messages[0].Role != "user" || len(messages[0].Content) != 1 || messages[0].Content[0].Type != "input_text" {
 			return nil, errors.New("compiled fixture input refused")
 		}
-		input = messages[0].Content[0].Text
-	}
-	if json.Unmarshal([]byte(input), &loop) == nil && loop.Version == researchLoopContext {
-		output, _ = json.Marshal(fixtureResearchLoop(loop))
 	}
 	body, _ := json.Marshal(map[string]any{"id": "fixture-response", "model": request.Model, "status": "completed", "service_tier": "default", "usage": map[string]int{"input_tokens": inputTokens, "output_tokens": 128, "total_tokens": inputTokens + 128}, "output": []any{map[string]any{"type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": string(output)}}}}})
 	if request.Stream {

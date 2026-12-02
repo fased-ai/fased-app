@@ -85,50 +85,69 @@ func scheduler(ctx context.Context, args ...string) ([]byte, error) {
 	}
 	return b, nil
 }
-func taskExists(ctx context.Context, m Manifest) (bool, error) {
+func taskOwnedByUs(ctx context.Context, m Manifest) (exists bool, exactMatch bool, owned bool, err error) {
 	b, e := scheduler(ctx, "/Query", "/TN", taskName(), "/XML")
 	if e != nil {
-		return false, nil
+		return false, false, false, nil
 	}
 	want, e := os.ReadFile(filepath.Join(m.Root, definitionName))
 	if e != nil {
-		return false, e
+		return true, false, false, e
 	}
 	var a, w taskXML
 	b = decodeTaskXML(b)
 	want = decodeTaskXML(want)
 	if err := xml.Unmarshal(b, &a); err != nil {
-		return false, fmt.Errorf("cannot decode observed task XML (prefix %.32x): %w", b, err)
+		return true, false, false, fmt.Errorf("cannot decode observed task XML (prefix %.32x): %w", b, err)
 	}
 	if err := xml.Unmarshal(want, &w); err != nil {
-		return false, fmt.Errorf("cannot decode installed task XML: %w", err)
+		return true, false, false, fmt.Errorf("cannot decode installed task XML: %w", err)
 	}
-	// Task Scheduler omits its default least-privilege RunLevel on export.
-	// An explicit HighestAvailable value remains different and is refused.
 	if a.Principals.Principal.RunLevel == "" {
 		a.Principals.Principal.RunLevel = "LeastPrivilege"
 	}
 	if w.Principals.Principal.RunLevel == "" {
 		w.Principals.Principal.RunLevel = "LeastPrivilege"
 	}
-	if !reflect.DeepEqual(a, w) {
-		return false, fmt.Errorf("scheduled task identity differs: expected principal=%+v actions=%+v; observed principal=%+v actions=%+v", w.Principals, w.Actions, a.Principals, a.Actions)
+	if reflect.DeepEqual(a, w) {
+		return true, true, true, nil
 	}
-	return true, nil
+	samePrincipal := a.Principals.Principal == w.Principals.Principal
+	sameCmd := len(a.Actions.Exec) == 1 && len(w.Actions.Exec) == 1 && strings.EqualFold(filepath.Clean(a.Actions.Exec[0].Command), filepath.Clean(w.Actions.Exec[0].Command))
+	if samePrincipal && sameCmd {
+		return true, false, true, nil
+	}
+	return true, false, false, fmt.Errorf("scheduled task identity differs: expected principal=%+v actions=%+v; observed principal=%+v actions=%+v", w.Principals, w.Actions, a.Principals, a.Actions)
 }
+
+func taskExists(ctx context.Context, m Manifest) (bool, error) {
+	exists, exact, _, err := taskOwnedByUs(ctx, m)
+	if err != nil {
+		return false, err
+	}
+	return exists && exact, nil
+}
+
 func register(ctx context.Context, m Manifest) error {
-	ok, e := taskExists(ctx, m)
-	if e != nil || ok {
+	exists, exact, owned, e := taskOwnedByUs(ctx, m)
+	if e != nil {
+		return e
+	}
+	if exists && exact {
+		return nil
+	}
+	if exists && owned {
+		_, e = scheduler(ctx, "/Create", "/TN", taskName(), "/XML", filepath.Join(m.Root, definitionName), "/F")
 		return e
 	}
 	_, e = scheduler(ctx, "/Create", "/TN", taskName(), "/XML", filepath.Join(m.Root, definitionName))
 	return e
 }
+
 func enable(ctx context.Context, m Manifest) error {
-	// Login triggers require a different definition; never silently rewrite a
-	// task which may belong to another installation. Use the explicit option at
-	// initial install to generate the trigger as part of its verified identity.
-	return nil
+	// Re-apply the verified XML definition (including LogonTrigger when --autostart
+	// was enabled on upgrade) only if the existing task belongs to this exact installation.
+	return register(ctx, m)
 }
 func start(ctx context.Context, m Manifest) error {
 	ok, e := taskExists(ctx, m)

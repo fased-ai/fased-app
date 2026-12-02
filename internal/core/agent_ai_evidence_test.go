@@ -604,3 +604,15 @@ func TestArchivedMemoryEvidenceJourney(t *testing.T) {
 		t.Fatal("tampered archive prepared")
 	}
 }
+
+func retainedRevisionState(t *testing.T, s *Store) [2]string {
+	t.Helper()
+	var result [2]string
+	if err := s.db.QueryRow("SELECT document || ':' || revision FROM agent_workspace WHERE id=1").Scan(&result[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow("SELECT document || ':' || revision FROM wen_research WHERE id=1").Scan(&result[1]); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}

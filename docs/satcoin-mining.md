@@ -3,7 +3,7 @@
 > **Owner Hold (2026-11-24): WEN `SAT` Mining & Staking execution is marked `NOT READY / DO NOT IMPLEMENT NOW`.**
 > Live WEN mining activation (`miningActivationEnabled: false`) is strictly disabled, hidden from navigation (`#terminals/satcoin` decoupled from `walletSigner` and `financialExecution`), and excluded from Stage 4 crypto execution until WEN Lean V1 (`LV1X` Option 3) completes audit and Mainnet deployment and receives explicit owner re-authorization.
 
-**WEN** is an independent Bitcoin/Solana asset-mining protocol whose canonical specification and live economics live in the WEN Lean V1 documentation (`https://docs.wen.network` and `https://docs.satcoin.app`). Fased's `internal/wenpm1` package holds pre-Lean-V1 fixture code only (`PM1`) and is not wired for live Devnet/Mainnet Lean V1 (`LV1X`) participation.
+**WEN** is an independent Bitcoin/Solana asset-mining protocol whose canonical specification and live economics live in the WEN Lean V1 documentation (`https://docs.wen.network` and `https://docs.satcoin.app`). Native Devnet WEN mining lives in `internal/wenmining` backed by isolated `fased-signer` `RoleMining` custody, while Mainnet activation remains strictly gated and legacy pre-Lean-V1 fixture code (`internal/wenpm1`) has been removed.
 
 ## Round results and safety boundaries
 
