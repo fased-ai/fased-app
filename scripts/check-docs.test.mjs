@@ -219,18 +219,19 @@ test("Mintlify title support retains malformed title, private-link and traversal
   );
 });
 
-test("anti-drift checks reject stale PM1 math, missing NOT READY hold, stale CSS hexes, and News & Intel naming", () => {
+test("anti-drift checks reject stale PM1 math, missing Mainnet gate, deleted wenpm1 refs, stale CSS hexes, Fcode Lab, and News & Intel naming", () => {
   const staleSat = foundation({
     "docs/satcoin-mining.md":
-      "# Satcoin\n\n8× boost is limited to 60,000 gross SAT and 74/1/10/10/5 split.\n",
+      "# Satcoin\n\n8× boost is limited to 60,000 gross SAT and 74/1/10/10/5 split in internal/wenpm1.\n",
   });
   const satErrors = validateDocumentation(staleSat);
   assert.ok(satErrors.some((e) => e.includes("obsolete Oct-26 PM1 math")));
-  assert.ok(satErrors.some((e) => e.includes("NOT READY")));
+  assert.ok(satErrors.some((e) => e.includes("Mainnet safety gate")));
+  assert.ok(satErrors.some((e) => e.includes("internal/wenpm1")));
 
   const validSat = foundation({
     "docs/satcoin-mining.md":
-      "# Satcoin\n\nNOT READY / DO NOT IMPLEMENT NOW. See Lean V1.\n",
+      "# Satcoin\n\nDevnet active; Mainnet remains strictly gated.\n",
   });
   assert.deepEqual(validateDocumentation(validSat), []);
 
@@ -247,13 +248,11 @@ test("anti-drift checks reject stale PM1 math, missing NOT READY hold, stale CSS
   }
 
   const staleNews = foundation({
-    "docs/README.md": "# Guide\n\nCovers News & Intel workspace.\n",
+    "docs/README.md": "# Guide\n\nFcode Lab covers News & Intel workspace.\n",
   });
-  assert.ok(
-    validateDocumentation(staleNews).some((e) =>
-      e.includes("canonical 'News' label"),
-    ),
-  );
+  const readmeErrors = validateDocumentation(staleNews);
+  assert.ok(readmeErrors.some((e) => e.includes("canonical 'News' label")));
+  assert.ok(readmeErrors.some((e) => e.includes("canonical 'Fcode AI' brand")));
 
   const validDesign = foundation({
     "docs/design-language.md":

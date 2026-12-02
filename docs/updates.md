@@ -1,49 +1,46 @@
 # Updates
 
-Fased uses the official [GitHub releases](https://github.com/fased-ai/fased-app/releases). Installation and updates verify the downloaded package automatically and preserve the same workspace, owner account and recovery records.
+Fased uses the official [GitHub releases](https://github.com/fased-ai/fased-app/releases). Installation and updates verify downloaded binaries automatically and preserve the same workspace, owner account, keys, and recovery records.
 
-## Update
+## CLI & UI Updates
 
-Open **Settings → Updates → Check**, review the available version and choose **Update now**. Fased restarts and reconnects to the same instance.
-
-The installed command follows the same update flow:
+On managed Linux installations, open **Settings → Updates → Check** or run:
 
 ```sh
 fased update
 ```
 
-A repeat reports **Already current**. The CLI reuses its owner session; if it expires, sign in with your existing Fased password inside the command.
+On cross-platform CLI and standalone installations (`Linux`, `macOS`, `Windows`), check or apply the latest verified release with:
 
-On standalone desktop and cross-platform CLI installations without a managed Linux update controller, **Settings → Updates** and `fased-app updates check` check the latest desktop release manifest read-only, and `install-cli.sh --upgrade` (Linux/macOS) or `install.ps1 -Upgrade` (Windows) upgrades binaries in place while preserving state.
+```sh
+fased-app update self --check
+fased-app update self
+```
+
+Re-running an already-current installation reports **Already current**. `install-cli.sh --upgrade` (Linux/macOS) and `install.ps1 -Upgrade` (Windows) also upgrade binaries in place while preserving state.
 
 ## Automatic updates
 
-Choose **Automatic** in Settings → Updates. The installed service checks for eligible releases and applies them within your selected maintenance window. You can return to **Manual** at any time.
-
-The service must be running and its update maintenance authority configured. Closing the browser does not stop that service. An active operation, incompatible package or unresolved recovery state can hold an update. Updating preserves credential locks and existing approvals.
+Automatic updates remain **OFF by default** (`updater: false`). On managed installations where the owner opts in and configures a maintenance window, Fased checks for eligible releases and applies them while preserving credential locks, approvals, and unresolved recovery holds.
 
 ## Earlier installations
 
-If the installed updater needs a compatibility upgrade, use the official installer:
+If a managed Linux installation needs a compatibility upgrade, run the official installer:
 
 ```sh
 bash <(curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh) --update
 ```
 
-The wizard selects Local or Remote and upgrades the existing installation. Use the same Linux installation user. Subsequent updates use Settings or `fased update`.
-
 ## Recovery
 
-Open Settings → Updates to inspect recovery, or run:
+Inspect or recover an interrupted update in **Settings → Updates** or via:
 
 ```sh
 fased update recover
 ```
 
-Fased checks the retained transaction before continuing. Keep the installation and recovery records; an uncertain result must be resolved before another update starts.
+Keep the installation and recovery records intact; an uncertain transaction must be resolved before starting another update.
 
 ## Verification
 
-The installer verifies the official repository, build attestation and exact downloaded bytes. Release verification runs automatically. An available release must pass its packaged installation/update checks before publication.
-
-The [maintainer release guide](maintainers/ubuntu-release.md#one-candidate-one-acceptance-flow) describes distribution and verification. [Recovery details](maintainers/ubuntu-release.md#recovery-and-tag-discipline) cover retained release transactions.
+Official releases verify repository origin, `SHA256SUMS.txt`, SLSA Build L3 provenance, and manifest signatures before installation. See the [maintainer release guide](maintainers/ubuntu-release.md#one-candidate-one-acceptance-flow) and [recovery details](maintainers/ubuntu-release.md#recovery-and-tag-discipline).
