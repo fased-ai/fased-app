@@ -122,7 +122,7 @@ func runStateBackup(args []string, defaultData string, out, errOut io.Writer) er
 	}
 
 	// Consistent hot snapshots via SQLite VACUUM INTO.
-	dbPaths := append([]string{"core.sqlite", "agents.sqlite"}, core.OptionalStateSQLitePaths()...)
+	dbPaths := append([]string{"core.sqlite", "agents.sqlite"}, core.DiscoverOptionalStateSQLitePaths(absData)...)
 	for _, relPath := range dbPaths {
 		src := filepath.Join(absData, filepath.FromSlash(relPath))
 		if _, statErr := os.Stat(src); errors.Is(statErr, os.ErrNotExist) {
@@ -296,10 +296,11 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 		"model-manifest.json":  true,
 		"ai-credentials.json":  true,
 	}
-	optionalDBSet := map[string]bool{}
-	for _, relPath := range core.OptionalStateSQLitePaths() {
-		allowedFiles[relPath] = true
-		optionalDBSet[relPath] = true
+	isAllowedArchiveEntry := func(rel string) bool {
+		return allowedFiles[rel] || core.IsAllowedOptionalStateSQLitePath(rel)
+	}
+	isSQLiteArchiveEntry := func(rel string) bool {
+		return rel == "core.sqlite" || rel == "agents.sqlite" || core.IsAllowedOptionalStateSQLitePath(rel)
 	}
 	extracted := map[string]string{}
 	for {
@@ -317,7 +318,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			return fmt.Errorf("unexpected archive entry: %s", hdr.Name)
 		}
 		name := path.Clean(hdr.Name)
-		if name != hdr.Name || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "..") || !allowedFiles[name] {
+		if name != hdr.Name || strings.HasPrefix(name, "/") || strings.HasPrefix(name, "..") || !isAllowedArchiveEntry(name) {
 			return fmt.Errorf("unexpected archive entry: %s", hdr.Name)
 		}
 		if hdr.Size < 0 || hdr.Size > maxRestoreArchiveFileBytes {
@@ -351,23 +352,23 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 	if err := json.Unmarshal(manifestRaw, &manifest); err != nil || manifest.Schema != 1 || manifest.Files["core.sqlite"] == "" {
 		return errors.New("invalid backup-manifest.json")
 	}
+	var dbNames []string
 	for name, wantSum := range manifest.Files {
-		if !allowedFiles[name] || name == "backup-manifest.json" {
+		if !isAllowedArchiveEntry(name) || name == "backup-manifest.json" {
 			return fmt.Errorf("disallowed file in backup manifest: %s", name)
 		}
 		gotSum, ok := extracted[name]
 		if !ok || gotSum != wantSum {
 			return fmt.Errorf("checksum mismatch for %s in backup archive", name)
 		}
+		if isSQLiteArchiveEntry(name) {
+			dbNames = append(dbNames, name)
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	dbNames := append([]string{"core.sqlite", "agents.sqlite"}, core.OptionalStateSQLitePaths()...)
 	for _, dbName := range dbNames {
-		if manifest.Files[dbName] == "" {
-			continue
-		}
 		rep := core.InspectSQLiteHealth(ctx, filepath.Join(stageDir, filepath.FromSlash(dbName)))
 		if !rep.Healthy {
 			return fmt.Errorf("staged %s failed integrity check: %s", dbName, rep.QuickCheck)
@@ -376,11 +377,9 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 
 	// Clean stale WAL/SHM sidecars before swapping restored SQLite files into place.
 	for _, dbName := range dbNames {
-		if manifest.Files[dbName] != "" {
-			target := filepath.Join(absData, filepath.FromSlash(dbName))
-			_ = os.Remove(target + "-wal")
-			_ = os.Remove(target + "-shm")
-		}
+		target := filepath.Join(absData, filepath.FromSlash(dbName))
+		_ = os.Remove(target + "-wal")
+		_ = os.Remove(target + "-shm")
 	}
 
 	restored := make([]string, 0, len(manifest.Files))
@@ -391,7 +390,7 @@ func runStateRestore(args []string, defaultData string, out, errOut io.Writer) e
 			return rErr
 		}
 		dst := filepath.Join(absData, filepath.FromSlash(name))
-		if optionalDBSet[name] {
+		if core.IsAllowedOptionalStateSQLitePath(name) {
 			if mkErr := os.MkdirAll(filepath.Dir(dst), 0o700); mkErr != nil {
 				return mkErr
 			}

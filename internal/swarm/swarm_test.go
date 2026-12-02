@@ -301,8 +301,6 @@ func TestSwarmPeerEndpointValidation(t *testing.T) {
 		{"", ""},
 		{"  ", ""},
 		{"https://desk-alpha.tail1234.ts.net/", "https://desk-alpha.tail1234.ts.net"},
-		{"https://100.100.1.2:8443/prefix/", "https://100.100.1.2:8443/prefix"},
-		{"https://[fd7a:115c:a1e0::1]:8443", "https://[fd7a:115c:a1e0::1]:8443"},
 		{"https://93.184.216.34:8443", "https://93.184.216.34:8443"},
 	}
 	for _, tc := range valid {
@@ -314,6 +312,8 @@ func TestSwarmPeerEndpointValidation(t *testing.T) {
 
 	invalid := []string{
 		"http://desk-alpha.tail1234.ts.net",
+		"https://100.100.1.2:8443/prefix/",
+		"https://[fd7a:115c:a1e0::1]:8443",
 		"https://localhost:8443",
 		"https://node.localhost",
 		"https://127.0.0.1:8443",

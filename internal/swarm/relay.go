@@ -30,7 +30,10 @@ const (
 )
 
 func isAllowedRelayIP(ip netip.Addr) bool {
-	return netguard.IsPublicUnicastIP(ip) || netguard.IsTailscalePeerIP(ip)
+	// Tailscale peers must use their *.ts.net MagicDNS HTTPS hostname (enforced
+	// identically by netguard.AllowTailscaleHosts at dial time); literal IPs must
+	// be globally routable public unicast addresses.
+	return netguard.IsPublicUnicastIP(ip)
 }
 
 // ValidatePeerEndpoint validates and canonicalizes an optional HTTPS Tailscale or public Swarm relay endpoint.

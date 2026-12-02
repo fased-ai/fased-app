@@ -39,9 +39,11 @@ func NewService(cfg Config) (*Service, error) {
 		fixtureMode: cfg.FixtureMode,
 		now:         nowFn,
 	}
-	if err := svc.seedDefaultPackages(context.Background()); err != nil {
-		_ = st.close()
-		return nil, err
+	if cfg.FixtureMode {
+		if err := svc.seedDefaultPackages(context.Background()); err != nil {
+			_ = st.close()
+			return nil, err
+		}
 	}
 	return svc, nil
 }

@@ -139,3 +139,53 @@ func TestBackupRestoreOptionalStage1To3SQLiteAndNoRawKey(t *testing.T) {
 		t.Fatalf("expected healthy restored quantlab/lab.sqlite, got %+v", rep)
 	}
 }
+
+func TestSprint4ABackupRestoreDynamicMarketDataAndSolTokensSQLite(t *testing.T) {
+	tmp := t.TempDir()
+	srcDir := filepath.Join(tmp, "src-dyn")
+	store, err := core.OpenStore(srcDir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	mdDir := filepath.Join(srcDir, "marketdata")
+	if err := os.MkdirAll(mdDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	solTokensFile := filepath.Join(srcDir, "solana-tokens.sqlite")
+	candlesFile := filepath.Join(mdDir, "candles_2026_12.sqlite")
+	recorderFile := filepath.Join(mdDir, "recorder_2026_12_02.sqlite")
+	for _, dst := range []string{solTokensFile, candlesFile, recorderFile} {
+		if err := core.SnapshotSQLite(t.Context(), filepath.Join(srcDir, "core.sqlite"), dst); err != nil {
+			t.Fatalf("seed %s: %v", dst, err)
+		}
+	}
+	_ = store.Close()
+
+	archivePath := filepath.Join(tmp, "sprint4a-dyn.tar.gz")
+	var bkOut bytes.Buffer
+	if err := run([]string{"backup", "--data-dir", srcDir, "--out", archivePath, "--json"}, nil, &bkOut, io.Discard); err != nil {
+		t.Fatalf("backup failed: %v", err)
+	}
+	var bkManifest struct {
+		Files map[string]string `json:"files"`
+	}
+	if err := json.Unmarshal(bkOut.Bytes(), &bkManifest); err != nil {
+		t.Fatalf("invalid backup json: %v", err)
+	}
+	for _, want := range []string{"solana-tokens.sqlite", "marketdata/candles_2026_12.sqlite", "marketdata/recorder_2026_12_02.sqlite"} {
+		if bkManifest.Files[want] == "" {
+			t.Fatalf("missing %s in backup manifest: %+v", want, bkManifest.Files)
+		}
+	}
+
+	dstDir := filepath.Join(tmp, "dst-dyn")
+	if err := run([]string{"restore", "--from", archivePath, "--data-dir", dstDir, "--json"}, nil, io.Discard, io.Discard); err != nil {
+		t.Fatalf("restore failed: %v", err)
+	}
+	for _, want := range []string{"solana-tokens.sqlite", "marketdata/candles_2026_12.sqlite", "marketdata/recorder_2026_12_02.sqlite"} {
+		rep := core.InspectSQLiteHealth(t.Context(), filepath.Join(dstDir, filepath.FromSlash(want)))
+		if !rep.Exists || !rep.Healthy {
+			t.Fatalf("expected healthy restored %s, got %+v", want, rep)
+		}
+	}
+}

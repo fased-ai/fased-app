@@ -20,6 +20,7 @@ func TestStage6HubSwarmCoreRoutesWSAndMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer srv.Close(context.Background())
+	srv.Store.providerFixture = true
 	token := claimFixture(t, srv.Store)
 	h := srv.HTTP.Handler.(*HTTPHandler)
 

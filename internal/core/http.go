@@ -302,6 +302,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/auth/native-local":
 		h.nativeLocalOwnerAPI(w, r)
 		return
+	case "/api/v1/auth/claim-code":
+		h.localClaimCodeAPI(w, r)
+		return
 	case "/api/v1/auth/password":
 		h.ownerPasswordAPI(w, r)
 		return

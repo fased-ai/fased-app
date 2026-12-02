@@ -3,8 +3,8 @@
   font:
     14px system-ui,
     sans-serif;
-  color: #eeeaf5;
-  background: #17161f;
+  color: #f3f5f8;
+  background: #0a0c10;
 }
 * {
   box-sizing: border-box;
@@ -21,21 +21,21 @@ header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  border-bottom: 1px solid #34313e;
+  border-bottom: 1px solid #222733;
   padding-bottom: 16px;
 }
 header strong {
   font-size: 20px;
 }
 header span {
-  color: #aaa4ba;
+  color: #9ba3b4;
 }
 h1 {
   font-size: 24px;
   margin: 24px 0 8px;
 }
 p {
-  color: #aaa4ba;
+  color: #9ba3b4;
   font-size: 13px;
   overflow-wrap: anywhere;
 }
@@ -51,23 +51,23 @@ label span {
 }
 input {
   width: 100%;
-  border: 1px solid #3a3547;
-  background: #252230;
+  border: 1px solid #262c3a;
+  background: #161a22;
   color: inherit;
   padding: 12px;
-  border-radius: 8px;
+  border-radius: 6px;
   font: inherit;
 }
 input:focus {
-  outline: 2px solid #8871e5;
+  outline: 2px solid #e5476a;
   outline-offset: 2px;
 }
 button {
   border: 0;
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 12px 18px;
-  color: #fff;
-  background: #fd4f80;
+  color: #ffffff;
+  background: #e5476a;
   font: 600 14px system-ui;
   cursor: pointer;
 }
@@ -76,11 +76,11 @@ button:disabled {
   cursor: wait;
 }
 button:focus-visible {
-  outline: 2px solid #a794f8;
+  outline: 2px solid #e5476a;
   outline-offset: 3px;
 }
 .secondary {
-  background: #302c3e;
+  background: #1d222c;
 }
 form > button {
   width: 100%;
@@ -89,16 +89,16 @@ form > button {
 output {
   overflow-wrap: anywhere;
   padding: 10px;
-  background: #252230;
+  background: #161a22;
   border-radius: 6px;
-  color: #c6bfd6;
+  color: #cfd5e1;
 }
 #error {
-  color: #ff93ae;
+  color: #f47c96;
   min-height: 20px;
 }
 footer {
-  border-top: 1px solid #34313e;
+  border-top: 1px solid #222733;
   margin-top: 20px;
   padding-top: 16px;
 }
@@ -111,29 +111,35 @@ label[hidden] {
 @media (prefers-color-scheme: light) {
   :root {
     color-scheme: light;
-    color: #252131;
-    background: #f6f5fa;
+    color: #11151d;
+    background: #f3f4f7;
   }
   header,
   footer {
-    border-color: #ded9e7;
+    border-color: #d8dde6;
   }
   header span,
   p {
-    color: #70677f;
+    color: #5b6475;
   }
   input,
   output {
-    color: #302a3d;
-    background: #fff;
-    border-color: #d6cfdf;
+    color: #11151d;
+    background: #ffffff;
+    border-color: #d4d9e2;
+  }
+  button {
+    background: #c92a4b;
   }
   .secondary {
-    color: #302a3d;
-    background: #e7e2ef;
+    color: #11151d;
+    background: #e6e9ee;
   }
   #error {
-    color: #ab244c;
+    color: #b82342;
+  }
+  #trade-facts dt {
+    color: #5b6475;
   }
 }
 
@@ -144,7 +150,7 @@ label[hidden] {
   margin: 20px 0;
 }
 #trade-facts dt {
-  color: #aaa4ba;
+  color: #9ba3b4;
 }
 #trade-facts dd {
   margin: 0;

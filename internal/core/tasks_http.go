@@ -21,10 +21,15 @@ import (
 	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
+type taskBridgeHandle struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
 var (
 	tasksEngineMu      sync.RWMutex
 	tasksEngines       = map[*Store]*tasks.Engine{}
-	taskBridgeStarted  sync.Map
+	taskBridges        = map[*Store]*taskBridgeHandle{}
 	miningTaskSlotMu   sync.Mutex
 	miningTaskLastSlot = map[string]uint64{}
 )
@@ -34,7 +39,13 @@ func init() {
 		tasksEngineMu.Lock()
 		eng := tasksEngines[s]
 		delete(tasksEngines, s)
+		bridge := taskBridges[s]
+		delete(taskBridges, s)
 		tasksEngineMu.Unlock()
+		if bridge != nil {
+			bridge.cancel()
+			<-bridge.done
+		}
 		if eng != nil {
 			_ = eng.Close()
 		}
@@ -95,11 +106,28 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 	if s == nil || eng == nil || ctx == nil {
 		return
 	}
-	if _, loaded := taskBridgeStarted.LoadOrStore(eng, struct{}{}); loaded {
+	bridgeCtx, bridgeCancel := context.WithCancel(ctx)
+	handle := &taskBridgeHandle{
+		cancel: bridgeCancel,
+		done:   make(chan struct{}),
+	}
+	tasksEngineMu.Lock()
+	if _, exists := taskBridges[s]; exists {
+		tasksEngineMu.Unlock()
+		bridgeCancel()
 		return
 	}
+	taskBridges[s] = handle
+	tasksEngineMu.Unlock()
 	go func() {
-		defer taskBridgeStarted.Delete(eng)
+		defer close(handle.done)
+		defer func() {
+			tasksEngineMu.Lock()
+			if taskBridges[s] == handle {
+				delete(taskBridges, s)
+			}
+			tasksEngineMu.Unlock()
+		}()
 
 		var mdCh <-chan marketdata.Event
 		var mdUnsub func()
@@ -144,7 +172,7 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 
 		for {
 			select {
-			case <-ctx.Done():
+			case <-bridgeCtx.Done():
 				return
 			case <-ticker.C:
 				attach()
@@ -171,9 +199,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					}
 				}
 				if b, err := json.Marshal(evMap); err == nil {
-					eng.EmitEvent(ctx, topic, string(b))
+					eng.EmitEvent(bridgeCtx, topic, string(b))
 					if rawType != "tick" {
-						eng.EmitEvent(ctx, "market.tick", string(b))
+						eng.EmitEvent(bridgeCtx, "market.tick", string(b))
 					}
 				}
 			case ev, ok := <-wiCh:
@@ -190,7 +218,7 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 						"sentiment": ev.Event.Sentiment,
 						"tickers":   ev.Event.Tickers,
 					}); err == nil {
-						eng.EmitEvent(ctx, "world.urgent", string(b))
+						eng.EmitEvent(bridgeCtx, "world.urgent", string(b))
 					}
 				} else if ev.Prediction != nil {
 					if b, err := json.Marshal(map[string]any{
@@ -198,7 +226,7 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 						"venue": ev.Prediction.Venue,
 						"slug":  ev.Prediction.Slug,
 					}); err == nil {
-						eng.EmitEvent(ctx, "world.prediction", string(b))
+						eng.EmitEvent(bridgeCtx, "world.prediction", string(b))
 					}
 				}
 			case ev, ok := <-miningCh:
@@ -209,9 +237,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 				if b, err := json.Marshal(ev); err == nil {
 					rawEvent := strings.ToLower(strings.TrimSpace(ev.Event))
 					if rawEvent == "round.updated" {
-						eng.EmitEvent(ctx, "mining.round.opened", string(b))
+						eng.EmitEvent(bridgeCtx, "mining.round.opened", string(b))
 					} else if rawEvent != "" {
-						eng.EmitEvent(ctx, "mining."+rawEvent, string(b))
+						eng.EmitEvent(bridgeCtx, "mining."+rawEvent, string(b))
 					}
 				}
 			}
@@ -258,27 +286,25 @@ func (s *Store) runTaskTradingCore(ctx context.Context, task tasks.Task) (tasks.
 					},
 				})
 				if bErr == nil {
-					netMicro := int64(math.Round(bt.Metrics.TotalReturnPct * 100_000))
-					outcome := "neutral"
-					if bt.Metrics.TotalReturnPct > 0 {
-						outcome = "win"
-					} else if bt.Metrics.TotalReturnPct < 0 {
-						outcome = "loss"
-					}
+					// Historical QuantLab backtests are strictly analytical simulations;
+					// never report simulated backtest returns as realized PnLMicroUSD
+					// (which governs real DailyLossCapUSD risk breakers).
 					b, _ := json.Marshal(map[string]any{
-						"scriptId":       rec.ID,
-						"walletId":       walletID,
-						"trades":         bt.Metrics.TradeCount,
-						"winRate":        bt.Metrics.WinRatePct,
-						"totalReturnPct": bt.Metrics.TotalReturnPct,
-						"sharpe":         bt.Metrics.AnnualizedSharpe,
+						"simulated":          true,
+						"scriptId":           rec.ID,
+						"walletId":           walletID,
+						"trades":             bt.Metrics.TradeCount,
+						"winRate":            bt.Metrics.WinRatePct,
+						"totalReturnPct":     bt.Metrics.TotalReturnPct,
+						"simulatedReturnPct": bt.Metrics.TotalReturnPct,
+						"sharpe":             bt.Metrics.AnnualizedSharpe,
 					})
 					return tasks.RunOutput{
 						Status:          "completed",
 						ActionTaken:     "fasedscript_eval",
-						DecisionSummary: fmt.Sprintf("Evaluated %s (%d trades, %.1f%% win, %.2f%% ret)", rec.Name, bt.Metrics.TradeCount, bt.Metrics.WinRatePct, bt.Metrics.TotalReturnPct),
-						PnLMicroUSD:     netMicro,
-						OutcomeKind:     outcome,
+						DecisionSummary: fmt.Sprintf("Simulated backtest %s (%d trades, %.1f%% win, %.2f%% ret)", rec.Name, bt.Metrics.TradeCount, bt.Metrics.WinRatePct, bt.Metrics.TotalReturnPct),
+						PnLMicroUSD:     0,
+						OutcomeKind:     "neutral",
 						SignalEmitted:   bt.Metrics.TradeCount > 0,
 						ResultJSON:      string(b),
 					}, nil
