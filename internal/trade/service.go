@@ -21,6 +21,7 @@ type Config struct {
 	ExternalKillActive func(ctx context.Context) bool
 	ExecutionProfile   func() string
 	LiveExecutor       func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error)
+	LiveCanceler       func(ctx context.Context, plan OrderPlan) error
 	ScriptEvaluator    func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	AgentEvaluator     func(ctx context.Context, bot TradeBot, candles []marketdata.Candle) (signal string, side string, note string, err error)
 	OnAlert            func(ctx context.Context, severity, title, body string)
@@ -111,6 +112,35 @@ func calcUnrealizedPnL(side string, qty, entry, mark float64) float64 {
 		return roundUSD((entry - mark) * qty)
 	}
 	return roundUSD((mark - entry) * qty)
+}
+
+func oppositeSide(side string) string {
+	if strings.EqualFold(strings.TrimSpace(side), SideSell) {
+		return SideBuy
+	}
+	return SideSell
+}
+
+func (s *Service) execLiveLeg(ctx context.Context, p OrderPlan, side string, qty, refPrice float64, reduceOnly bool) (LiveExecReceipt, error) {
+	if s.cfg.LiveExecutor == nil {
+		return LiveExecReceipt{}, errors.New("live execution router is not configured")
+	}
+	return s.cfg.LiveExecutor(ctx, OrderRequest{
+		Venue:         p.Venue,
+		Symbol:        p.Symbol,
+		Interval:      p.Interval,
+		Mode:          p.Mode,
+		Strategy:      StrategyMarket,
+		Side:          side,
+		Quantity:      qty,
+		AccountID:     p.AccountID,
+		ExecutionMode: ExecutionModeLive,
+		Source:        p.Source,
+		BotID:         p.BotID,
+		AgentID:       p.AgentID,
+		EntryPrice:    refPrice,
+		ReduceOnly:    reduceOnly,
+	}, refPrice)
 }
 
 func calcRealizedPnL(side string, qty, entry, exitPrice float64) float64 {
@@ -242,24 +272,123 @@ func (s *Service) SubmitOrder(ctx context.Context, rawReq OrderRequest) (OrderPl
 		if s.cfg.LiveExecutor == nil {
 			return OrderPlan{}, errors.New("live execution router is not configured; switch account to Paper or enable an execution profile")
 		}
-		receipt, liveErr := s.cfg.LiveExecutor(ctx, req, refPrice)
-		if liveErr != nil {
-			return OrderPlan{}, liveErr
-		}
 		plan.Simulated = false
-		plan.VenueOrderID = receipt.VenueOrderID
-		plan.TxSignature = receipt.TxSignature
-		if receipt.FilledPrice > 0 {
-			refPrice = receipt.FilledPrice
-		}
-		plan.EntryPrice = refPrice
-		if receipt.Immediate || req.Strategy == StrategyMarket {
+		switch req.Strategy {
+		case StrategyMarket:
+			receipt, liveErr := s.cfg.LiveExecutor(ctx, req, refPrice)
+			if liveErr != nil {
+				return OrderPlan{}, liveErr
+			}
+			plan.VenueOrderID = receipt.VenueOrderID
+			plan.TxSignature = receipt.TxSignature
+			if receipt.FilledPrice > 0 {
+				refPrice = receipt.FilledPrice
+			}
+			plan.EntryPrice = refPrice
 			plan.Status = StatusFilled
 			plan.FilledQty = req.Quantity
 			plan.AvgFillPrice = refPrice
 			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, markPrice)
-		} else {
+
+		case StrategyLimit:
+			receipt, liveErr := s.cfg.LiveExecutor(ctx, req, refPrice)
+			if liveErr != nil {
+				return OrderPlan{}, liveErr
+			}
+			plan.VenueOrderID = receipt.VenueOrderID
+			plan.TxSignature = receipt.TxSignature
+			if receipt.FilledPrice > 0 {
+				refPrice = receipt.FilledPrice
+			}
+			plan.EntryPrice = refPrice
+			if receipt.Immediate {
+				plan.Status = StatusFilled
+				plan.FilledQty = req.Quantity
+				plan.AvgFillPrice = refPrice
+				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, markPrice)
+			} else {
+				plan.Status = StatusActive
+			}
+
+		case StrategyBracket:
+			if req.EntryPrice == 0 {
+				entryReq := req
+				entryReq.Strategy = StrategyMarket
+				receipt, liveErr := s.cfg.LiveExecutor(ctx, entryReq, refPrice)
+				if liveErr != nil {
+					return OrderPlan{}, liveErr
+				}
+				plan.VenueOrderID = receipt.VenueOrderID
+				plan.TxSignature = receipt.TxSignature
+				if receipt.FilledPrice > 0 {
+					refPrice = receipt.FilledPrice
+				}
+				plan.EntryPrice = refPrice
+				plan.FilledQty = req.Quantity
+				plan.AvgFillPrice = refPrice
+				plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, markPrice)
+			}
 			plan.Status = StatusActive
+
+		case StrategyTrailingATR:
+			atr, ok := ComputeATR14(candles)
+			if !ok {
+				return OrderPlan{}, errors.New("insufficient candle history to compute ATR(14)")
+			}
+			entryReq := req
+			entryReq.Strategy = StrategyMarket
+			receipt, liveErr := s.cfg.LiveExecutor(ctx, entryReq, refPrice)
+			if liveErr != nil {
+				return OrderPlan{}, liveErr
+			}
+			plan.VenueOrderID = receipt.VenueOrderID
+			plan.TxSignature = receipt.TxSignature
+			if receipt.FilledPrice > 0 {
+				refPrice = receipt.FilledPrice
+			}
+			plan.EntryPrice = refPrice
+			plan.FilledQty = req.Quantity
+			plan.AvgFillPrice = refPrice
+			offset := atr * req.ATRMultiplier
+			if req.Side == SideBuy {
+				plan.TrailingStopPrice = math.Max(refPrice*0.1, refPrice-offset)
+			} else {
+				plan.TrailingStopPrice = refPrice + offset
+			}
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, req.Quantity, refPrice, markPrice)
+			plan.Status = StatusActive
+
+		case StrategyGrid:
+			if req.EntryPrice == 0 {
+				plan.EntryPrice = refPrice
+			}
+			plan.Status = StatusActive
+
+		case StrategyDCA, StrategyTWAP:
+			sliceQty := req.Quantity / float64(req.Slices)
+			sliceReq := req
+			sliceReq.Quantity = sliceQty
+			sliceReq.Strategy = StrategyMarket
+			receipt, liveErr := s.cfg.LiveExecutor(ctx, sliceReq, refPrice)
+			if liveErr != nil {
+				return OrderPlan{}, liveErr
+			}
+			plan.VenueOrderID = receipt.VenueOrderID
+			plan.TxSignature = receipt.TxSignature
+			if receipt.FilledPrice > 0 {
+				refPrice = receipt.FilledPrice
+			}
+			plan.EntryPrice = refPrice
+			plan.SlicesFilled = 1
+			plan.FilledQty = sliceQty
+			plan.AvgFillPrice = refPrice
+			plan.LastEvaluatedAt = nowSec
+			plan.UnrealizedPnLUSD = calcUnrealizedPnL(req.Side, sliceQty, refPrice, markPrice)
+			if req.Slices <= 1 {
+				plan.Status = StatusCompleted
+			} else {
+				plan.Status = StatusActive
+			}
 		}
 		if err := s.store.savePlan(ctx, plan); err != nil {
 			return OrderPlan{}, err
@@ -342,8 +471,16 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 	if halted {
 		sum.Halted = true
 		for _, p := range active {
+			if !p.Simulated && p.VenueOrderID != "" && s.cfg.LiveCanceler != nil {
+				if cErr := s.cfg.LiveCanceler(ctx, p); cErr != nil {
+					p.LastError = fmt.Sprintf("%s (cancel err: %v)", ks.Reason, cErr)
+				} else {
+					p.LastError = ks.Reason
+				}
+			} else {
+				p.LastError = ks.Reason
+			}
 			p.Status = StatusKilled
-			p.LastError = ks.Reason
 			p.UpdatedAt = nowSec
 			if s.store.savePlan(ctx, p) == nil {
 				sum.Killed++
@@ -397,8 +534,27 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		case StrategyBracket:
 			if p.FilledQty == 0 {
 				if (p.Side == SideBuy && latest.Low <= p.EntryPrice) || (p.Side == SideSell && latest.High >= p.EntryPrice) {
+					fillPx := p.EntryPrice
+					if !p.Simulated {
+						receipt, lErr := s.execLiveLeg(ctx, p, p.Side, p.Quantity, p.EntryPrice, false)
+						if lErr != nil {
+							p.LastError = lErr.Error()
+							changed = true
+							break
+						}
+						if receipt.FilledPrice > 0 {
+							fillPx = receipt.FilledPrice
+						}
+						if receipt.VenueOrderID != "" {
+							p.VenueOrderID = receipt.VenueOrderID
+						}
+						if receipt.TxSignature != "" {
+							p.TxSignature = receipt.TxSignature
+						}
+						p.LastError = ""
+					}
 					p.FilledQty = p.Quantity
-					p.AvgFillPrice = p.EntryPrice
+					p.AvgFillPrice = fillPx
 					changed = true
 				}
 			}
@@ -423,6 +579,24 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 					}
 				}
 				if hitReason != "" {
+					if !p.Simulated {
+						receipt, lErr := s.execLiveLeg(ctx, p, oppositeSide(p.Side), p.FilledQty, exitPrice, true)
+						if lErr != nil {
+							p.LastError = fmt.Sprintf("%s live exit failed: %v", hitReason, lErr)
+							changed = true
+							break
+						}
+						if receipt.FilledPrice > 0 {
+							exitPrice = receipt.FilledPrice
+						}
+						if receipt.VenueOrderID != "" {
+							p.VenueOrderID = receipt.VenueOrderID
+						}
+						if receipt.TxSignature != "" {
+							p.TxSignature = receipt.TxSignature
+						}
+						p.LastError = ""
+					}
 					realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
 					p.RealizedPnLUSD = realized
 					p.UnrealizedPnLUSD = 0
@@ -453,7 +627,26 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 				offset := atr * p.ATRMultiplier
 				if p.Side == SideBuy {
 					if latest.Low <= p.TrailingStopPrice {
-						realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, p.TrailingStopPrice)
+						exitPrice := p.TrailingStopPrice
+						if !p.Simulated {
+							receipt, lErr := s.execLiveLeg(ctx, p, oppositeSide(p.Side), p.FilledQty, exitPrice, true)
+							if lErr != nil {
+								p.LastError = fmt.Sprintf("trailing stop live exit failed: %v", lErr)
+								changed = true
+								break
+							}
+							if receipt.FilledPrice > 0 {
+								exitPrice = receipt.FilledPrice
+							}
+							if receipt.VenueOrderID != "" {
+								p.VenueOrderID = receipt.VenueOrderID
+							}
+							if receipt.TxSignature != "" {
+								p.TxSignature = receipt.TxSignature
+							}
+							p.LastError = ""
+						}
+						realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
 						p.RealizedPnLUSD = realized
 						p.UnrealizedPnLUSD = 0
 						p.Status = StatusTriggered
@@ -466,7 +659,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 						if s.cfg.OnAlert != nil {
 							s.cfg.OnAlert(ctx, "warn",
 								fmt.Sprintf("Trailing ATR triggered: %s", p.Symbol),
-								fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", p.TrailingStopPrice, realized),
+								fmt.Sprintf("Exited @ %.4f (PnL $%.2f)", exitPrice, realized),
 							)
 						}
 					} else {
@@ -483,7 +676,26 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 					}
 				} else {
 					if latest.High >= p.TrailingStopPrice {
-						realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, p.TrailingStopPrice)
+						exitPrice := p.TrailingStopPrice
+						if !p.Simulated {
+							receipt, lErr := s.execLiveLeg(ctx, p, oppositeSide(p.Side), p.FilledQty, exitPrice, true)
+							if lErr != nil {
+								p.LastError = fmt.Sprintf("trailing stop live exit failed: %v", lErr)
+								changed = true
+								break
+							}
+							if receipt.FilledPrice > 0 {
+								exitPrice = receipt.FilledPrice
+							}
+							if receipt.VenueOrderID != "" {
+								p.VenueOrderID = receipt.VenueOrderID
+							}
+							if receipt.TxSignature != "" {
+								p.TxSignature = receipt.TxSignature
+							}
+							p.LastError = ""
+						}
+						realized := calcRealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, exitPrice)
 						p.RealizedPnLUSD = realized
 						p.UnrealizedPnLUSD = 0
 						p.Status = StatusTriggered
@@ -511,6 +723,25 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		case StrategyGrid:
 			if latest.Close >= p.GridLower && latest.Close <= p.GridUpper && p.GridFills < p.GridLevels {
 				sliceQty := p.Quantity / float64(p.GridLevels)
+				fillPx := latest.Close
+				if !p.Simulated {
+					receipt, lErr := s.execLiveLeg(ctx, p, p.Side, sliceQty, latest.Close, false)
+					if lErr != nil {
+						p.LastError = fmt.Sprintf("grid live fill failed: %v", lErr)
+						changed = true
+						break
+					}
+					if receipt.FilledPrice > 0 {
+						fillPx = receipt.FilledPrice
+					}
+					if receipt.VenueOrderID != "" {
+						p.VenueOrderID = receipt.VenueOrderID
+					}
+					if receipt.TxSignature != "" {
+						p.TxSignature = receipt.TxSignature
+					}
+					p.LastError = ""
+				}
 				prevNotional := p.FilledQty * p.AvgFillPrice
 				p.GridFills++
 				p.FilledQty = math.Min(p.Quantity, float64(p.GridFills)*sliceQty)
@@ -520,7 +751,7 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 					sum.Completed++
 				}
 				if p.FilledQty > 0 {
-					p.AvgFillPrice = (prevNotional + sliceQty*latest.Close) / p.FilledQty
+					p.AvgFillPrice = (prevNotional + sliceQty*fillPx) / p.FilledQty
 				}
 				p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
 				changed = true
@@ -532,17 +763,39 @@ func (s *Service) EvaluateActive(ctx context.Context) (EvaluateSummary, error) {
 		case StrategyDCA, StrategyTWAP:
 			if p.SlicesFilled < p.Slices && (p.LastEvaluatedAt == 0 || nowSec-p.LastEvaluatedAt >= int64(p.IntervalSeconds)) {
 				sliceQty := p.Quantity / float64(p.Slices)
+				execQty := sliceQty
+				if p.SlicesFilled+1 >= p.Slices {
+					execQty = math.Max(0, p.Quantity-p.FilledQty)
+				}
+				fillPx := latest.Close
+				if !p.Simulated && execQty > 0 {
+					receipt, lErr := s.execLiveLeg(ctx, p, p.Side, execQty, latest.Close, false)
+					if lErr != nil {
+						p.LastError = fmt.Sprintf("%s live slice failed: %v", p.Strategy, lErr)
+						changed = true
+						break
+					}
+					if receipt.FilledPrice > 0 {
+						fillPx = receipt.FilledPrice
+					}
+					if receipt.VenueOrderID != "" {
+						p.VenueOrderID = receipt.VenueOrderID
+					}
+					if receipt.TxSignature != "" {
+						p.TxSignature = receipt.TxSignature
+					}
+					p.LastError = ""
+				}
 				prevNotional := p.FilledQty * p.AvgFillPrice
 				p.SlicesFilled++
 				if p.SlicesFilled >= p.Slices {
-					rem := math.Max(0, p.Quantity-p.FilledQty)
 					p.FilledQty = p.Quantity
-					p.AvgFillPrice = (prevNotional + rem*latest.Close) / p.Quantity
+					p.AvgFillPrice = (prevNotional + execQty*fillPx) / p.Quantity
 					p.Status = StatusCompleted
 					sum.Completed++
 				} else {
-					p.FilledQty += sliceQty
-					p.AvgFillPrice = (prevNotional + sliceQty*latest.Close) / p.FilledQty
+					p.FilledQty += execQty
+					p.AvgFillPrice = (prevNotional + execQty*fillPx) / p.FilledQty
 				}
 				p.LastEvaluatedAt = nowSec
 				p.UnrealizedPnLUSD = calcUnrealizedPnL(p.Side, p.FilledQty, p.AvgFillPrice, latest.Close)
@@ -582,6 +835,11 @@ func (s *Service) CancelPlan(ctx context.Context, id string) (OrderPlan, error) 
 	if p.Status != StatusActive {
 		return OrderPlan{}, fmt.Errorf("plan %s cannot be cancelled in status %q", p.ID, p.Status)
 	}
+	if !p.Simulated && p.VenueOrderID != "" && s.cfg.LiveCanceler != nil {
+		if cErr := s.cfg.LiveCanceler(ctx, p); cErr != nil {
+			return OrderPlan{}, fmt.Errorf("live venue cancel failed: %w", cErr)
+		}
+	}
 	p.Status = StatusCancelled
 	p.UpdatedAt = s.now().UTC().Unix()
 	if err := s.store.savePlan(ctx, p); err != nil {
@@ -617,8 +875,16 @@ func (s *Service) SetKillSwitch(ctx context.Context, active bool, reason, actor 
 		activePlans, err := s.store.listPlans(ctx, StatusActive, 200)
 		if err == nil {
 			for _, p := range activePlans {
+				if !p.Simulated && p.VenueOrderID != "" && s.cfg.LiveCanceler != nil {
+					if cErr := s.cfg.LiveCanceler(ctx, p); cErr != nil {
+						p.LastError = fmt.Sprintf("%s (cancel err: %v)", cleanReason, cErr)
+					} else {
+						p.LastError = cleanReason
+					}
+				} else {
+					p.LastError = cleanReason
+				}
 				p.Status = StatusKilled
-				p.LastError = cleanReason
 				p.UpdatedAt = nowSec
 				_ = s.store.savePlan(ctx, p)
 			}
@@ -695,7 +961,7 @@ func (s *Service) GetSnapshot(ctx context.Context) (Snapshot, error) {
 	}
 	return Snapshot{
 		ExecutionProfile: profile,
-		Simulated:        true,
+		Simulated:        profile == "off",
 		KillSwitchActive: halted,
 		KillReason:       ks.Reason,
 		Policy:           pol,

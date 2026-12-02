@@ -68,6 +68,14 @@ type SolanaDeFiActionPrepareRequest struct {
 	AutopilotStrategy   string `json:"autopilotStrategy,omitempty"`
 	SlippageBps         uint32 `json:"slippageBps,omitempty"`
 	RawUnsignedTxBase64 string `json:"rawUnsignedTxBase64,omitempty"`
+	PositionAddr        string `json:"positionAddr,omitempty"`
+	PositionMint        string `json:"positionMint,omitempty"`
+	LowerBinID          int32  `json:"lowerBinId,omitempty"`
+	UpperBinID          int32  `json:"upperBinId,omitempty"`
+	TickLower           int32  `json:"tickLower,omitempty"`
+	TickUpper           int32  `json:"tickUpper,omitempty"`
+	Liquidity           uint64 `json:"liquidity,omitempty"`
+	BpsToRemove         uint16 `json:"bpsToRemove,omitempty"`
 }
 
 type SolanaDeFiActionPrepareResponse struct {
@@ -100,15 +108,16 @@ type SolanaDeFiActionPreview struct {
 }
 
 type WalletDeFiPosition struct {
-	PoolID      string  `json:"poolId"`
-	PoolName    string  `json:"poolName"`
-	Protocol    string  `json:"protocol"`
-	Kind        string  `json:"kind"`
-	Mint        string  `json:"mint"`
-	Symbol      string  `json:"symbol"`
-	AmountHuman string  `json:"amountHuman"`
-	ValueUSD    float64 `json:"valueUsd"`
-	EstAPY      float64 `json:"estApy"`
+	PoolID       string  `json:"poolId"`
+	PoolName     string  `json:"poolName"`
+	Protocol     string  `json:"protocol"`
+	Kind         string  `json:"kind"`
+	Mint         string  `json:"mint"`
+	PositionAddr string  `json:"positionAddr,omitempty"`
+	Symbol       string  `json:"symbol"`
+	AmountHuman  string  `json:"amountHuman"`
+	ValueUSD     float64 `json:"valueUsd"`
+	EstAPY       float64 `json:"estApy"`
 }
 
 var (
@@ -640,8 +649,11 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 	// Native pure-Go Mainnet DeFi builders (zero third-party SDKs, strictly validated inside fased-signer):
 	//   - Jito Stake Pool: live StakePool read via wallet RPC -> DepositSolWithSlippage(25) / WithdrawSolWithSlippage(26)
 	//   - Marinade Finance: live State read via wallet RPC -> deposit / liquid_unstake
-	//   - Meteora DLMM: live pair metadata -> 1-signer PDA initialize_position_pda + add_liquidity_by_strategy2
-	//   - Sanctum INF (or fallback): atomic Jupiter SOL <-> LST route via onchain.ValidateInstructions
+	//   - Meteora DLMM: live pair metadata + PDA existence check -> deposit_lp / withdraw_lp / claim_fees
+	//   - Kamino Lend: live Reserve + Obligation PDA read via wallet RPC -> supply_collateral / withdraw_lp
+	//   - Raydium CLMM: live pool vaults/config -> open_position_with_token22_nft / decrease_liquidity_v2
+	//   - Orca Whirlpools: live pool vaults/ticks -> update_fees_and_rewards + collect_fees_v2 / decrease_liquidity_v2
+	//   - Sanctum INF (or LST fallback): atomic Jupiter SOL <-> LST route via onchain.ValidateInstructions
 	if isMainnetLive && rawTx == "" {
 		if prev.Pool.PreviewOnly {
 			return SolanaDeFiActionPrepareResponse{}, errors.New("this ecosystem pool is pre-launch preview-only until its Mainnet pool address is published")
@@ -650,8 +662,10 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		if pkErr != nil {
 			return SolanaDeFiActionPrepareResponse{}, pkErr
 		}
-		var placeholderBH [32]byte
-		placeholderBH[0] = 1
+		liveBH, _, bhErr := svc.ReadWalletRecentBlockhashRPC(ctx, w.ID)
+		if bhErr != nil {
+			return SolanaDeFiActionPrepareResponse{}, fmt.Errorf("fetch live Mainnet blockhash: %w", bhErr)
+		}
 		switch {
 		case prev.Pool.Protocol == "jito" && (prev.Action == "stake_lst" || prev.Action == "withdraw_lp"):
 			if acctRes, aErr := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{prev.Pool.PoolAddress}); aErr == nil && len(acctRes.Accounts) == 1 && len(acctRes.Accounts[0]) >= 274 {
@@ -663,12 +677,12 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 						if prev.Action == "stake_lst" {
 							_, minOutRaw = onchain.QuoteJitoDepositOut(jp, amtRaw, slipBps)
 							msgBytes, bErr = onchain.BuildJitoDepositSolWithSlippageMessage(onchain.JitoStakeParams{
-								Owner: ownerPK, Blockhash: placeholderBH, Pool: jp, AmountIn: amtRaw, MinAmountOut: minOutRaw, CreateATA: true,
+								Owner: ownerPK, Blockhash: liveBH, Pool: jp, AmountIn: amtRaw, MinAmountOut: minOutRaw, CreateATA: true,
 							})
 						} else {
 							_, minOutRaw = onchain.QuoteJitoWithdrawOut(jp, amtRaw, slipBps)
 							msgBytes, bErr = onchain.BuildJitoWithdrawSolWithSlippageMessage(onchain.JitoStakeParams{
-								Owner: ownerPK, Blockhash: placeholderBH, Pool: jp, AmountIn: amtRaw, MinAmountOut: minOutRaw,
+								Owner: ownerPK, Blockhash: liveBH, Pool: jp, AmountIn: amtRaw, MinAmountOut: minOutRaw,
 							})
 						}
 						if bErr == nil {
@@ -692,11 +706,11 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 				var bErr error
 				if prev.Action == "stake_lst" {
 					msgBytes, bErr = onchain.BuildMarinadeDepositMessage(onchain.MarinadeTxParams{
-						Owner: ownerPK, Blockhash: placeholderBH, State: stCfg, AmountIn: amtRaw, CreateATA: true,
+						Owner: ownerPK, Blockhash: liveBH, State: stCfg, AmountIn: amtRaw, CreateATA: true,
 					})
 				} else {
 					msgBytes, bErr = onchain.BuildMarinadeLiquidUnstakeMessage(onchain.MarinadeTxParams{
-						Owner: ownerPK, Blockhash: placeholderBH, State: stCfg, AmountIn: amtRaw,
+						Owner: ownerPK, Blockhash: liveBH, State: stCfg, AmountIn: amtRaw,
 					})
 				}
 				if bErr == nil {
@@ -706,28 +720,226 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 					}
 				}
 			}
-		case prev.Pool.Protocol == "meteora" && prev.Pool.Kind == "dlmm_lp" && prev.Action == "deposit_lp" && prev.Pool.PoolAddress != "":
+		case prev.Pool.Protocol == "meteora" && prev.Pool.Kind == "dlmm_lp" && prev.Pool.PoolAddress != "":
 			if meta, mErr := s.fetchMeteoraDLMMPoolMeta(ctx, prev.Pool.PoolAddress); mErr == nil {
-				amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, defiTokenDecimals(prev.Pool.TokenAMint, prev.Pool.TokenASymbol))
-				if pErr == nil && amtRaw > 0 {
-					width := int32(20)
-					if req.RangeWidthPct >= 2 && req.RangeWidthPct <= 60 {
-						width = int32(req.RangeWidthPct)
+				width := int32(20)
+				if req.RangeWidthPct >= 2 && req.RangeWidthPct <= 60 {
+					width = int32(req.RangeWidthPct)
+				}
+				lowerBin := meta.ActiveID - width/2
+				upperBin := lowerBin + width - 1
+				if req.LowerBinID != 0 || req.UpperBinID != 0 {
+					lowerBin = req.LowerBinID
+					upperBin = req.UpperBinID
+					if upperBin >= lowerBin && upperBin-lowerBin+1 <= 69 {
+						width = upperBin - lowerBin + 1
 					}
-					lowerBin := meta.ActiveID - width/2
-					var amtX, amtY uint64
-					if meta.MintX == prev.Pool.TokenAMint {
-						amtX = amtRaw
-					} else {
-						amtY = amtRaw
+				}
+				posAddr := strings.TrimSpace(req.PositionAddr)
+				if posAddr == "" {
+					posAddr, _ = onchain.DeriveMeteoraDLMMPositionPDA(meta.LbPair, ownerPK, lowerBin, width)
+				}
+				switch prev.Action {
+				case "deposit_lp":
+					amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, defiTokenDecimals(prev.Pool.TokenAMint, prev.Pool.TokenASymbol))
+					if pErr == nil && amtRaw > 0 {
+						skipInit := false
+						if posAddr != "" {
+							if posRes, pAccErr := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{posAddr}); pAccErr == nil && len(posRes.Accounts) == 1 && len(posRes.Accounts[0]) > 0 {
+								skipInit = true
+							}
+						}
+						var amtX, amtY uint64
+						if meta.MintX == prev.Pool.TokenAMint {
+							amtX = amtRaw
+						} else {
+							amtY = amtRaw
+						}
+						if msgBytes, bErr := onchain.BuildMeteoraDLMMAddLiquidityPDAMessage(onchain.MeteoraDLMMAddLiquidityParams{
+							Owner: ownerPK, Blockhash: liveBH, Pool: meta,
+							AmountX: amtX, AmountY: amtY, LowerBinID: lowerBin, Width: width,
+							MaxActiveBinSlippage: 10, SkipInitPosition: skipInit,
+						}); bErr == nil {
+							if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+								rawTx = b64
+								builtExecPath = "native_meteora_dlmm"
+							}
+						}
 					}
-					if msgBytes, bErr := onchain.BuildMeteoraDLMMAddLiquidityPDAMessage(onchain.MeteoraDLMMAddLiquidityParams{
-						Owner: ownerPK, Blockhash: placeholderBH, Pool: meta,
-						AmountX: amtX, AmountY: amtY, LowerBinID: lowerBin, Width: width, MaxActiveBinSlippage: 10,
+				case "withdraw_lp":
+					if posAddr != "" {
+						bps := req.BpsToRemove
+						if bps == 0 || bps > 10_000 {
+							bps = 10_000
+						}
+						if msgBytes, bErr := onchain.BuildMeteoraDLMMRemoveLiquidityMessage(ownerPK, liveBH, meta, posAddr, lowerBin, upperBin, bps, 0, 0); bErr == nil {
+							if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+								rawTx = b64
+								builtExecPath = "native_meteora_dlmm"
+							}
+						}
+					}
+				case "claim_fees":
+					if posAddr != "" {
+						if msgBytes, bErr := onchain.BuildMeteoraDLMMClaimFeeMessage(ownerPK, liveBH, meta, posAddr, lowerBin, upperBin, 0, 0); bErr == nil {
+							if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+								rawTx = b64
+								builtExecPath = "native_meteora_dlmm"
+							}
+						}
+					}
+				}
+			}
+		case prev.Pool.Protocol == "kamino" && (prev.Action == "supply_collateral" || prev.Action == "withdraw_lp") && prev.Pool.PoolAddress != "":
+			obligAddr, oErr := onchain.DeriveKaminoVanillaObligationPDA(ownerPK, onchain.KaminoMainnetMarket)
+			if oErr == nil {
+				if acctRes, aErr := svc.ReadWalletAccountsRPC(ctx, w.ID, []string{prev.Pool.PoolAddress, obligAddr}); aErr == nil && len(acctRes.Accounts) == 2 && len(acctRes.Accounts[0]) >= 5256 {
+					if kp, dErr := onchain.DecodeKaminoReserveAccount(prev.Pool.PoolAddress, acctRes.Accounts[0]); dErr == nil {
+						amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, defiTokenDecimals(kp.LiquidityMint, prev.Pool.TokenASymbol))
+						if pErr == nil && amtRaw > 0 {
+							kp.Owner = ownerPK
+							kp.Blockhash = liveBH
+							kp.Amount = amtRaw
+							kp.InitObligation = len(acctRes.Accounts[1]) == 0
+							var msgBytes []byte
+							var bErr error
+							if prev.Action == "supply_collateral" {
+								msgBytes, bErr = onchain.BuildKaminoSupplyV2Message(kp)
+							} else {
+								msgBytes, bErr = onchain.BuildKaminoWithdrawV2Message(kp)
+							}
+							if bErr == nil {
+								if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+									rawTx = b64
+									builtExecPath = "native_kamino_lend"
+								}
+							}
+						}
+					}
+				}
+			}
+		case prev.Pool.Protocol == "raydium" && prev.Pool.Kind == "clmm_lp" && prev.Pool.PoolAddress != "":
+			if meta, mErr := s.fetchRaydiumCLMMPoolMeta(ctx, prev.Pool.PoolAddress); mErr == nil {
+				spacing := meta.TickSpacing
+				if spacing <= 0 {
+					spacing = 10
+				}
+				tickLo, tickHi := req.TickLower, req.TickUpper
+				if tickLo == 0 && tickHi == 0 {
+					span := int32(1000)
+					if req.RangeWidthPct >= 2 && req.RangeWidthPct <= 80 {
+						span = int32(req.RangeWidthPct * 100)
+					}
+					center := (meta.CurrentTick / spacing) * spacing
+					tickLo = ((center - span) / spacing) * spacing
+					tickHi = ((center + span) / spacing) * spacing
+				}
+				switch prev.Action {
+				case "deposit_lp":
+					amtRaw, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, defiTokenDecimals(prev.Pool.TokenAMint, prev.Pool.TokenASymbol))
+					if pErr == nil && amtRaw > 0 {
+						var amt0, amt1 uint64
+						if meta.Mint0 == prev.Pool.TokenAMint {
+							amt0 = amtRaw
+						} else {
+							amt1 = amtRaw
+						}
+						liq := req.Liquidity
+						if liq == 0 {
+							liq = amtRaw
+						}
+						if pktB64, _, bErr := onchain.BuildRaydiumCLMMOpenPositionNFTPacket(onchain.CLMMLiquidityParams{
+							Owner: ownerPK, Blockhash: liveBH, PoolAddress: prev.Pool.PoolAddress,
+							TokenVault0: meta.Vault0, TokenVault1: meta.Vault1,
+							Mint0: meta.Mint0, Mint1: meta.Mint1,
+							TickLower: tickLo, TickUpper: tickHi, TickSpacing: spacing,
+							Liquidity: liq, Amount0Bound: amt0, Amount1Bound: amt1,
+						}); bErr == nil {
+							rawTx = pktB64
+							builtExecPath = "native_raydium_clmm"
+						}
+					}
+				case "withdraw_lp", "claim_fees":
+					posMint := strings.TrimSpace(req.PositionMint)
+					if posMint == "" {
+						return SolanaDeFiActionPrepareResponse{}, errors.New("Raydium CLMM withdraw/claim requires positionMint (select an open LP Position NFT)")
+					}
+					liq := req.Liquidity
+					if prev.Action == "claim_fees" {
+						liq = 0
+					}
+					if msgBytes, bErr := onchain.BuildRaydiumCLMMDecreaseLiquidityV2Message(onchain.CLMMLiquidityParams{
+						Owner: ownerPK, Blockhash: liveBH, PoolAddress: prev.Pool.PoolAddress,
+						PositionAddr: strings.TrimSpace(req.PositionAddr), PositionMint: posMint,
+						TokenVault0: meta.Vault0, TokenVault1: meta.Vault1,
+						Mint0: meta.Mint0, Mint1: meta.Mint1,
+						TickLower: tickLo, TickUpper: tickHi, TickSpacing: spacing,
+						Liquidity: liq,
 					}); bErr == nil {
 						if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
 							rawTx = b64
-							builtExecPath = "native_meteora_dlmm"
+							builtExecPath = "native_raydium_clmm"
+						}
+					}
+				}
+			}
+		case prev.Pool.Protocol == "orca" && prev.Pool.Kind == "clmm_lp" && prev.Pool.PoolAddress != "":
+			if meta, mErr := s.fetchOrcaWhirlpoolMeta(ctx, prev.Pool.PoolAddress); mErr == nil {
+				spacing := meta.TickSpacing
+				if spacing <= 0 {
+					spacing = 64
+				}
+				tickLo, tickHi := req.TickLower, req.TickUpper
+				if tickLo == 0 && tickHi == 0 {
+					center := (meta.CurrentTick / spacing) * spacing
+					tickLo = center - spacing*10
+					tickHi = center + spacing*10
+				}
+				posMint := strings.TrimSpace(req.PositionMint)
+				posAddr := strings.TrimSpace(req.PositionAddr)
+				if posAddr == "" && posMint != "" {
+					if _, pmPK, pmErr := custody.ValidateSolanaPublicAddress(posMint); pmErr == nil {
+						posAddr, _, _ = onchain.FindProgramAddress(onchain.OrcaWhirlpoolProgram, []byte("position"), pmPK[:])
+					}
+				}
+				switch prev.Action {
+				case "claim_fees":
+					if posMint == "" || posAddr == "" {
+						return SolanaDeFiActionPrepareResponse{}, errors.New("Orca Whirlpool claim_fees requires positionMint (select an open Whirlpool Position NFT)")
+					}
+					if msgBytes, bErr := onchain.BuildOrcaWhirlpoolCollectFeesV2Message(onchain.CLMMLiquidityParams{
+						Owner: ownerPK, Blockhash: liveBH, PoolAddress: prev.Pool.PoolAddress,
+						PositionAddr: posAddr, PositionMint: posMint,
+						TokenVault0: meta.Vault0, TokenVault1: meta.Vault1,
+						Mint0: meta.Mint0, Mint1: meta.Mint1,
+						TickLower: tickLo, TickUpper: tickHi, TickSpacing: spacing,
+					}); bErr == nil {
+						if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+							rawTx = b64
+							builtExecPath = "native_orca_whirlpool"
+						}
+					}
+				case "withdraw_lp":
+					if posMint == "" || posAddr == "" {
+						return SolanaDeFiActionPrepareResponse{}, errors.New("Orca Whirlpool withdraw_lp requires positionMint and liquidity > 0")
+					}
+					liq := req.Liquidity
+					if liq == 0 {
+						if parsed, pErr := custody.ParseHumanAmountToRaw(prev.AmountHuman, defiTokenDecimals(prev.Pool.TokenAMint, prev.Pool.TokenASymbol)); pErr == nil {
+							liq = parsed
+						}
+					}
+					if msgBytes, bErr := onchain.BuildOrcaWhirlpoolDecreaseLiquidityV2Message(onchain.CLMMLiquidityParams{
+						Owner: ownerPK, Blockhash: liveBH, PoolAddress: prev.Pool.PoolAddress,
+						PositionAddr: posAddr, PositionMint: posMint,
+						TokenVault0: meta.Vault0, TokenVault1: meta.Vault1,
+						Mint0: meta.Mint0, Mint1: meta.Mint1,
+						TickLower: tickLo, TickUpper: tickHi, TickSpacing: spacing,
+						Liquidity: liq,
+					}); bErr == nil {
+						if b64, wErr := onchain.WrapUnsignedLegacyMessagePacket(msgBytes, 1); wErr == nil {
+							rawTx = b64
+							builtExecPath = "native_orca_whirlpool"
 						}
 					}
 				}
@@ -862,22 +1074,137 @@ func (s *Store) fetchMeteoraDLMMPoolMeta(ctx context.Context, poolAddr string) (
 	}, nil
 }
 
+type clmmPoolLiveMeta struct {
+	Mint0       string
+	Mint1       string
+	Vault0      string
+	Vault1      string
+	TickSpacing int32
+	CurrentTick int32
+}
+
+func (s *Store) fetchRaydiumCLMMPoolMeta(ctx context.Context, poolAddr string) (clmmPoolLiveMeta, error) {
+	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	fetch := func(u string, out any) error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("raydium pool lookup failed (%d)", resp.StatusCode)
+		}
+		return json.Unmarshal(raw, out)
+	}
+	var keyResp struct {
+		Data []struct {
+			MintA struct {
+				Address string `json:"address"`
+			} `json:"mintA"`
+			MintB struct {
+				Address string `json:"address"`
+			} `json:"mintB"`
+			Vault struct {
+				A string `json:"A"`
+				B string `json:"B"`
+			} `json:"vault"`
+		} `json:"data"`
+	}
+	if err := fetch("https://api-v3.raydium.io/pools/key/ids?ids="+strings.TrimSpace(poolAddr), &keyResp); err != nil {
+		return clmmPoolLiveMeta{}, err
+	}
+	if len(keyResp.Data) == 0 || keyResp.Data[0].Vault.A == "" || keyResp.Data[0].Vault.B == "" {
+		return clmmPoolLiveMeta{}, errors.New("incomplete Raydium CLMM vault metadata")
+	}
+	var infoResp struct {
+		Data []struct {
+			Config struct {
+				TickSpacing int32 `json:"tickSpacing"`
+			} `json:"config"`
+		} `json:"data"`
+	}
+	spacing := int32(10)
+	if err := fetch("https://api-v3.raydium.io/pools/info/ids?ids="+strings.TrimSpace(poolAddr), &infoResp); err == nil && len(infoResp.Data) > 0 && infoResp.Data[0].Config.TickSpacing > 0 {
+		spacing = infoResp.Data[0].Config.TickSpacing
+	}
+	return clmmPoolLiveMeta{
+		Mint0:       keyResp.Data[0].MintA.Address,
+		Mint1:       keyResp.Data[0].MintB.Address,
+		Vault0:      keyResp.Data[0].Vault.A,
+		Vault1:      keyResp.Data[0].Vault.B,
+		TickSpacing: spacing,
+	}, nil
+}
+
+func (s *Store) fetchOrcaWhirlpoolMeta(ctx context.Context, poolAddr string) (clmmPoolLiveMeta, error) {
+	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.orca.so/v2/solana/pools/"+strings.TrimSpace(poolAddr), nil)
+	if err != nil {
+		return clmmPoolLiveMeta{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req)
+	if err != nil {
+		return clmmPoolLiveMeta{}, err
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return clmmPoolLiveMeta{}, fmt.Errorf("orca whirlpool lookup failed (%d)", resp.StatusCode)
+	}
+	var parsed struct {
+		Data struct {
+			TokenMintA       string `json:"tokenMintA"`
+			TokenMintB       string `json:"tokenMintB"`
+			TokenVaultA      string `json:"tokenVaultA"`
+			TokenVaultB      string `json:"tokenVaultB"`
+			TickSpacing      int32  `json:"tickSpacing"`
+			TickCurrentIndex int32  `json:"tickCurrentIndex"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return clmmPoolLiveMeta{}, err
+	}
+	if parsed.Data.TokenMintA == "" || parsed.Data.TokenMintB == "" || parsed.Data.TokenVaultA == "" || parsed.Data.TokenVaultB == "" {
+		return clmmPoolLiveMeta{}, errors.New("incomplete Orca Whirlpool metadata")
+	}
+	return clmmPoolLiveMeta{
+		Mint0:       parsed.Data.TokenMintA,
+		Mint1:       parsed.Data.TokenMintB,
+		Vault0:      parsed.Data.TokenVaultA,
+		Vault1:      parsed.Data.TokenVaultB,
+		TickSpacing: parsed.Data.TickSpacing,
+		CurrentTick: parsed.Data.TickCurrentIndex,
+	}, nil
+}
+
 func (s *Store) ListWalletDeFiPositions(ctx context.Context, walletID string) ([]WalletDeFiPosition, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
 		return nil, errors.New("custody signer unavailable")
 	}
-	bal, err := svc.FetchBalance(ctx, strings.TrimSpace(walletID))
+	cleanWalletID := strings.TrimSpace(walletID)
+	bal, err := svc.FetchBalance(ctx, cleanWalletID)
 	if err != nil {
 		return nil, err
 	}
+	pools := curatedSolanaDeFiPools()
 	poolsByMint := map[string]SolanaDeFiPool{}
-	for _, p := range curatedSolanaDeFiPools() {
+	poolsByID := map[string]SolanaDeFiPool{}
+	for _, p := range pools {
+		poolsByID[p.ID] = p
 		if p.Kind == "lst_stake" || p.TokenAMint == aaplxMint || p.TokenAMint == nvdaxMint {
 			poolsByMint[p.TokenAMint] = p
 		}
 	}
 	out := make([]WalletDeFiPosition, 0)
+	nftMints := make([]string, 0, 8)
 	for _, tok := range bal.Tokens {
 		if tok.AmountRaw == 0 {
 			continue
@@ -894,6 +1221,95 @@ func (s *Store) ListWalletDeFiPositions(ctx context.Context, walletID string) ([
 				ValueUSD:    tok.ValueUSD,
 				EstAPY:      p.APY,
 			})
+			continue
+		}
+		if tok.Decimals == 0 && tok.AmountRaw == 1 && len(nftMints) < 20 {
+			nftMints = append(nftMints, tok.Mint)
+		}
+	}
+
+	// Single batched getMultipleAccounts probe for Kamino Lend Obligation PDA and Raydium/Orca LP Position NFT PDAs.
+	if w, wErr := svc.GetWallet(ctx, cleanWalletID); wErr == nil {
+		if _, ownerPK, pkErr := custody.ValidateSolanaPublicAddress(w.PublicKey); pkErr == nil {
+			type pdaCheck struct {
+				kind string // kamino | raydium | orca
+				addr string
+				mint string
+			}
+			checks := make([]pdaCheck, 0, 1+len(nftMints)*2)
+			if obligAddr, oErr := onchain.DeriveKaminoVanillaObligationPDA(ownerPK, onchain.KaminoMainnetMarket); oErr == nil {
+				checks = append(checks, pdaCheck{kind: "kamino", addr: obligAddr, mint: onchain.USDC})
+			}
+			for _, m := range nftMints {
+				if _, mPK, mErr := custody.ValidateSolanaPublicAddress(m); mErr == nil {
+					if rPos, _, rErr := onchain.FindProgramAddress(onchain.RaydiumCLMMProgram, []byte("position"), mPK[:]); rErr == nil {
+						checks = append(checks, pdaCheck{kind: "raydium", addr: rPos, mint: m})
+					}
+					if oPos, _, oErr := onchain.FindProgramAddress(onchain.OrcaWhirlpoolProgram, []byte("position"), mPK[:]); oErr == nil {
+						checks = append(checks, pdaCheck{kind: "orca", addr: oPos, mint: m})
+					}
+				}
+			}
+			if len(checks) > 0 {
+				addrs := make([]string, len(checks))
+				for i, c := range checks {
+					addrs[i] = c.addr
+				}
+				if res, rErr := svc.ReadWalletAccountsSlicedRPC(ctx, cleanWalletID, addrs, 0, 16); rErr == nil && len(res.Accounts) == len(checks) && len(res.Owners) == len(checks) {
+					for i, c := range checks {
+						if len(res.Accounts[i]) == 0 {
+							continue
+						}
+						switch c.kind {
+						case "kamino":
+							if res.Owners[i] == onchain.KaminoLendProgram {
+								p := poolsByID["kamino-usdc-lend"]
+								out = append(out, WalletDeFiPosition{
+									PoolID:       p.ID,
+									PoolName:     p.Name,
+									Protocol:     "kamino",
+									Kind:         "lending_rwa",
+									Mint:         onchain.USDC,
+									PositionAddr: c.addr,
+									Symbol:       "kUSDC",
+									AmountHuman:  "active",
+									EstAPY:       p.APY,
+								})
+							}
+						case "raydium":
+							if res.Owners[i] == onchain.RaydiumCLMMProgram {
+								p := poolsByID["raydium-sol-usdc-clmm"]
+								out = append(out, WalletDeFiPosition{
+									PoolID:       p.ID,
+									PoolName:     p.Name,
+									Protocol:     "raydium",
+									Kind:         "clmm_lp",
+									Mint:         c.mint,
+									PositionAddr: c.addr,
+									Symbol:       "CLMM-NFT",
+									AmountHuman:  "1",
+									EstAPY:       p.APY,
+								})
+							}
+						case "orca":
+							if res.Owners[i] == onchain.OrcaWhirlpoolProgram {
+								p := poolsByID["orca-sol-usdc-whirlpool"]
+								out = append(out, WalletDeFiPosition{
+									PoolID:       p.ID,
+									PoolName:     p.Name,
+									Protocol:     "orca",
+									Kind:         "clmm_lp",
+									Mint:         c.mint,
+									PositionAddr: c.addr,
+									Symbol:       "WP-NFT",
+									AmountHuman:  "1",
+									EstAPY:       p.APY,
+								})
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	return out, nil

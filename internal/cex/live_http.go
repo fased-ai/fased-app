@@ -147,14 +147,15 @@ func (c *Client) doSignedRequest(
 			headers.Set("x-simulated-trading", "1")
 		}
 	case VenueKraken:
+		kNonce := c.nextKrakenNonce(creds.APIKey)
 		formBody := body
 		if formBody == "" {
-			formBody = "nonce=" + tsMs
+			formBody = "nonce=" + kNonce
 		} else if !strings.Contains(formBody, "nonce=") {
-			formBody = "nonce=" + tsMs + "&" + formBody
+			formBody = "nonce=" + kNonce + "&" + formBody
 		}
 		body = formBody
-		sig, sErr := SignKraken(creds.APISecret, path, tsMs, body)
+		sig, sErr := SignKraken(creds.APISecret, path, kNonce, body)
 		if sErr != nil {
 			return 0, nil, sErr
 		}
@@ -170,12 +171,24 @@ func (c *Client) doSignedRequest(
 		if method == http.MethodPost {
 			headers.Set("Content-Type", "application/json")
 		}
-		sig := SignCoinbaseHMAC(creds.APISecret, tsSec, method, reqPath, body)
-		headers.Set("CB-ACCESS-KEY", creds.APIKey)
-		headers.Set("CB-ACCESS-SIGN", sig)
-		headers.Set("CB-ACCESS-TIMESTAMP", tsSec)
-		if creds.Passphrase != "" {
-			headers.Set("CB-ACCESS-PASSPHRASE", creds.Passphrase)
+		if IsCoinbaseCDPKey(creds.APIKey, creds.APISecret) {
+			parsedOrigin, pErr := url.Parse(origin)
+			if pErr != nil || parsedOrigin.Host == "" {
+				return 0, nil, errors.New("invalid coinbase origin")
+			}
+			jwtTok, jErr := SignCoinbaseCDPJWT(creds.APIKey, creds.APISecret, method, parsedOrigin.Host, path, now)
+			if jErr != nil {
+				return 0, nil, jErr
+			}
+			headers.Set("Authorization", "Bearer "+jwtTok)
+		} else {
+			sig := SignCoinbaseHMAC(creds.APISecret, tsSec, method, reqPath, body)
+			headers.Set("CB-ACCESS-KEY", creds.APIKey)
+			headers.Set("CB-ACCESS-SIGN", sig)
+			headers.Set("CB-ACCESS-TIMESTAMP", tsSec)
+			if creds.Passphrase != "" {
+				headers.Set("CB-ACCESS-PASSPHRASE", creds.Passphrase)
+			}
 		}
 	case VenueDeribit:
 		reqPath := path
@@ -266,6 +279,9 @@ func (c *Client) FetchBalances(ctx context.Context, venue, env string, creds Liv
 		return VenueBalanceSnapshot{}, false, err
 	}
 	if status < 200 || status >= 300 {
+		if v == VenueCoinbase && status == http.StatusUnauthorized && !IsCoinbaseCDPKey(creds.APIKey, creds.APISecret) {
+			return VenueBalanceSnapshot{}, false, errors.New("coinbase balance API returned HTTP 401 (Coinbase Advanced Trade v3 requires a CDP API key 'organizations/...' and EC P-256 PEM private key)")
+		}
 		return VenueBalanceSnapshot{}, false, fmt.Errorf("%s balance API returned HTTP %d", v, status)
 	}
 

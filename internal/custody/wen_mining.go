@@ -1611,3 +1611,20 @@ func (s *Service) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID stri
 		Lamports: lamps,
 	}, nil
 }
+
+// ReadWalletRecentBlockhashRPC fetches a fresh recent blockhash and lastValidBlockHeight
+// through the specified wallet's sealed Primary/Fallback RPC without exposing RPC credentials.
+func (s *Service) ReadWalletRecentBlockhashRPC(ctx context.Context, walletID string) ([32]byte, uint64, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	s.mu.Lock()
+	w, err := s.getWalletLocked(ctx, walletID)
+	var rpcCreds sealedRPCPayload
+	if err == nil {
+		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return [32]byte{}, 0, err
+	}
+	return s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+}

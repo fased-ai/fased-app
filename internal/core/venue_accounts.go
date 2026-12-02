@@ -61,6 +61,7 @@ type VenueAccountPublic struct {
 	AgentAddress                string             `json:"agentAddress,omitempty"`
 	MaskedKey                   string             `json:"maskedKey,omitempty"`
 	HasCredentials              bool               `json:"hasCredentials"`
+	CustodyV2Managed            bool               `json:"custodyV2Managed,omitempty"`
 	WithdrawalsEnabled          bool               `json:"withdrawalsEnabled"`
 	BuilderFeeApproved          bool               `json:"builderFeeApproved,omitempty"`
 	BuilderFeeRatePct           string             `json:"builderFeeRatePct,omitempty"`
@@ -271,7 +272,7 @@ func (s *Store) ListVenueAccounts(_ context.Context) ([]VenueAccountPublic, erro
 	return out, nil
 }
 
-func (s *Store) CreateVenueAccount(_ context.Context, req CreateVenueAccountRequest) (VenueAccountPublic, error) {
+func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRequest) (VenueAccountPublic, error) {
 	name := strings.TrimSpace(req.Name)
 	if name == "" || len(name) > 64 {
 		return VenueAccountPublic{}, errors.New("account name must be 1..64 characters")
@@ -334,16 +335,34 @@ func (s *Store) CreateVenueAccount(_ context.Context, req CreateVenueAccountRequ
 			}
 			rec.AgentAddress = canonAgent
 		}
-		if rec.MainAddress == "" && rec.AgentAddress == "" {
-			return VenueAccountPublic{}, errors.New("Hyperliquid main or agent 0x address required")
+		if rec.MainAddress == "" && rec.AgentAddress == "" && strings.TrimSpace(req.AgentPrivateKey) == "" {
+			return VenueAccountPublic{}, errors.New("Hyperliquid main address, agent 0x address, or agent private key required")
 		}
 		if strings.TrimSpace(req.AgentPrivateKey) != "" {
-			sealed, sErr := s.sealPluginValue("venue:"+id, "agentPrivateKey", strings.TrimSpace(req.AgentPrivateKey))
-			if sErr != nil {
-				return VenueAccountPublic{}, sErr
+			cs, csErr := s.custodyBackend()
+			if csErr != nil || cs == nil {
+				return VenueAccountPublic{}, errors.New("custody signer unavailable for Hyperliquid agent key sealing")
 			}
-			rec.SealedAgentKey = sealed
+			maxNotionalMicro := uint64(0)
+			if pol.MaxOrderUSD > 0 {
+				maxNotionalMicro = uint64(pol.MaxOrderUSD * 1_000_000)
+			}
+			hlPub, hErr := cs.RegisterHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
+				AccountID:           id,
+				MainAddress:         rec.MainAddress,
+				AgentAddress:        rec.AgentAddress,
+				AgentPrivateKey:     strings.TrimSpace(req.AgentPrivateKey),
+				Network:             rec.Network,
+				MaxNotionalMicroUSD: maxNotionalMicro,
+				MaxLeverage:         pol.MaxLeverage,
+			})
+			if hErr != nil {
+				return VenueAccountPublic{}, hErr
+			}
+			rec.AgentAddress = hlPub.AgentAddress
+			rec.SealedAgentKey = nil // Never store Hyperliquid secp256k1 private keys in venue-accounts.json
 			rec.HasCredentials = true
+			rec.CustodyV2Managed = true
 		}
 		if sched := onchain.EffectiveHyperliquidBuilderFee(rec.Network, s.ActiveFeeTier(context.Background())); sched.Enabled {
 			rec.BuilderAddress = sched.BuilderAddress
@@ -444,27 +463,94 @@ func (s *Store) FreezeAllVenueAccounts(_ context.Context) int {
 	return count
 }
 
-func (s *Store) DeleteVenueAccount(_ context.Context, id string) error {
+func (s *Store) DeleteVenueAccount(ctx context.Context, id string) error {
 	clean := strings.TrimSpace(id)
 	venueAccountsMu.Lock()
-	defer venueAccountsMu.Unlock()
 	list, err := s.loadVenueAccountsLocked()
 	if err != nil {
+		venueAccountsMu.Unlock()
 		return err
 	}
 	next := make([]venueAccountRecord, 0, len(list))
-	found := false
+	var deletedRec *venueAccountRecord
 	for _, r := range list {
 		if r.ID == clean {
-			found = true
+			cp := r
+			deletedRec = &cp
 			continue
 		}
 		next = append(next, r)
 	}
-	if !found {
+	if deletedRec == nil {
+		venueAccountsMu.Unlock()
 		return errors.New("venue account not found")
 	}
-	return s.saveVenueAccountsLocked(next)
+	if err := s.saveVenueAccountsLocked(next); err != nil {
+		venueAccountsMu.Unlock()
+		return err
+	}
+	venueAccountsMu.Unlock()
+	if deletedRec.AccountType == "hyperliquid_api" && deletedRec.CustodyV2Managed {
+		if cs, csErr := s.custodyBackend(); csErr == nil && cs != nil {
+			_, _ = cs.DeleteHyperliquidAgentKey(ctx, deletedRec.ID)
+		}
+	}
+	return nil
+}
+
+// MigrateLegacyHyperliquidAgentKeys moves any legacy SealedAgentKey entries out of venue-accounts.json
+// directly into fased-signer's encrypted SQLite hyperliquid_keys table and scrubs SealedAgentKey.
+func (s *Store) MigrateLegacyHyperliquidAgentKeys(ctx context.Context) (int, error) {
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return 0, errors.New("custody signer unavailable")
+	}
+	venueAccountsMu.Lock()
+	defer venueAccountsMu.Unlock()
+	list, err := s.loadVenueAccountsLocked()
+	if err != nil {
+		return 0, err
+	}
+	migrated := 0
+	dirty := false
+	for i := range list {
+		if list[i].AccountType != "hyperliquid_api" || list[i].SealedAgentKey == nil {
+			continue
+		}
+		rawPriv, uErr := s.unsealPluginValue("venue:"+list[i].ID, "agentPrivateKey", list[i].SealedAgentKey)
+		if uErr != nil {
+			return migrated, uErr
+		}
+		maxNotionalMicro := uint64(0)
+		if list[i].Policy.MaxOrderUSD > 0 {
+			maxNotionalMicro = uint64(list[i].Policy.MaxOrderUSD * 1_000_000)
+		}
+		hlPub, rErr := cs.RegisterHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
+			AccountID:           list[i].ID,
+			MainAddress:         list[i].MainAddress,
+			AgentAddress:        list[i].AgentAddress,
+			AgentPrivateKey:     strings.TrimSpace(rawPriv),
+			Network:             list[i].Network,
+			MaxNotionalMicroUSD: maxNotionalMicro,
+			MaxLeverage:         list[i].Policy.MaxLeverage,
+		})
+		if rErr != nil {
+			return migrated, rErr
+		}
+		list[i].AgentAddress = hlPub.AgentAddress
+		list[i].SealedAgentKey = nil
+		list[i].HasCredentials = true
+		list[i].CustodyV2Managed = true
+		list[i].UpdatedAt = time.Now().UTC().Unix()
+		migrated++
+		dirty = true
+	}
+	if dirty {
+		if err := s.saveVenueAccountsLocked(list); err != nil {
+			return migrated, err
+		}
+	}
+	return migrated, nil
 }
 
 func (s *Store) hyperliquidInfoClient(network string) (*hyperliquid.Client, error) {
@@ -1536,7 +1622,15 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 				return
 			}
-			created, err := h.store.CreateVenueAccount(ctx, req)
+			callCtx := ctx
+			if strings.TrimSpace(req.AgentPrivateKey) != "" && h.hasAnyOwnerAuth(ctx) {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+				if !ok {
+					return
+				}
+				callCtx = authCtx
+			}
+			created, err := h.store.CreateVenueAccount(callCtx, req)
 			if err != nil {
 				writeError(w, 400, err.Error())
 				return
@@ -1708,7 +1802,15 @@ func (h *HTTPHandler) handleVenueAccountsAPI(w http.ResponseWriter, r *http.Requ
 			if !h.v2Mutation(w, r, token, false) {
 				return
 			}
-			if err := h.store.DeleteVenueAccount(ctx, id); err != nil {
+			callCtx := ctx
+			if rec, lErr := h.store.loadVenueAccountRecord(id); lErr == nil && rec.AccountType == "hyperliquid_api" && rec.CustodyV2Managed && h.hasAnyOwnerAuth(ctx) {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "hyperliquid-key", "*")
+				if !ok {
+					return
+				}
+				callCtx = authCtx
+			}
+			if err := h.store.DeleteVenueAccount(callCtx, id); err != nil {
 				writeError(w, 404, err.Error())
 				return
 			}

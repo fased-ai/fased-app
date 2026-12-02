@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/signer"
 )
 
 // SocketClient implements Backend against an isolated out-of-process fased-signer daemon over Unix socket.
@@ -543,6 +544,23 @@ func (c *SocketClient) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID
 	return out, err
 }
 
+func (c *SocketClient) ReadWalletRecentBlockhashRPC(ctx context.Context, walletID string) ([32]byte, uint64, error) {
+	var resp struct {
+		Blockhash            string `json:"blockhash"`
+		LastValidBlockHeight uint64 `json:"lastValidBlockHeight"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/rpc-blockhash", map[string]any{}, &resp); err != nil {
+		return [32]byte{}, 0, err
+	}
+	raw, err := Base58Decode(strings.TrimSpace(resp.Blockhash))
+	if err != nil || len(raw) != 32 {
+		return [32]byte{}, 0, errors.New("invalid blockhash returned by signer")
+	}
+	var bh [32]byte
+	copy(bh[:], raw)
+	return bh, resp.LastValidBlockHeight, nil
+}
+
 func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error) {
 	var out onchain.WENMiningVerifiedManifest
 	err := c.do(ctx, http.MethodPost, "/v1/mining/manifest", map[string]any{
@@ -634,6 +652,96 @@ func (c *SocketClient) ImportEncryptedRecovery(ctx context.Context, archiveRaw [
 	var out WalletPublic
 	err := c.do(ctx, http.MethodPost, "/v1/wallets/restore", map[string]any{
 		"archive": json.RawMessage(archiveRaw), "passphrase": passphrase, "name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) DeriveNextClusterWallet(ctx context.Context, hdRootID, name, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (WalletPublic, error) {
+	var out WalletPublic
+	payload := map[string]any{
+		"name": name, "role": role, "primaryRpcUrl": primaryRPCURL,
+	}
+	if len(policyTmpl) > 0 && (policyTmpl[0].MaxPerTxLamports > 0 || policyTmpl[0].MaxDailyLamports > 0 || strings.TrimSpace(policyTmpl[0].ApprovalMode) != "") {
+		payload["policy"] = policyTmpl[0]
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/clusters/"+url.PathEscape(hdRootID)+"/derive", payload, &out)
+	return out, err
+}
+
+func (c *SocketClient) ExportEncryptedHDRootRecovery(ctx context.Context, hdRootID, passphrase, actor string) ([]byte, string, error) {
+	var resp struct {
+		Archive     json.RawMessage `json:"archive"`
+		Fingerprint string          `json:"fingerprint"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/clusters/"+url.PathEscape(hdRootID)+"/export-recovery", map[string]string{
+		"passphrase": passphrase, "actor": actor,
+	}, &resp)
+	return resp.Archive, resp.Fingerprint, err
+}
+
+func (c *SocketClient) ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, namePrefix string, count int, role, primaryRPCURL string) (string, []WalletPublic, error) {
+	var resp struct {
+		RootID  string         `json:"rootId"`
+		Wallets []WalletPublic `json:"wallets"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/clusters/import-recovery", map[string]any{
+		"archive":       json.RawMessage(archiveRaw),
+		"passphrase":    passphrase,
+		"namePrefix":    namePrefix,
+		"count":         count,
+		"role":          role,
+		"primaryRpcUrl": primaryRPCURL,
+	}, &resp)
+	return resp.RootID, resp.Wallets, err
+}
+
+func (c *SocketClient) RegisterHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error) {
+	var out HyperliquidKeyPublic
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys", req, &out)
+	return out, err
+}
+
+func (c *SocketClient) ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKeyPublic, error) {
+	var resp struct {
+		Keys []HyperliquidKeyPublic `json:"keys"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/v1/hyperliquid/keys", nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Keys == nil {
+		return []HyperliquidKeyPublic{}, nil
+	}
+	return resp.Keys, nil
+}
+
+func (c *SocketClient) DeleteHyperliquidAgentKey(ctx context.Context, accountID string) (bool, error) {
+	var resp struct {
+		Deleted bool `json:"deleted"`
+	}
+	err := c.do(ctx, http.MethodDelete, "/v1/hyperliquid/keys/"+url.PathEscape(accountID), nil, &resp)
+	return resp.Deleted, err
+}
+
+func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID string, intent signer.HyperliquidOrderIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
+	var out signer.HyperliquidSignedAction
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-order", map[string]any{
+		"intent": intent, "policy": policy,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignHyperliquidCancel(ctx context.Context, accountID string, intent signer.HyperliquidCancelIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
+	var out signer.HyperliquidSignedAction
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
+		"intent": intent, "policy": policy,
+	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent signer.HyperliquidUpdateLeverageIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
+	var out signer.HyperliquidSignedAction
+	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
+		"intent": intent, "policy": policy,
 	}, &out)
 	return out, err
 }

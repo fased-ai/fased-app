@@ -355,6 +355,10 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &req) {
 				return
 			}
+			if strings.EqualFold(strings.TrimSpace(req.Kind), trade.TriggerKindWhaleCopy) {
+				writeError(w, 400, "whale_copy triggers require an active on-chain whale tx watcher (not yet enabled)")
+				return
+			}
 			cs, err := h.store.custodyBackend()
 			if err != nil || cs == nil {
 				writeError(w, 503, "custody signer unavailable")

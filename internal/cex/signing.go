@@ -1,16 +1,23 @@
 package cex
 
 import (
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/sha512"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
@@ -59,6 +66,80 @@ func SignCoinbaseHMAC(secret, timestampSec, method, requestPath, body string) st
 	mac := hmac.New(sha256.New, []byte(secret))
 	_, _ = mac.Write([]byte(timestampSec + strings.ToUpper(method) + requestPath + body))
 	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// IsCoinbaseCDPKey reports whether credentials use Coinbase Advanced Trade v3 CDP ES256 keys.
+func IsCoinbaseCDPKey(apiKey, apiSecret string) bool {
+	k := strings.TrimSpace(apiKey)
+	s := strings.TrimSpace(apiSecret)
+	return strings.HasPrefix(k, "organizations/") || strings.Contains(s, "BEGIN EC PRIVATE KEY") || strings.Contains(s, "BEGIN PRIVATE KEY")
+}
+
+// SignCoinbaseCDPJWT signs a Coinbase Advanced Trade v3 CDP ES256 bearer JWT using an ECDSA P-256 PEM private key.
+func SignCoinbaseCDPJWT(apiKey, pemSecret, method, host, reqPath string, now time.Time) (string, error) {
+	keyID := strings.TrimSpace(apiKey)
+	if keyID == "" {
+		return "", errors.New("coinbase CDP key name (organizations/...) is required")
+	}
+	normPEM := strings.ReplaceAll(strings.TrimSpace(pemSecret), `\n`, "\n")
+	block, _ := pem.Decode([]byte(normPEM))
+	if block == nil {
+		return "", errors.New("invalid Coinbase CDP EC private key PEM (expected -----BEGIN EC PRIVATE KEY----- or -----BEGIN PRIVATE KEY-----)")
+	}
+	var ecKey *ecdsa.PrivateKey
+	if k, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
+		ecKey = k
+	} else if pk, err2 := x509.ParsePKCS8PrivateKey(block.Bytes); err2 == nil {
+		k2, ok := pk.(*ecdsa.PrivateKey)
+		if !ok {
+			return "", errors.New("Coinbase CDP PKCS#8 key is not an ECDSA key")
+		}
+		ecKey = k2
+	} else {
+		return "", fmt.Errorf("failed to parse Coinbase CDP EC private key: %v", err)
+	}
+	if ecKey.Curve != elliptic.P256() {
+		return "", errors.New("Coinbase CDP ES256 requires a P-256 ECDSA private key")
+	}
+	var nonceRaw [16]byte
+	if _, err := rand.Read(nonceRaw[:]); err != nil {
+		return "", err
+	}
+	hdrBytes, err := json.Marshal(map[string]string{
+		"alg":   "ES256",
+		"typ":   "JWT",
+		"kid":   keyID,
+		"nonce": hex.EncodeToString(nonceRaw[:]),
+	})
+	if err != nil {
+		return "", err
+	}
+	pathNoQuery := reqPath
+	if idx := strings.IndexByte(pathNoQuery, '?'); idx >= 0 {
+		pathNoQuery = pathNoQuery[:idx]
+	}
+	uri := fmt.Sprintf("%s %s%s", strings.ToUpper(strings.TrimSpace(method)), strings.TrimSpace(host), pathNoQuery)
+	iat := now.UTC().Unix()
+	claimsBytes, err := json.Marshal(map[string]any{
+		"iss": "cdp",
+		"sub": keyID,
+		"nbf": iat,
+		"exp": iat + 120,
+		"uri": uri,
+	})
+	if err != nil {
+		return "", err
+	}
+	signingInput := base64.RawURLEncoding.EncodeToString(hdrBytes) + "." + base64.RawURLEncoding.EncodeToString(claimsBytes)
+	digest := sha256.Sum256([]byte(signingInput))
+	r, sVal, err := ecdsa.Sign(rand.Reader, ecKey, digest[:])
+	if err != nil {
+		return "", err
+	}
+	var sig [64]byte
+	r.FillBytes(sig[:32])
+	sVal.FillBytes(sig[32:])
+	return signingInput + "." + base64.RawURLEncoding.EncodeToString(sig[:]), nil
 }
 
 // SignDeribitEd25519 signs a Deribit request payload using a 32-byte Ed25519 seed (raw/hex/base64).

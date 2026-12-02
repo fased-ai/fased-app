@@ -263,6 +263,156 @@ func (s *Store) CreateWalletCluster(ctx context.Context, req CreateWalletCluster
 	return cluster, created, nil
 }
 
+// DeriveNextWalletInCluster derives the next SLIP-0010 child wallet from the cluster's
+// sealed hd_roots seed inside fased-signer and appends it to the cluster's WalletIDs.
+func (s *Store) DeriveNextWalletInCluster(ctx context.Context, clusterID, name, rpcURL string) (WalletCluster, custody.WalletPublic, error) {
+	cleanID := strings.TrimSpace(clusterID)
+	walletClustersMu.Lock()
+	list, err := s.loadWalletClustersLocked()
+	walletClustersMu.Unlock()
+	if err != nil {
+		return WalletCluster{}, custody.WalletPublic{}, err
+	}
+	var target *WalletCluster
+	for i := range list {
+		if list[i].ID == cleanID {
+			cp := list[i]
+			target = &cp
+			break
+		}
+	}
+	if target == nil {
+		return WalletCluster{}, custody.WalletPublic{}, errors.New("wallet cluster not found")
+	}
+	if strings.TrimSpace(target.HDRootID) == "" {
+		return WalletCluster{}, custody.WalletPublic{}, errors.New("wallet cluster has no HD root seed")
+	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return WalletCluster{}, custody.WalletPublic{}, errors.New("custody signer unavailable")
+	}
+
+	var tmpl []custody.ClusterPolicyTemplate
+	var perTxLamports, dailyLamports uint64
+	if strings.TrimSpace(target.MaxPerTxSol) != "" {
+		if v, pErr := custody.ParseHumanSOLToLamports(target.MaxPerTxSol); pErr == nil {
+			perTxLamports = v
+		}
+	}
+	if strings.TrimSpace(target.MaxDailySol) != "" {
+		if v, pErr := custody.ParseHumanSOLToLamports(target.MaxDailySol); pErr == nil {
+			dailyLamports = v
+		}
+	}
+	if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(target.ApprovalMode) != "" {
+		tmpl = []custody.ClusterPolicyTemplate{{
+			MaxPerTxLamports: perTxLamports,
+			MaxDailyLamports: dailyLamports,
+			ApprovalMode:     strings.TrimSpace(target.ApprovalMode),
+		}}
+	}
+	derived, err := svc.DeriveNextClusterWallet(ctx, target.HDRootID, strings.TrimSpace(name), target.Role, strings.TrimSpace(rpcURL), tmpl...)
+	if err != nil {
+		return WalletCluster{}, custody.WalletPublic{}, err
+	}
+
+	walletClustersMu.Lock()
+	defer walletClustersMu.Unlock()
+	list, err = s.loadWalletClustersLocked()
+	if err != nil {
+		return *target, derived, err
+	}
+	for i := range list {
+		if list[i].ID == cleanID {
+			list[i].WalletIDs = append(list[i].WalletIDs, derived.ID)
+			list[i].UpdatedAt = time.Now().UTC().Unix()
+			if err := s.saveWalletClustersLocked(list); err != nil {
+				return list[i], derived, err
+			}
+			return list[i], derived, nil
+		}
+	}
+	return *target, derived, nil
+}
+
+// ExportWalletClusterHDRootRecovery exports an Argon2id+AES-256-GCM encrypted backup of the cluster's HD root seed.
+func (s *Store) ExportWalletClusterHDRootRecovery(ctx context.Context, clusterID, passphrase string) ([]byte, string, error) {
+	cleanID := strings.TrimSpace(clusterID)
+	walletClustersMu.Lock()
+	list, err := s.loadWalletClustersLocked()
+	walletClustersMu.Unlock()
+	if err != nil {
+		return nil, "", err
+	}
+	var hdRootID string
+	for _, c := range list {
+		if c.ID == cleanID || c.HDRootID == cleanID {
+			hdRootID = c.HDRootID
+			break
+		}
+	}
+	if strings.TrimSpace(hdRootID) == "" {
+		return nil, "", errors.New("wallet cluster or HD root not found")
+	}
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return nil, "", errors.New("custody signer unavailable")
+	}
+	return svc.ExportEncryptedHDRootRecovery(ctx, hdRootID, passphrase, "owner")
+}
+
+// ImportWalletClusterHDRootRecovery imports an Argon2id+AES-256-GCM HD root recovery package and registers a WalletCluster.
+func (s *Store) ImportWalletClusterHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, name string, count int, role, rpcURL string) (WalletCluster, []custody.WalletPublic, error) {
+	svc, err := s.custodyBackend()
+	if err != nil || svc == nil {
+		return WalletCluster{}, nil, errors.New("custody signer unavailable")
+	}
+	rootID, derivedWallets, err := svc.ImportEncryptedHDRootRecovery(ctx, archiveRaw, passphrase, strings.TrimSpace(name), count, strings.TrimSpace(role), strings.TrimSpace(rpcURL))
+	if err != nil {
+		return WalletCluster{}, nil, err
+	}
+	walletIDs := make([]string, 0, len(derivedWallets))
+	effRole := strings.ToLower(strings.TrimSpace(role))
+	for _, w := range derivedWallets {
+		walletIDs = append(walletIDs, w.ID)
+		if effRole == "" {
+			effRole = w.Role
+		}
+	}
+	if effRole == "" {
+		effRole = custody.RoleTrading
+	}
+	cleanName := strings.TrimSpace(name)
+	if cleanName == "" {
+		cleanName = "Restored Cluster"
+	}
+	var b [6]byte
+	_, _ = rand.Read(b[:])
+	now := time.Now().UTC().Unix()
+	cluster := WalletCluster{
+		ID:                 "clu_" + hex.EncodeToString(b[:]),
+		Name:               cleanName,
+		Role:               effRole,
+		HDRootID:           rootID,
+		DerivationPathBase: "m/44'/501'/i'/0'",
+		WalletIDs:          walletIDs,
+		Frozen:             false,
+		CreatedAt:          now,
+		UpdatedAt:          now,
+	}
+	walletClustersMu.Lock()
+	defer walletClustersMu.Unlock()
+	list, err := s.loadWalletClustersLocked()
+	if err != nil {
+		return cluster, derivedWallets, err
+	}
+	list = append(list, cluster)
+	if err := s.saveWalletClustersLocked(list); err != nil {
+		return cluster, derivedWallets, err
+	}
+	return cluster, derivedWallets, nil
+}
+
 func (s *Store) SetWalletClusterFreeze(ctx context.Context, clusterID string, frozen bool, reason string) (WalletCluster, int, error) {
 	svc, err := s.custodyBackend()
 	if err != nil || svc == nil {
@@ -1167,8 +1317,117 @@ func (h *HTTPHandler) handleWalletClustersAndBatchAPI(w http.ResponseWriter, r *
 		}
 		writeJSON(w, 201, map[string]any{"cluster": cluster, "wallets": wallets})
 
+	case rel == "clusters/import-recovery":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		callCtx := ctx
+		if h.hasAnyOwnerAuth(ctx) {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "restore", "*")
+			if !ok {
+				return
+			}
+			callCtx = authCtx
+		}
+		var in struct {
+			Archive    json.RawMessage `json:"archive"`
+			Passphrase string          `json:"passphrase"`
+			Name       string          `json:"name,omitempty"`
+			Count      int             `json:"count,omitempty"`
+			Role       string          `json:"role,omitempty"`
+			RPCURL     string          `json:"rpcUrl,omitempty"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
+			return
+		}
+		cluster, wallets, err := h.store.ImportWalletClusterHDRootRecovery(callCtx, in.Archive, in.Passphrase, in.Name, in.Count, in.Role, in.RPCURL)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 201, map[string]any{"cluster": cluster, "wallets": wallets})
+
 	case strings.HasPrefix(rel, "clusters/"):
 		tail := strings.TrimPrefix(rel, "clusters/")
+		if strings.HasSuffix(tail, "/derive") {
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			callCtx := ctx
+			if h.hasAnyOwnerAuth(ctx) {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "wallet-create", "*")
+				if !ok {
+					return
+				}
+				callCtx = authCtx
+			}
+			cid := strings.TrimSuffix(tail, "/derive")
+			var in struct {
+				Name   string `json:"name,omitempty"`
+				RPCURL string `json:"rpcUrl,omitempty"`
+			}
+			if r.ContentLength > 0 {
+				if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+					return
+				}
+			}
+			cluster, derived, err := h.store.DeriveNextWalletInCluster(callCtx, cid, in.Name, in.RPCURL)
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 201, map[string]any{"cluster": cluster, "wallet": derived})
+			return
+		}
+		if strings.HasSuffix(tail, "/export-recovery") {
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			cid := strings.TrimSuffix(tail, "/export-recovery")
+			var in struct {
+				Passphrase string `json:"passphrase"`
+			}
+			if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+				return
+			}
+			callCtx := ctx
+			if h.hasAnyOwnerAuth(ctx) {
+				// Look up the HD root ID so step-up binds to the exact root target.
+				targetID := cid
+				if list, lErr := h.store.ListWalletClusters(ctx); lErr == nil {
+					for _, c := range list {
+						if c.ID == cid && c.HDRootID != "" {
+							targetID = c.HDRootID
+							break
+						}
+					}
+				}
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "backup", targetID)
+				if !ok {
+					return
+				}
+				callCtx = authCtx
+			}
+			archive, fp, err := h.store.ExportWalletClusterHDRootRecovery(callCtx, cid, in.Passphrase)
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"archive": json.RawMessage(archive), "fingerprint": fp})
+			return
+		}
 		if strings.HasSuffix(tail, "/freeze") {
 			if r.Method != http.MethodPost {
 				writeError(w, 405, "method not allowed")

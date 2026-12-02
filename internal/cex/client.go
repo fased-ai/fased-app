@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
@@ -20,7 +22,26 @@ const maxResponseBytes = 512 * 1024
 // Client is an SSRF-hardened TLS 1.2+ HTTP client scoped exclusively to sandbox/testnet
 // CEX origins while CEXActivationEnabled is false.
 type Client struct {
-	http *http.Client
+	http          *http.Client
+	krakenNonceMu sync.Mutex
+	krakenNonces  map[string]int64
+}
+
+func (c *Client) nextKrakenNonce(apiKey string) string {
+	nowMs := time.Now().UTC().UnixMilli()
+	c.krakenNonceMu.Lock()
+	defer c.krakenNonceMu.Unlock()
+	if c.krakenNonces == nil {
+		c.krakenNonces = make(map[string]int64)
+	}
+	k := strings.TrimSpace(apiKey)
+	last := c.krakenNonces[k]
+	next := nowMs
+	if next <= last {
+		next = last + 1
+	}
+	c.krakenNonces[k] = next
+	return strconv.FormatInt(next, 10)
 }
 
 func isPublicUnicastIP(ip netip.Addr) bool {

@@ -58,6 +58,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 			return "off"
 		},
 		LiveExecutor:    s.executeLiveTradeRoute,
+		LiveCanceler:    s.cancelLiveTradeRoute,
 		ScriptEvaluator: s.evaluateFasedScriptBot,
 		AgentEvaluator:  s.evaluateAIAgentBot,
 		OnAlert: func(ctx context.Context, severity, title, body string) {

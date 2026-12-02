@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/signer"
 )
 
 // Backend defines the typed boundary implemented both by the in-process custody *Service
@@ -28,6 +29,15 @@ type Backend interface {
 	ResolveWallet(ctx context.Context, sel WalletSelector) (WalletPublic, error)
 	CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error)
 	CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (rootID string, wallets []WalletPublic, err error)
+	DeriveNextClusterWallet(ctx context.Context, hdRootID, name, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (WalletPublic, error)
+	ExportEncryptedHDRootRecovery(ctx context.Context, hdRootID, passphrase, actor string) ([]byte, string, error)
+	ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw []byte, passphrase, namePrefix string, count int, role, primaryRPCURL string) (rootID string, wallets []WalletPublic, err error)
+	RegisterHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error)
+	ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKeyPublic, error)
+	DeleteHyperliquidAgentKey(ctx context.Context, accountID string) (bool, error)
+	SignHyperliquidOrder(ctx context.Context, accountID string, intent signer.HyperliquidOrderIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error)
+	SignHyperliquidCancel(ctx context.Context, accountID string, intent signer.HyperliquidCancelIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error)
+	SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent signer.HyperliquidUpdateLeverageIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error)
 	AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error)
 	UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
 	SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error)
@@ -47,6 +57,7 @@ type Backend interface {
 	PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error)
 	ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error)
 	ReadWalletAccountsSlicedRPC(ctx context.Context, walletID string, addrs []string, offset, length int) (WalletAccountsRPCResult, error)
+	ReadWalletRecentBlockhashRPC(ctx context.Context, walletID string) (blockhash [32]byte, lastValidHeight uint64, err error)
 	SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error)
 	GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error)
 	PrepareReview(ctx context.Context, req PrepareReviewRequest) (WalletReview, error)

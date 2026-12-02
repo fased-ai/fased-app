@@ -261,6 +261,7 @@ func TestExtractAndValidateSolanaDeFiStrictAndBuilders(t *testing.T) {
 	orcaMsg, err := BuildOrcaWhirlpoolCollectFeesV2Message(CLMMLiquidityParams{
 		Owner: owner, Blockhash: bh, PoolAddress: OrcaMainnetSOLUSDCWhirl,
 		PositionAddr: randomPubB58(t),
+		PositionMint: randomPubB58(t),
 		TokenVault0:  randomPubB58(t), TokenVault1: randomPubB58(t),
 		Mint0: SOL, Mint1: USDC,
 	})

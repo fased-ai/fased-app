@@ -554,21 +554,220 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 	return rec, nil
 }
 
-func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
+func (s *Store) cancelLiveTradeRoute(ctx context.Context, plan trade.OrderPlan) error {
+	if s == nil || plan.Simulated || strings.TrimSpace(plan.VenueOrderID) == "" {
+		return nil
+	}
+	v := strings.ToLower(strings.TrimSpace(plan.Venue))
+	switch v {
+	case marketdata.VenueBinance, marketdata.VenueCoinbase, marketdata.VenueKraken, marketdata.VenueBybit, marketdata.VenueOKX:
+		if s.providerFixture {
+			return nil
+		}
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(plan.AccountID)), "venue:") {
+			return nil
+		}
+		vRec, err := s.loadVenueAccountRecord(plan.AccountID)
+		if err != nil {
+			return err
+		}
+		if vRec.AccountType != "cex_api" {
+			return nil
+		}
+		creds, err := s.unsealVenueCEXCreds(vRec)
+		if err != nil {
+			return err
+		}
+		st5, err := s.ensureStage5Runtime()
+		if err != nil {
+			return err
+		}
+		env := "testnet"
+		if rt := s.stage4Runtime(); rt != nil && rt.profile == signer.ExecutionProfileMainnetCapped {
+			env = "mainnet"
+		}
+		sym := strings.ToUpper(strings.TrimSpace(plan.Symbol))
+		if sym != "" && !strings.ContainsAny(sym, "-/") && !strings.HasSuffix(sym, "USD") && !strings.HasSuffix(sym, "USDT") && !strings.HasSuffix(sym, "USDC") {
+			sym += "-USD"
+		}
+		return st5.cex.Client().CancelLiveOrder(ctx, v, env, creds, sym, strings.TrimSpace(plan.VenueOrderID))
+	case marketdata.VenueHyperliquid:
+		return s.cancelLiveHyperliquidOrder(ctx, plan)
+	default:
+		return nil
+	}
+}
+
+func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, error) {
+	netName := strings.ToLower(strings.TrimSpace(vNet))
+	if netName != "mainnet" {
+		netName = "testnet"
+	}
+	if hlRT := s.hyperliquidRuntime(); hlRT != nil && hlRT.client != nil && strings.EqualFold(hlRT.client.Network(), netName) {
+		return hlRT.client, nil
+	}
+	if netName == "mainnet" {
+		rt := s.stage4Runtime()
+		if rt == nil || rt.profile != signer.ExecutionProfileMainnetCapped {
+			return nil, errors.New("mainnet Hyperliquid execution requires --execution-profile=mainnet-capped")
+		}
+		return hyperliquid.NewMainnetCappedExecutionClient()
+	}
+	return hyperliquid.NewTestnetExecutionClient()
+}
+
+func (s *Store) resolveHyperliquidCustodyV2Account(ctx context.Context, accountID string) (*venueAccountRecord, custody.Backend, bool) {
+	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(accountID)), "venue:") {
+		return nil, nil, false
+	}
+	vRec, err := s.loadVenueAccountRecord(accountID)
+	if err != nil || vRec.AccountType != "hyperliquid_api" {
+		return nil, nil, false
+	}
+	cs, cErr := s.custodyBackend()
+	if cErr != nil || cs == nil {
+		return nil, nil, false
+	}
+	if vRec.SealedAgentKey != nil && !vRec.CustodyV2Managed {
+		if _, mErr := s.MigrateLegacyHyperliquidAgentKeys(ctx); mErr == nil {
+			if refreshed, rErr := s.loadVenueAccountRecord(accountID); rErr == nil {
+				vRec = refreshed
+			}
+		}
+	}
+	if !vRec.CustodyV2Managed {
+		return nil, nil, false
+	}
+	return &vRec, cs, true
+}
+
+func (s *Store) nextHyperliquidCustodyV2Nonce(ctx context.Context, cs custody.Backend, accountID string) uint64 {
+	floor := uint64(s.now().UnixMilli())
+	if keys, err := cs.ListHyperliquidAgentKeys(ctx); err == nil {
+		for _, k := range keys {
+			if k.AccountID == accountID && k.LastNonce >= floor {
+				floor = k.LastNonce + 1
+			}
+		}
+	}
+	return floor
+}
+
+func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.OrderPlan) error {
+	oid, err := strconv.ParseUint(strings.TrimSpace(plan.VenueOrderID), 10, 64)
+	if err != nil || oid == 0 {
+		return nil
+	}
+	assetSym := strings.ToUpper(strings.TrimSuffix(strings.TrimSpace(plan.Symbol), "-PERP"))
+
+	// Prefer unified Custody V2 secp256k1 signing inside fased-signer for venue:<id> accounts.
+	if vRec, cs, ok := s.resolveHyperliquidCustodyV2Account(ctx, plan.AccountID); ok {
+		client, cErr := s.resolveHyperliquidExecClient(vRec.Network)
+		if cErr != nil {
+			return cErr
+		}
+		markets, mErr := client.FetchMarkets(ctx)
+		if mErr != nil {
+			return mErr
+		}
+		var assetID *uint32
+		for _, m := range markets.Markets {
+			if strings.EqualFold(m.Symbol, assetSym) {
+				id := m.AssetIndex
+				assetID = &id
+				break
+			}
+		}
+		if assetID == nil {
+			return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
+		}
+		cancelNonce := s.nextHyperliquidCustodyV2Nonce(ctx, cs, vRec.ID)
+		policy := signer.HyperliquidPolicy{
+			Version: 1,
+			Network: vRec.Network,
+		}
+		intent := signer.HyperliquidCancelIntent{
+			Network:    vRec.Network,
+			Asset:      assetSym,
+			AssetIndex: *assetID,
+			OrderID:    oid,
+			Nonce:      cancelNonce,
+			ExpiresAt:  s.now().UTC().Unix() + 60,
+		}
+		signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+		signed, sErr := cs.SignHyperliquidCancel(signCtx, vRec.ID, intent, policy)
+		cancelSign()
+		if sErr != nil {
+			return sErr
+		}
+		subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+		_, subErr := client.SubmitSignedCancel(subCtx, intent, &signed, policy.VaultAddress)
+		cancelSub()
+		return subErr
+	}
+
 	s.ensureHyperliquidIPC(ctx)
 	hlRT := s.hyperliquidRuntime()
 	if hlRT == nil {
-		return trade.LiveExecReceipt{}, signer.ErrUnavailable
+		return nil
 	}
 	hlRT.mu.Lock()
 	needRefresh := len(hlRT.markets.Markets) == 0
 	hlRT.mu.Unlock()
 	if needRefresh {
 		if err := s.refreshHyperliquidState(ctx, hlRT); err != nil {
-			return trade.LiveExecReceipt{}, err
+			return err
 		}
 	}
+	hlRT.mu.Lock()
+	floor := uint64(s.now().UnixMilli())
+	if hlRT.lastNonce >= floor {
+		floor = hlRT.lastNonce + 1
+	}
+	if hlRT.nextNonce < floor {
+		hlRT.nextNonce = floor
+	} else {
+		hlRT.nextNonce++
+	}
+	cancelNonce := hlRT.nextNonce
+	markets := hlRT.markets
+	policy := hlRT.policy
+	signerBackend := hlRT.signer
+	client := hlRT.client
+	hlRT.mu.Unlock()
 
+	var assetID *uint32
+	for _, m := range markets.Markets {
+		if strings.EqualFold(m.Symbol, assetSym) {
+			id := m.AssetIndex
+			assetID = &id
+			break
+		}
+	}
+	if assetID == nil {
+		return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
+	}
+	intent := signer.HyperliquidCancelIntent{
+		Network:    policy.Network,
+		Asset:      assetSym,
+		AssetIndex: *assetID,
+		OrderID:    oid,
+		Nonce:      cancelNonce,
+		ExpiresAt:  s.now().UTC().Unix() + 60,
+	}
+	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+	signed, err := signerBackend.SignCancel(signCtx, intent, policy)
+	cancelSign()
+	if err != nil {
+		return err
+	}
+	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+	_, subErr := client.SubmitSignedCancel(subCtx, intent, signed, policy.VaultAddress)
+	cancelSub()
+	return subErr
+}
+
+func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
 	var cloid [16]byte
 	if _, err := rand.Read(cloid[:]); err != nil {
 		return trade.LiveExecReceipt{}, err
@@ -609,6 +808,86 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		ReduceOnly:    req.ReduceOnly,
 		TimeInForce:   tif,
 		ClientOrderID: "0x" + hex.EncodeToString(cloid[:]),
+	}
+
+	// Route Hyperliquid venue:<id> accounts directly through fased-signer Custody V2 secp256k1/EIP-712.
+	if vRec, cs, ok := s.resolveHyperliquidCustodyV2Account(ctx, req.AccountID); ok {
+		client, cErr := s.resolveHyperliquidExecClient(vRec.Network)
+		if cErr != nil {
+			return trade.LiveExecReceipt{}, cErr
+		}
+		markets, mErr := client.FetchMarkets(ctx)
+		if mErr != nil {
+			return trade.LiveExecReceipt{}, mErr
+		}
+		maxLev := vRec.Policy.MaxLeverage
+		if maxLev == 0 {
+			maxLev = 5
+		}
+		maxNotional := uint64(signer.HyperliquidMaxHardNotionalMicroUSD)
+		if vRec.Policy.MaxOrderUSD > 0 {
+			maxNotional = uint64(vRec.Policy.MaxOrderUSD * 1_000_000)
+		}
+		policy := signer.HyperliquidPolicy{
+			Version:                   1,
+			Network:                   vRec.Network,
+			AllowedAssets:             []string{draft.Asset},
+			MaxLeverage:               maxLev,
+			MaxNotionalMicroUSD:       maxNotional,
+			MaxOrderPriceBpsDeviation: 500,
+			ExpiresAt:                 now + 300,
+		}
+		levNonce := s.nextHyperliquidCustodyV2Nonce(ctx, cs, vRec.ID)
+		orderNonce := levNonce + 1
+		cappedProfile, previewMaxOrder := s.stage4MainnetCapped()
+		previewMainnetCapped := cappedProfile && policy.Network == "mainnet"
+		if !previewMainnetCapped {
+			previewMaxOrder = 0
+		}
+		preview, _, pErr := hyperliquid.PreviewOrderForProfile(markets, policy, draft, levNonce, orderNonce, now, previewMainnetCapped, previewMaxOrder)
+		if pErr != nil {
+			return trade.LiveExecReceipt{}, pErr
+		}
+		signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
+		signed, sErr := cs.SignHyperliquidOrder(signCtx, vRec.ID, preview.Intent, policy)
+		cancelSign()
+		if sErr != nil {
+			return trade.LiveExecReceipt{}, sErr
+		}
+		subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
+		res, subErr := client.SubmitSignedOrder(subCtx, preview.Intent, &signed, policy.VaultAddress)
+		cancelSub()
+		if subErr != nil {
+			return trade.LiveExecReceipt{}, subErr
+		}
+		if res.State != "" && res.State != "ok" && res.State != "resting" && res.State != "filled" {
+			return trade.LiveExecReceipt{}, fmt.Errorf("hyperliquid rejected order (%s): %s", res.State, res.Message)
+		}
+		filledPx := effPrice
+		if res.AvgPrice != "" {
+			if parsed, pErr := strconv.ParseFloat(res.AvgPrice, 64); pErr == nil && parsed > 0 {
+				filledPx = parsed
+			}
+		}
+		return trade.LiveExecReceipt{
+			VenueOrderID: strconv.FormatUint(res.OrderID, 10),
+			FilledPrice:  filledPx,
+			Immediate:    res.State == "filled",
+		}, nil
+	}
+
+	s.ensureHyperliquidIPC(ctx)
+	hlRT := s.hyperliquidRuntime()
+	if hlRT == nil {
+		return trade.LiveExecReceipt{}, signer.ErrUnavailable
+	}
+	hlRT.mu.Lock()
+	needRefresh := len(hlRT.markets.Markets) == 0
+	hlRT.mu.Unlock()
+	if needRefresh {
+		if err := s.refreshHyperliquidState(ctx, hlRT); err != nil {
+			return trade.LiveExecReceipt{}, err
+		}
 	}
 
 	hlRT.mu.Lock()
