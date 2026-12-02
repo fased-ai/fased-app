@@ -524,7 +524,7 @@ func sendSignedRPCTxWithMEV(ctx context.Context, transport http.RoundTripper, rp
 	return sendSignedRPCTx(ctx, transport, rpcURL, signedPacket)
 }
 
-func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
+func sendSignedRPCTxOnce(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
 	b64 := base64.StdEncoding.EncodeToString(signedPacket)
 	params := []any{
 		b64,
@@ -536,14 +536,214 @@ func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL st
 	}
 	var sig string
 	_, err := rpcJSONCall(ctx, transport, rpcURL, "sendTransaction", params, &sig)
+	return strings.TrimSpace(sig), err
+}
+
+func isDeterministicPreflightRejection(err error) bool {
+	return isPreflightRejectedError(err) && !isBlockhashNotFoundPreflight(err)
+}
+
+func defaultBroadcastSleep(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+// sendSignedRPCTxWithRebroadcast broadcasts an already-signed immutable Solana transaction packet
+// with mainnet MEV relay routing (when enabled), immediate FallbackURL failover on transient or
+// lagging-node -32002 "Blockhash not found" errors, and bounded idempotent rebroadcast retries
+// (checking getSignatureStatuses and blockhash expiry before each retry).
+// Returns (signature, ledgerStateHint, error) where ledgerStateHint is LedgerConfirmed,
+// LedgerBroadcast, LedgerFailed, or LedgerUnknown.
+func sendSignedRPCTxWithRebroadcast(
+	ctx context.Context,
+	transport http.RoundTripper,
+	primaryURL, fallbackURL, cluster, mevMode, expectedSig, blockhash string,
+	lastValidBlockHeight uint64,
+	signedPacket []byte,
+	cfg onchain.RebroadcastConfig,
+) (string, string, error) {
+	maxAttempts := cfg.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = onchain.DefaultRebroadcastMaxAttempts
+	}
+	if maxAttempts > onchain.MaxRebroadcastAttempts {
+		maxAttempts = onchain.MaxRebroadcastAttempts
+	}
+	delay := cfg.InitialDelay
+	if delay <= 0 {
+		delay = onchain.DefaultRebroadcastInitialDelay
+	}
+	maxDelay := cfg.MaxDelay
+	if maxDelay <= 0 {
+		maxDelay = onchain.DefaultRebroadcastMaxDelay
+	}
+	if maxDelay < delay {
+		maxDelay = delay
+	}
+	sleepFn := cfg.Sleep
+	if sleepFn == nil {
+		sleepFn = defaultBroadcastSleep
+	}
+
+	primary := strings.TrimSpace(primaryURL)
+	fallback := strings.TrimSpace(fallbackURL)
+	if fallback == primary {
+		fallback = ""
+	}
+	sigRef := strings.TrimSpace(expectedSig)
+
+	// Attempt 1 optional Mainnet MEV relay fast path before standard RPC broadcast.
+	mode := strings.ToLower(strings.TrimSpace(mevMode))
+	cl := strings.ToLower(strings.TrimSpace(cluster))
+	if cl == "mainnet-beta" && (mode == "jito_turbo" || mode == "helius_sender") {
+		b64 := base64.StdEncoding.EncodeToString(signedPacket)
+		targetURL := jitoBlockEngineTxURL
+		params := []any{b64, map[string]any{"encoding": "base64"}}
+		if mode == "helius_sender" {
+			targetURL = heliusSenderFastURL
+			params = []any{b64, map[string]any{"encoding": "base64", "skipPreflight": true, "maxRetries": 0}}
+		}
+		var mevSig string
+		if _, err := rpcJSONCall(ctx, transport, targetURL, "sendTransaction", params, &mevSig); err == nil && strings.TrimSpace(mevSig) != "" {
+			return strings.TrimSpace(mevSig), LedgerBroadcast, nil
+		}
+	}
+
+	var lastErr error
+	allBlockhashNotFound := true
+	rateLimited := map[string]bool{}
+
+	tryEndpoint := func(url string) (sig string, done bool, state string, err error) {
+		if url == "" || rateLimited[url] {
+			return "", false, "", nil
+		}
+		s, e := sendSignedRPCTxOnce(ctx, transport, url, signedPacket)
+		if e == nil {
+			if s == "" {
+				s = sigRef
+			}
+			return s, true, LedgerBroadcast, nil
+		}
+		if isDeterministicPreflightRejection(e) {
+			return "", true, LedgerFailed, e
+		}
+		if isRateLimitError(e) {
+			rateLimited[url] = true
+		}
+		if !isBlockhashNotFoundPreflight(e) {
+			allBlockhashNotFound = false
+		}
+		return "", false, "", e
+	}
+
+	hasAvailableEndpoint := func() bool {
+		if primary != "" && !rateLimited[primary] {
+			return true
+		}
+		if fallback != "" && !rateLimited[fallback] {
+			return true
+		}
+		return false
+	}
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return "", LedgerUnknown, lastErr
+			}
+			return "", LedgerUnknown, err
+		}
+		if attempt > 1 {
+			if !hasAvailableEndpoint() {
+				break
+			}
+			if err := sleepFn(ctx, delay); err != nil {
+				if lastErr != nil {
+					return "", LedgerUnknown, lastErr
+				}
+				return "", LedgerUnknown, err
+			}
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+			// Before rebroadcasting, check if an earlier attempt already landed or failed on-chain.
+			if sigRef != "" {
+				batch, sErr := checkSignatureStatusesBatchRPC(ctx, transport, primary, []string{sigRef}, false)
+				if sErr != nil && fallback != "" {
+					batch, sErr = checkSignatureStatusesBatchRPC(ctx, transport, fallback, []string{sigRef}, false)
+				}
+				if sErr == nil && len(batch) > 0 {
+					switch batch[0].State {
+					case LedgerConfirmed:
+						return sigRef, LedgerConfirmed, nil
+					case LedgerFailed:
+						return sigRef, LedgerUnknown, errors.New(firstStr(batch[0].Err, "transaction failed on-chain; reconcile with witness"))
+					}
+				}
+			}
+			// Stop rebroadcasting if the signed blockhash has already expired, keeping LedgerUnknown
+			// so ReconcileLedgerEntry corroborates expiry with an independent witness before releasing caps.
+			if blockhash != "" && lastValidBlockHeight > 0 {
+				expired, eErr := checkBlockhashExpiredRPC(ctx, transport, primary, blockhash, lastValidBlockHeight)
+				if eErr != nil && fallback != "" {
+					expired, eErr = checkBlockhashExpiredRPC(ctx, transport, fallback, blockhash, lastValidBlockHeight)
+				}
+				if eErr == nil && expired {
+					return "", LedgerUnknown, errors.New("transaction blockhash expired before broadcast acceptance")
+				}
+			}
+		}
+
+		// Alternate preferred endpoint across retries when a fallback RPC is configured,
+		// while immediately failing over within attempt 1 if primary fails transiently.
+		firstURL, secondURL := primary, fallback
+		if attempt > 1 && attempt%2 == 0 && fallback != "" {
+			firstURL, secondURL = fallback, primary
+		}
+		if sig, done, state, err := tryEndpoint(firstURL); done {
+			return sig, state, err
+		} else if err != nil {
+			lastErr = err
+		}
+		if secondURL != "" {
+			if sig, done, state, err := tryEndpoint(secondURL); done {
+				return sig, state, err
+			} else if err != nil {
+				lastErr = err
+			}
+		}
+		if !hasAvailableEndpoint() {
+			break
+		}
+	}
+
+	// If every node synchronously rejected with -32002 "Blockhash not found", the tx was never
+	// forwarded to leaders; release reservation immediately instead of leaving LedgerUnknown.
+	if allBlockhashNotFound && isBlockhashNotFoundPreflight(lastErr) {
+		return "", LedgerFailed, lastErr
+	}
+	return "", LedgerUnknown, lastErr
+}
+
+func sendSignedRPCTx(ctx context.Context, transport http.RoundTripper, rpcURL string, signedPacket []byte) (string, error) {
+	sig, err := sendSignedRPCTxOnce(ctx, transport, rpcURL, signedPacket)
 	// Load-balanced RPC backends can briefly lag 1-2 slots right after getLatestBlockhash("confirmed"),
 	// returning synchronous -32002 "Blockhash not found" before forwarding. Retrying the exact same
 	// signed transaction bytes once after 300ms is strictly idempotent (identical tx signature).
 	if isBlockhashNotFoundPreflight(err) && ctx.Err() == nil {
 		select {
 		case <-time.After(300 * time.Millisecond):
-			sig = ""
-			_, err = rpcJSONCall(ctx, transport, rpcURL, "sendTransaction", params, &sig)
+			sig, err = sendSignedRPCTxOnce(ctx, transport, rpcURL, signedPacket)
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
@@ -1133,15 +1333,27 @@ func fetchWalletHistoryRPC(ctx context.Context, transport http.RoundTripper, rpc
 // fetchWalletHistoryIncrementalRPC uses an optional untilSig cursor and immutable per-signature cache
 // from rpcRuntime so repeat refreshes never pay N×10-credit getTransaction fees on already-decoded txs.
 func fetchWalletHistoryIncrementalRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int, untilSig string) ([]OnchainTxRecord, error) {
+	return fetchWalletHistoryCursorRPC(ctx, transport, rpcURL, ownerPubkey, cluster, limit, untilSig, "", 20)
+}
+
+// fetchWalletHistoryCursorRPC fetches a bounded page of decoded transactions supporting both
+// incremental ("until") and backward pagination ("before") cursors while reusing rpcRuntime.txBySig.
+func fetchWalletHistoryCursorRPC(ctx context.Context, transport http.RoundTripper, rpcURL, ownerPubkey, cluster string, limit int, untilSig, beforeSig string, maxLimit int) ([]OnchainTxRecord, error) {
+	if maxLimit <= 0 {
+		maxLimit = 100
+	}
 	if limit <= 0 {
 		limit = 15
 	}
-	if limit > 20 {
-		limit = 20
+	if limit > maxLimit {
+		limit = maxLimit
 	}
 	sigParams := map[string]any{"limit": limit}
-	if strings.TrimSpace(untilSig) != "" {
-		sigParams["until"] = strings.TrimSpace(untilSig)
+	if u := strings.TrimSpace(untilSig); u != "" {
+		sigParams["until"] = u
+	}
+	if b := strings.TrimSpace(beforeSig); b != "" {
+		sigParams["before"] = b
 	}
 	var sigs []struct {
 		Signature string `json:"signature"`

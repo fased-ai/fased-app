@@ -447,7 +447,247 @@ func (c *Client) FetchBalances(ctx context.Context, venue, env string, creds Liv
 		snap.AvailableUSD = doc.Result.AvailableFunds
 		snap.MarginUsedUSD = doc.Result.InitialMargin
 	}
+	if v == VenueBinance || v == VenueKraken || v == VenueCoinbase {
+		c.enrichSpotAssetUSDPrices(ctx, v, env, &snap)
+	}
 	return snap, withdrawalsDetected, nil
+}
+
+func normalizeKrakenBaseAsset(asset string) string {
+	a := strings.ToUpper(strings.TrimSpace(asset))
+	if idx := strings.IndexByte(a, '.'); idx > 0 {
+		a = a[:idx]
+	}
+	switch a {
+	case "XXBT", "XBT":
+		return "BTC"
+	case "XETH":
+		return "ETH"
+	case "XXRP":
+		return "XRP"
+	case "XLTC":
+		return "LTC"
+	case "XXLM":
+		return "XLM"
+	case "XDG", "XXDG":
+		return "DOGE"
+	}
+	if len(a) == 4 && (a[0] == 'X' || a[0] == 'Z') {
+		return a[1:]
+	}
+	return a
+}
+
+func (c *Client) doPublicGET(ctx context.Context, venue, env, path, query string) (int, []byte, error) {
+	if c == nil || c.http == nil {
+		return 0, nil, errors.New("cex http client unavailable")
+	}
+	origin, err := OriginForVenue(venue, env)
+	if err != nil {
+		return 0, nil, err
+	}
+	fullURL := origin + path
+	if query != "" {
+		fullURL += "?" + query
+	}
+	if err := ValidateOriginURL(venue, env, fullURL); err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "Fased-App/1.0")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := ReadBoundedBody(resp.Body)
+	if err != nil {
+		return resp.StatusCode, nil, err
+	}
+	return resp.StatusCode, raw, nil
+}
+
+// enrichSpotAssetUSDPrices performs a best-effort public spot ticker lookup on the same
+// pinned venue origin so Binance/Kraken/Coinbase accounts holding non-stablecoin spot
+// assets (BTC, ETH, SOL, etc.) report accurate AssetBalance.USDValue, EquityUSD, and AvailableUSD.
+func (c *Client) enrichSpotAssetUSDPrices(ctx context.Context, venue, env string, snap *VenueBalanceSnapshot) {
+	if c == nil || c.http == nil || snap == nil || len(snap.Assets) == 0 {
+		return
+	}
+	unpricedIdx := make([]int, 0, len(snap.Assets))
+	for i, a := range snap.Assets {
+		if a.Free+a.Locked > 0 && a.USDValue == 0 && !isStableAsset(a.Asset) {
+			unpricedIdx = append(unpricedIdx, i)
+		}
+	}
+	if len(unpricedIdx) == 0 {
+		return
+	}
+
+	pCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	pricesByAsset := make(map[string]float64, len(unpricedIdx))
+	switch venue {
+	case VenueBinance:
+		wantSym := make(map[string]string, len(unpricedIdx)*2)
+		symList := make([]string, 0, len(unpricedIdx))
+		seen := make(map[string]bool, len(unpricedIdx))
+		for _, idx := range unpricedIdx {
+			base := strings.ToUpper(strings.TrimSpace(snap.Assets[idx].Asset))
+			if base == "" || seen[base] {
+				continue
+			}
+			seen[base] = true
+			pair := base + "USDT"
+			wantSym[pair] = base
+			symList = append(symList, pair)
+		}
+		if len(symList) == 0 {
+			return
+		}
+		symJSON, _ := json.Marshal(symList)
+		status, raw, err := c.doPublicGET(pCtx, venue, env, "/api/v3/ticker/price", "symbols="+url.QueryEscape(string(symJSON)))
+		if err != nil || status < 200 || status >= 300 {
+			// Fallback to full ticker list if one obscure symbol rejected the batch symbols=[] filter.
+			status, raw, err = c.doPublicGET(pCtx, venue, env, "/api/v3/ticker/price", "")
+		}
+		if err != nil || status < 200 || status >= 300 {
+			return
+		}
+		var rows []struct {
+			Symbol string `json:"symbol"`
+			Price  string `json:"price"`
+		}
+		if json.Unmarshal(raw, &rows) != nil {
+			return
+		}
+		for _, row := range rows {
+			sym := strings.ToUpper(strings.TrimSpace(row.Symbol))
+			px := parseFloatAny(row.Price)
+			if px <= 0 {
+				continue
+			}
+			if base, ok := wantSym[sym]; ok {
+				pricesByAsset[base] = px
+			}
+		}
+
+	case VenueKraken:
+		pairList := make([]string, 0, len(unpricedIdx))
+		baseByPair := make(map[string]string, len(unpricedIdx)*2)
+		seen := make(map[string]bool, len(unpricedIdx))
+		for _, idx := range unpricedIdx {
+			rawAsset := strings.ToUpper(strings.TrimSpace(snap.Assets[idx].Asset))
+			base := normalizeKrakenBaseAsset(rawAsset)
+			if base == "" || seen[base] {
+				continue
+			}
+			seen[base] = true
+			pair := base + "USD"
+			pairList = append(pairList, pair)
+			baseByPair[pair] = base
+			baseByPair["X"+base+"ZUSD"] = base
+			if base == "BTC" {
+				baseByPair["XXBTZUSD"] = base
+				baseByPair["XBTUSD"] = base
+			}
+			if base == "DOGE" {
+				baseByPair["XDGUSD"] = base
+			}
+		}
+		if len(pairList) == 0 {
+			return
+		}
+		status, raw, err := c.doPublicGET(pCtx, venue, env, "/0/public/Ticker", "pair="+url.QueryEscape(strings.Join(pairList, ",")))
+		if err != nil || status < 200 || status >= 300 {
+			return
+		}
+		var doc struct {
+			Error  []string `json:"error"`
+			Result map[string]struct {
+				C []string `json:"c"`
+			} `json:"result"`
+		}
+		if json.Unmarshal(raw, &doc) != nil || len(doc.Error) > 0 {
+			return
+		}
+		for pairKey, tick := range doc.Result {
+			if len(tick.C) == 0 {
+				continue
+			}
+			px := parseFloatAny(tick.C[0])
+			if px <= 0 {
+				continue
+			}
+			upperKey := strings.ToUpper(strings.TrimSpace(pairKey))
+			if base, ok := baseByPair[upperKey]; ok {
+				pricesByAsset[base] = px
+				continue
+			}
+			trimmed := strings.TrimSuffix(strings.TrimSuffix(upperKey, "ZUSD"), "USD")
+			base := normalizeKrakenBaseAsset(trimmed)
+			if seen[base] {
+				pricesByAsset[base] = px
+			}
+		}
+
+	case VenueCoinbase:
+		q := url.Values{}
+		seen := make(map[string]bool, len(unpricedIdx))
+		for _, idx := range unpricedIdx {
+			base := strings.ToUpper(strings.TrimSpace(snap.Assets[idx].Asset))
+			if base == "" || seen[base] {
+				continue
+			}
+			seen[base] = true
+			q.Add("product_ids", base+"-USD")
+		}
+		if len(seen) == 0 {
+			return
+		}
+		status, raw, err := c.doPublicGET(pCtx, venue, env, "/api/v3/brokerage/market/products", q.Encode())
+		if err != nil || status < 200 || status >= 300 {
+			return
+		}
+		var doc struct {
+			Products []struct {
+				ProductID string `json:"product_id"`
+				Price     string `json:"price"`
+			} `json:"products"`
+		}
+		if json.Unmarshal(raw, &doc) != nil {
+			return
+		}
+		for _, prod := range doc.Products {
+			pid := strings.ToUpper(strings.TrimSpace(prod.ProductID))
+			if !strings.HasSuffix(pid, "-USD") {
+				continue
+			}
+			base := strings.TrimSuffix(pid, "-USD")
+			if px := parseFloatAny(prod.Price); px > 0 {
+				pricesByAsset[base] = px
+			}
+		}
+	}
+
+	for _, idx := range unpricedIdx {
+		a := &snap.Assets[idx]
+		lookup := strings.ToUpper(strings.TrimSpace(a.Asset))
+		if venue == VenueKraken {
+			lookup = normalizeKrakenBaseAsset(lookup)
+		}
+		if px := pricesByAsset[lookup]; px > 0 {
+			totalVal := (a.Free + a.Locked) * px
+			a.USDValue = totalVal
+			snap.EquityUSD += totalVal
+			snap.AvailableUSD += a.Free * px
+		}
+	}
 }
 
 // TestConnection performs a signed read-only auth probe and reports latency, equity,

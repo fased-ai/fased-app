@@ -108,8 +108,30 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 						}
 					}
 				}
-				_, ledger, _, lErr := svc.ListActivity(ctx, w.ID)
-				if lErr == nil {
+				const (
+					taxLedgerPageSize = 500
+					taxLedgerMaxRows  = 10_000
+				)
+				var ledger []custody.LedgerEntry
+				var beforeTS int64
+				var beforeID string
+				for len(ledger) < taxLedgerMaxRows {
+					page, lErr := svc.ListLedgerEntries(ctx, w.ID, taxLedgerPageSize, beforeTS, beforeID)
+					if lErr != nil || len(page) == 0 {
+						break
+					}
+					ledger = append(ledger, page...)
+					if len(page) < taxLedgerPageSize {
+						break
+					}
+					last := page[len(page)-1]
+					if last.CreatedAt == beforeTS && last.ID == beforeID {
+						break
+					}
+					beforeTS = last.CreatedAt
+					beforeID = last.ID
+				}
+				if len(ledger) > 0 {
 					for _, entry := range ledger {
 						if entry.State != custody.LedgerConfirmed && entry.State != custody.LedgerBroadcast {
 							continue
@@ -185,8 +207,30 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 					}
 				}
 
-				// Capture confirmed on-chain incoming deposits/receives not initiated from Fased's local ledger.
-				if hist, hErr := svc.FetchWalletHistory(ctx, w.ID, 50); hErr == nil {
+				// Capture confirmed on-chain incoming deposits/receives not initiated from Fased's local ledger
+				// across paginated history pages (up to 500 transactions per wallet) instead of truncating at 15-20.
+				const (
+					taxHistoryPageSize = 100
+					taxHistoryMaxRows  = 500
+				)
+				var hist []custody.OnchainTxRecord
+				beforeSig := ""
+				for len(hist) < taxHistoryMaxRows {
+					page, hErr := svc.FetchWalletHistoryPage(ctx, w.ID, taxHistoryPageSize, beforeSig)
+					if hErr != nil || len(page) == 0 {
+						break
+					}
+					hist = append(hist, page...)
+					if len(page) < taxHistoryPageSize {
+						break
+					}
+					lastSig := strings.TrimSpace(page[len(page)-1].Signature)
+					if lastSig == "" || lastSig == beforeSig {
+						break
+					}
+					beforeSig = lastSig
+				}
+				if len(hist) > 0 {
 					for _, tx := range hist {
 						if tx.Status != "confirmed" || tx.Signature == "" || seenSigs[tx.Signature] {
 							continue

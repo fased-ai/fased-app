@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/signer"
 )
 
@@ -133,6 +135,23 @@ func (s *Store) custodyOwnerBackend() (custody.Backend, error) {
 	return client, nil
 }
 
+func (s *Store) liveSOLPriceUSD(ctx context.Context) float64 {
+	if s == nil {
+		return 0
+	}
+	eng, err := s.solTokens()
+	if err != nil || eng == nil {
+		return 0
+	}
+	pCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	prices := eng.FetchPrices(pCtx, []string{onchain.SOL})
+	if p, ok := prices[onchain.SOL]; ok && p.USDPrice > 0 {
+		return p.USDPrice
+	}
+	return 0
+}
+
 func (s *Store) custodyService() (*custody.Service, error) {
 	if s == nil || s.dir == "" {
 		return nil, errors.New("workspace store unavailable")
@@ -150,6 +169,7 @@ func (s *Store) custodyService() (*custody.Service, error) {
 		RPCTransport:      s.marketDataTransport,
 		OnRPCUsage:        s.recordSolanaRPCUsage,
 		CheckRPCQuota:     s.checkSolanaRPCQuota,
+		SOLPriceUSD:       s.liveSOLPriceUSD,
 		Now:               s.now,
 	})
 	if err != nil {
@@ -857,6 +877,26 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		in.PanicEvacuate = false
 		in.AllowBridgeDeposit = false
 		in.RawUnsignedTxBase64 = ""
+		if in.EstimatedUSD <= 0 {
+			op := strings.TrimSpace(in.Operation)
+			if op == "" || op == "solana.nativeTransfer" {
+				if in.AmountRaw > 0 {
+					if px := h.store.liveSOLPriceUSD(ctx); px > 0 {
+						in.EstimatedUSD = (float64(in.AmountRaw) / 1e9) * px
+					}
+				}
+			} else if op == "solana.batchNativeTransfer" && len(in.BatchTransfers) > 0 {
+				var sumLam uint64
+				for _, leg := range in.BatchTransfers {
+					sumLam += leg.AmountRaw
+				}
+				if sumLam > 0 {
+					if px := h.store.liveSOLPriceUSD(ctx); px > 0 {
+						in.EstimatedUSD = (float64(sumLam) / 1e9) * px
+					}
+				}
+			}
+		}
 		rev, err := svc.PrepareReview(ctx, in)
 		if err != nil {
 			writeCustodyError(w, err)

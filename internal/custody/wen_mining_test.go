@@ -1023,7 +1023,8 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 	rtAcct := buildTestWENMiningRuntimeAccount(t, ledgerID, mintID, onchain.WENMiningDevnetBTCMint)
 
 	var genesisAttempts atomic.Int32
-	var sendAttempts atomic.Int32
+	var primarySendAttempts atomic.Int32
+	var fallbackSendAttempts atomic.Int32
 	var seenSearchHistory atomic.Bool
 	blockhash := Base58Encode(bytes.Repeat([]byte{9}, 32))
 
@@ -1045,9 +1046,13 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 		if body.Method == "getBalance" && isPrimary {
 			return &http.Response{StatusCode: http.StatusInternalServerError, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("primary error"))}, nil
 		}
-		// R4: sendTransaction must NEVER retry on 429; return 429 to produce LedgerUnknown.
+		// R4: sendTransaction must NEVER retry on 429 on the same host; return 429 on both primary and fallback to produce LedgerUnknown.
 		if body.Method == "sendTransaction" {
-			sendAttempts.Add(1)
+			if isPrimary {
+				primarySendAttempts.Add(1)
+			} else {
+				fallbackSendAttempts.Add(1)
+			}
 			h := make(http.Header)
 			h.Set("Retry-After", "0")
 			return &http.Response{StatusCode: http.StatusTooManyRequests, Header: h, Body: io.NopCloser(strings.NewReader("rate limited"))}, nil
@@ -1230,8 +1235,8 @@ func TestRPCVerify4MiBELFAnd429RetryAndBlockhashExpiryReconcile(t *testing.T) {
 	if err == nil || led.State != LedgerUnknown {
 		t.Fatalf("expected sendTransaction 429 -> LedgerUnknown, got state=%s err=%v", led.State, err)
 	}
-	if sendAttempts.Load() != 1 {
-		t.Fatalf("sendTransaction must NOT retry on 429, got %d attempts", sendAttempts.Load())
+	if primarySendAttempts.Load() != 1 || fallbackSendAttempts.Load() != 1 {
+		t.Fatalf("sendTransaction must try primary once and fail over to fallback once without retrying 429 on either host, got primary=%d fallback=%d", primarySendAttempts.Load(), fallbackSendAttempts.Load())
 	}
 	if led.Blockhash != blockhash || led.LastValidBlockHeight != 1000 {
 		t.Fatalf("expected ledger entry to preserve blockhash & lvbh, got %+v", led)
