@@ -1375,19 +1375,41 @@ export function WalletsWorkspace() {
   async function handleToggleClusterFreeze(cluster: WalletCluster) {
     setBusy(true);
     setError("");
+    const nextFrozen = !cluster.frozen;
     try {
-      const res = await setWalletClusterFreeze(
-        core,
-        cluster.id,
-        !cluster.frozen,
-      );
-      setClusters((prev) =>
-        prev.map((c) => (c.id === cluster.id ? res.cluster : c)),
-      );
-      setNotice(
-        res.cluster.frozen ? t("Cluster frozen") : t("Cluster unfrozen"),
-      );
-      await loadWallets();
+      const apply = async (stepUp?: string) => {
+        const res = await setWalletClusterFreeze(
+          core,
+          cluster.id,
+          nextFrozen,
+          undefined,
+          stepUp,
+        );
+        setClusters((prev) =>
+          prev.map((c) => (c.id === cluster.id ? res.cluster : c)),
+        );
+        setNotice(
+          res.cluster.frozen ? t("Cluster frozen") : t("Cluster unfrozen"),
+        );
+        await loadWallets();
+      };
+      if (!nextFrozen) {
+        await runWithStepUp(
+          "unfreeze-cluster",
+          "*",
+          apply,
+          undefined,
+          undefined,
+          [
+            {
+              label: t("Action"),
+              value: `${t("Unfreeze cluster")}: ${cluster.name}`,
+            },
+          ],
+        );
+      } else {
+        await apply();
+      }
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not update cluster freeze",
@@ -1415,8 +1437,8 @@ export function WalletsWorkspace() {
       }
       let out: BatchDisperseResponse | null = null;
       await runWithStepUp(
-        "execute",
-        req.sourceWalletId,
+        "execute-batch",
+        "*",
         async (stepUp) => {
           out = await runBatchDisperse(core, req, stepUp);
           await refreshAllBalances();
@@ -1447,7 +1469,7 @@ export function WalletsWorkspace() {
       }
       let out: BatchConsolidateResponse | null = null;
       await runWithStepUp(
-        "execute",
+        "execute-batch",
         "*",
         async (stepUp) => {
           out = await runBatchConsolidate(core, req, stepUp);
@@ -2292,7 +2314,7 @@ export function WalletsWorkspace() {
               setError("");
               try {
                 await runWithStepUp(
-                  "execute",
+                  "execute-batch",
                   "*",
                   async (stepUp) => {
                     out = await scanReclaimRent(

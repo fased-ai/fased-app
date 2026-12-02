@@ -547,6 +547,12 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 	if err != nil {
 		return SolanaDeFiActionPrepareResponse{}, err
 	}
+	if s.isGlobalKillActive(ctx) {
+		return SolanaDeFiActionPrepareResponse{}, errGlobalKillSwitchActive
+	}
+	if err := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); err != nil {
+		return SolanaDeFiActionPrepareResponse{}, err
+	}
 
 	rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
 	// For live Mainnet LST stake/unstake without an explicit protocol packet, build a real atomic

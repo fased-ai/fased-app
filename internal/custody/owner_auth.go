@@ -161,7 +161,7 @@ func (s *Service) AuthorizeOwnerActionBound(ctx context.Context, password, actio
 	if act == "" {
 		return "", time.Time{}, errors.New("owner authorization action required")
 	}
-	if wid == "*" && act != "restore" && act != "passkey-register" && act != "passkey-delete" {
+	if wid == "*" && !isWildcardAllowedOwnerAction(act) {
 		return "", time.Time{}, fmt.Errorf("%w: explicit walletId required for %s authorization", ErrOwnerAuthRequired, act)
 	}
 	cleanBinding := strings.ToLower(strings.TrimSpace(bindingDigest))
@@ -362,9 +362,55 @@ func (s *Service) ConsumeOwnerProofBound(action, walletID, expectedBindingDigest
 	return nil
 }
 
+// VerifyReusableOwnerProof validates (without consuming) an owner proof strictly for
+// short-lived (90s) multi-wallet orchestration ceremonies ("execute-batch", "panic-evacuate",
+// "unfreeze-cluster") that must authorize multiple wallet calls within one interactive step-up.
+func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error {
+	clean := strings.TrimSpace(proof)
+	if clean == "" {
+		return fmt.Errorf("%w: missing signer owner proof for %s", ErrOwnerAuthRequired, action)
+	}
+	act, wid := normalizeOwnerScope(action, walletID)
+	switch act {
+	case "execute-batch", "panic-evacuate", "unfreeze-cluster":
+	default:
+		return fmt.Errorf("%w: action %q does not allow reusable owner proofs", ErrOwnerAuthRequired, act)
+	}
+	key := hashOwnerProof(clean)
+	now := s.now().UTC()
+
+	s.proofMu.Lock()
+	defer s.proofMu.Unlock()
+	for k, v := range s.ownerProofs {
+		if !now.Before(v.expiresAt) {
+			delete(s.ownerProofs, k)
+		}
+	}
+	entry, ok := s.ownerProofs[key]
+	if !ok {
+		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
+	}
+	if entry.action != act || (entry.walletID != wid && entry.walletID != "*") {
+		return fmt.Errorf("%w: signer owner proof scope mismatch (want %s/%s)", ErrOwnerAuthRequired, act, wid)
+	}
+	if entry.bindingDigest != "" {
+		return fmt.Errorf("%w: digest-bound proof cannot be reused for batch action", ErrOwnerAuthRequired)
+	}
+	return nil
+}
+
+func isWildcardAllowedOwnerAction(act string) bool {
+	switch act {
+	case "restore", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster":
+		return true
+	default:
+		return false
+	}
+}
+
 func isWalletScopedOwnerAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order":
 		return true
 	default:
 		return false

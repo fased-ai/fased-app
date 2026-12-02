@@ -30,9 +30,6 @@ func (l *peerCredListener) Accept() (net.Conn, error) {
 	}
 }
 
-func verifyPeerConnUID(_ net.Conn, allowedUID int) error {
-	if allowedUID >= 0 {
-		return errors.New("OS unix socket peer UID verification unsupported on this platform; failing closed")
-	}
-	return nil
+func verifyPeerConnUID(_ net.Conn, _ int) error {
+	return errors.New("OS unix socket peer UID verification unsupported on this platform; failing closed")
 }

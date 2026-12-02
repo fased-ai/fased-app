@@ -799,6 +799,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			Mint:                  inMint,
 			OutputMint:            outMint,
 			Decimals:              inDec,
+			OutputDecimals:        outDec,
 			SlippageBps:           slippage,
 			AmountRaw:             amountRaw,
 			AmountHuman:           amountHuman,

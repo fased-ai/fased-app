@@ -52,49 +52,60 @@ func DeFiProgramName(progID string) string {
 
 // ExtractAndValidateSolanaDeFiMessage decodes a base64-encoded unsigned Solana transaction
 // targeting one of Fased's pinned DeFi protocols, verifies expectedOwner is account[0] (fee payer),
-// rejects any program outside {ComputeBudget, System, Token, Token2022, AssociatedToken, Memo,
-// Jupiter, <pinned DeFi programs>}, and requires expectedProgramID to be invoked when specified.
+// inspects System/Token/Token2022 instructions against blind-signing drains, rejects any program
+// outside {ComputeBudget, System, Token, Token2022, AssociatedToken, Memo, Jupiter, <pinned DeFi programs>},
+// and requires expectedProgramID to be invoked when specified.
 func ExtractAndValidateSolanaDeFiMessage(txBase64 string, expectedOwner [32]byte, expectedProgramID string) ([]byte, []string, error) {
+	pkt, err := ExtractAndValidateSolanaDeFiPacket(txBase64, expectedOwner, expectedProgramID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pkt.Message, pkt.Programs, nil
+}
+
+// ExtractAndValidateSolanaDeFiPacket validates a Solana DeFi transaction and returns its
+// message bytes, invoked programs, referenced v0 ALT keys, and required signature count.
+func ExtractAndValidateSolanaDeFiPacket(txBase64 string, expectedOwner [32]byte, expectedProgramID string) (ValidatedSolanaPacket, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(txBase64))
 	if err != nil {
-		return nil, nil, errors.New("invalid base64 Solana DeFi transaction")
+		return ValidatedSolanaPacket{}, errors.New("invalid base64 Solana DeFi transaction")
 	}
 	if len(raw) < 1+64+3+1+32+32+1 || len(raw) > 1232 {
-		return nil, nil, errors.New("Solana DeFi transaction length out of bounds")
+		return ValidatedSolanaPacket{}, errors.New("Solana DeFi transaction length out of bounds")
 	}
 	sigCount, n, err := decodeShort(raw)
 	if err != nil || sigCount < 1 || sigCount > 3 {
-		return nil, nil, errors.New("unsupported Solana DeFi signature count")
+		return ValidatedSolanaPacket{}, errors.New("unsupported Solana DeFi signature count")
 	}
 	msgStart := n + sigCount*64
 	if msgStart >= len(raw) {
-		return nil, nil, errors.New("truncated Solana DeFi transaction envelope")
+		return ValidatedSolanaPacket{}, errors.New("truncated Solana DeFi transaction envelope")
 	}
 	msg := raw[msgStart:]
 	pos := 0
 	isV0 := false
 	if (msg[0] & 0x80) != 0 {
 		if (msg[0] & 0x7f) != 0 {
-			return nil, nil, errors.New("unsupported versioned transaction version")
+			return ValidatedSolanaPacket{}, errors.New("unsupported versioned transaction version")
 		}
 		isV0 = true
 		pos = 1
 	}
 	if pos+3 >= len(msg) {
-		return nil, nil, errors.New("truncated Solana DeFi message header")
+		return ValidatedSolanaPacket{}, errors.New("truncated Solana DeFi message header")
 	}
 	numReq := int(msg[pos])
 	pos += 3
 	if numReq < 1 || numReq > sigCount {
-		return nil, nil, errors.New("Solana DeFi required signer mismatch")
+		return ValidatedSolanaPacket{}, errors.New("Solana DeFi required signer mismatch")
 	}
 	acctCount, k, err := decodeShort(msg[pos:])
 	if err != nil || acctCount < 2 || acctCount > 64 {
-		return nil, nil, errors.New("Solana DeFi account count out of bounds")
+		return ValidatedSolanaPacket{}, errors.New("Solana DeFi account count out of bounds")
 	}
 	pos += k
 	if pos+acctCount*32+32+1 > len(msg) {
-		return nil, nil, errors.New("truncated Solana DeFi accounts or blockhash")
+		return ValidatedSolanaPacket{}, errors.New("truncated Solana DeFi accounts or blockhash")
 	}
 	accounts := make([][32]byte, acctCount)
 	for i := 0; i < acctCount; i++ {
@@ -102,13 +113,13 @@ func ExtractAndValidateSolanaDeFiMessage(txBase64 string, expectedOwner [32]byte
 		pos += 32
 	}
 	if accounts[0] != expectedOwner {
-		return nil, nil, errors.New("Solana DeFi fee payer does not match wallet")
+		return ValidatedSolanaPacket{}, errors.New("Solana DeFi fee payer does not match wallet")
 	}
 	pos += 32 // skip recent blockhash
 
 	ixCount, k, err := decodeShort(msg[pos:])
 	if err != nil || ixCount < 1 || ixCount > 24 {
-		return nil, nil, errors.New("Solana DeFi instruction count out of bounds")
+		return ValidatedSolanaPacket{}, errors.New("Solana DeFi instruction count out of bounds")
 	}
 	pos += k
 	allowed := map[string]bool{
@@ -130,7 +141,7 @@ func ExtractAndValidateSolanaDeFiMessage(txBase64 string, expectedOwner [32]byte
 	}
 	wantProg := strings.TrimSpace(expectedProgramID)
 	if wantProg != "" && !IsAllowedSolanaDeFiProgram(wantProg) {
-		return nil, nil, fmt.Errorf("expected DeFi program %s is not in Fased pinned allowlist", wantProg)
+		return ValidatedSolanaPacket{}, fmt.Errorf("expected DeFi program %s is not in Fased pinned allowlist", wantProg)
 	}
 	seenProg := map[string]bool{}
 	programs := make([]string, 0, 8)
@@ -138,16 +149,16 @@ func ExtractAndValidateSolanaDeFiMessage(txBase64 string, expectedOwner [32]byte
 	hasAnyDeFiProg := false
 	for i := 0; i < ixCount; i++ {
 		if pos >= len(msg) {
-			return nil, nil, errors.New("truncated Solana DeFi instruction")
+			return ValidatedSolanaPacket{}, errors.New("truncated Solana DeFi instruction")
 		}
 		progIdx := int(msg[pos])
 		pos++
 		if progIdx < 0 || progIdx >= acctCount {
-			return nil, nil, errors.New("Solana DeFi program index outside static accounts")
+			return ValidatedSolanaPacket{}, errors.New("Solana DeFi program index outside static accounts")
 		}
 		progID := Base58(accounts[progIdx][:])
 		if !allowed[progID] {
-			return nil, nil, errors.New("disallowed program in Solana DeFi transaction: " + progID)
+			return ValidatedSolanaPacket{}, errors.New("disallowed program in Solana DeFi transaction: " + progID)
 		}
 		if progID == wantProg {
 			hasExpectedProg = true
@@ -161,50 +172,62 @@ func ExtractAndValidateSolanaDeFiMessage(txBase64 string, expectedOwner [32]byte
 		}
 		acLen, m, err := decodeShort(msg[pos:])
 		if err != nil || pos+m+acLen > len(msg) {
-			return nil, nil, errors.New("truncated Solana DeFi instruction accounts")
+			return ValidatedSolanaPacket{}, errors.New("truncated Solana DeFi instruction accounts")
 		}
+		ixAccts := msg[pos+m : pos+m+acLen]
 		pos += m + acLen
 		dLen, m, err := decodeShort(msg[pos:])
 		if err != nil || pos+m+dLen > len(msg) {
-			return nil, nil, errors.New("truncated Solana DeFi instruction data")
+			return ValidatedSolanaPacket{}, errors.New("truncated Solana DeFi instruction data")
 		}
+		ixData := msg[pos+m : pos+m+dLen]
 		pos += m + dLen
+		if err := validateAuxSolanaInstruction(progID, ixAccts, ixData, accounts, expectedOwner); err != nil {
+			return ValidatedSolanaPacket{}, err
+		}
 	}
 	if !hasExpectedProg {
-		return nil, nil, fmt.Errorf("transaction does not invoke expected DeFi program %s", wantProg)
+		return ValidatedSolanaPacket{}, fmt.Errorf("transaction does not invoke expected DeFi program %s", wantProg)
 	}
 	if !hasAnyDeFiProg {
-		return nil, nil, errors.New("transaction does not invoke any pinned Solana DeFi program")
+		return ValidatedSolanaPacket{}, errors.New("transaction does not invoke any pinned Solana DeFi program")
 	}
+	var altKeys []string
 	if isV0 && pos < len(msg) {
 		altCount, m, err := decodeShort(msg[pos:])
 		if err != nil || altCount > 4 {
-			return nil, nil, errors.New("invalid v0 address lookup table section")
+			return ValidatedSolanaPacket{}, errors.New("invalid v0 address lookup table section")
 		}
 		pos += m
 		for i := 0; i < altCount; i++ {
 			if pos+32 >= len(msg) {
-				return nil, nil, errors.New("truncated v0 address lookup table key")
+				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup table key")
 			}
+			altKeys = append(altKeys, Base58(msg[pos:pos+32]))
 			pos += 32
 			wLen, m, err := decodeShort(msg[pos:])
 			if err != nil || pos+m+wLen > len(msg) {
-				return nil, nil, errors.New("truncated v0 address lookup writable indices")
+				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup writable indices")
 			}
 			pos += m + wLen
 			rLen, m, err := decodeShort(msg[pos:])
 			if err != nil || pos+m+rLen > len(msg) {
-				return nil, nil, errors.New("truncated v0 address lookup readonly indices")
+				return ValidatedSolanaPacket{}, errors.New("truncated v0 address lookup readonly indices")
 			}
 			pos += m + rLen
 		}
 	}
 	if pos != len(msg) {
-		return nil, nil, errors.New("unexpected trailing bytes in Solana DeFi message")
+		return ValidatedSolanaPacket{}, errors.New("unexpected trailing bytes in Solana DeFi message")
 	}
 	out := make([]byte, len(msg))
 	copy(out, msg)
-	return out, programs, nil
+	return ValidatedSolanaPacket{
+		Message:             out,
+		Programs:            programs,
+		AddressLookupTables: altKeys,
+		RequiredSignatures:  numReq,
+	}, nil
 }
 
 // BuildSolanaDeFiRehearsalMessage constructs a strictly non-draining legacy Solana message

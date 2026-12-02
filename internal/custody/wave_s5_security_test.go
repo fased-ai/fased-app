@@ -260,7 +260,7 @@ func TestAutoConfirmManualBoundedExecutionAndVaultGuards(t *testing.T) {
 		t.Fatal("hardware vault must always clamp AutoConfirmManual=false")
 	}
 
-	// Software Vault defaults to manual prompt, but allows explicit owner opt-in to skip manual popups while keeping bots blocked.
+	// Software Vault ALSO clamps AutoConfirmManual to false and ALWAYS requires interactive owner proof.
 	vPol := vault.Policy
 	vPol.AutoConfirmManual = true
 	vPol.Operations = []string{"solana.nativeTransfer"}
@@ -272,8 +272,8 @@ func TestAutoConfirmManualBoundedExecutionAndVaultGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if vault.Policy.ApprovalMode != ApprovalManualReview || !vault.Policy.AutoConfirmManual {
-		t.Fatalf("expected software vault ApprovalManualReview + AutoConfirmManual=true, got %+v", vault.Policy)
+	if vault.Policy.ApprovalMode != ApprovalManualReview || vault.Policy.AutoConfirmManual {
+		t.Fatalf("expected software vault ApprovalManualReview + AutoConfirmManual=false, got %+v", vault.Policy)
 	}
 	vRev, err := client.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:    vault.ID,
@@ -284,8 +284,15 @@ func TestAutoConfirmManualBoundedExecutionAndVaultGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vLed, err := client.ExecuteNativeReview(ctx, vault.ID, vRev.ID, "owner")
+	if _, err := client.ExecuteNativeReview(ctx, vault.ID, vRev.ID, "owner"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected software vault execute without owner proof to be rejected, got err=%v", err)
+	}
+	vProof, _, err := svc.AuthorizeOwnerActionBound(ctx, "AutoConfirmOwner!2026", "execute", vault.ID, vRev.TxDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vLed, err := client.ExecuteNativeReview(WithOwnerProof(ctx, vProof), vault.ID, vRev.ID, "owner")
 	if err != nil || vLed.State != LedgerConfirmed {
-		t.Fatalf("expected software vault with explicit AutoConfirmManual opt-in to execute without proof, got state=%s err=%v", vLed.State, err)
+		t.Fatalf("expected software vault execute with owner proof to succeed, got state=%s err=%v", vLed.State, err)
 	}
 }

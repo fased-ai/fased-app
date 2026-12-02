@@ -38,10 +38,28 @@ func humanProgramName(progID string) string {
 	}
 }
 
+func resolveOutputDecimals(outputMint string, outDecimals, fallbackDecimals uint8) uint8 {
+	if outDecimals > 0 {
+		return outDecimals
+	}
+	switch strings.TrimSpace(outputMint) {
+	case onchain.SOL, "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm":
+		return 9
+	case onchain.USDC, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB":
+		return 6
+	case "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9", "9GYRUQfTjz68Fuab7Mt1r9F8NT7YpV7qKyARw66RRwUE":
+		return 8
+	}
+	if fallbackDecimals > 0 {
+		return fallbackDecimals
+	}
+	return 6
+}
+
 func buildReviewSimPreview(
 	op, symbol, mintAddr, outputMintAddr, amountHuman string,
 	quotedOutRaw, minOutRaw uint64,
-	decimals uint8,
+	decimals, outputDecimals uint8,
 	estimatedUSD float64,
 	estFeeLamports uint64,
 	programs []string,
@@ -137,11 +155,12 @@ func buildReviewSimPreview(
 				outRaw = minOutRaw
 			}
 			outSym := shortMintLabel(outputMintAddr)
+			outDec := resolveOutputDecimals(outputMintAddr, outputDecimals, decimals)
 			deltas = append(deltas, SimBalanceDelta{
 				Direction:   "in",
 				Symbol:      outSym,
 				Mint:        outputMintAddr,
-				AmountHuman: FormatRawAmount(outRaw, decimals),
+				AmountHuman: FormatRawAmount(outRaw, outDec),
 				USD:         estimatedUSD,
 			})
 		}

@@ -299,6 +299,8 @@ type WalletReview struct {
 	SimPreview           *SimPreview `json:"simPreview,omitempty"`
 	IsBotOrAuto          bool        `json:"isBotOrAuto,omitempty"`
 	PanicEvacuate        bool        `json:"panicEvacuate,omitempty"`
+	AllowBridgeDeposit   bool        `json:"allowBridgeDeposit,omitempty"`
+	HasExternalRawTx     bool        `json:"hasExternalRawTx,omitempty"`
 	MevProtectMode       string      `json:"mevProtectMode,omitempty"`
 	AgentID              string      `json:"agentId,omitempty"`
 	SkillGrantID         string      `json:"skillGrantId,omitempty"`
@@ -418,6 +420,7 @@ type PrepareReviewRequest struct {
 	Mint                   string                `json:"mint,omitempty"`
 	OutputMint             string                `json:"outputMint,omitempty"`
 	Decimals               uint8                 `json:"decimals,omitempty"`
+	OutputDecimals         uint8                 `json:"outputDecimals,omitempty"`
 	SlippageBps            uint32                `json:"slippageBps,omitempty"`
 	CreateDestATA          bool                  `json:"createDestAta,omitempty"`
 	AmountHuman            string                `json:"amountHuman,omitempty"`
@@ -613,8 +616,8 @@ func NormalizePolicy(p WalletPolicy) WalletPolicy {
 		out.ApprovalMode = ApprovalManualReview
 	}
 	// Hard invariant: Watch wallets are strictly read-only. Vault wallets NEVER run
-	// autonomous bots/agents (ApprovalManualReview, AutoApproveMaxUSD=0), though a
-	// software Vault owner may explicitly opt into AutoConfirmManual for manual transfers.
+	// autonomous bots/agents or auto-confirm transactions without interactive owner proof
+	// (ApprovalManualReview, AutoApproveMaxUSD=0, AutoConfirmManual=false).
 	if out.Role == RoleWatch {
 		out.ApprovalMode = ApprovalManualReview
 		out.AutoApproveMaxUSD = 0
@@ -622,6 +625,7 @@ func NormalizePolicy(p WalletPolicy) WalletPolicy {
 	} else if out.Role == RoleVault {
 		out.ApprovalMode = ApprovalManualReview
 		out.AutoApproveMaxUSD = 0
+		out.AutoConfirmManual = false
 	} else if out.ApprovalMode != ApprovalBoundedAuto {
 		out.AutoConfirmManual = false
 	}
@@ -820,10 +824,15 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 // popup because the owner explicitly enabled AutoConfirmManual within signer-enforced caps.
 // Autonomous bots/agents (actor != "owner"), Watch wallets, and Hardware wallets NEVER match.
 func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor string) bool {
-	if w.Custody != CustodyNativeSigner || w.Policy.Frozen || w.Role == RoleWatch {
+	if w.Custody != CustodyNativeSigner || w.Policy.Frozen || w.Role == RoleWatch || w.Role == RoleVault {
 		return false
 	}
 	if rev.IsBotOrAuto || strings.TrimSpace(actor) != "owner" {
+		return false
+	}
+	// Bridge deposits, Jupiter Trigger V1, and externally-supplied raw DeFi transactions
+	// ALWAYS require explicit interactive owner password/passkey step-up.
+	if rev.AllowBridgeDeposit || rev.Operation == "jupiter.triggerV1" || rev.HasExternalRawTx {
 		return false
 	}
 	if !w.Policy.AutoConfirmManual {
@@ -834,12 +843,6 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 	}
 	if rev.ConnectionsHash == "" || rev.ConnectionsHash != ComputeConnectionsHash(w.Connections) {
 		return false
-	}
-	if w.Role == RoleVault {
-		if w.Policy.MaxDailyUSD > 0 && rev.EstimatedUSD > w.Policy.MaxDailyUSD {
-			return false
-		}
-		return true
 	}
 	if w.Policy.ApprovalMode != ApprovalBoundedAuto {
 		return false
@@ -861,8 +864,11 @@ func AllowInteractiveAutoExecution(w WalletPublic, rev WalletReview, actor strin
 			}
 		}
 	}
-	if rev.EstimatedUSD > 0 {
-		if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
+	// Fail-closed: any outgoing value-moving tx (AmountRaw > 0) must carry a positive
+	// USD valuation within AutoApproveMaxUSD. Never skip AutoApproveMaxUSD when EstimatedUSD == 0.
+	isZeroValueClaim := rev.AmountRaw == 0 && (isMiningOperation(rev.Operation) || rev.Operation == "solana.closeTokenAccount" || rev.Operation == "solana.batchCloseTokenAccount" || rev.Operation == DeFiOpClaim || rev.Operation == DeFiOpWithdraw)
+	if !isZeroValueClaim {
+		if w.Policy.AutoApproveMaxUSD <= 0 || rev.EstimatedUSD <= 0 || rev.EstimatedUSD > w.Policy.AutoApproveMaxUSD {
 			return false
 		}
 	}

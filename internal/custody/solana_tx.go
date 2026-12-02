@@ -208,12 +208,60 @@ func BuildUnsignedTransferPacket(msgBytes []byte) []byte {
 	return pkt
 }
 
+// BuildPacketPreservingCoSigs builds an unsigned wire Solana packet for msgBytes, preserving any
+// pre-signed co-signer signatures in slots 1..N-1 from rawBase64 when its message matches byte-for-byte.
+func BuildPacketPreservingCoSigs(msgBytes []byte, rawBase64 string) []byte {
+	numSigs, err := messageRequiredSignatures(msgBytes)
+	if err != nil || numSigs < 1 {
+		numSigs = 1
+	}
+	if clean := strings.TrimSpace(rawBase64); clean != "" && numSigs > 1 {
+		if raw, dErr := base64.StdEncoding.DecodeString(clean); dErr == nil {
+			if rawSigs, hdrLen, sErr := decodeShortVec(raw); sErr == nil && rawSigs == numSigs {
+				sigsEnd := hdrLen + rawSigs*ed25519.SignatureSize
+				if sigsEnd < len(raw) && bytes.Equal(raw[sigsEnd:], msgBytes) {
+					out := make([]byte, len(raw))
+					copy(out, raw)
+					// Clear slot 0 (our wallet's slot) while preserving co-signer slots 1..N-1.
+					clear(out[hdrLen : hdrLen+ed25519.SignatureSize])
+					return out
+				}
+			}
+		}
+	}
+	return BuildUnsignedTransferPacket(msgBytes)
+}
+
 // SignLegacyMessage wraps msgBytes with the signer's Ed25519 signature into a wire Solana tx.
 func SignLegacyMessage(msgBytes []byte, priv ed25519.PrivateKey) (rawTx []byte, sigBase58 string) {
+	return SignPreparedPacket(nil, msgBytes, priv)
+}
+
+// SignPreparedPacket signs msgBytes with priv and writes the fee-payer signature into slot 0
+// while preserving numRequiredSignatures and any existing co-signer signatures in slots 1..N-1.
+func SignPreparedPacket(unsignedPkt, msgBytes []byte, priv ed25519.PrivateKey) (rawTx []byte, sigBase58 string) {
 	sig := ed25519.Sign(priv, msgBytes)
-	pkt := make([]byte, 0, 1+ed25519.SignatureSize+len(msgBytes))
-	pkt = append(pkt, 1)
+	numSigs, err := messageRequiredSignatures(msgBytes)
+	if err != nil || numSigs < 1 {
+		numSigs = 1
+	}
+	if len(unsignedPkt) > 0 {
+		if pktSigs, hdrLen, sErr := decodeShortVec(unsignedPkt); sErr == nil && pktSigs == numSigs {
+			sigsEnd := hdrLen + pktSigs*ed25519.SignatureSize
+			if sigsEnd < len(unsignedPkt) && bytes.Equal(unsignedPkt[sigsEnd:], msgBytes) {
+				out := make([]byte, len(unsignedPkt))
+				copy(out, unsignedPkt)
+				copy(out[hdrLen:hdrLen+ed25519.SignatureSize], sig)
+				return out, Base58Encode(sig)
+			}
+		}
+	}
+	pkt := make([]byte, 0, 1+numSigs*ed25519.SignatureSize+len(msgBytes))
+	pkt = append(pkt, encodeShortVec(numSigs)...)
 	pkt = append(pkt, sig...)
+	if numSigs > 1 {
+		pkt = append(pkt, make([]byte, (numSigs-1)*ed25519.SignatureSize)...)
+	}
 	pkt = append(pkt, msgBytes...)
 	return pkt, Base58Encode(sig)
 }

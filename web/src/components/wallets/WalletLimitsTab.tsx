@@ -205,9 +205,7 @@ export function WalletLimitsTab({
         draft.approvalMode === "bounded_auto" ? parsePosNum(autoMaxUsd) : 0,
       autoConfirmManual:
         wallet.role === "vault"
-          ? wallet.custody === "native_signer"
-            ? autoConfirmManual
-            : false
+          ? false
           : draft.approvalMode === "bounded_auto"
             ? autoConfirmManual
             : false,
@@ -357,17 +355,6 @@ export function WalletLimitsTab({
                 />
               </label>
             </>
-          )}
-
-          {wallet.role === "vault" && wallet.custody === "native_signer" && (
-            <label className="wt-toggle-row">
-              <span>{t("Skip confirmation popup for manual transfers")}</span>
-              <input
-                type="checkbox"
-                checked={autoConfirmManual}
-                onChange={(e) => setAutoConfirmManual(e.target.checked)}
-              />
-            </label>
           )}
 
           <details className="wt-wadv">

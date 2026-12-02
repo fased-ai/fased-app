@@ -39,6 +39,16 @@ func (s *Store) createJupiterTriggerV1Order(
 	if s.providerFixture && s.marketDataTransport == nil {
 		return "JupTrigV1FixtureOrder1111111111111111111111", nil
 	}
+	if s.isGlobalKillActive(ctx) {
+		return "", errGlobalKillSwitchActive
+	}
+	cs, csErr := s.custodyBackend()
+	if csErr != nil || cs == nil {
+		return "", errors.New("custody signer unavailable for Jupiter Trigger V1 order")
+	}
+	if err := s.checkMainnetCustodyAllowed(ctx, cs, w.ID); err != nil {
+		return "", err
+	}
 	inRaw, err := custody.ParseHumanAmountToRaw(amountHuman, inDec)
 	if err != nil || inRaw == 0 {
 		return "", errors.New("invalid making amount for on-chain Trigger V1")
@@ -46,17 +56,25 @@ func (s *Store) createJupiterTriggerV1Order(
 	if targetPriceUSD <= 0 {
 		return "", errors.New("targetPriceUsd required for on-chain Trigger V1")
 	}
-	// Derive takingAmount from USD input notional / targetPriceUSD.
+	// Derive takingAmount and conservative USD valuation from input notional / targetPriceUSD.
 	var takingRaw uint64
+	var estUSD float64
 	if inMint == onchain.USDC {
-		usdIn := float64(inRaw) / math.Pow10(int(inDec))
-		takingRaw = uint64(math.Round((usdIn / targetPriceUSD) * math.Pow10(int(outDec))))
+		estUSD = float64(inRaw) / math.Pow10(int(inDec))
+		takingRaw = uint64(math.Round((estUSD / targetPriceUSD) * math.Pow10(int(outDec))))
 	} else if outMint == onchain.USDC {
 		tokIn := float64(inRaw) / math.Pow10(int(inDec))
+		estUSD = tokIn * targetPriceUSD
+		if inPriceUSD > 0 {
+			estUSD = tokIn * inPriceUSD
+		}
 		takingRaw = uint64(math.Round(tokIn * targetPriceUSD * math.Pow10(int(outDec))))
 	} else if inPriceUSD > 0 {
-		usdIn := (float64(inRaw) / math.Pow10(int(inDec))) * inPriceUSD
-		takingRaw = uint64(math.Round((usdIn / targetPriceUSD) * math.Pow10(int(outDec))))
+		estUSD = (float64(inRaw) / math.Pow10(int(inDec))) * inPriceUSD
+		takingRaw = uint64(math.Round((estUSD / targetPriceUSD) * math.Pow10(int(outDec))))
+	}
+	if estUSD <= 0 && inMint == onchain.SOL {
+		estUSD = (float64(inRaw) / 1e9) * 250.0
 	}
 	if takingRaw == 0 {
 		takingRaw = 1
@@ -102,16 +120,16 @@ func (s *Store) createJupiterTriggerV1Order(
 	}
 	txB64 := strings.TrimSpace(parsed.Transaction)
 	if txB64 != "" {
-		cs, csErr := s.custodyBackend()
-		if csErr != nil || cs == nil {
-			return "", errors.New("custody signer unavailable for Jupiter Trigger V1 order")
-		}
 		rev, pErr := cs.PrepareReview(ctx, custody.PrepareReviewRequest{
 			WalletID:            w.ID,
 			Operation:           "jupiter.triggerV1",
 			Mint:                inMint,
 			OutputMint:          outMint,
+			Decimals:            inDec,
+			OutputDecimals:      outDec,
+			AmountRaw:           inRaw,
 			AmountHuman:         amountHuman,
+			EstimatedUSD:        estUSD,
 			RawUnsignedTxBase64: txB64,
 		})
 		if pErr != nil {
@@ -140,6 +158,9 @@ func (s *Store) cancelJupiterTriggerV1Order(ctx context.Context, tr trade.Solana
 	}
 	w, err := cs.GetWallet(ctx, tr.WalletID)
 	if err != nil {
+		return err
+	}
+	if err := s.checkMainnetCustodyAllowed(ctx, cs, w.ID); err != nil {
 		return err
 	}
 	bodyBytes, _ := json.Marshal(map[string]any{
@@ -404,9 +425,17 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 			}
 			// Optional On-Chain Jupiter Trigger V1 PDA escrow creation for laptop-offline simple limit orders.
 			if strings.EqualFold(strings.TrimSpace(req.Engine), trade.TriggerEngineOnchainJupV1) {
+				callCtx := ctx
+				if h.hasAnyOwnerAuth(ctx) {
+					authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", wallet.ID)
+					if !ok {
+						return
+					}
+					callCtx = authCtx
+				}
 				inPx := priceMap[inMint].USDPrice
 				orderPub, jErr := h.store.createJupiterTriggerV1Order(
-					ctx, wallet, inMint, outMint, inDec, outDec, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt,
+					callCtx, wallet, inMint, outMint, inDec, outDec, req.AmountHuman, req.TargetPriceUSD, inPx, req.ExpiresAt,
 				)
 				if jErr != nil {
 					writeError(w, 502, jErr.Error())
@@ -456,7 +485,15 @@ func (h *HTTPHandler) handleSolanaTriggersAPI(w http.ResponseWriter, r *http.Req
 		if existing, lErr := svc.ListSolanaTriggers(ctx, "", ""); lErr == nil {
 			for _, candidate := range existing {
 				if candidate.ID == id && candidate.Engine == trade.TriggerEngineOnchainJupV1 && candidate.OnchainOrderPubkey != "" {
-					if cErr := h.store.cancelJupiterTriggerV1Order(ctx, candidate); cErr != nil {
+					callCtx := ctx
+					if h.hasAnyOwnerAuth(ctx) {
+						authCtx, ok := h.requireStepUpCtx(w, r, token, "trigger-order", candidate.WalletID)
+						if !ok {
+							return
+						}
+						callCtx = authCtx
+					}
+					if cErr := h.store.cancelJupiterTriggerV1Order(callCtx, candidate); cErr != nil {
 						writeError(w, 502, cErr.Error())
 						return
 					}

@@ -1524,11 +1524,14 @@ export async function setWalletClusterFreeze(
   clusterId: string,
   frozen: boolean,
   reason?: string,
+  stepUpToken?: string,
 ): Promise<{ cluster: WalletCluster; updatedWallets: number }> {
   return core.request(
     `wallets/clusters/${encodeURIComponent(clusterId)}/freeze`,
     "POST",
     { frozen, reason },
+    undefined,
+    stepUpHeaders(stepUpToken),
   );
 }
 

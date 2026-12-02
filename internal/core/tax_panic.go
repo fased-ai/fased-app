@@ -428,6 +428,12 @@ func (s *Store) RunPanicEvacuate(ctx context.Context, req PanicEvacuateRequest) 
 			out.Wallets = append(out.Wallets, item)
 			continue
 		}
+		if mcErr := s.checkMainnetCustodyAllowed(ctx, svc, w.ID); mcErr != nil {
+			item.Status = "failed"
+			item.Message = mcErr.Error()
+			out.Wallets = append(out.Wallets, item)
+			continue
+		}
 		var (
 			evacuatedAny bool
 			lastSig      string
@@ -539,14 +545,17 @@ func (h *HTTPHandler) handleTaxAndPanicAPI(w http.ResponseWriter, r *http.Reques
 		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &req) {
 			return
 		}
+		execCtx := ctx
 		if !req.DryRun {
-			if hasPW, _ := h.store.hasPassword(ctx); hasPW {
-				if _, ok := h.requireStepUpCtx(w, r, token, "panic-evacuate", "*"); !ok {
+			if h.hasAnyOwnerAuth(ctx) {
+				authCtx, ok := h.requireStepUpCtx(w, r, token, "panic-evacuate", "*")
+				if !ok {
 					return
 				}
+				execCtx = authCtx
 			}
 		}
-		res, err := h.store.RunPanicEvacuate(ctx, req)
+		res, err := h.store.RunPanicEvacuate(execCtx, req)
 		if err != nil {
 			writeError(w, 400, err.Error())
 			return
