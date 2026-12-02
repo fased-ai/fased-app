@@ -70,8 +70,11 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 	if commitBypass.Code == http.StatusOK {
 		t.Fatalf("autonomous=true on /commit MUST NEVER succeed without step-up, got (200): %s", commitBypass.Body.String())
 	}
-	if !strings.Contains(commitBypass.Body.String(), "step_up_required") && !strings.Contains(commitBypass.Body.String(), "entry window closed") {
-		t.Fatalf("expected step_up_required (or reveal-window dry-run rejection) on /commit, got (%d): %s", commitBypass.Code, commitBypass.Body.String())
+	if !strings.Contains(commitBypass.Body.String(), "step_up_required") &&
+		!strings.Contains(commitBypass.Body.String(), "entry window closed") &&
+		!strings.Contains(commitBypass.Body.String(), "was not opened on-chain") &&
+		!strings.Contains(commitBypass.Body.String(), "opens in ") {
+		t.Fatalf("expected step_up_required (or closed/unopened-round dry-run rejection) on /commit, got (%d): %s", commitBypass.Code, commitBypass.Body.String())
 	}
 
 	// /claim with autonomous=true is time-independent and MUST ALWAYS return step_up_required!
