@@ -1156,6 +1156,7 @@ interface TradingViewCanvasProps {
   onCloneUserRound?: (marker: UserChartMarker) => void;
   topOverlay: ReactNode;
   onHover: (pt: TvHoverPoint | null) => void;
+  onClickOutcomeTime?: (timeSec: number) => void;
 }
 
 function TradingViewCanvas({
@@ -1203,6 +1204,7 @@ function TradingViewCanvas({
   onCloneUserRound,
   topOverlay,
   onHover,
+  onClickOutcomeTime,
 }: TradingViewCanvasProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -1242,6 +1244,10 @@ function TradingViewCanvas({
   const lookupRef = useRef<Map<number, TvHoverPoint>>(new Map());
   const onHoverRef = useRef(onHover);
   onHoverRef.current = onHover;
+  const onClickOutcomeRef = useRef(onClickOutcomeTime);
+  onClickOutcomeRef.current = onClickOutcomeTime;
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
   const userMarkersRef = useRef(userMarkers);
   userMarkersRef.current = userMarkers;
 
@@ -1898,6 +1904,40 @@ function TradingViewCanvas({
     };
     chart.subscribeCrosshairMove(handleCrosshair);
 
+    let pointerDownPos: { x: number; y: number } | null = null;
+    const handleHostPointerDown = (ev: PointerEvent) => {
+      pointerDownPos = { x: ev.clientX, y: ev.clientY };
+    };
+    el.addEventListener("pointerdown", handleHostPointerDown, {
+      passive: true,
+    });
+    const handleChartClick = (param: {
+      time?: Time;
+      point?: { x: number; y: number };
+      sourceEvent?: { clientX?: number; clientY?: number };
+    }) => {
+      if (activeToolRef.current !== null) return;
+      if (!param || param.time === undefined) return;
+      if (
+        pointerDownPos &&
+        param.sourceEvent &&
+        typeof param.sourceEvent.clientX === "number" &&
+        typeof param.sourceEvent.clientY === "number"
+      ) {
+        const dist = Math.hypot(
+          param.sourceEvent.clientX - pointerDownPos.x,
+          param.sourceEvent.clientY - pointerDownPos.y,
+        );
+        if (dist > 4) return;
+      }
+      const key =
+        typeof param.time === "number" ? param.time : Number(param.time);
+      if (Number.isFinite(key) && key > 0) {
+        onClickOutcomeRef.current?.(key);
+      }
+    };
+    chart.subscribeClick(handleChartClick);
+
     const handleRangeSync = () => scheduleOverlaySync.current();
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeSync);
 
@@ -1927,6 +1967,10 @@ function TradingViewCanvas({
       try {
         chart.unsubscribeCrosshairMove(handleCrosshair);
       } catch {}
+      try {
+        chart.unsubscribeClick(handleChartClick);
+      } catch {}
+      el.removeEventListener("pointerdown", handleHostPointerDown);
       try {
         chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeSync);
       } catch {}
@@ -4838,6 +4882,9 @@ export function MineMarketChart({
   }, [walletOwner]);
   const [resetSeq, setResetSeq] = useState(0);
   const [tvHover, setTvHover] = useState<TvHoverPoint | null>(null);
+  const [inspectedOutcomeTime, setInspectedOutcomeTime] = useState<
+    number | null
+  >(null);
   const [selectedStreakStartSec, setSelectedStreakStartSec] = useState<
     number | null
   >(null);
@@ -5613,138 +5660,218 @@ export function MineMarketChart({
     setStreakTip({ outcome, x });
   };
 
+  const inspectedOutcome = useMemo(() => {
+    if (inspectedOutcomeTime === null) return null;
+    const t = inspectedOutcomeTime;
+    const outcome = chartRoundOutcomes.find(
+      (o) => t >= o.startSec && t < o.endSec,
+    );
+    if (!outcome) return null;
+    const matchedMarker =
+      effectiveUserMarkers.find(
+        (m) =>
+          (m.roundSlot > 0 && m.roundSlot === outcome.roundSlot) ||
+          (t >= m.time && t < m.time + 600),
+      ) ?? null;
+    return { outcome, matchedMarker };
+  }, [inspectedOutcomeTime, chartRoundOutcomes, effectiveUserMarkers]);
+
   const hoverLegend = legendBar ? (
-    <div
-      className={`rmc-tv-ohlc${tvHover ? " is-hovering" : ""}`}
-      aria-hidden="true"
-    >
-      {tvMainTab === "Candles" ? (
-        <>
-          {legendBar.letter &&
-            legendBar.range !== undefined &&
-            legendBar.moveBps !== undefined && (
-              <b
+    <div className={`rmc-tv-ohlc${tvHover ? " is-hovering" : ""}`}>
+      <div style={{ display: "contents" }} aria-hidden="true">
+        {tvMainTab === "Candles" ? (
+          <>
+            {legendBar.letter &&
+              legendBar.range !== undefined &&
+              legendBar.moveBps !== undefined && (
+                <b
+                  style={{
+                    color:
+                      RANGE_SPECTRUM_COLORS[legendBar.range] ??
+                      "var(--wt-muted)",
+                  }}
+                >
+                  {legendBar.letter} ({legendBar.moveBps >= 0 ? "+" : ""}
+                  {(legendBar.moveBps / 100).toFixed(2)}%)
+                </b>
+              )}
+            <span>
+              O <em>{formatPriceUsd(legendBar.rawOpen)}</em>
+            </span>
+            <span>
+              H <em>{formatPriceUsd(legendBar.rawHigh)}</em>
+            </span>
+            <span>
+              L <em>{formatPriceUsd(legendBar.rawLow)}</em>
+            </span>
+            <span>
+              C <em>{formatPriceUsd(legendBar.rawClose)}</em>
+            </span>
+            {showVolume &&
+              typeof legendBar.volume === "number" &&
+              legendBar.volume > 0 && (
+                <span className="rmc-vol-stat">
+                  Vol <em>{formatVol(legendBar.volume)} BTC</em>
+                </span>
+              )}
+            {showEmaCross && (
+              <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
+                EMA 9/21
+              </span>
+            )}
+            {showBollinger && (
+              <span
+                className="rmc-ind-tag"
+                style={{ color: "var(--wt-text-2)" }}
+              >
+                BB
+              </span>
+            )}
+            {showVwap && (
+              <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
+                VWAP
+              </span>
+            )}
+            {showAtr && avgMoveBps10m !== null && (
+              <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
+                Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
+                {atrRangeHint ? ` (${atrRangeHint})` : ""}
+              </span>
+            )}
+            {showRsi && (
+              <span className="rmc-ind-tag" style={{ color: "#33A9B8" }}>
+                RSI
+                {typeof legendBar.rsi === "number"
+                  ? ` ${legendBar.rsi.toFixed(1)}`
+                  : " 14"}
+              </span>
+            )}
+            {showBbSqueeze && bbSqueeze?.ready && (
+              <span
+                className={`rmc-ind-tag${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
                 style={{
-                  color:
-                    RANGE_SPECTRUM_COLORS[legendBar.range] ?? "var(--wt-muted)",
+                  color: bbSqueeze.isSqueeze ? "#D4A24C" : "var(--wt-text-2)",
                 }}
               >
-                {legendBar.letter} ({legendBar.moveBps >= 0 ? "+" : ""}
-                {(legendBar.moveBps / 100).toFixed(2)}%)
-              </b>
-            )}
-          <span>
-            O <em>{formatPriceUsd(legendBar.rawOpen)}</em>
-          </span>
-          <span>
-            H <em>{formatPriceUsd(legendBar.rawHigh)}</em>
-          </span>
-          <span>
-            L <em>{formatPriceUsd(legendBar.rawLow)}</em>
-          </span>
-          <span>
-            C <em>{formatPriceUsd(legendBar.rawClose)}</em>
-          </span>
-          {showVolume &&
-            typeof legendBar.volume === "number" &&
-            legendBar.volume > 0 && (
-              <span className="rmc-vol-stat">
-                Vol <em>{formatVol(legendBar.volume)} BTC</em>
+                {bbSqueeze.isSqueeze
+                  ? "BB Squeeze"
+                  : `BBW ${bbSqueeze.widthBps}bps`}
               </span>
             )}
-          {showEmaCross && (
-            <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
-              EMA 9/21
-            </span>
-          )}
-          {showBollinger && (
-            <span className="rmc-ind-tag" style={{ color: "var(--wt-text-2)" }}>
-              BB
-            </span>
-          )}
-          {showVwap && (
-            <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
-              VWAP
-            </span>
-          )}
-          {showAtr && avgMoveBps10m !== null && (
-            <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
-              Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
-              {atrRangeHint ? ` (${atrRangeHint})` : ""}
-            </span>
-          )}
-          {showRsi && (
-            <span className="rmc-ind-tag" style={{ color: "#33A9B8" }}>
-              RSI
-              {typeof legendBar.rsi === "number"
-                ? ` ${legendBar.rsi.toFixed(1)}`
-                : " 14"}
-            </span>
-          )}
-          {showBbSqueeze && bbSqueeze?.ready && (
+            {tvHover && (
+              <span className="rmc-muted">
+                {formatClockTime(legendBar.timeMs)}
+              </span>
+            )}
+          </>
+        ) : (
+          <>
+            <span>{formatPriceUsd(legendBar.rawClose)}</span>
+            {showVolume &&
+              typeof legendBar.volume === "number" &&
+              legendBar.volume > 0 && (
+                <span className="rmc-vol-stat">
+                  Vol <em>{formatVol(legendBar.volume)} BTC</em>
+                </span>
+              )}
+            {showAtr && avgMoveBps10m !== null && (
+              <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
+                Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
+              </span>
+            )}
+            {showRsi && typeof legendBar.rsi === "number" && (
+              <span className="rmc-ind-tag" style={{ color: "#33A9B8" }}>
+                RSI {legendBar.rsi.toFixed(1)}
+              </span>
+            )}
+            {tvHover && (
+              <span className="rmc-muted">
+                {formatClockTime(legendBar.timeMs)}
+              </span>
+            )}
+          </>
+        )}
+        {hoveredMarker && (
+          <span
+            className={`rmc-user-badge${hoveredMarker.hasUnclaimed ? " is-claim" : hoveredMarker.kind === "planned" ? " is-planned" : ""}`}
+          >
+            {hoveredMarker.hasUnclaimed
+              ? "★ "
+              : hoveredMarker.kind === "planned"
+                ? "→ "
+                : "● "}
+            {hoveredMarker.kind === "planned"
+              ? `Planned #${hoveredMarker.roundSlot}`
+              : `Mined #${hoveredMarker.roundSlot}`}
+            {hoveredMarker.committedSol
+              ? ` · ${hoveredMarker.committedSol} SOL`
+              : ""}
+            {hoveredMarker.satAwarded
+              ? ` · +${hoveredMarker.satAwarded} WENSAT`
+              : ""}
+          </span>
+        )}
+      </div>
+      {inspectedOutcome && (
+        <div className="rmc-outcome-inspect-row">
+          <div
+            className="rmc-outcome-inspect"
+            role="status"
+            aria-label={`Settled round #${inspectedOutcome.outcome.roundSlot}`}
+          >
             <span
-              className={`rmc-ind-tag${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
+              className="rmc-oi-pill"
               style={{
-                color: bbSqueeze.isSqueeze ? "#D4A24C" : "var(--wt-text-2)",
+                color:
+                  RANGE_SPECTRUM_COLORS[inspectedOutcome.outcome.range] ??
+                  "var(--wt-text)",
               }}
             >
-              {bbSqueeze.isSqueeze
-                ? "BB Squeeze"
-                : `BBW ${bbSqueeze.widthBps}bps`}
+              {inspectedOutcome.outcome.letter} (
+              {inspectedOutcome.outcome.moveBps >= 0 ? "+" : ""}
+              {(inspectedOutcome.outcome.moveBps / 100).toFixed(2)}%)
             </span>
-          )}
-          {tvHover && (
-            <span className="rmc-muted">
-              {formatClockTime(legendBar.timeMs)}
+            <span className="rmc-oi-meta">
+              #{inspectedOutcome.outcome.roundSlot} ·{" "}
+              {formatPriceUsd(inspectedOutcome.outcome.open)} →{" "}
+              {formatPriceUsd(inspectedOutcome.outcome.close)}
             </span>
-          )}
-        </>
-      ) : (
-        <>
-          <span>{formatPriceUsd(legendBar.rawClose)}</span>
-          {showVolume &&
-            typeof legendBar.volume === "number" &&
-            legendBar.volume > 0 && (
-              <span className="rmc-vol-stat">
-                Vol <em>{formatVol(legendBar.volume)} BTC</em>
+            {inspectedOutcome.matchedMarker && (
+              <span
+                className={`rmc-oi-user ${inspectedOutcome.matchedMarker.exactHit === true ? "is-win" : "is-miss"}`}
+              >
+                {inspectedOutcome.matchedMarker.exactHit === true
+                  ? "Hit ✓"
+                  : inspectedOutcome.matchedMarker.settled
+                    ? "Near / Miss"
+                    : "Active"}
+                {inspectedOutcome.matchedMarker.committedSol
+                  ? ` · ${inspectedOutcome.matchedMarker.committedSol} SOL`
+                  : ""}
               </span>
             )}
-          {showAtr && avgMoveBps10m !== null && (
-            <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
-              Avg 10m ±{(avgMoveBps10m / 100).toFixed(2)}%
-            </span>
-          )}
-          {showRsi && typeof legendBar.rsi === "number" && (
-            <span className="rmc-ind-tag" style={{ color: "#33A9B8" }}>
-              RSI {legendBar.rsi.toFixed(1)}
-            </span>
-          )}
-          {tvHover && (
-            <span className="rmc-muted">
-              {formatClockTime(legendBar.timeMs)}
-            </span>
-          )}
-        </>
-      )}
-      {hoveredMarker && (
-        <span
-          className={`rmc-user-badge${hoveredMarker.hasUnclaimed ? " is-claim" : hoveredMarker.kind === "planned" ? " is-planned" : ""}`}
-        >
-          {hoveredMarker.hasUnclaimed
-            ? "★ "
-            : hoveredMarker.kind === "planned"
-              ? "→ "
-              : "● "}
-          {hoveredMarker.kind === "planned"
-            ? `Planned #${hoveredMarker.roundSlot}`
-            : `Mined #${hoveredMarker.roundSlot}`}
-          {hoveredMarker.committedSol
-            ? ` · ${hoveredMarker.committedSol} SOL`
-            : ""}
-          {hoveredMarker.satAwarded
-            ? ` · +${hoveredMarker.satAwarded} WENSAT`
-            : ""}
-        </span>
+            {inspectedOutcome.matchedMarker?.rangeSol && onCloneUserRound && (
+              <button
+                type="button"
+                className="rmc-oi-btn"
+                onClick={() => {
+                  onCloneUserRound(inspectedOutcome.matchedMarker!);
+                  setInspectedOutcomeTime(null);
+                }}
+              >
+                Clone
+              </button>
+            )}
+            <button
+              type="button"
+              className="rmc-oi-close"
+              aria-label="Close round inspector"
+              onClick={() => setInspectedOutcomeTime(null)}
+            >
+              ×
+            </button>
+          </div>
+        </div>
       )}
     </div>
   ) : null;
@@ -6505,6 +6632,9 @@ export function MineMarketChart({
           onCloneUserRound={onCloneUserRound}
           topOverlay={hoverLegend}
           onHover={setTvHover}
+          onClickOutcomeTime={(sec) =>
+            setInspectedOutcomeTime((prev) => (prev === sec ? null : sec))
+          }
         />
       ) : (
         <div className="rmc-unavailable" role="status">

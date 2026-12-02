@@ -52,6 +52,7 @@ import {
   deleteMiningStrategy,
   depositMiningSession,
   exportMiningSaltBackup,
+  fetchFcodStakingState,
   fetchMiningCandles,
   fetchMiningLeaderboard,
   fetchMiningManifest,
@@ -59,6 +60,7 @@ import {
   fetchMiningProtocolStats,
   fetchMiningStaking,
   fetchMiningStatus,
+  fetchMiningWalletLedger,
   fetchSelfKeeperStatus,
   importMiningSaltBackup,
   listRoleMiningWallets,
@@ -66,6 +68,8 @@ import {
   requestMiningStepUpToken,
   saveMiningStrategy,
   stopMiningSession,
+  submitFcodStakeDeposit,
+  submitFcodStakeRedeem,
   submitMiningActivateStake,
   submitMiningClaim,
   submitMiningClaimAll,
@@ -77,8 +81,10 @@ import {
   syncMiningManifest,
   triggerSelfKeeperSweep,
   updateMiningPolicy,
+  upsertMiningJournalNote,
   type CandleBar,
   type ClaimableRoundItem,
+  type FcodStakingState,
   type LeaderboardResponse,
   type ManifestStatus,
   type MiningPriceTick,
@@ -447,6 +453,8 @@ export function MineWorkspace() {
   const [lbWindow, setLbWindow] = useState<"24h" | "7d" | "30d" | "all">("24h");
   const [portfolio, setPortfolio] = useState<PortfolioResponse | null>(null);
   const [staking, setStaking] = useState<StakingOverviewResponse | null>(null);
+  const [fcodState, setFcodState] = useState<FcodStakingState | null>(null);
+  const [syncingArchive, setSyncingArchive] = useState(false);
   const [savedStrategies, setSavedStrategies] = useState<SavedStrategy[]>([]);
 
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
@@ -1142,6 +1150,25 @@ export function MineWorkspace() {
       void loadState(selectedWalletId);
     }
   }, [selectedWalletId, loadState]);
+
+  useEffect(() => {
+    if (subRoute !== "stake" || core.mode !== "ready") return;
+    let cancelled = false;
+    const pullFcod = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchFcodStakingState(core, cluster, selectedWalletId)
+        .then((st) => {
+          if (!cancelled) setFcodState(st);
+        })
+        .catch(() => {});
+    };
+    pullFcod();
+    const timer = window.setInterval(pullFcod, 15_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [subRoute, core, cluster, selectedWalletId]);
 
   const reloadRef = useRef(loadState);
   reloadRef.current = loadState;
@@ -2155,6 +2182,164 @@ export function MineWorkspace() {
     }
   }
 
+  // Safe 1-click Claim & Stake: requires explicit non-empty confirmed tx signature from Claim
+  // before firing Stake, preventing accidental staking when Claim fails, cancels, or no-ops.
+  async function handleClaimAndStake(stepUpToken?: string) {
+    if (!selectedWalletId) return;
+    const expectedSat = Math.floor(
+      portfolio?.vestedSat ?? portfolio?.claimableSat ?? 0,
+    );
+    if (expectedSat < 1) {
+      setError("At least 1 vested WENSAT is required to Claim & Stake.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await submitMiningClaimAll(
+        core,
+        selectedWalletId,
+        cluster,
+        ["sol", "sat", "btc"],
+        stepUpToken,
+      );
+      const confirmedSigs = (Array.isArray(res.ledgers) ? res.ledgers : [])
+        .map((led) => extractTxSignature({ ledger: led }))
+        .filter((sig): sig is string => Boolean(sig && sig.trim().length > 0));
+      if (!res.count || confirmedSigs.length === 0) {
+        setError("Claim did not confirm any transactions; Stake skipped.");
+        return;
+      }
+      emitReceipt({
+        status: "ok",
+        title: "Claim confirmed — staking WENSAT",
+        detail: `${res.count} claim ${res.count === 1 ? "tx" : "txs"} confirmed`,
+        txSignature: confirmedSigs[0],
+        category: "claim",
+        sound: "win",
+      });
+      await loadState();
+      await handleStakeAction("stake", expectedSat);
+    } catch (err) {
+      const handled = maybeHandleStepUp(
+        err,
+        "mining-claim-all",
+        (tok) => handleClaimAndStake(tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : "Claim & Stake failed";
+        setError(msg);
+        emitReceipt({
+          status: classifyReceiptErrorStatus(msg),
+          title: "Claim & Stake failed",
+          detail: msg,
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSyncWalletArchive() {
+    if (!selectedWalletId || syncingArchive) return;
+    setSyncingArchive(true);
+    try {
+      const res = await fetchMiningWalletLedger(
+        core,
+        selectedWalletId,
+        cluster,
+        true,
+        200,
+      );
+      await loadState();
+      setNotice(
+        `Synced ${res.rounds?.length ?? 0} archived wallet rounds into SQLite.`,
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to sync wallet archive",
+      );
+    } finally {
+      setSyncingArchive(false);
+    }
+  }
+
+  async function handlePersistJournalNote(
+    roundSlot: number,
+    note: string,
+    tags: string[],
+  ) {
+    if (!selectedWalletId) return;
+    try {
+      await upsertMiningJournalNote(core, {
+        cluster,
+        walletId: selectedWalletId,
+        roundSlot,
+        note,
+        tags,
+      });
+    } catch {}
+  }
+
+  async function handleFcodStakeAction(
+    kind: "deposit" | "redeem",
+    amount: number,
+    stepUpToken?: string,
+  ) {
+    if (!selectedWalletId) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res =
+        kind === "deposit"
+          ? await submitFcodStakeDeposit(
+              core,
+              { walletId: selectedWalletId, cluster, amount },
+              stepUpToken,
+            )
+          : await submitFcodStakeRedeem(
+              core,
+              { walletId: selectedWalletId, cluster, amount },
+              stepUpToken,
+            );
+      emitReceipt({
+        status: "ok",
+        title:
+          kind === "deposit"
+            ? "FCOD staked for xFCOD"
+            : "xFCOD redeemed for FCOD",
+        detail: `${amount} ${kind === "deposit" ? "FCOD" : "xFCOD"}`,
+        txSignature: extractTxSignature(res),
+        category: "fill",
+        sound: "fill",
+      });
+      const freshFcod = await fetchFcodStakingState(
+        core,
+        cluster,
+        selectedWalletId,
+      ).catch(() => null);
+      if (freshFcod) setFcodState(freshFcod);
+      await loadState();
+    } catch (err) {
+      const handled = maybeHandleStepUp(
+        err,
+        "execute",
+        (tok) => handleFcodStakeAction(kind, amount, tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        const msg =
+          err instanceof Error ? err.message : "FCOD vault action failed";
+        setError(msg);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleStakeAction(
     kind: "stake" | "unstake" | "activate" | "claim_btc",
     amountSat = 0,
@@ -3087,6 +3272,16 @@ export function MineWorkspace() {
     hasUnrevealedDirect,
   ]);
 
+  const shortcutActionsRef = useRef<{
+    applySmart: () => void;
+    submitPrimary: () => void;
+    revealOrClaim: () => void;
+  }>({
+    applySmart: () => {},
+    submitPrimary: () => {},
+    revealOrClaim: () => {},
+  });
+
   // Global power-user keyboard shortcuts (1–5 subroutes, / search focus, ? shortcuts modal, Esc closes modals)
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -3164,7 +3359,38 @@ export function MineWorkspace() {
         navigate("mine/strategies");
         return;
       }
-      if (subRoute === "mine" && (e.key === "m" || e.key === "M")) {
+      if (
+        subRoute === "mine" &&
+        e.shiftKey &&
+        (e.key === "s" || e.key === "S")
+      ) {
+        e.preventDefault();
+        shortcutActionsRef.current.applySmart();
+        return;
+      }
+      if (
+        subRoute === "mine" &&
+        e.shiftKey &&
+        (e.key === "m" || e.key === "M")
+      ) {
+        e.preventDefault();
+        shortcutActionsRef.current.submitPrimary();
+        return;
+      }
+      if (
+        subRoute === "mine" &&
+        !e.shiftKey &&
+        (e.key === "r" || e.key === "R")
+      ) {
+        e.preventDefault();
+        shortcutActionsRef.current.revealOrClaim();
+        return;
+      }
+      if (
+        subRoute === "mine" &&
+        !e.shiftKey &&
+        (e.key === "m" || e.key === "M")
+      ) {
         e.preventDefault();
         handleComposerTabChange("mine");
         const amtInput = document.querySelector<HTMLInputElement>(
@@ -3184,7 +3410,7 @@ export function MineWorkspace() {
         setChartExpanded((v) => !v);
         return;
       }
-      if (e.key === "s" || e.key === "S") {
+      if (!e.shiftKey && (e.key === "s" || e.key === "S")) {
         e.preventDefault();
         const order: SoundMode[] = ["all", "important", "muted"];
         const curIdx = order.indexOf(displayPrefsRef.current.soundMode);
@@ -3356,6 +3582,159 @@ export function MineWorkspace() {
 
   // Live telemetry bar calculations (1:1 with WEN)
   const telemetryOnline = core.mode === "ready" && Boolean(round);
+
+  // Real Top-10 ROI Smart Money A–E skew from leaderboardAllTime/leaderboard24h (never silently reading missing keys!)
+  const smartMoneyWeightsBps = useMemo(() => {
+    const raw = [0, 0, 0, 0, 0];
+    const topPool =
+      leaderboard?.windows?.all?.winners ??
+      leaderboard?.winners ??
+      leaderboard?.windows?.["24h"]?.winners ??
+      [];
+    const top10 = [...topPool]
+      .sort(
+        (a, b) =>
+          (b.roiBps ?? -Infinity) - (a.roiBps ?? -Infinity) ||
+          b.earnedSat - a.earnedSat,
+      )
+      .slice(0, 10);
+    const topSet = new Set(top10.map((m) => m.address));
+    const allRounds = [
+      ...(leaderboard?.rounds ?? []),
+      ...(leaderboard?.roundsArchive ?? []),
+    ];
+    for (const r of allRounds) {
+      for (const m of r.miners ?? []) {
+        if (!topSet.has(m.address)) continue;
+        if (
+          typeof m.favoriteRange === "number" &&
+          m.favoriteRange >= 0 &&
+          m.favoriteRange <= 4
+        ) {
+          raw[m.favoriteRange] += Math.max(0.01, m.committedSol);
+        }
+      }
+    }
+    if (raw.reduce((a, b) => a + b, 0) <= 0) {
+      for (const m of top10) {
+        if (
+          typeof m.favoriteRange === "number" &&
+          m.favoriteRange >= 0 &&
+          m.favoriteRange <= 4
+        ) {
+          raw[m.favoriteRange] += Math.max(1, m.rounds);
+        }
+      }
+    }
+    const sourceIsTop10 = raw.reduce((a, b) => a + b, 0) > 0;
+    if (!sourceIsTop10) {
+      for (let i = 0; i < 5; i++) {
+        raw[i] = Math.max(0, Number(pulseHitRates[i] ?? 0));
+      }
+    }
+    const sum = raw.reduce((a, b) => a + b, 0);
+    if (sum <= 0) {
+      return {
+        weights: [1000, 2000, 4000, 2000, 1000],
+        fromTop10: false,
+      };
+    }
+    const exact = raw.map((v) => (v / sum) * 10000);
+    const floors = exact.map((v) => Math.floor(v));
+    let rem = 10000 - floors.reduce((a, b) => a + b, 0);
+    const order = [0, 1, 2, 3, 4].sort(
+      (a, b) => exact[b] - floors[b] - (exact[a] - floors[a]),
+    );
+    for (let k = 0; k < order.length && rem > 0; k++) {
+      floors[order[k]] += 1;
+      rem--;
+    }
+    return { weights: floors, fromTop10: sourceIsTop10 };
+  }, [leaderboard, pulseHitRates]);
+
+  const handleApplySmartCurve = useCallback(() => {
+    const depLamports = parseDecimalToLamports(amountStr);
+    const fitted =
+      depLamports !== null && depLamports >= 10_000_000n
+        ? fitAllocationWeightsToBudget(
+            smartMoneyWeightsBps.weights,
+            depLamports,
+          )
+        : smartMoneyWeightsBps.weights;
+    setPresetId("custom");
+    setSelectedBucket(null);
+    setWeightsBps(fitted);
+    setNotice(
+      smartMoneyWeightsBps.fromTop10
+        ? "Loaded Top-10 ROI Smart Money A–E skew."
+        : "Loaded recent hit-rate A–E skew.",
+    );
+  }, [amountStr, smartMoneyWeightsBps]);
+
+  const smartActive = useMemo(() => {
+    const depLamports = parseDecimalToLamports(amountStr);
+    const target =
+      depLamports !== null && depLamports >= 10_000_000n
+        ? fitAllocationWeightsToBudget(
+            smartMoneyWeightsBps.weights,
+            depLamports,
+          )
+        : smartMoneyWeightsBps.weights;
+    return target.every((w, i) => Math.abs((weightsBps[i] ?? 0) - w) <= 50);
+  }, [amountStr, smartMoneyWeightsBps.weights, weightsBps]);
+
+  const hoveredEdgeStats = useMemo(() => {
+    const winCounts =
+      leaderboard?.windows?.["24h"]?.winningRangeCounts ??
+      leaderboard?.winningRangeCounts ??
+      [];
+    const winTotal = winCounts.reduce((a, b) => a + b, 0);
+    return [0, 1, 2, 3, 4].map((i) => {
+      const rawShare = Number(round?.buckets?.[i]?.crowdShare ?? 0.2);
+      const poolSharePct = rawShare <= 1 ? rawShare * 100 : rawShare;
+      const hitPct =
+        typeof pulseHitRates[i] === "number" &&
+        Number.isFinite(pulseHitRates[i])
+          ? pulseHitRates[i]
+          : winTotal > 0
+            ? ((winCounts[i] ?? 0) / winTotal) * 100
+            : 20;
+      return {
+        poolSharePct,
+        hitPct,
+        edgePct: hitPct - poolSharePct,
+      };
+    });
+  }, [round?.buckets, pulseHitRates, leaderboard]);
+
+  shortcutActionsRef.current = {
+    applySmart: handleApplySmartCurve,
+    submitPrimary: () => {
+      const depLamports = parseDecimalToLamports(amountStr);
+      if (
+        busy ||
+        !selectedWalletId ||
+        mainnetLocked ||
+        depLamports === null ||
+        depLamports < 10_000_000n
+      ) {
+        return;
+      }
+      handleComposerTabChange("mine");
+      void runPrimaryAction();
+    },
+    revealOrClaim: () => {
+      if (busy || !selectedWalletId) return;
+      if (hasUnrevealedDirect) {
+        void handleTriggerSweep();
+        return;
+      }
+      if (claimBadgeCount > 0) {
+        handleComposerTabChange("claim");
+        setRecordsTab("claims");
+      }
+    },
+  };
   const poolSol = round?.totalPoolSol ?? 0;
   const liveMiners = round?.minerCount ?? 0;
   const activeInnerBps = round?.innerBps ?? 5;
@@ -4286,6 +4665,7 @@ export function MineWorkspace() {
                   void handleClaimAsset(asset, item)
                 }
                 onClaimAll={() => void handleClaimAll()}
+                onClaimAndStake={() => void handleClaimAndStake()}
                 onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
                 onCloseNonce={(it) => void handleCloseNonce(it)}
                 onClonePosition={handleClonePosition}
@@ -4360,6 +4740,10 @@ export function MineWorkspace() {
               onOpenSaveStrategy={() => setSaveStratOpen(true)}
               onOpenStrategies={() => navigate("mine/strategies")}
               onOpenCurveInfo={() => setCurveInfoOpen(true)}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+              smartActive={smartActive}
+              onApplySmart={handleApplySmartCurve}
+              hoveredEdgeStats={hoveredEdgeStats}
               onOpenRules={() => setRulesOpen(true)}
               onPrimarySubmit={() => void runPrimaryAction()}
               onAddWallet={openAddMiningWallet}
@@ -4367,6 +4751,7 @@ export function MineWorkspace() {
               onRevealRound={() => void handleTriggerSweep()}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
               onClaimAll={() => void handleClaimAll()}
+              onClaimAndStake={() => void handleClaimAndStake()}
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
               onCloseNonce={(it) => void handleCloseNonce(it)}
               onCopyAddress={(label, addr) => {
@@ -4533,6 +4918,12 @@ export function MineWorkspace() {
               busy={busy}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
               onClaimAll={() => void handleClaimAll()}
+              onClaimAndStake={() => void handleClaimAndStake()}
+              onSyncArchive={() => void handleSyncWalletArchive()}
+              syncingArchive={syncingArchive}
+              onPersistJournalNote={(slot, note, tags) =>
+                void handlePersistJournalNote(slot, note, tags)
+              }
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
               onCloseNonce={(it) => void handleCloseNonce(it)}
               onDepositSession={(id, sol) =>
@@ -4569,13 +4960,18 @@ export function MineWorkspace() {
           >
             <MineStakePage
               staking={staking}
+              fcodState={fcodState}
               stats={protoStats}
               rounds={
                 leaderboard?.roundsArchive?.length
                   ? leaderboard.roundsArchive
                   : (leaderboard?.rounds ?? [])
               }
-              btcUsd={round?.markPriceUsd ?? null}
+              btcUsd={
+                candleFeedMeta.livePrice > 0
+                  ? candleFeedMeta.livePrice
+                  : (round?.markPriceUsd ?? null)
+              }
               cluster={cluster}
               selectedWalletId={selectedWalletId}
               online={telemetryOnline}
@@ -4585,6 +4981,10 @@ export function MineWorkspace() {
               onUnstake={(sat) => void handleStakeAction("unstake", sat)}
               onActivate={() => void handleStakeAction("activate")}
               onClaimBtc={() => void handleStakeAction("claim_btc")}
+              onFcodDeposit={(amt) =>
+                void handleFcodStakeAction("deposit", amt)
+              }
+              onFcodRedeem={(amt) => void handleFcodStakeAction("redeem", amt)}
               onAddWallet={openAddMiningWallet}
               onNavigateMine={() => navigate("mine")}
             />
@@ -5014,6 +5414,24 @@ export function MineWorkspace() {
               <dt>Focus Mine composer</dt>
               <dd>
                 <kbd>M</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Submit Mine entry</dt>
+              <dd>
+                <kbd>Shift</kbd>+<kbd>M</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Load Smart Money skew</dt>
+              <dd>
+                <kbd>Shift</kbd>+<kbd>S</kbd>
+              </dd>
+            </div>
+            <div>
+              <dt>Reveal / open Claims</dt>
+              <dd>
+                <kbd>R</kbd>
               </dd>
             </div>
             <div>

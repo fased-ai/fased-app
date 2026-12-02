@@ -251,6 +251,7 @@ export interface MineAllocationCurveProps {
   activeRange?: number | null;
   focusedRange?: number | null;
   onRebalance?: (rangeIndex: number, weightBps: number) => void;
+  onHoverRange?: (rangeIndex: number | null) => void;
 }
 
 export function MineAllocationCurve({
@@ -261,6 +262,7 @@ export function MineAllocationCurve({
   activeRange = null,
   focusedRange = null,
   onRebalance,
+  onHoverRange,
 }: MineAllocationCurveProps) {
   const boundaryTicks = formatBoundaryTicks(innerBps, outerBps);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -281,6 +283,7 @@ export function MineAllocationCurve({
       Math.min(0.9999, (clientX - rect.left) / rect.width),
     );
     const idx = Math.min(4, Math.max(0, Math.floor(relX * 5)));
+    onHoverRange?.(idx);
     const binEl = hostRef.current.querySelector(".mine-bin-group");
     const yRect = binEl ? binEl.getBoundingClientRect() : rect;
     const yHeight = yRect.height > 0 ? yRect.height : rect.height;
@@ -334,11 +337,15 @@ export function MineAllocationCurve({
             }
           : undefined
       }
+      onPointerLeave={onHoverRange ? () => onHoverRange(null) : undefined}
     >
       {values.map((weight, index) => (
         <div
           key={RANGE_LABELS[index]}
           className={`mine-bar range-${index}${activeRange === index ? " is-live-range" : ""}${focusedRange === index ? " is-focused-range" : ""}`}
+          onPointerEnter={onHoverRange ? () => onHoverRange(index) : undefined}
+          onFocus={onHoverRange ? () => onHoverRange(index) : undefined}
+          onBlur={onHoverRange ? () => onHoverRange(null) : undefined}
           tabIndex={onRebalance ? 0 : undefined}
           role={onRebalance ? "slider" : undefined}
           aria-label={

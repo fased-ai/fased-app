@@ -492,6 +492,7 @@ export interface MineClaimsPanelProps {
     item?: ClaimableRoundItem,
   ) => void;
   onClaimAll: () => void;
+  onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onSelectRound?: (slot: number | null) => void;
@@ -513,6 +514,7 @@ export function MineClaimsPanel({
   claimProgress = null,
   onClaimAsset,
   onClaimAll,
+  onClaimAndStake,
   onClaimStakingBtc,
   onCloseNonce,
   onSelectRound,
@@ -841,14 +843,27 @@ export function MineClaimsPanel({
               </b>
             </div>
             {hasHeaderCta && (
-              <button
-                type="button"
-                className="wrx-primary wrx-claim-all-btn"
-                disabled={busy || !selectedWalletId}
-                onClick={triggerClaimAll}
-              >
-                {claimAllLabel}
-              </button>
+              <div className="wrx-claim-cta-row">
+                <button
+                  type="button"
+                  className="wrx-primary wrx-claim-all-btn"
+                  disabled={busy || !selectedWalletId}
+                  onClick={triggerClaimAll}
+                >
+                  {claimAllLabel}
+                </button>
+                {onClaimAndStake && totalSatReadyAtoms >= 1_000_000_000n && (
+                  <button
+                    type="button"
+                    className="wrx-claim-stake-btn"
+                    disabled={busy || !selectedWalletId}
+                    onClick={onClaimAndStake}
+                    title="Claim rewards and automatically stake confirmed WENSAT"
+                  >
+                    Claim &amp; Stake
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
@@ -1407,6 +1422,7 @@ interface MineRecordsPanelProps {
     item?: ClaimableRoundItem,
   ) => void;
   onClaimAll: () => void;
+  onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onLoadCurveFromSlot: (selection: number) => void;
@@ -1444,6 +1460,7 @@ export function MineRecordsPanel({
   onCloseSession,
   onClaimAsset,
   onClaimAll,
+  onClaimAndStake,
   onClaimStakingBtc,
   onCloseNonce,
   onLoadCurveFromSlot,
@@ -2802,6 +2819,7 @@ export function MineRecordsPanel({
             claimProgress={claimProgress}
             onClaimAsset={onClaimAsset}
             onClaimAll={onClaimAll}
+            onClaimAndStake={onClaimAndStake}
             onClaimStakingBtc={onClaimStakingBtc}
             onCloseNonce={onCloseNonce}
             onSelectRound={setFocusedSlot}

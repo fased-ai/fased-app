@@ -68,6 +68,31 @@ interface StratItem {
   buckets: number[];
   isSaved: boolean;
   isAutoFit?: boolean;
+  createdAt?: number;
+}
+
+function smoothEquityPath(
+  pts: readonly { x: number; y: number }[],
+  minY: number,
+  maxY: number,
+): string {
+  if (!pts.length) return "";
+  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+  const clampY = (y: number) => Math.max(minY, Math.min(maxY, y));
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    d += ` C${(p1.x + (p2.x - p0.x) / 6).toFixed(1)},${clampY(p1.y + (p2.y - p0.y) / 6).toFixed(1)} ${(p2.x - (p3.x - p1.x) / 6).toFixed(1)},${clampY(p2.y - (p3.y - p1.y) / 6).toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function isWideAllocation(weightsBps: readonly number[]): boolean {
+  return (
+    weightsBps.length === 5 && weightsBps.every((w) => Math.round(w) === 2000)
+  );
 }
 
 function stableShortTag(id: string, weightsBps: readonly number[]): string {
@@ -359,27 +384,114 @@ function formatNetSolFromLamports(lamportsStr: string): {
   };
 }
 
-function StrategyMicrobars({ weightsBps }: { weightsBps: readonly number[] }) {
+function StrategyMicrobars({
+  weightsBps,
+  interactive = false,
+  onChangeWeights,
+}: {
+  weightsBps: readonly number[];
+  interactive?: boolean;
+  onChangeWeights?: (nextBps: number[]) => void;
+}) {
+  const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
   const shares = [0, 1, 2, 3, 4].map((i) =>
     Math.max(0, (weightsBps[i] ?? 0) / 100),
   );
   const bars = distributionMicrobarHeights(shares, 8);
+
+  const applyClientY = (idx: number, clientY: number, el: HTMLElement) => {
+    if (!interactive || !onChangeWeights) return;
+    const rect = el.getBoundingClientRect();
+    if (!rect.height) return;
+    const frac = 1 - (clientY - rect.top) / rect.height;
+    const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+    onChangeWeights(rebalanceBucketsBps(weightsBps, idx, pct * 100));
+  };
+
   return (
-    <div className="wrx-strat-chart">
-      <div className="wrx-strat-bars" aria-hidden="true">
-        {RANGE_LABELS.map((letter, rIdx) => (
-          <div key={letter} className="wrx-strat-bar-group">
-            {bars[rIdx].map((h, bIdx) => (
-              <i
-                key={bIdx}
-                style={{
-                  height: `${Math.max(h > 0 ? 6 : 0, h)}%`,
-                  background: rangeMicrobarColor(rIdx, bIdx, 8),
-                }}
-              />
-            ))}
-          </div>
-        ))}
+    <div className={`wrx-strat-chart${interactive ? " is-draggable" : ""}`}>
+      <div className="wrx-strat-bars" aria-hidden={!interactive}>
+        {RANGE_LABELS.map((letter, rIdx) => {
+          const pct = Math.round(shares[rIdx]);
+          const isDrag = draggingIdx === rIdx;
+          return (
+            <div
+              key={letter}
+              className={`wrx-strat-bar-group${interactive ? " is-interactive" : ""}${isDrag ? " is-dragging" : ""}`}
+              role={interactive ? "slider" : undefined}
+              tabIndex={interactive ? 0 : undefined}
+              aria-label={
+                interactive ? `Range ${letter} allocation` : undefined
+              }
+              aria-valuemin={interactive ? 0 : undefined}
+              aria-valuemax={interactive ? 100 : undefined}
+              aria-valuenow={interactive ? pct : undefined}
+              onPointerDown={
+                interactive
+                  ? (e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setDraggingIdx(rIdx);
+                      applyClientY(rIdx, e.clientY, e.currentTarget);
+                    }
+                  : undefined
+              }
+              onPointerMove={
+                interactive
+                  ? (e) => {
+                      if (draggingIdx !== rIdx) return;
+                      applyClientY(rIdx, e.clientY, e.currentTarget);
+                    }
+                  : undefined
+              }
+              onPointerUp={
+                interactive
+                  ? (e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                      setDraggingIdx(null);
+                    }
+                  : undefined
+              }
+              onPointerCancel={
+                interactive ? () => setDraggingIdx(null) : undefined
+              }
+              onKeyDown={
+                interactive && onChangeWeights
+                  ? (e) => {
+                      const step = e.shiftKey ? 1 : 5;
+                      if (e.key === "ArrowUp" || e.key === "ArrowRight") {
+                        e.preventDefault();
+                        const nextPct = Math.min(100, pct + step);
+                        onChangeWeights(
+                          rebalanceBucketsBps(weightsBps, rIdx, nextPct * 100),
+                        );
+                      } else if (
+                        e.key === "ArrowDown" ||
+                        e.key === "ArrowLeft"
+                      ) {
+                        e.preventDefault();
+                        const nextPct = Math.max(0, pct - step);
+                        onChangeWeights(
+                          rebalanceBucketsBps(weightsBps, rIdx, nextPct * 100),
+                        );
+                      }
+                    }
+                  : undefined
+              }
+            >
+              {bars[rIdx].map((h, bIdx) => (
+                <i
+                  key={bIdx}
+                  style={{
+                    height: `${Math.max(h > 0 ? 6 : 0, h)}%`,
+                    background: rangeMicrobarColor(rIdx, bIdx, 8),
+                  }}
+                />
+              ))}
+            </div>
+          );
+        })}
       </div>
       <div className="wrx-strat-axis">
         {RANGE_LABELS.map((letter, i) => (
@@ -552,6 +664,7 @@ export function MineStrategiesPage({
         subtitle: summarizeStrategyWeights(s.bucketsBps) || "saved",
         buckets: [...s.bucketsBps],
         isSaved: true,
+        createdAt: s.createdAt,
       })),
     [savedStrategies],
   );
@@ -620,6 +733,30 @@ export function MineStrategiesPage({
     if (!replayRounds.length) return null;
     return simulateStrategyOnRounds(activeLabWeights, replaySol, replayRounds);
   }, [activeLabWeights, replaySol, replayRounds]);
+
+  // Out-of-sample forward paper-track simulation for saved strategies (strictly rounds settled AFTER createdAt)
+  const forwardSims = useMemo(() => {
+    const map = new Map<string, StrategySimulationResult>();
+    if (!rounds.length || !savedItems.length) return map;
+    for (const item of savedItems) {
+      if (!item.createdAt || item.createdAt <= 0) continue;
+      const createdSec =
+        item.createdAt > 1e12
+          ? Math.floor(item.createdAt / 1000)
+          : item.createdAt;
+      const postRounds = rounds.filter((r) => {
+        const ts = r.settledAt > 0 ? r.settledAt : (r.start ?? 0);
+        return ts > createdSec;
+      });
+      if (postRounds.length > 0) {
+        map.set(
+          item.id,
+          simulateStrategyOnRounds(item.buckets, replaySol, postRounds),
+        );
+      }
+    }
+    return map;
+  }, [savedItems, rounds, replaySol]);
 
   const wideBaselineSim = useMemo(() => {
     if (!replayRounds.length) return null;
@@ -1007,6 +1144,19 @@ export function MineStrategiesPage({
                   const netFmt = sim
                     ? formatNetSolFromLamports(sim.netSolLamports)
                     : null;
+                  const edgeVsWideSol =
+                    sim && wideBaselineSim && !isWideAllocation(item.buckets)
+                      ? Number(
+                          BigInt(sim.netSolLamports) -
+                            BigInt(wideBaselineSim.netSolLamports),
+                        ) / 1e9
+                      : null;
+                  const showEdgePill =
+                    edgeVsWideSol !== null && Math.abs(edgeVsWideSol) >= 0.0005;
+                  const fwdSim = item.isSaved ? forwardSims.get(item.id) : null;
+                  const fwdNet = fwdSim
+                    ? formatNetSolFromLamports(fwdSim.netSolLamports)
+                    : null;
                   return (
                     <article
                       key={item.id}
@@ -1027,10 +1177,43 @@ export function MineStrategiesPage({
                             <small>{item.subtitle}</small>
                           </div>
                         </div>
-                        <code>{item.shortTag}</code>
+                        <div className="wrx-strat-card-badges">
+                          {showEdgePill && edgeVsWideSol !== null && (
+                            <span
+                              className={`wrx-strat-edge-pill ${edgeVsWideSol >= 0 ? "is-pos" : "is-neg"}`}
+                              title={`Simulated Net SOL delta vs Wide over ${sim?.rounds ?? 0} rounds`}
+                            >
+                              {edgeVsWideSol >= 0 ? "+" : "−"}
+                              {Math.abs(edgeVsWideSol).toFixed(3)} vs Wide
+                            </span>
+                          )}
+                          <code>{item.shortTag}</code>
+                        </div>
                       </header>
 
                       <StrategyMicrobars weightsBps={item.buckets} />
+
+                      {item.isSaved &&
+                        (fwdSim && fwdNet ? (
+                          <div
+                            className={`wrx-forward-badge is-live${fwdNet.isPos ? " is-pos" : ""}`}
+                            title="Out-of-sample forward paper-track across rounds settled after this strategy was saved"
+                          >
+                            <i className="wrx-forward-dot" aria-hidden="true" />
+                            <span>Live</span>
+                            <b>+{fwdSim.rounds}r</b>
+                            <em>{fwdSim.exactHitPct.toFixed(0)}% hit</em>
+                            <em>{fwdNet.text}</em>
+                          </div>
+                        ) : (
+                          <div
+                            className="wrx-forward-badge"
+                            title="Out-of-sample paper-track starts automatically on the next settled round"
+                          >
+                            <i className="wrx-forward-dot" aria-hidden="true" />
+                            <span>Forward paper-track · 0r post-save</span>
+                          </div>
+                        ))}
 
                       {sim && sim.rounds > 0 && netFmt && (
                         <div className="wrx-strat-sim-strip">
@@ -1137,97 +1320,237 @@ export function MineStrategiesPage({
                   metrics and overlay curves in the Replay Lab.
                 </p>
               ) : (
-                <div className="wrx-entry-table-scroll">
-                  <table
-                    className="wrx-entry-table wrx-proto-table"
-                    aria-label="Strategy comparison"
-                  >
-                    <thead>
-                      <tr>
-                        <th>Strategy</th>
-                        <th>A–E Split</th>
-                        <th>Hit %</th>
-                        <th>Retained</th>
-                        <th>Credit</th>
-                        <th>Net SOL</th>
-                        <th>Mined</th>
-                        <th>Earned</th>
-                        <th />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {chosenItems.map((item, idx) => {
-                        const sim = cardSims.get(item.id);
-                        const netFmt = sim
-                          ? formatNetSolFromLamports(sim.netSolLamports)
-                          : null;
-                        return (
-                          <tr key={item.id}>
-                            <th scope="row">
-                              <span className="wrx-compare-dot-name">
-                                <i
-                                  style={{
-                                    background:
-                                      OVERLAY_COLORS[
-                                        idx % OVERLAY_COLORS.length
-                                      ],
-                                  }}
-                                />
-                                <span>{item.name}</span>
-                              </span>
-                            </th>
-                            <td>
-                              {item.buckets
-                                .map((w) => Math.round(w / 100))
-                                .join("/")}
-                            </td>
-                            <td className="wrx-lb-pos">
-                              {sim ? `${sim.exactHitPct.toFixed(1)}%` : "—"}
-                            </td>
-                            <td>
-                              {sim ? `${sim.retainedPct.toFixed(1)}%` : "—"}
-                            </td>
-                            <td>
-                              {sim ? `${sim.avgCreditPct.toFixed(1)}%` : "—"}
-                            </td>
-                            <td
-                              className={
-                                netFmt
-                                  ? netFmt.isPos
-                                    ? "wrx-lb-pos"
-                                    : "wrx-lb-neg"
-                                  : undefined
-                              }
-                            >
-                              {netFmt ? netFmt.text : "—"}
-                            </td>
-                            <td>
-                              {sim
-                                ? `${formatSatHuman(sim.estSatAtoms)} WENSAT`
-                                : "—"}
-                            </td>
-                            <td className="wrx-kpi-btc">
-                              {sim
-                                ? `${formatBtcHuman(sim.estBtcAtoms)} BTC`
-                                : "—"}
-                            </td>
-                            <td>
-                              <button
-                                type="button"
-                                className="wrx-primary wrx-table-apply"
-                                onClick={() =>
-                                  onUseInMine(item.id, item.buckets)
+                (() => {
+                  const rows = chosenItems.map((item, idx) => ({
+                    item,
+                    idx,
+                    sim: cardSims.get(item.id) ?? null,
+                  }));
+                  const withSim = rows.filter((r) => r.sim !== null);
+                  const bestHit = withSim.length
+                    ? Math.max(...withSim.map((r) => r.sim!.exactHitPct))
+                    : null;
+                  const bestRet = withSim.length
+                    ? Math.max(...withSim.map((r) => r.sim!.retainedPct))
+                    : null;
+                  const bestCred = withSim.length
+                    ? Math.max(...withSim.map((r) => r.sim!.avgCreditPct))
+                    : null;
+                  const bestNet = withSim.length
+                    ? withSim.reduce((a, b) =>
+                        BigInt(b.sim!.netSolLamports) >
+                        BigInt(a.sim!.netSolLamports)
+                          ? b
+                          : a,
+                      )
+                    : null;
+                  const bestSat = withSim.length
+                    ? withSim.reduce((a, b) =>
+                        BigInt(b.sim!.estSatAtoms) > BigInt(a.sim!.estSatAtoms)
+                          ? b
+                          : a,
+                      )
+                    : null;
+                  const bestBtc = withSim.length
+                    ? withSim.reduce((a, b) =>
+                        BigInt(b.sim!.estBtcAtoms) > BigInt(a.sim!.estBtcAtoms)
+                          ? b
+                          : a,
+                      )
+                    : null;
+                  const bestHitRow = withSim.length
+                    ? withSim.reduce((a, b) =>
+                        b.sim!.exactHitPct > a.sim!.exactHitPct ? b : a,
+                      )
+                    : null;
+
+                  return (
+                    <>
+                      {bestNet && bestHitRow && (
+                        <div className="wrx-compare-winners">
+                          <div className="wrx-compare-winners-head">
+                            <h4>Simulated Winner Matrix</h4>
+                            <span className="wrx-proto-muted">
+                              {replayRounds.length}r · {replaySol} SOL/r
+                            </span>
+                          </div>
+                          <div className="wrx-portfolio-econ-strip">
+                            <span>
+                              <em>Top Net SOL</em>
+                              <b className="wrx-lb-pos">
+                                {bestNet.item.name} (
+                                {
+                                  formatNetSolFromLamports(
+                                    bestNet.sim!.netSolLamports,
+                                  ).text
                                 }
-                              >
-                                Apply →
-                              </button>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                )
+                              </b>
+                            </span>
+                            <span>
+                              <em>Top Hit %</em>
+                              <b className="wrx-lb-pos">
+                                {bestHitRow.item.name} (
+                                {bestHitRow.sim!.exactHitPct.toFixed(1)}%)
+                              </b>
+                            </span>
+                            {bestSat && (
+                              <span>
+                                <em>Top Mined</em>
+                                <b>
+                                  {bestSat.item.name} (
+                                  {formatSatHuman(bestSat.sim!.estSatAtoms)}{" "}
+                                  WENSAT)
+                                </b>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      <div className="wrx-entry-table-scroll">
+                        <table
+                          className="wrx-entry-table wrx-proto-table wrx-compare-table"
+                          aria-label="Strategy comparison"
+                        >
+                          <thead>
+                            <tr>
+                              <th>Strategy</th>
+                              <th>A–E Split</th>
+                              <th>Hit %</th>
+                              <th>Retained</th>
+                              <th>Credit</th>
+                              <th>Net SOL</th>
+                              <th>Mined</th>
+                              <th>Earned</th>
+                              <th />
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {rows.map(({ item, idx, sim }) => {
+                              const netFmt = sim
+                                ? formatNetSolFromLamports(sim.netSolLamports)
+                                : null;
+                              const winHit =
+                                sim !== null &&
+                                bestHit !== null &&
+                                sim.exactHitPct >= bestHit - 1e-6;
+                              const winRet =
+                                sim !== null &&
+                                bestRet !== null &&
+                                sim.retainedPct >= bestRet - 1e-6;
+                              const winCred =
+                                sim !== null &&
+                                bestCred !== null &&
+                                sim.avgCreditPct >= bestCred - 1e-6;
+                              const winNet =
+                                sim !== null &&
+                                bestNet !== null &&
+                                BigInt(sim.netSolLamports) ===
+                                  BigInt(bestNet.sim!.netSolLamports);
+                              const winSat =
+                                sim !== null &&
+                                bestSat !== null &&
+                                BigInt(sim.estSatAtoms) ===
+                                  BigInt(bestSat.sim!.estSatAtoms);
+                              const winBtc =
+                                sim !== null &&
+                                bestBtc !== null &&
+                                BigInt(sim.estBtcAtoms) ===
+                                  BigInt(bestBtc.sim!.estBtcAtoms);
+                              return (
+                                <tr key={item.id}>
+                                  <th scope="row">
+                                    <span className="wrx-compare-strat-name">
+                                      <i
+                                        style={{
+                                          background:
+                                            OVERLAY_COLORS[
+                                              idx % OVERLAY_COLORS.length
+                                            ],
+                                        }}
+                                      />
+                                      <span>{item.name}</span>
+                                    </span>
+                                  </th>
+                                  <td>
+                                    {item.buckets
+                                      .map((w) => Math.round(w / 100))
+                                      .join("/")}
+                                  </td>
+                                  <td
+                                    className={
+                                      winHit ? "is-winner" : "wrx-lb-pos"
+                                    }
+                                  >
+                                    {sim
+                                      ? `${sim.exactHitPct.toFixed(1)}%`
+                                      : "—"}
+                                  </td>
+                                  <td
+                                    className={winRet ? "is-winner" : undefined}
+                                  >
+                                    {sim
+                                      ? `${sim.retainedPct.toFixed(1)}%`
+                                      : "—"}
+                                  </td>
+                                  <td
+                                    className={
+                                      winCred ? "is-winner" : undefined
+                                    }
+                                  >
+                                    {sim
+                                      ? `${sim.avgCreditPct.toFixed(1)}%`
+                                      : "—"}
+                                  </td>
+                                  <td
+                                    className={
+                                      winNet
+                                        ? "is-winner"
+                                        : netFmt
+                                          ? netFmt.isPos
+                                            ? "wrx-lb-pos"
+                                            : "wrx-lb-neg"
+                                          : undefined
+                                    }
+                                  >
+                                    {netFmt ? netFmt.text : "—"}
+                                  </td>
+                                  <td
+                                    className={winSat ? "is-winner" : undefined}
+                                  >
+                                    {sim
+                                      ? `${formatSatHuman(sim.estSatAtoms)} WENSAT`
+                                      : "—"}
+                                  </td>
+                                  <td
+                                    className={
+                                      winBtc ? "is-winner" : "wrx-kpi-btc"
+                                    }
+                                  >
+                                    {sim
+                                      ? `${formatBtcHuman(sim.estBtcAtoms)} BTC`
+                                      : "—"}
+                                  </td>
+                                  <td>
+                                    <button
+                                      type="button"
+                                      className="wrx-primary wrx-table-apply"
+                                      onClick={() =>
+                                        onUseInMine(item.id, item.buckets)
+                                      }
+                                    >
+                                      Apply →
+                                    </button>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
+                  );
+                })()
               )}
             </div>
           )}
@@ -1287,7 +1610,23 @@ export function MineStrategiesPage({
             </header>
 
             <div className="wrx-strat-lab-body mine-strat-lab-body">
-              <StrategyMicrobars weightsBps={activeLabWeights} />
+              <div className="wrx-strat-drag-hint">
+                <span>Drag A–E bars to shape</span>
+                {tweakedWeights && (
+                  <button
+                    type="button"
+                    className="wrx-mini-link"
+                    onClick={() => setTweakedWeights(null)}
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+              <StrategyMicrobars
+                weightsBps={activeLabWeights}
+                interactive={true}
+                onChangeWeights={(next) => setTweakedWeights(next)}
+              />
 
               {tweakOpen && (
                 <div
@@ -1419,21 +1758,44 @@ export function MineStrategiesPage({
                       const toY = (v: number) =>
                         padT + plotH - ((v - minV) / span) * plotH;
                       const zeroY = toY(0);
-                      const stratLine = pts
-                        .map(
-                          (p, i) =>
-                            `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
-                        )
-                        .join(" ");
-                      const baseLine =
+                      const stratCoords = pts.map((p, i) => ({
+                        x: padL + i * stepX,
+                        y: toY(p.cumNetSol),
+                      }));
+                      const baseCoords =
                         base.length === pts.length
-                          ? base
-                              .map(
-                                (p, i) =>
-                                  `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
-                              )
-                              .join(" ")
+                          ? base.map((p, i) => ({
+                              x: padL + i * stepX,
+                              y: toY(p.cumNetSol),
+                            }))
+                          : [];
+                      const stratCurveD = smoothEquityPath(
+                        stratCoords,
+                        padT,
+                        padT + plotH,
+                      );
+                      const stratAreaD =
+                        stratCoords.length > 1
+                          ? `${stratCurveD} L${stratCoords[stratCoords.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${stratCoords[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
                           : "";
+                      const baseCurveD =
+                        baseCoords.length > 1
+                          ? smoothEquityPath(baseCoords, padT, padT + plotH)
+                          : "";
+                      const divPolyPoints =
+                        !isOverlay && baseCoords.length === stratCoords.length
+                          ? [
+                              ...stratCoords.map(
+                                (p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+                              ),
+                              ...[...baseCoords]
+                                .reverse()
+                                .map(
+                                  (p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+                                ),
+                            ].join(" ")
+                          : "";
+                      const lastPt = stratCoords[stratCoords.length - 1];
                       const lastNet = pts[pts.length - 1].cumNetSol;
                       const baseLast = base.length
                         ? base[base.length - 1].cumNetSol
@@ -1509,6 +1871,34 @@ export function MineStrategiesPage({
                               );
                             }}
                           >
+                            <defs>
+                              <linearGradient
+                                id="wrxReplayAreaGrad"
+                                x1="0%"
+                                y1="0%"
+                                x2="0%"
+                                y2="100%"
+                              >
+                                <stop
+                                  offset="0%"
+                                  stopColor={
+                                    vsWide >= 0
+                                      ? "var(--mine-w2-pos)"
+                                      : "var(--mine-w2-neg)"
+                                  }
+                                  stopOpacity="0.22"
+                                />
+                                <stop
+                                  offset="100%"
+                                  stopColor={
+                                    vsWide >= 0
+                                      ? "var(--mine-w2-pos)"
+                                      : "var(--mine-w2-neg)"
+                                  }
+                                  stopOpacity="0"
+                                />
+                              </linearGradient>
+                            </defs>
                             <line
                               x1={padL}
                               y1={zeroY}
@@ -1519,46 +1909,94 @@ export function MineStrategiesPage({
                               strokeDasharray="2 3"
                               opacity="0.4"
                             />
-                            {baseLine && (
-                              <polyline
+                            {divPolyPoints && (
+                              <polygon
+                                points={divPolyPoints}
+                                fill={
+                                  vsWide >= 0
+                                    ? "var(--mine-w2-pos)"
+                                    : "var(--mine-w2-neg)"
+                                }
+                                opacity="0.14"
+                              />
+                            )}
+                            {!isOverlay && stratAreaD && (
+                              <path
+                                d={stratAreaD}
+                                fill="url(#wrxReplayAreaGrad)"
+                              />
+                            )}
+                            {baseCurveD && (
+                              <path
                                 fill="none"
                                 stroke="var(--wt-muted)"
                                 strokeWidth="1.3"
                                 strokeDasharray="4 3"
-                                opacity="0.55"
-                                points={baseLine}
+                                opacity="0.6"
+                                d={baseCurveD}
                               />
                             )}
                             {isOverlay ? (
                               overlaySims.map((o) => (
-                                <polyline
+                                <path
                                   key={o.id}
                                   fill="none"
                                   stroke={o.color}
                                   strokeWidth="1.9"
                                   strokeLinecap="round"
                                   strokeLinejoin="round"
-                                  points={o.sim.cumSeries
-                                    .map(
-                                      (p, i) =>
-                                        `${(padL + i * stepX).toFixed(1)},${toY(p.cumNetSol).toFixed(1)}`,
-                                    )
-                                    .join(" ")}
+                                  d={smoothEquityPath(
+                                    o.sim.cumSeries.map((p, i) => ({
+                                      x: padL + i * stepX,
+                                      y: toY(p.cumNetSol),
+                                    })),
+                                    padT,
+                                    padT + plotH,
+                                  )}
                                 />
                               ))
                             ) : (
-                              <polyline
-                                fill="none"
-                                stroke={
-                                  vsWide >= 0
-                                    ? "var(--wt-ok)"
-                                    : "var(--wt-danger)"
-                                }
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                points={stratLine}
-                              />
+                              <>
+                                <path
+                                  fill="none"
+                                  stroke={
+                                    vsWide >= 0
+                                      ? "var(--mine-w2-pos)"
+                                      : "var(--mine-w2-neg)"
+                                  }
+                                  strokeWidth="2.1"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  d={stratCurveD}
+                                />
+                                {lastPt && (
+                                  <g>
+                                    <circle
+                                      cx={lastPt.x}
+                                      cy={lastPt.y}
+                                      r="6.5"
+                                      fill={
+                                        vsWide >= 0
+                                          ? "var(--mine-w2-pos)"
+                                          : "var(--mine-w2-neg)"
+                                      }
+                                      opacity="0.24"
+                                    />
+                                    <circle
+                                      cx={lastPt.x}
+                                      cy={lastPt.y}
+                                      r="3.2"
+                                      fill={
+                                        vsWide >= 0
+                                          ? "var(--mine-w2-pos)"
+                                          : "var(--mine-w2-neg)"
+                                      }
+                                      stroke="var(--wt-surface)"
+                                      strokeWidth="1"
+                                    />
+                                  </g>
+                                )}
+                              </>
                             )}
                             {hx !== null && hy !== null && (
                               <>
@@ -1576,12 +2014,14 @@ export function MineStrategiesPage({
                                   <circle
                                     cx={hx}
                                     cy={hy}
-                                    r="3.4"
+                                    r="3.6"
                                     fill={
                                       vsWide >= 0
-                                        ? "var(--wt-ok)"
-                                        : "var(--wt-danger)"
+                                        ? "var(--mine-w2-pos)"
+                                        : "var(--mine-w2-neg)"
                                     }
+                                    stroke="var(--wt-surface)"
+                                    strokeWidth="1"
                                   />
                                 )}
                               </>

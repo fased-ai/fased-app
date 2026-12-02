@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink } from "../../icons";
 import type {
+  FcodStakingState,
   LeaderboardRound,
   ProtocolStats,
   StakingOverviewResponse,
 } from "../../wen-mining";
+import { MineFcodStakingPanel } from "./MineFcodStakingPanel";
 import { computeLiveBtcApyPct, formatApyPct } from "./MineShareCardModal";
 import {
   exactTip,
@@ -280,6 +281,7 @@ export function computeStakingYieldSummary({
 
 export interface MineStakePageProps {
   staking: StakingOverviewResponse | null;
+  fcodState?: FcodStakingState | null;
   stats?: ProtocolStats | null;
   rounds?: LeaderboardRound[];
   btcUsd?: number | null;
@@ -292,12 +294,46 @@ export interface MineStakePageProps {
   onUnstake: (amountSat: number) => void;
   onActivate: () => void;
   onClaimBtc: () => void;
+  onFcodDeposit?: (amountFcod: number) => void;
+  onFcodRedeem?: (amountXfcod: number) => void;
   onAddWallet?: () => void;
   onNavigateMine?: () => void;
 }
 
+const SIM_MIN_SAT = 1;
+const SIM_MAX_SAT = 50_000;
+const SIM_PRESETS = [
+  { label: "100", value: 100 },
+  { label: "1k", value: 1_000 },
+  { label: "5k", value: 5_000 },
+  { label: "25k", value: 25_000 },
+] as const;
+
+function simSatToSlider(sat: number): number {
+  const clamped = Math.max(SIM_MIN_SAT, Math.min(SIM_MAX_SAT, sat));
+  return Math.round((Math.log10(clamped) / Math.log10(SIM_MAX_SAT)) * 1000);
+}
+
+function sliderToSimSat(slider: number): number {
+  const raw = Math.round(10 ** ((slider / 1000) * Math.log10(SIM_MAX_SAT)));
+  if (raw <= 100) return Math.max(1, raw);
+  if (raw <= 1_000) return Math.round(raw / 10) * 10;
+  if (raw <= 10_000) return Math.round(raw / 50) * 50;
+  return Math.min(SIM_MAX_SAT, Math.round(raw / 250) * 250);
+}
+
+function fmtUsdCompact(usd: number | null): string {
+  if (usd === null || !Number.isFinite(usd) || usd <= 0) return "—";
+  if (usd >= 1000) {
+    return `$${usd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  }
+  if (usd >= 1) return `$${usd.toFixed(2)}`;
+  return `$${usd.toFixed(4)}`;
+}
+
 export function MineStakePage({
   staking,
+  fcodState = null,
   stats = null,
   rounds = [],
   btcUsd = null,
@@ -310,15 +346,18 @@ export function MineStakePage({
   onUnstake,
   onActivate,
   onClaimBtc,
+  onFcodDeposit,
+  onFcodRedeem,
   onAddWallet,
   onNavigateMine,
 }: MineStakePageProps) {
+  const [activeAsset, setActiveAsset] = useState<"wensat" | "fcod">("wensat");
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [midTab, setMidTab] = useState<"inflows" | "contracts">("inflows");
   const [amountSat, setAmountSat] = useState("10");
+  const [simAmount, setSimAmount] = useState<number>(1_000);
+  const [simInput, setSimInput] = useState<string>("1000");
   const [hoveredInflowIdx, setHoveredInflowIdx] = useState<number | null>(null);
-  const [showAssetModal, setShowAssetModal] = useState(false);
-  const [assetQuery, setAssetQuery] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -587,37 +626,6 @@ export function MineStakePage({
       .catch(() => {});
   };
 
-  const stakingAssets = useMemo(
-    () => [
-      {
-        id: "wensat" as const,
-        name: "Satcoin",
-        ticker: "WENSAT",
-        subtitle: "BTC Yield · 13% protocol flow",
-        metric: staking
-          ? `${formatSatHuman(totalStakedAtoms.toString())} WENSAT`
-          : "WENSAT",
-        subMetric:
-          yieldSummary.liveBtcApyPct !== null
-            ? `${formatApyPct(yieldSummary.liveBtcApyPct)} APY`
-            : `${formatBtcHuman(claimableBtcAtoms.toString())} BTC`,
-        icon: "/wen/sat-icon-small.svg",
-      },
-    ],
-    [staking, totalStakedAtoms, yieldSummary.liveBtcApyPct, claimableBtcAtoms],
-  );
-
-  const filteredStakeAssets = useMemo(() => {
-    const q = assetQuery.trim().toLowerCase();
-    if (!q) return stakingAssets;
-    return stakingAssets.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.ticker.toLowerCase().includes(q) ||
-        a.subtitle.toLowerCase().includes(q),
-    );
-  }, [assetQuery, stakingAssets]);
-
   const chartRounds = useMemo(
     () => [...yieldSummary.recentStakerRounds].reverse(),
     [yieldSummary.recentStakerRounds],
@@ -631,7 +639,143 @@ export function MineStakePage({
       ? chartRounds[hoveredInflowIdx]
       : null;
 
+  // Interactive BTC Yield Simulator pace: live 24h stream first, honest historical avg fallback
+  const simPace = useMemo(() => {
+    if (yieldSummary.dailyPoolBtc !== null && yieldSummary.dailyPoolBtc > 0) {
+      return {
+        dailyPoolBtc: yieldSummary.dailyPoolBtc,
+        source: "Live pace" as const,
+      };
+    }
+    let sumBtc = 0;
+    let count = 0;
+    for (const r of rounds.slice(0, 144)) {
+      const stSol = r.stakingSolSol ?? 0;
+      const mSol = r.minerBtcSolSol ?? 0;
+      const mBtc = r.minerBtcTotal ?? 0;
+      if (stSol > 0 && mSol > 0 && mBtc > 0) {
+        sumBtc += (stSol / mSol) * mBtc;
+        count++;
+      }
+    }
+    if (count > 0 && sumBtc > 0) {
+      return {
+        dailyPoolBtc: (sumBtc / count) * 144,
+        source: "Avg pace" as const,
+      };
+    }
+    return { dailyPoolBtc: null, source: "Live pace" as const };
+  }, [yieldSummary.dailyPoolBtc, rounds]);
+
+  const poolActiveSat = Number(poolActiveBig) / 1e9;
+  const simDenomSat = poolActiveSat + Math.max(0, simAmount);
+  const simDailyBtc =
+    simPace.dailyPoolBtc !== null && simDenomSat > 0 && simAmount > 0
+      ? simPace.dailyPoolBtc * (simAmount / simDenomSat)
+      : null;
+  const simDailyUsd =
+    simDailyBtc !== null && liveBtcUsd !== null
+      ? simDailyBtc * liveBtcUsd
+      : null;
+
   const submitAmountSat = parsedAtoms !== null ? Number(parsedAtoms) / 1e9 : 0;
+
+  // Warmup countdown ring math (24h warmup window)
+  const warmupWindowSec = 86_400;
+  const warmupRemSec = staking?.canActivate
+    ? 0
+    : matureAt && matureAt > nowSec
+      ? matureAt - nowSec
+      : 0;
+  const warmupPct = staking?.canActivate
+    ? 100
+    : matureAt && matureAt > nowSec
+      ? Math.max(
+          4,
+          Math.min(
+            99,
+            Math.round(
+              ((warmupWindowSec - Math.min(warmupWindowSec, warmupRemSec)) /
+                warmupWindowSec) *
+                100,
+            ),
+          ),
+        )
+      : 50;
+  const warmupR = 17;
+  const warmupC = 2 * Math.PI * warmupR;
+  const warmupArc = (warmupPct / 100) * warmupC;
+
+  // Honest 64x64 pool share ring (user active share when staking, else staked supply %)
+  const numericSharePct = Number(currentSharePct) || 0;
+  const useUserShareRing = hasWallet && activeBig > 0n;
+  const poolRingPct = useUserShareRing
+    ? Math.min(100, Math.max(0, numericSharePct))
+    : Math.min(100, Math.max(0, stakedSupplyPct ?? 0));
+  const poolRingR = 24;
+  const poolRingC = 2 * Math.PI * poolRingR;
+  const poolRingArc =
+    poolRingPct > 0 ? Math.max(3.5, (poolRingPct / 100) * poolRingC) : 0;
+
+  const assetSwitcher = (
+    <div
+      className="wrx-stake-asset-switch"
+      role="tablist"
+      aria-label="Select staking vault"
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeAsset === "wensat"}
+        className={`wrx-stake-switch-tab${activeAsset === "wensat" ? " is-active" : ""}`}
+        onClick={() => setActiveAsset("wensat")}
+      >
+        <img
+          className="wrx-asset-logo"
+          src="/wen/sat-icon-small.svg"
+          alt=""
+          width={18}
+          height={18}
+        />
+        <span>Satcoin</span>
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={activeAsset === "fcod"}
+        className={`wrx-stake-switch-tab wrx-stake-fcod-tab${activeAsset === "fcod" ? " is-active" : ""}`}
+        onClick={() => setActiveAsset("fcod")}
+      >
+        <span className="wrx-stake-asset-monogram" aria-hidden="true">
+          F
+        </span>
+        <span>FCOD</span>
+      </button>
+    </div>
+  );
+
+  if (activeAsset === "fcod") {
+    return (
+      <section
+        className="wrx-page wrx-stake-page mine-stake-terminal"
+        aria-label="Stake"
+      >
+        <MineFcodStakingPanel
+          fcodState={fcodState}
+          cluster={cluster}
+          selectedWalletId={selectedWalletId}
+          online={online}
+          mainnetLocked={mainnetLocked}
+          busy={busy}
+          assetSwitcher={assetSwitcher}
+          onDeposit={(amt) => onFcodDeposit?.(amt)}
+          onRedeem={(amt) => onFcodRedeem?.(amt)}
+          onAddWallet={onAddWallet}
+          onNavigateMine={onNavigateMine}
+        />
+      </section>
+    );
+  }
 
   return (
     <section
@@ -641,25 +785,7 @@ export function MineStakePage({
       {/* 1. Slim Sticky Multi-Asset Staking Top Bar */}
       <div className="wrx-portfolio-topbar wrx-stake-topbar">
         <div className="wrx-portfolio-topbar-left">
-          <button
-            type="button"
-            className="wrx-asset-select wrx-assets-picker-btn"
-            aria-label="Select staking asset"
-            aria-haspopup="dialog"
-            onClick={() => setShowAssetModal(true)}
-          >
-            <img
-              className="wrx-asset-logo"
-              src="/wen/sat-icon-small.svg"
-              alt=""
-              width={20}
-              height={20}
-            />
-            <span>Satcoin</span>
-            <span className="wrx-caret" aria-hidden="true">
-              ▾
-            </span>
-          </button>
+          {assetSwitcher}
 
           {nonNormalPhaseLabel && (
             <span
@@ -769,6 +895,56 @@ export function MineStakePage({
                 style={{ width: `${hasAnyStake ? 100 - activeRatioPct : 0}%` }}
               />
             </div>
+            {pendingBig > 0n && (
+              <div
+                className={`wrx-warmup-strip${staking?.canActivate ? " is-ready" : ""}`}
+                aria-label="Warmup countdown"
+              >
+                <div className="wrx-warmup-ring">
+                  <svg
+                    viewBox="0 0 44 44"
+                    width={44}
+                    height={44}
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r={warmupR}
+                      fill="none"
+                      stroke="var(--wt-border)"
+                      strokeWidth="3.5"
+                    />
+                    <circle
+                      cx="22"
+                      cy="22"
+                      r={warmupR}
+                      fill="none"
+                      stroke={
+                        staking?.canActivate
+                          ? "var(--mine-w2-pos)"
+                          : "var(--mine-w2-amber)"
+                      }
+                      strokeWidth="3.5"
+                      strokeLinecap="round"
+                      strokeDasharray={`${warmupArc.toFixed(2)} ${warmupC.toFixed(2)}`}
+                      transform="rotate(-90 22 22)"
+                    />
+                  </svg>
+                  <span>{staking?.canActivate ? "✓" : `${warmupPct}%`}</span>
+                </div>
+                <div className="wrx-warmup-meta">
+                  <b>{formatSatHuman(pendingBig.toString())} WENSAT</b>
+                  <small>
+                    {staking?.canActivate
+                      ? "Ready to activate"
+                      : warmupRemSec > 0
+                        ? `Activates in ${formatDuration(warmupRemSec)}`
+                        : "24h warmup in progress"}
+                  </small>
+                </div>
+              </div>
+            )}
             <div className="wrx-asset-block">
               <dl className="wrx-asset-dl">
                 <div>
@@ -1103,27 +1279,132 @@ export function MineStakePage({
               )}
             </div>
 
-            {isStreamingBtc && (
-              <div className="wrx-stream-progress">
-                <div className="wrx-stream-progress-head">
-                  <span>24h BTC stream</span>
-                  <b>
-                    {formatDuration(streamRemSec)}
-                    {userStreamBtcAtoms > 0n
-                      ? ` · Your share ${formatBtcHuman(userStreamBtcAtoms.toString())} BTC`
-                      : ""}
-                  </b>
-                </div>
-                <div className="wrx-meter-track">
-                  <i
-                    style={{
-                      width: `${streamElapsedPct}%`,
-                      background: "var(--wt-ok)",
-                    }}
+            <div
+              className={`wrx-stake-conduit-wrap${isStreamingBtc ? " is-streaming" : ""}`}
+            >
+              <div
+                className="wrx-stake-ring"
+                title={
+                  useUserShareRing
+                    ? `Your share of active staking pool: ${currentSharePct}%`
+                    : stakedSupplyPct !== null
+                      ? `${stakedSupplyPct.toFixed(1)}% of circulating WENSAT is staked`
+                      : "Staking pool share"
+                }
+              >
+                <svg
+                  viewBox="0 0 64 64"
+                  width={64}
+                  height={64}
+                  role="img"
+                  aria-label={
+                    useUserShareRing
+                      ? `${currentSharePct}% pool share`
+                      : `${poolRingPct.toFixed(1)}% staked supply`
+                  }
+                >
+                  <defs>
+                    <linearGradient
+                      id="wrxSatStakeRingGrad"
+                      x1="0%"
+                      y1="0%"
+                      x2="100%"
+                      y2="100%"
+                    >
+                      <stop offset="0%" stopColor="var(--mine-w2-violet)" />
+                      <stop offset="55%" stopColor="var(--mine-w2-sky)" />
+                      <stop offset="100%" stopColor="var(--mine-w2-amber)" />
+                    </linearGradient>
+                  </defs>
+                  <circle
+                    cx="32"
+                    cy="32"
+                    r={poolRingR}
+                    fill="none"
+                    stroke="var(--wt-border)"
+                    strokeWidth="5.5"
                   />
+                  {poolRingArc > 0 && (
+                    <circle
+                      cx="32"
+                      cy="32"
+                      r={poolRingR}
+                      fill="none"
+                      stroke="url(#wrxSatStakeRingGrad)"
+                      strokeWidth="5.5"
+                      strokeLinecap="round"
+                      strokeDasharray={`${poolRingArc.toFixed(2)} ${poolRingC.toFixed(2)}`}
+                      transform="rotate(-90 32 32)"
+                    />
+                  )}
+                </svg>
+                <div className="wrx-stake-ring-val">
+                  <b>
+                    {useUserShareRing
+                      ? `${numericSharePct.toFixed(1)}%`
+                      : stakedSupplyPct !== null
+                        ? `${stakedSupplyPct.toFixed(0)}%`
+                        : "0%"}
+                  </b>
+                  <span>{useUserShareRing ? "Share" : "Staked"}</span>
                 </div>
               </div>
-            )}
+
+              <div className="wrx-stake-conduit-main">
+                <div className="wrx-stake-conduit-head">
+                  <span className="wrx-stake-conduit-node">
+                    <i className="is-sat" aria-hidden="true" />
+                    WENSAT
+                  </span>
+                  <span className="wrx-stake-conduit-meta">
+                    {isStreamingBtc ? (
+                      <>
+                        <i className="wrx-stake-live-dot" aria-hidden="true" />
+                        <b>{formatDuration(streamRemSec)}</b>
+                        {userStreamBtcAtoms > 0n
+                          ? ` · Your share ${formatBtcHuman(userStreamBtcAtoms.toString())} BTC`
+                          : ` · ${formatBtcHuman(streamRemainingBtcAtoms.toString())} BTC`}
+                      </>
+                    ) : (
+                      <span>13% protocol SOL → 24h BTC stream</span>
+                    )}
+                  </span>
+                  <span className="wrx-stake-conduit-node">
+                    <i className="is-btc" aria-hidden="true" />
+                    BTC
+                  </span>
+                </div>
+                <div
+                  className="wrx-stake-conduit-track"
+                  role="progressbar"
+                  aria-valuenow={streamElapsedPct}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="wrx-stake-conduit-fill"
+                    style={{
+                      width: `${Math.max(isStreamingBtc ? 8 : 0, streamElapsedPct)}%`,
+                    }}
+                  >
+                    {isStreamingBtc && (
+                      <span
+                        className="wrx-stake-conduit-spark"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </div>
+                </div>
+                <div className="wrx-stake-conduit-foot">
+                  <span>24h linear BTC release</span>
+                  <span>
+                    {staking
+                      ? `${formatBtcHuman(totalBtcDistributedAtoms.toString())} BTC paid`
+                      : "—"}
+                  </span>
+                </div>
+              </div>
+            </div>
 
             {yieldSummary.estUser24hBtc !== null && (
               <div className="wrx-portfolio-econ-strip">
@@ -1165,89 +1446,266 @@ export function MineStakePage({
                     ? padL + hoveredInflowIdx * slotW + slotW / 2
                     : null;
                 return (
-                  <svg
-                    className="wrx-asset-svg wrx-interactive-svg"
-                    viewBox={`0 0 ${W} ${H}`}
-                    role="img"
-                    aria-label="Recent staker inflows"
-                    onMouseMove={(e) => {
-                      const rect = e.currentTarget.getBoundingClientRect();
-                      if (!rect.width) return;
-                      const svgX = ((e.clientX - rect.left) / rect.width) * W;
-                      const idx = Math.max(
-                        0,
-                        Math.min(
-                          chartRounds.length - 1,
-                          Math.floor((svgX - padL) / slotW),
-                        ),
-                      );
-                      setHoveredInflowIdx(idx);
-                    }}
-                    onMouseLeave={() => setHoveredInflowIdx(null)}
-                  >
-                    {hovX !== null && (
-                      <line
-                        x1={hovX}
-                        y1={padT}
-                        x2={hovX}
-                        y2={padT + plotH}
-                        stroke="var(--wt-text)"
-                        strokeWidth="1"
-                        strokeDasharray="2 2"
-                        opacity="0.4"
-                      />
-                    )}
-                    {chartRounds.map((r, i) => {
-                      const v = r.stakingSolSol ?? 0;
-                      const h = Math.max(3, (v / maxInflowSol) * plotH);
-                      const x = padL + i * slotW + (slotW - barW) / 2;
-                      const y = padT + plotH - h;
-                      const solStr = formatSolHuman(
-                        solToLamportsBig(v).toString(),
-                      );
-                      return (
-                        <rect
-                          key={r.roundSlot}
-                          x={x}
-                          y={y}
-                          width={barW}
-                          height={h}
-                          rx="2.5"
-                          fill="var(--wt-range-e)"
-                          opacity={hoveredInflowIdx === i ? "1" : "0.85"}
+                  <div className="wrx-stake-inflow-wrap">
+                    <div className="wrx-stake-inflow-head">
+                      <span className="wrx-proto-muted">
+                        Recent staker inflows ({chartRounds.length}r)
+                      </span>
+                      {hoveredInflow && (
+                        <span className="wrx-chart-hover-chip">
+                          #{hoveredInflow.roundSlot} · +
+                          {formatSolHuman(
+                            solToLamportsBig(
+                              hoveredInflow.stakingSolSol ?? 0,
+                            ).toString(),
+                          )}{" "}
+                          SOL
+                        </span>
+                      )}
+                    </div>
+                    <svg
+                      className="wrx-asset-svg wrx-interactive-svg wrx-stake-inflow-svg"
+                      viewBox={`0 0 ${W} ${H}`}
+                      role="img"
+                      aria-label="Recent staker inflows"
+                      onMouseMove={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        if (!rect.width) return;
+                        const svgX = ((e.clientX - rect.left) / rect.width) * W;
+                        const idx = Math.max(
+                          0,
+                          Math.min(
+                            chartRounds.length - 1,
+                            Math.floor((svgX - padL) / slotW),
+                          ),
+                        );
+                        setHoveredInflowIdx(idx);
+                      }}
+                      onMouseLeave={() => setHoveredInflowIdx(null)}
+                    >
+                      <defs>
+                        <linearGradient
+                          id="wrxStakeInflowGrad"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
                         >
-                          <title>{`#${r.roundSlot}: +${solStr} SOL routed to stakers`}</title>
-                        </rect>
-                      );
-                    })}
-                    <line
-                      x1={padL}
-                      y1={padT + plotH}
-                      x2={W - padR}
-                      y2={padT + plotH}
-                      stroke="var(--wt-border)"
-                      strokeWidth="1"
-                    />
-                    <text
-                      x={padL}
-                      y={H - 3}
-                      fill="var(--wt-muted)"
-                      fontSize="9.5"
-                    >
-                      #{chartRounds[0].roundSlot}
-                    </text>
-                    <text
-                      x={W - padR}
-                      y={H - 3}
-                      textAnchor="end"
-                      fill="var(--wt-muted)"
-                      fontSize="9.5"
-                    >
-                      #{chartRounds[chartRounds.length - 1].roundSlot}
-                    </text>
-                  </svg>
+                          <stop
+                            offset="0%"
+                            stopColor="var(--mine-w2-pos)"
+                            stopOpacity="0.95"
+                          />
+                          <stop
+                            offset="65%"
+                            stopColor="var(--mine-w2-sky)"
+                            stopOpacity="0.65"
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="var(--mine-w2-violet)"
+                            stopOpacity="0.2"
+                          />
+                        </linearGradient>
+                      </defs>
+                      {hovX !== null && (
+                        <line
+                          x1={hovX}
+                          y1={padT}
+                          x2={hovX}
+                          y2={padT + plotH}
+                          stroke="var(--wt-text)"
+                          strokeWidth="1"
+                          strokeDasharray="2 2"
+                          opacity="0.4"
+                        />
+                      )}
+                      {chartRounds.map((r, i) => {
+                        const v = r.stakingSolSol ?? 0;
+                        const h = Math.max(4, (v / maxInflowSol) * plotH);
+                        const x = padL + i * slotW + (slotW - barW) / 2;
+                        const y = padT + plotH - h;
+                        const solStr = formatSolHuman(
+                          solToLamportsBig(v).toString(),
+                        );
+                        const isHov = hoveredInflowIdx === i;
+                        return (
+                          <g key={r.roundSlot}>
+                            <rect
+                              x={x}
+                              y={y}
+                              width={barW}
+                              height={h}
+                              rx="3"
+                              fill="url(#wrxStakeInflowGrad)"
+                              opacity={
+                                hoveredInflowIdx === null
+                                  ? "0.88"
+                                  : isHov
+                                    ? "1"
+                                    : "0.42"
+                              }
+                            >
+                              <title>{`#${r.roundSlot}: +${solStr} SOL routed to stakers`}</title>
+                            </rect>
+                            <rect
+                              x={x + 1}
+                              y={y}
+                              width={Math.max(2, barW - 2)}
+                              height="2"
+                              rx="1"
+                              fill="var(--mine-w2-pos)"
+                              opacity={
+                                hoveredInflowIdx === null || isHov
+                                  ? "0.95"
+                                  : "0.35"
+                              }
+                            />
+                          </g>
+                        );
+                      })}
+                      <line
+                        x1={padL}
+                        y1={padT + plotH}
+                        x2={W - padR}
+                        y2={padT + plotH}
+                        stroke="var(--wt-border)"
+                        strokeWidth="1"
+                      />
+                      <text
+                        x={padL}
+                        y={H - 3}
+                        fill="var(--wt-muted)"
+                        fontSize="9.5"
+                      >
+                        #{chartRounds[0].roundSlot}
+                      </text>
+                      <text
+                        x={W - padR}
+                        y={H - 3}
+                        textAnchor="end"
+                        fill="var(--wt-muted)"
+                        fontSize="9.5"
+                      >
+                        #{chartRounds[chartRounds.length - 1].roundSlot}
+                      </text>
+                    </svg>
+                  </div>
                 );
               })()}
+          </section>
+
+          <section
+            className="wrx-card wrx-yield-sim-card"
+            aria-label="BTC Yield Simulator"
+          >
+            <div className="wrx-yield-sim-head">
+              <div>
+                <h2>BTC Yield Simulator</h2>
+                <span className="wrx-proto-muted">{simPace.source}</span>
+              </div>
+              <div
+                className="wrx-yield-sim-chips"
+                role="group"
+                aria-label="Simulator WENSAT presets"
+              >
+                {SIM_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    aria-pressed={simAmount === p.value}
+                    onClick={() => {
+                      setSimAmount(p.value);
+                      setSimInput(String(p.value));
+                    }}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="wrx-yield-sim-use"
+                  onClick={() => {
+                    setMode("stake");
+                    setAmountSat(String(simAmount));
+                  }}
+                >
+                  Use →
+                </button>
+              </div>
+            </div>
+
+            <div className="wrx-yield-sim-controls">
+              <input
+                type="range"
+                className="wrx-yield-sim-slider"
+                aria-label="Simulated stake amount in WENSAT"
+                min={0}
+                max={1000}
+                step={1}
+                value={simSatToSlider(simAmount)}
+                onChange={(e) => {
+                  const next = sliderToSimSat(Number(e.target.value));
+                  setSimAmount(next);
+                  setSimInput(String(next));
+                }}
+              />
+              <label className="wrx-yield-sim-input-wrap">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  aria-label="Simulated WENSAT amount"
+                  value={simInput}
+                  onChange={(e) => {
+                    const v = e.target.value.replace(/[^0-9.]/g, "");
+                    setSimInput(v);
+                    const n = Number(v);
+                    if (Number.isFinite(n) && n > 0) {
+                      setSimAmount(Math.min(1_000_000, n));
+                    }
+                  }}
+                />
+                <span>WENSAT</span>
+              </label>
+            </div>
+
+            <div className="wrx-yield-sim-grid">
+              <div>
+                <span>Est. Daily</span>
+                <b className={simDailyBtc !== null ? "wrx-lb-pos" : undefined}>
+                  {simDailyBtc !== null
+                    ? `${fmtBtcFloat(simDailyBtc)} BTC`
+                    : "—"}
+                </b>
+                <small>{fmtUsdCompact(simDailyUsd)}</small>
+              </div>
+              <div>
+                <span>Est. Monthly</span>
+                <b className={simDailyBtc !== null ? "wrx-lb-pos" : undefined}>
+                  {simDailyBtc !== null
+                    ? `${fmtBtcFloat(simDailyBtc * 30)} BTC`
+                    : "—"}
+                </b>
+                <small>
+                  {fmtUsdCompact(
+                    simDailyUsd !== null ? simDailyUsd * 30 : null,
+                  )}
+                </small>
+              </div>
+              <div>
+                <span>Est. Yearly</span>
+                <b className={simDailyBtc !== null ? "wrx-lb-pos" : undefined}>
+                  {simDailyBtc !== null
+                    ? `${fmtBtcFloat(simDailyBtc * 365)} BTC`
+                    : "—"}
+                </b>
+                <small>
+                  {fmtUsdCompact(
+                    simDailyUsd !== null ? simDailyUsd * 365 : null,
+                  )}
+                </small>
+              </div>
+            </div>
           </section>
 
           <div className="wrx-portfolio-mid-head">
@@ -1470,6 +1928,37 @@ export function MineStakePage({
                   )}
                 </div>
 
+                {projection.projectedSharePct !== null && (
+                  <div
+                    className="wrx-stake-preview-box"
+                    title="Projected share of the active staking pool after this transaction"
+                  >
+                    <div className="wrx-stake-preview-head">
+                      <span>Pool share</span>
+                      <b>
+                        {currentSharePct}% →{" "}
+                        <span
+                          className={
+                            Number(projection.projectedSharePct) >=
+                            Number(currentSharePct)
+                              ? "wrx-lb-pos"
+                              : undefined
+                          }
+                        >
+                          {projection.projectedSharePct}%
+                        </span>
+                      </b>
+                    </div>
+                    <div className="wrx-stake-preview-track">
+                      <i
+                        style={{
+                          width: `${Math.max(Number(projection.projectedSharePct) > 0 ? 3 : 0, Math.min(100, Number(projection.projectedSharePct) || 0))}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
                 <dl className="wrx-dense-dl">
                   <div>
                     <dt>Minimum</dt>
@@ -1567,60 +2056,6 @@ export function MineStakePage({
           <ShellFooterVersion />
         </span>
       </footer>
-
-      {/* Stake Asset Modal */}
-      {showAssetModal && (
-        <Dialog
-          title="Stake"
-          className="mine-dialog"
-          onClose={() => setShowAssetModal(false)}
-        >
-          <section
-            className="wrx-markets-drawer wrx-assets-modal-drawer"
-            aria-label="Select staking asset"
-          >
-            <div className="wrx-assets-modal-search-row">
-              <input
-                type="search"
-                name="stake-asset-filter"
-                className="wrx-lb-search wrx-assets-modal-search"
-                aria-label="Filter staking assets"
-                placeholder="Filter staking assets…"
-                value={assetQuery}
-                onChange={(e) => setAssetQuery(e.target.value)}
-              />
-              <span className="wrx-assets-live-count">
-                {filteredStakeAssets.length}{" "}
-                {filteredStakeAssets.length === 1 ? "vault" : "vaults"}
-              </span>
-            </div>
-            {filteredStakeAssets.length === 0 ? (
-              <p className="wrx-muted-line">No matching vaults.</p>
-            ) : (
-              filteredStakeAssets.map((a) => (
-                <button
-                  key={a.id}
-                  type="button"
-                  className="wrx-market-row is-active"
-                  onClick={() => setShowAssetModal(false)}
-                >
-                  <span className="wrx-market-id">
-                    <img src={a.icon} width={22} height={22} alt="" />
-                    <span>
-                      <b>{a.name}</b>
-                      <small>{a.subtitle}</small>
-                    </span>
-                  </span>
-                  <span className="wrx-market-price">
-                    <b>{a.metric}</b>
-                    <small>{a.subMetric}</small>
-                  </span>
-                </button>
-              ))
-            )}
-          </section>
-        </Dialog>
-      )}
     </section>
   );
 }
