@@ -681,16 +681,37 @@ func (s *SocketServer) handleCreateWalletCluster(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		NamePrefix    string `json:"namePrefix"`
-		Count         int    `json:"count"`
-		Role          string `json:"role"`
-		PrimaryRPCURL string `json:"primaryRpcUrl"`
+		NamePrefix    string                 `json:"namePrefix"`
+		Count         int                    `json:"count"`
+		Role          string                 `json:"role"`
+		PrimaryRPCURL string                 `json:"primaryRpcUrl"`
+		Policy        *ClusterPolicyTemplate `json:"policy,omitempty"`
 	}
 	if err := decodeSockBody(r, &req); err != nil {
 		writeSockErr(w, err)
 		return
 	}
-	rootID, wallets, err := s.svc.CreateNativeWalletCluster(r.Context(), req.NamePrefix, req.Count, req.Role, req.PrimaryRPCURL)
+	var tmpl []ClusterPolicyTemplate
+	if req.Policy != nil && (req.Policy.MaxPerTxLamports > 0 || req.Policy.MaxDailyLamports > 0 || strings.TrimSpace(req.Policy.ApprovalMode) != "") {
+		cleanRole := strings.ToLower(strings.TrimSpace(req.Role))
+		if !ValidRole(cleanRole) || cleanRole == RoleWatch {
+			writeSockErr(w, errors.New("wallet role must be agent, trading, vault, or mining"))
+			return
+		}
+		baseline := DefaultBaselinePolicy(cleanRole)
+		cand, pErr := ApplyClusterPolicyTemplate(cleanRole, *req.Policy)
+		if pErr != nil {
+			writeSockErr(w, pErr)
+			return
+		}
+		if !IsPolicyTighterOrEqual(baseline, cand) {
+			if !s.requireOwnerProof(w, r, "wallet-create", "*") {
+				return
+			}
+		}
+		tmpl = []ClusterPolicyTemplate{*req.Policy}
+	}
+	rootID, wallets, err := s.svc.CreateNativeWalletCluster(r.Context(), req.NamePrefix, req.Count, req.Role, req.PrimaryRPCURL, tmpl...)
 	if err != nil {
 		writeSockErr(w, err)
 		return

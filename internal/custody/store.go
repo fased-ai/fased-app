@@ -1077,7 +1077,33 @@ func (s *Service) CreateNativeWallet(ctx context.Context, name, role, primaryRPC
 // CreateNativeWalletCluster generates a single 64-byte CSPRNG master seed sealed inside
 // signer-vault's hd_roots table and derives count Ed25519 wallets along SLIP-0010 hardened
 // Solana paths m/44'/501'/0'/0' .. m/44'/501'/(count-1)'/0' atomically in one transaction.
-func (s *Service) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string) (string, []WalletPublic, error) {
+// ApplyClusterPolicyTemplate applies an optional initial ClusterPolicyTemplate onto
+// DefaultBaselinePolicy(role) and returns the normalized policy with updated PolicyHash.
+func ApplyClusterPolicyTemplate(role string, tmpl ClusterPolicyTemplate) (WalletPolicy, error) {
+	pol := DefaultBaselinePolicy(role)
+	if tmpl.MaxPerTxLamports > 0 {
+		pol.SOLCap.MaxPerTxRaw = tmpl.MaxPerTxLamports
+	}
+	if tmpl.MaxDailyLamports > 0 {
+		pol.SOLCap.MaxDailyRaw = tmpl.MaxDailyLamports
+	}
+	if m := strings.ToLower(strings.TrimSpace(tmpl.ApprovalMode)); m != "" {
+		switch m {
+		case ApprovalManualReview, ApprovalSemiAuto, ApprovalBoundedAuto:
+			pol.ApprovalMode = m
+		default:
+			return WalletPolicy{}, fmt.Errorf("invalid approval mode %q", tmpl.ApprovalMode)
+		}
+	}
+	if pol.SOLCap.MaxDailyRaw > 0 && pol.SOLCap.MaxPerTxRaw > pol.SOLCap.MaxDailyRaw {
+		pol.SOLCap.MaxDailyRaw = pol.SOLCap.MaxPerTxRaw
+	}
+	pol = NormalizePolicy(pol)
+	pol.PolicyHash = ComputePolicyHash(pol)
+	return pol, nil
+}
+
+func (s *Service) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (string, []WalletPublic, error) {
 	if count < 1 || count > 25 {
 		return "", nil, errors.New("HD wallet cluster count must be between 1 and 25")
 	}
@@ -1153,6 +1179,13 @@ func (s *Service) CreateNativeWalletCluster(ctx context.Context, namePrefix stri
 		return "", nil, err
 	}
 	pol := DefaultBaselinePolicy(cleanRole)
+	if len(policyTmpl) > 0 {
+		var pErr error
+		pol, pErr = ApplyClusterPolicyTemplate(cleanRole, policyTmpl[0])
+		if pErr != nil {
+			return "", nil, pErr
+		}
+	}
 	con := DefaultConnections()
 	polBytes, _ := json.Marshal(pol)
 	conBytes, _ := json.Marshal(con)

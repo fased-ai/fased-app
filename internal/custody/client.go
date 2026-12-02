@@ -320,14 +320,18 @@ func (c *SocketClient) CreateNativeWallet(ctx context.Context, name, role, prima
 	return resp.Wallet, err
 }
 
-func (c *SocketClient) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string) (string, []WalletPublic, error) {
+func (c *SocketClient) CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (string, []WalletPublic, error) {
 	var resp struct {
 		RootID  string         `json:"rootId"`
 		Wallets []WalletPublic `json:"wallets"`
 	}
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/cluster", map[string]any{
+	payload := map[string]any{
 		"namePrefix": namePrefix, "count": count, "role": role, "primaryRpcUrl": primaryRPCURL,
-	}, &resp)
+	}
+	if len(policyTmpl) > 0 && (policyTmpl[0].MaxPerTxLamports > 0 || policyTmpl[0].MaxDailyLamports > 0 || strings.TrimSpace(policyTmpl[0].ApprovalMode) != "") {
+		payload["policy"] = policyTmpl[0]
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/wallets/cluster", payload, &resp)
 	return resp.RootID, resp.Wallets, err
 }
 

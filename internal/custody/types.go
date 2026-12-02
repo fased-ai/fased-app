@@ -220,6 +220,14 @@ type TokenDailyUsage struct {
 	ReservedRaw uint64 `json:"reservedRaw,string"`
 }
 
+// ClusterPolicyTemplate optionally specifies initial SOL spend caps and approval mode
+// applied atomically to every derived child wallet inside CreateNativeWalletCluster.
+type ClusterPolicyTemplate struct {
+	MaxPerTxLamports uint64 `json:"maxPerTxLamports,omitempty"`
+	MaxDailyLamports uint64 `json:"maxDailyLamports,omitempty"`
+	ApprovalMode     string `json:"approvalMode,omitempty"`
+}
+
 // WalletPublic is the ONLY wallet projection ever returned across IPC or HTTP.
 type WalletPublic struct {
 	ID                    string                     `json:"id"`

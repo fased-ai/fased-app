@@ -213,30 +213,21 @@ func (s *Store) CreateWalletCluster(ctx context.Context, req CreateWalletCluster
 		dailyLamports = v
 	}
 
-	rootID, derivedWallets, cErr := svc.CreateNativeWalletCluster(ctx, name, req.Count, role, strings.TrimSpace(req.RPCURL))
+	var tmpl []custody.ClusterPolicyTemplate
+	if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(req.ApprovalMode) != "" {
+		tmpl = []custody.ClusterPolicyTemplate{{
+			MaxPerTxLamports: perTxLamports,
+			MaxDailyLamports: dailyLamports,
+			ApprovalMode:     strings.TrimSpace(req.ApprovalMode),
+		}}
+	}
+	rootID, derivedWallets, cErr := svc.CreateNativeWalletCluster(ctx, name, req.Count, role, strings.TrimSpace(req.RPCURL), tmpl...)
 	if cErr != nil {
 		return WalletCluster{}, nil, fmt.Errorf("create HD wallet cluster: %w", cErr)
 	}
 	created := make([]custody.WalletPublic, 0, len(derivedWallets))
 	walletIDs := make([]string, 0, len(derivedWallets))
-	for i, w := range derivedWallets {
-		if perTxLamports > 0 || dailyLamports > 0 || strings.TrimSpace(req.ApprovalMode) != "" {
-			pol := w.Policy
-			if perTxLamports > 0 {
-				pol.SOLCap.MaxPerTxRaw = perTxLamports
-			}
-			if dailyLamports > 0 {
-				pol.SOLCap.MaxDailyRaw = dailyLamports
-			}
-			if m := strings.ToLower(strings.TrimSpace(req.ApprovalMode)); m == custody.ApprovalManualReview || m == custody.ApprovalSemiAuto || m == custody.ApprovalBoundedAuto {
-				pol.ApprovalMode = m
-			}
-			updated, uErr := svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "cluster-create")
-			if uErr != nil {
-				return WalletCluster{}, created, fmt.Errorf("apply cluster policy on wallet #%d: %w", i+1, uErr)
-			}
-			w = updated
-		}
+	for _, w := range derivedWallets {
 		created = append(created, w)
 		walletIDs = append(walletIDs, w.ID)
 	}

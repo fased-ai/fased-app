@@ -1459,6 +1459,26 @@ func isCommitPageCollisionErr(err error) bool {
 
 // SubmitCommit prepares and (when owner/auto-authorized) executes a RoleMining WEN mining commit,
 // splitting multi-bucket strategy distributions cleanly into per-bucket commits with sealed salts.
+func formatUnopenedRoundWindowError(rt *onchain.WENMiningRuntimeAccount, roundSlot uint64, nowSec int64) error {
+	if rt == nil || rt.Paused || (rt.Phase != 0 && rt.Phase != 1) || rt.Epoch <= 0 {
+		return nil
+	}
+	if rt.Issuance.LatestSlot != nil && roundSlot <= *rt.Issuance.LatestSlot {
+		return nil
+	}
+	startSec := rt.Epoch + int64(roundSlot)*onchain.WENMiningRoundIntervalSec
+	cutSec := startSec - onchain.WENMiningRoundIntervalSec
+	if nowSec < cutSec+onchain.WENMiningOpenRoundPublicDelaySec {
+		waitSec := max(int64(1), cutSec+onchain.WENMiningOpenRoundPublicDelaySec-nowSec)
+		return fmt.Errorf("round #%d is opening on-chain — public entry opens in %ds", roundSlot, waitSec)
+	}
+	if nowSec >= cutSec+onchain.WENMiningOpenRoundWindowSec {
+		nextOpenSec := max(int64(1), startSec-nowSec)
+		return fmt.Errorf("round #%d was not opened on-chain during its 30s open window — next round #%d opens in %ds", roundSlot, roundSlot+1, nextOpenSec)
+	}
+	return nil
+}
+
 func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(req.Cluster)
 	bind := e.resolveClusterBinding(ctx, c)
@@ -1560,6 +1580,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	shardID, baseEntryIndex := selectBestCommitShard(rk, shards, req.ShardID, req.ExplicitShard, len(legs))
 	prependOpenRound := false
 	govConfigAddr := ""
+	var unopenedRoundErr error
 	if !e.fixture && rk == nil && snap.Runtime != nil {
 		rt := snap.Runtime
 		nowSec := e.now().UTC().Unix()
@@ -1575,6 +1596,8 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 					govConfigAddr = addr
 				}
 			}
+		} else {
+			unopenedRoundErr = formatUnopenedRoundWindowError(rt, round.RoundSlot, nowSec)
 		}
 	}
 
@@ -1650,6 +1673,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			WENMining:   wmReq,
 		})
 		if err != nil {
+			if unopenedRoundErr != nil && strings.Contains(strings.ToLower(err.Error()), "simulation failed") {
+				return custody.WalletReview{}, nil, unopenedRoundErr
+			}
 			return custody.WalletReview{}, nil, err
 		}
 		if req.DryRunPreview {
