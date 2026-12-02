@@ -94,7 +94,7 @@ func (c *Client) SendWithRebroadcast(ctx context.Context, q Quote, packet []byte
 	res := RebroadcastResult{Signature: signature}
 	packetB64 := base64.StdEncoding.EncodeToString(packet)
 
-	checkStatus := func() (confirmed, failedOnChain bool, statusErr error) {
+	checkStatus := func(searchHistory bool) (confirmed, failedOnChain bool, statusErr error) {
 		var status struct {
 			Value []*struct {
 				Err          json.RawMessage `json:"err"`
@@ -103,7 +103,7 @@ func (c *Client) SendWithRebroadcast(ctx context.Context, q Quote, packet []byte
 		}
 		if callErr := c.rpcCall(ctx, "getSignatureStatuses", []any{
 			[]string{signature},
-			map[string]any{"searchTransactionHistory": true},
+			map[string]any{"searchTransactionHistory": searchHistory},
 		}, &status); callErr != nil {
 			return false, false, callErr
 		}
@@ -125,7 +125,11 @@ func (c *Client) SendWithRebroadcast(ctx context.Context, q Quote, packet []byte
 			return res, err
 		}
 		if attempt > 1 {
-			confirmed, failedOnChain, statusErr := checkStatus()
+			// Fast-first 1-credit recent status check; archival history only on final attempt if nil.
+			confirmed, failedOnChain, statusErr := checkStatus(false)
+			if statusErr == nil && !confirmed && !failedOnChain && attempt == maxAttempts {
+				confirmed, failedOnChain, statusErr = checkStatus(true)
+			}
 			if statusErr == nil {
 				if confirmed {
 					res.Confirmed = true
@@ -185,7 +189,10 @@ func (c *Client) SendWithRebroadcast(ctx context.Context, q Quote, packet []byte
 			}
 		}
 		if sendOK {
-			confirmed, failedOnChain, statusErr := checkStatus()
+			confirmed, failedOnChain, statusErr := checkStatus(false)
+			if statusErr == nil && !confirmed && !failedOnChain && attempt == maxAttempts {
+				confirmed, failedOnChain, statusErr = checkStatus(true)
+			}
 			if statusErr == nil {
 				if confirmed {
 					res.Confirmed = true

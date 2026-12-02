@@ -144,7 +144,7 @@ func (s *Service) startRecorderLoop(cfg RecorderConfig) {
 		var pendingLiqs []LiquidationEvent
 
 		flushBuffers := func() {
-			fCtx, fCancel := context.WithTimeout(ctx, 4*time.Second)
+			fCtx, fCancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer fCancel()
 			flushed := false
 			if len(pendingTrades) > 0 {

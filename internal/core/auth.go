@@ -224,31 +224,37 @@ func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID stri
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires<=?", now); err != nil {
 		return err
 	}
+	var pruneErr error
 	if nodeID != "" {
-		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash IN (
+		_, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash IN (
 			SELECT s.token_hash FROM sessions s
 			JOIN remote_sessions r ON r.token_hash=s.token_hash
 			WHERE r.node_id=?
 			ORDER BY s.expires DESC, s.rowid DESC
 			LIMIT -1 OFFSET ?
 		)`, nodeID, maxRemoteSessionsPerNode-1)
-		return err
+	} else {
+		var version int
+		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+			return err
+		}
+		if version >= RemoteOwnerStateSchema {
+			_, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions) AND rowid NOT IN (
+				SELECT rowid FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions)
+				ORDER BY expires DESC, rowid DESC LIMIT ?
+			)`, maxLocalSessions-1)
+		} else {
+			_, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE rowid NOT IN (
+				SELECT rowid FROM sessions ORDER BY expires DESC, rowid DESC LIMIT ?
+			)`, maxLocalSessions-1)
+		}
 	}
-	var version int
-	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return err
+	if pruneErr != nil {
+		return pruneErr
 	}
-	if version >= RemoteOwnerStateSchema {
-		_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions) AND rowid NOT IN (
-			SELECT rowid FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions)
-			ORDER BY expires DESC, rowid DESC LIMIT ?
-		)`, maxLocalSessions-1)
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE rowid NOT IN (
-		SELECT rowid FROM sessions ORDER BY expires DESC, rowid DESC LIMIT ?
-	)`, maxLocalSessions-1)
-	return err
+	// Best-effort prune of orphaned session_activity rows so the table cannot grow unbounded.
+	_, _ = tx.ExecContext(ctx, `DELETE FROM session_activity WHERE token_hash NOT IN (SELECT token_hash FROM sessions)`)
+	return nil
 }
 
 func (s *Store) NewSession(ctx context.Context) (string, error) {
@@ -363,7 +369,10 @@ func (s *Store) touchSessionIdle(ctx context.Context, th string, nowUnix int64) 
 		return true
 	}
 	if err != nil {
-		return true
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return true
+		}
+		return false
 	}
 	if nowUnix-lastSeen > int64(SessionIdleTimeout.Seconds()) {
 		return false

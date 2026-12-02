@@ -200,20 +200,27 @@ func (s *Service) SyncServer(ctx context.Context, id string) (ServerConfig, erro
 		return ServerConfig{}, fmt.Errorf("decode tools/list: %w", err)
 	}
 	// Anti-rug-pull pinning: compute canonical SHA-256 of each tool definition and
-	// flag any schema/description/annotation drift against previously synced tools.
-	prevHash := make(map[string]string, len(cfg.Tools))
+	// preserve the previously pinned SchemaSHA256 on drift (storing the drifted hash in
+	// PendingSchemaSHA256) so repeated SyncServer calls cannot silently clear SchemaDrift
+	// without explicit owner approval via ApproveToolSchema.
+	prevByName := make(map[string]RemoteTool, len(cfg.Tools))
 	for _, old := range cfg.Tools {
 		if old.SchemaSHA256 != "" {
-			prevHash[old.Name] = old.SchemaSHA256
+			prevByName[old.Name] = old
 		}
 	}
 	var driftErr string
 	for i := range toolsResp.Tools {
 		h := hashRemoteToolSchema(toolsResp.Tools[i])
-		toolsResp.Tools[i].SchemaSHA256 = h
-		if oldH, existed := prevHash[toolsResp.Tools[i].Name]; existed && oldH != h {
+		if prev, existed := prevByName[toolsResp.Tools[i].Name]; existed && prev.SchemaSHA256 != h {
+			toolsResp.Tools[i].SchemaSHA256 = prev.SchemaSHA256
+			toolsResp.Tools[i].PendingSchemaSHA256 = h
 			toolsResp.Tools[i].SchemaDrift = true
 			driftErr = fmt.Sprintf("MCP tool %q schema changed after sync (rug-pull protection); review and re-approve before calling", toolsResp.Tools[i].Name)
+		} else {
+			toolsResp.Tools[i].SchemaSHA256 = h
+			toolsResp.Tools[i].PendingSchemaSHA256 = ""
+			toolsResp.Tools[i].SchemaDrift = false
 		}
 	}
 
@@ -241,8 +248,46 @@ func hashRemoteToolSchema(t RemoteTool) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ApproveToolSchema explicitly accepts a drifted remote MCP tool schema after owner review,
+// promoting PendingSchemaSHA256 to the pinned SchemaSHA256 and clearing SchemaDrift.
+func (s *Service) ApproveToolSchema(ctx context.Context, serverID, toolName string) (ServerConfig, error) {
+	cfg, _, err := s.store.getServer(ctx, serverID)
+	if err != nil {
+		return ServerConfig{}, err
+	}
+	name := strings.TrimSpace(toolName)
+	if name == "" {
+		return ServerConfig{}, errors.New("toolName is required")
+	}
+	found := false
+	anyDriftLeft := false
+	for i := range cfg.Tools {
+		if cfg.Tools[i].Name == name {
+			found = true
+			if cfg.Tools[i].PendingSchemaSHA256 != "" {
+				cfg.Tools[i].SchemaSHA256 = cfg.Tools[i].PendingSchemaSHA256
+				cfg.Tools[i].PendingSchemaSHA256 = ""
+			} else {
+				cfg.Tools[i].SchemaSHA256 = hashRemoteToolSchema(cfg.Tools[i])
+			}
+			cfg.Tools[i].SchemaDrift = false
+		}
+		if cfg.Tools[i].SchemaDrift {
+			anyDriftLeft = true
+		}
+	}
+	if !found {
+		return ServerConfig{}, fmt.Errorf("tool %q not found on MCP server %q", name, serverID)
+	}
+	lastErr := cfg.LastError
+	if !anyDriftLeft {
+		lastErr = ""
+	}
+	return s.store.updateCapabilities(ctx, serverID, cfg.Tools, cfg.Resources, cfg.LastSyncAt, lastErr)
+}
+
 // CallTool invokes a named tool on a configured external MCP server after enforcing
-// enabled state, read-only guard, and optional tool allowlist.
+// enabled state, synced schema pinning, read-only guard, and optional tool allowlist.
 func (s *Service) CallTool(ctx context.Context, serverID, toolName string, rawArgs json.RawMessage) (CallResult, error) {
 	cfg, bearer, err := s.store.getServer(ctx, serverID)
 	if err != nil {
@@ -258,10 +303,15 @@ func (s *Service) CallTool(ctx context.Context, serverID, toolName string, rawAr
 	if cfg.ReadOnly && isMutatingToolName(name) {
 		return CallResult{}, fmt.Errorf("tool %q blocked by read-only MCP client policy", name)
 	}
+	if len(cfg.Tools) == 0 {
+		return CallResult{}, fmt.Errorf("MCP server %q must be synced before calling tool %q", serverID, name)
+	}
+	matchedTool := false
 	for _, tMeta := range cfg.Tools {
 		if tMeta.Name != name {
 			continue
 		}
+		matchedTool = true
 		if tMeta.SchemaDrift {
 			return CallResult{}, fmt.Errorf("tool %q blocked due to schema change after initial sync (rug-pull protection)", name)
 		}
@@ -274,6 +324,9 @@ func (s *Service) CallTool(ctx context.Context, serverID, toolName string, rawAr
 			}
 		}
 		break
+	}
+	if !matchedTool {
+		return CallResult{}, fmt.Errorf("tool %q is not in synced tool catalog for server %q (sync server first)", name, serverID)
 	}
 	if len(cfg.AllowedTools) > 0 {
 		allowed := false

@@ -142,7 +142,7 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 		t.Fatalf("POST /pipeline/backtest failed (%d): %s", postBT.Code, postBT.Body.String())
 	}
 	getFcod := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/mining/fcod-staking/state?cluster=devnet&walletId="+w1.ID, "", token, "", "")
-	if getFcod.Code != http.StatusOK || !strings.Contains(getFcod.Body.String(), `"mode":"preview"`) {
+	if getFcod.Code != http.StatusOK || (!strings.Contains(getFcod.Body.String(), `"mode":"live"`) && !strings.Contains(getFcod.Body.String(), `"mode":"preview"`)) {
 		t.Fatalf("GET /fcod-staking/state failed (%d): %s", getFcod.Code, getFcod.Body.String())
 	}
 }

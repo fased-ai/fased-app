@@ -1154,19 +1154,50 @@ export function MineWorkspace() {
   useEffect(() => {
     if (subRoute !== "stake" || core.mode !== "ready") return;
     let cancelled = false;
-    const pullFcod = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void fetchFcodStakingState(core, cluster, selectedWalletId)
-        .then((st) => {
-          if (!cancelled) setFcodState(st);
-        })
-        .catch(() => {});
+    let timerId: number | undefined;
+    let errStreak = 0;
+    const schedule = (ms: number) => {
+      if (cancelled) return;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        void pullFcod();
+      }, ms);
     };
-    pullFcod();
-    const timer = window.setInterval(pullFcod, 15_000);
+    const pullFcod = async () => {
+      if (cancelled) return;
+      if (
+        (typeof document !== "undefined" && document.hidden) ||
+        (typeof navigator !== "undefined" && navigator.onLine === false)
+      ) {
+        schedule(15_000);
+        return;
+      }
+      try {
+        const st = await fetchFcodStakingState(core, cluster, selectedWalletId);
+        if (!cancelled) {
+          setFcodState(st);
+          errStreak = 0;
+        }
+        schedule(15_000);
+      } catch {
+        errStreak = Math.min(errStreak + 1, 4);
+        schedule(Math.min(120_000, 15_000 * Math.pow(2, errStreak - 1)));
+      }
+    };
+    void pullFcod();
+    const onOnline = () => {
+      errStreak = 0;
+      void pullFcod();
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onOnline);
+    }
     return () => {
       cancelled = true;
-      window.clearInterval(timer);
+      if (timerId !== undefined) window.clearTimeout(timerId);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onOnline);
+      }
     };
   }, [subRoute, core, cluster, selectedWalletId]);
 
@@ -1376,27 +1407,70 @@ export function MineWorkspace() {
     return () => window.clearInterval(id);
   }, []);
 
-  // Periodic protocol/round refresh (60s when WS/SSE live, 15s disconnected) + 3s candle HTTP fallback ONLY when stream is disconnected
+  const countdownSecRef = useRef(countdownSec);
+  countdownSecRef.current = countdownSec;
+
+  // Periodic protocol/round refresh (60s when WS/SSE live, 15s disconnected) + adaptive candle HTTP fallback ONLY when stream is disconnected
   useEffect(() => {
     if (core.mode !== "ready") return;
+    let cancelled = false;
     let lastFullSyncAt = Date.now();
-    const id = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
+    let lastVisibilityWakeAt = 0;
+    let syncErrStreak = 0;
+    let candleErrStreak = 0;
+    let syncTimer: number | undefined;
+    let candleTimer: number | undefined;
+
+    const runSyncTick = async () => {
+      if (cancelled) return;
+      const hidden = typeof document !== "undefined" && document.hidden;
+      const offline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
       const st = streamClient?.getStatus?.();
       const connected = st === "ws" || st === "sse";
-      const minIntervalMs = connected ? 60_000 : 15_000;
+      const baseMs = connected ? 60_000 : 15_000;
+      if (hidden || offline) {
+        syncTimer = window.setTimeout(() => void runSyncTick(), 15_000);
+        return;
+      }
       const nowMs = Date.now();
-      if (nowMs - lastFullSyncAt < minIntervalMs) return;
-      lastFullSyncAt = nowMs;
-      void reloadRef.current();
-    }, 15_000);
-    const fallbackId = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (nowMs - lastFullSyncAt >= baseMs) {
+        lastFullSyncAt = nowMs;
+        try {
+          await reloadRef.current();
+          syncErrStreak = 0;
+        } catch {
+          syncErrStreak = Math.min(syncErrStreak + 1, 4);
+        }
+      }
+      const nextMs =
+        syncErrStreak > 0
+          ? Math.min(120_000, 15_000 * Math.pow(2, syncErrStreak - 1))
+          : 15_000;
+      if (!cancelled) {
+        syncTimer = window.setTimeout(() => void runSyncTick(), nextMs);
+      }
+    };
+
+    const runCandleFallback = async () => {
+      if (cancelled) return;
+      const hidden = typeof document !== "undefined" && document.hidden;
+      const offline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
       const st = streamClient?.getStatus?.();
-      if (st === "ws" || st === "sse") return;
-      void fetchMiningCandles(core, candleIntervalRef.current, 300)
-        .then((cd) => {
-          if (!cd) return;
+      if (hidden || offline || st === "ws" || st === "sse") {
+        candleErrStreak = 0;
+        candleTimer = window.setTimeout(() => void runCandleFallback(), 3_000);
+        return;
+      }
+      try {
+        const cd = await fetchMiningCandles(
+          core,
+          candleIntervalRef.current,
+          300,
+        );
+        candleErrStreak = 0;
+        if (!cancelled && cd) {
           if (Array.isArray(cd.candles)) {
             setCandles(cd.candles);
             if (candleIntervalRef.current === "10m") {
@@ -1419,16 +1493,56 @@ export function MineWorkspace() {
                 ? cd.livePrice
                 : prev.livePrice,
           }));
-        })
-        .catch(() => {});
-    }, 3_000);
+        }
+      } catch {
+        candleErrStreak = Math.min(candleErrStreak + 1, 4);
+      }
+      const nextMs =
+        candleErrStreak > 0
+          ? Math.min(30_000, 3_000 * Math.pow(2, candleErrStreak - 1))
+          : 3_000;
+      if (!cancelled) {
+        candleTimer = window.setTimeout(() => void runCandleFallback(), nextMs);
+      }
+    };
+
+    const onVisibilityOrOnline = () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false)
+        return;
+      const nowMs = Date.now();
+      if (nowMs - lastVisibilityWakeAt < 3_000) return;
+      lastVisibilityWakeAt = nowMs;
+      syncErrStreak = 0;
+      candleErrStreak = 0;
+      lastFullSyncAt = nowMs;
+      void reloadRef.current();
+    };
+
+    syncTimer = window.setTimeout(() => void runSyncTick(), 15_000);
+    candleTimer = window.setTimeout(() => void runCandleFallback(), 3_000);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityOrOnline);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", onVisibilityOrOnline);
+    }
     return () => {
-      window.clearInterval(id);
-      window.clearInterval(fallbackId);
+      cancelled = true;
+      if (syncTimer !== undefined) window.clearTimeout(syncTimer);
+      if (candleTimer !== undefined) window.clearTimeout(candleTimer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityOrOnline);
+      }
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", onVisibilityOrOnline);
+      }
     };
   }, [core, streamClient]);
 
   // Phase-boundary fast polling (lightweight status-only, capped at 5 zero-countdown ticks per slot)
+  // NOTE: Keep countdownSec OUT of the effect deps (use countdownSecRef) so the 3s timer isn't reset every 1s!
   const isLiveFeedRound = Boolean(
     status?.round &&
     status.round.source !== "simulation" &&
@@ -1443,21 +1557,46 @@ export function MineWorkspace() {
       countdownSec <= 2);
   useEffect(() => {
     if (core.mode !== "ready" || !nearPhaseBoundary) return;
-    const id = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      if (countdownSec <= 2) {
-        const tracker = boundaryZeroTicksRef.current;
-        if (tracker.slot !== currentRoundSlotNum) {
-          tracker.slot = currentRoundSlotNum;
-          tracker.count = 0;
+    let cancelled = false;
+    let errStreak = 0;
+    let timerId: number | undefined;
+    const tickBoundary = async () => {
+      if (cancelled) return;
+      const hidden = typeof document !== "undefined" && document.hidden;
+      const offline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+      if (!hidden && !offline) {
+        const curCountdown = countdownSecRef.current;
+        let skip = false;
+        if (curCountdown <= 2) {
+          const tracker = boundaryZeroTicksRef.current;
+          if (tracker.slot !== currentRoundSlotNum) {
+            tracker.slot = currentRoundSlotNum;
+            tracker.count = 0;
+          }
+          tracker.count += 1;
+          if (tracker.count > 5) skip = true;
         }
-        tracker.count += 1;
-        if (tracker.count > 5) return;
+        if (!skip) {
+          try {
+            await liveRoundReloadRef.current();
+            errStreak = 0;
+          } catch {
+            errStreak = Math.min(errStreak + 1, 3);
+          }
+        }
       }
-      void liveRoundReloadRef.current();
-    }, 3_000);
-    return () => window.clearInterval(id);
-  }, [core.mode, nearPhaseBoundary, countdownSec, currentRoundSlotNum]);
+      if (!cancelled) {
+        const nextMs = Math.min(15_000, 3_000 * Math.pow(2, errStreak));
+        timerId = window.setTimeout(() => void tickBoundary(), nextMs);
+      }
+    };
+    timerId = window.setTimeout(() => void tickBoundary(), 3_000);
+    return () => {
+      cancelled = true;
+      if (timerId !== undefined) window.clearTimeout(timerId);
+    };
+  }, [core.mode, nearPhaseBoundary, currentRoundSlotNum]);
 
   // Detect newly settled rounds (1r and 2r+ sessions) and emit cascading win toast + sound + alert history.
   useEffect(() => {
@@ -2082,6 +2221,9 @@ export function MineWorkspace() {
       status?.round.roundSlot ??
       0;
     try {
+      const isBtcSolEscape = asset === "btc" && Boolean(item?.solEscape);
+      const isBtcPartialDualEscape =
+        asset === "btc" && Boolean(item?.partialDualEscape);
       const res = await submitMiningClaim(
         core,
         {
@@ -2089,10 +2231,14 @@ export function MineWorkspace() {
           cluster,
           asset,
           roundSlot: slot,
-          shardId: item?.shardId ?? 0,
+          shardId: item?.shardId !== undefined ? item.shardId : 255,
           page: item?.page ?? 0,
           entryRow: item?.entryRow ?? 0,
-          createAta: asset !== "sol",
+          solEscape: isBtcSolEscape,
+          partialDualEscape: isBtcPartialDualEscape,
+          createAta:
+            asset === "sat" ||
+            (asset === "btc" && (!isBtcSolEscape || isBtcPartialDualEscape)),
         },
         stepUpToken,
       );

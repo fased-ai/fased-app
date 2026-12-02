@@ -189,6 +189,32 @@ func (h *HTTPHandler) mcpClientsAPI(w http.ResponseWriter, r *http.Request, toke
 		}
 		writeJSON(w, 200, updated)
 
+	case strings.HasSuffix(rel, "/approve-schema") && !strings.Contains(strings.TrimSuffix(rel, "/approve-schema"), "/"):
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		id := strings.TrimSuffix(rel, "/approve-schema")
+		var body struct {
+			Tool string `json:"tool"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		updated, err := svc.ApproveToolSchema(ctx, id, body.Tool)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				writeError(w, 404, "external MCP server not found")
+				return
+			}
+			writeError(w, 400, err.Error())
+			return
+		}
+		writeJSON(w, 200, updated)
+
 	case strings.HasSuffix(rel, "/call") && !strings.Contains(strings.TrimSuffix(rel, "/call"), "/"):
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

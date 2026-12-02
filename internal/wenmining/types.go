@@ -100,6 +100,9 @@ type RoundTelemetry struct {
 	Source            string        `json:"source"` // devnet-rpc | cached | simulation
 	BPFVerified       bool          `json:"bpfVerified"`
 	DeployedSHA256    string        `json:"deployedSha256"`
+	RoundAvailable    bool          `json:"roundAvailable"`
+	CanOpenRound      bool          `json:"canOpenRound,omitempty"`
+	PublicOpenInSec   int64         `json:"publicOpenInSec,omitempty"`
 }
 
 // StreakEntry records one settled round chip for the 24-round streak strip.
@@ -822,11 +825,13 @@ type FcodStakingState struct {
 	ExitFeeBps            uint16             `json:"exitFeeBps"`
 	ExchangeRate          float64            `json:"exchangeRate"`
 	EffectiveAssetsFcod   float64            `json:"effectiveAssetsFcod"`
+	EffectiveAssetsAtoms  string             `json:"effectiveAssetsAtoms,omitempty"`
 	StreamRemainingFcod   float64            `json:"streamRemainingFcod"`
 	StreamEndTs           int64              `json:"streamEndTs"`
 	StreamDurationSecs    int64              `json:"streamDurationSecs"`
 	XfcodSupply           float64            `json:"xfcodSupply"`
 	TotalShares           float64            `json:"totalShares,omitempty"`
+	TotalSharesAtoms      string             `json:"totalSharesAtoms,omitempty"`
 	PendingActionHash     string             `json:"pendingActionHash,omitempty"`
 	PendingActionEta      int64              `json:"pendingActionEta,omitempty"`
 	TotalRewardsFunded    float64            `json:"totalRewardsFunded"`

@@ -424,10 +424,29 @@ func (e *Engine) Tick(ctx context.Context) {
 			continue
 		}
 		if t.NextRunAt > 0 && nowUnix >= t.NextRunAt {
+			// Skip already-running tasks (prevents 1s duplicate concurrent spawns on runs > 1s).
+			e.runMu.Lock()
+			busy := e.hasInFlightLocked(t.ID)
+			if !busy {
+				e.inFlight[t.ID] = func() {}
+			}
+			e.runMu.Unlock()
+			if busy {
+				continue
+			}
 			taskCopy := t
-			e.spawnTracked(func(runCtx context.Context) {
+			if !e.spawnTracked(func(runCtx context.Context) {
+				defer func() {
+					e.runMu.Lock()
+					delete(e.inFlight, taskCopy.ID)
+					e.runMu.Unlock()
+				}()
 				_, _ = e.RunTaskNow(runCtx, taskCopy.ID, RunInput{TriggerSource: "scheduler"})
-			})
+			}) {
+				e.runMu.Lock()
+				delete(e.inFlight, taskCopy.ID)
+				e.runMu.Unlock()
+			}
 		}
 	}
 }
@@ -527,7 +546,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		return TaskRun{}, errors.New("task is killed")
 	}
 	if t.Tainted && (t.HasLiveWalletBinding() || t.ApprovalPolicy == ApprovalAuto) {
-		return TaskRun{}, errors.New("tainted task blocked from live or autonomous execution until reviewed")
+		reason := "tainted task blocked from live or autonomous execution until reviewed"
+		if input.TriggerSource == "scheduler" && t.Status == StatusActive {
+			_, _ = e.Pause(context.Background(), t.ID, reason)
+		}
+		return TaskRun{}, errors.New(reason)
 	}
 
 	// Enforce DailyLossCapUSD and cumulative MaxSpendUSD fail-closed before executing.

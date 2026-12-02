@@ -436,6 +436,13 @@ export function MineComposer({
   // Complete primary CTA state machine
   const inUnrevealedReveal = phaseUpper === "REVEAL" && hasUnrevealedEntries;
   const needsWalletForSingle = !selectedWalletId && safeRounds <= 1;
+  const roundNotOpenedYet =
+    isLiveRound &&
+    safeRounds <= 1 &&
+    round?.roundAvailable === false &&
+    !round?.canOpenRound &&
+    !inUnrevealedReveal;
+  const publicOpenWaitSec = round?.publicOpenInSec ?? 0;
   const entryClosedForSingle =
     isLiveRound && safeRounds <= 1 && pastCommitCutoff && !inUnrevealedReveal;
   const ctaDisabled =
@@ -443,6 +450,7 @@ export function MineComposer({
     isPaused ||
     mainnetLocked ||
     entryClosedForSingle ||
+    roundNotOpenedYet ||
     (!needsWalletForSingle &&
       !inUnrevealedReveal &&
       (safeRounds === 0 ||
@@ -465,11 +473,15 @@ export function MineComposer({
               ? phaseUpper === "REVEAL"
                 ? "Entry closed · Reveal"
                 : "Entry closed · Locked"
-              : fundingInsufficient
-                ? "Insufficient SOL"
-                : safeRounds > 1
-                  ? `Mine · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
-                  : `Mine · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
+              : roundNotOpenedYet
+                ? publicOpenWaitSec > 0
+                  ? `Opens in ${publicOpenWaitSec}s`
+                  : "Round not opened"
+                : fundingInsufficient
+                  ? "Insufficient SOL"
+                  : safeRounds > 1
+                    ? `Mine · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
+                    : `Mine · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
     if (needsWalletForSingle && onAddWallet) {

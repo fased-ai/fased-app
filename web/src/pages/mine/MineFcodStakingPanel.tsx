@@ -147,18 +147,8 @@ export function MineFcodStakingPanel({
     return () => window.clearInterval(timer);
   }, [isStreaming, streamEndTs]);
 
-  const exchangeRate =
-    configured &&
-    typeof fcodState?.exchangeRate === "number" &&
-    Number.isFinite(fcodState.exchangeRate) &&
-    fcodState.exchangeRate > 0
-      ? fcodState.exchangeRate
-      : 1;
-  const rateText = exchangeRate.toFixed(6);
-  const appreciationPct = (exchangeRate - 1) * 100;
-  const showAppreciation = configured && appreciationPct > 0.005;
-
-  const effectiveAssetsFcod = fcodState?.effectiveAssetsFcod ?? 0;
+  const observedAtSec = fcodState?.observedAt ?? 0;
+  const baseEffectiveAssetsFcod = fcodState?.effectiveAssetsFcod ?? 0;
   const xfcodSupply = fcodState?.xfcodSupply ?? 0;
   const totalShares =
     typeof fcodState?.totalShares === "number" && fcodState.totalShares > 0
@@ -171,11 +161,44 @@ export function MineFcodStakingPanel({
       ? fcodState.decimals
       : 9;
   const virtualUnits = 1_000 / Math.pow(10, fcodDecimals);
-  const totalPooledFcod = effectiveAssetsFcod + streamRemainingFcod;
+
+  // Live 1s stream projection matching WEN's FcodStakingPanel so effectiveAssets & rate advance smoothly while streaming.
+  let liveStreamDelta = 0;
+  if (isStreaming && observedAtSec > 0 && streamEndTs > observedAtSec) {
+    const elapsedSinceObs = Math.max(
+      0,
+      Math.min(nowSec, streamEndTs) - observedAtSec,
+    );
+    const remAtObs = Math.max(1, streamEndTs - observedAtSec);
+    liveStreamDelta = streamRemainingFcod * (elapsedSinceObs / remAtObs);
+  }
+  const effectiveAssetsFcod = baseEffectiveAssetsFcod + liveStreamDelta;
+  const liveStreamRemainingFcod = Math.max(
+    0,
+    streamRemainingFcod - liveStreamDelta,
+  );
+  const baseExchangeRate =
+    configured &&
+    typeof fcodState?.exchangeRate === "number" &&
+    Number.isFinite(fcodState.exchangeRate) &&
+    fcodState.exchangeRate > 0
+      ? fcodState.exchangeRate
+      : 1;
+  const exchangeRate =
+    configured && liveStreamDelta > 0 && totalShares + virtualUnits > 0
+      ? (effectiveAssetsFcod + virtualUnits) / (totalShares + virtualUnits)
+      : baseExchangeRate;
+  const rateText = exchangeRate.toFixed(6);
+  const appreciationPct = (exchangeRate - 1) * 100;
+  const showAppreciation = configured && appreciationPct > 0.005;
+
+  const totalPooledFcod = effectiveAssetsFcod + liveStreamRemainingFcod;
   const walletFcod = fcodState?.walletFcodBalance ?? 0;
   const walletXfcod = fcodState?.walletXfcodBalance ?? 0;
   const walletPositionFcod =
-    fcodState?.walletPositionFcod ?? walletXfcod * exchangeRate;
+    liveStreamDelta > 0 && walletXfcod > 0
+      ? walletXfcod * exchangeRate
+      : (fcodState?.walletPositionFcod ?? walletXfcod * exchangeRate);
 
   // Honest real share percentage (never multiplied or inflated)
   const realWalletSharePct =

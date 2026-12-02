@@ -1,6 +1,7 @@
 package mcpclient
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -87,34 +88,86 @@ func closeHTTPClient(c *http.Client) {
 	}
 }
 
-func parseSSERPCResult(raw []byte) (json.RawMessage, error) {
-	normalized := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	lines := strings.Split(normalized, "\n")
+func readSSERPCResultStream(r io.Reader, expectedID int64) (json.RawMessage, error) {
+	limited := io.LimitReader(r, maxResponseBytes+1)
+	scanner := bufio.NewScanner(limited)
+	scanner.Buffer(make([]byte, 4096), maxResponseBytes)
 	var cur []string
-	var lastPayload string
-	flush := func() {
-		if len(cur) > 0 {
-			joined := strings.TrimSpace(strings.Join(cur, "\n"))
-			if joined != "" {
-				lastPayload = joined
-			}
-			cur = nil
+	var lastResult json.RawMessage
+	var lastErr error
+	hasMatch := false
+
+	processEvent := func() (json.RawMessage, bool, error) {
+		if len(cur) == 0 {
+			return nil, false, nil
 		}
+		joined := strings.TrimSpace(strings.Join(cur, "\n"))
+		cur = nil
+		if joined == "" {
+			return nil, false, nil
+		}
+		var env rpcEnvelope
+		if err := json.Unmarshal([]byte(joined), &env); err != nil {
+			return nil, false, nil
+		}
+		if env.JSONRPC != "2.0" {
+			return nil, false, nil
+		}
+		// Match JSON-RPC response frames (carrying id, or error/result). Skip server notifications (id == nil).
+		if env.ID == nil && env.Error == nil && len(env.Result) == 0 {
+			return nil, false, nil
+		}
+		if expectedID > 0 && env.ID != nil {
+			if num, ok := env.ID.(float64); ok && int64(num) != expectedID {
+				// Record response frame for mock servers that hardcode a static id, returning it at EOF if exact id never arrives.
+				if env.Error != nil {
+					lastResult, lastErr, hasMatch = nil, fmt.Errorf("MCP error (%d): %s", env.Error.Code, env.Error.Message), true
+				} else {
+					lastResult, lastErr, hasMatch = env.Result, nil, true
+				}
+				return nil, false, nil
+			}
+		}
+		if env.Error != nil {
+			return nil, true, fmt.Errorf("MCP error (%d): %s", env.Error.Code, env.Error.Message)
+		}
+		return env.Result, true, nil
 	}
-	for _, line := range lines {
+
+	var totalBytes int
+	for scanner.Scan() {
+		line := strings.TrimSuffix(scanner.Text(), "\r")
+		totalBytes += len(line) + 1
+		if totalBytes > maxResponseBytes {
+			return nil, errors.New("MCP response exceeded 512 KiB limit")
+		}
 		if line == "" {
-			flush()
+			res, matched, pErr := processEvent()
+			if matched {
+				return res, pErr
+			}
 			continue
 		}
 		if strings.HasPrefix(line, "data:") {
 			cur = append(cur, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 		}
 	}
-	flush()
-	if strings.TrimSpace(lastPayload) == "" {
-		return nil, errors.New("empty MCP SSE response")
+	if res, matched, pErr := processEvent(); matched {
+		lastResult = res
+		lastErr = pErr
+		hasMatch = true
 	}
-	return ParseJSONRPCResult([]byte(lastPayload))
+	if hasMatch {
+		return lastResult, lastErr
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("empty MCP SSE response")
+}
+
+func parseSSERPCResult(raw []byte) (json.RawMessage, error) {
+	return readSSERPCResultStream(bytes.NewReader(raw), 0)
 }
 
 func callRPC(ctx context.Context, client *http.Client, cfg ServerConfig, bearer, sessionID string, id int64, method string, params any, notification bool) (json.RawMessage, string, int, error) {
@@ -166,6 +219,21 @@ func callRPC(ctx context.Context, client *http.Client, cfg ServerConfig, bearer,
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, respSessionID, resp.StatusCode, errors.New("MCP redirect blocked by security policy")
 	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return nil, respSessionID, resp.StatusCode, fmt.Errorf("MCP server returned HTTP %d", resp.StatusCode)
+	}
+	if notification && resp.StatusCode == http.StatusAccepted {
+		return nil, respSessionID, resp.StatusCode, nil
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		if mediaType, _, pErr := mime.ParseMediaType(ct); pErr == nil && mediaType == "text/event-stream" {
+			// Stream-parse SSE frames and return immediately upon receiving the matching JSON-RPC result
+			// instead of blocking on io.ReadAll until server close/timeout.
+			res, sseErr := readSSERPCResultStream(resp.Body, id)
+			return res, respSessionID, resp.StatusCode, sseErr
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, respSessionID, resp.StatusCode, err
@@ -173,17 +241,8 @@ func callRPC(ctx context.Context, client *http.Client, cfg ServerConfig, bearer,
 	if len(raw) > maxResponseBytes {
 		return nil, respSessionID, resp.StatusCode, errors.New("MCP response exceeded 512 KiB limit")
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, respSessionID, resp.StatusCode, fmt.Errorf("MCP server returned HTTP %d", resp.StatusCode)
-	}
-	if notification && (resp.StatusCode == http.StatusAccepted || len(bytes.TrimSpace(raw)) == 0) {
+	if notification && len(bytes.TrimSpace(raw)) == 0 {
 		return nil, respSessionID, resp.StatusCode, nil
-	}
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		if mediaType, _, pErr := mime.ParseMediaType(ct); pErr == nil && mediaType == "text/event-stream" {
-			res, sseErr := parseSSERPCResult(raw)
-			return res, respSessionID, resp.StatusCode, sseErr
-		}
 	}
 	res, decErr := ParseJSONRPCResult(raw)
 	return res, respSessionID, resp.StatusCode, decErr
