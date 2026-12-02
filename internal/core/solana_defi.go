@@ -150,7 +150,7 @@ func curatedSolanaDeFiPools() []SolanaDeFiPool {
 			Category:       "wen_fcode",
 			Kind:           "damm_lp",
 			ProgramID:      onchain.MeteoraDAMMProgram,
-			TokenAMint:     onchain.SOL,
+			TokenAMint:     "",
 			TokenASymbol:   "FCOD",
 			TokenBMint:     onchain.SOL,
 			TokenBSymbol:   "SOL",
