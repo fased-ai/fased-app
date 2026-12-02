@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/connection"
 	"github.com/fased-ai/fased-app/internal/core"
@@ -30,14 +31,88 @@ type Handler struct {
 	connectLimiter  auth.RateLimiter
 	mu              sync.Mutex
 	instance        string
+	// Pooled keep-alive client for unenrolled local desktop sessions (enrolled
+	// protected Linux instances always verify fresh native health per request).
+	pooledClient *core.Client
+	pooledAt     time.Time
+	poolEnabled  bool
 }
+
+const unenrolledClientPoolTTL = 15 * time.Second
 
 // The native launcher installs this public-intent callback. It cannot receive a
 // key/password or provide owner RPC authority to the ordinary core-proxy window.
 func (h *Handler) SetWalletOwnerOpener(open func(string) error) { h.openWalletOwner = open }
 
 func NewHandler(dir string, assets fs.FS) *Handler {
-	return &Handler{dir: dir, assets: http.FileServer(http.FS(assets)), newClient: newPublicClient, openBrowser: func(url, id string) error { return connection.OpenBrowser(url, id) }}
+	return &Handler{
+		dir:         dir,
+		assets:      http.FileServer(http.FS(assets)),
+		newClient:   newPublicClient,
+		openBrowser: func(url, id string) error { return connection.OpenBrowser(url, id) },
+		poolEnabled: true,
+	}
+}
+
+// Close releases any pooled local desktop core client connections.
+func (h *Handler) Close() {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	c := h.pooledClient
+	h.pooledClient = nil
+	h.pooledAt = time.Time{}
+	h.mu.Unlock()
+	if c != nil {
+		c.Close()
+	}
+}
+
+func (h *Handler) acquireClient(ctx context.Context) (client *core.Client, enrolled bool, health json.RawMessage, pooled bool, err error) {
+	if h.poolEnabled {
+		h.mu.Lock()
+		if h.pooledClient != nil && time.Since(h.pooledAt) < unenrolledClientPoolTTL {
+			c := h.pooledClient
+			h.mu.Unlock()
+			return c, false, nil, true, nil
+		}
+		stale := h.pooledClient
+		h.pooledClient = nil
+		h.pooledAt = time.Time{}
+		h.mu.Unlock()
+		if stale != nil {
+			stale.Close()
+		}
+	}
+	c, enr, hth, e := h.newClient(ctx, h.dir)
+	if e != nil {
+		return nil, false, nil, false, e
+	}
+	if h.poolEnabled && !enr && c != nil {
+		h.mu.Lock()
+		if h.pooledClient != nil {
+			h.pooledClient.Close()
+		}
+		h.pooledClient = c
+		h.pooledAt = time.Now()
+		h.mu.Unlock()
+		return c, false, hth, true, nil
+	}
+	return c, enr, hth, false, nil
+}
+
+func (h *Handler) evictPooledClient(target *core.Client) {
+	if target == nil {
+		return
+	}
+	h.mu.Lock()
+	if h.pooledClient == target {
+		h.pooledClient = nil
+		h.pooledAt = time.Time{}
+	}
+	h.mu.Unlock()
+	target.Close()
 }
 
 // Wails v2 uses these fixed local origins on its supported platforms. No network
@@ -52,7 +127,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("Content-Security-Policy", "default-src 'self' wails://wails; script-src 'self' wails://wails; style-src 'self' wails://wails; img-src 'self' wails://wails data:; connect-src 'self' wails://wails; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self' wails://wails; script-src 'self' wails://wails; style-src 'self' wails://wails; img-src 'self' wails://wails data:; connect-src 'self' wails://wails ws://wails.localhost wss://wails.localhost; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'")
 	if r.Host != "wails" && r.Host != "wails.localhost" {
 		fail(w, 403, "unexpected desktop host")
 		return
@@ -167,12 +242,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(result)
 		return
 	}
-	client, enrolled, health, err := h.newClient(r.Context(), h.dir)
+	client, enrolled, health, pooled, err := h.acquireClient(r.Context())
 	if err != nil {
 		fail(w, 503, "Fased is unavailable. Reopen the app.")
 		return
 	}
-	defer client.Close()
+	if !pooled {
+		defer client.Close()
+	}
 	h.mu.Lock()
 	if h.instance == "" {
 		h.instance = client.Endpoint.InstanceID
@@ -180,12 +257,19 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	match := h.instance == client.Endpoint.InstanceID
 	h.mu.Unlock()
 	if !match {
+		if pooled {
+			h.evictPooledClient(client)
+		}
 		fail(w, 409, "instance identity changed; close the window and select the instance again")
 		return
 	}
 	if r.Method == http.MethodGet && r.URL.Path == "/api/v1/health" && health != nil {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_, _ = w.Write(health)
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.Path == "/api/v1/stream" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		proxyWebSocket(w, r, client)
 		return
 	}
 	if r.URL.Path == "/api/v1/installation/local-owner" {
@@ -217,20 +301,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data, e := core.ReadPrivateFile(filepath.Join(h.dir, "claim-code.json"))
 		var code core.ClaimCode
 		if e != nil || len(data) > 4096 || json.Unmarshal(data, &code) != nil || time.Now().After(code.ExpiresAt) {
-			setupLock, lockErr := core.LockOwnerSetup(h.dir)
-			if lockErr != nil {
-				fail(w, 409, "Reopen Fased to finish setup.")
-				return
-			}
-			store, openErr := core.OpenStore(h.dir)
-			if openErr != nil {
-				setupLock.Close()
-				fail(w, 409, "Reopen Fased to finish setup.")
-				return
-			}
-			code, e = store.IssueClaimCode(r.Context())
-			store.Close()
-			setupLock.Close()
+			code, e = client.IssueClaimCode(r.Context())
 			if e != nil {
 				fail(w, 409, "Reopen Fased to finish setup.")
 				return
@@ -241,6 +312,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response, err := forward(r.Context(), client, r, body)
+	if err != nil && pooled {
+		h.evictPooledClient(client)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			freshClient, _, _, freshPooled, aErr := h.acquireClient(r.Context())
+			if aErr == nil && freshClient != nil {
+				if !freshPooled {
+					defer freshClient.Close()
+				}
+				h.mu.Lock()
+				freshMatch := h.instance == "" || h.instance == freshClient.Endpoint.InstanceID
+				h.mu.Unlock()
+				if freshMatch {
+					response, err = forward(r.Context(), freshClient, r, body)
+				}
+			}
+		}
+	}
 	if err != nil {
 		fail(w, 503, "Fased is unavailable. Reconnect.")
 		return
@@ -256,7 +344,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if StreamingRoute(r.URL.Path) && response.StatusCode == http.StatusOK && strings.HasPrefix(response.Header.Get("Content-Type"), "text/event-stream") {
-		streamSSEResponse(w, response.Body)
+		var sseLimit int64 = sseStreamResponseLimit
+		if isLongLivedSSERoute(r.URL.Path) {
+			sseLimit = 0
+		}
+		streamSSEResponse(r.Context(), w, response.Body, sseLimit)
 		return
 	}
 	limit := responseLimit(r.URL.Path)
@@ -299,7 +391,11 @@ const (
 	sseStreamResponseLimit = 16 * 1024 * 1024
 )
 
-func streamSSEResponse(w http.ResponseWriter, body io.Reader) {
+func isLongLivedSSERoute(route string) bool {
+	return route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/mining/stream"
+}
+
+func streamSSEResponse(ctx context.Context, w http.ResponseWriter, body io.Reader, limit int64) {
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -311,14 +407,19 @@ func streamSSEResponse(w http.ResponseWriter, body io.Reader) {
 	buf := make([]byte, 4096)
 	var written int64
 	for {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
 		n, err := body.Read(buf)
 		if n > 0 {
-			remaining := sseStreamResponseLimit - written
-			if remaining <= 0 {
-				return
-			}
-			if int64(n) > remaining {
-				n = int(remaining)
+			if limit > 0 {
+				remaining := limit - written
+				if remaining <= 0 {
+					return
+				}
+				if int64(n) > remaining {
+					n = int(remaining)
+				}
 			}
 			if _, wErr := w.Write(buf[:n]); wErr != nil {
 				return
@@ -332,6 +433,98 @@ func streamSSEResponse(w http.ResponseWriter, body io.Reader) {
 			return
 		}
 	}
+}
+
+func proxyWebSocket(w http.ResponseWriter, r *http.Request, client *core.Client) {
+	if _, ok := w.(http.Hijacker); !ok {
+		fail(w, http.StatusNotImplemented, "websocket upgrade unsupported on this transport; use SSE")
+		return
+	}
+	wsURL := strings.Replace(client.Endpoint.URL, "http://", "ws://", 1)
+	wsURL = strings.Replace(wsURL, "https://", "wss://", 1)
+	wsURL += r.URL.RequestURI()
+
+	hdr := http.Header{}
+	hdr.Set("Origin", client.Endpoint.URL)
+	if authHdr := r.Header.Get("Authorization"); authHdr != "" {
+		hdr.Set("Authorization", authHdr)
+	}
+	var subprotocols []string
+	for _, raw := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, part := range strings.Split(raw, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				subprotocols = append(subprotocols, p)
+			}
+		}
+	}
+	dialClient := *client.HTTP
+	dialClient.Timeout = 0
+	upstream, resp, err := websocket.Dial(r.Context(), wsURL, &websocket.DialOptions{
+		HTTPClient:   &dialClient,
+		HTTPHeader:   hdr,
+		Subprotocols: subprotocols,
+	})
+	if err != nil {
+		status := http.StatusBadGateway
+		if resp != nil && resp.StatusCode >= 400 && resp.StatusCode < 600 {
+			status = resp.StatusCode
+		}
+		fail(w, status, "unable to connect core stream")
+		return
+	}
+	defer upstream.CloseNow()
+
+	acceptOpts := &websocket.AcceptOptions{
+		OriginPatterns: []string{"wails", "wails.localhost", "127.0.0.1:*", "localhost:*"},
+	}
+	if chosen := upstream.Subprotocol(); chosen != "" {
+		acceptOpts.Subprotocols = []string{chosen}
+	}
+	downstream, err := websocket.Accept(w, r, acceptOpts)
+	if err != nil {
+		return
+	}
+	defer downstream.CloseNow()
+
+	downstream.SetReadLimit(32 * 1024)
+	upstream.SetReadLimit(1024 * 1024)
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	errCh := make(chan error, 2)
+	go func() {
+		for {
+			mt, data, rErr := downstream.Read(ctx)
+			if rErr != nil {
+				errCh <- rErr
+				return
+			}
+			if wErr := upstream.Write(ctx, mt, data); wErr != nil {
+				errCh <- wErr
+				return
+			}
+		}
+	}()
+	go func() {
+		for {
+			mt, data, rErr := upstream.Read(ctx)
+			if rErr != nil {
+				errCh <- rErr
+				return
+			}
+			if wErr := downstream.Write(ctx, mt, data); wErr != nil {
+				errCh <- wErr
+				return
+			}
+		}
+	}()
+	select {
+	case <-ctx.Done():
+	case <-errCh:
+	}
+	cancel()
+	_ = downstream.Close(websocket.StatusNormalClosure, "")
+	_ = upstream.Close(websocket.StatusNormalClosure, "")
 }
 
 func validPathSegment(seg string) bool {
@@ -775,6 +968,10 @@ func allowed(method, route string) bool {
 		return method == "GET" || method == "POST"
 	case "/api/v1/auth/devices", "/api/v1/auth/pair/devices":
 		return method == "GET" || method == "POST"
+	case "/api/v1/stream":
+		return method == http.MethodGet
+	case "/api/v1/stream/ticket":
+		return method == http.MethodPost
 	case "/llms.txt":
 		return method == http.MethodGet || method == http.MethodHead
 	case "/api/v1/market/instruments", "/api/v1/market/candles", "/api/v1/market/orderbook", "/api/v1/market/trades", "/api/v1/market/footprint", "/api/v1/market/macro", "/api/v1/market/sec", "/api/v1/market/cohorts", "/api/v1/market/custom-feeds", "/api/v1/market/stream",

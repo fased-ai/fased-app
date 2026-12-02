@@ -86,10 +86,30 @@ type Engine struct {
 	reflecting map[string]bool
 
 	loopMu     sync.Mutex
+	stopped    bool
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	loopCancel context.CancelFunc
 	wg         sync.WaitGroup
+}
+
+func (e *Engine) spawnTracked(fn func(context.Context)) bool {
+	e.loopMu.Lock()
+	if e.stopped {
+		e.loopMu.Unlock()
+		return false
+	}
+	parent := e.baseCtx
+	if parent == nil {
+		parent = context.Background()
+	}
+	e.wg.Add(1)
+	e.loopMu.Unlock()
+	go func() {
+		defer e.wg.Done()
+		fn(parent)
+	}()
+	return true
 }
 
 // NewEngine initializes the persistent Store and task execution Engine.
@@ -143,11 +163,15 @@ func (e *Engine) Start(ctx context.Context) {
 		e.loopMu.Unlock()
 		return
 	}
+	if e.stopped {
+		e.stopped = false
+		e.baseCtx, e.baseCancel = context.WithCancel(context.Background())
+	}
 	lCtx, cancel := context.WithCancel(ctx)
 	e.loopCancel = cancel
+	e.wg.Add(1)
 	e.loopMu.Unlock()
 
-	e.wg.Add(1)
 	go func() {
 		defer e.wg.Done()
 		ticker := time.NewTicker(time.Second)
@@ -166,6 +190,7 @@ func (e *Engine) Start(ctx context.Context) {
 // Stop stops the scheduler loop and cancels any active runs cleanly.
 func (e *Engine) Stop() {
 	e.loopMu.Lock()
+	e.stopped = true
 	cancel := e.loopCancel
 	e.loopCancel = nil
 	baseCancel := e.baseCancel
@@ -400,11 +425,9 @@ func (e *Engine) Tick(ctx context.Context) {
 		}
 		if t.NextRunAt > 0 && nowUnix >= t.NextRunAt {
 			taskCopy := t
-			e.wg.Add(1)
-			go func() {
-				defer e.wg.Done()
-				_, _ = e.RunTaskNow(ctx, taskCopy.ID, RunInput{TriggerSource: "scheduler"})
-			}()
+			e.spawnTracked(func(runCtx context.Context) {
+				_, _ = e.RunTaskNow(runCtx, taskCopy.ID, RunInput{TriggerSource: "scheduler"})
+			})
 		}
 	}
 }
@@ -477,16 +500,15 @@ func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
 		e.runMu.Unlock()
 
 		taskID := t.ID
-		dispatched++
-		e.wg.Add(1)
-		go func() {
-			defer e.wg.Done()
-			_, _ = e.RunTaskNow(ctx, taskID, RunInput{
+		if e.spawnTracked(func(runCtx context.Context) {
+			_, _ = e.RunTaskNow(runCtx, taskID, RunInput{
 				TriggerSource:    "event:" + cleanTopic,
 				EventTopic:       cleanTopic,
 				EventPayloadJSON: payloadJSON,
 			})
-		}()
+		}) {
+			dispatched++
+		}
 	}
 	return dispatched
 }
@@ -692,17 +714,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 		e.publish(TaskEvent{Event: "task.run.completed", TaskID: t.ID, Task: &updatedTask, Run: &run})
 		if e.notifyHook != nil && len(updatedTask.ExecutionBinding.NotificationChannels) > 0 && (run.SignalEmitted || run.ThresholdHit || run.Status == "failed") {
 			taskSnap, runSnap := updatedTask, run
-			parentCtx := e.baseCtx
-			if parentCtx == nil {
-				parentCtx = context.Background()
-			}
-			e.wg.Add(1)
-			go func() {
-				defer e.wg.Done()
+			e.spawnTracked(func(parentCtx context.Context) {
 				nCtx, nCancel := context.WithTimeout(parentCtx, 10*time.Second)
 				defer nCancel()
 				e.notifyHook(nCtx, taskSnap, runSnap)
-			}()
+			})
 		}
 		if e.reflectHook != nil && updatedTask.ReflectionPolicy.Enabled && run.Status == "completed" {
 			cadence := int64(updatedTask.ReflectionPolicy.CadenceRuns)
@@ -718,13 +734,7 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 				e.runMu.Unlock()
 				if !already {
 					taskSnap, runSnap := updatedTask, run
-					parentCtx := e.baseCtx
-					if parentCtx == nil {
-						parentCtx = context.Background()
-					}
-					e.wg.Add(1)
-					go func() {
-						defer e.wg.Done()
+					if !e.spawnTracked(func(parentCtx context.Context) {
 						defer func() {
 							e.runMu.Lock()
 							delete(e.reflecting, taskSnap.ID)
@@ -733,7 +743,11 @@ func (e *Engine) RunTaskNow(ctx context.Context, id string, input RunInput) (Tas
 						rCtx, rCancel := context.WithTimeout(parentCtx, 60*time.Second)
 						defer rCancel()
 						e.reflectHook(rCtx, taskSnap, runSnap)
-					}()
+					}) {
+						e.runMu.Lock()
+						delete(e.reflecting, taskSnap.ID)
+						e.runMu.Unlock()
+					}
 				}
 			}
 		}
@@ -842,16 +856,14 @@ func (e *Engine) dispatchChildren(ctx context.Context, parent Task, run TaskRun,
 			parentResult = string(b)
 		}
 		mappedPayload := EvalPayloadMap(edge.PayloadMapJSON, parentResult)
-		e.wg.Add(1)
-		go func() {
-			defer e.wg.Done()
-			_, _ = e.RunTaskNow(ctx, childID, RunInput{
+		e.spawnTracked(func(childCtx context.Context) {
+			_, _ = e.RunTaskNow(childCtx, childID, RunInput{
 				TriggerSource:    "dag:" + parent.ID,
 				ParentRunID:      run.ID,
 				ParentOutputJSON: mappedPayload,
 				Depth:            nextDepth,
 			})
-		}()
+		})
 	}
 }
 

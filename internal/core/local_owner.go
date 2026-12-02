@@ -59,6 +59,40 @@ func (h *HTTPHandler) validLocalNonce(r *http.Request) bool {
 	return len(got) == len(h.localNonce) && subtle.ConstantTimeCompare([]byte(got), []byte(h.localNonce)) == 1
 }
 
+// localClaimCodeAPI issues a fresh setup claim code strictly over the private
+// OS IPC socket while the workspace is unclaimed so the desktop UI never opens
+// core.sqlite directly.
+func (h *HTTPHandler) localClaimCodeAPI(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, 405, "method not allowed")
+		return
+	}
+	if r.Context().Value(privateIPCKey{}) != true {
+		writeError(w, 403, "Local OS owner access required")
+		return
+	}
+	if !h.mutation(w, r) {
+		return
+	}
+	claimed, err := h.store.Claimed(r.Context())
+	if err != nil || claimed {
+		writeError(w, 409, "workspace is already claimed or unavailable")
+		return
+	}
+	setupLock, lockErr := LockOwnerSetup(h.store.dir)
+	if lockErr != nil {
+		writeError(w, 409, "Reopen Fased to finish setup.")
+		return
+	}
+	defer setupLock.Close()
+	code, err := h.store.IssueClaimCode(r.Context())
+	if err != nil {
+		writeError(w, 409, "Reopen Fased to finish setup.")
+		return
+	}
+	writeJSON(w, 200, code)
+}
+
 func (s *Store) issueLocalLaunch(_ context.Context) (string, error) {
 	s.authMu.Lock()
 	defer s.authMu.Unlock()

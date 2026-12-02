@@ -50,7 +50,7 @@ func Options(data string) *options.App {
 		Height:           940,
 		MinWidth:         390,
 		MinHeight:        640,
-		BackgroundColour: options.NewRGBA(13, 13, 18, 255),
+		BackgroundColour: options.NewRGBA(10, 12, 16, 255),
 		AssetServer:      &assetserver.Options{Handler: h},
 		Menu:             MacApplicationMenu(),
 		// Selective context menu gating lives in web/src/desktop-runtime.ts so

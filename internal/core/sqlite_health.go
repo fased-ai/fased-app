@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -115,10 +116,11 @@ func sqliteQuickCheck(ctx context.Context, db *sql.DB, name string) error {
 	return nil
 }
 
-// OptionalStateSQLitePaths returns the clean relative paths of optional Stage 1-3
+// OptionalStateSQLitePaths returns the clean relative paths of optional Stage 1-6
 // engine SQLite databases stored beneath the Core data directory (excluding secrets/keys).
 func OptionalStateSQLitePaths() []string {
 	return []string{
+		"solana-tokens.sqlite",
 		"marketdata/meta.sqlite",
 		"integrations/decision.sqlite",
 		"integrations/mcpclient.sqlite",
@@ -137,6 +139,84 @@ func OptionalStateSQLitePaths() []string {
 	}
 }
 
+func isValidPartitionDigits(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isMarketDataPartitionRelPath(rel string) bool {
+	if !strings.HasPrefix(rel, "marketdata/") || !strings.HasSuffix(rel, ".sqlite") {
+		return false
+	}
+	base := strings.TrimPrefix(rel, "marketdata/")
+	if strings.Contains(base, "/") || strings.Contains(base, "\\") {
+		return false
+	}
+	stem := strings.TrimSuffix(base, ".sqlite")
+	if strings.HasPrefix(stem, "candles_") {
+		// candles_YYYY_MM.sqlite
+		parts := strings.Split(strings.TrimPrefix(stem, "candles_"), "_")
+		return len(parts) == 2 && len(parts[0]) == 4 && len(parts[1]) == 2 &&
+			isValidPartitionDigits(parts[0]) && isValidPartitionDigits(parts[1])
+	}
+	if strings.HasPrefix(stem, "recorder_") {
+		// recorder_YYYY_MM_DD.sqlite
+		parts := strings.Split(strings.TrimPrefix(stem, "recorder_"), "_")
+		return len(parts) == 3 && len(parts[0]) == 4 && len(parts[1]) == 2 && len(parts[2]) == 2 &&
+			isValidPartitionDigits(parts[0]) && isValidPartitionDigits(parts[1]) && isValidPartitionDigits(parts[2])
+	}
+	return false
+}
+
+// IsAllowedOptionalStateSQLitePath reports whether rel is an allowed optional
+// engine SQLite path (including dynamic marketdata candle/recorder partitions).
+func IsAllowedOptionalStateSQLitePath(rel string) bool {
+	for _, p := range OptionalStateSQLitePaths() {
+		if rel == p {
+			return true
+		}
+	}
+	return isMarketDataPartitionRelPath(rel)
+}
+
+// DiscoverOptionalStateSQLitePaths returns all static optional engine SQLite paths
+// plus any existing regular marketdata candle/recorder partition SQLite files.
+func DiscoverOptionalStateSQLitePaths(dataDir string) []string {
+	out := OptionalStateSQLitePaths()
+	if strings.TrimSpace(dataDir) == "" {
+		return out
+	}
+	mdDir := filepath.Join(dataDir, "marketdata")
+	entries, err := os.ReadDir(mdDir)
+	if err != nil {
+		return out
+	}
+	var dynamic []string
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		rel := "marketdata/" + ent.Name()
+		if !isMarketDataPartitionRelPath(rel) {
+			continue
+		}
+		info, sErr := os.Lstat(filepath.Join(mdDir, ent.Name()))
+		if sErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		dynamic = append(dynamic, rel)
+	}
+	sort.Strings(dynamic)
+	return append(out, dynamic...)
+}
+
 func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
 	info, err := os.Lstat(dbPath)
 	if err != nil {
@@ -146,6 +226,11 @@ func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
 		return err
 	}
 	if !info.Mode().IsRegular() {
+		return nil
+	}
+	// Avoid opening a duplicate transient sql.DB pool when no non-empty WAL sidecar exists.
+	walInfo, walErr := os.Lstat(dbPath + "-wal")
+	if walErr != nil || !walInfo.Mode().IsRegular() || walInfo.Size() == 0 {
 		return nil
 	}
 	db, err := sql.Open("sqlite", sqliteFileURI(dbPath, "_pragma=busy_timeout(3000)"))
@@ -159,8 +244,8 @@ func checkpointSQLitePathPassive(ctx context.Context, dbPath string) error {
 }
 
 // CheckpointWAL performs a non-blocking passive WAL checkpoint on core.sqlite,
-// agents.sqlite (when initialized), and any initialized Stage 1-3 SQLite stores
-// to keep WAL sidecars bounded over long runs.
+// agents.sqlite (when initialized), and any initialized engine SQLite stores
+// (including dynamic marketdata partitions) to keep WAL sidecars bounded over long runs.
 func (s *Store) CheckpointWAL(ctx context.Context) error {
 	if s == nil {
 		return nil
@@ -182,7 +267,7 @@ func (s *Store) CheckpointWAL(ctx context.Context) error {
 		}
 	}
 	if s.dir != "" {
-		for _, rel := range OptionalStateSQLitePaths() {
+		for _, rel := range DiscoverOptionalStateSQLitePaths(s.dir) {
 			if err := checkpointSQLitePathPassive(ctx, filepath.Join(s.dir, filepath.FromSlash(rel))); err != nil && firstErr == nil {
 				firstErr = err
 			}

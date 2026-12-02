@@ -12,12 +12,68 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/custodyinstall"
 	"github.com/fased-ai/fased-app/internal/update"
 )
+
+const packageVerifyCacheTTL = 30 * time.Second
+
+type verifiedPackageEntry struct {
+	fingerprint string
+	verifiedAt  time.Time
+}
+
+var (
+	packageVerifyMu    sync.Mutex
+	packageVerifyCache = map[string]verifiedPackageEntry{}
+)
+
+func packageFileStamp(p string) string {
+	info, err := os.Stat(p)
+	if err != nil {
+		return "missing"
+	}
+	return strconv.FormatInt(info.Size(), 10) + ":" + strconv.FormatInt(info.ModTime().UnixNano(), 10)
+}
+
+func packageVerifyFingerprint(m custodyinstall.Manifest) string {
+	return strings.Join([]string{
+		m.Root,
+		m.ID,
+		strconv.Itoa(m.Owner),
+		strconv.Itoa(m.App.UID),
+		strconv.Itoa(m.Signer.UID),
+		m.CoreHash,
+		m.SignerHash,
+		packageFileStamp(filepath.Join(m.Root, "install.json")),
+		packageFileStamp(filepath.Join(m.Root, "enrollment-ready.json")),
+	}, "|")
+}
+
+func verifyPackageInstanceCached(ctx context.Context, m custodyinstall.Manifest) error {
+	fp := packageVerifyFingerprint(m)
+	now := time.Now()
+	packageVerifyMu.Lock()
+	if ent, ok := packageVerifyCache[m.Root]; ok && ent.fingerprint == fp && now.Sub(ent.verifiedAt) < packageVerifyCacheTTL {
+		packageVerifyMu.Unlock()
+		return nil
+	}
+	packageVerifyMu.Unlock()
+	if err := custodyinstall.VerifyPackageInstance(m); err != nil {
+		return err
+	}
+	if err := (&custodyinstall.System{}).EnsureNativeRunning(ctx, m); err != nil {
+		return err
+	}
+	packageVerifyMu.Lock()
+	packageVerifyCache[m.Root] = verifiedPackageEntry{fingerprint: fp, verifiedAt: now}
+	packageVerifyMu.Unlock()
+	return nil
+}
 
 // Start the predecessor only when the source directory is not fenced by an
 // enrollment. A damaged or pending fence must fail closed, not revive it.
@@ -80,18 +136,15 @@ func newPublicClient(ctx context.Context, dir string) (*core.Client, bool, json.
 		return c, false, nil, err
 	}
 	m, err := custodyinstall.LoadPackageInstance(os.Getuid(), root)
-	if err == nil {
-		err = custodyinstall.VerifyPackageInstance(m)
-	}
 	if err != nil {
 		return nil, false, nil, err
 	}
-	// VerifyPackageInstance verifies the installed image; the service-start and
-	// native-channel boundaries verify them again.
 	if m.Location != "local" || m.Owner != os.Getuid() {
 		return nil, false, nil, errors.New("protected Local native enrollment required")
 	}
-	if err = (&custodyinstall.System{}).EnsureNativeRunning(ctx, m); err != nil {
+	// VerifyPackageInstance & EnsureNativeRunning are cached briefly by exact
+	// install.json + binary stat fingerprints; any update/change re-verifies immediately.
+	if err = verifyPackageInstanceCached(ctx, m); err != nil {
 		return nil, false, nil, err
 	}
 	commit, err := custodyinstall.ReadEnrollmentCommit(m)

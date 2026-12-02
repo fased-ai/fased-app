@@ -33,12 +33,59 @@ func TestOwnerWindowAssetsAndBindingsAreIsolated(t *testing.T) {
 	if opts.AssetServer.Middleware == nil {
 		t.Fatal("owner window missing security header middleware")
 	}
-	rec := httptest.NewRecorder()
-	opts.AssetServer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	if opts.BackgroundColour == nil || opts.BackgroundColour.R != 10 || opts.BackgroundColour.G != 12 || opts.BackgroundColour.B != 16 {
+		t.Fatalf("owner window background must match WEN Muted Pro #0A0C10, got %+v", opts.BackgroundColour)
+	}
+	mw := opts.AssetServer.Middleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
-	})).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/index.html", nil))
-	if rec.Header().Get("X-Frame-Options") != "DENY" || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+	}))
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "wails://wails/index.html", nil)
+	req.Host = "wails"
+	mw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for trusted owner host, got %d", rec.Code)
+	}
+	if rec.Header().Get("X-Frame-Options") != "DENY" ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		rec.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" ||
+		rec.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'none'") ||
+		!strings.Contains(rec.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
 		t.Fatalf("owner window missing security headers: %v", rec.Header())
+	}
+	// Reject untrusted Host, Origin, and cross-site fetches.
+	for _, bad := range []struct {
+		name      string
+		host      string
+		origin    string
+		fetchSite string
+	}{
+		{"bad-host", "evil.example", "", ""},
+		{"bad-origin", "wails.localhost", "https://evil.example", ""},
+		{"cross-site", "wails.localhost", "http://wails.localhost", "cross-site"},
+	} {
+		badRec := httptest.NewRecorder()
+		badReq := httptest.NewRequest(http.MethodGet, "http://"+bad.host+"/index.html", nil)
+		badReq.Host = bad.host
+		if bad.origin != "" {
+			badReq.Header.Set("Origin", bad.origin)
+		}
+		if bad.fetchSite != "" {
+			badReq.Header.Set("Sec-Fetch-Site", bad.fetchSite)
+		}
+		mw.ServeHTTP(badRec, badReq)
+		if badRec.Code != http.StatusForbidden {
+			t.Fatalf("%s: expected 403, got %d", bad.name, badRec.Code)
+		}
+	}
+	postRec := httptest.NewRecorder()
+	postReq := httptest.NewRequest(http.MethodPost, "http://wails.localhost/index.html", nil)
+	postReq.Host = "wails.localhost"
+	postReq.Header.Set("Origin", "http://wails.localhost")
+	mw.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for POST on owner asset server, got %d", postRec.Code)
 	}
 	script, err := fs.ReadFile(assets, "owner.js")
 	if err != nil {

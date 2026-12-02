@@ -378,7 +378,7 @@ func (s *Store) hardenSQLiteFilePermissions() {
 	if s == nil || s.dir == "" {
 		return
 	}
-	candidates := append([]string{"core.sqlite", "agents.sqlite"}, OptionalStateSQLitePaths()...)
+	candidates := append([]string{"core.sqlite", "agents.sqlite"}, DiscoverOptionalStateSQLitePaths(s.dir)...)
 	for _, rel := range candidates {
 		base := filepath.Join(s.dir, filepath.FromSlash(rel))
 		for _, suffix := range []string{"", "-wal", "-shm"} {

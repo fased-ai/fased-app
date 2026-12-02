@@ -569,48 +569,61 @@ type cachedProviderModels struct {
 	Discovery modelDiscovery
 }
 
-func (s *Store) openProviderModelCacheDB(ctx context.Context, create bool) (*sql.DB, error) {
+// openAgentV2DBHook is registered by agent_store.go so provider_models.go can
+// reuse an already-open agents.sqlite pool without referencing Agent V2 fields
+// directly on *Store (preserving historical storage-fixture builds).
+var openAgentV2DBHook func(*Store) *sql.DB
+
+func (s *Store) openProviderModelCacheDB(ctx context.Context, create bool) (*sql.DB, bool, error) {
 	if s == nil || s.dir == "" {
-		return nil, os.ErrNotExist
+		return nil, false, os.ErrNotExist
+	}
+	// Reuse the already-open agents.sqlite pool when Agent V2 is initialized so we never
+	// compete with an overlapping transient sql.DB connection on the same SQLite file.
+	if openAgentV2DBHook != nil {
+		if existingDB := openAgentV2DBHook(s); existingDB != nil {
+			if create {
+				if _, err := existingDB.ExecContext(ctx, providerModelCacheTableSQL); err != nil {
+					return nil, false, err
+				}
+			}
+			return existingDB, false, nil
+		}
 	}
 	dbPath := filepath.Join(s.dir, "agents.sqlite")
 	if info, err := os.Lstat(dbPath); err == nil {
 		if !info.Mode().IsRegular() {
-			return nil, errors.New("agents.sqlite must be a regular file")
+			return nil, false, errors.New("agents.sqlite must be a regular file")
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, false, err
 	} else {
 		if !create {
-			return nil, os.ErrNotExist
+			return nil, false, os.ErrNotExist
 		}
 		if err := os.MkdirAll(s.dir, 0700); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 		if err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, err
+			return nil, false, err
 		}
 		if f != nil {
 			_ = f.Close()
 		}
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", sqliteFileURI(dbPath, "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)"))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.ExecContext(ctx, `PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;`); err != nil {
-		_ = db.Close()
-		return nil, err
-	}
 	if create {
 		if _, err := db.ExecContext(ctx, providerModelCacheTableSQL); err != nil {
 			_ = db.Close()
-			return nil, err
+			return nil, false, err
 		}
 	}
-	return db, nil
+	return db, true, nil
 }
 
 func (s *Store) saveProviderModelCache(ctx context.Context, ref, provider string, d modelDiscovery) {
@@ -621,11 +634,13 @@ func (s *Store) saveProviderModelCache(ctx context.Context, ref, provider string
 	if err != nil {
 		return
 	}
-	db, err := s.openProviderModelCacheDB(ctx, true)
+	db, owned, err := s.openProviderModelCacheDB(ctx, true)
 	if err != nil {
 		return
 	}
-	defer db.Close()
+	if owned {
+		defer db.Close()
+	}
 	_, _ = db.ExecContext(ctx, `
 INSERT INTO provider_model_cache (ref, provider, state, fetched_at, expires_at, sha256, source, models_json, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -646,11 +661,13 @@ func (s *Store) deleteProviderModelCache(ctx context.Context, ref string) {
 	if s == nil || s.dir == "" || ref == "" {
 		return
 	}
-	db, err := s.openProviderModelCacheDB(ctx, false)
+	db, owned, err := s.openProviderModelCacheDB(ctx, false)
 	if err != nil {
 		return
 	}
-	defer db.Close()
+	if owned {
+		defer db.Close()
+	}
 	_, _ = db.ExecContext(ctx, `DELETE FROM provider_model_cache WHERE ref = ?`, ref)
 }
 
@@ -658,11 +675,13 @@ func (s *Store) loadProviderModelCacheMap(ctx context.Context) map[string]cached
 	if s == nil || s.dir == "" {
 		return nil
 	}
-	db, err := s.openProviderModelCacheDB(ctx, false)
+	db, owned, err := s.openProviderModelCacheDB(ctx, false)
 	if err != nil {
 		return nil
 	}
-	defer db.Close()
+	if owned {
+		defer db.Close()
+	}
 	rows, err := db.QueryContext(ctx, `SELECT ref, provider, state, fetched_at, expires_at, sha256, source, models_json FROM provider_model_cache`)
 	if err != nil {
 		return nil

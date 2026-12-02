@@ -286,6 +286,14 @@ func (c *Client) loadSavedSession(ctx context.Context, dir string) error {
 	c.CSRF = result.CSRFToken
 	return nil
 }
+func (c *Client) IssueClaimCode(ctx context.Context) (ClaimCode, error) {
+	var code ClaimCode
+	if err := c.Do(ctx, http.MethodPost, "/api/v1/auth/claim-code", map[string]any{}, &code); err != nil {
+		return ClaimCode{}, err
+	}
+	return code, nil
+}
+
 func (c *Client) SaveSession(dir string) error {
 	return WritePrivateJSON(filepath.Join(dir, "cli-session.json"), SavedSession{InstanceID: c.Endpoint.InstanceID, Token: c.Token})
 }

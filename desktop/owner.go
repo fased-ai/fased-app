@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -88,6 +89,10 @@ func ownerWindow(link string) error {
 	return wails.Run(ownerOptions(owner, assets))
 }
 
+func isOwnerNativeOrigin(origin string) bool {
+	return origin == "wails://wails" || origin == "http://wails.localhost" || origin == "https://wails.localhost"
+}
+
 func ownerOptions(owner *WalletOwner, assets fs.FS) *options.App {
 	return &options.App{
 		Title:            "Fased Wallet",
@@ -95,7 +100,7 @@ func ownerOptions(owner *WalletOwner, assets fs.FS) *options.App {
 		Height:           700,
 		MinWidth:         390,
 		MinHeight:        640,
-		BackgroundColour: options.NewRGBA(13, 13, 18, 255),
+		BackgroundColour: options.NewRGBA(10, 12, 16, 255),
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 			Middleware: func(next http.Handler) http.Handler {
@@ -105,6 +110,24 @@ func ownerOptions(owner *WalletOwner, assets fs.FS) *options.App {
 					w.Header().Set("Referrer-Policy", "no-referrer")
 					w.Header().Set("Cache-Control", "no-store")
 					w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+					w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+					w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+					w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self' wails://wails; style-src 'self' wails://wails; connect-src 'self' wails://wails; img-src 'none'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'")
+					host := strings.ToLower(strings.TrimSpace(r.Host))
+					if host != "wails" && host != "wails.localhost" {
+						http.Error(w, "unexpected owner host", http.StatusForbidden)
+						return
+					}
+					origin := strings.TrimSpace(r.Header.Get("Origin"))
+					opaque := (r.URL.Scheme == "wails" || r.URL.Scheme == "") && host == "wails" && (origin == "null" || origin == "")
+					if (origin != "" && !isOwnerNativeOrigin(origin) && !opaque) || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+						http.Error(w, "unexpected owner origin", http.StatusForbidden)
+						return
+					}
+					if r.Method != http.MethodGet && r.Method != http.MethodHead {
+						http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+						return
+					}
 					next.ServeHTTP(w, r)
 				})
 			},

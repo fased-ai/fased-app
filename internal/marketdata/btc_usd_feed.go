@@ -765,18 +765,28 @@ func (f *BTCUSDFeed) runKrakenSession(ctx context.Context) error {
 		f.mu.Unlock()
 	}()
 
-	// Trigger lightweight reconnect backfill asynchronously so gaps are healed immediately.
+	// Trigger lightweight reconnect backfill asynchronously so gaps are healed immediately,
+	// tracked by f.wg so Close() never races with UpsertBars or bar maps.
+	f.wg.Add(1)
 	go func() {
+		defer f.wg.Done()
 		bfCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
+		if bfCtx.Err() != nil {
+			return
+		}
 		f.backfillInterval(bfCtx, "1m")
 	}()
 
+	var wdWG sync.WaitGroup
+	defer wdWG.Wait()
 	sessCtx, cancelSess := context.WithCancel(ctx)
 	defer cancelSess()
 
 	// Stall watchdog + heartbeat ping for Kraken WS session.
+	wdWG.Add(1)
 	go func() {
+		defer wdWG.Done()
 		ticker := time.NewTicker(time.Second)
 		defer ticker.Stop()
 		pingEvery := 25 * time.Second

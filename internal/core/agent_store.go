@@ -22,6 +22,21 @@ const (
 	agentV2SummaryMaxChars  = 4000
 )
 
+func init() {
+	openAgentV2DBHook = func(s *Store) *sql.DB {
+		if s == nil {
+			return nil
+		}
+		s.agentV2Mu.Lock()
+		v2 := s.agentV2
+		s.agentV2Mu.Unlock()
+		if v2 == nil {
+			return nil
+		}
+		return v2.db
+	}
+}
+
 type AgentThread struct {
 	ID               string `json:"id"`
 	ProfileID        string `json:"profileId"`
