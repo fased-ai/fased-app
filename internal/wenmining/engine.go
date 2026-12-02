@@ -1678,6 +1678,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			}
 			return custody.WalletReview{}, nil, err
 		}
+		if !rev.SimulationOK && unopenedRoundErr != nil {
+			return rev, nil, unopenedRoundErr
+		}
 		if req.DryRunPreview {
 			// Seal and persist ALL leg salts keyed by reviewID so ONE owner step-up signs & reveals every range.
 			nowSec := e.now().UTC().Unix()
