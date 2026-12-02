@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/desktop"
+	"github.com/fased-ai/fased-app/internal/update"
 	"io"
 	"os"
 	"path/filepath"
@@ -71,7 +72,7 @@ func runUpdateWizard(call func(string, io.Writer) error, out, errOut io.Writer, 
 		if view.Operation.Phase == "" {
 			if e := json.Unmarshal(b.Bytes(), &desk); e == nil && (desk.InstalledVersion != "" || desk.LatestVersion != "") {
 				if desk.UpdateAvailable {
-					fmt.Fprintf(out, "Update available: %s -> %s (%s)\nDownload the latest installer or re-run install-cli.sh / install.ps1 to upgrade.\n", desk.InstalledVersion, desk.LatestVersion, desk.ReleaseURL)
+					fmt.Fprintf(out, "Update available: %s -> %s (%s)\nRun `fased update self` to upgrade binaries in place with SHA-256 verification.\n", desk.InstalledVersion, desk.LatestVersion, desk.ReleaseURL)
 				} else {
 					fmt.Fprintf(out, "Already current (%s)\n", desk.InstalledVersion)
 				}
@@ -157,9 +158,12 @@ func ordinaryUpdateCommand(args []string, in *os.File, out, errOut io.Writer) er
 		args = args[1:]
 	}
 	switch action {
-	case "wizard", "status", "check", "apply", "recover":
+	case "wizard", "status", "check", "apply", "recover", "self":
 	default:
-		return errors.New("usage: fased update [status|check|apply|recover]")
+		return errors.New("usage: fased update [status|check|apply|recover|self]")
+	}
+	if action == "self" {
+		return selfUpdateCLICommand(args, out, errOut)
 	}
 	f := flag.NewFlagSet("update", flag.ContinueOnError)
 	f.SetOutput(errOut)
@@ -269,4 +273,54 @@ func ordinaryUpdateCommand(args []string, in *os.File, out, errOut io.Writer) er
 		return updateWizard(call, out, errOut)
 	}
 	return applicationUpdatesCommand([]string{action, "--data-dir", *dir}, in, out, errOut)
+}
+
+func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
+	f := flag.NewFlagSet("update self", flag.ContinueOnError)
+	f.SetOutput(errOut)
+	checkOnly := f.Bool("check", false, "check for a newer release without replacing binaries")
+	manifestURL := f.String("manifest-url", update.DefaultDesktopManifestURL, "HTTPS URL to desktop-release-manifest.json")
+	targetDir := f.String("target-dir", "", "directory containing fased-app binary (defaults to running executable directory)")
+	jsonOut := f.Bool("json", false, "output JSON")
+	if err := f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return errors.New("unexpected update self arguments")
+	}
+	dir := strings.TrimSpace(*targetDir)
+	if dir == "" {
+		exe, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		dir = filepath.Dir(exe)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	res, err := update.SelfUpdateCLI(ctx, update.CLISelfUpdateOptions{
+		CurrentVersion: core.Version,
+		TargetDir:      dir,
+		ManifestURL:    strings.TrimSpace(*manifestURL),
+		CheckOnly:      *checkOnly,
+	})
+	if err != nil {
+		return err
+	}
+	if *jsonOut {
+		return json.NewEncoder(out).Encode(res)
+	}
+	if !res.UpdateAvailable {
+		fmt.Fprintf(out, "Already current (%s)\n", res.CurrentVersion)
+		return nil
+	}
+	if !res.Applied {
+		fmt.Fprintf(out, "Update available: %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, res.AssetName)
+		return nil
+	}
+	fmt.Fprintf(out, "Updated %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, strings.Join(res.UpdatedBinaries, ", "))
+	return nil
 }

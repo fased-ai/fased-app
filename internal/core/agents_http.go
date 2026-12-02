@@ -187,12 +187,6 @@ func (h *HTTPHandler) agentsAPI(w http.ResponseWriter, r *http.Request, token st
 		writeError(w, 403, "custody Onchain access cannot authorize this action")
 		return
 	}
-	if c.Action == "wen-research-chat" {
-		if err := h.authorizeResearchChat(&c); err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-	}
 	execCtx := r.Context()
 	if c.Action == "hyperliquid-submit" && h.store.hyperliquidRequiresStepUp() {
 		var ok bool

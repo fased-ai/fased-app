@@ -199,31 +199,30 @@ type AgentCommand struct {
 	SessionID            string               `json:"sessionId,omitempty"`
 	EvidenceSelection    *AIEvidenceSelection `json:"evidenceSelection,omitempty"`
 	MemorySelection      *AIMemorySelection   `json:"memorySelection,omitempty"`
-	wenResearchValidated bool
-	WEN                  *WENPaperInput `json:"wen,omitempty"`
-	NewsSourceID         string         `json:"newsSourceId,omitempty"`
-	NewsMaxAgeSeconds    int64          `json:"newsMaxAgeSeconds,omitempty"`
-	ConnectionRef        string         `json:"connectionRef,omitempty"`
-	Revision             int64          `json:"revision"`
-	Action               string         `json:"action"`
-	ProfileID            string         `json:"profileId,omitempty"`
-	ID                   string         `json:"id,omitempty"`
-	Name                 string         `json:"name,omitempty"`
-	Text                 string         `json:"text,omitempty"`
-	Source               string         `json:"source,omitempty"`
-	ExpiresAt            int64          `json:"expiresAt,omitempty"`
-	Provider             string         `json:"provider,omitempty"`
-	Model                string         `json:"model,omitempty"`
-	BotID                string         `json:"botId,omitempty"`
-	IntervalSeconds      int64          `json:"intervalSeconds,omitempty"`
-	MaxRuns              int            `json:"maxRuns,omitempty"`
-	Quantity             int64          `json:"quantity,omitempty"`
-	PriceCents           int64          `json:"priceCents,omitempty"`
-	BudgetCents          int64          `json:"budgetCents,omitempty"`
-	Limits               *AILimits      `json:"limits,omitempty"`
-	ConsentDigest        string         `json:"consentDigest,omitempty"`
-	TotalBudgetMicrousd  int64          `json:"totalBudgetMicrousd,omitempty"`
-	AuthorizationSeconds int64          `json:"authorizationSeconds,omitempty"`
+	WEN                  *WENPaperInput       `json:"wen,omitempty"`
+	NewsSourceID         string               `json:"newsSourceId,omitempty"`
+	NewsMaxAgeSeconds    int64                `json:"newsMaxAgeSeconds,omitempty"`
+	ConnectionRef        string               `json:"connectionRef,omitempty"`
+	Revision             int64                `json:"revision"`
+	Action               string               `json:"action"`
+	ProfileID            string               `json:"profileId,omitempty"`
+	ID                   string               `json:"id,omitempty"`
+	Name                 string               `json:"name,omitempty"`
+	Text                 string               `json:"text,omitempty"`
+	Source               string               `json:"source,omitempty"`
+	ExpiresAt            int64                `json:"expiresAt,omitempty"`
+	Provider             string               `json:"provider,omitempty"`
+	Model                string               `json:"model,omitempty"`
+	BotID                string               `json:"botId,omitempty"`
+	IntervalSeconds      int64                `json:"intervalSeconds,omitempty"`
+	MaxRuns              int                  `json:"maxRuns,omitempty"`
+	Quantity             int64                `json:"quantity,omitempty"`
+	PriceCents           int64                `json:"priceCents,omitempty"`
+	BudgetCents          int64                `json:"budgetCents,omitempty"`
+	Limits               *AILimits            `json:"limits,omitempty"`
+	ConsentDigest        string               `json:"consentDigest,omitempty"`
+	TotalBudgetMicrousd  int64                `json:"totalBudgetMicrousd,omitempty"`
+	AuthorizationSeconds int64                `json:"authorizationSeconds,omitempty"`
 }
 
 func initialAgents() agentDocument {
@@ -288,15 +287,9 @@ func readAgents(ctx context.Context, r snapshotReader) (agentDocument, int64, er
 				e = errors.New("missing agent profiles; preserve state")
 			}
 			if e == nil {
-				e = validateResearchStorage([]byte(b), d)
-			}
-			if e == nil {
-				_, e = wenSessionStorage(d)
+				e = validatePlaybookStorage([]byte(b), d)
 				if e == nil {
-					e = validatePlaybookStorage([]byte(b), d)
-					if e == nil {
-						e = validateCalendarStorage([]byte(b), d)
-					}
+					e = validateCalendarStorage([]byte(b), d)
 				}
 			}
 		}
@@ -433,10 +426,6 @@ func (s *Store) Agents(ctx context.Context, profile, query string) (AgentView, e
 	if s.onchain != nil || len(projection.Tasks) > 0 || len(projection.Runs) > 0 {
 		v.Onchain = &projection
 	}
-	miningProjection := s.wenMiningProjection(d, r, v.ProfileID, s.wenMining != nil)
-	if s.wenMining != nil || len(miningProjection.Tasks) > 0 || len(miningProjection.Runs) > 0 {
-		v.WENMining = &miningProjection
-	}
 	if stage4EnsureHyperliquidIPCHook != nil {
 		stage4EnsureHyperliquidIPCHook(ctx, s)
 	}
@@ -478,18 +467,7 @@ func agentCapacity(d agentDocument) error {
 	if e != nil {
 		return e
 	}
-	if e = validateResearchStorage(b, d); e != nil {
-		return e
-	}
-	wenReserved, err := wenPaperStorage(d)
-	if err != nil {
-		return err
-	}
-	sessionReserved, err := wenSessionStorage(d)
-	if err != nil {
-		return err
-	}
-	reserved := swapFutureStorage(d) + wenMiningFutureStorage(d) + strategyFutureStorage(d) + watchStorage(d) + taskAIFutureStorage(d) + newsStorage(d) + wenReserved + researchStorage(d) + sessionReserved
+	reserved := swapFutureStorage(d) + strategyFutureStorage(d) + watchStorage(d) + taskAIFutureStorage(d) + newsStorage(d)
 	for _, q := range d.AIRequests {
 		if q.State == "prepared" || q.State == "queued" || q.State == "running" {
 			reserved += agentAIResultReserve
@@ -537,17 +515,8 @@ func (s *Store) changeAgents(ctx context.Context, c AgentCommand, fixture bool) 
 	if c.Swap != nil {
 		return AgentView{}, errors.New("swap fields require their own action")
 	}
-	if strings.HasPrefix(c.Action, "wen-mining-") {
-		view, e := s.changeWENMining(ctx, c)
-		if e != nil {
-			return AgentView{}, e
-		}
-		v, e := s.Agents(ctx, view.ProfileID, "")
-		v.WENMining = &view
-		return v, e
-	}
-	if c.WENMining != nil {
-		return AgentView{}, errors.New("WEN mining fields require their own action")
+	if c.WENMining != nil || strings.HasPrefix(c.Action, "wen-mining-") {
+		return AgentView{}, errors.New("legacy WEN mining fixture actions are retired; use /api/v1/mining")
 	}
 	if strings.HasPrefix(c.Action, "hyperliquid-") {
 		view, profileID, e := s.changeHyperliquid(ctx, c)
@@ -563,9 +532,6 @@ func (s *Store) changeAgents(ctx context.Context, c AgentCommand, fixture bool) 
 	}
 	if strings.HasPrefix(c.ID, swapPrefix) && (c.Action == "task-run" || c.Action == "task-pause" || c.Action == "task-resume") {
 		return s.controlSwapTask(ctx, c)
-	}
-	if strings.HasPrefix(c.ID, wenMiningPrefix) && (c.Action == "task-run" || c.Action == "task-pause" || c.Action == "task-resume") {
-		return s.controlWENMiningTask(ctx, c)
 	}
 
 	defer func() { resultView.PaperExecutionAvailable = s.paperExecutionAvailable() }()
@@ -719,24 +685,12 @@ func (s *Store) changeAgents(ctx context.Context, c AgentCommand, fixture bool) 
 		if e = s.createPlaybookRun(&d, c, profile, revision, now, fixture); e != nil {
 			return AgentView{}, e
 		}
-	case "wen-research-chat":
-		if e = s.captureWENResearchContext(ctx, tx, &d, c, profile, id, now); e != nil {
-			return AgentView{}, e
-		}
 	case "news-item-explain":
 		if e = captureNewsItemContext(&d, profile, c.ID, c.Source, id, revision, now); e != nil {
 			return AgentView{}, e
 		}
 	case "task-run-explain":
 		if e = captureAgentRunContext(&d, profile, c.ID, id, revision, now); e != nil {
-			return AgentView{}, e
-		}
-	case "wen-paper-explain":
-		if e = captureWENPaperContext(&d, profile, c.ID, id, revision, now); e != nil {
-			return AgentView{}, e
-		}
-	case "wen-paper-prepare", "wen-paper-approve", "wen-paper-cancel":
-		if e = changeWEN(&d, c, profile, id, now); e != nil {
 			return AgentView{}, e
 		}
 	case "news-source-add", "news-source-disable", "news-fetch", "news-cancel":
@@ -983,9 +937,7 @@ func (s *Store) changeAgents(ctx context.Context, c AgentCommand, fixture bool) 
 			}
 			found = true
 			if t.WEN != nil {
-				if (t.State != "scheduled" && t.State != "paused") || (c.Action == "task-resume" && (t.State != "paused" || validateWEN(t, now, true) != nil)) {
-					return AgentView{}, errors.New("paper task needs an unchanged unexpired review")
-				}
+				return AgentView{}, errors.New("legacy WEN paper tasks are retired")
 			}
 			if t.AI != nil && (t.State == "review" || t.State == "held" || t.State == "cancelled") {
 				return AgentView{}, errors.New("AI task needs a fresh reviewed plan")

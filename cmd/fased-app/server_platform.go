@@ -327,6 +327,10 @@ func launchdDomain() string {
 	return "gui/" + strconv.Itoa(os.Getuid())
 }
 
+func launchdFallbackDomain() string {
+	return "user/" + strconv.Itoa(os.Getuid())
+}
+
 func provisionServerUserCredential(ctx context.Context, absData string) (string, error) {
 	if runtime.GOOS != "linux" || os.Geteuid() == 0 {
 		return "", errors.New("systemd user credentials require a non-root Linux host")
@@ -394,7 +398,16 @@ func enableAndStartServerService(ctx context.Context, manager, unitPath string) 
 		rotateLogIfOversized(launchdServerLogPath(), 5*1024*1024)
 		dom := launchdDomain()
 		_ = serverLaunchctl(ctx, "bootout", dom+"/"+serverLaunchdLabel)
-		return serverLaunchctl(ctx, "bootstrap", dom, unitPath)
+		if err := serverLaunchctl(ctx, "bootstrap", dom, unitPath); err != nil {
+			// Headless SSH macOS sessions have no gui/<uid> domain; fall back cleanly to user/<uid>.
+			fb := launchdFallbackDomain()
+			_ = serverLaunchctl(ctx, "bootout", fb+"/"+serverLaunchdLabel)
+			if fbErr := serverLaunchctl(ctx, "bootstrap", fb, unitPath); fbErr == nil {
+				return nil
+			}
+			return err
+		}
+		return nil
 	case "windows":
 		task := serverWindowsTaskName()
 		_ = serverSchtasks(ctx, "/End", "/TN", task)
@@ -407,6 +420,69 @@ func enableAndStartServerService(ctx context.Context, manager, unitPath string) 
 	}
 }
 
+func controlServerService(ctx context.Context, manager, unitPath, action string) error {
+	switch manager {
+	case "systemd":
+		return serverSystemctl(ctx, action, "fased-server.service")
+	case "launchd":
+		dom := launchdDomain()
+		target := dom + "/" + serverLaunchdLabel
+		fb := launchdFallbackDomain()
+		fbTarget := fb + "/" + serverLaunchdLabel
+		switch action {
+		case "start":
+			if err := serverLaunchctl(ctx, "kickstart", target); err != nil {
+				if unitPath != "" {
+					if bErr := serverLaunchctl(ctx, "bootstrap", dom, unitPath); bErr == nil {
+						return nil
+					}
+					if bErr := serverLaunchctl(ctx, "bootstrap", fb, unitPath); bErr == nil {
+						return nil
+					}
+				}
+				if fbErr := serverLaunchctl(ctx, "kickstart", fbTarget); fbErr == nil {
+					return nil
+				}
+				return err
+			}
+			return nil
+		case "stop":
+			if err := serverLaunchctl(ctx, "bootout", target); err != nil {
+				_ = serverLaunchctl(ctx, "bootout", fbTarget)
+			}
+			return nil
+		case "restart":
+			if err := serverLaunchctl(ctx, "kickstart", "-k", target); err != nil {
+				if fbErr := serverLaunchctl(ctx, "kickstart", "-k", fbTarget); fbErr == nil {
+					return nil
+				}
+				if unitPath != "" {
+					return enableAndStartServerService(ctx, manager, unitPath)
+				}
+				return err
+			}
+			return nil
+		default:
+			return fmt.Errorf("unsupported action %q", action)
+		}
+	case "windows":
+		task := serverWindowsTaskName()
+		switch action {
+		case "start":
+			return serverSchtasks(ctx, "/Run", "/TN", task)
+		case "stop":
+			return serverSchtasks(ctx, "/End", "/TN", task)
+		case "restart":
+			_ = serverSchtasks(ctx, "/End", "/TN", task)
+			return serverSchtasks(ctx, "/Run", "/TN", task)
+		default:
+			return fmt.Errorf("unsupported action %q", action)
+		}
+	default:
+		return errors.New("unsupported service manager")
+	}
+}
+
 func stopAndDisableServerService(ctx context.Context, manager string) error {
 	switch manager {
 	case "systemd":
@@ -414,7 +490,9 @@ func stopAndDisableServerService(ctx context.Context, manager string) error {
 		_ = serverSystemctl(ctx, "daemon-reload")
 		return nil
 	case "launchd":
-		_ = serverLaunchctl(ctx, "bootout", launchdDomain()+"/"+serverLaunchdLabel)
+		if err := serverLaunchctl(ctx, "bootout", launchdDomain()+"/"+serverLaunchdLabel); err != nil {
+			_ = serverLaunchctl(ctx, "bootout", launchdFallbackDomain()+"/"+serverLaunchdLabel)
+		}
 		return nil
 	case "windows":
 		task := serverWindowsTaskName()

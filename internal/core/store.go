@@ -37,9 +37,8 @@ import (
 type Store struct {
 	appUpdates         applicationUpdates
 	venueCredentials   venueCredentials
-	onchain            *onchainRuntime   // Explicit controlled constructor only; ordinary/live admission stays closed.
-	wenMining          *wenMiningRuntime // Explicit controlled constructor only; mining activation stays OFF.
-	installationSource atomic.Uint32     // Verified installer class, never a browser preference.
+	onchain            *onchainRuntime // Explicit controlled constructor only; ordinary/live admission stays closed.
+	installationSource atomic.Uint32   // Verified installer class, never a browser preference.
 
 	rpcCheckFixture               func(context.Context, RPCCheckRequest) (RPCCheckResult, error) // Tests only; never configuration or IPC.
 	providerFixture               bool
@@ -114,11 +113,10 @@ type Store struct {
 	custodyOwnerUID               int  // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
 	unconfiguredProtectedSigner   bool // Verified pre-wallet configuration; it does not prove the signer directory is empty.
 	custodyOwnerSupported         bool
-	custodyOwnerKey               bool                                                               // Owner-input provenance, distinct from disposable fixtures.
-	custodyPackageLocation        string                                                             // Exact package signer profile; public routing metadata only.
-	custodyPackageID              string                                                             // Public package identifier for owner SSH.
-	custodyNetwork                string                                                             // Public immutable v2 configuration; no key material.
-	researchRead                  func(context.Context, researchFactResult) (json.RawMessage, error) // Test-only local projection fault; never configuration/IPC.
+	custodyOwnerKey               bool   // Owner-input provenance, distinct from disposable fixtures.
+	custodyPackageLocation        string // Exact package signer profile; public routing metadata only.
+	custodyPackageID              string // Public package identifier for owner SSH.
+	custodyNetwork                string // Public immutable v2 configuration; no key material.
 	busNotifyCh                   chan struct{}
 }
 
@@ -414,19 +412,10 @@ PRAGMA user_version=1;`)
 	if err = store.recoverOnchain(ctx); err != nil {
 		return nil, err
 	}
-	if err = store.recoverWENMining(ctx); err != nil {
-		return nil, err
-	}
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
 		return nil, err
 	}
 	if _, err = store.UpdatePause(ctx, update.CorePauseCommand{Action: "status", ProbeID: update.NewProbe()}); err != nil {
-		return nil, err
-	}
-	if err = store.recoverWENSessions(ctx); err != nil {
-		return nil, err
-	}
-	if err = store.recoverWENFixtureRuns(ctx); err != nil {
 		return nil, err
 	}
 	if err = store.bindOpenAIPilot(compiledOpenAIPilotBinding, openAIPilotActivationEnabled); err != nil {

@@ -1,8 +1,12 @@
 package update
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -159,4 +163,69 @@ func DesktopUpdateAvailable(currentVersion string, m DesktopManifest) (bool, err
 		return false, err
 	}
 	return rawManifest.compare(cur) > 0, nil
+}
+
+// VerifyDesktopManifestSignature verifies a detached Ed25519 signature (raw 64 bytes,
+// 128-char hex, or standard/raw base64) over rawManifest using pubKey.
+func VerifyDesktopManifestSignature(rawManifest, sigRaw []byte, pubKey ed25519.PublicKey) error {
+	if len(pubKey) != ed25519.PublicKeySize {
+		return errors.New("invalid Ed25519 manifest public key length")
+	}
+	if len(rawManifest) == 0 || len(rawManifest) > MaxDesktopDocument {
+		return errors.New("invalid manifest payload size")
+	}
+	var sig []byte
+	trimmed := strings.TrimSpace(string(sigRaw))
+	switch {
+	case len(sigRaw) == ed25519.SignatureSize:
+		sig = sigRaw
+	case len(trimmed) == ed25519.SignatureSize*2:
+		if b, err := hex.DecodeString(trimmed); err == nil && len(b) == ed25519.SignatureSize {
+			sig = b
+		}
+	default:
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+			if b, err := enc.DecodeString(trimmed); err == nil && len(b) == ed25519.SignatureSize {
+				sig = b
+				break
+			}
+		}
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return errors.New("invalid Ed25519 manifest signature encoding")
+	}
+	if !ed25519.Verify(pubKey, rawManifest, sig) {
+		return errors.New("desktop manifest Ed25519 signature verification failed")
+	}
+	return nil
+}
+
+// ParseVerifiedDesktopManifest parses desktop-release-manifest.json and enforces Ed25519
+// signature verification whenever sigRaw is non-empty, pubKey is configured, or FASED_REQUIRE_MANIFEST_SIG=1.
+func ParseVerifiedDesktopManifest(rawManifest, sigRaw []byte, pubKey ed25519.PublicKey) (DesktopManifest, error) {
+	requireSig := strings.TrimSpace(os.Getenv("FASED_REQUIRE_MANIFEST_SIG")) == "1"
+	if requireSig || len(sigRaw) > 0 {
+		if len(pubKey) != ed25519.PublicKeySize {
+			return DesktopManifest{}, errors.New("FASED_REQUIRE_MANIFEST_SIG requires a configured Ed25519 manifest verification key")
+		}
+		if len(sigRaw) == 0 {
+			return DesktopManifest{}, errors.New("missing desktop manifest Ed25519 signature")
+		}
+		if err := VerifyDesktopManifestSignature(rawManifest, sigRaw, pubKey); err != nil {
+			return DesktopManifest{}, err
+		}
+	}
+	return ParseDesktopManifest(rawManifest)
+}
+
+// SelectCLIAsset finds the matching OS/arch CLI archive in a validated DesktopManifest.
+func SelectCLIAsset(m DesktopManifest, goos, goarch string) (string, DesktopAsset, error) {
+	wantOS := strings.ToLower(strings.TrimSpace(goos))
+	wantArch := strings.ToLower(strings.TrimSpace(goarch))
+	for name, asset := range m.Assets {
+		if asset.Kind == "cli" && asset.OS == wantOS && asset.Arch == wantArch {
+			return name, asset, nil
+		}
+	}
+	return "", DesktopAsset{}, fmt.Errorf("no CLI release archive in %s for %s/%s", m.ReleaseTag, wantOS, wantArch)
 }

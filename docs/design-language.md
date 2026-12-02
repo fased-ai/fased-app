@@ -18,4 +18,4 @@ The single `56px` top navigation bar organizes **Mine (`#mine`), Trade (`#trade`
 
 ## WEN Mining Alignment
 
-The `#mine` terminal mirrors WEN's 3-pane mining workspace (`Mine`, `Claim`, `Stake`, `Auto Task`) backed by isolated `fased-signer` `RoleMining` custody (Devnet enabled; Mainnet gated until official Mainnet program IDs and verified ELF hashes are published and explicitly enabled by the owner), while legacy fixture code (`internal/wenpm1`) remains untouched and deprecated (`miningActivationEnabled: false`).
+The `#mine` terminal mirrors WEN's 3-pane mining workspace (`Mine`, `Claim`, `Stake`, `Auto Task`) backed by isolated `fased-signer` `RoleMining` custody (Devnet enabled; Mainnet gated until official Mainnet program IDs and verified ELF hashes are published and explicitly enabled by the owner), while legacy fixture-only `PM1` code has been retired (`miningActivationEnabled: false`).

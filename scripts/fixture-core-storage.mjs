@@ -139,7 +139,6 @@ export async function currentStorageFixture(archivedRoot) {
     "ai_task_persistence.go",
     "ai_task_persistence_fixture.go",
     "agent_playbooks.go",
-    "wen_paper.go",
     "agent_ai.go",
     "agent_evidence.go",
     "agent_memory.go",
@@ -173,7 +172,6 @@ export async function currentStorageFixture(archivedRoot) {
         name.startsWith("wen_") &&
         name.endsWith(".go") &&
         !name.endsWith("_test.go") &&
-        name !== "wen_paper.go" &&
         name !== "wen_mining_http.go",
     ),
   ]) {
@@ -448,20 +446,6 @@ func ValidManagedAccountRef(r AccountRef) bool {
       storage[`${pkg}/${file}`] = sha(bytes);
     }
   }
-  const strategyRoot = path.join(archivedRoot, "internal/wenstrategy");
-  await mkdir(path.join(strategyRoot, "testdata"), { recursive: true });
-  for (const file of [
-    ...(await readdir("internal/wenstrategy")).filter(
-      (name) => name.endsWith(".go") && !name.endsWith("_test.go"),
-    ),
-    ...(await readdir("internal/wenstrategy/testdata")).map(
-      (name) => "testdata/" + name,
-    ),
-  ]) {
-    const bytes = await readFile(path.join("internal/wenstrategy", file));
-    await writeFile(path.join(strategyRoot, file), bytes);
-    storage["wenstrategy/" + file] = sha(bytes);
-  }
   // Storage projections compile private readers without copying routers or
   // constructors. Each caller retains its own historical UI/dispatch contract.
   const http = path.join(archivedRoot, "internal/core/http.go");
@@ -472,22 +456,10 @@ func ValidManagedAccountRef(r AccountRef) bool {
     http,
     httpBefore.replace(
       "type HTTPHandler struct {",
-      "type HTTPHandler struct {\n\twenResearchKey []byte\n\twenResearchOrigin string\n\tagentFixture bool",
+      "type HTTPHandler struct {\n\tagentFixture bool",
     ),
   );
   storage["http.go"] = sha(await readFile(http));
-  const pm1Root = path.join(archivedRoot, "internal/wenpm1");
-  await mkdir(path.join(pm1Root, "testdata"), { recursive: true });
-  for (const file of [
-    ...(await readdir("internal/wenpm1")).filter(
-      (name) => name.endsWith(".go") && !name.endsWith("_test.go"),
-    ),
-    "testdata/golden.json",
-  ]) {
-    const bytes = await readFile(path.join("internal/wenpm1", file));
-    await writeFile(path.join(pm1Root, file), bytes);
-    storage["wenpm1/" + file] = sha(bytes);
-  }
   // State feature lists now exceed 32 entries. Protocol capabilities retain
   // their original bound; backport only the bounded state-list reader.
   for (const file of ["compatibility.go", "pause.go"]) {
@@ -580,7 +552,7 @@ func ValidManagedAccountRef(r AccountRef) bool {
       )
       .replace(
         "type Store struct {",
-        "type Store struct {\n\tunconfiguredProtectedSigner bool\n\ttaskSecrets providersecrets.Source\n\tpersistentTaskAccessAvailable bool\n\tproviderVaultFault func() error\n\tappUpdates applicationUpdates\n\tvenueCredentials venueCredentials\n\trpcAdmission bool\n\twalletReadFixture walletReader\n\twalletReadMu sync.Mutex\n\trpcCheckFixture func(context.Context, RPCCheckRequest) (RPCCheckResult, error)\n\tcustodyNetwork string\n\tonchain *onchainRuntime\n\twenMining *wenMiningRuntime\n\tproviderFixture bool\n\tproviderOnlyFixture bool\n\tchatEpoch atomic.Uint64\n\tprogressMu sync.Mutex\n\taiProgress map[string]string\n\tsessionFixture bool\n\taiMu sync.Mutex\n\tnewsMu sync.Mutex\n\tprovider providerState\n\tpilot openAIPilotState\n\tresearchRead func(context.Context, researchFactResult) (json.RawMessage, error)",
+        "type Store struct {\n\tunconfiguredProtectedSigner bool\n\ttaskSecrets providersecrets.Source\n\tpersistentTaskAccessAvailable bool\n\tproviderVaultFault func() error\n\tappUpdates applicationUpdates\n\tvenueCredentials venueCredentials\n\trpcAdmission bool\n\twalletReadFixture walletReader\n\twalletReadMu sync.Mutex\n\trpcCheckFixture func(context.Context, RPCCheckRequest) (RPCCheckResult, error)\n\tcustodyNetwork string\n\tonchain *onchainRuntime\n\tproviderFixture bool\n\tproviderOnlyFixture bool\n\tchatEpoch atomic.Uint64\n\tprogressMu sync.Mutex\n\taiProgress map[string]string\n\tsessionFixture bool\n\taiMu sync.Mutex\n\tnewsMu sync.Mutex\n\tprovider providerState\n\tpilot openAIPilotState",
       )
       .replace(
         marker,

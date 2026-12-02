@@ -224,14 +224,6 @@ func (s *Server) startAgentTasks() {
 				if e == nil {
 					e = s.Store.runAgentTasks(c, s.agentFixture)
 				}
-				if s.Store.sessionFixture {
-					stop()
-					c, stop = context.WithTimeout(ctx, 5*time.Second)
-					runErr := s.Store.advanceWENFixtureRuns(c)
-					if e == nil {
-						e = runErr
-					}
-				}
 				if e == nil && !s.Store.sessionFixture {
 					e = s.Store.advanceAgentNews(c, newsRT, s.Store.aiExecutionAvailable(s.agentFixture))
 				}
@@ -239,11 +231,6 @@ func (s *Server) startAgentTasks() {
 				if e == nil && s.Store.onchain != nil {
 					onchainContext, done := context.WithTimeout(ctx, 15*time.Second)
 					e = s.Store.advanceOnchain(onchainContext)
-					done()
-				}
-				if e == nil && s.Store.wenMining != nil {
-					miningContext, done := context.WithTimeout(ctx, 15*time.Second)
-					e = s.Store.advanceWENMining(miningContext)
 					done()
 				}
 				message := ""

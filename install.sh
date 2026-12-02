@@ -152,6 +152,10 @@ darwin_entry() {
   /usr/bin/curl "${darwin_curl_args[@]}" --output "$work/archive.zip" "$darwin_archive_url"
   read -r actual _ < <(/usr/bin/shasum -a 256 "$work/archive.zip")
   [[ $actual == "$darwin_archive_sha256" ]] || die 'macOS archive checksum differs; nothing was executed.'
+  if [[ ${FASED_REQUIRE_ATTESTATION:-0} == 1 ]]; then
+    command -v gh >/dev/null 2>&1 || die 'FASED_REQUIRE_ATTESTATION=1 requires GitHub CLI (gh) to verify artifact provenance.'
+    gh attestation verify "$work/archive.zip" --repo fased-ai/fased-app >/dev/null || die 'macOS archive GitHub attestation verification failed; nothing was executed.'
+  fi
   /bin/mkdir -p -m 0700 "$work/extract"
   /usr/bin/ditto -xk "$work/archive.zip" "$work/extract"
 
