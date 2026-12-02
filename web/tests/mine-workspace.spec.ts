@@ -421,12 +421,26 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     ).toBeVisible();
   }
 
-  // Stake Asset modal + Stake/Unstake composer mode + Inflows/Contracts tabs
-  await page
-    .getByRole("button", { name: "Select staking asset", exact: true })
-    .click();
-  await expect(page.getByRole("dialog", { name: "Stake" })).toBeVisible();
-  await page.getByRole("button", { name: "Close dialog" }).click();
+  // Permanent Satcoin | FCOD asset switcher + BTC Yield Simulator + xFCOD Share Vault + WCAG AA
+  await expect(
+    page.getByRole("heading", { name: "BTC Yield Simulator", exact: true }),
+  ).toBeVisible();
+  const stakeVaultTabs = page.getByRole("tablist", {
+    name: "Select staking vault",
+    exact: true,
+  });
+  await stakeVaultTabs.getByRole("tab", { name: "FCOD" }).click();
+  await expect(
+    page.getByRole("heading", { name: "xFCOD Share Vault", exact: true }),
+  ).toBeVisible();
+  const fcodA11y = await auditPageAccessibility(page, {
+    checkContrast: true,
+  });
+  expect(fcodA11y.violations, "fcod stake a11y violations").toEqual([]);
+  await stakeVaultTabs.getByRole("tab", { name: "Satcoin" }).click();
+  await expect(
+    page.getByRole("heading", { name: "BTC Rewards", exact: true }),
+  ).toBeVisible();
 
   const stakeModeTabs = page.getByRole("group", {
     name: "Staking mode",

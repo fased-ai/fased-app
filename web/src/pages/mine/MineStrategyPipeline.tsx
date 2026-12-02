@@ -1,4 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type { CandleBar, LeaderboardRound } from "../../wen-mining";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
 import { encodeQrSvgPath } from "./mine-qr-svg";
@@ -61,6 +67,51 @@ const BRANCH_LABELS: Record<RuleBranchKey, string> = {
   bearish: "Bearish",
   neutral: "Neutral",
 };
+
+const BRANCH_SIGNAL_COLORS: Record<RuleBranchKey, string> = {
+  squeeze: "var(--mine-w2-violet)",
+  highVol: "var(--mine-w2-amber)",
+  bullish: "var(--mine-w2-pos)",
+  bearish: "var(--mine-w2-neg)",
+  neutral: "var(--mine-w2-sky)",
+};
+
+function PipeSignalEdge({ color }: { color: string }) {
+  return (
+    <div
+      className="wrx-pipe-edge is-live"
+      style={{ "--sig-color": color } as CSSProperties}
+      aria-hidden="true"
+    >
+      <svg viewBox="0 0 34 40" width={34} height={40}>
+        <path
+          d="M2 20h26"
+          fill="none"
+          stroke="var(--wt-border-strong)"
+          strokeWidth="2"
+          strokeLinecap="round"
+        />
+        <path
+          className="wrx-pipe-edge-pulse"
+          d="M2 20h26"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeDasharray="6 6"
+          strokeLinecap="round"
+        />
+        <path
+          d="M22 14l6 6-6 6"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    </div>
+  );
+}
 
 const PRESET_LABELS: Record<RulePresetOption, string> = {
   wide: "Wide",
@@ -150,6 +201,7 @@ export function MineStrategyPipeline({
   const [notice, setNotice] = useState("");
   const [shareOpen, setShareOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [hoverBtIdx, setHoverBtIdx] = useState<number | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -293,32 +345,80 @@ export function MineStrategyPipeline({
   );
   const readings = liveEval.readings;
 
+  const activeSignalColor =
+    BRANCH_SIGNAL_COLORS[liveEval.activeBranch] ?? "var(--mine-w2-pos)";
+
   const equitySvg = useMemo(() => {
     const pts = backtest.equityPoints;
     if (pts.length < 2) return null;
     const W = 560;
-    const H = 96;
+    const H = 108;
+    const padL = 8;
+    const padR = 8;
+    const padT = 10;
+    const padB = 14;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
     const vals = pts.flatMap((p) => [p.cumNetSol, p.wideCumNetSol]);
     const minV = Math.min(0, ...vals);
     const maxV = Math.max(0, ...vals);
     const span = Math.max(1e-5, maxV - minV);
-    const mapX = (i: number) => 8 + (i / (pts.length - 1)) * (W - 16);
-    const mapY = (v: number) => 10 + ((maxV - v) / span) * (H - 20);
-    const pipePath = pts
+    const mapX = (i: number) => padL + (i / (pts.length - 1)) * plotW;
+    const mapY = (v: number) => padT + ((maxV - v) / span) * plotH;
+    const pipeCoords = pts.map((p, i) => ({
+      x: mapX(i),
+      y: mapY(p.cumNetSol),
+      pt: p,
+    }));
+    const wideCoords = pts.map((p, i) => ({
+      x: mapX(i),
+      y: mapY(p.wideCumNetSol),
+    }));
+    const pipePath = pipeCoords
       .map(
-        (p, i) =>
-          `${i === 0 ? "M" : "L"}${mapX(i).toFixed(1)},${mapY(p.cumNetSol).toFixed(1)}`,
+        (p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
       )
       .join(" ");
-    const widePath = pts
+    const widePath = wideCoords
       .map(
-        (p, i) =>
-          `${i === 0 ? "M" : "L"}${mapX(i).toFixed(1)},${mapY(p.wideCumNetSol).toFixed(1)}`,
+        (p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
       )
       .join(" ");
+    const pipeAreaPath = `${pipePath} L${pipeCoords[pipeCoords.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${pipeCoords[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
+    const divPoly = [
+      ...pipeCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+      ...[...wideCoords]
+        .reverse()
+        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+    ].join(" ");
     const zeroY = mapY(0);
-    return { W, H, pipePath, widePath, zeroY };
-  }, [backtest.equityPoints]);
+    const lastPipe = pipeCoords[pipeCoords.length - 1];
+    return {
+      W,
+      H,
+      padL,
+      padR,
+      padT,
+      plotW,
+      plotH,
+      pipePath,
+      widePath,
+      pipeAreaPath,
+      divPoly,
+      zeroY,
+      pipeCoords,
+      lastPipe,
+      beatingWide: backtest.deltaVsWideSol >= 0,
+    };
+  }, [backtest.equityPoints, backtest.deltaVsWideSol]);
+
+  const hoveredBtPt =
+    equitySvg &&
+    hoverBtIdx !== null &&
+    hoverBtIdx >= 0 &&
+    hoverBtIdx < equitySvg.pipeCoords.length
+      ? equitySvg.pipeCoords[hoverBtIdx]
+      : null;
 
   const th = pipeline.thresholds ?? DEFAULT_THRESHOLDS;
   const updateTh = (patch: Partial<StrategyPipelineSpec["thresholds"]>) =>
@@ -521,18 +621,7 @@ export function MineStrategyPipeline({
           </div>
         </article>
 
-        <div className="wrx-pipe-edge" aria-hidden="true">
-          <svg viewBox="0 0 28 40" width="28" height="40">
-            <path
-              d="M2 20h20M17 14l6 6-6 6"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
+        <PipeSignalEdge color={activeSignalColor} />
 
         {/* Node 2: Indicator Triggers */}
         <article className="wrx-pipe-node">
@@ -677,18 +766,7 @@ export function MineStrategyPipeline({
           </div>
         </article>
 
-        <div className="wrx-pipe-edge" aria-hidden="true">
-          <svg viewBox="0 0 28 40" width="28" height="40">
-            <path
-              d="M2 20h20M17 14l6 6-6 6"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
+        <PipeSignalEdge color={activeSignalColor} />
 
         {/* Node 3: Dynamic Curve Mapping Rules */}
         <article className="wrx-pipe-node">
@@ -706,6 +784,13 @@ export function MineStrategyPipeline({
                 <div
                   key={branch}
                   className={`wrx-pipe-rule-wrap${isFiring ? " is-firing" : ""}`}
+                  style={
+                    isFiring
+                      ? ({
+                          "--sig-color": BRANCH_SIGNAL_COLORS[branch],
+                        } as CSSProperties)
+                      : undefined
+                  }
                 >
                   <div
                     className={`wrx-pipe-rule-row${isFiring ? " is-firing" : ""}`}
@@ -796,18 +881,7 @@ export function MineStrategyPipeline({
           </div>
         </article>
 
-        <div className="wrx-pipe-edge" aria-hidden="true">
-          <svg viewBox="0 0 28 40" width="28" height="40">
-            <path
-              d="M2 20h20M17 14l6 6-6 6"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
+        <PipeSignalEdge color={activeSignalColor} />
 
         {/* Node 4: Sizing & Risk Guards */}
         <article className="wrx-pipe-node">
@@ -867,13 +941,21 @@ export function MineStrategyPipeline({
       <div className="wrx-pipe-backtest">
         <div className="wrx-pipe-bt-head">
           <h4>Historical Indicator Backtest</h4>
-          <span className="wrx-proto-muted">
-            {backtest.roundsTested}r tested
-            {backtest.skippedBySchedule > 0
-              ? ` · ${backtest.skippedBySchedule} filtered`
-              : ""}
-            {backtest.stoppedByDrawdown ? " · DD stop hit" : ""}
-          </span>
+          {hoveredBtPt ? (
+            <span className="wrx-chart-hover-chip">
+              #{hoveredBtPt.pt.slot} · {BRANCH_LABELS[hoveredBtPt.pt.branch]} ·{" "}
+              {fmtSignedSol(hoveredBtPt.pt.cumNetSol)} (Wide{" "}
+              {fmtSignedSol(hoveredBtPt.pt.wideCumNetSol)})
+            </span>
+          ) : (
+            <span className="wrx-proto-muted">
+              {backtest.roundsTested}r tested
+              {backtest.skippedBySchedule > 0
+                ? ` · ${backtest.skippedBySchedule} filtered`
+                : ""}
+              {backtest.stoppedByDrawdown ? " · DD stop hit" : ""}
+            </span>
+          )}
         </div>
         {backtest.roundsTested > 0 ? (
           <>
@@ -926,17 +1008,72 @@ export function MineStrategyPipeline({
             {equitySvg && (
               <div className="wrx-pipe-bt-chart">
                 <svg
+                  className="wrx-interactive-svg"
                   viewBox={`0 0 ${equitySvg.W} ${equitySvg.H}`}
                   preserveAspectRatio="none"
+                  role="img"
                   aria-label="Pipeline vs Wide equity curve"
+                  onMouseLeave={() => setHoverBtIdx(null)}
+                  onMouseMove={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    if (!rect.width) return;
+                    const frac = Math.max(
+                      0,
+                      Math.min(1, (e.clientX - rect.left) / rect.width),
+                    );
+                    setHoverBtIdx(
+                      Math.round(frac * (equitySvg.pipeCoords.length - 1)),
+                    );
+                  }}
                 >
+                  <defs>
+                    <linearGradient
+                      id="wrxPipeAreaGrad"
+                      x1="0%"
+                      y1="0%"
+                      x2="0%"
+                      y2="100%"
+                    >
+                      <stop
+                        offset="0%"
+                        stopColor={
+                          equitySvg.beatingWide
+                            ? "var(--mine-w2-pos)"
+                            : "var(--mine-w2-neg)"
+                        }
+                        stopOpacity="0.22"
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor={
+                          equitySvg.beatingWide
+                            ? "var(--mine-w2-pos)"
+                            : "var(--mine-w2-neg)"
+                        }
+                        stopOpacity="0"
+                      />
+                    </linearGradient>
+                  </defs>
                   <line
-                    x1="8"
-                    x2={equitySvg.W - 8}
+                    x1={equitySvg.padL}
+                    x2={equitySvg.W - equitySvg.padR}
                     y1={equitySvg.zeroY}
                     y2={equitySvg.zeroY}
                     stroke="var(--wt-border-strong)"
                     strokeDasharray="3 4"
+                  />
+                  <polygon
+                    points={equitySvg.divPoly}
+                    fill={
+                      equitySvg.beatingWide
+                        ? "var(--mine-w2-pos)"
+                        : "var(--mine-w2-neg)"
+                    }
+                    opacity="0.14"
+                  />
+                  <path
+                    d={equitySvg.pipeAreaPath}
+                    fill="url(#wrxPipeAreaGrad)"
                   />
                   <path
                     d={equitySvg.widePath}
@@ -949,9 +1086,66 @@ export function MineStrategyPipeline({
                   <path
                     d={equitySvg.pipePath}
                     fill="none"
-                    stroke="var(--wt-ok)"
-                    strokeWidth="2"
+                    stroke={
+                      equitySvg.beatingWide
+                        ? "var(--mine-w2-pos)"
+                        : "var(--mine-w2-neg)"
+                    }
+                    strokeWidth="2.1"
                   />
+                  {equitySvg.lastPipe && (
+                    <g>
+                      <circle
+                        cx={equitySvg.lastPipe.x}
+                        cy={equitySvg.lastPipe.y}
+                        r="6"
+                        fill={
+                          equitySvg.beatingWide
+                            ? "var(--mine-w2-pos)"
+                            : "var(--mine-w2-neg)"
+                        }
+                        opacity="0.24"
+                      />
+                      <circle
+                        cx={equitySvg.lastPipe.x}
+                        cy={equitySvg.lastPipe.y}
+                        r="3"
+                        fill={
+                          equitySvg.beatingWide
+                            ? "var(--mine-w2-pos)"
+                            : "var(--mine-w2-neg)"
+                        }
+                        stroke="var(--wt-surface)"
+                        strokeWidth="1"
+                      />
+                    </g>
+                  )}
+                  {hoveredBtPt && (
+                    <>
+                      <line
+                        x1={hoveredBtPt.x}
+                        y1={equitySvg.padT}
+                        x2={hoveredBtPt.x}
+                        y2={equitySvg.padT + equitySvg.plotH}
+                        stroke="var(--wt-text)"
+                        strokeWidth="1"
+                        strokeDasharray="2 2"
+                        opacity="0.45"
+                      />
+                      <circle
+                        cx={hoveredBtPt.x}
+                        cy={hoveredBtPt.y}
+                        r="3.6"
+                        fill={
+                          equitySvg.beatingWide
+                            ? "var(--mine-w2-pos)"
+                            : "var(--mine-w2-neg)"
+                        }
+                        stroke="var(--wt-surface)"
+                        strokeWidth="1"
+                      />
+                    </>
+                  )}
                 </svg>
                 <div className="wrx-pipe-bt-legend">
                   <span>
@@ -1014,8 +1208,8 @@ export function MineStrategyPipeline({
               <div className="wrx-pipe-qr-box">
                 <svg
                   viewBox={`0 0 ${shareQr.viewSize} ${shareQr.viewSize}`}
-                  width="196"
-                  height="196"
+                  width="188"
+                  height="188"
                   role="img"
                   aria-label="Strategy pipeline QR code"
                 >

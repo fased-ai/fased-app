@@ -603,7 +603,9 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(stakeSrc).not.toContain("* 0.013");
     expect(stakeSrc).toContain("Staking status bar");
     expect(stakeSrc).toContain("BTC Rewards");
-    expect(stakeSrc).toContain('className="mine-dialog"');
+    expect(stakeSrc).toContain("wrx-stake-asset-switch");
+    expect(stakeSrc).toContain("MineFcodStakingPanel");
+    expect(stakeSrc).toContain("BTC Yield Simulator");
 
     // Exact BigInt WENSAT parser / formatter
     expect(parseSatAtoms("12.5")).toBe(12_500_000_000n);
@@ -969,5 +971,74 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(bt.roundsTested).toBeGreaterThan(0);
     expect(bt.equityPoints.length).toBe(bt.roundsTested);
     expect(bt.baselineWideRetainedPct).toBeGreaterThan(80);
+  });
+
+  it("preserves Sprint 2B Wave 2 Pro-Desk parity upgrades, explicit SVG sizing, and WEN §6B bug guards", () => {
+    const css = readFileSync(
+      new URL("./pages/MineWorkspace.css", import.meta.url),
+      "utf8",
+    );
+    const assetsSrc = readFileSync(
+      new URL("./pages/mine/MineAssetsPage.tsx", import.meta.url),
+      "utf8",
+    );
+    const portfolioSrc = readFileSync(
+      new URL("./pages/mine/MinePortfolioPage.tsx", import.meta.url),
+      "utf8",
+    );
+    const journalSrc = readFileSync(
+      new URL("./pages/mine/MineTradingJournal.tsx", import.meta.url),
+      "utf8",
+    );
+    const fcodSrc = readFileSync(
+      new URL("./pages/mine/MineFcodStakingPanel.tsx", import.meta.url),
+      "utf8",
+    );
+    const stratSrc = readFileSync(
+      new URL("./pages/mine/MineStrategiesPage.tsx", import.meta.url),
+      "utf8",
+    );
+    const pipeSrc = readFileSync(
+      new URL("./pages/mine/MineStrategyPipeline.tsx", import.meta.url),
+      "utf8",
+    );
+
+    // Explicit !important dimensions on every custom Wave 2 data-viz SVG (anti-20px collapse guard)
+    expect(css).toContain("width: 124px !important;");
+    expect(css).toContain("width: 120px !important;");
+    expect(css).toContain("height: 66px !important;");
+    expect(css).toContain("width: 38px !important;");
+    expect(css).toContain("width: 64px !important;");
+    expect(css).toContain("width: 44px !important;");
+    expect(css).toContain("width: 34px !important;");
+    expect(css).toContain("height: 40px !important;");
+    expect(css).toContain("width: 188px !important;");
+
+    // Assets Wave 2 + honest guards
+    expect(assetsSrc).toContain("SupplyDecayMiniChart");
+    expect(assetsSrc).toContain("VolatilityArcGauge");
+    expect(assetsSrc).toContain("YieldFlowDonut");
+    expect(assetsSrc).toContain("Contrarian Radar");
+    expect(assetsSrc).toContain("Miner vs. You");
+
+    // Portfolio & Journal Wave 2
+    expect(portfolioSrc).toContain('useState<PortfolioMidTab>("journal")');
+    expect(portfolioSrc).toContain("wrx-pf-hold-ring");
+    expect(journalSrc).toContain("Sync archive");
+    expect(journalSrc).toContain("QUICK_SETUP_TAGS");
+
+    // FCOD Staking Wave 2 + honest guards (no synthetic curve, accurate Redeem dust rule)
+    expect(fcodSrc).toContain("xFCOD Share Vault");
+    expect(fcodSrc).toContain("0 or ≥ 1 xFCOD left");
+    expect(fcodSrc).toContain("realWalletSharePct");
+
+    // Strategies & Pipeline Wave 2 + honest Max Drawdown label
+    expect(stratSrc).toContain("is-draggable");
+    expect(stratSrc).toContain("Simulated Winner Matrix");
+    expect(stratSrc).toContain("wrx-forward-badge");
+    expect(stratSrc).toContain("vs Wide");
+    expect(pipeSrc).toContain("PipeSignalEdge");
+    expect(pipeSrc).toContain("Max Drawdown");
+    expect(pipeSrc).toContain("wrx-pipe-edge-pulse");
   });
 });

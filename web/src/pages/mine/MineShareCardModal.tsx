@@ -12,6 +12,7 @@ export interface ShareCardPayload {
   btcLabel: string;
   bestStreak?: number;
   clusterLabel?: string;
+  curvePoints?: number[];
 }
 
 /**
@@ -91,6 +92,7 @@ export function renderMinerPerformanceCardCanvas(
     btcLabel = "0 BTC",
     bestStreak = 0,
     clusterLabel = "Solana",
+    curvePoints = [],
   } = opts;
   const W = 1200;
   const H = 630;
@@ -100,13 +102,55 @@ export function renderMinerPerformanceCardCanvas(
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
 
-  ctx.fillStyle = "#0A0C10";
+  const bgGrad = ctx.createLinearGradient(0, 0, W, H);
+  bgGrad.addColorStop(0, "#0A0C10");
+  bgGrad.addColorStop(0.55, "#0D1119");
+  bgGrad.addColorStop(1, "#0F1218");
+  ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, W, H);
+
+  const glow = ctx.createRadialGradient(W * 0.82, 84, 12, W * 0.82, 84, 380);
+  glow.addColorStop(0, "rgba(229, 71, 106, 0.16)");
+  glow.addColorStop(0.55, "rgba(47, 184, 140, 0.08)");
+  glow.addColorStop(1, "rgba(10, 12, 16, 0)");
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, W, H);
+
   ctx.fillStyle = "#0F1218";
   ctx.fillRect(48, 48, W - 96, H - 96);
 
-  ctx.fillStyle = "#E5476A";
+  const barGrad = ctx.createLinearGradient(48, 48, W - 48, 48);
+  barGrad.addColorStop(0, "#E5476A");
+  barGrad.addColorStop(0.55, "#33A9B8");
+  barGrad.addColorStop(1, "#2FB88C");
+  ctx.fillStyle = barGrad;
   ctx.fillRect(48, 48, W - 96, 4);
+
+  // Subtle background performance sparkline when curvePoints are provided
+  if (Array.isArray(curvePoints) && curvePoints.length >= 2) {
+    const clean = curvePoints.filter((v) => Number.isFinite(v));
+    if (clean.length >= 2) {
+      const minV = Math.min(...clean);
+      const maxV = Math.max(...clean);
+      const span = Math.max(1e-6, maxV - minV);
+      const x0 = 92;
+      const x1 = W - 92;
+      const yBottom = H - 72;
+      const yTop = H - 150;
+      ctx.save();
+      ctx.beginPath();
+      clean.forEach((v, idx) => {
+        const x = x0 + (idx / (clean.length - 1)) * (x1 - x0);
+        const y = yBottom - ((v - minV) / span) * (yBottom - yTop);
+        if (idx === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "rgba(47, 184, 140, 0.34)";
+      ctx.lineWidth = 3;
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
 
   ctx.fillStyle = "#E8ECF4";
   ctx.font = "700 30px ui-sans-serif, system-ui, -apple-system, sans-serif";

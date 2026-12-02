@@ -161,6 +161,14 @@ export interface MineComposerProps {
   onOpenSaveStrategy: () => void;
   onOpenStrategies?: () => void;
   onOpenCurveInfo?: () => void;
+  onOpenShortcuts?: () => void;
+  smartActive?: boolean;
+  onApplySmart?: () => void;
+  hoveredEdgeStats?: readonly {
+    poolSharePct: number;
+    hitPct: number;
+    edgePct: number;
+  }[];
   onOpenRules: () => void;
   onPrimarySubmit: () => void;
   onAddWallet?: () => void;
@@ -171,6 +179,7 @@ export interface MineComposerProps {
     item?: ClaimableRoundItem,
   ) => void;
   onClaimAll: () => void;
+  onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onCopyAddress: (label: string, addr: string) => void;
@@ -227,6 +236,10 @@ export function MineComposer({
   onOpenSaveStrategy,
   onOpenStrategies,
   onOpenCurveInfo,
+  onOpenShortcuts,
+  smartActive = false,
+  onApplySmart,
+  hoveredEdgeStats,
   onOpenRules,
   onPrimarySubmit,
   onAddWallet,
@@ -234,6 +247,7 @@ export function MineComposer({
   onRevealRound,
   onClaimAsset,
   onClaimAll,
+  onClaimAndStake,
   onClaimStakingBtc,
   onCloseNonce,
   onCopyAddress,
@@ -539,10 +553,21 @@ export function MineComposer({
                 <span className="wrx-msb-cta">Activity →</span>
               </button>
             )}
-            {/* 1. Strategy header: title LEFT, 3 icons RIGHT */}
+            {/* 1. Strategy header: title LEFT, Smart chip + icons RIGHT */}
             <div className="wrx-strategy-title mine-sec-head">
               <span className="mine-sec-title">Strategy</span>
               <div className="wrx-strategy-tools">
+                {onApplySmart && (
+                  <button
+                    type="button"
+                    className="wrx-smart-chip"
+                    aria-pressed={smartActive}
+                    title="Load Top 10 ROI Smart Money A–E skew (Shift+S)"
+                    onClick={onApplySmart}
+                  >
+                    Smart
+                  </button>
+                )}
                 <button
                   type="button"
                   className="mine-inline-icon"
@@ -576,6 +601,17 @@ export function MineComposer({
                 >
                   <InfoCircleIcon />
                 </button>
+                {onOpenShortcuts && (
+                  <button
+                    type="button"
+                    className="mine-inline-icon"
+                    title="Keyboard shortcuts (?)"
+                    aria-label="Keyboard shortcuts"
+                    onClick={onOpenShortcuts}
+                  >
+                    ?
+                  </button>
+                )}
               </div>
             </div>
 
@@ -620,9 +656,31 @@ export function MineComposer({
               </button>
             </div>
 
-            {/* 3. Clean Allocation header: title LEFT, sliders icon RIGHT */}
+            {/* 3. Clean Allocation header: title + live hover A–E edge LEFT, sliders icon RIGHT */}
             <div className="wrx-allocation-title mine-sec-head mine-alloc-head">
               <span className="mine-sec-title">Allocation</span>
+              {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] && (
+                <span
+                  className="wrx-alloc-edge-tip"
+                  title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%`}
+                >
+                  <b>{RANGE_LABELS[hoveredRange]}</b>
+                  <span>
+                    ~{Math.round(hoveredEdgeStats[hoveredRange].poolSharePct)}%
+                    pool
+                  </span>
+                  <em
+                    className={
+                      hoveredEdgeStats[hoveredRange].edgePct >= 0
+                        ? "is-pos"
+                        : "is-neg"
+                    }
+                  >
+                    {hoveredEdgeStats[hoveredRange].edgePct >= 0 ? "+" : ""}
+                    {Math.round(hoveredEdgeStats[hoveredRange].edgePct)}% edge
+                  </em>
+                </span>
+              )}
               <button
                 type="button"
                 className="mine-inline-icon"
@@ -642,6 +700,7 @@ export function MineComposer({
               activeRange={hasLiveMove ? liveRange : null}
               focusedRange={focusedRange}
               onRebalance={onCurveRebalance}
+              onHoverRange={setHoveredRange}
             />
 
             {/* 4. 5-bucket strip with range-colored live dot, decimal %, exact SOL tooltip */}
@@ -1064,6 +1123,7 @@ export function MineComposer({
             claimProgress={claimProgress}
             onClaimAsset={onClaimAsset}
             onClaimAll={onClaimAll}
+            onClaimAndStake={onClaimAndStake}
             onClaimStakingBtc={onClaimStakingBtc}
             onCloseNonce={onCloseNonce}
             onAddWallet={onAddWallet}

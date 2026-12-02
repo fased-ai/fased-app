@@ -46,8 +46,8 @@ import {
   resolveTxStatusMeta,
 } from "./mine-trading-ux";
 
-type PortfolioMidTab = "history" | "journal" | "sessions" | "activity";
-type PerfMode = "sat" | "sol" | "bars";
+type PortfolioMidTab = "journal" | "history" | "sessions" | "activity";
+type PerfMode = "sat" | "btc" | "sol" | "bars";
 type HistoryFilter = "all" | "unclaimed" | "wins";
 type SessionsFilter = "all" | "active" | "closed";
 
@@ -86,6 +86,7 @@ export interface PortfolioRoundSummary {
 export interface PortfolioPerfPoint {
   slot: number;
   cumSat: number;
+  cumBtc: number;
   cumNetSol: number;
   roundNetSol: number;
   isHit: boolean;
@@ -127,6 +128,10 @@ export interface MinePortfolioPageProps {
     item?: ClaimableRoundItem,
   ) => void;
   onClaimAll: () => void;
+  onClaimAndStake?: () => void;
+  onSyncArchive?: () => void;
+  syncingArchive?: boolean;
+  onPersistJournalNote?: (slot: number, note: string, tags: string[]) => void;
   onClaimStakingBtc?: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
   onDepositSession?: (id: string, amountSol: number) => void;
@@ -567,6 +572,7 @@ export function computePortfolioPerformance(
 ): PortfolioPerformanceSummary {
   const asc = [...pastRounds].reverse();
   let cumSat = 0;
+  let cumBtc = 0;
   let cumNetSol = 0;
   let totCommitted = 0n;
   let totExactStake = 0n;
@@ -579,6 +585,7 @@ export function computePortfolioPerformance(
 
   const pts: PortfolioPerfPoint[] = asc.map((r) => {
     const sat = Number(r.satAwardedAtoms) / 1e9;
+    const btc = Number(r.btcAcquiredAtoms) / 1e8;
     const comm = r.committedLamports;
     const ret = r.solReturnLamports;
     totCommitted += comm;
@@ -587,6 +594,7 @@ export function computePortfolioPerformance(
     totSat += r.satAwardedAtoms;
     totBtc += r.btcAcquiredAtoms;
     cumSat += sat;
+    cumBtc += btc;
     const roundNetSol = Number(ret - comm) / 1e9;
     cumNetSol += roundNetSol;
     if (Array.isArray(r.curveWeights) && r.curveWeights.length === 5) {
@@ -602,6 +610,7 @@ export function computePortfolioPerformance(
     return {
       slot: r.roundSlot,
       cumSat,
+      cumBtc,
       cumNetSol,
       roundNetSol,
       isHit,
@@ -785,6 +794,10 @@ export function MinePortfolioPage({
   busy,
   onClaimAsset,
   onClaimAll,
+  onClaimAndStake,
+  onSyncArchive,
+  syncingArchive = false,
+  onPersistJournalNote,
   onClaimStakingBtc,
   onCloseNonce,
   onDepositSession,
@@ -803,7 +816,7 @@ export function MinePortfolioPage({
   const [assetQuery, setAssetQuery] = useState("");
   const [perfMode, setPerfMode] = useState<PerfMode>("sat");
   const [hoveredPerfIdx, setHoveredPerfIdx] = useState<number | null>(null);
-  const [midTab, setMidTab] = useState<PortfolioMidTab>("history");
+  const [midTab, setMidTab] = useState<PortfolioMidTab>("journal");
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
   const [sessionsFilter, setSessionsFilter] = useState<SessionsFilter>("all");
   const [sessionDeposits, setSessionDeposits] = useState<
@@ -818,11 +831,40 @@ export function MinePortfolioPage({
   const [roundNotes, setRoundNotes] = useState<Record<string, string>>(() =>
     loadRoundNotes(noteOwner),
   );
+  const [roundTags, setRoundTags] = useState<Record<string, string[]>>({});
   useEffect(() => {
-    setRoundNotes(loadRoundNotes(noteOwner));
-  }, [noteOwner]);
-  const handleSaveRoundNote = (slot: string | number, text: string) => {
-    setRoundNotes(saveRoundNote(noteOwner, slot, text));
+    const localNotes = loadRoundNotes(noteOwner);
+    const mergedNotes: Record<string, string> = { ...localNotes };
+    const mergedTags: Record<string, string[]> = {};
+    if (portfolio?.journalNotes) {
+      for (const [k, rec] of Object.entries(portfolio.journalNotes)) {
+        if (rec.note) mergedNotes[k] = rec.note;
+        if (Array.isArray(rec.tags) && rec.tags.length > 0) {
+          mergedTags[k] = rec.tags;
+        }
+      }
+    }
+    setRoundNotes(mergedNotes);
+    setRoundTags(mergedTags);
+  }, [noteOwner, portfolio?.journalNotes]);
+  const handleSaveRoundNote = (
+    slot: string | number,
+    text: string,
+    tags?: string[],
+  ) => {
+    const key = String(slot);
+    const nextTags = tags ?? roundTags[key] ?? [];
+    setRoundNotes(saveRoundNote(noteOwner, key, text));
+    setRoundTags((prev) => {
+      const next = { ...prev };
+      if (nextTags.length > 0) next[key] = nextTags;
+      else delete next[key];
+      return next;
+    });
+    const numSlot = Number(slot);
+    if (Number.isFinite(numSlot) && numSlot >= 0) {
+      onPersistJournalNote?.(numSlot, text, nextTags);
+    }
   };
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
@@ -849,17 +891,75 @@ export function MinePortfolioPage({
     return map;
   }, [leaderboard?.rounds, leaderboard?.roundsArchive]);
 
-  const pastRounds = useMemo(
-    () =>
-      summarizePortfolioRounds(
-        settledItems,
-        claimItems,
-        history,
-        protoRoundBySlot,
-        currentSlot,
-      ),
-    [settledItems, claimItems, history, protoRoundBySlot, currentSlot],
-  );
+  const pastRounds = useMemo(() => {
+    const base = summarizePortfolioRounds(
+      settledItems,
+      claimItems,
+      history,
+      protoRoundBySlot,
+      currentSlot,
+    );
+    const archived = portfolio?.archivedRounds ?? [];
+    if (archived.length === 0) return base;
+    const seen = new Set(base.map((r) => r.roundSlot));
+    const merged = [...base];
+    for (const ar of archived) {
+      if (seen.has(ar.roundSlot)) continue;
+      seen.add(ar.roundSlot);
+      const comm = solToLamportsBig(ar.stakeSol);
+      const ret = solToLamportsBig(ar.returnedSol);
+      const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
+      const satAtoms = satToAtomsBig(ar.satAwarded);
+      const btcAtoms = btcToAtomsBig(ar.btcAwarded);
+      let curveWeights: number[] | null = null;
+      if (
+        Array.isArray(ar.rangeStakeSol) &&
+        ar.rangeStakeSol.length === 5 &&
+        ar.stakeSol > 0
+      ) {
+        const bps = ar.rangeStakeSol.map((v) =>
+          Math.max(0, Math.round((v / ar.stakeSol) * 10000)),
+        );
+        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
+        if (diff !== 0) {
+          let maxI = 0;
+          for (let i = 1; i < 5; i++) if (bps[i] > bps[maxI]) maxI = i;
+          bps[maxI] = Math.max(0, bps[maxI] + diff);
+        }
+        if (bps.reduce((a, b) => a + b, 0) === 10000) curveWeights = bps;
+      }
+      merged.push({
+        roundSlot: ar.roundSlot,
+        entryCount: Math.max(1, ar.entries || 1),
+        committedLamports: comm,
+        exactStakeLamports: exactStake,
+        solReturnLamports: ret,
+        solUnclaimedLamports: 0n,
+        solClaimedLamports: ret,
+        satAwardedAtoms: satAtoms,
+        satVestedAtoms: satAtoms,
+        satClaimedAtoms: satAtoms,
+        satUnclaimedAtoms: 0n,
+        btcAcquiredAtoms: btcAtoms,
+        btcUnclaimedAtoms: 0n,
+        btcClaimedAtoms: btcAtoms,
+        btcEscapeLamports: 0n,
+        hasUnclaimed: false,
+        winningRange:
+          typeof ar.winningRange === "number" ? ar.winningRange : null,
+        curveWeights,
+        entries: [],
+      });
+    }
+    return merged.sort((a, b) => b.roundSlot - a.roundSlot);
+  }, [
+    settledItems,
+    claimItems,
+    history,
+    protoRoundBySlot,
+    currentSlot,
+    portfolio?.archivedRounds,
+  ]);
 
   const unclaimedRoundsCount = useMemo(
     () => pastRounds.filter((r) => r.hasUnclaimed).length,
@@ -1064,8 +1164,8 @@ export function MinePortfolioPage({
   }, [portfolioAssets, assetQuery]);
 
   const isAllScope = assetScope === "all";
-  const effectivePerfMode: PerfMode =
-    isAllScope && perfMode === "sat" ? "sol" : perfMode;
+  // Unlock all 4 performance modes (WENSAT, BTC, Net SOL, Per-Round) in BOTH scopes!
+  const effectivePerfMode: PerfMode = perfMode;
 
   const filteredRounds = useMemo(() => {
     if (historyFilter === "all") return pastRounds;
@@ -1112,6 +1212,7 @@ export function MinePortfolioPage({
       btcLabel: `${formatBtcHuman(perfData.totalBtcEarned.toString())} BTC`,
       bestStreak: perfData.bestStreak,
       clusterLabel: clusterShort,
+      curvePoints: perfData.pts.map((p) => p.cumSat),
     });
   };
 
@@ -1344,29 +1445,72 @@ export function MinePortfolioPage({
                   </h2>
                 </header>
                 <div className="wrx-side-list">
-                  {portfolioAssets.map((asset) => (
-                    <button
-                      key={asset.id}
-                      type="button"
-                      className="wrx-portfolio-asset-row"
-                      onClick={() => setAssetScope(asset.id)}
-                      title={`Filter portfolio to ${asset.name}`}
-                    >
-                      <span className="wrx-portfolio-asset-id">
-                        <img src={asset.icon} alt="" width={18} height={18} />
-                        <span>
-                          <b>{asset.name}</b>
-                          <small>{asset.stakedNum} staked</small>
+                  {portfolioAssets.map((asset) => {
+                    const totSatHold = liquidSatAtoms + totalStakedSatAtoms;
+                    const stakedFrac =
+                      totSatHold > 0n
+                        ? Math.min(
+                            1,
+                            Number((totalStakedSatAtoms * 1000n) / totSatHold) /
+                              1000,
+                          )
+                        : 0;
+                    const ringR = 15;
+                    const ringCirc = 2 * Math.PI * ringR;
+                    return (
+                      <button
+                        key={asset.id}
+                        type="button"
+                        className="wrx-portfolio-asset-row"
+                        onClick={() => setAssetScope(asset.id)}
+                        title={`Filter portfolio to ${asset.name} · ${Math.round(stakedFrac * 100)}% staked${unclaimedSatTotal > 0n ? ` · ${formatSatHuman(unclaimedSatTotal.toString())} unclaimed` : ""}`}
+                      >
+                        <span className="wrx-portfolio-asset-id">
+                          <span className="wrx-pf-hold-ring" aria-hidden="true">
+                            <svg viewBox="0 0 38 38">
+                              <circle
+                                cx="19"
+                                cy="19"
+                                r={ringR}
+                                fill="none"
+                                stroke="var(--wt-raised-2)"
+                                strokeWidth="3"
+                              />
+                              {stakedFrac > 0 && (
+                                <circle
+                                  cx="19"
+                                  cy="19"
+                                  r={ringR}
+                                  fill="none"
+                                  stroke="var(--mine-w2-pos)"
+                                  strokeWidth="3"
+                                  strokeLinecap="round"
+                                  strokeDasharray={`${(ringCirc * stakedFrac).toFixed(2)} ${ringCirc.toFixed(2)}`}
+                                  transform="rotate(-90 19 19)"
+                                />
+                              )}
+                            </svg>
+                            <img
+                              src={asset.icon}
+                              alt=""
+                              width={18}
+                              height={18}
+                            />
+                          </span>
+                          <span>
+                            <b>{asset.name}</b>
+                            <small>{asset.stakedNum} staked</small>
+                          </span>
                         </span>
-                      </span>
-                      <span className="wrx-portfolio-asset-vals">
-                        <b title={asset.totalTitle}>{asset.totalLabel}</b>
-                        <small title={asset.liquidTitle}>
-                          {asset.liquidNum} liquid
-                        </small>
-                      </span>
-                    </button>
-                  ))}
+                        <span className="wrx-portfolio-asset-vals">
+                          <b title={asset.totalTitle}>{asset.totalLabel}</b>
+                          <small title={asset.liquidTitle}>
+                            {asset.liquidNum} liquid
+                          </small>
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </article>
             </>
@@ -1695,27 +1839,72 @@ export function MinePortfolioPage({
               const vals = pts.map((p) =>
                 effectivePerfMode === "sat"
                   ? p.cumSat
-                  : effectivePerfMode === "sol"
-                    ? p.cumNetSol
-                    : p.roundNetSol,
+                  : effectivePerfMode === "btc"
+                    ? p.cumBtc
+                    : effectivePerfMode === "sol"
+                      ? p.cumNetSol
+                      : p.roundNetSol,
               );
               const minVal =
-                effectivePerfMode === "sat" ? 0 : Math.min(0, ...vals);
-              const maxVal = Math.max(0.01, ...vals);
-              const span = Math.max(0.0001, maxVal - minVal);
+                effectivePerfMode === "sat" || effectivePerfMode === "btc"
+                  ? 0
+                  : Math.min(0, ...vals);
+              const maxVal = Math.max(
+                effectivePerfMode === "btc" ? 1e-6 : 0.01,
+                ...vals,
+              );
+              const span = Math.max(1e-7, maxVal - minVal);
               const toY = (v: number) =>
                 padT + plotH - ((v - minVal) / span) * plotH;
               const zeroY = toY(0);
-              const linePts = pts.map(
-                (p, i) =>
-                  `${(padL + (pts.length > 1 ? i * stepX : plotW / 2)).toFixed(1)},${toY(effectivePerfMode === "sat" ? p.cumSat : p.cumNetSol).toFixed(1)}`,
-              );
+              const svgPts = pts.map((p, i) => ({
+                x: padL + (pts.length > 1 ? i * stepX : plotW / 2),
+                y: toY(
+                  effectivePerfMode === "sat"
+                    ? p.cumSat
+                    : effectivePerfMode === "btc"
+                      ? p.cumBtc
+                      : p.cumNetSol,
+                ),
+              }));
+              const smoothCurveD = (() => {
+                if (svgPts.length === 0) return "";
+                if (svgPts.length === 1) {
+                  return `M ${svgPts[0].x.toFixed(1)} ${svgPts[0].y.toFixed(1)}`;
+                }
+                let d = `M ${svgPts[0].x.toFixed(1)} ${svgPts[0].y.toFixed(1)}`;
+                for (let i = 0; i < svgPts.length - 1; i++) {
+                  const p0 = svgPts[Math.max(0, i - 1)];
+                  const p1 = svgPts[i];
+                  const p2 = svgPts[i + 1];
+                  const p3 = svgPts[Math.min(svgPts.length - 1, i + 2)];
+                  const c1x = p1.x + (p2.x - p0.x) / 6;
+                  const c1y = p1.y + (p2.y - p0.y) / 6;
+                  const c2x = p2.x - (p3.x - p1.x) / 6;
+                  const c2y = p2.y - (p3.y - p1.y) / 6;
+                  d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+                }
+                return d;
+              })();
+              const areaFillD =
+                svgPts.length > 1
+                  ? `${smoothCurveD} L ${svgPts[svgPts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${svgPts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+                  : "";
               const strokeColor =
-                effectivePerfMode === "sat"
-                  ? "var(--wt-ok)"
-                  : netSolTotal >= 0n
-                    ? "var(--wt-ok)"
-                    : "var(--wt-danger)";
+                effectivePerfMode === "btc"
+                  ? "url(#wrx-perf-btc-grad)"
+                  : effectivePerfMode === "sat"
+                    ? "var(--mine-w2-pos)"
+                    : netSolTotal >= 0n
+                      ? "var(--mine-w2-pos)"
+                      : "var(--mine-w2-neg)";
+              const areaColor =
+                effectivePerfMode === "btc"
+                  ? "var(--mine-w2-amber)"
+                  : effectivePerfMode === "sat" || netSolTotal >= 0n
+                    ? "var(--mine-w2-pos)"
+                    : "var(--mine-w2-neg)";
+              const lossRounds = Math.max(0, pastRounds.length - winRounds);
               const barSlot = plotW / Math.max(1, pts.length);
               const barW = Math.max(6, Math.min(26, barSlot * 0.58));
               const hoveredPt =
@@ -1731,9 +1920,11 @@ export function MinePortfolioPage({
               const hoveredVal = hoveredPt
                 ? effectivePerfMode === "sat"
                   ? hoveredPt.cumSat
-                  : effectivePerfMode === "sol"
-                    ? hoveredPt.cumNetSol
-                    : hoveredPt.roundNetSol
+                  : effectivePerfMode === "btc"
+                    ? hoveredPt.cumBtc
+                    : effectivePerfMode === "sol"
+                      ? hoveredPt.cumNetSol
+                      : hoveredPt.roundNetSol
                 : null;
 
               const onPerfSvgMove = (e: React.MouseEvent<SVGSVGElement>) => {
@@ -1829,11 +2020,13 @@ export function MinePortfolioPage({
                             : "Satcoin performance"}
                         </h2>
                         {hoveredPt && hoveredVal !== null && (
-                          <span className="wrx-perf-hover-readout">
+                          <span className="wrx-chart-hover-chip">
                             #{hoveredPt.slot} ·{" "}
                             {effectivePerfMode === "sat"
                               ? `${hoveredVal.toFixed(2)} WENSAT`
-                              : `${hoveredVal >= 0 ? "+" : "−"}${Math.abs(hoveredVal).toFixed(4)} SOL`}
+                              : effectivePerfMode === "btc"
+                                ? `${hoveredVal.toFixed(6)} BTC`
+                                : `${hoveredVal >= 0 ? "+" : "−"}${Math.abs(hoveredVal).toFixed(4)} SOL`}
                           </span>
                         )}
                       </div>
@@ -1842,15 +2035,20 @@ export function MinePortfolioPage({
                         role="group"
                         aria-label="Performance metric"
                       >
-                        {!isAllScope && (
-                          <button
-                            type="button"
-                            aria-pressed={effectivePerfMode === "sat"}
-                            onClick={() => setPerfMode("sat")}
-                          >
-                            WENSAT
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          aria-pressed={effectivePerfMode === "sat"}
+                          onClick={() => setPerfMode("sat")}
+                        >
+                          WENSAT
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={effectivePerfMode === "btc"}
+                          onClick={() => setPerfMode("btc")}
+                        >
+                          BTC
+                        </button>
                         <button
                           type="button"
                           aria-pressed={effectivePerfMode === "sol"}
@@ -1936,18 +2134,50 @@ export function MinePortfolioPage({
                       onMouseMove={onPerfSvgMove}
                       onMouseLeave={() => setHoveredPerfIdx(null)}
                     >
-                      {effectivePerfMode !== "sat" && (
-                        <line
-                          x1={padL}
-                          y1={zeroY}
-                          x2={W - padR}
-                          y2={zeroY}
-                          stroke="var(--wt-muted)"
-                          strokeWidth="1"
-                          strokeDasharray="3 3"
-                          opacity="0.5"
-                        />
-                      )}
+                      <defs>
+                        <linearGradient
+                          id="wrx-perf-btc-grad"
+                          x1="0"
+                          y1="0"
+                          x2="1"
+                          y2="0"
+                        >
+                          <stop offset="0%" stopColor="var(--mine-w2-amber)" />
+                          <stop offset="55%" stopColor="var(--mine-w2-amber)" />
+                          <stop offset="100%" stopColor="var(--mine-w2-sky)" />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrx-perf-area-grad"
+                          x1="0"
+                          y1="0"
+                          x2="0"
+                          y2="1"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor={areaColor}
+                            stopOpacity="0.26"
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor={areaColor}
+                            stopOpacity="0.01"
+                          />
+                        </linearGradient>
+                      </defs>
+                      {effectivePerfMode !== "sat" &&
+                        effectivePerfMode !== "btc" && (
+                          <line
+                            x1={padL}
+                            y1={zeroY}
+                            x2={W - padR}
+                            y2={zeroY}
+                            stroke="var(--wt-muted)"
+                            strokeWidth="1"
+                            strokeDasharray="3 3"
+                            opacity="0.5"
+                          />
+                        )}
                       {hoveredX !== null && (
                         <line
                           x1={hoveredX}
@@ -1976,7 +2206,9 @@ export function MinePortfolioPage({
                               height={h}
                               rx="2.5"
                               fill={
-                                v >= 0 ? "var(--wt-ok)" : "var(--wt-danger)"
+                                v >= 0
+                                  ? "var(--mine-w2-pos)"
+                                  : "var(--mine-w2-neg)"
                               }
                               opacity={hoveredPerfIdx === i ? "1" : "0.82"}
                             >
@@ -1986,36 +2218,53 @@ export function MinePortfolioPage({
                         })
                       ) : (
                         <>
-                          {pts.length > 1 && (
-                            <polyline
-                              fill="none"
-                              stroke={strokeColor}
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              points={linePts.join(" ")}
+                          {areaFillD && (
+                            <path
+                              d={areaFillD}
+                              fill="url(#wrx-perf-area-grad)"
                             />
                           )}
-                          {pts.map((p, i) => {
-                            const cx =
-                              padL + (pts.length > 1 ? i * stepX : plotW / 2);
-                            const cy = toY(
-                              effectivePerfMode === "sat"
-                                ? p.cumSat
-                                : p.cumNetSol,
-                            );
+                          {smoothCurveD && (
+                            <path
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth="2.1"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              d={smoothCurveD}
+                            />
+                          )}
+                          {svgPts.map((pt, i) => {
+                            const p = pts[i];
                             return (
-                              <circle
-                                key={p.slot}
-                                cx={cx}
-                                cy={cy}
-                                r={hoveredPerfIdx === i ? "4.5" : "2.8"}
-                                fill={
-                                  p.isHit ? "var(--wt-ok)" : "var(--wt-range-b)"
-                                }
-                              >
-                                <title>{`#${p.slot}: ${p.cumSat.toFixed(2)} WENSAT · ${p.cumNetSol >= 0 ? "+" : "−"}${Math.abs(p.cumNetSol).toFixed(4)} SOL`}</title>
-                              </circle>
+                              <g key={p.slot}>
+                                {/* Baseline win/loss micro-tick */}
+                                <line
+                                  x1={pt.x}
+                                  y1={padT + plotH}
+                                  x2={pt.x}
+                                  y2={padT + plotH - (p.isHit ? 5 : 3)}
+                                  stroke={
+                                    p.isHit
+                                      ? "var(--mine-w2-pos)"
+                                      : "var(--mine-w2-neg)"
+                                  }
+                                  strokeWidth="1.5"
+                                  opacity="0.72"
+                                />
+                                <circle
+                                  cx={pt.x}
+                                  cy={pt.y}
+                                  r={hoveredPerfIdx === i ? "4.5" : "2.6"}
+                                  fill={
+                                    p.isHit
+                                      ? "var(--mine-w2-pos)"
+                                      : "var(--wt-range-b)"
+                                  }
+                                >
+                                  <title>{`#${p.slot}: ${p.cumSat.toFixed(2)} WENSAT · ${p.cumBtc.toFixed(6)} BTC · ${p.cumNetSol >= 0 ? "+" : "−"}${Math.abs(p.cumNetSol).toFixed(4)} SOL`}</title>
+                                </circle>
+                              </g>
                             );
                           })}
                         </>
@@ -2035,6 +2284,16 @@ export function MinePortfolioPage({
                         fontSize="9.5"
                       >
                         #{pts[0].slot}
+                      </text>
+                      <text
+                        x={W / 2}
+                        y={H - 4}
+                        textAnchor="middle"
+                        fill="var(--wt-text-2)"
+                        fontSize="9.5"
+                        fontWeight="600"
+                      >
+                        {winRounds}W · {lossRounds}L
                       </text>
                       <text
                         x={W - padR}
@@ -2088,7 +2347,7 @@ export function MinePortfolioPage({
               role="group"
               aria-label="Portfolio sections"
             >
-              {(["history", "journal", "sessions", "activity"] as const).map(
+              {(["journal", "history", "sessions", "activity"] as const).map(
                 (tabId) => (
                   <button
                     key={tabId}
@@ -2096,10 +2355,10 @@ export function MinePortfolioPage({
                     aria-pressed={midTab === tabId}
                     onClick={() => setMidTab(tabId)}
                   >
-                    {tabId === "history"
-                      ? "History"
-                      : tabId === "journal"
-                        ? "Journal"
+                    {tabId === "journal"
+                      ? "Journal"
+                      : tabId === "history"
+                        ? "History"
                         : tabId === "sessions"
                           ? "Sessions"
                           : "Activity"}
@@ -2509,7 +2768,10 @@ export function MinePortfolioPage({
                   };
                 })}
                 notes={roundNotes}
+                tagsBySlot={roundTags}
                 onSaveNote={handleSaveRoundNote}
+                onSyncArchive={onSyncArchive}
+                syncingArchive={syncingArchive}
                 onOpenRound={onOpenRound}
               />
             ) : midTab === "sessions" ? (
@@ -2835,6 +3097,7 @@ export function MinePortfolioPage({
               hideTitle={true}
               onClaimAsset={(asset, item) => onClaimAsset?.(asset, item)}
               onClaimAll={onClaimAll}
+              onClaimAndStake={onClaimAndStake}
               onClaimStakingBtc={() => onClaimStakingBtc?.()}
               onCloseNonce={onCloseNonce}
               onSelectRound={(slot) => {
