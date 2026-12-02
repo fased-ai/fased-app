@@ -1,0 +1,782 @@
+package wenmining
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/big"
+	"strings"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
+)
+
+func (e *Engine) ListClaimableItems(ctx context.Context, walletID string) ([]ClaimableRoundItem, error) {
+	return e.ListClaimableItemsForCluster(ctx, "devnet", walletID)
+}
+
+func (e *Engine) ListClaimableItemsForCluster(ctx context.Context, cluster, walletID string) ([]ClaimableRoundItem, error) {
+	return e.listRoundItemsForCluster(ctx, cluster, walletID, false)
+}
+
+func (e *Engine) ListSettledItemsForCluster(ctx context.Context, cluster, walletID string) ([]ClaimableRoundItem, error) {
+	return e.listRoundItemsForCluster(ctx, cluster, walletID, true)
+}
+
+func weightedShareU64(pool uint64, weight, totalWeight *big.Int) uint64 {
+	if pool == 0 || weight == nil || totalWeight == nil || weight.Sign() <= 0 || totalWeight.Sign() <= 0 {
+		return 0
+	}
+	num := new(big.Int).Mul(new(big.Int).SetUint64(pool), weight)
+	q := new(big.Int).Div(num, totalWeight)
+	if !q.IsUint64() {
+		return pool
+	}
+	return q.Uint64()
+}
+
+func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
+	c := normalizeCluster(cluster)
+	wid := strings.TrimSpace(walletID)
+	nowSec := e.now().UTC().Unix()
+	cacheKey := fmt.Sprintf("%s:%s:%t", c, wid, includeClaimed)
+	if !e.fixture {
+		e.cacheMu.RLock()
+		hit, ok := e.roundItemsCache[cacheKey]
+		e.cacheMu.RUnlock()
+		if ok && nowSec >= hit.fetchedAt && nowSec-hit.fetchedAt < roundItemsCacheTTLSec {
+			cp := make([]ClaimableRoundItem, len(hit.items))
+			copy(cp, hit.items)
+			return cp, nil
+		}
+		return e.roundItemsFlight.Do(cacheKey, func() ([]ClaimableRoundItem, error) {
+			items, err := e.listRoundItemsForClusterUncached(ctx, c, wid, includeClaimed)
+			if err != nil {
+				return nil, err
+			}
+			cp := make([]ClaimableRoundItem, len(items))
+			copy(cp, items)
+			e.cacheMu.Lock()
+			if len(e.roundItemsCache) > 128 {
+				clear(e.roundItemsCache)
+			}
+			e.roundItemsCache[cacheKey] = cachedRoundItems{
+				fetchedAt: e.now().UTC().Unix(),
+				cluster:   c,
+				walletID:  wid,
+				items:     cp,
+			}
+			e.cacheMu.Unlock()
+			return items, nil
+		})
+	}
+	return e.listRoundItemsForClusterUncached(ctx, c, wid, includeClaimed)
+}
+
+func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
+	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM mining_entries WHERE kind = 'commit' AND cluster = ?`
+	args := []any{c}
+	if clean := strings.TrimSpace(walletID); clean != "" {
+		query += ` AND wallet_id = ?`
+		args = append(args, clean)
+	}
+	if !includeClaimed {
+		query += ` AND (sol_claimed = 0 OR sat_claimed = 0 OR btc_claimed = 0 OR nonce_closed = 0) ORDER BY round_slot DESC LIMIT 100`
+	} else {
+		query += ` ORDER BY round_slot DESC LIMIT 500`
+	}
+	rows, err := e.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	type localCommitRow struct {
+		slot       uint64
+		shardID    uint8
+		page       uint32
+		entryRow   uint8
+		nonce      uint64
+		selection  uint8
+		amountSOL  float64
+		revealed   bool
+		solClaimed bool
+		satClaimed bool
+		btcClaimed bool
+		nonceClose bool
+	}
+	var locals []localCommitRow
+	for rows.Next() {
+		var r localCommitRow
+		var rev, solC, satC, btcC, nc int
+		if err := rows.Scan(&r.slot, &r.shardID, &r.page, &r.entryRow, &r.nonce, &r.selection, &r.amountSOL, &rev, &solC, &satC, &btcC, &nc); err != nil {
+			return nil, err
+		}
+		r.revealed = rev == 1
+		r.solClaimed = solC == 1
+		r.satClaimed = satC == 1
+		r.btcClaimed = btcC == 1
+		r.nonceClose = nc == 1
+		locals = append(locals, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if e.fixture {
+		out := make([]ClaimableRoundItem, 0, len(locals))
+		for _, r := range locals {
+			mask := uint8(1 << (r.entryRow % 8))
+			lamports := uint64(r.amountSOL * 0.90 * 1e9)
+			satAwarded := uint64(r.amountSOL * 200.0 * 1e9)
+			var satRemaining, satClaimedAmt uint64
+			if r.satClaimed {
+				satClaimedAmt = satAwarded
+			} else {
+				satRemaining = satAwarded
+			}
+			btcAwarded := uint64(r.amountSOL * 1200.0)
+			var btcRemaining uint64
+			if !r.btcClaimed {
+				btcRemaining = btcAwarded
+			}
+			win := uint8(r.slot % 5)
+			exact := r.selection == win
+			if exact {
+				lamports = uint64(r.amountSOL * 0.995 * 1e9)
+			}
+			winCopy := win
+			out = append(out, ClaimableRoundItem{
+				RoundSlot:       r.slot,
+				ShardID:         r.shardID,
+				Page:            r.page,
+				EntryRow:        r.entryRow,
+				EntriesMask:     mask,
+				Selection:       r.selection,
+				SelectionCod:    BucketCodes[r.selection%5],
+				SolLamports:     lamports,
+				SatAtoms:        satRemaining,
+				VestedAtoms:     satRemaining,
+				SatAwardedAtoms: satAwarded,
+				SatClaimedAtoms: satClaimedAmt,
+				BtcAtoms:        btcRemaining,
+				BtcAwardedAtoms: btcAwarded,
+				SolClaimed:      r.solClaimed,
+				BtcClaimed:      r.btcClaimed,
+				StakedSOL:       r.amountSOL,
+				Nonce:           r.nonce,
+				Revealed:        r.revealed,
+				NonceClosed:     r.nonceClose,
+				Exact:           exact,
+				WinningRange:    &winCopy,
+				IsBootstrap:     true,
+			})
+		}
+		return out, nil
+	}
+
+	pub := e.resolveWalletPublicKey(ctx, walletID)
+	if pub == "" || len(locals) == 0 {
+		return []ClaimableRoundItem{}, nil
+	}
+	bind := e.resolveClusterBinding(ctx, c)
+	nowSec := e.now().UTC().Unix()
+	snap := e.readSnapshot(ctx, c, walletID)
+
+	roundSet := make(map[uint64]string)
+	pageSet := make(map[string]string)
+	var fetchAddrs []string
+	addAddr := func(a string) {
+		if a != "" {
+			fetchAddrs = append(fetchAddrs, a)
+		}
+	}
+	pageKey := func(slot uint64, shard uint8, pg uint32) string {
+		return fmt.Sprintf("%d:%d:%d", slot, shard, pg)
+	}
+	for _, r := range locals {
+		rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, r.slot)
+		if rkErr != nil {
+			continue
+		}
+		if _, ok := roundSet[r.slot]; !ok {
+			roundSet[r.slot] = rkAddr
+			addAddr(rkAddr)
+		}
+		pk := pageKey(r.slot, r.shardID, r.page)
+		if _, ok := pageSet[pk]; !ok {
+			var pAddr string
+			var pErr error
+			if r.shardID == onchain.WENMiningUnshardedShardID {
+				pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, r.page)
+			} else {
+				pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, r.shardID, r.page)
+			}
+			if pErr == nil && pAddr != "" {
+				pageSet[pk] = pAddr
+				addAddr(pAddr)
+			}
+		}
+	}
+
+	acctData := make(map[string][]byte, len(fetchAddrs))
+	for start := 0; start < len(fetchAddrs); start += 100 {
+		end := min(len(fetchAddrs), start+100)
+		chunk := fetchAddrs[start:end]
+		raws, _, _, fErr := e.fetchAccounts(ctx, c, walletID, chunk)
+		if fErr != nil {
+			continue
+		}
+		for i, a := range chunk {
+			if i < len(raws) && len(raws[i]) > 0 {
+				acctData[a] = raws[i]
+			}
+		}
+	}
+
+	roundsBySlot := make(map[uint64]onchain.WENMiningRoundAccount, len(roundSet))
+	for slot, addr := range roundSet {
+		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpaceRound {
+			if rk, dErr := onchain.DecodeWENMiningRound(raw); dErr == nil {
+				roundsBySlot[slot] = rk
+			}
+		}
+	}
+	pagesByKey := make(map[string]onchain.WENMiningPageAccount, len(pageSet))
+	for pk, addr := range pageSet {
+		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpacePage {
+			if pg, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
+				pagesByKey[pk] = pg
+			}
+		}
+	}
+
+	out := make([]ClaimableRoundItem, 0, len(locals))
+	for _, r := range locals {
+		rk, hasRound := roundsBySlot[r.slot]
+		if !hasRound || rk.Stage < 3 {
+			continue
+		}
+		pg, hasPage := pagesByKey[pageKey(r.slot, r.shardID, r.page)]
+		if !hasPage {
+			continue
+		}
+		var matched *onchain.WENMiningPageRow
+		var rowIdx uint8
+		if int(r.entryRow) < len(pg.Rows) && pg.Rows[r.entryRow].Owner == pub && (r.nonce == 0 || pg.Rows[r.entryRow].Nonce == r.nonce) {
+			matched = &pg.Rows[r.entryRow]
+			rowIdx = r.entryRow
+		} else {
+			for j := range pg.Rows {
+				if pg.Rows[j].Owner == pub && (r.nonce == 0 || pg.Rows[j].Nonce == r.nonce) {
+					matched = &pg.Rows[j]
+					rowIdx = uint8(j)
+					break
+				}
+			}
+		}
+		if matched == nil {
+			continue
+		}
+		solClaimed := matched.SolClaimed || r.solClaimed
+		btcClaimed := matched.BtcClaimed || r.btcClaimed
+		var satTotal uint64
+		if matched.Sat > matched.SatClaimedAmount {
+			satTotal = matched.Sat - matched.SatClaimedAmount
+		}
+		vestedAtoms := satTotal
+		if rk.OriginalPhase == 0 && snap.Runtime != nil {
+			vestedTotal := onchain.WENMiningVestedBootstrapSat(matched.Sat, snap.Runtime.Phase, snap.Runtime.GraduatedAt, nowSec, snap.Runtime.VestingDuration, snap.Runtime.TGEBps)
+			if vestedTotal > matched.SatClaimedAmount {
+				vestedAtoms = vestedTotal - matched.SatClaimedAmount
+			} else {
+				vestedAtoms = 0
+			}
+		}
+		// Match on-chain Rust claims.rs:299, 327-352, 400-405, 527 strictly:
+		// - Freeze grace window is round_start + 720 (600s round + 120s reveal) + 86_400 (24h).
+		// - Frozen miner_btc_vault (SPL state byte 108 == 2) triggers frozen_vault_escape immediately.
+		// - Escape SOL denominator is remaining_weight = credit_weight - miner_btc_allocated_weight.
+		freezeGraceElapsed := (snap.Runtime != nil && snap.Runtime.Phase == 3) || (rk.Start > 0 && nowSec >= rk.Start+720+86_400)
+		frozenVaultEscape := snap.MinerBTCVaultFrozen && rk.MinerBtcRemaining > 0
+		allocWeightPos := rk.MinerBtcAllocatedWeight != nil && rk.MinerBtcAllocatedWeight.Sign() > 0
+		timeoutOrDustEscape := rk.MinerBtcRemaining > 0 && rk.MinerBtcTotal == 0 && (freezeGraceElapsed || frozenVaultEscape || rk.MinerBtcRemaining < 10_000_000)
+		solEscape := (rk.MinerBtcTotal == 0 && rk.MinerBtcRemaining > 0 && allocWeightPos) || timeoutOrDustEscape
+		partialDualEscape := !solEscape && rk.MinerBtcTotal > 0 && rk.MinerBtcRemaining > 0 && (freezeGraceElapsed || frozenVaultEscape || allocWeightPos)
+
+		entryWeight := new(big.Int).Mul(new(big.Int).SetUint64(matched.Amount), new(big.Int).SetUint64(uint64(matched.CreditPpm)))
+		var btcAwarded uint64
+		if !solEscape && (rk.MinerBtcRemaining == 0 || partialDualEscape) && rk.MinerBtcTotal > 0 && matched.CreditPpm > 0 {
+			btcAwarded = weightedShareU64(rk.MinerBtcTotal, entryWeight, rk.CreditWeight)
+		}
+		var escapeSol uint64
+		if (solEscape || partialDualEscape) && rk.MinerBtcRemaining > 0 && matched.CreditPpm > 0 {
+			remainingWeight := new(big.Int)
+			if rk.CreditWeight != nil {
+				remainingWeight.Set(rk.CreditWeight)
+			}
+			if rk.MinerBtcAllocatedWeight != nil && rk.MinerBtcAllocatedWeight.Sign() > 0 {
+				remainingWeight.Sub(remainingWeight, rk.MinerBtcAllocatedWeight)
+			}
+			if remainingWeight.Sign() <= 0 {
+				remainingWeight = rk.CreditWeight
+			}
+			escapeSol = weightedShareU64(rk.MinerBtcRemaining, entryWeight, remainingWeight)
+		}
+		var btcAtoms uint64
+		var unclaimedEscapeSol uint64
+		if !btcClaimed {
+			btcAtoms = btcAwarded
+			unclaimedEscapeSol = escapeSol
+		}
+		solLamps := matched.Principal + matched.StakingRefund
+		solDone := solClaimed || solLamps == 0
+		btcDone := btcClaimed || rk.OriginalPhase == 0 || matched.CreditPpm == 0 || (rk.MinerBtcRemaining == 0 && btcAwarded == 0 && escapeSol == 0)
+		satDone := satTotal == 0
+		nonceDone := r.nonceClose || matched.Nonce == 0
+		// Persist proven terminal completion flags back to SQLite so future sweeps skip settled/bootstrap rows with 0 RPC.
+		if (solDone && !r.solClaimed) || (satDone && !r.satClaimed) || (btcDone && !r.btcClaimed) || (nonceDone && !r.nonceClose) {
+			b2i := func(v bool) int {
+				if v {
+					return 1
+				}
+				return 0
+			}
+			_, _ = e.db.ExecContext(ctx, `
+UPDATE mining_entries
+SET sol_claimed = MAX(sol_claimed, ?),
+    sat_claimed = MAX(sat_claimed, ?),
+    btc_claimed = MAX(btc_claimed, ?),
+    nonce_closed = MAX(nonce_closed, ?)
+WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`,
+				b2i(solDone), b2i(satDone), b2i(btcDone), b2i(nonceDone),
+				c, walletID, int64(r.slot), int(r.shardID), int(r.page), int(r.entryRow),
+			)
+		}
+		if !includeClaimed && solDone && btcDone && vestedAtoms == 0 && nonceDone {
+			continue
+		}
+		sel := r.selection
+		if matched.Selection != nil && *matched.Selection <= 4 {
+			sel = *matched.Selection
+		}
+		var winPtr *uint8
+		if rk.Open != nil && rk.Close != nil && *rk.Open > 0 {
+			inner := rk.RangeInnerBps
+			outer := rk.RangeOuterBps
+			if inner < 1 {
+				inner = 5
+			}
+			if outer <= inner {
+				outer = 20
+			}
+			if w, _, ok := onchain.WENMiningClassifyOpenClose(*rk.Open, *rk.Close, inner, outer); ok {
+				wCopy := w
+				winPtr = &wCopy
+			}
+		}
+		out = append(out, ClaimableRoundItem{
+			RoundSlot:         r.slot,
+			ShardID:           r.shardID,
+			Page:              r.page,
+			EntryRow:          rowIdx,
+			EntriesMask:       uint8(1 << (rowIdx % 8)),
+			Selection:         sel,
+			SelectionCod:      BucketCodes[sel%5],
+			SolLamports:       solLamps,
+			SatAtoms:          satTotal,
+			VestedAtoms:       vestedAtoms,
+			SatAwardedAtoms:   matched.Sat,
+			SatClaimedAtoms:   matched.SatClaimedAmount,
+			BtcAtoms:          btcAtoms,
+			BtcAwardedAtoms:   btcAwarded,
+			SolClaimed:        solClaimed,
+			BtcClaimed:        btcClaimed,
+			StakedSOL:         float64(matched.Amount) / 1e9,
+			Nonce:             matched.Nonce,
+			SolEscape:         solEscape,
+			PartialDualEscape: partialDualEscape,
+			EscapeSolLamports: unclaimedEscapeSol,
+			Revealed:          matched.Selection != nil,
+			NonceClosed:       r.nonceClose,
+			Exact:             matched.Exact,
+			WinningRange:      winPtr,
+			IsBootstrap:       rk.OriginalPhase == 0,
+		})
+	}
+	return out, nil
+}
+
+// SubmitClaim prepares and executes an WEN mining SOL, SAT, or cbBTC claim transaction via Custody V2.
+func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	op := custody.MiningOpClaim
+	kind := "claim_sol"
+	useBatch := req.Batch || req.EntriesMask != 0
+	switch strings.ToLower(strings.TrimSpace(req.Asset)) {
+	case "sat":
+		if useBatch {
+			op = custody.MiningOpClaimSatBatch
+		} else {
+			op = custody.MiningOpClaimSat
+		}
+		kind = "claim_sat"
+	case "btc", "cbbtc":
+		if useBatch {
+			op = custody.MiningOpClaimBtcBatch
+		} else {
+			op = custody.MiningOpClaimBtc
+		}
+		kind = "claim_btc"
+	}
+	mask := req.EntriesMask
+	if mask == 0 {
+		mask = uint8(1 << (req.EntryRow % 8))
+	}
+	var rev custody.WalletReview
+	var err error
+	if strings.TrimSpace(req.ReviewID) != "" {
+		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
+	} else {
+		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+			WalletID:    req.WalletID,
+			Operation:   op,
+			IsBotOrAuto: req.Autonomous,
+			Venue:       "wen-mining",
+			WENMining: &custody.WENMiningRequest{
+				Cluster:           c,
+				ProgramID:         bind.ProgramID,
+				LedgerID:          bind.LedgerID,
+				RoundSlot:         req.RoundSlot,
+				ShardID:           req.ShardID,
+				Page:              req.Page,
+				EntryRow:          req.EntryRow,
+				EntriesMask:       mask,
+				BtcMint:           bind.BTCMint,
+				CreateATA:         req.CreateATA && (!req.SolEscape || req.PartialDualEscape),
+				SolEscape:         req.SolEscape,
+				PartialDualEscape: req.PartialDualEscape,
+			},
+		})
+	}
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	if req.DryRunPreview {
+		return rev, nil, nil
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	rowsMask := req.EntriesMask
+	if rowsMask == 0 {
+		rowsMask = uint8(1 << (req.EntryRow & 7))
+	}
+	var claimedSol, claimedSat, claimedBtc float64
+	fullyVestedRows := make(map[uint8]bool)
+	if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
+		for _, it := range items {
+			if it.RoundSlot != req.RoundSlot || it.ShardID != req.ShardID || it.Page != req.Page {
+				continue
+			}
+			if rowsMask&(1<<(it.EntryRow&7)) == 0 {
+				continue
+			}
+			switch kind {
+			case "claim_sol":
+				claimedSol += float64(it.SolLamports) / 1e9
+			case "claim_sat":
+				vSat := float64(it.VestedAtoms) / 1e9
+				if vSat <= 0 {
+					vSat = float64(it.SatAtoms) / 1e9
+				}
+				claimedSat += vSat
+				// Bootstrap SAT vests linearly over 30d; only mark sat_claimed=1 once all awarded SAT is vested.
+				if it.SatAtoms <= it.VestedAtoms {
+					fullyVestedRows[it.EntryRow] = true
+				}
+			case "claim_btc":
+				claimedBtc += float64(it.BtcAtoms) / 1e8
+				claimedSol += float64(it.EscapeSolLamports) / 1e9
+			}
+		}
+	}
+	for row := uint8(0); row < 8; row++ {
+		if rowsMask&(1<<row) == 0 {
+			continue
+		}
+		switch kind {
+		case "claim_sol":
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sol_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+		case "claim_sat":
+			if len(fullyVestedRows) == 0 || fullyVestedRows[row] {
+				_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sat_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+			}
+		case "claim_btc":
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET btc_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
+		}
+	}
+	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
+	e.publish(MiningEvent{Event: "claim.submitted", Cluster: c, RoundSlot: req.RoundSlot})
+	return rev, &entry, nil
+}
+
+// SubmitCloseNonce reclaims SOL rent from a settled round's nonce PDA via CloseNonce (Tag 18).
+func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    req.WalletID,
+		Operation:   custody.MiningOpCloseNonce,
+		IsBotOrAuto: req.Autonomous,
+		Venue:       "wen-mining",
+		WENMining: &custody.WENMiningRequest{
+			Cluster:   c,
+			ProgramID: bind.ProgramID,
+			LedgerID:  bind.LedgerID,
+			RoundSlot: req.RoundSlot,
+			Nonce:     req.Nonce,
+		},
+	})
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	// On-chain CloseNonce closes an entire 64-nonce group PDA (nonce / 64).
+	nonceGroup := int64(req.Nonce / 64)
+	_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
+	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	return rev, &entry, nil
+}
+
+// SubmitFallbackSettle advances Tier 2 stalled-round settlement strictly within custody's daily cap.
+func (e *Engine) SubmitFallbackSettle(ctx context.Context, req FallbackSettleRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    req.WalletID,
+		Operation:   custody.MiningOpFallbackSettle,
+		IsBotOrAuto: req.Autonomous,
+		Venue:       "wen-mining",
+		WENMining: &custody.WENMiningRequest{
+			Cluster:      c,
+			ProgramID:    bind.ProgramID,
+			LedgerID:     bind.LedgerID,
+			RoundSlot:    req.RoundSlot,
+			FallbackStep: req.FallbackStep,
+			ShardID:      req.ShardID,
+			ShardIDs:     req.ShardIDs,
+			StartPage:    req.StartPage,
+			PageCount:    uint8(req.PageCount),
+		},
+	})
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	return rev, &entry, nil
+}
+
+type coalescedClaimBatch struct {
+	RoundSlot         uint64
+	ShardID           uint8
+	Page              uint32
+	FirstEntryRow     uint8
+	EntriesMask       uint8
+	SolEscape         bool
+	PartialDualEscape bool
+}
+
+// coalesceClaimItemsByPage folds multiple claimable entries sharing the same (slot, shard, page, escape mode)
+// into a single 8-bit EntriesMask batch transaction, cutting claim fees & RPC calls by up to 8x.
+func coalesceClaimItemsByPage(items []ClaimableRoundItem, asset string) []coalescedClaimBatch {
+	norm := strings.ToLower(strings.TrimSpace(asset))
+	type batchKey struct {
+		slot    uint64
+		shard   uint8
+		page    uint32
+		solEsc  bool
+		dualEsc bool
+	}
+	order := make([]batchKey, 0, len(items))
+	byKey := make(map[batchKey]*coalescedClaimBatch, len(items))
+	for _, it := range items {
+		switch norm {
+		case "sol":
+			if it.SolClaimed || it.SolLamports == 0 {
+				continue
+			}
+		case "sat":
+			if it.VestedAtoms == 0 {
+				continue
+			}
+		case "btc":
+			if it.BtcClaimed || (it.BtcAtoms == 0 && it.EscapeSolLamports == 0) {
+				continue
+			}
+		default:
+			continue
+		}
+		solEsc := norm == "btc" && it.SolEscape
+		dualEsc := norm == "btc" && it.PartialDualEscape
+		k := batchKey{slot: it.RoundSlot, shard: it.ShardID, page: it.Page, solEsc: solEsc, dualEsc: dualEsc}
+		mask := it.EntriesMask
+		if mask == 0 {
+			mask = uint8(1 << (it.EntryRow & 7))
+		}
+		if cur, ok := byKey[k]; ok {
+			cur.EntriesMask |= mask
+		} else {
+			order = append(order, k)
+			byKey[k] = &coalescedClaimBatch{
+				RoundSlot:         it.RoundSlot,
+				ShardID:           it.ShardID,
+				Page:              it.Page,
+				FirstEntryRow:     it.EntryRow,
+				EntriesMask:       mask,
+				SolEscape:         solEsc,
+				PartialDualEscape: dualEsc,
+			}
+		}
+	}
+	out := make([]coalescedClaimBatch, 0, len(order))
+	for _, k := range order {
+		out = append(out, *byKey[k])
+	}
+	return out
+}
+
+// SubmitClaimAll claims across claimable rounds for requested assets (default SOL, SAT, BTC),
+// coalescing multiple rows on the same round/shard/page into single batch claim transactions.
+func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	items, err := e.ListClaimableItemsForCluster(ctx, c, req.WalletID)
+	if err != nil {
+		return nil, err
+	}
+	assets := req.Assets
+	if len(assets) == 0 {
+		assets = []string{"sol", "sat", "btc"}
+	}
+	var out []custody.LedgerEntry
+	for _, a := range assets {
+		norm := strings.ToLower(strings.TrimSpace(a))
+		batches := coalesceClaimItemsByPage(items, norm)
+		for _, b := range batches {
+			createATA := norm == "sat" || (norm == "btc" && (!b.SolEscape || b.PartialDualEscape))
+			_, led, err := e.SubmitClaim(ctx, ClaimRequest{
+				WalletID:          req.WalletID,
+				Cluster:           c,
+				Asset:             norm,
+				RoundSlot:         b.RoundSlot,
+				ShardID:           b.ShardID,
+				Page:              b.Page,
+				EntryRow:          b.FirstEntryRow,
+				EntriesMask:       b.EntriesMask,
+				Batch:             true,
+				SolEscape:         b.SolEscape,
+				PartialDualEscape: b.PartialDualEscape,
+				CreateATA:         createATA,
+				Autonomous:        req.Autonomous,
+				TaskID:            req.TaskID,
+			})
+			if err != nil {
+				return out, err
+			}
+			if led != nil {
+				out = append(out, *led)
+			}
+		}
+	}
+	return out, nil
+}
+
+func (e *Engine) SubmitStake(ctx context.Context, req StakeActionRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	return e.submitStakingOp(ctx, req, custody.MiningOpStake, "stake")
+}
+
+func (e *Engine) SubmitActivateStake(ctx context.Context, req StakeActionRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	return e.submitStakingOp(ctx, req, custody.MiningOpActivateStake, "activate_stake")
+}
+
+func (e *Engine) SubmitUnstake(ctx context.Context, req StakeActionRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	return e.submitStakingOp(ctx, req, custody.MiningOpUnstake, "unstake")
+}
+
+func (e *Engine) SubmitClaimStaking(ctx context.Context, req StakeActionRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	return e.submitStakingOp(ctx, req, custody.MiningOpClaimStaking, "claim_staking")
+}
+
+func (e *Engine) submitStakingOp(ctx context.Context, req StakeActionRequest, op, kind string) (custody.WalletReview, *custody.LedgerEntry, error) {
+	return e.submitStakingOpWithAuth(ctx, req, op, kind, false, "")
+}
+
+func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionRequest, op, kind string, autonomous bool, taskID string) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	atoms := uint64(req.AmountSAT * 1e9)
+	var rev custody.WalletReview
+	var err error
+	if strings.TrimSpace(req.ReviewID) != "" {
+		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
+	} else {
+		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+			WalletID:    req.WalletID,
+			Operation:   op,
+			IsBotOrAuto: autonomous,
+			Venue:       "wen-mining",
+			WENMining: &custody.WENMiningRequest{
+				Cluster:        c,
+				ProgramID:      bind.ProgramID,
+				LedgerID:       bind.LedgerID,
+				SatAmountAtoms: atoms,
+				BtcMint:        bind.BTCMint,
+				CreateATA:      req.CreateATA,
+			},
+		})
+	}
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	if req.DryRunPreview {
+		return rev, nil, nil
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(autonomous, taskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, req.AmountSAT, 0, "", entry.TxSignature, entry.State)
+	e.publish(MiningEvent{Event: "stake.updated", Cluster: c})
+	return rev, &entry, nil
+}
