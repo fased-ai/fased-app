@@ -169,8 +169,8 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 					win = *bar.WinningRange
 				}
 				slot := bar.RoundSlot
-				if slot == 0 {
-					slot = uint64(bar.Time / 600)
+				if slot == 0 && bar.Time > 0 {
+					slot = e.ledgerSlotForUnix(bar.Time)
 				}
 				rounds = append(rounds, StreakEntry{
 					RoundSlot:    slot,

@@ -600,7 +600,7 @@ export function MineStakePage({
         subMetric:
           yieldSummary.liveBtcApyPct !== null
             ? `${formatApyPct(yieldSummary.liveBtcApyPct)} APY`
-            : `${formatBtcHuman(claimableBtcAtoms.toString())} BTC ready`,
+            : `${formatBtcHuman(claimableBtcAtoms.toString())} BTC`,
         icon: "/wen/sat-icon-small.svg",
       },
     ],

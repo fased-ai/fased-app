@@ -1,0 +1,510 @@
+package wenmining
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/onchain"
+)
+
+const fcodStateCacheTTLSec = 10
+
+type cachedFcodState struct {
+	fetchedAt int64
+	state     FcodStakingState
+}
+
+func defaultFcodPreviewPolicy() FcodStakingPolicy {
+	return FcodStakingPolicy{
+		LabSharePct:              95,
+		FcodShareBaselinePct:     5,
+		FcodShareTargetCeilingPc: 10,
+		ExitFeeBps:               25,
+		StreamDays:               7,
+		TotalSupplyRemaining:     "700000000",
+		BurnedSupply:             "300000000",
+	}
+}
+
+func previewFcodStakingState(cluster string, nowSec int64, source string) FcodStakingState {
+	return FcodStakingState{
+		Cluster:      cluster,
+		Mode:         "preview",
+		Configured:   false,
+		Paused:       false,
+		Decimals:     9,
+		ExitFeeBps:   25,
+		ExchangeRate: 1.0,
+		RateHistory:  []FcodRatePoint{},
+		Buybacks:     []FcodBuybackEvent{},
+		Policy:       defaultFcodPreviewPolicy(),
+		Source:       source,
+		ObservedAt:   nowSec,
+	}
+}
+
+func (e *Engine) fcodStateEndpoints(cluster string) ([]string, bool) {
+	if env := strings.TrimSpace(os.Getenv("FASED_FCOD_STATE_URL")); env != "" {
+		return []string{env}, true
+	}
+	statsURLs, isCustom := e.protocolStatsEndpoints(cluster)
+	out := make([]string, 0, len(statsURLs))
+	for _, raw := range statsURLs {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Scheme == "" || u.Host == "" {
+			continue
+		}
+		u.Path = "/__wen/fcod-staking/state"
+		u.RawQuery = ""
+		u.Fragment = ""
+		out = append(out, u.String())
+	}
+	return out, isCustom
+}
+
+func computeFcodRemainingApyPct(streamRemFcod, effectiveAssetsFcod float64, streamEndTs, nowSec int64) float64 {
+	if streamRemFcod <= 0 || effectiveAssetsFcod <= 0 || streamEndTs <= nowSec {
+		return 0
+	}
+	remSec := float64(streamEndTs - nowSec)
+	if remSec < 60 {
+		remSec = 60
+	}
+	apy := (streamRemFcod / effectiveAssetsFcod) * (31_536_000.0 / remSec) * 100.0
+	if math.IsNaN(apy) || math.IsInf(apy, 0) || apy < 0 {
+		return 0
+	}
+	if apy > 5000 {
+		apy = 5000
+	}
+	return math.Round(apy*100) / 100
+}
+
+// GetFcodStakingState reads live FCOD/xFCOD SPL Share Vault state from RPC when configured,
+// falls back to the pinned WEN fcod-staking read API on Devnet when reachable, and returns
+// an honest read-only preview payload when unconfigured (e.g. Mainnet pre-audit).
+func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID string) (FcodStakingState, error) {
+	c := normalizeCluster(cluster)
+	nowSec := e.now().UTC().Unix()
+	pub := strings.TrimSpace(e.resolveWalletPublicKey(ctx, walletID))
+	cacheKey := c + ":" + pub
+
+	e.cacheMu.RLock()
+	cached, hasCache := e.fcodCache[cacheKey]
+	e.cacheMu.RUnlock()
+	if hasCache && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < fcodStateCacheTTLSec {
+		return cached.state, nil
+	}
+
+	if e.fixture {
+		st := previewFcodStakingState(c, nowSec, "fixture")
+		return st, nil
+	}
+
+	// 1. Direct sovereign RPC read when operator configured FCOD vault env pins.
+	if progID, fcodMint, ok := custody.EffectiveFcodStakingConfig(c); ok {
+		if st, err := e.readFcodVaultOnChain(ctx, c, walletID, pub, progID, fcodMint, nowSec); err == nil {
+			e.cacheMu.Lock()
+			e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: nowSec, state: st}
+			e.cacheMu.Unlock()
+			return st, nil
+		}
+	}
+
+	// 2. Fallback read from pinned WEN fcod-staking state endpoint (if live on Devnet/custom).
+	if st, ok := e.fetchRemoteFcodState(ctx, c, pub, nowSec); ok {
+		e.cacheMu.Lock()
+		e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: nowSec, state: st}
+		e.cacheMu.Unlock()
+		return st, nil
+	}
+
+	// 3. Honest read-only preview fallback (no synthetic fake rate history).
+	st := previewFcodStakingState(c, nowSec, "preview")
+	e.cacheMu.Lock()
+	e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: nowSec, state: st}
+	e.cacheMu.Unlock()
+	return st, nil
+}
+
+func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pub, progID, fcodMint string, nowSec int64) (FcodStakingState, error) {
+	pdas, err := onchain.DeriveFcodVaultPDAs(progID, fcodMint)
+	if err != nil {
+		return FcodStakingState{}, err
+	}
+	addrs := []string{pdas.VaultState, pdas.XfcodMint}
+	userFcodIdx, userXfcodIdx := -1, -1
+	if pub != "" {
+		if fAta, err := onchain.WENMiningAssociatedTokenAddress(pub, fcodMint); err == nil {
+			userFcodIdx = len(addrs)
+			addrs = append(addrs, fAta)
+		}
+		if xAta, err := onchain.WENMiningAssociatedTokenAddress(pub, pdas.XfcodMint); err == nil {
+			userXfcodIdx = len(addrs)
+			addrs = append(addrs, xAta)
+		}
+	}
+	raws, _, src, err := e.fetchAccounts(ctx, cluster, walletID, addrs)
+	if err != nil || len(raws) < 2 || len(raws[0]) != onchain.FcodVaultSpace || len(raws[1]) < 82 {
+		return FcodStakingState{}, errors.New("fcod vault account unavailable")
+	}
+	vs, err := onchain.DecodeFcodVaultState(raws[0])
+	if err != nil {
+		return FcodStakingState{}, err
+	}
+	xfcodSupplyAtoms := binary.LittleEndian.Uint64(raws[1][36:44])
+	dec := vs.Decimals
+	if dec == 0 {
+		dec = raws[1][44]
+	}
+	if dec == 0 || dec > 12 {
+		dec = 9
+	}
+	scale := math.Pow10(int(dec))
+	proj := onchain.ProjectFcodVaultAt(vs, xfcodSupplyAtoms, nowSec)
+
+	var walletFcod, walletXfcod float64
+	if userFcodIdx >= 0 && userFcodIdx < len(raws) && len(raws[userFcodIdx]) >= 165 {
+		walletFcod = float64(binary.LittleEndian.Uint64(raws[userFcodIdx][64:72])) / scale
+	}
+	if userXfcodIdx >= 0 && userXfcodIdx < len(raws) && len(raws[userXfcodIdx]) >= 165 {
+		walletXfcod = float64(binary.LittleEndian.Uint64(raws[userXfcodIdx][64:72])) / scale
+	}
+	supplyHuman := float64(xfcodSupplyAtoms) / scale
+	sharePct := 0.0
+	if supplyHuman > 0 && walletXfcod > 0 {
+		sharePct = (walletXfcod / supplyHuman) * 100.0
+	}
+	pol := defaultFcodPreviewPolicy()
+	pol.ExitFeeBps = vs.ExitFeeBps
+	if vs.StreamDurationSecs > 0 {
+		pol.StreamDays = max(1, int(math.Round(float64(vs.StreamDurationSecs)/86400.0)))
+	}
+	return FcodStakingState{
+		Cluster:               cluster,
+		Mode:                  "live",
+		Configured:            true,
+		Paused:                vs.Paused,
+		ProgramID:             progID,
+		FcodMint:              vs.FcodMint,
+		XfcodMint:             vs.XfcodMint,
+		VaultAddress:          pdas.VaultState,
+		VaultFcodATA:          vs.FcodVault,
+		Decimals:              dec,
+		ExitFeeBps:            vs.ExitFeeBps,
+		ExchangeRate:          proj.ExchangeRate,
+		EffectiveAssetsFcod:   float64(proj.EffectiveAssetsFcod) / scale,
+		StreamRemainingFcod:   float64(proj.StreamRemainingFcod) / scale,
+		StreamEndTs:           vs.StreamEndTs,
+		StreamDurationSecs:    vs.StreamDurationSecs,
+		XfcodSupply:           supplyHuman,
+		TotalRewardsFunded:    float64(vs.TotalRewardsFunded) / scale,
+		TotalExitFeesRetained: float64(vs.TotalExitFeesRetained) / scale,
+		EpochCount:            vs.EpochCount,
+		AnnualizedApyPct:      proj.AnnualizedApyPct,
+		WalletFcodBalance:     walletFcod,
+		WalletXfcodBalance:    walletXfcod,
+		WalletPositionFcod:    walletXfcod * proj.ExchangeRate,
+		WalletSharePct:        sharePct,
+		RateHistory:           []FcodRatePoint{{Ts: nowSec, Rate: proj.ExchangeRate}},
+		Buybacks:              []FcodBuybackEvent{},
+		Policy:                pol,
+		Source:                "rpc:" + src,
+		ObservedAt:            nowSec,
+	}, nil
+}
+
+func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, nowSec int64) (FcodStakingState, bool) {
+	urls, isCustom := e.fcodStateEndpoints(cluster)
+	cli := e.indexerHTTPClient(isCustom)
+	for _, rawURL := range urls {
+		clean := strings.TrimSpace(rawURL)
+		if clean == "" {
+			continue
+		}
+		if pub != "" {
+			if u, err := url.Parse(clean); err == nil {
+				q := u.Query()
+				q.Set("owner", pub)
+				u.RawQuery = q.Encode()
+				clean = u.String()
+			}
+		}
+		if !isCustom {
+			if _, err := netguard.ValidatePublicHTTPURL(clean, false); err != nil {
+				continue
+			}
+		}
+		rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		req, err := http.NewRequestWithContext(rCtx, http.MethodGet, clean, nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		resp, err := cli.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		body, rErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+		_ = resp.Body.Close()
+		cancel()
+		if rErr != nil || resp.StatusCode != http.StatusOK {
+			continue
+		}
+		var payload struct {
+			Mode       string `json:"mode"`
+			Configured bool   `json:"configured"`
+			ProgramID  string `json:"programId"`
+			FcodMint   string `json:"fcodMint"`
+			XfcodMint  string `json:"xfcodMint"`
+			VaultState string `json:"vaultState"`
+			FcodVault  string `json:"fcodVault"`
+			Vault      *struct {
+				Paused                bool    `json:"paused"`
+				Decimals              uint8   `json:"decimals"`
+				ExitFeeBps            uint16  `json:"exitFeeBps"`
+				ExchangeRate          float64 `json:"exchangeRate"`
+				EffectiveAssetsFcod   string  `json:"effectiveAssetsFcod"`
+				StreamRemainingFcod   string  `json:"streamRemainingFcod"`
+				StreamEndTs           int64   `json:"streamEndTs"`
+				StreamDurationSecs    int64   `json:"streamDurationSecs"`
+				XfcodSupply           string  `json:"xfcodSupply"`
+				TotalRewardsFunded    string  `json:"totalRewardsFunded"`
+				TotalExitFeesRetained string  `json:"totalExitFeesRetained"`
+				EpochCount            string  `json:"epochCount"`
+			} `json:"vault"`
+			User *struct {
+				FcodBalance  string `json:"fcodBalance"`
+				XfcodBalance string `json:"xfcodBalance"`
+			} `json:"user"`
+			RateHistory []struct {
+				Ts   int64   `json:"ts"`
+				Rate float64 `json:"rate"`
+			} `json:"rateHistory"`
+			Buybacks []struct {
+				Signature  string  `json:"signature"`
+				BlockTime  int64   `json:"blockTime"`
+				SolSpent   float64 `json:"solSpent"`
+				FcodBought float64 `json:"fcodBought"`
+				Epoch      uint64  `json:"epoch"`
+				Source     string  `json:"source"`
+			} `json:"buybacks"`
+		}
+		if err := json.Unmarshal(body, &payload); err != nil {
+			continue
+		}
+		if payload.Mode != "live" || payload.Vault == nil {
+			return previewFcodStakingState(cluster, nowSec, "remote-preview"), true
+		}
+		dec := payload.Vault.Decimals
+		if dec == 0 || dec > 12 {
+			dec = 9
+		}
+		scale := math.Pow10(int(dec))
+		effAssets := parseAtomsFloat(payload.Vault.EffectiveAssetsFcod, scale)
+		streamRem := parseAtomsFloat(payload.Vault.StreamRemainingFcod, scale)
+		supply := parseAtomsFloat(payload.Vault.XfcodSupply, scale)
+		rate := payload.Vault.ExchangeRate
+		if rate <= 0 {
+			rate = 1.0
+		}
+		var userFcod, userXfcod float64
+		if payload.User != nil {
+			userFcod = parseAtomsFloat(payload.User.FcodBalance, scale)
+			userXfcod = parseAtomsFloat(payload.User.XfcodBalance, scale)
+		}
+		sharePct := 0.0
+		if supply > 0 && userXfcod > 0 {
+			sharePct = (userXfcod / supply) * 100.0
+		}
+		epochCount, _ := strconv.ParseUint(strings.TrimSpace(payload.Vault.EpochCount), 10, 64)
+		hist := make([]FcodRatePoint, 0, len(payload.RateHistory))
+		for _, pt := range payload.RateHistory {
+			if pt.Ts > 0 && pt.Rate > 0 {
+				hist = append(hist, FcodRatePoint{Ts: pt.Ts, Rate: pt.Rate})
+			}
+		}
+		buybacks := make([]FcodBuybackEvent, 0, len(payload.Buybacks))
+		var totalSol, totalFcod float64
+		for _, bb := range payload.Buybacks {
+			buybacks = append(buybacks, FcodBuybackEvent{
+				Signature:  bb.Signature,
+				BlockTime:  bb.BlockTime,
+				SolSpent:   bb.SolSpent,
+				FcodBought: bb.FcodBought,
+				Epoch:      bb.Epoch,
+				Source:     bb.Source,
+			})
+			totalSol += bb.SolSpent
+			totalFcod += bb.FcodBought
+		}
+		pol := defaultFcodPreviewPolicy()
+		pol.ExitFeeBps = payload.Vault.ExitFeeBps
+		if payload.Vault.StreamDurationSecs > 0 {
+			pol.StreamDays = max(1, int(math.Round(float64(payload.Vault.StreamDurationSecs)/86400.0)))
+		}
+		_, _, localConfigured := custody.EffectiveFcodStakingConfig(cluster)
+		return FcodStakingState{
+			Cluster:               cluster,
+			Mode:                  "live",
+			Configured:            localConfigured,
+			Paused:                payload.Vault.Paused,
+			ProgramID:             payload.ProgramID,
+			FcodMint:              payload.FcodMint,
+			XfcodMint:             payload.XfcodMint,
+			VaultAddress:          payload.VaultState,
+			VaultFcodATA:          payload.FcodVault,
+			Decimals:              dec,
+			ExitFeeBps:            payload.Vault.ExitFeeBps,
+			ExchangeRate:          rate,
+			EffectiveAssetsFcod:   effAssets,
+			StreamRemainingFcod:   streamRem,
+			StreamEndTs:           payload.Vault.StreamEndTs,
+			StreamDurationSecs:    payload.Vault.StreamDurationSecs,
+			XfcodSupply:           supply,
+			TotalRewardsFunded:    parseAtomsFloat(payload.Vault.TotalRewardsFunded, scale),
+			TotalExitFeesRetained: parseAtomsFloat(payload.Vault.TotalExitFeesRetained, scale),
+			EpochCount:            epochCount,
+			AnnualizedApyPct:      computeFcodRemainingApyPct(streamRem, effAssets, payload.Vault.StreamEndTs, nowSec),
+			WalletFcodBalance:     userFcod,
+			WalletXfcodBalance:    userXfcod,
+			WalletPositionFcod:    userXfcod * rate,
+			WalletSharePct:        sharePct,
+			RateHistory:           hist,
+			Buybacks:              buybacks,
+			TotalBuybackSol:       totalSol,
+			TotalBuybackFcod:      totalFcod,
+			Policy:                pol,
+			Source:                "remote",
+			ObservedAt:            nowSec,
+		}, true
+	}
+	return FcodStakingState{}, false
+}
+
+// SubmitFcodStakeAction prepares and executes a live FCOD Deposit or instant xFCOD Redeem
+// via fased-signer when the FCOD vault is explicitly configured for the active cluster.
+func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req FcodStakeActionRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	progID, fcodMint, ok := custody.EffectiveFcodStakingConfig(c)
+	if !ok {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: FCOD staking vault is in read-only preview mode on %s", custody.ErrPolicyDenied, c)
+	}
+	var op, entryKind string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "deposit":
+		op = custody.MiningOpFcodDeposit
+		entryKind = "fcod_deposit"
+	case "redeem":
+		op = custody.MiningOpFcodRedeem
+		entryKind = "fcod_redeem"
+	default:
+		return custody.WalletReview{}, nil, errors.New("unsupported FCOD staking action")
+	}
+	if strings.TrimSpace(req.ReviewID) != "" {
+		rev, err := e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
+		if err != nil {
+			return custody.WalletReview{}, nil, err
+		}
+		if req.DryRunPreview {
+			return rev, nil, nil
+		}
+		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, "owner")
+		if execErr != nil {
+			return rev, nil, execErr
+		}
+		e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, entryKind, nil, "", 0, req.Amount, 0, "", entry.TxSignature, entry.State)
+		e.invalidateFcodCache()
+		e.publish(MiningEvent{Event: "stake.updated", Cluster: c})
+		return rev, &entry, nil
+	}
+
+	if req.Amount <= 0 || math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) {
+		return custody.WalletReview{}, nil, errors.New("amount must be > 0")
+	}
+	st, _ := e.GetFcodStakingState(ctx, c, req.WalletID)
+	dec := st.Decimals
+	if dec == 0 || dec > 12 {
+		dec = 9
+	}
+	scale := math.Pow10(int(dec))
+	amtAtoms := uint64(math.Round(req.Amount * scale))
+	if amtAtoms == 0 {
+		return custody.WalletReview{}, nil, errors.New("amount below minimum atomic unit")
+	}
+	minOutAtoms := uint64(1)
+	if req.MinOut > 0 {
+		minOutAtoms = uint64(math.Floor(req.MinOut * scale))
+	} else {
+		slipBps := req.SlippageBps
+		if slipBps == 0 || slipBps > 5000 {
+			slipBps = 50 // 0.50% default slippage guard
+		}
+		rate := st.ExchangeRate
+		if rate <= 0 {
+			rate = 1.0
+		}
+		var expected float64
+		if op == custody.MiningOpFcodDeposit {
+			expected = req.Amount / rate
+		} else {
+			exitFee := float64(st.ExitFeeBps) / 10000.0
+			expected = req.Amount * rate * (1.0 - exitFee)
+		}
+		minOutAtoms = uint64(math.Floor(expected * (1.0 - float64(slipBps)/10000.0) * scale))
+	}
+	if minOutAtoms == 0 {
+		minOutAtoms = 1
+	}
+
+	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:  req.WalletID,
+		Operation: op,
+		WENMining: &custody.WENMiningRequest{
+			Cluster:         c,
+			FcodProgramID:   progID,
+			FcodMint:        fcodMint,
+			FcodAmountAtoms: amtAtoms,
+			FcodMinOutAtoms: minOutAtoms,
+			CreateATA:       true,
+		},
+	})
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	if req.DryRunPreview {
+		return rev, nil, nil
+	}
+	entry, err := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, "owner")
+	if err != nil {
+		return rev, nil, err
+	}
+	e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, entryKind, nil, "", 0, req.Amount, 0, "", entry.TxSignature, entry.State)
+	e.invalidateFcodCache()
+	e.publish(MiningEvent{Event: "stake.updated", Cluster: c})
+	return rev, &entry, nil
+}
+
+func (e *Engine) invalidateFcodCache() {
+	e.cacheMu.Lock()
+	clear(e.fcodCache)
+	e.cacheMu.Unlock()
+}

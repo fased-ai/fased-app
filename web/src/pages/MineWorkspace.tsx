@@ -895,7 +895,12 @@ export function MineWorkspace() {
   const [passkeyEnabled, setPasskeyEnabled] = useState(false);
   const [stepUpPending, setStepUpPending] = useState<{
     action:
-      "policy" | "execute" | "mining-session" | "wallet" | "task-activate";
+      | "policy"
+      | "execute"
+      | "mining-session"
+      | "mining-claim-all"
+      | "wallet"
+      | "task-activate";
     mode: "step_up" | "password_setup";
     bindingDigest?: string;
     targetId?: string;
@@ -1840,7 +1845,12 @@ export function MineWorkspace() {
   function maybeHandleStepUp(
     err: unknown,
     action:
-      "policy" | "execute" | "mining-session" | "wallet" | "task-activate",
+      | "policy"
+      | "execute"
+      | "mining-session"
+      | "mining-claim-all"
+      | "wallet"
+      | "task-activate",
     retry: (tok?: string) => Promise<void>,
     existingToken?: string,
     targetId?: string,
@@ -2096,13 +2106,19 @@ export function MineWorkspace() {
     }
   }
 
-  async function handleClaimAll() {
+  async function handleClaimAll(stepUpToken?: string) {
     if (!selectedWalletId) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const res = await submitMiningClaimAll(core, selectedWalletId, cluster);
+      const res = await submitMiningClaimAll(
+        core,
+        selectedWalletId,
+        cluster,
+        ["sol", "sat", "btc"],
+        stepUpToken,
+      );
       const firstSig =
         Array.isArray(res.ledgers) && res.ledgers.length > 0
           ? extractTxSignature({ ledger: res.ledgers[0] })
@@ -2119,13 +2135,21 @@ export function MineWorkspace() {
       setRecordsResetSeq((n) => n + 1);
       await loadState();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Claim All failed";
-      setError(msg);
-      emitReceipt({
-        status: classifyReceiptErrorStatus(msg),
-        title: "Claim All failed",
-        detail: msg,
-      });
+      const handled = maybeHandleStepUp(
+        err,
+        "mining-claim-all",
+        (tok) => handleClaimAll(tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : "Claim All failed";
+        setError(msg);
+        emitReceipt({
+          status: classifyReceiptErrorStatus(msg),
+          title: "Claim All failed",
+          detail: msg,
+        });
+      }
     } finally {
       setBusy(false);
     }
@@ -3100,11 +3124,19 @@ export function MineWorkspace() {
         return;
       }
       if (anyModalOpen) return;
-      // Shift+1..5 switches curve preset directly on #mine
+      // Shift+1..5 switches curve preset directly on #mine (e.code first for non-US keyboard layouts)
       if (e.shiftKey && subRoute === "mine") {
+        const codeIdx = [
+          "Digit1",
+          "Digit2",
+          "Digit3",
+          "Digit4",
+          "Digit5",
+        ].indexOf(e.code);
         const shiftIdx = ["!", "@", "#", "$", "%"].indexOf(e.key);
         const digitIdx = ["1", "2", "3", "4", "5"].indexOf(e.key);
-        const idx = shiftIdx >= 0 ? shiftIdx : digitIdx;
+        const idx =
+          codeIdx >= 0 ? codeIdx : shiftIdx >= 0 ? shiftIdx : digitIdx;
         if (idx >= 0 && presets[idx]) {
           e.preventDefault();
           applyPreset(presets[idx]);
@@ -3905,6 +3937,21 @@ export function MineWorkspace() {
                         {label}
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      title="Play test sound"
+                      disabled={displayPrefs.soundMode === "muted"}
+                      onClick={() =>
+                        playTradingSound(
+                          "win",
+                          displayPrefs.soundMode === "muted"
+                            ? "all"
+                            : displayPrefs.soundMode,
+                        )
+                      }
+                    >
+                      Test
+                    </button>
                   </div>
                 </div>
 
@@ -4163,6 +4210,9 @@ export function MineWorkspace() {
                   onPulseHitRatesChange={setPulseHitRates}
                   walletOwner={walletOwner}
                   showPreviewBands={displayPrefs.showPreviewBands}
+                  onTogglePreviewBands={(next) =>
+                    updateDisplayPrefs({ showPreviewBands: next })
+                  }
                   chartHeightPx={
                     chartExpanded ? null : displayPrefs.chartHeightPx
                   }
@@ -5032,7 +5082,7 @@ export function MineWorkspace() {
                 </dd>
               </div>
               <div>
-                <dt>Tight</dt>
+                <dt>Center</dt>
                 <dd>
                   Concentrates weight in Center (C) and adjacent B/D bands.
                 </dd>

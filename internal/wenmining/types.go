@@ -451,26 +451,58 @@ type EntryHistoryItem struct {
 	CreatedAt   int64   `json:"createdAt"`
 }
 
+// ArchivedWalletRound mirrors one settled wallet round row returned by WEN's
+// wen-wallet-ledger/1 endpoint and durably cached in SQLite mining_wallet_ledger.
+type ArchivedWalletRound struct {
+	RoundSlot     uint64     `json:"roundSlot"`
+	Start         int64      `json:"start"`
+	Phase         string     `json:"phase,omitempty"`
+	WinningRange  *uint8     `json:"winningRange,omitempty"`
+	WinningLetter string     `json:"winningLetter,omitempty"`
+	MoveBps       int        `json:"moveBps"`
+	RangeInnerBps int        `json:"rangeInnerBps"`
+	RangeOuterBps int        `json:"rangeOuterBps"`
+	StakeSOL      float64    `json:"stakeSol"`
+	ReturnedSOL   float64    `json:"returnedSol"`
+	ExactStakeSOL float64    `json:"exactStakeSol,omitempty"`
+	SatAwarded    float64    `json:"satAwarded"`
+	BtcAwarded    float64    `json:"btcAwarded"`
+	Entries       int        `json:"entries"`
+	ExactHits     int        `json:"exactHits"`
+	FavoriteRange *uint8     `json:"favoriteRange,omitempty"`
+	RangeStakeSOL [5]float64 `json:"rangeStakeSol,omitempty"`
+}
+
+// JournalNoteRecord stores a user's persistent round note and setup tags in SQLite.
+type JournalNoteRecord struct {
+	RoundSlot uint64   `json:"roundSlot"`
+	Note      string   `json:"note"`
+	Tags      []string `json:"tags"`
+	UpdatedAt int64    `json:"updatedAt"`
+}
+
 // PortfolioResponse aggregates claimable assets, vesting, balances, history, sessions, and policy.
 type PortfolioResponse struct {
-	Cluster            string               `json:"cluster"`
-	WalletID           string               `json:"walletId"`
-	WalletPublicKey    string               `json:"walletPublicKey"`
-	SolBalanceSOL      float64              `json:"solBalanceSol"`
-	SatBalance         float64              `json:"satBalance"`
-	BtcBalance         float64              `json:"btcBalance"`
-	ClaimableSOL       float64              `json:"claimableSol"`
-	ClaimableSAT       float64              `json:"claimableSat"`
-	VestedSAT          float64              `json:"vestedSat"`
-	ClaimableBTC       float64              `json:"claimableBtc"`
-	VestingProgressPct float64              `json:"vestingProgressPct"`
-	VestingEndsAt      int64                `json:"vestingEndsAt"`
-	ClaimItems         []ClaimableRoundItem `json:"claimItems"`
-	SettledItems       []ClaimableRoundItem `json:"settledItems,omitempty"`
-	History            []EntryHistoryItem   `json:"history"`
-	Sessions           []SessionRecord      `json:"sessions"`
-	Source             string               `json:"source"`
-	ObservedAt         int64                `json:"observedAt"`
+	Cluster            string                       `json:"cluster"`
+	WalletID           string                       `json:"walletId"`
+	WalletPublicKey    string                       `json:"walletPublicKey"`
+	SolBalanceSOL      float64                      `json:"solBalanceSol"`
+	SatBalance         float64                      `json:"satBalance"`
+	BtcBalance         float64                      `json:"btcBalance"`
+	ClaimableSOL       float64                      `json:"claimableSol"`
+	ClaimableSAT       float64                      `json:"claimableSat"`
+	VestedSAT          float64                      `json:"vestedSat"`
+	ClaimableBTC       float64                      `json:"claimableBtc"`
+	VestingProgressPct float64                      `json:"vestingProgressPct"`
+	VestingEndsAt      int64                        `json:"vestingEndsAt"`
+	ClaimItems         []ClaimableRoundItem         `json:"claimItems"`
+	SettledItems       []ClaimableRoundItem         `json:"settledItems,omitempty"`
+	ArchivedRounds     []ArchivedWalletRound        `json:"archivedRounds,omitempty"`
+	JournalNotes       map[uint64]JournalNoteRecord `json:"journalNotes,omitempty"`
+	History            []EntryHistoryItem           `json:"history"`
+	Sessions           []SessionRecord              `json:"sessions"`
+	Source             string                       `json:"source"`
+	ObservedAt         int64                        `json:"observedAt"`
 }
 
 // StakingOverviewResponse aggregates protocol WEN mining staking + user StakePosition.
@@ -746,4 +778,78 @@ type MiningStatus struct {
 	Presets         []StrategyPreset `json:"presets"`
 	SavedStrategies []SavedStrategy  `json:"savedStrategies,omitempty"`
 	Sessions        []SessionRecord  `json:"sessions"`
+}
+
+// FcodStakingPolicy captures public FCOD/xFCOD fee-share and stream economics.
+type FcodStakingPolicy struct {
+	LabSharePct              int    `json:"labSharePct"`
+	FcodShareBaselinePct     int    `json:"fcodShareBaselinePct"`
+	FcodShareTargetCeilingPc int    `json:"fcodShareTargetCeilingPct"`
+	ExitFeeBps               uint16 `json:"exitFeeBps"`
+	StreamDays               int    `json:"streamDays"`
+	TotalSupplyRemaining     string `json:"totalSupplyRemaining"`
+	BurnedSupply             string `json:"burnedSupply"`
+}
+
+// FcodRatePoint is a historical exchange rate observation (FCOD per 1 xFCOD).
+type FcodRatePoint struct {
+	Ts   int64   `json:"ts"`
+	Rate float64 `json:"rate"`
+}
+
+// FcodBuybackEvent represents one verified FCOD buyback & stream funding transaction.
+type FcodBuybackEvent struct {
+	Signature  string  `json:"signature"`
+	BlockTime  int64   `json:"blockTime"`
+	SolSpent   float64 `json:"solSpent"`
+	FcodBought float64 `json:"fcodBought"`
+	Epoch      uint64  `json:"epoch,omitempty"`
+	Source     string  `json:"source,omitempty"`
+}
+
+// FcodStakingState aggregates live or preview FCOD/xFCOD share-vault state.
+type FcodStakingState struct {
+	Cluster               string             `json:"cluster"`
+	Mode                  string             `json:"mode"` // live | preview
+	Configured            bool               `json:"configured"`
+	Paused                bool               `json:"paused"`
+	ProgramID             string             `json:"programId,omitempty"`
+	FcodMint              string             `json:"fcodMint,omitempty"`
+	XfcodMint             string             `json:"xfcodMint,omitempty"`
+	VaultAddress          string             `json:"vaultAddress,omitempty"`
+	VaultFcodATA          string             `json:"vaultFcodAta,omitempty"`
+	Decimals              uint8              `json:"decimals"`
+	ExitFeeBps            uint16             `json:"exitFeeBps"`
+	ExchangeRate          float64            `json:"exchangeRate"`
+	EffectiveAssetsFcod   float64            `json:"effectiveAssetsFcod"`
+	StreamRemainingFcod   float64            `json:"streamRemainingFcod"`
+	StreamEndTs           int64              `json:"streamEndTs"`
+	StreamDurationSecs    int64              `json:"streamDurationSecs"`
+	XfcodSupply           float64            `json:"xfcodSupply"`
+	TotalRewardsFunded    float64            `json:"totalRewardsFunded"`
+	TotalExitFeesRetained float64            `json:"totalExitFeesRetained"`
+	EpochCount            uint64             `json:"epochCount"`
+	AnnualizedApyPct      float64            `json:"annualizedApyPct"`
+	WalletFcodBalance     float64            `json:"walletFcodBalance"`
+	WalletXfcodBalance    float64            `json:"walletXfcodBalance"`
+	WalletPositionFcod    float64            `json:"walletPositionFcod"`
+	WalletSharePct        float64            `json:"walletSharePct"`
+	RateHistory           []FcodRatePoint    `json:"rateHistory"`
+	Buybacks              []FcodBuybackEvent `json:"buybacks"`
+	TotalBuybackSol       float64            `json:"totalBuybackSol"`
+	TotalBuybackFcod      float64            `json:"totalBuybackFcod"`
+	Policy                FcodStakingPolicy  `json:"policy"`
+	Source                string             `json:"source"`
+	ObservedAt            int64              `json:"observedAt"`
+}
+
+// FcodStakeActionRequest parameterizes an FCOD deposit or instant xFCOD redeem.
+type FcodStakeActionRequest struct {
+	WalletID      string  `json:"walletId"`
+	Cluster       string  `json:"cluster,omitempty"`
+	Amount        float64 `json:"amount"`
+	MinOut        float64 `json:"minOut,omitempty"`
+	SlippageBps   uint16  `json:"slippageBps,omitempty"`
+	DryRunPreview bool    `json:"dryRunPreview,omitempty"`
+	ReviewID      string  `json:"reviewId,omitempty"`
 }

@@ -1045,8 +1045,10 @@ func BuildWENMiningClaimSolBatchMessage(p WENMiningClaimSolParams) ([]byte, erro
 	destCount := bits.OnesCount8(p.EntriesMask)
 	destIdxs := make([]int, 0, destCount)
 	if len(p.Destinations) > 0 {
-		if len(p.Destinations) != destCount {
-			return nil, fmt.Errorf("destinations count %d must match entries mask popcount %d", len(p.Destinations), destCount)
+		// On-chain claims.rs consumes 1 destination per direct/return-to-budget entry and
+		// 2 destinations (session_pda, owner_wallet) per return_to_budget==false session entry.
+		if len(p.Destinations) < destCount || len(p.Destinations) > destCount*2 {
+			return nil, fmt.Errorf("destinations count %d must be between %d and %d for entries mask popcount %d", len(p.Destinations), destCount, destCount*2, destCount)
 		}
 		for _, d := range p.Destinations {
 			destIdxs = append(destIdxs, addKey(d, false, true))

@@ -424,20 +424,32 @@ export function MineLeftRail({
               <dl className="mine-rail-stats-grid">
                 <div>
                   <dt>WENSAT</dt>
-                  <dd title={exactFloatTip(walletSat, 9, "WENSAT")}>
-                    {formatSatFloat(walletSat, { compact: true })}
+                  <dd
+                    title={
+                      selectedWalletId
+                        ? exactFloatTip(walletSat, 9, "WENSAT")
+                        : "Connect wallet"
+                    }
+                  >
+                    {selectedWalletId
+                      ? formatSatFloat(walletSat, { compact: true })
+                      : "—"}
                   </dd>
                 </div>
                 <div>
                   <dt>Staked</dt>
                   <dd
                     title={
-                      userPoolSharePct !== null && userPoolSharePct > 0
-                        ? `Pool share: ${userPoolSharePct.toFixed(1)}%`
-                        : exactFloatTip(stakedSat, 9, "WENSAT")
+                      !selectedWalletId
+                        ? "Connect wallet"
+                        : userPoolSharePct !== null && userPoolSharePct > 0
+                          ? `Pool share: ${userPoolSharePct.toFixed(1)}%`
+                          : exactFloatTip(stakedSat, 9, "WENSAT")
                     }
                   >
-                    {formatSatFloat(stakedSat, { compact: true })}
+                    {selectedWalletId
+                      ? formatSatFloat(stakedSat, { compact: true })
+                      : "—"}
                   </dd>
                 </div>
               </dl>

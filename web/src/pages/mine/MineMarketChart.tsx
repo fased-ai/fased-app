@@ -188,6 +188,7 @@ export interface MineMarketChartProps {
   onPulseHitRatesChange?: (pcts: number[]) => void;
   walletOwner?: string | null;
   showPreviewBands?: boolean;
+  onTogglePreviewBands?: (next: boolean) => void;
   chartHeightPx?: number | null;
   onClaimUserRound?: (roundSlot: number) => void;
   onInspectUserRound?: (roundSlot: number) => void;
@@ -4735,6 +4736,7 @@ export function MineMarketChart({
   onPulseHitRatesChange,
   walletOwner = null,
   showPreviewBands = true,
+  onTogglePreviewBands,
   chartHeightPx = null,
   onClaimUserRound,
   onInspectUserRound,
@@ -5474,7 +5476,12 @@ export function MineMarketChart({
       label: "Curve preview bands",
       color: "#2FB88C",
       active: localShowPreview,
-      toggle: () => setLocalShowPreview((v) => !v),
+      toggle: () =>
+        setLocalShowPreview((v) => {
+          const next = !v;
+          onTogglePreviewBands?.(next);
+          return next;
+        }),
     },
   ];
   const activeIndicatorCount = indicatorList.filter((i) => i.active).length;
@@ -6479,7 +6486,10 @@ export function MineMarketChart({
           userMarkers={effectiveUserMarkers}
           allocationWeights={userWeightsBps}
           showPreviewBands={localShowPreview}
-          onDismissPreviewBands={() => setLocalShowPreview(false)}
+          onDismissPreviewBands={() => {
+            setLocalShowPreview(false);
+            onTogglePreviewBands?.(false);
+          }}
           chartHeightPx={chartHeightPx}
           walletOwner={walletOwner}
           activeTool={activeTool}

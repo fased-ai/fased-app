@@ -372,7 +372,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 	}
 	act, wid := normalizeOwnerScope(action, walletID)
 	switch act {
-	case "execute-batch", "panic-evacuate", "unfreeze-cluster":
+	case "execute-batch", "panic-evacuate", "unfreeze-cluster", "mining-claim-all":
 	default:
 		return fmt.Errorf("%w: action %q does not allow reusable owner proofs", ErrOwnerAuthRequired, act)
 	}
@@ -390,7 +390,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 	if !ok {
 		return fmt.Errorf("%w: signer owner proof expired, already used, or invalid", ErrOwnerAuthRequired)
 	}
-	if entry.action != act || (entry.walletID != wid && entry.walletID != "*") {
+	if entry.action != act || (entry.walletID != wid && (entry.walletID != "*" || isWalletScopedOwnerAction(act))) {
 		return fmt.Errorf("%w: signer owner proof scope mismatch (want %s/%s)", ErrOwnerAuthRequired, act, wid)
 	}
 	if entry.bindingDigest != "" {
@@ -410,7 +410,7 @@ func isWildcardAllowedOwnerAction(act string) bool {
 
 func isWalletScopedOwnerAction(act string) bool {
 	switch act {
-	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order":
+	case "execute", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "bot", "export-raw-key", "trigger-order", "mining-claim-all":
 		return true
 	default:
 		return false

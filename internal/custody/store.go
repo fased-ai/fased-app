@@ -2418,9 +2418,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 					s.mu.Unlock()
 					return WalletReview{}, fmt.Errorf("%w: unattended stake requires AutoStakeWensat enabled on MiningPolicy", ErrRoleDenied)
 				}
-				if op == MiningOpUnstake {
+				if op == MiningOpUnstake || op == MiningOpFcodDeposit || op == MiningOpFcodRedeem {
 					s.mu.Unlock()
-					return WalletReview{}, fmt.Errorf("%w: unstake requires manual owner authorization", ErrRoleDenied)
+					return WalletReview{}, fmt.Errorf("%w: %s requires manual owner authorization", ErrRoleDenied, op)
 				}
 			}
 		} else {
@@ -3346,7 +3346,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	}
 
 	// Enforce minimum SOL gas/rent reserve floor (unlocked so RPC call never holds custody mutex).
-	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit) {
+	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0)) {
 		solDebit := amountRaw + estFeeLamports
 		var curBal uint64
 		if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
@@ -3731,6 +3731,10 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if gFrozen, gReason := s.isGlobalFrozenLocked(ctx); gFrozen && !panicToVaultOK {
 		s.mu.Unlock()
 		return LedgerEntry{}, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(gReason, "owner freeze"))
+	}
+	if (review.Operation == MiningOpUnstake || review.Operation == MiningOpFcodDeposit || review.Operation == MiningOpFcodRedeem) && strings.TrimSpace(actor) != "owner" {
+		s.mu.Unlock()
+		return LedgerEntry{}, fmt.Errorf("%w: %s requires manual owner authorization", ErrRoleDenied, review.Operation)
 	}
 	if review.Status != ReviewStatusPrepared {
 		s.mu.Unlock()
