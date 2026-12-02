@@ -14,6 +14,21 @@ function formatCompactNum(val: number | null | undefined): string {
   return val.toLocaleString(undefined, { maximumFractionDigits: 4 });
 }
 
+function formatSupplyTag(raw: string | undefined, fallback: string): string {
+  const s = (raw ?? "").trim();
+  if (!s) return fallback;
+  if (/^[0-9]+$/.test(s)) {
+    const n = Number(s);
+    if (Number.isFinite(n) && n >= 1_000_000) {
+      return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+    }
+    if (Number.isFinite(n) && n >= 1_000) {
+      return `${(n / 1_000).toFixed(n % 1_000 === 0 ? 0 : 1)}K`;
+    }
+  }
+  return s;
+}
+
 function formatDuration(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
   if (s >= 86400) {
@@ -106,6 +121,9 @@ export function MineFcodStakingPanel({
     totalSupplyRemaining: "700M",
     burnedSupply: "300M",
   };
+
+  const activeSupplyTag = formatSupplyTag(policy.totalSupplyRemaining, "700M");
+  const burnedSupplyTag = formatSupplyTag(policy.burnedSupply, "300M");
 
   const exitFeeBps = fcodState?.exitFeeBps ?? policy.exitFeeBps ?? 25;
   const exitFeePctLabel = (exitFeeBps / 100).toFixed(2);
@@ -555,8 +573,7 @@ export function MineFcodStakingPanel({
                 <div>
                   <dt>Supply</dt>
                   <dd>
-                    {policy.totalSupplyRemaining} active · {policy.burnedSupply}{" "}
-                    burned
+                    {activeSupplyTag} / {burnedSupplyTag} burned
                   </dd>
                 </div>
               </dl>
@@ -1216,8 +1233,7 @@ export function MineFcodStakingPanel({
                 <div>
                   <dt>Token supply</dt>
                   <dd>
-                    {policy.totalSupplyRemaining} active · {policy.burnedSupply}{" "}
-                    burned
+                    {activeSupplyTag} active · {burnedSupplyTag} burned
                   </dd>
                 </div>
               </dl>
@@ -1260,8 +1276,7 @@ export function MineFcodStakingPanel({
                   <div>
                     <dt>Supply</dt>
                     <dd>
-                      {policy.totalSupplyRemaining} active /{" "}
-                      {policy.burnedSupply} burned
+                      {activeSupplyTag} active / {burnedSupplyTag} burned
                     </dd>
                   </div>
                 </dl>
