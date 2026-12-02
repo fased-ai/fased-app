@@ -163,3 +163,68 @@ func TestSignerP1HardeningFlockDaemonLockSDNotifyAndDeFiPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestAtomicHDClusterCreationWithSignerOwnerAuth(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	svc, err := NewService(Config{
+		DataDir:          t.TempDir(),
+		FixtureMode:      true,
+		FastKDF:          true,
+		RequireOwnerAuth: true,
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+	if err := svc.ConfigureOwnerAuth(ctx, "cluster-owner-pass-2026!"); err != nil {
+		t.Fatalf("ConfigureOwnerAuth: %v", err)
+	}
+
+	sock, err := StartSocketServer(svc)
+	if err != nil {
+		t.Fatalf("StartSocketServer: %v", err)
+	}
+	defer func() { _ = sock.Close(ctx) }()
+
+	client, err := NewSocketClient(sock.SocketPath())
+	if err != nil {
+		t.Fatalf("NewSocketClient: %v", err)
+	}
+
+	looserTmpl := ClusterPolicyTemplate{
+		MaxPerTxLamports: 250_000_000,
+		MaxDailyLamports: 1_000_000_000,
+		ApprovalMode:     ApprovalBoundedAuto,
+	}
+
+	// 1. Custom loosened cluster policy MUST fail closed without a wallet-create owner proof, leaving zero orphaned wallets.
+	if _, _, err := client.CreateNativeWalletCluster(ctx, "Unauthorized HD", 3, RoleTrading, OfficialDevnetRPC, looserTmpl); err == nil {
+		t.Fatal("expected wallet-create owner proof rejection for loosened cluster policy")
+	}
+	if ws, _ := svc.ListWallets(ctx); len(ws) != 0 {
+		t.Fatalf("expected 0 orphaned wallets after rejected cluster creation, got %d", len(ws))
+	}
+
+	// 2. With a valid wildcard wallet-create proof, all 3 SLIP-0010 child wallets and their policies commit atomically.
+	proof, _, err := client.AuthorizeOwnerAction(ctx, "cluster-owner-pass-2026!", "wallet-create", "*")
+	if err != nil {
+		t.Fatalf("AuthorizeOwnerAction(wallet-create/*): %v", err)
+	}
+	rootID, wallets, err := client.CreateNativeWalletCluster(WithOwnerProof(ctx, proof), "Authorized HD", 3, RoleTrading, OfficialDevnetRPC, looserTmpl)
+	if err != nil {
+		t.Fatalf("CreateNativeWalletCluster with wallet-create proof failed: %v", err)
+	}
+	if rootID == "" || len(wallets) != 3 {
+		t.Fatalf("expected rootID and 3 wallets, got rootID=%q len=%d", rootID, len(wallets))
+	}
+	for i, w := range wallets {
+		if w.HDRootID != rootID {
+			t.Fatalf("wallet[%d] hdRootId=%q want %q", i, w.HDRootID, rootID)
+		}
+		if w.Policy.ApprovalMode != ApprovalBoundedAuto || w.Policy.SOLCap.MaxPerTxRaw != 250_000_000 || w.Policy.SOLCap.MaxDailyRaw != 1_000_000_000 {
+			t.Fatalf("wallet[%d] policy not applied atomically: %+v", i, w.Policy)
+		}
+	}
+}

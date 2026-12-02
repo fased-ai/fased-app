@@ -27,7 +27,7 @@ type Backend interface {
 	GetWallet(ctx context.Context, idOrHandle string) (WalletPublic, error)
 	ResolveWallet(ctx context.Context, sel WalletSelector) (WalletPublic, error)
 	CreateNativeWallet(ctx context.Context, name, role, primaryRPCURL string) (WalletPublic, error)
-	CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string) (rootID string, wallets []WalletPublic, err error)
+	CreateNativeWalletCluster(ctx context.Context, namePrefix string, count int, role, primaryRPCURL string, policyTmpl ...ClusterPolicyTemplate) (rootID string, wallets []WalletPublic, err error)
 	AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error)
 	UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
 	SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error)

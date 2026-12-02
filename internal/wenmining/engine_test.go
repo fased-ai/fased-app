@@ -622,3 +622,27 @@ func TestReadSnapshotSingleflightAndClosedSlotTombstones(t *testing.T) {
 		t.Fatalf("expected tombstoned nil slots not to be re-scanned (before=%d after=%d)", beforeSync, afterSync)
 	}
 }
+
+func TestSubmitCommitUnopenedRoundWindowMessages(t *testing.T) {
+	t.Parallel()
+	epoch := int64(1795361400)
+	rt := &onchain.WENMiningRuntimeAccount{
+		Epoch: epoch,
+		Phase: 0,
+	}
+	slot := uint64(21)
+	cutSec := epoch + int64(slot-1)*onchain.WENMiningRoundIntervalSec
+
+	// 1. Inside 15s public delay window (cut + 5s) -> friendly opening message.
+	if err := formatUnopenedRoundWindowError(rt, slot, cutSec+5); err == nil || !strings.Contains(err.Error(), "public entry opens in 10s") {
+		t.Fatalf("expected public delay message during cut+5s, got %v", err)
+	}
+	// 2. Inside public open window (cut + 20s) -> nil (PrependOpenRound handles it).
+	if err := formatUnopenedRoundWindowError(rt, slot, cutSec+20); err != nil {
+		t.Fatalf("expected nil inside public open window, got %v", err)
+	}
+	// 3. Past 30s open window (cut + 45s) -> friendly unopened round message.
+	if err := formatUnopenedRoundWindowError(rt, slot, cutSec+45); err == nil || !strings.Contains(err.Error(), "was not opened on-chain during its 30s open window") {
+		t.Fatalf("expected unopened round message during cut+45s, got %v", err)
+	}
+}
