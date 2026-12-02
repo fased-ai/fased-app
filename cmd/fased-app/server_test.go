@@ -744,6 +744,7 @@ func TestDeploySystemdUnitsHardening(t *testing.T) {
 				"LimitCORE=0\n",
 				"SystemCallFilter=@system-service\n",
 				"SystemCallFilter=~@privileged @resources @obsolete @debug @mount @reboot @swap @cpu-emulation @raw-io\n",
+				"SystemCallFilter=chown fchown fchownat lchown\n",
 			},
 		},
 		{
