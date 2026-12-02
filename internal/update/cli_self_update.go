@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -23,7 +24,10 @@ import (
 	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
-const DefaultDesktopManifestURL = "https://github.com/fased-ai/fased-app/releases/latest/download/desktop-release-manifest.json"
+const (
+	DefaultLatestReleaseURL   = "https://github.com/fased-ai/fased-app/releases/latest"
+	DefaultDesktopManifestURL = "https://github.com/fased-ai/fased-app/releases/latest/download/desktop-release-manifest.json"
+)
 
 // CLISelfUpdateOptions configures verified cross-platform in-place CLI self-update.
 type CLISelfUpdateOptions struct {
@@ -52,13 +56,80 @@ type CLISelfUpdateResult struct {
 	SignatureOK     bool     `json:"signatureVerified,omitempty"`
 }
 
-func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, maxBytes int64, allowCustomHosts bool) ([]byte, int, error) {
-	if !allowCustomHosts {
-		if !strings.HasPrefix(rawURL, "https://github.com/fased-ai/fased-app/releases/") &&
-			!strings.HasPrefix(rawURL, "https://objects.githubusercontent.com/") &&
-			!strings.HasPrefix(rawURL, "https://release-assets.githubusercontent.com/") {
-			return nil, 0, fmt.Errorf("refusing untrusted update URL %q", rawURL)
+func trustedGitHubReleaseURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	if p := u.Port(); p != "" && p != "443" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	switch host {
+	case "github.com":
+		return strings.HasPrefix(u.Path, "/fased-ai/fased-app/releases/")
+	case "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return true
+	default:
+		return false
+	}
+}
+
+func defaultCLISelfUpdateClient(allowCustomHosts bool) *http.Client {
+	cli := netguard.NewSafeClient(60*time.Second, netguard.Options{})
+	cli.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+		if len(via) >= 4 {
+			return errors.New("too many update redirects")
 		}
+		if !allowCustomHosts && !trustedGitHubReleaseURL(next.URL.String()) {
+			return fmt.Errorf("refusing untrusted update redirect target %q", next.URL.Hostname())
+		}
+		next.Header.Del("Authorization")
+		next.Header.Del("Cookie")
+		return nil
+	}
+	return cli
+}
+
+func resolveLatestDesktopManifestURL(ctx context.Context, cli *http.Client, latestURL string) (string, error) {
+	noRedirect := *cli
+	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, latestURL, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Fased-CLI-Updater/1.0")
+	resp, err := noRedirect.Do(req)
+	if err != nil {
+		return "", err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	resp.Body.Close()
+	if resp.StatusCode < 300 || resp.StatusCode >= 400 {
+		return "", fmt.Errorf("unexpected latest release redirect status %d", resp.StatusCode)
+	}
+	loc := strings.TrimSpace(resp.Header.Get("Location"))
+	u, err := url.Parse(loc)
+	if err != nil {
+		return "", errors.New("invalid latest release redirect location")
+	}
+	const marker = "/releases/tag/v"
+	idx := strings.Index(u.Path, marker)
+	if idx < 0 {
+		return "", fmt.Errorf("unexpected latest release redirect path %q", u.Path)
+	}
+	ver := strings.TrimSuffix(strings.TrimSpace(u.Path[idx+len(marker):]), "-desktop")
+	if _, err := parseSemverTriplet(ver); err != nil {
+		return "", fmt.Errorf("invalid latest release version %q", ver)
+	}
+	return desktopReleaseDownloadBase + "v" + ver + "-desktop/desktop-release-manifest.json", nil
+}
+
+func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, maxBytes int64, allowCustomHosts bool) ([]byte, int, error) {
+	if !allowCustomHosts && !trustedGitHubReleaseURL(rawURL) {
+		return nil, 0, fmt.Errorf("refusing untrusted update URL %q", rawURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -96,13 +167,17 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
-	manifestURL := strings.TrimSpace(opts.ManifestURL)
-	if manifestURL == "" {
-		manifestURL = DefaultDesktopManifestURL
-	}
 	cli := opts.HTTPClient
 	if cli == nil {
-		cli = netguard.NewSafeClient(60*time.Second, netguard.Options{})
+		cli = defaultCLISelfUpdateClient(opts.AllowCustomHosts)
+	}
+	manifestURL := strings.TrimSpace(opts.ManifestURL)
+	if manifestURL == "" || manifestURL == DefaultDesktopManifestURL {
+		resolved, err := resolveLatestDesktopManifestURL(ctx, cli, DefaultLatestReleaseURL)
+		if err != nil {
+			return CLISelfUpdateResult{}, fmt.Errorf("resolve latest desktop release: %w", err)
+		}
+		manifestURL = resolved
 	}
 
 	rawManifest, _, err := safeDownloadBytes(ctx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts)
@@ -129,7 +204,13 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	}
 	avail, err := DesktopUpdateAvailable(opts.CurrentVersion, manifest)
 	if err != nil {
-		return CLISelfUpdateResult{}, err
+		trimmed := strings.TrimPrefix(strings.TrimSpace(opts.CurrentVersion), "v")
+		if base, _, ok := strings.Cut(trimmed, "-"); ok {
+			avail, err = DesktopUpdateAvailable(base, manifest)
+		}
+		if err != nil {
+			return CLISelfUpdateResult{}, err
+		}
 	}
 	res := CLISelfUpdateResult{
 		CurrentVersion:  strings.TrimSpace(opts.CurrentVersion),

@@ -194,4 +194,67 @@ func TestSprint6CSelfUpdateCLIEd25519TarGzAndWindowsZip(t *testing.T) {
 	if _, err := extractBinariesFromTarGz(evilTar, map[string]bool{"fased-app": true}); err == nil || !strings.Contains(err.Error(), "path traversal") {
 		t.Fatalf("expected tar-slip rejection, got %v", err)
 	}
+
+	// 5. Dev prerelease currentVersion (e.g. 0.0.0-core.1) cleanly evaluates updateAvailable.
+	devCheck, err := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+		CurrentVersion:   "0.0.0-core.1",
+		GOOS:             "linux",
+		GOARCH:           "amd64",
+		ManifestURL:      srv.URL + "/desktop-release-manifest.json",
+		ManifestPubKey:   pub,
+		CheckOnly:        true,
+		HTTPClient:       srv.Client(),
+		AllowCustomHosts: true,
+	})
+	if err != nil || !devCheck.UpdateAvailable || devCheck.Applied || devCheck.LatestVersion != "0.6.0" {
+		t.Fatalf("dev check failed: res=%+v err=%v", devCheck, err)
+	}
+}
+
+func TestSprint6CSelfUpdateRedirectGuardAndLatestResolution(t *testing.T) {
+	t.Parallel()
+	for _, good := range []string{
+		"https://github.com/fased-ai/fased-app/releases/latest",
+		"https://github.com/fased-ai/fased-app/releases/download/v0.5.1-desktop/desktop-release-manifest.json",
+		"https://objects.githubusercontent.com/github-production-release-asset/abc",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/xyz?jwt=123",
+	} {
+		if !trustedGitHubReleaseURL(good) {
+			t.Fatalf("expected trusted GitHub release URL: %s", good)
+		}
+	}
+	for _, bad := range []string{
+		"http://github.com/fased-ai/fased-app/releases/latest",
+		"https://github.com/other-org/fased-app/releases/latest",
+		"https://evil.example/desktop-release-manifest.json",
+		"https://user:pass@github.com/fased-ai/fased-app/releases/latest",
+		"https://release-assets.githubusercontent.com:8443/asset",
+	} {
+		if trustedGitHubReleaseURL(bad) {
+			t.Fatalf("expected untrusted URL rejection: %s", bad)
+		}
+	}
+
+	// Verify resolveLatestDesktopManifestURL maps /releases/latest -> vX.Y.Z-desktop manifest URL.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/latest" {
+			http.Redirect(w, r, "https://github.com/fased-ai/fased-app/releases/tag/v0.5.1", http.StatusFound)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	gotURL, err := resolveLatestDesktopManifestURL(context.Background(), srv.Client(), srv.URL+"/latest")
+	wantURL := desktopReleaseDownloadBase + "v0.5.1-desktop/desktop-release-manifest.json"
+	if err != nil || gotURL != wantURL {
+		t.Fatalf("resolveLatestDesktopManifestURL() = (%q, %v), want (%q, nil)", gotURL, err, wantURL)
+	}
+
+	// Verify default redirect policy rejects untrusted hosts.
+	defaultCli := defaultCLISelfUpdateClient(false)
+	badReq, _ := http.NewRequest(http.MethodGet, "https://evil.example/payload", nil)
+	if err := defaultCli.CheckRedirect(badReq, []*http.Request{badReq}); err == nil {
+		t.Fatal("expected CheckRedirect to reject untrusted redirect target")
+	}
 }
