@@ -68,6 +68,17 @@ func TestLocalSignerSupervisorSpawnsAndStopsCleanly(t *testing.T) {
 	if ok, _ := custody.ProbeSocketAt(ctx, sup.AppEndpoint()); ok {
 		t.Fatalf("expected custody endpoint %s to be unreachable after Close()", sup.AppEndpoint())
 	}
+
+	// Re-spawning immediately against the same dataDir must succeed cleanly without lock conflicts.
+	sup2, err := startLocalSignerSupervisor(ctx, dataDir, localSignerOptions{
+		AllowInsecureDevKEK: true,
+		ArgsPrefix:          []string{"--"},
+		StartupTimeout:      8 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("second startLocalSignerSupervisor after Close(): %v", err)
+	}
+	_ = sup2.Close()
 }
 
 func TestLocalSignerSupervisorFailsClosedWithoutOSKEK(t *testing.T) {

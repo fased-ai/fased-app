@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,6 +33,7 @@ type localSignerSupervisor struct {
 	doneCh        chan struct{}
 	waitErr       error
 	stderr        *boundedBuffer
+	cleanupExtra  func()
 }
 
 type boundedBuffer struct {
@@ -90,6 +92,7 @@ func startLocalSignerSupervisor(ctx context.Context, dataDir string, opts localS
 		"--socket", appEndpoint,
 		"--owner-socket", ownerEndpoint,
 		"--min-owner-password", "6",
+		"--parent-pid", strconv.Itoa(os.Getpid()),
 	)
 	if opts.AllowMainnetCustody {
 		args = append(args, "--allow-mainnet-custody")
@@ -103,6 +106,25 @@ func startLocalSignerSupervisor(ctx context.Context, dataDir string, opts localS
 		args = append(args, "--require-os-kek")
 	}
 
+	const maxAttempts = 4
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		sup, err := spawnAndWaitLocalSigner(ctx, exe, args, appEndpoint, ownerEndpoint, opts.StartupTimeout)
+		if err == nil {
+			return sup, nil
+		}
+		if errors.Is(err, custody.ErrProtectedKEKUnavailable) || !strings.Contains(strings.ToLower(err.Error()), "already locked") || attempt+1 == maxAttempts {
+			return nil, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+	return nil, errors.New("failed to start local signer-daemon")
+}
+
+func spawnAndWaitLocalSigner(ctx context.Context, exe string, args []string, appEndpoint, ownerEndpoint string, startupTimeout time.Duration) (*localSignerSupervisor, error) {
 	stderrBuf := &boundedBuffer{max: 8192}
 	cmd := exec.Command(exe, args...)
 	cmd.Stderr = stderrBuf
@@ -110,19 +132,24 @@ func startLocalSignerSupervisor(ctx context.Context, dataDir string, opts localS
 		return nil, fmt.Errorf("start local signer-daemon: %w", err)
 	}
 
+	var cleanupExtra func()
+	if cmd.Process != nil {
+		cleanupExtra = attachChildKillOnExit(cmd.Process.Pid)
+	}
 	sup := &localSignerSupervisor{
 		appEndpoint:   appEndpoint,
 		ownerEndpoint: ownerEndpoint,
 		cmd:           cmd,
 		doneCh:        make(chan struct{}),
 		stderr:        stderrBuf,
+		cleanupExtra:  cleanupExtra,
 	}
 	go func() {
 		sup.waitErr = cmd.Wait()
 		close(sup.doneCh)
 	}()
 
-	timeout := opts.StartupTimeout
+	timeout := startupTimeout
 	if timeout <= 0 {
 		timeout = 8 * time.Second
 	}
@@ -173,7 +200,13 @@ func (s *localSignerSupervisor) OwnerEndpoint() string {
 }
 
 func (s *localSignerSupervisor) Close() error {
-	if s == nil || s.cmd == nil || s.cmd.Process == nil {
+	if s == nil {
+		return nil
+	}
+	if s.cleanupExtra != nil {
+		defer s.cleanupExtra()
+	}
+	if s.cmd == nil || s.cmd.Process == nil {
 		return nil
 	}
 	select {

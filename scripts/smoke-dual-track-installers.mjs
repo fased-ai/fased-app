@@ -1296,6 +1296,17 @@ export async function runHostSmoke({
     const svcStart = await invokeShim(installedPaths, ["service", "start"], {
       timeoutMs: 30000,
     });
+    if (svcStart.status !== 0 && process.platform === "win32") {
+      const winDiag = collectWindowsInstallDiagnostic({
+        binaryPath: installedPaths.binary,
+        workDir,
+      });
+      assert.equal(
+        svcStart.status,
+        0,
+        `fased service start failed: ${svcStart.stderr}\n${winDiag}`,
+      );
+    }
     assert.equal(
       svcStart.status,
       0,
@@ -1308,6 +1319,17 @@ export async function runHostSmoke({
       ["service", "restart"],
       { timeoutMs: 30000 },
     );
+    if (svcRestart.status !== 0 && process.platform === "win32") {
+      const winDiag = collectWindowsInstallDiagnostic({
+        binaryPath: installedPaths.binary,
+        workDir,
+      });
+      assert.equal(
+        svcRestart.status,
+        0,
+        `fased service restart failed: ${svcRestart.stderr}\n${winDiag}`,
+      );
+    }
     assert.equal(
       svcRestart.status,
       0,
