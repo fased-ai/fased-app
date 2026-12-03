@@ -57,7 +57,12 @@ jobs:
         env:
           FASED_RELEASE_VERSION: ${{ inputs.release_version }}
           FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
-        run: node scripts/build-dual-track-cli.mjs
+        run: |
+          if [ -z "${FASED_MANIFEST_PUBKEY_HEX:-}" ]; then
+            echo "FASED_MANIFEST_PUBKEY_HEX secret is required" >&2
+            exit 1
+          fi
+          node scripts/build-dual-track-cli.mjs
       - name: Attest CLI archives in-job (SLSA Build L3)
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -343,7 +348,8 @@ jobs:
           node scripts/assemble-dual-track-release.mjs \
             --cli-dir .evidence/dual-track-cli \
             --desktop-root .evidence/desktop-artifacts \
-            --out-dir .evidence/dual-track-release
+            --out-dir .evidence/dual-track-release \
+            --require-sig
           (cd .evidence/dual-track-release && sha256sum --check SHA256SUMS.txt)
       - name: Attest dual-track release manifest and checksums
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2

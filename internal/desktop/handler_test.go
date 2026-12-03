@@ -996,3 +996,75 @@ func TestWave13CloudAndHubDesktopRoutes(t *testing.T) {
 		}
 	}
 }
+
+func TestDesktopProxyCoreRouteAndContentTypeParity(t *testing.T) {
+	t.Parallel()
+	routeCases := []struct {
+		method string
+		url    string
+		want   bool
+	}{
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/vault/lock", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/vault/lock", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/vault/unlock", true},
+		{http.MethodPut, "http://wails.localhost/api/v1/wallets/vault/idle-lock", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/wallets/vault/idle-lock", false},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/audit/verify", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/mcp/clients/client-1/approve-schema", true},
+		{http.MethodPost, "http://wails.localhost/api/v1/mcp/clients/bad/path/approve-schema", false},
+		{http.MethodPost, "http://wails.localhost/api/v1/execution/solana-mainnet/execute", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/wallets/export/tax-csv?format=standard", true},
+		{http.MethodGet, "http://wails.localhost/llms.txt", true},
+	}
+	for _, tc := range routeCases {
+		req := httptest.NewRequest(tc.method, tc.url, nil)
+		if got := PublicRequestAllowed(req); got != tc.want {
+			t.Fatalf("PublicRequestAllowed(%s %s) = %v, want %v", tc.method, tc.url, got, tc.want)
+		}
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/llms.txt":
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte("# fased llms.txt\n"))
+		case "/api/v1/wallets/export/tax-csv":
+			w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+			w.Header().Set("Content-Disposition", `attachment; filename="fased-tax.csv"`)
+			_, _ = w.Write([]byte("TimestampUTC,Source\n"))
+		case "/api/v1/market/points":
+			w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+			_, _ = w.Write([]byte("{\"t\":1}\n"))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer upstream.Close()
+
+	h := NewHandler("fixture-passthrough", nil)
+	h.newClient = func(context.Context, string) (*core.Client, bool, json.RawMessage, error) {
+		return &core.Client{Endpoint: core.Endpoint{URL: upstream.URL, InstanceID: "fixture-passthrough"}, HTTP: upstream.Client()}, false, nil, nil
+	}
+
+	for _, tc := range []struct {
+		url      string
+		wantCT   string
+		wantBody string
+		wantDisp string
+	}{
+		{"http://wails.localhost/llms.txt", "text/plain", "# fased llms.txt\n", ""},
+		{"http://wails.localhost/api/v1/wallets/export/tax-csv?format=standard", "text/csv", "TimestampUTC,Source\n", `attachment; filename="fased-tax.csv"`},
+		{"http://wails.localhost/api/v1/market/points?dataset=composite&base=BTC&format=ndjson", "application/x-ndjson", "{\"t\":1}\n", ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.url, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), tc.wantCT) || rec.Body.String() != tc.wantBody {
+			t.Fatalf("%s passthrough failed: code=%d ct=%q body=%q", tc.url, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+		}
+		if tc.wantDisp != "" && rec.Header().Get("Content-Disposition") != tc.wantDisp {
+			t.Fatalf("%s Content-Disposition = %q, want %q", tc.url, rec.Header().Get("Content-Disposition"), tc.wantDisp)
+		}
+	}
+}

@@ -243,7 +243,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			}
 		}
 		destOwned, _ := s.isOwnedWalletAddressLocked(ctx, destAddr)
-		bridgeDestOK := req.AllowBridgeDeposit && !req.IsBotOrAuto && w.Role != RoleVault
+		bridgeDestOK := req.AllowBridgeDeposit && !req.IsBotOrAuto && w.Role != RoleVault && w.Role != RoleMining
 		if bridgeDestOK {
 			usedBridgeDest = true
 		}
@@ -406,7 +406,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 				return WalletReview{}, fmt.Errorf("%w: SPL amount exceeds remaining daily token cap", ErrPolicyDenied)
 			}
 		}
-		bridgeTokenDestOK := req.AllowBridgeDeposit && !req.IsBotOrAuto && w.Role != RoleVault
+		bridgeTokenDestOK := req.AllowBridgeDeposit && !req.IsBotOrAuto && w.Role != RoleVault && w.Role != RoleMining && mintAddr == onchain.USDC
 		if bridgeTokenDestOK {
 			usedBridgeDest = true
 		}
@@ -757,9 +757,15 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: output token has active freeze authority (blocked by wallet policy)", ErrPolicyDenied)
 		}
-		if w.Policy.MinOrganicScore > 0 && q.OutputMint != onchain.SOL && q.OutputMint != onchain.USDC && req.OutputOrganicScore != nil && *req.OutputOrganicScore < w.Policy.MinOrganicScore {
-			s.mu.Unlock()
-			return WalletReview{}, fmt.Errorf("%w: output token organic score %.0f is below policy floor %.0f", ErrPolicyDenied, *req.OutputOrganicScore, w.Policy.MinOrganicScore)
+		if w.Policy.MinOrganicScore > 0 && q.OutputMint != onchain.SOL && q.OutputMint != onchain.USDC {
+			if req.OutputOrganicScore == nil {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: missing output token organic score (policy floor %.0f)", ErrPolicyDenied, w.Policy.MinOrganicScore)
+			}
+			if *req.OutputOrganicScore < w.Policy.MinOrganicScore {
+				s.mu.Unlock()
+				return WalletReview{}, fmt.Errorf("%w: output token organic score %.0f is below policy floor %.0f", ErrPolicyDenied, *req.OutputOrganicScore, w.Policy.MinOrganicScore)
+			}
 		}
 		if activeSkillGrant != nil && len(activeSkillGrant.AllowedMints) > 0 {
 			if !slices.Contains(activeSkillGrant.AllowedMints, q.InputMint) || !slices.Contains(activeSkillGrant.AllowedMints, q.OutputMint) {
@@ -810,10 +816,12 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			estimatedUSD = float64(inRaw) / 1_000_000.0
 		} else if q.OutputMint == onchain.USDC {
 			estimatedUSD = float64(outRaw) / 1_000_000.0
+		} else if q.InputMint == onchain.SOL {
+			estimatedUSD = max(effectiveSOLValuationUSD(solPriceUSD, inRaw, 0), req.EstimatedUSD)
+		} else if q.OutputMint == onchain.SOL {
+			estimatedUSD = max(effectiveSOLValuationUSD(solPriceUSD, outRaw, 0), req.EstimatedUSD)
 		} else if req.EstimatedUSD > 0 {
 			estimatedUSD = req.EstimatedUSD
-		} else if q.InputMint == onchain.SOL {
-			estimatedUSD = effectiveSOLValuationUSD(solPriceUSD, inRaw, 0)
 		}
 		if w.Policy.MaxDailyUSD > 0 && estimatedUSD > w.Policy.MaxDailyUSD {
 			s.mu.Unlock()
@@ -1331,7 +1339,11 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 	); err != nil {
 		return WalletReview{}, err
 	}
-	if err := s.appendAuditLocked(ctx, w.ID, "review_prepared", "system", fmt.Sprintf("Prepared %s %s %s -> %s (simOK=%t)", review.ID, review.AmountHuman, review.Symbol, review.Destination, review.SimulationOK), w.Policy.PolicyHash); err != nil {
+	bridgeNote := ""
+	if review.AllowBridgeDeposit {
+		bridgeNote = " [bridge-deposit]"
+	}
+	if err := s.appendAuditLocked(ctx, w.ID, "review_prepared", "system", fmt.Sprintf("Prepared %s %s %s -> %s%s (simOK=%t)", review.ID, review.AmountHuman, review.Symbol, review.Destination, bridgeNote, review.SimulationOK), w.Policy.PolicyHash); err != nil {
 		return WalletReview{}, err
 	}
 	return review, nil

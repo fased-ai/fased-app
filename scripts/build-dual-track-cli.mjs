@@ -314,8 +314,7 @@ export function main() {
     kind: "installer",
   };
 
-  // Also preserve reference install.sh template for release inspection if needed,
-  // but keep attested Ubuntu install.sh exclusive to release.yml.
+  // Dual-track release bundles expose install-cli.sh across Linux/macOS targets.
   const desktopManifest = buildDesktopReleaseManifest({
     version,
     releaseTag,

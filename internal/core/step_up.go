@@ -144,8 +144,10 @@ func (h *HTTPHandler) ownerAuthConfigured(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
+const stepUpHeaderName = "X-Fased-Step-Up"
+
 func (h *HTTPHandler) presentedStepUpDigest(r *http.Request, sessionToken, action, walletID string) string {
-	presented := strings.TrimSpace(r.Header.Get("X-Fased-Step-Up"))
+	presented := strings.TrimSpace(r.Header.Get(stepUpHeaderName))
 	if presented == "" {
 		return ""
 	}
@@ -225,7 +227,7 @@ func (h *HTTPHandler) requireStepUpCtxBound(w http.ResponseWriter, r *http.Reque
 		writeAuthCodeError(w, 403, "Set an owner password or register a passkey before authorizing sensitive wallet actions", "owner_password_required")
 		return nil, false
 	}
-	presented := strings.TrimSpace(r.Header.Get("X-Fased-Step-Up"))
+	presented := strings.TrimSpace(r.Header.Get(stepUpHeaderName))
 	if presented == "" {
 		resp := map[string]string{
 			"error": "Owner confirmation required",

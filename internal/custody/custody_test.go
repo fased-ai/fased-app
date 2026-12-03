@@ -1031,8 +1031,36 @@ func TestPhase4OpenJupiterSwapsGuardrailsAndDailyUSDCap(t *testing.T) {
 		t.Fatalf("expected MinOrganicScore rejection, got %v", err)
 	}
 
-	// 3. Valid Token-2022 open swap (NOT in TokenCaps!) succeeds & executes, consuming $60 of $100 daily USD cap!
+	// 2b. MinOrganicScore guardrail MUST fail closed when OutputOrganicScore is missing (nil).
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: w.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
+		EstimatedUSD: 40, OutputOrganicScore: nil, JupiterQuote: makeQuote(),
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected fail-closed MinOrganicScore rejection when score is nil, got %v", err)
+	}
+
+	// 2c. Swap USD valuation MUST use SOL notional floor before trusting caller EstimatedUSD.
 	goodScore := 88.0
+	polLowUSD := w.Policy
+	polLowUSD.MaxDailyUSD = 5 // 0.1 SOL (~$15) exceeds $5 even if caller claims EstimatedUSD=0.01
+	wLowUSD, err := svc.UpdatePolicy(ctx, w.ID, polLowUSD, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy(lowUSD): %v", err)
+	}
+	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID: wLowUSD.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
+		EstimatedUSD: 0.01, OutputOrganicScore: &goodScore, JupiterQuote: makeQuote(),
+	}); !errors.Is(err, ErrPolicyDenied) {
+		t.Fatalf("expected MaxDailyUSD rejection on forged low EstimatedUSD for SOL input swap, got %v", err)
+	}
+	polRestore := wLowUSD.Policy
+	polRestore.MaxDailyUSD = 100
+	w, err = svc.UpdatePolicy(ctx, wLowUSD.ID, polRestore, true, wLowUSD.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy(restoreUSD): %v", err)
+	}
+
+	// 3. Valid Token-2022 open swap (NOT in TokenCaps!) succeeds & executes, consuming $60 of $100 daily USD cap!
 	rev1, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID: w.ID, Operation: "jupiter.swap", OutputMint: t22Mint,
 		EstimatedUSD: 60, OutputOrganicScore: &goodScore, JupiterQuote: makeQuote(),

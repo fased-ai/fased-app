@@ -2,6 +2,10 @@ package core
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -411,5 +415,63 @@ func TestUpdateSummaryAPIAlways200AndDetectsNewRelease(t *testing.T) {
 	}
 	if sum2.Available || sum2.Source != "none" {
 		t.Fatalf("expected available=false on offline upstream, got %+v", sum2)
+	}
+}
+
+func TestFetchPublicDesktopReleaseVerifiesDetachedSignatureWhenConfigured(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prevKey := update.ManifestPubKeyHex
+	update.ManifestPubKeyHex = hex.EncodeToString(pub)
+	t.Cleanup(func() { update.ManifestPubKeyHex = prevKey })
+
+	manifestBytes := sampleDesktopManifestJSON(t, "0.7.0", false)
+	goodSig := []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifestBytes)) + "\n")
+
+	var serveMissingSig atomic.Bool
+	var serveBadSig atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fased-ai/fased-app/releases/latest":
+			http.Redirect(w, r, "/fased-ai/fased-app/releases/tag/v0.7.0", http.StatusFound)
+		case "/fased-ai/fased-app/releases/download/v0.7.0-desktop/desktop-release-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(manifestBytes)
+		case "/fased-ai/fased-app/releases/download/v0.7.0-desktop/desktop-release-manifest.json.sig":
+			if serveMissingSig.Load() {
+				http.NotFound(w, r)
+				return
+			}
+			if serveBadSig.Load() {
+				_, _ = w.Write([]byte(base64.StdEncoding.EncodeToString(make([]byte, ed25519.SignatureSize)) + "\n"))
+				return
+			}
+			_, _ = w.Write(goodSig)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	now := time.Unix(1795400000, 0)
+	latestURL := srv.URL + "/fased-ai/fased-app/releases/latest"
+	downloadBase := srv.URL + "/fased-ai/fased-app/releases/download/"
+
+	view, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.6.0", "linux", "amd64", now)
+	if err != nil || !view.UpdateAvailable || view.LatestVersion != "0.7.0" {
+		t.Fatalf("expected valid signed manifest to pass, view=%+v err=%v", view, err)
+	}
+
+	serveBadSig.Store(true)
+	if _, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.6.0", "linux", "amd64", now); err == nil {
+		t.Fatal("expected invalid .sig signature to fail closed")
+	}
+	serveBadSig.Store(false)
+
+	serveMissingSig.Store(true)
+	if _, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.6.0", "linux", "amd64", now); err == nil {
+		t.Fatal("expected missing .sig signature to fail closed")
 	}
 }

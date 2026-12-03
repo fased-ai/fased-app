@@ -628,12 +628,21 @@ func (s *SocketServer) handleOwnerExportRaw(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.isOwnerSocket {
+		writeSockErr(w, fmt.Errorf("%w: raw keypair file export requires Local owner socket", ErrOwnerAuthRequired))
+		return
+	}
 	var req struct {
 		WalletID                    string `json:"walletId"`
 		OutputPath                  string `json:"outputPath"`
 		AcknowledgeCustodyReduction bool   `json:"acknowledgeCustodyReduction"`
 	}
 	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	proof := strings.TrimSpace(r.Header.Get(ownerProofHeader))
+	if err := s.svc.ConsumeOwnerProofBound("export-raw-key", req.WalletID, "", proof); err != nil {
 		writeSockErr(w, err)
 		return
 	}
@@ -1229,25 +1238,6 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		writeSockJSON(w, http.StatusOK, map[string]any{"tokens": toks})
-	case "privacy-records":
-		if r.Method != http.MethodPost {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		var req struct {
-			ProgramID string `json:"programId"`
-			RingID    string `json:"ringId"`
-		}
-		if err := decodeSockBody(r, &req); err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		recs, err := s.svc.FetchWalletPrivacyRecords(r.Context(), walletID, req.ProgramID, req.RingID)
-		if err != nil {
-			writeSockErr(w, err)
-			return
-		}
-		writeSockJSON(w, http.StatusOK, map[string]any{"records": recs})
 	case "rpc-accounts":
 		if r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -1468,9 +1458,9 @@ func (s *SocketServer) handleWalletSubroute(w http.ResponseWriter, r *http.Reque
 							if rev.AgentID != "" {
 								actorAllowed = actorClean == "agent:"+rev.AgentID && slices.Contains(wPub.Connections.AgentIDs, rev.AgentID)
 							} else if rev.SkillGrantID != "" && matchedGrant != nil && matchedGrant.ScheduledAllowed {
-								actorAllowed = actorClean == "skill:"+rev.SkillGrantID || actorClean == "trade-bot"
-							} else if strings.HasPrefix(actorClean, "sovereign-trigger:") && len(actorClean) > len("sovereign-trigger:") && rev.Operation == "jupiter.swap" {
-								actorAllowed = true
+								actorAllowed = actorClean == "skill:"+rev.SkillGrantID ||
+									actorClean == "trade-bot" ||
+									(strings.HasPrefix(actorClean, "sovereign-trigger:") && len(actorClean) > len("sovereign-trigger:") && rev.Operation == "jupiter.swap")
 							}
 							connMatch := rev.ConnectionsHash != "" && rev.ConnectionsHash == ComputeConnectionsHash(wPub.Connections)
 							usdAllowed := wPub.Policy.AutoApproveMaxUSD > 0 && rev.EstimatedUSD > 0 && rev.EstimatedUSD <= wPub.Policy.AutoApproveMaxUSD

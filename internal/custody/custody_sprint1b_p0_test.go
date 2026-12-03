@@ -451,6 +451,12 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		}
 		conns := updated.Connections
 		conns.AllowTradeBots = true
+		conns.SkillGrants = []SkillGrant{{
+			SkillID:          "trigger-grant-1",
+			Actions:          []string{"jupiter.swap"},
+			MaxPerTxUSD:      50,
+			ScheduledAllowed: true,
+		}}
 		updated, uErr = svc.UpdateConnections(ctx, w.ID, conns, "owner")
 		if uErr != nil {
 			t.Fatal(uErr)
@@ -629,10 +635,40 @@ func TestSprint1BSocketOwnerAuthBatchEvacuateExportTriggerAndSovereign(t *testin
 		JupiterQuote: swapQuote,
 	})
 	if err != nil {
-		t.Fatalf("PrepareReview sovereign-trigger swap: %v", err)
+		t.Fatalf("PrepareReview ungranted sovereign-trigger swap: %v", err)
 	}
-	led, err := appClient.ExecuteNativeReview(ctx, w1.ID, sovRev.ID, "sovereign-trigger:trig-123")
+	if _, err := appClient.ExecuteNativeReview(ctx, w1.ID, sovRev.ID, "sovereign-trigger:trig-123"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected ungranted sovereign-trigger swap without owner proof to fail with ErrOwnerAuthRequired, got %v", err)
+	}
+
+	sovGrantedRev, err := appClient.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:     w1.ID,
+		Operation:    "jupiter.swap",
+		Mint:         onchain.SOL,
+		OutputMint:   onchain.USDC,
+		Decimals:     9,
+		IsBotOrAuto:  true,
+		SkillGrantID: "trigger-grant-1",
+		JupiterQuote: swapQuote,
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview granted sovereign-trigger swap: %v", err)
+	}
+	led, err := appClient.ExecuteNativeReview(ctx, w1.ID, sovGrantedRev.ID, "sovereign-trigger:trig-123")
 	if err != nil || led.State != LedgerConfirmed {
-		t.Fatalf("expected sovereign-trigger bounded-auto swap to succeed without owner proof, got state=%s err=%v", led.State, err)
+		t.Fatalf("expected granted sovereign-trigger bounded-auto swap to succeed without owner proof, got state=%s err=%v", led.State, err)
+	}
+
+	// 7. M5.7a: /v1/owner/export-raw MUST reject missing owner proof even over owner.sock, and accept export-raw-key proof!
+	rawOutPath := filepath.Join(t.TempDir(), "raw-export.json")
+	if err := ownerClient.ExportRawKeypairFile(ctx, w1.ID, rawOutPath, true); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected owner.sock ExportRawKeypairFile without owner proof to fail with ErrOwnerAuthRequired, got %v", err)
+	}
+	rawProof, _, err := svc.AuthorizeOwnerAction(ctx, ownerPass, "export-raw-key", w1.ID)
+	if err != nil {
+		t.Fatalf("AuthorizeOwnerAction export-raw-key: %v", err)
+	}
+	if err := ownerClient.ExportRawKeypairFile(WithOwnerProof(ctx, rawProof), w1.ID, rawOutPath, true); err != nil {
+		t.Fatalf("expected owner.sock ExportRawKeypairFile with owner proof to succeed, got %v", err)
 	}
 }

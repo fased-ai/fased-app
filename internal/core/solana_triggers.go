@@ -275,6 +275,7 @@ func (s *Store) evaluateSolanaTriggers(ctx context.Context, ts *trade.Service) (
 			MevProtectMode: trig.MevProtectMode,
 			PrepareReview:  true,
 			IsBotOrAuto:    true,
+			SkillGrantID:   trig.SkillGrantID,
 			Venue:          marketdata.VenueSolana,
 		})
 		if err != nil {

@@ -47,11 +47,37 @@ var (
 	serverSystemctlSystem       = runSystemctlSystem
 	serverHardenedProvisionOS   = provisionHardenedLinuxOS
 	serverHardenedHealthProbe   = waitForHardenedHealth
+	serverHardenedOwnershipFix  = applyHardenedLinuxOwnership
 	serverHardenedHealthTimeout = 15 * time.Second
 )
 
+func resolveSystemTool(name string) string {
+	for _, dir := range []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"} {
+		cand := filepath.Join(dir, name)
+		if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+			return cand
+		}
+	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
+	return name
+}
+
+func applyHardenedLinuxOwnership(ctx context.Context, cfgPath, companionPath string) error {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return nil
+	}
+	targets := []string{cfgPath}
+	if companionPath != "" {
+		targets = append(targets, filepath.Dir(companionPath), companionPath)
+	}
+	args := append([]string{"fased-app:fased-app"}, targets...)
+	return runRootCmd(ctx, "chown", args...)
+}
+
 func runSystemctlSystem(ctx context.Context, args ...string) error {
-	cmd := exec.CommandContext(ctx, "systemctl", args...)
+	cmd := exec.CommandContext(ctx, resolveSystemTool("systemctl"), args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -64,7 +90,7 @@ func runSystemctlSystem(ctx context.Context, args ...string) error {
 }
 
 func runRootCmd(ctx context.Context, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := exec.CommandContext(ctx, resolveSystemTool(name), args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -77,14 +103,14 @@ func runRootCmd(ctx context.Context, name string, args ...string) error {
 }
 
 func ensureSystemGroup(ctx context.Context, group string) error {
-	if exec.CommandContext(ctx, "getent", "group", group).Run() == nil {
+	if exec.CommandContext(ctx, resolveSystemTool("getent"), "group", group).Run() == nil {
 		return nil
 	}
 	return runRootCmd(ctx, "groupadd", "--system", group)
 }
 
 func ensureSystemUser(ctx context.Context, userName, homeDir, primaryGroup, suppGroup string) error {
-	if exec.CommandContext(ctx, "id", "-u", userName).Run() == nil {
+	if exec.CommandContext(ctx, resolveSystemTool("id"), "-u", userName).Run() == nil {
 		return runRootCmd(ctx, "usermod", "--gid", primaryGroup, "--append", "--groups", suppGroup, userName)
 	}
 	return runRootCmd(ctx, "useradd", "--system", "--home", homeDir, "--shell", "/usr/sbin/nologin", "--gid", primaryGroup, "--groups", suppGroup, userName)
@@ -95,12 +121,14 @@ func provisionHardenedSealedCred(ctx context.Context, credDir, name string) erro
 	if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Mode().Perm()&0077 == 0 {
 		return nil
 	}
-	credsBin, err := exec.LookPath("systemd-creds")
-	if err != nil {
-		return fmt.Errorf("systemd-creds required for hardened credential provisioning: %w", err)
+	credsBin := resolveSystemTool("systemd-creds")
+	if !filepath.IsAbs(credsBin) {
+		if _, err := exec.LookPath(credsBin); err != nil {
+			return fmt.Errorf("systemd-creds required for hardened credential provisioning: %w", err)
+		}
 	}
 	key := make([]byte, 32)
-	if _, err = rand.Read(key); err != nil {
+	if _, err := rand.Read(key); err != nil {
 		return err
 	}
 	defer clear(key)
@@ -529,10 +557,35 @@ func installHardenedServer(
 			return cause
 		}
 		var rbErrs []error
+		rbCtx, rbCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer rbCancel()
+		if shouldStart {
+			if sErr := controlHardenedServerService(rbCtx, "stop"); sErr != nil {
+				rbErrs = append(rbErrs, sErr)
+			}
+		}
 		if hadPrevBin {
 			if b, rErr := os.ReadFile(prevBinBackup); rErr == nil {
-				if wErr := os.WriteFile(resolvedBin, b, 0755); wErr != nil {
-					rbErrs = append(rbErrs, wErr)
+				tmpFile, tErr := os.CreateTemp(filepath.Dir(resolvedBin), ".fased-rb-*")
+				if tErr != nil {
+					rbErrs = append(rbErrs, tErr)
+				} else {
+					tmpPath := tmpFile.Name()
+					_, wErr := tmpFile.Write(b)
+					cErr := tmpFile.Close()
+					if wErr == nil {
+						wErr = cErr
+					}
+					if wErr == nil {
+						wErr = os.Chmod(tmpPath, 0755)
+					}
+					if wErr == nil {
+						wErr = os.Rename(tmpPath, resolvedBin)
+					}
+					if wErr != nil {
+						_ = os.Remove(tmpPath)
+						rbErrs = append(rbErrs, wErr)
+					}
 				}
 			} else {
 				rbErrs = append(rbErrs, rErr)
@@ -548,12 +601,10 @@ func installHardenedServer(
 			rbErrs = append(rbErrs, rErr)
 		}
 		if shouldStart {
-			rbCtx, rbCancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer rbCancel()
 			if dErr := serverSystemctlSystem(rbCtx, "daemon-reload"); dErr != nil {
 				rbErrs = append(rbErrs, dErr)
 			}
-			if cErr := controlHardenedServerService(rbCtx, "restart"); cErr != nil {
+			if cErr := controlHardenedServerService(rbCtx, "start"); cErr != nil {
 				rbErrs = append(rbErrs, cErr)
 			}
 		}
@@ -627,6 +678,9 @@ func installHardenedServer(
 		CompanionPath:  companionPath,
 	}
 	if err = core.WritePrivateJSON(cfgPath, cfg); err != nil {
+		return rollbackUpgrade(err)
+	}
+	if err = serverHardenedOwnershipFix(osCtx, cfgPath, companionPath); err != nil {
 		return rollbackUpgrade(err)
 	}
 

@@ -567,6 +567,30 @@ func TestWalletsVaultLockUnlockAndIdlePolicyHTTP(t *testing.T) {
 		t.Fatalf("POST /vault/unlock: %d %s", okUnlock.StatusCode, rawUnlock)
 	}
 
+	// 5b. Lock again and verify empty-password X-Fased-Step-Up (vault-unlock/*) unlocks via step-up header!
+	lockAgain := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/vault/lock", ts.URL, token, csrf, `{}`, "application/json")
+	lockAgain.Body.Close()
+	if lockAgain.StatusCode != http.StatusOK {
+		t.Fatalf("POST /vault/lock(2): %d", lockAgain.StatusCode)
+	}
+	unlockStepUp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/step-up", ts.URL, token, csrf,
+		`{"password":"vault-http-owner-2026","action":"vault-unlock","walletId":"*"}`, "application/json")
+	rawUnlockStep, _ := io.ReadAll(unlockStepUp.Body)
+	unlockStepUp.Body.Close()
+	if unlockStepUp.StatusCode != http.StatusOK {
+		t.Fatalf("step-up vault-unlock: %d %s", unlockStepUp.StatusCode, rawUnlockStep)
+	}
+	var unlockStepRes struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	_ = json.Unmarshal(rawUnlockStep, &unlockStepRes)
+	stepUnlock := doV2JSONWithStepUp(t, http.MethodPost, ts.URL+"/api/v1/wallets/vault/unlock", ts.URL, token, csrf, unlockStepRes.StepUpToken, `{}`)
+	rawStepUnlock, _ := io.ReadAll(stepUnlock.Body)
+	stepUnlock.Body.Close()
+	if stepUnlock.StatusCode != http.StatusOK || !strings.Contains(string(rawStepUnlock), `"locked":false`) {
+		t.Fatalf("POST /vault/unlock via X-Fased-Step-Up failed: %d %s", stepUnlock.StatusCode, rawStepUnlock)
+	}
+
 	// 6. Step-up configures idle auto-lock minutes.
 	stepUp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/step-up", ts.URL, token, csrf,
 		`{"password":"vault-http-owner-2026","action":"vault-policy","walletId":"*"}`, "application/json")
@@ -673,5 +697,27 @@ func TestWalletsListFastAnchorAndAuditVerifyEndpoint(t *testing.T) {
 	vBad.Body.Close()
 	if vBad.StatusCode != http.StatusOK || !strings.Contains(string(rawBad), `"auditChainVerified":false`) {
 		t.Fatalf("expected GET /audit/verify to detect tampered audit row, got %d %s", vBad.StatusCode, rawBad)
+	}
+}
+
+func TestStepUpHeaderAndScopeContract(t *testing.T) {
+	t.Parallel()
+	if stepUpHeaderName != "X-Fased-Step-Up" {
+		t.Fatalf("stepUpHeaderName = %q, want X-Fased-Step-Up", stepUpHeaderName)
+	}
+	for _, act := range []string{
+		"execute", "execute-batch", "panic-evacuate", "unfreeze-cluster",
+		"wallet-create", "trigger-order", "mining-claim-all", "export-raw-key",
+		"policy", "unfreeze", "connections", "rpc", "backup", "delete",
+		"restore", "passkey-register", "passkey-delete", "vault-unlock",
+		"vault-policy", "hyperliquid-key", "hyperliquid-sign",
+	} {
+		if !signerActionRequiresOwnerProof(act) {
+			t.Fatalf("expected signerActionRequiresOwnerProof(%q) to be true", act)
+		}
+		normAct, normWID := normalizeStepUpScope(" "+act+" ", "")
+		if normAct != act || normWID != "*" {
+			t.Fatalf("normalizeStepUpScope(%q, \"\") = (%q, %q), want (%q, \"*\")", act, normAct, normWID, act)
+		}
 	}
 }

@@ -54,7 +54,6 @@ type Backend interface {
 	DeleteWallet(ctx context.Context, walletID string) (bool, error)
 	FetchBalance(ctx context.Context, walletID string) (BalanceResult, error)
 	FetchClosableTokenAccounts(ctx context.Context, walletID string) ([]TokenBalance, error)
-	FetchWalletPrivacyRecords(ctx context.Context, walletID, programID, ringID string) ([]PrivacyRecordRPC, error)
 	FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error)
 	FetchWalletHistoryPage(ctx context.Context, walletID string, limit int, beforeSig string) ([]OnchainTxRecord, error)
 	ListLedgerEntries(ctx context.Context, walletID string, limit int, beforeCreatedAt int64, beforeID string) ([]LedgerEntry, error)

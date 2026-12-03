@@ -62,6 +62,46 @@ func readCLIRecoveryPassphrase(in *os.File, errOut io.Writer, confirm bool) (str
 	return pass, nil
 }
 
+func readCLIOwnerPassword(in *os.File, errOut io.Writer, passFile string) (string, error) {
+	if cleanFile := strings.TrimSpace(passFile); cleanFile != "" {
+		raw, err := os.ReadFile(cleanFile)
+		if err != nil {
+			return "", err
+		}
+		pass := strings.TrimRight(string(raw), "\r\n")
+		if strings.TrimSpace(pass) == "" {
+			return "", errors.New("owner password file is empty")
+		}
+		return pass, nil
+	}
+	if in != nil && term.IsTerminal(int(in.Fd())) {
+		_, _ = fmt.Fprint(errOut, "Owner password: ")
+		p, err := term.ReadPassword(int(in.Fd()))
+		_, _ = fmt.Fprintln(errOut)
+		if err != nil {
+			return "", err
+		}
+		pass := string(p)
+		clear(p)
+		if strings.TrimSpace(pass) == "" {
+			return "", errors.New("owner password required")
+		}
+		return pass, nil
+	}
+	if in == nil {
+		return "", errors.New("owner password input required (--owner-password-file or stdin)")
+	}
+	line, err := bufio.NewReader(in).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	pass := strings.TrimRight(line, "\r\n")
+	if strings.TrimSpace(pass) == "" {
+		return "", errors.New("owner password required")
+	}
+	return pass, nil
+}
+
 func openCLIWalletBackend(ctx context.Context, dataDir, explicitSocket string) (custody.Backend, *custody.SocketClient, *custody.Service, error) {
 	sock := strings.TrimSpace(explicitSocket)
 	if sock == "" {
@@ -426,8 +466,12 @@ func walletCommand(args []string, in *os.File, out, errOut io.Writer) error {
 			walletID := fs.String("wallet-id", "", "wallet id")
 			output := fs.String("output", "", "new clean absolute output path")
 			ack := fs.Bool("acknowledge-custody-reduction", false, "explicitly acknowledge raw key export outside signer custody")
+			ownerPassFile := fs.String("owner-password-file", "", "optional file containing custody owner password when exporting over owner socket")
 			if err := fs.Parse(subRest); err != nil {
 				return err
+			}
+			if !*ack {
+				return errors.New("raw private keypair export reduces custody protection; pass --acknowledge-custody-reduction to confirm")
 			}
 			be, sc, svc, err := openCLIWalletBackend(ctx, *dir, *sock)
 			if err != nil {
@@ -435,7 +479,15 @@ func walletCommand(args []string, in *os.File, out, errOut io.Writer) error {
 			}
 			defer be.Close()
 			if sc != nil {
-				err = sc.ExportRawKeypairFile(ctx, *walletID, *output, *ack)
+				pass, pErr := readCLIOwnerPassword(in, errOut, *ownerPassFile)
+				if pErr != nil {
+					return pErr
+				}
+				proof, _, aErr := sc.AuthorizeOwnerAction(ctx, pass, "export-raw-key", *walletID)
+				if aErr != nil {
+					return aErr
+				}
+				err = sc.ExportRawKeypairFile(custody.WithOwnerProof(ctx, proof), *walletID, *output, *ack)
 			} else {
 				err = svc.ExportRawKeypairFile(ctx, *walletID, *output, *ack)
 			}

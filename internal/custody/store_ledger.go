@@ -96,7 +96,9 @@ func (s *Service) appendAuditExecLocked(ctx context.Context, q sqlExecQuerier, w
 		return err
 	}
 	var curCount int
-	_ = q.QueryRowContext(ctx, `SELECT audit_count FROM signer_meta WHERE id = 1`).Scan(&curCount)
+	if err := q.QueryRowContext(ctx, `SELECT audit_count FROM signer_meta WHERE id = 1`).Scan(&curCount); err != nil {
+		return fmt.Errorf("read signer audit count: %w", err)
+	}
 	nextCount := curCount + 1
 	anchorMAC := ""
 	if len(s.auditHMACKey) == 32 {

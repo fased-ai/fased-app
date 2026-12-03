@@ -74,6 +74,7 @@ type JupiterSwapQuoteRequest struct {
 	PrepareReview          bool   `json:"prepareReview,omitempty"`
 	IsBotOrAuto            bool   `json:"-"`
 	AgentID                string `json:"-"`
+	SkillGrantID           string `json:"-"`
 	Venue                  string `json:"-"`
 }
 
@@ -810,6 +811,7 @@ func (s *Store) quoteJupiterSwap(ctx context.Context, walletID string, req Jupit
 			IsBotOrAuto:           req.IsBotOrAuto,
 			MevProtectMode:        mevMode,
 			AgentID:               req.AgentID,
+			SkillGrantID:          req.SkillGrantID,
 			Venue:                 req.Venue,
 			JupiterQuote:          quoteObj,
 		})
