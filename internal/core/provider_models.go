@@ -447,17 +447,6 @@ func discoveredProviderCatalog(v AIConnectionView, d modelDiscovery, now int64) 
 	return catalog
 }
 
-// New model policies must never reach a reader that can erase/rewrite them.
-func currentModelRequest(q AgentAIRequest) bool {
-	if q.Policy == nil {
-		return false
-	}
-	if _, ok := currentProviderModel(q.Model); ok {
-		return true
-	}
-	return isDiscoveredPolicy(q.Policy)
-}
-
 func newerProviderGeneration(candidate, current string) bool {
 	a, b := strings.Split(candidate, "-"), strings.Split(current, "-")
 	if len(a) != 3 || len(b) != 3 || a[0] != "gpt" || b[0] != "gpt" || a[2] != b[2] {

@@ -234,7 +234,7 @@ export function TasksWorkspace() {
 
   const loadChatDrafts = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
-    const profileId = agents.view?.profileId || "trading-analyst";
+    const profileId = agents.profileId || "trading-analyst";
     try {
       const res = await reqCore.request<{ memories?: AgentV2Memory[] }>(
         `agents/v2/memories?profileId=${encodeURIComponent(profileId)}&scope=task_draft&limit=20`,
@@ -246,7 +246,7 @@ export function TasksWorkspace() {
     } catch {
       setChatDrafts([]);
     }
-  }, [reqCore, agents.view?.profileId]);
+  }, [reqCore, agents.profileId]);
 
   useEffect(() => {
     if (reqCore.mode !== "ready") return;
@@ -860,7 +860,7 @@ export function TasksWorkspace() {
     );
   }
 
-  const profileId = agents.view?.profileId || "trading-analyst";
+  const profileId = agents.profileId || "trading-analyst";
 
   return (
     <section className="wt-pane-shell tsk-shell" aria-label={t("Tasks")}>

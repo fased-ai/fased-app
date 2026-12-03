@@ -25,22 +25,19 @@ func TestInstalledProviderFixtureNativeFailClosed(t *testing.T) {
 	if _, ok := s.Store.taskSecrets.(providersecrets.Native); !ok || !s.agentFixture || !s.Store.providerOnlyFixture {
 		t.Fatal("installed fixture replaced the Native source or selected a general fixture")
 	}
-	view, err := s.Store.Agents(t.Context(), "trading-analyst", "")
-	if err != nil || view.PaperExecutionAvailable || s.Store.sessionFixture || s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
-		t.Fatal("provider fixture widened permission or fell back to a test key", err)
+	if s.Store.sessionFixture || s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
+		t.Fatal("provider fixture widened permission or fell back to a test key")
 	}
 	connection := saveTestConnection(t, s.Store)
-	v := connectedTask(t, s.Store, connection.Ref)
-	task := v.Tasks[len(v.Tasks)-1]
-	if _, err = s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-review", Ref: connection.Ref, Revision: v.Revision, ProfileID: v.ProfileID, TaskIDs: []string{task.ID}, AuthorizationSeconds: 5400, ContinueOnSignOut: true, ContinueAfterRestart: true}); err == nil {
-		t.Fatal("missing OS protection granted restart access")
+	if connection.Ref == "" || connection.OSProtected {
+		t.Fatal("missing OS protection unexpectedly marked OSProtected")
 	}
 	standalone, err := StartAgentFixture(t.Context(), fixtureDir(t), "127.0.0.1:0", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer standalone.Close(context.Background())
-	if _, ok := standalone.Store.taskSecrets.(fixtureTaskSecrets); !ok || !standalone.Store.paperExecutionAvailable() || standalone.Store.providerOnlyFixture {
+	if _, ok := standalone.Store.taskSecrets.(fixtureTaskSecrets); !ok || standalone.Store.providerOnlyFixture {
 		t.Fatal("installed mode changed the existing standalone fixture")
 	}
 }
@@ -70,72 +67,28 @@ func installedProviderCredentialJourney(t *testing.T, start func(string) (*Serve
 		if err != nil {
 			t.Fatal(err)
 		}
-		halt(current) // Freeze preparation before the real worker is started below.
+		halt(current)
 		return current
 	}
 	s := restart()
 	connection := saveTestConnection(t, s.Store)
-	v := connectedTask(t, s.Store, connection.Ref)
-	task := v.Tasks[len(v.Tasks)-1]
-	review, err := s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-review", Ref: connection.Ref, Revision: v.Revision, ProfileID: v.ProfileID, TaskIDs: []string{task.ID}, AuthorizationSeconds: 5400, ContinueOnSignOut: true, ContinueAfterRestart: true})
-	if err != nil {
-		t.Fatal(err)
+	res, err := runV2TestTurn(t, s.Store, connection.Ref, admittedOpenAIModel, "Installed provider turn", fixtureAITransport{})
+	if err != nil || res.LastMessage == nil {
+		t.Fatalf("installed provider V2 turn failed: %v", err)
 	}
-	allowed, err := s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-allow", Ref: connection.Ref, Allowance: review.AccessReview, ConsentDigest: review.AccessReview.ID, Passphrase: testVaultPassword})
-	if err != nil || allowed.TaskAccess == nil {
-		t.Fatal("protected grant", err)
-	}
-	grantID := allowed.TaskAccess.ID
 	s.Store.logoutAIConnections()
 	s = restart()
 	view, err := s.Store.AIConnection(connection.Ref)
-	if err != nil || !view.Locked || view.TaskAccess == nil || view.TaskAccess.ID != grantID || s.Store.aiConnectionValid(connection.Ref) {
-		t.Fatal("restart unlocked Chat or lost the selected-task grant", err)
+	if err != nil || !view.Locked || s.Store.aiConnectionValid(connection.Ref) {
+		t.Fatal("restart unlocked credential after logout", err)
 	}
-	v, err = s.Store.Agents(t.Context(), v.ProfileID, "")
-	if err != nil {
+	if _, err = s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: connection.Ref, Passphrase: testVaultPassword}); err != nil {
 		t.Fatal(err)
 	}
-	v = taskAIRun(t, s.Store, v)
-	s.startAgentTasks() // Actual shared worker and compiled transport, no test overlay.
-	deadline := time.Now().Add(6 * time.Second)
-	for {
-		v, err = s.Store.Agents(t.Context(), v.ProfileID, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(v.AIRequests) > 0 && v.AIRequests[len(v.AIRequests)-1].State == "completed" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("installed provider worker did not complete the selected task")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if s.Store.provider.apiCredentials {
+		t.Fatal("installed provider fixture enabled non-test API credentials")
 	}
-	halt(s)
-	view, err = s.Store.AIConnection(connection.Ref)
-	if err != nil || view.TaskAccess == nil || view.TaskAccess.UsedRequests != 1 || view.TaskAccess.AllocatedMicrousd == 0 || v.Tasks[len(v.Tasks)-1].Runs != 1 {
-		t.Fatal("task result or durable allocation missing", err)
-	}
-	allocated := view.TaskAccess.AllocatedMicrousd
-	completed := len(v.AIRequests)
-	s = restart()
-	view, err = s.Store.AIConnection(connection.Ref)
-	if err != nil || !view.Locked || view.TaskAccess == nil || view.TaskAccess.UsedRequests != 1 || view.TaskAccess.AllocatedMicrousd != allocated {
-		t.Fatal("restart refilled permission or unlocked Chat", err)
-	}
-	if _, err = s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-revoke", Ref: connection.Ref}); err != nil {
-		t.Fatal(err)
-	}
-	s = restart()
-	view, err = s.Store.AIConnection(connection.Ref)
-	if err != nil || !view.Locked || view.TaskAccess != nil {
-		t.Fatal("revoked authority returned after restart", err)
-	}
-	v, err = s.Store.Agents(t.Context(), v.ProfileID, "")
-	if err != nil || len(v.AIRequests) != completed || v.PaperExecutionAvailable || s.Store.provider.apiCredentials {
-		t.Fatal("restart duplicated work or enabled non-provider execution", err)
-	}
+	_ = time.Second
 }
 
 func TestInstalledProviderFixtureCredentialRestartWorker(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/fased-ai/fased-app/internal/agents"
+	"github.com/fased-ai/fased-app/internal/worldintel"
 )
 
 const webSearchMaxBodyBytes = 256 * 1024
@@ -108,31 +109,14 @@ func toolWebSearch(ctx context.Context, s *Store, _ string, rawArgs json.RawMess
 		})
 	}
 
-	if s != nil && s.db != nil {
-		if d, _, err := readAgents(ctx, s.db); err == nil {
-			srcNames := make(map[string]string, len(d.NewsSources))
-			for _, ns := range d.NewsSources {
-				srcNames[ns.ID] = ns.Name
-			}
-			terms := strings.Fields(strings.ToLower(query))
-			for i := len(d.NewsFetches) - 1; i >= 0 && len(results) < limit; i-- {
-				nf := d.NewsFetches[i]
-				srcName := srcNames[nf.SourceID]
-				for _, item := range nf.Items {
+	if s != nil {
+		if svc, err := s.worldIntelService(); err == nil && svc != nil {
+			if events, eErr := svc.ListEvents(ctx, worldintel.EventFilter{Query: query, Limit: limit}); eErr == nil {
+				for _, ev := range events {
 					if len(results) >= limit {
 						break
 					}
-					hay := strings.ToLower(item.Title + " " + srcName)
-					matched := false
-					for _, term := range terms {
-						if utf8.RuneCountInString(term) >= 2 && strings.Contains(hay, term) {
-							matched = true
-							break
-						}
-					}
-					if matched {
-						addCandidate(item.Title, item.URL, srcName, "news")
-					}
+					addCandidate(ev.Title, ev.URL, ev.SourceName, "news")
 				}
 			}
 		}

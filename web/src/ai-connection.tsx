@@ -9,11 +9,121 @@ import {
   type ReactNode,
   type SetStateAction,
 } from "react";
-import type { OpenAIModelPolicy } from "./agents";
 import { useCore } from "./core";
 import type { Provider } from "./state";
-import type { PilotAllowance } from "./pages/OpenAIPilot";
-import type { TaskAccessAllowance } from "./pages/TaskAccess";
+
+export type OpenAIModelPolicy = {
+  provider?: string;
+  wireVersion?: string;
+  apiVersion?: string;
+  billableOutputTokens?: number;
+  maxRequestBudgetMicrousd?: number;
+  reasoning?: string;
+  cacheMode?: string;
+  id: string;
+  model: string;
+  reviewedAt: number;
+  expiresAt: number;
+  inputMicrousdPerMillion: number;
+  cachedMicrousdPerMillion: number;
+  outputMicrousdPerMillion: number;
+  contextTokens: number;
+  outputTokens: number;
+  modelSource: string;
+  tariffSource: string;
+  tokenSource: string;
+};
+
+export type OpenAIAdmission = {
+  state: string;
+  wireSha256: string;
+  accessAt: number;
+  countedAt: number;
+  inputTokens: number;
+  modelRecordSha256: string;
+  countPayloadSha256: string;
+  countResponseSha256: string;
+  generationAttempted: boolean;
+};
+
+export function isPlanPolicy(policy?: OpenAIModelPolicy) {
+  return policy?.wireVersion === "openai-signin-v2";
+}
+
+export function isUnmeteredPolicy(policy?: OpenAIModelPolicy) {
+  return (
+    isPlanPolicy(policy) ||
+    (policy?.provider === "ollama-cloud" &&
+      policy.wireVersion === "ollama-cloud-chat-v1") ||
+    (policy?.provider === "kimi-code" &&
+      policy.wireVersion === "kimi-code-chat-v1") ||
+    (policy?.wireVersion === "local-responses-v1" &&
+      policy.provider === "local")
+  );
+}
+
+export function hasReportedProviderUsage(costBasis?: string) {
+  return (
+    costBasis === "chatgpt-plan-reported-usage" ||
+    costBasis === "local-reported-usage" ||
+    costBasis === "kimi-code-reported-usage" ||
+    costBasis === "ollama-cloud-reported-usage"
+  );
+}
+
+export function planFailureDetails(failure: string) {
+  const local = failure.startsWith(
+    "Local model request stopped. Diagnostics: ",
+  );
+  const ollama = failure.startsWith(
+    "Ollama Cloud request stopped. Diagnostics: ",
+  );
+  const kimi = failure.startsWith("Kimi Code request stopped. Diagnostics: ");
+  const prefix = ollama
+    ? "Ollama Cloud request stopped. Diagnostics: "
+    : kimi
+      ? "Kimi Code request stopped. Diagnostics: "
+      : local
+        ? "Local model request stopped. Diagnostics: "
+        : "OpenAI plan request stopped. Diagnostics: ";
+  if (!failure.startsWith(prefix)) return null;
+  const details = failure.slice(prefix.length);
+  let status = 0;
+  let code = "";
+  try {
+    const value = JSON.parse(details);
+    if (Number.isInteger(value?.status)) status = value.status;
+    if (typeof value?.code === "string") code = value.code.slice(0, 128);
+  } catch {
+    // Retain diagnostics for inspection; never expose them as the status label.
+  }
+  const summary =
+    status === 429 || /rate_limit|quota|usage_limit/.test(code)
+      ? "ChatGPT limit reached"
+      : status === 401 || /authentication|invalid_token/.test(code)
+        ? "Reconnect required"
+        : status === 403 || /scope|permission|access_denied/.test(code)
+          ? "Plan access unavailable"
+          : code === "context_length_exceeded"
+            ? "Input too long"
+            : code === "model_not_found"
+              ? "Model unavailable"
+              : status === 408 || status === 504 || /timeout/.test(code)
+                ? "Request timed out"
+                : status >= 500
+                  ? "ChatGPT unavailable"
+                  : "ChatGPT request failed";
+  return {
+    summary:
+      (local || kimi || ollama) && summary.startsWith("ChatGPT")
+        ? summary.replace(
+            "ChatGPT",
+            ollama ? "Ollama Cloud" : kimi ? "Kimi Code" : "Local model",
+          )
+        : summary,
+    details,
+  };
+}
 
 export type CredentialMode =
   Exclude<Provider, "none"> | "test" | "openai-signin" | "google-oauth" | "cli";
@@ -74,11 +184,6 @@ export type Connection = {
   };
   hostClis?: HostCLIStatus[];
   cliAuth?: CLIAuthView | null;
-  pilotEnrollment?: boolean;
-  pilotAvailable?: boolean;
-  pilot?: PilotAllowance;
-  pilotReview?: PilotAllowance;
-  pilotState?: string;
   provider?: string;
   name?: string;
   connections?: Connection[];
@@ -109,11 +214,8 @@ export type Connection = {
   };
   credentialMode?: CredentialMode;
   credentialModes?: CredentialMode[];
-  taskAccess?: TaskAccessAllowance;
-  persistentTaskAccessAvailable?: boolean;
   osVaultAvailable?: boolean;
   osProtected?: boolean;
-  accessReview?: TaskAccessAllowance;
   admissionPolicy: OpenAIModelPolicy;
   ref: string;
   model: string;

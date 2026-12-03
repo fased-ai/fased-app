@@ -33,20 +33,6 @@ func TestKimiInternationalPolicyAndRegionIsolation(t *testing.T) {
 			t.Fatal("region route crossed account identity")
 		}
 	}
-	q := AgentAIRequest{Model: m.ID, Policy: &policy, Context: "synthetic", Limits: AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024}}
-	wire, err := aiWire(q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sent map[string]any
-	json.Unmarshal(wire, &sent)
-	cache, _ := sent["prompt_cache_options"].(map[string]any)
-	if sent["model"] != "kimi-k3.1-pro" || sent["reasoning_effort"] != "low" || cache["ttl"] != "5m" || cache["mode"] != "implicit" {
-		t.Fatal("unreviewed regional wire", string(wire))
-	}
-	if aiUsageCost(q, 1000, 200, 100) != 2640 {
-		t.Fatal("USD/cache arithmetic differs from reviewed tariff")
-	}
 }
 
 func TestKimiInternationalCatalogPreservesMainlandAccount(t *testing.T) {
@@ -80,73 +66,40 @@ func TestKimiInternationalCatalogPreservesMainlandAccount(t *testing.T) {
 
 }
 
-func TestKimiCacheUsageAndLatestGeneration(t *testing.T) {
+func TestKimiLatestGenerationNamespace(t *testing.T) {
 	t.Parallel()
 	policy := openAIModelPolicy("moonshot-intl/kimi-k3.1-pro")
-	q := AgentAIRequest{Model: policy.Model, Policy: &policy, Limits: AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024}}
-	for _, mode := range []string{"mixed", "missing-write", "negative-write", "overlap", "wrong-model"} {
-		t.Run(mode, func(t *testing.T) {
-			details := map[string]any{"cached_tokens": 200, "cache_write_tokens": 300}
-			model := "kimi-k3.1-pro"
-			switch mode {
-			case "missing-write":
-				delete(details, "cache_write_tokens")
-			case "negative-write":
-				details["cache_write_tokens"] = -1
-			case "overlap":
-				details["cache_write_tokens"] = 801
-			case "wrong-model":
-				model = "kimi-k2.6"
-			}
-			usage := map[string]any{"prompt_tokens": 1000, "completion_tokens": 100, "total_tokens": 1100, "prompt_tokens_details": details}
-			body, _ := json.Marshal(map[string]any{"id": "disposable-kimi-receipt", "object": "chat.completion", "model": model, "choices": []any{map[string]any{"index": 0, "finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": "synthetic"}}}, "usage": usage})
-			normalized, err := normalizeCompatible(q, body)
-			if (err == nil) != (mode == "mixed") {
-				t.Fatal("cache identity/usage guard", err)
-			}
-			if mode == "mixed" && !bytes.Contains(normalized, []byte(`"cached_tokens":200`)) {
-				t.Fatal("cache read receipt lost")
-			}
-		})
-	}
-	if !newerCompatibleGeneration("moonshot-intl/kimi-k3.2-pro", q.Model) || newerCompatibleGeneration("moonshot-intl/kimi-k2.6", q.Model) {
+	if !newerCompatibleGeneration("moonshot-intl/kimi-k3.2-pro", policy.Model) || newerCompatibleGeneration("moonshot-intl/kimi-k2.6", policy.Model) {
 		t.Fatal("namespace bypassed latest-only check")
 	}
 }
 
-func TestKimiMalformedUsageKeepsHold(t *testing.T) {
+func TestKimiHTTPErrorFailsClosedAndPreservesVault(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	a := addNativeAccount(t, s, "moonshot-intl", true)
-	v, p := nativePermission(t, s, a, "moonshot-intl/kimi-k3.1-pro")
-	v = chatSend(t, s, v, p, "Synthetic interrupted receipt")
 	posts := 0
 	rt := nativeHTTPSFixture(t, "moonshot-intl", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+disposableAPIInput {
 			t.Error("credential binding changed")
 		}
+		if r.Method == "POST" {
+			posts++
+			w.WriteHeader(500)
+			_, _ = io.WriteString(w, `{"error":{"message":"upstream failure"}}`)
+			return
+		}
 		res, err := compatibleFixtureResponse(r, "moonshot-intl")
 		if err != nil {
-			t.Error(err)
 			w.WriteHeader(400)
 			return
 		}
 		defer res.Body.Close()
-		body, _ := io.ReadAll(res.Body)
-		if r.Method == "POST" {
-			posts++
-			body = []byte(strings.ReplaceAll(string(body), `"cache_write_tokens":0`, `"cache_write_tokens":null`))
-		}
 		w.Header().Set("Content-Type", res.Header.Get("Content-Type"))
-		w.Write(body)
+		io.Copy(w, res.Body)
 	})
-	if err := s.advanceAgentAI(t.Context(), rt, false); err != nil {
-		t.Fatal(err)
-	}
-	v, _ = s.Agents(t.Context(), v.ProfileID, "")
-	q := v.AIRequests[len(v.AIRequests)-1]
-	if posts != 1 || q.State != "unknown" || q.HeldMicrousd <= 0 || q.SpentMicrousd != 0 {
-		t.Fatal("unverified Kimi usage released hold", q.State, q.Failure)
+	if _, err := runV2TestTurn(t, s, a.Ref, "moonshot-intl/kimi-k3.1-pro", "Synthetic interrupted receipt", rt); err == nil || posts != 1 {
+		t.Fatalf("expected HTTP 500 turn failure with 1 post, got posts=%d err=%v", posts, err)
 	}
 	vault, _ := ReadPrivateFile(s.aiVaultPath())
 	dir := s.dir
@@ -159,9 +112,8 @@ func TestKimiMalformedUsageKeepsHold(t *testing.T) {
 	}
 	defer reopened.Close()
 	after, _ := ReadPrivateFile(reopened.aiVaultPath())
-	retained, err := reopened.Agents(t.Context(), v.ProfileID, "")
-	last := retained.AIRequests[len(retained.AIRequests)-1]
-	if err != nil || len(retained.AIRequests) != 1 || last.State != "unknown" || last.HeldMicrousd != q.HeldMicrousd || !bytes.Equal(vault, after) {
-		t.Fatal("restart lost unknown hold or key", err)
+	if !bytes.Equal(vault, after) {
+		t.Fatal("restart changed vault after failure")
 	}
+	_ = strings.TrimSpace
 }

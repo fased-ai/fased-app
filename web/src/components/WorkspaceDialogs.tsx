@@ -1,5 +1,4 @@
 import { ApplicationUpdateNotice } from "./ApplicationUpdateNotice";
-import { NoticeResult } from "./NoticeResult";
 import { AIModelPicker, useAIConnection } from "../pages/AIConnection";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useUI } from "../ui-preferences";
@@ -519,7 +518,6 @@ export function WorkspaceDialogs() {
                 <div>
                   <strong>{n.title}</strong>
                   {core.mode !== "ready" && <p>{n.detail}</p>}
-                  <NoticeResult noticeId={n.id} />
                 </div>
               </article>
             ))}
@@ -597,12 +595,11 @@ export function WorkspaceDialogs() {
                 return;
               if (connected) {
                 if (
-                  await agents.change({
-                    action: "profile-create",
+                  await agents.createProfile({
                     name: profileName,
-                    text: instructions,
+                    persona: instructions,
                     provider: newAccount ? creationProvider : "none",
-                    accountRef: newAccount,
+                    connectionRef: newAccount,
                     model: newAccount ? newModel : "",
                   })
                 ) {
@@ -756,7 +753,7 @@ export function WorkspaceDialogs() {
                   agents.busy ||
                   (connected &&
                     (!creationReady ||
-                      !agents.view ||
+                      agents.profiles.length === 0 ||
                       (!!newAccount && !modelReady)))
                 }
               >

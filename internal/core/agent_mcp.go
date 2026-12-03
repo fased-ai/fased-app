@@ -580,16 +580,16 @@ func queueMCPToolApproval(ctx context.Context, s *Store, profileID, toolName str
 }
 
 func defaultMCPProfileID(ctx context.Context, s *Store) string {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return "operator"
 	}
-	if d, _, err := readAgents(ctx, s.db); err == nil && len(d.Profiles) > 0 {
-		for _, p := range d.Profiles {
+	if profiles, err := s.ListAgentProfiles(ctx); err == nil && len(profiles) > 0 {
+		for _, p := range profiles {
 			if p.ID == "operator" {
 				return p.ID
 			}
 		}
-		return d.Profiles[0].ID
+		return profiles[0].ID
 	}
 	return "operator"
 }

@@ -180,13 +180,8 @@ func allowTelegramButtonsForApproval(toolName, payloadJSON string, turnTainted b
 
 func buildAgentV2Instructions(ctx context.Context, s *Store, profileID, summary, query string) string {
 	persona := "Organize research, inspect workspace state with read tools, and propose bounded trading drafts requiring explicit owner approval."
-	if d, _, err := readAgents(ctx, s.db); err == nil {
-		for _, p := range d.Profiles {
-			if p.ID == profileID && strings.TrimSpace(p.Persona) != "" {
-				persona = strings.TrimSpace(p.Persona)
-				break
-			}
-		}
+	if p, err := s.GetAgentProfile(ctx, profileID); err == nil && strings.TrimSpace(p.Persona) != "" {
+		persona = strings.TrimSpace(p.Persona)
 	}
 	var sb strings.Builder
 	sb.WriteString("You are a Fased trading & workspace agent.\n")

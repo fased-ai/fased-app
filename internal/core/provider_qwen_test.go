@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -45,10 +44,7 @@ func TestQwenSubscriptionKeysCannotReplaceAPIAccount(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	a := addNativeAccount(t, s, "qwen", true)
-	agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Preserved Qwen work"})
 	before, _ := ReadPrivateFile(s.aiVaultPath())
-	doc, _, _ := readAgents(t.Context(), s.db)
-	records, _ := json.Marshal(doc)
 	for _, action := range []string{"add", "save"} {
 		ref := a.Ref
 		if action == "add" {
@@ -60,10 +56,8 @@ func TestQwenSubscriptionKeysCannotReplaceAPIAccount(t *testing.T) {
 		}
 	}
 	after, _ := ReadPrivateFile(s.aiVaultPath())
-	doc, _, _ = readAgents(t.Context(), s.db)
-	afterRecords, _ := json.Marshal(doc)
-	if !bytes.Equal(before, after) || !bytes.Equal(records, afterRecords) {
-		t.Fatal("refused key changed account or work")
+	if !bytes.Equal(before, after) {
+		t.Fatal("refused key changed account vault")
 	}
 	if validAICredential("qwen", "sk-sp-disposable-subscription-key-only") {
 		t.Fatal("subscription key valid for pay-as-you-go route")
@@ -131,21 +125,19 @@ func TestQwenNativePagesFailClosed(t *testing.T) {
 	}
 }
 
-func TestQwenMissingModelRefusesGeneration(t *testing.T) {
+func TestQwenEmptyDiscoveryMarksModelsUnavailable(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	p := openAIModelPolicy("qwen3.8-flash")
-	q := AgentAIRequest{Model: p.Model, Policy: &p, ConnectionRef: "disposable-qwen-account", Context: "synthetic", Limits: AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, BudgetMicrousd: 1000000}}
-	calls := 0
+	a := addNativeAccount(t, s, "qwen", false)
 	rt := aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		calls++
-		if r.Method != "GET" {
-			t.Fatal("generation attempted for missing model")
-		}
 		return fixtureAdmissionResponse(r, qwenModelPage(1, 0)), nil
 	})
-	if admitCompatible(t.Context(), &q, rt, s.now) || calls != 1 || q.Admission.GenerationAttempted {
-		t.Fatal("missing model admitted")
+	refreshed, err := s.refreshProviderModels(t.Context(), a.Ref, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := modelChoice(refreshed, "qwen3.8-flash"); m.Selectable {
+		t.Fatalf("missing Qwen model remained selectable: %+v", m)
 	}
 }
 
@@ -156,7 +148,7 @@ func TestQwenLegacySubscriptionKeyNeverLeavesVault(t *testing.T) {
 	// Reconstruct a formerly accepted v4 record without weakening the public
 	// save guard. Existing bytes remain readable; transmission is refused.
 	s.provider.mu.Lock()
-	a, err := s.persistAIConnectionLocked(t.Context(), AIConnectionCommand{Name: "Legacy plan", Key: "sk-sp-disposable-legacy-plan-key", Passphrase: testVaultPassword}, aiVaultCollection{Version: 3}, "qwen", "qwen", false, preDerivedKDF{})
+	a, err := s.persistAIConnectionLocked(t.Context(), AIConnectionCommand{Name: "Legacy plan", Key: "sk-sp-disposable-legacy-plan-key", Passphrase: testVaultPassword}, aiVaultCollection{Version: 4}, "qwen", "qwen", false, preDerivedKDF{})
 	s.provider.mu.Unlock()
 	if err != nil {
 		t.Fatal(err)

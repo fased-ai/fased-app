@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -13,10 +12,7 @@ func TestQwenRetiredPortalSignInPreservesAccountsAndWork(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	account := addNativeAccount(t, s, "qwen", false)
-	agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Keep this Qwen draft"})
 	vaultBefore, _ := ReadPrivateFile(s.aiVaultPath())
-	documentBefore, _, _ := readAgents(t.Context(), s.db)
-	recordsBefore, _ := json.Marshal(documentBefore)
 	// Refusal happens before the browser/code-exchange controller and never turns
 	// an API account into legacy unmetered portal access.
 	s.provider.signInTransport = aiTestTransport(func(*http.Request) (*http.Response, error) {
@@ -36,11 +32,6 @@ func TestQwenRetiredPortalSignInPreservesAccountsAndWork(t *testing.T) {
 	if !bytes.Equal(vaultBefore, vaultAfter) {
 		t.Fatal("refused sign-in altered credentials")
 	}
-	documentAfter, _, _ := readAgents(t.Context(), s.db)
-	recordsAfter, _ := json.Marshal(documentAfter)
-	if !bytes.Equal(recordsBefore, recordsAfter) {
-		t.Fatal("refused sign-in altered records or drafts")
-	}
 	current, err := s.AIConnection(account.Ref)
 	if err != nil || current.AuthMethod != "api-key" || current.PlanUse || current.Ref != account.Ref {
 		t.Fatal("Qwen account switched auth route", err)
@@ -52,8 +43,8 @@ func TestQwenRetiredPortalSignInPreservesAccountsAndWork(t *testing.T) {
 			}
 		}
 	}
-	if len(documentAfter.AIRequests) != 0 || len(documentAfter.Tasks) != 0 {
-		t.Fatal("sign-in setup dispatched work")
+	if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+		t.Fatal("sign-in setup created unexpected threads", len(threads), err)
 	}
 
 	pending := &providerSignInAttempt{view: ProviderSignInView{ID: "another-pending-login", Provider: "openrouter", ExpiresAt: s.now().Unix() + 60}}

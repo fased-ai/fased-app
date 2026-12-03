@@ -93,7 +93,16 @@ func (s *Store) Health() Health {
 	if stage4CapabilitiesHook != nil {
 		walletSigner, financialExecution, updater = stage4CapabilitiesHook(s)
 	}
-	return Health{Status: "ok", APIVersion: APIVersion, Version: Version, InstanceID: s.instanceID, Capabilities: map[string]bool{"persistentSetup": true, "ownerAuthentication": true, "walletSigner": walletSigner, "financialExecution": financialExecution, "aiConnections": s.aiConnectionsCapability(), "updater": updater}}
+	return Health{Status: "ok", APIVersion: APIVersion, Version: Version, InstanceID: s.instanceID, Capabilities: map[string]bool{
+		"persistentSetup":     true,
+		"ownerAuthentication": true,
+		"walletSigner":        walletSigner,
+		"financialExecution":  financialExecution,
+		"aiConnections":       s.aiConnectionsCapability(),
+		"updater":             updater,
+		"aiFixture":           s.providerFixture,
+		"sessionFixture":      s.sessionFixture,
+	}}
 }
 
 type Endpoint struct {

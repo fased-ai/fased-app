@@ -1278,17 +1278,11 @@ export function TradeWorkspace() {
     }
   }
 
-  const isFixtureDemo = Boolean(agents.view?.aiFixtureAvailable);
+  const isFixtureDemo = Boolean(core.aiFixture);
   const feedsChecking =
-    core.mode === "ready" &&
-    !isFixtureDemo &&
-    (enabledExchanges === null ||
-      (enabledExchanges.length === 0 && !agents.view));
+    core.mode === "ready" && !isFixtureDemo && enabledExchanges === null;
   const isZeroState =
-    core.mode === "ready" &&
-    !isFixtureDemo &&
-    Boolean(agents.view) &&
-    enabledExchanges?.length === 0;
+    core.mode === "ready" && !isFixtureDemo && enabledExchanges?.length === 0;
   const venueChoices =
     enabledExchanges && enabledExchanges.length > 0
       ? enabledExchanges
@@ -1715,7 +1709,7 @@ export function TradeWorkspace() {
                     scripts={labScripts}
                     bots={bots}
                     accounts={accounts}
-                    agentProfiles={(agents.view?.profiles ?? []).map((p) => ({
+                    agentProfiles={agents.profiles.map((p) => ({
                       id: p.id,
                       name: p.name,
                     }))}

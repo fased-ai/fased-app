@@ -819,8 +819,8 @@ func resolveCLIConnectTargetWithShadow(ctx context.Context, runner providerCLIRu
 }
 
 func (s *Store) changeProviderCLI(ctx context.Context, c AIConnectionCommand) (AIConnectionView, error) {
-	if c.Key != "" || c.CredentialMode != "" || c.Pilot != nil || c.Allowance != nil || c.Revision != 0 || c.ProfileID != "" || len(c.TaskIDs) > 0 || c.AuthorizationSeconds != 0 || c.ConsentDigest != "" || c.GoogleProject != "" || c.Disabled != nil {
-		return AIConnectionView{}, errors.New("CLI subscription operation accepts no key or task grant")
+	if c.Key != "" || c.CredentialMode != "" || c.GoogleProject != "" || c.Disabled != nil {
+		return AIConnectionView{}, errors.New("CLI subscription operation accepts no API key")
 	}
 	var phase string
 	if err := s.db.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase); err != nil {
@@ -918,11 +918,7 @@ func (s *Store) cliSubscriptionsAvailable() bool {
 	return s.provider.apiCredentials || s.providerFixture || s.provider.cliRunner != nil
 }
 
-func (s *Store) pilotBindingActive() bool {
-	s.provider.mu.Lock()
-	defer s.provider.mu.Unlock()
-	return s.pilotBindingActiveLocked()
-}
+func (s *Store) pilotBindingActive() bool { return false }
 
 func (s *Store) persistCLIConnection(ctx context.Context, provider, name, existingRef, passphrase string) (AIConnectionView, error) {
 	spec, ok := cliSpecForProvider(provider)

@@ -807,14 +807,6 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		id := strings.TrimSuffix(rel, "/jupiter/quote")
 		h.handleJupiterQuoteAPI(w, r, token, id)
 
-	case strings.Contains(rel, "/privacy/"):
-		parts := strings.Split(rel, "/")
-		if len(parts) != 3 || parts[1] != "privacy" {
-			writeError(w, 404, "unknown privacy route")
-			return
-		}
-		h.handleWalletPrivacyRingsAPI(w, r, token, parts[0], parts[2])
-
 	case strings.HasSuffix(rel, "/defi/positions"):
 		if r.Method != http.MethodGet {
 			writeError(w, 405, "method not allowed")

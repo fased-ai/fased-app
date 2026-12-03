@@ -21,7 +21,6 @@ func TestRouterSignInLocalRemoteUsesExistingAPIAccounts(t *testing.T) {
 			old := saveTestConnection(t, s)
 			retained, _ := s.readAIVault(old.Ref)
 			before, _ := json.Marshal(retained)
-			agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Preserve"})
 			v, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-start", Provider: "openrouter", Name: "Router login", Remote: remote})
 			if err != nil || v.SignIn == nil || v.SignIn.Provider != "openrouter" {
 				t.Fatal("start", err)
@@ -43,9 +42,8 @@ func TestRouterSignInLocalRemoteUsesExistingAPIAccounts(t *testing.T) {
 			if err != nil || account.Provider != "openrouter" || account.AuthMethod != "api-key" || account.PlanUse || account.LiveCallsEnabled || account.Ref == old.Ref || account.Locked || account.Catalog.State != "ready" {
 				t.Fatal("complete", err, account)
 			}
-			records, _, _ := readAgents(t.Context(), s.db)
-			if len(records.AIRequests) != 0 {
-				t.Fatal("sign-in generated a reply")
+			if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+				t.Fatal("sign-in generated a reply", err, len(threads))
 			}
 			raw, _ := ReadPrivateFile(s.aiVaultPath())
 			if bytes.Contains(raw, []byte("fased-test-router-oauth")) {
@@ -59,14 +57,9 @@ func TestRouterSignInLocalRemoteUsesExistingAPIAccounts(t *testing.T) {
 			if _, err = s.ChangeAIConnection(t.Context(), command); err == nil {
 				t.Fatal("sign-in replay accepted")
 			}
-			view, permission := nativePermission(t, s, account, "google/gemini-3.8-flash")
-			view = chatSend(t, s, view, permission, "Synthetic router note")
-			if err = s.advanceAgentAI(t.Context(), fixtureAITransport{}, true); err != nil {
-				t.Fatal(err)
-			}
-			view, _ = s.Agents(t.Context(), view.ProfileID, "")
-			if view.AIRequests[len(view.AIRequests)-1].State != "completed" {
-				t.Fatal("sign-in account not shared with Chat")
+			res, err := runV2TestTurn(t, s, account.Ref, "google/gemini-3.8-flash", "Synthetic router note", fixtureAITransport{})
+			if err != nil || res.LastMessage == nil {
+				t.Fatal("sign-in account not shared with V2 Chat", err)
 			}
 			if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "remove", Ref: account.Ref, Passphrase: testVaultPassword}); err != nil {
 				t.Fatal(err)

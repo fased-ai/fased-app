@@ -220,14 +220,6 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Legacy memory in core.sqlite must also surface in SearchMemories.
-	agentApply(t, s, AgentCommand{
-		Action:    "memory-put",
-		ProfileID: "trading-analyst",
-		Text:      "Legacy fact: keep Solana reserve above 2 SOL for fees.",
-		Source:    "manual",
-	})
-
 	for _, query := range []string{"SOL/USDC", `"slippage" / (solana)`, "solana"} {
 		hits, err := s.SearchMemories(t.Context(), "trading-analyst", query, 10)
 		if err != nil {
@@ -241,8 +233,8 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		t.Fatalf("operator-heavy FTS query failed: %v", err)
 	}
 	allSolana, err := s.SearchMemories(t.Context(), "trading-analyst", "solana", 10)
-	if err != nil || len(allSolana) < 2 {
-		t.Fatalf("expected both FTS5 and legacy memories for 'solana', got %+v err=%v", allSolana, err)
+	if err != nil || len(allSolana) != 1 || allSolana[0].ID != mPinned.ID {
+		t.Fatalf("expected FTS5 memory for 'solana', got %+v err=%v", allSolana, err)
 	}
 
 	// Empty punctuation-only search should fall back cleanly without FTS5 syntax error.
@@ -1449,22 +1441,6 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 		}
 	}
 
-	// Legacy expired V1 note in core.sqlite must be filtered out even if raw Expired bool is false.
-	agentApply(t, s, AgentCommand{
-		Action:    "memory-put",
-		ProfileID: "trading-analyst",
-		Text:      "EXPIRED_LEGACY_MARKER do not use outdated leverage setting",
-		Source:    "manual",
-		ExpiresAt: s.now().Unix() - 10,
-	})
-	legacyHits, err := s.SearchMemories(t.Context(), "trading-analyst", "EXPIRED_LEGACY_MARKER", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(legacyHits) != 0 {
-		t.Fatalf("expected expired V1 memory to be excluded, got %+v", legacyHits)
-	}
-
 	// buildAgentV2Instructions injects pinned rules unconditionally on unrelated queries,
 	// preserves >80 chars up to 500 runes, and excludes *_draft rows.
 	instructions := buildAgentV2Instructions(t.Context(), s, "trading-analyst", "", "hello weather forecast today")
@@ -1548,13 +1524,11 @@ func TestAgentV2MemoryUpdatePinnedPromptAndDraftFiltering(t *testing.T) {
 	}
 }
 
-func TestAgentV2ScheduledTaskMirrorAndIdempotency(t *testing.T) {
+func TestAgentV2TaskThreadLinksAndProfilesCRUD(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	clock := time.Unix(1800000000, 0)
-	s.now = func() time.Time { return clock }
 
-	// Lazy invariant before any runs or V2 calls.
+	// Lazy invariant before any V2 calls.
 	linksBefore, err := s.ListTaskThreadLinks(t.Context(), "trading-analyst")
 	if err != nil {
 		t.Fatal(err)
@@ -1566,90 +1540,27 @@ func TestAgentV2ScheduledTaskMirrorAndIdempotency(t *testing.T) {
 		t.Fatalf("ListTaskThreadLinks created agents.sqlite prematurely: %v", err)
 	}
 
-	v := agentApply(t, s, AgentCommand{
-		Action:          "task-create",
-		ProfileID:       "trading-analyst",
-		Name:            "SOL Spread Check",
-		Text:            "Review SOL/USDC spread before sizing orders",
-		IntervalSeconds: 60,
-		MaxRuns:         3,
-	})
-	task := v.Tasks[len(v.Tasks)-1]
-
-	// Run 1 via manual task-run.
-	v = agentApply(t, s, AgentCommand{
-		Action:    "task-run",
-		ProfileID: "trading-analyst",
-		ID:        task.ID,
-	})
-	if len(v.Runs) != 1 {
-		t.Fatalf("expected 1 run, got %d", len(v.Runs))
-	}
-	run1 := v.Runs[0]
-
-	threads, err := s.ListThreads(t.Context(), "trading-analyst", false)
+	th, err := s.CreateThread(t.Context(), "trading-analyst", "SOL Spread Check", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(threads) != 1 {
-		t.Fatalf("expected 1 mirrored thread, got %+v", threads)
-	}
-	th := threads[0]
-	if th.SourceKind != "task" || th.SourceRef != task.ID || th.Title != task.Name {
-		t.Fatalf("unexpected task thread metadata: %+v", th)
-	}
-
-	// Run 2 via scheduler tick after advancing clock.
-	clock = clock.Add(120 * time.Second)
-	if err := s.RunAgentTasks(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	v, err = s.Agents(t.Context(), "trading-analyst", "")
+	v2, err := s.ensureAgentV2(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(v.Runs) != 2 {
-		t.Fatalf("expected 2 runs after RunAgentTasks, got %d", len(v.Runs))
-	}
-	run2 := v.Runs[1]
-
-	detail, err := s.GetThread(t.Context(), th.ID)
-	if err != nil {
+	if _, err := v2.db.ExecContext(t.Context(), `INSERT INTO task_run_threads(run_id,task_id,thread_id,message_id,created_at) VALUES('run_1','task_1',?,'msg_1',100),('run_2','task_1',?,'msg_2',200)`, th.ID, th.ID); err != nil {
 		t.Fatal(err)
 	}
-	if len(detail.Messages) != 2 {
-		t.Fatalf("expected 2 scheduler messages in mirrored thread, got %d", len(detail.Messages))
-	}
-	for i, msg := range detail.Messages {
-		if msg.Role != "assistant" || msg.Provider != "scheduler" || !strings.Contains(msg.Content, task.Name) {
-			t.Fatalf("unexpected message %d: %+v", i, msg)
-		}
-	}
 
-	// Verify idempotency on duplicate mirror call.
-	d, _, err := readAgents(t.Context(), s.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.mirrorNewTaskRunsToV2(t.Context(), d, 0)
-	detailAfter, err := s.GetThread(t.Context(), th.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(detailAfter.Messages) != 2 {
-		t.Fatalf("idempotent re-mirror duplicated messages: got %d want 2", len(detailAfter.Messages))
-	}
-
-	// Verify ListTaskThreadLinks & HTTP GET /api/v1/agents/v2/task-threads.
 	links, err := s.ListTaskThreadLinks(t.Context(), "trading-analyst")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if links.ByTask[task.ID] != th.ID || links.ByRun[run1.ID] != th.ID || links.ByRun[run2.ID] != th.ID {
+	if links.ByTask["task_1"] != th.ID || links.ByRun["run_1"] != th.ID || links.ByRun["run_2"] != th.ID {
 		t.Fatalf("unexpected task thread links: %+v (thread=%s)", links, th.ID)
 	}
 
-	ts, token, _ := startV2HTTPTestServer(t, s)
+	ts, token, csrf := startV2HTTPTestServer(t, s)
 	httpResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/agents/v2/task-threads?profileId=trading-analyst", ts.URL, token, "", "", "application/json")
 	defer httpResp.Body.Close()
 	if httpResp.StatusCode != http.StatusOK {
@@ -1659,29 +1570,51 @@ func TestAgentV2ScheduledTaskMirrorAndIdempotency(t *testing.T) {
 	if err := json.NewDecoder(httpResp.Body).Decode(&httpLinks); err != nil {
 		t.Fatal(err)
 	}
-	if httpLinks.ByTask[task.ID] != th.ID || httpLinks.ByRun[run1.ID] != th.ID || httpLinks.ByRun[run2.ID] != th.ID {
+	if httpLinks.ByTask["task_1"] != th.ID || httpLinks.ByRun["run_1"] != th.ID {
 		t.Fatalf("unexpected HTTP task-threads response: %+v", httpLinks)
 	}
 
-	// Archiving the thread spawns a fresh active thread on run 3 and updates ByTask.
-	archived := true
-	if _, err := s.UpdateThread(t.Context(), th.ID, ThreadUpdateInput{Archived: &archived}); err != nil {
-		t.Fatal(err)
+	// Verify V2 Profiles HTTP CRUD (/api/v1/agents/v2/profiles).
+	listResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/agents/v2/profiles", ts.URL, token, "", "", "application/json")
+	defer listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET profiles status=%d", listResp.StatusCode)
 	}
-	clock = clock.Add(120 * time.Second)
-	if err := s.RunAgentTasks(t.Context()); err != nil {
-		t.Fatal(err)
+	var listBody struct {
+		Profiles []AgentProfile `json:"profiles"`
 	}
-	linksAfterArchive, err := s.ListTaskThreadLinks(t.Context(), "trading-analyst")
-	if err != nil {
-		t.Fatal(err)
+	if err := json.NewDecoder(listResp.Body).Decode(&listBody); err != nil || len(listBody.Profiles) != 3 {
+		t.Fatalf("expected 3 default profiles, got %+v err=%v", listBody, err)
 	}
-	newThreadID := linksAfterArchive.ByTask[task.ID]
-	if newThreadID == "" || newThreadID == th.ID {
-		t.Fatalf("expected new active thread after archiving previous, got %q (old=%q)", newThreadID, th.ID)
+
+	createResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/agents/v2/profiles", ts.URL, token, csrf, `{"name":"Quant Scout","persona":"Scan perp funding rates","provider":"none"}`, "application/json")
+	defer createResp.Body.Close()
+	if createResp.StatusCode != http.StatusCreated {
+		t.Fatalf("POST profile status=%d", createResp.StatusCode)
 	}
-	if linksAfterArchive.ByRun[run1.ID] != "" {
-		t.Fatalf("expected archived thread run1 to be excluded from active task-threads links, got %+v", linksAfterArchive)
+	var created struct {
+		Profile AgentProfile `json:"profile"`
+	}
+	if err := json.NewDecoder(createResp.Body).Decode(&created); err != nil || created.Profile.ID == "" {
+		t.Fatalf("decode created profile: %+v err=%v", created, err)
+	}
+
+	patchResp := doV2JSONRequest(t, http.MethodPatch, ts.URL+"/api/v1/agents/v2/profiles/"+created.Profile.ID, ts.URL, token, csrf, `{"name":"Quant Scout Pro"}`, "application/json")
+	defer patchResp.Body.Close()
+	if patchResp.StatusCode != http.StatusOK {
+		t.Fatalf("PATCH profile status=%d", patchResp.StatusCode)
+	}
+	var patched struct {
+		Profile AgentProfile `json:"profile"`
+	}
+	if err := json.NewDecoder(patchResp.Body).Decode(&patched); err != nil || patched.Profile.Name != "Quant Scout Pro" {
+		t.Fatalf("unexpected patched profile: %+v err=%v", patched, err)
+	}
+
+	delResp := doV2JSONRequest(t, http.MethodDelete, ts.URL+"/api/v1/agents/v2/profiles/"+created.Profile.ID, ts.URL, token, csrf, "", "application/json")
+	delResp.Body.Close()
+	if delResp.StatusCode != http.StatusOK {
+		t.Fatalf("DELETE profile status=%d", delResp.StatusCode)
 	}
 }
 
@@ -1818,8 +1751,8 @@ PRAGMA user_version=2;
 	if err := s.agentV2.db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&uv); err != nil {
 		t.Fatal(err)
 	}
-	if uv != 3 {
-		t.Fatalf("expected upgraded user_version=3, got %d", uv)
+	if uv != agentV2SchemaVersion {
+		t.Fatalf("expected upgraded user_version=%d, got %d", agentV2SchemaVersion, uv)
 	}
 
 	// Refuses downgrade when schema version is newer than binary supports.
@@ -1832,7 +1765,7 @@ PRAGMA user_version=2;
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := futureDB.ExecContext(t.Context(), `PRAGMA user_version=4;`); err != nil {
+	if _, err := futureDB.ExecContext(t.Context(), fmt.Sprintf(`PRAGMA user_version=%d;`, agentV2SchemaVersion+1)); err != nil {
 		futureDB.Close()
 		t.Fatal(err)
 	}
@@ -2234,28 +2167,6 @@ func TestAgentV2WebSearchAndCitations(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 
-	// Seed a local workspace news headline (alongside an invalid HTTP item) to test local news merging + SSRF filtering.
-	d, _, err := readAgents(t.Context(), s.db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	d.NewsSources = []NewsSource{{ID: "src_1", Name: "Solana Wire"}}
-	d.NewsFetches = []NewsFetch{{
-		ID:       "nf_1",
-		SourceID: "src_1",
-		Items: []NewsItem{
-			{ID: "ni_1", Title: "Solana validator upgrade cuts fees", URL: "https://news.solana.example/fees"},
-			{ID: "ni_2", Title: "Insecure Solana mirror", URL: "http://mirror.solana.example/fees"},
-		},
-	}}
-	docBytes, err := json.Marshal(d)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.ExecContext(t.Context(), `UPDATE agent_workspace SET document=? WHERE id=1`, string(docBytes)); err != nil {
-		t.Fatal(err)
-	}
-
 	// Deterministic fixture mode (without external HTTP or marketDataTransport) returns citations cleanly.
 	sFixture := fixtureStore(t)
 	sFixture.providerFixture = true
@@ -2315,17 +2226,14 @@ func TestAgentV2WebSearchAndCitations(t *testing.T) {
 	}
 	liveMap := resLive.(map[string]any)
 	rows := liveMap["results"].([]agentWebSearchResult)
-	if len(rows) != 4 {
-		t.Fatalf("expected 4 filtered HTTPS search results (1 local news + DDG abstract + DDG related + Wikipedia), got %+v", rows)
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 filtered HTTPS search results (DDG abstract + DDG related + Wikipedia), got %+v", rows)
 	}
-	if rows[0].Source != "news" || rows[0].URL != "https://news.solana.example/fees" {
-		t.Fatalf("unexpected local news result: %+v", rows[0])
+	if rows[0].URL != "https://docs.solana.com/fees" || rows[0].Domain != "docs.solana.com" {
+		t.Fatalf("unexpected DDG abstract result: %+v", rows[0])
 	}
-	if rows[1].URL != "https://docs.solana.com/fees" || rows[1].Domain != "docs.solana.com" {
-		t.Fatalf("unexpected DDG abstract result: %+v", rows[1])
-	}
-	if rows[3].URL != "https://en.wikipedia.org/wiki/Solana_%28blockchain_platform%29" || strings.Contains(rows[3].Snippet, "<span") {
-		t.Fatalf("expected clean HTML-stripped Wikipedia result, got %+v", rows[3])
+	if rows[2].URL != "https://en.wikipedia.org/wiki/Solana_%28blockchain_platform%29" || strings.Contains(rows[2].Snippet, "<span") {
+		t.Fatalf("expected clean HTML-stripped Wikipedia result, got %+v", rows[2])
 	}
 	for _, r := range rows {
 		if !strings.HasPrefix(r.URL, "https://") {

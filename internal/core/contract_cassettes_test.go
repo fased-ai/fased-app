@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,28 +57,20 @@ func TestContractCassettesPlayback(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var deltas []string
-		completed, err := readAIStream(bytes.NewReader(raw), "gpt-5.4", func(partial string) {
-			deltas = append(deltas, partial)
-		}, true)
+		var deltas strings.Builder
+		turn, err := parseResponsesV2SSE(bytes.NewReader(raw), providerStreamCallbacks{
+			onTextDelta: func(d string) {
+				deltas.WriteString(d)
+			},
+		})
 		if err != nil {
-			t.Fatalf("readAIStream failed on cassette: %v", err)
+			t.Fatalf("parseResponsesV2SSE failed on cassette: %v", err)
 		}
-		if len(deltas) == 0 || deltas[len(deltas)-1] != "Verified cassette replay." {
-			t.Fatalf("unexpected partial deltas from cassette: %v", deltas)
+		if !strings.Contains(deltas.String(), "Verified cassette replay.") {
+			t.Fatalf("unexpected delta stream from cassette: %q", deltas.String())
 		}
-		var env struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-			Usage  struct {
-				TotalTokens int `json:"total_tokens"`
-			} `json:"usage"`
-		}
-		if err := json.Unmarshal(completed, &env); err != nil {
-			t.Fatal(err)
-		}
-		if env.ID != "resp_cassette_01" || env.Status != "completed" || env.Usage.TotalTokens != 142 {
-			t.Fatalf("unexpected completed envelope: %+v", env)
+		if turn.InputTokens != 128 || turn.OutputTokens != 14 {
+			t.Fatalf("unexpected token usage from cassette: %+v", turn)
 		}
 	})
 

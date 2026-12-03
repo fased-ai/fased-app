@@ -53,7 +53,7 @@ func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
 			r.Header.Set("Authorization", "Bearer "+token)
 		}
 		if csrf != "" {
-			r.Header.Set("X-Fased-CSRF", csrf)
+			r.Header.Set("X-CSRF-Token", csrf)
 		}
 		w := httptest.NewRecorder()
 		if private {
@@ -74,7 +74,7 @@ func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &session) != nil || session.Token == "" || session.CSRF == "" {
 		t.Fatal("native recovery login failed", w.Code, w.Body.String())
 	}
-	if w = call(false, "/api/v1/agents", `{}`, session.Token, session.CSRF); w.Code != 409 {
+	if w = call(false, "/api/v1/agents/v2/profiles", `{}`, session.Token, session.CSRF); w.Code != 409 {
 		t.Fatal("native session cleared recovery fence", w.Code)
 	}
 	retained, _, err := readApplicationUpdate(t.Context(), s.db)

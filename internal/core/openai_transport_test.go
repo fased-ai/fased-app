@@ -101,8 +101,6 @@ func TestOpenAITransportChatCompletion(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	connection := saveTestConnection(t, s)
-	v, permission := chatPermission(t, s, connection.Ref)
-	v = chatSend(t, s, v, permission, "Summarize my reminder")
 	calls := 0
 	rt := httpsFixture(t, func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -123,18 +121,9 @@ func TestOpenAITransportChatCompletion(t *testing.T) {
 		w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 		_, _ = io.Copy(w, response.Body)
 	})
-	if err := s.advanceAgentAI(t.Context(), rt, true); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Agents(t.Context(), v.ProfileID, "")
-	if err != nil || len(got.AIRequests) != 1 || got.AIRequests[0].State != "completed" || got.AIRequests[0].Answer == "" || got.AIRequests[0].SpentMicrousd <= 0 {
-		t.Fatal("chat completion missing", err)
-	}
-	if err := s.advanceAgentAI(t.Context(), rt, true); err != nil {
-		t.Fatal(err)
-	}
-	if calls != 1 {
-		t.Fatal("replayed completion", calls)
+	res, err := runV2TestTurn(t, s, connection.Ref, admittedOpenAIModel, "Summarize my reminder", rt)
+	if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" || calls != 1 {
+		t.Fatalf("chat completion missing: err=%v calls=%d msg=%+v", err, calls, res.LastMessage)
 	}
 	s.lockAIConnection()
 	if s.aiConnectionValid(connection.Ref) {

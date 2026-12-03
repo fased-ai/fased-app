@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
-  closeNewsSources,
   installCoreFixture,
-  openNewsSources,
   openProviders,
   revealControl,
   start,
@@ -20,7 +18,7 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   await expect(
     page.getByRole("heading", { name: "Chat", exact: true }),
   ).toBeVisible();
@@ -82,21 +80,31 @@ test("T3Code streaming chat, Tier-1 tool execution, inline swap approval cards, 
     }),
   ).toContainText("Approved", { timeout: 12000 });
 
-  // Open Memory tab and search FTS5 workspace index for saved Swap draft.
-  await page.goto(url + "/#agents/memory");
-  const workspaceIndex = page.getByRole("region", {
-    name: "Workspace index",
-    exact: true,
-  });
-  await expect(workspaceIndex).toContainText("Swap draft: 10 USDC -> SOL");
-  await workspaceIndex.getByLabel("Search saved drafts").fill("USDC");
-  await workspaceIndex
-    .getByRole("button", { name: "Search", exact: true })
-    .click();
-  await expect(workspaceIndex).toContainText("swap_draft");
+  // Search FTS5 workspace index for saved Swap draft via /api/v1/agents/v2/memories.
+  const sessionToken = await page.evaluate(() =>
+    sessionStorage.getItem("fased.core.session.v1"),
+  );
+  const ftsResp = await page.request.get(
+    url + "/api/v1/agents/v2/memories?q=USDC",
+    {
+      headers: sessionToken
+        ? { Authorization: `Bearer ${sessionToken}` }
+        : undefined,
+    },
+  );
+  expect(ftsResp.ok()).toBe(true);
+  const ftsBody = await ftsResp.json();
+  expect(ftsBody.memories).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        scope: "swap_draft",
+        title: "Swap draft: 10 USDC -> SOL",
+      }),
+    ]),
+  );
 
   // Return to Chat, start a fresh thread, and exercise Reject path + delete thread.
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   if (isMobile) {
     await page
       .getByRole("button", { name: "Conversations", exact: true })
@@ -169,7 +177,7 @@ test("Chat task_draft approval surfaces in Tasks panel and launches back in Chat
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   const composer = page.getByLabel("Message", { exact: true });
   await composer.fill("Draft a task to monitor SOL volatility");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -182,32 +190,30 @@ test("Chat task_draft approval surfaces in Tasks panel and launches back in Chat
   await taskCard.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(taskCard).toContainText("Approved", { timeout: 12000 });
 
-  await page.goto(url + "/#agents/tasks");
+  await page.goto(url + "/#tasks");
   const draftsPanel = page.getByRole("region", {
-    name: "Agent task drafts",
+    name: "Drafts from Chat",
     exact: true,
   });
   await expect(draftsPanel).toBeVisible({ timeout: 12000 });
-  const draftItem = draftsPanel.getByRole("article", {
-    name: "SOL Volatility Watch",
-    exact: true,
-  });
-  await expect(draftItem).toContainText("5 minutes");
+  const draftItem = draftsPanel
+    .locator(".tsk-draft-card")
+    .filter({ hasText: "SOL Volatility Watch" });
+  await expect(draftItem).toBeVisible();
 
   await draftItem
     .getByRole("button", { name: "Schedule", exact: true })
     .click();
-  const taskComposer = page.getByRole("complementary", {
-    name: "Create a task",
+  const taskComposer = page.getByRole("dialog", {
+    name: "New Task",
     exact: true,
   });
   await expect(taskComposer).toBeVisible();
   await expect(taskComposer.getByLabel("Task name")).toHaveValue(
     "SOL Volatility Watch",
   );
-  await taskComposer
-    .getByRole("button", { name: "Cancel task", exact: true })
-    .click();
+  await page.keyboard.press("Escape");
+  await expect(taskComposer).toHaveCount(0);
 
   await draftItem
     .getByRole("button", { name: "Run in Chat", exact: true })
@@ -274,7 +280,7 @@ test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archi
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/settings");
+  await page.goto(url + "/#settings/agents");
   const rulesPanel = page.getByRole("region", {
     name: "Rules & Memory",
     exact: true,
@@ -326,7 +332,7 @@ test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archi
     .click();
   await expect(reloadedRules).toContainText("No rules saved");
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   const composer = page.getByLabel("Message", { exact: true });
   await composer.fill("Propose a small swap");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -372,93 +378,32 @@ test("Agent Settings Rules & Memory CRUD, Enter-to-reject feedback, and 5s Archi
   });
 });
 
-test("Scheduled reminder runs mirror into Agent V2 threads and News Ask in Chat launches V2 chat", async ({
+test("News Ask in Chat launches V2 chat with headline context", async ({
   page,
 }) => {
-  test.setTimeout(75000);
+  test.setTimeout(60000);
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/tasks");
-  await page.getByRole("button", { name: "New task", exact: true }).click();
-  await page.getByLabel("Task name", { exact: true }).fill("Morning SOL Check");
+  // NewsWorkspace (#news) -> Ask in Chat launches a fresh V2 chat thread with the headline.
+  await page.goto(url + "/#news");
+  await expect(
+    page.getByRole("heading", { name: "News", exact: true, level: 1 }),
+  ).toBeVisible({ timeout: 12000 });
+  const firstEvent = page
+    .getByTestId("intel-events-list")
+    .getByRole("button")
+    .first();
+  await expect(firstEvent).toBeVisible({ timeout: 12000 });
+  await firstEvent.click();
   await page
-    .getByLabel("Reminder text", { exact: true })
-    .fill("Check SOL/USDC spread and funding");
-  await page.getByRole("button", { name: "Review task", exact: true }).click();
-  await page.getByRole("button", { name: "Create task", exact: true }).click();
-
-  const runBtn = page.getByRole("button", {
-    name: "Run now: Morning SOL Check",
-    exact: true,
-  });
-  await expect(runBtn).toBeVisible({ timeout: 12000 });
-  await runBtn.click();
-
-  const openThreadBtn = page.getByRole("button", {
-    name: "Open thread",
-    exact: true,
-  });
-  await expect(openThreadBtn).toBeVisible({ timeout: 12000 });
-  await openThreadBtn.click();
-
-  await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
-  await expect(
-    page.getByRole("heading", { name: "Morning SOL Check", exact: true }),
-  ).toBeVisible({ timeout: 12000 });
-  await expect(page.locator(".cht-thread-source-pill")).toHaveText("Task");
-  await expect(page.locator(".cht-markdown").first()).toContainText(
-    "Check SOL/USDC spread and funding",
-    { timeout: 12000 },
-  );
-  await expect(page.locator(".cht-markdown").first()).toContainText("reminded");
-
-  // Reload to confirm mirrored task thread persists in agents.sqlite.
-  await page.reload();
-  await expect(
-    page.getByRole("heading", { name: "Morning SOL Check", exact: true }),
-  ).toBeVisible({ timeout: 12000 });
-
-  // NewsInputs -> Ask in Chat launches a fresh V2 chat thread with the headline.
-  await page.goto(url + "/#agents/news");
-  const news = page.getByRole("region", { name: "News", exact: true });
-  await openNewsSources(page, true);
-  await revealControl(page, news.getByLabel("Name", { exact: true }), "");
-  await news.getByLabel("Name", { exact: true }).fill("Fixture SOL Feed");
-  await revealControl(page, news.getByLabel("Feed URL", { exact: true }), "");
-  await news
-    .getByLabel("Feed URL", { exact: true })
-    .fill("https://news.fased.invalid/headlines.xml");
-  await revealControl(
-    page,
-    news.getByLabel("Freshness (minutes)", { exact: true }),
-    "",
-  );
-  await news.getByLabel("Freshness (minutes)", { exact: true }).fill("10");
-  await news.getByRole("button", { name: "Add", exact: true }).click();
-
-  const source = news.getByRole("group", {
-    name: "Source Fixture SOL Feed",
-    exact: true,
-  });
-  await expect(source).toBeVisible({ timeout: 12000 });
-  await source.getByRole("button", { name: "Fetch", exact: true }).click();
-  await closeNewsSources(page);
-  await expect(async () => {
-    await news.getByRole("button", { name: "Refresh", exact: true }).click();
-    await expect(news.locator(".news-headline").first()).toBeVisible({
-      timeout: 1500,
-    });
-  }).toPass({ timeout: 15000 });
-
-  const headline = news.locator(".news-headline").first();
-  await headline
+    .getByTestId("intel-inspector")
     .getByRole("button", { name: "Ask in Chat", exact: true })
     .click();
 
   await expect(page).toHaveURL(/#chat$/, { timeout: 12000 });
   await expect(page.locator(".cht-user-bubble").last()).toContainText(
-    "untrusted external data",
+    "Urgent Strait of Hormuz tanker advisory",
     { timeout: 12000 },
   );
   await expect(page.locator(".cht-markdown").last()).toContainText(
@@ -529,7 +474,7 @@ test("T3Code slash /side, manual /compact persistence across reload, and Setting
   );
 
   // Agent settings Usage & Cost aggregates stored token telemetry and switches windows cleanly.
-  await page.goto(url + "/#agents/settings");
+  await page.goto(url + "/#settings/agents");
   const usagePanel = page.getByRole("region", {
     name: "Usage & Cost",
     exact: true,
@@ -587,7 +532,7 @@ test("T3Code web_search citations, multi-agent delegation, and voice input", asy
       MockSpeechRecognition;
   });
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   await expect(
     page.getByRole("heading", { name: "Chat", exact: true }),
   ).toBeVisible();
@@ -659,7 +604,7 @@ test("Phase 8B-3 in-thread secret request cards, sandboxed visual replies, and S
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   await expect(
     page.getByRole("heading", { name: "Chat", exact: true }),
   ).toBeVisible();
@@ -785,7 +730,7 @@ test("Agent V2 chat hides legacy review rail and saves memory notes via Remember
   test.setTimeout(60000);
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
-  await page.goto(url + "/#agents/chat");
+  await page.goto(url + "/#chat");
   await expect(
     page.getByRole("heading", { name: "Chat", exact: true }),
   ).toBeVisible();
@@ -815,8 +760,10 @@ test("Agent V2 chat hides legacy review rail and saves memory notes via Remember
     .click();
   await expect(memoryDialog).toHaveCount(0);
 
-  await page.goto(url + "/#agents/memory");
+  await page.goto(url + "/#settings/agents");
   await expect(
-    page.getByText("Track SOL weekly support levels", { exact: true }),
+    page
+      .getByRole("region", { name: "Rules & Memory", exact: true })
+      .getByText("Track SOL weekly support levels", { exact: true }),
   ).toBeVisible({ timeout: 12000 });
 });

@@ -10,11 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mime"
 	"net/http"
-	"time"
-
-	"github.com/fased-ai/fased-app/internal/localprovider"
 )
 
 const localWire = "local-responses-v1"
@@ -28,25 +24,8 @@ func cliPolicy(p *OpenAIModelPolicy) bool {
 func localPolicy(p *OpenAIModelPolicy) bool {
 	return p != nil && p.Provider == "local" && p.WireVersion == localWire
 }
-func localRequest(q AgentAIRequest) bool { return localPolicy(q.Policy) }
 func unmeteredPolicy(p *OpenAIModelPolicy) bool {
 	return localPolicy(p) || planSignInPolicy(p) || kimiCodePolicy(p) || ollamaCloudPolicy(p) || cliPolicy(p)
-}
-func unmeteredRequest(q AgentAIRequest) bool { return unmeteredPolicy(q.Policy) }
-func reportedUsageBasis(q AgentAIRequest) string {
-	if cliPolicy(q.Policy) {
-		return cliUsageCostBasis
-	}
-	if ollamaCloudPolicy(q.Policy) || ollamaRelayPolicy(q.Policy) {
-		return "ollama-cloud-reported-usage"
-	}
-	if kimiCodePolicy(q.Policy) {
-		return "kimi-code-reported-usage"
-	}
-	if localRequest(q) {
-		return localUsageCostBasis
-	}
-	return planUsageCostBasis
 }
 
 //go:embed provider_local.json
@@ -104,79 +83,6 @@ func localModelPolicy(model string) OpenAIModelPolicy {
 		}
 	}
 	return OpenAIModelPolicy{}
-}
-func boundLocalAdmission(rt http.RoundTripper, q AgentAIRequest) bool {
-	switch a := rt.(type) {
-	case aiMemoryReviewTransport:
-		return boundLocalAdmission(a.next, q)
-	case authenticatedAITransport:
-		if a.store == nil || a.request == nil || a.ref != q.ConnectionRef || a.request.ID != q.ID || a.request.Digest != q.Digest {
-			return false
-		}
-		s := a.store
-		s.provider.mu.Lock()
-		defer s.provider.mu.Unlock()
-		v, err := s.aiConnectionLocked(a.ref)
-		state := s.credentialLocked(a.ref)
-		if _, e := localprovider.ParseCredential(state.key); err != nil || e != nil || v.Provider != "local" || v.CredentialMode != "local" || v.Ref != q.ConnectionRef || !(s.providerFixture || s.provider.apiCredentials) {
-			return false
-		}
-		if q.TaskID != "" {
-			return s.taskAccessMatches(q, state.taskAccess, q.taskAccessID != "", state)
-		}
-		return !v.Locked
-	}
-	return false
-}
-func admitLocal(ctx context.Context, q *AgentAIRequest, rt http.RoundTripper, now func() time.Time) bool {
-	wire, err := aiWire(*q)
-	a := &OpenAIAdmission{State: "checking", WireSHA256: newsHash(wire)}
-	q.Admission = a
-	refuse := func() bool {
-		a.State = "refused"
-		q.State = "failed"
-		q.HeldMicrousd = 0
-		q.Failure = "Local model access changed or model unavailable; review the selected connection"
-		return false
-	}
-	if err != nil || !localRequest(*q) || validateAIModelPolicy(*q, now().Unix()) != nil || !boundLocalAdmission(rt, *q) || int64(len(wire)) > q.Limits.MaxInputTokens || ctx.Err() != nil {
-		return refuse()
-	}
-	req, _ := http.NewRequestWithContext(ctx, "GET", localprovider.Origin+"/v1/models", nil)
-	client := &http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("local redirect refused") }}
-	res, err := client.Do(req)
-	if err != nil {
-		return refuse()
-	}
-	defer res.Body.Close()
-	modelLimit := providerModelBodyLimit("local")
-	raw, err := io.ReadAll(io.LimitReader(res.Body, modelLimit+1))
-	kind, _, mediaErr := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	if err != nil || int64(len(raw)) > modelLimit || res.StatusCode != 200 || kind != "application/json" || mediaErr != nil || res.Header.Get("Content-Encoding") != "" || !uniqueAIJSON(raw, providerJSONNodes("local")) {
-		return refuse()
-	}
-	var object string
-	var rows []discoveredModel
-	if parseProviderModelList("local", raw, &object, &rows) != nil || object != "list" {
-		return refuse()
-	}
-	seen := map[string]bool{}
-	found := false
-	for _, m := range rows {
-		if !validProviderModelID(m.ID) || seen[m.ID] {
-			return refuse()
-		}
-		seen[m.ID] = true
-		if m.ID == q.Model && (m.OwnedBy == "local" || m.OwnedBy == "system") {
-			found = true
-		}
-	}
-	if !found || !boundLocalAdmission(rt, *q) || validateAIModelPolicy(*q, now().Unix()) != nil || ctx.Err() != nil {
-		return refuse()
-	}
-	a.AccessAt, a.ModelRecordSHA256, a.CountPayloadSHA256 = now().Unix(), newsHash(raw), newsHash(wire)
-	a.State, a.GenerationAttempted = "admitted", true
-	return true
 }
 func localFixtureResponse(r *http.Request) (*http.Response, error) {
 	if r.Method == "GET" && r.URL.Path == "/v1/models" {

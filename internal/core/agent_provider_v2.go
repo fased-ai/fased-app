@@ -52,15 +52,10 @@ type providerStreamCallbacks struct {
 
 func resolveAgentV2Provider(ctx context.Context, s *Store, explicitRef, threadRef, explicitModel, threadModel, profileID string) (resolvedAgentProvider, error) {
 	profileRef, profileProvider, profileModel := "", "", ""
-	if d, _, err := readAgents(ctx, s.db); err == nil {
-		for _, p := range d.Profiles {
-			if p.ID == profileID {
-				profileRef = p.ConnectionRef
-				profileProvider = p.Provider
-				profileModel = p.Model
-				break
-			}
-		}
+	if p, err := s.GetAgentProfile(ctx, profileID); err == nil {
+		profileRef = p.ConnectionRef
+		profileProvider = p.Provider
+		profileModel = p.Model
 	}
 
 	pickModel := func(v AIConnectionView) string {
@@ -401,6 +396,7 @@ func parseResponsesV2SSE(body io.Reader, cb providerStreamCallbacks) (providerTu
 	byItemID := map[string]*providerToolCall{}
 	eventName := ""
 	var dataLines []string
+	seenTerminal := false
 
 	ensureIndex := func(idx int) *providerToolCall {
 		if tc, ok := byIndex[idx]; ok {
@@ -520,6 +516,7 @@ func parseResponsesV2SSE(body io.Reader, cb providerStreamCallbacks) (providerTu
 				tc.ArgsJSON = frame.Arguments
 			}
 		case "response.completed", "response.incomplete":
+			seenTerminal = true
 			var r struct {
 				ID     string `json:"id"`
 				Status string `json:"status"`
@@ -630,6 +627,9 @@ func parseResponsesV2SSE(body io.Reader, cb providerStreamCallbacks) (providerTu
 	}
 	if err := flush(); err != nil {
 		return providerTurnResult{}, err
+	}
+	if !seenTerminal {
+		return providerTurnResult{}, errors.New("incomplete provider response stream")
 	}
 
 	out.Text = textBuf.String()

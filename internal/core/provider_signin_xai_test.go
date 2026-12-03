@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,10 +11,7 @@ import (
 func TestXaiSignInNeedsSupportedClientAndInferenceContract(t *testing.T) {
 	s := fixtureStore(t)
 	account := addNativeAccount(t, s, "xai", false)
-	agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Preserve this xAI conversation"})
 	before, _ := ReadPrivateFile(s.aiVaultPath())
-	doc, _, _ := readAgents(t.Context(), s.db)
-	records, _ := json.Marshal(doc)
 	s.provider.signInTransport = aiTestTransport(func(*http.Request) (*http.Response, error) {
 		t.Error("unsupported sign-in contacted an authentication service")
 		return nil, errors.New("no exchange allowed")
@@ -33,10 +29,8 @@ func TestXaiSignInNeedsSupportedClientAndInferenceContract(t *testing.T) {
 		}
 	}
 	after, _ := ReadPrivateFile(s.aiVaultPath())
-	docAfter, _, _ := readAgents(t.Context(), s.db)
-	afterRecords, _ := json.Marshal(docAfter)
-	if !bytes.Equal(before, after) || !bytes.Equal(records, afterRecords) {
-		t.Fatal("refusal altered encrypted accounts or work records")
+	if !bytes.Equal(before, after) {
+		t.Fatal("refusal altered encrypted accounts")
 	}
 	current, err := s.AIConnection(account.Ref)
 	if err != nil || current.AuthMethod != "api-key" || current.PlanUse || current.LiveCallsEnabled || !modelChoice(current, "grok-4.7").Selectable {

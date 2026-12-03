@@ -13,12 +13,6 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 const Wallets = lazy(() =>
   import("./pages/Wallets").then((m) => ({ default: m.Wallets })),
 );
-const LocalAgents = lazy(() =>
-  import("./pages/LocalAgents").then((m) => ({ default: m.LocalAgents })),
-);
-const Agents = lazy(() =>
-  import("./pages/Agents").then((m) => ({ default: m.Agents })),
-);
 const TradeWorkspace = lazy(() =>
   import("./pages/TradeWorkspace").then((m) => ({
     default: m.TradeWorkspace,
@@ -48,13 +42,9 @@ const ChatWorkspace = lazy(() =>
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
   const { core, storageError, toast, setToast, section } = useWorkspace();
-  const [agentsMounted, setAgentsMounted] = useState(section === "agents");
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
   );
-  useEffect(() => {
-    if (section === "agents") setAgentsMounted(true);
-  }, [section]);
   useEffect(() => {
     const onOnline = () => setOnline(true);
     const onOffline = () => setOnline(false);
@@ -113,13 +103,6 @@ function WorkspaceShell() {
             </div>
           )}
           <main id="main-content" tabIndex={-1} className="main-content">
-            {core.mode === "ready" && agentsMounted && (
-              <div className="agent-page" hidden={section !== "agents"}>
-                <Suspense fallback={<p role="status">{t("Loading")}</p>}>
-                  <LocalAgents />
-                </Suspense>
-              </div>
-            )}
             {section === "overview" ? (
               <Overview />
             ) : section === "mine" ? (
@@ -150,22 +133,13 @@ function WorkspaceShell() {
               >
                 <NewsWorkspace />
               </Suspense>
-            ) : section === "chat" ? (
-              core.mode === "ready" ? (
-                <Suspense
-                  key="chat"
-                  fallback={<p role="status">{t("Loading")}</p>}
-                >
-                  <ChatWorkspace />
-                </Suspense>
-              ) : (
-                <Suspense
-                  key="agents-preview"
-                  fallback={<p role="status">{t("Loading")}</p>}
-                >
-                  <Agents />
-                </Suspense>
-              )
+            ) : section === "chat" || section === "agents" ? (
+              <Suspense
+                key="chat"
+                fallback={<p role="status">{t("Loading")}</p>}
+              >
+                <ChatWorkspace />
+              </Suspense>
             ) : section === "wallets" ? (
               <Suspense
                 key="wallets"
@@ -173,15 +147,6 @@ function WorkspaceShell() {
               >
                 <Wallets />
               </Suspense>
-            ) : section === "agents" ? (
-              core.mode === "ready" ? null : (
-                <Suspense
-                  key="agents"
-                  fallback={<p role="status">{t("Loading")}</p>}
-                >
-                  <Agents />
-                </Suspense>
-              )
             ) : (
               <Overview />
             )}

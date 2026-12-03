@@ -207,34 +207,15 @@ func TestOSProtectedVaultSignInOAuthAndTaskAccessWithoutPassphrase(t *testing.T)
 				}
 				return
 			}
-			// OpenRouter issues an API key: verify passwordless task-access-allow & revoke keep Chat unlocked.
-			taskView := connectedTask(t, s, account.Ref)
-			task := taskView.Tasks[len(taskView.Tasks)-1]
-			review, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
-				Action:               "task-access-review",
-				Ref:                  account.Ref,
-				Revision:             taskView.Revision,
-				ProfileID:            taskView.ProfileID,
-				TaskIDs:              []string{task.ID},
-				AuthorizationSeconds: 5400,
-				ContinueOnSignOut:    true,
-				ContinueAfterRestart: true,
-			})
-			if err != nil || review.AccessReview == nil {
-				t.Fatal("task-access-review failed", err)
+			// OpenRouter issues an API key: verify OS-protected unlock & lock without passphrase.
+			if account.AuthMethod != "api_key" && account.CredentialMode == "" {
+				t.Fatalf("unexpected openrouter account metadata: %+v", account)
 			}
-			allowed, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
-				Action:        "task-access-allow",
-				Ref:           account.Ref,
-				Allowance:     review.AccessReview,
-				ConsentDigest: review.AccessReview.ID,
-			})
-			if err != nil || allowed.Locked || allowed.TaskAccess == nil {
-				t.Fatalf("passwordless task-access-allow failed: %+v err=%v", allowed, err)
+			if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "lock", Ref: account.Ref}); err != nil {
+				t.Fatal(err)
 			}
-			revoked, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-revoke", Ref: account.Ref})
-			if err != nil || revoked.Locked || revoked.TaskAccess != nil {
-				t.Fatalf("task-access-revoke should keep OS-protected Chat unlocked: %+v err=%v", revoked, err)
+			if restored, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "unlock", Ref: account.Ref}); err != nil || restored.Locked || !restored.OSProtected {
+				t.Fatalf("passwordless openrouter unlock failed: %+v err=%v", restored, err)
 			}
 		})
 	}

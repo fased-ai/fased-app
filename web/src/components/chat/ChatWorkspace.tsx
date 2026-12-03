@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { AgentView } from "../../agents";
 import {
   createMemoryV2,
   deleteThreadV2,
   parseChatSlashCommand,
   useAgentsV2,
+  type AgentProfileV2,
   type AgentThread,
   type AgentV2Message,
 } from "../../agents-v2";
@@ -37,7 +37,7 @@ export function ChatWorkspace() {
   const { t } = useUI();
   const { agents } = useWorkspace();
 
-  if (!agents.view) {
+  if (!agents.activeProfile) {
     return (
       <section className="wt-pane-shell cht-shell" aria-label={t("Chat")}>
         <div className="cht-loading-panel">
@@ -60,10 +60,22 @@ export function ChatWorkspace() {
     );
   }
 
-  return <ChatWorkspaceInner key={agents.view.profileId} view={agents.view} />;
+  return (
+    <ChatWorkspaceInner
+      key={agents.activeProfile.id}
+      profile={agents.activeProfile}
+      profiles={agents.profiles}
+    />
+  );
 }
 
-function ChatWorkspaceInner({ view }: { view: AgentView }) {
+function ChatWorkspaceInner({
+  profile,
+  profiles,
+}: {
+  profile: AgentProfileV2;
+  profiles: AgentProfileV2[];
+}) {
   const { t, language } = useUI();
   const core = useCore();
   const {
@@ -79,14 +91,13 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
     pendingChatThread,
     clearChatThread,
   } = useWorkspace();
-  const v2 = useAgentsV2(core, view.profileId);
+  const v2 = useAgentsV2(core, profile.id);
   const { view: connection } = useAIConnection();
-  const profile = view.profiles.find((p) => p.id === view.profileId)!;
 
   function setComposerValueForVoice(nextText: string) {
     setChatDrafts((cur) => {
       const next = new Map(cur);
-      const key = `${core.instanceId}:${view.profileId}:v2:${v2.activeThreadId || "new"}`;
+      const key = `${core.instanceId}:${profile.id}:v2:${v2.activeThreadId || "new"}`;
       if (nextText) next.set(key, nextText);
       else next.delete(key);
       return next;
@@ -101,7 +112,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
 
   useEffect(() => {
     voice.stop();
-  }, [view.profileId, v2.activeThreadId, voice.stop]);
+  }, [profile.id, v2.activeThreadId, voice.stop]);
 
   const consumedPromptIds = useRef(new Set<string>());
   const consumedThreadIds = useRef(new Set<string>());
@@ -268,7 +279,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
       setCompactNotice("");
       setPendingDeleteIds(new Set());
     };
-  }, [core.instanceId, view.profileId]);
+  }, [core.instanceId, profile.id]);
 
   useEffect(() => {
     if (!undoToast) return;
@@ -297,7 +308,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
   const hasConnectedProvider = !!(
     connection?.ref || connection?.connections?.length
   );
-  const profileDraftKey = `${core.instanceId}:${view.profileId}`;
+  const profileDraftKey = `${core.instanceId}:${profile.id}`;
   const threadDraftKey = `${profileDraftKey}:v2:${v2.activeThreadId || "new"}`;
   const composerValue = chatDrafts.get(threadDraftKey) ?? "";
   const modelSelection = chatModelDrafts.get(threadDraftKey);
@@ -369,7 +380,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
   useEffect(() => {
     if (
       !pendingChatPrompt ||
-      pendingChatPrompt.profileId !== view.profileId ||
+      pendingChatPrompt.profileId !== profile.id ||
       v2.streaming ||
       consumedPromptIds.current.has(pendingChatPrompt.id)
     ) {
@@ -382,7 +393,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
       v2.startNewThread();
       setChatDrafts((cur) => {
         const copy = new Map(cur);
-        copy.set(`${core.instanceId}:${view.profileId}:v2:new`, next.prompt);
+        copy.set(`${core.instanceId}:${profile.id}:v2:new`, next.prompt);
         return copy;
       });
       return;
@@ -397,7 +408,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
     });
   }, [
     pendingChatPrompt,
-    view.profileId,
+    profile.id,
     core.instanceId,
     v2.streaming,
     v2.startNewThread,
@@ -411,7 +422,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
   useEffect(() => {
     if (
       !pendingChatThread ||
-      pendingChatThread.profileId !== view.profileId ||
+      pendingChatThread.profileId !== profile.id ||
       v2.streaming ||
       consumedThreadIds.current.has(pendingChatThread.id)
     ) {
@@ -424,7 +435,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
     void v2.refreshThreads();
   }, [
     pendingChatThread,
-    view.profileId,
+    profile.id,
     v2.streaming,
     v2.selectThread,
     v2.refreshThreads,
@@ -520,7 +531,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
     core.mode === "ready" &&
     !!connection &&
     !hasConnectedProvider &&
-    !view.aiFixtureAvailable &&
+    !core.aiFixture &&
     v2.threads.length === 0 &&
     !v2.detail &&
     !welcomeDismissed;
@@ -551,10 +562,10 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
             <select
               aria-label={t("Agent")}
               disabled={agents.busy}
-              value={view.profileId}
+              value={profile.id}
               onChange={(e) => void agents.select(e.target.value)}
             >
-              {view.profiles.map((p) => (
+              {profiles.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
@@ -1011,7 +1022,7 @@ function ChatWorkspaceInner({ view }: { view: AgentView }) {
               });
               try {
                 await createMemoryV2(core, {
-                  profileId: view.profileId,
+                  profileId: profile.id,
                   scope: "chat",
                   title: v2.detail?.thread.title || "Chat note",
                   content,

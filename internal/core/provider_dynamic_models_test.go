@@ -2,11 +2,17 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 )
+
+func dynamicSSEEvent(w http.ResponseWriter, event string, payload any) {
+	raw, _ := json.Marshal(payload)
+	_, _ = fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, raw)
+}
 
 func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 	t.Parallel()
@@ -14,8 +20,8 @@ func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 
 	t.Run("chatgpt-models-shape-end-to-end", func(t *testing.T) {
 		t.Parallel()
-		s, account, _ := ordinaryPlanFixture(t)
-		var wireSent string
+		s := fixtureStore(t)
+		account := completeSignInFixture(t, s, true)
 		rt := nativeHTTPSFixture(t, "openai", func(w http.ResponseWriter, r *http.Request) {
 			if r.Host != "api.openai.com" || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer fased-test-signin-access-") {
 				t.Error("unexpected origin or auth")
@@ -37,18 +43,13 @@ func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 				w.WriteHeader(400)
 				return
 			}
-			body := make([]byte, 65536)
-			n, _ := r.Body.Read(body)
-			if string(body[:n]) != wireSent {
-				t.Error("disclosed wire changed")
-			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			w.Header().Set("X-Request-Id", "req_dynamic_signin")
-			text := `{"answer":"GPT-5.4 live discovered reply.","cards":[]}`
-			ordinaryPlanEvent(w, "response.created", map[string]any{"type": "response.created", "sequence_number": 0, "response": map[string]any{"id": "resp_dyn", "model": discoveredModelID}})
-			ordinaryPlanEvent(w, "response.output_text.delta", map[string]any{"type": "response.output_text.delta", "sequence_number": 1, "output_index": 0, "content_index": 0, "delta": text})
-			ordinaryPlanEvent(w, "response.output_text.done", map[string]any{"type": "response.output_text.done", "sequence_number": 2, "output_index": 0, "content_index": 0, "text": text})
-			ordinaryPlanEvent(w, "response.completed", map[string]any{
+			text := "GPT-5.4 live discovered reply."
+			dynamicSSEEvent(w, "response.created", map[string]any{"type": "response.created", "sequence_number": 0, "response": map[string]any{"id": "resp_dyn", "model": discoveredModelID}})
+			dynamicSSEEvent(w, "response.output_text.delta", map[string]any{"type": "response.output_text.delta", "sequence_number": 1, "output_index": 0, "content_index": 0, "delta": text})
+			dynamicSSEEvent(w, "response.output_text.done", map[string]any{"type": "response.output_text.done", "sequence_number": 2, "output_index": 0, "content_index": 0, "text": text})
+			dynamicSSEEvent(w, "response.completed", map[string]any{
 				"type":            "response.completed",
 				"sequence_number": 3,
 				"response": map[string]any{
@@ -74,37 +75,19 @@ func TestDynamicDiscoveryOpenAISignInFormatsAndChatAdmission(t *testing.T) {
 		if hidden := modelChoice(v, "hidden-internal"); hidden.ID != "" {
 			t.Fatalf("hidden model exposed in catalog: %+v", hidden)
 		}
-		if _, err := s.ChangeAgents(t.Context(), AgentCommand{Action: "profile-update", ProfileID: "wen-operator", Name: "Operator", Provider: "openai", AccountRef: &account.Ref, Model: "gpt-not-listed"}); err == nil {
-			t.Fatal("unlisted model selected on profile")
+		if _, err := s.UpdateAgentProfile(t.Context(), "news-researcher", AgentProfileInput{Name: "Researcher", Persona: "Research persona", Provider: "openai", ConnectionRef: &account.Ref, Model: discoveredModelID}); err != nil {
+			t.Fatal("failed updating V2 profile to discovered model:", err)
 		}
-		agents := agentApply(t, s, AgentCommand{Action: "profile-update", ProfileID: "wen-operator", Name: "Operator", Provider: "openai", AccountRef: &account.Ref, Model: discoveredModelID})
-		agents = agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: agents.ProfileID, Name: "Dynamic GPT-5.4 Chat"})
-		sessionID := agents.Sessions[len(agents.Sessions)-1].ID
-		limits := &AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, DeadlineSeconds: 60}
-		reviewed := agentApply(t, s, AgentCommand{Action: "chat-review", ProfileID: agents.ProfileID, ID: sessionID, UseAgentDefaults: true, Limits: limits, MemorySelection: &AIMemorySelection{Mode: "none"}, MaxRuns: 1, AuthorizationSeconds: 900})
-		perm := *reviewed.ChatReview
-		agents = agentApply(t, s, AgentCommand{Action: "chat-allow", ProfileID: agents.ProfileID, ID: sessionID, ChatPermission: &perm, ConsentDigest: perm.ID})
-		agents, err = s.changeAgents(t.Context(), AgentCommand{Action: "chat-send", Revision: agents.Revision, ProfileID: agents.ProfileID, ID: sessionID, Text: "Ping dynamic model", ConsentDigest: perm.ID}, true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wireSent = agents.AIRequests[len(agents.AIRequests)-1].Disclosure
-		if err := s.advanceAgentAI(t.Context(), rt, false); err != nil {
-			t.Fatal(err)
-		}
-		done, err := s.Agents(t.Context(), agents.ProfileID, "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := done.AIRequests[len(done.AIRequests)-1]
-		if q.State != "completed" || q.Answer != "GPT-5.4 live discovered reply." || q.Model != discoveredModelID {
-			t.Fatalf("dynamic sign-in chat execution failed: %+v", q)
+		done, err := runV2TestTurn(t, s, account.Ref, discoveredModelID, "Ping dynamic model", rt)
+		if err != nil || done.LastMessage == nil || done.LastMessage.Content != "GPT-5.4 live discovered reply." {
+			t.Fatalf("dynamic sign-in V2 chat failed: err=%v msg=%+v", err, done.LastMessage)
 		}
 	})
 
 	t.Run("openai-data-list-fallback-and-cny-isolation", func(t *testing.T) {
 		t.Parallel()
-		s, account, _ := ordinaryPlanFixture(t)
+		s := fixtureStore(t)
+		account := completeSignInFixture(t, s, true)
 		rt := nativeHTTPSFixture(t, "openai", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			json.NewEncoder(w).Encode(map[string]any{
@@ -166,9 +149,8 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 	if m := modelChoice(rv, retiredModel); m.Selectable || m.Availability != "retired" {
 		t.Fatalf("openrouter retired model selectable: %+v", m)
 	}
-	agents := agentApply(t, s, AgentCommand{Action: "profile-update", ProfileID: "wen-operator", Name: "Operator", Provider: "openrouter", AccountRef: &router.Ref, Model: routerModel})
-	if _, err := s.ChangeAgents(t.Context(), AgentCommand{Revision: agents.Revision, Action: "profile-update", ProfileID: agents.ProfileID, Name: "Operator", Provider: "openrouter", AccountRef: &router.Ref, Model: "openrouter/unlisted-fake"}); err == nil {
-		t.Fatal("unlisted OpenRouter model accepted on profile")
+	if _, err := s.UpdateAgentProfile(t.Context(), "news-researcher", AgentProfileInput{Name: "Researcher", Persona: "Research persona", Provider: "openrouter", ConnectionRef: &router.Ref, Model: routerModel}); err != nil {
+		t.Fatal("failed updating profile with discovered OpenRouter model:", err)
 	}
 
 	// Local discovering an arbitrary new Ollama model and admitting chat through execution.
@@ -184,7 +166,7 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 			}), nil
 		}
 		if r.Method == "POST" && r.URL.Path == "/v1/responses" {
-			answer := `{"answer":"Local dynamic qwen3 ready.","cards":[]}`
+			answer := "Local dynamic qwen3 ready."
 			body, _ := json.Marshal(map[string]any{
 				"id":           "resp_local_dyn",
 				"model":        localNewModel,
@@ -206,24 +188,9 @@ func TestDynamicDiscoveryOpenRouterAndLocalNewModels(t *testing.T) {
 	if err != nil || !modelChoice(lv, localNewModel).Selectable {
 		t.Fatalf("local dynamic model not selectable: %v %+v", err, lv.Catalog)
 	}
-	agents = agentApply(t, s, AgentCommand{Action: "profile-create", Name: "Local Qwen", Provider: "local", AccountRef: &localAcc.Ref, Model: localNewModel})
-	profileID := agents.ProfileID
-	agents = agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: profileID, Name: "Local Dynamic"})
-	sessionID := agents.Sessions[len(agents.Sessions)-1].ID
-	reviewed := agentApply(t, s, AgentCommand{Action: "chat-review", ProfileID: profileID, ID: sessionID, UseAgentDefaults: true, Limits: &AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, DeadlineSeconds: 60}, MemorySelection: &AIMemorySelection{Mode: "none"}, MaxRuns: 1, AuthorizationSeconds: 900})
-	perm := *reviewed.ChatReview
-	agents = agentApply(t, s, AgentCommand{Action: "chat-allow", ProfileID: profileID, ID: sessionID, ChatPermission: &perm, ConsentDigest: perm.ID})
-	_ = chatSend(t, s, agents, perm, "Hello local model")
-	if err := s.advanceAgentAI(t.Context(), localRT, true); err != nil {
-		t.Fatal(err)
-	}
-	done, err := s.Agents(t.Context(), profileID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := done.AIRequests[len(done.AIRequests)-1]
-	if q.State != "completed" || q.Model != localNewModel || q.Answer != "Local dynamic qwen3 ready." {
-		t.Fatalf("local dynamic chat failed: %+v", q)
+	done, err := runV2TestTurn(t, s, localAcc.Ref, localNewModel, "Hello local model", localRT)
+	if err != nil || done.LastMessage == nil || done.LastMessage.Content != "Local dynamic qwen3 ready." {
+		t.Fatalf("local dynamic V2 chat failed: err=%v msg=%+v", err, done.LastMessage)
 	}
 }
 

@@ -403,11 +403,6 @@ func (s *Store) renewGoogleSignIn(ctx context.Context, c AIConnectionCommand) (A
 		s.provider.mu.Unlock()
 		return AIConnectionView{}, errors.New("unlock or reconnect this Google account")
 	}
-	if err = s.removeDurableTaskAccess(c.Ref); err != nil {
-		s.clearAIConnectionLocked(c.Ref)
-		s.provider.mu.Unlock()
-		return AIConnectionView{}, errors.New("background revocation could not be saved; account remains locked")
-	}
 	s.provider.signInRenewals[c.Ref] = true
 	defer func() { s.provider.mu.Lock(); delete(s.provider.signInRenewals, c.Ref); s.provider.mu.Unlock() }()
 	raw, _ := json.Marshal(env)
@@ -477,14 +472,8 @@ func (a authenticatedAITransport) ensureGoogleAccess(request *http.Request) erro
 		s.provider.mu.Unlock()
 		return nil
 	}
-	allowed := !v.Locked
-	if a.request != nil && a.request.TaskID != "" {
-		allowed = s.taskAccessMatches(*a.request, state.taskAccess, true, state)
-	}
-	if a.request != nil && (a.request.ConnectionRef != a.ref || policyProvider(a.request.Policy) != "google" || !currentModelRequest(*a.request)) {
-		allowed = false
-	}
-	if !allowed || (a.request == nil && !a.modelsOnly && !a.agentV2) || s.provider.signInRenewals[a.ref] {
+	allowed := !v.Locked && (a.modelsOnly || a.agentV2) && !s.provider.signInRenewals[a.ref]
+	if !allowed {
 		s.provider.mu.Unlock()
 		return errors.New("Google refresh requires current account permission")
 	}
