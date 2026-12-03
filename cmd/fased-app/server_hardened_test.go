@@ -1,0 +1,272 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestHardenedSystemdUnitsMatchDeployGoldenFiles(t *testing.T) {
+	t.Parallel()
+	spec := hardenedUnitSpec{
+		Transport:     "ssh",
+		Listen:        "127.0.0.1:7331",
+		AppDataDir:    hardenedDefaultAppDataDir,
+		SignerDataDir: hardenedDefaultSignerDataDir,
+		BinaryPath:    hardenedDefaultBinary,
+		CredDir:       hardenedDefaultCredDir,
+	}
+
+	gotSigner := buildHardenedSignerUnit(spec)
+	goldenSigner, err := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd", "fased-signer.service"))
+	if err != nil {
+		t.Fatalf("read golden signer unit: %v", err)
+	}
+	if gotSigner != string(goldenSigner) {
+		t.Fatalf("hardened signer unit drifted from deploy/systemd/fased-signer.service:\nGOT:\n%s\nWANT:\n%s", gotSigner, string(goldenSigner))
+	}
+
+	gotApp := buildHardenedAppUnit(spec)
+	goldenApp, err := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd", "fased-app.service"))
+	if err != nil {
+		t.Fatalf("read golden app unit: %v", err)
+	}
+	if gotApp != string(goldenApp) {
+		t.Fatalf("hardened app unit drifted from deploy/systemd/fased-app.service:\nGOT:\n%s\nWANT:\n%s", gotApp, string(goldenApp))
+	}
+}
+
+func TestHardenedServerInitAllTransportsAndValidation(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		transport, domain string
+		wantArgs          string
+		wantOrigin        string
+		wantComp          string
+	}{
+		{"ssh", "", "--listen 127.0.0.1:7331 --instance-location remote --remote-transport ssh", "", ""},
+		{"tailscale", "vps.tail123.ts.net", "--listen 127.0.0.1:7331 --instance-location remote --remote-transport tailscale --public-origin https://vps.tail123.ts.net", "https://vps.tail123.ts.net", ""},
+		{"cloudflare", "bot.example.com", "--listen 127.0.0.1:7331 --instance-location remote --remote-transport cloudflare --public-origin https://bot.example.com", "https://bot.example.com", "cloudflared.yml"},
+		{"domain", "app.example.org", "--listen 127.0.0.1:7331 --instance-location remote --remote-transport domain --public-origin https://app.example.org", "https://app.example.org", "Caddyfile"},
+	} {
+		t.Run(tc.transport, func(t *testing.T) {
+			outDir := t.TempDir()
+			appDir := filepath.Join(t.TempDir(), "app")
+			signerDir := filepath.Join(t.TempDir(), "signer")
+			credDir := filepath.Join(t.TempDir(), "creds")
+			args := []string{
+				"server", "init", "--hardened",
+				"--service-manager", "systemd",
+				"--transport", tc.transport,
+				"--listen", "127.0.0.1:7331",
+				"--data-dir", appDir,
+				"--signer-data-dir", signerDir,
+				"--cred-dir", credDir,
+				"--output-dir", outDir,
+				"--json",
+			}
+			if tc.domain != "" {
+				args = append(args, "--domain", tc.domain)
+			}
+			var out bytes.Buffer
+			if err := run(args, nil, &out, io.Discard); err != nil {
+				t.Fatalf("server init --hardened (%s): %v", tc.transport, err)
+			}
+			var plan serverInitPlan
+			if err := json.Unmarshal(out.Bytes(), &plan); err != nil {
+				t.Fatal(err)
+			}
+			if !plan.Hardened || plan.SignerServiceFile != hardenedSignerUnitName || plan.ServiceFile != hardenedAppUnitName {
+				t.Fatalf("unexpected hardened plan: %+v", plan)
+			}
+			if !strings.Contains(plan.ServiceUnit, tc.wantArgs) || !strings.Contains(plan.SignerServiceUnit, "--require-os-kek --require-owner-auth") {
+				t.Fatalf("missing expected flags:\napp:\n%s\nsigner:\n%s", plan.ServiceUnit, plan.SignerServiceUnit)
+			}
+			if plan.PublicOrigin != tc.wantOrigin {
+				t.Fatalf("publicOrigin = %q, want %q", plan.PublicOrigin, tc.wantOrigin)
+			}
+			if _, err := os.Stat(filepath.Join(outDir, hardenedSignerUnitName)); err != nil {
+				t.Fatalf("missing written signer unit: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(outDir, hardenedAppUnitName)); err != nil {
+				t.Fatalf("missing written app unit: %v", err)
+			}
+			if tc.wantComp != "" {
+				if _, err := os.Stat(filepath.Join(outDir, tc.wantComp)); err != nil {
+					t.Fatalf("missing companion %s: %v", tc.wantComp, err)
+				}
+			}
+		})
+	}
+
+	for _, bad := range [][]string{
+		{"server", "init", "--hardened", "--service-manager", "launchd", "--transport", "ssh"},
+		{"server", "init", "--hardened", "--service-manager", "windows", "--transport", "ssh"},
+		{"server", "init", "--hardened", "--service-manager", "systemd", "--transport", "tailscale"},
+		{"server", "init", "--hardened", "--service-manager", "systemd", "--transport", "ssh", "--domain", "bad.example.com"},
+	} {
+		if err := run(bad, nil, io.Discard, io.Discard); err == nil {
+			t.Fatalf("expected validation failure for %v", bad)
+		}
+	}
+}
+
+func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
+	prevCtl := serverSystemctlSystem
+	prevProv := serverHardenedProvisionOS
+	prevProbe := serverHardenedHealthProbe
+	prevBinInst := serverBinaryInstaller
+	prevTimeout := serverHardenedHealthTimeout
+	t.Cleanup(func() {
+		serverSystemctlSystem = prevCtl
+		serverHardenedProvisionOS = prevProv
+		serverHardenedHealthProbe = prevProbe
+		serverBinaryInstaller = prevBinInst
+		serverHardenedHealthTimeout = prevTimeout
+	})
+
+	serverHardenedHealthTimeout = 100 * time.Millisecond
+
+	var sysCalls [][]string
+	serverSystemctlSystem = func(_ context.Context, args ...string) error {
+		sysCalls = append(sysCalls, append([]string(nil), args...))
+		return nil
+	}
+	provCount := 0
+	serverHardenedProvisionOS = func(_ context.Context, spec hardenedUnitSpec) error {
+		provCount++
+		return os.MkdirAll(spec.SignerDataDir, 0o700)
+	}
+	healthErr := error(nil)
+	serverHardenedHealthProbe = func(context.Context, string, time.Duration) error {
+		return healthErr
+	}
+
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin")
+	serviceDir := filepath.Join(root, "systemd")
+	appData := filepath.Join(root, "app-data")
+	signerData := filepath.Join(root, "signer-data")
+	credDir := filepath.Join(root, "creds")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	binPayload := []byte("fased-app-v1")
+	serverBinaryInstaller = func(target string) (string, error) {
+		if err := os.WriteFile(target, binPayload, 0o755); err != nil {
+			return "", err
+		}
+		return target, nil
+	}
+
+	// 1. Fresh install starts signer + app and records server-config.json.
+	var installOut bytes.Buffer
+	if err := run([]string{
+		"server", "install", "--hardened",
+		"--service-manager", "systemd",
+		"--transport", "cloudflare",
+		"--domain", "node.example.com",
+		"--listen", "127.0.0.1:7341",
+		"--prefix", binDir,
+		"--data-dir", appData,
+		"--signer-data-dir", signerData,
+		"--service-dir", serviceDir,
+		"--cred-dir", credDir,
+		"--json",
+	}, nil, &installOut, io.Discard); err != nil {
+		t.Fatalf("hardened install: %v", err)
+	}
+	if provCount != 1 {
+		t.Fatalf("expected 1 OS provision call, got %d", provCount)
+	}
+	var instRes map[string]any
+	if err := json.Unmarshal(installOut.Bytes(), &instRes); err != nil || instRes["hardened"] != true || instRes["started"] != true {
+		t.Fatalf("unexpected install output: err=%v out=%s", err, installOut.String())
+	}
+
+	binPath := filepath.Join(binDir, serverBinaryName("linux"))
+	appUnitPath := filepath.Join(serviceDir, hardenedAppUnitName)
+	signerUnitPath := filepath.Join(serviceDir, hardenedSignerUnitName)
+	v1AppUnit, _ := os.ReadFile(appUnitPath)
+
+	// Verify hardened buildSelfUpdateLifecycleHooks integrates cleanly with server-config.json.
+	beforeHook, afterHook, rollbackHook := buildSelfUpdateLifecycleHooks(appData, binDir)
+	if beforeHook == nil || afterHook == nil || rollbackHook == nil {
+		t.Fatal("expected hardened lifecycle hooks for self-update")
+	}
+	sysCalls = nil
+	if err := afterHook(context.Background(), true, "0.6.0", nil); err != nil {
+		t.Fatalf("hardened afterHook failed: %v", err)
+	}
+	if len(sysCalls) != 2 || sysCalls[0][0] != "start" || sysCalls[0][1] != hardenedSignerUnitName || sysCalls[1][1] != hardenedAppUnitName {
+		t.Fatalf("unexpected hardened afterHook systemctl calls: %+v", sysCalls)
+	}
+
+	// 2. Control verbs stop/start/restart both units cleanly.
+	sysCalls = nil
+	for _, verb := range []string{"stop", "start", "restart"} {
+		if err := run([]string{"server", verb, "--hardened", "--data-dir", appData}, nil, io.Discard, io.Discard); err != nil {
+			t.Fatalf("server %s --hardened: %v", verb, err)
+		}
+	}
+	if len(sysCalls) != 6 {
+		t.Fatalf("expected 6 systemctl calls across stop/start/restart, got %d: %+v", len(sysCalls), sysCalls)
+	}
+
+	// 3. Failed health probe on upgrade rolls back binary and unit files cleanly!
+	binPayload = []byte("fased-app-v2-broken")
+	healthErr = errors.New("health endpoint 503")
+	sysCalls = nil
+	err := run([]string{
+		"server", "install", "--hardened",
+		"--service-manager", "systemd",
+		"--transport", "ssh",
+		"--listen", "127.0.0.1:7341",
+		"--prefix", binDir,
+		"--data-dir", appData,
+		"--signer-data-dir", signerData,
+		"--service-dir", serviceDir,
+		"--cred-dir", credDir,
+	}, nil, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "rolled back") {
+		t.Fatalf("expected hardened upgrade rollback error, got %v", err)
+	}
+	gotBin, _ := os.ReadFile(binPath)
+	if string(gotBin) != "fased-app-v1" {
+		t.Fatalf("binary not rolled back cleanly: got=%q", gotBin)
+	}
+	gotAppUnit, _ := os.ReadFile(appUnitPath)
+	if !bytes.Equal(gotAppUnit, v1AppUnit) {
+		t.Fatalf("app unit not rolled back cleanly:\ngot:\n%s\nwant:\n%s", gotAppUnit, v1AppUnit)
+	}
+
+	// 4. Uninstall disables units and preserves state unless --purge is passed.
+	healthErr = nil
+	if err := run([]string{
+		"server", "uninstall", "--hardened",
+		"--data-dir", appData,
+		"--signer-data-dir", signerData,
+		"--service-dir", serviceDir,
+		"--cred-dir", credDir,
+	}, nil, io.Discard, io.Discard); err != nil {
+		t.Fatalf("hardened uninstall: %v", err)
+	}
+	if _, err := os.Stat(appUnitPath); !os.IsNotExist(err) {
+		t.Fatalf("app unit was not removed: %v", err)
+	}
+	if _, err := os.Stat(signerUnitPath); !os.IsNotExist(err) {
+		t.Fatalf("signer unit was not removed: %v", err)
+	}
+	if _, err := os.Stat(appData); err != nil {
+		t.Fatalf("state dir should be preserved without --purge: %v", err)
+	}
+}

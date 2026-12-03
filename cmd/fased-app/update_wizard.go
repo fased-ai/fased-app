@@ -230,6 +230,38 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 	if raw, rErr := core.ReadPrivateFile(filepath.Join(resolvedData, serverConfigFile)); rErr == nil {
 		var cfg serverConfig
 		if json.Unmarshal(raw, &cfg) == nil && cfg.BinaryPath != "" && filepath.Clean(filepath.Dir(cfg.BinaryPath)) == filepath.Clean(absTarget) {
+			if cfg.Hardened {
+				listen := cfg.Listen
+				before = func(ctx context.Context) (bool, error) {
+					wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
+					if !wasRunning {
+						return false, nil
+					}
+					if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
+						return true, stopErr
+					}
+					return true, nil
+				}
+				after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+					if !wasRunning {
+						return nil
+					}
+					if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
+						return startErr
+					}
+					return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
+				}
+				rollback = func(ctx context.Context, wasRunning bool) error {
+					if !wasRunning {
+						return nil
+					}
+					if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
+						return startErr
+					}
+					return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
+				}
+				return before, after, rollback
+			}
 			manager := cfg.ServiceManager
 			if norm, nErr := normalizeServerServiceManager(manager); nErr == nil {
 				manager = norm
