@@ -161,25 +161,27 @@ func TestPinnedProtocolStatsBindingAndFallback(t *testing.T) {
 		},
 		"leaderboardAllTime": []map[string]any{
 			{
-				"wallet":            "3fMademoMinerBravo22222222222222222222222zXLC",
-				"rounds":            10,
-				"entries":           53,
-				"exactHits":         10,
-				"winRounds":         8,
-				"lossRounds":        2,
-				"hitRateBps":        1830,
-				"currentStreak":     4,
-				"bestStreak":        4,
-				"stakeLamports":     "21200000000",
-				"returnedLamports":  "19600000000",
-				"netSolLamports":    "-1600000000",
-				"forfeitedLamports": "1600000000",
-				"roiBps":            -748,
-				"satAtoms":          "744057187385",
-				"btcAtoms":          "45148",
-				"favoriteRange":     0,
-				"bestRoundSlot":     "209",
-				"worstRoundSlot":    nil,
+				"wallet":             "3fMademoMinerBravo22222222222222222222222zXLC",
+				"rounds":             10,
+				"entries":            53,
+				"exactHits":          10,
+				"winRounds":          8,
+				"lossRounds":         2,
+				"hitRateBps":         1830,
+				"currentStreak":      4,
+				"bestStreak":         4,
+				"stakeLamports":      "21200000000",
+				"returnedLamports":   "19600000000",
+				"netSolLamports":     "-1600000000",
+				"forfeitedLamports":  "1600000000",
+				"roiBps":             -748,
+				"satAtoms":           "744057187385",
+				"btcAtoms":           "45148",
+				"favoriteRange":      0,
+				"rangeCounts":        []int{3, 1, 2, 0, 1},
+				"rangeStakeLamports": []string{"1000000000", "200000000", "400000000", "0", "200000000"},
+				"bestRoundSlot":      "209",
+				"worstRoundSlot":     nil,
 			},
 		},
 		"recentRoundsWithMiners": []map[string]any{
@@ -250,6 +252,9 @@ func TestPinnedProtocolStatsBindingAndFallback(t *testing.T) {
 	}
 	if len(lb.Winners) != 1 || lb.Winners[0].BestStreak != 4 || lb.Winners[0].ROIBps != -748 {
 		t.Fatalf("unexpected winner row: %+v", lb.Winners)
+	}
+	if lb.Winners[0].RangeCounts[0] != 3 || lb.Winners[0].RangeStakeSOL[0] != 1.0 || lb.Winners[0].RangeStakeSOL[2] != 0.4 {
+		t.Fatalf("expected mapped rangeCounts & rangeStakeSol on winner row, got counts=%v stake=%v", lb.Winners[0].RangeCounts, lb.Winners[0].RangeStakeSOL)
 	}
 	if len(lb.Windows) != 4 || lb.Windows["24h"].AvgWinRateBps != 2500 {
 		t.Fatalf("expected 4 windows with 24h winRate 2500, got %+v", lb.Windows["24h"])

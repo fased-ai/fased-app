@@ -1,4 +1,5 @@
 import type { AgentV2CoreClient } from "./agents-v2";
+import type { StrategyPipelineSpec } from "./pages/mine/mine-strategy-pipeline";
 import { listWallets, requestStepUpToken, type SolanaWallet } from "./wallets";
 
 type CoreReq = Pick<AgentV2CoreClient, "request">;
@@ -12,6 +13,33 @@ export interface StrategyPreset {
   curve: number[];
 }
 
+export interface StrategyUTCWindow {
+  startMinute: number;
+  endMinute: number;
+}
+
+export interface StrategyCondition {
+  metric: "realizedVolBps" | "returnBps" | string;
+  lookbackMinutes: number;
+  operator: "lte" | "gte" | string;
+  valueBps: number;
+}
+
+export interface StrategyRule {
+  when?: StrategyCondition[];
+  weightsBps: number[];
+  preset?: string;
+}
+
+export interface StrategySchedule {
+  rounds?: number;
+  cadence?: number;
+  cooldownRounds?: number;
+  maxRoundsPerUtcDay?: number;
+  everyNthRound?: number;
+  maxRoundsTotal?: number;
+}
+
 export interface SavedStrategy {
   id: string;
   name: string;
@@ -19,6 +47,11 @@ export interface SavedStrategy {
   mode: string;
   bucketsBps: number[];
   curve: number[];
+  utcWindows?: StrategyUTCWindow[];
+  conditions?: StrategyCondition[];
+  rules?: StrategyRule[];
+  schedule?: StrategySchedule;
+  pipeline?: StrategyPipelineSpec;
   source: string;
   createdAt: number;
   updatedAt: number;
@@ -263,6 +296,8 @@ export interface LeaderboardMiner {
   earnedSat: number;
   earnedBtc: number;
   favoriteRange?: number;
+  rangeCounts?: number[];
+  rangeStakeSol?: number[];
   bestRoundSlot?: number;
   bestRoundNetSol?: number;
   bestRoundSat?: number;
@@ -278,12 +313,15 @@ export interface RoundMinerEntry {
   exactHits: number;
   committedSol: number;
   returnedSol: number;
+  exactStakeSol?: number;
   netSol: number;
   forfeitedSol?: number;
   roiBps: number;
   earnedSat: number;
   earnedBtc: number;
   favoriteRange?: number;
+  rangeCounts?: number[];
+  rangeStakeSol?: number[];
 }
 
 export interface LeaderboardRound {
@@ -598,23 +636,31 @@ export interface SimulateRequest {
   curve?: number[];
   perRoundSol: number;
   limit?: number;
+  utcWindows?: StrategyUTCWindow[];
+  conditions?: StrategyCondition[];
+  rules?: StrategyRule[];
+  schedule?: StrategySchedule;
 }
 
 export interface SimulateOutcome {
   roundSlot: number;
   winningRange?: number;
-  kind: "exact" | "near" | "miss" | "void";
+  kind: "exact" | "near" | "miss" | "void" | "skip";
   returnPct: number;
 }
 
 export interface SimulateResponse {
   rounds: number;
+  skippedRounds?: number;
   exactHitPct: number;
   avgCreditPct: number;
   retainedPct: number;
   netSol: number;
   estSat: number;
+  estBtc?: number;
+  satPer001Sol?: number;
   totalCommitted: number;
+  cumSeries?: number[];
   outcomes: SimulateOutcome[];
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,10 +40,10 @@ type Engine struct {
 	fixture              bool
 	onRPCUsage           func(host, method string, credits int64)
 	httpClient           *http.Client
+	safeHTTPClient       *http.Client
 	now                  func() time.Time
 
 	cacheMu            sync.RWMutex
-	rpcCache           map[string]cachedRPCSnapshot
 	globalCache        map[string]cachedGlobalSnapshot
 	walletCache        map[string]cachedWalletOverlay
 	progAuthCache      map[string]cachedProgramAuthority
@@ -58,6 +59,9 @@ type Engine struct {
 	globalFlight     callFlight[rpcSnapshot]
 	walletFlight     callFlight[cachedWalletOverlay]
 	roundItemsFlight callFlight[[]ClaimableRoundItem]
+	indexerFlight    callFlight[cachedIndexerPayload]
+	fcodFlight       callFlight[FcodStakingState]
+	lpMarketFlight   callFlight[*LPMarketStats]
 
 	keeperMu            sync.Mutex
 	keeperStarted       bool
@@ -96,7 +100,12 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	dbPath := filepath.Join(dir, "mining.sqlite")
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)")
+	dsn := (&url.URL{
+		Scheme:   "file",
+		Path:     filepath.ToSlash(dbPath),
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)",
+	}).String()
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -243,6 +252,7 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 		`ALTER TABLE mining_entries ADD COLUMN sol_escape INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE mining_streak ADD COLUMN inner_bps INTEGER NOT NULL DEFAULT 5`,
 		`ALTER TABLE mining_streak ADD COLUMN outer_bps INTEGER NOT NULL DEFAULT 20`,
+		`ALTER TABLE mining_saved_strategies ADD COLUMN config_json TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, aErr := db.Exec(ddl); aErr != nil && !strings.Contains(strings.ToLower(aErr.Error()), "duplicate column") {
 			_ = db.Close()
@@ -269,7 +279,8 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 	if fn, ok := cfg.Now.(func() time.Time); ok && fn != nil {
 		nowFn = fn
 	}
-	hc := netguard.NewSafeClient(6*time.Second, netguard.Options{AllowLoopback: false})
+	safeHC := netguard.NewSafeClient(15*time.Second, netguard.Options{})
+	hc := safeHC
 	if customHC, ok := cfg.HTTPClient.(*http.Client); ok && customHC != nil {
 		hc = customHC
 	}
@@ -310,8 +321,8 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 		fixture:              cfg.FixtureMode,
 		onRPCUsage:           cfg.OnRPCUsage,
 		httpClient:           hc,
+		safeHTTPClient:       safeHC,
 		now:                  nowFn,
-		rpcCache:             make(map[string]cachedRPCSnapshot),
 		globalCache:          make(map[string]cachedGlobalSnapshot),
 		walletCache:          make(map[string]cachedWalletOverlay),
 		progAuthCache:        make(map[string]cachedProgramAuthority),
@@ -344,6 +355,12 @@ func (e *Engine) Close() error {
 		delete(e.subs, ch)
 	}
 	e.mu.Unlock()
+	if e.httpClient != nil {
+		e.httpClient.CloseIdleConnections()
+	}
+	if e.safeHTTPClient != nil && e.safeHTTPClient != e.httpClient {
+		e.safeHTTPClient.CloseIdleConnections()
+	}
 	if e.saltKey != nil {
 		clear(e.saltKey)
 		e.saltKey = nil

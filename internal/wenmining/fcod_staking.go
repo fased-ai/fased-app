@@ -21,7 +21,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
-const fcodStateCacheTTLSec = 10
+const fcodStateCacheTTLSec = 60
 
 type cachedFcodState struct {
 	fetchedAt int64
@@ -115,29 +115,49 @@ func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID stri
 		return st, nil
 	}
 
-	// 1. Direct sovereign RPC read when operator configured FCOD vault env pins.
-	if progID, fcodMint, ok := custody.EffectiveFcodStakingConfig(c); ok {
-		if st, err := e.readFcodVaultOnChain(ctx, c, walletID, pub, progID, fcodMint, nowSec); err == nil {
+	st, _ := e.fcodFlight.Do(cacheKey, func() (FcodStakingState, error) {
+		e.cacheMu.RLock()
+		c2, ok2 := e.fcodCache[cacheKey]
+		e.cacheMu.RUnlock()
+		tNow := e.now().UTC().Unix()
+		if ok2 && tNow >= c2.fetchedAt && tNow-c2.fetchedAt < fcodStateCacheTTLSec {
+			return c2.state, nil
+		}
+
+		// 1. Direct sovereign RPC read when operator configured FCOD vault env pins.
+		if progID, fcodMint, ok := custody.EffectiveFcodStakingConfig(c); ok {
+			if st, err := e.readFcodVaultOnChain(ctx, c, walletID, pub, progID, fcodMint, tNow); err == nil {
+				e.cacheMu.Lock()
+				if len(e.fcodCache) > 256 {
+					clear(e.fcodCache)
+				}
+				e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: tNow, state: st}
+				e.cacheMu.Unlock()
+				return st, nil
+			}
+		}
+
+		// 2. Fallback read from pinned WEN fcod-staking state endpoint (if live on Devnet/custom).
+		if st, ok := e.fetchRemoteFcodState(ctx, c, pub, tNow); ok {
 			e.cacheMu.Lock()
-			e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: nowSec, state: st}
+			if len(e.fcodCache) > 256 {
+				clear(e.fcodCache)
+			}
+			e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: tNow, state: st}
 			e.cacheMu.Unlock()
 			return st, nil
 		}
-	}
 
-	// 2. Fallback read from pinned WEN fcod-staking state endpoint (if live on Devnet/custom).
-	if st, ok := e.fetchRemoteFcodState(ctx, c, pub, nowSec); ok {
+		// 3. Honest read-only preview fallback (no synthetic fake rate history).
+		st := previewFcodStakingState(c, tNow, "preview")
 		e.cacheMu.Lock()
-		e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: nowSec, state: st}
+		if len(e.fcodCache) > 256 {
+			clear(e.fcodCache)
+		}
+		e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: tNow, state: st}
 		e.cacheMu.Unlock()
 		return st, nil
-	}
-
-	// 3. Honest read-only preview fallback (no synthetic fake rate history).
-	st := previewFcodStakingState(c, nowSec, "preview")
-	e.cacheMu.Lock()
-	e.fcodCache[cacheKey] = cachedFcodState{fetchedAt: nowSec, state: st}
-	e.cacheMu.Unlock()
+	})
 	return st, nil
 }
 
@@ -553,7 +573,8 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		return custody.WalletReview{}, nil, errors.New("amount must be > 0")
 	}
 	st, _ := e.GetFcodStakingState(ctx, c, req.WalletID)
-	if st.Paused {
+	// On-chain fcode-staking intentionally allows RedeemInstant even when state.paused is set.
+	if st.Paused && op == custody.MiningOpFcodDeposit {
 		return custody.WalletReview{}, nil, errors.New("FCOD staking vault is currently paused")
 	}
 	dec := st.Decimals

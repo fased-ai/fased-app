@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"net/http"
@@ -20,13 +21,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
-
-type cachedRPCSnapshot struct {
-	fetchedAt int64
-	cluster   string
-	walletID  string
-	data      rpcSnapshot
-}
 
 type clusterBinding struct {
 	Cluster   string
@@ -160,7 +154,7 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 			Message string `json:"message"`
 		} `json:"error"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("rpc decode failed (%s)", sanitizeRPCHost(e.devnetRPC))
 	}
 	if out.Error != nil {
@@ -552,15 +546,17 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 	}
 
 	type perMiner struct {
-		address    string
-		entries    int
-		exactHits  int
-		stake      uint64
-		returned   uint64
-		forfeited  uint64
-		sat        uint64
-		creditWt   *big.Int
-		rangeStake [5]uint64
+		address     string
+		entries     int
+		exactHits   int
+		stake       uint64
+		exactStake  uint64
+		returned    uint64
+		forfeited   uint64
+		sat         uint64
+		creditWt    *big.Int
+		rangeStake  [5]uint64
+		rangeCounts [5]int
 	}
 	byOwner := make(map[string]*perMiner)
 	var rangeStakeLamports [5]uint64
@@ -590,10 +586,12 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 			pm.sat += row.Sat
 			if row.Exact {
 				pm.exactHits++
+				pm.exactStake += row.Amount
 			}
 			if row.Selection != nil && int(*row.Selection) < 5 {
 				b := int(*row.Selection)
 				pm.rangeStake[b] += row.Amount
+				pm.rangeCounts[b]++
 				rangeStakeLamports[b] += row.Amount
 			}
 			if row.CreditPpm > 0 {
@@ -643,6 +641,10 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 				btcAtoms = num.Uint64()
 			}
 		}
+		var minerRangeSOL [5]float64
+		for b := 0; b < 5; b++ {
+			minerRangeSOL[b] = float64(pm.rangeStake[b]) / 1e9
+		}
 		miners = append(miners, RoundMinerEntry{
 			Address:       pm.address,
 			ShortAddress:  shortB58(pm.address),
@@ -650,12 +652,15 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 			ExactHits:     pm.exactHits,
 			CommittedSOL:  float64(pm.stake) / 1e9,
 			ReturnedSOL:   float64(pm.returned) / 1e9,
+			ExactStakeSOL: float64(pm.exactStake) / 1e9,
 			NetSOL:        float64(netLamports) / 1e9,
 			ForfeitedSOL:  float64(pm.forfeited) / 1e9,
 			ROIBps:        roiBps,
 			EarnedSAT:     float64(pm.sat) / 1e9,
 			EarnedBTC:     float64(btcAtoms) / 1e8,
 			FavoriteRange: fav,
+			RangeStakeSOL: minerRangeSOL,
+			RangeCounts:   pm.rangeCounts,
 		})
 	}
 	sort.Slice(miners, func(i, j int) bool {
@@ -1282,11 +1287,6 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 func (e *Engine) invalidateRPCCache(cluster string) {
 	c := normalizeCluster(cluster)
 	e.cacheMu.Lock()
-	for k, v := range e.rpcCache {
-		if v.cluster == c {
-			delete(e.rpcCache, k)
-		}
-	}
 	for k, v := range e.globalCache {
 		if v.cluster == c {
 			delete(e.globalCache, k)

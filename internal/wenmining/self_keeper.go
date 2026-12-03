@@ -188,6 +188,9 @@ func (e *Engine) manifestHTTPClient() *http.Client {
 	if len(e.manifestURLs) > 0 && e.httpClient != nil {
 		return e.httpClient
 	}
+	if e.safeHTTPClient != nil {
+		return e.safeHTTPClient
+	}
 	return netguard.NewSafeClient(8*time.Second, netguard.Options{})
 }
 
@@ -315,6 +318,9 @@ func (e *Engine) emitUniqueEvent(key string, ev MiningEvent) {
 		e.keeperMu.Unlock()
 		return
 	}
+	if len(e.emittedEvents) > 512 {
+		clear(e.emittedEvents)
+	}
 	e.emittedEvents[key] = nowSec
 	e.keeperMu.Unlock()
 	e.publish(ev)
@@ -417,9 +423,10 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	e.keeperMu.Lock()
 	// Sync manifest when explicit URLs are configured OR at least 1 active mining wallet exists (never burn idle HTTP/RPC on 0-wallet installs).
 	dueManifest := len(e.manifestURLs) > 0 || (!e.fixture && len(targets) > 0)
-	sinceSync := nowSec - e.lastManifestSync
+	lastSync := e.lastManifestSync
+	sinceSync := nowSec - lastSync
 	e.keeperMu.Unlock()
-	if dueManifest && (e.lastManifestSync == 0 || sinceSync >= int64(e.manifestSyncInterval.Seconds())) {
+	if dueManifest && (lastSync == 0 || sinceSync >= int64(e.manifestSyncInterval.Seconds())) {
 		_, _ = e.SyncManifest(ctx)
 	}
 
@@ -1434,6 +1441,34 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			commitCurve = WeightsBpsToCurve(eval.RecommendedWeights)
 			pipelineBranch = eval.ActiveBranch
 			pipelinePreset = eval.PresetKey
+		} else if sess.StrategyID != "" {
+			if savedStrat, ok := e.GetSavedStrategy(ctx, sess.StrategyID); ok && (len(savedStrat.UTCWindows) > 0 || len(savedStrat.Conditions) > 0 || len(savedStrat.Rules) > 0) {
+				if !isInUTCWindows(nowSec, savedStrat.UTCWindows) {
+					msg := fmt.Sprintf("Paused outside %s UTC window", savedStrat.Name)
+					if sess.LastDecision != msg {
+						sess.LastDecision = msg
+						saveSession(sess)
+					}
+					continue
+				}
+				streak, _ := e.ListStreak(ctx, 144)
+				priorMoves := make([]float64, 0, len(streak))
+				for _, s := range streak {
+					priorMoves = append(priorMoves, float64(s.MoveBps))
+				}
+				if len(savedStrat.Conditions) > 0 && !evalStrategyConditions(savedStrat.Conditions, priorMoves) {
+					msg := fmt.Sprintf("Skipped #%d: entry filter not met (%s)", round.RoundSlot, savedStrat.Name)
+					if sess.LastDecision != msg {
+						sess.LastDecision = msg
+						saveSession(sess)
+					}
+					continue
+				}
+				if len(savedStrat.Rules) > 0 {
+					wBps := resolveStrategyBuckets(savedStrat.Buckets, savedStrat.Rules, priorMoves)
+					commitCurve = WeightsBpsToCurve([5]int{int(wBps[0]), int(wBps[1]), int(wBps[2]), int(wBps[3]), int(wBps[4])})
+				}
+			}
 		}
 
 		// On live RPC, verify sufficient SOL + 0.005 SOL gas reserve before committing.

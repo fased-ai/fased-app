@@ -264,3 +264,41 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 		t.Fatalf("expected maxDrawdownSol circuit breaker to stop Asia session before round 3, got %+v", byID[sAsia.ID])
 	}
 }
+
+func TestBacktestPipelineForfeitureMatchesOnChainConstants(t *testing.T) {
+	t.Parallel()
+	// Flat 100% tails preset: when all bars close in bucket C (0 bps move), every round is dist>=2 (far miss),
+	// so on-chain forfeiture = 10% -> retained MUST be exact 90.00% (not legacy 85.00%).
+	bars := make([]CandleBar, 40)
+	baseTs := int64(1_760_000_000)
+	for i := range bars {
+		bars[i] = CandleBar{
+			Time:   baseTs + int64(i*600),
+			Open:   100_000,
+			High:   100_005,
+			Low:    99_995,
+			Close:  100_000,
+			Volume: 10,
+		}
+	}
+	pipe := SanitizePipeline(PipelineSpec{
+		Schema:     PipelineSchemaV1,
+		ID:         "forf-check",
+		Name:       "Forfeiture Check",
+		Schedule:   PipelineSchedule{DurationHours: 4, EveryN: 1, SessionWindow: "all"},
+		Indicators: PipelineIndicators{EmaCross: false, Rsi14: false, Supertrend: false, BbSqueeze: false, Atr10m: false},
+		Thresholds: PipelineThresholds{Combinator: "or"},
+		Rules:      PipelineRules{Squeeze: "tails", HighVol: "tails", Bullish: "tails", Bearish: "tails", Neutral: "tails"},
+		Sizing:     PipelineSizing{PerRoundSol: 0.1},
+	})
+	bt := BacktestPipeline(pipe, bars, 5, 20)
+	if bt.RoundsPlayed == 0 {
+		t.Fatal("expected non-zero RoundsPlayed")
+	}
+	// Tails preset is {3500,1000,1000,1000,3500}; on 0 bps move (inner=5, outer=20, prox=0.5):
+	// ret = 0.10*0.995 + 0.20*(0.90 + 0.05*0.5) + 0.70*0.90 = 0.9145 (vs legacy broken 0.8870).
+	wantNet := float64(bt.RoundsPlayed) * 0.1 * (0.9145 - 1.0)
+	if bt.NetSOL < wantNet-0.0001 || bt.NetSOL > wantNet+0.0001 {
+		t.Fatalf("expected on-chain forfeiture NetSOL=%.6f (0.9145 payout), got %.6f", wantNet, bt.NetSOL)
+	}
+}
