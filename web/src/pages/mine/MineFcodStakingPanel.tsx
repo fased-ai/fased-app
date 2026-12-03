@@ -107,6 +107,12 @@ export function MineFcodStakingPanel({
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
+  const switchMode = (next: "stake" | "unstake") => {
+    if (next === mode) return;
+    setMode(next);
+    setAmountInput("");
+  };
+
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
   const hasWallet = Boolean(selectedWalletId);
   const configured = Boolean(fcodState?.configured);
@@ -138,12 +144,14 @@ export function MineFcodStakingPanel({
 
   useEffect(() => {
     if (!isStreaming) return;
-    setNowSec(Math.floor(Date.now() / 1000));
+    const now = Math.floor(Date.now() / 1000);
+    setNowSec(now);
+    const intervalMs = streamEndTs - now >= 3600 ? 5000 : 1000;
     const timer = window.setInterval(() => {
       if (typeof document === "undefined" || !document.hidden) {
         setNowSec(Math.floor(Date.now() / 1000));
       }
-    }, 1000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [isStreaming, streamEndTs]);
 
@@ -1331,14 +1339,14 @@ export function MineFcodStakingPanel({
                 <button
                   type="button"
                   aria-pressed={mode === "stake"}
-                  onClick={() => setMode("stake")}
+                  onClick={() => switchMode("stake")}
                 >
                   Deposit
                 </button>
                 <button
                   type="button"
                   aria-pressed={mode === "unstake"}
-                  onClick={() => setMode("unstake")}
+                  onClick={() => switchMode("unstake")}
                 >
                   Redeem
                 </button>
@@ -1452,6 +1460,16 @@ export function MineFcodStakingPanel({
                         </div>
                       )}
                     </dl>
+                    {mode === "stake" && fcodState && walletFcod < 1 && (
+                      <p
+                        className="wrx-muted-line"
+                        style={{ margin: "4px 0 0", fontSize: 12 }}
+                      >
+                        {walletFcod === 0
+                          ? "Acquire at least 1 FCOD to deposit."
+                          : "Minimum deposit is 1 FCOD."}
+                      </p>
+                    )}
                   </>
                 )}
               </div>
@@ -1467,11 +1485,15 @@ export function MineFcodStakingPanel({
                       else onRedeem(parsedAmount);
                     }}
                   >
-                    {mode === "stake" && paused
-                      ? "Vault paused"
-                      : mode === "stake"
-                        ? "Deposit FCOD"
-                        : "Redeem xFCOD"}
+                    {busy
+                      ? mode === "stake"
+                        ? "Depositing…"
+                        : "Redeeming…"
+                      : mode === "stake" && paused
+                        ? "Vault paused"
+                        : mode === "stake"
+                          ? "Deposit FCOD"
+                          : "Redeem xFCOD"}
                   </button>
                 </div>
               )}

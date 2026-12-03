@@ -307,6 +307,14 @@ export function MineAllocationCurve({
       onPointerDown={
         onRebalance
           ? (e) => {
+              if (e.pointerType === "mouse" && e.button !== 0) return;
+              if (
+                hostRef.current &&
+                e.target instanceof Node &&
+                !hostRef.current.contains(e.target)
+              ) {
+                return;
+              }
               e.preventDefault();
               draggingRef.current = true;
               e.currentTarget.setPointerCapture?.(e.pointerId);
@@ -326,14 +334,19 @@ export function MineAllocationCurve({
         onRebalance
           ? (e) => {
               draggingRef.current = false;
-              e.currentTarget.releasePointerCapture?.(e.pointerId);
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture?.(e.pointerId);
+              }
             }
           : undefined
       }
       onPointerCancel={
         onRebalance
-          ? () => {
+          ? (e) => {
               draggingRef.current = false;
+              if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+                e.currentTarget.releasePointerCapture?.(e.pointerId);
+              }
             }
           : undefined
       }

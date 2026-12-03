@@ -11,6 +11,7 @@ import {
   LineStyle,
   createChart,
   createSeriesMarkers,
+  type AutoscaleInfoProvider,
   type IChartApi,
   type IPriceLine,
   type ISeriesApi,
@@ -193,6 +194,7 @@ export interface MineMarketChartProps {
   onClaimUserRound?: (roundSlot: number) => void;
   onInspectUserRound?: (roundSlot: number) => void;
   onCloneUserRound?: (marker: UserChartMarker) => void;
+  claimBusy?: boolean;
   onPriceAlertTriggered?: (alert: {
     price: number;
     direction: "above" | "below";
@@ -1154,6 +1156,7 @@ interface TradingViewCanvasProps {
   onClaimUserRound?: (roundSlot: number) => void;
   onInspectUserRound?: (roundSlot: number) => void;
   onCloneUserRound?: (marker: UserChartMarker) => void;
+  claimBusy?: boolean;
   topOverlay: ReactNode;
   onHover: (pt: TvHoverPoint | null) => void;
   onClickOutcomeTime?: (timeSec: number) => void;
@@ -1202,6 +1205,7 @@ function TradingViewCanvas({
   onClaimUserRound,
   onInspectUserRound,
   onCloneUserRound,
+  claimBusy = false,
   topOverlay,
   onHover,
   onClickOutcomeTime,
@@ -1229,6 +1233,16 @@ function TradingViewCanvas({
   const macdHistRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const autoscaleBoundsRef = useRef<{ min: number; max: number } | null>(null);
+  const expandRangeAutoscale = useRef<AutoscaleInfoProvider>((original) => {
+    const res = original();
+    const b = autoscaleBoundsRef.current;
+    if (res?.priceRange && b) {
+      res.priceRange.minValue = Math.min(res.priceRange.minValue, b.min);
+      res.priceRange.maxValue = Math.max(res.priceRange.maxValue, b.max);
+    }
+    return res;
+  }).current;
   const seriesKindRef = useRef<MainSeriesKind | null>(null);
   const seriesSyncRef = useRef<{
     key: string;
@@ -2143,10 +2157,32 @@ function TradingViewCanvas({
     }
   }, [showMacd, prepared.macdData]);
 
+  const bandRefPrice =
+    anchorOpenPrice ??
+    prepared.rawBars[prepared.rawBars.length - 1]?.close ??
+    null;
+  const computeRangeAutoscaleBounds = () => {
+    if (
+      interval !== "1d" &&
+      (showRangeLines || showPreviewBands) &&
+      bandRefPrice &&
+      bandRefPrice > 0
+    ) {
+      const padRel = Math.max((rangeOuterBps / 10_000) * 1.55, 0.0028);
+      return {
+        min: bandRefPrice * (1 - padRel),
+        max: bandRefPrice * (1 + padRel),
+      };
+    }
+    return null;
+  };
+  autoscaleBoundsRef.current = computeRangeAutoscaleBounds();
+
   // Sync main series, volume, overlays, markers & viewport incrementally
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
+    autoscaleBoundsRef.current = computeRangeAutoscaleBounds();
 
     const desiredKind: MainSeriesKind =
       tab === "Line"
@@ -2181,6 +2217,7 @@ function TradingViewCanvas({
           lineWidth: 2,
           priceLineColor: "#2FB88C",
           lastValueVisible: true,
+          autoscaleInfoProvider: expandRangeAutoscale,
         });
       } else if (desiredKind === "Baseline") {
         const basePrice =
@@ -2198,6 +2235,7 @@ function TradingViewCanvas({
           bottomFillColor2: "rgba(224, 86, 111, 0.26)",
           lineWidth: 2,
           lastValueVisible: true,
+          autoscaleInfoProvider: expandRangeAutoscale,
         });
       } else if (desiredKind === "Bar") {
         seriesRef.current = chart.addSeries(BarSeries, {
@@ -2205,6 +2243,7 @@ function TradingViewCanvas({
           downColor: "#E0566F",
           thinBars: false,
           lastValueVisible: true,
+          autoscaleInfoProvider: expandRangeAutoscale,
         });
       } else {
         seriesRef.current = chart.addSeries(CandlestickSeries, {
@@ -2216,6 +2255,7 @@ function TradingViewCanvas({
           wickDownColor: "#E0566F",
           priceLineColor: "#2FB88C",
           lastValueVisible: true,
+          autoscaleInfoProvider: expandRangeAutoscale,
         });
       }
       seriesKindRef.current = desiredKind;
@@ -3984,17 +4024,28 @@ function TradingViewCanvas({
                     strokeWidth={1.5}
                   />
                   {pb.h >= 13 && (
-                    <text
-                      x={pb.x + pb.w - 4}
-                      y={pb.y + pb.h / 2 + 3.5}
-                      textAnchor="end"
-                      fill={pb.color}
-                      fillOpacity={0.92}
-                      fontSize="9.5"
-                      fontWeight="700"
-                    >
-                      {pb.letter} {pb.pctLabel}
-                    </text>
+                    <>
+                      <rect
+                        x={pb.x + 2}
+                        y={pb.y + pb.h / 2 - 6.5}
+                        width={pb.w - 4}
+                        height={13}
+                        rx={3}
+                        fill="var(--wt-surface)"
+                        fillOpacity={0.9}
+                      />
+                      <text
+                        x={pb.x + pb.w - 4}
+                        y={pb.y + pb.h / 2 + 3.5}
+                        textAnchor="end"
+                        fill={pb.color}
+                        fillOpacity={0.95}
+                        fontSize="9.5"
+                        fontWeight="700"
+                      >
+                        {pb.letter} {pb.pctLabel}
+                      </text>
+                    </>
                   )}
                 </g>
               ))}
@@ -4497,11 +4548,20 @@ function TradingViewCanvas({
                     key={m.roundSlot}
                     type="button"
                     className={`rmc-pos-queued-chip${isQueued ? " is-queued" : " is-planned"}${isActive ? " is-selected" : ""}`}
+                    title={
+                      isQueued
+                        ? `Queued round #${m.roundSlot}`
+                        : `Draft preview · Round #${m.roundSlot} (not committed yet)`
+                    }
                     onMouseEnter={() => enterHover(m.roundSlot)}
                     onMouseLeave={() => leaveHover(m.roundSlot)}
                     onClick={(e) => togglePin(m.roundSlot, e)}
                   >
-                    <i className="rmc-pos-dot" aria-hidden="true" />
+                    {isQueued ? (
+                      <i className="rmc-pos-dot" aria-hidden="true" />
+                    ) : (
+                      <em className="rmc-pos-plan-tag">Next</em>
+                    )}
                     <b>#{m.roundSlot}</b>
                     {m.committedSol && <span>{m.committedSol} SOL</span>}
                     <small>{formatClockHHMM(m.time)}</small>
@@ -4691,6 +4751,7 @@ function TradingViewCanvas({
                       <button
                         type="button"
                         className="rmc-pos-btn-claim"
+                        disabled={Boolean(claimBusy)}
                         onClick={() => {
                           setPinnedSlot(null);
                           setHoveredTagSlot(null);
@@ -4786,6 +4847,7 @@ export function MineMarketChart({
   onClaimUserRound,
   onInspectUserRound,
   onCloneUserRound,
+  claimBusy = false,
   onPriceAlertTriggered,
 }: MineMarketChartProps) {
   const topbarRef = useRef<HTMLDivElement | null>(null);
@@ -5740,7 +5802,10 @@ export function MineMarketChart({
               </span>
             )}
             {showRsi && (
-              <span className="rmc-ind-tag" style={{ color: "#33A9B8" }}>
+              <span
+                className="rmc-ind-tag"
+                style={{ color: "var(--wt-cyan-text)" }}
+              >
                 RSI
                 {typeof legendBar.rsi === "number"
                   ? ` ${legendBar.rsi.toFixed(1)}`
@@ -5781,7 +5846,10 @@ export function MineMarketChart({
               </span>
             )}
             {showRsi && typeof legendBar.rsi === "number" && (
-              <span className="rmc-ind-tag" style={{ color: "#33A9B8" }}>
+              <span
+                className="rmc-ind-tag"
+                style={{ color: "var(--wt-cyan-text)" }}
+              >
                 RSI {legendBar.rsi.toFixed(1)}
               </span>
             )}
@@ -5851,6 +5919,20 @@ export function MineMarketChart({
                   : ""}
               </span>
             )}
+            {inspectedOutcome.matchedMarker?.hasUnclaimed &&
+              onClaimUserRound && (
+                <button
+                  type="button"
+                  className="rmc-oi-btn is-claim"
+                  disabled={Boolean(claimBusy)}
+                  onClick={() => {
+                    onClaimUserRound(inspectedOutcome.outcome.roundSlot);
+                    setInspectedOutcomeTime(null);
+                  }}
+                >
+                  Claim
+                </button>
+              )}
             {inspectedOutcome.matchedMarker?.rangeSol && onCloneUserRound && (
               <button
                 type="button"
@@ -6639,6 +6721,7 @@ export function MineMarketChart({
           onClaimUserRound={onClaimUserRound}
           onInspectUserRound={onInspectUserRound}
           onCloneUserRound={onCloneUserRound}
+          claimBusy={claimBusy}
           topOverlay={hoverLegend}
           onHover={setTvHover}
           onClickOutcomeTime={(sec) =>

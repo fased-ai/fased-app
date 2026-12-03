@@ -33,6 +33,7 @@ import {
 import {
   computeLiveBtcApyPct,
   formatApyPct,
+  projectWensatStreamAt,
 } from "./pages/mine/MineShareCardModal";
 import {
   applyStakePercent,
@@ -605,7 +606,25 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(stakeSrc).toContain("BTC Rewards");
     expect(stakeSrc).toContain("wrx-stake-asset-switch");
     expect(stakeSrc).toContain("MineFcodStakingPanel");
-    expect(stakeSrc).toContain("BTC Yield Simulator");
+    expect(stakeSrc).toContain("projectWensatStreamAt");
+    expect(stakeSrc).toContain("wrx-stake-bridge");
+    expect(stakeSrc).not.toContain("BTC Yield Simulator");
+
+    // Live WENSAT BTC stream projection advances remaining + user claimable pro-rata
+    const projected = projectWensatStreamAt(
+      {
+        observedAt: 1000,
+        phase: 1,
+        totalActiveSat: 100,
+        userActiveSat: 25,
+        streamRemainingBtc: 1,
+        streamEndTs: 1100,
+        claimableBtc: 0.5,
+      },
+      1050,
+    );
+    expect(projected.streamRemainingBtc).toBe("50000000");
+    expect(projected.claimableBtcAtoms).toBe("62500000");
 
     // Exact BigInt WENSAT parser / formatter
     expect(parseSatAtoms("12.5")).toBe(12_500_000_000n);
@@ -1014,18 +1033,22 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(css).toContain("height: 40px !important;");
     expect(css).toContain("width: 188px !important;");
 
-    // Assets Wave 2 + honest guards
+    // Assets Wave 2 + honest guards + M5.6a WEN parity
     expect(assetsSrc).toContain("SupplyDecayMiniChart");
     expect(assetsSrc).toContain("VolatilityArcGauge");
     expect(assetsSrc).toContain("YieldFlowDonut");
-    expect(assetsSrc).toContain("Contrarian Radar");
+    expect(assetsSrc).toContain("Mine edge →");
+    expect(assetsSrc).toContain("Show Strategies Used");
+    expect(assetsSrc).toContain("Yield Flow");
     expect(assetsSrc).toContain("Miner vs. You");
 
-    // Portfolio & Journal Wave 2
+    // Portfolio & Insights Wave 2 + M5.6a WEN parity
     expect(portfolioSrc).toContain('useState<PortfolioMidTab>("journal")');
     expect(portfolioSrc).toContain("wrx-pf-hold-ring");
+    expect(portfolioSrc).toContain("SOL retained");
+    expect(portfolioSrc).toContain("Insights");
     expect(journalSrc).toContain("Sync archive");
-    expect(journalSrc).toContain("QUICK_SETUP_TAGS");
+    expect(journalSrc).not.toContain("QUICK_SETUP_TAGS");
 
     // FCOD Staking Wave 3 + honest guards (ERC-4626 virtual offsets, dust rule removed, Redeem allowed while paused)
     expect(fcodSrc).toContain("xFCOD Share Vault");

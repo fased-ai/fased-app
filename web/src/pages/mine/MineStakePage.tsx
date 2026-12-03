@@ -8,7 +8,13 @@ import type {
   StakingOverviewResponse,
 } from "../../wen-mining";
 import { MineFcodStakingPanel } from "./MineFcodStakingPanel";
-import { computeLiveBtcApyPct, formatApyPct } from "./MineShareCardModal";
+import {
+  computeLiveBtcApyPct,
+  formatApyPct,
+  projectWensatStreamAt,
+} from "./MineShareCardModal";
+
+export { projectWensatStreamAt };
 import {
   exactTip,
   formatBtcHuman,
@@ -290,6 +296,8 @@ export interface MineStakePageProps {
   online?: boolean;
   mainnetLocked: boolean;
   busy: boolean;
+  unclaimedSatAtoms?: bigint;
+  onClaimAndStake?: () => void;
   onStake: (amountSat: number) => void;
   onUnstake: (amountSat: number) => void;
   onActivate: () => void;
@@ -298,37 +306,6 @@ export interface MineStakePageProps {
   onFcodRedeem?: (amountXfcod: number) => void;
   onAddWallet?: () => void;
   onNavigateMine?: () => void;
-}
-
-const SIM_MIN_SAT = 1;
-const SIM_MAX_SAT = 50_000;
-const SIM_PRESETS = [
-  { label: "100", value: 100 },
-  { label: "1k", value: 1_000 },
-  { label: "5k", value: 5_000 },
-  { label: "25k", value: 25_000 },
-] as const;
-
-function simSatToSlider(sat: number): number {
-  const clamped = Math.max(SIM_MIN_SAT, Math.min(SIM_MAX_SAT, sat));
-  return Math.round((Math.log10(clamped) / Math.log10(SIM_MAX_SAT)) * 1000);
-}
-
-function sliderToSimSat(slider: number): number {
-  const raw = Math.round(10 ** ((slider / 1000) * Math.log10(SIM_MAX_SAT)));
-  if (raw <= 100) return Math.max(1, raw);
-  if (raw <= 1_000) return Math.round(raw / 10) * 10;
-  if (raw <= 10_000) return Math.round(raw / 50) * 50;
-  return Math.min(SIM_MAX_SAT, Math.round(raw / 250) * 250);
-}
-
-function fmtUsdCompact(usd: number | null): string {
-  if (usd === null || !Number.isFinite(usd) || usd <= 0) return "—";
-  if (usd >= 1000) {
-    return `$${usd.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
-  }
-  if (usd >= 1) return `$${usd.toFixed(2)}`;
-  return `$${usd.toFixed(4)}`;
 }
 
 export function MineStakePage({
@@ -342,6 +319,8 @@ export function MineStakePage({
   online = true,
   mainnetLocked,
   busy,
+  unclaimedSatAtoms = 0n,
+  onClaimAndStake,
   onStake,
   onUnstake,
   onActivate,
@@ -355,11 +334,16 @@ export function MineStakePage({
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [midTab, setMidTab] = useState<"inflows" | "contracts">("inflows");
   const [amountSat, setAmountSat] = useState("10");
-  const [simAmount, setSimAmount] = useState<number>(1_000);
-  const [simInput, setSimInput] = useState<string>("1000");
   const [hoveredInflowIdx, setHoveredInflowIdx] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
+  const [pendingOp, setPendingOp] = useState<
+    "stake" | "unstake" | "activate" | "claim_btc" | "claim_and_stake" | null
+  >(null);
+
+  useEffect(() => {
+    if (!busy) setPendingOp(null);
+  }, [busy]);
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
   const hasWallet = Boolean(selectedWalletId);
@@ -375,13 +359,10 @@ export function MineStakePage({
 
   const walletSatBig =
     staking !== null ? satToAtomsBig(staking.walletSatBalance) : null;
-  const walletBtcBig =
-    staking !== null ? btcToAtomsBig(staking.walletBtcBalance) : null;
 
-  const claimableBtcAtoms = btcToAtomsBig(staking?.claimableBtc ?? 0);
-  const streamRemainingBtcAtoms = btcToAtomsBig(
-    staking?.streamRemainingBtc ?? 0,
-  );
+  const liveStream = projectWensatStreamAt(staking, nowSec);
+  const claimableBtcAtoms = BigInt(liveStream.claimableBtcAtoms);
+  const streamRemainingBtcAtoms = BigInt(liveStream.streamRemainingBtc);
   const totalBtcDistributedAtoms = btcToAtomsBig(
     staking?.totalBtcDistributed ?? 0,
   );
@@ -408,12 +389,19 @@ export function MineStakePage({
 
   useEffect(() => {
     if (!isWaitingMaturity && !isStreamingBtc) return;
-    setNowSec(Math.floor(Date.now() / 1000));
+    const now = Math.floor(Date.now() / 1000);
+    setNowSec(now);
+    const remMat =
+      isWaitingMaturity && matureAt ? Math.max(0, matureAt - now) : Infinity;
+    const remStream = isStreamingBtc
+      ? Math.max(0, streamEndTs - now)
+      : Infinity;
+    const intervalMs = Math.min(remMat, remStream) >= 3600 ? 5000 : 1000;
     const timer = window.setInterval(() => {
       if (typeof document === "undefined" || !document.hidden) {
         setNowSec(Math.floor(Date.now() / 1000));
       }
-    }, 1000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [isWaitingMaturity, isStreamingBtc, matureAt, streamEndTs]);
 
@@ -639,45 +627,6 @@ export function MineStakePage({
       ? chartRounds[hoveredInflowIdx]
       : null;
 
-  // Interactive BTC Yield Simulator pace: live 24h stream first, honest historical avg fallback
-  const simPace = useMemo(() => {
-    if (yieldSummary.dailyPoolBtc !== null && yieldSummary.dailyPoolBtc > 0) {
-      return {
-        dailyPoolBtc: yieldSummary.dailyPoolBtc,
-        source: "Live pace" as const,
-      };
-    }
-    let sumBtc = 0;
-    let count = 0;
-    for (const r of rounds.slice(0, 144)) {
-      const stSol = r.stakingSolSol ?? 0;
-      const mSol = r.minerBtcSolSol ?? 0;
-      const mBtc = r.minerBtcTotal ?? 0;
-      if (stSol > 0 && mSol > 0 && mBtc > 0) {
-        sumBtc += (stSol / mSol) * mBtc;
-        count++;
-      }
-    }
-    if (count > 0 && sumBtc > 0) {
-      return {
-        dailyPoolBtc: (sumBtc / count) * 144,
-        source: "Avg pace" as const,
-      };
-    }
-    return { dailyPoolBtc: null, source: "Live pace" as const };
-  }, [yieldSummary.dailyPoolBtc, rounds]);
-
-  const poolActiveSat = Number(poolActiveBig) / 1e9;
-  const simDenomSat = poolActiveSat + Math.max(0, simAmount);
-  const simDailyBtc =
-    simPace.dailyPoolBtc !== null && simDenomSat > 0 && simAmount > 0
-      ? simPace.dailyPoolBtc * (simAmount / simDenomSat)
-      : null;
-  const simDailyUsd =
-    simDailyBtc !== null && liveBtcUsd !== null
-      ? simDailyBtc * liveBtcUsd
-      : null;
-
   const submitAmountSat = parsedAtoms !== null ? Number(parsedAtoms) / 1e9 : 0;
 
   // Warmup countdown ring math (24h warmup window)
@@ -862,7 +811,7 @@ export function MineStakePage({
 
       {/* 2. 3-Column Independently Scrollable Staking Terminal Deck */}
       <div className="wrx-stake-deck mine-stake-deck">
-        {/* LEFT COLUMN: Position + Pool + Wallet */}
+        {/* LEFT COLUMN: Position + Pool */}
         <aside
           className="wrx-stake-left mine-stake-left"
           aria-label="Your staking position"
@@ -870,7 +819,7 @@ export function MineStakePage({
           <article className="wrx-card wrx-asset-left-card">
             <header className="wrx-asset-side-head">
               <h2>Position</h2>
-              {hasWallet && (
+              {hasWallet && pendingBig > 0n && (
                 <button
                   type="button"
                   className={
@@ -879,9 +828,14 @@ export function MineStakePage({
                       : "wrx-mini-link"
                   }
                   disabled={disabledBase || !staking?.canActivate}
-                  onClick={onActivate}
+                  onClick={() => {
+                    setPendingOp("activate");
+                    onActivate();
+                  }}
                 >
-                  Activate
+                  {busy && pendingOp === "activate"
+                    ? "Activating…"
+                    : "Activate"}
                 </button>
               )}
             </header>
@@ -1096,7 +1050,7 @@ export function MineStakePage({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Verified Build ↗
+                  Program ↗
                 </a>
               )}
               {poolAddress && (
@@ -1113,46 +1067,8 @@ export function MineStakePage({
                 target="_blank"
                 rel="noreferrer"
               >
-                Timelock ↗
+                Security ↗
               </a>
-            </div>
-          </article>
-
-          <article className="wrx-card wrx-asset-left-card">
-            <header className="wrx-asset-side-head">
-              <h2>Wallet</h2>
-            </header>
-            <div className="wrx-asset-block">
-              <dl className="wrx-asset-dl">
-                <div>
-                  <dt>WENSAT</dt>
-                  <dd
-                    title={
-                      walletSatBig !== null
-                        ? exactTip(walletSatBig.toString(), 9, "WENSAT")
-                        : undefined
-                    }
-                  >
-                    {walletSatBig !== null
-                      ? formatSatHuman(walletSatBig.toString())
-                      : "—"}
-                  </dd>
-                </div>
-                <div>
-                  <dt>BTC</dt>
-                  <dd
-                    title={
-                      walletBtcBig !== null
-                        ? exactTip(walletBtcBig.toString(), 8, "BTC")
-                        : undefined
-                    }
-                  >
-                    {walletBtcBig !== null
-                      ? formatBtcHuman(walletBtcBig.toString())
-                      : "—"}
-                  </dd>
-                </div>
-              </dl>
             </div>
           </article>
         </aside>
@@ -1188,7 +1104,14 @@ export function MineStakePage({
                   : "—"}
               </b>
             </div>
-            <div className="wrx-proto-kpi">
+            <div
+              className="wrx-proto-kpi"
+              title={
+                yieldSummary.liveBtcApyPct === null
+                  ? "Live after LP price activates"
+                  : undefined
+              }
+            >
               <span>BTC APY</span>
               <b
                 className={
@@ -1259,9 +1182,6 @@ export function MineStakePage({
                   {staking ? formatBtcHuman(claimableBtcAtoms.toString()) : "—"}{" "}
                   <small>BTC</small>
                 </strong>
-                <span className="wrx-sub-metric">
-                  Pool share {currentSharePct}%
-                </span>
               </div>
               {hasWallet && (
                 <button
@@ -1272,9 +1192,14 @@ export function MineStakePage({
                       : "wrx-stake-claim-btn"
                   }
                   disabled={disabledBase || !canClaimBtc}
-                  onClick={onClaimBtc}
+                  onClick={() => {
+                    setPendingOp("claim_btc");
+                    onClaimBtc();
+                  }}
                 >
-                  Claim BTC
+                  {busy && pendingOp === "claim_btc"
+                    ? "Claiming…"
+                    : "Claim BTC"}
                 </button>
               )}
             </div>
@@ -1595,119 +1520,6 @@ export function MineStakePage({
               })()}
           </section>
 
-          <section
-            className="wrx-card wrx-yield-sim-card"
-            aria-label="BTC Yield Simulator"
-          >
-            <div className="wrx-yield-sim-head">
-              <div>
-                <h2>BTC Yield Simulator</h2>
-                <span className="wrx-proto-muted">{simPace.source}</span>
-              </div>
-              <div
-                className="wrx-yield-sim-chips"
-                role="group"
-                aria-label="Simulator WENSAT presets"
-              >
-                {SIM_PRESETS.map((p) => (
-                  <button
-                    key={p.label}
-                    type="button"
-                    aria-pressed={simAmount === p.value}
-                    onClick={() => {
-                      setSimAmount(p.value);
-                      setSimInput(String(p.value));
-                    }}
-                  >
-                    {p.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  className="wrx-yield-sim-use"
-                  onClick={() => {
-                    setMode("stake");
-                    setAmountSat(String(simAmount));
-                  }}
-                >
-                  Use →
-                </button>
-              </div>
-            </div>
-
-            <div className="wrx-yield-sim-controls">
-              <input
-                type="range"
-                className="wrx-yield-sim-slider"
-                aria-label="Simulated stake amount in WENSAT"
-                min={0}
-                max={1000}
-                step={1}
-                value={simSatToSlider(simAmount)}
-                onChange={(e) => {
-                  const next = sliderToSimSat(Number(e.target.value));
-                  setSimAmount(next);
-                  setSimInput(String(next));
-                }}
-              />
-              <label className="wrx-yield-sim-input-wrap">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  aria-label="Simulated WENSAT amount"
-                  value={simInput}
-                  onChange={(e) => {
-                    const v = e.target.value.replace(/[^0-9.]/g, "");
-                    setSimInput(v);
-                    const n = Number(v);
-                    if (Number.isFinite(n) && n > 0) {
-                      setSimAmount(Math.min(1_000_000, n));
-                    }
-                  }}
-                />
-                <span>WENSAT</span>
-              </label>
-            </div>
-
-            <div className="wrx-yield-sim-grid">
-              <div>
-                <span>Est. Daily</span>
-                <b className={simDailyBtc !== null ? "wrx-lb-pos" : undefined}>
-                  {simDailyBtc !== null
-                    ? `${fmtBtcFloat(simDailyBtc)} BTC`
-                    : "—"}
-                </b>
-                <small>{fmtUsdCompact(simDailyUsd)}</small>
-              </div>
-              <div>
-                <span>Est. Monthly</span>
-                <b className={simDailyBtc !== null ? "wrx-lb-pos" : undefined}>
-                  {simDailyBtc !== null
-                    ? `${fmtBtcFloat(simDailyBtc * 30)} BTC`
-                    : "—"}
-                </b>
-                <small>
-                  {fmtUsdCompact(
-                    simDailyUsd !== null ? simDailyUsd * 30 : null,
-                  )}
-                </small>
-              </div>
-              <div>
-                <span>Est. Yearly</span>
-                <b className={simDailyBtc !== null ? "wrx-lb-pos" : undefined}>
-                  {simDailyBtc !== null
-                    ? `${fmtBtcFloat(simDailyBtc * 365)} BTC`
-                    : "—"}
-                </b>
-                <small>
-                  {fmtUsdCompact(
-                    simDailyUsd !== null ? simDailyUsd * 365 : null,
-                  )}
-                </small>
-              </div>
-            </div>
-          </section>
-
           <div className="wrx-portfolio-mid-head">
             <div
               className="wrx-proto-toggle wrx-assets-tabs"
@@ -1979,6 +1791,12 @@ export function MineStakePage({
                         </dd>
                       </div>
                       <div>
+                        <dt>Est. 7d</dt>
+                        <dd className="wrx-lb-pos">
+                          {fmtBtcFloat(yieldSummary.estUser24hBtc * 7)} BTC
+                        </dd>
+                      </div>
+                      <div>
                         <dt>Est. 30d</dt>
                         <dd className="wrx-lb-pos">
                           {fmtBtcFloat(yieldSummary.estUser24hBtc * 30)} BTC
@@ -1993,6 +1811,31 @@ export function MineStakePage({
                     </div>
                   )}
                 </dl>
+                {hasWallet &&
+                  mode === "stake" &&
+                  unclaimedSatAtoms >= minStakeAtoms &&
+                  !projection.stakeBlocked &&
+                  onClaimAndStake && (
+                    <div className="wrx-stake-bridge">
+                      <span>
+                        <b>{formatSatHuman(unclaimedSatAtoms.toString())}</b>{" "}
+                        WENSAT ready to claim
+                      </span>
+                      <button
+                        type="button"
+                        className="wrx-mini-link"
+                        disabled={disabledBase}
+                        onClick={() => {
+                          setPendingOp("claim_and_stake");
+                          onClaimAndStake();
+                        }}
+                      >
+                        {busy && pendingOp === "claim_and_stake"
+                          ? "Staking…"
+                          : "Claim & Stake →"}
+                      </button>
+                    </div>
+                  )}
                 {mode === "stake" && (walletSatBig ?? 0n) < minStakeAtoms && (
                   <p className="wrx-muted-line">
                     {(walletSatBig ?? 0n) === 0n
@@ -2011,22 +1854,30 @@ export function MineStakePage({
                   type="button"
                   className="wrx-primary wrx-desktop-review"
                   disabled={disabledBase || !projection.validStakeAmount}
-                  onClick={() => onStake(submitAmountSat)}
+                  onClick={() => {
+                    setPendingOp("stake");
+                    onStake(submitAmountSat);
+                  }}
                 >
-                  {projection.stakeBlocked
-                    ? paused
-                      ? "Paused"
-                      : "Wind-down"
-                    : "Stake WENSAT"}
+                  {busy && pendingOp === "stake"
+                    ? "Staking…"
+                    : projection.stakeBlocked
+                      ? paused
+                        ? "Paused"
+                        : "Wind-down"
+                      : "Stake WENSAT"}
                 </button>
               ) : (
                 <button
                   type="button"
                   className="wrx-primary wrx-desktop-review"
                   disabled={disabledBase || !projection.validUnstakeAmount}
-                  onClick={() => onUnstake(submitAmountSat)}
+                  onClick={() => {
+                    setPendingOp("unstake");
+                    onUnstake(submitAmountSat);
+                  }}
                 >
-                  Unstake
+                  {busy && pendingOp === "unstake" ? "Unstaking…" : "Unstake"}
                 </button>
               )}
             </div>
@@ -2053,7 +1904,14 @@ export function MineStakePage({
           </span>
         )}
         <span className="wrx-tel-group-right">
-          <span className="wrx-tel-item wrx-tel-hide-lg">
+          <span
+            className="wrx-tel-item wrx-tel-hide-lg"
+            title={
+              yieldSummary.liveBtcApyPct === null
+                ? "Live after LP price activates"
+                : undefined
+            }
+          >
             BTC APY {formatApyPct(yieldSummary.liveBtcApyPct)}
           </span>
           <span className="wrx-tel-item wrx-tel-hide-md">

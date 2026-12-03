@@ -21,12 +21,14 @@ export function LivePriceTick({
   className?: string;
 }) {
   const prevRef = useRef<number | null>(null);
+  const lastValidRef = useRef<number | null>(null);
   const [dir, setDir] = useState<"up" | "down" | null>(null);
+  const hasLive =
+    typeof value === "number" && Number.isFinite(value) && value > 0;
 
   useEffect(() => {
-    if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-      return;
-    }
+    if (!hasLive) return;
+    lastValidRef.current = value;
     const prev = prevRef.current;
     prevRef.current = value;
     if (prev !== null && value !== prev) {
@@ -34,11 +36,15 @@ export function LivePriceTick({
       const id = window.setTimeout(() => setDir(null), 320);
       return () => window.clearTimeout(id);
     }
-  }, [value]);
+  }, [hasLive, value]);
 
+  const displayVal = hasLive ? value : lastValidRef.current;
+  const isStale = !hasLive && lastValidRef.current !== null;
   const text =
-    typeof value === "number" && Number.isFinite(value) && value > 0
-      ? `$${value.toLocaleString("en-US", {
+    typeof displayVal === "number" &&
+    Number.isFinite(displayVal) &&
+    displayVal > 0
+      ? `$${displayVal.toLocaleString("en-US", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         })}`
@@ -46,7 +52,7 @@ export function LivePriceTick({
 
   return (
     <span
-      className={`mine-tick-price${dir === "up" ? " is-tick-up" : dir === "down" ? " is-tick-down" : ""}${className ? ` ${className}` : ""}`}
+      className={`mine-tick-price${dir === "up" ? " is-tick-up" : dir === "down" ? " is-tick-down" : ""}${isStale ? " is-stale" : ""}${className ? ` ${className}` : ""}`}
     >
       {text}
     </span>

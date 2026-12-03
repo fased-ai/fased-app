@@ -6,14 +6,6 @@ import {
   type JournalSessionInput,
 } from "./mine-journal-analytics";
 
-export const QUICK_SETUP_TAGS = [
-  "NY Open",
-  "CPI",
-  "Squeeze",
-  "Trend",
-  "FOMC",
-] as const;
-
 export interface MineTradingJournalProps {
   rounds: readonly JournalRoundInput[];
   epochSec?: number | null;
@@ -73,7 +65,6 @@ export function MineTradingJournal({
     "preset",
   );
   const [timeframe, setTimeframe] = useState<"7d" | "30d" | "all">("all");
-  const [activeTag, setActiveTag] = useState<string | null>(null);
   const [editingSlot, setEditingSlot] = useState<string | null>(null);
   const [draftNote, setDraftNote] = useState("");
 
@@ -104,41 +95,9 @@ export function MineTradingJournal({
             : epochSec + Number(r.roundSlot) * 600;
         if (ts < cutoff) return false;
       }
-      if (activeTag) {
-        const slot = String(r.roundSlot);
-        const slotTags = tagsBySlot[slot] ?? [];
-        const noteText = (notes[slot] ?? "").toLowerCase();
-        const tagLower = activeTag.toLowerCase();
-        if (
-          !slotTags.some((t) => t.toLowerCase() === tagLower) &&
-          !noteText.includes(tagLower)
-        ) {
-          return false;
-        }
-      }
       return true;
     });
-  }, [rounds, timeframe, epochSec, activeTag, tagsBySlot, notes]);
-
-  const tagCounts = useMemo(() => {
-    const counts: Record<string, number> = {};
-    for (const tag of QUICK_SETUP_TAGS) counts[tag] = 0;
-    for (const r of rounds) {
-      const slot = String(r.roundSlot);
-      const slotTags = tagsBySlot[slot] ?? [];
-      const noteText = (notes[slot] ?? "").toLowerCase();
-      for (const tag of QUICK_SETUP_TAGS) {
-        const tl = tag.toLowerCase();
-        if (
-          slotTags.some((t) => t.toLowerCase() === tl) ||
-          noteText.includes(tl)
-        ) {
-          counts[tag] += 1;
-        }
-      }
-    }
-    return counts;
-  }, [rounds, tagsBySlot, notes]);
+  }, [rounds, timeframe, epochSec]);
 
   const analytics = useMemo(
     () => computeTradingJournal({ rounds: filteredRounds, epochSec, sessions }),
@@ -160,11 +119,11 @@ export function MineTradingJournal({
     return (
       <section
         className="wrx-journal wrx-journal-empty"
-        aria-label="Trading Journal"
+        aria-label="Trading Insights"
       >
         <p className="wrx-muted-line">
-          Complete at least one settled round to unlock Trading Journal KPIs,
-          heatmaps, and edge breakdown.
+          Complete at least one settled round to unlock Insights heatmaps and
+          edge breakdown.
         </p>
         {onSyncArchive && (
           <button
@@ -191,23 +150,14 @@ export function MineTradingJournal({
     setDraftNote("");
   };
 
-  const toggleSlotTag = (slot: string, tag: string) => {
-    const cur = tagsBySlot[slot] ?? [];
-    const exists = cur.some((t) => t.toLowerCase() === tag.toLowerCase());
-    const next = exists
-      ? cur.filter((t) => t.toLowerCase() !== tag.toLowerCase())
-      : [...cur, tag];
-    onSaveNote(slot, notes[slot] ?? "", next);
-  };
-
   return (
-    <section className="wrx-journal" aria-label="Trading Journal">
-      {/* 0. Timeframe (7d / 30d / All) + Quick Setup Tag Filters + Archive Sync */}
+    <section className="wrx-journal" aria-label="Trading Insights">
+      {/* 0. Timeframe (7d / 30d / All) + Archive Sync */}
       <div className="wrx-journal-filter-bar">
         <div
           className="wrx-proto-toggle wrx-side-mini-toggle"
           role="group"
-          aria-label="Journal timeframe"
+          aria-label="Insights timeframe"
         >
           {(["7d", "30d", "all"] as const).map((tf) => (
             <button
@@ -219,30 +169,6 @@ export function MineTradingJournal({
               {tf === "all" ? "All" : tf}
             </button>
           ))}
-        </div>
-        <div
-          className="wrx-journal-tag-pills"
-          role="group"
-          aria-label="Filter by setup tag"
-        >
-          {QUICK_SETUP_TAGS.map((tag) => {
-            const cnt = tagCounts[tag] ?? 0;
-            const isAct = activeTag === tag;
-            return (
-              <button
-                key={tag}
-                type="button"
-                className={`wrx-tag-chip${isAct ? " is-active" : ""}${cnt > 0 ? " has-hits" : ""}`}
-                aria-pressed={isAct}
-                onClick={() =>
-                  setActiveTag((cur) => (cur === tag ? null : tag))
-                }
-              >
-                {tag}
-                {cnt > 0 && <em>{cnt}</em>}
-              </button>
-            );
-          })}
         </div>
         <div className="wrx-journal-filter-meta">
           <span>
@@ -265,108 +191,19 @@ export function MineTradingJournal({
       {analytics.roundsCount === 0 ? (
         <div className="wrx-journal-card wrx-journal-filter-empty">
           <p className="wrx-muted-line">
-            No rounds match this timeframe or setup tag filter.
+            No settled rounds in the last {timeframe}.
           </p>
           <button
             type="button"
             className="wrx-tag-chip"
-            onClick={() => {
-              setTimeframe("all");
-              setActiveTag(null);
-            }}
+            onClick={() => setTimeframe("all")}
           >
-            Reset filters
+            Show all rounds
           </button>
         </div>
       ) : (
         <>
-          {/* 1. Pro Trading Journal KPIs */}
-          <div className="wrx-journal-kpis">
-            <div
-              className="wrx-journal-kpi"
-              title="Percentage of committed SOL returned across settled rounds"
-            >
-              <small>SOL Retention</small>
-              <strong
-                className={
-                  analytics.retentionPct !== null &&
-                  analytics.retentionPct >= 95
-                    ? "wrx-lb-pos"
-                    : ""
-                }
-              >
-                {analytics.retentionPct !== null
-                  ? `${analytics.retentionPct.toFixed(1)}%`
-                  : "—"}
-              </strong>
-              <span>
-                {analytics.profitFactor !== null &&
-                Number.isFinite(analytics.profitFactor)
-                  ? `PF ${analytics.profitFactor.toFixed(2)}`
-                  : `${analytics.roundsCount}r`}
-              </span>
-            </div>
-
-            <div
-              className="wrx-journal-kpi"
-              title="Peak-to-trough cumulative SOL drawdown across settled rounds"
-            >
-              <small>Max Drawdown</small>
-              <strong
-                className={analytics.maxDrawdownSol > 0 ? "wrx-lb-neg" : ""}
-              >
-                {analytics.maxDrawdownSol > 0
-                  ? `−${fmtSol(analytics.maxDrawdownSol)}`
-                  : "0 SOL"}
-              </strong>
-              <span>Avg {fmtSol(analytics.avgNetSol, true)}</span>
-            </div>
-
-            <div
-              className="wrx-journal-kpi"
-              title="WENSAT mined per 0.01 SOL of net SOL spent (or total mined when Net SOL >= 0)"
-            >
-              <small>WENSAT Yield</small>
-              <strong className="wrx-lb-pos">
-                {analytics.satPer01Sol !== null
-                  ? `${fmtWensat(analytics.satPer01Sol)} WENSAT`
-                  : `${fmtWensat(analytics.totalSat)} WENSAT`}
-              </strong>
-              <span>
-                {analytics.satPer01Sol !== null
-                  ? "per 0.01 SOL net"
-                  : "total mined (net +SOL)"}
-              </span>
-            </div>
-
-            <div
-              className="wrx-journal-kpi"
-              title="Share of settled rounds with a winning range hit"
-            >
-              <small>Round Hit %</small>
-              <strong>
-                {analytics.hitRatePct !== null
-                  ? `${analytics.hitRatePct.toFixed(1)}%`
-                  : "—"}
-              </strong>
-              <span>
-                {analytics.exactCapitalHitPct !== null
-                  ? `${analytics.exactCapitalHitPct.toFixed(1)}% exact capital`
-                  : "—"}
-              </span>
-            </div>
-
-            <div
-              className="wrx-journal-kpi"
-              title="Longest and current consecutive winning-round streaks"
-            >
-              <small>Best Streak</small>
-              <strong>{analytics.bestWinStreak}</strong>
-              <span>Current {analytics.currentStreak}</span>
-            </div>
-          </div>
-
-          {/* 2. Daily Calendar & 24h Hour-of-Day Heatmaps */}
+          {/* 1. Daily Calendar & 24h Hour-of-Day Heatmaps */}
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
@@ -565,53 +402,15 @@ export function MineTradingJournal({
             </div>
           </div>
 
-          {/* 4. Multi-Round Session Rollups */}
-          {analytics.sessions.length > 0 && (
+          {/* Round Notes (only when user has saved notes) */}
+          {notedRounds.length > 0 && (
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Session Rollups</h4>
-                <span className="wrx-proto-muted">
-                  {analytics.sessions.length}
-                </span>
+                <h4>Round Notes</h4>
+                <span className="wrx-proto-muted">{notedRounds.length}</span>
               </div>
-              <div className="wrx-entry-table-scroll">
-                <table className="wrx-entry-table wrx-journal-table">
-                  <thead>
-                    <tr>
-                      <th>Session</th>
-                      <th>Curve</th>
-                      <th>Rounds</th>
-                      <th>Committed</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {analytics.sessions.map((s) => (
-                      <tr key={s.id}>
-                        <th scope="row">{s.name || `${s.id.slice(0, 8)}…`}</th>
-                        <td>{PRESET_LABELS[s.preset] ?? s.preset}</td>
-                        <td>
-                          {s.completedRounds}/{s.totalRounds || "—"}
-                        </td>
-                        <td>{fmtSol(s.committedSol)}</td>
-                        <td>{s.status}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {/* 5. Round Notes */}
-          <div className="wrx-journal-card">
-            <div className="wrx-journal-card-head">
-              <h4>Round Notes</h4>
-              <span className="wrx-proto-muted">{notedRounds.length}</span>
-            </div>
-            {notedRounds.length > 0 ? (
               <div className="wrx-journal-notes-list">
-                {notedRounds.map(({ slot, note, tags }) => (
+                {notedRounds.map(({ slot, note }) => (
                   <div key={slot} className="wrx-journal-note-item">
                     <button
                       type="button"
@@ -650,24 +449,6 @@ export function MineTradingJournal({
                           {note || "Add note…"}
                         </span>
                       )}
-                      <div className="wrx-note-quick-tags">
-                        {QUICK_SETUP_TAGS.map((tag) => {
-                          const has = tags.some(
-                            (t) => t.toLowerCase() === tag.toLowerCase(),
-                          );
-                          return (
-                            <button
-                              key={tag}
-                              type="button"
-                              className={`wrx-tag-chip is-xs${has ? " is-active" : ""}`}
-                              aria-pressed={has}
-                              onClick={() => toggleSlotTag(slot, tag)}
-                            >
-                              {tag}
-                            </button>
-                          );
-                        })}
-                      </div>
                     </div>
                     <button
                       type="button"
@@ -680,13 +461,8 @@ export function MineTradingJournal({
                   </div>
                 ))}
               </div>
-            ) : (
-              <p className="wrx-muted-line">
-                Expand any row in History to add SQLite-persisted round notes or
-                setup tags.
-              </p>
-            )}
-          </div>
+            </div>
+          )}
         </>
       )}
     </section>

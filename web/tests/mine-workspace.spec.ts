@@ -382,14 +382,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .getByRole("button", { name: /All Assets/ })
     .click();
 
-  // Middle History | Journal | Sessions | Activity tabs
+  // Middle History | Insights | Sessions | Activity tabs
   const portfolioSections = page.getByRole("group", {
     name: "Portfolio sections",
     exact: true,
   });
-  await portfolioSections.getByRole("button", { name: /Journal/ }).click();
+  await portfolioSections.getByRole("button", { name: /Insights/ }).click();
   await expect(
-    portfolioSections.getByRole("button", { name: /Journal/ }),
+    portfolioSections.getByRole("button", { name: /Insights/ }),
   ).toHaveAttribute("aria-pressed", "true");
   await expect(
     page
@@ -419,10 +419,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     ).toBeVisible();
   }
 
-  // Permanent Satcoin | FCOD asset switcher + BTC Yield Simulator + xFCOD Share Vault + WCAG AA
-  await expect(
-    page.getByRole("heading", { name: "BTC Yield Simulator", exact: true }),
-  ).toBeVisible();
+  // Permanent Satcoin | FCOD asset switcher + xFCOD Share Vault + WCAG AA
   const stakeVaultTabs = page.getByRole("tablist", {
     name: "Select staking vault",
     exact: true,

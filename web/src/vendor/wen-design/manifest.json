@@ -2,8 +2,8 @@
   "schema": "wen-design-artifact/2",
   "version": "0.2.0",
   "source": "wen/src/features/mining/retail-theme.css",
-  "sourceRevision": "145d8b5",
-  "sourceWorkingTree": true,
+  "sourceRevision": "ac3e01c",
+  "sourceWorkingTree": false,
   "sourceSHA256": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22",
   "files": {
     "style.css": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22"
