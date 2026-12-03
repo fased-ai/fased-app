@@ -149,6 +149,27 @@ func enable(ctx context.Context, m Manifest) error {
 	// was enabled on upgrade) only if the existing task belongs to this exact installation.
 	return register(ctx, m)
 }
+func taskStateRunning(ctx context.Context) bool {
+	b, err := scheduler(ctx, "/Query", "/TN", taskName(), "/FO", "CSV", "/NH")
+	if err != nil {
+		return false
+	}
+	return parseWindowsTaskCSVRunning(b)
+}
+
+func waitForTaskNotRunning(ctx context.Context, attempts int) {
+	for i := 0; i < attempts; i++ {
+		if !taskStateRunning(ctx) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
 func start(ctx context.Context, m Manifest) error {
 	ok, e := taskExists(ctx, m)
 	if e != nil {
@@ -157,7 +178,25 @@ func start(ctx context.Context, m Manifest) error {
 	if !ok {
 		return errors.New("owned background task is missing")
 	}
+	// If stop() just terminated the engine and Task Scheduler is still finalizing teardown,
+	// wait briefly so <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy> never drops /Run.
+	if !coreAlive(ctx, m.Data) {
+		waitForTaskNotRunning(ctx, 30)
+	}
 	_, e = scheduler(ctx, "/Run", "/TN", taskName())
+	if e != nil {
+		return e
+	}
+	if !coreAlive(ctx, m.Data) {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+		if !coreAlive(ctx, m.Data) && !taskStateRunning(ctx) {
+			_, e = scheduler(ctx, "/Run", "/TN", taskName())
+		}
+	}
 	return e
 }
 func stop(ctx context.Context, m Manifest) error {
@@ -166,6 +205,7 @@ func stop(ctx context.Context, m Manifest) error {
 		return e
 	}
 	if !coreAlive(ctx, m.Data) {
+		waitForTaskNotRunning(ctx, 30)
 		return nil
 	}
 	_, e = scheduler(ctx, "/End", "/TN", taskName())
@@ -173,10 +213,17 @@ func stop(ctx context.Context, m Manifest) error {
 		return e
 	}
 	for i := 0; i < 50; i++ {
-		if !coreAlive(ctx, m.Data) {
+		if !coreAlive(ctx, m.Data) && !taskStateRunning(ctx) {
 			return nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if !coreAlive(ctx, m.Data) {
+		return nil
 	}
 	return errors.New("background engine has not stopped")
 }
