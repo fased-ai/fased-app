@@ -276,33 +276,52 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   expect(assetsA11y.violations, "assets a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Strategies", exact: true }).click();
-  const stratLab = page.getByLabel("Live Historical Replay Lab", {
+  await expect(
+    page.getByRole("region", { name: "Live BTC market advisor", exact: true }),
+  ).toBeVisible();
+  const stratBuilder = page.getByLabel("Interactive Strategy Builder", {
     exact: true,
   });
-  await expect(stratLab).toBeVisible();
+  await expect(stratBuilder).toBeVisible();
   if (!isMobile) {
     await expect(
       page.getByRole("region", { name: "Strategies status bar", exact: true }),
     ).toBeVisible();
   }
   await expect(
-    stratLab.getByRole("group", { name: "Replay timeframe", exact: true }),
+    stratBuilder.getByRole("group", { name: "Replay timeframe", exact: true }),
+  ).not.toBeVisible();
+  await expect(
+    page.getByRole("group", { name: "Replay timeframe", exact: true }),
   ).toBeVisible();
   await expect(
-    stratLab.getByRole("group", {
+    stratBuilder.getByRole("group", {
       name: "Simulated SOL per round",
       exact: true,
     }),
   ).toBeVisible();
 
-  // Tweak live curve sliders open/close
-  await stratLab.getByRole("button", { name: "Tweak", exact: true }).click();
+  // Switch Builder mode tabs Curve -> Rules -> Curve & verify UTC sessions & morph bar
+  const builderTabs = stratBuilder.getByRole("tablist", {
+    name: "Builder mode",
+    exact: true,
+  });
+  await builderTabs.getByRole("tab", { name: /Rules/ }).click();
   await expect(
-    stratLab.getByLabel("Live curve weight sliders", { exact: true }),
+    stratBuilder.getByRole("group", {
+      name: "UTC trading sessions",
+      exact: true,
+    }),
   ).toBeVisible();
-  await stratLab.getByRole("button", { name: "Tweak", exact: true }).click();
+  await builderTabs.getByRole("tab", { name: "Curve", exact: true }).click();
+  await expect(
+    stratBuilder.getByRole("group", {
+      name: "Quick curve shapes",
+      exact: true,
+    }),
+  ).toBeVisible();
 
-  // Compare 2 strategies -> switch to Compare tab -> verify table -> Clear -> back to Built-in
+  // Compare 2 strategies -> click Compare (2) pill -> verify table -> Clear -> back to Templates
   const stratCards = page.getByRole("region", {
     name: "Strategy cards",
     exact: true,
@@ -310,18 +329,15 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   const checkboxes = stratCards.locator('input[type="checkbox"]');
   await checkboxes.nth(0).check();
   await checkboxes.nth(1).check();
-  const stratCollections = page.getByRole("group", {
-    name: "Strategy collections",
-    exact: true,
-  });
-  await stratCollections.getByRole("button", { name: /Compare \(2\)/ }).click();
+  await page.getByRole("button", { name: /Compare \(2\)/ }).click();
   await expect(
     page.getByRole("table", { name: "Strategy comparison", exact: true }),
   ).toBeVisible();
   await page.getByRole("button", { name: "Clear", exact: true }).click();
-  await stratCollections
-    .getByRole("button", { name: "Built-in", exact: true })
-    .click();
+  const stratCollections = page.getByRole("group", {
+    name: "Strategy collections",
+    exact: true,
+  });
 
   // Import strategy modal open & close
   await page
@@ -338,7 +354,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .click();
   await expect(page.locator(".wrx-pipe-dag")).toBeVisible();
   await stratCollections
-    .getByRole("button", { name: "Built-in", exact: true })
+    .getByRole("button", { name: "Templates", exact: true })
     .click();
 
   // Direct WCAG AA contrast check on #mine/strategies

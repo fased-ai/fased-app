@@ -18133,3 +18133,540 @@ dialog.mine-dialog .wrx-strat-import-area {
     grid-template-columns: 1fr;
   }
 }
+
+/* M5.6b WEN Visual Strategy Studio Parity */
+.wrx.fased-mine-root .wrx-live-signal-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--wt-raised);
+  font-size: 12px;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 650;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-live-signal-regime {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-metrics,
+.wrx.fased-mine-root .wrx-live-signal-pick {
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-pick b {
+  color: var(--wt-text);
+  font-weight: 640;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .wrx-live-signal-cta {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .wrx-signal-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .wrx-signal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--wt-surface);
+  color: var(--wt-muted);
+  font-size: 11px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease,
+    opacity 120ms ease;
+}
+
+.wrx.fased-mine-root .wrx-signal-pill[aria-pressed="true"] {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+  opacity: 1;
+}
+
+.wrx.fased-mine-root .wrx-signal-pill[aria-pressed="false"] {
+  opacity: 0.65;
+  text-decoration: line-through;
+}
+
+.wrx.fased-mine-root .wrx-signal-pill b {
+  font-weight: 650;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-strat-morph-bar {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .wrx-strat-morph-chip {
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 10.5px;
+  font-weight: 580;
+  white-space: nowrap;
+  text-align: center;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    color 120ms ease;
+}
+
+.wrx.fased-mine-root .wrx-strat-morph-chip:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-strat-compare-hint {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-builder-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 13px;
+  font-weight: 640;
+}
+
+.wrx.fased-mine-root .wrx-builder-name-input:focus {
+  outline: none;
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-strat-pct-edit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  margin-top: 1px;
+}
+
+.wrx.fased-mine-root .wrx-strat-pct-edit input {
+  width: 34px;
+  padding: 1px 2px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield;
+}
+
+.wrx.fased-mine-root .wrx-strat-pct-edit input::-webkit-outer-spin-button,
+.wrx.fased-mine-root .wrx-strat-pct-edit input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.wrx.fased-mine-root .wrx-strat-pct-edit em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-strat-tabs-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .wrx-strat-compare-ctrl {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .wrx-strat-compare-pill {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .wrx-strat-compare-pill[aria-pressed="true"] {
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-strat-compare-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wrx.fased-mine-root .wrx-strat-compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.wrx.fased-mine-root .wrx-strat-replay-legend {
+  height: 28px;
+  min-height: 28px;
+  gap: 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-strat-replay-readout {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-strat-replay-slot {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-strat-builder-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.wrx.fased-mine-root .wrx-strat-builder-tabs [role="tab"] {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 12px;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root
+  .wrx-strat-builder-tabs
+  [role="tab"][aria-selected="true"] {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-strat-sched-pill {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-strat-sol-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .wrx-builder-num-input {
+  height: 28px;
+  width: 68px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border: 0;
+  outline: none;
+}
+
+.wrx.fased-mine-root .wrx-builder-num-input:focus {
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-strat-sched-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .wrx-strat-rules-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .wrx-rule-scope-note {
+  font-size: 11px;
+  color: var(--wt-muted);
+  line-height: 1.35;
+}
+
+.wrx.fased-mine-root .wrx-rule-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .wrx-rule-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.wrx.fased-mine-root .wrx-rule-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wrx.fased-mine-root .wrx-rule-chip {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 11px;
+  font-weight: 600;
+  border: 0;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .wrx-rule-chip[aria-pressed="true"] {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-rule-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.wrx.fased-mine-root .wrx-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .wrx-rule-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--wt-surface);
+}
+
+.wrx.fased-mine-root .wrx-rule-row select,
+.wrx.fased-mine-root .wrx-rule-row input {
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11px;
+  border: 0;
+}
+
+.wrx.fased-mine-root .wrx-rule-rm {
+  height: 24px;
+  width: 24px;
+  margin-left: auto;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 12px;
+  border: 0;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .wrx-rule-rm:hover {
+  color: var(--wt-ok);
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-rule-caps-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.wrx.fased-mine-root .wrx-rule-caps-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-rule-caps-grid input,
+.wrx.fased-mine-root .wrx-rule-caps-grid select {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  border: 0;
+}
+
+.wrx.fased-mine-root .wrx-compare-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.wrx.fased-mine-root .wrx-compare-cards-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.wrx.fased-mine-root .wrx-compare-mini-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .wrx-compare-mini-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wrx.fased-mine-root .wrx-compare-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-compare-diff-table th,
+.wrx.fased-mine-root .wrx-compare-diff-table td {
+  padding: 7px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.wrx.fased-mine-root .wrx-compare-diff-table th {
+  font-size: 11px;
+  color: var(--wt-muted);
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .wrx-compare-json {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-compare-json summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 4px 0;
+}
+
+.wrx.fased-mine-root .wrx-compare-json-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.wrx.fased-mine-root .wrx-compare-json-grid pre {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--wt-surface);
+  color: var(--wt-text);
+  font-size: 11px;
+  overflow: auto;
+  max-height: 220px;
+}

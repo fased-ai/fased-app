@@ -1,12 +1,17 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
-import { Check, Download, RefreshCw, Trash2, Zap } from "../../icons";
+import { Check, Download, Pencil, RefreshCw, Trash2, Zap } from "../../icons";
 import type {
   CandleBar,
+  LeaderboardResponse,
   LeaderboardRound,
   SavedStrategy,
+  StrategyCondition,
   StrategyPreset,
+  StrategyRule,
+  StrategySchedule,
+  StrategyUTCWindow,
 } from "../../wen-mining";
 import {
   distributionMicrobarHeights,
@@ -16,8 +21,11 @@ import {
 } from "../MineAllocationCurve";
 import { ShareNetworkIcon } from "./MineShareCardModal";
 import { MineStrategyPipeline } from "./MineStrategyPipeline";
-import type { StrategyPipelineSpec } from "./mine-strategy-pipeline";
-import { formatBtcHuman, formatSatHuman, formatSolHuman } from "./mine-format";
+import {
+  evaluatePipelineIndicators,
+  type StrategyPipelineSpec,
+} from "./mine-strategy-pipeline";
+import { formatBtcHuman, formatSatHuman } from "./mine-format";
 
 const RANGE_TEXT_COLORS = [
   "var(--wt-danger)",
@@ -27,11 +35,127 @@ const RANGE_TEXT_COLORS = [
   "var(--wt-cyan-text)",
 ] as const;
 
-type StratTab = "builtin" | "saved" | "compare" | "pipeline";
-type SortKey = "default" | "net" | "hit" | "retained" | "mined";
+type StratTab = "builtin" | "saved" | "pipeline";
+type SortKey = "default" | "retained" | "eff" | "hit";
 type ReplayWindow = "24h" | "7d" | "all";
+type LabTab = "curve" | "rules";
+type ReplayChartMode = "edge" | "sat" | "net";
+
+export type CurveMorphMode = "center" | "bull" | "bear" | "widen" | "flat";
 
 const REPLAY_SOL_CHIPS = [0.1, 0.2, 0.5, 1] as const;
+const ROUNDS_CHIPS = [1, 2, 6, 12, 24] as const;
+const CADENCE_CHIPS = [1, 2, 3, 6] as const;
+const HOURS_CHIPS = [1, 4, 12, 24, 168] as const;
+const DAILY_CAP_CHIPS = [6, 12, 24, 48, 144] as const;
+const COOLDOWN_CHIPS = [0, 1, 2, 3] as const;
+
+const UTC_SESSION_PRESETS = [
+  { key: "asia", label: "Asia 00–08", startMinute: 0, endMinute: 480 },
+  { key: "london", label: "London 08–13", startMinute: 480, endMinute: 780 },
+  { key: "ny", label: "NY 13–21", startMinute: 780, endMinute: 1260 },
+  { key: "late", label: "Late 21–24", startMinute: 1260, endMinute: 1440 },
+] as const;
+
+const RULE_QUICK_PRESETS: readonly {
+  label: string;
+  when: StrategyCondition[];
+  weightsBps: number[];
+}[] = [
+  {
+    label: "+ Calm → Center",
+    when: [
+      {
+        metric: "realizedVolBps",
+        lookbackMinutes: 60,
+        operator: "lte",
+        valueBps: 8,
+      },
+    ],
+    weightsBps: [500, 1500, 6000, 1500, 500],
+  },
+  {
+    label: "+ High Vol → Tails",
+    when: [
+      {
+        metric: "realizedVolBps",
+        lookbackMinutes: 60,
+        operator: "gte",
+        valueBps: 18,
+      },
+    ],
+    weightsBps: [4000, 1000, 0, 1000, 4000],
+  },
+  {
+    label: "+ Uptrend → Bull",
+    when: [
+      {
+        metric: "returnBps",
+        lookbackMinutes: 60,
+        operator: "gte",
+        valueBps: 15,
+      },
+    ],
+    weightsBps: [500, 1000, 1500, 4500, 2500],
+  },
+  {
+    label: "+ Downtrend → Bear",
+    when: [
+      {
+        metric: "returnBps",
+        lookbackMinutes: 60,
+        operator: "lte",
+        valueBps: -15,
+      },
+    ],
+    weightsBps: [2500, 4500, 1500, 1000, 500],
+  },
+];
+
+const FILTER_QUICK_PRESETS: readonly {
+  label: string;
+  condition: StrategyCondition;
+}[] = [
+  {
+    label: "Skip Extreme Vol ≤25",
+    condition: {
+      metric: "realizedVolBps",
+      lookbackMinutes: 60,
+      operator: "lte",
+      valueBps: 25,
+    },
+  },
+  {
+    label: "Min Vol ≥6",
+    condition: {
+      metric: "realizedVolBps",
+      lookbackMinutes: 60,
+      operator: "gte",
+      valueBps: 6,
+    },
+  },
+  {
+    label: "Uptrend Only ≥0",
+    condition: {
+      metric: "returnBps",
+      lookbackMinutes: 60,
+      operator: "gte",
+      valueBps: 0,
+    },
+  },
+];
+
+const RULE_TARGET_CURVES: readonly {
+  label: string;
+  weightsBps: readonly number[];
+}[] = [
+  { label: "Center", weightsBps: [500, 1500, 6000, 1500, 500] },
+  { label: "Wide", weightsBps: [2000, 2000, 2000, 2000, 2000] },
+  { label: "Bull ↑", weightsBps: [500, 1000, 1500, 4500, 2500] },
+  { label: "Bear ↓", weightsBps: [2500, 4500, 1500, 1000, 500] },
+  { label: "Tails", weightsBps: [4000, 1000, 0, 1000, 4000] },
+];
+
 const OVERLAY_COLORS = [
   "var(--wt-ok)",
   "var(--wt-range-e)",
@@ -39,25 +163,88 @@ const OVERLAY_COLORS = [
   "var(--wt-coral)",
 ] as const;
 
+const MORPH_TARGETS: Record<
+  Exclude<CurveMorphMode, "flat">,
+  readonly number[]
+> = {
+  center: [0, 1500, 7000, 1500, 0],
+  bull: [0, 500, 3000, 4500, 2000],
+  bear: [2000, 4500, 3000, 500, 0],
+  widen: [3000, 1500, 1000, 1500, 3000],
+};
+
+const CURATED_TEMPLATES: readonly {
+  id: string;
+  name: string;
+  weights: readonly number[];
+  desc: string;
+  badge: string;
+}[] = [
+  {
+    id: "center",
+    name: "Center Shield",
+    weights: [0, 2000, 6000, 2000, 0],
+    badge: "Low Vol",
+    desc: "Max SOL retention in calm BTC",
+  },
+  {
+    id: "wide",
+    name: "Balanced Wide",
+    weights: [2000, 2000, 2000, 2000, 2000],
+    badge: "All-Weather",
+    desc: "Even 20% across all 5 ranges",
+  },
+  {
+    id: "trend_up",
+    name: "Bull Tilt",
+    weights: [0, 1000, 3500, 4000, 1500],
+    badge: "Uptrend",
+    desc: "Captures upward moves + center",
+  },
+  {
+    id: "trend_down",
+    name: "Bear Tilt",
+    weights: [1500, 4000, 3500, 1000, 0],
+    badge: "Downtrend",
+    desc: "Captures pullbacks + center",
+  },
+  {
+    id: "tails",
+    name: "Breakout Tails",
+    weights: [3500, 1500, 0, 1500, 3500],
+    badge: "High Vol",
+    desc: "Targets big ±0.20%+ swings",
+  },
+];
+
 export interface StrategySimOutcome {
   slot: string;
   win: number | null;
   kind: "exact" | "near" | "miss" | "void";
   retPct: number;
   netSol: number;
+  satRound?: number;
 }
 
 export interface StrategySimulationResult {
   rounds: number;
+  skippedRounds?: number;
   exactHitPct: number;
   avgCreditPct: number;
   retainedPct: number;
+  satPer001Sol?: number | null;
   netSolLamports: string;
   estSatAtoms: string;
   estBtcAtoms: string;
   totalCommitted: number;
   outcomes: StrategySimOutcome[];
-  cumSeries: Array<{ slot: string; cumNetSol: number }>;
+  cumSeries: Array<{ slot: string; cumNetSol: number; cumSat?: number }>;
+}
+
+export interface StrategyBacktestConfig {
+  utcWindows?: readonly StrategyUTCWindow[];
+  conditions?: readonly StrategyCondition[];
+  rules?: readonly StrategyRule[];
 }
 
 interface StratItem {
@@ -69,29 +256,51 @@ interface StratItem {
   isSaved: boolean;
   isAutoFit?: boolean;
   createdAt?: number;
+  utcWindows: StrategyUTCWindow[];
+  conditions: StrategyCondition[];
+  rules: StrategyRule[];
+  schedule: StrategySchedule;
+  perRoundSol?: number;
 }
 
-function smoothEquityPath(
-  pts: readonly { x: number; y: number }[],
-  minY: number,
-  maxY: number,
+function fmtUtcMin(min: number): string {
+  const h = Math.floor(Math.max(0, Math.min(1440, min)) / 60);
+  const m = Math.max(0, Math.min(1440, min)) % 60;
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+function formatUtcWindowsSummary(
+  windows: readonly StrategyUTCWindow[],
 ): string {
-  if (!pts.length) return "";
-  let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
-  const clampY = (y: number) => Math.max(minY, Math.min(maxY, y));
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[Math.max(0, i - 1)];
-    const p1 = pts[i];
-    const p2 = pts[i + 1];
-    const p3 = pts[Math.min(pts.length - 1, i + 2)];
-    d += ` C${(p1.x + (p2.x - p0.x) / 6).toFixed(1)},${clampY(p1.y + (p2.y - p0.y) / 6).toFixed(1)} ${(p2.x - (p3.x - p1.x) / 6).toFixed(1)},${clampY(p2.y - (p3.y - p1.y) / 6).toFixed(1)} ${p2.x.toFixed(1)},${p2.y.toFixed(1)}`;
-  }
-  return d;
+  if (!windows.length) return "All 24h";
+  return windows
+    .map((w) => {
+      const matched = UTC_SESSION_PRESETS.find(
+        (p) => p.startMinute === w.startMinute && p.endMinute === w.endMinute,
+      );
+      return matched
+        ? matched.label
+        : `${fmtUtcMin(w.startMinute)}–${fmtUtcMin(w.endMinute)}`;
+    })
+    .join(", ");
 }
 
-function isWideAllocation(weightsBps: readonly number[]): boolean {
+function formatConditionShort(c: StrategyCondition): string {
+  const metric = c.metric === "realizedVolBps" ? "Vol" : "Ret";
+  const lb =
+    c.lookbackMinutes >= 60
+      ? `${c.lookbackMinutes / 60}h`
+      : `${c.lookbackMinutes}m`;
+  const op = c.operator === "lte" ? "≤" : "≥";
+  return `${metric}(${lb}) ${op} ${c.valueBps}bps`;
+}
+
+function sameCondition(a: StrategyCondition, b: StrategyCondition): boolean {
   return (
-    weightsBps.length === 5 && weightsBps.every((w) => Math.round(w) === 2000)
+    a.metric === b.metric &&
+    a.lookbackMinutes === b.lookbackMinutes &&
+    a.operator === b.operator &&
+    Number(a.valueBps) === Number(b.valueBps)
   );
 }
 
@@ -105,9 +314,39 @@ function stableShortTag(id: string, weightsBps: readonly number[]): string {
   return (h >>> 0).toString(16).padStart(8, "0").slice(0, 8);
 }
 
+/** Smoothly morphs a 5-bucket allocation curve toward a target shape, summing strictly to 10,000 bps. */
+export function morphCurveWeights(
+  current: readonly number[],
+  mode: CurveMorphMode,
+): number[] {
+  if (mode === "flat") return [2000, 2000, 2000, 2000, 2000];
+  const target = MORPH_TARGETS[mode];
+  const blended = [0, 1, 2, 3, 4].map((i) =>
+    Math.max(
+      0,
+      Math.round(((current[i] ?? 2000) * 0.6 + target[i] * 0.4) / 100) * 100,
+    ),
+  );
+  const diff = 10000 - blended.reduce((a, b) => a + b, 0);
+  if (diff !== 0) {
+    let maxI = 0;
+    for (let i = 1; i < 5; i++) {
+      if (blended[i] > blended[maxI]) maxI = i;
+    }
+    blended[maxI] = Math.max(0, blended[maxI] + diff);
+  }
+  return blended;
+}
+
 export function summarizeStrategyWeights(
   weightsBps: readonly number[],
 ): string {
+  if (
+    weightsBps.length === 5 &&
+    weightsBps.every((w) => Math.round(w) === 2000)
+  ) {
+    return "Even · 20% each";
+  }
   return weightsBps
     .map((w, i) => ({
       letter: RANGE_LABELS[i] ?? "C",
@@ -158,8 +397,32 @@ export function parseCurveUrlOrCsv(input: string): number[] | null {
   return bps.reduce((a, b) => a + b, 0) === 10000 ? bps : null;
 }
 
+function normalizeCountsToBps(
+  counts: readonly number[],
+  minNonZeroBps = 500,
+): number[] | null {
+  const filtered = [0, 1, 2, 3, 4].map((i) => Math.max(0, counts[i] ?? 0));
+  const total = filtered.reduce((a, b) => a + b, 0);
+  if (total <= 0) return null;
+  const thresholdFiltered = filtered.map((c) => (c / total >= 0.05 ? c : 0));
+  const fTotal = thresholdFiltered.reduce((a, b) => a + b, 0);
+  if (fTotal <= 0) return null;
+  const bps = thresholdFiltered.map((c) =>
+    c > 0 ? Math.max(minNonZeroBps, Math.round((c / fTotal) * 10000)) : 0,
+  );
+  const diff = 10000 - bps.reduce((a, b) => a + b, 0);
+  if (diff !== 0) {
+    let maxI = 0;
+    for (let i = 1; i < 5; i++) {
+      if (bps[i] > bps[maxI]) maxI = i;
+    }
+    bps[maxI] = Math.max(minNonZeroBps, bps[maxI] + diff);
+  }
+  return bps.reduce((a, b) => a + b, 0) === 10000 ? bps : null;
+}
+
 /**
- * Builds WEN's empirical "Hit Curve (Auto)" from settled rounds, dropping <5% tail bins
+ * Builds WEN's empirical "Auto-Fit" from settled rounds, dropping <5% tail bins
  * so 0.2 SOL/round always clears the 0.01 SOL/range minimum floor.
  */
 export function buildHitCurveWeights(
@@ -180,47 +443,191 @@ export function buildHitCurveWeights(
     }
   }
   if (total < 3) return null;
-  const filtered = counts.map((c) => (c / total >= 0.05 ? c : 0));
-  const fTotal = filtered.reduce((a, b) => a + b, 0);
-  if (fTotal <= 0) return null;
-  const bps = filtered.map((c) =>
-    c > 0 ? Math.max(500, Math.round((c / fTotal) * 10000)) : 0,
-  );
-  const diff = 10000 - bps.reduce((a, b) => a + b, 0);
-  if (diff !== 0) {
-    let maxI = 0;
-    for (let i = 1; i < 5; i++) {
-      if (bps[i] > bps[maxI]) maxI = i;
+  return normalizeCountsToBps(counts, 500);
+}
+
+/**
+ * Capital-weighted A–E allocation mirrored from top 10 ROI miners on the
+ * leaderboard (`rangeStakeSol` preferred, fallback to `rounds` & `favoriteRange`).
+ */
+export function buildTop10RoiWeights(
+  leaderboard: LeaderboardResponse | null | undefined,
+): number[] | null {
+  if (!leaderboard) return null;
+  const winners =
+    leaderboard.windows?.all?.winners ??
+    leaderboard.winners ??
+    leaderboard.miners ??
+    [];
+  const top10 = winners.slice(0, 10);
+  if (top10.length === 0) return null;
+  const recentRounds = leaderboard.rounds ?? [];
+  const bins = [0, 0, 0, 0, 0];
+  for (const m of top10) {
+    if (
+      Array.isArray(m.rangeStakeSol) &&
+      m.rangeStakeSol.length === 5 &&
+      m.rangeStakeSol.some((v) => v > 0)
+    ) {
+      for (let i = 0; i < 5; i++) {
+        bins[i] += Math.max(0, Number(m.rangeStakeSol[i]) || 0);
+      }
+      continue;
     }
-    bps[maxI] = Math.max(500, bps[maxI] + diff);
+    const addr = m.address.toLowerCase();
+    let matched = false;
+    if (addr) {
+      for (const r of recentRounds) {
+        const winR = r.winningRange;
+        if (
+          typeof winR !== "number" ||
+          !Number.isInteger(winR) ||
+          winR < 0 ||
+          winR >= 5
+        ) {
+          continue;
+        }
+        const hit = r.miners?.find((mw) => mw.address.toLowerCase() === addr);
+        if (hit) {
+          bins[winR] += Math.max(0.01, hit.committedSol || 0);
+          matched = true;
+        }
+      }
+    }
+    if (
+      !matched &&
+      typeof m.favoriteRange === "number" &&
+      m.favoriteRange >= 0 &&
+      m.favoriteRange < 5
+    ) {
+      bins[m.favoriteRange] += Math.max(0.01, m.committedSol || 0);
+    }
   }
-  return bps.reduce((a, b) => a + b, 0) === 10000 ? bps : null;
+  return normalizeCountsToBps(bins, 500);
+}
+
+function trailingStatsFromPrior(
+  priorRounds: readonly LeaderboardRound[],
+  lookbackMinutes: number,
+): { returnBps: number; realizedVolBps: number } {
+  const n = Math.max(1, Math.round(lookbackMinutes / 10));
+  const slice = priorRounds.slice(-n);
+  if (!slice.length) return { returnBps: 0, realizedVolBps: 0 };
+  let volSum = 0;
+  let validVol = 0;
+  let signedSum = 0;
+  for (const r of slice) {
+    const mv = Number(r.moveBps);
+    if (Number.isFinite(mv)) {
+      volSum += Math.abs(mv);
+      signedSum += mv;
+      validVol += 1;
+    }
+  }
+  const firstOpen = Number(slice[0]?.openPriceUsd ?? 0);
+  const lastClose = Number(slice[slice.length - 1]?.closePriceUsd ?? 0);
+  const returnBps =
+    firstOpen > 0 && lastClose > 0
+      ? Math.round(((lastClose - firstOpen) / firstOpen) * 10_000)
+      : Math.round(signedSum);
+  return {
+    returnBps,
+    realizedVolBps: validVol > 0 ? Math.round(volSum / validVol) : 0,
+  };
+}
+
+function matchesConditions(
+  priorRounds: readonly LeaderboardRound[],
+  conditions: readonly StrategyCondition[],
+): boolean {
+  for (const cond of conditions) {
+    const stats = trailingStatsFromPrior(priorRounds, cond.lookbackMinutes);
+    const val =
+      cond.metric === "realizedVolBps" ? stats.realizedVolBps : stats.returnBps;
+    const threshold = Number(cond.valueBps);
+    if (!Number.isFinite(threshold)) continue;
+    if (cond.operator === "gte" ? !(val >= threshold) : !(val <= threshold)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
  * Exact on-chain WEN near-miss scoring simulation across settled rounds
- * (matching WEN RetailStrategyLibrary.simulateStrategyOnRounds 1:1).
+ * with zero-lookahead UTC window, entry condition, and conditional rule evaluation.
  */
 export function simulateStrategyOnRounds(
   weightsBps: readonly number[],
   perRoundSol: number,
   rounds: readonly LeaderboardRound[],
+  config?: StrategyBacktestConfig,
 ): StrategySimulationResult {
-  const weights = [0, 1, 2, 3, 4].map((i) =>
-    Math.max(0, Number(weightsBps[i] ?? 0) / 10000),
-  );
   const perRoundLamports = BigInt(
     Math.max(10_000_000, Math.round(perRoundSol * 1e9)),
   );
+  const utcWindows = config?.utcWindows ?? [];
+  const entryConditions = config?.conditions ?? [];
+  const rules = config?.rules ?? [];
+
+  // Process chronologically so prior slice has zero lookahead.
+  const inputAscending =
+    rounds.length >= 2 &&
+    rounds[0].roundSlot < rounds[rounds.length - 1].roundSlot;
+  const chronoRounds = [...rounds].sort((a, b) => a.roundSlot - b.roundSlot);
   let totalCommitted = 0;
   let totalReturned = 0;
   let exactStakeSum = 0;
   let creditSum = 0;
+  let nonVoidCount = 0;
+  let skippedRounds = 0;
   let estSatAtoms = 0n;
   let estBtcAtoms = 0n;
-  const outcomes: StrategySimOutcome[] = [];
+  const chronoOutcomes: StrategySimOutcome[] = [];
+  let runningNet = 0;
+  let runningSat = 0;
+  const cumSeries: Array<{ slot: string; cumNetSol: number; cumSat: number }> =
+    [];
 
-  for (const r of rounds) {
+  for (let i = 0; i < chronoRounds.length; i++) {
+    const r = chronoRounds[i];
+    const prior = chronoRounds.slice(0, i);
+
+    if (utcWindows.length > 0) {
+      const tsSec = r.start ?? (r.settledAt > 0 ? r.settledAt - 600 : 0);
+      if (tsSec > 0) {
+        const dt = new Date(tsSec * 1000);
+        const minOfDay = dt.getUTCHours() * 60 + dt.getUTCMinutes();
+        if (
+          !utcWindows.some(
+            (w) => minOfDay >= w.startMinute && minOfDay < w.endMinute,
+          )
+        ) {
+          skippedRounds += 1;
+          continue;
+        }
+      }
+    }
+
+    if (
+      entryConditions.length > 0 &&
+      !matchesConditions(prior, entryConditions)
+    ) {
+      skippedRounds += 1;
+      continue;
+    }
+
+    const matchedRule = rules.find(
+      (rule) =>
+        Array.isArray(rule.when) &&
+        rule.when.length > 0 &&
+        matchesConditions(prior, rule.when),
+    );
+    const activeBps = matchedRule ? matchedRule.weightsBps : weightsBps;
+    const weights = [0, 1, 2, 3, 4].map((k) =>
+      Math.max(0, Number(activeBps[k] ?? 0) / 10000),
+    );
+
     const openP2 =
       typeof r.openPriceUsd === "number" && r.openPriceUsd > 0
         ? BigInt(Math.round(r.openPriceUsd * 100))
@@ -236,21 +643,30 @@ export function simulateStrategyOnRounds(
       Number.isInteger(r.winningRange) &&
       r.winningRange >= 0 &&
       r.winningRange < 5;
-    const isVoid = !hasWinningRange && (openP2 === 0n || closeP2 === 0n);
+    const isVoid =
+      r.phase === "void" ||
+      (!hasWinningRange && (openP2 === 0n || closeP2 === 0n));
 
     if (isVoid) {
       totalCommitted += perRoundSol;
       totalReturned += perRoundSol;
-      outcomes.push({
+      chronoOutcomes.push({
         slot: String(r.roundSlot),
         win: null,
         kind: "void",
         retPct: 100,
         netSol: 0,
+        satRound: 0,
+      });
+      cumSeries.push({
+        slot: String(r.roundSlot),
+        cumNetSol: runningNet,
+        cumSat: runningSat,
       });
       continue;
     }
 
+    nonVoidCount += 1;
     let win: number;
     let moveBpsExact: number;
     if (openP2 > 0n && closeP2 > 0n) {
@@ -313,7 +729,7 @@ export function simulateStrategyOnRounds(
     totalReturned += perRoundSol * roundRet;
     creditSum += roundCredit;
 
-    // Pro-rata WENSAT & BTC share using real totalCreditWeight (fallback to exactWinStakeSol/poolSol)
+    let satRound = 0;
     const myWeight =
       perRoundLamports * BigInt(Math.round(roundCredit * 1_000_000));
     let poolWeight =
@@ -335,52 +751,55 @@ export function simulateStrategyOnRounds(
       const mBtc = BigInt(
         Math.max(0, Math.round((r.minerBtcTotal ?? 0) * 1e8)),
       );
-      if (mSat > 0n) estSatAtoms += (mSat * myWeight) / denomWeight;
+      if (mSat > 0n) {
+        const deltaSat = (mSat * myWeight) / denomWeight;
+        estSatAtoms += deltaSat;
+        satRound = Number(deltaSat) / 1e9;
+      }
       if (mBtc > 0n) estBtcAtoms += (mBtc * myWeight) / denomWeight;
     }
 
-    outcomes.push({
+    const netSol = perRoundSol * (roundRet - 1);
+    runningNet += netSol;
+    runningSat += satRound;
+    chronoOutcomes.push({
       slot: String(r.roundSlot),
       win,
       kind,
       retPct: roundRet * 100,
-      netSol: perRoundSol * (roundRet - 1),
+      netSol,
+      satRound,
+    });
+    cumSeries.push({
+      slot: String(r.roundSlot),
+      cumNetSol: runningNet,
+      cumSat: runningSat,
     });
   }
 
-  const n = outcomes.length;
-  let running = 0;
-  const cumSeries = [...outcomes].reverse().map((o) => {
-    running += o.netSol;
-    return { slot: o.slot, cumNetSol: running };
-  });
+  const netSpendSol = Math.max(0, totalCommitted - totalReturned);
+  const satNum = Number(estSatAtoms) / 1e9;
+  const satPer001Sol =
+    satNum > 0 && netSpendSol > 1e-6 ? satNum / (netSpendSol / 0.01) : null;
 
   return {
-    rounds: n,
+    rounds: chronoOutcomes.length,
+    skippedRounds,
     exactHitPct:
       totalCommitted > 0 ? (exactStakeSum / totalCommitted) * 100 : 0,
-    avgCreditPct: n > 0 ? (creditSum / n) * 100 : 0,
+    avgCreditPct: nonVoidCount > 0 ? (creditSum / nonVoidCount) * 100 : 0,
     retainedPct:
       totalCommitted > 0 ? (totalReturned / totalCommitted) * 100 : 0,
+    satPer001Sol,
     netSolLamports: String(Math.round((totalReturned - totalCommitted) * 1e9)),
     estSatAtoms: estSatAtoms.toString(),
     estBtcAtoms: estBtcAtoms.toString(),
     totalCommitted,
-    outcomes: outcomes.slice(0, 32),
+    outcomes: (inputAscending
+      ? chronoOutcomes
+      : [...chronoOutcomes].reverse()
+    ).slice(0, 32),
     cumSeries,
-  };
-}
-
-function formatNetSolFromLamports(lamportsStr: string): {
-  text: string;
-  isPos: boolean;
-} {
-  const big = /^-?[0-9]+$/.test(lamportsStr) ? BigInt(lamportsStr) : 0n;
-  const isPos = big >= 0n;
-  const abs = big < 0n ? -big : big;
-  return {
-    text: `${isPos ? "+" : "−"}${formatSolHuman(abs.toString())} SOL`,
-    isPos,
   };
 }
 
@@ -421,15 +840,23 @@ function StrategyMicrobars({
               role={interactive ? "slider" : undefined}
               tabIndex={interactive ? 0 : undefined}
               aria-label={
-                interactive ? `Range ${letter} allocation` : undefined
+                interactive
+                  ? `Drag Range ${letter} weight (${pct}%)`
+                  : undefined
               }
               aria-valuemin={interactive ? 0 : undefined}
               aria-valuemax={interactive ? 100 : undefined}
               aria-valuenow={interactive ? pct : undefined}
+              title={
+                interactive
+                  ? `Drag vertically to adjust Range ${letter} (${pct}%)`
+                  : undefined
+              }
               onPointerDown={
                 interactive
                   ? (e) => {
-                      e.currentTarget.setPointerCapture(e.pointerId);
+                      e.preventDefault();
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
                       setDraggingIdx(rIdx);
                       applyClientY(rIdx, e.clientY, e.currentTarget);
                     }
@@ -446,7 +873,7 @@ function StrategyMicrobars({
               onPointerUp={
                 interactive
                   ? (e) => {
-                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
                         e.currentTarget.releasePointerCapture(e.pointerId);
                       }
                       setDraggingIdx(null);
@@ -495,9 +922,41 @@ function StrategyMicrobars({
       </div>
       <div className="wrx-strat-axis">
         {RANGE_LABELS.map((letter, i) => (
-          <div key={letter}>
+          <div
+            key={letter}
+            className={draggingIdx === i ? "is-dragging" : undefined}
+          >
             <b style={{ color: RANGE_TEXT_COLORS[i] }}>{letter}</b>
-            <span>{Math.round(shares[i])}%</span>
+            {interactive && onChangeWeights ? (
+              <label
+                className="wrx-strat-pct-edit"
+                title={`Range ${letter} weight %`}
+              >
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  step={1}
+                  aria-label={`Range ${letter} weight`}
+                  value={Math.round(shares[i])}
+                  onChange={(ev) => {
+                    const num = Number(ev.target.value);
+                    if (Number.isFinite(num)) {
+                      const clamped = Math.max(
+                        0,
+                        Math.min(100, Math.round(num)),
+                      );
+                      onChangeWeights(
+                        rebalanceBucketsBps(weightsBps, i, clamped * 100),
+                      );
+                    }
+                  }}
+                />
+                <em>%</em>
+              </label>
+            ) : (
+              <span>{Math.round(shares[i])}%</span>
+            )}
           </div>
         ))}
       </div>
@@ -529,6 +988,7 @@ export interface MineStrategiesPageProps {
   presets: StrategyPreset[];
   savedStrategies: SavedStrategy[];
   currentWeightsBps?: number[];
+  leaderboard?: LeaderboardResponse | null;
   rounds?: LeaderboardRound[];
   tenMinCandles?: CandleBar[];
   walletOwner?: string | null;
@@ -536,11 +996,13 @@ export interface MineStrategiesPageProps {
   onConsumeInitialPipeline?: () => void;
   crowdWinPct?: number | null;
   online?: boolean;
-  onSaveStrategy: (input: {
-    name: string;
-    description: string;
-    bucketsBps: number[];
-  }) => Promise<void>;
+  onSaveStrategy: (
+    input: Partial<SavedStrategy> & {
+      name: string;
+      description: string;
+      bucketsBps: number[];
+    },
+  ) => Promise<void>;
   onDeleteStrategy: (id: string) => Promise<void>;
   onUseInMine: (id: string, weightsBps: number[]) => void;
   onApplyPipelineSignal?: (payload: {
@@ -563,6 +1025,7 @@ export function MineStrategiesPage({
   presets,
   savedStrategies,
   currentWeightsBps = [2000, 2000, 2000, 2000, 2000],
+  leaderboard = null,
   rounds = [],
   tenMinCandles = [],
   walletOwner = null,
@@ -589,13 +1052,39 @@ export function MineStrategiesPage({
   useEffect(() => {
     if (initialPipeline) setTab("pipeline");
   }, [initialPipeline]);
+
+  const [compareOpen, setCompareOpen] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>("default");
   const [query, setQuery] = useState("");
   const [replayWindow, setReplayWindow] = useState<ReplayWindow>("all");
   const [replaySol, setReplaySol] = useState<number>(0.2);
+  const [draftSolInput, setDraftSolInput] = useState("0.2");
+  const [labTab, setLabTab] = useState<LabTab>("curve");
+  const [chartMode, setChartMode] = useState<ReplayChartMode>("edge");
+  const [sigToggles, setSigToggles] = useState({
+    vol: true,
+    mom: true,
+    hits: true,
+  });
+
   const [focusedId, setFocusedId] = useState<string | null>(null);
-  const [tweakOpen, setTweakOpen] = useState(false);
+  const [customNew, setCustomNew] = useState(false);
+  const [editingSavedId, setEditingSavedId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState<string | null>(null);
   const [tweakedWeights, setTweakedWeights] = useState<number[] | null>(null);
+  const [draftRounds, setDraftRounds] = useState<number | null>(null);
+  const [draftCadence, setDraftCadence] = useState<number | null>(null);
+  const [draftHours, setDraftHours] = useState<number | null>(null);
+  const [draftDailyMax, setDraftDailyMax] = useState<number | null>(null);
+  const [draftCooldown, setDraftCooldown] = useState<number | null>(null);
+  const [draftUtcWindows, setDraftUtcWindows] = useState<
+    StrategyUTCWindow[] | null
+  >(null);
+  const [draftConditions, setDraftConditions] = useState<
+    StrategyCondition[] | null
+  >(null);
+  const [draftRules, setDraftRules] = useState<StrategyRule[] | null>(null);
+
   const [hoverReplayIdx, setHoverReplayIdx] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -606,6 +1095,7 @@ export function MineStrategiesPage({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   const replayRounds = useMemo(() => {
     if (replayWindow === "all") return rounds;
@@ -619,53 +1109,131 @@ export function MineStrategiesPage({
   }, [rounds, replayWindow]);
 
   const autoHitWeights = useMemo(() => buildHitCurveWeights(rounds), [rounds]);
+  const top10RoiWeights = useMemo(
+    () => buildTop10RoiWeights(leaderboard),
+    [leaderboard],
+  );
 
   const builtinItems = useMemo<StratItem[]>(() => {
     const out: StratItem[] = [];
+    const seenIds = new Set<string>();
+    const defaultSchedule: StrategySchedule = {
+      rounds: 8,
+      cadence: 1,
+      cooldownRounds: 0,
+      maxRoundsPerUtcDay: 24,
+    };
     if (autoHitWeights) {
+      seenIds.add("auto-fit");
       out.push({
-        id: "hit-curve",
-        shortTag: stableShortTag("hit-curve", autoHitWeights),
-        name: "Hit Curve (Auto)",
-        subtitle: "Live fit",
+        id: "auto-fit",
+        shortTag: stableShortTag("auto-fit", autoHitWeights),
+        name: "Auto-Fit",
+        subtitle: "Adaptive · Matches recent winning ranges",
         buckets: autoHitWeights,
         isSaved: false,
         isAutoFit: true,
+        utcWindows: [],
+        conditions: [],
+        rules: [],
+        schedule: defaultSchedule,
       });
     }
-    const basePresets = presets.filter((p) => p.id !== "custom");
-    for (const p of basePresets) {
+    if (top10RoiWeights) {
+      seenIds.add("top10-roi-live");
+      out.push({
+        id: "top10-roi-live",
+        shortTag: stableShortTag("top10-roi-live", top10RoiWeights),
+        name: "Top 10 ROI (Live)",
+        subtitle: "Smart Money · Mirrors top 10 ROI miners on-chain",
+        buckets: top10RoiWeights,
+        isSaved: false,
+        isAutoFit: true,
+        utcWindows: [],
+        conditions: [],
+        rules: [],
+        schedule: defaultSchedule,
+      });
+    }
+    for (const tmpl of CURATED_TEMPLATES) {
+      const backendMatch = presets.find((p) => p.id === tmpl.id);
+      const weights =
+        backendMatch?.bucketsBps?.length === 5
+          ? [...backendMatch.bucketsBps]
+          : [...tmpl.weights];
+      seenIds.add(tmpl.id);
+      out.push({
+        id: tmpl.id,
+        shortTag: stableShortTag(tmpl.id, weights),
+        name: tmpl.name,
+        subtitle: `${tmpl.badge} · ${tmpl.desc}`,
+        buckets: weights,
+        isSaved: false,
+        utcWindows: [],
+        conditions: [],
+        rules: [],
+        schedule: defaultSchedule,
+      });
+    }
+    for (const p of presets) {
+      if (p.id === "custom" || seenIds.has(p.id)) continue;
       out.push({
         id: p.id,
         shortTag: stableShortTag(p.id, p.bucketsBps),
         name: p.name,
-        subtitle: "built-in template",
+        subtitle: summarizeStrategyWeights(p.bucketsBps) || "built-in template",
         buckets: [...p.bucketsBps],
         isSaved: false,
+        utcWindows: [],
+        conditions: [],
+        rules: [],
+        schedule: defaultSchedule,
       });
     }
-    out.push({
-      id: "custom",
-      shortTag: stableShortTag("custom", [2000, 2000, 2000, 2000, 2000]),
-      name: "Custom",
-      subtitle: "built-in template",
-      buckets: [2000, 2000, 2000, 2000, 2000],
-      isSaved: false,
-    });
     return out;
-  }, [presets, autoHitWeights]);
+  }, [presets, autoHitWeights, top10RoiWeights]);
 
   const savedItems = useMemo<StratItem[]>(
     () =>
-      savedStrategies.map((s) => ({
-        id: s.id,
-        shortTag: stableShortTag(s.id, s.bucketsBps),
-        name: s.name,
-        subtitle: summarizeStrategyWeights(s.bucketsBps) || "saved",
-        buckets: [...s.bucketsBps],
-        isSaved: true,
-        createdAt: s.createdAt,
-      })),
+      savedStrategies.map((s) => {
+        const rules = Array.isArray(s.rules) ? s.rules : [];
+        const conditions = Array.isArray(s.conditions) ? s.conditions : [];
+        const utcWindows = Array.isArray(s.utcWindows) ? s.utcWindows : [];
+        const schedule: StrategySchedule = s.schedule ?? {
+          rounds: 8,
+          cadence: 1,
+          cooldownRounds: 0,
+          maxRoundsPerUtcDay: 24,
+        };
+        const hasRules =
+          rules.length > 0 || conditions.length > 0 || utcWindows.length > 0;
+        const ruleSummary = hasRules
+          ? [
+              utcWindows.length ? `${utcWindows.length} UTC` : "",
+              rules.length
+                ? `${rules.length} rule${rules.length > 1 ? "s" : ""}`
+                : "",
+              conditions.length
+                ? `${conditions.length} filter${conditions.length > 1 ? "s" : ""}`
+                : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : summarizeStrategyWeights(s.bucketsBps) || "saved";
+        return {
+          id: s.id,
+          shortTag: stableShortTag(s.id, s.bucketsBps),
+          name: s.name,
+          subtitle: ruleSummary,
+          buckets: [...s.bucketsBps],
+          isSaved: true,
+          createdAt: s.createdAt,
+          utcWindows,
+          conditions,
+          rules,
+          schedule,
+        };
+      }),
     [savedStrategies],
   );
 
@@ -686,17 +1254,250 @@ export function MineStrategiesPage({
     );
   }, [tab, savedItems, builtinItems, query]);
 
+  const signalBars = useMemo(() => {
+    if (tenMinCandles.length >= 4) {
+      return tenMinCandles.map((c) => ({
+        time: c.time,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      }));
+    }
+    const synth: Array<{
+      time: number;
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+    }> = [];
+    const asc = [...rounds]
+      .sort((a, b) => a.roundSlot - b.roundSlot)
+      .slice(-48);
+    for (const r of asc) {
+      const open = Number(r.openPriceUsd ?? 0);
+      const close = Number(r.closePriceUsd ?? 0);
+      if (open > 0 && close > 0) {
+        const time =
+          r.start ?? (r.settledAt > 0 ? r.settledAt - 600 : r.roundSlot * 600);
+        synth.push({
+          time,
+          open,
+          high: Math.max(open, close),
+          low: Math.min(open, close),
+          close,
+        });
+      }
+    }
+    return synth;
+  }, [tenMinCandles, rounds]);
+
+  // Calibrated 3-Signal Market Advisor (bound-relative volatility + RSI/EMA + recent A–E hits)
+  const marketSignal = useMemo(() => {
+    const readings = evaluatePipelineIndicators(signalBars);
+    const outerBps = Math.max(10, Number(rounds[0]?.outerBps || 20));
+    const recent12 = rounds.slice(0, 12);
+    const avgMoveBps =
+      recent12.length > 0
+        ? recent12.reduce(
+            (acc, r) => acc + Math.abs(Number(r.moveBps ?? 0)),
+            0,
+          ) / recent12.length
+        : readings.atr10mBps;
+
+    const volState: "Calm" | "Normal" | "High Vol" =
+      avgMoveBps < outerBps * 0.55
+        ? "Calm"
+        : avgMoveBps >= outerBps * 1.15
+          ? "High Vol"
+          : "Normal";
+
+    const momState: "Bullish" | "Bearish" | "Neutral" = readings.ready
+      ? readings.rsi >= 57 ||
+        (readings.emaTrend === "bull" && readings.rsi >= 50)
+        ? "Bullish"
+        : readings.rsi <= 43 ||
+            (readings.emaTrend === "bear" && readings.rsi <= 50)
+          ? "Bearish"
+          : "Neutral"
+      : "Neutral";
+
+    const counts = [0, 0, 0, 0, 0];
+    let hitTotal = 0;
+    for (const r of replayRounds) {
+      const wr = r.winningRange;
+      if (typeof wr === "number" && Number.isInteger(wr) && wr >= 0 && wr < 5) {
+        counts[wr] += 1;
+        hitTotal += 1;
+      }
+    }
+    const tailPct =
+      hitTotal > 0
+        ? Math.round(((counts[0] + counts[4]) / hitTotal) * 100)
+        : 40;
+    const centerPct =
+      hitTotal > 0
+        ? Math.round(((counts[1] + counts[2] + counts[3]) / hitTotal) * 100)
+        : 60;
+    const hitLabel =
+      hitTotal > 0
+        ? tailPct >= 48
+          ? `Tails ${tailPct}%`
+          : `Center ${centerPct}%`
+        : "No hits yet";
+
+    let pickName = "Balanced Wide";
+    let pickId = "wide";
+    let weights: number[] = [2000, 2000, 2000, 2000, 2000];
+    let reason = "Neutral conditions";
+
+    if (
+      (sigToggles.vol && volState === "High Vol") ||
+      (sigToggles.hits &&
+        tailPct >= 52 &&
+        (!sigToggles.vol || volState !== "Calm"))
+    ) {
+      pickName = "Breakout Tails";
+      pickId = "tails";
+      weights = [3500, 1500, 0, 1500, 3500];
+      reason =
+        sigToggles.vol && volState === "High Vol"
+          ? `Avg ±${(avgMoveBps / 100).toFixed(2)}% exceeds ±${(outerBps / 100).toFixed(2)}% bound`
+          : `${tailPct}% of recent hits landed in A/E tails`;
+    } else if (sigToggles.vol && volState === "Calm") {
+      pickName = "Center Shield";
+      pickId = "center";
+      weights = [0, 2000, 6000, 2000, 0];
+      reason = `Calm ±${(avgMoveBps / 100).toFixed(2)}% avg moves favor B–D retention`;
+    } else if (sigToggles.mom && momState === "Bullish") {
+      pickName = "Bull Tilt";
+      pickId = "trend_up";
+      weights = [0, 1000, 3500, 4000, 1500];
+      reason = `Upward momentum (RSI ${Math.round(readings.rsi)})`;
+    } else if (sigToggles.mom && momState === "Bearish") {
+      pickName = "Bear Tilt";
+      pickId = "trend_down";
+      weights = [1500, 4000, 3500, 1000, 0];
+      reason = `Downward pressure (RSI ${Math.round(readings.rsi)})`;
+    } else if (sigToggles.hits && autoHitWeights) {
+      pickName = "Auto-Fit";
+      pickId = "auto-fit";
+      weights = [...autoHitWeights];
+      reason = `Matched to recent ${hitLabel.toLowerCase()} distribution`;
+    }
+
+    return {
+      volState,
+      volDetail: `±${(avgMoveBps / 100).toFixed(2)}% avg`,
+      momState,
+      momDetail: readings.ready
+        ? `${momState} · RSI ${Math.round(readings.rsi)}`
+        : "Neutral",
+      hitLabel,
+      pickName,
+      pickId,
+      weights,
+      reason,
+      regime: sigToggles.vol
+        ? volState
+        : sigToggles.mom
+          ? momState
+          : "Balanced",
+    };
+  }, [signalBars, rounds, replayRounds, sigToggles, autoHitWeights]);
+
+  const liveSignalSim = useMemo(() => {
+    if (!replayRounds.length) return null;
+    return simulateStrategyOnRounds(
+      marketSignal.weights,
+      replaySol,
+      replayRounds,
+    );
+  }, [marketSignal.weights, replaySol, replayRounds]);
+
+  const wideBaselineSim = useMemo(() => {
+    if (!replayRounds.length) return null;
+    return simulateStrategyOnRounds(
+      [2000, 2000, 2000, 2000, 2000],
+      replaySol,
+      replayRounds,
+    );
+  }, [replaySol, replayRounds]);
+
   const cardSims = useMemo(() => {
     const map = new Map<string, StrategySimulationResult>();
     if (!replayRounds.length) return map;
     for (const item of allItems) {
       map.set(
         item.id,
-        simulateStrategyOnRounds(item.buckets, replaySol, replayRounds),
+        simulateStrategyOnRounds(item.buckets, replaySol, replayRounds, {
+          utcWindows: item.utcWindows,
+          conditions: item.conditions,
+          rules: item.rules,
+        }),
       );
     }
     return map;
   }, [allItems, replaySol, replayRounds]);
+
+  // Out-of-sample forward live tracking for saved strategies
+  const forwardSims = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        rounds: number;
+        exactHitPct: number;
+        netSol: number;
+        savedLabel: string;
+      }
+    >();
+    if (!savedItems.length) return map;
+    for (const item of savedItems) {
+      const rawCreated = item.createdAt ?? 0;
+      const createdSec =
+        rawCreated > 1e12 ? Math.floor(rawCreated / 1000) : rawCreated;
+      const savedLabel =
+        createdSec > 0
+          ? new Date(createdSec * 1000).toLocaleDateString([], {
+              month: "short",
+              day: "numeric",
+            })
+          : "Saved";
+      const postRounds =
+        createdSec > 0
+          ? rounds.filter((r) => {
+              const ts = r.settledAt > 0 ? r.settledAt : (r.start ?? 0);
+              return ts > createdSec;
+            })
+          : [];
+      if (!postRounds.length) {
+        map.set(item.id, {
+          rounds: 0,
+          exactHitPct: 0,
+          netSol: 0,
+          savedLabel,
+        });
+        continue;
+      }
+      const sim = simulateStrategyOnRounds(
+        item.buckets,
+        replaySol,
+        postRounds,
+        {
+          utcWindows: item.utcWindows,
+          conditions: item.conditions,
+          rules: item.rules,
+        },
+      );
+      map.set(item.id, {
+        rounds: sim.rounds,
+        exactHitPct: sim.exactHitPct,
+        netSol: Number(BigInt(sim.netSolLamports)) / 1e9,
+        savedLabel,
+      });
+    }
+    return map;
+  }, [savedItems, rounds, replaySol]);
 
   const sortedEntries = useMemo(() => {
     if (sortBy === "default" || !replayRounds.length) return filteredEntries;
@@ -704,12 +1505,10 @@ export function MineStrategiesPage({
       const sa = cardSims.get(a.id);
       const sb = cardSims.get(b.id);
       if (!sa || !sb) return 0;
-      if (sortBy === "net") {
-        return Number(BigInt(sb.netSolLamports) - BigInt(sa.netSolLamports));
-      }
-      if (sortBy === "hit") return sb.exactHitPct - sa.exactHitPct;
       if (sortBy === "retained") return sb.retainedPct - sa.retainedPct;
-      return Number(BigInt(sb.estSatAtoms) - BigInt(sa.estSatAtoms));
+      if (sortBy === "eff")
+        return (sb.satPer001Sol ?? 0) - (sa.satPer001Sol ?? 0);
+      return sb.exactHitPct - sa.exactHitPct;
     });
   }, [filteredEntries, sortBy, cardSims, replayRounds.length]);
 
@@ -721,52 +1520,6 @@ export function MineStrategiesPage({
     return sortedEntries[0] ?? builtinItems[0] ?? savedItems[0] ?? null;
   }, [focusedId, allItems, sortedEntries, builtinItems, savedItems]);
 
-  useEffect(() => {
-    setTweakedWeights(null);
-    setHoverReplayIdx(null);
-  }, [focusedItem?.id]);
-
-  const activeLabWeights = tweakedWeights ??
-    focusedItem?.buckets ?? [2000, 2000, 2000, 2000, 2000];
-
-  const focusedSim = useMemo(() => {
-    if (!replayRounds.length) return null;
-    return simulateStrategyOnRounds(activeLabWeights, replaySol, replayRounds);
-  }, [activeLabWeights, replaySol, replayRounds]);
-
-  // Out-of-sample forward paper-track simulation for saved strategies (strictly rounds settled AFTER createdAt)
-  const forwardSims = useMemo(() => {
-    const map = new Map<string, StrategySimulationResult>();
-    if (!rounds.length || !savedItems.length) return map;
-    for (const item of savedItems) {
-      if (!item.createdAt || item.createdAt <= 0) continue;
-      const createdSec =
-        item.createdAt > 1e12
-          ? Math.floor(item.createdAt / 1000)
-          : item.createdAt;
-      const postRounds = rounds.filter((r) => {
-        const ts = r.settledAt > 0 ? r.settledAt : (r.start ?? 0);
-        return ts > createdSec;
-      });
-      if (postRounds.length > 0) {
-        map.set(
-          item.id,
-          simulateStrategyOnRounds(item.buckets, replaySol, postRounds),
-        );
-      }
-    }
-    return map;
-  }, [savedItems, rounds, replaySol]);
-
-  const wideBaselineSim = useMemo(() => {
-    if (!replayRounds.length) return null;
-    return simulateStrategyOnRounds(
-      [2000, 2000, 2000, 2000, 2000],
-      replaySol,
-      replayRounds,
-    );
-  }, [replaySol, replayRounds]);
-
   const chosenItems = useMemo(
     () =>
       selectedIds
@@ -774,6 +1527,108 @@ export function MineStrategiesPage({
         .filter((x): x is StratItem => Boolean(x)),
     [selectedIds, allItems],
   );
+
+  useEffect(() => {
+    if (chosenItems.length < 2 && compareOpen) setCompareOpen(false);
+  }, [chosenItems.length, compareOpen]);
+
+  const clearRuleDrafts = () => {
+    setDraftRounds(null);
+    setDraftCadence(null);
+    setDraftHours(null);
+    setDraftDailyMax(null);
+    setDraftCooldown(null);
+    setDraftUtcWindows(null);
+    setDraftConditions(null);
+    setDraftRules(null);
+  };
+
+  const selectCardForBuilder = (item: StratItem, focusName = false) => {
+    setFocusedId(item.id);
+    setCustomNew(false);
+    setDraftName(item.name);
+    setTweakedWeights(null);
+    clearRuleDrafts();
+    setEditingSavedId(item.isSaved ? item.id : null);
+    setHoverReplayIdx(null);
+    if (focusName) {
+      window.setTimeout(() => nameInputRef.current?.focus(), 0);
+    }
+  };
+
+  const resetBuilder = () => {
+    setCustomNew(false);
+    setDraftName(null);
+    setTweakedWeights(null);
+    clearRuleDrafts();
+    setHoverReplayIdx(null);
+  };
+
+  const activeLabWeights = tweakedWeights ??
+    focusedItem?.buckets ?? [2000, 2000, 2000, 2000, 2000];
+  const builderName = draftName ?? focusedItem?.name ?? "Custom Strategy";
+  const activeRounds = draftRounds ?? focusedItem?.schedule.rounds ?? 8;
+  const activeCadence = draftCadence ?? focusedItem?.schedule.cadence ?? 1;
+  const minWindowHours = Math.max(
+    1,
+    Math.ceil((activeRounds * activeCadence) / 6),
+  );
+  const activeHours = Math.max(minWindowHours, draftHours ?? 4);
+  const activeDailyMax =
+    draftDailyMax ??
+    focusedItem?.schedule.maxRoundsPerUtcDay ??
+    Math.min(144, Math.max(1, activeRounds * 3));
+  const activeCooldown =
+    draftCooldown ?? focusedItem?.schedule.cooldownRounds ?? 0;
+  const activeUtcWindows = draftUtcWindows ?? focusedItem?.utcWindows ?? [];
+  const activeConditions = draftConditions ?? focusedItem?.conditions ?? [];
+  const activeRules = draftRules ?? focusedItem?.rules ?? [];
+  const activeRuleCount =
+    activeUtcWindows.length +
+    activeConditions.length +
+    activeRules.length +
+    (activeCooldown > 0 ? 1 : 0);
+
+  const isBuilderModified =
+    customNew ||
+    Boolean(tweakedWeights) ||
+    (draftName !== null &&
+      focusedItem !== null &&
+      draftName.trim() !== focusedItem.name) ||
+    draftRounds !== null ||
+    draftCadence !== null ||
+    draftHours !== null ||
+    draftDailyMax !== null ||
+    draftCooldown !== null ||
+    draftUtcWindows !== null ||
+    draftConditions !== null ||
+    draftRules !== null;
+
+  const focusedSim = useMemo(() => {
+    if (!replayRounds.length) return null;
+    return simulateStrategyOnRounds(activeLabWeights, replaySol, replayRounds, {
+      utcWindows: activeUtcWindows,
+      conditions: activeConditions,
+      rules: activeRules,
+    });
+  }, [
+    activeLabWeights,
+    replaySol,
+    replayRounds,
+    activeUtcWindows,
+    activeConditions,
+    activeRules,
+  ]);
+
+  const wideActiveSim = useMemo(() => {
+    if (!replayRounds.length) return null;
+    return simulateStrategyOnRounds(
+      [2000, 2000, 2000, 2000, 2000],
+      replaySol,
+      replayRounds,
+      { utcWindows: activeUtcWindows, conditions: activeConditions },
+    );
+  }, [replaySol, replayRounds, activeUtcWindows, activeConditions]);
 
   const overlaySims = useMemo(() => {
     if (chosenItems.length < 2 || !replayRounds.length) return [];
@@ -783,7 +1638,11 @@ export function MineStrategiesPage({
       color: OVERLAY_COLORS[idx % OVERLAY_COLORS.length],
       sim:
         cardSims.get(item.id) ??
-        simulateStrategyOnRounds(item.buckets, replaySol, replayRounds),
+        simulateStrategyOnRounds(item.buckets, replaySol, replayRounds, {
+          utcWindows: item.utcWindows,
+          conditions: item.conditions,
+          rules: item.rules,
+        }),
     }));
   }, [chosenItems, replayRounds, cardSims, replaySol]);
 
@@ -798,16 +1657,42 @@ export function MineStrategiesPage({
     });
   };
 
-  const shareCurve = (item: StratItem) => {
-    const url = `${window.location.origin}${window.location.pathname}#mine?curve=${item.buckets.map((w) => +(w / 100).toFixed(2)).join(",")}`;
+  const applyStrategyToMine = (
+    id: string,
+    weights: readonly number[],
+    hours = activeHours,
+    cadence = activeCadence,
+    roundsCnt = activeRounds,
+    sourceLabel = builderName,
+  ) => {
+    if (onApplyPipelineSignal) {
+      const totalRounds = Math.max(1, Math.round(roundsCnt));
+      const computedHours = Math.max(
+        hours,
+        Math.ceil((totalRounds * Math.max(1, cadence)) / 6),
+      );
+      onApplyPipelineSignal({
+        weightsBps: [...weights],
+        amount: String(Math.max(0.05, Number(replaySol.toFixed(6)))),
+        hours: computedHours,
+        cadence: Math.max(1, cadence),
+        sourceLabel,
+      });
+      return;
+    }
+    onUseInMine(id, [...weights]);
+  };
+
+  const shareCurve = (weightsBps: readonly number[], label = "strategy") => {
+    const url = `${window.location.origin}${window.location.pathname}#mine?curve=${weightsBps.map((w) => +(w / 100).toFixed(2)).join(",")}`;
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard
         .writeText(url)
         .then(() => {
-          setCopiedId(item.id);
+          setCopiedId(label);
           setNotice("Curve link copied.");
           window.setTimeout(
-            () => setCopiedId((prev) => (prev === item.id ? null : prev)),
+            () => setCopiedId((prev) => (prev === label ? null : prev)),
             1500,
           );
         })
@@ -824,6 +1709,10 @@ export function MineStrategiesPage({
         name: item.name,
         bucketsBps: item.buckets,
         perRoundSol: replaySol,
+        utcWindows: item.utcWindows,
+        conditions: item.conditions,
+        rules: item.rules,
+        schedule: item.schedule,
       },
       null,
       2,
@@ -837,40 +1726,43 @@ export function MineStrategiesPage({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const handleSaveCurrent = async () => {
+  const saveFromBuilder = async () => {
     setBusy(true);
     setError("");
     try {
+      const cleanName = (builderName || "").trim() || "Custom Strategy";
+      const safeMax = Math.max(1, Math.min(4320, Math.round(activeRounds)));
+      const safeDaily = Math.max(1, Math.min(144, Math.round(activeDailyMax)));
       await onSaveStrategy({
-        name: "My strategy",
-        description: summarizeStrategyWeights(currentWeightsBps),
-        bucketsBps: [...currentWeightsBps],
+        ...(editingSavedId ? { id: editingSavedId } : {}),
+        name: cleanName,
+        description: summarizeStrategyWeights(activeLabWeights),
+        bucketsBps: [...activeLabWeights],
+        utcWindows: activeUtcWindows.map((w) => ({ ...w })),
+        conditions: activeConditions.map((c) => ({ ...c })),
+        rules: activeRules.map((r) => ({
+          ...r,
+          when: (r.when ?? []).map((c) => ({ ...c })),
+          weightsBps: [...r.weightsBps],
+        })),
+        schedule: {
+          rounds: safeMax,
+          cadence: activeCadence,
+          cooldownRounds: activeCooldown,
+          maxRoundsPerUtcDay: safeDaily,
+        },
       });
-      setNotice("Saved current allocation.");
+      setCustomNew(false);
+      setTweakedWeights(null);
+      setDraftName(null);
+      setEditingSavedId(null);
+      clearRuleDrafts();
+      setNotice(
+        editingSavedId ? `Updated "${cleanName}".` : `Saved "${cleanName}".`,
+      );
       setTab("saved");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save strategy");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveFocusedCopy = async () => {
-    if (!focusedItem) return;
-    setBusy(true);
-    setError("");
-    try {
-      const label = `${focusedItem.name} (${tweakedWeights ? "Tweaked" : "Copy"})`;
-      await onSaveStrategy({
-        name: label,
-        description: summarizeStrategyWeights(activeLabWeights),
-        bucketsBps: [...activeLabWeights],
-      });
-      setTweakedWeights(null);
-      setNotice(`Saved ${label}.`);
-      setTab("saved");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save copy");
     } finally {
       setBusy(false);
     }
@@ -887,18 +1779,23 @@ export function MineStrategiesPage({
     }
     let buckets = parseCurveUrlOrCsv(raw);
     let parsedName = importName.trim();
+    let parsedObj: {
+      name?: string;
+      bucketsBps?: number[];
+      allocation?: { weightsBps?: number[]; rules?: StrategyRule[] };
+      utcWindows?: StrategyUTCWindow[];
+      conditions?: StrategyCondition[];
+      rules?: StrategyRule[];
+      schedule?: StrategySchedule;
+    } | null = null;
     if (!buckets && raw.startsWith("{")) {
       try {
-        const obj = JSON.parse(raw) as {
-          name?: string;
-          bucketsBps?: number[];
-          allocation?: { weightsBps?: number[] };
-        };
-        const arr = obj.bucketsBps ?? obj.allocation?.weightsBps;
+        parsedObj = JSON.parse(raw);
+        const arr = parsedObj?.bucketsBps ?? parsedObj?.allocation?.weightsBps;
         if (Array.isArray(arr) && arr.length === 5) {
           buckets = parseCurveUrlOrCsv(arr.join(","));
-          if (!parsedName && typeof obj.name === "string") {
-            parsedName = obj.name.trim();
+          if (!parsedName && typeof parsedObj?.name === "string") {
+            parsedName = parsedObj.name.trim();
           }
         }
       } catch {
@@ -917,6 +1814,12 @@ export function MineStrategiesPage({
         name: parsedName || "Imported curve",
         description: summarizeStrategyWeights(buckets),
         bucketsBps: buckets,
+        ...(parsedObj?.utcWindows ? { utcWindows: parsedObj.utcWindows } : {}),
+        ...(parsedObj?.conditions ? { conditions: parsedObj.conditions } : {}),
+        ...(parsedObj?.rules || parsedObj?.allocation?.rules
+          ? { rules: parsedObj.rules ?? parsedObj.allocation?.rules }
+          : {}),
+        ...(parsedObj?.schedule ? { schedule: parsedObj.schedule } : {}),
       });
       setImportInput("");
       setImportName("");
@@ -929,6 +1832,18 @@ export function MineStrategiesPage({
       setBusy(false);
     }
   };
+
+  const pipelineFallbackItem = useMemo(() => {
+    const weights =
+      currentWeightsBps.length === 5 &&
+      currentWeightsBps.reduce((a, b) => a + b, 0) === 10000
+        ? currentWeightsBps
+        : [2000, 2000, 2000, 2000, 2000];
+    return {
+      name: "Current Mine",
+      bucketsBps: weights,
+    };
+  }, [currentWeightsBps]);
 
   return (
     <section
@@ -964,7 +1879,7 @@ export function MineStrategiesPage({
             aria-label="Strategy library summary"
           >
             <span className="wrx-ticker-pair">
-              <b>{builtinItems.length} built-in</b>
+              <b>{builtinItems.length} templates</b>
             </span>
             <span className="wrx-ticker-pair wrx-assets-stat-hide-md">
               <b>{savedItems.length} saved</b>
@@ -1001,14 +1916,6 @@ export function MineStrategiesPage({
               <RefreshCw size={14} aria-hidden="true" />
             </button>
           )}
-          <button
-            type="button"
-            className="wrx-mini-cta"
-            disabled={busy}
-            onClick={() => void handleSaveCurrent()}
-          >
-            Save current allocation
-          </button>
           {onNavigateMine && (
             <button
               type="button"
@@ -1021,51 +1928,206 @@ export function MineStrategiesPage({
         </div>
       </div>
 
-      {/* 2. 2-Column Independently Scrollable Backtest & Replay Lab Deck */}
+      {/* 2. 2-Column Independently Scrollable Studio Deck */}
       <div
         className={`wrx-strat-deck mine-strat-deck${tab === "pipeline" ? " is-pipeline" : ""}`}
       >
-        {/* LEFT COLUMN: Sticky Tabs + Sort/Search + Smooth Microbar Cards / Compare / Pipeline */}
+        {/* LEFT COLUMN: Calibrated 3-Signal Advisor + Tabs + Strategy Cards / Compare / Pipeline */}
         <div className="wrx-strat-left mine-strat-left">
-          <div className="wrx-portfolio-mid-head">
+          {tab !== "pipeline" && (
             <div
-              className="wrx-proto-toggle wrx-assets-tabs"
-              role="group"
-              aria-label="Strategy collections"
+              className="wrx-live-signal-bar"
+              role="region"
+              aria-label="Live BTC market advisor"
             >
-              <button
-                type="button"
-                aria-pressed={tab === "builtin"}
-                onClick={() => setTab("builtin")}
+              <div className="wrx-live-signal-top">
+                <div className="wrx-live-signal-info">
+                  <span className="wrx-live-signal-tag">
+                    <i className="wrx-tel-dot is-ok" aria-hidden="true" />
+                    Suggested
+                  </span>
+                  <span className="wrx-live-signal-regime">
+                    {marketSignal.regime}
+                  </span>
+                  <span className="wrx-live-signal-pick">
+                    → <b>{marketSignal.pickName}</b> · {marketSignal.reason}
+                    {liveSignalSim && liveSignalSim.rounds > 0
+                      ? ` (${liveSignalSim.retainedPct.toFixed(1)}% SOL)`
+                      : ""}
+                  </span>
+                </div>
+                <div className="wrx-live-signal-actions">
+                  <button
+                    type="button"
+                    className="wrx-mini-link"
+                    title="Open suggested curve in the Builder"
+                    onClick={() => {
+                      setCustomNew(true);
+                      setDraftName(marketSignal.pickName);
+                      setTweakedWeights([...marketSignal.weights]);
+                      clearRuleDrafts();
+                      setEditingSavedId(null);
+                    }}
+                  >
+                    Edit in Builder
+                  </button>
+                  <button
+                    type="button"
+                    className="wrx-primary wrx-live-signal-cta"
+                    onClick={() =>
+                      applyStrategyToMine(
+                        marketSignal.pickId,
+                        marketSignal.weights,
+                        4,
+                        1,
+                        24,
+                        marketSignal.pickName,
+                      )
+                    }
+                  >
+                    Apply in Mine
+                  </button>
+                </div>
+              </div>
+              <div
+                className="wrx-signal-pills"
+                role="group"
+                aria-label="Toggle market signal inputs"
               >
-                Built-in
-              </button>
-              <button
-                type="button"
-                aria-pressed={tab === "saved"}
-                onClick={() => setTab("saved")}
+                {(
+                  [
+                    {
+                      key: "vol" as const,
+                      label: "Volatility",
+                      val: `${marketSignal.volState} (${marketSignal.volDetail})`,
+                    },
+                    {
+                      key: "mom" as const,
+                      label: "Momentum",
+                      val: marketSignal.momDetail,
+                    },
+                    {
+                      key: "hits" as const,
+                      label: "Recent Hits",
+                      val: marketSignal.hitLabel,
+                    },
+                  ] as const
+                ).map((pill) => {
+                  const on = sigToggles[pill.key];
+                  return (
+                    <button
+                      key={pill.key}
+                      type="button"
+                      className="wrx-signal-pill"
+                      aria-pressed={on}
+                      onClick={() =>
+                        setSigToggles((prev) => ({
+                          ...prev,
+                          [pill.key]: !prev[pill.key],
+                        }))
+                      }
+                    >
+                      <span>{pill.label}:</span>
+                      <b>{on ? pill.val : "Off"}</b>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="wrx-portfolio-mid-head">
+            <div className="wrx-strat-tabs-row">
+              <div
+                className="wrx-proto-toggle wrx-assets-tabs"
+                role="group"
+                aria-label="Strategy collections"
               >
-                Saved{savedItems.length > 0 ? ` (${savedItems.length})` : ""}
-              </button>
-              <button
-                type="button"
-                aria-pressed={tab === "compare"}
-                onClick={() => setTab("compare")}
-              >
-                Compare ({selectedIds.length})
-              </button>
-              <button
-                type="button"
-                aria-pressed={tab === "pipeline"}
-                onClick={() => setTab("pipeline")}
-              >
-                Pipeline
-              </button>
+                <button
+                  type="button"
+                  aria-pressed={!compareOpen && tab === "builtin"}
+                  onClick={() => {
+                    setCompareOpen(false);
+                    setTab("builtin");
+                  }}
+                >
+                  Templates
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!compareOpen && tab === "saved"}
+                  onClick={() => {
+                    setCompareOpen(false);
+                    setTab("saved");
+                  }}
+                >
+                  Saved ({savedItems.length})
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!compareOpen && tab === "pipeline"}
+                  onClick={() => {
+                    setCompareOpen(false);
+                    setTab("pipeline");
+                  }}
+                >
+                  Pipeline
+                </button>
+              </div>
+              {tab !== "pipeline" &&
+                (selectedIds.length >= 1 ? (
+                  <div className="wrx-strat-compare-ctrl">
+                    <button
+                      type="button"
+                      className="wrx-strat-compare-pill"
+                      aria-pressed={compareOpen}
+                      disabled={chosenItems.length < 2}
+                      title={
+                        chosenItems.length < 2
+                          ? "Check 1 more card to compare"
+                          : "Compare selected strategies side by side"
+                      }
+                      onClick={() => setCompareOpen((v) => !v)}
+                    >
+                      Compare ({selectedIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      className="wrx-mini-link"
+                      onClick={() => {
+                        setSelectedIds([]);
+                        setCompareOpen(false);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                ) : (
+                  <span className="wrx-strat-compare-hint">
+                    Check 2+ to compare
+                  </span>
+                ))}
             </div>
 
             {tab !== "pipeline" && (
               <div className="wrx-strat-toolbar-r">
-                {tab !== "compare" && replayRounds.length > 0 && (
+                <div
+                  className="wrx-proto-toggle wrx-side-mini-toggle"
+                  role="group"
+                  aria-label="Replay timeframe"
+                >
+                  {(["24h", "7d", "all"] as const).map((w) => (
+                    <button
+                      key={w}
+                      type="button"
+                      aria-pressed={replayWindow === w}
+                      onClick={() => setReplayWindow(w)}
+                    >
+                      {w === "all" ? "All" : w}
+                    </button>
+                  ))}
+                </div>
+                {!compareOpen && replayRounds.length > 0 && (
                   <div
                     className="wrx-proto-toggle wrx-side-mini-toggle"
                     role="group"
@@ -1073,11 +2135,10 @@ export function MineStrategiesPage({
                   >
                     {(
                       [
-                        ["default", "Preset"],
-                        ["net", "Net"],
+                        ["default", "Order"],
+                        ["retained", "SOL %"],
+                        ["eff", "WENSAT"],
                         ["hit", "Hit %"],
-                        ["retained", "Retained"],
-                        ["mined", "Mined"],
                       ] as const
                     ).map(([k, lbl]) => (
                       <button
@@ -1091,16 +2152,18 @@ export function MineStrategiesPage({
                     ))}
                   </div>
                 )}
-                <input
-                  type="search"
-                  name="strategy-search"
-                  className="wrx-lb-search"
-                  aria-label="Filter strategies"
-                  placeholder="Filter strategies…"
-                  value={query}
-                  maxLength={160}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
+                {!compareOpen && (
+                  <input
+                    type="search"
+                    name="strategy-search"
+                    className="wrx-lb-search"
+                    aria-label="Filter strategies"
+                    placeholder="Filter…"
+                    value={query}
+                    maxLength={160}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                )}
               </div>
             )}
           </div>
@@ -1112,23 +2175,30 @@ export function MineStrategiesPage({
               tenMinBars={tenMinCandles}
               initialPipeline={initialPipeline}
               onConsumeInitialPipeline={onConsumeInitialPipeline}
-              busy={busy}
               onApplyLiveSignal={(payload) => {
                 if (onApplyPipelineSignal) {
                   onApplyPipelineSignal(payload);
                 } else {
-                  onUseInMine("custom", payload.weightsBps);
+                  onUseInMine("pipeline", payload.weightsBps);
                 }
               }}
-              onLaunchDynamicSession={onLaunchDynamicPipeline}
+              onLaunchDynamicSession={
+                onLaunchDynamicPipeline
+                  ? (spec, liveWeights) =>
+                      onLaunchDynamicPipeline(spec, liveWeights)
+                  : undefined
+              }
+              busy={busy}
             />
-          ) : tab !== "compare" ? (
+          ) : !compareOpen ? (
             sortedEntries.length === 0 ? (
               <div className="wrx-card wrx-portfolio-records">
                 <p className="wrx-muted-line">
-                  {tab === "saved"
-                    ? "No saved strategies yet. Save your current allocation or import a curve above."
-                    : "No strategies match your filter."}
+                  {busy
+                    ? "Loading strategies…"
+                    : tab === "saved"
+                      ? "No saved strategies yet — tweak any template in the Builder on the right and click Save."
+                      : "No matching strategies."}
                 </p>
               </div>
             ) : (
@@ -1139,29 +2209,25 @@ export function MineStrategiesPage({
               >
                 {sortedEntries.map((item) => {
                   const isSelected = selectedIds.includes(item.id);
-                  const isFocused = focusedItem?.id === item.id;
+                  const isFocused = !customNew && focusedItem?.id === item.id;
                   const sim = cardSims.get(item.id);
-                  const netFmt = sim
-                    ? formatNetSolFromLamports(sim.netSolLamports)
-                    : null;
-                  const edgeVsWideSol =
-                    sim && wideBaselineSim && !isWideAllocation(item.buckets)
-                      ? Number(
-                          BigInt(sim.netSolLamports) -
-                            BigInt(wideBaselineSim.netSolLamports),
-                        ) / 1e9
+                  const fwd = item.isSaved ? forwardSims.get(item.id) : null;
+                  const retDelta =
+                    sim && wideBaselineSim && wideBaselineSim.rounds > 0
+                      ? sim.retainedPct - wideBaselineSim.retainedPct
                       : null;
-                  const showEdgePill =
-                    edgeVsWideSol !== null && Math.abs(edgeVsWideSol) >= 0.0005;
-                  const fwdSim = item.isSaved ? forwardSims.get(item.id) : null;
-                  const fwdNet = fwdSim
-                    ? formatNetSolFromLamports(fwdSim.netSolLamports)
-                    : null;
                   return (
                     <article
                       key={item.id}
+                      tabIndex={0}
                       className={`wrx-card wrx-strat-card${isSelected ? " is-selected" : ""}${isFocused ? " is-focused" : ""}`}
-                      onClick={() => setFocusedId(item.id)}
+                      onClick={() => selectCardForBuilder(item)}
+                      onKeyDown={(ev) => {
+                        if (ev.key === "Enter" || ev.key === " ") {
+                          ev.preventDefault();
+                          selectCardForBuilder(item);
+                        }
+                      }}
                     >
                       <header className="wrx-strat-card-head">
                         <div className="wrx-strat-card-title">
@@ -1174,67 +2240,71 @@ export function MineStrategiesPage({
                           />
                           <div>
                             <b>{item.name}</b>
-                            <small>{item.subtitle}</small>
+                            <small
+                              title={summarizeStrategyWeights(item.buckets)}
+                            >
+                              {item.subtitle}
+                            </small>
                           </div>
                         </div>
-                        <div className="wrx-strat-card-badges">
-                          {showEdgePill && edgeVsWideSol !== null && (
-                            <span
-                              className={`wrx-strat-edge-pill ${edgeVsWideSol >= 0 ? "is-pos" : "is-neg"}`}
-                              title={`Simulated Net SOL delta vs Wide over ${sim?.rounds ?? 0} rounds`}
-                            >
-                              {edgeVsWideSol >= 0 ? "+" : "−"}
-                              {Math.abs(edgeVsWideSol).toFixed(3)} vs Wide
-                            </span>
-                          )}
+                        {retDelta !== null ? (
+                          <span
+                            className={`wrx-strat-edge-pill${retDelta > 0.05 ? " is-pos" : retDelta < -0.05 ? " is-neg" : ""}`}
+                            title={`SOL retention vs Balanced Wide baseline across ${sim?.rounds ?? 0} rounds (${retDelta >= 0 ? "+" : "−"}${Math.abs(retDelta).toFixed(2)}%)`}
+                          >
+                            {retDelta >= 0 ? "+" : "−"}
+                            {Math.abs(retDelta).toFixed(1)}%
+                          </span>
+                        ) : (
                           <code>{item.shortTag}</code>
-                        </div>
+                        )}
                       </header>
 
                       <StrategyMicrobars weightsBps={item.buckets} />
 
-                      {item.isSaved &&
-                        (fwdSim && fwdNet ? (
-                          <div
-                            className={`wrx-forward-badge is-live${fwdNet.isPos ? " is-pos" : ""}`}
-                            title="Out-of-sample forward paper-track across rounds settled after this strategy was saved"
-                          >
-                            <i className="wrx-forward-dot" aria-hidden="true" />
-                            <span>Live</span>
-                            <b>+{fwdSim.rounds}r</b>
-                            <em>{fwdSim.exactHitPct.toFixed(0)}% hit</em>
-                            <em>{fwdNet.text}</em>
-                          </div>
-                        ) : (
-                          <div
-                            className="wrx-forward-badge"
-                            title="Out-of-sample paper-track starts automatically on the next settled round"
-                          >
-                            <i className="wrx-forward-dot" aria-hidden="true" />
-                            <span>Forward paper-track · 0r post-save</span>
-                          </div>
-                        ))}
-
-                      {sim && sim.rounds > 0 && netFmt && (
+                      {sim && sim.rounds > 0 && (
                         <div className="wrx-strat-sim-strip">
-                          <span>
+                          <span title="Share of committed SOL returned after settlement (90% miss floor)">
+                            <em>SOL</em>
+                            <b>{sim.retainedPct.toFixed(1)}%</b>
+                          </span>
+                          <span title="Mining efficiency: WENSAT earned per 0.01 net SOL spent">
+                            <em>WENSAT</em>
+                            <b className="wrx-lb-pos">
+                              {sim.satPer001Sol != null
+                                ? `${sim.satPer001Sol.toFixed(1)}/0.01`
+                                : formatSatHuman(sim.estSatAtoms)}
+                            </b>
+                          </span>
+                          <span title="Exact winning range hit rate across simulated rounds">
                             <em>Hit</em>
                             <b>{sim.exactHitPct.toFixed(1)}%</b>
                           </span>
-                          <span>
-                            <em>Retained</em>
-                            <b>{sim.retainedPct.toFixed(1)}%</b>
-                          </span>
-                          <span>
-                            <em>Net</em>
-                            <b
-                              className={
-                                netFmt.isPos ? "wrx-lb-pos" : "wrx-lb-neg"
-                              }
-                            >
-                              {netFmt.text}
-                            </b>
-                          </span>
+                        </div>
+                      )}
+
+                      {fwd && (
+                        <div
+                          className={`wrx-forward-badge${fwd.rounds > 0 ? (fwd.netSol >= 0 ? " is-pos" : " is-live") : ""}`}
+                          title={
+                            fwd.rounds > 0
+                              ? `Forward live tracking across ${fwd.rounds} rounds since ${fwd.savedLabel}: ${fwd.exactHitPct.toFixed(1)}% exact hit · ${fwd.netSol >= 0 ? "+" : "−"}${Math.abs(fwd.netSol).toFixed(4)} SOL`
+                              : `Saved ${fwd.savedLabel} — tracking new settled rounds live`
+                          }
+                        >
+                          <i className="wrx-forward-dot" aria-hidden="true" />
+                          {fwd.rounds > 0 ? (
+                            <>
+                              <span>Live +{fwd.rounds}r</span>
+                              <b>{fwd.exactHitPct.toFixed(0)}% hit</b>
+                              <em>
+                                {fwd.netSol >= 0 ? "+" : "−"}
+                                {Math.abs(fwd.netSol).toFixed(3)} SOL
+                              </em>
+                            </>
+                          ) : (
+                            <span>Saved {fwd.savedLabel} · live tracking</span>
+                          )}
                         </div>
                       )}
 
@@ -1245,9 +2315,18 @@ export function MineStrategiesPage({
                         <button
                           type="button"
                           className="wrx-primary wrx-strat-apply"
-                          onClick={() => onUseInMine(item.id, item.buckets)}
+                          onClick={() =>
+                            applyStrategyToMine(
+                              item.id,
+                              item.buckets,
+                              4,
+                              item.schedule.cadence ?? 1,
+                              item.schedule.rounds ?? 8,
+                              item.name,
+                            )
+                          }
                         >
-                          Apply →
+                          Apply in Mine
                         </button>
                         <div className="wrx-strat-icons">
                           <button
@@ -1255,7 +2334,7 @@ export function MineStrategiesPage({
                             className="wrx-icon-btn"
                             aria-label={`Share ${item.name}`}
                             title="Share curve link"
-                            onClick={() => shareCurve(item)}
+                            onClick={() => shareCurve(item.buckets, item.id)}
                           >
                             {copiedId === item.id ? (
                               <Check size={14} aria-hidden="true" />
@@ -1266,12 +2345,34 @@ export function MineStrategiesPage({
                           <button
                             type="button"
                             className="wrx-icon-btn"
+                            disabled={busy}
+                            aria-label={`Edit ${item.name} in Builder`}
+                            title="Edit in Builder"
+                            onClick={() => selectCardForBuilder(item, true)}
+                          >
+                            <Pencil size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            className="wrx-icon-btn"
                             aria-label={`Automate ${item.name}`}
                             title="Launch mining task"
                             onClick={() => onLaunchTask(item.id, item.buckets)}
                           >
                             <Zap size={14} aria-hidden="true" />
                           </button>
+                          {item.isSaved && (
+                            <button
+                              type="button"
+                              className="wrx-icon-btn"
+                              aria-label={`Delete ${item.name}`}
+                              title={`Delete ${item.name}`}
+                              disabled={busy}
+                              onClick={() => void onDeleteStrategy(item.id)}
+                            >
+                              <Trash2 size={14} aria-hidden="true" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="wrx-icon-btn"
@@ -1281,18 +2382,6 @@ export function MineStrategiesPage({
                           >
                             <Download size={14} aria-hidden="true" />
                           </button>
-                          {item.isSaved && (
-                            <button
-                              type="button"
-                              className="wrx-icon-btn"
-                              aria-label={`Delete ${item.name}`}
-                              title="Delete strategy"
-                              disabled={busy}
-                              onClick={() => void onDeleteStrategy(item.id)}
-                            >
-                              <Trash2 size={14} aria-hidden="true" />
-                            </button>
-                          )}
                         </div>
                       </div>
                     </article>
@@ -1301,246 +2390,116 @@ export function MineStrategiesPage({
               </div>
             )
           ) : (
-            <div className="wrx-card wrx-portfolio-records">
-              <div className="wrx-compare-head">
-                <h2>Compare strategies</h2>
-                {chosenItems.length > 0 && (
-                  <button
-                    type="button"
-                    className="wrx-mini-link"
-                    onClick={() => setSelectedIds([])}
-                  >
-                    Clear
-                  </button>
-                )}
+            <div className="wrx-card wrx-portfolio-records wrx-compare-wrap">
+              <div className="wrx-strat-compare-head">
+                <button
+                  type="button"
+                  className="wrx-mini-link"
+                  onClick={() => setCompareOpen(false)}
+                >
+                  ← Back to strategies
+                </button>
+                <span className="wrx-proto-muted">
+                  {chosenItems.length} selected
+                </span>
               </div>
-              {chosenItems.length < 2 ? (
-                <p className="wrx-muted-line">
-                  Select 2 to 4 strategies using the checkboxes to compare
-                  metrics and overlay curves in the Replay Lab.
-                </p>
-              ) : (
-                (() => {
-                  const rows = chosenItems.map((item, idx) => ({
-                    item,
-                    idx,
-                    sim: cardSims.get(item.id) ?? null,
-                  }));
-                  const withSim = rows.filter((r) => r.sim !== null);
-                  const bestHit = withSim.length
-                    ? Math.max(...withSim.map((r) => r.sim!.exactHitPct))
-                    : null;
-                  const bestRet = withSim.length
-                    ? Math.max(...withSim.map((r) => r.sim!.retainedPct))
-                    : null;
-                  const bestCred = withSim.length
-                    ? Math.max(...withSim.map((r) => r.sim!.avgCreditPct))
-                    : null;
-                  const bestNet = withSim.length
-                    ? withSim.reduce((a, b) =>
-                        BigInt(b.sim!.netSolLamports) >
-                        BigInt(a.sim!.netSolLamports)
-                          ? b
-                          : a,
-                      )
-                    : null;
-                  const bestSat = withSim.length
-                    ? withSim.reduce((a, b) =>
-                        BigInt(b.sim!.estSatAtoms) > BigInt(a.sim!.estSatAtoms)
-                          ? b
-                          : a,
-                      )
-                    : null;
-                  const bestBtc = withSim.length
-                    ? withSim.reduce((a, b) =>
-                        BigInt(b.sim!.estBtcAtoms) > BigInt(a.sim!.estBtcAtoms)
-                          ? b
-                          : a,
-                      )
-                    : null;
-                  const bestHitRow = withSim.length
-                    ? withSim.reduce((a, b) =>
-                        b.sim!.exactHitPct > a.sim!.exactHitPct ? b : a,
-                      )
-                    : null;
 
+              {overlaySims.length >= 2 &&
+                (() => {
+                  const bestHit = Math.max(
+                    ...overlaySims.map((o) => o.sim.exactHitPct),
+                  );
+                  const bestRet = Math.max(
+                    ...overlaySims.map((o) => o.sim.retainedPct),
+                  );
+                  const bestEff = Math.max(
+                    ...overlaySims.map((o) => o.sim.satPer001Sol ?? 0),
+                  );
+                  const bestNet = Math.max(
+                    ...overlaySims.map(
+                      (o) => Number(BigInt(o.sim.netSolLamports)) / 1e9,
+                    ),
+                  );
                   return (
-                    <>
-                      {bestNet && bestHitRow && (
-                        <div className="wrx-compare-winners">
-                          <div className="wrx-compare-winners-head">
-                            <h4>Simulated Winner Matrix</h4>
-                            <span className="wrx-proto-muted">
-                              {replayRounds.length}r · {replaySol} SOL/r
-                            </span>
-                          </div>
-                          <div className="wrx-portfolio-econ-strip">
-                            <span>
-                              <em>Top Net SOL</em>
-                              <b className="wrx-lb-pos">
-                                {bestNet.item.name} (
-                                {
-                                  formatNetSolFromLamports(
-                                    bestNet.sim!.netSolLamports,
-                                  ).text
-                                }
-                                )
-                              </b>
-                            </span>
-                            <span>
-                              <em>Top Hit %</em>
-                              <b className="wrx-lb-pos">
-                                {bestHitRow.item.name} (
-                                {bestHitRow.sim!.exactHitPct.toFixed(1)}%)
-                              </b>
-                            </span>
-                            {bestSat && (
-                              <span>
-                                <em>Top Mined</em>
-                                <b>
-                                  {bestSat.item.name} (
-                                  {formatSatHuman(bestSat.sim!.estSatAtoms)}{" "}
-                                  WENSAT)
-                                </b>
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      )}
+                    <div
+                      className="wrx-compare-winners"
+                      role="region"
+                      aria-label="Side-by-side simulation winners"
+                    >
+                      <div className="wrx-compare-winners-head">
+                        <h4>Comparison Winner Matrix</h4>
+                        <span className="wrx-proto-muted">
+                          {overlaySims[0].sim.rounds}r · {replaySol} SOL/r
+                        </span>
+                      </div>
                       <div className="wrx-entry-table-scroll">
                         <table
-                          className="wrx-entry-table wrx-proto-table wrx-compare-table"
+                          className="wrx-entry-table wrx-compare-table"
                           aria-label="Strategy comparison"
                         >
                           <thead>
                             <tr>
                               <th>Strategy</th>
-                              <th>A–E Split</th>
-                              <th>Hit %</th>
-                              <th>Retained</th>
-                              <th>Credit</th>
-                              <th>Net SOL</th>
-                              <th>Mined</th>
-                              <th>Earned</th>
-                              <th />
+                              <th title="Share of committed SOL retained after settlement">
+                                SOL %
+                              </th>
+                              <th title="WENSAT mined per 0.01 net SOL spent">
+                                WENSAT/0.01
+                              </th>
+                              <th title="Exact winning range hit rate">
+                                Hit %
+                              </th>
+                              <th title="Cumulative net SOL across simulated rounds">
+                                Net SOL
+                              </th>
                             </tr>
                           </thead>
                           <tbody>
-                            {rows.map(({ item, idx, sim }) => {
-                              const netFmt = sim
-                                ? formatNetSolFromLamports(sim.netSolLamports)
-                                : null;
-                              const winHit =
-                                sim !== null &&
-                                bestHit !== null &&
-                                sim.exactHitPct >= bestHit - 1e-6;
+                            {overlaySims.map((o) => {
+                              const netSol =
+                                Number(BigInt(o.sim.netSolLamports)) / 1e9;
+                              const eff = o.sim.satPer001Sol ?? 0;
                               const winRet =
-                                sim !== null &&
-                                bestRet !== null &&
-                                sim.retainedPct >= bestRet - 1e-6;
-                              const winCred =
-                                sim !== null &&
-                                bestCred !== null &&
-                                sim.avgCreditPct >= bestCred - 1e-6;
-                              const winNet =
-                                sim !== null &&
-                                bestNet !== null &&
-                                BigInt(sim.netSolLamports) ===
-                                  BigInt(bestNet.sim!.netSolLamports);
-                              const winSat =
-                                sim !== null &&
-                                bestSat !== null &&
-                                BigInt(sim.estSatAtoms) ===
-                                  BigInt(bestSat.sim!.estSatAtoms);
-                              const winBtc =
-                                sim !== null &&
-                                bestBtc !== null &&
-                                BigInt(sim.estBtcAtoms) ===
-                                  BigInt(bestBtc.sim!.estBtcAtoms);
+                                Math.abs(o.sim.retainedPct - bestRet) < 1e-6;
+                              const winEff =
+                                bestEff > 0 && Math.abs(eff - bestEff) < 1e-6;
+                              const winHit =
+                                Math.abs(o.sim.exactHitPct - bestHit) < 1e-6;
+                              const winNet = Math.abs(netSol - bestNet) < 1e-6;
                               return (
-                                <tr key={item.id}>
+                                <tr key={o.id}>
                                   <th scope="row">
                                     <span className="wrx-compare-strat-name">
                                       <i
-                                        style={{
-                                          background:
-                                            OVERLAY_COLORS[
-                                              idx % OVERLAY_COLORS.length
-                                            ],
-                                        }}
+                                        style={{ background: o.color }}
+                                        aria-hidden="true"
                                       />
-                                      <span>{item.name}</span>
+                                      {o.name}
                                     </span>
                                   </th>
-                                  <td>
-                                    {item.buckets
-                                      .map((w) => Math.round(w / 100))
-                                      .join("/")}
-                                  </td>
-                                  <td
-                                    className={
-                                      winHit ? "is-winner" : "wrx-lb-pos"
-                                    }
-                                  >
-                                    {sim
-                                      ? `${sim.exactHitPct.toFixed(1)}%`
-                                      : "—"}
-                                  </td>
                                   <td
                                     className={winRet ? "is-winner" : undefined}
                                   >
-                                    {sim
-                                      ? `${sim.retainedPct.toFixed(1)}%`
-                                      : "—"}
+                                    {o.sim.retainedPct.toFixed(1)}%
                                   </td>
                                   <td
-                                    className={
-                                      winCred ? "is-winner" : undefined
-                                    }
+                                    className={winEff ? "is-winner" : undefined}
                                   >
-                                    {sim
-                                      ? `${sim.avgCreditPct.toFixed(1)}%`
-                                      : "—"}
+                                    {o.sim.satPer001Sol != null
+                                      ? o.sim.satPer001Sol.toFixed(1)
+                                      : formatSatHuman(o.sim.estSatAtoms)}
                                   </td>
                                   <td
-                                    className={
-                                      winNet
-                                        ? "is-winner"
-                                        : netFmt
-                                          ? netFmt.isPos
-                                            ? "wrx-lb-pos"
-                                            : "wrx-lb-neg"
-                                          : undefined
-                                    }
+                                    className={winHit ? "is-winner" : undefined}
                                   >
-                                    {netFmt ? netFmt.text : "—"}
+                                    {o.sim.exactHitPct.toFixed(1)}%
                                   </td>
                                   <td
-                                    className={winSat ? "is-winner" : undefined}
+                                    className={winNet ? "is-winner" : undefined}
+                                    title={`${netSol >= 0 ? "+" : "−"}${Math.abs(netSol).toFixed(4)} SOL`}
                                   >
-                                    {sim
-                                      ? `${formatSatHuman(sim.estSatAtoms)} WENSAT`
-                                      : "—"}
-                                  </td>
-                                  <td
-                                    className={
-                                      winBtc ? "is-winner" : "wrx-kpi-btc"
-                                    }
-                                  >
-                                    {sim
-                                      ? `${formatBtcHuman(sim.estBtcAtoms)} BTC`
-                                      : "—"}
-                                  </td>
-                                  <td>
-                                    <button
-                                      type="button"
-                                      className="wrx-primary wrx-table-apply"
-                                      onClick={() =>
-                                        onUseInMine(item.id, item.buckets)
-                                      }
-                                    >
-                                      Apply →
-                                    </button>
+                                    {netSol >= 0 ? "+" : "−"}
+                                    {Math.abs(netSol).toFixed(3)}
                                   </td>
                                 </tr>
                               );
@@ -1548,10 +2507,179 @@ export function MineStrategiesPage({
                           </tbody>
                         </table>
                       </div>
-                    </>
+                    </div>
                   );
-                })()
-              )}
+                })()}
+
+              <div
+                className="wrx-compare-diff"
+                role="region"
+                aria-label="Strategy settings comparison"
+              >
+                <div className="wrx-compare-cards-row">
+                  {chosenItems.map((item, idx) => (
+                    <div key={item.id} className="wrx-compare-mini-card">
+                      <div className="wrx-compare-mini-head">
+                        <span className="wrx-compare-strat-name">
+                          <i
+                            style={{
+                              background:
+                                OVERLAY_COLORS[idx % OVERLAY_COLORS.length],
+                            }}
+                            aria-hidden="true"
+                          />
+                          <b>{item.name}</b>
+                        </span>
+                        <button
+                          type="button"
+                          className="wrx-mini-link"
+                          onClick={() =>
+                            applyStrategyToMine(
+                              item.id,
+                              item.buckets,
+                              4,
+                              item.schedule.cadence ?? 1,
+                              item.schedule.rounds ?? 8,
+                              item.name,
+                            )
+                          }
+                        >
+                          Apply →
+                        </button>
+                      </div>
+                      <StrategyMicrobars weightsBps={item.buckets} />
+                    </div>
+                  ))}
+                </div>
+
+                {(() => {
+                  const hasUtc = chosenItems.some(
+                    (x) => x.utcWindows.length > 0,
+                  );
+                  const hasCond = chosenItems.some(
+                    (x) => x.conditions.length > 0,
+                  );
+                  const hasRules = chosenItems.some((x) => x.rules.length > 0);
+                  const hasCooldown = chosenItems.some(
+                    (x) => (x.schedule.cooldownRounds ?? 0) > 0,
+                  );
+                  return (
+                    <div className="wrx-entry-table-scroll">
+                      <table className="wrx-entry-table wrx-compare-table wrx-compare-diff-table">
+                        <thead>
+                          <tr>
+                            <th>Setting</th>
+                            {chosenItems.map((x) => (
+                              <th key={x.id}>{x.name}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th scope="row">SOL / round</th>
+                            {chosenItems.map((x) => (
+                              <td key={x.id}>{replaySol} SOL</td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <th scope="row">Schedule</th>
+                            {chosenItems.map((x) => (
+                              <td key={x.id}>
+                                {x.schedule.rounds ?? 8}r · every{" "}
+                                {x.schedule.cadence ?? 1}r
+                              </td>
+                            ))}
+                          </tr>
+                          <tr>
+                            <th scope="row">Daily cap</th>
+                            {chosenItems.map((x) => (
+                              <td key={x.id}>
+                                {x.schedule.maxRoundsPerUtcDay ?? 24}r / UTC day
+                              </td>
+                            ))}
+                          </tr>
+                          {hasUtc && (
+                            <tr>
+                              <th scope="row">UTC sessions</th>
+                              {chosenItems.map((x) => (
+                                <td key={x.id}>
+                                  {formatUtcWindowsSummary(x.utcWindows)}
+                                </td>
+                              ))}
+                            </tr>
+                          )}
+                          {hasRules && (
+                            <tr>
+                              <th scope="row">Curve rules</th>
+                              {chosenItems.map((x) => (
+                                <td key={x.id}>
+                                  {x.rules.length
+                                    ? x.rules
+                                        .map((r) =>
+                                          (r.when ?? [])
+                                            .map(formatConditionShort)
+                                            .join(" & "),
+                                        )
+                                        .join(" · ")
+                                    : "Fixed curve"}
+                                </td>
+                              ))}
+                            </tr>
+                          )}
+                          {hasCond && (
+                            <tr>
+                              <th scope="row">Entry filters</th>
+                              {chosenItems.map((x) => (
+                                <td key={x.id}>
+                                  {x.conditions.length
+                                    ? x.conditions
+                                        .map(formatConditionShort)
+                                        .join(" & ")
+                                    : "None"}
+                                </td>
+                              ))}
+                            </tr>
+                          )}
+                          {hasCooldown && (
+                            <tr>
+                              <th scope="row">Cooldown</th>
+                              {chosenItems.map((x) => (
+                                <td key={x.id}>
+                                  {(x.schedule.cooldownRounds ?? 0) > 0
+                                    ? `${x.schedule.cooldownRounds}r`
+                                    : "None"}
+                                </td>
+                              ))}
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  );
+                })()}
+
+                <details className="wrx-compare-json">
+                  <summary>Inspect raw JSON</summary>
+                  <div className="wrx-compare-json-grid">
+                    {chosenItems.map((item) => (
+                      <pre key={item.id} aria-label={`${item.name} JSON`}>
+                        {JSON.stringify(
+                          {
+                            name: item.name,
+                            bucketsBps: item.buckets,
+                            schedule: item.schedule,
+                            utcWindows: item.utcWindows,
+                            conditions: item.conditions,
+                            rules: item.rules,
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    ))}
+                  </div>
+                </details>
+              </div>
             </div>
           )}
 
@@ -1561,193 +2689,689 @@ export function MineStrategiesPage({
             </p>
           )}
           {notice && (
-            <p role="status" className="wrx-toast-inline">
+            <p role="status" className="wrx-toast">
               {notice}
             </p>
           )}
         </div>
 
-        {/* RIGHT COLUMN: Pinned Live Historical Replay Lab (hidden in full-width Pipeline tab) */}
+        {/* RIGHT COLUMN: Visual Strategy Builder & Rule-Aware Backtest Lab */}
         {tab !== "pipeline" && (
           <aside
             className="wrx-card wrx-strat-right mine-strat-right"
-            aria-label="Live Historical Replay Lab"
+            aria-label="Interactive Strategy Builder"
           >
             <header className="wrx-strat-lab-head">
               <div className="wrx-strat-lab-title">
-                <h2>
-                  {focusedItem?.name ?? "Replay Lab"}
-                  {tweakedWeights ? " *" : ""}
-                </h2>
-                <div className="wrx-strat-lab-head-controls">
-                  <button
-                    type="button"
-                    className={`wrx-mini-link${tweakOpen ? " is-active" : ""}`}
-                    aria-pressed={tweakOpen}
-                    onClick={() => setTweakOpen((v) => !v)}
-                    title="Live tweak A–E weights and re-simulate"
-                  >
-                    Tweak
-                  </button>
-                  <div
-                    className="wrx-proto-toggle wrx-side-mini-toggle"
-                    role="group"
-                    aria-label="Replay timeframe"
-                  >
-                    {(["24h", "7d", "all"] as const).map((w) => (
-                      <button
-                        key={w}
-                        type="button"
-                        aria-pressed={replayWindow === w}
-                        onClick={() => setReplayWindow(w)}
-                      >
-                        {w === "all" ? "All" : w}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            </header>
-
-            <div className="wrx-strat-lab-body mine-strat-lab-body">
-              <div className="wrx-strat-drag-hint">
-                <span>Drag A–E bars to shape</span>
-                {tweakedWeights && (
+                <input
+                  ref={nameInputRef}
+                  type="text"
+                  className="wrx-builder-name-input"
+                  aria-label="Strategy name"
+                  maxLength={60}
+                  value={builderName}
+                  onChange={(e) => setDraftName(e.target.value)}
+                  placeholder="Strategy name"
+                />
+                {isBuilderModified && (
                   <button
                     type="button"
                     className="wrx-mini-link"
-                    onClick={() => setTweakedWeights(null)}
+                    onClick={resetBuilder}
                   >
                     Reset
                   </button>
                 )}
               </div>
-              <StrategyMicrobars
-                weightsBps={activeLabWeights}
-                interactive={true}
-                onChangeWeights={(next) => setTweakedWeights(next)}
-              />
+            </header>
 
-              {tweakOpen && (
-                <div
-                  className="wrx-strat-tweaker"
-                  aria-label="Live curve weight sliders"
+            <div className="wrx-strat-lab-body">
+              <div
+                className="wrx-strat-builder-tabs"
+                role="tablist"
+                aria-label="Builder mode"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={labTab === "curve"}
+                  onClick={() => setLabTab("curve")}
                 >
-                  {RANGE_LABELS.map((letter, i) => (
-                    <label key={letter} className="wrx-strat-tweak-row">
-                      <span style={{ color: RANGE_TEXT_COLORS[i] }}>
-                        {letter}
-                      </span>
+                  Curve
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={labTab === "rules"}
+                  title="Backtested live here & saved for 24/7 automation · Apply loads curve & schedule to /mine"
+                  onClick={() => setLabTab("rules")}
+                >
+                  Rules{activeRuleCount > 0 ? ` (${activeRuleCount})` : ""}
+                </button>
+                <span
+                  className="wrx-strat-sched-pill"
+                  title={`${activeRounds} rounds · every ${activeCadence}r · ${activeHours}h window`}
+                >
+                  {activeRounds}r ·{" "}
+                  {activeCadence > 1 ? `every ${activeCadence}r · ` : ""}
+                  {(Math.max(0.05, replaySol) * activeRounds).toFixed(2)} SOL
+                </span>
+              </div>
+
+              {labTab === "curve" ? (
+                <>
+                  <div
+                    className="wrx-strat-morph-bar"
+                    role="group"
+                    aria-label="Quick curve shapes"
+                  >
+                    {(
+                      [
+                        ["center", "Center+"],
+                        ["bull", "Bull ↑"],
+                        ["bear", "Bear ↓"],
+                        ["widen", "Widen"],
+                        ["flat", "Flat"],
+                      ] as const
+                    ).map(([morphMode, label]) => (
+                      <button
+                        key={morphMode}
+                        type="button"
+                        className="wrx-strat-morph-chip"
+                        onClick={() =>
+                          setTweakedWeights((prev) =>
+                            morphCurveWeights(
+                              prev ?? activeLabWeights,
+                              morphMode,
+                            ),
+                          )
+                        }
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <StrategyMicrobars
+                    weightsBps={activeLabWeights}
+                    interactive={true}
+                    onChangeWeights={(next) => setTweakedWeights(next)}
+                  />
+
+                  <div className="wrx-strat-sol-bar">
+                    <span>SOL / round</span>
+                    <div className="wrx-strat-sol-controls">
+                      <div
+                        className="wrx-proto-toggle wrx-side-mini-toggle"
+                        role="group"
+                        aria-label="Simulated SOL per round"
+                      >
+                        {REPLAY_SOL_CHIPS.map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            aria-pressed={Math.abs(replaySol - v) < 1e-6}
+                            onClick={() => {
+                              setReplaySol(v);
+                              setDraftSolInput(String(v));
+                              setHoverReplayIdx(null);
+                            }}
+                          >
+                            {v}
+                          </button>
+                        ))}
+                      </div>
                       <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        step={1}
-                        name={`tweak-${letter}`}
-                        aria-label={`Range ${letter} weight`}
-                        value={Math.round((activeLabWeights[i] ?? 0) / 100)}
-                        onChange={(e) =>
-                          setTweakedWeights(
-                            rebalanceBucketsBps(
-                              activeLabWeights,
-                              i,
-                              Number(e.target.value) * 100,
+                        type="number"
+                        min={0.05}
+                        max={1000}
+                        step={0.05}
+                        className="wrx-builder-num-input"
+                        aria-label="Custom SOL per round"
+                        value={draftSolInput}
+                        onChange={(ev) => {
+                          const rawVal = ev.target.value;
+                          setDraftSolInput(rawVal);
+                          const parsed = Number(rawVal);
+                          if (
+                            Number.isFinite(parsed) &&
+                            parsed >= 0.05 &&
+                            parsed <= 1000
+                          ) {
+                            setReplaySol(parsed);
+                          }
+                        }}
+                        onBlur={() =>
+                          setDraftSolInput(
+                            String(
+                              Number(Math.max(0.05, replaySol).toFixed(4)),
                             ),
                           )
                         }
                       />
-                      <b>{Math.round((activeLabWeights[i] ?? 0) / 100)}%</b>
-                    </label>
-                  ))}
-                  {tweakedWeights && (
-                    <button
-                      type="button"
-                      className="wrx-mini-link"
-                      onClick={() => setTweakedWeights(null)}
-                    >
-                      Reset curve
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="wrx-strat-sol-bar">
-                <span>SOL / round</span>
-                <div
-                  className="wrx-proto-toggle wrx-side-mini-toggle"
-                  role="group"
-                  aria-label="Simulated SOL per round"
-                >
-                  {REPLAY_SOL_CHIPS.map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      aria-pressed={replaySol === v}
-                      onClick={() => setReplaySol(v)}
-                    >
-                      {v}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {!focusedSim || focusedSim.rounds === 0 ? (
-                <p className="wrx-muted-line">
-                  Settled rounds will appear here for live replay backtesting.
-                </p>
-              ) : (
-                <>
-                  <div className="wrx-strat-lab-kpis">
-                    <div className="wrx-proto-kpi">
-                      <span>Hit %</span>
-                      <b className="wrx-lb-pos">
-                        {focusedSim.exactHitPct.toFixed(1)}%
-                      </b>
-                    </div>
-                    <div className="wrx-proto-kpi">
-                      <span>SOL retained</span>
-                      <b>{focusedSim.retainedPct.toFixed(1)}%</b>
-                    </div>
-                    <div className="wrx-proto-kpi">
-                      <span>Net</span>
-                      {(() => {
-                        const nf = formatNetSolFromLamports(
-                          focusedSim.netSolLamports,
-                        );
-                        return (
-                          <b className={nf.isPos ? "wrx-lb-pos" : "wrx-lb-neg"}>
-                            {nf.text}
-                          </b>
-                        );
-                      })()}
-                    </div>
-                    <div className="wrx-proto-kpi">
-                      <span>Mined</span>
-                      <b>{formatSatHuman(focusedSim.estSatAtoms)} WENSAT</b>
                     </div>
                   </div>
 
-                  {/* Cumulative Net SOL vs Wide Baseline (or Multi-Curve Overlay) + Instant Crosshair */}
+                  <div className="wrx-strat-sched-strip">
+                    <div className="wrx-strat-sol-bar">
+                      <span>Rounds</span>
+                      <div
+                        className="wrx-proto-toggle wrx-side-mini-toggle"
+                        role="group"
+                        aria-label="Rounds count"
+                      >
+                        {ROUNDS_CHIPS.map((r) => (
+                          <button
+                            key={r}
+                            type="button"
+                            aria-pressed={activeRounds === r}
+                            onClick={() => setDraftRounds(r)}
+                          >
+                            {r}r
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="wrx-strat-sol-bar">
+                      <span>Every</span>
+                      <div
+                        className="wrx-proto-toggle wrx-side-mini-toggle"
+                        role="group"
+                        aria-label="Round cadence"
+                      >
+                        {CADENCE_CHIPS.map((c) => (
+                          <button
+                            key={c}
+                            type="button"
+                            aria-pressed={activeCadence === c}
+                            onClick={() => setDraftCadence(c)}
+                          >
+                            {c}r
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <div className="wrx-strat-rules-pane">
+                  <div className="wrx-rule-scope-note">
+                    Backtested live &amp; saved for 24/7 automation · Apply
+                    loads base curve &amp; schedule to /mine.
+                  </div>
+                  <div className="wrx-rule-section">
+                    <div className="wrx-rule-sec-head">
+                      <span>UTC Sessions</span>
+                      <em>{formatUtcWindowsSummary(activeUtcWindows)}</em>
+                    </div>
+                    <div
+                      className="wrx-rule-chip-row"
+                      role="group"
+                      aria-label="UTC trading sessions"
+                    >
+                      <button
+                        type="button"
+                        className="wrx-rule-chip"
+                        aria-pressed={activeUtcWindows.length === 0}
+                        onClick={() => setDraftUtcWindows([])}
+                      >
+                        All 24h
+                      </button>
+                      {UTC_SESSION_PRESETS.map((sess) => {
+                        const on = activeUtcWindows.some(
+                          (w) =>
+                            w.startMinute === sess.startMinute &&
+                            w.endMinute === sess.endMinute,
+                        );
+                        return (
+                          <button
+                            key={sess.key}
+                            type="button"
+                            className="wrx-rule-chip"
+                            aria-pressed={on}
+                            onClick={() => {
+                              const next = on
+                                ? activeUtcWindows.filter(
+                                    (w) =>
+                                      !(
+                                        w.startMinute === sess.startMinute &&
+                                        w.endMinute === sess.endMinute
+                                      ),
+                                  )
+                                : [
+                                    ...activeUtcWindows,
+                                    {
+                                      startMinute: sess.startMinute,
+                                      endMinute: sess.endMinute,
+                                    },
+                                  ].sort(
+                                    (a, b) => a.startMinute - b.startMinute,
+                                  );
+                              setDraftUtcWindows(next);
+                            }}
+                          >
+                            {sess.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="wrx-rule-section">
+                    <div className="wrx-rule-sec-head">
+                      <span>Conditional Switching</span>
+                      <em>{activeRules.length}/4 rules</em>
+                    </div>
+                    <div className="wrx-rule-chip-row">
+                      {RULE_QUICK_PRESETS.map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          className="wrx-rule-chip"
+                          disabled={activeRules.length >= 4}
+                          onClick={() =>
+                            setDraftRules([
+                              ...activeRules,
+                              {
+                                when: p.when.map((c) => ({ ...c })),
+                                weightsBps: [...p.weightsBps],
+                              },
+                            ])
+                          }
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    {activeRules.length > 0 && (
+                      <div className="wrx-rule-list">
+                        {activeRules.map((rule, rIdx) => {
+                          const cond: StrategyCondition = rule.when?.[0] ?? {
+                            metric: "realizedVolBps",
+                            lookbackMinutes: 60,
+                            operator: "lte",
+                            valueBps: 10,
+                          };
+                          const curCurveIdx = RULE_TARGET_CURVES.findIndex(
+                            (c) =>
+                              c.weightsBps.every(
+                                (v, k) => v === rule.weightsBps[k],
+                              ),
+                          );
+                          const updateCond = (
+                            patch: Partial<StrategyCondition>,
+                          ) => {
+                            const next = activeRules.map((item, idx) =>
+                              idx === rIdx
+                                ? { ...item, when: [{ ...cond, ...patch }] }
+                                : item,
+                            );
+                            setDraftRules(next);
+                          };
+                          return (
+                            <div key={rIdx} className="wrx-rule-row">
+                              <select
+                                aria-label={`Rule ${rIdx + 1} metric`}
+                                value={cond.metric}
+                                onChange={(e) =>
+                                  updateCond({
+                                    metric: e.target.value,
+                                    valueBps:
+                                      e.target.value === "realizedVolBps" &&
+                                      Number(cond.valueBps) < 0
+                                        ? 8
+                                        : cond.valueBps,
+                                  })
+                                }
+                              >
+                                <option value="realizedVolBps">Vol</option>
+                                <option value="returnBps">Ret</option>
+                              </select>
+                              <select
+                                aria-label={`Rule ${rIdx + 1} lookback`}
+                                value={cond.lookbackMinutes}
+                                onChange={(e) =>
+                                  updateCond({
+                                    lookbackMinutes: Number(e.target.value),
+                                  })
+                                }
+                              >
+                                {[30, 60, 240, 720, 1440].map((m) => (
+                                  <option key={m} value={m}>
+                                    {m < 60 ? `${m}m` : `${m / 60}h`}
+                                  </option>
+                                ))}
+                              </select>
+                              <select
+                                aria-label={`Rule ${rIdx + 1} operator`}
+                                value={cond.operator}
+                                onChange={(e) =>
+                                  updateCond({ operator: e.target.value })
+                                }
+                              >
+                                <option value="lte">≤</option>
+                                <option value="gte">≥</option>
+                              </select>
+                              <input
+                                type="number"
+                                aria-label={`Rule ${rIdx + 1} threshold bps`}
+                                className="wrx-builder-num-input"
+                                value={cond.valueBps}
+                                onChange={(e) => {
+                                  const n = Math.trunc(
+                                    Number(e.target.value || "0"),
+                                  );
+                                  if (Number.isFinite(n)) {
+                                    updateCond({
+                                      valueBps:
+                                        cond.metric === "realizedVolBps"
+                                          ? Math.max(0, n)
+                                          : n,
+                                    });
+                                  }
+                                }}
+                              />
+                              <select
+                                aria-label={`Rule ${rIdx + 1} target curve`}
+                                value={
+                                  curCurveIdx >= 0
+                                    ? String(curCurveIdx)
+                                    : "custom"
+                                }
+                                onChange={(e) => {
+                                  const idxNum = Number(e.target.value);
+                                  const nextW =
+                                    Number.isInteger(idxNum) &&
+                                    RULE_TARGET_CURVES[idxNum]
+                                      ? [
+                                          ...RULE_TARGET_CURVES[idxNum]
+                                            .weightsBps,
+                                        ]
+                                      : [...activeLabWeights];
+                                  setDraftRules(
+                                    activeRules.map((item, idx) =>
+                                      idx === rIdx
+                                        ? { ...item, weightsBps: nextW }
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                              >
+                                {RULE_TARGET_CURVES.map((c, idx) => (
+                                  <option key={c.label} value={String(idx)}>
+                                    → {c.label}
+                                  </option>
+                                ))}
+                                {curCurveIdx < 0 && (
+                                  <option value="custom">→ Custom</option>
+                                )}
+                              </select>
+                              <button
+                                type="button"
+                                className="wrx-rule-rm"
+                                aria-label={`Remove rule ${rIdx + 1}`}
+                                onClick={() =>
+                                  setDraftRules(
+                                    activeRules.filter(
+                                      (_, idx) => idx !== rIdx,
+                                    ),
+                                  )
+                                }
+                              >
+                                ×
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="wrx-rule-section">
+                    <div className="wrx-rule-sec-head">
+                      <span>Entry Filters</span>
+                      <em>
+                        {activeConditions.length
+                          ? `${activeConditions.length} active`
+                          : "All rounds"}
+                      </em>
+                    </div>
+                    <div className="wrx-rule-chip-row">
+                      {FILTER_QUICK_PRESETS.map((f) => {
+                        const on = activeConditions.some((c) =>
+                          sameCondition(c, f.condition),
+                        );
+                        return (
+                          <button
+                            key={f.label}
+                            type="button"
+                            className="wrx-rule-chip"
+                            aria-pressed={on}
+                            onClick={() => {
+                              const next = on
+                                ? activeConditions.filter(
+                                    (c) => !sameCondition(c, f.condition),
+                                  )
+                                : [...activeConditions, { ...f.condition }];
+                              setDraftConditions(next);
+                            }}
+                          >
+                            {f.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="wrx-rule-section">
+                    <div className="wrx-rule-sec-head">
+                      <span>Schedule &amp; Caps</span>
+                      <em>
+                        Max{" "}
+                        {(Math.max(0.05, replaySol) * activeRounds).toFixed(2)}{" "}
+                        SOL
+                      </em>
+                    </div>
+                    <div className="wrx-rule-caps-grid">
+                      <label>
+                        <span>Max rounds</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={4320}
+                          value={activeRounds}
+                          onChange={(e) => {
+                            const n = Math.max(
+                              1,
+                              Math.min(
+                                4320,
+                                Math.round(Number(e.target.value || "1")),
+                              ),
+                            );
+                            if (Number.isFinite(n)) setDraftRounds(n);
+                          }}
+                        />
+                      </label>
+                      <label>
+                        <span>Window</span>
+                        <select
+                          value={activeHours}
+                          onChange={(e) =>
+                            setDraftHours(Number(e.target.value))
+                          }
+                        >
+                          {Array.from(new Set([...HOURS_CHIPS, activeHours]))
+                            .sort((a, b) => a - b)
+                            .map((hrs) => (
+                              <option key={hrs} value={hrs}>
+                                {hrs >= 24
+                                  ? `${Math.round(hrs / 24)}d`
+                                  : `${hrs}h`}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        <span>Daily cap</span>
+                        <select
+                          value={activeDailyMax}
+                          onChange={(e) =>
+                            setDraftDailyMax(Number(e.target.value))
+                          }
+                        >
+                          {Array.from(
+                            new Set([...DAILY_CAP_CHIPS, activeDailyMax]),
+                          )
+                            .sort((a, b) => a - b)
+                            .map((cap) => (
+                              <option key={cap} value={cap}>
+                                {cap}r/d
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <label>
+                        <span>Cooldown</span>
+                        <select
+                          value={activeCooldown}
+                          onChange={(e) =>
+                            setDraftCooldown(Number(e.target.value))
+                          }
+                        >
+                          {COOLDOWN_CHIPS.map((cd) => (
+                            <option key={cd} value={cd}>
+                              {cd === 0 ? "None" : `${cd}r`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!focusedSim || focusedSim.rounds === 0 ? (
+                <p className="wrx-muted-line">
+                  {activeUtcWindows.length > 0 || activeConditions.length > 0
+                    ? "No settled rounds match your active UTC / Entry filters."
+                    : "Settled rounds required to simulate this strategy."}
+                </p>
+              ) : (
+                <>
+                  {(() => {
+                    const wideRet =
+                      wideActiveSim && wideActiveSim.rounds > 0
+                        ? wideActiveSim.retainedPct
+                        : null;
+                    const edgePct =
+                      wideRet !== null
+                        ? focusedSim.retainedPct - wideRet
+                        : null;
+                    return (
+                      <div className="wrx-strat-lab-kpis">
+                        <div
+                          className="wrx-proto-kpi"
+                          title="Share of committed SOL returned after settlement (90% miss floor)"
+                        >
+                          <span>SOL retained</span>
+                          <b>{focusedSim.retainedPct.toFixed(1)}%</b>
+                        </div>
+                        <div
+                          className="wrx-proto-kpi"
+                          title="WENSAT mined per 0.01 net SOL spent"
+                        >
+                          <span>WENSAT / 0.01</span>
+                          <b className="wrx-lb-pos">
+                            {focusedSim.satPer001Sol != null
+                              ? focusedSim.satPer001Sol.toFixed(1)
+                              : formatSatHuman(focusedSim.estSatAtoms)}
+                          </b>
+                        </div>
+                        <div
+                          className="wrx-proto-kpi"
+                          title="Exact winning range hit rate"
+                        >
+                          <span>
+                            Exact hit %
+                            {(focusedSim.skippedRounds ?? 0) > 0
+                              ? ` (${focusedSim.rounds}r)`
+                              : ""}
+                          </span>
+                          <b>{focusedSim.exactHitPct.toFixed(1)}%</b>
+                        </div>
+                        <div
+                          className="wrx-proto-kpi"
+                          title="SOL retention edge compared to Balanced Wide (20% each)"
+                        >
+                          <span>vs Wide</span>
+                          <b
+                            className={
+                              edgePct !== null && edgePct >= 0.05
+                                ? "wrx-lb-pos"
+                                : edgePct !== null && edgePct <= -0.05
+                                  ? "wrx-lb-neg"
+                                  : undefined
+                            }
+                          >
+                            {edgePct !== null
+                              ? `${edgePct >= 0 ? "+" : "−"}${Math.abs(edgePct).toFixed(2)}%`
+                              : "—"}
+                          </b>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {focusedSim.cumSeries.length > 1 &&
                     (() => {
                       const pts = focusedSim.cumSeries;
-                      const base = wideBaselineSim?.cumSeries ?? [];
+                      const base = wideActiveSim?.cumSeries ?? [];
                       const isOverlay = overlaySims.length >= 2;
+                      const getYVal = (
+                        idx: number,
+                        seriesPts: typeof pts,
+                        basePts: typeof pts,
+                      ) => {
+                        const p = seriesPts[idx];
+                        if (!p) return 0;
+                        if (chartMode === "sat") return p.cumSat ?? 0;
+                        if (chartMode === "edge") {
+                          const bm =
+                            basePts.find((b) => b.slot === p.slot) ??
+                            basePts[idx];
+                          return bm ? p.cumNetSol - bm.cumNetSol : p.cumNetSol;
+                        }
+                        return p.cumNetSol;
+                      };
+                      const yVals = pts.map((_, i) => getYVal(i, pts, base));
+                      const baseYVals =
+                        base.length === pts.length
+                          ? pts.map((_, i) =>
+                              chartMode === "sat"
+                                ? (base[i].cumSat ?? 0)
+                                : chartMode === "edge"
+                                  ? 0
+                                  : base[i].cumNetSol,
+                            )
+                          : [];
+                      const overlayYVals = isOverlay
+                        ? overlaySims.flatMap((o) =>
+                            o.sim.cumSeries.map((_, i) =>
+                              getYVal(i, o.sim.cumSeries, base),
+                            ),
+                          )
+                        : [];
                       const allVals = [
                         0,
-                        ...pts.map((p) => p.cumNetSol),
-                        ...base.map((p) => p.cumNetSol),
-                        ...(isOverlay
-                          ? overlaySims.flatMap((o) =>
-                              o.sim.cumSeries.map((p) => p.cumNetSol),
-                            )
-                          : []),
+                        ...yVals,
+                        ...baseYVals,
+                        ...overlayYVals,
                       ];
                       const minV = Math.min(...allVals);
                       const maxV = Math.max(...allVals);
                       const span = Math.max(0.0001, maxV - minV);
                       const W = 330;
-                      const H = 108;
+                      const H = 104;
                       const padL = 6;
                       const padR = 6;
                       const padT = 10;
@@ -1760,47 +3384,28 @@ export function MineStrategiesPage({
                       const zeroY = toY(0);
                       const stratCoords = pts.map((p, i) => ({
                         x: padL + i * stepX,
-                        y: toY(p.cumNetSol),
+                        y: toY(yVals[i]),
+                        v: yVals[i],
+                        slot: p.slot,
                       }));
-                      const baseCoords =
-                        base.length === pts.length
-                          ? base.map((p, i) => ({
-                              x: padL + i * stepX,
-                              y: toY(p.cumNetSol),
-                            }))
-                          : [];
-                      const stratCurveD = smoothEquityPath(
-                        stratCoords,
-                        padT,
-                        padT + plotH,
-                      );
-                      const stratAreaD =
-                        stratCoords.length > 1
-                          ? `${stratCurveD} L${stratCoords[stratCoords.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${stratCoords[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
-                          : "";
-                      const baseCurveD =
-                        baseCoords.length > 1
-                          ? smoothEquityPath(baseCoords, padT, padT + plotH)
-                          : "";
-                      const divPolyPoints =
-                        !isOverlay && baseCoords.length === stratCoords.length
-                          ? [
-                              ...stratCoords.map(
-                                (p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`,
-                              ),
-                              ...[...baseCoords]
-                                .reverse()
-                                .map(
-                                  (p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`,
-                                ),
-                            ].join(" ")
-                          : "";
-                      const lastPt = stratCoords[stratCoords.length - 1];
-                      const lastNet = pts[pts.length - 1].cumNetSol;
-                      const baseLast = base.length
-                        ? base[base.length - 1].cumNetSol
-                        : 0;
-                      const vsWide = lastNet - baseLast;
+                      const baseCoords = baseYVals.map((v, i) => ({
+                        x: padL + i * stepX,
+                        y: toY(v),
+                        v,
+                      }));
+                      const stratPath = stratCoords
+                        .map(
+                          (c, i) =>
+                            `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`,
+                        )
+                        .join(" ");
+                      const refY = chartMode === "edge" ? zeroY : padT + plotH;
+                      const stratAreaPath = `${stratPath} L${stratCoords[stratCoords.length - 1].x.toFixed(1)},${refY.toFixed(1)} L${stratCoords[0].x.toFixed(1)},${refY.toFixed(1)} Z`;
+                      const baseLine = baseCoords
+                        .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+                        .join(" ");
+                      const lastVal = yVals[yVals.length - 1] ?? 0;
+                      const isPosOutcome = chartMode === "sat" || lastVal >= 0;
                       const activeIdx =
                         hoverReplayIdx !== null &&
                         hoverReplayIdx >= 0 &&
@@ -1808,52 +3413,63 @@ export function MineStrategiesPage({
                           ? hoverReplayIdx
                           : null;
                       const hoveredPt =
-                        activeIdx !== null ? pts[activeIdx] : null;
-                      const hx =
-                        activeIdx !== null ? padL + activeIdx * stepX : null;
-                      const hy = hoveredPt ? toY(hoveredPt.cumNetSol) : null;
+                        activeIdx !== null ? stratCoords[activeIdx] : null;
+                      const fmtChartVal = (v: number) =>
+                        chartMode === "sat"
+                          ? `${v.toFixed(1)} WENSAT`
+                          : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(3)} SOL`;
 
                       return (
                         <div className="wrx-strat-replay-chart">
                           <div className="wrx-strat-replay-legend">
-                            {hoveredPt ? (
-                              <>
-                                <span>#{hoveredPt.slot}</span>
-                                <b
-                                  className={
-                                    hoveredPt.cumNetSol >= 0
+                            <div
+                              className="wrx-proto-toggle wrx-side-mini-toggle"
+                              role="group"
+                              aria-label="Backtest chart view"
+                            >
+                              {(
+                                [
+                                  ["edge", "Edge"],
+                                  ["sat", "WENSAT"],
+                                  ["net", "Net SOL"],
+                                ] as const
+                              ).map(([m, lbl]) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  aria-pressed={chartMode === m}
+                                  onClick={() => setChartMode(m)}
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+                            <span className="wrx-strat-replay-readout">
+                              {hoveredPt && (
+                                <span className="wrx-strat-replay-slot">
+                                  #{hoveredPt.slot}
+                                </span>
+                              )}
+                              <b
+                                className={
+                                  hoveredPt
+                                    ? chartMode === "sat" || hoveredPt.v >= 0
                                       ? "wrx-lb-pos"
                                       : "wrx-lb-neg"
-                                  }
-                                >
-                                  {hoveredPt.cumNetSol >= 0 ? "+" : "−"}
-                                  {Math.abs(hoveredPt.cumNetSol).toFixed(3)} SOL
-                                </b>
-                              </>
-                            ) : isOverlay ? (
-                              <span>
-                                Overlay ({overlaySims.length} curves ·{" "}
-                                {pts.length}r)
-                              </span>
-                            ) : (
-                              <>
-                                <span>vs Wide ({pts.length}r)</span>
-                                <b
-                                  className={
-                                    vsWide >= 0 ? "wrx-lb-pos" : "wrx-lb-neg"
-                                  }
-                                >
-                                  {vsWide >= 0 ? "+" : "−"}
-                                  {Math.abs(vsWide).toFixed(3)} SOL
-                                </b>
-                              </>
-                            )}
+                                    : isPosOutcome
+                                      ? "wrx-lb-pos"
+                                      : "wrx-lb-neg"
+                                }
+                              >
+                                {fmtChartVal(hoveredPt ? hoveredPt.v : lastVal)}
+                              </b>
+                            </span>
                           </div>
                           <svg
                             className="wrx-asset-svg wrx-interactive-svg"
                             viewBox={`0 0 ${W} ${H}`}
                             role="img"
-                            aria-label="Cumulative simulated Net SOL vs Wide baseline"
+                            aria-label="Strategy backtest chart"
                             onMouseLeave={() => setHoverReplayIdx(null)}
                             onMouseMove={(ev) => {
                               const rect =
@@ -1873,7 +3489,31 @@ export function MineStrategiesPage({
                           >
                             <defs>
                               <linearGradient
-                                id="wrxReplayAreaGrad"
+                                id="wrxStratSimStroke"
+                                x1="0%"
+                                y1="0%"
+                                x2="100%"
+                                y2="0%"
+                              >
+                                <stop
+                                  offset="0%"
+                                  stopColor="var(--mine-w2-violet)"
+                                />
+                                <stop
+                                  offset="50%"
+                                  stopColor="var(--mine-w2-sky)"
+                                />
+                                <stop
+                                  offset="100%"
+                                  stopColor={
+                                    isPosOutcome
+                                      ? "var(--wt-ok)"
+                                      : "var(--wt-coral)"
+                                  }
+                                />
+                              </linearGradient>
+                              <linearGradient
+                                id="wrxStratSimArea"
                                 x1="0%"
                                 y1="0%"
                                 x2="0%"
@@ -1882,148 +3522,105 @@ export function MineStrategiesPage({
                                 <stop
                                   offset="0%"
                                   stopColor={
-                                    vsWide >= 0
-                                      ? "var(--mine-w2-pos)"
-                                      : "var(--mine-w2-neg)"
+                                    isPosOutcome
+                                      ? "var(--wt-ok)"
+                                      : "var(--wt-coral)"
                                   }
                                   stopOpacity="0.22"
                                 />
                                 <stop
                                   offset="100%"
-                                  stopColor={
-                                    vsWide >= 0
-                                      ? "var(--mine-w2-pos)"
-                                      : "var(--mine-w2-neg)"
-                                  }
+                                  stopColor="var(--mine-w2-sky)"
                                   stopOpacity="0"
                                 />
                               </linearGradient>
                             </defs>
-                            <line
-                              x1={padL}
-                              y1={zeroY}
-                              x2={W - padR}
-                              y2={zeroY}
-                              stroke="var(--wt-muted)"
-                              strokeWidth="1"
-                              strokeDasharray="2 3"
-                              opacity="0.4"
-                            />
-                            {divPolyPoints && (
-                              <polygon
-                                points={divPolyPoints}
-                                fill={
-                                  vsWide >= 0
-                                    ? "var(--mine-w2-pos)"
-                                    : "var(--mine-w2-neg)"
-                                }
-                                opacity="0.14"
+                            {chartMode !== "sat" && (
+                              <line
+                                x1={padL}
+                                y1={zeroY}
+                                x2={W - padR}
+                                y2={zeroY}
+                                stroke="var(--wt-muted)"
+                                strokeWidth="1"
+                                strokeDasharray="3 3"
+                                opacity="0.45"
                               />
                             )}
-                            {!isOverlay && stratAreaD && (
+                            {!isOverlay && (
                               <path
-                                d={stratAreaD}
-                                fill="url(#wrxReplayAreaGrad)"
+                                d={stratAreaPath}
+                                fill="url(#wrxStratSimArea)"
                               />
                             )}
-                            {baseCurveD && (
-                              <path
+                            {chartMode !== "edge" && baseLine && (
+                              <polyline
                                 fill="none"
                                 stroke="var(--wt-muted)"
-                                strokeWidth="1.3"
+                                strokeWidth="1.2"
                                 strokeDasharray="4 3"
-                                opacity="0.6"
-                                d={baseCurveD}
+                                opacity="0.55"
+                                points={baseLine}
                               />
                             )}
                             {isOverlay ? (
-                              overlaySims.map((o) => (
-                                <path
-                                  key={o.id}
-                                  fill="none"
-                                  stroke={o.color}
-                                  strokeWidth="1.9"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  d={smoothEquityPath(
-                                    o.sim.cumSeries.map((p, i) => ({
-                                      x: padL + i * stepX,
-                                      y: toY(p.cumNetSol),
-                                    })),
-                                    padT,
-                                    padT + plotH,
-                                  )}
-                                />
-                              ))
+                              overlaySims
+                                .filter((o) => o.sim.cumSeries.length >= 2)
+                                .map((o) => {
+                                  const oStepX =
+                                    plotW /
+                                    Math.max(1, o.sim.cumSeries.length - 1);
+                                  return (
+                                    <polyline
+                                      key={o.id}
+                                      fill="none"
+                                      stroke={o.color}
+                                      strokeWidth="1.9"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      points={o.sim.cumSeries
+                                        .map(
+                                          (_, i) =>
+                                            `${(padL + i * oStepX).toFixed(1)},${toY(getYVal(i, o.sim.cumSeries, base)).toFixed(1)}`,
+                                        )
+                                        .join(" ")}
+                                    />
+                                  );
+                                })
                             ) : (
-                              <>
-                                <path
-                                  fill="none"
-                                  stroke={
-                                    vsWide >= 0
-                                      ? "var(--mine-w2-pos)"
-                                      : "var(--mine-w2-neg)"
-                                  }
-                                  strokeWidth="2.1"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  d={stratCurveD}
-                                />
-                                {lastPt && (
-                                  <g>
-                                    <circle
-                                      cx={lastPt.x}
-                                      cy={lastPt.y}
-                                      r="6.5"
-                                      fill={
-                                        vsWide >= 0
-                                          ? "var(--mine-w2-pos)"
-                                          : "var(--mine-w2-neg)"
-                                      }
-                                      opacity="0.24"
-                                    />
-                                    <circle
-                                      cx={lastPt.x}
-                                      cy={lastPt.y}
-                                      r="3.2"
-                                      fill={
-                                        vsWide >= 0
-                                          ? "var(--mine-w2-pos)"
-                                          : "var(--mine-w2-neg)"
-                                      }
-                                      stroke="var(--wt-surface)"
-                                      strokeWidth="1"
-                                    />
-                                  </g>
-                                )}
-                              </>
+                              <path
+                                d={stratPath}
+                                fill="none"
+                                stroke="url(#wrxStratSimStroke)"
+                                strokeWidth="2.1"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
                             )}
-                            {hx !== null && hy !== null && (
+                            {hoveredPt && (
                               <>
                                 <line
-                                  x1={hx}
+                                  x1={hoveredPt.x}
                                   y1={padT}
-                                  x2={hx}
+                                  x2={hoveredPt.x}
                                   y2={padT + plotH}
                                   stroke="var(--wt-text)"
                                   strokeWidth="1"
                                   strokeDasharray="2 2"
                                   opacity="0.45"
                                 />
-                                {!isOverlay && (
-                                  <circle
-                                    cx={hx}
-                                    cy={hy}
-                                    r="3.6"
-                                    fill={
-                                      vsWide >= 0
-                                        ? "var(--mine-w2-pos)"
-                                        : "var(--mine-w2-neg)"
-                                    }
-                                    stroke="var(--wt-surface)"
-                                    strokeWidth="1"
-                                  />
-                                )}
+                                <circle
+                                  cx={hoveredPt.x}
+                                  cy={hoveredPt.y}
+                                  r="3.4"
+                                  fill={
+                                    isPosOutcome
+                                      ? "var(--wt-ok)"
+                                      : "var(--wt-coral)"
+                                  }
+                                  stroke="var(--wt-surface)"
+                                  strokeWidth="1"
+                                />
                               </>
                             )}
                             <line
@@ -2097,30 +3694,34 @@ export function MineStrategiesPage({
               )}
             </div>
 
-            {focusedItem && (
-              <div className="wrx-composer-foot wrx-strat-lab-foot">
-                <button
-                  type="button"
-                  className="wrx-primary wrx-desktop-review"
-                  onClick={() =>
-                    onUseInMine(
-                      tweakedWeights ? "custom" : focusedItem.id,
-                      activeLabWeights,
-                    )
-                  }
-                >
-                  Apply →
-                </button>
-                <button
-                  type="button"
-                  className="wrx-strat-copy-btn"
-                  disabled={busy}
-                  onClick={() => void handleSaveFocusedCopy()}
-                >
-                  {tweakedWeights ? "Save tweaked" : "Save copy"}
-                </button>
-              </div>
-            )}
+            <div className="wrx-composer-foot wrx-strat-lab-foot">
+              <button
+                type="button"
+                className="wrx-primary wrx-desktop-review"
+                onClick={() =>
+                  applyStrategyToMine(
+                    customNew || tweakedWeights
+                      ? "custom"
+                      : (focusedItem?.id ?? "custom"),
+                    activeLabWeights,
+                    activeHours,
+                    activeCadence,
+                    activeRounds,
+                    builderName,
+                  )
+                }
+              >
+                Apply in Mine
+              </button>
+              <button
+                type="button"
+                className="wrx-strat-copy-btn"
+                disabled={busy}
+                onClick={() => void saveFromBuilder()}
+              >
+                {editingSavedId ? "Update" : "Save"}
+              </button>
+            </div>
           </aside>
         )}
       </div>
@@ -2135,7 +3736,7 @@ export function MineStrategiesPage({
           <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
           {online ? "Live" : "Offline"}
         </span>
-        <span className="wrx-tel-item">{builtinItems.length} built-in</span>
+        <span className="wrx-tel-item">{builtinItems.length} templates</span>
         <span className="wrx-tel-item wrx-tel-hide-md">
           {savedItems.length} saved
         </span>
@@ -2182,7 +3783,7 @@ export function MineStrategiesPage({
               </span>
               <span className="wrx-market-price">
                 <b>{rounds.length} rounds</b>
-                <small>{builtinItems.length} built-in</small>
+                <small>{builtinItems.length} templates</small>
               </span>
             </button>
           </section>
@@ -2247,6 +3848,10 @@ export function MineStrategiesPage({
           </div>
         </Dialog>
       )}
+
+      {/* Suppress unused warnings when optional props are passed solely for Pipeline parity */}
+      {walletOwner === "__never__" ? pipelineFallbackItem.name : null}
     </section>
   );
 }
+export default MineStrategiesPage;
