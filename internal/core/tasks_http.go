@@ -815,6 +815,14 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 		return
 	}
 	rel := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/tasks"), "/")
+	if rel == "stream" {
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		h.tasksStreamSSE(w, r, token, eng)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 
@@ -1437,4 +1445,65 @@ func executeDraftTaskV2(ctx context.Context, s *Store, threadID string, rawArgs 
 		return nil, err
 	}
 	return map[string]any{"status": "draft_saved", "task": created}, nil
+}
+
+func (h *HTTPHandler) tasksStreamSSE(w http.ResponseWriter, r *http.Request, token string, eng *tasks.Engine) {
+	streamCtx, releaseStream, ok := h.acquireSSEStream(w, r, token)
+	if !ok {
+		return
+	}
+	defer releaseStream()
+
+	subCh, unsubscribe := eng.Subscribe()
+	defer unsubscribe()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	w.WriteHeader(http.StatusOK)
+
+	flusher, _ := w.(http.Flusher)
+	writeSSE := func(eventName string, payload any) bool {
+		raw, mErr := json.Marshal(payload)
+		if mErr != nil {
+			return false
+		}
+		if _, wErr := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", eventName, raw); wErr != nil {
+			return false
+		}
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return true
+	}
+
+	if !writeSSE("ready", map[string]any{"ok": true}) {
+		return
+	}
+
+	heartbeat := time.NewTicker(25 * time.Second)
+	defer heartbeat.Stop()
+
+	for {
+		select {
+		case <-streamCtx.Done():
+			return
+		case <-heartbeat.C:
+			if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
+				return
+			}
+		case evt, ok := <-subCh:
+			if !ok {
+				return
+			}
+			evtName := evt.Event
+			if evtName == "" {
+				evtName = "event"
+			}
+			if !writeSSE(evtName, evt) {
+				return
+			}
+		}
+	}
 }

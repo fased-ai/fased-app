@@ -1397,6 +1397,8 @@ export function useAgentsV2(core: AgentV2CoreClient, profileId: string) {
       });
     return () => {
       generation.current++;
+      abortController.current?.abort();
+      sideAbortController.current?.abort();
     };
   }, [core.mode, core.instanceId, profileId, showArchived]);
 

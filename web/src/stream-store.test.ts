@@ -349,4 +349,142 @@ describe("FasedStreamClient and CrosshairBus", () => {
       { sourceId: "tile-1", time: 1760000000, price: 94000 },
     ]);
   });
+
+  it("defers frame flushes while document is hidden and flushes on visibilitychange", async () => {
+    let visState: DocumentVisibilityState = "hidden";
+    const target = new EventTarget();
+    vi.stubGlobal("document", {
+      get visibilityState() {
+        return visState;
+      },
+      addEventListener: target.addEventListener.bind(target),
+      removeEventListener: target.removeEventListener.bind(target),
+      dispatchEvent: target.dispatchEvent.bind(target),
+    });
+    const handlers = new Map<string, (frame: SSEFrame) => void>();
+    const streamGet = vi
+      .fn()
+      .mockImplementation(
+        (
+          route: string,
+          opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
+        ) => {
+          handlers.set(route, opts.onEvent);
+          return new Promise<void>((resolve) => {
+            opts.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      );
+    const client = new FasedStreamClient({
+      isWails: () => true,
+      createWebSocket: () => {
+        throw new Error("should not dial WS on Wails");
+      },
+    });
+    try {
+      client.setCore({ mode: "ready", request: vi.fn(), streamGet });
+      const seen: unknown[] = [];
+      const unsub = client.subscribe("tasks", (m) => seen.push(m.payload));
+      await vi.runAllTicks();
+      await Promise.resolve();
+
+      expect(handlers.has("tasks/stream")).toBe(true);
+      handlers.get("tasks/stream")?.({
+        event: "task_updated",
+        data: JSON.stringify({ id: "t-1", status: "active" }),
+      });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(seen).toEqual([]);
+
+      visState = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(20);
+      expect(seen).toEqual([{ id: "t-1", status: "active" }]);
+
+      unsub();
+    } finally {
+      client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("wires tasks/stream and composite/liquidation SSE subs on Wails desktop", async () => {
+    const routes: string[] = [];
+    const handlers = new Map<string, (frame: SSEFrame) => void>();
+    const streamGet = vi
+      .fn()
+      .mockImplementation(
+        (
+          route: string,
+          opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
+        ) => {
+          routes.push(route);
+          handlers.set(route, opts.onEvent);
+          return new Promise<void>((resolve) => {
+            opts.signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            });
+          });
+        },
+      );
+    const wailsClient = new FasedStreamClient({
+      isWails: () => true,
+      createWebSocket: () => {
+        throw new Error("should not dial WS on Wails");
+      },
+    });
+    wailsClient.setCore({ mode: "ready", request: vi.fn(), streamGet });
+
+    const tasksSeen: unknown[] = [];
+    const liqSeen: unknown[] = [];
+    const compSeen: unknown[] = [];
+    const u1 = wailsClient.subscribe("tasks", (m) => tasksSeen.push(m.payload));
+    const u2 = wailsClient.subscribe("liquidation:BTC", (m) =>
+      liqSeen.push(m.payload),
+    );
+    const u3 = wailsClient.subscribe("composite:BTC", (m) =>
+      compSeen.push(m.payload),
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    await Promise.resolve();
+
+    expect(routes).toContain("tasks/stream");
+    const marketRoute = routes.find((r) => r.startsWith("market/stream"));
+    expect(marketRoute).toBeTruthy();
+    expect(decodeURIComponent(marketRoute!)).toContain("liquidation:BTC");
+    expect(decodeURIComponent(marketRoute!)).toContain("composite:BTC");
+
+    handlers.get("tasks/stream")?.({
+      event: "task_created",
+      data: JSON.stringify({ id: "t-9" }),
+    });
+    handlers.get(marketRoute!)?.({
+      event: "liquidation",
+      data: JSON.stringify({
+        type: "liquidation",
+        symbol: "BTC-PERP",
+        payload: { sizeUsd: 250000 },
+      }),
+    });
+    handlers.get(marketRoute!)?.({
+      event: "composite",
+      data: JSON.stringify({
+        type: "composite",
+        symbol: "BTC",
+        payload: { markPrice: 95200 },
+      }),
+    });
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(tasksSeen).toEqual([{ id: "t-9" }]);
+    expect(liqSeen).toEqual([{ sizeUsd: 250000 }]);
+    expect(compSeen).toEqual([{ markPrice: 95200 }]);
+
+    u1();
+    u2();
+    u3();
+    wailsClient.dispose();
+  });
 });

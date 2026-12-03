@@ -360,3 +360,23 @@ func TestStage1To3SSEMultiplexAndShutdown(t *testing.T) {
 		t.Fatalf("expected healthy quantlab/lab.sqlite after CheckpointWAL, got %+v", labHealth)
 	}
 }
+
+func TestParseStreamSubsParamCompositeAndLiquidation(t *testing.T) {
+	t.Parallel()
+	filters, err := parseStreamSubsParam("liquidation:btc,composite:eth-perp,hyperliquid:BTC-PERP:1h:standard")
+	if err != nil {
+		t.Fatalf("parseStreamSubsParam failed: %v", err)
+	}
+	if len(filters) != 3 {
+		t.Fatalf("expected 3 filters, got %d (%+v)", len(filters), filters)
+	}
+	if filters[0].Type != "liquidation" || filters[0].Symbol != "BTC" || filters[0].Venue != "" {
+		t.Fatalf("unexpected liquidation filter: %+v", filters[0])
+	}
+	if filters[1].Type != "composite" || filters[1].Symbol != "ETH-PERP" || filters[1].Venue != "" {
+		t.Fatalf("unexpected composite filter: %+v", filters[1])
+	}
+	if filters[2].Venue != "hyperliquid" || filters[2].Interval != "1h" {
+		t.Fatalf("unexpected venue candle filter: %+v", filters[2])
+	}
+}

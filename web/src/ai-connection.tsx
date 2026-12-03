@@ -269,15 +269,25 @@ function useAIConnectionState(enabled: boolean): AIConnectionContextValue {
     const load = () => {
       void refresh();
     };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        load();
+      }
+    };
     load();
     window.addEventListener("ai-connection-changed", load);
     window.addEventListener("focus", load);
-    const timer = window.setInterval(load, 15000);
+    document.addEventListener("visibilitychange", onVisibility);
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      load();
+    }, 15000);
     return () => {
       generation.current++;
       clearInterval(timer);
       window.removeEventListener("ai-connection-changed", load);
       window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [enabled, refresh, core.mode, core.instanceId]);
 
@@ -304,9 +314,9 @@ export const PROVIDER_API_KEY_URLS: Record<string, string> = {
 };
 
 export const ACCENT_SWATCHES = [
-  { hex: "#ff4f7c", cssVar: "--swatch-coral", name: "Coral" },
+  { hex: "#E5476A", cssVar: "--swatch-coral", name: "Coral" },
   { hex: "#27c5da", cssVar: "--swatch-cyan", name: "Cyan" },
-  { hex: "#8b6fff", cssVar: "--swatch-violet", name: "Violet" },
+  { hex: "#64748B", cssVar: "--swatch-violet", name: "Slate" },
   { hex: "#5be0a5", cssVar: "--swatch-ok", name: "Mint" },
   { hex: "#f3c677", cssVar: "--swatch-warn", name: "Amber" },
   { hex: "#3b82f6", cssVar: "--swatch-blue", name: "Blue" },

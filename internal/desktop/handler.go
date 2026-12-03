@@ -367,7 +367,7 @@ const (
 )
 
 func isLongLivedSSERoute(route string) bool {
-	return route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/mining/stream"
+	return route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream"
 }
 
 func streamSSEResponse(ctx context.Context, w http.ResponseWriter, body io.Reader, limit int64) {
@@ -519,7 +519,7 @@ func validPathSegment(seg string) bool {
 // StreamingRoute reports whether route may return a long-lived text/event-stream
 // response from the core.
 func StreamingRoute(route string) bool {
-	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/mining/stream" {
+	if route == "/api/v1/market/stream" || route == "/api/v1/intel/stream" || route == "/api/v1/automation/stream" || route == "/api/v1/desk/stream" || route == "/api/v1/tasks/stream" || route == "/api/v1/mining/stream" {
 		return true
 	}
 	if !strings.HasPrefix(route, "/api/v1/agents/v2/") {
@@ -704,7 +704,7 @@ func allowed(method, route string) bool {
 	}
 	if strings.HasPrefix(route, "/api/v1/tasks/") {
 		rel := strings.TrimPrefix(route, "/api/v1/tasks/")
-		if rel == "libraries" || rel == "edges" {
+		if rel == "libraries" || rel == "edges" || rel == "stream" {
 			return method == http.MethodGet
 		}
 		if rel == "from-template" || rel == "swarm" || rel == "kill-all" {

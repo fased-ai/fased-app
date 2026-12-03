@@ -202,7 +202,9 @@ export function ChartTile({
         .then((res) => {
           if (!mounted) return;
           setFootprint(res);
-          setSourceLabel(res.fixture ? "" : venueDisplayName(tile.venue));
+          setSourceLabel(
+            res.fixture ? t("Preview") : venueDisplayName(tile.venue),
+          );
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
@@ -223,7 +225,9 @@ export function ChartTile({
         .then((res) => {
           if (!mounted) return;
           setCandles(res.candles);
-          setSourceLabel(res.fixture ? "" : venueDisplayName(tile.venue));
+          setSourceLabel(
+            res.fixture ? t("Preview") : venueDisplayName(tile.venue),
+          );
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;

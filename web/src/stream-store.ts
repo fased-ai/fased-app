@@ -120,6 +120,7 @@ export class FasedStreamClient {
   private pendingTrades = new Map<string, StreamEnvelope[]>();
   private flushTimer: number | null = null;
   private flushUsesRAF = false;
+  private visibilityListenerAttached = false;
 
   private readonly createWebSocket: (
     url: string,
@@ -128,10 +129,28 @@ export class FasedStreamClient {
   private readonly isWails: () => boolean;
   private readonly resolveWSURL: () => string;
 
+  private readonly onVisibilityChange = (): void => {
+    if (
+      !this.disposed &&
+      typeof document !== "undefined" &&
+      document.visibilityState !== "hidden" &&
+      (this.pendingLatest.size > 0 || this.pendingTrades.size > 0)
+    ) {
+      this.scheduleFlush();
+    }
+  };
+
   constructor(options: StreamClientOptions = {}) {
     this.createWebSocket = options.createWebSocket ?? defaultCreateWS;
     this.isWails = options.isWails ?? defaultIsWails;
     this.resolveWSURL = options.resolveWSURL ?? defaultResolveWSURL;
+    if (
+      typeof document !== "undefined" &&
+      typeof document.addEventListener === "function"
+    ) {
+      document.addEventListener("visibilitychange", this.onVisibilityChange);
+      this.visibilityListenerAttached = true;
+    }
   }
 
   getStatus = (): StreamStatus => this.status;
@@ -225,6 +244,14 @@ export class FasedStreamClient {
 
   dispose(): void {
     this.disposed = true;
+    if (
+      this.visibilityListenerAttached &&
+      typeof document !== "undefined" &&
+      typeof document.removeEventListener === "function"
+    ) {
+      document.removeEventListener("visibilitychange", this.onVisibilityChange);
+      this.visibilityListenerAttached = false;
+    }
     this.topics.clear();
     this.teardownTransport();
     this.clearFlush();
@@ -450,15 +477,20 @@ export class FasedStreamClient {
     const seen = new Set<string>();
     for (const topic of this.topics.keys()) {
       const parts = topic.split(":");
-      if (parts.length < 3) continue;
       const kind = parts[0];
       let sub = "";
-      if (kind === "candle") {
-        sub = `${parts[1]}:${parts[2]}:${parts[3] ?? "1h"}:${parts[4] ?? "standard"}`;
-      } else if (kind === "orderbook" || kind === "trade") {
-        sub = `${parts[1]}:${parts[2]}`;
-      } else if (kind === "footprint") {
-        sub = `${parts[1]}:${parts[2]}:${parts[3] ?? "1h"}`;
+      if (kind === "liquidation" || kind === "composite") {
+        if (parts.length < 2 || !parts[1]) continue;
+        sub = `${kind}:${parts[1]}`;
+      } else {
+        if (parts.length < 3) continue;
+        if (kind === "candle") {
+          sub = `${parts[1]}:${parts[2]}:${parts[3] ?? "1h"}:${parts[4] ?? "standard"}`;
+        } else if (kind === "orderbook" || kind === "trade") {
+          sub = `${parts[1]}:${parts[2]}`;
+        } else if (kind === "footprint") {
+          sub = `${parts[1]}:${parts[2]}:${parts[3] ?? "1h"}`;
+        }
       }
       if (sub && !seen.has(sub)) {
         seen.add(sub);
@@ -475,6 +507,7 @@ export class FasedStreamClient {
       "intel",
       "desk",
       "automation",
+      "tasks",
       "mining",
       "mining:price",
     ]) {
@@ -521,7 +554,14 @@ export class FasedStreamClient {
                 payload?: unknown;
               };
               const evType = ev.type ?? frame.event;
-              if (!ev.venue || !ev.symbol || !evType) return;
+              if (!evType || !ev.symbol) return;
+              if (
+                evType !== "liquidation" &&
+                evType !== "composite" &&
+                !ev.venue
+              ) {
+                return;
+              }
               for (const topic of this.topics.keys()) {
                 if (matchesTopicFromMarketSSE(topic, evType, ev)) {
                   this.enqueueFrame(topic, {
@@ -545,6 +585,7 @@ export class FasedStreamClient {
       intel: "intel/stream",
       desk: "desk/stream",
       automation: "automation/stream",
+      tasks: "tasks/stream",
       mining: "mining/stream?mode=events",
       "mining:price": "mining/stream?mode=price",
     };
@@ -627,7 +668,10 @@ export class FasedStreamClient {
     if (this.flushTimer !== null) return;
     const isHidden =
       typeof document !== "undefined" && document.visibilityState === "hidden";
-    if (!isHidden && typeof requestAnimationFrame === "function") {
+    if (isHidden) {
+      return;
+    }
+    if (typeof requestAnimationFrame === "function") {
       this.flushUsesRAF = true;
       this.flushTimer = requestAnimationFrame(() => {
         this.flushTimer = null;
@@ -635,13 +679,10 @@ export class FasedStreamClient {
       });
     } else {
       this.flushUsesRAF = false;
-      this.flushTimer = setTimeout(
-        () => {
-          this.flushTimer = null;
-          this.flush();
-        },
-        isHidden ? 100 : 16,
-      ) as unknown as number;
+      this.flushTimer = setTimeout(() => {
+        this.flushTimer = null;
+        this.flush();
+      }, 16) as unknown as number;
     }
   }
 
@@ -657,6 +698,12 @@ export class FasedStreamClient {
 
   private flush(): void {
     if (this.disposed) return;
+    if (
+      typeof document !== "undefined" &&
+      document.visibilityState === "hidden"
+    ) {
+      return;
+    }
 
     const latestEntries = [...this.pendingLatest.entries()];
     this.pendingLatest.clear();
@@ -694,7 +741,12 @@ function matchesTopicFromMarketSSE(
   ev: { venue?: string; symbol?: string; interval?: string; style?: string },
 ): boolean {
   const parts = topic.split(":");
-  if (parts.length < 3 || parts[0] !== evType) return false;
+  if (parts[0] !== evType) return false;
+  if (evType === "liquidation" || evType === "composite") {
+    if (parts.length < 2 || !parts[1]) return false;
+    return normalizeSSESymbol(parts[1]) === normalizeSSESymbol(ev.symbol ?? "");
+  }
+  if (parts.length < 3) return false;
   if (parts[1] !== ev.venue) return false;
   if (normalizeSSESymbol(parts[2]) !== normalizeSSESymbol(ev.symbol ?? "")) {
     return false;

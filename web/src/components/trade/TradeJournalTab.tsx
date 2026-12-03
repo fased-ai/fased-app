@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { Plus, Trash2 } from "../../icons";
@@ -55,16 +55,20 @@ export function TradeJournalTab({ defaultSymbol }: { defaultSymbol: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const coreRef = useRef(core);
+  coreRef.current = core;
+
   const loadData = useCallback(async () => {
-    if (core.mode !== "ready") return;
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
     try {
       const [snap, jRes, lRes] = await Promise.all([
-        getDeskState(core),
-        listDeskJournal(core, {
+        getDeskState(curCore),
+        listDeskJournal(curCore, {
           outcome: outcomeFilter || undefined,
           limit: 50,
         }),
-        listDeskLessons(core, 50),
+        listDeskLessons(curCore, 50),
       ]);
       setDesk(snap);
       setJournal(jRes.journal ?? []);
@@ -74,7 +78,7 @@ export function TradeJournalTab({ defaultSymbol }: { defaultSymbol: string }) {
         err instanceof Error ? err.message : t("Failed to load journal"),
       );
     }
-  }, [core, outcomeFilter, t]);
+  }, [core.mode, core.request, outcomeFilter, t]);
 
   useEffect(() => {
     void loadData();
@@ -151,7 +155,9 @@ export function TradeJournalTab({ defaultSymbol }: { defaultSymbol: string }) {
               <div className="trd-kpi-tile">
                 <span>{t("Backtest Avg R")}</span>
                 <strong className="mono">
-                  {formatRMultiple(desk?.decay.backtestAvgR ?? 0.5)}
+                  {desk?.decay?.backtestAvgR != null
+                    ? formatRMultiple(desk.decay.backtestAvgR)
+                    : "—"}
                 </strong>
               </div>
               <div className="trd-kpi-tile">

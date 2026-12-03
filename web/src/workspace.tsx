@@ -192,6 +192,7 @@ function getRoute() {
     route === "terminals/loss"
   )
     return "mine";
+  if (route === "wallets") return "wallets/overview";
   return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|agents\/(review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )

@@ -380,10 +380,16 @@ function ChatWorkspaceInner({
   useEffect(() => {
     if (
       !pendingChatPrompt ||
-      pendingChatPrompt.profileId !== profile.id ||
       v2.streaming ||
       consumedPromptIds.current.has(pendingChatPrompt.id)
     ) {
+      return;
+    }
+    if (
+      pendingChatPrompt.profileId !== profile.id &&
+      profiles.some((p) => p.id === pendingChatPrompt.profileId)
+    ) {
+      agents.select(pendingChatPrompt.profileId);
       return;
     }
     consumedPromptIds.current.add(pendingChatPrompt.id);
@@ -409,6 +415,8 @@ function ChatWorkspaceInner({
   }, [
     pendingChatPrompt,
     profile.id,
+    profiles,
+    agents,
     core.instanceId,
     v2.streaming,
     v2.startNewThread,
@@ -422,10 +430,16 @@ function ChatWorkspaceInner({
   useEffect(() => {
     if (
       !pendingChatThread ||
-      pendingChatThread.profileId !== profile.id ||
       v2.streaming ||
       consumedThreadIds.current.has(pendingChatThread.id)
     ) {
+      return;
+    }
+    if (
+      pendingChatThread.profileId !== profile.id &&
+      profiles.some((p) => p.id === pendingChatThread.profileId)
+    ) {
+      agents.select(pendingChatThread.profileId);
       return;
     }
     consumedThreadIds.current.add(pendingChatThread.id);
@@ -436,6 +450,8 @@ function ChatWorkspaceInner({
   }, [
     pendingChatThread,
     profile.id,
+    profiles,
+    agents,
     v2.streaming,
     v2.selectThread,
     v2.refreshThreads,
