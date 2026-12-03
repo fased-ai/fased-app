@@ -4,12 +4,15 @@ package main
 
 import (
 	"bytes"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
 )
+
+func legacyTestWrapper(corePath string) []byte {
+	return []byte("#!/bin/sh\n# Fased App installed command v1\nset -eu\ncore='" + corePath + "'\nexec \"$core\" \"$@\"\n")
+}
 
 func TestInstallCommandPreservesExistingFasedOnPath(t *testing.T) {
 	home := t.TempDir()
@@ -25,95 +28,88 @@ func TestInstallCommandPreservesExistingFasedOnPath(t *testing.T) {
 	if err := installCommand("/verified/fased-app", "/installed/fased-app", "/private/fased-app", false, &out); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "fased")); !os.IsNotExist(err) {
+	if _, err := os.Lstat(filepath.Join(home, ".local", "bin", "fased")); !os.IsNotExist(err) {
 		t.Fatal("new command would shadow the existing Fased command", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, ".local", "bin", "fased-app")); err != nil {
-		t.Fatal("distinct Fased App command is missing", err)
+	linkPath := filepath.Join(home, ".local", "bin", "fased-app")
+	info, err := os.Lstat(linkPath)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatal("distinct Fased App symlink is missing", err)
+	}
+	if target, err := os.Readlink(linkPath); err != nil || target != "/verified/fased-app" {
+		t.Fatalf("unexpected symlink target %q: %v", target, err)
 	}
 	if got, err := os.ReadFile(old); err != nil || !bytes.Equal(got, contents) {
 		t.Fatal("existing Fased command changed", err)
 	}
 }
 
-func TestInstalledCommandUpgradesOnlyKnownV1AndRoutesRemoteClient(t *testing.T) {
-	for _, remote := range []bool{false, true} {
-		t.Run(fmt.Sprint(remote), func(t *testing.T) {
-			home := t.TempDir()
-			dir := filepath.Join(home, ".local", "bin")
-			if err := os.MkdirAll(dir, 0755); err != nil {
-				t.Fatal(err)
-			}
-			corePath := "/verified/fased-app"
-			root := "/installed/fased"
-			data := "/private/fased"
-			path := filepath.Join(dir, "fased")
-			old := priorLauncherBody(corePath, root, data, remote)
-			if bytes.Contains(old, []byte(" connect)")) {
-				t.Fatal("v1 fixture contains the new command")
-			}
-			if err := os.WriteFile(path, old, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := verifiedInstalledCommand(home, corePath, root, data, remote); err != nil || got != path {
-				t.Fatal("known predecessor command rejected before upgrade", got, err)
-			}
-			got, err := installCommandAt(home, corePath, root, data, remote)
-			if err != nil || got != path {
-				t.Fatal(got, err)
-			}
-			current, err := os.ReadFile(path)
-			if err != nil || !bytes.Equal(current, launcherBody(corePath, root, data, remote)) || !bytes.Contains(current, []byte(" connect)")) {
-				t.Fatal("known launcher did not upgrade", err)
-			}
-			if remote && !bytes.Contains(current, []byte("--remote")) {
-				t.Fatal("Remote client update not routed")
-			}
-			// Preserve an owner edit instead of treating it as a managed alias.
-			custom := []byte("#!/bin/sh\nexit 77\n")
-			if err := os.WriteFile(path, custom, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if _, err = installCommandAt(home, corePath, root, data, remote); err != nil {
-				t.Fatal(err)
-			}
-			after, _ := os.ReadFile(path)
-			if !bytes.Equal(after, custom) {
-				t.Fatal("owner command overwritten")
-			}
-		})
-	}
-}
-
-func TestInstalledCommandKnownV1UpgradeRunsConnectedRoutes(t *testing.T) {
+func TestInstalledCommandUpgradesManagedV1ScriptToUnifiedSymlink(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".local", "bin")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	image := filepath.Join(home, "fased-app")
-	if err := os.WriteFile(image, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
+	corePath := filepath.Join(home, "fased-app")
+	if err := os.WriteFile(corePath, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "fased")
-	if err := os.WriteFile(path, priorLauncherBody(image, "/fixed/root", "/fixed/data", true), 0700); err != nil {
+	if err := os.WriteFile(path, legacyTestWrapper(corePath), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := installCommandAt(home, image, "/fixed/root", "/fixed/data", true); err != nil {
-		t.Fatal(err)
+	if got, err := verifiedInstalledCommand(home, corePath, "/fixed/root", "/fixed/data", false); err != nil || got != path {
+		t.Fatal("known legacy v1 wrapper rejected before upgrade", got, err)
 	}
-	for _, tc := range []struct {
-		args []string
-		want string
-	}{
-		{[]string{"setup"}, "vps\naccess\n--configure\n"},
-		{[]string{"connect", "--url", "https://test.ts.net"}, "connect\n--url\nhttps://test.ts.net\n"},
-		{[]string{"update", "--remote", "check"}, "update\n--remote\ncheck\n"},
-		{[]string{"update"}, "vps\nupdates\nwizard\n"},
+	got, err := installCommandAt(home, corePath, "/fixed/root", "/fixed/data", false)
+	if err != nil || got != path {
+		t.Fatal(got, err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected symlink after upgrade, got mode=%v err=%v", info.Mode(), err)
+	}
+	if target, err := os.Readlink(path); err != nil || target != corePath {
+		t.Fatalf("unexpected symlink target %q want %q (%v)", target, corePath, err)
+	}
+
+	// Verify full pass-through across all CLI subcommands without shell case limits.
+	for _, tc := range [][]string{
+		{"version", "--json"},
+		{"wallet", "list"},
+		{"tasks", "list"},
+		{"doctor"},
+		{"server", "status"},
+		{"service", "restart"},
+		{"update", "self", "--check"},
+		{"status"},
 	} {
-		got, err := exec.Command(path, tc.args...).CombinedOutput()
-		if err != nil || string(got) != tc.want {
-			t.Fatal(tc.args, string(got), err)
+		out, err := exec.Command(path, tc...).CombinedOutput()
+		if err != nil || string(out) != string(bytes.Join(func() [][]byte {
+			var b [][]byte
+			for _, s := range tc {
+				b = append(b, []byte(s))
+			}
+			return b
+		}(), []byte("\n")))+"\n" {
+			t.Fatalf("pass-through %v failed: got=%q err=%v", tc, string(out), err)
 		}
+	}
+
+	// Preserve an owner-edited custom file instead of overwriting it.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	custom := []byte("#!/bin/sh\nexit 77\n")
+	if err := os.WriteFile(path, custom, 0700); err != nil {
+		t.Fatal(err)
+	}
+	gotAlt, err := installCommandAt(home, corePath, "/fixed/root", "/fixed/data", false)
+	if err != nil || filepath.Base(gotAlt) != "fased-app" {
+		t.Fatalf("expected fallback to fased-app when fased is foreign, got (%q, %v)", gotAlt, err)
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(after, custom) {
+		t.Fatal("owner command overwritten")
 	}
 }

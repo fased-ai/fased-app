@@ -8,43 +8,143 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
 
-// Native Windows command installation stays with its native package adapter.
-func installCommand(string, string, string, bool, io.Writer) error { return nil }
-
-func removeCommand(corePath, _, _ string, _ bool) error {
+func windowsBinDir() (string, error) {
 	base := strings.TrimSpace(os.Getenv("LocalAppData"))
 	if base == "" {
 		dir, err := os.UserCacheDir()
 		if err != nil || strings.TrimSpace(dir) == "" {
-			return nil
+			return "", errors.New("cannot determine Windows LocalAppData directory")
 		}
 		base = dir
 	}
-	shimPath := filepath.Join(base, "Fased App", "bin", "fased.cmd")
-	info, err := os.Lstat(shimPath)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	return filepath.Join(base, "Fased App", "bin"), nil
+}
+
+func windowsShimBodies(corePath string) [][]byte {
+	bodies := [][]byte{[]byte(fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", corePath))}
+	if absCore, err := filepath.Abs(corePath); err == nil && absCore != corePath {
+		bodies = append(bodies, []byte(fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", absCore)))
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
-		return err
+	return bodies
+}
+
+func windowsShimMatches(body []byte, corePath string) bool {
+	for _, want := range windowsShimBodies(corePath) {
+		if bytes.Equal(body, want) {
+			return true
+		}
 	}
-	body, err := os.ReadFile(shimPath)
+	return false
+}
+
+func installCommand(corePath, _, _ string, _ bool, out io.Writer) error {
+	binDir, err := windowsBinDir()
 	if err != nil {
 		return err
 	}
-	absCore, absErr := filepath.Abs(corePath)
-	want := []byte(fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", corePath))
-	wantAbs := []byte(fmt.Sprintf("@echo off\r\n\"%s\" %%*\r\n", absCore))
-	if bytes.Equal(body, want) || (absErr == nil && bytes.Equal(body, wantAbs)) {
-		return os.Remove(shimPath)
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		return err
+	}
+	body := windowsShimBodies(corePath)[0]
+	for _, name := range []string{"fased.cmd", "fased-app.cmd"} {
+		cmdName := strings.TrimSuffix(name, ".cmd")
+		shimPath := filepath.Join(binDir, name)
+		found, lookupErr := exec.LookPath(cmdName)
+		if lookupErr == nil {
+			if absFound, absErr := filepath.Abs(found); absErr != nil || !strings.EqualFold(filepath.Clean(absFound), filepath.Clean(shimPath)) {
+				continue
+			}
+		} else if !errors.Is(lookupErr, exec.ErrNotFound) {
+			continue
+		}
+		info, statErr := os.Lstat(shimPath)
+		if errors.Is(statErr, os.ErrNotExist) {
+			f, openErr := os.OpenFile(shimPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o700)
+			if openErr == nil {
+				_, we := f.Write(body)
+				ce := f.Close()
+				if we != nil {
+					return we
+				}
+				if ce != nil {
+					return ce
+				}
+				if out != nil {
+					fmt.Fprintln(out, "Command:", shimPath, "-> unified CLI")
+				}
+				return nil
+			}
+			if !errors.Is(openErr, os.ErrExist) {
+				return openErr
+			}
+			info, statErr = os.Lstat(shimPath)
+		}
+		if statErr != nil {
+			return statErr
+		}
+		if info.Mode().IsRegular() && info.Size() <= 4096 {
+			existing, rErr := os.ReadFile(shimPath)
+			if rErr == nil && windowsShimMatches(existing, corePath) {
+				if out != nil {
+					fmt.Fprintln(out, "Command:", shimPath, "-> unified CLI")
+				}
+				return nil
+			}
+		}
+	}
+	return errors.New("existing commands preserved; choose an unused command path before installing")
+}
+
+func removeCommand(corePath, _, _ string, _ bool) error {
+	binDir, err := windowsBinDir()
+	if err != nil {
+		return nil
+	}
+	for _, name := range []string{"fased.cmd", "fased-app.cmd"} {
+		shimPath := filepath.Join(binDir, name)
+		info, err := os.Lstat(shimPath)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() > 4096 {
+			continue
+		}
+		body, err := os.ReadFile(shimPath)
+		if err != nil {
+			return err
+		}
+		if windowsShimMatches(body, corePath) {
+			if err := os.Remove(shimPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func verifiedInstalledCommand(string, string, string, string, bool) (string, error) {
-	return "", errors.New("use the native installed command")
+func verifiedInstalledCommand(_ string, corePath, _, _ string, _ bool) (string, error) {
+	binDir, err := windowsBinDir()
+	if err != nil {
+		return "", err
+	}
+	for _, name := range []string{"fased.cmd", "fased-app.cmd"} {
+		shimPath := filepath.Join(binDir, name)
+		info, err := os.Lstat(shimPath)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+			continue
+		}
+		body, err := os.ReadFile(shimPath)
+		if err == nil && windowsShimMatches(body, corePath) {
+			return shimPath, nil
+		}
+	}
+	return "", errors.New("matching installed command is missing; preserve state and repair")
 }

@@ -64,6 +64,31 @@ test("build-core builds fased-app with optional release version ldflags and reje
       );
       assert.notEqual(r.status, 0);
     }
+
+    const pubHex = "A".repeat(64);
+    const signedBuild = spawnSync(
+      process.execPath,
+      ["scripts/build-core.mjs", "--version=0.6.0"],
+      {
+        cwd: dir,
+        env: { ...env, FASED_MANIFEST_PUBKEY_HEX: pubHex },
+        encoding: "utf8",
+      },
+    );
+    assert.equal(signedBuild.status, 0, signedBuild.stderr);
+    const signedArgs = await readFile(join(dir, "args"), "utf8");
+    assert.ok(
+      signedArgs.includes(
+        `internal/update.ManifestPubKeyHex=${"a".repeat(64)}`,
+      ),
+    );
+
+    const badPub = spawnSync(process.execPath, ["scripts/build-core.mjs"], {
+      cwd: dir,
+      env: { ...env, FASED_MANIFEST_PUBKEY_HEX: "not-hex" },
+      encoding: "utf8",
+    });
+    assert.notEqual(badPub.status, 0);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

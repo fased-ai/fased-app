@@ -12,6 +12,8 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -256,5 +258,178 @@ func TestSprint6CSelfUpdateRedirectGuardAndLatestResolution(t *testing.T) {
 	badReq, _ := http.NewRequest(http.MethodGet, "https://evil.example/payload", nil)
 	if err := defaultCli.CheckRedirect(badReq, []*http.Request{badReq}); err == nil {
 		t.Fatal("expected CheckRedirect to reject untrusted redirect target")
+	}
+}
+
+func TestSelfUpdateFailClosedSignatureAndAutomaticRollback(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tarPayload := buildTestTarGz(t, map[string][]byte{
+		"fased-app-linux-amd64/fased-app":    []byte("new-broken-app-v0.6.1"),
+		"fased-app-linux-amd64/fased-signer": []byte("new-broken-signer-v0.6.1"),
+	})
+	tarAsset := "fased-app-linux-amd64.tar.gz"
+	sums := []byte(fmt.Sprintf("%s  %s\n", shaHex(tarPayload), tarAsset))
+	tag := "v0.6.1-desktop"
+	baseURL := desktopReleaseDownloadBase + tag + "/"
+	manifest := DesktopManifest{
+		SchemaVersion: 1,
+		Version:       "0.6.1",
+		ReleaseTag:    tag,
+		Source:        strings.Repeat("b", 40),
+		Signed:        true,
+		Assets: map[string]DesktopAsset{
+			tarAsset: {
+				URL: baseURL + tarAsset, SHA256: shaHex(tarPayload), Bytes: int64(len(tarPayload)), OS: "linux", Arch: "amd64", Kind: "cli",
+			},
+			"SHA256SUMS.txt": {
+				URL: baseURL + "SHA256SUMS.txt", SHA256: shaHex(sums), Bytes: int64(len(sums)), OS: "all", Arch: "all", Kind: "checksums",
+			},
+		},
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, rawManifest))
+
+	// 1. Fail-closed on 404 .sig when ManifestPubKey is configured.
+	noSigSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/desktop-release-manifest.json":
+			_, _ = w.Write(rawManifest)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer noSigSrv.Close()
+
+	if _, err := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+		CurrentVersion:   "0.6.0",
+		GOOS:             "linux",
+		GOARCH:           "amd64",
+		ManifestURL:      noSigSrv.URL + "/desktop-release-manifest.json",
+		ManifestPubKey:   pub,
+		CheckOnly:        true,
+		HTTPClient:       noSigSrv.Client(),
+		AllowCustomHosts: true,
+	}); err == nil || !strings.Contains(err.Error(), "fetch manifest signature") {
+		t.Fatalf("expected fail-closed missing signature error, got %v", err)
+	}
+
+	// 2. Rollback on VerifyNew and AfterSwap failures restores exact prior binaries + removes newly added binary.
+	signedSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/desktop-release-manifest.json":
+			_, _ = w.Write(rawManifest)
+		case "/desktop-release-manifest.json.sig":
+			_, _ = w.Write([]byte(sigB64))
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write(sums)
+		case "/" + tarAsset:
+			_, _ = w.Write(tarPayload)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer signedSrv.Close()
+
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: signedSrv.Certificate().Raw})
+
+	targetDir := t.TempDir()
+	priorApp := []byte("old-healthy-app-v0.6.0")
+	appPath := filepath.Join(targetDir, "fased-app")
+	if err := os.WriteFile(appPath, priorApp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var rollbackRunning bool
+	rollbackCalled := false
+	res, err := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+		CurrentVersion:      "0.6.0",
+		TargetDir:           targetDir,
+		GOOS:                "linux",
+		GOARCH:              "amd64",
+		ManifestURL:         signedSrv.URL + "/desktop-release-manifest.json",
+		ManifestPubKey:      pub,
+		AllowLoopbackMirror: true,
+		CACertPEM:           caPEM,
+		BeforeSwap: func(context.Context) (bool, error) {
+			return true, nil
+		},
+		VerifyNew: func(context.Context, string) error {
+			return errors.New("binary exited 2 on version check")
+		},
+		AfterRollback: func(_ context.Context, wasRunning bool) error {
+			rollbackCalled = true
+			rollbackRunning = wasRunning
+			return nil
+		},
+	})
+	if err == nil || !res.RolledBack || res.Applied || !rollbackCalled || !rollbackRunning {
+		t.Fatalf("expected VerifyNew rollback, res=%+v err=%v called=%v running=%v", res, err, rollbackCalled, rollbackRunning)
+	}
+	gotApp, _ := os.ReadFile(appPath)
+	if !bytes.Equal(gotApp, priorApp) {
+		t.Fatalf("prior app binary not restored: got=%q want=%q", gotApp, priorApp)
+	}
+	if _, statErr := os.Stat(filepath.Join(targetDir, "fased-signer")); !os.IsNotExist(statErr) {
+		t.Fatalf("newly added binary without predecessor should be removed on rollback: %v", statErr)
+	}
+
+	// AfterSwap failure also rolls back cleanly.
+	afterRollbackCalled := false
+	res2, err2 := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+		CurrentVersion:      "0.6.0",
+		TargetDir:           targetDir,
+		GOOS:                "linux",
+		GOARCH:              "amd64",
+		ManifestURL:         signedSrv.URL + "/desktop-release-manifest.json",
+		ManifestPubKey:      pub,
+		AllowLoopbackMirror: true,
+		CACertPEM:           caPEM,
+		VerifyNew:           func(context.Context, string) error { return nil },
+		AfterSwap: func(context.Context, bool, string, map[string]string) error {
+			return errors.New("health check timed out")
+		},
+		AfterRollback: func(context.Context, bool) error {
+			afterRollbackCalled = true
+			return nil
+		},
+	})
+	if err2 == nil || !res2.RolledBack || !afterRollbackCalled || !strings.Contains(res2.RollbackReason, "health check timed out") {
+		t.Fatalf("expected AfterSwap rollback, res=%+v err=%v", res2, err2)
+	}
+	gotApp2, _ := os.ReadFile(appPath)
+	if !bytes.Equal(gotApp2, priorApp) {
+		t.Fatalf("prior app binary not restored after AfterSwap failure: %q", gotApp2)
+	}
+
+	// AllowLoopbackMirror rejects non-loopback hosts and mismatched CA certs.
+	if _, badHostErr := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+		CurrentVersion:      "0.6.0",
+		GOOS:                "linux",
+		GOARCH:              "amd64",
+		ManifestURL:         "https://github.com/fased-ai/fased-app/releases/download/v0.6.1-desktop/desktop-release-manifest.json",
+		ManifestPubKey:      pub,
+		AllowLoopbackMirror: true,
+		CACertPEM:           caPEM,
+		CheckOnly:           true,
+	}); badHostErr == nil || !strings.Contains(badHostErr.Error(), "refusing non-loopback") {
+		t.Fatalf("expected non-loopback rejection, got %v", badHostErr)
+	}
+	if _, badCAErr := SelfUpdateCLI(ctx, CLISelfUpdateOptions{
+		CurrentVersion:      "0.6.0",
+		GOOS:                "linux",
+		GOARCH:              "amd64",
+		ManifestURL:         signedSrv.URL + "/desktop-release-manifest.json",
+		ManifestPubKey:      pub,
+		AllowLoopbackMirror: true,
+		CACertPEM:           []byte("not-a-cert"),
+		CheckOnly:           true,
+	}); badCAErr == nil {
+		t.Fatal("expected invalid CACertPEM rejection")
 	}
 }

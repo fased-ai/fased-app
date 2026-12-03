@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  generateKeyPairSync,
+  verify as cryptoVerify,
+} from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -238,6 +242,49 @@ test("assembleDualTrackRelease fails closed on mixed source commits", () => {
       () => assembleDualTrackRelease({ cliDir, desktopRoot, outDir }),
       /Source commit mismatch/,
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("assembleDualTrackRelease emits verifiable Ed25519 .sig included in SHA256SUMS and fails closed when requireSig lacks key", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "fased-assemble-sig-"));
+  try {
+    const { cliDir, desktopRoot, outDir } = createFixtureDirs(root, {
+      signed: false,
+    });
+    assert.throws(
+      () =>
+        assembleDualTrackRelease({
+          cliDir,
+          desktopRoot,
+          outDir,
+          requireSig: true,
+        }),
+      /Manifest signature required/,
+    );
+
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const privPem = privateKey.export({ format: "pem", type: "pkcs8" });
+    const summary = assembleDualTrackRelease({
+      cliDir,
+      desktopRoot,
+      outDir,
+      signingKey: privPem,
+      requireSig: true,
+    });
+    assert.equal(summary.manifestSigned, true);
+    const manifestBytes = readFileSync(
+      path.join(outDir, "desktop-release-manifest.json"),
+    );
+    const sigRaw = readFileSync(
+      path.join(outDir, "desktop-release-manifest.json.sig"),
+      "utf8",
+    ).trim();
+    const sigBuf = Buffer.from(sigRaw, "base64");
+    assert.equal(cryptoVerify(null, manifestBytes, publicKey, sigBuf), true);
+    const sums = readFileSync(path.join(outDir, "SHA256SUMS.txt"), "utf8");
+    assert.ok(sums.includes("  desktop-release-manifest.json.sig\n"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

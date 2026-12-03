@@ -129,6 +129,11 @@ if (windows) {
         stdio: "inherit",
       });
     };
+    const verifyExe = (targetExe) => {
+      execFileSync(signtool, buildWindowsSigntoolVerifyArgs(targetExe), {
+        stdio: "inherit",
+      });
+    };
     const archive = join(
       output,
       `fased-app-windows-${process.arch === "x64" ? "amd64" : process.arch}.zip`,
@@ -142,8 +147,10 @@ if (windows) {
       `fased-app-windows-${process.arch === "x64" ? "amd64" : process.arch}`,
     );
     if (winSigning.enabled) {
-      signExe(join(payload, "fased-app.exe"));
-      signExe(join(payload, "fased-desktop.exe"));
+      // Verify pre-signed binaries (signed prior to cmd/fased-package) without
+      // mutating bytes after bundle.json digests are sealed.
+      verifyExe(join(payload, "fased-app.exe"));
+      verifyExe(join(payload, "fased-desktop.exe"));
     }
     execFileSync(
       "C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe",
