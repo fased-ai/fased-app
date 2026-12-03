@@ -32,16 +32,14 @@ func clientTransportError(err error) error {
 }
 
 type Client struct {
-	Endpoint        Endpoint
-	HTTP            *http.Client
-	Token           string
-	CSRF            string
-	cookie          string
-	cookieName      string
-	localOwner      bool
-	remote          bool
-	custodyAccounts bool
-	custodyOnchain  bool
+	Endpoint   Endpoint
+	HTTP       *http.Client
+	Token      string
+	CSRF       string
+	cookie     string
+	cookieName string
+	localOwner bool
+	remote     bool
 }
 type SavedSession struct {
 	InstanceID string `json:"instanceId"`
@@ -86,15 +84,6 @@ func NewClient(ctx context.Context, dir string) (*Client, error) {
 }
 func (c *Client) Close() { c.HTTP.CloseIdleConnections() }
 func (c *Client) Do(ctx context.Context, method, route string, input, output any) error {
-	if c.custodyAccounts && !custodyAccountsRoute(method, route) {
-		return errors.New("custody account access cannot authorize this operation")
-	}
-	if c.custodyOnchain {
-		u, err := url.ParseRequestURI(route)
-		if err != nil || !custodyOnchainRoute(method, u) {
-			return errors.New("custody Onchain access cannot authorize this operation")
-		}
-	}
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -116,12 +105,6 @@ func (c *Client) Do(ctx context.Context, method, route string, input, output any
 	}
 	if c.remote {
 		req.Header.Set("X-Fased-Instance", c.Endpoint.InstanceID)
-	}
-	if c.custodyAccounts {
-		req.Header.Set(custodyAccountsHeader, c.Endpoint.InstanceID)
-	}
-	if c.custodyOnchain {
-		req.Header.Set(custodyOnchainHeader, c.Endpoint.InstanceID)
 	}
 	if c.cookie != "" {
 		name := c.cookieName
@@ -152,9 +135,6 @@ func (c *Client) Do(ctx context.Context, method, route string, input, output any
 	}
 	if output != nil {
 		limit := int64(32 * 1024)
-		if route == "/api/v1/accounts/read" {
-			limit = WalletReadResponseLimit
-		}
 		if route == "/api/v1/agents" || strings.HasPrefix(route, "/api/v1/agents?") {
 			limit = agentDocumentLimit + 32*1024
 		}

@@ -28,18 +28,3 @@ func ManagedUpdateContract() update.Contract {
 	c.RequiresPeer = []string{"managed-custody-updates-v2"}
 	return c
 }
-
-// OrdinaryCustodyReadContract is a reader description, not an update/financial grant.
-func OrdinaryCustodyReadContract() update.Contract {
-	c := UpdateContract()
-	c.PeerProtocol = update.Range{Min: 3, Max: 3}
-	c.RequiresPeer = []string{"ordinary-custody-read-v1"}
-	return c
-}
-
-func OrdinaryUpdateContract() update.Contract {
-	c := OrdinaryCustodyReadContract()
-	c.Features = append(c.Features, update.OrdinaryMaintenanceFeature, update.JournalBasePackageFeature, update.NativeDesktopJournalFeature, update.NativePackageJournalFeature, update.BundleJournalFeature)
-	c.RequiresPeer = []string{update.OrdinaryMaintenanceFeature}
-	return c
-}

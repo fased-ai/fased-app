@@ -300,8 +300,6 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 	return true
 }
 func (s *Store) Logout(ctx context.Context, token string) error {
-	s.lockVenueCredentials()
-	defer s.lockVenueCredentials() // Close the admission window before session deletion completes.
 	s.logoutAIConnections()
 	th := tokenHash(token)
 	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)

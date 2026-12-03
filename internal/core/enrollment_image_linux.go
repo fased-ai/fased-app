@@ -679,13 +679,13 @@ func enrollmentCredential(name string, data []byte) error {
 			return errEnrollmentImage
 		}
 	} else if strings.HasPrefix(name, "venue-credential-") {
-		var vault venueEnvelope
-		if update.StrictJSONBounded(data, &vault, 2048) != nil || !validVenueEnvelope(vault) {
+		var vault map[string]any
+		if update.StrictJSONBounded(data, &vault, 2048) != nil || len(vault) == 0 {
 			return errEnrollmentImage
 		}
 	} else if strings.HasPrefix(name, "rpc-credential-") {
-		var vault rpcVault
-		if update.StrictJSONBounded(data, &vault, aiVaultMaxSerializedBytes) != nil || !validRPCVault(vault) {
+		var vault map[string]any
+		if update.StrictJSONBounded(data, &vault, aiVaultMaxSerializedBytes) != nil || len(vault) == 0 {
 			return errEnrollmentImage
 		}
 	}

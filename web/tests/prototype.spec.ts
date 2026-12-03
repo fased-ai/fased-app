@@ -312,7 +312,9 @@ test("setup resumes after reload and never creates signing authority", async ({
   ).toBeVisible();
   await page.goto("/#wallets/security");
   await expect(
-    page.getByText("This prototype holds no keys.", { exact: true }),
+    page.getByText("Connect Fased Core to manage wallets", {
+      exact: true,
+    }),
   ).toBeVisible();
   if (isMobile)
     expect(
@@ -372,7 +374,7 @@ test("deferred trading pages contain no imitation controls and make no remote re
       mutations.push(request.url());
   });
   await page.goto("/#terminals");
-  await expect(page).toHaveURL(/#terminals\/jupiter$/);
+  await expect(page).toHaveURL(/#trade$/);
   await expect(page.locator(".terminal-card,.terminal-workspace")).toHaveCount(
     0,
   );
@@ -408,22 +410,14 @@ test("deferred trading pages contain no imitation controls and make no remote re
   });
   await expect(page).toHaveURL(/#mine$/);
   await page.goto("/#terminals/hyperliquid");
-  await expect(page).toHaveURL(/#terminals\/hyperliquid$/);
-  await expect(
-    page.getByRole("heading", {
-      name: "Hyperliquid is not available yet",
-      exact: true,
-    }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/#trade$/);
   await expect(page.locator(".terminal-workspace,.demo-chart")).toHaveCount(0);
   await page.goBack();
   await expect(
     page.getByRole("region", { name: "Mine", exact: true }),
   ).toBeVisible();
   await page.goto("/#terminals/jupiter");
-  await expect(
-    page.getByRole("button", { name: "Quote", exact: true }),
-  ).toBeDisabled();
+  await expect(page).toHaveURL(/#trade$/);
   await page.goto("/#overview");
   const mining = page.locator('[data-section="mining"]');
   await expect(mining).toBeVisible();
@@ -496,7 +490,7 @@ test("mobile navigation, keyboard escape and unknown routes are usable", async (
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Explore wallet setup" }).click();
+  await page.getByRole("button", { name: "Connection", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(
@@ -569,203 +563,4 @@ test("Notification inbox distinguishes browser demo notices", async ({
     path: `.evidence/wen-v3-activity-prototype-${isMobile ? "mobile" : "desktop"}.png`,
     fullPage: true,
   });
-});
-
-for (const capability of [
-  { name: "held", canVerify: false, canCheck: false },
-  { name: "local verification", canVerify: true, canCheck: false },
-  { name: "compiled check", canVerify: true, canCheck: true },
-  { name: "older core" },
-]) {
-  test(`RPC credential capabilities ${capability.name}`, async ({ page }) => {
-    const actions: string[] = [];
-    await page.route("**/api/v1/**", async (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path.endsWith("accounts/rpc-credential")) {
-        const body = route.request().postDataJSON();
-        actions.push(body.action);
-        await route.fulfill({
-          json: {
-            ref: "fixture-ref",
-            saved: true,
-            stale: false,
-            locked: true,
-            testOnly: true,
-            liveRPC: false,
-            ...capability,
-          },
-        });
-      } else
-        await route.fulfill({
-          status: 503,
-          json: { error: "fixture unavailable" },
-        });
-    });
-    await page.goto("/");
-    await page.evaluate(async () => {
-      const entry = await (await fetch("/src/main.tsx")).text();
-      const reactURL = entry.match(/from "([^"]*\/react\.js[^"]*)"/)?.[1];
-      const domURL = entry.match(
-        /from "([^"]*\/react-dom_client\.js[^"]*)"/,
-      )?.[1];
-      if (!reactURL || !domURL) throw Error("Vite entry imports unavailable");
-      const React = (await import(reactURL)).default;
-      const { createRoot } = (await import(domURL)).default;
-      const { CoreProvider } = await import("/src/core.tsx");
-      const { UIProvider } = await import("/src/ui-preferences.tsx");
-      const { RPCCredential } = await import("/src/pages/RPCCredential.tsx");
-      const host = document.createElement("div");
-      host.id = "rpc-capability-harness";
-      document.body.append(host);
-      createRoot(host).render(
-        React.createElement(
-          UIProvider,
-          null,
-          React.createElement(
-            CoreProvider,
-            null,
-            React.createElement(RPCCredential, {
-              accountId: "fixture-account",
-              revision: 1,
-              configured: true,
-            }),
-          ),
-        ),
-      );
-    });
-    const form = page.locator("#rpc-capability-harness");
-    await form.getByRole("button", { name: "API key", exact: true }).click();
-    await expect.poll(() => actions.includes("status")).toBe(true);
-    await expect(form.getByText("Saved", { exact: true })).toBeVisible();
-    await form
-      .getByLabel("Vault password", { exact: true })
-      .fill("disposable vault password");
-    await expect(
-      form.getByRole("button", { name: "Verify key", exact: true }),
-    ).toHaveCount(capability.canVerify ? 1 : 0);
-    await expect(
-      form.getByRole("button", { name: "Check connection", exact: true }),
-    ).toHaveCount(capability.canCheck ? 1 : 0);
-    if (capability.canVerify) {
-      await form
-        .getByRole("button", { name: "Verify key", exact: true })
-        .click();
-      await expect(form.getByRole("status")).toHaveText("Key verified");
-    }
-    expect(actions.filter((action) => action !== "status")).toEqual(
-      capability.canVerify ? ["verify"] : [],
-    );
-  });
-}
-
-test("Onchain retains wallets across an agent read failure and clears recovered read errors", async ({
-  page,
-}) => {
-  let failAgents = true;
-  let accountReads = 0;
-  let releaseAccounts: () => void = () => {};
-  const firstAccounts = new Promise<void>((resolve) => {
-    releaseAccounts = resolve;
-  });
-  await page.route("**/api/v1/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path.endsWith("/accounts")) {
-      accountReads++;
-      if (accountReads === 1) await firstAccounts;
-      return route.fulfill({
-        json: {
-          record: {
-            accounts: [
-              {
-                id: "ordinary-wallet",
-                name: "Local approval",
-                version: 4,
-                network: "devnet",
-              },
-            ],
-          },
-          setup: { source: "local" },
-        },
-      });
-    }
-    if (path.endsWith("/agents") && !failAgents)
-      return route.fulfill({ json: { onchain: { tasks: [], runs: [] } } });
-    return route.fulfill({
-      status: 503,
-      json: { error: "Native read unavailable" },
-    });
-  });
-  await page.goto("/");
-  await page.evaluate(async () => {
-    const entry = await (await fetch("/src/main.tsx")).text();
-    const reactURL = entry.match(/from "([^"]*\/react\.js[^"]*)"/)?.[1];
-    const domURL = entry.match(
-      /from "([^"]*\/react-dom_client\.js[^"]*)"/,
-    )?.[1];
-    if (!reactURL || !domURL) throw Error("Vite imports unavailable");
-    const React = (await import(reactURL)).default;
-    const { createRoot } = (await import(domURL)).default;
-    const { CoreProvider } = await import("/src/core.tsx");
-    const { UIProvider } = await import("/src/ui-preferences.tsx");
-    const { WorkspaceProvider } = await import("/src/workspace.tsx");
-    const { OnchainSwap } = await import("/src/pages/OnchainSwap.tsx");
-    const host = document.createElement("div");
-    host.id = "onchain-read-harness";
-    document.body.append(host);
-    createRoot(host).render(
-      React.createElement(
-        UIProvider,
-        null,
-        React.createElement(
-          CoreProvider,
-          null,
-          React.createElement(
-            WorkspaceProvider,
-            null,
-            React.createElement(OnchainSwap),
-          ),
-        ),
-      ),
-    );
-  });
-  const form = page.locator("#onchain-read-harness");
-  const initialSelect = await form
-    .getByLabel("Wallet", { exact: true })
-    .elementHandle();
-  expect(initialSelect).not.toBeNull();
-  releaseAccounts();
-  await expect(form.getByRole("alert")).toHaveText("Native read unavailable");
-  await expect(
-    form
-      .getByLabel("Wallet", { exact: true })
-      .locator("option", { hasText: "Local approval" }),
-  ).toHaveCount(1);
-  // Native option catalogues must initialize with the new asynchronous choices.
-  expect(await initialSelect!.evaluate((element) => element.isConnected)).toBe(
-    false,
-  );
-  failAgents = false;
-  await form
-    .getByRole("button", { name: "Refresh Onchain", exact: true })
-    .click();
-  await expect(form.getByRole("alert")).toHaveCount(0);
-  await form
-    .getByLabel("Wallet", { exact: true })
-    .selectOption("ordinary-wallet");
-  await expect(form.getByLabel("Wallet", { exact: true })).toHaveValue(
-    "ordinary-wallet",
-  );
-  const selectedControl = await form
-    .getByLabel("Wallet", { exact: true })
-    .elementHandle();
-  await form.getByLabel("Wallet", { exact: true }).focus();
-  const reads = accountReads;
-  await expect.poll(() => accountReads).toBeGreaterThan(reads);
-  expect(
-    await selectedControl!.evaluate((element) => element.isConnected),
-  ).toBe(true);
-  await expect(form.getByLabel("Wallet", { exact: true })).toBeFocused();
-  await expect(form.getByLabel("Wallet", { exact: true })).toHaveValue(
-    "ordinary-wallet",
-  );
 });

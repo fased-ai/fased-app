@@ -29,7 +29,6 @@ type Options struct {
 	ApplicationReleaseSHA256                        string
 	Engine, Desktop, Listen, PublicOrigin, Location string
 	EngineSHA256, DesktopSHA256                     string
-	Signer, SignerSHA256                            string
 	Start, Autostart                                bool
 	Upgrade                                         bool
 	AllowDowngrade                                  bool
@@ -154,7 +153,7 @@ func Load(paths Paths) (Manifest, error) {
 		return m, errors.New("invalid installed application release identity")
 	}
 	for name := range m.Files {
-		if name != engineName && name != desktopName && name != definitionName && name != shortcutName && name != SignerName() {
+		if name != engineName && name != desktopName && name != definitionName && name != shortcutName {
 			return m, errors.New("unknown installation file in receipt")
 		}
 	}
@@ -267,17 +266,7 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 	if options.DesktopSHA256 != "" && (options.Desktop == "" || !validExpectedDigest(options.DesktopSHA256)) {
 		return Manifest{}, errors.New("verified desktop digest requires the selected desktop binary")
 	}
-	if options.Signer != "" && !validExpectedDigest(options.SignerSHA256) || options.Signer == "" && options.SignerSHA256 != "" {
-		return Manifest{}, errors.New("signer requires a verified SHA-256 digest")
-	}
 	files := map[string]string{engineName: engineHash, definitionName: bytesDigest(unit)}
-	if options.Signer != "" {
-		got, err := digest(options.Signer)
-		if err != nil || got != options.SignerSHA256 {
-			return Manifest{}, errors.New("signer differs from the verified native package")
-		}
-		files[SignerName()] = got
-	}
 	if options.Desktop != "" {
 		files[desktopName], err = digest(options.Desktop)
 		if err != nil {
@@ -409,9 +398,6 @@ func Install(ctx context.Context, paths Paths, options Options) (Manifest, error
 				source := options.Engine
 				if name == desktopName {
 					source = options.Desktop
-				}
-				if name == SignerName() {
-					source = options.Signer
 				}
 				var f *os.File
 				f, err = os.Open(source)
@@ -611,9 +597,6 @@ func Uninstall(ctx context.Context, paths Paths) error {
 		return err
 	}
 	defer lock.Close()
-	if err = checkMaintenanceRemoval(m); err != nil {
-		return err
-	}
 	if m.Phase != "removing" {
 		if err = verify(m); err != nil {
 			return err
@@ -672,9 +655,3 @@ func removeInstalledFile(path string) error {
 
 func EngineName() string  { return engineName }
 func DesktopName() string { return desktopName }
-func SignerName() string {
-	if runtime.GOOS == "windows" {
-		return "fased-signer.exe"
-	}
-	return "fased-signer"
-}

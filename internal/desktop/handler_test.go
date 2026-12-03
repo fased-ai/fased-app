@@ -16,53 +16,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/core"
 )
 
-func TestNativePublicWalletRoutesMatchCoreMethods(t *testing.T) {
-	if !PublicRequestAllowed(httptest.NewRequest(http.MethodGet, "http://wails.localhost/api/v1/accounts/portable", nil)) ||
-		!PublicRequestAllowed(httptest.NewRequest(http.MethodPut, "http://wails.localhost/api/v1/accounts/portable", nil)) {
-		t.Error("portable wallet backup routes denied")
-	}
-	if PublicRequestAllowed(httptest.NewRequest(http.MethodPost, "http://wails.localhost/api/v1/accounts/portable", nil)) ||
-		PublicRequestAllowed(httptest.NewRequest(http.MethodGet, "http://wails.localhost/api/v1/accounts/portable?override=true", nil)) {
-		t.Error("unsupported portable wallet method/query admitted")
-	}
-	for _, row := range [][2]string{
-		{http.MethodPut, "/api/v1/accounts/setup"},
-		{http.MethodPut, "/api/v1/accounts/rpc"},
-		{http.MethodPut, "/api/v1/accounts/rpc-credential"},
-		{http.MethodPut, "/api/v1/accounts/venue-credential"},
-		{http.MethodPost, "/api/v1/accounts/rpc-check"},
-		{http.MethodPost, "/api/v1/accounts/read"},
-	} {
-		if !PublicRequestAllowed(httptest.NewRequest(row[0], "http://wails.localhost"+row[1], nil)) {
-			t.Error("public Wallets operation denied", row)
-		}
-		if PublicRequestAllowed(httptest.NewRequest(http.MethodGet, "http://wails.localhost"+row[1], nil)) || PublicRequestAllowed(httptest.NewRequest(row[0], "http://wails.localhost"+row[1]+"?override=true", nil)) {
-			t.Error("unsupported Wallets method/query admitted", row)
-		}
-	}
-}
-
-func TestNativeWalletResponseFitsBoundedCoreProjection(t *testing.T) {
-	key, amount := strings.Repeat("1", 44), "18446744073709551615"
-	v := core.WalletSnapshot{Address: key, Network: "devnet", Lamports: amount, Transaction: &core.WalletTransaction{Payer: key}}
-	for i := 0; i < 128; i++ {
-		v.Tokens = append(v.Tokens, core.WalletTokenBalance{Program: key, Mint: key, Amount: amount, Decimals: 255, Slot: amount})
-	}
-	for i := 0; i < 20; i++ {
-		v.Activity = append(v.Activity, core.WalletActivity{Signature: strings.Repeat("1", 88), Slot: amount})
-	}
-	for i := 0; i < 256; i++ {
-		v.Transaction.Tokens = append(v.Transaction.Tokens, core.WalletTokenChange{Account: key, Program: key, Mint: key, Decimals: 255, Before: amount, After: amount, Change: "-" + amount})
-	}
-	b, err := json.Marshal(v)
-	if err != nil || len(b) <= 32*1024 || int64(len(b)) > responseLimit("/api/v1/accounts/read") {
-		t.Fatal("valid bounded wallet output would be truncated", len(b), err)
-	}
-	if responseLimit("/api/v1/accounts/read") != core.WalletReadResponseLimit || responseLimit("/api/v1/accounts") != 32*1024 {
-		t.Fatal("response allowance expanded beyond the affected read route")
-	}
-}
-
 func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 	t.Parallel()
 	dir, err := os.MkdirTemp("", "fd-")
@@ -169,7 +122,7 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 		t.Fatal("authenticated native request failed")
 	}
 
-	for _, path := range []string{"/api/v1/ai/connection", "/api/v1/agents?profile=news-researcher", "/api/v1/agents?profile=trading-analyst&memory-search=retained", "/api/v1/accounts", "/api/v1/updates/status", "/api/v1/updates/application"} {
+	for _, path := range []string{"/api/v1/ai/connection", "/api/v1/agents?profile=news-researcher", "/api/v1/agents?profile=trading-analyst&memory-search=retained", "/api/v1/wallets", "/api/v1/updates/status", "/api/v1/updates/application"} {
 		if got := request("GET", path, "", "", session.Token, ""); got.Code != 200 {
 			t.Fatalf("native flow %s: %d %s", path, got.Code, got.Body)
 		}

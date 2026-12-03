@@ -13,9 +13,31 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/update"
 )
+
+func fixtureSignerContract() update.Contract {
+	return update.Contract{
+		Version:      1,
+		Component:    "signer",
+		Protocol:     1,
+		PeerProtocol: update.Range{Min: 1, Max: 1},
+		Features: []string{
+			"fixture-public-status-v1",
+			"fixture-approval-receipts-v1",
+			"fixture-update-intents-v1",
+			"fixture-update-staging-v1",
+			"fixture-update-preflight-v1",
+			"fixture-install-controller-v1",
+		},
+		RequiresPeer: []string{"account-registry-v1", "fixture-proposals-v1"},
+		State: []update.StateSupport{
+			{Name: "vault", Versions: update.Range{Min: 1, Max: 1}, Features: []string{"fixture-key-v1", "authority-epoch-v1"}},
+			{Name: "operations", Versions: update.Range{Min: 1, Max: 1}, Features: []string{"policy-v1", "reservations-v1", "originals-v1", "authority-epoch-v1", "approvals-v1", "update-intents-v1", "update-staging-v1", "lifecycle-v2-v1", "install-controller-v1", "install-completion-v1"}},
+			{Name: "mock-receipts", Versions: update.Range{Min: 1, Max: 1}, Features: []string{"mock-outcomes-v1"}},
+		},
+	}
+}
 
 const now int64 = 1800000000
 
@@ -35,7 +57,7 @@ func fixture(t *testing.T) (update.Manifest, update.Inventory, update.Trust, ed2
 	}
 	m := update.Manifest{Version: 1, Product: "fased-app", Channel: "development", Sequence: 2, IssuedAt: now - 10, ExpiresAt: now + 600, Target: update.Target{OS: "linux", Arch: "amd64"}}
 	inv := update.Inventory{Version: 1, FixtureOnly: true, Target: m.Target, SequenceFloor: 1}
-	for _, c := range []update.Contract{core.UpdateContract(), signer.UpdateContract()} {
+	for _, c := range []update.Contract{core.UpdateContract(), fixtureSignerContract()} {
 		m.Components = append(m.Components, update.Component{Version: "0.0.0-fixture.1", Artifact: update.Artifact{File: c.Component, Size: 3, SHA256: sha([]byte("abc"))}, Contract: c})
 		for _, s := range c.State {
 			inv.States = append(inv.States, update.State{Name: s.Name, Version: s.Versions.Min, Features: append([]string{}, s.Features...), Anchor: sha([]byte(s.Name))})

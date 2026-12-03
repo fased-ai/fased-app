@@ -2,7 +2,7 @@ import { openOwnerSetup } from "../../scripts/fixture-owner-setup.mjs";
 import {
   browserRequest,
   openExactNoticeResult,
-} from "../../scripts/staged-package-browser.mjs";
+} from "./helpers/staged-browser-helpers.ts";
 import { expect, test } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { mkdir, readFile } from "node:fs/promises";

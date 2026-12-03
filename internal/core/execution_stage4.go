@@ -2,14 +2,9 @@ package core
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -19,15 +14,16 @@ import (
 	"github.com/fased-ai/fased-app/internal/lighter"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/polymarket"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-// TestnetExecutionConfig configures opt-in Stage 4 non-WEN Devnet/Testnet execution.
-// Mainnet and WEN SAT mining remain permanently blocked under this profile.
+const hyperliquidActivationEnabled = false
+
+// TestnetExecutionConfig configures opt-in Stage 4 non-WEN Devnet/Testnet/Mainnet-capped execution
+// backed by unified Custody V2 (internal/custody) and stateless internal/venuecrypto.
 type TestnetExecutionConfig struct {
 	Profile            string
-	MainnetPolicy      signer.MainnetCappedPolicy
-	SignerCall         func(context.Context, signer.Request) (signer.Response, error)
+	MainnetPolicy      venuecrypto.MainnetCappedPolicy
 	AgentVaultID       string
 	SolanaDevnetRPC    string
 	SolanaMainnetRPC   string
@@ -38,7 +34,7 @@ type TestnetExecutionConfig struct {
 	LighterClient      *lighter.Client
 }
 
-// ExecutionStatusView describes live Stage 4 testnet execution readiness without leaking credentials.
+// ExecutionStatusView describes live Stage 4 execution readiness without leaking credentials.
 type ExecutionStatusView struct {
 	Profile                 string `json:"profile"`
 	Available               bool   `json:"available"`
@@ -68,8 +64,7 @@ type ExecutionStatusView struct {
 	SignerNetwork           string `json:"signerNetwork,omitempty"`
 }
 
-// SolanaDevnetRehearseRequest parameterizes an instruction-constrained SPL Memo +
-// ComputeBudget transaction rehearsed over a verified Solana Devnet RPC endpoint.
+// SolanaDevnetRehearseRequest parameterizes an instruction-constrained Solana Devnet intent.
 type SolanaDevnetRehearseRequest struct {
 	AgentVaultID      string `json:"agentVaultId,omitempty"`
 	Asset             string `json:"asset,omitempty"`
@@ -78,8 +73,7 @@ type SolanaDevnetRehearseRequest struct {
 	SimulateOnly      bool   `json:"simulateOnly,omitempty"`
 }
 
-// SolanaDevnetRehearseResult summarizes a Devnet simulation/broadcast receipt using
-// host-only RPC attribution and public signature/digest metadata.
+// SolanaDevnetRehearseResult summarizes a Devnet/Mainnet execution receipt.
 type SolanaDevnetRehearseResult struct {
 	Network                  string `json:"network"`
 	GenesisHash              string `json:"genesisHash"`
@@ -99,11 +93,20 @@ type SolanaDevnetRehearseResult struct {
 	Attempts                 int    `json:"attempts,omitempty"`
 }
 
+// SolanaMainnetExecuteRequest parameterizes a bounded non-WEN Solana Mainnet-Beta transaction.
+type SolanaMainnetExecuteRequest struct {
+	AgentVaultID      string `json:"agentVaultId,omitempty"`
+	Asset             string `json:"asset,omitempty"`
+	Memo              string `json:"memo,omitempty"`
+	MessageBase64     string `json:"messageBase64,omitempty"`
+	EstimatedMicroUSD uint64 `json:"estimatedMicroUsd"`
+	SimulateOnly      bool   `json:"simulateOnly,omitempty"`
+}
+
 type stage4Runtime struct {
 	mu                sync.Mutex
 	profile           string
-	mainnetPolicy     signer.MainnetCappedPolicy
-	signerCall        func(context.Context, signer.Request) (signer.Response, error)
+	mainnetPolicy     venuecrypto.MainnetCappedPolicy
 	agentVaultID      string
 	devnetExecutor    *onchain.DevnetExecutor
 	devnetHost        string
@@ -126,18 +129,18 @@ func init() {
 			return true, true, false
 		}
 		rt := s.stage4Runtime()
-		if rt != nil && (rt.profile == signer.ExecutionProfileTestnet || rt.profile == signer.ExecutionProfileMainnetCapped) {
+		if rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped) {
 			return true, true, false
 		}
 		return false, false, false
 	}
 	stage4LiveExecutionHook = func(s *Store) bool {
 		rt := s.stage4Runtime()
-		return rt != nil && (rt.profile == signer.ExecutionProfileTestnet || rt.profile == signer.ExecutionProfileMainnetCapped) && !hyperliquidActivationEnabled && !signer.HyperliquidActivationEnabled
+		return rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped) && !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled
 	}
 	stage4MainnetCappedHook = func(s *Store) (bool, uint64) {
 		rt := s.stage4Runtime()
-		if rt != nil && rt.profile == signer.ExecutionProfileMainnetCapped {
+		if rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 			return true, rt.mainnetPolicy.MaxOrderMicroUSD
 		}
 		return false, 0
@@ -145,9 +148,13 @@ func init() {
 	stage4ClearHook = func(s *Store) {
 		s.clearStage4Runtime()
 	}
-	stage4EnsureHyperliquidIPCHook = func(ctx context.Context, s *Store) bool {
-		return s.ensureHyperliquidIPC(ctx)
+}
+
+func (s *Store) stage4MainnetCapped() (bool, uint64) {
+	if stage4MainnetCappedHook != nil {
+		return stage4MainnetCappedHook(s)
 	}
+	return false, 0
 }
 
 func (s *Store) stage4Runtime() *stage4Runtime {
@@ -159,6 +166,14 @@ func (s *Store) stage4Runtime() *stage4Runtime {
 	return stage4Runtimes[s]
 }
 
+func (s *Store) stage4HyperliquidClient(netName string) *hyperliquid.Client {
+	rt := s.stage4Runtime()
+	if rt != nil && rt.hyperliquidClient != nil && strings.EqualFold(rt.hyperliquidClient.Network(), netName) {
+		return rt.hyperliquidClient
+	}
+	return nil
+}
+
 func (s *Store) clearStage4Runtime() {
 	if s == nil {
 		return
@@ -168,45 +183,28 @@ func (s *Store) clearStage4Runtime() {
 	stage4RuntimeMu.Unlock()
 }
 
-// ConfigureTestnetExecution enables opt-in Stage 4 non-WEN Devnet/Testnet execution
-// on Store while preserving compile-time Mainnet and WEN SAT mining holds.
+// ConfigureTestnetExecution enables opt-in Stage 4 non-WEN Devnet/Testnet/Mainnet-capped execution
+// backed by Custody V2 (internal/custody).
 func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecutionConfig) error {
 	if s == nil {
-		return signer.ErrUnavailable
+		return venuecrypto.ErrUnavailable
 	}
-	if cfg.Profile == "" || cfg.Profile == signer.ExecutionProfileOff {
+	if cfg.Profile == "" || cfg.Profile == venuecrypto.ExecutionProfileOff {
 		s.clearStage4Runtime()
-		_ = s.clearHyperliquidRuntime()
 		return nil
 	}
-	if cfg.Profile == signer.ExecutionProfileMainnetCapped {
+	if cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
 		return s.configureMainnetCappedExecution(ctx, cfg)
 	}
-	if cfg.Profile != signer.ExecutionProfileTestnet {
+	if cfg.Profile != venuecrypto.ExecutionProfileTestnet {
 		return errors.New("stage 4 execution profile must be off, testnet, or mainnet-capped")
 	}
-	if cfg.SignerCall == nil {
-		return errors.New("stage 4 testnet execution requires signer IPC channel")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
 
-	stResp, err := cfg.SignerCall(checkCtx, signer.Request{Action: "status"})
-	if err != nil {
-		return fmt.Errorf("signer status check failed: %w", err)
-	}
-	if !stResp.Status.TestnetExecution {
-		return errors.New("signer daemon does not have testnet execution enabled")
-	}
-	if stResp.Status.Account != nil && (stResp.Status.Account.Network == "mainnet" || stResp.Status.Account.Network == "mainnet-beta") {
-		return signer.ErrUnavailable
-	}
-
-	var devnetExec *onchain.DevnetExecutor
-	var devnetHost string
+	var (
+		devnetExec *onchain.DevnetExecutor
+		devnetHost string
+		err        error
+	)
 	if rpcURL := strings.TrimSpace(cfg.SolanaDevnetRPC); rpcURL != "" {
 		devnetExec, err = onchain.NewDevnetExecutor(rpcURL, cfg.SolanaRoundTripper)
 		if err != nil {
@@ -222,18 +220,6 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 			return err
 		}
 	}
-	hlResp, hlErr := cfg.SignerCall(checkCtx, signer.Request{Action: "hyperliquid-status"})
-	if hlErr == nil && hlResp.HyperliquidStatus != nil && hlResp.HyperliquidStatus.Policy != nil {
-		if hlResp.HyperliquidStatus.Policy.Network == "mainnet" {
-			return signer.ErrUnavailable
-		}
-		if hlResp.HyperliquidStatus.Enabled && hlResp.HyperliquidStatus.Policy.Network == "testnet" && hlResp.HyperliquidStatus.Address != "" {
-			if err := s.ConfigureHyperliquidIPC(hlClient, cfg.SignerCall, strings.TrimSpace(cfg.AgentVaultID)); err != nil {
-				return err
-			}
-		}
-	}
-
 	pmClient := cfg.PolymarketClient
 	if pmClient == nil {
 		pmClient = polymarket.NewTestnetExecutionClient()
@@ -249,8 +235,7 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 
 	stage4RuntimeMu.Lock()
 	stage4Runtimes[s] = &stage4Runtime{
-		profile:           signer.ExecutionProfileTestnet,
-		signerCall:        cfg.SignerCall,
+		profile:           venuecrypto.ExecutionProfileTestnet,
 		agentVaultID:      strings.TrimSpace(cfg.AgentVaultID),
 		devnetExecutor:    devnetExec,
 		devnetHost:        devnetHost,
@@ -263,75 +248,15 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 	return nil
 }
 
-// ensureHyperliquidIPC lazily binds Core's Hyperliquid runtime over signer IPC
-// once the signer vault has been unlocked and an eligible policy is active.
-func (s *Store) ensureHyperliquidIPC(ctx context.Context) bool {
-	if s.hyperliquidRuntime() != nil {
-		return true
-	}
-	rt := s.stage4Runtime()
-	if rt == nil || (rt.profile != signer.ExecutionProfileTestnet && rt.profile != signer.ExecutionProfileMainnetCapped) || rt.signerCall == nil || rt.hyperliquidClient == nil {
-		return false
-	}
-	rt.mu.Lock()
-	defer rt.mu.Unlock()
-	if s.hyperliquidRuntime() != nil {
-		return true
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	probeCtx, cancel := context.WithTimeout(ctx, hyperliquidSignerTimeout)
-	defer cancel()
-	hlResp, err := rt.signerCall(probeCtx, signer.Request{Action: "hyperliquid-status"})
-	if err != nil || hlResp.HyperliquidStatus == nil || !hlResp.HyperliquidStatus.Enabled || hlResp.HyperliquidStatus.Policy == nil {
-		return false
-	}
-	wantNet := "testnet"
-	if rt.profile == signer.ExecutionProfileMainnetCapped {
-		wantNet = "mainnet"
-		if !rt.hyperliquidClient.MainnetCapped() {
-			return false
-		}
-	}
-	if hlResp.HyperliquidStatus.Policy.Network != wantNet || hlResp.HyperliquidStatus.Address == "" {
-		return false
-	}
-	if err := s.ConfigureHyperliquidIPC(rt.hyperliquidClient, rt.signerCall, rt.agentVaultID); err != nil {
-		return false
-	}
-	return s.hyperliquidRuntime() != nil
-}
-
-func (s *Store) configureMainnetCappedExecution(ctx context.Context, cfg TestnetExecutionConfig) error {
+func (s *Store) configureMainnetCappedExecution(_ context.Context, cfg TestnetExecutionConfig) error {
 	if err := cfg.MainnetPolicy.Validate(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(cfg.AgentVaultID) == "" {
-		return errors.New("stage 4 mainnet-capped execution requires --agent-vault-id")
-	}
-	if cfg.SignerCall == nil {
-		return errors.New("stage 4 mainnet-capped execution requires signer IPC channel")
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	stResp, err := cfg.SignerCall(checkCtx, signer.Request{Action: "status"})
-	if err != nil {
-		return fmt.Errorf("signer status check failed: %w", err)
-	}
-	if !stResp.Status.MainnetCapped || stResp.Status.TestnetExecution {
-		return errors.New("signer daemon does not have mainnet-capped execution enabled")
-	}
-	if stResp.Status.Account != nil && stResp.Status.Account.Network == "devnet" {
-		return signer.ErrUnavailable
-	}
-
-	var mainnetExec *onchain.DevnetExecutor
-	var mainnetHost string
+	var (
+		mainnetExec *onchain.DevnetExecutor
+		mainnetHost string
+		err         error
+	)
 	if rpcURL := strings.TrimSpace(cfg.SolanaMainnetRPC); rpcURL != "" {
 		mainnetExec, err = onchain.NewMainnetExecutor(rpcURL, cfg.SolanaRoundTripper)
 		if err != nil {
@@ -340,14 +265,12 @@ func (s *Store) configureMainnetCappedExecution(ctx context.Context, cfg Testnet
 		mainnetHost = mainnetExec.SanitizedHost()
 	}
 
-	hlResp, hlErr := cfg.SignerCall(checkCtx, signer.Request{Action: "hyperliquid-status"})
-	var hlClient *hyperliquid.Client
-	if cfg.HyperliquidClient != nil {
-		if !cfg.HyperliquidClient.Controlled() || !cfg.HyperliquidClient.MainnetCapped() || cfg.HyperliquidClient.Network() != "mainnet" {
-			return signer.ErrUnavailable
+	hlClient := cfg.HyperliquidClient
+	if hlClient != nil {
+		if !hlClient.Controlled() || !hlClient.MainnetCapped() || hlClient.Network() != "mainnet" {
+			return venuecrypto.ErrUnavailable
 		}
-		hlClient = cfg.HyperliquidClient
-	} else if hlErr == nil && hlResp.HyperliquidStatus != nil && hlResp.HyperliquidStatus.Enabled {
+	} else {
 		hlClient, err = hyperliquid.NewMainnetCappedExecutionClient()
 		if err != nil {
 			return err
@@ -362,55 +285,60 @@ func (s *Store) configureMainnetCappedExecution(ctx context.Context, cfg Testnet
 	}
 	stage4RuntimeMu.Lock()
 	stage4Runtimes[s] = &stage4Runtime{
-		profile:           signer.ExecutionProfileMainnetCapped,
+		profile:           venuecrypto.ExecutionProfileMainnetCapped,
 		mainnetPolicy:     cfg.MainnetPolicy,
-		signerCall:        cfg.SignerCall,
 		agentVaultID:      strings.TrimSpace(cfg.AgentVaultID),
 		mainnetExecutor:   mainnetExec,
 		mainnetHost:       mainnetHost,
 		hyperliquidClient: hlClient,
 	}
 	stage4RuntimeMu.Unlock()
-
-	if hlClient != nil && hlErr == nil && hlResp.HyperliquidStatus != nil && hlResp.HyperliquidStatus.Enabled && hlResp.HyperliquidStatus.Policy != nil {
-		if hlResp.HyperliquidStatus.Policy.Network != "mainnet" {
-			s.clearStage4Runtime()
-			return signer.ErrUnavailable
-		}
-		if hlResp.HyperliquidStatus.Address != "" {
-			if err := s.ConfigureHyperliquidIPC(hlClient, cfg.SignerCall, strings.TrimSpace(cfg.AgentVaultID)); err != nil {
-				s.clearStage4Runtime()
-				return err
-			}
-		}
-	}
 	return nil
 }
 
-// ConfigureTestnetExecution enables opt-in Stage 4 non-WEN Devnet/Testnet execution on Server.
+// ConfigureTestnetExecution enables opt-in Stage 4 execution on Server.
 func (server *Server) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecutionConfig) error {
 	if server == nil || server.Store == nil {
-		return signer.ErrUnavailable
+		return venuecrypto.ErrUnavailable
 	}
 	return server.Store.ConfigureTestnetExecution(ctx, cfg)
 }
 
 func (s *Store) hyperliquidRequiresStepUp() bool {
-	if hyperliquidActivationEnabled || signer.HyperliquidActivationEnabled {
+	if hyperliquidActivationEnabled || venuecrypto.HyperliquidActivationEnabled {
 		return true
 	}
 	rt := s.stage4Runtime()
-	return rt != nil && rt.profile == signer.ExecutionProfileMainnetCapped
+	return rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped
+}
+
+func (s *Store) custodyHyperliquidReady(ctx context.Context, network string) bool {
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	keys, err := cs.ListHyperliquidAgentKeys(probeCtx)
+	if err != nil {
+		return false
+	}
+	for _, k := range keys {
+		if network == "" || strings.EqualFold(k.Network, network) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 	view := ExecutionStatusView{
-		Profile:       signer.ExecutionProfileOff,
-		MainnetLocked: !hyperliquidActivationEnabled && !signer.HyperliquidActivationEnabled && !signer.PolymarketActivationEnabled && !signer.KalshiActivationEnabled && !signer.LighterActivationEnabled,
+		Profile:       venuecrypto.ExecutionProfileOff,
+		MainnetLocked: !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled && !venuecrypto.PolymarketActivationEnabled && !venuecrypto.KalshiActivationEnabled && !venuecrypto.LighterActivationEnabled,
 		WENHeld:       !miningActivationEnabled,
 	}
 	rt := s.stage4Runtime()
-	if rt == nil || (rt.profile != signer.ExecutionProfileTestnet && rt.profile != signer.ExecutionProfileMainnetCapped) {
+	if rt == nil || (rt.profile != venuecrypto.ExecutionProfileTestnet && rt.profile != venuecrypto.ExecutionProfileMainnetCapped) {
 		if s.liveCustodyEnabled() {
 			view.Available = true
 			view.WalletSigner = true
@@ -421,191 +349,61 @@ func (s *Store) executionStatus(ctx context.Context) ExecutionStatusView {
 	}
 	view.Profile = rt.profile
 	view.Available = true
-	hlReady := s.ensureHyperliquidIPC(ctx)
-	hasLiveStage4Venue := rt.devnetExecutor != nil || rt.mainnetExecutor != nil || hlReady || rt.polymarketClient != nil || rt.kalshiClient != nil || rt.lighterClient != nil
+	wantHLNet := "testnet"
+	if rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
+		wantHLNet = "mainnet"
+	}
+	hlReady := s.custodyHyperliquidReady(ctx, wantHLNet)
+	hasCustody := false
+	if cs, err := s.custodyBackend(); err == nil && cs != nil {
+		hasCustody = true
+		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		if ws, wErr := cs.ListWallets(probeCtx); wErr == nil && len(ws) > 0 {
+			view.SignerPublicKey = ws[0].PublicKey
+			view.SignerNetwork = ws[0].RPC.Cluster
+		}
+		cancel()
+	}
+	hasLiveStage4Venue := hasCustody || rt.devnetExecutor != nil || rt.mainnetExecutor != nil || hlReady
 	view.WalletSigner = hasLiveStage4Venue
 	view.FinancialExecution = hasLiveStage4Venue
-	if rt.profile == signer.ExecutionProfileMainnetCapped {
+	view.SignerTestnetActive = hasCustody
+	if rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 		view.MainnetLocked = !hasLiveStage4Venue
 		view.MainnetCapped = true
 		view.MainnetMaxOrderMicroUSD = rt.mainnetPolicy.MaxOrderMicroUSD
 		view.MainnetMaxDailyMicroUSD = rt.mainnetPolicy.MaxDailyMicroUSD
 	}
-	view.SolanaDevnetReady = rt.devnetExecutor != nil
+	view.SolanaDevnetReady = rt.devnetExecutor != nil || (hasCustody && rt.profile == venuecrypto.ExecutionProfileTestnet)
 	view.SolanaDevnetHost = rt.devnetHost
-	view.SolanaMainnetReady = rt.mainnetExecutor != nil
+	view.SolanaMainnetReady = rt.mainnetExecutor != nil || (hasCustody && rt.profile == venuecrypto.ExecutionProfileMainnetCapped)
 	view.SolanaMainnetHost = rt.mainnetHost
-	view.HyperliquidTestnet = hlReady && rt.profile == signer.ExecutionProfileTestnet
-	view.HyperliquidMainnet = hlReady && rt.profile == signer.ExecutionProfileMainnetCapped
+	view.HyperliquidTestnet = hlReady && rt.profile == venuecrypto.ExecutionProfileTestnet
+	view.HyperliquidMainnet = hlReady && rt.profile == venuecrypto.ExecutionProfileMainnetCapped
 	view.AgentVaultID = rt.agentVaultID
-	if rt.signerCall != nil {
-		probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		stResp, err := rt.signerCall(probeCtx, signer.Request{Action: "status"})
-		if err == nil {
-			view.SignerTestnetActive = stResp.Status.TestnetExecution || stResp.Status.MainnetCapped
-			if stResp.Status.Account != nil {
-				view.SignerPublicKey = stResp.Status.Account.PublicKey
-				view.SignerNetwork = stResp.Status.Account.Network
-			}
-		}
-		if pmResp, pmErr := rt.signerCall(probeCtx, signer.Request{Action: "polymarket-status"}); pmErr == nil && pmResp.PolymarketStatus != nil {
-			view.PolymarketTestnetReady = pmResp.PolymarketStatus.Enabled && rt.polymarketClient != nil
-			view.PolymarketSignerAddress = pmResp.PolymarketStatus.SignerAddress
-		}
-		if kResp, kErr := rt.signerCall(probeCtx, signer.Request{Action: "kalshi-status"}); kErr == nil && kResp.KalshiStatus != nil {
-			view.KalshiDemoReady = kResp.KalshiStatus.Enabled && rt.kalshiClient != nil
-			view.KalshiKeyConfigured = kResp.KalshiStatus.Configured
-			view.KalshiKeyID = kResp.KalshiStatus.KeyID
-		}
-		if lResp, lErr := rt.signerCall(probeCtx, signer.Request{Action: "lighter-status"}); lErr == nil && lResp.LighterStatus != nil {
-			view.LighterTestnetReady = lResp.LighterStatus.Enabled && rt.lighterClient != nil
-			view.LighterPublicKey = lResp.LighterStatus.PublicKeyHex
-		}
-		cancel()
-	}
 	return view
 }
 
-func (s *Store) listAgentVaults(ctx context.Context) ([]signer.AgentVaultUsage, string, error) {
+func (s *Store) listAgentVaults(_ context.Context) ([]venuecrypto.AgentVaultUsage, string, error) {
 	rt := s.stage4Runtime()
-	if rt == nil || rt.signerCall == nil {
-		return []signer.AgentVaultUsage{}, "", nil
+	if rt == nil {
+		return []venuecrypto.AgentVaultUsage{}, "", nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	resp, err := rt.signerCall(callCtx, signer.Request{Action: "agent-vault-list"})
-	if err != nil {
-		return nil, rt.agentVaultID, err
-	}
-	vaults := slices.Clone(resp.AgentVaults)
-	if vaults == nil {
-		vaults = []signer.AgentVaultUsage{}
-	}
-	return vaults, rt.agentVaultID, nil
+	return []venuecrypto.AgentVaultUsage{}, rt.agentVaultID, nil
 }
 
-func (s *Store) rehearseSolanaDevnet(ctx context.Context, req SolanaDevnetRehearseRequest) (*SolanaDevnetRehearseResult, error) {
+func (s *Store) rehearseSolanaDevnet(ctx context.Context, _ SolanaDevnetRehearseRequest) (*SolanaDevnetRehearseResult, error) {
 	if s.isGlobalKillActive(ctx) {
 		return nil, errGlobalKillSwitchActive
 	}
-	rt := s.stage4Runtime()
-	if rt == nil || rt.devnetExecutor == nil || rt.signerCall == nil {
-		return nil, errors.New("solana devnet execution is not configured")
-	}
-	vaultID := strings.TrimSpace(req.AgentVaultID)
-	if vaultID == "" {
-		vaultID = rt.agentVaultID
-	}
-	if vaultID == "" {
-		return nil, errors.New("agentVaultId required for solana devnet execution")
-	}
-	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
-	if asset == "" {
-		asset = "SOL"
-	}
-	memo := strings.TrimSpace(req.Memo)
-	if memo == "" {
-		memo = "fased-devnet-rehearsal"
-	}
-	if len(memo) > 64 {
-		return nil, errors.New("solana devnet rehearsal memo exceeds 64 bytes")
-	}
-	est := req.EstimatedMicroUSD
-	if est == 0 {
-		est = 1_000
-	}
+	return nil, errors.New("solana devnet execution requires a Custody V2 @wallet:<id> account")
+}
 
-	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	if err := rt.devnetExecutor.VerifyGenesis(callCtx); err != nil {
-		return nil, err
+func (s *Store) executeSolanaMainnet(ctx context.Context, _ SolanaMainnetExecuteRequest) (*SolanaDevnetRehearseResult, error) {
+	if s.isGlobalKillActive(ctx) {
+		return nil, errGlobalKillSwitchActive
 	}
-	_, bh, lastValidHeight, _, err := rt.devnetExecutor.LatestBlockhash(callCtx)
-	if err != nil {
-		return nil, err
-	}
-	fee, _, err := rt.devnetExecutor.EstimatePriorityFee(callCtx)
-	if err != nil {
-		return nil, err
-	}
-	stResp, err := rt.signerCall(callCtx, signer.Request{Action: "status"})
-	if err != nil {
-		return nil, err
-	}
-	if !stResp.Status.TestnetExecution || stResp.Status.Account == nil {
-		return nil, signer.ErrUnavailable
-	}
-	if stResp.Status.Account.Network == "mainnet" || stResp.Status.Account.Network == "mainnet-beta" {
-		return nil, signer.ErrUnavailable
-	}
-
-	var opRand [8]byte
-	if _, err := rand.Read(opRand[:]); err != nil {
-		return nil, err
-	}
-	opID := "sol-devnet-" + hex.EncodeToString(opRand[:])
-
-	signResp, err := rt.signerCall(callCtx, signer.Request{
-		Action:       "solana-devnet-sign",
-		AgentVaultID: vaultID,
-		SolanaDevnetSign: &signer.SolanaDevnetSignIntent{
-			Network:                  "devnet",
-			GenesisHash:              onchain.SolanaDevnetGenesisHash,
-			OperationID:              opID,
-			Asset:                    asset,
-			EstimatedMicroUSD:        est,
-			Blockhash:                onchain.Base58(bh[:]),
-			ComputeUnitLimit:         50_000,
-			PriorityFeeMicroLamports: fee,
-			Memo:                     memo,
-			ExpiresAt:                time.Now().Unix() + 120,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if signResp.SolanaDevnetSigned == nil {
-		return nil, errors.New("missing signed devnet transaction")
-	}
-	signedTxBytes, err := base64.StdEncoding.DecodeString(signResp.SolanaDevnetSigned.SignedTxBase64)
-	if err != nil {
-		return nil, errors.New("invalid signed devnet packet")
-	}
-
-	simSlot, simErr, err := rt.devnetExecutor.SimulateTransaction(callCtx, signedTxBytes)
-	if err != nil {
-		return nil, err
-	}
-	if !req.SimulateOnly && simErr != "" {
-		return nil, fmt.Errorf("solana devnet simulation failed: %s", simErr)
-	}
-
-	result := &SolanaDevnetRehearseResult{
-		Network:                  "devnet",
-		GenesisHash:              onchain.SolanaDevnetGenesisHash,
-		RPCHost:                  rt.devnetHost,
-		AgentVaultID:             vaultID,
-		OperationID:              opID,
-		Signature:                signResp.SolanaDevnetSigned.Signature,
-		MessageSHA256:            signResp.SolanaDevnetSigned.MessageSHA256,
-		SignerPublicKey:          signResp.SolanaDevnetSigned.PublicKeyBase58,
-		PriorityFeeMicroLamports: fee,
-		SimulateOnly:             req.SimulateOnly,
-		SimulatedOK:              simErr == "",
-		SimulatedSlot:            simSlot,
-		SimulationError:          simErr,
-	}
-	if !req.SimulateOnly {
-		rbRes, rbErr := rt.devnetExecutor.SendWithRebroadcast(callCtx, signedTxBytes, signResp.SolanaDevnetSigned.Signature, lastValidHeight, onchain.RebroadcastConfig{})
-		result.Broadcasted = rbRes.Attempted
-		result.Confirmed = rbRes.Confirmed
-		result.Attempts = rbRes.Attempts
-		if rbErr != nil {
-			return result, rbErr
-		}
-	}
-	return result, nil
+	return nil, errors.New("live Mainnet Solana execution requires a Custody V2 @wallet:<id> account")
 }
 
 func (h *HTTPHandler) signerStatusAPI(w http.ResponseWriter, r *http.Request) {
@@ -613,31 +411,29 @@ func (h *HTTPHandler) signerStatusAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 405, "method not allowed")
 		return
 	}
-	rt := h.store.stage4Runtime()
-	if rt == nil || (rt.profile != signer.ExecutionProfileTestnet && rt.profile != signer.ExecutionProfileMainnetCapped) {
+	view := h.store.executionStatus(r.Context())
+	if !view.Available {
 		writeJSON(w, 200, map[string]any{
 			"available":        false,
 			"executionEnabled": false,
-			"reason":           "real wallets unavailable; public fixture references are managed through accounts",
+			"reason":           "live execution disabled (--execution-profile=off); manage wallets in Custody V2",
 		})
 		return
 	}
-	hlReady := h.store.ensureHyperliquidIPC(r.Context())
-	hasLiveStage4Venue := rt.devnetExecutor != nil || rt.mainnetExecutor != nil || hlReady || rt.polymarketClient != nil || rt.kalshiClient != nil || rt.lighterClient != nil
 	writeJSON(w, 200, map[string]any{
 		"available":              true,
-		"executionEnabled":       hasLiveStage4Venue,
-		"profile":                rt.profile,
-		"mainnetLocked":          !hasLiveStage4Venue || (rt.profile != signer.ExecutionProfileMainnetCapped && !hyperliquidActivationEnabled && !signer.HyperliquidActivationEnabled && !signer.PolymarketActivationEnabled && !signer.KalshiActivationEnabled && !signer.LighterActivationEnabled),
-		"mainnetCapped":          rt.profile == signer.ExecutionProfileMainnetCapped,
-		"wenHeld":                !miningActivationEnabled,
-		"solanaDevnetReady":      rt.devnetExecutor != nil,
-		"solanaMainnetReady":     rt.mainnetExecutor != nil,
-		"hyperliquidTestnet":     hlReady && rt.profile == signer.ExecutionProfileTestnet,
-		"hyperliquidMainnet":     hlReady && rt.profile == signer.ExecutionProfileMainnetCapped,
-		"polymarketTestnetReady": rt.polymarketClient != nil,
-		"kalshiDemoReady":        rt.kalshiClient != nil,
-		"lighterTestnetReady":    rt.lighterClient != nil,
+		"executionEnabled":       view.FinancialExecution,
+		"profile":                view.Profile,
+		"mainnetLocked":          view.MainnetLocked,
+		"mainnetCapped":          view.MainnetCapped,
+		"wenHeld":                view.WENHeld,
+		"solanaDevnetReady":      view.SolanaDevnetReady,
+		"solanaMainnetReady":     view.SolanaMainnetReady,
+		"hyperliquidTestnet":     view.HyperliquidTestnet,
+		"hyperliquidMainnet":     view.HyperliquidMainnet,
+		"polymarketTestnetReady": view.PolymarketTestnetReady,
+		"kalshiDemoReady":        view.KalshiDemoReady,
+		"lighterTestnetReady":    view.LighterTestnetReady,
 	})
 }
 
@@ -659,7 +455,7 @@ func (h *HTTPHandler) agentVaultsAPI(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 502, err.Error())
 		return
 	}
-	profile := signer.ExecutionProfileOff
+	profile := venuecrypto.ExecutionProfileOff
 	if rt := h.store.stage4Runtime(); rt != nil {
 		profile = rt.profile
 	}
@@ -667,7 +463,7 @@ func (h *HTTPHandler) agentVaultsAPI(w http.ResponseWriter, r *http.Request) {
 		"vaults":        vaults,
 		"profile":       profile,
 		"activeVaultId": activeID,
-		"mainnetLocked": !hyperliquidActivationEnabled && !signer.HyperliquidActivationEnabled,
+		"mainnetLocked": !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled,
 		"wenHeld":       !miningActivationEnabled,
 	})
 }
@@ -691,147 +487,13 @@ func (h *HTTPHandler) solanaDevnetRehearseAPI(w http.ResponseWriter, r *http.Req
 	res, err := h.store.rehearseSolanaDevnet(authCtx, req)
 	if err != nil {
 		code := 400
-		if errors.Is(err, signer.ErrUnavailable) || errors.Is(err, errGlobalKillSwitchActive) {
+		if errors.Is(err, venuecrypto.ErrUnavailable) || errors.Is(err, errGlobalKillSwitchActive) {
 			code = 403
 		}
 		writeError(w, code, err.Error())
 		return
 	}
 	writeJSON(w, 200, res)
-}
-
-// SolanaMainnetExecuteRequest parameterizes a bounded non-WEN Solana Mainnet-Beta transaction
-// (legacy or v0/ALT message) executed under --execution-profile=mainnet-capped.
-type SolanaMainnetExecuteRequest struct {
-	AgentVaultID      string `json:"agentVaultId,omitempty"`
-	Asset             string `json:"asset,omitempty"`
-	Memo              string `json:"memo,omitempty"`
-	MessageBase64     string `json:"messageBase64,omitempty"`
-	EstimatedMicroUSD uint64 `json:"estimatedMicroUsd"`
-	SimulateOnly      bool   `json:"simulateOnly,omitempty"`
-}
-
-func (s *Store) executeSolanaMainnet(ctx context.Context, req SolanaMainnetExecuteRequest) (*SolanaDevnetRehearseResult, error) {
-	if s.isGlobalKillActive(ctx) {
-		return nil, errGlobalKillSwitchActive
-	}
-	rt := s.stage4Runtime()
-	if rt == nil || rt.profile != signer.ExecutionProfileMainnetCapped || rt.mainnetExecutor == nil || rt.signerCall == nil {
-		return nil, signer.ErrUnavailable
-	}
-	vaultID := strings.TrimSpace(req.AgentVaultID)
-	if vaultID == "" {
-		vaultID = rt.agentVaultID
-	}
-	if vaultID == "" {
-		return nil, errors.New("agentVaultId required for solana mainnet-capped execution")
-	}
-	asset := strings.ToUpper(strings.TrimSpace(req.Asset))
-	if asset == "" {
-		asset = "SOL"
-	}
-	if req.EstimatedMicroUSD == 0 || req.EstimatedMicroUSD > rt.mainnetPolicy.MaxOrderMicroUSD {
-		return nil, errors.New("solana mainnet-capped estimated spend outside policy bounds")
-	}
-
-	callCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
-	if err := rt.mainnetExecutor.VerifyGenesis(callCtx); err != nil {
-		return nil, err
-	}
-	_, bh, lastValidHeight, _, err := rt.mainnetExecutor.LatestBlockhash(callCtx)
-	if err != nil {
-		return nil, err
-	}
-	fee, _, err := rt.mainnetExecutor.EstimatePriorityFee(callCtx)
-	if err != nil {
-		return nil, err
-	}
-	stResp, err := rt.signerCall(callCtx, signer.Request{Action: "status"})
-	if err != nil {
-		return nil, err
-	}
-	if !stResp.Status.MainnetCapped || stResp.Status.Account == nil {
-		return nil, signer.ErrUnavailable
-	}
-	if stResp.Status.Account.Network == "devnet" {
-		return nil, signer.ErrUnavailable
-	}
-
-	if strings.TrimSpace(req.MessageBase64) != "" {
-		return nil, errors.New("raw messageBase64 signing is disabled on mainnet-capped; use typed custody intents")
-	}
-	memo := strings.TrimSpace(req.Memo)
-	if memo == "" {
-		return nil, errors.New("memo required for solana mainnet execution")
-	}
-	var opRand [8]byte
-	if _, err := rand.Read(opRand[:]); err != nil {
-		return nil, err
-	}
-	opID := "sol-mainnet-" + hex.EncodeToString(opRand[:])
-
-	signResp, err := rt.signerCall(callCtx, signer.Request{
-		Action:       "solana-mainnet-capped-sign",
-		AgentVaultID: vaultID,
-		SolanaMainnetCappedSign: &signer.SolanaMainnetCappedSignIntent{
-			Network:                  "mainnet-beta",
-			GenesisHash:              onchain.SolanaMainnetGenesisHash,
-			OperationID:              opID,
-			Asset:                    asset,
-			EstimatedMicroUSD:        req.EstimatedMicroUSD,
-			Blockhash:                onchain.Base58(bh[:]),
-			ComputeUnitLimit:         50_000,
-			PriorityFeeMicroLamports: fee,
-			Memo:                     memo,
-			ExpiresAt:                time.Now().Unix() + 120,
-		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if signResp.SolanaDevnetSigned == nil {
-		return nil, errors.New("missing signed mainnet transaction")
-	}
-	signedTxBytes, err := base64.StdEncoding.DecodeString(signResp.SolanaDevnetSigned.SignedTxBase64)
-	if err != nil {
-		return nil, errors.New("invalid signed mainnet packet")
-	}
-
-	simSlot, simErr, err := rt.mainnetExecutor.SimulateTransaction(callCtx, signedTxBytes)
-	if err != nil {
-		return nil, err
-	}
-	if !req.SimulateOnly && simErr != "" {
-		return nil, fmt.Errorf("solana mainnet simulation failed: %s", simErr)
-	}
-
-	result := &SolanaDevnetRehearseResult{
-		Network:                  "mainnet-beta",
-		GenesisHash:              onchain.SolanaMainnetGenesisHash,
-		RPCHost:                  rt.mainnetHost,
-		AgentVaultID:             vaultID,
-		OperationID:              opID,
-		Signature:                signResp.SolanaDevnetSigned.Signature,
-		MessageSHA256:            signResp.SolanaDevnetSigned.MessageSHA256,
-		SignerPublicKey:          signResp.SolanaDevnetSigned.PublicKeyBase58,
-		PriorityFeeMicroLamports: fee,
-		SimulateOnly:             req.SimulateOnly,
-		SimulatedOK:              simErr == "",
-		SimulatedSlot:            simSlot,
-		SimulationError:          simErr,
-	}
-	if !req.SimulateOnly {
-		rbRes, rbErr := rt.mainnetExecutor.SendWithRebroadcast(callCtx, signedTxBytes, signResp.SolanaDevnetSigned.Signature, lastValidHeight, onchain.RebroadcastConfig{})
-		result.Broadcasted = rbRes.Attempted
-		result.Confirmed = rbRes.Confirmed
-		result.Attempts = rbRes.Attempts
-		if rbErr != nil {
-			return result, rbErr
-		}
-	}
-	return result, nil
 }
 
 func (h *HTTPHandler) solanaMainnetExecuteAPI(w http.ResponseWriter, r *http.Request, token string) {
@@ -853,7 +515,7 @@ func (h *HTTPHandler) solanaMainnetExecuteAPI(w http.ResponseWriter, r *http.Req
 	res, err := h.store.executeSolanaMainnet(authCtx, req)
 	if err != nil {
 		code := 400
-		if errors.Is(err, signer.ErrUnavailable) || errors.Is(err, errGlobalKillSwitchActive) {
+		if errors.Is(err, venuecrypto.ErrUnavailable) || errors.Is(err, errGlobalKillSwitchActive) {
 			code = 403
 		}
 		writeError(w, code, err.Error())
@@ -883,7 +545,7 @@ func toolListAgentVaults(ctx context.Context, s *Store, _ string, rawArgs json.R
 		"vaults":        vaults,
 		"count":         len(vaults),
 		"activeVaultId": activeID,
-		"mainnetLocked": !hyperliquidActivationEnabled && !signer.HyperliquidActivationEnabled,
+		"mainnetLocked": !hyperliquidActivationEnabled && !venuecrypto.HyperliquidActivationEnabled,
 		"wenHeld":       !miningActivationEnabled,
 	}, nil
 }

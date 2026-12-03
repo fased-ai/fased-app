@@ -422,7 +422,7 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 		// fail closed on live nodes if the BTC/USD feed is stale or unavailable.
 		volBps := 10
 		cResp, cErr := mEng.GetCandles(ctx, "10m", 12)
-		isFixture := s.fixture != nil || !s.rpcAdmission
+		isFixture := !s.rpcAdmission
 		if !isFixture && (cErr != nil || cResp.Stale || len(cResp.Candles) == 0 || round.OpenPriceUSD <= 0 || round.MarkPriceUSD <= 0) {
 			return tasks.RunOutput{
 				Status:          "completed",

@@ -1,6 +1,5 @@
 import { openOwnerSetup } from "../../scripts/fixture-owner-setup.mjs";
 import { expect, test, type Page } from "@playwright/test";
-import { revealFixtureAccountEntry } from "../../scripts/fixture-account-journey.mjs";
 import { spawn } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -583,7 +582,13 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
     );
     await expect(
       layout
-        .locator(selector === ".dash-grid" ? ".dash-card" : ".panel")
+        .locator(
+          selector === ".dash-grid"
+            ? ".dash-card"
+            : selector === ".wallet-workspace"
+              ? ".wt-wpanel"
+              : ".panel",
+        )
         .first(),
     ).toHaveCSS("background-color", "rgb(15, 18, 24)");
     expect(
@@ -662,7 +667,6 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
   }
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
   await page.goto(url + "/#wallets/accounts");
-  await revealFixtureAccountEntry(page);
   const walletCapabilities = await (
     await page.request.get(url + "/api/v1/health")
   ).json();
@@ -671,18 +675,6 @@ test("shared WEN Overview Wallets and Settings preserve fixture authority and re
   await expect(
     page.getByRole("heading", { name: "Wallets", exact: true }),
   ).toBeVisible();
-  await expect(
-    page.getByText("Live execution disabled", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Record disposable signer", exact: true }),
-  ).toBeDisabled();
-  await expect(
-    page.getByRole("button", {
-      name: "Create permission proposal",
-      exact: true,
-    }),
-  ).toBeDisabled();
   await checkLayout("wallets", ".wallet-workspace");
   await page.goto(url + "/#settings/updates");
   const updates = page.getByRole("region", { name: "Updates", exact: true });
@@ -1635,56 +1627,6 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   await (
     await openSetup()
   )
-    .getByRole("button", { name: "Wallets", exact: true })
-    .click();
-  await revealControl(page, page.getByLabel("Name", { exact: true }), "");
-  await page.getByLabel("Name", { exact: true }).fill("Joined watch");
-  await page
-    .getByLabel("Disposable public key (64 lowercase hex)")
-    .fill("4".repeat(64));
-  await page
-    .getByRole("button", { name: "Save public account", exact: true })
-    .click();
-  await expect(
-    page.getByRole("heading", { name: "Joined watch", exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "RPC", exact: true }).click();
-  await expect(page.getByLabel("Network", { exact: true })).toHaveValue("Demo");
-  await page.getByRole("button", { name: "Check", exact: true }).click();
-  await expect(
-    page.getByText("Verified (test)", { exact: true }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect
-    .poll(
-      async () =>
-        (await privateCLI(["accounts"])).record.accounts[0]?.rpc?.endpoint,
-    )
-    .toBe("https://rpc.fased.invalid/solana");
-  const accounts = (await privateCLI(["accounts"])).record;
-  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
-  // Read-only network-bound views must show their real network, never Demo.
-  for (const network of ["devnet", "mainnet-beta"]) {
-    await page.route("**/api/v1/accounts", async (route) => {
-      const response = await route.fetch();
-      const body = await response.json();
-      body.record.accounts[0].network = network;
-      await route.fulfill({ response, json: body });
-    });
-    await page.reload();
-    await page.getByRole("button", { name: "RPC", exact: true }).click();
-    await expect(page.getByLabel("Network", { exact: true })).toHaveValue(
-      network,
-    );
-    await page
-      .getByRole("button", { name: "Close dialog", exact: true })
-      .click();
-    await page.unroute("**/api/v1/accounts");
-  }
-  expect((await privateCLI(["accounts"])).record).toEqual(accounts);
-  await (
-    await openSetup()
-  )
     .getByRole("button", { name: "Open Chat", exact: true })
     .click();
   await expect(page.getByLabel("Message", { exact: true })).toBeVisible();
@@ -1707,7 +1649,6 @@ test("Dashboard joins provider agent Chat reviewed task result and memory withou
   nextLogin.stdin!.end(fixturePassword + "\n");
   expect((await once(nextLogin, "exit"))[0]).toBe(0);
   v = await read();
-  expect((await privateCLI(["accounts"])).record).toEqual(accounts);
   expect({
     tasks: v.tasks,
     runs: v.runs,
@@ -1774,46 +1715,19 @@ test("ordinary customer pages exclude test tools and connect Dashboard accounts"
     ),
   ).toHaveCount(0);
   await page.goto(url + "/#terminals/hyperliquid");
-  await expect(page.locator(".deferred-workspace")).toBeVisible();
+  await expect(page).toHaveURL(/#trade$/);
   await expect(
     page.locator(
       ".terminal-card,.terminal-workspace,.wen-paper-journey,.session-rehearsal,.session-automatic",
     ),
   ).toHaveCount(0);
-  await expect(
-    page.getByRole("button", { name: /mine|claim|run now/i }),
-  ).toHaveCount(0);
   await page.goto(url + "/#terminals");
-  await expect(page).toHaveURL(/#terminals\/jupiter$/);
-  await expect(
-    page.getByRole("region", { name: "Onchain swaps", exact: true }),
-  ).toBeVisible();
+  await expect(page).toHaveURL(/#trade$/);
   await page.goto(url + "/#wallets/overview");
   await expect(page.locator(".account-advanced")).toHaveCount(0);
   await expect(
     page.getByLabel("Disposable public key (64 lowercase hex)"),
   ).toHaveCount(0);
-  await page
-    .getByRole("button", { name: "More wallet options", exact: true })
-    .click();
-  await page
-    .getByRole("menuitem", { name: "Add watch account", exact: true })
-    .click();
-  const setup = page.getByRole("dialog", { name: "Add wallet", exact: true });
-  await expect(
-    setup.getByRole("button", { name: "Watch", exact: true }),
-  ).toBeEnabled();
-  await expect(
-    setup.getByRole("button", { name: "Create", exact: true }),
-  ).toBeDisabled();
-  await expect(
-    setup.getByRole("button", { name: "Import", exact: true }),
-  ).toBeDisabled();
-  await expect(setup.locator(".wallet-terminal")).toHaveCount(0);
-  await expect(setup).not.toContainText("--disposable-fixture");
-  await setup
-    .getByRole("button", { name: "Close dialog", exact: true })
-    .click();
   await page.evaluate(async () => {
     const token = sessionStorage.getItem("fased.core.session.v1") || "";
     const auth = await (

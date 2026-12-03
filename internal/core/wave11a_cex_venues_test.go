@@ -9,8 +9,8 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func TestWave11AVenueAccountOKXPassphraseBrokerAndPolicyRouting(t *testing.T) {
@@ -92,19 +92,9 @@ func TestWave11AVenueAccountOKXPassphraseBrokerAndPolicyRouting(t *testing.T) {
 	}
 
 	// 4. Configure testnet execution profile and verify VenueAccountPolicy enforcement on executeLiveTradeRoute.
-	testnetSigner := func(_ context.Context, req signer.Request) (signer.Response, error) {
-		if req.Action == "hyperliquid-status" {
-			return signer.Response{}, signer.ErrUnavailable
-		}
-		return signer.Response{Status: signer.Status{
-			TestnetExecution: true,
-			Account:          &signer.AccountRef{Network: "devnet", PublicKey: "11111111111111111111111111111111"},
-		}}, nil
-	}
 	if err := s.ConfigureTestnetExecution(ctx, TestnetExecutionConfig{
-		Profile:      signer.ExecutionProfileTestnet,
+		Profile:      venuecrypto.ExecutionProfileTestnet,
 		AgentVaultID: "0123456789abcdef0123456789abcdef",
-		SignerCall:   testnetSigner,
 	}); err != nil {
 		t.Fatalf("ConfigureTestnetExecution: %v", err)
 	}

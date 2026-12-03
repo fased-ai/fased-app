@@ -513,7 +513,7 @@ function resolveInstalledPaths() {
   );
   return {
     binary: path.join(dataBase, "fased-app"),
-    signer: path.join(dataBase, "fased-signer"),
+    signer: "",
     shim: path.join(os.homedir(), ".local", "bin", "fased"),
   };
 }

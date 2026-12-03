@@ -31,6 +31,7 @@ test("a reachable mirror preserves suites and distribution signing", () => {
   );
   assert.throws(() => mainArchiveSources(source, "https://foreign.example/"));
 });
+
 test("CI probes mirrors once and refuses when none responds", async () => {
   const probes = [];
   const selected = await selectArchiveMirror(async (url) => {
@@ -45,44 +46,7 @@ test("CI probes mirrors once and refuses when none responds", async () => {
     /reachable/,
   );
 });
-test("VM prerequisites use the same trusted archive without extending the job", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/inspection-acceptance.yml", import.meta.url),
-    "utf8",
-  );
-  assert.match(workflow, /timeout-minutes: 35\n/);
-  const prerequisites = workflow
-    .split("- name: Disposable VM prerequisites")[1]
-    .split("- uses: actions/cache")[0];
-  assert.match(prerequisites, /node --test scripts\/ci-ubuntu-mirror.test.mjs/);
-  assert.match(
-    prerequisites,
-    /node scripts\/ci-ubuntu-mirror.mjs\n\s+sudo install -m 0644 .evidence\/ubuntu.sources \/etc\/apt\/sources.list.d\/ubuntu.sources\n\s+sudo apt-get update/,
-  );
-  assert.doesNotMatch(
-    prerequisites,
-    /sudo (?:node|npm|bash)|allow-unauthenticated|trusted=yes/,
-  );
-});
-test("release acceptance prepares its runner through the trusted Ubuntu archive", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/release.yml", import.meta.url),
-    "utf8",
-  );
-  const setup = workflow
-    .split(
-      "- name: Prepare the existing disposable Ubuntu acceptance runner",
-    )[1]
-    .split("- name: Acquire the actual immutable public Local predecessor")[0];
-  assert.match(
-    setup,
-    /node scripts\/ci-ubuntu-mirror.mjs\n\s+sudo install -m 0644 .evidence\/ubuntu.sources \/etc\/apt\/sources.list.d\/ubuntu.sources\n\s+sudo apt-get update/,
-  );
-  assert.doesNotMatch(
-    setup,
-    /sudo (?:node|npm|bash)|allow-unauthenticated|trusted=yes/,
-  );
-});
+
 test("the official runner mirror-list source bypasses Azure without changing trust", () => {
   const mirrorList = source.replace(
     "http://azure.archive.ubuntu.com/ubuntu/",
@@ -101,6 +65,7 @@ test("the official runner mirror-list source bypasses Azure without changing tru
     /Expected/,
   );
 });
+
 test("runner changes and unsigned or trust-bypassing sources fail closed", () => {
   assert.throws(
     () =>
@@ -124,81 +89,20 @@ test("runner changes and unsigned or trust-bypassing sources fail closed", () =>
     ),
   );
 });
-test("optional native compatibility prepares sources without root project execution or timeout expansion", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/desktop-compatibility.yml", import.meta.url),
-    "utf8",
-  );
-  const desktop = workflow
-    .split("\n  desktop:\n")[1]
-    .split(/\n  [a-z][\w-]*:\n/)[0];
-  assert.match(desktop, /timeout-minutes: 15\n/);
-  assert.match(desktop, /node --test scripts\/ci-ubuntu-mirror.test.mjs/);
-  assert.match(
-    desktop,
-    /node scripts\/ci-ubuntu-mirror.mjs\n\s+sudo install -m 0644 .evidence\/ubuntu.sources \/etc\/apt\/sources.list.d\/ubuntu.sources\n\s+sudo apt-get update/,
-  );
-  assert.doesNotMatch(
-    desktop,
-    /sudo (?:node|npm|bash)|allow-unauthenticated|trusted=yes/,
-  );
-});
 
-test("release image fallback keeps the existing VM image digest", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/release.yml", import.meta.url),
-    "utf8",
-  );
-  const driver = readFileSync(
-    new URL("./check-inspection-vm.py", import.meta.url),
-    "utf8",
-  );
-  const pin = driver.match(/^IMAGE_SHA='([a-f0-9]{64})'$/m)?.[1];
-  assert.ok(pin);
-  assert.ok(workflow.includes(pin));
-  assert.match(workflow, /sha256sum --check/);
-  assert.match(workflow, /--proto '=https' --proto-redir '=https'/);
-  assert.match(workflow, /--max-filesize 260000000/);
-  assert.match(workflow, /FASED_CI_SIGNED_UBUNTU_MIRROR: "kernel"/);
-});
-
-test("inspection VM uses the same digest-pinned image fallback", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/inspection-acceptance.yml", import.meta.url),
-    "utf8",
-  );
-  const driver = readFileSync(
-    new URL("./check-inspection-vm.py", import.meta.url),
-    "utf8",
-  );
-  const pin = driver.match(/^IMAGE_SHA='([a-f0-9]{64})'$/m)?.[1];
-  assert.ok(pin);
-  const fallback = workflow.split(
-    "- name: Restore pinned VM image if needed",
-  )[1];
-  assert.ok(fallback, "inspection VM image fallback required");
-  assert.ok(fallback.includes(pin));
-  assert.match(fallback, /sha256sum --check/);
-  assert.match(fallback, /--proto '=https' --proto-redir '=https'/);
-  assert.match(fallback, /--max-filesize 260000000/);
-  assert.ok(fallback.indexOf("sha256sum --check") < fallback.indexOf("mv --"));
-});
-
-test("disposable inspection guests use the signed CI mirror", () => {
-  const workflow = readFileSync(
-    new URL("../.github/workflows/inspection-acceptance.yml", import.meta.url),
-    "utf8",
-  );
-  for (const name of [
-    "Actual interruption, kernel reboot and protected recovery",
-    "Remote maintenance kernel authority",
-    "Finalized metadata installed update, reboot recovery and authenticated no-op",
+test("optional native compatibility and dual-track packaging prepare sources without root project execution", () => {
+  for (const rel of [
+    "../.github/workflows/desktop-compatibility.yml",
+    "../.github/workflows/dual-track-package.yml",
   ]) {
-    const step = workflow
-      .split(`- name: ${name}`)[1]
-      ?.split("\n      - name:")[0];
-    assert.ok(step, `missing ${name}`);
-    assert.match(step, /FASED_DISPOSABLE_VM_ACCEPTANCE: "1"/);
-    assert.match(step, /FASED_CI_SIGNED_UBUNTU_MIRROR: "kernel"/);
+    const workflow = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.match(
+      workflow,
+      /node scripts\/ci-ubuntu-mirror.mjs\n\s+sudo install -m 0644 .evidence\/ubuntu.sources \/etc\/apt\/sources.list.d\/ubuntu.sources\n\s+sudo apt-get update/,
+    );
+    assert.doesNotMatch(
+      workflow,
+      /sudo (?:node|npm|bash)|allow-unauthenticated|trusted=yes/,
+    );
   }
 });

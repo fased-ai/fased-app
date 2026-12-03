@@ -110,13 +110,25 @@ func strategyConsent(t AgentTask) string {
 func validStrategyPlan(p StrategyPlan) bool {
 	return p.Version == strategyPlanVersion && validAgentText(p.AccountID, 128, true) && (p.Network == "devnet" || p.Network == "mainnet-beta") && p.Market == "SOL/USDC" && p.QuantityAtoms >= 1 && p.QuantityAtoms <= 1_000_000_000_000 && p.LimitPriceMicros >= 1 && p.LimitPriceMicros <= 1_000_000_000_000 && p.OrderBudgetMicros >= 1 && p.OrderBudgetMicros <= p.TotalBudgetMicros && p.TotalBudgetMicros <= 1_000_000_000_000_000
 }
-func strategyBinding(a Account) (StrategyBinding, error) {
-	isSupportedMode := (a.Version == 2 && a.Mode == "watch") || managedNetworkAccount(a) || ordinaryNetworkAccount(a)
+
+type strategyCompatAccount struct {
+	ID        string `json:"id"`
+	Version   int    `json:"version"`
+	Mode      string `json:"mode"`
+	Network   string `json:"network"`
+	PublicKey string `json:"publicKey"`
+	Signer    any    `json:"signer,omitempty"`
+}
+
+type strategyCompatAccountsRecord struct {
+	Version  int                     `json:"version"`
+	Accounts []strategyCompatAccount `json:"accounts"`
+}
+
+func strategyBinding(a strategyCompatAccount) (StrategyBinding, error) {
+	isSupportedMode := (a.Version == 2 && a.Mode == "watch") || (a.Version == 3 && a.Mode == "fixture-managed") || (a.Version == 4 && a.Mode == "managed")
 	if !isSupportedMode || (a.Network != "devnet" && a.Network != "mainnet-beta") || !hexValue(a.PublicKey, 32) {
 		return StrategyBinding{}, errors.New("select a network wallet public record")
-	}
-	if a.Mode == "fixture-managed" && !managedNetworkAccount(a) {
-		return StrategyBinding{}, errors.New("protected wallet reference is not network-bound")
 	}
 	identity := struct {
 		Version                  int
@@ -125,9 +137,9 @@ func strategyBinding(a Account) (StrategyBinding, error) {
 	}{a.Version, a.Mode, a.Network, a.PublicKey, a.Signer}
 	return StrategyBinding{a.ID, a.Network, a.PublicKey, strategyHash(identity)}, nil
 }
-func readStrategyAccounts(ctx context.Context, tx *sql.Tx) (AccountsRecord, error) {
+func readStrategyAccounts(ctx context.Context, tx *sql.Tx) (strategyCompatAccountsRecord, error) {
 	var raw string
-	var record AccountsRecord
+	var record strategyCompatAccountsRecord
 	if err := tx.QueryRowContext(ctx, "SELECT document FROM accounts WHERE id=1").Scan(&raw); err != nil {
 		return record, err
 	}
@@ -136,7 +148,7 @@ func readStrategyAccounts(ctx context.Context, tx *sql.Tx) (AccountsRecord, erro
 	}
 	return record, nil
 }
-func boundStrategyAccount(record AccountsRecord, p StrategyPlan) (StrategyBinding, error) {
+func boundStrategyAccount(record strategyCompatAccountsRecord, p StrategyPlan) (StrategyBinding, error) {
 	for _, a := range record.Accounts {
 		if a.ID == p.AccountID {
 			b, e := strategyBinding(a)
@@ -156,7 +168,7 @@ func findStrategy(d *agentDocument, profile, id string) *AgentStrategy {
 	}
 	return nil
 }
-func saveStrategy(d *agentDocument, c AgentCommand, profile, id string, now int64, accounts AccountsRecord) error {
+func saveStrategy(d *agentDocument, c AgentCommand, profile, id string, now int64, accounts strategyCompatAccountsRecord) error {
 	unexpected := c
 	unexpected.Action, unexpected.ProfileID, unexpected.ID, unexpected.Name = "", "", "", ""
 	unexpected.Revision = 0
@@ -280,7 +292,7 @@ func strategyCost(quantity, price int64) (int64, error) {
 	}
 	return value.Int64(), nil
 }
-func runStrategyTask(d *agentDocument, index int, now int64, available bool, accounts AccountsRecord, quote strategyQuote) error {
+func runStrategyTask(d *agentDocument, index int, now int64, available bool, accounts strategyCompatAccountsRecord, quote strategyQuote) error {
 	if len(d.Runs) >= 200 || len(d.Notices) >= 200 {
 		return errors.New("result capacity reached; no strategy evaluated")
 	}
@@ -412,9 +424,6 @@ func strategyFields(raw []byte, unprotected bool) error {
 				return errors.New("invalid task records")
 			}
 			for _, row := range rows {
-				if err := onchainRowFields(row, key, unprotected); err != nil {
-					return err
-				}
 				if unprotected {
 					for field, body := range row {
 						if strings.EqualFold(field, "id") {
@@ -455,9 +464,6 @@ func strategyFields(raw []byte, unprotected bool) error {
 }
 func validateStrategyStorage(raw []byte, d agentDocument) error {
 	if err := strategyFields(raw, false); err != nil {
-		return err
-	}
-	if err := validateOnchainStorage(d); err != nil {
 		return err
 	}
 	if len(d.Strategies) > 16 {

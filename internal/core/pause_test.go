@@ -60,13 +60,6 @@ func TestCorePauseFencesMetadataAcrossRestartAndRecovery(t *testing.T) {
 	if _, e = s.UpdateSetup(t.Context(), setup.Revision, setup.Settings); !errors.Is(e, ErrCorePaused) {
 		t.Fatal("setup wrote through pause", e)
 	}
-	accounts, e := s.Accounts(t.Context())
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = s.UpdateAccounts(t.Context(), accounts.Record); !errors.Is(e, ErrCorePaused) {
-		t.Fatal("accounts wrote through pause", e)
-	}
 	if _, e = s.Login(t.Context(), testPassword); e != nil {
 		t.Fatal("pause locked out owner login", e)
 	}
@@ -282,7 +275,7 @@ func TestCorePauseSchemaTwoMigrationPreservesOwnerMetadata(t *testing.T) {
 	token := claimFixture(t, s)
 	dropEmptyHistoryFixture(t, s)
 	dir := s.dir
-	before, e := s.Accounts(t.Context())
+	before, e := s.Setup(t.Context())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -295,9 +288,9 @@ func TestCorePauseSchemaTwoMigrationPreservesOwnerMetadata(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer s.Close()
-	after, e := s.Accounts(t.Context())
-	if e != nil || !s.Session(t.Context(), token) || update.SnapshotDigest("accounts", before.Record) != update.SnapshotDigest("accounts", after.Record) {
-		t.Fatal("schema-2 owner/account data changed", e)
+	after, e := s.Setup(t.Context())
+	if e != nil || !s.Session(t.Context(), token) || update.SnapshotDigest("setup", before.Settings) != update.SnapshotDigest("setup", after.Settings) {
+		t.Fatal("schema-2 owner/setup data changed", e)
 	}
 	p, e := s.UpdatePause(t.Context(), update.CorePauseCommand{Action: "status", ProbeID: update.NewProbe()})
 	if e != nil || p.State != "idle" || p.Core.State.Version != StateSchema {

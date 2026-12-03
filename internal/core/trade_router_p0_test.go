@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/custody"
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func TestLiveTradeRouterFailsClosedWithoutSilentPaperFallback(t *testing.T) {
@@ -44,25 +44,14 @@ func TestLiveTradeRouterFailsClosedWithoutSilentPaperFallback(t *testing.T) {
 		t.Fatalf("CreateNativeWallet: %v", err)
 	}
 
-	mainnetSigner := func(_ context.Context, req signer.Request) (signer.Response, error) {
-		if req.Action == "hyperliquid-status" {
-			return signer.Response{}, signer.ErrUnavailable
-		}
-		return signer.Response{Status: signer.Status{
-			MainnetCapped:           true,
-			MainnetMaxOrderMicroUSD: 100_000_000,
-			Account:                 &signer.AccountRef{Network: "mainnet-beta", PublicKey: "11111111111111111111111111111111"},
-		}}, nil
-	}
 	if err := s.ConfigureTestnetExecution(ctx, TestnetExecutionConfig{
-		Profile: signer.ExecutionProfileMainnetCapped,
-		MainnetPolicy: signer.MainnetCappedPolicy{
+		Profile: venuecrypto.ExecutionProfileMainnetCapped,
+		MainnetPolicy: venuecrypto.MainnetCappedPolicy{
 			Confirmed:        true,
 			MaxOrderMicroUSD: 100_000_000,
 			MaxDailyMicroUSD: 250_000_000,
 		},
 		AgentVaultID: "0123456789abcdef0123456789abcdef",
-		SignerCall:   mainnetSigner,
 	}); err != nil {
 		t.Fatalf("ConfigureTestnetExecution: %v", err)
 	}

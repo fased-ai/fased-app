@@ -19,8 +19,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/fasedscript"
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/marketdata"
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // TradeAccountOption describes a selectable execution account surfaced to the #trade ticket and bot runner.
@@ -195,7 +195,8 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		return trade.LiveExecReceipt{}, fmt.Errorf("trading is disabled for venue %q; enable Trading in Settings -> Data & Feeds", req.Venue)
 	}
 	rt := s.stage4Runtime()
-	if rt == nil || (rt.profile != signer.ExecutionProfileTestnet && rt.profile != signer.ExecutionProfileMainnetCapped) {
+	hasProfile := rt != nil && (rt.profile == venuecrypto.ExecutionProfileTestnet || rt.profile == venuecrypto.ExecutionProfileMainnetCapped)
+	if !hasProfile && !(resolvedWallet != nil && s.liveCustodyEnabled()) {
 		return trade.LiveExecReceipt{}, errors.New("live execution disabled (--execution-profile=off); switch account to Paper or restart with --execution-profile=testnet|mainnet-capped")
 	}
 
@@ -301,7 +302,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 			}
 			break
 		}
-		if !s.providerFixture && rt.profile == signer.ExecutionProfileMainnetCapped {
+		if !s.providerFixture && rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 			return trade.LiveExecReceipt{}, errors.New("live Mainnet Solana spot execution requires a @wallet:<id> custody account")
 		}
 		estMicro := uint64(math.Max(1000, math.Round(req.Quantity*refPrice*1_000_000)))
@@ -309,7 +310,7 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		if len(memo) > 64 {
 			memo = memo[:64]
 		}
-		if rt.profile == signer.ExecutionProfileMainnetCapped && rt.mainnetExecutor != nil {
+		if rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped && rt.mainnetExecutor != nil {
 			res, mErr := s.executeSolanaMainnet(ctx, SolanaMainnetExecuteRequest{
 				Asset:             req.Symbol,
 				Memo:              memo,
@@ -411,10 +412,10 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		}
 		env := "testnet"
 		orderType := "MARKET"
-		if req.Strategy == trade.StrategyLimit || rt.profile == signer.ExecutionProfileMainnetCapped {
+		if req.Strategy == trade.StrategyLimit || (rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped) {
 			orderType = "LIMIT"
 		}
-		if rt.profile == signer.ExecutionProfileMainnetCapped {
+		if rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 			maxOrd := uint64(250_000_000)
 			if rt.mainnetPolicy.MaxOrderMicroUSD > 0 && rt.mainnetPolicy.MaxOrderMicroUSD < maxOrd {
 				maxOrd = rt.mainnetPolicy.MaxOrderMicroUSD
@@ -491,10 +492,10 @@ func (s *Store) executeLiveTradeRoute(ctx context.Context, req trade.OrderReques
 		}
 		env := "paper"
 		orderType := "MARKET"
-		if req.Strategy == trade.StrategyLimit || rt.profile == signer.ExecutionProfileMainnetCapped {
+		if req.Strategy == trade.StrategyLimit || (rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped) {
 			orderType = "LIMIT"
 		}
-		if rt.profile == signer.ExecutionProfileMainnetCapped {
+		if rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 			maxOrd := uint64(250_000_000)
 			if rt.mainnetPolicy.MaxOrderMicroUSD > 0 && rt.mainnetPolicy.MaxOrderMicroUSD < maxOrd {
 				maxOrd = rt.mainnetPolicy.MaxOrderMicroUSD
@@ -583,7 +584,7 @@ func (s *Store) cancelLiveTradeRoute(ctx context.Context, plan trade.OrderPlan) 
 			return err
 		}
 		env := "testnet"
-		if rt := s.stage4Runtime(); rt != nil && rt.profile == signer.ExecutionProfileMainnetCapped {
+		if rt := s.stage4Runtime(); rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 			env = "mainnet"
 		}
 		sym := strings.ToUpper(strings.TrimSpace(plan.Symbol))
@@ -603,12 +604,12 @@ func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, 
 	if netName != "mainnet" {
 		netName = "testnet"
 	}
-	if hlRT := s.hyperliquidRuntime(); hlRT != nil && hlRT.client != nil && strings.EqualFold(hlRT.client.Network(), netName) {
-		return hlRT.client, nil
+	if cli := s.stage4HyperliquidClient(netName); cli != nil {
+		return cli, nil
 	}
 	if netName == "mainnet" {
 		rt := s.stage4Runtime()
-		if rt == nil || rt.profile != signer.ExecutionProfileMainnetCapped {
+		if rt == nil || rt.profile != venuecrypto.ExecutionProfileMainnetCapped {
 			return nil, errors.New("mainnet Hyperliquid execution requires --execution-profile=mainnet-capped")
 		}
 		return hyperliquid.NewMainnetCappedExecutionClient()
@@ -682,11 +683,11 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 			return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
 		}
 		cancelNonce := s.nextHyperliquidCustodyV2Nonce(ctx, cs, vRec.ID)
-		policy := signer.HyperliquidPolicy{
+		policy := venuecrypto.HyperliquidPolicy{
 			Version: 1,
 			Network: vRec.Network,
 		}
-		intent := signer.HyperliquidCancelIntent{
+		intent := venuecrypto.HyperliquidCancelIntent{
 			Network:    vRec.Network,
 			Asset:      assetSym,
 			AssetIndex: *assetID,
@@ -706,65 +707,7 @@ func (s *Store) cancelLiveHyperliquidOrder(ctx context.Context, plan trade.Order
 		return subErr
 	}
 
-	s.ensureHyperliquidIPC(ctx)
-	hlRT := s.hyperliquidRuntime()
-	if hlRT == nil {
-		return nil
-	}
-	hlRT.mu.Lock()
-	needRefresh := len(hlRT.markets.Markets) == 0
-	hlRT.mu.Unlock()
-	if needRefresh {
-		if err := s.refreshHyperliquidState(ctx, hlRT); err != nil {
-			return err
-		}
-	}
-	hlRT.mu.Lock()
-	floor := uint64(s.now().UnixMilli())
-	if hlRT.lastNonce >= floor {
-		floor = hlRT.lastNonce + 1
-	}
-	if hlRT.nextNonce < floor {
-		hlRT.nextNonce = floor
-	} else {
-		hlRT.nextNonce++
-	}
-	cancelNonce := hlRT.nextNonce
-	markets := hlRT.markets
-	policy := hlRT.policy
-	signerBackend := hlRT.signer
-	client := hlRT.client
-	hlRT.mu.Unlock()
-
-	var assetID *uint32
-	for _, m := range markets.Markets {
-		if strings.EqualFold(m.Symbol, assetSym) {
-			id := m.AssetIndex
-			assetID = &id
-			break
-		}
-	}
-	if assetID == nil {
-		return fmt.Errorf("hyperliquid asset %q not found for cancel", assetSym)
-	}
-	intent := signer.HyperliquidCancelIntent{
-		Network:    policy.Network,
-		Asset:      assetSym,
-		AssetIndex: *assetID,
-		OrderID:    oid,
-		Nonce:      cancelNonce,
-		ExpiresAt:  s.now().UTC().Unix() + 60,
-	}
-	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
-	signed, err := signerBackend.SignCancel(signCtx, intent, policy)
-	cancelSign()
-	if err != nil {
-		return err
-	}
-	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
-	_, subErr := client.SubmitSignedCancel(subCtx, intent, signed, policy.VaultAddress)
-	cancelSub()
-	return subErr
+	return errors.New("live Hyperliquid cancel requires a Custody V2 venue:<id> account")
 }
 
 func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.OrderRequest, effPrice float64) (trade.LiveExecReceipt, error) {
@@ -824,11 +767,11 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		if maxLev == 0 {
 			maxLev = 5
 		}
-		maxNotional := uint64(signer.HyperliquidMaxHardNotionalMicroUSD)
+		maxNotional := uint64(venuecrypto.HyperliquidMaxHardNotionalMicroUSD)
 		if vRec.Policy.MaxOrderUSD > 0 {
 			maxNotional = uint64(vRec.Policy.MaxOrderUSD * 1_000_000)
 		}
-		policy := signer.HyperliquidPolicy{
+		policy := venuecrypto.HyperliquidPolicy{
 			Version:                   1,
 			Network:                   vRec.Network,
 			AllowedAssets:             []string{draft.Asset},
@@ -876,76 +819,7 @@ func (s *Store) executeLiveHyperliquidOrder(ctx context.Context, req trade.Order
 		}, nil
 	}
 
-	s.ensureHyperliquidIPC(ctx)
-	hlRT := s.hyperliquidRuntime()
-	if hlRT == nil {
-		return trade.LiveExecReceipt{}, signer.ErrUnavailable
-	}
-	hlRT.mu.Lock()
-	needRefresh := len(hlRT.markets.Markets) == 0
-	hlRT.mu.Unlock()
-	if needRefresh {
-		if err := s.refreshHyperliquidState(ctx, hlRT); err != nil {
-			return trade.LiveExecReceipt{}, err
-		}
-	}
-
-	hlRT.mu.Lock()
-	floor := uint64(s.now().UnixMilli())
-	if hlRT.lastNonce >= floor {
-		floor = hlRT.lastNonce + 1
-	}
-	if hlRT.nextNonce < floor {
-		hlRT.nextNonce = floor
-	} else {
-		hlRT.nextNonce++
-	}
-	levNonce := hlRT.nextNonce
-	orderNonce := levNonce + 1
-	hlRT.nextNonce = orderNonce
-	markets := hlRT.markets
-	policy := hlRT.policy
-	signerBackend := hlRT.signer
-	client := hlRT.client
-	hlRT.mu.Unlock()
-
-	cappedProfile, previewMaxOrder := s.stage4MainnetCapped()
-	previewMainnetCapped := cappedProfile && policy.Network == "mainnet"
-	if !previewMainnetCapped {
-		previewMaxOrder = 0
-	}
-	preview, _, err := hyperliquid.PreviewOrderForProfile(markets, policy, draft, levNonce, orderNonce, now, previewMainnetCapped, previewMaxOrder)
-	if err != nil {
-		return trade.LiveExecReceipt{}, err
-	}
-
-	signCtx, cancelSign := context.WithTimeout(ctx, 5*time.Second)
-	signed, err := signerBackend.SignOrder(signCtx, preview.Intent, policy)
-	cancelSign()
-	if err != nil {
-		return trade.LiveExecReceipt{}, err
-	}
-
-	subCtx, cancelSub := context.WithTimeout(ctx, 5*time.Second)
-	res, subErr := client.SubmitSignedOrder(subCtx, preview.Intent, signed, policy.VaultAddress)
-	cancelSub()
-	if subErr != nil {
-		return trade.LiveExecReceipt{}, subErr
-	}
-	if res.State != "" && res.State != "ok" && res.State != "resting" && res.State != "filled" {
-		return trade.LiveExecReceipt{}, fmt.Errorf("hyperliquid rejected order (%s): %s", res.State, res.Message)
-	}
-	filledPx := effPrice
-	if res.AvgPrice != "" {
-		if parsed, pErr := strconv.ParseFloat(res.AvgPrice, 64); pErr == nil && parsed > 0 {
-			filledPx = parsed
-		}
-	}
-	return trade.LiveExecReceipt{
-		VenueOrderID: strconv.FormatUint(res.OrderID, 10),
-		FilledPrice:  filledPx,
-		Immediate:    res.State == "filled",
-	}, nil
+	return trade.LiveExecReceipt{}, errors.New("live Hyperliquid execution requires a Custody V2 venue:<id> account")
 }
 
 func (s *Store) evaluateFasedScriptBot(ctx context.Context, bot trade.TradeBot, candles []marketdata.Candle) (string, string, string, error) {

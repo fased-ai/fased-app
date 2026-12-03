@@ -16,7 +16,7 @@ func init() {
 }
 
 func shouldMirrorTaskRunToV2(run AgentRun) bool {
-	if run.Strategy == "news-gate-v1" || run.WEN != nil || run.BotID != "" || run.Swap != nil || run.WENMining != nil {
+	if run.Strategy == "news-gate-v1" || run.WEN != nil || run.BotID != "" || run.WENMining != nil {
 		return false
 	}
 	if run.Paper != nil || run.Watch != nil || run.Analysis != nil {

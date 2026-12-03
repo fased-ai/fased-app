@@ -184,14 +184,6 @@ func ValidatePackageProcess(owner int, location, instance string) (Authority, er
 	if err = ValidateOwnerIdentity(a); err != nil {
 		return Authority{}, err
 	}
-	if _, e := update.ReadPackageHelperTransition(owner, location, instance); e == nil {
-		root, _ := update.PackageInstanceRoot(owner, location, instance)
-		if _, e = os.Lstat(filepath.Join(root, "update-start-blocked.json")); !errors.Is(e, os.ErrNotExist) {
-			return Authority{}, errors.New("resume the original installer helper transition")
-		}
-	} else if !errors.Is(e, os.ErrNotExist) {
-		return Authority{}, e
-	}
 	path, err := os.Executable()
 	if err != nil || path != ImagePath(a.ImageSHA256) {
 		return Authority{}, errors.New("use this instance's protected maintenance helper")

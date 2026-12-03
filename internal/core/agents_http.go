@@ -163,7 +163,7 @@ func (h *HTTPHandler) agentsAPI(w http.ResponseWriter, r *http.Request, token st
 		v.AIFixtureAvailable = h.agentFixture
 		v.SessionFixtureAvailable = h.store.sessionFixture
 		v.AIExecutionAvailable = h.store.aiExecutionAvailable(h.agentFixture)
-		writeAgentOwnerView(w, r, v)
+		writeJSON(w, 200, v)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -181,21 +181,7 @@ func (h *HTTPHandler) agentsAPI(w http.ResponseWriter, r *http.Request, token st
 	if !decodeJSON(w, r, &c) {
 		return
 	}
-	// Keep the admitted request scoped even if owner enrollment changes while
-	// the body is being read; never turn a scoped request into a general one.
-	if r.Header.Get(custodyOnchainHeader) != "" && !custodyOnchainAction(c.Action) {
-		writeError(w, 403, "custody Onchain access cannot authorize this action")
-		return
-	}
-	execCtx := r.Context()
-	if c.Action == "hyperliquid-submit" && h.store.hyperliquidRequiresStepUp() {
-		var ok bool
-		execCtx, ok = h.requireStepUpIfOwnerAuthConfigured(w, r, token, "execute", "hyperliquid", true)
-		if !ok {
-			return
-		}
-	}
-	v, e := h.store.changeAgents(execCtx, c, h.agentFixture)
+	v, e := h.store.changeAgents(r.Context(), c, h.agentFixture)
 	if errors.Is(e, ErrConflict) || errors.Is(e, ErrCorePaused) {
 		writeError(w, 409, e.Error())
 		return
@@ -207,5 +193,5 @@ func (h *HTTPHandler) agentsAPI(w http.ResponseWriter, r *http.Request, token st
 	v.AIFixtureAvailable = h.agentFixture
 	v.SessionFixtureAvailable = h.store.sessionFixture
 	v.AIExecutionAvailable = h.store.aiExecutionAvailable(h.agentFixture)
-	writeAgentOwnerView(w, r, v)
+	writeJSON(w, 200, v)
 }

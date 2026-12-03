@@ -8,7 +8,6 @@
     "node": ">=22.12"
   },
   "scripts": {
-    "release": "node scripts/release-ubuntu.mjs",
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
@@ -16,9 +15,8 @@
     "test": "vitest run",
     "test:ui": "playwright test",
     "build:core": "node scripts/build-core.mjs",
-    "build:installer": "node scripts/build-core.mjs --installer",
     "build:desktop": "node scripts/build-desktop.mjs",
-    "test:core": "FASED_FAST_TEST_KDF=1 go test -race -parallel 6 ./internal/... ./cmd/fased-app ./cmd/fased-signer ./cmd/fased-install ./cmd/fased-package",
+    "test:core": "FASED_FAST_TEST_KDF=1 go test -race -parallel 6 ./internal/... ./cmd/fased-app ./cmd/fased-package",
     "test:core-ui": "playwright test --config playwright.core.config.ts",
     "test:native-window": "node scripts/check-native-window.mjs",
     "check": "npm run test && npm run build && npm run format:check",

@@ -7,14 +7,15 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/desktop"
-	"github.com/fased-ai/fased-app/internal/update"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/update"
 )
 
 // updateWizard composes ordinary authenticated endpoints, including asynchronous
@@ -172,107 +173,77 @@ func ordinaryUpdateCommand(args []string, in *os.File, out, errOut io.Writer) er
 		return e
 	}
 	dir := f.String("data-dir", base, "existing instance")
-	remote := f.Bool("remote", false, "update the connected Tailscale instance")
-	prefix := f.String("prefix", "", "installed root for custom recovery; defaults to this installed executable")
+	remote := f.Bool("remote", false, "update the connected Remote instance")
 	if e = f.Parse(args); e != nil {
 		return e
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected update arguments")
 	}
-	if !*remote {
-		explicit := false
-		f.Visit(func(option *flag.Flag) { explicit = explicit || option.Name == "data-dir" })
-		if *dir, e = defaultPackageLocalData(*dir, explicit); e != nil {
-			return e
-		}
-	}
+	ctx := context.Background()
+	var client *core.Client
+	var err error
 	if *remote {
-		ctx := context.Background()
-		client, err := connectedRemoteClient(ctx, *dir)
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		call := func(action string, dest io.Writer) error {
-			return applicationUpdatesWithClient(ctx, client, action, in, dest, errOut)
-		}
-		if action == "wizard" {
-			return updateWizard(call, out, errOut)
-		}
-		return call(action, out)
+		client, err = connectedRemoteClient(ctx, *dir)
+	} else {
+		client, err = openApplicationUpdatesClient(ctx, *dir)
 	}
-	if action == "recover" {
-		// Enrolled Local custody uses the same authenticated core recovery
-		// operation as Settings. Never fall back to predecessor recovery when
-		// the enrollment is unavailable or ambiguous.
-		ctx := context.Background()
-		client, enrolled, err := applicationUpdatesPublicClient(ctx, *dir)
-		if err == nil {
-			if enrolled {
-				defer client.Close()
-				if *prefix != "" {
-					return errors.New("enrolled recovery uses its original installation; omit --prefix")
-				}
-				if err = client.NativeLocalOwner(ctx); err == nil {
-					err = applicationUpdatesWithClient(ctx, client, "recover", in, out, errOut)
-				}
-				if errors.Is(err, core.ErrCoreUnavailable) {
-					abs, pathErr := filepath.Abs(*dir)
-					if pathErr != nil {
-						return errors.Join(err, pathErr)
-					}
-					_, packaged, pathErr := desktop.PackageLocalDataRoot(abs, os.Getuid())
-					if pathErr != nil {
-						return errors.Join(err, pathErr)
-					}
-					if packaged {
-						if recoveryErr := enrolledOfflineRecovery(ctx, *dir, out, errOut); recoveryErr != nil {
-							return errors.Join(err, recoveryErr)
-						}
-						return nil
-					}
-				}
-				return err
-			}
-			client.Close()
-		} else {
-			abs, pathErr := filepath.Abs(*dir)
-			if pathErr != nil {
-				return errors.Join(err, pathErr)
-			}
-			_, packaged, pathErr := desktop.PackageLocalDataRoot(abs, os.Getuid())
-			if pathErr != nil {
-				return errors.Join(err, pathErr)
-			}
-			if packaged || errors.Is(err, core.ErrCoreUnavailable) && !ordinaryUpdateRecoveryData(*dir) {
-				if *prefix != "" {
-					return errors.New("enrolled recovery uses its original installation; omit --prefix")
-				}
-				if recoveryErr := enrolledOfflineRecovery(ctx, *dir, out, errOut); recoveryErr != nil {
-					return errors.Join(err, recoveryErr)
-				}
-				return nil
-			}
-			if !errors.Is(err, core.ErrCoreUnavailable) {
-				return err
-			}
-		}
-		return recoverInstalledLocalUpdate(*prefix, *dir, in, out, errOut)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	call := func(act string, dest io.Writer) error {
+		return applicationUpdatesWithClient(ctx, client, act, in, dest, errOut)
 	}
 	if action == "wizard" {
-		ctx := context.Background()
-		client, err := openApplicationUpdatesClient(ctx, *dir)
-		if err != nil {
-			return err
-		}
-		defer client.Close()
-		call := func(action string, dest io.Writer) error {
-			return applicationUpdatesWithClient(ctx, client, action, in, dest, errOut)
-		}
 		return updateWizard(call, out, errOut)
 	}
-	return applicationUpdatesCommand([]string{action, "--data-dir", *dir}, in, out, errOut)
+	return call(action, out)
+}
+
+func newApplicationUpdatesClient(ctx context.Context, dir string) (*core.Client, bool, error) {
+	c, err := core.NewClient(ctx, dir)
+	if err != nil {
+		return nil, false, err
+	}
+	return c, false, nil
+}
+
+func openApplicationUpdatesClient(ctx context.Context, dir string) (*core.Client, error) {
+	c, err := core.NewClient(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	if err = loadUpdateSession(ctx, c, dir); err != nil {
+		c.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+func loadUpdateSession(ctx context.Context, c *core.Client, dir string) error {
+	if err := c.LoadSession(ctx, dir); err == nil {
+		return nil
+	}
+	return c.LocalOwner(ctx)
+}
+
+func applicationUpdatesWithClient(ctx context.Context, client *core.Client, action string, _ *os.File, out, _ io.Writer) error {
+	var raw json.RawMessage
+	var err error
+	switch action {
+	case "status":
+		err = client.Do(ctx, http.MethodGet, "/api/v1/updates/application", nil, &raw)
+	case "check", "apply", "recover":
+		err = client.Do(ctx, http.MethodPost, "/api/v1/updates/application", core.ApplicationUpdateCommand{Action: action}, &raw)
+	default:
+		return errors.New("usage: fased update [status|check|apply|recover|self]")
+	}
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(append(raw, '\n'))
+	return err
 }
 
 func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {

@@ -35,28 +35,28 @@ func TestServeStage4FlagsValidation(t *testing.T) {
 		},
 		{
 			name: "mainnet-capped requires agent-vault-id",
-			args: []string{"serve", "--execution-profile", "mainnet-capped", "--confirm-mainnet-capped", "--custody-config", "/tmp/id.json"},
+			args: []string{"serve", "--execution-profile", "mainnet-capped", "--confirm-mainnet-capped"},
 			want: "--execution-profile=mainnet-capped requires --agent-vault-id",
 		},
 		{
 			name: "mainnet-capped requires confirm-mainnet-capped",
-			args: []string{"serve", "--execution-profile", "mainnet-capped", "--agent-vault-id", strings.Repeat("a", 32), "--custody-config", "/tmp/id.json"},
+			args: []string{"serve", "--execution-profile", "mainnet-capped", "--agent-vault-id", strings.Repeat("a", 32)},
 			want: "requires explicit owner confirmation",
 		},
 		{
 			name: "mainnet-capped enforces $250 order ceiling",
-			args: []string{"serve", "--execution-profile", "mainnet-capped", "--confirm-mainnet-capped", "--agent-vault-id", strings.Repeat("a", 32), "--mainnet-max-order-micro-usd", "300000000", "--custody-config", "/tmp/id.json"},
+			args: []string{"serve", "--execution-profile", "mainnet-capped", "--confirm-mainnet-capped", "--agent-vault-id", strings.Repeat("a", 32), "--mainnet-max-order-micro-usd", "300000000"},
 			want: "250000000",
 		},
 		{
-			name: "testnet profile requires custody config",
-			args: []string{"serve", "--execution-profile", "testnet"},
-			want: "requires serve with --custody-config",
+			name: "testnet profile rejects ai-fixture mode",
+			args: []string{"serve", "--execution-profile", "testnet", "--ai-fixture"},
+			want: "requires serve with no development fixture modes",
 		},
 		{
 			name: "testnet profile rejects status subcommand",
-			args: []string{"status", "--execution-profile", "testnet", "--custody-config", "/tmp/id.json"},
-			want: "requires serve with --custody-config",
+			args: []string{"status", "--execution-profile", "testnet"},
+			want: "requires serve with no development fixture modes",
 		},
 	}
 	for _, tc := range cases {

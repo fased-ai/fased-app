@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -19,11 +18,8 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/bundle"
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/custodyinstall"
-	desktopclient "github.com/fased-ai/fased-app/internal/desktop"
 	"github.com/fased-ai/fased-app/internal/hostprep"
 	"github.com/fased-ai/fased-app/internal/localinstall"
-	"github.com/fased-ai/fased-app/internal/ownerclient"
 	"github.com/fased-ai/fased-app/internal/privateaccess"
 	"golang.org/x/term"
 )
@@ -62,47 +58,17 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	bootstrapSequence := f.String("bootstrap-sequence", "", "verified bootstrap release sequence; no version inference")
 	bootstrapRelease := f.String("bootstrap-release-sha256", "", "verified bootstrap descriptor identity")
 	packageSHA256 := f.String("bundle-sha256", "", "independently obtained SHA-256 of exact bundle.json bytes")
-	nativeBundle := f.String("native-bundle", "", "verified installer native companion")
-	nativeBundleSHA256 := f.String("native-bundle-sha256", "", "exact native companion inventory digest")
 	installRuntime := f.Bool("install-runtime", false, "authorize Ubuntu 24.04's OS package manager to install missing desktop runtime libraries")
 	prepareHost := f.Bool("prepare-host", false, "authorize Ubuntu OS prerequisites and the verified restrictive sandbox policy")
 	upgrade := f.Bool("upgrade", false, "replace an existing verified Local installation in place while preserving instance state")
 	if err = f.Parse(remaining); err != nil {
 		return err
 	}
-	ownerLink := ""
-	if command == "open" && f.NArg() == 1 {
-		ownerLink = f.Arg(0)
-		if _, _, err = ownerclient.ParseLink(ownerLink); err != nil {
-			return err
-		}
-	} else if f.NArg() != 0 {
+	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
-	}
-	if command == "open" {
-		explicit := false
-		f.Visit(func(option *flag.Flag) { explicit = explicit || option.Name == "data-dir" })
-		if strings.HasPrefix(ownerLink, "fased-wallet://") && !explicit {
-			intent, privateOrigin, _ := ownerclient.ParseLink(ownerLink)
-			if privateOrigin == "" {
-				image, e := ownerclient.LocalPackageOwnerTarget(intent.InstanceID)
-				if e != nil {
-					return e
-				}
-				if image != "" {
-					*data, explicit = filepath.Join(filepath.Dir(image), "app-state"), true
-				}
-			}
-		}
-		if *data, err = defaultPackageLocalData(*data, explicit); err != nil {
-			return err
-		}
 	}
 	if *packageSHA256 != "" && (command != "install" || *packageDir == "") {
 		return errors.New("--bundle-sha256 requires install --bundle")
-	}
-	if (*nativeBundle == "") != (*nativeBundleSHA256 == "") || *nativeBundle != "" && (command != "install" || *packageDir == "" || *verificationOutput == "" || *bootstrapSequence == "" || *bootstrapRelease == "" || *desktop != "") {
-		return errors.New("native companion requires one verified installer and bundle")
 	}
 	if command != "install" && (*bootstrapSequence != "" || *bootstrapRelease != "") {
 		return errors.New("bootstrap release metadata is an installation option")
@@ -121,67 +87,8 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	if command == "install" {
 		budget = 15 * time.Minute
 	}
-	if ownerLink != "" {
-		budget = 10 * time.Minute
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
-	if command == "service" || command == "open" || command == "uninstall" || command == "install" {
-		abs, pathErr := filepath.Abs(paths.Data)
-		if pathErr != nil {
-			return pathErr
-		}
-		if real, e := filepath.EvalSymlinks(abs); e == nil && real != abs {
-			if _, packaged, _ := desktopclient.PackageLocalDataRoot(real, os.Getuid()); packaged {
-				return errors.New("use the original package data directory, not a symbolic link")
-			}
-		}
-		_, packaged, packageErr := desktopclient.PackageLocalDataRoot(abs, os.Getuid())
-		if packageErr != nil {
-			return packageErr
-		}
-		if packaged {
-			if command != "open" || *origin != "" {
-				return errors.New("this Local package operation is unavailable; preserve its instance")
-			}
-			if ownerLink != "" {
-				intent, privateOrigin, e := ownerclient.ParseLink(ownerLink)
-				if e != nil || privateOrigin != "" || *printOnly {
-					return errors.New("the original Local wallet request is required")
-				}
-				if e = redirectLocalPackageWallet(intent.InstanceID, ownerLink, abs); e != nil {
-					return e
-				}
-				return ownerclient.OpenLocalBrowser(ctx, ownerLink)
-			}
-			address, e := preparePackageBrowser(ctx, errOut, func(ctx context.Context) (string, error) {
-				return localOwnerSetupLink(ctx, abs, "")
-			}, func(ctx context.Context) error {
-				m, err := custodyinstall.LoadPackageInstance(os.Getuid(), filepath.Dir(abs))
-				if err != nil {
-					return err
-				}
-				if err = custodyinstall.VerifyPackageOwnerTarget(m); err != nil {
-					return err
-				}
-				return registerPackageWalletShortcut(ctx, filepath.Join(m.Root, "fased-app"))
-			})
-			if e != nil {
-				return e
-			}
-			if *printOnly {
-				_, e = fmt.Fprintln(out, address)
-				return e
-			}
-			return openBrowserLaunch(address)
-		}
-		if fenceErr := desktopclient.CheckLegacyEnrollmentFence(abs, os.Getuid()); !errors.Is(fenceErr, os.ErrNotExist) {
-			if fenceErr == nil {
-				return errors.New("legacy enrollment fence present; preserve state")
-			}
-			return fenceErr
-		}
-	}
 	switch command {
 	case "install":
 		var wizard *bufio.Reader
@@ -213,7 +120,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			}
 			*vps = choice == "remote"
 			if *vps {
-				return errors.New("Remote installation uses the official Format-4 installer (install.sh --remote)")
+				return errors.New("Remote installation uses 'fased server install' (or install.sh --remote)")
 			}
 			autostartChoice, e := installationAutostart(r, errOut, *vps)
 			if e != nil {
@@ -229,7 +136,6 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		if err != nil {
 			return err
 		}
-		runningEngine := engine
 		var inventory bundle.Manifest
 		if *packageDir != "" {
 			var canonical string
@@ -247,18 +153,8 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		if e != nil {
 			return e
 		}
-		if *nativeBundle != "" && !*vps {
-			native, canonical, err := verifiedNativeInstallation(*nativeBundle, *verificationOutput, *nativeBundleSHA256, runningEngine, inventory, selectedPaths)
-			if err != nil {
-				return err
-			}
-			inventory = native
-			*packageDir = canonical
-			engine = filepath.Join(canonical, localinstall.EngineName())
-			*desktop = filepath.Join(canonical, localinstall.DesktopName())
-		}
 		if *vps {
-			return errors.New("Remote installation uses the official Format-4 installer (install.sh --remote)")
+			return errors.New("Remote installation uses 'fased server install' (or install.sh --remote)")
 		}
 		var accessWizard *bufio.Reader
 		plan, err := installationPrivateAccess(ctx, accessWizard, errOut, *access, *listen, privateaccess.System().Plan, hostprep.PrepareTailscale)
@@ -288,12 +184,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 		if err = desktopRuntime(ctx, runtimeDesktop, *packageDir, *data, *installRuntime, *prepareHost, os.Stdin, errOut); err != nil {
 			return err
 		}
-		signerPath := ""
-		signerSHA := inventory.Files[localinstall.SignerName()].SHA256
-		if signerSHA != "" {
-			signerPath = filepath.Join(filepath.Dir(engine), localinstall.SignerName())
-		}
-		m, err := localinstall.Install(ctx, paths, localinstall.Options{ApplicationSequence: sequence, ApplicationReleaseSHA256: release, Engine: engine, EngineSHA256: inventory.Files[localinstall.EngineName()].SHA256, Desktop: *desktop, DesktopSHA256: inventory.Files[localinstall.DesktopName()].SHA256, Signer: signerPath, SignerSHA256: signerSHA, Listen: *listen, PublicOrigin: *origin, Start: *start, Autostart: *autostart, Upgrade: *upgrade, Location: installLocation(*vps)})
+		m, err := localinstall.Install(ctx, paths, localinstall.Options{ApplicationSequence: sequence, ApplicationReleaseSHA256: release, Engine: engine, EngineSHA256: inventory.Files[localinstall.EngineName()].SHA256, Desktop: *desktop, DesktopSHA256: inventory.Files[localinstall.DesktopName()].SHA256, Listen: *listen, PublicOrigin: *origin, Start: *start, Autostart: *autostart, Upgrade: *upgrade, Location: installLocation(*vps)})
 		if err != nil {
 			return err
 		}
@@ -326,9 +217,6 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			}
 		}
 		maintenance := "manual-only"
-		if !*vps {
-			maintenance = localinstall.PrepareInstallationMaintenance(ctx, m, *start, errOut)
-		}
 		if *interactive {
 			setupURL := ""
 			if url != "" {
@@ -365,9 +253,6 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			if err != nil {
 				return err
 			}
-			if m, e := localinstall.Load(paths); e == nil && m.Location != "remote" {
-				localinstall.PrepareInstallationMaintenance(ctx, m, true, errOut)
-			}
 			setupURL, e := localOwnerSetupLink(ctx, *data, url)
 			if e != nil {
 				return e
@@ -390,20 +275,6 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			return errors.New("service action must be start, stop or status")
 		}
 	case "open":
-		if ownerLink != "" {
-			m, err := localinstall.Load(paths)
-			if err != nil || m.Files[localinstall.DesktopName()] == "" {
-				return errors.New("install the Fased native client to open protected wallets")
-			}
-			if err = checkDesktopRuntime(filepath.Join(m.Root, localinstall.DesktopName())); err != nil {
-				return err
-			}
-			process := exec.Command(filepath.Join(m.Root, localinstall.DesktopName()), "--wallet-owner", ownerLink)
-			if err = process.Start(); err != nil {
-				return err
-			}
-			return process.Process.Release()
-		}
 		if err = localinstall.Start(ctx, paths); err != nil {
 			return err
 		}
@@ -431,17 +302,6 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	return errors.New("unknown installation command")
 }
 
-func preparePackageBrowser(ctx context.Context, diagnostics io.Writer, ownerLink func(context.Context) (string, error), register func(context.Context) error) (string, error) {
-	address, err := ownerLink(ctx)
-	if err != nil {
-		return "", err
-	}
-	if err := register(ctx); err != nil {
-		fmt.Fprintln(diagnostics, "Wallets browser connection is unavailable:", err)
-	}
-	return address, nil
-}
-
 // Bind installation to the running core and the exact verified inventory.
 // An optional external digest pins bundle.json, not a publisher/release channel.
 func verifiedInstallationBundle(directory, engine, desktop, pin string) (bundle.Manifest, string, error) {
@@ -466,9 +326,7 @@ func verifiedInstallationBundle(directory, engine, desktop, pin string) (bundle.
 		actual, err = filepath.Abs(actual)
 	}
 	if err != nil || actual != filepath.Join(directory, localinstall.EngineName()) {
-		if !sealedInstallationEngine(engine, m.Files[localinstall.EngineName()]) {
-			return empty, "", errors.New("run the core from the selected verified package")
-		}
+		return empty, "", errors.New("run the core from the selected verified package")
 	}
 	if desktop != "" {
 		actual, err = filepath.EvalSymlinks(desktop)
@@ -480,52 +338,6 @@ func verifiedInstallationBundle(directory, engine, desktop, pin string) (bundle.
 		}
 	}
 	return m, directory, nil
-}
-
-// The native companion is assembled only beside the held verifier output. Its
-// core, source and version must match the original authenticated headless
-// bundle; its own inventory binds the client and signer copied by install.
-func verifiedNativeInstallation(directory, output, pin, engine string, original bundle.Manifest, paths localinstall.Paths) (bundle.Manifest, string, error) {
-	var empty bundle.Manifest
-	base, err := filepath.Abs(output)
-	if err != nil || pin == "" || directory != filepath.Join(base, "native-bundle") {
-		return empty, "", errors.New("native companion must belong to the verified acquisition")
-	}
-	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return empty, "", errors.New("native companion directory changed")
-	}
-	m, canonical, err := verifiedInstallationBundle(directory, engine, "", pin)
-	if err != nil {
-		return empty, "", err
-	}
-	engineName := localinstall.EngineName()
-	formatOK := original.Schema == 2 && !original.UnsignedEngineering && m.Schema == 3 && !m.UnsignedEngineering
-	if !formatOK && original.Schema == 1 && original.UnsignedEngineering && m.Schema == 1 && m.UnsignedEngineering && compiledNativeFixtureAllowed != nil {
-		formatOK = compiledNativeFixtureAllowed(paths.Root, paths.Data)
-	}
-	if !formatOK || original.Desktop || !m.Desktop || m.Files["fased-signer"].SHA256 == "" || m.Source != original.Source || m.Version != original.Version || len(m.Files) != len(original.Files)+2 || m.Files[engineName] != original.Files[engineName] {
-		return empty, "", errors.New("native companion differs from the verified release")
-	}
-	for name, file := range original.Files {
-		if m.Files[name] != file {
-			return empty, "", errors.New("native companion changed the verified release inventory")
-		}
-	}
-	if compiledNativeSource != original.Source || !releaseNativeDigest(compiledNativeDesktopSHA256) || !releaseNativeDigest(compiledNativeSignerSHA256) || m.Files[localinstall.DesktopName()].SHA256 != compiledNativeDesktopSHA256 || m.Files["fased-signer"].SHA256 != compiledNativeSignerSHA256 {
-		return empty, "", errors.New("native companion differs from the authenticated core's release binding")
-	}
-	return m, canonical, nil
-}
-
-// The attested core carries the hashes of its paired installer payloads. An
-// owner-supplied companion inventory or hash is not release authentication.
-var compiledNativeSource, compiledNativeDesktopSHA256, compiledNativeSignerSHA256 string
-var compiledNativeFixtureAllowed func(root, data string) bool
-
-func releaseNativeDigest(value string) bool {
-	b, err := hex.DecodeString(value)
-	return err == nil && len(b) == 32 && hex.EncodeToString(b) == value
 }
 
 // Keep the terminal handoff on the installed engine and its existing state.

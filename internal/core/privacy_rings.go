@@ -166,7 +166,7 @@ func (s *Store) ensurePrivacyRingRecordLocked(m map[string]privacyRingRecord, wa
 }
 
 func (s *Store) queryHeliusUserRecords(ctx context.Context, svc custody.Backend, walletID, ringID string) []ShieldedRecord {
-	if s.providerFixture || s.fixture != nil || svc == nil {
+	if s.providerFixture || svc == nil {
 		return []ShieldedRecord{}
 	}
 	rawRecs, err := svc.FetchWalletPrivacyRecords(ctx, walletID, custody.HeliusPrivacyProgramID, ringID)

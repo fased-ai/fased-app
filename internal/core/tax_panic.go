@@ -308,37 +308,6 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 		}
 	}
 
-	// Merge Hyperliquid L1 filled order records when configured.
-	if hl := s.hyperliquidRuntime(); hl != nil {
-		hl.mu.Lock()
-		hlOrders := append([]HyperliquidOrderRecord(nil), hl.orders...)
-		hlAddr := hl.address
-		hl.mu.Unlock()
-		for _, ho := range hlOrders {
-			if ho.State != "filled" {
-				continue
-			}
-			t := time.Unix(ho.UpdatedAt, 0).UTC()
-			szStr := nonEmpty(strings.TrimSpace(ho.FilledSize), strings.TrimSpace(ho.Size))
-			pxStr := nonEmpty(strings.TrimSpace(ho.AvgPrice), strings.TrimSpace(ho.LimitPrice))
-			spotUSD := ""
-			if szF, sErr := strconv.ParseFloat(szStr, 64); sErr == nil {
-				if pxF, pErr := strconv.ParseFloat(pxStr, 64); pErr == nil && szF > 0 && pxF > 0 {
-					spotUSD = fmt.Sprintf("%.2f", szF*pxF)
-				}
-			}
-			txRef := fmt.Sprintf("hl-%d", ho.OrderID)
-			if ho.OrderID == 0 {
-				txRef = ho.ID
-			}
-			if ho.IsBuy {
-				writeRow(t, "hyperliquid", hlAddr, "hyperliquid.buy", "buy", spotUSD, "USDC", szStr, ho.Asset, "", "USDC", spotUSD, "", ho.State, txRef, "", "trade")
-			} else {
-				writeRow(t, "hyperliquid", hlAddr, "hyperliquid.sell", "sell", szStr, ho.Asset, spotUSD, "USDC", "", "USDC", spotUSD, "", ho.State, txRef, "", "trade")
-			}
-		}
-	}
-
 	cw.Flush()
 	if err := cw.Error(); err != nil {
 		return nil, "", err

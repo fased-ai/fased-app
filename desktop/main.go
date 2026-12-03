@@ -13,7 +13,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/bundle"
 	"github.com/fased-ai/fased-app/internal/connection"
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/desktop"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/wailsapp/wails/v2"
 	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
@@ -41,7 +40,6 @@ func main() {
 	}
 	state := flag.String("data-dir", dir, "private instance state directory")
 	remote := flag.String("connect", "", "open an existing Remote Fased instance without installing locally")
-	ownerLink := flag.String("wallet-owner", "", "open a separate protected wallet owner window from a public Fased link")
 	version := flag.Bool("version", false, "show version")
 	flag.Parse()
 	if *version {
@@ -51,17 +49,6 @@ func main() {
 	if flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "unexpected arguments")
 		os.Exit(1)
-	}
-	if *ownerLink != "" {
-		if *remote != "" {
-			fmt.Fprintln(os.Stderr, "wallet target must come from its public Fased link")
-			os.Exit(1)
-		}
-		if err := ownerWindow(*ownerLink); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
 	}
 	if *remote != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -79,62 +66,49 @@ func main() {
 	var firstPackage string
 	var firstPackageUnsigned bool
 	if paths, err := localinstall.DefaultPaths(); err == nil && paths.Data == *state {
-		allowSource, fenceErr := desktop.OriginalLocalStartAllowed(paths.Data, os.Getuid())
-		if fenceErr != nil {
-			fmt.Fprintln(os.Stderr, "Local installation needs attention:", fenceErr)
-		}
-		if allowSource {
-			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-			installed, loadErr := localinstall.Load(paths)
-			if errors.Is(loadErr, os.ErrNotExist) {
-				self, e := os.Executable()
-				if e == nil {
-					packageDir := filepath.Dir(self)
-					if m, e := bundle.Verify(packageDir); e == nil && m.Desktop {
-						firstPackage = packageDir
-						firstPackageUnsigned = m.UnsignedEngineering
-					}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		installed, loadErr := localinstall.Load(paths)
+		if errors.Is(loadErr, os.ErrNotExist) {
+			self, e := os.Executable()
+			if e == nil {
+				packageDir := filepath.Dir(self)
+				if m, e := bundle.Verify(packageDir); e == nil && m.Desktop {
+					firstPackage = packageDir
+					firstPackageUnsigned = m.UnsignedEngineering
 				}
-			} else if loadErr == nil {
-				startedUpgraded := false
-				if self, e := os.Executable(); e == nil {
-					packageDir := filepath.Dir(self)
-					if m, e := bundle.Verify(packageDir); e == nil && m.Desktop && !m.UnsignedEngineering {
-						pkgEngine := m.Files[localinstall.EngineName()].SHA256
-						if pkgEngine != "" && installed.Files[localinstall.EngineName()] != pkgEngine {
-							signerPath := ""
-							signerSHA := m.Files[localinstall.SignerName()].SHA256
-							if signerSHA != "" {
-								signerPath = filepath.Join(packageDir, localinstall.SignerName())
-							}
-							if _, upErr := localinstall.Install(ctx, paths, localinstall.Options{
-								Engine:        filepath.Join(packageDir, localinstall.EngineName()),
-								EngineSHA256:  pkgEngine,
-								Desktop:       filepath.Join(packageDir, localinstall.DesktopName()),
-								DesktopSHA256: m.Files[localinstall.DesktopName()].SHA256,
-								Signer:        signerPath,
-								SignerSHA256:  signerSHA,
-								Listen:        installed.Listen,
-								Autostart:     installed.Autostart,
-								Start:         true,
-								Upgrade:       true,
-								Location:      installed.Location,
-							}); upErr != nil {
-								fmt.Fprintln(os.Stderr, "Local desktop core upgrade failed:", upErr)
-							} else {
-								startedUpgraded = true
-							}
+			}
+		} else if loadErr == nil {
+			startedUpgraded := false
+			if self, e := os.Executable(); e == nil {
+				packageDir := filepath.Dir(self)
+				if m, e := bundle.Verify(packageDir); e == nil && m.Desktop && !m.UnsignedEngineering {
+					pkgEngine := m.Files[localinstall.EngineName()].SHA256
+					if pkgEngine != "" && installed.Files[localinstall.EngineName()] != pkgEngine {
+						if _, upErr := localinstall.Install(ctx, paths, localinstall.Options{
+							Engine:        filepath.Join(packageDir, localinstall.EngineName()),
+							EngineSHA256:  pkgEngine,
+							Desktop:       filepath.Join(packageDir, localinstall.DesktopName()),
+							DesktopSHA256: m.Files[localinstall.DesktopName()].SHA256,
+							Listen:        installed.Listen,
+							Autostart:     installed.Autostart,
+							Start:         true,
+							Upgrade:       true,
+							Location:      installed.Location,
+						}); upErr != nil {
+							fmt.Fprintln(os.Stderr, "Local desktop core upgrade failed:", upErr)
+						} else {
+							startedUpgraded = true
 						}
 					}
 				}
-				if !startedUpgraded {
-					_ = localinstall.Start(ctx, paths)
-				}
-			} else {
+			}
+			if !startedUpgraded {
 				_ = localinstall.Start(ctx, paths)
 			}
-			cancel()
+		} else {
+			_ = localinstall.Start(ctx, paths)
 		}
+		cancel()
 	}
 	// This window owns no engine process. Closing it never stops the OS service.
 	options := window.Options(*state)
@@ -163,26 +137,15 @@ func main() {
 					if verifyErr != nil {
 						e = verifyErr
 					} else {
-						signerPath := ""
-						signerSHA := verified.Files[localinstall.SignerName()].SHA256
-						if signerSHA != "" {
-							signerPath = filepath.Join(firstPackage, localinstall.SignerName())
-						}
-						var installed localinstall.Manifest
-						installed, e = localinstall.Install(ctx, paths, localinstall.Options{
+						_, e = localinstall.Install(ctx, paths, localinstall.Options{
 							Engine:        filepath.Join(firstPackage, localinstall.EngineName()),
 							EngineSHA256:  verified.Files[localinstall.EngineName()].SHA256,
 							Desktop:       filepath.Join(firstPackage, localinstall.DesktopName()),
 							DesktopSHA256: verified.Files[localinstall.DesktopName()].SHA256,
-							Signer:        signerPath,
-							SignerSHA256:  signerSHA,
 							Listen:        "127.0.0.1:7331",
 							Start:         true,
 							Location:      "local",
 						})
-						if e == nil {
-							localinstall.PrepareInstallationMaintenance(ctx, installed, true, os.Stderr)
-						}
 					}
 				}
 			}

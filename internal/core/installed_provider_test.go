@@ -26,7 +26,7 @@ func TestInstalledProviderFixtureNativeFailClosed(t *testing.T) {
 		t.Fatal("installed fixture replaced the Native source or selected a general fixture")
 	}
 	view, err := s.Store.Agents(t.Context(), "trading-analyst", "")
-	if err != nil || view.PaperExecutionAvailable || s.Store.fixture != nil || s.Store.sessionFixture || s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
+	if err != nil || view.PaperExecutionAvailable || s.Store.sessionFixture || s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
 		t.Fatal("provider fixture widened permission or fell back to a test key", err)
 	}
 	connection := saveTestConnection(t, s.Store)
@@ -34,9 +34,6 @@ func TestInstalledProviderFixtureNativeFailClosed(t *testing.T) {
 	task := v.Tasks[len(v.Tasks)-1]
 	if _, err = s.Store.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-review", Ref: connection.Ref, Revision: v.Revision, ProfileID: v.ProfileID, TaskIDs: []string{task.ID}, AuthorizationSeconds: 5400, ContinueOnSignOut: true, ContinueAfterRestart: true}); err == nil {
 		t.Fatal("missing OS protection granted restart access")
-	}
-	if _, err = StartInstalledProviderFixture(t.Context(), fixtureDir(t), "127.0.0.1:0", "", nil, "signer.json"); err == nil {
-		t.Fatal("provider-only fixture admitted a signer")
 	}
 	standalone, err := StartAgentFixture(t.Context(), fixtureDir(t), "127.0.0.1:0", "", nil)
 	if err != nil {

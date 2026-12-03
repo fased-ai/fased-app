@@ -3,14 +3,51 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/equities"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
+
+func stage4Req(h http.Handler, method, baseURL, path, body, token, origin, csrf string) *httptest.ResponseRecorder {
+	return stage4ReqWithStepUp(h, method, baseURL, path, body, token, origin, csrf, "")
+}
+
+func stage4ReqWithStepUp(h http.Handler, method, baseURL, path, body, token, origin, csrf, stepUp string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, baseURL+path, strings.NewReader(body))
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	if origin != "" {
+		r.Header.Set("Origin", origin)
+	}
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	if csrf != "" {
+		r.Header.Set("X-CSRF-Token", csrf)
+	}
+	if stepUp != "" {
+		r.Header.Set("X-Fased-Step-Up", stepUp)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+func stage4StepUpToken(t *testing.T, h *HTTPHandler, token, action, walletID string) string {
+	t.Helper()
+	tok, _, err := h.issueStepUpToken(token, action, walletID, "")
+	if err != nil {
+		t.Fatalf("issueStepUpToken(%s/%s): %v", action, walletID, err)
+	}
+	return tok
+}
 
 func TestStage5CEXAndEquitiesCoreRoutesAndTools(t *testing.T) {
 	t.Parallel()
@@ -30,7 +67,7 @@ func TestStage5CEXAndEquitiesCoreRoutesAndTools(t *testing.T) {
 	}
 
 	// 2. WEN remains held and AllowedAgentVaultVenue includes Stage 5 venues only.
-	if signer.AllowedAgentVaultVenue("wen") || !signer.AllowedAgentVaultVenue("binance") || !signer.AllowedAgentVaultVenue("alpaca") {
+	if venuecrypto.AllowedAgentVaultVenue("wen") || !venuecrypto.AllowedAgentVaultVenue("binance") || !venuecrypto.AllowedAgentVaultVenue("alpaca") {
 		t.Fatal("unexpected AllowedAgentVaultVenue behavior")
 	}
 

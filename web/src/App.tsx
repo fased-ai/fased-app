@@ -16,9 +16,6 @@ const Wallets = lazy(() =>
 const LocalAgents = lazy(() =>
   import("./pages/LocalAgents").then((m) => ({ default: m.LocalAgents })),
 );
-const Terminals = lazy(() =>
-  import("./pages/Terminals").then((m) => ({ default: m.Terminals })),
-);
 const Agents = lazy(() =>
   import("./pages/Agents").then((m) => ({ default: m.Agents })),
 );
@@ -78,7 +75,6 @@ function WorkspaceShell() {
       chat: t("Chat"),
       agents: t("Chat"),
       wallets: t("Wallets"),
-      terminals: t("Terminals"),
     };
     const label = labels[section] || "";
     document.title = label ? `Fased · ${label}` : "Fased";
@@ -186,13 +182,6 @@ function WorkspaceShell() {
                   <Agents />
                 </Suspense>
               )
-            ) : section === "terminals" ? (
-              <Suspense
-                key="terminals"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <Terminals />
-              </Suspense>
             ) : (
               <Overview />
             )}

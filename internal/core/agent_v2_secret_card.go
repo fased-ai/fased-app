@@ -96,88 +96,8 @@ func previewRequestSecret(ctx context.Context, s *Store, _ string, rawArgs json.
 			PayloadJSON: string(payload),
 		}, nil
 
-	case secretCardKindRPCAPIKey:
-		if s == nil {
-			return approvalDraft{}, errors.New("workspace store unavailable")
-		}
-		accView, err := s.Accounts(ctx)
-		if err != nil {
-			return approvalDraft{}, errors.New("wallets unavailable")
-		}
-		target := strings.TrimSpace(a.AccountID)
-		var matched *Account
-		for i := range accView.Record.Accounts {
-			acc := &accView.Record.Accounts[i]
-			if target != "" {
-				if acc.ID == target || strings.EqualFold(acc.Name, target) {
-					matched = acc
-					break
-				}
-			} else if acc.RPC != nil && (acc.RPC.Endpoint == FixtureRPCURL || rpcProviderRequiresKey(rpcProvider(acc.RPC.Endpoint, acc.Network))) {
-				matched = acc
-				break
-			}
-		}
-		if matched == nil && target == "" {
-			for i := range accView.Record.Accounts {
-				if accView.Record.Accounts[i].RPC != nil {
-					matched = &accView.Record.Accounts[i]
-					break
-				}
-			}
-		}
-		if matched == nil {
-			return approvalDraft{}, errors.New("request_secret rpc_api_key requires an existing wallet with configured RPC")
-		}
-		if matched.RPC == nil {
-			return approvalDraft{}, errors.New("configure an RPC endpoint for the selected wallet first")
-		}
-		version := 1
-		if matched.Version == 2 || managedNetworkAccount(*matched) || ordinaryNetworkAccount(*matched) {
-			version = 2
-		}
-		if version == 2 && !rpcProviderRequiresKey(rpcProvider(matched.RPC.Endpoint, matched.Network)) {
-			return approvalDraft{}, errors.New("selected wallet RPC endpoint does not require an API key")
-		}
-		status, _ := s.RPCCredential(ctx, RPCCredentialCommand{
-			AccountID: matched.ID,
-			Revision:  accView.Record.Revision,
-			Action:    "status",
-		})
-		ref := strings.TrimSpace(a.Ref)
-		if ref == "" {
-			ref = status.Ref
-		}
-		label := strings.TrimSpace(a.Label)
-		if label == "" {
-			label = matched.Name + " RPC API key"
-		}
-		if len(label) > 80 {
-			label = sanitizeV2Title(label, "RPC API key")
-		}
-		summary := "Enter RPC API key for " + sanitizeV2Title(matched.Name, matched.ID)
-		if reason != "" {
-			summary = reason
-		}
-		payload, _ := json.Marshal(requestSecretPayload{
-			Kind:             kind,
-			AccountID:        matched.ID,
-			AccountName:      matched.Name,
-			Ref:              ref,
-			Network:          matched.Network,
-			RPCEndpoint:      sanitizePublicURL(matched.RPC.Endpoint),
-			Label:            label,
-			Reason:           reason,
-			OSVaultAvailable: osVault,
-		})
-		return approvalDraft{
-			Title:       "Secret request: " + sanitizeV2Title(matched.Name, matched.ID) + " RPC API key",
-			Summary:     sanitizeV2Title(summary, "RPC API key"),
-			PayloadJSON: string(payload),
-		}, nil
-
 	default:
-		return approvalDraft{}, errors.New("request_secret kind must be provider_api_key or rpc_api_key")
+		return approvalDraft{}, errors.New("request_secret kind must be provider_api_key")
 	}
 }
 
@@ -253,39 +173,6 @@ func executeRequestSecretWithInput(ctx context.Context, s *Store, ap AgentApprov
 			"ref":         view.Ref,
 			"name":        view.Name,
 			"osProtected": view.OSProtected,
-		}, nil
-
-	case secretCardKindRPCAPIKey:
-		accView, err := s.Accounts(ctx)
-		if err != nil {
-			return nil, errors.New("wallets unavailable")
-		}
-		status, _ := s.RPCCredential(ctx, RPCCredentialCommand{
-			AccountID: payload.AccountID,
-			Revision:  accView.Record.Revision,
-			Action:    "status",
-		})
-		rpcView, err := s.RPCCredential(ctx, RPCCredentialCommand{
-			AccountID:  payload.AccountID,
-			Revision:   accView.Record.Revision,
-			Ref:        status.Ref,
-			Action:     "save",
-			Key:        val,
-			Passphrase: string(passBytes),
-		})
-		if err != nil {
-			if strings.Contains(err.Error(), val) {
-				return nil, errors.New("failed to save RPC credential securely")
-			}
-			return nil, err
-		}
-		return map[string]any{
-			"status":      "saved",
-			"kind":        payload.Kind,
-			"accountId":   payload.AccountID,
-			"accountName": payload.AccountName,
-			"ref":         rpcView.Ref,
-			"osProtected": rpcView.OSProtected,
 		}, nil
 
 	default:

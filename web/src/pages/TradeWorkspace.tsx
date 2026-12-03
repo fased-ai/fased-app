@@ -11,7 +11,6 @@ import {
   Shield,
 } from "../icons";
 import { Dialog } from "../components/shared";
-import { signWalletStandardTransaction } from "../wallet-standard";
 import {
   cancelVenueAccountOrder,
   executeNativeWalletReview,
@@ -25,7 +24,6 @@ import {
   requestPasskeyStepUpToken,
   requestStepUpToken,
   setLocalOwnerPassword,
-  submitHardwareSignedReview,
   type JupiterSwapQuoteRequest,
   type JupiterSwapQuoteResponse,
   type SolanaWallet,
@@ -1118,46 +1116,24 @@ export function TradeWorkspace() {
         },
         { label: "Tx Digest", value: rev.txDigest, mono: true },
       ];
-      if (rev.custody === "hardware_standard") {
-        const acct = accounts.find((a) => a.id === res.walletHandle);
-        if (!acct?.address) {
-          throw new Error(
-            t("Hardware wallet address unavailable; refresh accounts first"),
+      await runTradeWithStepUp(
+        "execute",
+        res.walletId,
+        async (stepUp) => {
+          const out = await executeNativeWalletReview(
+            core,
+            res.walletId,
+            rev.id,
+            stepUp,
           );
-        }
-        const signedB64 = await signWalletStandardTransaction({
-          unsignedTxBase64: rev.unsignedTxBase64,
-          expectedAddress: acct.address,
-          cluster: res.cluster,
-        });
-        const out = await submitHardwareSignedReview(
-          core,
-          res.walletId,
-          rev.id,
-          signedB64,
-        );
-        setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
-        await refreshTrade();
-      } else {
-        await runTradeWithStepUp(
-          "execute",
-          res.walletId,
-          async (stepUp) => {
-            const out = await executeNativeWalletReview(
-              core,
-              res.walletId,
-              rev.id,
-              stepUp,
-            );
-            setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
-            await refreshTrade();
-          },
-          undefined,
-          rev.txDigest,
-          summary,
-          technical,
-        );
-      }
+          setTradeNotice(`${t("Swap submitted")} (${out.entry.state})`);
+          await refreshTrade();
+        },
+        undefined,
+        rev.txDigest,
+        summary,
+        technical,
+      );
     } catch (err) {
       setTradeError(err instanceof Error ? err.message : t("Swap failed"));
     } finally {

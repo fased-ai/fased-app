@@ -46,7 +46,7 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
           # Enforce zero reachable vulnerabilities across all shipping binaries & desktop module.
-          govulncheck ./cmd/fased-app ./cmd/fased-signer ./cmd/fased-install ./cmd/fased-package ./cmd/fased-release-candidate
+          govulncheck ./cmd/fased-app ./cmd/fased-package
           (cd desktop && govulncheck ./...)
       - name: Bounded Go fuzzing across all discovered fuzz targets
         env:

@@ -14,10 +14,9 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/desktop"
 )
 
-var agentsPublicClient = desktop.NewPublicClient
+var agentsPublicClient = newApplicationUpdatesClient
 
 func agentsCommand(args []string, in *os.File, out, errOut io.Writer) error {
 	flags := flag.NewFlagSet("agents", flag.ContinueOnError)
@@ -110,9 +109,7 @@ func agentsCommand(args []string, in *os.File, out, errOut io.Writer) error {
 	if *custodyOnchain && enrolled {
 		return errors.New("Remote Onchain authority requires the installed Remote app identity")
 	}
-	if *custodyOnchain {
-		e = loadOnchainSession(ctx, c, *dir)
-	} else if enrolled {
+	if enrolled {
 		e = c.NativeLocalOwner(ctx)
 	} else {
 		e = c.LoadSession(ctx, *dir)

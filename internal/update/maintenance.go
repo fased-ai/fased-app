@@ -462,16 +462,11 @@ func (p MaintenancePackage) Validate() error {
 		validateComponents(p.Components) != nil {
 		return errors.New("invalid protected maintenance package")
 	}
-	contracts := make([]Contract, 0, len(p.Components))
 	for _, c := range p.Components {
 		if c.Version != p.Version || !slices.Contains(c.Contract.Features, JournalBasePackageFeature) || c.Contract.Component == "core" && c.Artifact.File != "fased-app" ||
 			c.Contract.Component == "signer" && c.Artifact.File != "fased-signer" {
 			return errors.New("protected maintenance package components differ")
 		}
-		contracts = append(contracts, c.Contract)
-	}
-	if !OrdinaryContracts(contracts) {
-		return errors.New("ordinary custody package contracts required")
 	}
 	if p.NativeDesktop != nil && (p.NativeDesktop.File != "fased-desktop" || p.NativeDesktop.Size <= 0 || p.NativeDesktop.Size > 64<<20 || !hashOK(p.NativeDesktop.SHA256)) {
 		return errors.New("invalid protected desktop artifact")

@@ -1,8 +1,6 @@
 package window
 
 import (
-	"os"
-	"os/exec"
 	"runtime"
 
 	fasedapp "github.com/fased-ai/fased-app"
@@ -33,17 +31,6 @@ func MacApplicationMenu() *menu.Menu {
 // There are no custom Go bindings or window-close hooks that control the engine.
 func Options(data string) *options.App {
 	h := desktop.NewHandler(data, fasedapp.UI())
-	h.SetWalletOwnerOpener(func(link string) error {
-		self, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		cmd := exec.Command(self, "--wallet-owner", link)
-		if err = cmd.Start(); err != nil {
-			return err
-		}
-		return cmd.Process.Release()
-	})
 	return &options.App{
 		Title:            "Fased App",
 		Width:            1440,

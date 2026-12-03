@@ -178,22 +178,6 @@ export function main() {
     files[engineName] = inspectFile(path.join(stage, engineName));
 
     if (os === "linux") {
-      execFileSync(
-        "go",
-        [
-          "build",
-          "-buildvcs=false",
-          "-trimpath",
-          "-ldflags",
-          ldflags,
-          "-o",
-          path.join(stage, "fased-signer"),
-          "./cmd/fased-signer",
-        ],
-        { env, stdio: "inherit" },
-      );
-      chmodSync(path.join(stage, "fased-signer"), 0o755);
-      files["fased-signer"] = inspectFile(path.join(stage, "fased-signer"));
       for (const [dstName, srcRel] of Object.entries(LINUX_PLATFORM_FILES)) {
         const dstPath = path.join(stage, dstName);
         copyFileSync(path.join(repoRoot, srcRel), dstPath);

@@ -1,9 +1,7 @@
 import { swapState } from "../onchain";
-import { SwapResultFacts, SwapRecoveryActions } from "./OnchainSwap";
 import { resolveLanguage, translate } from "../ui-language";
 import { useUI } from "../ui-preferences";
 import type { AgentRun, AgentTask, AgentView } from "../agents";
-import { useWorkspace } from "../workspace";
 import { Badge } from "../components/shared";
 import { safeHttpsHref } from "../agents-v2";
 import { PaperResultFacts, paperOutcome } from "./AgentStrategies";
@@ -33,7 +31,6 @@ export function TaskRunCard({
   onRunInChat?: (task: AgentTask, run?: AgentRun) => void;
 }) {
   const { t: uiText } = useUI();
-  const { agents } = useWorkspace();
 
   const task =
     run.profileId === v.profileId
@@ -106,26 +103,6 @@ export function TaskRunCard({
                 uiText("Saved result")}
       </p>
       {run.paper && <PaperResultFacts result={run.paper} />}
-      {run.swap && (
-        <>
-          <SwapResultFacts
-            result={run.swap}
-            quote={task?.swap?.proposal.quote}
-            recovery={v.onchain?.recovery?.find((x) => x.taskId === run.taskId)}
-          />
-          <div className="row-actions">
-            <SwapRecoveryActions
-              recovery={v.onchain?.recovery?.find(
-                (x) => x.taskId === run.taskId,
-              )}
-              disabled={agents.busy}
-              onAction={(action, id) => {
-                void agents.change({ action, swap: { id } });
-              }}
-            />
-          </div>
-        </>
-      )}
       {run.watch && run.analysis?.state === "completed" && answer && (
         <p className="ai-answer">{answer}</p>
       )}

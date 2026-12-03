@@ -18,6 +18,9 @@ import (
 )
 
 func (s *Service) getWalletLocked(ctx context.Context, idOrHandle string) (WalletPublic, error) {
+	if s.db == nil {
+		return WalletPublic{}, errors.New("custody store closed")
+	}
 	clean := strings.TrimSpace(idOrHandle)
 	cleanID := strings.TrimPrefix(clean, "@wallet:")
 	var (

@@ -292,7 +292,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		return existing, nil
 	}
 	cust, _ := s.custodyBackend()
-	isFixture := s.fixture != nil || !s.rpcAdmission
+	isFixture := !s.rpcAdmission
 	wenMiningMu.Lock()
 	if existing := wenMiningEngines[s]; existing != nil {
 		wenMiningMu.Unlock()
@@ -321,7 +321,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 }
 
 func (s *Store) startWENMiningSelfKeeper(ctx context.Context) {
-	if s == nil || s.dir == "" || s.fixture != nil || !s.rpcAdmission {
+	if s == nil || s.dir == "" || !s.rpcAdmission {
 		return
 	}
 	wenMiningMu.Lock()

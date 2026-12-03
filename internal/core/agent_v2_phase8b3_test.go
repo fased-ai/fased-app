@@ -10,8 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"github.com/fased-ai/fased-app/internal/signer"
 )
 
 func createPendingApprovalFixture(t *testing.T, s *Store, threadID, toolName string, rawArgs json.RawMessage) AgentApproval {
@@ -188,78 +186,6 @@ func TestSecretCardProviderAndRPCFlow(t *testing.T) {
 		wrongToolResp.Body.Close()
 		if wrongToolResp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("expected 400 when attaching secret to non-request_secret approval, got %d", wrongToolResp.StatusCode)
-		}
-	})
-
-	t.Run("RPCAPIKey-SavesEncryptedVault-ZeroTranscriptLeak", func(t *testing.T) {
-		t.Parallel()
-		s := fixtureStore(t)
-		claimFixture(t, s)
-		rec := defaultAccounts()
-		acc := publicRecord()
-		rec.Accounts = []Account{acc}
-		accView, err := s.UpdateAccounts(t.Context(), rec)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := s.ConfigureAccountRPC(t.Context(), RPCConfigInput{
-			AccountID: acc.ID,
-			Revision:  accView.Record.Revision,
-			Endpoint:  FixtureRPCURL,
-			Network:   signer.FixtureNetwork,
-		}); err != nil {
-			t.Fatal(err)
-		}
-
-		thread, err := s.CreateThread(t.Context(), "operator", "RPC Secret Test", "", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		ap := createPendingApprovalFixture(t, s, thread.ID, "request_secret", json.RawMessage(`{"kind":"rpc_api_key"}`))
-
-		rpcSecret := "fased-rpc-test-disposable-secret-012345"
-		rpcPass := "Disposable RPC vault password 123"
-		res, err := s.ResolveAgentV2ApprovalWithSecret(t.Context(), ap.ID, "approve", "", &AgentV2SecretSubmission{
-			Value:      rpcSecret,
-			Passphrase: rpcPass,
-		}, false, nil)
-		if err != nil {
-			t.Fatalf("ResolveAgentV2ApprovalWithSecret failed: %v", err)
-		}
-		if res.Approval.Status != "approved" || res.ToolCall.Status != "completed" {
-			t.Fatalf("unexpected RPC secret result: %+v", res)
-		}
-
-		// Confirm RPC vault saved cleanly and verifies with passphrase.
-		curAcc, err := s.Accounts(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		status, err := s.RPCCredential(t.Context(), RPCCredentialCommand{
-			AccountID: acc.ID,
-			Revision:  curAcc.Record.Revision,
-			Action:    "status",
-		})
-		if err != nil || !status.Saved || status.Ref == "" {
-			t.Fatalf("expected saved RPC credential after secret card, got %+v err=%v", status, err)
-		}
-		if _, err := s.RPCCredential(t.Context(), RPCCredentialCommand{
-			AccountID:  acc.ID,
-			Revision:   curAcc.Record.Revision,
-			Ref:        status.Ref,
-			Action:     "verify",
-			Passphrase: rpcPass,
-		}); err != nil {
-			t.Fatalf("verify saved RPC credential failed: %v", err)
-		}
-
-		// Ensure RPC secret/passphrase never touched agents.sqlite.
-		dbRaw, err := os.ReadFile(filepath.Join(s.dir, "agents.sqlite"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(dbRaw), rpcSecret) || strings.Contains(string(dbRaw), rpcPass) {
-			t.Fatal("RPC secret or passphrase leaked into agents.sqlite")
 		}
 	})
 }

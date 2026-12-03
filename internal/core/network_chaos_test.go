@@ -9,10 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -119,98 +117,6 @@ func TestNetworkChaosSSEAndHTTPGuards(t *testing.T) {
 
 func TestNetworkChaosSolanaRPCAndDialFallback(t *testing.T) {
 	t.Parallel()
-
-	t.Run("walletRPCCaller recovers from single 429 and rejects persistent 429 or EOF", func(t *testing.T) {
-		var calls atomic.Int32
-		rtRecover := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			var req struct {
-				ID int `json:"id"`
-			}
-			_ = jsonDecoderDecode(r.Body, &req)
-			n := calls.Add(1)
-			if n == 1 {
-				return &http.Response{
-					StatusCode: http.StatusTooManyRequests,
-					Header:     http.Header{"Content-Type": []string{"text/html"}},
-					Body:       io.NopCloser(strings.NewReader("rate limited")),
-					Request:    r,
-				}, nil
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":` + strconv.Itoa(req.ID) + `,"result":"5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"}`)),
-				Request:    r,
-			}, nil
-		})
-		caller := walletRPCCaller(t.Context(), "https://api.mainnet-beta.solana.com", rtRecover, func() error { return nil })
-		var genesis string
-		if err := caller("getGenesisHash", []any{}, &genesis); err != nil || genesis != solanaGenesis("mainnet-beta") {
-			t.Fatalf("expected 429 recovery, got genesis=%q err=%v", genesis, err)
-		}
-
-		rtEOF := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(&failingReader{chunks: [][]byte{[]byte(`{"jsonrpc":"2.0","id":1`)}, err: io.ErrUnexpectedEOF}),
-				Request:    r,
-			}, nil
-		})
-		callerEOF := walletRPCCaller(t.Context(), "https://api.mainnet-beta.solana.com", rtEOF, func() error { return nil })
-		if err := callerEOF("getGenesisHash", []any{}, &genesis); err == nil {
-			t.Fatal("expected mid-stream EOF failure")
-		}
-	})
-
-	t.Run("chunked gzipped public RPC response and slow-loris cancellation", func(t *testing.T) {
-		var step atomic.Int32
-		releaseSlow := make(chan struct{})
-		srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if step.Load() == 1 {
-				select {
-				case <-r.Context().Done():
-				case <-releaseSlow:
-				}
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("Content-Encoding", "gzip")
-			gz := gzip.NewWriter(w)
-			flusher, _ := w.(http.Flusher)
-			var req struct {
-				ID int `json:"id"`
-			}
-			_ = jsonDecoderDecode(r.Body, &req)
-			res := solanaGenesis("devnet")
-			if req.ID == 2 {
-				res = "ok"
-			}
-			_, _ = gz.Write([]byte(`{"jsonrpc":"2.0","id":`))
-			if flusher != nil {
-				flusher.Flush()
-			}
-			_, _ = gz.Write([]byte(strconv.Itoa(req.ID) + `,"result":"` + res + `"}`))
-			_ = gz.Close()
-		}))
-		defer srv.Close()
-		defer srv.CloseClientConnections()
-		defer close(releaseSlow)
-
-		rt := loopbackRPCTLSTransport(t, srv, "api.devnet.solana.com")
-		res, err := checkPublicRPC(t.Context(), RPCCheckRequest{Endpoint: "https://api.devnet.solana.com", Network: "devnet"}, rt)
-		if err != nil || !res.LiveRPC || res.GenesisHash != solanaGenesis("devnet") {
-			t.Fatalf("chunked gzipped RPC check failed: res=%+v err=%v", res, err)
-		}
-
-		step.Store(1)
-		slowCtx, cancel := context.WithTimeout(t.Context(), 80*time.Millisecond)
-		defer cancel()
-		if _, err := checkPublicRPC(slowCtx, RPCCheckRequest{Endpoint: "https://api.devnet.solana.com", Network: "devnet"}, rt); err == nil {
-			t.Fatal("expected slow-loris context timeout failure")
-		}
-		rt.transport.CloseIdleConnections()
-	})
 
 	t.Run("dialPublicRPC blackhole ipv6 fallback and concurrent cancellation race check", func(t *testing.T) {
 		c1, c2 := net.Pipe()

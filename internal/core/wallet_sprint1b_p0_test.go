@@ -42,7 +42,6 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 
 	s := fixtureStore(t)
 	s.providerFixture = false
-	s.fixture = nil
 	s.allowLiveCustody = false
 
 	svc, err := s.custodyBackend()
