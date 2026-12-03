@@ -66,6 +66,14 @@ func (s *Service) SetHooks(hooks ControllerHooks) {
 	s.hooks = hooks
 }
 
+// Close releases idle HTTP connections held by the Telegram bot client.
+func (s *Service) Close() error {
+	if s != nil && s.client != nil && s.client.httpClient != nil {
+		s.client.httpClient.CloseIdleConnections()
+	}
+	return nil
+}
+
 func (s *Service) getHooks() ControllerHooks {
 	s.mu.Lock()
 	defer s.mu.Unlock()

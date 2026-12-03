@@ -3,19 +3,16 @@ package telegram
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/news"
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
 const (
@@ -33,44 +30,6 @@ func redactToken(msg, token string) string {
 		msg = strings.ReplaceAll(msg, trimmed, "[REDACTED]")
 	}
 	return msg
-}
-
-func dialSafeTelegram(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	if parsed, err := netip.ParseAddr(host); err == nil {
-		a := parsed.Unmap()
-		if !news.PublicIP(a) {
-			return nil, fmt.Errorf("blocked non-public IP %s", a)
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
-	}
-	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("resolve host %q: %w", host, err)
-	}
-	var lastErr error
-	for _, r := range resolved {
-		parsed, ok := netip.AddrFromSlice(r.IP)
-		if !ok {
-			continue
-		}
-		a := parsed.Unmap()
-		if !news.PublicIP(a) {
-			continue
-		}
-		conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
-		if dErr == nil {
-			return conn, nil
-		}
-		lastErr = dErr
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, fmt.Errorf("no public unicast IP resolved for host %q", host)
 }
 
 type sendRateLimiter struct {
@@ -106,31 +65,24 @@ func newBotClient(override http.RoundTripper, nowFn func() time.Time) *botClient
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	transport := override
-	if transport == nil {
-		dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-		transport = &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialSafeTelegram(ctx, dialer, network, addr)
-			},
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          4,
-			IdleConnTimeout:       30 * time.Second,
+	var httpClient *http.Client
+	if override != nil {
+		httpClient = &http.Client{
+			Transport:     override,
+			Timeout:       35 * time.Second,
+			CheckRedirect: netguard.RefuseRedirects,
+		}
+	} else {
+		httpClient = netguard.NewSafeClient(35*time.Second, netguard.Options{
+			DialTimeout:           5 * time.Second,
 			TLSHandshakeTimeout:   5 * time.Second,
 			ResponseHeaderTimeout: 35 * time.Second,
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		}
+			MaxIdleConns:          4,
+		})
 	}
 	return &botClient{
-		httpClient: &http.Client{
-			Transport: transport,
-			Timeout:   35 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-		now: nowFn,
+		httpClient: httpClient,
+		now:        nowFn,
 	}
 }
 

@@ -116,6 +116,15 @@ func doctorCommand(args []string, out, errOut io.Writer) error {
 	coreDB := core.InspectSQLiteHealth(ctx, filepath.Join(absData, "core.sqlite"))
 	agentsDB := core.InspectSQLiteHealth(ctx, filepath.Join(absData, "agents.sqlite"))
 	rep.Databases = []core.SQLiteHealthReport{coreDB, agentsDB}
+	for _, rel := range core.DiscoverOptionalStateSQLitePaths(absData) {
+		p := filepath.Join(absData, filepath.FromSlash(rel))
+		if _, err := os.Lstat(p); err != nil {
+			continue
+		}
+		db := core.InspectSQLiteHealth(ctx, p)
+		db.Name = rel
+		rep.Databases = append(rep.Databases, db)
+	}
 	for _, db := range rep.Databases {
 		if db.Exists && !db.Healthy {
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%s integrity check failed (%s)", db.Name, db.QuickCheck))

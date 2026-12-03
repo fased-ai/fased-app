@@ -8,8 +8,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func TestRunnerWakeupSignatureVerification(t *testing.T) {
@@ -99,5 +101,35 @@ func TestCloudAlertsAndHubHTTPHelpers(t *testing.T) {
 	}
 	if err := PublishRemoteHubPackage(ctx, srv.Client(), srv.URL, pkgs[0]); err != nil {
 		t.Fatalf("PublishRemoteHubPackage: %v", err)
+	}
+}
+
+func TestFormatCloudHTTPErrorSanitizesAndTruncates(t *testing.T) {
+	t.Parallel()
+	// > 10 KiB body with control chars, newlines, and multi-byte UTF-8 rune boundary around 512 bytes.
+	payload := append([]byte("line1\nline2\r\t\x00\x1b"), []byte(strings.Repeat("é", 6000))...)
+	err := formatCloudHTTPError("cloud runner relay", 502, payload)
+	if err == nil {
+		t.Fatal("expected formatted error")
+	}
+	msg := err.Error()
+	if !strings.HasPrefix(msg, "cloud runner relay HTTP 502: ") {
+		t.Fatalf("unexpected prefix: %q", msg)
+	}
+	if !strings.HasSuffix(msg, "...[truncated]") {
+		t.Fatalf("expected truncated suffix, got %q", msg)
+	}
+	if !utf8.ValidString(msg) {
+		t.Fatalf("truncated error is not valid UTF-8: %q", msg)
+	}
+	if strings.ContainsAny(msg, "\n\r\t\x00\x1b") {
+		t.Fatalf("control/newline leaked into formatted error: %q", msg)
+	}
+	bodyPart := strings.TrimSuffix(strings.TrimPrefix(msg, "cloud runner relay HTTP 502: "), "...[truncated]")
+	if len(bodyPart) > maxCloudErrorBodyBytes {
+		t.Fatalf("truncated body exceeded %d bytes: %d", maxCloudErrorBodyBytes, len(bodyPart))
+	}
+	if emptyErr := formatCloudHTTPError("runner status", 503, []byte(" \n\t ")); emptyErr.Error() != "runner status HTTP 503" {
+		t.Fatalf("unexpected empty body formatting: %q", emptyErr.Error())
 	}
 }

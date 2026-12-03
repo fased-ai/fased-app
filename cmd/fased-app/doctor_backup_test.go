@@ -189,3 +189,49 @@ func TestSprint4ABackupRestoreDynamicMarketDataAndSolTokensSQLite(t *testing.T) 
 		}
 	}
 }
+
+func TestDoctorInspectsOptionalEngineSQLiteAndDetectsCorruption(t *testing.T) {
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "doctor-opt")
+	store, err := core.OpenStore(dataDir)
+	if err != nil {
+		t.Fatalf("OpenStore: %v", err)
+	}
+	tasksFile := filepath.Join(dataDir, "tasks", "tasks.sqlite")
+	if err := os.MkdirAll(filepath.Dir(tasksFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SnapshotSQLite(t.Context(), filepath.Join(dataDir, "core.sqlite"), tasksFile); err != nil {
+		t.Fatalf("seed tasks.sqlite: %v", err)
+	}
+	deskFile := filepath.Join(dataDir, "desk", "desk.sqlite")
+	if err := os.MkdirAll(filepath.Dir(deskFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deskFile, []byte("not-a-valid-sqlite-header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_ = store.Close()
+
+	var docOut bytes.Buffer
+	if err := run([]string{"doctor", "--data-dir", dataDir, "--json"}, nil, &docOut, io.Discard); err != nil {
+		t.Fatalf("doctor failed: %v", err)
+	}
+	var doc doctorReport
+	if err := json.Unmarshal(docOut.Bytes(), &doc); err != nil {
+		t.Fatalf("invalid doctor json: %v\n%s", err, docOut.String())
+	}
+	if doc.Healthy {
+		t.Fatalf("expected doc.Healthy=false with corrupted desk/desk.sqlite, got %+v", doc)
+	}
+	byName := make(map[string]core.SQLiteHealthReport, len(doc.Databases))
+	for _, db := range doc.Databases {
+		byName[db.Name] = db
+	}
+	if got := byName["tasks/tasks.sqlite"]; !got.Exists || !got.Healthy {
+		t.Fatalf("expected healthy tasks/tasks.sqlite in doctor report, got %+v", got)
+	}
+	if got := byName["desk/desk.sqlite"]; !got.Exists || got.Healthy {
+		t.Fatalf("expected unhealthy desk/desk.sqlite in doctor report, got %+v", got)
+	}
+}

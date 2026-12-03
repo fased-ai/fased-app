@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -72,18 +71,6 @@ func ValidatePeerEndpoint(raw string) (string, error) {
 	}
 	path := strings.TrimRight(u.EscapedPath(), "/")
 	return "https://" + strings.ToLower(u.Host) + path, nil
-}
-
-func dialRelayAddress(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
-	var dialFn func(context.Context, string, string) (net.Conn, error)
-	if dialer != nil {
-		dialFn = dialer.DialContext
-	}
-	return netguard.SafeDialContext(netguard.Options{
-		AllowTailscaleHosts: true,
-		DialTimeout:         4 * time.Second,
-		Dial:                dialFn,
-	})(ctx, network, addr)
 }
 
 func newRelayHTTPClient(override http.RoundTripper) *http.Client {

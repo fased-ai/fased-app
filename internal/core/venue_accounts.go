@@ -599,6 +599,15 @@ func (s *Store) MigrateLegacyHyperliquidAgentKeys(ctx context.Context) (int, err
 	return migrated, nil
 }
 
+var (
+	pooledHLInfoMainnetOnce sync.Once
+	pooledHLInfoMainnet     *hyperliquid.Client
+	pooledHLInfoMainnetErr  error
+	pooledHLInfoTestnetOnce sync.Once
+	pooledHLInfoTestnet     *hyperliquid.Client
+	pooledHLInfoTestnetErr  error
+)
+
 func (s *Store) hyperliquidInfoClient(network string) (*hyperliquid.Client, error) {
 	netName := strings.ToLower(strings.TrimSpace(network))
 	if netName != "testnet" {
@@ -607,7 +616,16 @@ func (s *Store) hyperliquidInfoClient(network string) (*hyperliquid.Client, erro
 	if cli := s.stage4HyperliquidClient(netName); cli != nil {
 		return cli, nil
 	}
-	return hyperliquid.NewClient(netName)
+	if netName == "testnet" {
+		pooledHLInfoTestnetOnce.Do(func() {
+			pooledHLInfoTestnet, pooledHLInfoTestnetErr = hyperliquid.NewClient("testnet")
+		})
+		return pooledHLInfoTestnet, pooledHLInfoTestnetErr
+	}
+	pooledHLInfoMainnetOnce.Do(func() {
+		pooledHLInfoMainnet, pooledHLInfoMainnetErr = hyperliquid.NewClient("mainnet")
+	})
+	return pooledHLInfoMainnet, pooledHLInfoMainnetErr
 }
 
 func (s *Store) loadVenueAccountRecord(id string) (venueAccountRecord, error) {
@@ -1348,10 +1366,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 	}
 
 	// Live Relay or LI.FI quote probe (gracefully degrades to deterministic estimate if upstream is unreachable).
-	client := netguard.NewSafeClient(8*time.Second, netguard.Options{})
-	if s.marketDataTransport != nil {
-		client = &http.Client{Timeout: 8 * time.Second, Transport: s.marketDataTransport}
-	}
+	client := s.sharedPublicHTTPClient(8*time.Second, netguard.RefuseRedirects)
 	inCurrency := onchain.USDC
 	inAmountRaw := strconv.FormatInt(int64(amt*1_000_000), 10)
 	if asset == "SOL" {

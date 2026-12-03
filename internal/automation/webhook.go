@@ -5,19 +5,16 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/news"
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
 const (
@@ -33,68 +30,20 @@ type persistedWebhookConfig struct {
 	LastSentAt int64  `json:"lastSentAt,omitempty"`
 }
 
-func dialSafePublic(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	if parsed, err := netip.ParseAddr(host); err == nil {
-		a := parsed.Unmap()
-		if !news.PublicIP(a) {
-			return nil, fmt.Errorf("blocked non-public IP %s", a)
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
-	}
-	resolved, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil, fmt.Errorf("resolve host %q: %w", host, err)
-	}
-	var lastErr error
-	for _, r := range resolved {
-		parsed, ok := netip.AddrFromSlice(r.IP)
-		if !ok {
-			continue
-		}
-		a := parsed.Unmap()
-		if !news.PublicIP(a) {
-			continue
-		}
-		conn, dErr := dialer.DialContext(ctx, network, net.JoinHostPort(a.String(), port))
-		if dErr == nil {
-			return conn, nil
-		}
-		lastErr = dErr
-	}
-	if lastErr != nil {
-		return nil, lastErr
-	}
-	return nil, fmt.Errorf("no public unicast IP resolved for host %q", host)
-}
-
 func newWebhookHTTPClient(override http.RoundTripper) *http.Client {
-	transport := override
-	if transport == nil {
-		dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
-		transport = &http.Transport{
-			Proxy: nil,
-			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				return dialSafePublic(ctx, dialer, network, addr)
-			},
-			ForceAttemptHTTP2:     true,
-			MaxIdleConns:          4,
-			IdleConnTimeout:       30 * time.Second,
-			TLSHandshakeTimeout:   5 * time.Second,
-			ResponseHeaderTimeout: 8 * time.Second,
-			TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	if override != nil {
+		return &http.Client{
+			Transport:     override,
+			Timeout:       10 * time.Second,
+			CheckRedirect: netguard.RefuseRedirects,
 		}
 	}
-	return &http.Client{
-		Transport: transport,
-		Timeout:   10 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
+	return netguard.NewSafeClient(10*time.Second, netguard.Options{
+		DialTimeout:           5 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ResponseHeaderTimeout: 8 * time.Second,
+		MaxIdleConns:          4,
+	})
 }
 
 func signWebhookPayload(secret string, payload []byte) string {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,32 @@ func randomHexID(prefix string) string {
 }
 
 // NewStore opens or creates <dataDir>/tasks/tasks.sqlite and seeds built-in personas, skills, and templates.
+func isWindowsDriveSlashPath(p string) bool {
+	return len(p) >= 2 && ((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) && p[1] == ':'
+}
+
+func sqliteFileURIFromSlash(slashPath, rawQuery string) string {
+	u := url.URL{
+		Scheme:   "file",
+		RawQuery: rawQuery,
+	}
+	switch {
+	case isWindowsDriveSlashPath(slashPath):
+		u.Path = "/" + slashPath
+	case strings.HasPrefix(slashPath, "/"):
+		u.Path = slashPath
+	default:
+		u.OmitHost = true
+		u.Path = slashPath
+	}
+	return u.String()
+}
+
+func sqliteFileURI(dbPath, rawQuery string) string {
+	return sqliteFileURIFromSlash(filepath.ToSlash(dbPath), rawQuery)
+}
+
+// NewStore opens or initializes the isolated tasks SQLite database inside dataDir.
 func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 	if strings.TrimSpace(dataDir) == "" {
 		return nil, errors.New("dataDir required for tasks store")
@@ -44,7 +71,7 @@ func NewStore(dataDir string, now func() time.Time) (*Store, error) {
 		return nil, fmt.Errorf("create tasks dir: %w", err)
 	}
 	dbPath := filepath.Join(dir, "tasks.sqlite")
-	uri := "file:" + filepath.ToSlash(dbPath) + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	uri := sqliteFileURI(dbPath, "_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	db, err := sql.Open("sqlite", uri)
 	if err != nil {
 		return nil, fmt.Errorf("open tasks sqlite: %w", err)

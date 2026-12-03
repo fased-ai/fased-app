@@ -275,12 +275,16 @@ func (s *Store) Close() error {
 	}
 	s.automationMu.Lock()
 	auto := s.automationSvc
+	tg := s.telegramSvc
 	s.automationSvc = nil
 	s.telegramSvc = nil
 	s.automationMu.Unlock()
 	var autoErr error
+	if tg != nil {
+		autoErr = errors.Join(autoErr, tg.Close())
+	}
 	if auto != nil {
-		autoErr = auto.Close()
+		autoErr = errors.Join(autoErr, auto.Close())
 	}
 	s.quantLabMu.Lock()
 	ql := s.quantLabSvc
@@ -315,6 +319,8 @@ func (s *Store) Close() error {
 		stErr = st.Close()
 	}
 	s.runStoreCloseHooks()
+	s.clearStage4Runtime()
+	closeSharedCoreIdleConnections()
 	s.custodyMu.Lock()
 	cSvc := s.custodySvc
 	cSock := s.custodySock

@@ -179,8 +179,29 @@ func (s *Store) clearStage4Runtime() {
 		return
 	}
 	stage4RuntimeMu.Lock()
+	rt := stage4Runtimes[s]
 	delete(stage4Runtimes, s)
 	stage4RuntimeMu.Unlock()
+	if rt != nil {
+		rt.mu.Lock()
+		hl := rt.hyperliquidClient
+		pm := rt.polymarketClient
+		kl := rt.kalshiClient
+		lt := rt.lighterClient
+		rt.mu.Unlock()
+		if hl != nil {
+			hl.CloseIdleConnections()
+		}
+		if pm != nil {
+			pm.CloseIdleConnections()
+		}
+		if kl != nil {
+			kl.CloseIdleConnections()
+		}
+		if lt != nil {
+			lt.CloseIdleConnections()
+		}
+	}
 }
 
 // ConfigureTestnetExecution enables opt-in Stage 4 non-WEN Devnet/Testnet/Mainnet-capped execution

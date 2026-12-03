@@ -37,7 +37,34 @@ func NewHTTPClient(allowLoopbackForTest bool) *http.Client {
 
 const (
 	maxCloudRelayRespBytes = 512 * 1024
+	maxCloudErrorBodyBytes = 512
 )
+
+// formatCloudHTTPError formats an upstream HTTP failure while bounding
+// untrusted response bodies so oversized error pages never bloat logs or errors.
+func formatCloudHTTPError(prefix string, status int, raw []byte) error {
+	msg := strings.TrimSpace(string(raw))
+	msg = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, msg)
+	if len(msg) > maxCloudErrorBodyBytes {
+		cut := maxCloudErrorBodyBytes
+		for cut > 0 && (msg[cut]&0xc0) == 0x80 {
+			cut--
+		}
+		msg = strings.TrimSpace(msg[:cut]) + "...[truncated]"
+	}
+	if msg == "" {
+		return fmt.Errorf("%s HTTP %d", prefix, status)
+	}
+	return fmt.Errorf("%s HTTP %d: %s", prefix, status, msg)
+}
 
 // RunnerAlertTarget represents a Cloud Runner wake-up alert destination (webhook or Telegram chat).
 type RunnerAlertTarget struct {
@@ -252,7 +279,7 @@ func FetchRunnerAlerts(ctx context.Context, client *http.Client, apiBaseURL, tok
 		return RunnerAlertsView{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RunnerAlertsView{}, fmt.Errorf("cloud runner alerts HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return RunnerAlertsView{}, formatCloudHTTPError("cloud runner alerts", resp.StatusCode, raw)
 	}
 	var out RunnerAlertsView
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -292,7 +319,7 @@ func SaveRunnerAlert(ctx context.Context, client *http.Client, apiBaseURL string
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("save runner alert HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, formatCloudHTTPError("save runner alert", resp.StatusCode, raw)
 	}
 	var out map[string]any
 	if err := json.Unmarshal(raw, &out); err != nil {
@@ -329,10 +356,10 @@ func SendTestRunnerAlert(ctx context.Context, client *http.Client, apiBaseURL, t
 	}
 	var out RunnerAlertTestResult
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return RunnerAlertTestResult{}, fmt.Errorf("test runner alert HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return RunnerAlertTestResult{}, formatCloudHTTPError("test runner alert", resp.StatusCode, raw)
 	}
 	if resp.StatusCode >= 400 && out.DeliveryID == "" {
-		return RunnerAlertTestResult{}, fmt.Errorf("test runner alert HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return RunnerAlertTestResult{}, formatCloudHTTPError("test runner alert", resp.StatusCode, raw)
 	}
 	return out, nil
 }
@@ -364,7 +391,7 @@ func FetchRunnerStatus(ctx context.Context, client *http.Client, apiBaseURL, tok
 		return RunnerRemoteStatus{}, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return RunnerRemoteStatus{}, fmt.Errorf("runner status HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return RunnerRemoteStatus{}, formatCloudHTTPError("runner status", resp.StatusCode, raw)
 	}
 	var wire struct {
 		Status           string   `json:"status"`
@@ -449,7 +476,7 @@ func FetchRemoteHubCatalog(ctx context.Context, client *http.Client, apiBaseURL 
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("remote hub catalog HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return nil, formatCloudHTTPError("remote hub catalog", resp.StatusCode, raw)
 	}
 	var parsed struct {
 		Packages []RemoteHubPackage `json:"packages"`
@@ -481,7 +508,7 @@ func PublishRemoteHubPackage(ctx context.Context, client *http.Client, apiBaseUR
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 32*1024))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return fmt.Errorf("remote hub publish HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return formatCloudHTTPError("remote hub publish", resp.StatusCode, raw)
 	}
 	return nil
 }

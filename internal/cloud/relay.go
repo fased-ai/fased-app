@@ -174,7 +174,7 @@ func PushRunnerSync(ctx context.Context, client *http.Client, endpointURL string
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("cloud runner relay HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+		return "", formatCloudHTTPError("cloud runner relay", resp.StatusCode, raw)
 	}
 	return fmt.Sprintf("HTTP %d", resp.StatusCode), nil
 }

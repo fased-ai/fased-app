@@ -10,6 +10,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/cex"
@@ -599,6 +600,15 @@ func (s *Store) cancelLiveTradeRoute(ctx context.Context, plan trade.OrderPlan) 
 	}
 }
 
+var (
+	pooledHLExecMainnetOnce sync.Once
+	pooledHLExecMainnet     *hyperliquid.Client
+	pooledHLExecMainnetErr  error
+	pooledHLExecTestnetOnce sync.Once
+	pooledHLExecTestnet     *hyperliquid.Client
+	pooledHLExecTestnetErr  error
+)
+
 func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, error) {
 	netName := strings.ToLower(strings.TrimSpace(vNet))
 	if netName != "mainnet" {
@@ -612,9 +622,15 @@ func (s *Store) resolveHyperliquidExecClient(vNet string) (*hyperliquid.Client, 
 		if rt == nil || rt.profile != venuecrypto.ExecutionProfileMainnetCapped {
 			return nil, errors.New("mainnet Hyperliquid execution requires --execution-profile=mainnet-capped")
 		}
-		return hyperliquid.NewMainnetCappedExecutionClient()
+		pooledHLExecMainnetOnce.Do(func() {
+			pooledHLExecMainnet, pooledHLExecMainnetErr = hyperliquid.NewMainnetCappedExecutionClient()
+		})
+		return pooledHLExecMainnet, pooledHLExecMainnetErr
 	}
-	return hyperliquid.NewTestnetExecutionClient()
+	pooledHLExecTestnetOnce.Do(func() {
+		pooledHLExecTestnet, pooledHLExecTestnetErr = hyperliquid.NewTestnetExecutionClient()
+	})
+	return pooledHLExecTestnet, pooledHLExecTestnetErr
 }
 
 func (s *Store) resolveHyperliquidCustodyV2Account(ctx context.Context, accountID string) (*venueAccountRecord, custody.Backend, bool) {

@@ -47,7 +47,9 @@ func (s *Store) BackupMetadata(ctx context.Context, p update.Preflight) (update.
 	// through serialization, verification and publication, including other
 	// Store connections. Serialize reads the connection's complete WAL view.
 	checkpointOptionalSidecarWAL(ctx, filepath.Join(s.dir, "agents.sqlite"))
-	checkpointOptionalSidecarWAL(ctx, filepath.Join(s.dir, "marketdata", "meta.sqlite"))
+	for _, rel := range DiscoverOptionalStateSQLitePaths(s.dir) {
+		checkpointOptionalSidecarWAL(ctx, filepath.Join(s.dir, filepath.FromSlash(rel)))
+	}
 	c, e := s.db.Conn(ctx)
 	if e != nil {
 		return zero, e
@@ -393,18 +395,5 @@ func serializeMetadataConnection(ctx context.Context, c *sql.Conn) ([]byte, erro
 }
 
 func checkpointOptionalSidecarWAL(ctx context.Context, path string) {
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() {
-		return
-	}
-	walSt, err := os.Lstat(path + "-wal")
-	if err != nil || !walSt.Mode().IsRegular() || walSt.Size() == 0 {
-		return
-	}
-	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		return
-	}
-	defer db.Close()
-	_, _ = db.ExecContext(ctx, "PRAGMA wal_checkpoint(PASSIVE)")
+	_ = checkpointSQLitePathPassive(ctx, path)
 }

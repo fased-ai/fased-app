@@ -115,17 +115,6 @@ func interleavePublicIPs(addrs []net.IPAddr) []net.IPAddr {
 	return out
 }
 
-func dialPublicAddress(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
-	var dialFn func(context.Context, string, string) (net.Conn, error)
-	if dialer != nil {
-		dialFn = dialer.DialContext
-	}
-	return netguard.SafeDialContext(netguard.Options{
-		DialTimeout: 5 * time.Second,
-		Dial:        dialFn,
-	})(ctx, network, addr)
-}
-
 // upstreamClient wraps an SSRF-safe, redirect-disabled, TLS 1.2+ HTTP client.
 type upstreamClient struct {
 	http       *http.Client
