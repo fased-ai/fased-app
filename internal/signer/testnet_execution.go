@@ -9,41 +9,16 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const (
-	// ExecutionProfileOff keeps live Stage 4 financial execution disabled (default).
-	ExecutionProfileOff = "off"
-	// ExecutionProfileTestnet enables non-WEN Solana Devnet & Hyperliquid Testnet signing under owner policy.
-	ExecutionProfileTestnet = "testnet"
+	ExecutionProfileOff     = venuecrypto.ExecutionProfileOff
+	ExecutionProfileTestnet = venuecrypto.ExecutionProfileTestnet
 )
 
-// SolanaDevnetSignIntent describes a typed Solana Devnet compute+memo intent
-// constructed inside fased-signer under a typed AgentVaultPolicy.
-// Raw caller-supplied MessageBase64 is unconditionally rejected.
-type SolanaDevnetSignIntent struct {
-	Network                  string `json:"network"`
-	GenesisHash              string `json:"genesisHash"`
-	OperationID              string `json:"operationId"`
-	Asset                    string `json:"asset"`
-	EstimatedMicroUSD        uint64 `json:"estimatedMicroUsd"`
-	Blockhash                string `json:"blockhash"`
-	ComputeUnitLimit         uint32 `json:"computeUnitLimit,omitempty"`
-	PriorityFeeMicroLamports uint64 `json:"priorityFeeMicroLamports,omitempty"`
-	Memo                     string `json:"memo"`
-	MessageBase64            string `json:"messageBase64,omitempty"` // deprecated: always rejected fail-closed
-	ExpiresAt                int64  `json:"expiresAt"`
-}
-
-// SolanaDevnetSignedTx is returned after verifying Devnet message instructions
-// and journaling spend against the selected AgentVaultPolicy.
-type SolanaDevnetSignedTx struct {
-	Signature       string `json:"signature"`
-	SignedTxBase64  string `json:"signedTxBase64"`
-	MessageSHA256   string `json:"messageSha256"`
-	PublicKeyBase58 string `json:"publicKeyBase58"`
-	GenesisHash     string `json:"genesisHash"`
-}
+type SolanaDevnetSignIntent = venuecrypto.SolanaDevnetSignIntent
+type SolanaDevnetSignedTx = venuecrypto.SolanaDevnetSignedTx
 
 // ConfigureTestnetExecution enables or clears non-WEN Devnet/Testnet signing on a Vault.
 // Mainnet and Version-2 managed reader vaults are unconditionally rejected.

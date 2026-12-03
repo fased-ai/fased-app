@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // HyperliquidKeyRegisterRequest seals a Hyperliquid API/Agent secp256k1 private key directly
@@ -59,7 +59,7 @@ func decodeSecp256k1PrivateKeyHex(raw string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("invalid secp256k1 private key hex")
 	}
-	if err := signer.ValidateSecp256k1PrivateKey(b); err != nil {
+	if err := venuecrypto.ValidateSecp256k1PrivateKey(b); err != nil {
 		clear(b)
 		return nil, err
 	}
@@ -81,7 +81,7 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 	}
 	mainAddr := ""
 	if strings.TrimSpace(req.MainAddress) != "" {
-		canonMain, mErr := signer.ValidateEthereumAddress(strings.TrimSpace(req.MainAddress))
+		canonMain, mErr := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(req.MainAddress))
 		if mErr != nil {
 			return HyperliquidKeyPublic{}, errors.New("invalid Hyperliquid main Ethereum address")
 		}
@@ -93,16 +93,16 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 	}
 	defer clear(privBytes)
 
-	uncomp65, _, err := signer.Secp256k1PublicKey(privBytes)
+	uncomp65, _, err := venuecrypto.Secp256k1PublicKey(privBytes)
 	if err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
-	derivedAddr, err := signer.EthereumAddressFromPublicKey(uncomp65)
+	derivedAddr, err := venuecrypto.EthereumAddressFromPublicKey(uncomp65)
 	if err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
 	if strings.TrimSpace(req.AgentAddress) != "" {
-		canonWant, aErr := signer.ValidateEthereumAddress(strings.TrimSpace(req.AgentAddress))
+		canonWant, aErr := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(req.AgentAddress))
 		if aErr != nil {
 			return HyperliquidKeyPublic{}, errors.New("invalid Hyperliquid agent Ethereum address")
 		}
@@ -115,12 +115,12 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 	if maxLev == 0 {
 		maxLev = 5
 	}
-	if maxLev > signer.HyperliquidMaxHardLeverage {
-		maxLev = signer.HyperliquidMaxHardLeverage
+	if maxLev > venuecrypto.HyperliquidMaxHardLeverage {
+		maxLev = venuecrypto.HyperliquidMaxHardLeverage
 	}
 	maxNotional := req.MaxNotionalMicroUSD
-	if maxNotional > signer.HyperliquidMaxHardNotionalMicroUSD {
-		maxNotional = signer.HyperliquidMaxHardNotionalMicroUSD
+	if maxNotional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
+		maxNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
 	}
 
 	s.mu.Lock()
@@ -306,76 +306,76 @@ FROM hyperliquid_keys WHERE account_id = ?`, acctID).Scan(
 
 // SignHyperliquidOrder validates policy, enforces monotonic SQLite nonce and Mainnet custody gate,
 // and computes a native secp256k1/EIP-712 Hyperliquid order signature inside fased-signer.
-func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, intent signer.HyperliquidOrderIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
+func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
-		return signer.HyperliquidSignedAction{}, errors.New("custody store closed")
+		return venuecrypto.HyperliquidSignedAction{}, errors.New("custody store closed")
 	}
 	nowSec := s.now().UTC().Unix()
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid order intent expired", ErrPolicyDenied)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid order intent expired", ErrPolicyDenied)
 	}
 	if policy.ExpiresAt > 0 && nowSec > policy.ExpiresAt {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid policy expired", ErrPolicyDenied)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid policy expired", ErrPolicyDenied)
 	}
 
 	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
 
 	if len(policy.AllowedAssets) > 0 && !slices.Contains(policy.AllowedAssets, intent.Asset) {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: asset %q not in allowedAssets", ErrPolicyDenied, intent.Asset)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: asset %q not in allowedAssets", ErrPolicyDenied, intent.Asset)
 	}
-	if intent.Leverage == 0 || intent.Leverage > signer.HyperliquidMaxHardLeverage {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds hard cap %dx", ErrPolicyDenied, intent.Leverage, signer.HyperliquidMaxHardLeverage)
+	if intent.Leverage == 0 || intent.Leverage > venuecrypto.HyperliquidMaxHardLeverage {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds hard cap %dx", ErrPolicyDenied, intent.Leverage, venuecrypto.HyperliquidMaxHardLeverage)
 	}
 	if policy.MaxLeverage > 0 && intent.Leverage > policy.MaxLeverage {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds policy cap %dx", ErrPolicyDenied, intent.Leverage, policy.MaxLeverage)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds policy cap %dx", ErrPolicyDenied, intent.Leverage, policy.MaxLeverage)
 	}
 	if pub.MaxLeverage > 0 && intent.Leverage > pub.MaxLeverage {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds vault cap %dx", ErrPolicyDenied, intent.Leverage, pub.MaxLeverage)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds vault cap %dx", ErrPolicyDenied, intent.Leverage, pub.MaxLeverage)
 	}
-	notional, err := signer.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
+	notional, err := venuecrypto.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, err)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, err)
 	}
-	if notional > signer.HyperliquidMaxHardNotionalMicroUSD {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: notional exceeds hard cap", ErrPolicyDenied)
+	if notional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional exceeds hard cap", ErrPolicyDenied)
 	}
 	if policy.MaxNotionalMicroUSD > 0 && notional > policy.MaxNotionalMicroUSD {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds policy cap %d", ErrPolicyDenied, notional, policy.MaxNotionalMicroUSD)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds policy cap %d", ErrPolicyDenied, notional, policy.MaxNotionalMicroUSD)
 	}
 	if pub.MaxNotionalMicroUSD > 0 && notional > pub.MaxNotionalMicroUSD {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds vault cap %d", ErrPolicyDenied, notional, pub.MaxNotionalMicroUSD)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds vault cap %d", ErrPolicyDenied, notional, pub.MaxNotionalMicroUSD)
 	}
 	if policy.MaxOrderPriceBpsDeviation > 0 && strings.TrimSpace(intent.ReferenceMarkPrice) != "" {
-		devBps, hasRem, dErr := signer.PriceDeviationBps(intent.LimitPrice, intent.ReferenceMarkPrice)
+		devBps, hasRem, dErr := venuecrypto.PriceDeviationBps(intent.LimitPrice, intent.ReferenceMarkPrice)
 		if dErr != nil {
-			return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
+			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
 		}
 		if devBps > uint64(policy.MaxOrderPriceBpsDeviation) || (devBps == uint64(policy.MaxOrderPriceBpsDeviation) && hasRem) {
-			return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: limit price deviation exceeds collar (%d bps)", ErrPolicyDenied, policy.MaxOrderPriceBpsDeviation)
+			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: limit price deviation exceeds collar (%d bps)", ErrPolicyDenied, policy.MaxOrderPriceBpsDeviation)
 		}
 	}
 
-	actionMP, err := signer.EncodeHyperliquidOrderAction(intent)
+	actionMP, err := venuecrypto.EncodeHyperliquidOrderAction(intent)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	connID, err := signer.HyperliquidActionConnectionID(actionMP, intent.Nonce, policy.VaultAddress)
+	connID, err := venuecrypto.HyperliquidActionConnectionID(actionMP, intent.Nonce, policy.VaultAddress)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	digest, err := signer.HyperliquidAgentDigest(pub.Network, connID)
+	digest, err := venuecrypto.HyperliquidAgentDigest(pub.Network, connID)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	sig, err := signer.SignSecp256k1Digest(privBytes, digest)
+	sig, err := venuecrypto.SignSecp256k1Digest(privBytes, digest)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
 	res, err := s.db.ExecContext(ctx,
@@ -383,17 +383,17 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 		int64(intent.Nonce), nowSec, pub.AccountID, int64(intent.Nonce),
 	)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
 	}
 	if err := s.appendAuditLocked(ctx, "hl:"+pub.AccountID, "hyperliquid_order_signed", "signer",
 		fmt.Sprintf("Signed HL %s order %s buy=%t sz=%s px=%s nonce=%d", pub.Network, intent.Asset, intent.IsBuy, intent.Size, intent.LimitPrice, intent.Nonce), ""); err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
-	return signer.HyperliquidSignedAction{
+	return venuecrypto.HyperliquidSignedAction{
 		Network:          pub.Network,
 		SignerAddress:    pub.AgentAddress,
 		Nonce:            intent.Nonce,
@@ -408,37 +408,37 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 }
 
 // SignHyperliquidCancel signs an EIP-712 Hyperliquid cancel-by-oid action inside fased-signer.
-func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, intent signer.HyperliquidCancelIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
+func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
-		return signer.HyperliquidSignedAction{}, errors.New("custody store closed")
+		return venuecrypto.HyperliquidSignedAction{}, errors.New("custody store closed")
 	}
 	nowSec := s.now().UTC().Unix()
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid cancel intent expired", ErrPolicyDenied)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid cancel intent expired", ErrPolicyDenied)
 	}
 	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
 
-	actionMP, err := signer.EncodeHyperliquidCancelAction(intent)
+	actionMP, err := venuecrypto.EncodeHyperliquidCancelAction(intent)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	connID, err := signer.HyperliquidActionConnectionID(actionMP, intent.Nonce, policy.VaultAddress)
+	connID, err := venuecrypto.HyperliquidActionConnectionID(actionMP, intent.Nonce, policy.VaultAddress)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	digest, err := signer.HyperliquidAgentDigest(pub.Network, connID)
+	digest, err := venuecrypto.HyperliquidAgentDigest(pub.Network, connID)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	sig, err := signer.SignSecp256k1Digest(privBytes, digest)
+	sig, err := venuecrypto.SignSecp256k1Digest(privBytes, digest)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
 	res, err := s.db.ExecContext(ctx,
@@ -446,16 +446,16 @@ func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, i
 		int64(intent.Nonce), nowSec, pub.AccountID, int64(intent.Nonce),
 	)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
 	}
 	if err := s.appendAuditLocked(ctx, "hl:"+pub.AccountID, "hyperliquid_cancel_signed", "signer",
 		fmt.Sprintf("Signed HL %s cancel oid=%d nonce=%d", pub.Network, intent.OrderID, intent.Nonce), ""); err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	return signer.HyperliquidSignedAction{
+	return venuecrypto.HyperliquidSignedAction{
 		Network:         pub.Network,
 		SignerAddress:   pub.AgentAddress,
 		Nonce:           intent.Nonce,
@@ -469,47 +469,47 @@ func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, i
 }
 
 // SignHyperliquidUpdateLeverage signs an EIP-712 Hyperliquid updateLeverage action inside fased-signer.
-func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent signer.HyperliquidUpdateLeverageIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
+func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent venuecrypto.HyperliquidUpdateLeverageIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
-		return signer.HyperliquidSignedAction{}, errors.New("custody store closed")
+		return venuecrypto.HyperliquidSignedAction{}, errors.New("custody store closed")
 	}
 	nowSec := s.now().UTC().Unix()
 	if intent.ExpiresAt > 0 && nowSec > intent.ExpiresAt {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid leverage intent expired", ErrPolicyDenied)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: hyperliquid leverage intent expired", ErrPolicyDenied)
 	}
 	pub, privBytes, err := s.loadAndGuardHyperliquidKeyLocked(ctx, accountID, firstStr(intent.Network, policy.Network), intent.Nonce)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
 
-	if intent.Leverage == 0 || intent.Leverage > signer.HyperliquidMaxHardLeverage {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds hard cap %dx", ErrPolicyDenied, intent.Leverage, signer.HyperliquidMaxHardLeverage)
+	if intent.Leverage == 0 || intent.Leverage > venuecrypto.HyperliquidMaxHardLeverage {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds hard cap %dx", ErrPolicyDenied, intent.Leverage, venuecrypto.HyperliquidMaxHardLeverage)
 	}
 	if policy.MaxLeverage > 0 && intent.Leverage > policy.MaxLeverage {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds policy cap %dx", ErrPolicyDenied, intent.Leverage, policy.MaxLeverage)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds policy cap %dx", ErrPolicyDenied, intent.Leverage, policy.MaxLeverage)
 	}
 	if pub.MaxLeverage > 0 && intent.Leverage > pub.MaxLeverage {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds vault cap %dx", ErrPolicyDenied, intent.Leverage, pub.MaxLeverage)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds vault cap %dx", ErrPolicyDenied, intent.Leverage, pub.MaxLeverage)
 	}
 
-	actionMP, err := signer.EncodeHyperliquidUpdateLeverageAction(intent)
+	actionMP, err := venuecrypto.EncodeHyperliquidUpdateLeverageAction(intent)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	connID, err := signer.HyperliquidActionConnectionID(actionMP, intent.Nonce, policy.VaultAddress)
+	connID, err := venuecrypto.HyperliquidActionConnectionID(actionMP, intent.Nonce, policy.VaultAddress)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	digest, err := signer.HyperliquidAgentDigest(pub.Network, connID)
+	digest, err := venuecrypto.HyperliquidAgentDigest(pub.Network, connID)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	sig, err := signer.SignSecp256k1Digest(privBytes, digest)
+	sig, err := venuecrypto.SignSecp256k1Digest(privBytes, digest)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
 	res, err := s.db.ExecContext(ctx,
@@ -517,16 +517,16 @@ func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID s
 		int64(intent.Nonce), nowSec, pub.AccountID, int64(intent.Nonce),
 	)
 	if err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
-		return signer.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
 	}
 	if err := s.appendAuditLocked(ctx, "hl:"+pub.AccountID, "hyperliquid_leverage_signed", "signer",
 		fmt.Sprintf("Signed HL %s updateLeverage %s %dx cross=%t nonce=%d", pub.Network, intent.Asset, intent.Leverage, intent.IsCross, intent.Nonce), ""); err != nil {
-		return signer.HyperliquidSignedAction{}, err
+		return venuecrypto.HyperliquidSignedAction{}, err
 	}
-	return signer.HyperliquidSignedAction{
+	return venuecrypto.HyperliquidSignedAction{
 		Network:         pub.Network,
 		SignerAddress:   pub.AgentAddress,
 		Nonce:           intent.Nonce,

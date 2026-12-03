@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 type mockControlledTransport struct {
@@ -73,16 +73,16 @@ func TestBuildCreateOrderIntentAndMainnetLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildCreateOrderIntent failed: %v", err)
 	}
-	if intent.BaseAmount != 150 || intent.Price != 200000 || intent.EstimatedMicroUSD != 30_000_000 || intent.ChainID != signer.LighterTestnetChainID {
+	if intent.BaseAmount != 150 || intent.Price != 200000 || intent.EstimatedMicroUSD != 30_000_000 || intent.ChainID != venuecrypto.LighterTestnetChainID {
 		t.Fatalf("unexpected intent: %+v", intent)
 	}
 
 	// Mainnet read-only client MUST refuse SubmitSignedTx fail closed.
 	ro := NewReadOnlyMainnetClient()
-	_, err = ro.SubmitSignedTx(t.Context(), &signer.LighterSignedTx{
+	_, err = ro.SubmitSignedTx(t.Context(), &venuecrypto.LighterSignedTx{
 		Network:    "mainnet",
-		ChainID:    signer.LighterMainnetChainID,
-		TxType:     signer.LighterTxTypeCreateOrder,
+		ChainID:    venuecrypto.LighterMainnetChainID,
+		TxType:     venuecrypto.LighterTxTypeCreateOrder,
 		TxInfoJSON: `{}`,
 	})
 	if !errors.Is(err, ErrExecutionDisabled) {
@@ -137,28 +137,28 @@ func TestControlledOrderBooksAndSignedSubmission(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sk, err := signer.DeriveLighterScalarFromSeed([]byte("01234567890123456789012345678901"))
+	sk, err := venuecrypto.DeriveLighterScalarFromSeed([]byte("01234567890123456789012345678901"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sk.SetInt64(0)
-	pk := signer.LighterPubKeyFromScalar(sk)
-	txDigest, txLimbs, err := signer.LighterCreateOrderHash(intent.ChainID, intent.Nonce, intent.ExpiredAt, intent.AccountIndex, intent.ApiKeyIndex, intent.MarketIndex, intent.ClientOrderIndex, intent.BaseAmount, intent.Price, intent.IsAsk, intent.OrderType, intent.TimeInForce, intent.ReduceOnly, intent.TriggerPrice, intent.OrderExpiry)
+	pk := venuecrypto.LighterPubKeyFromScalar(sk)
+	txDigest, txLimbs, err := venuecrypto.LighterCreateOrderHash(intent.ChainID, intent.Nonce, intent.ExpiredAt, intent.AccountIndex, intent.ApiKeyIndex, intent.MarketIndex, intent.ClientOrderIndex, intent.BaseAmount, intent.Price, intent.IsAsk, intent.OrderType, intent.TimeInForce, intent.ReduceOnly, intent.TriggerPrice, intent.OrderExpiry)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := signer.LighterSignHashedMessage(txLimbs, sk)
+	sig, err := venuecrypto.LighterSignHashedMessage(txLimbs, sk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := signer.LighterVerifySignature(pk[:], txDigest[:], sig[:]); err != nil {
+	if err := venuecrypto.LighterVerifySignature(pk[:], txDigest[:], sig[:]); err != nil {
 		t.Fatal(err)
 	}
 
-	res, err := c.SubmitSignedTx(t.Context(), &signer.LighterSignedTx{
+	res, err := c.SubmitSignedTx(t.Context(), &venuecrypto.LighterSignedTx{
 		Network:      "testnet",
-		ChainID:      signer.LighterTestnetChainID,
-		TxType:       signer.LighterTxTypeCreateOrder,
+		ChainID:      venuecrypto.LighterTestnetChainID,
+		TxType:       venuecrypto.LighterTxTypeCreateOrder,
 		PublicKeyHex: "0x" + hex.EncodeToString(pk[:]),
 		TxHashHex:    "0x" + hex.EncodeToString(txDigest[:]),
 		SignatureHex: "0x" + hex.EncodeToString(sig[:]),

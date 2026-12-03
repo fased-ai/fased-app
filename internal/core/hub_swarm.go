@@ -21,9 +21,9 @@ import (
 	"github.com/fased-ai/fased-app/internal/hub"
 	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/quantlab"
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/swarm"
 	"github.com/fased-ai/fased-app/internal/tasks"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 type stage6Runtime struct {
@@ -50,7 +50,7 @@ func init() {
 
 func (s *Store) ensureStage6Runtime() (*stage6Runtime, error) {
 	if s == nil {
-		return nil, signer.ErrUnavailable
+		return nil, venuecrypto.ErrUnavailable
 	}
 	stage6RuntimeMu.RLock()
 	rt := stage6Runtimes[s]

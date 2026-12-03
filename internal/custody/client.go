@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // SocketClient implements Backend against an isolated out-of-process fased-signer daemon over Unix socket.
@@ -722,24 +722,24 @@ func (c *SocketClient) DeleteHyperliquidAgentKey(ctx context.Context, accountID 
 	return resp.Deleted, err
 }
 
-func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID string, intent signer.HyperliquidOrderIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
-	var out signer.HyperliquidSignedAction
+func (c *SocketClient) SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+	var out venuecrypto.HyperliquidSignedAction
 	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-order", map[string]any{
 		"intent": intent, "policy": policy,
 	}, &out)
 	return out, err
 }
 
-func (c *SocketClient) SignHyperliquidCancel(ctx context.Context, accountID string, intent signer.HyperliquidCancelIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
-	var out signer.HyperliquidSignedAction
+func (c *SocketClient) SignHyperliquidCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+	var out venuecrypto.HyperliquidSignedAction
 	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-cancel", map[string]any{
 		"intent": intent, "policy": policy,
 	}, &out)
 	return out, err
 }
 
-func (c *SocketClient) SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent signer.HyperliquidUpdateLeverageIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error) {
-	var out signer.HyperliquidSignedAction
+func (c *SocketClient) SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent venuecrypto.HyperliquidUpdateLeverageIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
+	var out venuecrypto.HyperliquidSignedAction
 	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
 		"intent": intent, "policy": policy,
 	}, &out)

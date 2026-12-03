@@ -17,7 +17,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // ConfigureCustodySocket sets the external isolated signer Unix domain socket so core
@@ -64,7 +64,7 @@ func (s *Store) liveCustodyEnabled() bool {
 	if enabled {
 		return true
 	}
-	if rt := s.stage4Runtime(); rt != nil && rt.profile == signer.ExecutionProfileMainnetCapped {
+	if rt := s.stage4Runtime(); rt != nil && rt.profile == venuecrypto.ExecutionProfileMainnetCapped {
 		return true
 	}
 	return false

@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // Backend defines the typed boundary implemented both by the in-process custody *Service
@@ -35,9 +35,9 @@ type Backend interface {
 	RegisterHyperliquidAgentKey(ctx context.Context, req HyperliquidKeyRegisterRequest) (HyperliquidKeyPublic, error)
 	ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKeyPublic, error)
 	DeleteHyperliquidAgentKey(ctx context.Context, accountID string) (bool, error)
-	SignHyperliquidOrder(ctx context.Context, accountID string, intent signer.HyperliquidOrderIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error)
-	SignHyperliquidCancel(ctx context.Context, accountID string, intent signer.HyperliquidCancelIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error)
-	SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent signer.HyperliquidUpdateLeverageIntent, policy signer.HyperliquidPolicy) (signer.HyperliquidSignedAction, error)
+	SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error)
+	SignHyperliquidCancel(ctx context.Context, accountID string, intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error)
+	SignHyperliquidUpdateLeverage(ctx context.Context, accountID string, intent venuecrypto.HyperliquidUpdateLeverageIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error)
 	AttachExternalWallet(ctx context.Context, custodyMode, name, role, publicKeyB58, primaryRPCURL string) (WalletPublic, error)
 	UpdatePolicy(ctx context.Context, walletID string, next WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error)
 	SetFreeze(ctx context.Context, walletID string, frozen bool, reason, actor string) (WalletPublic, error)

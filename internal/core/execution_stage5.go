@@ -11,7 +11,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/cex"
 	"github.com/fased-ai/fased-app/internal/equities"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 type stage5Runtime struct {
@@ -36,7 +36,7 @@ func init() {
 
 func (s *Store) ensureStage5Runtime() (*stage5Runtime, error) {
 	if s == nil {
-		return nil, signer.ErrUnavailable
+		return nil, venuecrypto.ErrUnavailable
 	}
 	stage5RuntimeMu.RLock()
 	rt := stage5Runtimes[s]

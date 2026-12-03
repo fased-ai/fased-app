@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 type mockControlledTransport struct {
@@ -66,7 +66,7 @@ func TestBuildOrderIntentAndL2AuthHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildOrderIntent BUY failed: %v", err)
 	}
-	if buyIntent.ChainID != signer.PolymarketAmoyChainID || buyIntent.MakerAmount != "4500000" || buyIntent.TakerAmount != "10000000" || buyIntent.Side != 0 {
+	if buyIntent.ChainID != venuecrypto.PolymarketAmoyChainID || buyIntent.MakerAmount != "4500000" || buyIntent.TakerAmount != "10000000" || buyIntent.Side != 0 {
 		t.Fatalf("unexpected BUY intent: %+v", buyIntent)
 	}
 
@@ -112,8 +112,8 @@ func TestMainnetLockedAndControlledRoundTrip(t *testing.T) {
 	liveTestnet := NewTestnetExecutionClient()
 	_, err := liveTestnet.SubmitSignedOrder(
 		t.Context(),
-		signer.PolymarketOrderIntent{Network: "amoy", ChainID: signer.PolymarketAmoyChainID},
-		&signer.PolymarketSignedOrder{SignatureHex: "0xdeadbeef"},
+		venuecrypto.PolymarketOrderIntent{Network: "amoy", ChainID: venuecrypto.PolymarketAmoyChainID},
+		&venuecrypto.PolymarketSignedOrder{SignatureHex: "0xdeadbeef"},
 		"GTC",
 		L2Credentials{Address: "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266", APIKey: "k", Secret: "c2VjcmV0", Passphrase: "p"},
 	)
@@ -151,10 +151,10 @@ func TestMainnetLockedAndControlledRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	signed := &signer.PolymarketSignedOrder{
+	signed := &venuecrypto.PolymarketSignedOrder{
 		Network:           "amoy",
-		ChainID:           signer.PolymarketAmoyChainID,
-		VerifyingContract: signer.PolymarketAmoyExchangeContract,
+		ChainID:           venuecrypto.PolymarketAmoyChainID,
+		VerifyingContract: venuecrypto.PolymarketAmoyExchangeContract,
 		SignerAddress:     "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
 		MakerAddress:      "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
 		TakerAddress:      "0x0000000000000000000000000000000000000000",

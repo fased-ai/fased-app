@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const takerFeeMilliBps uint64 = 35 // 3.5 bps base taker estimate (35 / 100,000)
@@ -55,43 +55,43 @@ func validatePerpPricePrecision(normPrice string, szDecimals int) error {
 // PreviewOrder validates an operator OrderDraft against live/cached market metadata
 // and signer policy, returning a deterministic EIP-712 review preview without touching
 // private key material.
-func PreviewOrder(snapshot MarketSnapshot, policy signer.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64) (OrderPreview, signer.HyperliquidOrderIntent, error) {
+func PreviewOrder(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {
 	return PreviewOrderForProfile(snapshot, policy, req, lastNonce, nextNonce, now, false, 0)
 }
 
 // PreviewOrderForProfile validates an operator OrderDraft with optional mainnet-capped ceilings.
-func PreviewOrderForProfile(snapshot MarketSnapshot, policy signer.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (OrderPreview, signer.HyperliquidOrderIntent, error) {
+func PreviewOrderForProfile(snapshot MarketSnapshot, policy venuecrypto.HyperliquidPolicy, req OrderDraft, lastNonce, nextNonce uint64, now int64, mainnetCapped bool, maxOrderMicroUSD uint64) (OrderPreview, venuecrypto.HyperliquidOrderIntent, error) {
 	market, ok := findMarket(snapshot, req.Asset)
 	if !ok {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("unknown Hyperliquid perpetual market")
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("unknown Hyperliquid perpetual market")
 	}
 	if market.MaxLeverage > 0 && req.Leverage > market.MaxLeverage {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("leverage exceeds market maximum")
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("leverage exceeds market maximum")
 	}
 	isCross := false
 	if req.IsCross != nil {
 		isCross = *req.IsCross
 	}
 	if isCross && market.OnlyIsolated {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("cross margin rejected on onlyIsolated market")
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("cross margin rejected on onlyIsolated market")
 	}
-	normPrice, err := signer.NormalizeHyperliquidDecimal(req.LimitPrice)
+	normPrice, err := venuecrypto.NormalizeHyperliquidDecimal(req.LimitPrice)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
 	if err := validatePerpPricePrecision(normPrice, market.SzDecimals); err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
-	normSize, err := signer.NormalizeHyperliquidDecimal(req.Size)
+	normSize, err := venuecrypto.NormalizeHyperliquidDecimal(req.Size)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
 	if market.SzDecimals >= 0 && fracDigitsCount(normSize) > market.SzDecimals {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("order size exceeds market szDecimals precision")
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("order size exceeds market szDecimals precision")
 	}
-	normMark, err := signer.NormalizeHyperliquidDecimal(market.MarkPrice)
+	normMark, err := venuecrypto.NormalizeHyperliquidDecimal(market.MarkPrice)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("market mark price unavailable")
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("market mark price unavailable")
 	}
 	tif := req.TimeInForce
 	if tif == "" {
@@ -110,9 +110,9 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy signer.HyperliquidPo
 		}
 	}
 	if builderFeeTenthsBps > onchain.MaxHyperliquidBuilderFeeTenthsBps {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, errors.New("builder fee exceeds Hyperliquid 0.10% perp cap")
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, errors.New("builder fee exceeds Hyperliquid 0.10% perp cap")
 	}
-	intent := signer.HyperliquidOrderIntent{
+	intent := venuecrypto.HyperliquidOrderIntent{
 		Network:             policy.Network,
 		Asset:               market.Symbol,
 		AssetIndex:          market.AssetIndex,
@@ -131,25 +131,25 @@ func PreviewOrderForProfile(snapshot MarketSnapshot, policy signer.HyperliquidPo
 		Nonce:               nextNonce,
 		ExpiresAt:           expiresAt,
 	}
-	notional, err := signer.ValidateHyperliquidOrderIntentForProfile(intent, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
+	notional, err := venuecrypto.ValidateHyperliquidOrderIntentForProfile(intent, policy, lastNonce, now, mainnetCapped, maxOrderMicroUSD)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
-	packed, err := signer.EncodeHyperliquidOrderAction(intent)
+	packed, err := venuecrypto.EncodeHyperliquidOrderAction(intent)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
-	connID, err := signer.HyperliquidActionConnectionID(packed, intent.Nonce, policy.VaultAddress)
+	connID, err := venuecrypto.HyperliquidActionConnectionID(packed, intent.Nonce, policy.VaultAddress)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
-	digest, err := signer.HyperliquidAgentDigest(policy.Network, connID)
+	digest, err := venuecrypto.HyperliquidAgentDigest(policy.Network, connID)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
-	bps, _, err := signer.PriceDeviationBps(normPrice, normMark)
+	bps, _, err := venuecrypto.PriceDeviationBps(normPrice, normMark)
 	if err != nil {
-		return OrderPreview{}, signer.HyperliquidOrderIntent{}, err
+		return OrderPreview{}, venuecrypto.HyperliquidOrderIntent{}, err
 	}
 	lev := uint64(intent.Leverage)
 	margin := (notional + lev - 1) / lev

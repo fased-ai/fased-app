@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 type mockControlledTransport struct {
@@ -97,7 +97,7 @@ func TestProdLockedCancelQueryExclusionAndControlledFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = prodClient.SubmitOrder(t.Context(), OrderDraft{Ticker: "KXBTC", Side: "bid", Count: "1", Price: "0.50"}, func(context.Context, signer.KalshiSignIntent) (*signer.KalshiSignedRequest, error) {
+	_, err = prodClient.SubmitOrder(t.Context(), OrderDraft{Ticker: "KXBTC", Side: "bid", Count: "1", Price: "0.50"}, func(context.Context, venuecrypto.KalshiSignIntent) (*venuecrypto.KalshiSignedRequest, error) {
 		return nil, nil
 	})
 	if !errors.Is(err, ErrExecutionDisabled) {
@@ -136,11 +136,11 @@ func TestProdLockedCancelQueryExclusionAndControlledFlow(t *testing.T) {
 		t.Fatalf("FetchOrderBook unexpected: %+v err=%v", book, err)
 	}
 
-	signFn := func(_ context.Context, intent signer.KalshiSignIntent) (*signer.KalshiSignedRequest, error) {
+	signFn := func(_ context.Context, intent venuecrypto.KalshiSignIntent) (*venuecrypto.KalshiSignedRequest, error) {
 		if intent.Method == http.MethodDelete {
 			signedCancelPath = intent.Path
 		}
-		return &signer.KalshiSignedRequest{
+		return &venuecrypto.KalshiSignedRequest{
 			Environment:     "demo",
 			KeyID:           "demo-key-1",
 			TimestampMs:     intent.TimestampMs,

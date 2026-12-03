@@ -24,7 +24,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // Polymarket paginated market directories (/markets, /sampling-markets) return up to ~2.5 MiB.
@@ -237,25 +237,25 @@ func randomOperationID() (string, error) {
 
 // BuildOrderIntent validates an operator order draft and encodes exact 6-decimal
 // CTF Exchange makerAmount/takerAmount integers for EIP-712 signing.
-func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent, error) {
+func BuildOrderIntent(draft OrderDraft, now int64) (venuecrypto.PolymarketOrderIntent, error) {
 	netName := strings.ToLower(strings.TrimSpace(draft.Network))
 	if netName == "" {
 		netName = "amoy"
 	}
-	chainID := signer.PolymarketAmoyChainID
+	chainID := venuecrypto.PolymarketAmoyChainID
 	if netName == "mainnet" || netName == "polygon" {
-		chainID = signer.PolymarketMainnetChainID
+		chainID = venuecrypto.PolymarketMainnetChainID
 	} else if netName != "amoy" {
-		return signer.PolymarketOrderIntent{}, errors.New("polymarket order network must be amoy or mainnet")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("polymarket order network must be amoy or mainnet")
 	}
 
 	tokenID := strings.TrimSpace(draft.TokenID)
 	if tokenID == "" || len(tokenID) > 80 {
-		return signer.PolymarketOrderIntent{}, errors.New("invalid polymarket tokenId")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("invalid polymarket tokenId")
 	}
 	for i := 0; i < len(tokenID); i++ {
 		if tokenID[i] < '0' || tokenID[i] > '9' {
-			return signer.PolymarketOrderIntent{}, errors.New("polymarket tokenId must be unsigned integer string")
+			return venuecrypto.PolymarketOrderIntent{}, errors.New("polymarket tokenId must be unsigned integer string")
 		}
 	}
 
@@ -267,7 +267,7 @@ func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent
 	case "SELL":
 		side = 1
 	default:
-		return signer.PolymarketOrderIntent{}, errors.New("polymarket side must be BUY or SELL")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("polymarket side must be BUY or SELL")
 	}
 
 	orderType := strings.ToUpper(strings.TrimSpace(draft.OrderType))
@@ -277,28 +277,28 @@ func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent
 	switch orderType {
 	case "GTC", "GTD", "FOK", "FAK":
 	default:
-		return signer.PolymarketOrderIntent{}, errors.New("unsupported polymarket orderType")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("unsupported polymarket orderType")
 	}
 
 	priceMicros, err := parseFixedDecimals(draft.Price, 6)
 	if err != nil {
-		return signer.PolymarketOrderIntent{}, fmt.Errorf("invalid price: %w", err)
+		return venuecrypto.PolymarketOrderIntent{}, fmt.Errorf("invalid price: %w", err)
 	}
 	if priceMicros < 1_000 || priceMicros > 999_000 {
-		return signer.PolymarketOrderIntent{}, errors.New("polymarket price must be strictly between 0.001 and 0.999")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("polymarket price must be strictly between 0.001 and 0.999")
 	}
 	sharesMicros, err := parseFixedDecimals(draft.Shares, 6)
 	if err != nil {
-		return signer.PolymarketOrderIntent{}, fmt.Errorf("invalid shares: %w", err)
+		return venuecrypto.PolymarketOrderIntent{}, fmt.Errorf("invalid shares: %w", err)
 	}
 	if sharesMicros == 0 {
-		return signer.PolymarketOrderIntent{}, errors.New("polymarket shares must be positive")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("polymarket shares must be positive")
 	}
 
 	usdBig := new(big.Int).Mul(new(big.Int).SetUint64(sharesMicros), new(big.Int).SetUint64(priceMicros))
 	usdBig.Div(usdBig, big.NewInt(1_000_000))
 	if !usdBig.IsUint64() || usdBig.Sign() <= 0 {
-		return signer.PolymarketOrderIntent{}, errors.New("polymarket order notional out of bounds")
+		return venuecrypto.PolymarketOrderIntent{}, errors.New("polymarket order notional out of bounds")
 	}
 	usdMicros := usdBig.Uint64()
 
@@ -307,13 +307,13 @@ func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent
 		makerAmt = usdMicros
 		takerAmt = sharesMicros
 		if makerAmt >= takerAmt {
-			return signer.PolymarketOrderIntent{}, errors.New("invalid polymarket BUY amount ratio")
+			return venuecrypto.PolymarketOrderIntent{}, errors.New("invalid polymarket BUY amount ratio")
 		}
 	} else {
 		makerAmt = sharesMicros
 		takerAmt = usdMicros
 		if takerAmt >= makerAmt {
-			return signer.PolymarketOrderIntent{}, errors.New("invalid polymarket SELL amount ratio")
+			return venuecrypto.PolymarketOrderIntent{}, errors.New("invalid polymarket SELL amount ratio")
 		}
 	}
 
@@ -325,14 +325,14 @@ func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent
 	if salt == "" {
 		salt, err = randomSaltDecimal()
 		if err != nil {
-			return signer.PolymarketOrderIntent{}, err
+			return venuecrypto.PolymarketOrderIntent{}, err
 		}
 	}
 	opID := strings.TrimSpace(draft.OperationID)
 	if opID == "" {
 		opID, err = randomOperationID()
 		if err != nil {
-			return signer.PolymarketOrderIntent{}, err
+			return venuecrypto.PolymarketOrderIntent{}, err
 		}
 	}
 	exp := draft.Expiration
@@ -340,7 +340,7 @@ func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent
 		exp = uint64(now + 3600)
 	}
 
-	return signer.PolymarketOrderIntent{
+	return venuecrypto.PolymarketOrderIntent{
 		Network:         netName,
 		ChainID:         chainID,
 		NegRisk:         draft.NegRisk,
@@ -362,7 +362,7 @@ func BuildOrderIntent(draft OrderDraft, now int64) (signer.PolymarketOrderIntent
 
 // BuildL2AuthHeaders builds Polymarket CLOB L2 HMAC-SHA256 authentication headers.
 func BuildL2AuthHeaders(creds L2Credentials, timestampSec int64, method, requestPath, body string) (map[string]string, error) {
-	canonAddr, err := signer.ValidateEthereumAddress(strings.TrimSpace(creds.Address))
+	canonAddr, err := venuecrypto.ValidateEthereumAddress(strings.TrimSpace(creds.Address))
 	if err != nil {
 		return nil, fmt.Errorf("invalid L2 credentials address: %w", err)
 	}
@@ -514,16 +514,16 @@ func (c *Client) FetchTickSize(ctx context.Context, tokenID string) (string, err
 	return fmt.Sprint(doc.MinimumTickSize), nil
 }
 
-func (c *Client) canSubmit(intent signer.PolymarketOrderIntent) error {
+func (c *Client) canSubmit(intent venuecrypto.PolymarketOrderIntent) error {
 	if c == nil || c.readOnly || !c.controlled {
 		return ErrExecutionDisabled
 	}
-	if intent.Network == "mainnet" || intent.Network == "polygon" || intent.ChainID == signer.PolymarketMainnetChainID || c.network == "mainnet" {
-		if !signer.PolymarketActivationEnabled {
+	if intent.Network == "mainnet" || intent.Network == "polygon" || intent.ChainID == venuecrypto.PolymarketMainnetChainID || c.network == "mainnet" {
+		if !venuecrypto.PolymarketActivationEnabled {
 			return ErrExecutionDisabled
 		}
 	}
-	if intent.Network != "amoy" || intent.ChainID != signer.PolymarketAmoyChainID {
+	if intent.Network != "amoy" || intent.ChainID != venuecrypto.PolymarketAmoyChainID {
 		return ErrExecutionDisabled
 	}
 	return nil
@@ -531,7 +531,7 @@ func (c *Client) canSubmit(intent signer.PolymarketOrderIntent) error {
 
 // SubmitSignedOrder posts a signer-authorized Amoy EIP-712 order with L2 HMAC headers.
 // Fails closed with ErrExecutionDisabled on live MainnetCLOBOrigin while locked.
-func (c *Client) SubmitSignedOrder(ctx context.Context, intent signer.PolymarketOrderIntent, signed *signer.PolymarketSignedOrder, orderType string, creds L2Credentials) (OrderSubmissionResult, error) {
+func (c *Client) SubmitSignedOrder(ctx context.Context, intent venuecrypto.PolymarketOrderIntent, signed *venuecrypto.PolymarketSignedOrder, orderType string, creds L2Credentials) (OrderSubmissionResult, error) {
 	if err := c.canSubmit(intent); err != nil {
 		return OrderSubmissionResult{}, err
 	}
@@ -609,7 +609,7 @@ func (c *Client) SubmitSignedOrder(ctx context.Context, intent signer.Polymarket
 
 // CancelOrder cancels a single Polymarket order on a controlled testnet transport.
 func (c *Client) CancelOrder(ctx context.Context, orderID string, creds L2Credentials) (OrderSubmissionResult, error) {
-	if c == nil || c.readOnly || !c.controlled || (c.network == "mainnet" && !signer.PolymarketActivationEnabled) {
+	if c == nil || c.readOnly || !c.controlled || (c.network == "mainnet" && !venuecrypto.PolymarketActivationEnabled) {
 		return OrderSubmissionResult{}, ErrExecutionDisabled
 	}
 	id := strings.TrimSpace(orderID)

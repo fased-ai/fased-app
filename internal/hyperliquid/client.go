@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const maxResponseBytes = 1024 * 1024
@@ -326,7 +326,7 @@ func (c *Client) FetchMarkets(ctx context.Context) (MarketSnapshot, error) {
 
 // FetchAccountState retrieves clearinghouseState and openOrders for a valid EIP-55 address.
 func (c *Client) FetchAccountState(ctx context.Context, address string) (AccountState, error) {
-	canon, err := signer.ValidateEthereumAddress(address)
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
 	if err != nil {
 		return AccountState{}, err
 	}
@@ -420,15 +420,15 @@ func (c *Client) FetchAccountState(ctx context.Context, address string) (Account
 }
 
 // BuildOrderWirePayload constructs the JSON body for POST /exchange limit orders.
-func BuildOrderWirePayload(intent signer.HyperliquidOrderIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+func BuildOrderWirePayload(intent venuecrypto.HyperliquidOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
 	if signed == nil {
 		return nil, errors.New("signed EIP-712 action required")
 	}
-	px, err := signer.NormalizeHyperliquidDecimal(intent.LimitPrice)
+	px, err := venuecrypto.NormalizeHyperliquidDecimal(intent.LimitPrice)
 	if err != nil {
 		return nil, err
 	}
-	sz, err := signer.NormalizeHyperliquidDecimal(intent.Size)
+	sz, err := venuecrypto.NormalizeHyperliquidDecimal(intent.Size)
 	if err != nil {
 		return nil, err
 	}
@@ -455,7 +455,7 @@ func BuildOrderWirePayload(intent signer.HyperliquidOrderIntent, signed *signer.
 		"grouping": grouping,
 	}
 	if strings.TrimSpace(intent.BuilderAddress) != "" && intent.BuilderFeeTenthsBps > 0 {
-		canonBuilder, bErr := signer.ValidateEthereumAddress(intent.BuilderAddress)
+		canonBuilder, bErr := venuecrypto.ValidateEthereumAddress(intent.BuilderAddress)
 		if bErr != nil {
 			return nil, bErr
 		}
@@ -477,7 +477,7 @@ func BuildOrderWirePayload(intent signer.HyperliquidOrderIntent, signed *signer.
 		},
 	}
 	if vaultAddress != "" {
-		canonVault, err := signer.ValidateEthereumAddress(vaultAddress)
+		canonVault, err := venuecrypto.ValidateEthereumAddress(vaultAddress)
 		if err != nil {
 			return nil, err
 		}
@@ -489,7 +489,7 @@ func BuildOrderWirePayload(intent signer.HyperliquidOrderIntent, signed *signer.
 // BuildApproveBuilderFeePayload constructs the EIP-712 user-signed Hyperliquid L1 approveBuilderFee payload
 // that the user's main L1 wallet signs once to authorize Fased's builder fee ceiling.
 func BuildApproveBuilderFeePayload(network, builderAddress, maxFeeRatePct string, nonce uint64) (map[string]any, error) {
-	canonBuilder, err := signer.ValidateEthereumAddress(builderAddress)
+	canonBuilder, err := venuecrypto.ValidateEthereumAddress(builderAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -516,7 +516,7 @@ func BuildApproveBuilderFeePayload(network, builderAddress, maxFeeRatePct string
 // BuildApproveBuilderFeeTypedData constructs the full EIP-712 typed-data JSON object ready for
 // browser wallets (eth_signTypedData_v4) to sign Hyperliquid's approveBuilderFee authorization.
 func BuildApproveBuilderFeeTypedData(network, builderAddress, maxFeeRatePct string, nonce uint64) (map[string]any, error) {
-	canonBuilder, err := signer.ValidateEthereumAddress(builderAddress)
+	canonBuilder, err := venuecrypto.ValidateEthereumAddress(builderAddress)
 	if err != nil {
 		return nil, err
 	}
@@ -564,11 +564,11 @@ func BuildApproveBuilderFeeTypedData(network, builderAddress, maxFeeRatePct stri
 // FetchMaxBuilderFee queries POST /info {"type":"maxBuilderFee"} and returns the approved ceiling
 // in tenths of a basis point (e.g., 30 = 0.03%).
 func (c *Client) FetchMaxBuilderFee(ctx context.Context, userAddress, builderAddress string) (uint64, error) {
-	canonUser, err := signer.ValidateEthereumAddress(userAddress)
+	canonUser, err := venuecrypto.ValidateEthereumAddress(userAddress)
 	if err != nil {
 		return 0, err
 	}
-	canonBuilder, err := signer.ValidateEthereumAddress(builderAddress)
+	canonBuilder, err := venuecrypto.ValidateEthereumAddress(builderAddress)
 	if err != nil {
 		return 0, err
 	}
@@ -628,7 +628,7 @@ func (c *Client) SubmitApproveBuilderFee(ctx context.Context, network, builderAd
 }
 
 // BuildUpdateLeverageWirePayload constructs the JSON body for POST /exchange updateLeverage.
-func BuildUpdateLeverageWirePayload(intent signer.HyperliquidUpdateLeverageIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+func BuildUpdateLeverageWirePayload(intent venuecrypto.HyperliquidUpdateLeverageIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
 	if signed == nil || intent.Leverage == 0 || intent.AssetIndex > 10000 {
 		return nil, errors.New("signed updateLeverage action, leverage, and valid assetIndex required")
 	}
@@ -647,7 +647,7 @@ func BuildUpdateLeverageWirePayload(intent signer.HyperliquidUpdateLeverageInten
 		},
 	}
 	if vaultAddress != "" {
-		canonVault, err := signer.ValidateEthereumAddress(vaultAddress)
+		canonVault, err := venuecrypto.ValidateEthereumAddress(vaultAddress)
 		if err != nil {
 			return nil, err
 		}
@@ -657,7 +657,7 @@ func BuildUpdateLeverageWirePayload(intent signer.HyperliquidUpdateLeverageInten
 }
 
 // BuildCancelWirePayload constructs the JSON body for POST /exchange cancel-by-oid.
-func BuildCancelWirePayload(intent signer.HyperliquidCancelIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
+func BuildCancelWirePayload(intent venuecrypto.HyperliquidCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (map[string]any, error) {
 	if signed == nil || intent.OrderID == 0 {
 		return nil, errors.New("signed cancel action and orderId required")
 	}
@@ -679,7 +679,7 @@ func BuildCancelWirePayload(intent signer.HyperliquidCancelIntent, signed *signe
 		},
 	}
 	if vaultAddress != "" {
-		canonVault, err := signer.ValidateEthereumAddress(vaultAddress)
+		canonVault, err := venuecrypto.ValidateEthereumAddress(vaultAddress)
 		if err != nil {
 			return nil, err
 		}
@@ -766,7 +766,7 @@ func (c *Client) canSubmit(network string) error {
 	if network != c.network || (c.testnetOnly && network != "testnet") {
 		return ErrExecutionDisabled
 	}
-	if network == "mainnet" && !signer.HyperliquidActivationEnabled && !c.mainnetCapped {
+	if network == "mainnet" && !venuecrypto.HyperliquidActivationEnabled && !c.mainnetCapped {
 		return ErrExecutionDisabled
 	}
 	return nil
@@ -774,7 +774,7 @@ func (c *Client) canSubmit(network string) error {
 
 // SubmitSignedOrder fails closed with ErrExecutionDisabled unless this Client
 // holds a ControlledFixture transport (or opt-in testnet execution) AND HyperliquidActivationEnabled is false on mainnet.
-func (c *Client) SubmitSignedOrder(ctx context.Context, intent signer.HyperliquidOrderIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+func (c *Client) SubmitSignedOrder(ctx context.Context, intent venuecrypto.HyperliquidOrderIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
 	if err := c.canSubmit(intent.Network); err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
@@ -790,7 +790,7 @@ func (c *Client) SubmitSignedOrder(ctx context.Context, intent signer.Hyperliqui
 }
 
 // SubmitSignedCancel fails closed unless this Client permits submission on intent.Network.
-func (c *Client) SubmitSignedCancel(ctx context.Context, intent signer.HyperliquidCancelIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+func (c *Client) SubmitSignedCancel(ctx context.Context, intent venuecrypto.HyperliquidCancelIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
 	if err := c.canSubmit(intent.Network); err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
@@ -843,7 +843,7 @@ func parseUpdateLeverageResponse(raw []byte) (ExchangeSubmissionResult, error) {
 }
 
 // SubmitSignedUpdateLeverage fails closed unless this Client permits submission on intent.Network.
-func (c *Client) SubmitSignedUpdateLeverage(ctx context.Context, intent signer.HyperliquidUpdateLeverageIntent, signed *signer.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
+func (c *Client) SubmitSignedUpdateLeverage(ctx context.Context, intent venuecrypto.HyperliquidUpdateLeverageIntent, signed *venuecrypto.HyperliquidSignedAction, vaultAddress string) (ExchangeSubmissionResult, error) {
 	if err := c.canSubmit(intent.Network); err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
@@ -949,7 +949,7 @@ func parseOrderStatusResponse(raw []byte, fallbackOID uint64, fallbackCloid stri
 
 // ReconcileOrder queries POST /info orderStatus by numeric orderId to resolve uncertain submissions.
 func (c *Client) ReconcileOrder(ctx context.Context, address string, orderID uint64) (ExchangeSubmissionResult, error) {
-	canon, err := signer.ValidateEthereumAddress(address)
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
@@ -969,7 +969,7 @@ func (c *Client) ReconcileOrder(ctx context.Context, address string, orderID uin
 
 // ReconcileOrderByCloid queries POST /info orderStatus by 16-byte hex cloid when numeric orderId is unknown.
 func (c *Client) ReconcileOrderByCloid(ctx context.Context, address, cloid string) (ExchangeSubmissionResult, error) {
-	canon, err := signer.ValidateEthereumAddress(address)
+	canon, err := venuecrypto.ValidateEthereumAddress(address)
 	if err != nil {
 		return ExchangeSubmissionResult{}, err
 	}
