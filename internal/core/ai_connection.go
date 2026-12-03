@@ -9,7 +9,6 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -1453,52 +1452,6 @@ func (s *Store) restoreOSProtectedConnections(ctx context.Context) {
 		state.osProtected = true
 		state.expires = 0
 	}
-}
-
-func migrateProviderAccounts(ctx context.Context, db *sql.DB, dir string) error {
-	tx, e := db.BeginTx(ctx, nil)
-	if e != nil {
-		return e
-	}
-	defer tx.Rollback()
-	var phase string
-	if e = tx.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase); e != nil {
-		return e
-	}
-	if phase == "paused" {
-		return errors.New("finish schema 22 recovery before provider account migration")
-	}
-	// Bind existing OpenAI defaults to the legacy identity without rewriting
-	// encrypted bytes or changing draft/task/request references.
-	col, vaultErr := (&Store{dir: dir}).readAIVaultCollection()
-	if vaultErr != nil && !errors.Is(vaultErr, os.ErrNotExist) {
-		return vaultErr
-	}
-	if vaultErr == nil && col.Default != "" {
-		d, _, err := readAgents(ctx, tx)
-		if err != nil {
-			return err
-		}
-		for i := range d.Profiles {
-			if d.Profiles[i].Provider == "openai" && d.Profiles[i].ConnectionRef == "" {
-				d.Profiles[i].ConnectionRef = col.Default
-			}
-		}
-		raw, err := json.Marshal(d)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, "UPDATE agent_workspace SET document=? WHERE id=1", string(raw)); err != nil {
-			return err
-		}
-	}
-	if _, e = tx.ExecContext(ctx, "PRAGMA user_version=23"); e != nil {
-		return e
-	}
-	if e = tx.Commit(); e != nil {
-		return e
-	}
-	return nil
 }
 
 // Account-local revocation cannot invalidate another account's Chat consent.

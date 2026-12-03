@@ -92,7 +92,7 @@ var stateOwner = map[string]string{"core-db": "core", "vault": "signer", "operat
 
 // These are format features, not claims of signing support or profitability.
 var requiredStateFeatures = map[string][]string{
-	"core-db":       {"accounts-v1", "owner-sessions-v1", "setup-v1", "core-pause-v1"},
+	"core-db":       {"owner-sessions-v1", "setup-v1", "core-pause-v1"},
 	"vault":         {"fixture-key-v1", "authority-epoch-v1"},
 	"operations":    {"policy-v1", "reservations-v1", "originals-v1", "authority-epoch-v1", "approvals-v1", "update-intents-v1", "update-staging-v1", "lifecycle-v2-v1", "install-controller-v1", "install-completion-v1"},
 	"mock-receipts": {"mock-outcomes-v1"},

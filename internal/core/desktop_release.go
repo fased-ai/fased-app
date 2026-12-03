@@ -91,30 +91,7 @@ func (h *HTTPHandler) updateSummaryAPI(w http.ResponseWriter, r *http.Request) {
 		Source:           "none",
 	}
 	controllerManaged := false
-	if h.store != nil {
-		if appView, err := h.store.ApplicationUpdates(r.Context()); err == nil {
-			if appView.InstalledVersion != "" {
-				out.InstalledVersion = appView.InstalledVersion
-			}
-			controllerManaged = appView.ControllerAvailable
-			if appView.Operation.Phase == "available" && appView.Operation.Release != nil && strings.TrimSpace(appView.Operation.Release.Version) != "" {
-				out.Available = true
-				out.LatestVersion = strings.TrimSpace(appView.Operation.Release.Version)
-				out.Source = "controller"
-				writeJSON(w, 200, out)
-				return
-			}
-			if appView.Notice != nil && !appView.Notice.Read {
-				out.Available = true
-				if appView.Operation.Release != nil {
-					out.LatestVersion = strings.TrimSpace(appView.Operation.Release.Version)
-				}
-				out.Source = "controller"
-				writeJSON(w, 200, out)
-				return
-			}
-		}
-	}
+	_ = controllerManaged
 	if controllerManaged {
 		out.Source = "controller"
 		writeJSON(w, 200, out)

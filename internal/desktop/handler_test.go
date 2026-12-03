@@ -55,7 +55,7 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 	if got := request("GET", "/api/v1/setup", "", "", "", ""); got.Code != 401 {
 		t.Fatal("native window silently inherited a session")
 	}
-	if got := request("GET", "/api/v1/updates/application", "", "", "", ""); got.Code != 401 {
+	if got := request("GET", "/api/v1/updates/status", "", "", "", ""); got.Code != 401 {
 		t.Fatal("native update status silently inherited a session")
 	}
 	for _, tc := range []struct {
@@ -122,12 +122,12 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 		t.Fatal("authenticated native request failed")
 	}
 
-	for _, path := range []string{"/api/v1/ai/connection", "/api/v1/agents/v2/profiles", "/api/v1/agents/v2/memories", "/api/v1/wallets", "/api/v1/updates/status", "/api/v1/updates/application"} {
+	for _, path := range []string{"/api/v1/ai/connection", "/api/v1/agents/v2/profiles", "/api/v1/agents/v2/memories", "/api/v1/wallets", "/api/v1/updates/status", "/api/v1/updates/preferences"} {
 		if got := request("GET", path, "", "", session.Token, ""); got.Code != 200 {
 			t.Fatalf("native flow %s: %d %s", path, got.Code, got.Body)
 		}
 	}
-	if got := request("POST", "/api/v1/updates/application", `{"action":"check"}`, "http://wails.localhost", session.Token, ""); got.Code != 403 {
+	if got := request("PUT", "/api/v1/updates/preferences", `{}`, "http://wails.localhost", session.Token, ""); got.Code != 403 {
 		t.Fatal("native update CSRF bypass", got.Code)
 	}
 	if got := request("POST", "/api/v1/updates/application/owner", `{}`, "http://wails.localhost", session.Token, session.CSRF); got.Code != 404 {

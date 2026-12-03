@@ -374,10 +374,6 @@ func (h *HTTPHandler) mcpAPI(w http.ResponseWriter, r *http.Request, token strin
 					writeMCPRPCError(w, req.ID, -32001, "MCP token lacks required 'draft' scope")
 					return
 				}
-				if o, _, uErr := readApplicationUpdate(r.Context(), h.store.db); uErr != nil || oneOf(o.Phase, "applying", "recovery") {
-					writeMCPRPCError(w, req.ID, -32000, "Update in progress. Draft operations are unavailable.")
-					return
-				}
 				if phase, _, pErr := readPause(r.Context(), h.store.db); pErr != nil || phase == "paused" {
 					writeMCPRPCError(w, req.ID, -32000, ErrCorePaused.Error())
 					return

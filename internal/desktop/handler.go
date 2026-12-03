@@ -918,8 +918,6 @@ func allowed(method, route string) bool {
 		return method == "POST"
 	case "/api/v1/mcp":
 		return method == "GET" || method == "POST"
-	case "/api/v1/updates/application":
-		return method == "GET" || method == "POST"
 	case "/api/v1/ai/connection":
 		return method == "GET" || method == "POST"
 	case "/api/v1/updates/preferences":

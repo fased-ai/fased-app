@@ -52,7 +52,7 @@ func tasksCommand(args []string, _ *os.File, out, errOut io.Writer) error {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	c, enrolled, err := newApplicationUpdatesClient(ctx, *dir)
+	c, enrolled, err := newLocalCoreClient(ctx, *dir)
 	if err != nil {
 		return err
 	}

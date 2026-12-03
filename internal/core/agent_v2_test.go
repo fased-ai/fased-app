@@ -137,16 +137,6 @@ func TestAgentV2StoreSchemaAndFTS5(t *testing.T) {
 		t.Fatalf("unexpected core.sqlite user_version: got %d want %d", coreSchema, StateSchema)
 	}
 
-	// Verify enrollment classification on Linux rules.
-	if inc, _, ok := enrollmentPath("agents.sqlite"); !ok || !inc {
-		t.Fatalf("agents.sqlite must be included in enrollment image: inc=%v ok=%v", inc, ok)
-	}
-	for _, transient := range []string{"agents.sqlite-wal", "agents.sqlite-shm"} {
-		if inc, _, ok := enrollmentPath(transient); !ok || inc {
-			t.Fatalf("%s must be classified transient (excluded): inc=%v ok=%v", transient, inc, ok)
-		}
-	}
-
 	thread, err := s.CreateThread(t.Context(), "trading-analyst", "SOL/USDC momentum check", "", "")
 	if err != nil {
 		t.Fatal(err)

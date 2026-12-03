@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -511,26 +510,4 @@ func maxModelBudget(id string) int64 {
 		return 10000000
 	}
 	return 1000000
-}
-
-func migrateNativeProviders(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var phase string
-	if err = tx.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase); err != nil {
-		return err
-	}
-	if phase == "paused" {
-		return errors.New("finish schema 24 recovery before provider migration")
-	}
-	if _, _, err = readAgents(ctx, tx); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "PRAGMA user_version=25"); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

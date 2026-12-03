@@ -46,9 +46,8 @@ test("Updates keeps manual and automatic preferences without activating releases
   const panel = page.getByRole("region", { name: "Updates", exact: true });
   await expect(panel.getByLabel("Update mode")).toHaveValue("manual");
   await expect(
-    panel.getByRole("button", { name: "Check", exact: true }),
-  ).toBeDisabled();
-  await expect(panel).toContainText("Release channel unavailable");
+    panel.getByRole("button", { name: "Check desktop release", exact: true }),
+  ).toBeVisible();
   await expect(page.getByLabel("Pinned sequence", { exact: true })).toHaveCount(
     0,
   );
@@ -70,9 +69,10 @@ test("Updates keeps manual and automatic preferences without activating releases
     )
     .toBe("02:00");
   const v = await privateCLI(["updates", "status"]);
-  expect(v.controllerAvailable).toBe(false);
-  expect(v.activationEnabled).toBe(false);
-  expect(v.operation.phase).toBe("idle");
+  expect(v.readOnly).toBe(true);
+  expect(v.walletSigner).toBe(false);
+  expect(v.state).toBe("not-configured");
+  expect(v.core?.phase).toBe("idle");
   await stop();
   await start();
   await page.goto(url + "/#settings/updates");
@@ -139,7 +139,6 @@ test("Updates checks read-only desktop release manifest when controller is unava
 
   await page.goto(url + "/#settings/updates");
   const panel = page.getByRole("region", { name: "Updates", exact: true });
-  await expect(panel).toContainText("Release channel unavailable");
   await panel
     .getByRole("button", { name: "Check desktop release", exact: true })
     .click();

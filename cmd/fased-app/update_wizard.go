@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,150 +17,24 @@ import (
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
-// updateWizard composes ordinary authenticated endpoints, including asynchronous
-// check/restart completion. It never retries apply or enables automatic policy.
-// Authenticate once at entry. A later authentication failure holds the original
-// operation instead of reauthorizing it or repeating Apply.
-func authenticatedUpdateWizard(call func(string, io.Writer) error, signIn func() error, out, errOut io.Writer) error {
-	first := true
-	return updateWizard(func(action string, dest io.Writer) error {
-		if !first {
-			return call(action, dest)
-		}
-		first = false
-		var response bytes.Buffer
-		err := call(action, &response)
-		if errors.Is(err, core.ErrUnauthorized) {
-			if err = signIn(); err != nil {
-				return err
-			}
-			response.Reset()
-			err = call(action, &response)
-		}
-		if err != nil {
-			return err
-		}
-		_, err = dest.Write(response.Bytes())
-		return err
-	}, out, errOut)
+func formatDesktopReleaseSummary(out io.Writer, desk core.DesktopReleaseCheckView) {
+	if desk.UpdateAvailable {
+		fmt.Fprintf(out, "Update available: %s -> %s (%s)\nRun `fased update self` to upgrade binaries in place with SHA-256 verification.\n", desk.InstalledVersion, desk.LatestVersion, desk.ReleaseURL)
+		return
+	}
+	fmt.Fprintf(out, "Already current (%s)\n", desk.InstalledVersion)
 }
 
-func updateWizard(call func(string, io.Writer) error, out, errOut io.Writer) error {
-	return runUpdateWizard(call, out, errOut, func() { time.Sleep(time.Second) }, 900)
-}
-func runUpdateWizard(call func(string, io.Writer) error, out, errOut io.Writer, wait func(), limit int) error {
-	const pending = "update is still running; check its status in the same Fased instance before starting another update"
-	var view core.ApplicationUpdateView
-	deadline := time.Now().Add(15 * time.Minute)
-	var approved *core.ApplicationRelease
-	admittedID := ""
-	read := func(action string) error {
-		if time.Now().After(deadline) {
-			return errors.New(pending)
-		}
-		var b bytes.Buffer
-		if e := call(action, &b); e != nil {
-			return e
-		}
-		if b.Len() > 64*1024 {
-			return errors.New("oversized update response")
-		}
-		var desk core.DesktopReleaseCheckView
-		if e := json.Unmarshal(b.Bytes(), &view); e != nil {
-			return e
-		}
-		if view.Operation.Phase == "" {
-			if e := json.Unmarshal(b.Bytes(), &desk); e == nil && (desk.InstalledVersion != "" || desk.LatestVersion != "") {
-				if desk.UpdateAvailable {
-					fmt.Fprintf(out, "Update available: %s -> %s (%s)\nRun `fased update self` to upgrade binaries in place with SHA-256 verification.\n", desk.InstalledVersion, desk.LatestVersion, desk.ReleaseURL)
-				} else {
-					fmt.Fprintf(out, "Already current (%s)\n", desk.InstalledVersion)
-				}
-				return nil
-			}
-		}
-		if approved != nil {
-			if view.Operation.Release == nil || *view.Operation.Release != *approved {
-				return errors.New("approved update release changed")
-			}
-			if admittedID != "" && view.Operation.ID != admittedID {
-				return errors.New("update operation changed")
-			}
-			if action == "apply" || admittedID == "" && (view.Operation.Phase == "queued" || view.Operation.Phase == "applying") {
-				admittedID = view.Operation.ID
-			}
-		}
-		return nil
-	}
-	if e := read("check"); e != nil {
-		return e
-	}
-	if view.Operation.Phase == "" {
-		return nil
-	}
-	last := ""
-	applied := false
-	for step := 0; step < limit; step++ {
-		phase := view.Operation.Phase
-		switch phase {
-		case "current":
-			fmt.Fprintln(out, "Already current")
-			return nil
-		case "available":
-			if applied {
-				return errors.New("update was not queued; review its current state")
-			}
-			applied = true
-			if view.Operation.Release != nil {
-				copy := *view.Operation.Release
-				approved = &copy
-			}
-			if e := read("apply"); e != nil {
-				if errors.Is(e, core.ErrCoreUnavailable) {
-					view.Operation.Phase = "applying"
-					continue
-				}
-				return e
-			}
-			continue
-		case "completed":
-			fmt.Fprintln(out, "Updated")
-			return nil
-		case "rolled-back":
-			return errors.New("previous version restored; inspect Updates before retrying")
-		case "recovery", "check-failed":
-			return fmt.Errorf("Update %s: %s", phase, view.Operation.Failure)
-		case "check-queued", "checking", "queued", "applying":
-			if phase != last {
-				fmt.Fprintln(errOut, "Update:", strings.ReplaceAll(phase, "-", " "))
-				last = phase
-			}
-		default:
-			return fmt.Errorf("unexpected update state %q; preserve the installation", phase)
-		}
-		wait()
-		if e := read("status"); e != nil {
-			if applied && errors.Is(e, core.ErrCoreUnavailable) {
-				continue
-			}
-			if admittedID != "" && (phase == "queued" || phase == "applying") && errors.Is(e, core.ErrRemoteUpdateStatusUnavailable) {
-				continue
-			}
-			return e
-		}
-	}
-	return errors.New(pending)
-}
-func ordinaryUpdateCommand(args []string, in *os.File, out, errOut io.Writer) error {
-	action := "wizard"
+func ordinaryUpdateCommand(args []string, _ *os.File, out, errOut io.Writer) error {
+	action := "check"
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		action = args[0]
 		args = args[1:]
 	}
 	switch action {
-	case "wizard", "status", "check", "apply", "recover", "self":
+	case "status", "check", "self":
 	default:
-		return errors.New("usage: fased update [status|check|apply|recover|self]")
+		return errors.New("usage: fased update [status|check|self]")
 	}
 	if action == "self" {
 		return selfUpdateCLICommand(args, out, errOut)
@@ -186,22 +59,29 @@ func ordinaryUpdateCommand(args []string, in *os.File, out, errOut io.Writer) er
 	if *remote {
 		client, err = connectedRemoteClient(ctx, *dir)
 	} else {
-		client, err = openApplicationUpdatesClient(ctx, *dir)
+		client, err = openLocalCoreClient(ctx, *dir)
 	}
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	call := func(act string, dest io.Writer) error {
-		return applicationUpdatesWithClient(ctx, client, act, in, dest, errOut)
+	if action == "status" {
+		var raw json.RawMessage
+		if err = client.Do(ctx, http.MethodGet, "/api/v1/updates/status", nil, &raw); err != nil {
+			return err
+		}
+		_, err = out.Write(append(raw, '\n'))
+		return err
 	}
-	if action == "wizard" {
-		return updateWizard(call, out, errOut)
+	var desk core.DesktopReleaseCheckView
+	if err = client.Do(ctx, http.MethodGet, "/api/v1/updates/desktop-release", nil, &desk); err != nil {
+		return err
 	}
-	return call(action, out)
+	formatDesktopReleaseSummary(out, desk)
+	return nil
 }
 
-func newApplicationUpdatesClient(ctx context.Context, dir string) (*core.Client, bool, error) {
+func newLocalCoreClient(ctx context.Context, dir string) (*core.Client, bool, error) {
 	c, err := core.NewClient(ctx, dir)
 	if err != nil {
 		return nil, false, err
@@ -209,7 +89,7 @@ func newApplicationUpdatesClient(ctx context.Context, dir string) (*core.Client,
 	return c, false, nil
 }
 
-func openApplicationUpdatesClient(ctx context.Context, dir string) (*core.Client, error) {
+func openLocalCoreClient(ctx context.Context, dir string) (*core.Client, error) {
 	c, err := core.NewClient(ctx, dir)
 	if err != nil {
 		return nil, err
@@ -226,24 +106,6 @@ func loadUpdateSession(ctx context.Context, c *core.Client, dir string) error {
 		return nil
 	}
 	return c.LocalOwner(ctx)
-}
-
-func applicationUpdatesWithClient(ctx context.Context, client *core.Client, action string, _ *os.File, out, _ io.Writer) error {
-	var raw json.RawMessage
-	var err error
-	switch action {
-	case "status":
-		err = client.Do(ctx, http.MethodGet, "/api/v1/updates/application", nil, &raw)
-	case "check", "apply", "recover":
-		err = client.Do(ctx, http.MethodPost, "/api/v1/updates/application", core.ApplicationUpdateCommand{Action: action}, &raw)
-	default:
-		return errors.New("usage: fased update [status|check|apply|recover|self]")
-	}
-	if err != nil {
-		return err
-	}
-	_, err = out.Write(append(raw, '\n'))
-	return err
 }
 
 func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {

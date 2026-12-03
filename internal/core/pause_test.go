@@ -22,7 +22,7 @@ func TestPauseSchemaHasDurableWriteFence(t *testing.T) {
 	if e := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='trigger' AND name LIKE 'update_pause_%'").Scan(&count); e != nil {
 		t.Fatal(e)
 	}
-	if count < 2 {
+	if count < 1 {
 		t.Fatal("durable metadata pause guards missing")
 	}
 	var synchronous int
@@ -150,7 +150,7 @@ func TestCorePauseConcurrentAndStaleRequests(t *testing.T) {
 	}
 	// A metadata writer racing pause either commits before the bound read (and
 	// invalidates it), or is rejected by the SQL fence; it never writes afterward.
-	if _, e := s.db.Exec("UPDATE accounts SET revision=revision+1"); e == nil {
+	if _, e := s.db.Exec("UPDATE instance SET revision=revision+1"); e == nil {
 		t.Fatal("direct SQL bypass")
 	}
 }
@@ -273,13 +273,12 @@ func TestCorePauseSchemaTwoMigrationPreservesOwnerMetadata(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	token := claimFixture(t, s)
-	dropEmptyHistoryFixture(t, s)
 	dir := s.dir
 	before, e := s.Setup(t.Context())
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = s.db.Exec(`DROP TABLE agent_workspace; DROP TRIGGER update_pause_instance; DROP TRIGGER update_pause_accounts; DROP TABLE update_pause; PRAGMA user_version=2;`); e != nil {
+	if _, e = s.db.Exec(`DROP TRIGGER update_pause_instance; DROP TABLE update_pause; PRAGMA user_version=2;`); e != nil {
 		t.Fatal(e)
 	}
 	s.Close()

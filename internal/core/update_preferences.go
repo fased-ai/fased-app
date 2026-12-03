@@ -221,8 +221,8 @@ func (s *Store) UpdatePreferences(ctx context.Context) (UpdatePreferencesView, e
 	return preferencesView(r, s.now()), nil
 }
 func (s *Store) ChangeUpdatePreferences(ctx context.Context, request UpdatePreferencesRequest) (UpdatePreferencesView, error) {
-	s.appUpdates.mu.Lock()
-	defer s.appUpdates.mu.Unlock()
+	s.updatePrefsMu.Lock()
+	defer s.updatePrefsMu.Unlock()
 	if request.Revision < 0 {
 		return UpdatePreferencesView{}, errors.New("invalid revision")
 	}

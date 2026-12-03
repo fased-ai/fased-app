@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 
 	"github.com/fased-ai/fased-app/internal/update"
@@ -38,16 +37,11 @@ type snapshotReader interface {
 func (s *Store) snapshotTx(ctx context.Context, tx snapshotReader, probe string) (update.CoreSnapshot, error) {
 	var e error
 	var v struct {
-		RemoteOwner                     string `json:",omitempty"`
-		History                         string
-		Schema                          int
-		Instance, Setup, Accounts       string
-		SetupRevision, AccountsRevision int64
-		PasswordSalt, PasswordHash      []byte
-		Agents                          string
-		AgentsRevision                  int64
-		Research                        string
-		ResearchRevision                int64
+		RemoteOwner                string `json:",omitempty"`
+		Schema                     int
+		Instance, Setup            string
+		SetupRevision              int64
+		PasswordSalt, PasswordHash []byte
 	}
 	if e = tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v.Schema); e != nil {
 		return update.CoreSnapshot{}, e
@@ -58,19 +52,6 @@ func (s *Store) snapshotTx(ctx context.Context, tx snapshotReader, probe string)
 	if e = tx.QueryRowContext(ctx, "SELECT instance_id,setup,revision,password_salt,password_hash FROM instance WHERE id=1").Scan(&v.Instance, &v.Setup, &v.SetupRevision, &v.PasswordSalt, &v.PasswordHash); e != nil {
 		return update.CoreSnapshot{}, e
 	}
-	if e = tx.QueryRowContext(ctx, "SELECT document,revision FROM accounts WHERE id=1").Scan(&v.Accounts, &v.AccountsRevision); e != nil {
-		return update.CoreSnapshot{}, e
-	}
-	if e = tx.QueryRowContext(ctx, "SELECT document,revision FROM agent_workspace WHERE id=1").Scan(&v.Agents, &v.AgentsRevision); e != nil {
-		return update.CoreSnapshot{}, e
-	}
-	if e = tx.QueryRowContext(ctx, "SELECT document,revision FROM wen_research WHERE id=1").Scan(&v.Research, &v.ResearchRevision); e != nil {
-		return update.CoreSnapshot{}, e
-	}
-	v.History, e = historySnapshot(ctx, tx)
-	if e != nil {
-		return update.CoreSnapshot{}, e
-	}
 	v.RemoteOwner, e = remoteOwnerSnapshot(ctx, tx, v.Schema)
 	if e != nil {
 		return update.CoreSnapshot{}, e
@@ -78,19 +59,6 @@ func (s *Store) snapshotTx(ctx context.Context, tx snapshotReader, probe string)
 	contract := UpdateContract()
 	features := make([]string, 0, len(contract.State[0].Features))
 	for _, feature := range contract.State[0].Features {
-		if feature == swapRecoveryFeature || feature == ordinaryTradeFeature || feature == wenMiningFeature {
-			var document agentDocument
-			if json.Unmarshal([]byte(v.Agents), &document) != nil {
-				return update.CoreSnapshot{}, errors.New("invalid swap recovery snapshot")
-			}
-			required := false
-			if feature == wenMiningFeature {
-				required = hasWENMiningRun(document)
-			}
-			if !required {
-				continue
-			}
-		}
 		if (v.Schema < RemoteOwnerStateSchema && feature == remoteOwnerFeature) || (v.Schema == StateSchema && feature == localOwnerFeature) {
 			continue
 		}
@@ -98,8 +66,4 @@ func (s *Store) snapshotTx(ctx context.Context, tx snapshotReader, probe string)
 	}
 	state := update.State{Name: "core-db", Version: v.Schema, Features: features, Anchor: update.SnapshotDigest("core-db", v)}
 	return update.CoreSnapshot{Version: 1, ProbeID: probe, BootID: s.bootID, InstanceID: v.Instance, State: state}, nil
-}
-
-func ordinarySwapRun(_ agentDocument, _ string) bool {
-	return false
 }

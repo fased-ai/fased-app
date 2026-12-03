@@ -27,11 +27,6 @@ func (h *HTTPHandler) v2Mutation(w http.ResponseWriter, r *http.Request, token s
 			return false
 		}
 	}
-	o, _, e := readApplicationUpdate(r.Context(), h.store.db)
-	if e != nil || oneOf(o.Phase, "applying", "recovery") {
-		writeError(w, 409, "Update in progress. Inspect recovery before changing this instance.")
-		return false
-	}
 	if phase, _, pErr := readPause(r.Context(), h.store.db); pErr != nil {
 		writeError(w, 500, "pause state unavailable")
 		return false

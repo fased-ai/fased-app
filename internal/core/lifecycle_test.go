@@ -64,7 +64,7 @@ func TestLifecycleSnapshotBindsMetadataCredentialAndBoot(t *testing.T) {
 	if e != nil || a.State.Anchor != b.State.Anchor {
 		t.Fatal("ephemeral session changed durable metadata anchor", e)
 	}
-	for _, q := range []string{"UPDATE instance SET revision=revision+1", "UPDATE accounts SET revision=revision+1", "UPDATE instance SET password_hash=x'010203'"} {
+	for _, q := range []string{"UPDATE instance SET revision=revision+1", "UPDATE instance SET password_hash=x'010203'"} {
 		if _, e = s.db.ExecContext(t.Context(), q); e != nil {
 			t.Fatal(e)
 		}

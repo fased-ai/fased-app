@@ -6,8 +6,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
-
-	"github.com/fased-ai/fased-app/internal/update"
 )
 
 func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
@@ -29,13 +27,8 @@ func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
 	if err = s.db.QueryRow("SELECT password_salt,password_hash FROM instance WHERE id=1").Scan(&beforeSalt, &beforeHash); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.ApplicationUpdates(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	release := fixtureUpdateController().release
-	op := ApplicationUpdateOperation{ID: update.NewProbe(), Phase: "recovery", OwnerLease: update.NewProbe(), Release: &release}
-	raw, _ := json.Marshal(op)
-	if _, err = s.db.Exec("UPDATE application_updates SET document=? WHERE id=1", string(raw)); err != nil {
+	cmd := pauseCommand(t, s, 1)
+	if _, err = s.UpdatePause(t.Context(), cmd); err != nil {
 		t.Fatal(err)
 	}
 	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
@@ -77,9 +70,9 @@ func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
 	if w = call(false, "/api/v1/agents/v2/profiles", `{}`, session.Token, session.CSRF); w.Code != 409 {
 		t.Fatal("native session cleared recovery fence", w.Code)
 	}
-	retained, _, err := readApplicationUpdate(t.Context(), s.db)
-	if err != nil || retained.Phase != "recovery" || retained.ID != op.ID {
-		t.Fatal("update state changed", err)
+	phase, paused, err := readPause(t.Context(), s.db)
+	if err != nil || phase != "paused" || paused.Request.IntentID != cmd.Request.IntentID {
+		t.Fatal("pause state changed", err)
 	}
 	var afterSalt, afterHash []byte
 	if err = s.db.QueryRow("SELECT password_salt,password_hash FROM instance WHERE id=1").Scan(&afterSalt, &afterHash); err != nil || !bytes.Equal(beforeSalt, afterSalt) || !bytes.Equal(beforeHash, afterHash) {

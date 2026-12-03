@@ -190,32 +190,6 @@ func (s *Server) startAgentTasks() {
 	s.taskCancel = cancel
 	s.taskDone = make(chan struct{})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		defer recoverBackgroundPanic("task-scheduler")
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		lastError := ""
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				c, stop := context.WithTimeout(ctx, 5*time.Second)
-				e := s.Store.runApplicationUpdates(c)
-				stop()
-				message := ""
-				if e != nil && !errors.Is(e, ErrCorePaused) && !errors.Is(e, context.Canceled) {
-					message = sanitizeDiagValue(e.Error(), 240)
-				}
-				if message != "" && message != lastError {
-					coreLogger.Warn("local task scheduler held", "loop", "tasks", "err", message)
-				}
-				lastError = message
-			}
-		}
-	}()
 	if !s.Store.sessionFixture && !s.agentFixture {
 		wg.Add(1)
 		go func() {
