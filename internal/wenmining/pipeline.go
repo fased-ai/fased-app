@@ -753,9 +753,9 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 				}
 				width := math.Max(1, math.Min(float64(2*innerBps), float64(outerBps-innerBps)))
 				prox := math.Max(0, math.Min(1, 1.0-math.Abs(moveBpsExact-edge)/width))
-				retFrac += wf * (0.94 + 0.045*prox)
+				retFrac += wf * (0.90 + 0.05*prox)
 			default:
-				retFrac += wf * 0.85
+				retFrac += wf * 0.90
 			}
 		}
 		return retFrac, hit

@@ -157,6 +157,9 @@ type wenProtocolMiner struct {
 	SatAtoms              string     `json:"satAtoms"`
 	BtcAtoms              string     `json:"btcAtoms"`
 	FavoriteRange         *uint8     `json:"favoriteRange"`
+	RangeCounts           []int      `json:"rangeCounts"`
+	RangeStakeLamports    []string   `json:"rangeStakeLamports"`
+	CurrentLossStreak     int        `json:"currentLossStreak"`
 	BestRoundSlot         flexUint64 `json:"bestRoundSlot"`
 	BestRoundNetLamports  string     `json:"bestRoundNetLamports"`
 	BestRoundSatAtoms     string     `json:"bestRoundSatAtoms"`
@@ -165,18 +168,20 @@ type wenProtocolMiner struct {
 }
 
 type wenProtocolRoundMiner struct {
-	Wallet             string `json:"wallet"`
-	StakeLamports      string `json:"stakeLamports"`
-	ReturnedLamports   string `json:"returnedLamports"`
-	ExactStakeLamports string `json:"exactStakeLamports"`
-	ForfeitedLamports  string `json:"forfeitedLamports"`
-	NetSolLamports     string `json:"netSolLamports"`
-	ROIBps             int    `json:"roiBps"`
-	SatAtoms           string `json:"satAtoms"`
-	BtcAtoms           string `json:"btcAtoms"`
-	Entries            int    `json:"entries"`
-	ExactHits          int    `json:"exactHits"`
-	FavoriteRange      *uint8 `json:"favoriteRange"`
+	Wallet             string   `json:"wallet"`
+	StakeLamports      string   `json:"stakeLamports"`
+	ReturnedLamports   string   `json:"returnedLamports"`
+	ExactStakeLamports string   `json:"exactStakeLamports"`
+	ForfeitedLamports  string   `json:"forfeitedLamports"`
+	NetSolLamports     string   `json:"netSolLamports"`
+	ROIBps             int      `json:"roiBps"`
+	SatAtoms           string   `json:"satAtoms"`
+	BtcAtoms           string   `json:"btcAtoms"`
+	Entries            int      `json:"entries"`
+	ExactHits          int      `json:"exactHits"`
+	FavoriteRange      *uint8   `json:"favoriteRange"`
+	RangeCounts        []int    `json:"rangeCounts"`
+	RangeStakeLamports []string `json:"rangeStakeLamports"`
 }
 
 type wenProtocolRound struct {
@@ -277,6 +282,9 @@ func (e *Engine) indexerHTTPClient(allowCustom bool) *http.Client {
 	if allowCustom && e.httpClient != nil {
 		return e.httpClient
 	}
+	if e.safeHTTPClient != nil {
+		return e.safeHTTPClient
+	}
 	return netguard.NewSafeClient(6*time.Second, netguard.Options{})
 }
 
@@ -301,70 +309,77 @@ func (e *Engine) fetchPinnedProtocolStats(ctx context.Context, cluster string, b
 		}
 	}
 
-	urls, isCustom := e.protocolStatsEndpoints(c)
-	cli := e.indexerHTTPClient(isCustom)
-	var fetched *wenProtocolStatsPayload
-	for _, rawURL := range urls {
-		clean := strings.TrimSpace(rawURL)
-		if clean == "" {
-			continue
-		}
-		if !isCustom {
-			if _, vErr := netguard.ValidatePublicHTTPURL(clean, false); vErr != nil {
+	res, _ := e.indexerFlight.Do(key, func() (cachedIndexerPayload, error) {
+		urls, isCustom := e.protocolStatsEndpoints(c)
+		cli := e.indexerHTTPClient(isCustom)
+		var fetched *wenProtocolStatsPayload
+		for _, rawURL := range urls {
+			clean := strings.TrimSpace(rawURL)
+			if clean == "" {
 				continue
 			}
-		}
-		rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		req, err := http.NewRequestWithContext(rCtx, http.MethodGet, clean, nil)
-		if err != nil {
+			if !isCustom {
+				if _, vErr := netguard.ValidatePublicHTTPURL(clean, false); vErr != nil {
+					continue
+				}
+			}
+			rCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			req, err := http.NewRequestWithContext(rCtx, http.MethodGet, clean, nil)
+			if err != nil {
+				cancel()
+				continue
+			}
+			req.Header.Set("Accept", "application/json")
+			resp, err := cli.Do(req)
+			if err != nil {
+				cancel()
+				continue
+			}
+			body, rErr := io.ReadAll(io.LimitReader(resp.Body, indexerMaxBodyBytes))
+			_ = resp.Body.Close()
 			cancel()
-			continue
+			if rErr != nil || resp.StatusCode != http.StatusOK {
+				continue
+			}
+			var payload wenProtocolStatsPayload
+			if err := json.Unmarshal(body, &payload); err != nil {
+				continue
+			}
+			if payload.Schema != wenProtocolStatsSchema {
+				continue
+			}
+			// Strict identity pin: verify program + ledger binding match our active cluster binding!
+			if payload.Identity == nil || payload.Identity.Binding == nil {
+				continue
+			}
+			gotProg := hexOrBase58ToBase58(payload.Identity.Binding.Program)
+			gotLedger := hexOrBase58ToBase58(payload.Identity.Binding.Ledger)
+			if gotProg != bind.ProgramID || gotLedger != bind.LedgerID {
+				continue
+			}
+			fetched = &payload
+			e.persistIndexerRounds(ctx, c, bind, fetched, nowSec)
+			break
 		}
-		req.Header.Set("Accept", "application/json")
-		resp, err := cli.Do(req)
-		if err != nil {
-			cancel()
-			continue
-		}
-		body, rErr := io.ReadAll(io.LimitReader(resp.Body, indexerMaxBodyBytes))
-		_ = resp.Body.Close()
-		cancel()
-		if rErr != nil || resp.StatusCode != http.StatusOK {
-			continue
-		}
-		var payload wenProtocolStatsPayload
-		if err := json.Unmarshal(body, &payload); err != nil {
-			continue
-		}
-		if payload.Schema != wenProtocolStatsSchema {
-			continue
-		}
-		// Strict identity pin: verify program + ledger binding match our active cluster binding!
-		if payload.Identity == nil || payload.Identity.Binding == nil {
-			continue
-		}
-		gotProg := hexOrBase58ToBase58(payload.Identity.Binding.Program)
-		gotLedger := hexOrBase58ToBase58(payload.Identity.Binding.Ledger)
-		if gotProg != bind.ProgramID || gotLedger != bind.LedgerID {
-			continue
-		}
-		fetched = &payload
-		e.persistIndexerRounds(ctx, c, bind, fetched, nowSec)
-		break
-	}
 
-	e.cacheMu.Lock()
-	if fetched != nil {
-		e.indexerCache[key] = cachedIndexerPayload{fetchedAt: nowSec, ok: true, payload: fetched}
-	} else if hasCache && cached.ok && nowSec-cached.fetchedAt < 300 {
-		// Retain last good snapshot briefly during transient blips while backing off retries.
-		e.indexerCache[key] = cachedIndexerPayload{fetchedAt: nowSec - indexerPositiveTTLSec + indexerNegativeTTLSec, ok: true, payload: cached.payload}
-		fetched = cached.payload
-	} else {
-		e.indexerCache[key] = cachedIndexerPayload{fetchedAt: nowSec, ok: false, payload: nil}
-	}
-	e.cacheMu.Unlock()
-	return fetched
+		e.cacheMu.Lock()
+		if len(e.indexerCache) > 128 {
+			clear(e.indexerCache)
+		}
+		var entry cachedIndexerPayload
+		if fetched != nil {
+			entry = cachedIndexerPayload{fetchedAt: nowSec, ok: true, payload: fetched}
+		} else if hasCache && cached.ok && nowSec-cached.fetchedAt < 300 {
+			// Retain last good snapshot briefly during transient blips while backing off retries.
+			entry = cachedIndexerPayload{fetchedAt: nowSec - indexerPositiveTTLSec + indexerNegativeTTLSec, ok: true, payload: cached.payload}
+		} else {
+			entry = cachedIndexerPayload{fetchedAt: nowSec, ok: false, payload: nil}
+		}
+		e.indexerCache[key] = entry
+		e.cacheMu.Unlock()
+		return entry, nil
+	})
+	return res.payload
 }
 
 // persistIndexerRounds durably stores binding-verified settled rounds from the WEN indexer into SQLite
@@ -418,75 +433,84 @@ func (e *Engine) fetchDexScreenerMarket(ctx context.Context, cluster, poolAddr s
 		return cached.market
 	}
 
-	endpoint := "https://api.dexscreener.com/latest/dex/pairs/solana/" + poolAddr
-	if _, err := netguard.ValidatePublicHTTPURL(endpoint, false); err != nil {
-		return nil
-	}
-	rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(rCtx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil
-	}
-	cli := netguard.NewSafeClient(4*time.Second, netguard.Options{})
-	resp, err := cli.Do(req)
-	if err != nil {
-		return nil
-	}
-	body, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
-	_ = resp.Body.Close()
-	if rErr != nil || resp.StatusCode != http.StatusOK {
-		return nil
-	}
-	var parsed struct {
-		Pairs []struct {
-			PairAddress string `json:"pairAddress"`
-			PriceUsd    string `json:"priceUsd"`
-			PriceNative string `json:"priceNative"`
-			Liquidity   struct {
-				Usd   float64 `json:"usd"`
-				Base  float64 `json:"base"`
-				Quote float64 `json:"quote"`
-			} `json:"liquidity"`
-			Volume struct {
-				H24 float64 `json:"h24"`
-			} `json:"volume"`
-			PriceChange struct {
-				H24 float64 `json:"h24"`
-			} `json:"priceChange"`
-			Txns struct {
-				H24 struct {
-					Buys  int `json:"buys"`
-					Sells int `json:"sells"`
-				} `json:"h24"`
-			} `json:"txns"`
-		} `json:"pairs"`
-	}
-	if json.Unmarshal(body, &parsed) != nil || len(parsed.Pairs) == 0 {
+	mkt, _ := e.lpMarketFlight.Do(poolAddr, func() (*LPMarketStats, error) {
+		endpoint := "https://api.dexscreener.com/latest/dex/pairs/solana/" + poolAddr
+		if _, err := netguard.ValidatePublicHTTPURL(endpoint, false); err != nil {
+			return nil, nil
+		}
+		rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(rCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			return nil, nil
+		}
+		cli := e.indexerHTTPClient(false)
+		resp, err := cli.Do(req)
+		if err != nil {
+			return nil, nil
+		}
+		body, rErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		_ = resp.Body.Close()
+		if rErr != nil || resp.StatusCode != http.StatusOK {
+			return nil, nil
+		}
+		var parsed struct {
+			Pairs []struct {
+				PairAddress string `json:"pairAddress"`
+				PriceUsd    string `json:"priceUsd"`
+				PriceNative string `json:"priceNative"`
+				Liquidity   struct {
+					Usd   float64 `json:"usd"`
+					Base  float64 `json:"base"`
+					Quote float64 `json:"quote"`
+				} `json:"liquidity"`
+				Volume struct {
+					H24 float64 `json:"h24"`
+				} `json:"volume"`
+				PriceChange struct {
+					H24 float64 `json:"h24"`
+				} `json:"priceChange"`
+				Txns struct {
+					H24 struct {
+						Buys  int `json:"buys"`
+						Sells int `json:"sells"`
+					} `json:"h24"`
+				} `json:"txns"`
+			} `json:"pairs"`
+		}
+		if json.Unmarshal(body, &parsed) != nil || len(parsed.Pairs) == 0 {
+			e.cacheMu.Lock()
+			if len(e.lpMarketCache) > 256 {
+				clear(e.lpMarketCache)
+			}
+			e.lpMarketCache[poolAddr] = cachedLPMarket{fetchedAt: nowSec, market: nil}
+			e.cacheMu.Unlock()
+			return nil, nil
+		}
+		p := parsed.Pairs[0]
+		pUsd, _ := strconv.ParseFloat(p.PriceUsd, 64)
+		pNat, _ := strconv.ParseFloat(p.PriceNative, 64)
+		out := &LPMarketStats{
+			Source:            "dexscreener",
+			PairAddress:       nonEmptyStr(p.PairAddress, poolAddr),
+			PriceUSD:          pUsd,
+			PriceNative:       pNat,
+			TVLUSD:            p.Liquidity.Usd,
+			LiquidityBase:     p.Liquidity.Base,
+			LiquidityQuote:    p.Liquidity.Quote,
+			Volume24hUSD:      p.Volume.H24,
+			PriceChange24hPct: p.PriceChange.H24,
+			Txns24h:           p.Txns.H24.Buys + p.Txns.H24.Sells,
+			ObservedAtMs:      nowSec * 1000,
+		}
 		e.cacheMu.Lock()
-		e.lpMarketCache[poolAddr] = cachedLPMarket{fetchedAt: nowSec, market: nil}
+		if len(e.lpMarketCache) > 256 {
+			clear(e.lpMarketCache)
+		}
+		e.lpMarketCache[poolAddr] = cachedLPMarket{fetchedAt: nowSec, market: out}
 		e.cacheMu.Unlock()
-		return nil
-	}
-	p := parsed.Pairs[0]
-	pUsd, _ := strconv.ParseFloat(p.PriceUsd, 64)
-	pNat, _ := strconv.ParseFloat(p.PriceNative, 64)
-	mkt := &LPMarketStats{
-		Source:            "dexscreener",
-		PairAddress:       nonEmptyStr(p.PairAddress, poolAddr),
-		PriceUSD:          pUsd,
-		PriceNative:       pNat,
-		TVLUSD:            p.Liquidity.Usd,
-		LiquidityBase:     p.Liquidity.Base,
-		LiquidityQuote:    p.Liquidity.Quote,
-		Volume24hUSD:      p.Volume.H24,
-		PriceChange24hPct: p.PriceChange.H24,
-		Txns24h:           p.Txns.H24.Buys + p.Txns.H24.Sells,
-		ObservedAtMs:      nowSec * 1000,
-	}
-	e.cacheMu.Lock()
-	e.lpMarketCache[poolAddr] = cachedLPMarket{fetchedAt: nowSec, market: mkt}
-	e.cacheMu.Unlock()
+		return out, nil
+	})
 	return mkt
 }
 
@@ -505,6 +529,14 @@ func convertIndexerMiner(m wenProtocolMiner, defaultStatus string) LeaderboardMi
 	lastSlot := uint64(m.BestRoundSlot)
 	if uint64(m.WorstRoundSlot) > lastSlot {
 		lastSlot = uint64(m.WorstRoundSlot)
+	}
+	var rangeCounts [5]int
+	var rangeStakeSOL [5]float64
+	for i := 0; i < 5 && i < len(m.RangeCounts); i++ {
+		rangeCounts[i] = m.RangeCounts[i]
+	}
+	for i := 0; i < 5 && i < len(m.RangeStakeLamports); i++ {
+		rangeStakeSOL[i] = parseAtomsFloat(m.RangeStakeLamports[i], 1e9)
 	}
 	return LeaderboardMiner{
 		Address:          addr,
@@ -529,6 +561,8 @@ func convertIndexerMiner(m wenProtocolMiner, defaultStatus string) LeaderboardMi
 		EarnedSAT:        parseAtomsFloat(m.SatAtoms, 1e9),
 		EarnedBTC:        parseAtomsFloat(m.BtcAtoms, 1e8),
 		FavoriteRange:    m.FavoriteRange,
+		RangeCounts:      rangeCounts,
+		RangeStakeSOL:    rangeStakeSOL,
 		BestRoundSlot:    uint64(m.BestRoundSlot),
 		BestRoundNetSOL:  parseAtomsFloat(m.BestRoundNetLamports, 1e9),
 		BestRoundSat:     parseAtomsFloat(m.BestRoundSatAtoms, 1e9),
@@ -558,6 +592,14 @@ func convertIndexerRound(r wenProtocolRound) LeaderboardRound {
 	miners := make([]RoundMinerEntry, 0, len(r.Miners))
 	for _, rm := range r.Miners {
 		addr := hexOrBase58ToBase58(rm.Wallet)
+		var rmCounts [5]int
+		var rmStakeSOL [5]float64
+		for i := 0; i < 5 && i < len(rm.RangeCounts); i++ {
+			rmCounts[i] = rm.RangeCounts[i]
+		}
+		for i := 0; i < 5 && i < len(rm.RangeStakeLamports); i++ {
+			rmStakeSOL[i] = parseAtomsFloat(rm.RangeStakeLamports[i], 1e9)
+		}
 		miners = append(miners, RoundMinerEntry{
 			Address:       addr,
 			ShortAddress:  shortB58(addr),
@@ -565,12 +607,15 @@ func convertIndexerRound(r wenProtocolRound) LeaderboardRound {
 			ExactHits:     rm.ExactHits,
 			CommittedSOL:  parseAtomsFloat(rm.StakeLamports, 1e9),
 			ReturnedSOL:   parseAtomsFloat(rm.ReturnedLamports, 1e9),
+			ExactStakeSOL: parseAtomsFloat(rm.ExactStakeLamports, 1e9),
 			NetSOL:        parseAtomsFloat(rm.NetSolLamports, 1e9),
 			ForfeitedSOL:  parseAtomsFloat(rm.ForfeitedLamports, 1e9),
 			ROIBps:        rm.ROIBps,
 			EarnedSAT:     parseAtomsFloat(rm.SatAtoms, 1e9),
 			EarnedBTC:     parseAtomsFloat(rm.BtcAtoms, 1e8),
 			FavoriteRange: rm.FavoriteRange,
+			RangeCounts:   rmCounts,
+			RangeStakeSOL: rmStakeSOL,
 		})
 	}
 	settledAt := r.Start + onchain.WENMiningRoundIntervalSec
@@ -780,6 +825,7 @@ func buildLeaderboardWindowFromRounds(win string, allRounds []LeaderboardRound, 
 		sat             float64
 		btc             float64
 		rangeStake      [5]float64
+		rangeCounts     [5]int
 		bestSlot        uint64
 		bestNet         float64
 		bestSat         float64
@@ -817,12 +863,22 @@ func buildLeaderboardWindowFromRounds(win string, allRounds []LeaderboardRound, 
 			ag.exactHits += rm.ExactHits
 			ag.committed += rm.CommittedSOL
 			ag.returned += rm.ReturnedSOL
+			ag.exactStake += rm.ExactStakeSOL
 			ag.net += rm.NetSOL
 			ag.forfeited += rm.ForfeitedSOL
 			ag.sat += rm.EarnedSAT
 			ag.btc += rm.EarnedBTC
-			if rm.FavoriteRange != nil && int(*rm.FavoriteRange) < 5 {
+			hasRangeBreakdown := false
+			for b := 0; b < 5; b++ {
+				if rm.RangeStakeSOL[b] > 0 || rm.RangeCounts[b] > 0 {
+					hasRangeBreakdown = true
+				}
+				ag.rangeStake[b] += rm.RangeStakeSOL[b]
+				ag.rangeCounts[b] += rm.RangeCounts[b]
+			}
+			if !hasRangeBreakdown && rm.FavoriteRange != nil && int(*rm.FavoriteRange) < 5 {
 				ag.rangeStake[*rm.FavoriteRange] += rm.CommittedSOL
+				ag.rangeCounts[*rm.FavoriteRange] += max(1, rm.Entries)
 			}
 			if rm.ExactHits > 0 {
 				ag.wins++
@@ -921,7 +977,9 @@ func buildLeaderboardWindowFromRounds(win string, allRounds []LeaderboardRound, 
 			}
 		}
 		hitBps := 0
-		if ag.entries > 0 {
+		if ag.committed > 0 && ag.exactStake > 0 {
+			hitBps = int(math.Round((ag.exactStake / ag.committed) * 10000.0))
+		} else if ag.entries > 0 {
 			hitBps = int(math.Round((float64(ag.exactHits) / float64(ag.entries)) * 10000.0))
 		}
 		roiBps := 0
@@ -949,12 +1007,15 @@ func buildLeaderboardWindowFromRounds(win string, allRounds []LeaderboardRound, 
 			WorstLossStreak:  ag.worstLossStreak,
 			CommittedSOL:     ag.committed,
 			ReturnedSOL:      ag.returned,
+			ExactStakeSOL:    ag.exactStake,
 			NetSOL:           ag.net,
 			ForfeitedSOL:     ag.forfeited,
 			ROIBps:           roiBps,
 			EarnedSAT:        ag.sat,
 			EarnedBTC:        ag.btc,
 			FavoriteRange:    fav,
+			RangeCounts:      ag.rangeCounts,
+			RangeStakeSOL:    ag.rangeStake,
 			BestRoundSlot:    ag.bestSlot,
 			BestRoundNetSOL:  ag.bestNet,
 			BestRoundSat:     ag.bestSat,

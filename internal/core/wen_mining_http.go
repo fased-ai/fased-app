@@ -788,6 +788,47 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		}
 		writeJSON(w, 200, map[string]any{"ledgers": ledgers, "count": len(ledgers)})
 
+	case rel == "close-nonce":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenmining.CloseNonceRequest
+		if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
+			return
+		}
+		if strings.TrimSpace(in.WalletID) == "" {
+			writeError(w, 400, "walletId is required")
+			return
+		}
+		in.Autonomous = false
+		execCtx := ctx
+		if !in.DryRunPreview {
+			authCtx, revID, ok := h.resolveMiningExecuteStepUp(w, r, token, in.WalletID, func(pCtx context.Context) (custody.WalletReview, error) {
+				dry := in
+				dry.DryRunPreview = true
+				dry.ReviewID = ""
+				rev, _, err := eng.SubmitCloseNonce(pCtx, dry)
+				return rev, err
+			})
+			if !ok {
+				return
+			}
+			execCtx = authCtx
+			if revID != "" {
+				in.ReviewID = revID
+			}
+		}
+		rev, led, nErr := eng.SubmitCloseNonce(execCtx, in)
+		if nErr != nil {
+			writeMiningErr(w, nErr)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"review": rev, "ledger": led})
+
 	case rel == "stake", rel == "activate-stake", rel == "unstake", rel == "claim-staking":
 		if r.Method != http.MethodPost || !h.v2Mutation(w, r, token, true) {
 			return

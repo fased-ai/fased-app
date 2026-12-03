@@ -42,11 +42,6 @@ func (e *Engine) knownRuntimeEpoch() int64 {
 			return cached.data.Runtime.Epoch
 		}
 	}
-	for _, cached := range e.rpcCache {
-		if cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
-			return cached.data.Runtime.Epoch
-		}
-	}
 	return 0
 }
 

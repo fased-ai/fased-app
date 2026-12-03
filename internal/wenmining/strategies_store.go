@@ -8,10 +8,35 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"time"
 )
 
+type savedStrategyConfig struct {
+	UTCWindows []StrategyUTCWindow `json:"utcWindows,omitempty"`
+	Conditions []StrategyCondition `json:"conditions,omitempty"`
+	Rules      []StrategyRule      `json:"rules,omitempty"`
+	Schedule   *StrategySchedule   `json:"schedule,omitempty"`
+	Pipeline   *PipelineSpec       `json:"pipeline,omitempty"`
+}
+
+func decodeSavedStrategyRow(s *SavedStrategy, bRaw, cRaw, cfgRaw string) {
+	_ = json.Unmarshal([]byte(bRaw), &s.Buckets)
+	_ = json.Unmarshal([]byte(cRaw), &s.Curve)
+	s.Curve = NormalizeCurve(s.Curve)
+	if strings.TrimSpace(cfgRaw) != "" {
+		var cfg savedStrategyConfig
+		if json.Unmarshal([]byte(cfgRaw), &cfg) == nil {
+			s.UTCWindows = cfg.UTCWindows
+			s.Conditions = cfg.Conditions
+			s.Rules = cfg.Rules
+			s.Schedule = cfg.Schedule
+			s.Pipeline = cfg.Pipeline
+		}
+	}
+}
+
 func (e *Engine) ListSavedStrategies(ctx context.Context) ([]SavedStrategy, error) {
-	rows, err := e.db.QueryContext(ctx, `SELECT id, name, description, mode, buckets_json, curve_json, source, created_at, updated_at FROM mining_saved_strategies ORDER BY updated_at DESC LIMIT 100`)
+	rows, err := e.db.QueryContext(ctx, `SELECT id, name, description, mode, buckets_json, curve_json, COALESCE(config_json, ''), source, created_at, updated_at FROM mining_saved_strategies ORDER BY updated_at DESC LIMIT 100`)
 	if err != nil {
 		return nil, err
 	}
@@ -19,16 +44,33 @@ func (e *Engine) ListSavedStrategies(ctx context.Context) ([]SavedStrategy, erro
 	out := make([]SavedStrategy, 0)
 	for rows.Next() {
 		var s SavedStrategy
-		var bRaw, cRaw string
-		if err := rows.Scan(&s.ID, &s.Name, &s.Description, &s.Mode, &bRaw, &cRaw, &s.Source, &s.CreatedAt, &s.UpdatedAt); err != nil {
+		var bRaw, cRaw, cfgRaw string
+		if err := rows.Scan(&s.ID, &s.Name, &s.Description, &s.Mode, &bRaw, &cRaw, &cfgRaw, &s.Source, &s.CreatedAt, &s.UpdatedAt); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(bRaw), &s.Buckets)
-		_ = json.Unmarshal([]byte(cRaw), &s.Curve)
-		s.Curve = NormalizeCurve(s.Curve)
+		decodeSavedStrategyRow(&s, bRaw, cRaw, cfgRaw)
 		out = append(out, s)
 	}
 	return out, rows.Err()
+}
+
+func (e *Engine) GetSavedStrategy(ctx context.Context, id string) (SavedStrategy, bool) {
+	clean := strings.TrimSpace(id)
+	if clean == "" || e.db == nil {
+		return SavedStrategy{}, false
+	}
+	var s SavedStrategy
+	var bRaw, cRaw, cfgRaw string
+	err := e.db.QueryRowContext(
+		ctx,
+		`SELECT id, name, description, mode, buckets_json, curve_json, COALESCE(config_json, ''), source, created_at, updated_at FROM mining_saved_strategies WHERE id = ?`,
+		clean,
+	).Scan(&s.ID, &s.Name, &s.Description, &s.Mode, &bRaw, &cRaw, &cfgRaw, &s.Source, &s.CreatedAt, &s.UpdatedAt)
+	if err != nil {
+		return SavedStrategy{}, false
+	}
+	decodeSavedStrategyRow(&s, bRaw, cRaw, cfgRaw)
+	return s, true
 }
 
 func (e *Engine) SaveStrategy(ctx context.Context, in SavedStrategy) (SavedStrategy, error) {
@@ -73,17 +115,29 @@ func (e *Engine) SaveStrategy(ctx context.Context, in SavedStrategy) (SavedStrat
 		Mode:        mode,
 		Buckets:     buckets,
 		Curve:       curve,
+		UTCWindows:  in.UTCWindows,
+		Conditions:  in.Conditions,
+		Rules:       in.Rules,
+		Schedule:    in.Schedule,
+		Pipeline:    in.Pipeline,
 		Source:      src,
 		CreatedAt:   nowSec,
 		UpdatedAt:   nowSec,
 	}
 	bRaw, _ := json.Marshal(out.Buckets)
 	cRaw, _ := json.Marshal(out.Curve)
+	cfgRaw, _ := json.Marshal(savedStrategyConfig{
+		UTCWindows: out.UTCWindows,
+		Conditions: out.Conditions,
+		Rules:      out.Rules,
+		Schedule:   out.Schedule,
+		Pipeline:   out.Pipeline,
+	})
 	if _, err := e.db.ExecContext(ctx, `
-INSERT INTO mining_saved_strategies(id, name, description, mode, buckets_json, curve_json, source, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, mode=excluded.mode, buckets_json=excluded.buckets_json, curve_json=excluded.curve_json, source=excluded.source, updated_at=excluded.updated_at`,
-		out.ID, out.Name, out.Description, out.Mode, string(bRaw), string(cRaw), out.Source, out.CreatedAt, out.UpdatedAt,
+INSERT INTO mining_saved_strategies(id, name, description, mode, buckets_json, curve_json, config_json, source, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description, mode=excluded.mode, buckets_json=excluded.buckets_json, curve_json=excluded.curve_json, config_json=excluded.config_json, source=excluded.source, updated_at=excluded.updated_at`,
+		out.ID, out.Name, out.Description, out.Mode, string(bRaw), string(cRaw), string(cfgRaw), out.Source, out.CreatedAt, out.UpdatedAt,
 	); err != nil {
 		return SavedStrategy{}, err
 	}
@@ -136,18 +190,114 @@ func normalizeBucketsSum(raw [5]uint16) [5]uint16 {
 	return out
 }
 
-// SimulateStrategy evaluates the WEN exact + near-miss scoring formula across historical rounds.
+func isInUTCWindows(unixSec int64, windows []StrategyUTCWindow) bool {
+	if len(windows) == 0 || unixSec <= 0 {
+		return true
+	}
+	utc := time.Unix(unixSec, 0).UTC()
+	minute := utc.Hour()*60 + utc.Minute()
+	for _, w := range windows {
+		s := max(0, min(1440, w.StartMinute))
+		e := max(0, min(1440, w.EndMinute))
+		if s == e {
+			continue
+		}
+		if s < e {
+			if minute >= s && minute < e {
+				return true
+			}
+		} else {
+			if minute >= s || minute < e {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func computeStrategyMetric(metric string, lookbackMinutes int, priorMovesBps []float64) (float64, bool) {
+	if len(priorMovesBps) == 0 {
+		return 0, false
+	}
+	n := lookbackMinutes / 10
+	if n < 1 {
+		n = 1
+	}
+	if n > len(priorMovesBps) {
+		n = len(priorMovesBps)
+	}
+	slice := priorMovesBps[len(priorMovesBps)-n:]
+	switch strings.TrimSpace(metric) {
+	case "returnBps":
+		var sum float64
+		for _, m := range slice {
+			sum += m
+		}
+		return sum, true
+	case "realizedVolBps":
+		var sq float64
+		for _, m := range slice {
+			sq += m * m
+		}
+		return math.Sqrt(sq / float64(len(slice))), true
+	default:
+		return 0, false
+	}
+}
+
+func evalStrategyConditions(conds []StrategyCondition, priorMovesBps []float64) bool {
+	if len(conds) == 0 {
+		return true
+	}
+	for _, c := range conds {
+		val, ok := computeStrategyMetric(c.Metric, c.LookbackMinutes, priorMovesBps)
+		if !ok {
+			return false
+		}
+		switch strings.ToLower(strings.TrimSpace(c.Operator)) {
+		case "lte":
+			if val > c.ValueBps {
+				return false
+			}
+		case "gte":
+			if val < c.ValueBps {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func resolveStrategyBuckets(base [5]uint16, rules []StrategyRule, priorMovesBps []float64) [5]uint16 {
+	for _, rule := range rules {
+		if len(rule.When) > 0 && evalStrategyConditions(rule.When, priorMovesBps) {
+			if rule.WeightsBps != ([5]uint16{}) {
+				return normalizeBucketsSum(rule.WeightsBps)
+			}
+			if rule.Preset != "" {
+				if preset, ok := BuiltInPresetWeights[CanonicalPresetID(rule.Preset)]; ok {
+					return preset
+				}
+			}
+		}
+	}
+	return base
+}
+
+// SimulateStrategy evaluates the WEN exact + near-miss scoring formula chronologically across settled rounds with zero lookahead.
 func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (SimulateResponse, error) {
-	weightsBps := normalizeBucketsSum(req.BucketsBps)
+	baseWeightsBps := normalizeBucketsSum(req.BucketsBps)
 	if len(req.Curve) == CurveBarCount {
-		weightsBps = BucketsFromCurve(req.Curve)
+		baseWeightsBps = BucketsFromCurve(req.Curve)
 	}
 	perRound := req.PerRoundSOL
 	if perRound <= 0 {
 		perRound = 0.05
 	}
 	limit := req.Limit
-	if limit <= 0 || limit > 48 {
+	if limit <= 0 || limit > 240 {
 		limit = 24
 	}
 	rounds, err := e.ListStreak(ctx, limit)
@@ -178,21 +328,81 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 					Code:         BucketCodes[win],
 					MoveBps:      moveBps,
 					PoolSOL:      2.0,
+					SettledAt:    bar.Time + 600,
 					InnerBps:     5,
 					OuterBps:     20,
 				})
 			}
 		}
 	}
-	var weights [5]float64
-	for i := range 5 {
-		weights[i] = float64(weightsBps[i]) / 10000.0
+
+	var totalCommitted, totalReturned, exactStakeSum, creditSum, estSat, cumNet float64
+	outcomes := make([]SimulateOutcome, 0, len(rounds))
+	cumSeries := make([]float64, 0, len(rounds))
+	priorMoves := make([]float64, 0, len(rounds))
+	dayCount := make(map[string]int)
+	var played, skipped, cooldownLeft int
+	everyNth := 1
+	maxDay := 0
+	maxTotal := 0
+	cooldownRounds := 0
+	if req.Schedule != nil {
+		if req.Schedule.EveryNthRound > 1 {
+			everyNth = req.Schedule.EveryNthRound
+		} else if req.Schedule.Cadence > 1 {
+			everyNth = req.Schedule.Cadence
+		}
+		cooldownRounds = max(0, req.Schedule.CooldownRounds)
+		maxDay = max(0, req.Schedule.MaxRoundsPerUtcDay)
+		maxTotal = max(0, req.Schedule.MaxRoundsTotal)
 	}
 
-	var totalCommitted, totalReturned, exactStakeSum, creditSum, estSat float64
-	outcomes := make([]SimulateOutcome, 0, len(rounds))
+	for idx, r := range rounds {
+		win := int(r.WinningRange)
+		wCopy := r.WinningRange
+		roundTs := r.SettledAt - 600
+		if r.SettledAt <= 0 {
+			roundTs = 0
+		}
 
-	for _, r := range rounds {
+		skip := false
+		if maxTotal > 0 && played >= maxTotal {
+			skip = true
+		}
+		if !skip && everyNth > 1 && idx%everyNth != 0 {
+			skip = true
+		}
+		if !skip && cooldownLeft > 0 {
+			cooldownLeft--
+			skip = true
+		}
+		if !skip && roundTs > 0 && !isInUTCWindows(roundTs, req.UTCWindows) {
+			skip = true
+		}
+		var dayKey string
+		if !skip && maxDay > 0 && roundTs > 0 {
+			dayKey = time.Unix(roundTs, 0).UTC().Format("2006-01-02")
+			if dayCount[dayKey] >= maxDay {
+				skip = true
+			}
+		}
+		if !skip && len(req.Conditions) > 0 && !evalStrategyConditions(req.Conditions, priorMoves) {
+			skip = true
+		}
+
+		// Record move ONLY after checking zero-lookahead conditions/rules for this round.
+		if skip {
+			skipped++
+			priorMoves = append(priorMoves, float64(r.MoveBps))
+			continue
+		}
+
+		weightsBps := resolveStrategyBuckets(baseWeightsBps, req.Rules, priorMoves)
+		var weights [5]float64
+		for i := range 5 {
+			weights[i] = float64(weightsBps[i]) / 10000.0
+		}
+
 		inner := r.InnerBps
 		if inner < 4 {
 			inner = 5
@@ -201,7 +411,6 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 		if outer < inner*2 {
 			outer = 20
 		}
-		win := int(r.WinningRange)
 		moveBpsExact := float64(r.MoveBps)
 		bounds := [4]float64{float64(-outer), float64(-inner), float64(inner), float64(outer)}
 		var roundRet, roundCredit float64
@@ -251,7 +460,10 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 		}
 		exactStakeSum += perRound * exactW
 		totalCommitted += perRound
-		totalReturned += perRound * roundRet
+		returned := perRound * roundRet
+		totalReturned += returned
+		cumNet += returned - perRound
+		cumSeries = append(cumSeries, math.Round(cumNet*1e6)/1e6)
 		creditSum += roundCredit
 		pool := math.Max(1.0, r.PoolSOL)
 		minerSat := r.MinerSat
@@ -259,21 +471,30 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 			minerSat = 120.0
 		}
 		estSat += minerSat * ((perRound * roundCredit) / (pool + perRound*roundCredit))
-		wCopy := r.WinningRange
 		outcomes = append(outcomes, SimulateOutcome{
 			RoundSlot:    r.RoundSlot,
 			WinningRange: &wCopy,
 			Kind:         kind,
 			ReturnPct:    math.Round(roundRet*10000) / 100.0,
 		})
+		played++
+		if dayKey != "" {
+			dayCount[dayKey]++
+		}
+		if cooldownRounds > 0 {
+			cooldownLeft = cooldownRounds
+		}
+		priorMoves = append(priorMoves, float64(r.MoveBps))
 	}
 
 	n := len(outcomes)
 	exactHit := 0.0
 	retained := 100.0
+	satPer001 := 0.0
 	if totalCommitted > 0 {
 		exactHit = (exactStakeSum / totalCommitted) * 100.0
 		retained = (totalReturned / totalCommitted) * 100.0
+		satPer001 = (estSat / totalCommitted) * 0.01
 	}
 	avgCredit := 0.0
 	if n > 0 {
@@ -281,12 +502,16 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 	}
 	return SimulateResponse{
 		Rounds:         n,
+		SkippedRounds:  skipped,
 		ExactHitPct:    math.Round(exactHit*100) / 100.0,
 		AvgCreditPct:   math.Round(avgCredit*100) / 100.0,
 		RetainedPct:    math.Round(retained*100) / 100.0,
 		NetSOL:         math.Round((totalReturned-totalCommitted)*1e6) / 1e6,
 		EstSat:         math.Round(estSat*1000) / 1000.0,
+		EstBTC:         math.Round((estSat*0.00000002)*1e8) / 1e8,
+		SatPer001SOL:   math.Round(satPer001*1000) / 1000.0,
 		TotalCommitted: math.Round(totalCommitted*1e6) / 1e6,
+		CumSeries:      cumSeries,
 		Outcomes:       outcomes,
 	}, nil
 }

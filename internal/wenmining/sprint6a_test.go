@@ -333,3 +333,93 @@ func TestSelectBestCommitShardCapacityErrorsAndSelfKeeperBackoff(t *testing.T) {
 		t.Fatal("expected success to clear backoff")
 	}
 }
+
+func TestFrozenVaultClaimEscapeStateMachine(t *testing.T) {
+	t.Parallel()
+	snapFrozen := rpcSnapshot{MinerBTCVaultFrozen: true}
+	rkPartialPreGrace := onchain.WENMiningRoundAccount{
+		Start:             1_000_000,
+		MinerBtcTotal:     500_000,
+		MinerBtcRemaining: 250_000,
+	}
+	// Pre-grace frozen vault with MinerBtcTotal > 0: must NOT claim SolEscape or PartialDualEscape.
+	if solEsc, partialDual := computeClaimEscapeFlags(snapFrozen, rkPartialPreGrace, 1_001_000); solEsc || partialDual {
+		t.Fatalf("expected frozen partial vault pre-grace solEsc=false partialDual=false, got %v/%v", solEsc, partialDual)
+	}
+	// Post-grace (Start + 720 + 86400 elapsed): unlocks full SolEscape and disables PartialDualEscape.
+	if solEsc, partialDual := computeClaimEscapeFlags(snapFrozen, rkPartialPreGrace, 1_000_000+720+86_400); !solEsc || partialDual {
+		t.Fatalf("expected frozen vault post-grace solEsc=true partialDual=false, got %v/%v", solEsc, partialDual)
+	}
+	// Unfrozen partial conversion with MinerBtcRemaining > 0 + MinerBtcTotal > 0 -> PartialDualEscape after grace.
+	if solEsc, partialDual := computeClaimEscapeFlags(rpcSnapshot{MinerBTCVaultFrozen: false}, rkPartialPreGrace, 1_000_000+720+86_400); solEsc || !partialDual {
+		t.Fatalf("expected unfrozen partial post-grace solEsc=false partialDual=true, got %v/%v", solEsc, partialDual)
+	}
+}
+
+func TestFcodRedeemAllowedWhenVaultPaused(t *testing.T) {
+	t.Setenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID", onchain.WENMiningDevnetProgramID)
+	t.Setenv("FASED_FCOD_DEVNET_MINT", onchain.WENMiningDevnetBTCMint)
+	ctx := context.Background()
+	cs, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	w, err := cs.CreateNativeWallet(ctx, "FCOD Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := custody.WalletPolicy{
+		Role:         custody.RoleMining,
+		ApprovalMode: custody.ApprovalBoundedAuto,
+		Operations:   custody.AllMiningOperations(),
+		Programs:     []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaToken2022, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
+		SOLCap:       custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 200_000_000, MaxDailyRaw: 500_000_000},
+		Mining: &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 200_000_000,
+			MaxDailySOLLamports:   500_000_000,
+		},
+	}
+	if _, err := cs.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), Custody: cs, FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	// Cache a paused FcodStakingState and ensure deposit fails closed while redeem is allowed past pause gate.
+	nowSec := eng.now().UTC().Unix()
+	eng.cacheMu.Lock()
+	eng.fcodCache["devnet:"+w.PublicKey] = cachedFcodState{
+		fetchedAt: nowSec,
+		state: FcodStakingState{
+			Cluster:  "devnet",
+			Paused:   true,
+			Decimals: 9,
+		},
+	}
+	eng.cacheMu.Unlock()
+
+	if _, _, dErr := eng.SubmitFcodStakeAction(ctx, "deposit", FcodStakeActionRequest{
+		WalletID:      w.ID,
+		Cluster:       "devnet",
+		Amount:        2,
+		DryRunPreview: true,
+	}); dErr == nil || dErr.Error() != "FCOD staking vault is currently paused" {
+		t.Fatalf("expected paused deposit rejection, got %v", dErr)
+	}
+	if rev, _, rErr := eng.SubmitFcodStakeAction(ctx, "redeem", FcodStakeActionRequest{
+		WalletID:      w.ID,
+		Cluster:       "devnet",
+		Amount:        2,
+		DryRunPreview: true,
+	}); rErr != nil || rev.ID == "" {
+		t.Fatalf("expected instant redeem to bypass vault pause gate cleanly, got rev=%+v err=%v", rev, rErr)
+	}
+}

@@ -46,17 +46,53 @@ type StrategyPreset struct {
 	Curve       []float64 `json:"curve"` // 80 normalized bars summing to 1.0
 }
 
+// StrategyUTCWindow restricts mining commits to an inclusive-start, exclusive-end UTC minute window [0..1440].
+type StrategyUTCWindow struct {
+	StartMinute int `json:"startMinute"`
+	EndMinute   int `json:"endMinute"`
+}
+
+// StrategyCondition evaluates recent BTC candle/return regimes with zero lookahead.
+type StrategyCondition struct {
+	Metric          string  `json:"metric"`          // realizedVolBps | returnBps
+	LookbackMinutes int     `json:"lookbackMinutes"` // e.g. 30, 60, 240, 720, 1440
+	Operator        string  `json:"operator"`        // lte | gte
+	ValueBps        float64 `json:"valueBps"`
+}
+
+// StrategyRule overrides bucket weights when all conditions match before round start.
+type StrategyRule struct {
+	When       []StrategyCondition `json:"when,omitempty"`
+	WeightsBps [5]uint16           `json:"weightsBps"`
+	Preset     string              `json:"preset,omitempty"`
+}
+
+// StrategySchedule stores multi-round cadence, cooldown, and daily session caps.
+type StrategySchedule struct {
+	Rounds             int `json:"rounds,omitempty"`
+	Cadence            int `json:"cadence,omitempty"`
+	CooldownRounds     int `json:"cooldownRounds,omitempty"`
+	MaxRoundsPerUtcDay int `json:"maxRoundsPerUtcDay,omitempty"`
+	EveryNthRound      int `json:"everyNthRound,omitempty"`
+	MaxRoundsTotal     int `json:"maxRoundsTotal,omitempty"`
+}
+
 // SavedStrategy represents a user-saved or imported allocation strategy.
 type SavedStrategy struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	Mode        string    `json:"mode"`
-	Buckets     [5]uint16 `json:"bucketsBps"`
-	Curve       []float64 `json:"curve"`
-	Source      string    `json:"source"` // custom | import | preset
-	CreatedAt   int64     `json:"createdAt"`
-	UpdatedAt   int64     `json:"updatedAt"`
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	Description string              `json:"description"`
+	Mode        string              `json:"mode"`
+	Buckets     [5]uint16           `json:"bucketsBps"`
+	Curve       []float64           `json:"curve"`
+	UTCWindows  []StrategyUTCWindow `json:"utcWindows,omitempty"`
+	Conditions  []StrategyCondition `json:"conditions,omitempty"`
+	Rules       []StrategyRule      `json:"rules,omitempty"`
+	Schedule    *StrategySchedule   `json:"schedule,omitempty"`
+	Pipeline    *PipelineSpec       `json:"pipeline,omitempty"`
+	Source      string              `json:"source"` // custom | import | preset
+	CreatedAt   int64               `json:"createdAt"`
+	UpdatedAt   int64               `json:"updatedAt"`
 }
 
 // RoundBucket summarizes pooled SOL and implied EV for one of the 5 WEN mining settlement ranges (A..E).
@@ -284,8 +320,10 @@ type LeaderboardMiner struct {
 	ROIBps           int     `json:"roiBps"`
 	EarnedSAT        float64 `json:"earnedSat"`
 	EarnedBTC        float64 `json:"earnedBtc"`
-	FavoriteRange    *uint8  `json:"favoriteRange,omitempty"`
-	BestRoundSlot    uint64  `json:"bestRoundSlot,omitempty"`
+	FavoriteRange    *uint8     `json:"favoriteRange,omitempty"`
+	RangeCounts      [5]int     `json:"rangeCounts,omitempty"`
+	RangeStakeSOL    [5]float64 `json:"rangeStakeSol,omitempty"`
+	BestRoundSlot    uint64     `json:"bestRoundSlot,omitempty"`
 	BestRoundNetSOL  float64 `json:"bestRoundNetSol,omitempty"`
 	BestRoundSat     float64 `json:"bestRoundSat,omitempty"`
 	WorstRoundSlot   uint64  `json:"worstRoundSlot,omitempty"`
@@ -299,14 +337,17 @@ type RoundMinerEntry struct {
 	ShortAddress  string  `json:"shortAddress"`
 	Entries       int     `json:"entries"`
 	ExactHits     int     `json:"exactHits"`
-	CommittedSOL  float64 `json:"committedSol"`
-	ReturnedSOL   float64 `json:"returnedSol"`
-	NetSOL        float64 `json:"netSol"`
-	ForfeitedSOL  float64 `json:"forfeitedSol,omitempty"`
-	ROIBps        int     `json:"roiBps"`
-	EarnedSAT     float64 `json:"earnedSat"`
-	EarnedBTC     float64 `json:"earnedBtc"`
-	FavoriteRange *uint8  `json:"favoriteRange,omitempty"`
+	CommittedSOL  float64    `json:"committedSol"`
+	ReturnedSOL   float64    `json:"returnedSol"`
+	ExactStakeSOL float64    `json:"exactStakeSol,omitempty"`
+	NetSOL        float64    `json:"netSol"`
+	ForfeitedSOL  float64    `json:"forfeitedSol,omitempty"`
+	ROIBps        int        `json:"roiBps"`
+	EarnedSAT     float64    `json:"earnedSat"`
+	EarnedBTC     float64    `json:"earnedBtc"`
+	FavoriteRange *uint8     `json:"favoriteRange,omitempty"`
+	RangeCounts   [5]int     `json:"rangeCounts,omitempty"`
+	RangeStakeSOL [5]float64 `json:"rangeStakeSol,omitempty"`
 }
 
 // LeaderboardRound captures one historical protocol round row.
@@ -539,29 +580,37 @@ type StakingOverviewResponse struct {
 
 // SimulateRequest runs the WEN exact near-miss simulator over settled rounds.
 type SimulateRequest struct {
-	BucketsBps  [5]uint16 `json:"bucketsBps"`
-	Curve       []float64 `json:"curve,omitempty"`
-	PerRoundSOL float64   `json:"perRoundSol"`
-	Limit       int       `json:"limit,omitempty"`
+	BucketsBps  [5]uint16           `json:"bucketsBps"`
+	Curve       []float64           `json:"curve,omitempty"`
+	PerRoundSOL float64             `json:"perRoundSol"`
+	Limit       int                 `json:"limit,omitempty"`
+	UTCWindows  []StrategyUTCWindow `json:"utcWindows,omitempty"`
+	Conditions  []StrategyCondition `json:"conditions,omitempty"`
+	Rules       []StrategyRule      `json:"rules,omitempty"`
+	Schedule    *StrategySchedule   `json:"schedule,omitempty"`
 }
 
 // SimulateOutcome records one simulated round outcome.
 type SimulateOutcome struct {
 	RoundSlot    uint64  `json:"roundSlot"`
 	WinningRange *uint8  `json:"winningRange,omitempty"`
-	Kind         string  `json:"kind"` // exact | near | miss | void
+	Kind         string  `json:"kind"` // exact | near | miss | void | skip
 	ReturnPct    float64 `json:"returnPct"`
 }
 
 // SimulateResponse summarizes near-miss curve simulation performance.
 type SimulateResponse struct {
 	Rounds         int               `json:"rounds"`
+	SkippedRounds  int               `json:"skippedRounds,omitempty"`
 	ExactHitPct    float64           `json:"exactHitPct"`
 	AvgCreditPct   float64           `json:"avgCreditPct"`
 	RetainedPct    float64           `json:"retainedPct"`
 	NetSOL         float64           `json:"netSol"`
 	EstSat         float64           `json:"estSat"`
+	EstBTC         float64           `json:"estBtc,omitempty"`
+	SatPer001SOL   float64           `json:"satPer001Sol,omitempty"`
 	TotalCommitted float64           `json:"totalCommitted"`
+	CumSeries      []float64         `json:"cumSeries,omitempty"`
 	Outcomes       []SimulateOutcome `json:"outcomes"`
 }
 
@@ -673,12 +722,14 @@ type ClaimRequest struct {
 
 // CloseNonceRequest reclaims SOL rent from a settled round's nonce PDA via CloseNonce (Tag 18).
 type CloseNonceRequest struct {
-	WalletID   string `json:"walletId"`
-	Cluster    string `json:"cluster,omitempty"`
-	RoundSlot  uint64 `json:"roundSlot"`
-	Nonce      uint64 `json:"nonce"`
-	Autonomous bool   `json:"autonomous,omitempty"`
-	TaskID     string `json:"taskId,omitempty"`
+	WalletID      string `json:"walletId"`
+	Cluster       string `json:"cluster,omitempty"`
+	RoundSlot     uint64 `json:"roundSlot"`
+	Nonce         uint64 `json:"nonce"`
+	Autonomous    bool   `json:"autonomous,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+	DryRunPreview bool   `json:"dryRunPreview,omitempty"`
+	ReviewID      string `json:"reviewId,omitempty"`
 }
 
 // FallbackSettleRequest advances Tier 2 fallback settlement for a stalled round (>180s past end).

@@ -646,3 +646,50 @@ func TestSubmitCommitUnopenedRoundWindowMessages(t *testing.T) {
 		t.Fatalf("expected unopened round message during cut+45s, got %v", err)
 	}
 }
+
+func TestSavedStrategyRulesAndZeroLookaheadSimulation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	saved, err := eng.SaveStrategy(ctx, SavedStrategy{
+		Name:       "Studio Rules Parity",
+		Mode:       "neutral",
+		Buckets:    [5]uint16{1000, 2000, 4000, 2000, 1000},
+		UTCWindows: []StrategyUTCWindow{{StartMinute: 0, EndMinute: 1440}},
+		Conditions: []StrategyCondition{{Metric: "realizedVolBps", LookbackMinutes: 30, Operator: "lte", ValueBps: 500}},
+		Rules: []StrategyRule{{
+			When:       []StrategyCondition{{Metric: "realizedVolBps", LookbackMinutes: 30, Operator: "lte", ValueBps: 500}},
+			WeightsBps: [5]uint16{500, 1500, 6000, 1500, 500},
+			Preset:     "center",
+		}},
+		Schedule: &StrategySchedule{EveryNthRound: 2, CooldownRounds: 0, MaxRoundsPerUtcDay: 20},
+	})
+	if err != nil {
+		t.Fatalf("SaveStrategy: %v", err)
+	}
+	list, err := eng.ListSavedStrategies(ctx)
+	if err != nil || len(list) == 0 || len(list[0].Rules) != 1 || len(list[0].Conditions) != 1 || list[0].Schedule == nil || list[0].Schedule.EveryNthRound != 2 {
+		t.Fatalf("expected config_json rules/conditions/schedule round-trip on %s, got %+v err=%v", saved.ID, list, err)
+	}
+
+	sim, err := eng.SimulateStrategy(ctx, SimulateRequest{
+		BucketsBps:  saved.Buckets,
+		PerRoundSOL: 0.05,
+		Limit:       20,
+		UTCWindows:  saved.UTCWindows,
+		Conditions:  saved.Conditions,
+		Rules:       saved.Rules,
+		Schedule:    saved.Schedule,
+	})
+	if err != nil || sim.Rounds == 0 || sim.SkippedRounds == 0 || len(sim.CumSeries) != sim.Rounds {
+		t.Fatalf("expected rule-aware SimulateStrategy with skipped rounds & CumSeries, got %+v err=%v", sim, err)
+	}
+	if sim.SatPer001SOL <= 0 {
+		t.Fatalf("expected positive SatPer001SOL, got %+v", sim)
+	}
+}

@@ -19,13 +19,18 @@ import (
 
 func devnetRPCTestTransport() http.RoundTripper {
 	return aiTestTransport(func(r *http.Request) (*http.Response, error) {
-		raw, _ := io.ReadAll(r.Body)
+		var raw []byte
+		if r.Body != nil {
+			raw, _ = io.ReadAll(r.Body)
+		}
 		body := `{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}`
 		switch {
 		case strings.Contains(string(raw), `"getGenesisHash"`):
 			body = `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
 		case strings.Contains(string(raw), `"getSlot"`):
 			body = `{"jsonrpc":"2.0","id":1,"result":12345}`
+		case strings.Contains(string(raw), `"getLatestBlockhash"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":{"context":{"slot":12345},"value":{"blockhash":"` + onchain.WENMiningDevnetLedgerID + `","lastValidBlockHeight":12345}}}`
 		}
 		return &http.Response{
 			StatusCode: http.StatusOK,
@@ -301,5 +306,15 @@ func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
 	}
 	if !updated.Policy.AutoConfirmManual || updated.Policy.ApprovalMode != custody.ApprovalBoundedAuto {
 		t.Fatalf("expected bounded_auto + AutoConfirmManual, got mode=%s autoConfirm=%v", updated.Policy.ApprovalMode, updated.Policy.AutoConfirmManual)
+	}
+
+	// Verify /api/v1/mining/close-nonce route is wired (400 validation + 200 dryRunPreview review, never 404).
+	cnBad := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/close-nonce", `{"cluster":"devnet","roundSlot":10,"nonce":5}`, token, srv.URL, csrf)
+	if cnBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on missing walletId for close-nonce, got %d: %s", cnBad.Code, cnBad.Body.String())
+	}
+	cnDry := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/close-nonce", `{"cluster":"devnet","walletId":"sendable-miner","roundSlot":10,"nonce":5,"dryRunPreview":true}`, token, srv.URL, csrf)
+	if cnDry.Code != http.StatusOK || !strings.Contains(cnDry.Body.String(), `"review"`) {
+		t.Fatalf("expected 200 dryRunPreview review from POST /api/v1/mining/close-nonce, got %d: %s", cnDry.Code, cnDry.Body.String())
 	}
 }
