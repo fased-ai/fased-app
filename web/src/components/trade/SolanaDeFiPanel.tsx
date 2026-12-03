@@ -61,6 +61,12 @@ function actionsForPool(
       { id: "claim_fees", label: "Claim Rewards" },
     ];
   }
+  if (pool.protocol === "orca") {
+    return [
+      { id: "withdraw_lp", label: "Withdraw LP" },
+      { id: "claim_fees", label: "Claim Fees" },
+    ];
+  }
   return [
     { id: "deposit_lp", label: "Deposit LP" },
     { id: "withdraw_lp", label: "Withdraw LP" },

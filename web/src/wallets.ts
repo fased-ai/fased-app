@@ -141,6 +141,8 @@ export interface SolanaWallet {
   role: WalletRole;
   capabilities?: string[];
   publicKey: string;
+  hdRootId?: string;
+  derivationPath?: string;
   policy: WalletPolicy;
   policyAcknowledged: boolean;
   connections: WalletConnections;
@@ -1420,6 +1422,7 @@ export async function runPanicEvacuate(
 
 export interface WalletCluster {
   id: string;
+  hdRootId?: string;
   name: string;
   role: WalletRole;
   derivationPathBase: string;
@@ -1512,6 +1515,57 @@ export async function createWalletCluster(
 ): Promise<{ cluster: WalletCluster; wallets: SolanaWallet[] }> {
   return core.request(
     "wallets/clusters/create",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function deriveClusterWallet(
+  core: CoreRequestOnly,
+  clusterId: string,
+  req: { name?: string; rpcUrl?: string } = {},
+  stepUpToken?: string,
+): Promise<{ cluster: WalletCluster; wallet: SolanaWallet }> {
+  return core.request(
+    `wallets/clusters/${encodeURIComponent(clusterId)}/derive`,
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function exportClusterRecovery(
+  core: CoreRequestOnly,
+  clusterId: string,
+  passphrase: string,
+  stepUpToken?: string,
+): Promise<{ archive: unknown; fingerprint: string }> {
+  return core.request(
+    `wallets/clusters/${encodeURIComponent(clusterId)}/export-recovery`,
+    "POST",
+    { passphrase },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function importClusterRecovery(
+  core: CoreRequestOnly,
+  req: {
+    archive: unknown;
+    passphrase: string;
+    name?: string;
+    count?: number;
+    role?: WalletRole;
+    rpcUrl?: string;
+  },
+  stepUpToken?: string,
+): Promise<{ cluster: WalletCluster; wallets: SolanaWallet[] }> {
+  return core.request(
+    "wallets/clusters/import-recovery",
     "POST",
     req,
     undefined,

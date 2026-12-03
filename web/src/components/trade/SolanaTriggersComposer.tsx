@@ -866,7 +866,6 @@ export function SolanaTriggersComposer({
           {(
             [
               { id: "standard", label: "Standard" },
-              { id: "jito_turbo", label: "Jito" },
               { id: "helius_sender", label: "Helius" },
             ] as const
           ).map((m) => (

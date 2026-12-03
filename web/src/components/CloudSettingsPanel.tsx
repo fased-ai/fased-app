@@ -709,7 +709,6 @@ export function CloudSettingsPanel({ core }: { core: AgentV2CoreClient }) {
                 }
               >
                 <option value="standard">{t("Standard")}</option>
-                <option value="jito_turbo">Jito Turbo</option>
                 <option value="helius_sender">Helius Sender</option>
               </select>
             </label>

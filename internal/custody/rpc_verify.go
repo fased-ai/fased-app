@@ -402,8 +402,11 @@ func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryUR
 
 	cluster := ResolveClusterFromGenesis(genesis)
 	witnessOrigin := WitnessOriginForCluster(cluster)
+	primaryLoopback := isLoopbackURL(canonPrimary)
 	witnessStatus := "custom"
-	if witnessOrigin != "" && primaryHost == witnessOrigin {
+	if primaryLoopback {
+		witnessStatus = "local-loopback"
+	} else if witnessOrigin != "" && primaryHost == witnessOrigin {
 		witnessStatus = "self-public-no-witness"
 	}
 
@@ -423,7 +426,7 @@ func VerifyAndPinRPC(ctx context.Context, transport http.RoundTripper, primaryUR
 	if canonFallback != "" {
 		witnessTarget = canonFallback
 		witnessExplicit = true
-	} else if witnessOrigin != "" && primaryHost != witnessOrigin {
+	} else if !primaryLoopback && witnessOrigin != "" && primaryHost != witnessOrigin {
 		witnessTarget = witnessOrigin
 	}
 	if witnessTarget != "" && !(fixtureMode && transport == nil) {
