@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  generateKeyPairSync,
+  sign as cryptoSign,
+} from "node:crypto";
+import { gzipSync } from "node:zlib";
 import {
   chmodSync,
   constants as fsConstants,
@@ -191,16 +196,236 @@ export function createLoopbackFixtureTLS(workDir, platform = process.platform) {
   };
 }
 
-/** Serves exact and tampered archive bytes over loopback HTTPS for installer verification. */
+function crc32(buf) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    crc ^= buf[i];
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc & 1) !== 0 ? (crc >>> 1) ^ 0xedb88320 : crc >>> 1;
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/** Builds a minimal POSIX ustar .tar.gz archive containing one regular file. */
+export function buildSingleFileTarGz(entryPath, contentBytes, mode = 0o755) {
+  const cleanName = String(entryPath || "")
+    .replaceAll("\\", "/")
+    .replace(/^\/+/, "");
+  const raw = Buffer.isBuffer(contentBytes)
+    ? contentBytes
+    : Buffer.from(contentBytes);
+  assert.ok(cleanName.length > 0 && cleanName.length <= 256);
+
+  let nameField = cleanName;
+  let prefixField = "";
+  if (Buffer.byteLength(cleanName, "utf8") > 100) {
+    const slashIdx = cleanName.lastIndexOf("/");
+    assert.ok(slashIdx > 0, `Tar entry path exceeds 100 bytes: ${cleanName}`);
+    prefixField = cleanName.slice(0, slashIdx);
+    nameField = cleanName.slice(slashIdx + 1);
+    assert.ok(Buffer.byteLength(prefixField, "utf8") <= 155);
+    assert.ok(Buffer.byteLength(nameField, "utf8") <= 100);
+  }
+
+  const header = Buffer.alloc(512, 0);
+  const writeOctal = (offset, length, value) => {
+    const oct = value.toString(8).padStart(length - 1, "0");
+    header.write(oct.slice(-(length - 1)) + "\0", offset, length, "ascii");
+  };
+  header.write(nameField, 0, 100, "utf8");
+  writeOctal(100, 8, mode & 0o7777);
+  writeOctal(108, 8, 0);
+  writeOctal(116, 8, 0);
+  writeOctal(124, 12, raw.length);
+  writeOctal(136, 12, Math.floor(Date.now() / 1000));
+  header.fill(0x20, 148, 156);
+  header.write("0", 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  if (prefixField) {
+    header.write(prefixField, 345, 155, "utf8");
+  }
+  let sum = 0;
+  for (let i = 0; i < 512; i += 1) sum += header[i];
+  header.write(sum.toString(8).padStart(6, "0") + "\0 ", 148, 8, "ascii");
+
+  const rem = raw.length % 512;
+  const pad = rem === 0 ? Buffer.alloc(0) : Buffer.alloc(512 - rem, 0);
+  const trailer = Buffer.alloc(1024, 0);
+  return gzipSync(Buffer.concat([header, raw, pad, trailer]));
+}
+
+/** Builds a minimal uncompressed (STORE) .zip archive containing one regular file. */
+export function buildSingleFileZip(entryPath, contentBytes) {
+  const cleanName = String(entryPath || "")
+    .replaceAll("\\", "/")
+    .replace(/^\/+/, "");
+  const nameBuf = Buffer.from(cleanName, "utf8");
+  const raw = Buffer.isBuffer(contentBytes)
+    ? contentBytes
+    : Buffer.from(contentBytes);
+  const checksum = crc32(raw);
+
+  const localHeader = Buffer.alloc(30 + nameBuf.length);
+  localHeader.writeUInt32LE(0x04034b50, 0);
+  localHeader.writeUInt16LE(20, 4);
+  localHeader.writeUInt16LE(0, 6);
+  localHeader.writeUInt16LE(0, 8);
+  localHeader.writeUInt16LE(0, 10);
+  localHeader.writeUInt16LE(0x5421, 12);
+  localHeader.writeUInt32LE(checksum, 14);
+  localHeader.writeUInt32LE(raw.length, 18);
+  localHeader.writeUInt32LE(raw.length, 22);
+  localHeader.writeUInt16LE(nameBuf.length, 26);
+  localHeader.writeUInt16LE(0, 28);
+  nameBuf.copy(localHeader, 30);
+
+  const centralOffset = localHeader.length + raw.length;
+  const centralHeader = Buffer.alloc(46 + nameBuf.length);
+  centralHeader.writeUInt32LE(0x02014b50, 0);
+  centralHeader.writeUInt16LE((3 << 8) | 20, 4);
+  centralHeader.writeUInt16LE(20, 6);
+  centralHeader.writeUInt16LE(0, 8);
+  centralHeader.writeUInt16LE(0, 10);
+  centralHeader.writeUInt16LE(0, 12);
+  centralHeader.writeUInt16LE(0x5421, 14);
+  centralHeader.writeUInt32LE(checksum, 16);
+  centralHeader.writeUInt32LE(raw.length, 20);
+  centralHeader.writeUInt32LE(raw.length, 24);
+  centralHeader.writeUInt16LE(nameBuf.length, 28);
+  centralHeader.writeUInt16LE(0, 30);
+  centralHeader.writeUInt16LE(0, 32);
+  centralHeader.writeUInt16LE(0, 34);
+  centralHeader.writeUInt16LE(0, 36);
+  centralHeader.writeUInt32LE((0o100755 << 16) >>> 0, 38);
+  centralHeader.writeUInt32LE(0, 42);
+  nameBuf.copy(centralHeader, 46);
+
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(centralHeader.length, 12);
+  eocd.writeUInt32LE(centralOffset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([localHeader, raw, centralHeader, eocd]);
+}
+
+/** Creates a disposable Ed25519 signing keypair and 64-char hex public key. */
+export function createEphemeralEd25519Keypair() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spkiDer = publicKey.export({ type: "spki", format: "der" });
+  const rawPubKey = spkiDer.subarray(-32);
+  assert.equal(rawPubKey.length, 32);
+  return {
+    privateKey,
+    publicKey,
+    publicKeyHex: rawPubKey.toString("hex"),
+  };
+}
+
+/** Builds signed desktop-release-manifest.json, .sig, and SHA256SUMS.txt bytes for loopback upgrade smoke. */
+export function buildSignedUpdateReleaseFixture({
+  version,
+  targetOS,
+  targetArch,
+  archiveName,
+  archiveBytes,
+  privateKey,
+}) {
+  const archiveBuf = Buffer.isBuffer(archiveBytes)
+    ? archiveBytes
+    : Buffer.from(archiveBytes);
+  const archiveSha256 = sha256Hex(archiveBuf);
+  const sumsBytes = Buffer.from(`${archiveSha256}  ${archiveName}\n`, "utf8");
+  const sumsSha256 = sha256Hex(sumsBytes);
+  const releaseTag = `v${version}-desktop`;
+  const manifest = {
+    schemaVersion: 1,
+    version,
+    releaseTag,
+    source: "a".repeat(40),
+    signed: true,
+    assets: {
+      [archiveName]: {
+        url: `https://github.com/fased-ai/fased-app/releases/download/${releaseTag}/${archiveName}`,
+        sha256: archiveSha256,
+        bytes: archiveBuf.length,
+        os: targetOS,
+        arch: targetArch,
+        kind: "cli",
+      },
+      "SHA256SUMS.txt": {
+        url: `https://github.com/fased-ai/fased-app/releases/download/${releaseTag}/SHA256SUMS.txt`,
+        sha256: sumsSha256,
+        bytes: sumsBytes.length,
+        os: "all",
+        arch: "all",
+        kind: "checksums",
+      },
+    },
+  };
+  const manifestBytes = Buffer.from(
+    JSON.stringify(manifest, null, 2) + "\n",
+    "utf8",
+  );
+  const sigBytes = Buffer.from(
+    cryptoSign(null, manifestBytes, privateKey).toString("base64") + "\n",
+    "utf8",
+  );
+  return {
+    manifestBytes,
+    sigBytes,
+    sumsBytes,
+    archiveBytes: archiveBuf,
+    archiveSha256,
+  };
+}
+
+/** Serves exact, tampered, and optional extra/update routes over loopback HTTPS for installer verification. */
 export async function startLoopbackArchiveServer({
   keyPem,
   certPem,
   archiveName,
   archiveBytes,
+  extraRoutes = {},
 }) {
   const tamperedBytes = Buffer.from(archiveBytes);
   tamperedBytes[tamperedBytes.length - 1] ^= 0xff;
   const requests = [];
+  const routes = new Map();
+
+  const setRoute = (
+    urlPath,
+    body,
+    contentType = "application/octet-stream",
+  ) => {
+    const normalized = urlPath.startsWith("/") ? urlPath : `/${urlPath}`;
+    const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+    routes.set(normalized, { body: buf, contentType });
+  };
+
+  setRoute(`/${archiveName}`, archiveBytes, "application/octet-stream");
+  setRoute(
+    `/tampered/${archiveName}`,
+    tamperedBytes,
+    "application/octet-stream",
+  );
+  for (const [routePath, spec] of Object.entries(extraRoutes || {})) {
+    if (Buffer.isBuffer(spec) || typeof spec === "string") {
+      setRoute(routePath, spec);
+    } else if (spec && spec.body !== undefined) {
+      setRoute(
+        routePath,
+        spec.body,
+        spec.contentType || "application/octet-stream",
+      );
+    }
+  }
 
   const server = https.createServer(
     { key: keyPem, cert: certPem },
@@ -208,20 +433,13 @@ export async function startLoopbackArchiveServer({
       const urlPath = (req.url || "/").split("?")[0];
       requests.push(urlPath);
       res.setHeader("Connection", "close");
-      if (urlPath === `/${archiveName}`) {
+      const entry = routes.get(urlPath);
+      if (entry) {
         res.writeHead(200, {
-          "Content-Type": "application/octet-stream",
-          "Content-Length": archiveBytes.length,
+          "Content-Type": entry.contentType,
+          "Content-Length": entry.body.length,
         });
-        res.end(archiveBytes);
-        return;
-      }
-      if (urlPath === `/tampered/${archiveName}`) {
-        res.writeHead(200, {
-          "Content-Type": "application/octet-stream",
-          "Content-Length": tamperedBytes.length,
-        });
-        res.end(tamperedBytes);
+        res.end(entry.body);
         return;
       }
       res.writeHead(404);
@@ -239,6 +457,7 @@ export async function startLoopbackArchiveServer({
   return {
     port,
     requests,
+    setRoute,
     close: async () => {
       server.closeAllConnections?.();
       await new Promise((resolve) => server.close(() => resolve()));
@@ -281,7 +500,13 @@ async function pollHealthOk(port, timeoutMs = 20000) {
 }
 
 export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
-  const out = { checked: [], cliOnly: true, signed: false, notarized: false };
+  const out = {
+    checked: [],
+    cliOnly: true,
+    signed: false,
+    notarized: false,
+    desktopBinaryVerified: false,
+  };
   if (!packagesDir || !existsSync(packagesDir)) {
     return out;
   }
@@ -319,9 +544,14 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
         timeout: 20000,
       });
       assert.match(listing, /\.\/opt\/fased-app\/fased-app/);
+      assert.match(listing, /\.\/opt\/fased-app\/fased-desktop/);
       assert.match(
         listing,
         /\.\/usr\/bin\/fased-app -> \/opt\/fased-app\/fased-app/,
+      );
+      assert.match(
+        listing,
+        /\.\/usr\/bin\/fased-desktop -> \/opt\/fased-app\/fased-desktop/,
       );
       out.checked.push(debName);
     }
@@ -339,19 +569,53 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
           timeout: 60000,
           stdio: "pipe",
         });
-        const extractedBin = path.join(
+        const libDir = path.join(
           extractRoot,
           "squashfs-root",
           "usr",
           "lib",
           "fased-app",
-          "fased-app",
         );
+        const extractedBin = path.join(libDir, "fased-app");
         const versionJson = execFileSync(extractedBin, ["version", "--json"], {
           encoding: "utf8",
           timeout: 10000,
         });
         assert.ok(JSON.parse(versionJson).version);
+        const desktopBin = path.join(libDir, "fased-desktop");
+        assert.ok(
+          existsSync(desktopBin),
+          "Extracted AppImage missing fased-desktop",
+        );
+        accessSync(desktopBin, fsConstants.X_OK);
+        const desktopProbe = spawnSync(desktopBin, ["--version"], {
+          encoding: "utf8",
+          timeout: 10000,
+        });
+        if (desktopProbe.status === 0) {
+          assert.ok(
+            String(desktopProbe.stdout || "").trim().length > 0,
+            "fased-desktop --version returned empty stdout",
+          );
+          out.desktopBinaryVerified = true;
+        } else if (
+          /error while loading shared libraries:\s*lib(?:webkit2gtk|gtk-3)/i.test(
+            String(desktopProbe.stderr || ""),
+          )
+        ) {
+          // Minimal headless CI runners may omit GTK/WebKit libs for the smoke job; verify valid ELF payload.
+          assert.ok(
+            readFileSync(desktopBin)
+              .subarray(0, 4)
+              .equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46])),
+          );
+        } else {
+          assert.equal(
+            desktopProbe.status,
+            0,
+            `fased-desktop --version failed (status=${desktopProbe.status}): ${desktopProbe.stderr}`,
+          );
+        }
         out.checked.push(appImageName);
       } finally {
         rmSync(extractRoot, { recursive: true, force: true });
@@ -384,12 +648,24 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
           ["-lint", path.join(appPath, "Contents", "Info.plist")],
           { timeout: 10000, stdio: "pipe" },
         );
-        const engineBin = path.join(appPath, "Contents", "MacOS", "fased-app");
+        const macosDir = path.join(appPath, "Contents", "MacOS");
+        const engineBin = path.join(macosDir, "fased-app");
         const versionJson = execFileSync(engineBin, ["version", "--json"], {
           encoding: "utf8",
           timeout: 10000,
         });
         assert.ok(JSON.parse(versionJson).version);
+        const desktopBin = path.join(macosDir, "fased-desktop");
+        assert.ok(existsSync(desktopBin), "Mounted .dmg missing fased-desktop");
+        const desktopVersion = execFileSync(desktopBin, ["--version"], {
+          encoding: "utf8",
+          timeout: 10000,
+        });
+        assert.ok(
+          desktopVersion.trim().length > 0,
+          "macOS fased-desktop --version returned empty stdout",
+        );
+        out.desktopBinaryVerified = true;
         if (nativeMeta?.signed) {
           execFileSync(
             "codesign",
@@ -455,6 +731,53 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
       }
       out.checked.push(setupName);
     }
+    const portableZipName = files.find((f) =>
+      new RegExp(
+        `^fased-app-windows-${arch || "(?:amd64|arm64)"}\\.zip$`,
+        "i",
+      ).test(f),
+    );
+    if (portableZipName) {
+      const portableZipPath = path.join(packagesDir, portableZipName);
+      const extractRoot = path.join(workDir, "win-portable-extract");
+      mkdirSync(extractRoot, { recursive: true, mode: 0o700 });
+      try {
+        execFileSync(
+          "pwsh",
+          [
+            "-NoProfile",
+            "-Command",
+            `Expand-Archive -LiteralPath '${portableZipPath.replaceAll("'", "''")}' -DestinationPath '${extractRoot.replaceAll("'", "''")}' -Force`,
+          ],
+          { timeout: 60000, stdio: "pipe" },
+        );
+        const candidates = [
+          path.join(
+            extractRoot,
+            `fased-app-windows-${arch}`,
+            "fased-desktop.exe",
+          ),
+          path.join(extractRoot, "fased-desktop.exe"),
+        ];
+        const desktopBin = candidates.find((c) => existsSync(c));
+        assert.ok(
+          desktopBin,
+          `Portable zip ${portableZipName} missing fased-desktop.exe`,
+        );
+        const desktopVersion = execFileSync(desktopBin, ["--version"], {
+          encoding: "utf8",
+          timeout: 10000,
+        });
+        assert.ok(
+          desktopVersion.trim().length > 0,
+          "Windows fased-desktop.exe --version returned empty stdout",
+        );
+        out.desktopBinaryVerified = true;
+        out.checked.push(portableZipName);
+      } finally {
+        rmSync(extractRoot, { recursive: true, force: true });
+      }
+    }
   }
   assert.ok(arch === "amd64" || arch === "arm64");
   out.cliOnly = out.checked.length === 0;
@@ -518,28 +841,16 @@ function resolveInstalledPaths() {
   };
 }
 
-/** Executes an installer script asynchronously so same-process loopback servers keep servicing requests. */
-export async function runInstallerCommand(
-  scriptPath,
-  args,
-  { timeoutMs = 90000 } = {},
+/** Executes an arbitrary executable asynchronously with hard timeout and process-tree cleanup. */
+export async function runBinaryCommand(
+  command,
+  args = [],
+  { timeoutMs = 45000, env = process.env } = {},
 ) {
-  const command = process.platform === "win32" ? "pwsh" : "bash";
-  const commandArgs =
-    process.platform === "win32"
-      ? [
-          "-NoProfile",
-          "-ExecutionPolicy",
-          "Bypass",
-          "-File",
-          scriptPath,
-          ...args,
-        ]
-      : [scriptPath, ...args];
-
   return await new Promise((resolve, reject) => {
-    const child = spawn(command, commandArgs, {
+    const child = spawn(command, args, {
       stdio: ["ignore", "pipe", "pipe"],
+      env,
     });
     const stdoutChunks = [];
     const stderrChunks = [];
@@ -611,6 +922,38 @@ export async function runInstallerCommand(
       });
     });
   });
+}
+
+function invokeShim(installedPaths, args, opts = {}) {
+  if (process.platform === "win32") {
+    return runBinaryCommand(
+      process.env.ComSpec || "cmd.exe",
+      ["/c", installedPaths.shim, ...args],
+      opts,
+    );
+  }
+  return runBinaryCommand(installedPaths.shim, args, opts);
+}
+
+/** Executes an installer script asynchronously so same-process loopback servers keep servicing requests. */
+export async function runInstallerCommand(
+  scriptPath,
+  args,
+  { timeoutMs = 90000 } = {},
+) {
+  const command = process.platform === "win32" ? "pwsh" : "bash";
+  const commandArgs =
+    process.platform === "win32"
+      ? [
+          "-NoProfile",
+          "-ExecutionPolicy",
+          "Bypass",
+          "-File",
+          scriptPath,
+          ...args,
+        ]
+      : [scriptPath, ...args];
+  return runBinaryCommand(command, commandArgs, { timeoutMs });
 }
 
 function collectWindowsInstallDiagnostic({ binaryPath, workDir }) {
@@ -870,26 +1213,279 @@ export async function runHostSmoke({
     );
     const parsedVersion = JSON.parse(versionOut);
     assert.equal(parsedVersion.version, manifestSummary.version);
+    const originalBinarySha = sha256Hex(readFileSync(installedPaths.binary));
 
-    if (process.platform === "win32") {
-      const shimOut = execFileSync(
-        process.env.ComSpec || "cmd.exe",
-        ["/c", installedPaths.shim, "version", "--json"],
-        { encoding: "utf8", timeout: 10000 },
+    // 3. Verify identical unified CLI interface across Linux, macOS, and Windows via installed shim.
+    const shimHelp = await invokeShim(installedPaths, ["--help"], {
+      timeoutMs: 15000,
+    });
+    assert.equal(
+      shimHelp.status,
+      0,
+      `fased --help failed (exit ${shimHelp.status}): ${shimHelp.stderr}`,
+    );
+    assert.match(shimHelp.stdout, /Fased Unified Trading OS/);
+    assert.match(shimHelp.stdout, /Usage:\s+fased <command>/);
+    for (const verb of [
+      "serve",
+      "service",
+      "update",
+      "uninstall",
+      "version",
+      "status",
+      "wallet",
+      "tasks",
+      "doctor",
+      "server",
+    ]) {
+      assert.ok(
+        shimHelp.stdout.includes(verb),
+        `fased --help missing canonical command ${verb}: ${shimHelp.stdout}`,
       );
-      assert.equal(JSON.parse(shimOut).version, manifestSummary.version);
-    } else {
-      const shimHelp = execFileSync(installedPaths.shim, ["--help"], {
-        encoding: "utf8",
-        timeout: 10000,
-      });
-      assert.match(shimHelp, /Fased:.*status/);
-      const shimStatus = execFileSync(installedPaths.shim, ["status"], {
-        encoding: "utf8",
-        timeout: 15000,
-      });
-      assert.equal(typeof JSON.parse(shimStatus), "object");
     }
+
+    const shimVer = await invokeShim(installedPaths, ["version", "--json"], {
+      timeoutMs: 15000,
+    });
+    assert.equal(
+      shimVer.status,
+      0,
+      `fased version --json failed: ${shimVer.stderr}`,
+    );
+    assert.equal(JSON.parse(shimVer.stdout).version, manifestSummary.version);
+
+    const shimStatus = await invokeShim(installedPaths, ["status"], {
+      timeoutMs: 20000,
+    });
+    assert.equal(
+      shimStatus.status,
+      0,
+      `fased status failed: ${shimStatus.stderr}`,
+    );
+    assert.equal(typeof JSON.parse(shimStatus.stdout), "object");
+
+    // 4. Exercise OS service lifecycle (status -> stop -> start -> restart) via installed CLI.
+    const svcStatus1 = await invokeShim(installedPaths, ["service", "status"], {
+      timeoutMs: 20000,
+    });
+    assert.equal(
+      svcStatus1.status,
+      0,
+      `fased service status failed: ${svcStatus1.stderr}`,
+    );
+    const parsedSvc1 = JSON.parse(svcStatus1.stdout);
+    assert.equal(parsedSvc1.installed, true);
+    assert.equal(parsedSvc1.active, true);
+
+    const svcStop = await invokeShim(installedPaths, ["service", "stop"], {
+      timeoutMs: 30000,
+    });
+    assert.equal(
+      svcStop.status,
+      0,
+      `fased service stop failed: ${svcStop.stderr}`,
+    );
+    const svcStatusStopped = await invokeShim(
+      installedPaths,
+      ["service", "status"],
+      { timeoutMs: 20000 },
+    );
+    assert.equal(svcStatusStopped.status, 0);
+    assert.equal(JSON.parse(svcStatusStopped.stdout).active, false);
+
+    const svcStart = await invokeShim(installedPaths, ["service", "start"], {
+      timeoutMs: 30000,
+    });
+    assert.equal(
+      svcStart.status,
+      0,
+      `fased service start failed: ${svcStart.stderr}`,
+    );
+    await pollHealthOk(listenPort);
+
+    const svcRestart = await invokeShim(
+      installedPaths,
+      ["service", "restart"],
+      { timeoutMs: 30000 },
+    );
+    assert.equal(
+      svcRestart.status,
+      0,
+      `fased service restart failed: ${svcRestart.stderr}`,
+    );
+    await pollHealthOk(listenPort);
+
+    // 5. Real signed upgrade (vN -> v9.9.8), wrong-key rejection, and fault-injected auto-rollback (v9.9.9).
+    const goodKey = createEphemeralEd25519Keypair();
+    const wrongKey = createEphemeralEd25519Keypair();
+    const goodFixture = buildSignedUpdateReleaseFixture({
+      version: "9.9.8",
+      targetOS,
+      targetArch,
+      archiveName,
+      archiveBytes,
+      privateKey: goodKey.privateKey,
+    });
+    server.setRoute(
+      "/update-good/desktop-release-manifest.json",
+      goodFixture.manifestBytes,
+      "application/json",
+    );
+    server.setRoute(
+      "/update-good/desktop-release-manifest.json.sig",
+      goodFixture.sigBytes,
+      "text/plain",
+    );
+    server.setRoute(
+      "/update-good/SHA256SUMS.txt",
+      goodFixture.sumsBytes,
+      "text/plain",
+    );
+    server.setRoute(
+      `/update-good/${archiveName}`,
+      goodFixture.archiveBytes,
+      "application/octet-stream",
+    );
+
+    const goodManifestUrl = `https://127.0.0.1:${server.port}/update-good/desktop-release-manifest.json`;
+
+    // 5a. Wrong Ed25519 public key MUST fail closed without modifying the binary.
+    const wrongKeyRun = await invokeShim(
+      installedPaths,
+      [
+        "update",
+        "self",
+        "--manifest-url",
+        goodManifestUrl,
+        "--allow-loopback-mirror",
+        "--ca-cert",
+        tls.certPath,
+        "--pubkey-hex",
+        wrongKey.publicKeyHex,
+        "--json",
+      ],
+      { timeoutMs: 60000 },
+    );
+    assert.notEqual(
+      wrongKeyRun.status,
+      0,
+      "update self with wrong Ed25519 key unexpectedly succeeded",
+    );
+    assert.match(
+      `${wrongKeyRun.stdout}\n${wrongKeyRun.stderr}`,
+      /signature verification failed/i,
+    );
+    assert.equal(
+      sha256Hex(readFileSync(installedPaths.binary)),
+      originalBinarySha,
+      "Binary changed after wrong Ed25519 key rejection",
+    );
+
+    // 5b. Authentic signed upgrade MUST apply atomically, verify Ed25519, and keep service healthy.
+    const goodUpgradeRun = await invokeShim(
+      installedPaths,
+      [
+        "update",
+        "self",
+        "--manifest-url",
+        goodManifestUrl,
+        "--allow-loopback-mirror",
+        "--ca-cert",
+        tls.certPath,
+        "--pubkey-hex",
+        goodKey.publicKeyHex,
+        "--json",
+      ],
+      { timeoutMs: 90000 },
+    );
+    assert.equal(
+      goodUpgradeRun.status,
+      0,
+      `Signed update self failed (exit ${goodUpgradeRun.status}):\n${goodUpgradeRun.stdout}\n${goodUpgradeRun.stderr}`,
+    );
+    const goodUpgradeRes = JSON.parse(goodUpgradeRun.stdout);
+    assert.equal(goodUpgradeRes.applied, true);
+    assert.equal(goodUpgradeRes.signatureVerified, true);
+    assert.equal(goodUpgradeRes.latestVersion, "9.9.8");
+    assert.ok(!goodUpgradeRes.rolledBack);
+    await pollHealthOk(listenPort);
+
+    // 5c. Fault-injected broken candidate (v9.9.9) MUST trigger automatic rollback & healthy service recovery.
+    const brokenBinaryBytes =
+      process.platform === "win32"
+        ? Buffer.from("NOT_A_VALID_PE_EXECUTABLE_FOR_FASED_ROLLBACK_TEST\r\n")
+        : Buffer.from("#!/bin/sh\nexit 2\n");
+    const brokenBinName =
+      process.platform === "win32" ? "fased-app.exe" : "fased-app";
+    const brokenEntry = `fased-app-${targetOS}-${targetArch}/${brokenBinName}`;
+    const badArchiveBytes =
+      archiveExt === "tar.gz"
+        ? buildSingleFileTarGz(brokenEntry, brokenBinaryBytes, 0o755)
+        : buildSingleFileZip(brokenEntry, brokenBinaryBytes);
+    const badFixture = buildSignedUpdateReleaseFixture({
+      version: "9.9.9",
+      targetOS,
+      targetArch,
+      archiveName,
+      archiveBytes: badArchiveBytes,
+      privateKey: goodKey.privateKey,
+    });
+    server.setRoute(
+      "/update-bad/desktop-release-manifest.json",
+      badFixture.manifestBytes,
+      "application/json",
+    );
+    server.setRoute(
+      "/update-bad/desktop-release-manifest.json.sig",
+      badFixture.sigBytes,
+      "text/plain",
+    );
+    server.setRoute(
+      "/update-bad/SHA256SUMS.txt",
+      badFixture.sumsBytes,
+      "text/plain",
+    );
+    server.setRoute(
+      `/update-bad/${archiveName}`,
+      badFixture.archiveBytes,
+      "application/octet-stream",
+    );
+
+    const rollbackRun = await invokeShim(
+      installedPaths,
+      [
+        "update",
+        "self",
+        "--manifest-url",
+        `https://127.0.0.1:${server.port}/update-bad/desktop-release-manifest.json`,
+        "--allow-loopback-mirror",
+        "--ca-cert",
+        tls.certPath,
+        "--pubkey-hex",
+        goodKey.publicKeyHex,
+        "--json",
+      ],
+      { timeoutMs: 90000 },
+    );
+    assert.notEqual(
+      rollbackRun.status,
+      0,
+      "Fault-injected update self unexpectedly exited 0",
+    );
+    const rollbackRes = JSON.parse(rollbackRun.stdout);
+    assert.equal(rollbackRes.rolledBack, true);
+    assert.equal(rollbackRes.applied, false);
+    assert.ok(
+      typeof rollbackRes.rollbackReason === "string" &&
+        rollbackRes.rollbackReason.length > 0,
+      "Rollback receipt missing rollbackReason",
+    );
+    assert.equal(
+      sha256Hex(readFileSync(installedPaths.binary)),
+      originalBinarySha,
+      "Installed binary was not restored to exact pre-rollback SHA-256",
+    );
+    await pollHealthOk(listenPort);
 
     const statusRun = await runInstallerCommand(
       liveScriptPath,
@@ -937,6 +1533,11 @@ export async function runHostSmoke({
       healthBodyLength: healthBody.length,
       binaryVerified: true,
       shimVerified: true,
+      serviceLifecycleVerified: true,
+      wrongKeyRejected: true,
+      signedUpgradeVerified: true,
+      autoRollbackVerified: true,
+      desktopBinaryVerified: desktopCheck.desktopBinaryVerified,
       statusVerified: true,
       uninstallVerified: true,
       timestamp: new Date().toISOString(),

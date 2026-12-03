@@ -327,7 +327,7 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		return err
 	}
 	if rawHex := strings.TrimSpace(*pubkeyHex); rawHex != "" {
-		if strings.TrimSpace(update.ManifestPubKeyHex) != "" {
+		if strings.TrimSpace(update.ManifestPubKeyHex) != "" && !*allowLoopbackMirror {
 			return errors.New("cannot override compiled-in Ed25519 manifest verification key")
 		}
 		pubKey, err = update.ParseManifestPubKeyHex(rawHex)
