@@ -331,3 +331,103 @@ func TestTasksSQLiteFileURIAndSpecialCharDataDir(t *testing.T) {
 	}
 	defer func() { _ = st.Close() }()
 }
+
+func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *testing.T) {
+	ctx := context.Background()
+	var killCalls atomic.Int32
+	var runs atomic.Int32
+	eng, err := NewEngine(Config{
+		DataDir: t.TempDir(),
+		Now:     time.Now,
+		IsKillActive: func(context.Context) bool {
+			killCalls.Add(1)
+			return false
+		},
+		DomainRunner: func(_ context.Context, _ Task, _ RunInput) (RunOutput, error) {
+			runs.Add(1)
+			return RunOutput{Status: "completed"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	eng.Tick(ctx)
+	if n := eng.EmitEvent(ctx, "market.tick", `{}`); n != 0 {
+		t.Fatalf("expected 0 dispatches with 0 tasks, got %d", n)
+	}
+	if got := killCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 IsKillActive calls when 0 active tasks exist, got %d", got)
+	}
+
+	// Creating a draft task must not wake Tick/EmitEvent kill probes.
+	intervalTask, err := eng.Store().CreateTask(ctx, Task{
+		Name:         "Interval Draft",
+		GoalDomain:   GoalMonitoring,
+		ScheduleKind: ScheduleInterval,
+		ScheduleSpec: ScheduleSpec{IntervalSec: 60},
+		Status:       StatusDraft,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask draft: %v", err)
+	}
+	eng.Tick(ctx)
+	eng.EmitEvent(ctx, "market.tick", `{}`)
+	if got := killCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 IsKillActive calls for draft task, got %d", got)
+	}
+
+	// Activating an interval task wakes Tick() without activating EmitEvent().
+	if _, err := eng.Store().SetTaskStatus(ctx, intervalTask.ID, StatusActive, ""); err != nil {
+		t.Fatalf("SetTaskStatus active: %v", err)
+	}
+	if !eng.HasActiveTasks(ctx) || eng.HasActiveEventTasks(ctx) {
+		t.Fatalf("expected HasActiveTasks=true, HasActiveEventTasks=false")
+	}
+	eng.EmitEvent(ctx, "market.tick", `{}`)
+	if got := killCalls.Load(); got != 0 {
+		t.Fatalf("expected EmitEvent to skip kill probe with 0 event tasks, got %d", got)
+	}
+	eng.Tick(ctx)
+	if got := killCalls.Load(); got == 0 {
+		t.Fatal("expected Tick to check IsKillActive once interval task became active")
+	}
+
+	// Creating an active event task directly via Store wakes HasActiveEventTasks immediately.
+	beforeKill := killCalls.Load()
+	evtTask, err := eng.Store().CreateTask(ctx, Task{
+		Name:         "Market Watcher",
+		GoalDomain:   GoalMonitoring,
+		ScheduleKind: ScheduleEvent,
+		ScheduleSpec: ScheduleSpec{EventFilter: "market.*"},
+		Status:       StatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask event: %v", err)
+	}
+	if !eng.HasActiveEventTasks(ctx) {
+		t.Fatal("expected HasActiveEventTasks=true after direct Store.CreateTask")
+	}
+	if n := eng.EmitEvent(ctx, "market.candle", `{}`); n != 1 {
+		t.Fatalf("expected EmitEvent dispatch=1, got %d", n)
+	}
+	if killCalls.Load() <= beforeKill {
+		t.Fatal("expected EmitEvent to check IsKillActive when active event task exists")
+	}
+	eng.Stop()
+
+	// Deleting both tasks returns idle flags to false.
+	if err := eng.Store().DeleteTask(ctx, intervalTask.ID); err != nil {
+		t.Fatalf("DeleteTask interval: %v", err)
+	}
+	if err := eng.Store().DeleteTask(ctx, evtTask.ID); err != nil {
+		t.Fatalf("DeleteTask event: %v", err)
+	}
+	killAfterDelete := killCalls.Load()
+	eng.Tick(ctx)
+	eng.EmitEvent(ctx, "market.tick", `{}`)
+	if killCalls.Load() != killAfterDelete {
+		t.Fatalf("expected 0 IsKillActive calls after deleting tasks, got %d vs %d", killCalls.Load(), killAfterDelete)
+	}
+}

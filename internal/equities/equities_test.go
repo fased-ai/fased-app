@@ -157,8 +157,14 @@ func TestEquitiesMainnetCappedPolicyAndCeiling(t *testing.T) {
 		LimitPrice:  250, // $50 <= $100 cap
 		Environment: "live",
 	})
-	if err != nil || rec.Status != "mainnet_capped_routed" {
-		t.Fatalf("expected mainnet_capped_routed, got %+v err=%v", rec, err)
+	if err != nil || rec.Status != "mainnet_capped_simulated" || !rec.Simulated {
+		t.Fatalf("expected mainnet_capped_simulated, got %+v err=%v", rec, err)
+	}
+	if _, err := svc.GetQuote(context.Background(), "SPY"); err == nil {
+		t.Fatal("expected non-fixture GetQuote without Alpaca credentials to fail")
+	}
+	if _, err := svc.FetchOptionsChain(context.Background(), "NVDA"); err == nil {
+		t.Fatal("expected non-fixture FetchOptionsChain to fail")
 	}
 }
 

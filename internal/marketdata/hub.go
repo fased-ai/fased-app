@@ -186,6 +186,7 @@ func (h *FeedHub) release(venue, canon string) {
 	cur := vr.refs[canon]
 	if cur <= 1 {
 		delete(vr.refs, canon)
+		delete(h.lastEmit, vKey(venue, canon))
 		vr.poke()
 	} else {
 		vr.refs[canon] = cur - 1
@@ -270,16 +271,28 @@ func (h *FeedHub) snapshotDesiredSymbols(vr *venueRunner) []string {
 	return syms
 }
 
+func vKey(venue, canonSym string) string {
+	return venue + ":" + canonSym
+}
+
 func (h *FeedHub) shouldEmitDerived(venue, canonSym string) bool {
 	if h.emitInterval <= 0 {
 		return true
 	}
 	now := h.now()
-	key := venue + ":" + canonSym
+	key := vKey(venue, canonSym)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if prev, ok := h.lastEmit[key]; ok && now.Sub(prev) < h.emitInterval {
 		return false
+	}
+	if len(h.lastEmit) > 512 {
+		cutoff := now.Add(-10 * time.Minute)
+		for k, ts := range h.lastEmit {
+			if ts.Before(cutoff) {
+				delete(h.lastEmit, k)
+			}
+		}
 	}
 	h.lastEmit[key] = now
 	return true
@@ -318,6 +331,9 @@ func (h *FeedHub) ingestTrade(venue, canonSym string, t TradeTick) {
 		})
 	}
 	for _, iv := range []string{"1m", "5m", "15m", "1h", "4h", "1d"} {
+		if !h.bus.HasSubscribers(Event{Type: "footprint", Venue: venue, Symbol: canonSym, Interval: iv}) {
+			continue
+		}
 		if bars, _, has := h.cache.GetCandles(venue, canonSym, iv, 8); has && len(bars) > 0 {
 			startMs := bars[0].Time * 1000
 			ticks := h.cache.TradesInRange(venue, canonSym, startMs, nowMs+1000)

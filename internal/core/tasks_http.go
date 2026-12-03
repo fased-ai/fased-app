@@ -49,6 +49,16 @@ func init() {
 		if eng != nil {
 			_ = eng.Close()
 		}
+		if s != nil && s.dir != "" {
+			prefix := s.dir + ":"
+			miningTaskSlotMu.Lock()
+			for k := range miningTaskLastSlot {
+				if strings.HasPrefix(k, prefix) {
+					delete(miningTaskLastSlot, k)
+				}
+			}
+			miningTaskSlotMu.Unlock()
+		}
 	})
 }
 
@@ -181,6 +191,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					mdCh = nil
 					continue
 				}
+				if !eng.HasActiveEventTasks(bridgeCtx) {
+					continue
+				}
 				rawType := strings.ToLower(strings.TrimSpace(ev.Type))
 				if rawType == "" {
 					rawType = "tick"
@@ -209,6 +222,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 					wiCh = nil
 					continue
 				}
+				if !eng.HasActiveEventTasks(bridgeCtx) {
+					continue
+				}
 				if ev.Event != nil && ev.Event.Urgency >= 0.7 {
 					if b, err := json.Marshal(map[string]any{
 						"id":        ev.Event.ID,
@@ -232,6 +248,9 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			case ev, ok := <-miningCh:
 				if !ok {
 					miningCh = nil
+					continue
+				}
+				if !eng.HasActiveEventTasks(bridgeCtx) {
 					continue
 				}
 				if b, err := json.Marshal(ev); err == nil {
@@ -580,7 +599,7 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			}, nil
 		}
 		if walletID != "" && task.ApprovalPolicy == tasks.ApprovalAuto {
-			slotKey := task.ID + ":" + cluster
+			slotKey := s.dir + ":" + task.ID + ":" + cluster
 			miningTaskSlotMu.Lock()
 			alreadyCommitted := miningTaskLastSlot[slotKey] == round.RoundSlot
 			if !alreadyCommitted {
@@ -1038,6 +1057,14 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 					writeError(w, 404, "task not found")
 					return
 				}
+				prefix := h.store.dir + ":" + taskID + ":"
+				miningTaskSlotMu.Lock()
+				for k := range miningTaskLastSlot {
+					if strings.HasPrefix(k, prefix) {
+						delete(miningTaskLastSlot, k)
+					}
+				}
+				miningTaskSlotMu.Unlock()
 				writeJSON(w, 200, map[string]any{"deleted": true, "id": taskID})
 			default:
 				writeError(w, 405, "method not allowed")

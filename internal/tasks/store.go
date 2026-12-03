@@ -21,9 +21,58 @@ import (
 
 // Store persists universal tasks, DAG edges, runs, logs, and composable libraries in SQLite.
 type Store struct {
-	mu  sync.RWMutex
-	db  *sql.DB
-	now func() time.Time
+	mu       sync.RWMutex
+	db       *sql.DB
+	now      func() time.Time
+	onMutate func(deletedTaskID string)
+}
+
+// SetMutationHook registers an optional callback invoked after task mutations
+// commit (outside Store.mu). deletedTaskID is populated on DeleteTask.
+func (s *Store) SetMutationHook(fn func(deletedTaskID string)) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.onMutate = fn
+	s.mu.Unlock()
+}
+
+func (s *Store) finishMutation(mutated bool, deletedTaskID string) {
+	hook := s.onMutate
+	s.mu.Unlock()
+	if mutated && hook != nil {
+		hook(deletedTaskID)
+	}
+}
+
+// CountActiveTasks returns the counts of active tasks and active event-listening tasks.
+func (s *Store) CountActiveTasks(ctx context.Context) (activeTotal int, activeEvent int, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.QueryContext(ctx, `SELECT schedule_kind, schedule_spec_json FROM tasks WHERE status = ?`, string(StatusActive))
+	if err != nil {
+		return 0, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, specJSON string
+		if sErr := rows.Scan(&kind, &specJSON); sErr != nil {
+			return 0, 0, sErr
+		}
+		activeTotal++
+		if ScheduleKind(kind) == ScheduleEvent {
+			activeEvent++
+			continue
+		}
+		if ScheduleKind(kind) == ScheduleContinuous && strings.TrimSpace(specJSON) != "" {
+			var spec ScheduleSpec
+			if json.Unmarshal([]byte(specJSON), &spec) == nil && strings.TrimSpace(spec.EventFilter) != "" {
+				activeEvent++
+			}
+		}
+	}
+	return activeTotal, activeEvent, rows.Err()
 }
 
 func randomHexID(prefix string) string {
@@ -284,7 +333,8 @@ CREATE INDEX IF NOT EXISTS idx_task_lessons_task_ts ON task_lessons(task_id, cre
 // CreateTask validates and persists a new task.
 func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
 	if in.ID == "" {
 		in.ID = randomHexID("tsk_")
 	}
@@ -313,6 +363,7 @@ func (s *Store) CreateTask(ctx context.Context, in Task) (Task, error) {
 	if err := s.insertTaskLocked(ctx, in); err != nil {
 		return Task{}, err
 	}
+	mutated = true
 	return in, nil
 }
 
@@ -447,7 +498,8 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 // UpdateTask updates mutable definition fields and recomputes PolicyHash.
 func (s *Store) UpdateTask(ctx context.Context, in Task) (Task, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
 	cur, err := s.getTaskLocked(ctx, in.ID)
 	if err != nil {
 		return Task{}, err
@@ -522,13 +574,17 @@ WHERE id=?`,
 		graphStr, string(refB), in.ActiveRevision,
 		string(in.Status), taintedInt, in.ParentTaskID, in.SwarmGroupID, in.TemplateID, in.PolicyHash,
 		in.NextRunAt, in.LastError, in.UpdatedAt, in.ID)
+	if err == nil {
+		mutated = true
+	}
 	return in, err
 }
 
 // SetTaskStatus transitions a task status cleanly and updates next_run_at.
 func (s *Store) SetTaskStatus(ctx context.Context, id string, status TaskStatus, lastErr string) (Task, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
 	t, err := s.getTaskLocked(ctx, id)
 	if err != nil {
 		return Task{}, err
@@ -544,13 +600,17 @@ func (s *Store) SetTaskStatus(ctx context.Context, id string, status TaskStatus,
 	}
 	_, err = s.db.ExecContext(ctx, `UPDATE tasks SET status=?, next_run_at=?, last_error=?, updated_at=? WHERE id=?`,
 		string(t.Status), t.NextRunAt, t.LastError, t.UpdatedAt, t.ID)
+	if err == nil {
+		mutated = true
+	}
 	return t, err
 }
 
 // KillAllTasks marks all active/paused tasks as killed in SQLite.
 func (s *Store) KillAllTasks(ctx context.Context, reason string) ([]string, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
 	nowUnix := s.now().Unix()
 	rows, err := s.db.QueryContext(ctx, `SELECT id FROM tasks WHERE status IN ('active', 'paused')`)
 	if err != nil {
@@ -569,13 +629,18 @@ func (s *Store) KillAllTasks(ctx context.Context, reason string) ([]string, erro
 	_, err = s.db.ExecContext(ctx,
 		`UPDATE tasks SET status=?, next_run_at=0, last_error=?, updated_at=? WHERE status IN ('active', 'paused')`,
 		string(StatusKilled), strings.TrimSpace(reason), nowUnix)
+	if err == nil {
+		mutated = true
+	}
 	return ids, err
 }
 
 // DeleteTask removes a task and cascading edges/runs/logs.
 func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mutated := false
+	deletedID := ""
+	defer func() { s.finishMutation(mutated, deletedID) }()
 	res, err := s.db.ExecContext(ctx, `DELETE FROM tasks WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -584,6 +649,8 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
+	mutated = true
+	deletedID = id
 	return nil
 }
 
@@ -757,7 +824,8 @@ func (s *Store) DeleteEdge(ctx context.Context, id string) error {
 // RecordRun persists a run record and updates task counters / next_run_at atomically.
 func (s *Store) RecordRun(ctx context.Context, run TaskRun, updatedHybridAt int64) (Task, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	mutated := false
+	defer func() { s.finishMutation(mutated, "") }()
 	t, err := s.getTaskLocked(ctx, run.TaskID)
 	if err != nil {
 		return Task{}, err
@@ -835,6 +903,7 @@ WHERE id=?`,
 		string(t.Status), t.LastRunAt, t.NextRunAt, t.LastHybridAt, t.RunCount, t.ErrorCount, t.LastError, t.UpdatedAt, t.ID); err != nil {
 		return Task{}, err
 	}
+	mutated = true
 	return t, nil
 }
 

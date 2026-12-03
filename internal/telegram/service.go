@@ -29,6 +29,7 @@ type Service struct {
 	deliveries    []DeliveryReceipt
 	pollingActive atomic.Bool
 	lastOffset    int64
+	configNotify  chan struct{}
 }
 
 // Config parameterizes the Telegram Bot Service.
@@ -50,11 +51,12 @@ func NewService(cfg Config) (*Service, error) {
 		nowFn = time.Now
 	}
 	svc := &Service{
-		secrets:     cfg.Secrets,
-		hooks:       cfg.Hooks,
-		client:      newBotClient(cfg.HTTPTransport, nowFn),
-		fixtureMode: cfg.FixtureMode,
-		now:         nowFn,
+		secrets:      cfg.Secrets,
+		hooks:        cfg.Hooks,
+		client:       newBotClient(cfg.HTTPTransport, nowFn),
+		fixtureMode:  cfg.FixtureMode,
+		now:          nowFn,
+		configNotify: make(chan struct{}, 1),
 	}
 	return svc, nil
 }
@@ -227,6 +229,12 @@ func (s *Service) SaveConfig(ctx context.Context, in ConfigInput) (ConfigView, e
 	s.configMu.Unlock()
 	if err != nil {
 		return ConfigView{}, err
+	}
+	if s.configNotify != nil {
+		select {
+		case s.configNotify <- struct{}{}:
+		default:
+		}
 	}
 	return s.GetConfig(ctx)
 }
@@ -507,7 +515,6 @@ func (s *Service) RunPollingLoop(ctx context.Context) {
 	if s.fixtureMode {
 		return
 	}
-	s.pollingActive.Store(true)
 	defer s.pollingActive.Store(false)
 
 	backoff := 2 * time.Second
@@ -517,15 +524,19 @@ func (s *Service) RunPollingLoop(ctx context.Context) {
 		}
 		rec := s.loadRecord(ctx)
 		if !rec.Enabled || len(rec.AllowedChatIDs) == 0 {
-			timer := time.NewTimer(3 * time.Second)
+			s.pollingActive.Store(false)
+			timer := time.NewTimer(15 * time.Second)
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return
+			case <-s.configNotify:
+				timer.Stop()
 			case <-timer.C:
 			}
 			continue
 		}
+		s.pollingActive.Store(true)
 		err := s.PollOnce(ctx)
 		wait := 1 * time.Second
 		if err != nil {

@@ -242,17 +242,8 @@ func (s *Store) ConfigureTestnetExecution(ctx context.Context, cfg TestnetExecut
 		}
 	}
 	pmClient := cfg.PolymarketClient
-	if pmClient == nil {
-		pmClient = polymarket.NewTestnetExecutionClient()
-	}
 	kClient := cfg.KalshiClient
-	if kClient == nil {
-		kClient = kalshi.NewDemoClient()
-	}
 	lClient := cfg.LighterClient
-	if lClient == nil {
-		lClient = lighter.NewTestnetClient()
-	}
 
 	stage4RuntimeMu.Lock()
 	stage4Runtimes[s] = &stage4Runtime{

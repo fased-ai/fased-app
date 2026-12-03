@@ -120,13 +120,16 @@ func (s *Service) Status(ctx context.Context) (StatusView, error) {
 }
 
 // GetQuote returns a live Alpaca IEX snapshot quote when configured and non-fixture,
-// or falls back to deterministic paper quote fixtures cleanly.
+// or deterministic paper quote fixtures strictly when FixtureMode is enabled.
 func (s *Service) GetQuote(ctx context.Context, symbol string) (Quote, error) {
 	clean := strings.ToUpper(strings.TrimSpace(symbol))
 	if !tickerPattern.MatchString(clean) {
 		return Quote{}, errors.New("invalid equity ticker symbol")
 	}
-	if !s.fixtureMode && s.alpacaKeyID != "" && s.alpacaSecretKey != "" {
+	if !s.fixtureMode {
+		if s.alpacaKeyID == "" || s.alpacaSecretKey == "" {
+			return Quote{}, errors.New("live equity quotes require configured Alpaca API credentials")
+		}
 		qCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
 		return s.client.FetchAlpacaSnapshotQuote(qCtx, clean, s.alpacaKeyID, s.alpacaSecretKey, s.now().UTC().Unix())
@@ -134,8 +137,11 @@ func (s *Service) GetQuote(ctx context.Context, symbol string) (Quote, error) {
 	return generateFixtureQuote(clean, s.now().UTC().Unix()), nil
 }
 
-// FetchOptionsChain returns a bounded OCC options chain for a stock/ETF ticker.
+// FetchOptionsChain returns a bounded OCC options chain only in FixtureMode.
 func (s *Service) FetchOptionsChain(_ context.Context, underlying string) (OptionsChainView, error) {
+	if !s.fixtureMode {
+		return OptionsChainView{}, errors.New("live options chain feed unavailable; fixture mode only")
+	}
 	return generateFixtureOptionsChain(underlying, s.now())
 }
 
@@ -155,8 +161,8 @@ func (s *Service) SubmitOrder(ctx context.Context, req OrderRequest) (OrderRecei
 	status := "paper_simulated"
 	msg := fmt.Sprintf("%s %s %.6g %s recorded in paper mode (live brokerage locked)", req.Venue, req.Side, req.Quantity, req.Symbol)
 	if capped && req.Environment == "live" {
-		status = "mainnet_capped_routed"
-		msg = fmt.Sprintf("%s %s %.6g %s routed under mainnet-capped ($%g cap)", req.Venue, req.Side, req.Quantity, req.Symbol, float64(maxUSD)/1_000_000)
+		status = "mainnet_capped_simulated"
+		msg = fmt.Sprintf("%s %s %.6g %s simulated locally under mainnet-capped ($%g cap); live brokerage routing unavailable", req.Venue, req.Side, req.Quantity, req.Symbol, float64(maxUSD)/1_000_000)
 	}
 	rec := OrderReceipt{
 		ID:          "eq-" + hex.EncodeToString(idBytes),

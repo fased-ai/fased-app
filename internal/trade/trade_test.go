@@ -3,6 +3,8 @@ package trade
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -336,4 +338,135 @@ func TestLiveExecutionRoutingAndPersistentBots(t *testing.T) {
 	if err != nil || !sumKill.Halted {
 		t.Fatalf("expected EvaluateBots to report halted under kill switch, got %+v err=%v", sumKill, err)
 	}
+}
+
+func TestTradeServiceOpMuDoesNotBlockDuringNetworkIO(t *testing.T) {
+	t.Parallel()
+	candleBlocked := make(chan struct{})
+	releaseCandles := make(chan struct{})
+	cancelBlocked := make(chan struct{})
+	releaseCancel := make(chan struct{})
+
+	var allowLive atomic.Bool
+	var candleBlockOnce sync.Once
+	var cancelCount atomic.Int32
+	svc, err := NewService(Config{
+		DataDir: t.TempDir(),
+		MarketReader: func(ctx context.Context, venue, symbol, interval string, limit int) ([]marketdata.Candle, error) {
+			if allowLive.Load() {
+				return makeTestCandles(100, []float64{101, 102, 103}), nil
+			}
+			candleBlockOnce.Do(func() { close(candleBlocked) })
+			<-releaseCandles
+			return makeTestCandles(100, []float64{101, 102, 103}), nil
+		},
+		LiveExecutor: func(ctx context.Context, req OrderRequest, refPrice float64) (LiveExecReceipt, error) {
+			return LiveExecReceipt{VenueOrderID: "v-1", FilledPrice: refPrice}, nil
+		},
+		LiveCanceler: func(ctx context.Context, plan OrderPlan) error {
+			if cancelCount.Add(1) == 1 {
+				close(cancelBlocked)
+				<-releaseCancel
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// Seed a simulated limit plan and a live limit plan while MarketReader is non-blocking.
+	allowLive.Store(true)
+	_, err = svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:      "hyperliquid",
+		Symbol:     "SOL-USD",
+		Interval:   "1h",
+		Strategy:   StrategyLimit,
+		Side:       SideBuy,
+		Quantity:   1,
+		EntryPrice: 90,
+	})
+	if err != nil {
+		t.Fatalf("SubmitOrder sim: %v", err)
+	}
+	livePlan, err := svc.SubmitOrder(t.Context(), OrderRequest{
+		Venue:         "hyperliquid",
+		Symbol:        "ETH-USD",
+		Interval:      "1h",
+		Strategy:      StrategyLimit,
+		ExecutionMode: ExecutionModeLive,
+		Side:          SideBuy,
+		Quantity:      0.5,
+		EntryPrice:    80,
+	})
+	if err != nil {
+		t.Fatalf("SubmitOrder live: %v", err)
+	}
+
+	// 1. Block EvaluateActive inside MarketReader and verify GetSnapshot + IsKillSwitchActive do not stall.
+	allowLive.Store(false)
+	evalDone := make(chan error, 1)
+	go func() {
+		_, eErr := svc.EvaluateActive(context.Background())
+		evalDone <- eErr
+	}()
+	select {
+	case <-candleBlocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("EvaluateActive did not call MarketReader in time")
+	}
+
+	snapDone := make(chan error, 1)
+	go func() {
+		if svc.IsKillSwitchActive(context.Background()) {
+			snapDone <- errors.New("unexpected kill active")
+			return
+		}
+		_, sErr := svc.GetSnapshot(context.Background())
+		snapDone <- sErr
+	}()
+	select {
+	case sErr := <-snapDone:
+		if sErr != nil {
+			t.Fatalf("GetSnapshot during blocked MarketReader failed: %v", sErr)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("GetSnapshot blocked while MarketReader was in flight")
+	}
+	close(releaseCandles)
+	if eErr := <-evalDone; eErr != nil {
+		t.Fatalf("EvaluateActive failed: %v", eErr)
+	}
+
+	// 2. Block CancelPlan inside LiveCanceler and verify SetKillSwitch + IsKillSwitchActive succeed immediately.
+	cancelDone := make(chan error, 1)
+	go func() {
+		_, cErr := svc.CancelPlan(context.Background(), livePlan.ID)
+		cancelDone <- cErr
+	}()
+	select {
+	case <-cancelBlocked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("CancelPlan did not call LiveCanceler in time")
+	}
+
+	killDone := make(chan error, 1)
+	go func() {
+		_, kErr := svc.SetKillSwitch(context.Background(), true, "urgent stop", "owner")
+		killDone <- kErr
+	}()
+	select {
+	case kErr := <-killDone:
+		if kErr != nil {
+			t.Fatalf("SetKillSwitch during blocked LiveCanceler failed: %v", kErr)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("SetKillSwitch blocked while LiveCanceler was in flight")
+	}
+	if !svc.IsKillSwitchActive(context.Background()) {
+		t.Fatal("expected IsKillSwitchActive=true after SetKillSwitch")
+	}
+	close(releaseCancel)
+	_ = <-cancelDone
 }
