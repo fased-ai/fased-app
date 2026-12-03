@@ -270,48 +270,13 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 
 	if cfg, ok := findHardenedServerConfig(resolvedData, absTarget); ok {
 		if cfg.Hardened {
-				listen := cfg.Listen
-				before = func(ctx context.Context) (bool, error) {
-					wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
-					if !wasRunning {
-						return false, nil
-					}
-					if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
-						return true, stopErr
-					}
-					return true, nil
-				}
-				after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
-					if !wasRunning {
-						return nil
-					}
-					if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
-						return startErr
-					}
-					return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
-				}
-				rollback = func(ctx context.Context, wasRunning bool) error {
-					if !wasRunning {
-						return nil
-					}
-					if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
-						return startErr
-					}
-					return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
-				}
-				return before, after, rollback
-			}
-			manager := cfg.ServiceManager
-			if norm, nErr := normalizeServerServiceManager(manager); nErr == nil {
-				manager = norm
-			}
-			unitPath := cfg.UnitPath
+			listen := cfg.Listen
 			before = func(ctx context.Context) (bool, error) {
-				wasRunning := probeCoreHealthy(ctx, resolvedData)
+				wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
 				if !wasRunning {
 					return false, nil
 				}
-				if stopErr := controlServerService(ctx, manager, unitPath, "stop"); stopErr != nil {
+				if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
 					return true, stopErr
 				}
 				return true, nil
@@ -320,20 +285,55 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 				if !wasRunning {
 					return nil
 				}
-				if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
 				}
-				return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+				return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
 			}
 			rollback = func(ctx context.Context, wasRunning bool) error {
 				if !wasRunning {
 					return nil
 				}
-				if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
 				}
-				return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+				return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
 			}
+			return before, after, rollback
+		}
+		manager := cfg.ServiceManager
+		if norm, nErr := normalizeServerServiceManager(manager); nErr == nil {
+			manager = norm
+		}
+		unitPath := cfg.UnitPath
+		before = func(ctx context.Context) (bool, error) {
+			wasRunning := probeCoreHealthy(ctx, resolvedData)
+			if !wasRunning {
+				return false, nil
+			}
+			if stopErr := controlServerService(ctx, manager, unitPath, "stop"); stopErr != nil {
+				return true, stopErr
+			}
+			return true, nil
+		}
+		after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+			if !wasRunning {
+				return nil
+			}
+			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				return startErr
+			}
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+		}
+		rollback = func(ctx context.Context, wasRunning bool) error {
+			if !wasRunning {
+				return nil
+			}
+			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				return startErr
+			}
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+		}
 		return before, after, rollback
 	}
 
