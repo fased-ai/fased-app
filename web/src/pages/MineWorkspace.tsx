@@ -1394,7 +1394,8 @@ export function MineWorkspace() {
   }, [status?.round?.endsAt]);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
+    const syncClock = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       const nowMs = Date.now();
       const endsAt = roundEndsAtRef.current;
       if (endsAt > 0) {
@@ -1403,8 +1404,18 @@ export function MineWorkspace() {
         setCountdownSec((prev) => (prev > 0 ? prev - 1 : 0));
       }
       setFeedClockMs(nowMs);
-    }, 1000);
-    return () => window.clearInterval(id);
+    };
+    const id = window.setInterval(syncClock, 1000);
+    const onVis = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        syncClock();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, []);
 
   const countdownSecRef = useRef(countdownSec);
@@ -3752,7 +3763,11 @@ export function MineWorkspace() {
     for (const r of allRounds) {
       for (const m of r.miners ?? []) {
         if (!topSet.has(m.address)) continue;
-        if (
+        if (m.rangeStakeSol && m.rangeStakeSol.length === 5) {
+          for (let b = 0; b < 5; b++) {
+            raw[b] += Math.max(0, Number(m.rangeStakeSol[b] ?? 0));
+          }
+        } else if (
           typeof m.favoriteRange === "number" &&
           m.favoriteRange >= 0 &&
           m.favoriteRange <= 4
@@ -3763,7 +3778,11 @@ export function MineWorkspace() {
     }
     if (raw.reduce((a, b) => a + b, 0) <= 0) {
       for (const m of top10) {
-        if (
+        if (m.rangeStakeSol && m.rangeStakeSol.length === 5) {
+          for (let b = 0; b < 5; b++) {
+            raw[b] += Math.max(0, Number(m.rangeStakeSol[b] ?? 0));
+          }
+        } else if (
           typeof m.favoriteRange === "number" &&
           m.favoriteRange >= 0 &&
           m.favoriteRange <= 4
@@ -4745,6 +4764,7 @@ export function MineWorkspace() {
                   onClaimUserRound={handleClaimUserRound}
                   onInspectUserRound={handleInspectUserRound}
                   onCloneUserRound={handleCloneUserRound}
+                  claimBusy={busy}
                   onPriceAlertTriggered={handlePriceAlertTriggered}
                 />
               </div>
@@ -4887,8 +4907,8 @@ export function MineWorkspace() {
               onOpenSaveStrategy={() => setSaveStratOpen(true)}
               onOpenStrategies={() => navigate("mine/strategies")}
               onOpenCurveInfo={() => setCurveInfoOpen(true)}
-              onOpenShortcuts={() => setShortcutsOpen(true)}
               smartActive={smartActive}
+              smartTooltip={`${smartMoneyWeightsBps.fromTop10 ? "Top 10 ROI" : "Hit History"}: ${smartMoneyWeightsBps.weights.map((w, i) => `${RANGE_LABELS[i]} ${Math.round(w / 100)}%`).join(" · ")} (Shift+S)`}
               onApplySmart={handleApplySmartCurve}
               hoveredEdgeStats={hoveredEdgeStats}
               onOpenRules={() => setRulesOpen(true)}
@@ -5129,6 +5149,16 @@ export function MineWorkspace() {
               online={telemetryOnline}
               mainnetLocked={mainnetLocked}
               busy={busy}
+              unclaimedSatAtoms={(portfolio?.claimItems ?? []).reduce(
+                (acc, c) =>
+                  acc +
+                  (typeof c.vestedSatAtoms === "string" &&
+                  /^[0-9]+$/.test(c.vestedSatAtoms)
+                    ? BigInt(c.vestedSatAtoms)
+                    : 0n),
+                0n,
+              )}
+              onClaimAndStake={() => void handleClaimAndStake()}
               onStake={(sat) => void handleStakeAction("stake", sat)}
               onUnstake={(sat) => void handleStakeAction("unstake", sat)}
               onActivate={() => void handleStakeAction("activate")}

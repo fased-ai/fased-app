@@ -161,8 +161,8 @@ export interface MineComposerProps {
   onOpenSaveStrategy: () => void;
   onOpenStrategies?: () => void;
   onOpenCurveInfo?: () => void;
-  onOpenShortcuts?: () => void;
   smartActive?: boolean;
+  smartTooltip?: string;
   onApplySmart?: () => void;
   hoveredEdgeStats?: readonly {
     poolSharePct: number;
@@ -236,8 +236,8 @@ export function MineComposer({
   onOpenSaveStrategy,
   onOpenStrategies,
   onOpenCurveInfo,
-  onOpenShortcuts,
   smartActive = false,
+  smartTooltip,
   onApplySmart,
   hoveredEdgeStats,
   onOpenRules,
@@ -575,7 +575,10 @@ export function MineComposer({
                     type="button"
                     className="wrx-smart-chip"
                     aria-pressed={smartActive}
-                    title="Load Top 10 ROI Smart Money A–E skew (Shift+S)"
+                    title={
+                      smartTooltip ||
+                      "Load Top 10 ROI Smart Money A–E skew (Shift+S)"
+                    }
                     onClick={onApplySmart}
                   >
                     Smart
@@ -614,17 +617,6 @@ export function MineComposer({
                 >
                   <InfoCircleIcon />
                 </button>
-                {onOpenShortcuts && (
-                  <button
-                    type="button"
-                    className="mine-inline-icon"
-                    title="Keyboard shortcuts (?)"
-                    aria-label="Keyboard shortcuts"
-                    onClick={onOpenShortcuts}
-                  >
-                    ?
-                  </button>
-                )}
               </div>
             </div>
 
@@ -883,19 +875,21 @@ export function MineComposer({
 
             {/* 6. Deposit input, quick chips, rolling budget & 2.005x skip-risk */}
             <div className="mine-deposit-sec">
-              {(effectiveRounds > 1 || balanceLamports > 0n) && (
-                <div className="mine-deposit-head">
-                  <span
-                    className="wrx-deposit-split-wrap"
-                    title="Total SOL deposit for this round or multi-round session"
-                  >
-                    {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
-                      <em className="wrx-deposit-split">
-                        {effectiveRounds}r ×{" "}
-                        {formatSolHuman(budget.perRoundLamports.toString())} SOL
-                      </em>
-                    ) : null}
-                  </span>
+              <div
+                className="mine-deposit-head"
+                title="Total SOL deposit for this round or multi-round session"
+              >
+                <span className="wrx-deposit-split-wrap">
+                  <b className="wrx-deposit-lbl">Deposit</b>
+                  {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
+                    <em className="wrx-deposit-split">
+                      {" "}
+                      · {effectiveRounds}r ×{" "}
+                      {formatSolHuman(budget.perRoundLamports.toString())} SOL
+                    </em>
+                  ) : null}
+                </span>
+                {balanceLamports > 0n && (
                   <button
                     type="button"
                     className="mine-bal-btn"
@@ -911,8 +905,8 @@ export function MineComposer({
                   >
                     Bal {formatSolHuman(balanceLamports.toString())} SOL
                   </button>
-                </div>
-              )}
+                )}
+              </div>
 
               <div className="mine-amount-box">
                 <input

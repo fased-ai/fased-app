@@ -5497,6 +5497,16 @@ dialog.mine-dialog .wrx-dialog-done-sm {
   color: var(--wt-danger);
 }
 
+.wrx.fased-mine-root .mine-tick-price.is-stale,
+.wrx.fased-mine-root .mine-price-tick.is-stale {
+  opacity: 0.62;
+}
+
+.wrx.fased-mine-root .wrx-deposit-lbl {
+  color: var(--wt-text);
+  font-weight: 640;
+}
+
 .wrx.fased-mine-root .mine-rail-protocol {
   display: flex;
   flex-direction: column;
@@ -6791,6 +6801,7 @@ dialog.mine-dialog .wrx-dialog-done-sm {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 28px;
   margin: 0 !important;
 }
 
@@ -9548,6 +9559,7 @@ dialog.mine-dialog .wrx-share-action-btn.wrx-primary {
 
 @media (max-width: 768px) {
   .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-topbar {
+    position: static;
     flex-wrap: wrap;
     padding: 8px 10px;
     gap: 8px;
@@ -9976,12 +9988,10 @@ dialog.mine-dialog .wrx-share-action-btn.wrx-primary {
 }
 
 .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  display: grid;
+  gap: 5px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: 0;
   border-radius: 8px;
   background: var(--wt-raised);
@@ -9995,22 +10005,39 @@ dialog.mine-dialog .wrx-share-action-btn.wrx-primary {
   background: var(--wt-raised-2);
 }
 
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-id {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
 }
 
-.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-id > span,
-.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-vals {
-  display: grid;
-  gap: 1px;
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-total {
+  font-size: 11.5px;
+  font-weight: 640;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }
 
-.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-vals {
-  text-align: right;
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-sub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--wt-muted);
   font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-mobile-claim {
+  display: none;
 }
 
 .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-asset-id b,
@@ -10762,8 +10789,13 @@ dialog.mine-dialog .wrx-portfolio-all-badge {
 
 @media (max-width: 768px) {
   .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar {
+    position: static;
     padding: 8px 10px;
     gap: 8px;
+  }
+
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-mobile-claim {
+    display: inline-flex;
   }
 
   .wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-topbar-stats,
@@ -10783,8 +10815,13 @@ dialog.mine-dialog .wrx-portfolio-all-badge {
   }
 
   .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-right {
-    order: -1;
     grid-column: auto;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-right.has-unclaimed {
+    order: -1;
   }
 
   .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-mid-head {
@@ -11885,10 +11922,16 @@ dialog.mine-dialog .wrx-portfolio-all-badge {
 
 @media (max-width: 768px) {
   .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar {
+    position: static;
+    flex-wrap: wrap;
     padding: 8px 10px;
     gap: 8px;
   }
 
+  .wrx.fased-mine-root
+    .mine-stake-terminal
+    .wrx-stake-topbar
+    .wrx-assets-topbar-stats,
   .wrx.fased-mine-root .mine-stake-terminal .wrx-assets-topbar-stats,
   .wrx.fased-mine-root .mine-stake-terminal .wrx-assets-stat-hide-md,
   .wrx.fased-mine-root .mine-stake-terminal .wrx-tel-hide-md {
@@ -14488,7 +14531,17 @@ dialog.mine-dialog .wrx-strat-import-area {
 
 .wrx.fased-mine-root .retail-market-chart .rmc-pos-queued-chip.is-planned {
   border-left-color: var(--wt-muted);
-  opacity: 0.9;
+  border-style: dashed;
+  opacity: 0.82;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-pos-plan-tag {
+  font-style: normal;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--wt-muted);
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-pos-queued-chip:hover,
@@ -16565,6 +16618,16 @@ dialog.mine-dialog .wrx-strat-import-area {
   cursor: pointer;
 }
 
+.wrx.fased-mine-root .rmc-oi-btn.is-claim {
+  background: var(--wt-coral);
+  color: var(--wt-on-accent);
+}
+
+.wrx.fased-mine-root .rmc-oi-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .wrx.fased-mine-root .rmc-oi-close {
   border: 0;
   background: transparent;
@@ -16583,15 +16646,57 @@ dialog.mine-dialog .wrx-strat-import-area {
 .wrx.fased-mine-root .wrx-chart-hover-chip {
   display: inline-flex;
   align-items: center;
+  height: 20px;
+  line-height: 18px;
   gap: 6px;
-  padding: 2px 8px;
-  border-radius: 6px;
+  margin-left: auto;
+  padding: 0 7px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 999px;
   background: var(--wt-raised-2);
   color: var(--wt-text);
   font-size: 11px;
   font-family: var(--wt-mono);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-chart-legend {
+  flex-wrap: nowrap;
+  height: 24px;
+  min-height: 24px;
+  overflow: hidden;
+  gap: 10px;
+}
+
+.wrx.fased-mine-root .wrx-chart-legend span:not(.wrx-chart-hover-chip) {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-assets-advanced-bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 2px 2px 0;
+}
+
+.wrx.fased-mine-root .wrx-stake-bridge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--wt-raised);
+  font-size: 12px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-stake-bridge b {
+  color: var(--wt-text);
+  font-variant-numeric: tabular-nums;
 }
 
 .wrx.fased-mine-root .wrx-yield-donut-layout {
@@ -17502,8 +17607,11 @@ dialog.mine-dialog .wrx-strat-import-area {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: nowrap;
+  height: 28px;
+  min-height: 28px;
+  overflow: hidden;
   gap: 8px;
-  flex-wrap: wrap;
 }
 
 .wrx.fased-mine-root .mine-stake-terminal .wrx-side-mini-toggle {

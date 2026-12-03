@@ -101,6 +101,14 @@ export interface PortfolioPerformanceSummary {
   totBtc: bigint;
   totalBtcEarned: bigint;
   netSolTotal: bigint;
+  retentionPct: number | null;
+  wensatPer001Sol: number | null;
+  bestRange: {
+    index: number;
+    letter: "A" | "B" | "C" | "D" | "E";
+    hits: number;
+    ratePct: number;
+  } | null;
   rank: number | null;
   lbRow: LeaderboardMiner | null;
   hitNum: number | null;
@@ -569,6 +577,7 @@ export function computePortfolioPerformance(
   leaderboard: LeaderboardResponse | null | undefined,
   walletPublicKey: string | undefined,
   claimableStakingBtcAtoms: bigint,
+  protoRoundBySlot?: ReadonlyMap<number, LeaderboardRound>,
 ): PortfolioPerformanceSummary {
   const asc = [...pastRounds].reverse();
   let cumSat = 0;
@@ -581,6 +590,8 @@ export function computePortfolioPerformance(
   let totBtc = 0n;
   let winRounds = 0;
   const rangeWeightSum = [0, 0, 0, 0, 0];
+  const rangePlayed = [0, 0, 0, 0, 0];
+  const rangeWins = [0, 0, 0, 0, 0];
   let rangeWeightCount = 0;
 
   const pts: PortfolioPerfPoint[] = asc.map((r) => {
@@ -599,9 +610,22 @@ export function computePortfolioPerformance(
     cumNetSol += roundNetSol;
     if (Array.isArray(r.curveWeights) && r.curveWeights.length === 5) {
       for (let i = 0; i < 5; i++) {
-        rangeWeightSum[i] += Number(r.curveWeights[i] || 0);
+        const w = Number(r.curveWeights[i] || 0);
+        rangeWeightSum[i] += w;
+        if (w > 0) rangePlayed[i] += 1;
       }
       rangeWeightCount += 1;
+      const rawWinIdx =
+        r.winningRange ?? protoRoundBySlot?.get(r.roundSlot)?.winningRange;
+      if (
+        typeof rawWinIdx === "number" &&
+        Number.isInteger(rawWinIdx) &&
+        rawWinIdx >= 0 &&
+        rawWinIdx < 5 &&
+        Number(r.curveWeights[rawWinIdx] || 0) > 0
+      ) {
+        rangeWins[rawWinIdx] += 1;
+      }
     }
     const isHit =
       r.exactStakeLamports > 0n ||
@@ -618,6 +642,10 @@ export function computePortfolioPerformance(
   });
 
   const netSolTotal = totReturned - totCommitted;
+  const retentionPct =
+    totCommitted > 0n
+      ? Number((totReturned * 1000n) / totCommitted) / 10
+      : null;
   const allWindow = leaderboard?.windows?.all;
   const winnersList: LeaderboardMiner[] =
     allWindow?.winners ?? leaderboard?.winners ?? leaderboard?.miners ?? [];
@@ -658,6 +686,37 @@ export function computePortfolioPerformance(
   const satNum = Number(totSat) / 1e9;
   const costSolPerSat =
     satNum > 0 && netSolTotal < 0n ? Number(-netSolTotal) / 1e9 / satNum : null;
+  const wensatPer001Sol =
+    totSat > 0n && netSolTotal < 0n
+      ? satNum / (Number(-netSolTotal) / 1e9 / 0.01)
+      : null;
+  let bestRangeIdx = -1;
+  let bestRangeRate = -1;
+  for (let i = 0; i < 5; i++) {
+    if (rangeWins[i] <= 0) continue;
+    const rate = rangeWins[i] / Math.max(1, rangePlayed[i]);
+    if (
+      rate > bestRangeRate ||
+      (rate === bestRangeRate &&
+        bestRangeIdx >= 0 &&
+        rangeWins[i] > rangeWins[bestRangeIdx])
+    ) {
+      bestRangeRate = rate;
+      bestRangeIdx = i;
+    }
+  }
+  const bestRange =
+    bestRangeIdx >= 0
+      ? {
+          index: bestRangeIdx,
+          letter: (["A", "B", "C", "D", "E"] as const)[bestRangeIdx],
+          hits: rangeWins[bestRangeIdx],
+          ratePct: Math.round(
+            (rangeWins[bestRangeIdx] / Math.max(1, rangePlayed[bestRangeIdx])) *
+              100,
+          ),
+        }
+      : null;
 
   const bestStreak = Number(lbRow?.bestStreak ?? 0);
   const totalBtcEarned = totBtc + claimableStakingBtcAtoms;
@@ -671,6 +730,9 @@ export function computePortfolioPerformance(
     totBtc,
     totalBtcEarned,
     netSolTotal,
+    retentionPct,
+    wensatPer001Sol,
+    bestRange,
     rank,
     lbRow,
     hitNum,
@@ -1078,9 +1140,84 @@ export function MinePortfolioPage({
         leaderboard,
         wallet?.publicKey,
         claimableStakingBtcAtoms,
+        protoRoundBySlot,
       ),
-    [pastRounds, leaderboard, wallet?.publicKey, claimableStakingBtcAtoms],
+    [
+      pastRounds,
+      leaderboard,
+      wallet?.publicKey,
+      claimableStakingBtcAtoms,
+      protoRoundBySlot,
+    ],
   );
+
+  const activityFeed = useMemo(() => {
+    const bySig = new Map<
+      string,
+      {
+        key: string;
+        label: string;
+        subLabel?: string;
+        roundSlot: number;
+        createdAt: number;
+        statusLabel: string;
+        isFail: boolean;
+        opMeta: ReturnType<typeof resolveOperationMeta>;
+        txMeta: ReturnType<typeof resolveTxStatusMeta>;
+        signature?: string;
+      }
+    >();
+    const noSig: Array<{
+      key: string;
+      label: string;
+      subLabel?: string;
+      roundSlot: number;
+      createdAt: number;
+      statusLabel: string;
+      isFail: boolean;
+      opMeta: ReturnType<typeof resolveOperationMeta>;
+      txMeta: ReturnType<typeof resolveTxStatusMeta>;
+      signature?: string;
+    }> = [];
+    for (const h of history) {
+      const st = humanizeTxStatus(h.status);
+      const opMeta = resolveOperationMeta(h.kind);
+      const txMeta = resolveTxStatusMeta(h.status, undefined, st.isFail);
+      const parts: string[] = [];
+      if (typeof h.amountSol === "number" && h.amountSol > 0) {
+        parts.push(`${formatSolFloat(h.amountSol, { compact: true })} SOL`);
+      }
+      if (typeof h.amountSat === "number" && h.amountSat > 0) {
+        parts.push(`${h.amountSat.toFixed(2)} WENSAT`);
+      }
+      if (typeof h.amountBtc === "number" && h.amountBtc > 0) {
+        parts.push(`${h.amountBtc.toFixed(6)} BTC`);
+      }
+      const sig = h.txSignature?.trim() || undefined;
+      const row = {
+        key: sig || h.id,
+        label: humanizeActivityKind(h.kind),
+        subLabel: parts.length > 0 ? parts.join(" · ") : undefined,
+        roundSlot: h.roundSlot,
+        createdAt: h.createdAt,
+        statusLabel: st.label,
+        isFail: st.isFail,
+        opMeta,
+        txMeta,
+        signature: sig,
+      };
+      if (sig) {
+        const prev = bySig.get(sig);
+        if (!prev || h.createdAt >= prev.createdAt) bySig.set(sig, row);
+      } else {
+        noSig.push(row);
+      }
+    }
+    return [...noSig, ...bySig.values()].sort(
+      (a, b) => b.createdAt - a.createdAt,
+    );
+  }, [history]);
+  const activityCount = activityFeed.length;
 
   // Current round entries for Left Rail card
   const currentRoundEntries = useMemo(() => {
@@ -1236,8 +1373,6 @@ export function MinePortfolioPage({
     setRoundLookupInput("");
   };
 
-  const activityCount = history.length;
-
   return (
     <section
       className="wrx-page wrx-portfolio-page mine-portfolio-terminal"
@@ -1346,6 +1481,16 @@ export function MinePortfolioPage({
         </div>
 
         <div className="wrx-portfolio-topbar-right">
+          {wallet && unclaimedBadgeCount > 0 && (
+            <button
+              type="button"
+              className="wrx-primary wrx-asset-mine-cta wrx-portfolio-mobile-claim"
+              disabled={busy}
+              onClick={onClaimAll}
+            >
+              Claim all ({unclaimedBadgeCount})
+            </button>
+          )}
           {wallet && pastRounds.length > 0 && (
             <button
               type="button"
@@ -1467,47 +1612,62 @@ export function MinePortfolioPage({
                         onClick={() => setAssetScope(asset.id)}
                         title={`Filter portfolio to ${asset.name} · ${Math.round(stakedFrac * 100)}% staked${unclaimedSatTotal > 0n ? ` · ${formatSatHuman(unclaimedSatTotal.toString())} unclaimed` : ""}`}
                       >
-                        <span className="wrx-portfolio-asset-id">
-                          <span className="wrx-pf-hold-ring" aria-hidden="true">
-                            <svg viewBox="0 0 38 38">
-                              <circle
-                                cx="19"
-                                cy="19"
-                                r={ringR}
-                                fill="none"
-                                stroke="var(--wt-raised-2)"
-                                strokeWidth="3"
-                              />
-                              {stakedFrac > 0 && (
+                        <span className="wrx-portfolio-asset-top">
+                          <span className="wrx-portfolio-asset-id">
+                            <span
+                              className="wrx-pf-hold-ring"
+                              aria-hidden="true"
+                            >
+                              <svg viewBox="0 0 38 38">
                                 <circle
                                   cx="19"
                                   cy="19"
                                   r={ringR}
                                   fill="none"
-                                  stroke="var(--mine-w2-pos)"
+                                  stroke="var(--wt-raised-2)"
                                   strokeWidth="3"
-                                  strokeLinecap="round"
-                                  strokeDasharray={`${(ringCirc * stakedFrac).toFixed(2)} ${ringCirc.toFixed(2)}`}
-                                  transform="rotate(-90 19 19)"
                                 />
-                              )}
-                            </svg>
-                            <img
-                              src={asset.icon}
-                              alt=""
-                              width={18}
-                              height={18}
-                            />
-                          </span>
-                          <span>
+                                {stakedFrac > 0 && (
+                                  <circle
+                                    cx="19"
+                                    cy="19"
+                                    r={ringR}
+                                    fill="none"
+                                    stroke="var(--mine-w2-pos)"
+                                    strokeWidth="3"
+                                    strokeLinecap="round"
+                                    strokeDasharray={`${(ringCirc * stakedFrac).toFixed(2)} ${ringCirc.toFixed(2)}`}
+                                    transform="rotate(-90 19 19)"
+                                  />
+                                )}
+                              </svg>
+                              <img
+                                src={asset.icon}
+                                alt=""
+                                width={18}
+                                height={18}
+                              />
+                            </span>
                             <b>{asset.name}</b>
-                            <small>{asset.stakedNum} staked</small>
                           </span>
+                          <b
+                            className="wrx-portfolio-asset-total"
+                            title={asset.totalTitle}
+                          >
+                            {asset.totalLabel}
+                          </b>
                         </span>
-                        <span className="wrx-portfolio-asset-vals">
-                          <b title={asset.totalTitle}>{asset.totalLabel}</b>
+                        <span className="wrx-portfolio-asset-sub">
+                          <small>
+                            {asset.stakedNum} staked
+                            {totSatHold > 0n
+                              ? ` (${Math.round(stakedFrac * 100)}%)`
+                              : ""}
+                          </small>
                           <small title={asset.liquidTitle}>
-                            {asset.liquidNum} liquid
+                            {asset.liquidNum !== "—"
+                              ? `${asset.liquidNum} liq`
+                              : "—"}
                           </small>
                         </span>
                       </button>
@@ -1822,6 +1982,9 @@ export function MinePortfolioPage({
                 totSat,
                 totalBtcEarned,
                 netSolTotal,
+                retentionPct,
+                wensatPer001Sol,
+                bestRange,
                 hitNum,
                 hitDelta,
                 rangeAvgPcts,
@@ -1983,18 +2146,45 @@ export function MinePortfolioPage({
                         </b>
                       </div>
                     )}
-                    <div className="wrx-proto-kpi">
-                      <span>{isAllScope ? "Net P&L" : "Net SOL"}</span>
-                      <b
-                        className={
-                          netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"
-                        }
-                        title={exactTip(netSolTotal.toString(), 9, "SOL")}
+                    {retentionPct !== null ? (
+                      <div
+                        className="wrx-proto-kpi"
+                        title="Share of committed SOL returned after settlement (miss fees fund WENSAT & BTC rewards)"
                       >
-                        {formatSignedSolWithUnit(netSolTotal)}
-                      </b>
-                    </div>
-                    <div className="wrx-proto-kpi">
+                        <span>SOL retained</span>
+                        <b
+                          className={
+                            retentionPct >= 95 ? "wrx-lb-pos" : undefined
+                          }
+                          style={{ whiteSpace: "nowrap" }}
+                        >
+                          {retentionPct.toFixed(1)}%
+                          <small
+                            className="wrx-kpi-delta"
+                            title={exactTip(netSolTotal.toString(), 9, "SOL")}
+                          >
+                            {formatSignedSolWithUnit(netSolTotal)}
+                          </small>
+                        </b>
+                      </div>
+                    ) : (
+                      <div className="wrx-proto-kpi">
+                        <span>{isAllScope ? "Net P&L" : "Net SOL"}</span>
+                        <b
+                          className={
+                            netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"
+                          }
+                          title={exactTip(netSolTotal.toString(), 9, "SOL")}
+                          style={{ whiteSpace: "nowrap" }}
+                        >
+                          {formatSignedSolWithUnit(netSolTotal)}
+                        </b>
+                      </div>
+                    )}
+                    <div
+                      className="wrx-proto-kpi"
+                      title="Share of committed SOL that landed directly on the winning range (99.5% return). Compare with Round Hit % in Insights, which counts any round with a winning range."
+                    >
                       <span>{isAllScope ? "Overall hit %" : "Hit %"}</span>
                       <b>
                         {hitNum !== null ? `${hitNum.toFixed(1)}%` : "—"}
@@ -2071,9 +2261,58 @@ export function MinePortfolioPage({
                     <div className="wrx-portfolio-econ-strip">
                       {isAllScope ? (
                         <>
-                          <span>
-                            <em>Assets mined</em>
-                            <b>{portfolioAssets.length}</b>
+                          <span title="Share of committed SOL returned across settled rounds (90% miss floor)">
+                            <em>SOL retention</em>
+                            <b
+                              className={
+                                retentionPct !== null && retentionPct >= 95
+                                  ? "wrx-lb-pos"
+                                  : undefined
+                              }
+                            >
+                              {retentionPct !== null
+                                ? `${retentionPct.toFixed(1)}%`
+                                : "—"}
+                            </b>
+                          </span>
+                          <span title="Mining efficiency: WENSAT earned per 0.01 net SOL spent">
+                            <em>WENSAT / 0.01 SOL</em>
+                            <b
+                              className={
+                                wensatPer001Sol === null && totSat > 0n
+                                  ? "wrx-lb-pos"
+                                  : undefined
+                              }
+                            >
+                              {totSat > 0n
+                                ? wensatPer001Sol !== null
+                                  ? wensatPer001Sol.toFixed(1)
+                                  : "Net +SOL"
+                                : "—"}
+                            </b>
+                          </span>
+                          <span
+                            title={
+                              bestRange
+                                ? `Range ${bestRange.letter}: ${bestRange.hits} wins (${bestRange.ratePct}% hit rate when played)`
+                                : "Winning range breakdown once settled rounds match"
+                            }
+                          >
+                            <em>Best range</em>
+                            <b
+                              style={
+                                bestRange
+                                  ? {
+                                      color:
+                                        RANGE_SPECTRUM_COLORS[bestRange.index],
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {bestRange
+                                ? `Range ${bestRange.letter} (${bestRange.hits}W)`
+                                : "—"}
+                            </b>
                           </span>
                           <span>
                             <em>Hit rounds</em>
@@ -2088,19 +2327,62 @@ export function MinePortfolioPage({
                         </>
                       ) : (
                         <>
-                          <span title="Effective SOL cost per WENSAT mined">
-                            <em>Cost / WENSAT</em>
+                          <span title="Share of committed SOL returned across settled rounds (90% miss floor)">
+                            <em>SOL retention</em>
                             <b
                               className={
-                                costSolPerSat === null && totSat > 0n
+                                retentionPct !== null && retentionPct >= 95
+                                  ? "wrx-lb-pos"
+                                  : undefined
+                              }
+                            >
+                              {retentionPct !== null
+                                ? `${retentionPct.toFixed(1)}%`
+                                : "—"}
+                            </b>
+                          </span>
+                          <span
+                            title={
+                              costSolPerSat !== null
+                                ? `Mining efficiency (${costSolPerSat.toFixed(4)} SOL / WENSAT)`
+                                : "Mining efficiency: WENSAT earned per 0.01 net SOL spent"
+                            }
+                          >
+                            <em>WENSAT / 0.01 SOL</em>
+                            <b
+                              className={
+                                wensatPer001Sol === null && totSat > 0n
                                   ? "wrx-lb-pos"
                                   : undefined
                               }
                             >
                               {totSat > 0n
-                                ? costSolPerSat !== null
-                                  ? `${costSolPerSat.toFixed(4)} SOL`
+                                ? wensatPer001Sol !== null
+                                  ? wensatPer001Sol.toFixed(1)
                                   : "Net +SOL"
+                                : "—"}
+                            </b>
+                          </span>
+                          <span
+                            title={
+                              bestRange
+                                ? `Range ${bestRange.letter}: ${bestRange.hits} wins (${bestRange.ratePct}% hit rate when played)`
+                                : "Winning range breakdown once settled rounds match"
+                            }
+                          >
+                            <em>Best range</em>
+                            <b
+                              style={
+                                bestRange
+                                  ? {
+                                      color:
+                                        RANGE_SPECTRUM_COLORS[bestRange.index],
+                                    }
+                                  : undefined
+                              }
+                            >
+                              {bestRange
+                                ? `Range ${bestRange.letter} (${bestRange.hits}W)`
                                 : "—"}
                             </b>
                           </span>
@@ -2358,7 +2640,7 @@ export function MinePortfolioPage({
                     onClick={() => setMidTab(tabId)}
                   >
                     {tabId === "journal"
-                      ? "Journal"
+                      ? "Insights"
                       : tabId === "history"
                         ? "History"
                         : tabId === "sessions"
@@ -2968,10 +3250,10 @@ export function MinePortfolioPage({
               </div>
             ) : (
               <section className="wrx-history-section">
-                {history.length > 0 ? (
+                {activityFeed.length > 0 ? (
                   <div className="wrx-verified-ops">
                     <div className="wrx-activity-header">
-                      <h3>On-chain activity</h3>
+                      <h3>Activity</h3>
                       {wallet.publicKey && (
                         <a
                           className="wrx-icon-btn wrx-icon-btn-sm"
@@ -2992,7 +3274,6 @@ export function MinePortfolioPage({
                       >
                         <thead>
                           <tr>
-                            <th>Time</th>
                             <th>Action</th>
                             <th>Round</th>
                             <th>Status</th>
@@ -3000,62 +3281,66 @@ export function MinePortfolioPage({
                           </tr>
                         </thead>
                         <tbody>
-                          {history.map((h) => {
-                            const st = humanizeTxStatus(h.status);
-                            const opMeta = resolveOperationMeta(h.kind);
-                            const txMeta = resolveTxStatusMeta(
-                              h.status,
-                              undefined,
-                              st.isFail,
-                            );
-                            return (
-                              <tr key={h.id}>
-                                <th scope="row">{formatTxTime(h.createdAt)}</th>
-                                <td>
-                                  <span className="wrx-act-cell">
-                                    <ActionGlyph
-                                      kind={opMeta.icon}
-                                      tone={opMeta.tone}
-                                      size={12}
-                                    />
-                                    <span>{humanizeActivityKind(h.kind)}</span>
-                                  </span>
-                                </td>
-                                <td>
-                                  {h.roundSlot > 0 ? `#${h.roundSlot}` : "—"}
-                                </td>
-                                <td>
-                                  <span
-                                    className={
-                                      st.isFail
-                                        ? "wrx-tx-status is-fail"
-                                        : "wrx-tx-status is-ok"
-                                    }
+                          {activityFeed.map((row) => (
+                            <tr key={row.key}>
+                              <th scope="row">
+                                <span className="wrx-act-cell">
+                                  <ActionGlyph
+                                    kind={row.opMeta.icon}
+                                    tone={row.opMeta.tone}
+                                    size={12}
+                                  />
+                                  <span>{row.label}</span>
+                                </span>
+                                {row.subLabel && (
+                                  <small
+                                    className="wrx-proto-muted"
+                                    style={{
+                                      display: "block",
+                                      fontWeight: 400,
+                                      marginTop: 2,
+                                    }}
                                   >
-                                    <ActionGlyph
-                                      kind={txMeta.icon}
-                                      tone={txMeta.tone}
-                                      size={11}
-                                    />
-                                    {st.label}
-                                  </span>
-                                </td>
-                                <td>
-                                  {h.txSignature ? (
-                                    <a
-                                      href={`https://solscan.io/tx/${h.txSignature}${solscanCluster}`}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                    >
-                                      {shortSig(h.txSignature)} ↗
-                                    </a>
-                                  ) : (
-                                    "—"
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
+                                    {row.subLabel}
+                                  </small>
+                                )}
+                              </th>
+                              <td>
+                                {row.roundSlot > 0
+                                  ? `#${row.roundSlot}`
+                                  : formatTxTime(row.createdAt)}
+                              </td>
+                              <td>
+                                <span
+                                  className={
+                                    row.isFail
+                                      ? "wrx-tx-status is-fail"
+                                      : "wrx-tx-status is-ok"
+                                  }
+                                >
+                                  <ActionGlyph
+                                    kind={row.txMeta.icon}
+                                    tone={row.txMeta.tone}
+                                    size={11}
+                                  />
+                                  {row.statusLabel}
+                                </span>
+                              </td>
+                              <td>
+                                {row.signature ? (
+                                  <a
+                                    href={`https://solscan.io/tx/${row.signature}${solscanCluster}`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {shortSig(row.signature)} ↗
+                                  </a>
+                                ) : (
+                                  formatTxTime(row.createdAt)
+                                )}
+                              </td>
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                     </div>
@@ -3070,7 +3355,7 @@ export function MinePortfolioPage({
 
         {/* RIGHT COLUMN: Always-Visible Dedicated Claims Desk + Lifetime Claimed Summary */}
         <aside
-          className="wrx-portfolio-right mine-portfolio-right"
+          className={`wrx-portfolio-right mine-portfolio-right${unclaimedBadgeCount > 0 ? " has-unclaimed" : ""}`}
           aria-label="Claimable rewards desk"
         >
           <article className="wrx-card wrx-portfolio-claims-card">

@@ -250,7 +250,7 @@ export function fitAllocationWeightsToBudget(
   return single;
 }
 
-/** Exact WEN quick SOL chips: ['0.1', '0.5'] for 1r, dynamically scaled from curve min for >1r. */
+/** Exact WEN quick SOL chips: ['0.1', '0.5'] for 1r, clean presets >= consecutive min for >1r. */
 export function computeQuickSolChips(
   weightsBps: readonly number[],
   rounds: number,
@@ -258,9 +258,18 @@ export function computeQuickSolChips(
 ): string[] {
   if (rounds <= 1) return ["0.1", "0.5"];
   const minPerRound = computeMinPerRoundLamports(weightsBps);
-  const low = consecutive ? (minPerRound * 2005n + 999n) / 1000n : minPerRound;
-  const full = minPerRound * BigInt(rounds);
-  const high = full > low ? full : low * 2n;
+  const minLamports = consecutive
+    ? (minPerRound * 2005n + 999n) / 1000n
+    : minPerRound;
+  const minSol = Number(minLamports) / 1e9;
+  const cleanPresets = [0.1, 0.25, 0.5, 1, 2, 5, 10].filter(
+    (v) => v >= Math.max(0.1, minSol),
+  );
+  if (cleanPresets.length >= 2) {
+    return cleanPresets.slice(0, 2).map(String);
+  }
+  const low = minLamports > 100_000_000n ? minLamports : 100_000_000n;
+  const high = low * 2n;
   const a = formatSolChip(low);
   const b = formatSolChip(high);
   return a === b ? [a] : [a, b];

@@ -55,6 +55,175 @@ export function formatApyPct(pct: number | null | undefined): string {
   return `${v.toFixed(2)}%`;
 }
 
+const STREAM_DEC_RE = /^[0-9]+$/;
+const STREAM_E18 = 1_000_000_000_000_000_000n;
+
+/**
+ * Pure WENSAT staking stream projection at `nowSec` matching upstream WEN `projectWensatStreamAt`.
+ * Supports both WEN string/atom snapshots and Fased float `StakingOverviewResponse`.
+ */
+export function projectWensatStreamAt(
+  stakingSnap: any,
+  nowSec: number,
+): {
+  streamRemainingBtc: string;
+  pendingBtcReward: string;
+  claimableBtcAtoms: string;
+} {
+  if (stakingSnap?.staking) {
+    const st = stakingSnap.staking;
+    const fallbackRem =
+      typeof st?.streamRemainingBtc === "string" &&
+      STREAM_DEC_RE.test(st.streamRemainingBtc)
+        ? st.streamRemainingBtc
+        : "0";
+    const fallbackPending =
+      typeof stakingSnap?.pendingBtcReward === "string" &&
+      STREAM_DEC_RE.test(stakingSnap.pendingBtcReward)
+        ? stakingSnap.pendingBtcReward
+        : "0";
+    const fallbackClaimable =
+      typeof stakingSnap?.claimableBtcAtoms === "string" &&
+      STREAM_DEC_RE.test(stakingSnap.claimableBtcAtoms)
+        ? stakingSnap.claimableBtcAtoms
+        : "0";
+    if (
+      !Number.isFinite(stakingSnap.observedAtMs) ||
+      !Number.isFinite(nowSec)
+    ) {
+      return {
+        streamRemainingBtc: fallbackRem,
+        pendingBtcReward: fallbackPending,
+        claimableBtcAtoms: fallbackClaimable,
+      };
+    }
+    let liveRem = BigInt(fallbackRem);
+    const accAtObs =
+      typeof st.accBtcPerSatE18 === "string" &&
+      STREAM_DEC_RE.test(st.accBtcPerSatE18)
+        ? BigInt(st.accBtcPerSatE18)
+        : 0n;
+    let liveAccE18 = accAtObs;
+    const poolActive =
+      typeof st.totalActiveStake === "string" &&
+      STREAM_DEC_RE.test(st.totalActiveStake)
+        ? BigInt(st.totalActiveStake)
+        : 0n;
+    const obsSec = BigInt(Math.floor(Number(stakingSnap.observedAtMs) / 1000));
+    const curSec = BigInt(Math.floor(nowSec));
+    const streamEnd =
+      typeof st.streamEndTs === "string" && STREAM_DEC_RE.test(st.streamEndTs)
+        ? BigInt(st.streamEndTs)
+        : 0n;
+    const effectiveEnd =
+      stakingSnap.phase === 3 && liveRem > 0n && poolActive > 0n
+        ? curSec
+        : streamEnd;
+    if (
+      liveRem > 0n &&
+      poolActive > 0n &&
+      curSec > obsSec &&
+      effectiveEnd > obsSec
+    ) {
+      const deltaRelease =
+        curSec >= effectiveEnd
+          ? liveRem
+          : (liveRem * (curSec - obsSec)) / (effectiveEnd - obsSec);
+      if (deltaRelease > 0n) {
+        liveRem -= deltaRelease;
+        liveAccE18 += (deltaRelease * STREAM_E18) / poolActive;
+      }
+    }
+    const pos = stakingSnap.position;
+    const posActive =
+      typeof pos?.activeStake === "string" &&
+      STREAM_DEC_RE.test(pos.activeStake)
+        ? BigInt(pos.activeStake)
+        : 0n;
+    if (posActive > 0n) {
+      const incReward = (posActive * (liveAccE18 - accAtObs)) / STREAM_E18;
+      return {
+        streamRemainingBtc: liveRem.toString(),
+        pendingBtcReward: (BigInt(fallbackPending) + incReward).toString(),
+        claimableBtcAtoms: (BigInt(fallbackClaimable) + incReward).toString(),
+      };
+    }
+    return {
+      streamRemainingBtc: liveRem.toString(),
+      pendingBtcReward: fallbackPending,
+      claimableBtcAtoms: fallbackClaimable,
+    };
+  }
+
+  const remNum = Number(stakingSnap?.streamRemainingBtc ?? 0);
+  const claimNum = Number(stakingSnap?.claimableBtc ?? 0);
+  const fallbackRemAtoms =
+    Number.isFinite(remNum) && remNum > 0
+      ? BigInt(Math.round(remNum * 1e8))
+      : 0n;
+  const fallbackClaimAtoms =
+    Number.isFinite(claimNum) && claimNum > 0
+      ? BigInt(Math.round(claimNum * 1e8))
+      : 0n;
+
+  if (!stakingSnap || !Number.isFinite(nowSec)) {
+    return {
+      streamRemainingBtc: fallbackRemAtoms.toString(),
+      pendingBtcReward: fallbackClaimAtoms.toString(),
+      claimableBtcAtoms: fallbackClaimAtoms.toString(),
+    };
+  }
+
+  const rawObs = Number(stakingSnap.observedAt ?? 0);
+  const obsSecNum =
+    rawObs > 1e12 ? Math.floor(rawObs / 1000) : Math.floor(rawObs);
+  const curSecNum = Math.floor(nowSec);
+  const poolActiveNum = Number(stakingSnap.totalActiveSat ?? 0);
+  const userActiveNum = Number(stakingSnap.userActiveSat ?? 0);
+  const streamEndNum = Number(stakingSnap.streamEndTs ?? 0);
+  const effectiveEnd =
+    stakingSnap.phase === 3 && fallbackRemAtoms > 0n && poolActiveNum > 0
+      ? curSecNum
+      : streamEndNum;
+
+  if (
+    fallbackRemAtoms <= 0n ||
+    poolActiveNum <= 0 ||
+    obsSecNum <= 0 ||
+    curSecNum <= obsSecNum ||
+    effectiveEnd <= obsSecNum
+  ) {
+    return {
+      streamRemainingBtc: fallbackRemAtoms.toString(),
+      pendingBtcReward: fallbackClaimAtoms.toString(),
+      claimableBtcAtoms: fallbackClaimAtoms.toString(),
+    };
+  }
+
+  const obsBig = BigInt(obsSecNum);
+  const curBig = BigInt(curSecNum);
+  const endBig = BigInt(effectiveEnd);
+  const deltaRelease =
+    curBig >= endBig
+      ? fallbackRemAtoms
+      : (fallbackRemAtoms * (curBig - obsBig)) / (endBig - obsBig);
+  const liveRem =
+    fallbackRemAtoms > deltaRelease ? fallbackRemAtoms - deltaRelease : 0n;
+  const poolActiveAtoms = BigInt(Math.round(poolActiveNum * 1e9));
+  const userActiveAtoms =
+    userActiveNum > 0 ? BigInt(Math.round(userActiveNum * 1e9)) : 0n;
+  const userDelta =
+    userActiveAtoms > 0n && poolActiveAtoms > 0n
+      ? (deltaRelease * userActiveAtoms) / poolActiveAtoms
+      : 0n;
+  const liveClaimable = fallbackClaimAtoms + userDelta;
+  return {
+    streamRemainingBtc: liveRem.toString(),
+    pendingBtcReward: liveClaimable.toString(),
+    claimableBtcAtoms: liveClaimable.toString(),
+  };
+}
+
 export function ShareNetworkIcon() {
   return (
     <svg
