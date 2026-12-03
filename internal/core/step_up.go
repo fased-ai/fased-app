@@ -299,7 +299,7 @@ func (h *HTTPHandler) hasAnyOwnerAuth(ctx context.Context) bool {
 
 func signerActionRequiresOwnerProof(act string) bool {
 	switch act {
-	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete":
+	case "execute", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "trigger-order", "mining-claim-all", "export-raw-key", "policy", "unfreeze", "connections", "rpc", "backup", "delete", "restore", "passkey-register", "passkey-delete", "vault-unlock", "vault-policy":
 		return true
 	default:
 		return false

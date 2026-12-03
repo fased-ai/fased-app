@@ -38,6 +38,8 @@ type Config struct {
 	FixtureMode          bool
 	FastKDF              bool
 	RequireOSKEK         bool
+	AllowInsecureDevKEK  bool          // Explicitly permits plaintext file-dev-only fallback in headless dev/CI daemon testing
+	IdleLockTimeout      time.Duration // Optional override for automatic in-memory master-key zeroization timeout
 	RequireOwnerAuth     bool
 	AllowMainnetCustody  bool // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
 	MinOwnerPassChars    int  // Optional local-only minimum owner password length (6..12; defaults to 12)
@@ -76,6 +78,14 @@ type Service struct {
 	authLockUntil     time.Time
 	bpfVerifiedMu     sync.Mutex
 	bpfVerified       map[string]int64
+	vaultLocked       bool
+	vaultLockedAt     int64
+	vaultLockedReason string
+	idleLockAfter     time.Duration
+	lastActivityAt    time.Time
+	idleStopCh        chan struct{}
+	idleDoneCh        chan struct{}
+	idleResetCh       chan struct{}
 	closed            bool
 	kdfTime           uint32
 	kdfMemory         uint32
@@ -301,6 +311,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 		passkeyChallenges: make(map[string]passkeyChallengeEntry),
 		bpfVerified:       make(map[string]int64),
 		kdfSlots:          make(chan struct{}, 2),
+		idleLockAfter:     cfg.IdleLockTimeout,
+		idleResetCh:       make(chan struct{}, 1),
 		kdfTime:           kdfT,
 		kdfMemory:         kdfM,
 		kdfThreads:        kdfP,
@@ -309,6 +321,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 		_ = svc.Close()
 		return nil, err
 	}
+	svc.lastActivityAt = svc.now().UTC()
+	svc.startIdleLockWatcher()
 	return svc, nil
 }
 
@@ -327,6 +341,7 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_status_json TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_nonce BLOB`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_ciphertext BLOB`)
+	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN idle_lock_minutes INTEGER NOT NULL DEFAULT 0`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE ledger ADD COLUMN cluster TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN hd_root_id TEXT NOT NULL DEFAULT ''`)
 	_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN derivation_path TEXT NOT NULL DEFAULT ''`)
@@ -386,6 +401,12 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 					_, _ = s.db.ExecContext(ctx, `UPDATE signer_meta SET audit_head_hash = ?, audit_count = ? WHERE id = 1`, last.EntryHash, actualCount)
 				}
 			}
+		}
+	}
+	if s.idleLockAfter <= 0 {
+		var idleMins int
+		if err := s.db.QueryRowContext(ctx, `SELECT idle_lock_minutes FROM signer_meta WHERE id = 1`).Scan(&idleMins); err == nil && idleMins > 0 {
+			s.idleLockAfter = time.Duration(idleMins) * time.Minute
 		}
 	}
 	var nonce, ct []byte
@@ -630,17 +651,28 @@ func (s *Service) SetGlobalFreeze(ctx context.Context, active bool, reason, acto
 	}, nil
 }
 
-// SecurityStatus reports KEK protection and signer process isolation posture.
+// SecurityStatus reports KEK protection, signer process isolation, and vault lock posture.
 func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	hasOwner, _ := s.HasOwnerAuth(ctx)
 	passkeys, _ := s.ListOwnerPasskeys(ctx)
+	s.mu.Lock()
+	s.checkIdleLockLocked(ctx)
+	vaultLocked := s.vaultLocked || len(s.masterKey) != masterKeyBytes
+	idleMins := idleMinutesFromDuration(s.idleLockAfter)
+	lastAct := s.lastActivityAt.Unix()
+	kekProt := firstStr(s.kekProtection, KEKFileDevOnly)
+	sockPath := s.cfg.SocketPath
+	s.mu.Unlock()
 	return SecurityStatus{
 		ProcessIsolated:   false,
-		KEKProtection:     firstStr(s.kekProtection, KEKFileDevOnly),
+		KEKProtection:     kekProt,
 		OwnerAuthEnforced: hasOwner || len(passkeys) > 0 || s.cfg.RequireOwnerAuth,
 		PasskeyCount:      len(passkeys),
 		PasskeyEnabled:    len(passkeys) > 0,
-		SocketPath:        s.cfg.SocketPath,
+		VaultLocked:       vaultLocked,
+		IdleLockMinutes:   idleMins,
+		LastActivityAt:    lastAct,
+		SocketPath:        sockPath,
 		AllowedPeerUID:    os.Getuid(),
 	}, nil
 }
@@ -659,8 +691,26 @@ func (s *Service) Dir() string {
 	return s.dir
 }
 
-// Close closes SQLite and clears the in-memory master key.
+// Close stops background timers, closes SQLite, and clears the in-memory master key.
 func (s *Service) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	stopCh := s.idleStopCh
+	doneCh := s.idleDoneCh
+	s.idleStopCh = nil
+	s.idleDoneCh = nil
+	s.mu.Unlock()
+
+	if stopCh != nil {
+		close(stopCh)
+	}
+	if doneCh != nil {
+		<-doneCh
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -668,7 +718,9 @@ func (s *Service) Close() error {
 	}
 	s.closed = true
 	clear(s.masterKey)
+	s.masterKey = nil
 	clear(s.auditHMACKey)
+	s.auditHMACKey = nil
 	s.proofMu.Lock()
 	clear(s.ownerProofs)
 	clear(s.passkeyChallenges)
@@ -691,6 +743,10 @@ type sealedRPCPayload struct {
 }
 
 func (s *Service) sealBytes(aadLabel string, plain []byte) (nonce, ct []byte, err error) {
+	s.checkIdleLockLocked(context.Background())
+	if s.vaultLocked || len(s.masterKey) != masterKeyBytes {
+		return nil, nil, ErrVaultLocked
+	}
 	nonce, err = vault.RandomBytes(12)
 	if err != nil {
 		return nil, nil, err
@@ -699,11 +755,21 @@ func (s *Service) sealBytes(aadLabel string, plain []byte) (nonce, ct []byte, er
 	if err != nil {
 		return nil, nil, err
 	}
+	s.lastActivityAt = s.now().UTC()
 	return nonce, ct, nil
 }
 
 func (s *Service) openBytes(aadLabel string, nonce, ct []byte) ([]byte, error) {
-	return vault.OpenAESGCM(s.masterKey, nonce, ct, []byte(aadLabel))
+	s.checkIdleLockLocked(context.Background())
+	if s.vaultLocked || len(s.masterKey) != masterKeyBytes {
+		return nil, ErrVaultLocked
+	}
+	plain, err := vault.OpenAESGCM(s.masterKey, nonce, ct, []byte(aadLabel))
+	if err != nil {
+		return nil, err
+	}
+	s.lastActivityAt = s.now().UTC()
+	return plain, nil
 }
 
 func (s *Service) dayUTC() string {

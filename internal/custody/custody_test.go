@@ -67,10 +67,11 @@ func TestCustodyPoliciesRolesAtomicCapsRecoveryAndHardwareSigning(t *testing.T) 
 	bh = Base58Encode([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32})
 
 	svc, err := NewService(Config{
-		DataDir:      tmpDir,
-		FastKDF:      true,
-		RPCTransport: mockSolanaRPCTransport(SolanaMainnetGenesis, bh, 5_000_000_000, false),
-		Now:          func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) },
+		DataDir:             tmpDir,
+		FastKDF:             true,
+		AllowMainnetCustody: true,
+		RPCTransport:        mockSolanaRPCTransport(SolanaMainnetGenesis, bh, 5_000_000_000, false),
+		Now:                 func() time.Time { return time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC) },
 	})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
@@ -344,7 +345,7 @@ func TestCustodyHardeningSSRFWitnessKDFSimAuditAndFile(t *testing.T) {
 			Body:       io.NopCloser(bytes.NewReader(body)),
 		}, nil
 	})
-	svc, err := NewService(Config{DataDir: tmpDir, FastKDF: true, RPCTransport: failSimTransport})
+	svc, err := NewService(Config{DataDir: tmpDir, FastKDF: true, AllowMainnetCustody: true, RPCTransport: failSimTransport})
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

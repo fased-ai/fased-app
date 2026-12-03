@@ -485,3 +485,102 @@ func TestWalletsV2OutOfProcessSignerSocketAndPasswordDisablesAutoEnter(t *testin
 		t.Fatalf("expected instant empty hot-wallet creation without step-up, got %d: %s", create2.StatusCode, rawC2)
 	}
 }
+
+func TestWalletsVaultLockUnlockAndIdlePolicyHTTP(t *testing.T) {
+	t.Parallel()
+	signerDir := t.TempDir()
+	signerSvc, err := custody.NewService(custody.Config{
+		DataDir:     signerDir,
+		FixtureMode: true,
+		FastKDF:     true,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = signerSvc.Close() })
+	sockSrv, err := custody.StartSocketServerAt(signerSvc, filepath.Join(signerDir, "app.sock"), os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt: %v", err)
+	}
+	t.Cleanup(func() { _ = sockSrv.Close(t.Context()) })
+
+	s := fixtureStore(t)
+	s.providerFixture = true
+	s.ConfigureCustodySocket(sockSrv.SocketPath())
+	ts, token, csrf := startV2HTTPTestServer(t, s)
+
+	pwResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/password", ts.URL, token, csrf, `{"password":"vault-http-owner-2026"}`, "application/json")
+	pwResp.Body.Close()
+	if pwResp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /api/v1/auth/password: %d", pwResp.StatusCode)
+	}
+
+	cr := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf,
+		`{"name":"Lockable Wallet","role":"trading","rpcUrl":"https://api.devnet.solana.com"}`, "application/json")
+	if cr.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(cr.Body)
+		cr.Body.Close()
+		t.Fatalf("create wallet: %d %s", cr.StatusCode, raw)
+	}
+	cr.Body.Close()
+
+	// 1. Lock vault instantaneously (no step-up required).
+	lockResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/vault/lock", ts.URL, token, csrf, `{}`, "application/json")
+	rawLock, _ := io.ReadAll(lockResp.Body)
+	lockResp.Body.Close()
+	if lockResp.StatusCode != http.StatusOK || !strings.Contains(string(rawLock), `"locked":true`) {
+		t.Fatalf("POST /vault/lock: code=%d body=%s", lockResp.StatusCode, rawLock)
+	}
+
+	// 2. Creating a wallet while locked MUST return 423 Locked with code="vault_locked".
+	crLocked := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/create", ts.URL, token, csrf,
+		`{"name":"Should Fail","role":"trading","rpcUrl":"https://api.devnet.solana.com"}`, "application/json")
+	rawCrLocked, _ := io.ReadAll(crLocked.Body)
+	crLocked.Body.Close()
+	if crLocked.StatusCode != http.StatusLocked || !strings.Contains(string(rawCrLocked), `"vault_locked"`) {
+		t.Fatalf("expected 423 vault_locked while vault locked, got %d: %s", crLocked.StatusCode, rawCrLocked)
+	}
+
+	// 3. GET /api/v1/wallets still succeeds and surfaces security.vaultLocked=true.
+	listResp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets", "", token, "", "", "application/json")
+	rawList, _ := io.ReadAll(listResp.Body)
+	listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK || !strings.Contains(string(rawList), `"vaultLocked":true`) {
+		t.Fatalf("expected 200 and vaultLocked=true on GET /wallets, got %d: %s", listResp.StatusCode, rawList)
+	}
+
+	// 4. Wrong password on /vault/unlock fails with 403.
+	badUnlock := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/vault/unlock", ts.URL, token, csrf, `{"password":"wrong-password-123"}`, "application/json")
+	badUnlock.Body.Close()
+	if badUnlock.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for wrong password on /vault/unlock, got %d", badUnlock.StatusCode)
+	}
+
+	// 5. Correct password unlocks vault and restores wallet creation.
+	okUnlock := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/wallets/vault/unlock", ts.URL, token, csrf, `{"password":"vault-http-owner-2026"}`, "application/json")
+	rawUnlock, _ := io.ReadAll(okUnlock.Body)
+	okUnlock.Body.Close()
+	if okUnlock.StatusCode != http.StatusOK || !strings.Contains(string(rawUnlock), `"locked":false`) {
+		t.Fatalf("POST /vault/unlock: %d %s", okUnlock.StatusCode, rawUnlock)
+	}
+
+	// 6. Step-up configures idle auto-lock minutes.
+	stepUp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/auth/step-up", ts.URL, token, csrf,
+		`{"password":"vault-http-owner-2026","action":"vault-policy","walletId":"*"}`, "application/json")
+	rawStep, _ := io.ReadAll(stepUp.Body)
+	stepUp.Body.Close()
+	if stepUp.StatusCode != http.StatusOK {
+		t.Fatalf("step-up vault-policy: %d %s", stepUp.StatusCode, rawStep)
+	}
+	var stepRes struct {
+		StepUpToken string `json:"stepUpToken"`
+	}
+	_ = json.Unmarshal(rawStep, &stepRes)
+
+	idleResp := doV2JSONWithStepUp(t, http.MethodPut, ts.URL+"/api/v1/wallets/vault/idle-lock", ts.URL, token, csrf, stepRes.StepUpToken, `{"idleLockMinutes":10}`)
+	rawIdle, _ := io.ReadAll(idleResp.Body)
+	idleResp.Body.Close()
+	if idleResp.StatusCode != http.StatusOK || !strings.Contains(string(rawIdle), `"idleLockMinutes":10`) {
+		t.Fatalf("PUT /vault/idle-lock: %d %s", idleResp.StatusCode, rawIdle)
+	}
+}

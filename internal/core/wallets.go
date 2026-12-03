@@ -20,8 +20,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
-// ConfigureCustodySocket sets the external isolated signer Unix domain socket so core
-// never initializes an in-process signer-vault directory inside s.dir.
+// ConfigureCustodySocket sets the external isolated signer Unix socket or Windows Named Pipe
+// endpoint so core never initializes an in-process signer-vault directory inside s.dir.
 func (s *Store) ConfigureCustodySocket(sockPath string) {
 	if s == nil {
 		return
@@ -29,6 +29,23 @@ func (s *Store) ConfigureCustodySocket(sockPath string) {
 	s.custodyMu.Lock()
 	defer s.custodyMu.Unlock()
 	s.custodySocketPath = strings.TrimSpace(sockPath)
+	if s.custodySocketPath != "" {
+		s.custodyUnavailableReason = ""
+	}
+}
+
+// ConfigureCustodyUnavailable latches custody fail-closed (no in-process plaintext fallback)
+// when an isolated local signer cannot acquire an OS-protected KEK.
+func (s *Store) ConfigureCustodyUnavailable(reason string) {
+	if s == nil {
+		return
+	}
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	s.custodyUnavailableReason = strings.TrimSpace(reason)
+	if s.custodyUnavailableReason == "" {
+		s.custodyUnavailableReason = "isolated custody signer unavailable"
+	}
 }
 
 // ConfigureCustodyOwnerSocket sets an optional Local-only owner Unix domain socket
@@ -89,7 +106,12 @@ func (s *Store) custodyBackend() (custody.Backend, error) {
 		return nil, errors.New("workspace store unavailable")
 	}
 	s.custodyMu.Lock()
+	unavailReason := strings.TrimSpace(s.custodyUnavailableReason)
 	sockPath := strings.TrimSpace(s.custodySocketPath)
+	if sockPath == "" && unavailReason != "" {
+		s.custodyMu.Unlock()
+		return nil, fmt.Errorf("%w: %s", custody.ErrProtectedKEKUnavailable, unavailReason)
+	}
 	if sockPath != "" {
 		if s.custodyClient != nil {
 			c := s.custodyClient
@@ -156,21 +178,23 @@ func (s *Store) custodyService() (*custody.Service, error) {
 	if s == nil || s.dir == "" {
 		return nil, errors.New("workspace store unavailable")
 	}
+	allowMainnet := s.liveCustodyEnabled()
 	s.custodyMu.Lock()
 	defer s.custodyMu.Unlock()
 	if s.custodySvc != nil {
 		return s.custodySvc, nil
 	}
 	svc, err := custody.NewService(custody.Config{
-		DataDir:           s.dir,
-		FixtureMode:       s.providerFixture,
-		FastKDF:           s.providerFixture,
-		MinOwnerPassChars: 6,
-		RPCTransport:      s.marketDataTransport,
-		OnRPCUsage:        s.recordSolanaRPCUsage,
-		CheckRPCQuota:     s.checkSolanaRPCQuota,
-		SOLPriceUSD:       s.liveSOLPriceUSD,
-		Now:               s.now,
+		DataDir:             s.dir,
+		FixtureMode:         s.providerFixture,
+		FastKDF:             s.providerFixture,
+		AllowMainnetCustody: allowMainnet,
+		MinOwnerPassChars:   6,
+		RPCTransport:        s.marketDataTransport,
+		OnRPCUsage:          s.recordSolanaRPCUsage,
+		CheckRPCQuota:       s.checkSolanaRPCQuota,
+		SOLPriceUSD:         s.liveSOLPriceUSD,
+		Now:                 s.now,
 	})
 	if err != nil {
 		return nil, err
@@ -233,6 +257,10 @@ func writeCustodyError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, custody.ErrWalletNotFound), errors.Is(err, custody.ErrReviewNotFound), errors.Is(err, custody.ErrLedgerNotFound):
 		writeError(w, 404, err.Error())
+	case errors.Is(err, custody.ErrVaultLocked):
+		writeAuthCodeError(w, 423, err.Error(), "vault_locked")
+	case errors.Is(err, custody.ErrProtectedKEKUnavailable):
+		writeAuthCodeError(w, 503, err.Error(), "protected_kek_unavailable")
 	case errors.Is(err, custody.ErrOwnerAuthRequired):
 		writeAuthCodeError(w, 403, err.Error(), "step_up_required")
 	case errors.Is(err, custody.ErrWrongPassword), errors.Is(err, custody.ErrPolicyDenied), errors.Is(err, custody.ErrRoleDenied), errors.Is(err, custody.ErrTxTampered):
@@ -277,6 +305,10 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 	}
 	svc, err := h.store.custodyBackend()
 	if err != nil {
+		if errors.Is(err, custody.ErrProtectedKEKUnavailable) {
+			writeCustodyError(w, err)
+			return
+		}
 		writeError(w, 500, "custody signer unavailable")
 		return
 	}
@@ -325,6 +357,9 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 
 	case rel == "export/tax-csv" || rel == "panic-evacuate":
 		h.handleTaxAndPanicAPI(w, r, token, rel)
+
+	case rel == "vault/lock" || rel == "vault/unlock" || rel == "vault/idle-lock":
+		h.handleVaultLockAPI(w, r, token, svc, rel)
 
 	case rel == "clusters" || strings.HasPrefix(rel, "clusters/") || strings.HasPrefix(rel, "batch/"):
 		h.handleWalletClustersAndBatchAPI(w, r, token, rel)
@@ -1020,5 +1055,93 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 
 	default:
 		writeError(w, 404, "unknown wallets operation")
+	}
+}
+
+func (h *HTTPHandler) handleVaultLockAPI(w http.ResponseWriter, r *http.Request, token string, svc custody.Backend, rel string) {
+	ctx := r.Context()
+	switch rel {
+	case "vault/lock":
+		switch r.Method {
+		case http.MethodGet:
+			st, err := svc.GetVaultLockStatus(ctx)
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"vaultLock": st})
+		case http.MethodPost:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var in struct {
+				Reason string `json:"reason"`
+			}
+			if r.Body != nil && r.ContentLength != 0 {
+				if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+					return
+				}
+			}
+			st, err := svc.LockVault(ctx, in.Reason, "owner")
+			if err != nil {
+				writeCustodyError(w, err)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"vaultLock": st})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+	case "vault/unlock":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			Password string `json:"password"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+			return
+		}
+		unlockCtx := ctx
+		if strings.TrimSpace(in.Password) == "" && strings.TrimSpace(r.Header.Get("X-Fased-StepUp")) != "" {
+			authCtx, ok := h.requireStepUpCtx(w, r, token, "vault-unlock", "*")
+			if !ok {
+				return
+			}
+			unlockCtx = authCtx
+		}
+		st, err := svc.UnlockVault(unlockCtx, in.Password)
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"vaultLock": st})
+	case "vault/idle-lock":
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		authCtx, ok := h.requireStepUpCtx(w, r, token, "vault-policy", "*")
+		if !ok {
+			return
+		}
+		var in struct {
+			IdleLockMinutes int `json:"idleLockMinutes"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		st, err := svc.SetIdleLockMinutes(authCtx, in.IdleLockMinutes, "owner")
+		if err != nil {
+			writeCustodyError(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"vaultLock": st})
 	}
 }

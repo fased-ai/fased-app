@@ -64,16 +64,18 @@ func isSolanaDeFiOutgoingOp(op string) bool {
 }
 
 var (
-	ErrWalletNotFound    = errors.New("wallet not found")
-	ErrReviewNotFound    = errors.New("review not found")
-	ErrLedgerNotFound    = errors.New("ledger entry not found")
-	ErrPolicyDenied      = errors.New("signer policy denied operation")
-	ErrRoleDenied        = errors.New("wallet role prohibits operation")
-	ErrPolicyConflict    = errors.New("wallet policy changed concurrently; refresh and retry")
-	ErrWrongPassword     = errors.New("incorrect recovery passphrase or corrupt backup")
-	ErrTxTampered        = errors.New("signed transaction payload does not match prepared review byte-for-byte")
-	ErrAmbiguousState    = errors.New("unresolved broadcast state; reconcile existing entry before retrying")
-	ErrOwnerAuthRequired = errors.New("signer owner authorization required")
+	ErrWalletNotFound          = errors.New("wallet not found")
+	ErrReviewNotFound          = errors.New("review not found")
+	ErrLedgerNotFound          = errors.New("ledger entry not found")
+	ErrPolicyDenied            = errors.New("signer policy denied operation")
+	ErrRoleDenied              = errors.New("wallet role prohibits operation")
+	ErrPolicyConflict          = errors.New("wallet policy changed concurrently; refresh and retry")
+	ErrWrongPassword           = errors.New("incorrect recovery passphrase or corrupt backup")
+	ErrTxTampered              = errors.New("signed transaction payload does not match prepared review byte-for-byte")
+	ErrAmbiguousState          = errors.New("unresolved broadcast state; reconcile existing entry before retrying")
+	ErrOwnerAuthRequired       = errors.New("signer owner authorization required")
+	ErrProtectedKEKUnavailable = errors.New("protected OS KEK required (systemd-creds or OS keychain unavailable)")
+	ErrVaultLocked             = errors.New("custody vault is locked; unlock with owner credential before signing or accessing secrets")
 )
 
 // AssetCap defines fail-closed per-transaction and daily raw-unit caps for SOL or one SPL mint.
@@ -364,13 +366,25 @@ type AuditEntry struct {
 	EntryHash  string `json:"entryHash,omitempty"`
 }
 
-// SecurityStatus reports the signer process isolation & master-key protection posture.
+// VaultLockStatus reports the in-memory master-key lock state and idle auto-lock policy.
+type VaultLockStatus struct {
+	Locked          bool   `json:"locked"`
+	IdleLockMinutes int    `json:"idleLockMinutes"`
+	LastActivityAt  int64  `json:"lastActivityAt,omitempty"`
+	LockedAt        int64  `json:"lockedAt,omitempty"`
+	LockedReason    string `json:"lockedReason,omitempty"`
+}
+
+// SecurityStatus reports the signer process isolation, master-key protection & vault lock posture.
 type SecurityStatus struct {
 	ProcessIsolated   bool   `json:"processIsolated"`
 	KEKProtection     string `json:"kekProtection"` // systemd-creds | os-keychain | file-dev-only
 	OwnerAuthEnforced bool   `json:"ownerAuthEnforced"`
 	PasskeyCount      int    `json:"passkeyCount"`
 	PasskeyEnabled    bool   `json:"passkeyEnabled"`
+	VaultLocked       bool   `json:"vaultLocked"`
+	IdleLockMinutes   int    `json:"idleLockMinutes"`
+	LastActivityAt    int64  `json:"lastActivityAt,omitempty"`
 	SocketPath        string `json:"socketPath,omitempty"`
 	AllowedPeerUID    int    `json:"allowedPeerUid,omitempty"`
 }

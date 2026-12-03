@@ -9,7 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"os/user"
-	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,14 +23,16 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	flags := flag.NewFlagSet("signer-daemon", flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	dataDir := flags.String("data-dir", defaultDataDir, "private custody signer vault directory")
-	socketPath := flags.String("socket", "", "Unix socket path for typed custody IPC")
-	ownerSocketPath := flags.String("owner-socket", "", "optional 0600 owner-only Unix socket path for local/admin CLI")
+	socketPath := flags.String("socket", "", "Unix socket or Windows Named Pipe endpoint for typed custody IPC")
+	ownerSocketPath := flags.String("owner-socket", "", "optional owner-only Unix socket or Windows Named Pipe for local/admin CLI")
 	allowedUID := flags.Int("allowed-app-uid", -1, "OS peer UID permitted to connect over SO_PEERCRED (default current UID)")
 	allowedUser := flags.String("allowed-app-user", "", "OS username permitted to connect over SO_PEERCRED (overrides -1)")
 	ownerUID := flags.Int("owner-uid", -1, "OS peer UID permitted on --owner-socket (default current UID)")
 	sockModeStr := flags.String("socket-mode", "0600", "octal Unix socket file permissions (0600 or 0660)")
 	sockGroup := flags.String("socket-group", "", "optional OS group name for app socket (and its runtime dir) chgrp before serving")
 	requireOSKEK := flags.Bool("require-os-kek", false, "require systemd-creds or OS keychain KEK to unwrap signer master key")
+	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", false, "explicitly allow unsealed file-dev-only master key fallback for headless dev/CI testing (forbidden with --require-os-kek)")
+	idleLockMinutes := flags.Int("idle-lock-minutes", 0, "optional automatic vault idle lock timeout in minutes (0 keeps persisted setting or disabled)")
 	requireOwnerAuth := flags.Bool("require-owner-auth", false, "require in-signer owner authorization proofs for all privileged IPC actions")
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..12 allowed in single-UID local mode; multi-UID remote always enforces 12)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
@@ -42,37 +44,48 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	if strings.TrimSpace(*dataDir) == "" {
 		return errors.New("signer daemon requires --data-dir")
 	}
+	if *requireOSKEK && *allowInsecureDevKEK {
+		return errors.New("--allow-insecure-dev-kek cannot be combined with --require-os-kek")
+	}
+	if *idleLockMinutes < 0 || *idleLockMinutes > 1440 {
+		return errors.New("--idle-lock-minutes must be between 0 and 1440")
+	}
+	allowDevKEK := !*requireOSKEK && (*allowInsecureDevKEK || strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1")
 
 	// Suppress core dumps and same-UID ptrace attachment to protect in-memory keys.
 	_ = HardenProcessMemory()
 
 	peerUID := *allowedUID
-	if strings.TrimSpace(*allowedUser) != "" && peerUID < 0 {
-		u, err := user.Lookup(strings.TrimSpace(*allowedUser))
-		if err != nil {
-			return err
+	if runtime.GOOS != "windows" {
+		if strings.TrimSpace(*allowedUser) != "" && peerUID < 0 {
+			u, err := user.Lookup(strings.TrimSpace(*allowedUser))
+			if err != nil {
+				return err
+			}
+			parsedUID, err := strconv.Atoi(u.Uid)
+			if err != nil {
+				return err
+			}
+			peerUID = parsedUID
 		}
-		parsedUID, err := strconv.Atoi(u.Uid)
-		if err != nil {
-			return err
+		if peerUID < 0 {
+			peerUID = os.Getuid()
 		}
-		peerUID = parsedUID
-	}
-	if peerUID < 0 {
-		peerUID = os.Getuid()
 	}
 
 	socketGID := -1
-	if gName := strings.TrimSpace(*sockGroup); gName != "" {
-		grp, err := user.LookupGroup(gName)
-		if err != nil {
-			return err
+	if runtime.GOOS != "windows" {
+		if gName := strings.TrimSpace(*sockGroup); gName != "" {
+			grp, err := user.LookupGroup(gName)
+			if err != nil {
+				return err
+			}
+			parsedGID, err := strconv.Atoi(grp.Gid)
+			if err != nil {
+				return err
+			}
+			socketGID = parsedGID
 		}
-		parsedGID, err := strconv.Atoi(grp.Gid)
-		if err != nil {
-			return err
-		}
-		socketGID = parsedGID
 	}
 
 	parsedMode, err := strconv.ParseUint(strings.TrimSpace(*sockModeStr), 8, 32)
@@ -83,18 +96,20 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	cleanDataDir := strings.TrimSpace(*dataDir)
 	effectiveSocketPath := strings.TrimSpace(*socketPath)
 	if effectiveSocketPath == "" {
-		effectiveSocketPath = filepath.Join(cleanDataDir, vaultDirName, "app.sock")
+		effectiveSocketPath = DefaultAppEndpoint(cleanDataDir)
 	}
 
-	effectiveRequireOwnerAuth := *requireOwnerAuth || peerUID != os.Getuid()
+	effectiveRequireOwnerAuth := *requireOwnerAuth || (runtime.GOOS != "windows" && peerUID != os.Getuid())
 	effectiveMinOwnerPass := ownerMinPassChars
-	if peerUID == os.Getuid() && *minOwnerPassword >= ownerMinLocalPassChars && *minOwnerPassword < ownerMinPassChars {
+	if (runtime.GOOS == "windows" || peerUID == os.Getuid()) && *minOwnerPassword >= ownerMinLocalPassChars && *minOwnerPassword < ownerMinPassChars {
 		effectiveMinOwnerPass = *minOwnerPassword
 	}
 	svc, err := NewService(Config{
 		DataDir:             cleanDataDir,
 		DaemonMode:          true,
 		RequireOSKEK:        *requireOSKEK,
+		AllowInsecureDevKEK: allowDevKEK,
+		IdleLockTimeout:     time.Duration(*idleLockMinutes) * time.Minute,
 		RequireOwnerAuth:    effectiveRequireOwnerAuth,
 		MinOwnerPassChars:   effectiveMinOwnerPass,
 		AllowLoopbackRPC:    *allowLoopbackRPC,

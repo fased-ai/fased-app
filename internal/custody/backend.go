@@ -14,6 +14,10 @@ type Backend interface {
 	Close() error
 	VerifyAuditChain(ctx context.Context) (int, error)
 	SecurityStatus(ctx context.Context) (SecurityStatus, error)
+	GetVaultLockStatus(ctx context.Context) (VaultLockStatus, error)
+	LockVault(ctx context.Context, reason, actor string) (VaultLockStatus, error)
+	UnlockVault(ctx context.Context, password string) (VaultLockStatus, error)
+	SetIdleLockMinutes(ctx context.Context, minutes int, actor string) (VaultLockStatus, error)
 	HasOwnerAuth(ctx context.Context) (bool, error)
 	ConfigureOwnerAuth(ctx context.Context, password string) error
 	AuthorizeOwnerAction(ctx context.Context, password, action, walletID string) (string, time.Time, error)

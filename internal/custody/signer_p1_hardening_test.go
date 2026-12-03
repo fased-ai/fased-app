@@ -46,6 +46,7 @@ func TestSignerP1HardeningFlockDaemonLockSDNotifyAndDeFiPolicy(t *testing.T) {
 	dSvc, err := NewService(Config{
 		DataDir:             daemonDir,
 		DaemonMode:          true,
+		AllowInsecureDevKEK: true,
 		AllowMainnetCustody: false,
 		FastKDF:             true,
 	})
