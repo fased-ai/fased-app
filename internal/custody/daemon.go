@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,49 +67,13 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	}
 	targetSock := strings.TrimSpace(sockPath)
 	if targetSock == "" {
-		name := "app.sock"
-		if isOwnerSocket {
-			name = "owner.sock"
-		}
-		targetSock = filepath.Join(svc.dir, name)
+		targetSock = defaultCustodyEndpoint(svc.dir, isOwnerSocket)
 	}
-	if mode == 0 {
-		mode = 0o600
-	}
-	parent := filepath.Dir(targetSock)
-	if err := os.MkdirAll(parent, 0o750); err != nil {
-		return nil, err
-	}
-	if socketGID >= 0 && parent != "/" && parent != "/tmp" && parent != "/run" && parent != "/var/run" {
-		_ = os.Chown(parent, -1, socketGID)
-	}
-	if st, sErr := os.Lstat(targetSock); sErr == nil {
-		if st.Mode()&os.ModeSocket == 0 {
-			return nil, errors.New("refusing to unlink non-socket file at custody socket path")
-		}
-		if rErr := os.Remove(targetSock); rErr != nil {
-			return nil, rErr
-		}
-	} else if !os.IsNotExist(sErr) {
-		return nil, sErr
-	}
-	rawLn, err := net.Listen("unix", targetSock)
+	ln, actualEndpoint, err := listenCustodyTransport(targetSock, allowedPeerUID, mode, socketGID)
 	if err != nil {
 		return nil, err
 	}
-	if socketGID >= 0 {
-		if err := os.Chown(targetSock, -1, socketGID); err != nil {
-			_ = rawLn.Close()
-			_ = os.Remove(targetSock)
-			return nil, fmt.Errorf("chgrp custody socket: %w", err)
-		}
-	}
-	if err := os.Chmod(targetSock, mode); err != nil {
-		_ = rawLn.Close()
-		_ = os.Remove(targetSock)
-		return nil, err
-	}
-	ln := newPeerCredListener(rawLn, allowedPeerUID)
+	targetSock = actualEndpoint
 
 	ss := &SocketServer{
 		svc:            svc,
@@ -122,6 +85,9 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/status", ss.handleStatus)
 	mux.HandleFunc("/v1/global-freeze", ss.handleGlobalFreeze)
+	mux.HandleFunc("/v1/vault/lock", ss.handleVaultLock)
+	mux.HandleFunc("/v1/vault/unlock", ss.handleVaultUnlock)
+	mux.HandleFunc("/v1/vault/idle-lock", ss.handleVaultIdleLock)
 	mux.HandleFunc("/v1/audit/verify", ss.handleVerifyAudit)
 	mux.HandleFunc("/v1/owner/status", ss.handleOwnerStatus)
 	mux.HandleFunc("/v1/owner/configure", ss.handleOwnerConfigure)
@@ -190,22 +156,24 @@ func (s *SocketServer) Close(ctx context.Context) error {
 		err = s.httpSrv.Shutdown(ctx)
 	}
 	if s.sockPath != "" {
-		_ = os.Remove(s.sockPath)
+		cleanupCustodyTransport(s.sockPath)
 	}
 	return err
 }
 
-// ProbeSocket verifies socket responsiveness using typed status IPC in dataDir/signer-vault/app.sock.
+// ProbeSocket verifies socket responsiveness using typed status IPC in dataDir.
 func ProbeSocket(ctx context.Context, dataDir string) bool {
-	ok, _ := ProbeSocketAt(ctx, filepath.Join(dataDir, vaultDirName, "app.sock"))
+	ok, _ := ProbeSocketAt(ctx, DefaultAppEndpoint(dataDir))
 	return ok
 }
 
-// ProbeSocketAt verifies socket responsiveness at an explicit Unix domain socket path.
+// ProbeSocketAt verifies socket responsiveness at an explicit custody transport endpoint.
 func ProbeSocketAt(ctx context.Context, sockPath string) (bool, int) {
 	tr := &http.Transport{
 		DialContext: func(dCtx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(dCtx, "unix", sockPath)
+			cCtx, cancel := context.WithTimeout(dCtx, 2*time.Second)
+			defer cancel()
+			return dialCustodyTransport(cCtx, sockPath)
 		},
 	}
 	defer tr.CloseIdleConnections()
@@ -249,6 +217,10 @@ func socketErrCodeAndStatus(err error) (string, int) {
 		return "role_denied", http.StatusForbidden
 	case errors.Is(err, ErrPolicyDenied):
 		return "policy_denied", http.StatusForbidden
+	case errors.Is(err, ErrVaultLocked):
+		return "vault_locked", http.StatusLocked
+	case errors.Is(err, ErrProtectedKEKUnavailable):
+		return "protected_kek_unavailable", http.StatusServiceUnavailable
 	default:
 		return "bad_request", http.StatusBadRequest
 	}
@@ -310,6 +282,82 @@ func (s *SocketServer) handleGlobalFreeze(w http.ResponseWriter, r *http.Request
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *SocketServer) handleVaultLock(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		st, err := s.svc.GetVaultLockStatus(r.Context())
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, st)
+	case http.MethodPost:
+		var req struct {
+			Reason string `json:"reason"`
+			Actor  string `json:"actor"`
+		}
+		if r.Body != nil {
+			_ = decodeSockBody(r, &req)
+		}
+		st, err := s.svc.LockVault(r.Context(), req.Reason, req.Actor)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		writeSockJSON(w, http.StatusOK, st)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *SocketServer) handleVaultUnlock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	ctx := r.Context()
+	if proof := strings.TrimSpace(r.Header.Get(ownerProofHeader)); proof != "" {
+		ctx = WithOwnerProof(ctx, proof)
+	}
+	st, err := s.svc.UnlockVault(ctx, req.Password)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, st)
+}
+
+func (s *SocketServer) handleVaultIdleLock(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPut {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.requireOwnerProof(w, r, "vault-policy", "*") {
+		return
+	}
+	var req struct {
+		IdleLockMinutes int    `json:"idleLockMinutes"`
+		Actor           string `json:"actor"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	st, err := s.svc.SetIdleLockMinutes(r.Context(), req.IdleLockMinutes, req.Actor)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, st)
 }
 
 func (s *SocketServer) handleStatus(w http.ResponseWriter, r *http.Request) {

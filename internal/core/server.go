@@ -749,6 +749,15 @@ func (s *Server) ConfigureCustodySocket(sockPath string) {
 	s.Store.ConfigureCustodySocket(sockPath)
 }
 
+// ConfigureCustodyUnavailable locks the custody subsystem fail-closed when the isolated
+// local signer cannot obtain a protected OS KEK (preventing insecure plaintext fallback).
+func (s *Server) ConfigureCustodyUnavailable(reason string) {
+	if s == nil || s.Store == nil {
+		return
+	}
+	s.Store.ConfigureCustodyUnavailable(reason)
+}
+
 // ConfigureCustodyOwnerSocket configures the Local-only owner Unix socket for initial
 // owner credential enrollment against an isolated local fased-signer daemon.
 func (s *Server) ConfigureCustodyOwnerSocket(sockPath string) {

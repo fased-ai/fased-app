@@ -224,7 +224,7 @@ func TestWaveS3JupiterALTVerificationAndOutputMintAllowlist(t *testing.T) {
 	}
 
 	// Unallowlisted OutputMint MUST be rejected in PrepareReview("jupiter.swap").
-	svc, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, RPCTransport: rt})
+	svc, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, AllowMainnetCustody: true, RPCTransport: rt})
 	if err != nil {
 		t.Fatal(err)
 	}

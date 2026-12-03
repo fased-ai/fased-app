@@ -173,16 +173,25 @@ func (s *Service) AuthorizeOwnerActionBound(ctx context.Context, password, actio
 	if len(password) > ownerMaxPassBytes || len(strings.TrimSpace(password)) < s.minOwnerPassChars() {
 		return "", time.Time{}, ErrWrongPassword
 	}
+	if _, err := s.verifyOwnerPassword(ctx, password); err != nil {
+		return "", time.Time{}, err
+	}
+	return s.mintOwnerProof(act, wid, cleanBinding)
+}
 
+func (s *Service) verifyOwnerPassword(ctx context.Context, password string) (bool, error) {
 	now := s.now().UTC()
 	if err := s.checkOwnerAuthRateLocked(now); err != nil {
-		return "", time.Time{}, err
+		return true, err
+	}
+	if len(password) > ownerMaxPassBytes || len(strings.TrimSpace(password)) < s.minOwnerPassChars() {
+		return true, ErrWrongPassword
 	}
 
 	s.mu.Lock()
 	if s.closed || s.db == nil {
 		s.mu.Unlock()
-		return "", time.Time{}, errors.New("custody store closed")
+		return false, errors.New("custody store closed")
 	}
 	var (
 		salt, hash []byte
@@ -195,17 +204,17 @@ SELECT owner_pw_salt, owner_pw_hash, owner_pw_time, owner_pw_memory, owner_pw_th
 FROM signer_meta WHERE id = 1`).Scan(&salt, &hash, &tParam, &mParam, &pParam)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		s.mu.Unlock()
-		return "", time.Time{}, err
+		return false, err
 	}
 	enrolled := len(salt) == 16 && len(hash) == 32
 	s.mu.Unlock()
 	if !enrolled {
 		// Fail closed: never auto-enroll arbitrary caller passwords on authorize.
-		return "", time.Time{}, fmt.Errorf("%w: signer owner authorization not configured", ErrOwnerAuthRequired)
+		return false, fmt.Errorf("%w: signer owner authorization not configured", ErrOwnerAuthRequired)
 	}
 
 	if err := s.acquireKDFSlot(ctx); err != nil {
-		return "", time.Time{}, err
+		return true, err
 	}
 	// Run Argon2id outside DB mutex so concurrent reads do not stall.
 	derived := vault.DeriveKey(password, salt, tParam, mParam, pParam)
@@ -214,10 +223,10 @@ FROM signer_meta WHERE id = 1`).Scan(&salt, &hash, &tParam, &mParam, &pParam)
 	clear(derived)
 	if !ok {
 		s.recordOwnerAuthFailure(s.now().UTC())
-		return "", time.Time{}, ErrWrongPassword
+		return true, ErrWrongPassword
 	}
 	s.resetOwnerAuthFailures()
-	return s.mintOwnerProof(act, wid, cleanBinding)
+	return true, nil
 }
 
 func (s *Service) mintOwnerProof(act, wid, bindingDigest string) (string, time.Time, error) {
@@ -401,7 +410,7 @@ func (s *Service) VerifyReusableOwnerProof(action, walletID, proof string) error
 
 func isWildcardAllowedOwnerAction(act string) bool {
 	switch act {
-	case "restore", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create":
+	case "restore", "passkey-register", "passkey-delete", "execute-batch", "panic-evacuate", "unfreeze-cluster", "wallet-create", "vault-unlock", "vault-policy":
 		return true
 	default:
 		return false

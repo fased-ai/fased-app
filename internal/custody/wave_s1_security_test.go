@@ -227,9 +227,10 @@ func TestWaveS1ConcurrentReconcileSingleCapRelease(t *testing.T) {
 	})
 
 	svc, err := NewService(Config{
-		DataDir:      t.TempDir(),
-		FastKDF:      true,
-		RPCTransport: rt,
+		DataDir:             t.TempDir(),
+		FastKDF:             true,
+		AllowMainnetCustody: true,
+		RPCTransport:        rt,
 	})
 	if err != nil {
 		t.Fatal(err)

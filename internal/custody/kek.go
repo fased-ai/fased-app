@@ -57,6 +57,7 @@ func allowedCredDir(credDir string) bool {
 }
 
 func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, string, error) {
+	requireProtected := cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK)
 	if credDir := strings.TrimSpace(os.Getenv("CREDENTIALS_DIRECTORY")); credDir != "" {
 		if !allowedCredDir(credDir) {
 			return nil, "", errors.New("CREDENTIALS_DIRECTORY outside trusted systemd credential path")
@@ -64,11 +65,7 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, str
 		credPath := filepath.Join(credDir, systemdKEKCredName)
 		raw, err := readCredentialRegularFile(credPath, 4096)
 		if err != nil || len(raw) == 0 {
-			if cfg.RequireOSKEK {
-				return nil, "", fmt.Errorf("systemd credential %s unreadable: %w", systemdKEKCredName, err)
-			}
-			// Fail closed whenever CREDENTIALS_DIRECTORY is explicitly populated.
-			return nil, "", fmt.Errorf("systemd credential %s unavailable: %w", systemdKEKCredName, err)
+			return nil, "", fmt.Errorf("%w: systemd credential %s unavailable: %v", ErrProtectedKEKUnavailable, systemdKEKCredName, err)
 		}
 		defer clear(raw)
 		h := sha256.New()
@@ -78,6 +75,7 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, str
 		return kek, KEKSystemdCreds, nil
 	}
 
+	var srcErr error
 	if !cfg.FixtureMode || cfg.KEKSource != nil {
 		src := cfg.KEKSource
 		if src == nil {
@@ -93,17 +91,39 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, str
 				}
 			}
 		}
-		if key, err := src.Key(ctx, instID, true); err == nil && len(key) == masterKeyBytes {
+		key, err := src.Key(ctx, instID, true)
+		if err == nil && len(key) == masterKeyBytes {
 			return key, KEKOSKeychain, nil
-		} else if err != nil && cfg.RequireOSKEK {
-			return nil, "", fmt.Errorf("protected KEK required but unavailable: %w", err)
+		}
+		if err != nil {
+			srcErr = err
+		} else if key != nil {
+			clear(key)
+			srcErr = errors.New("invalid OS KEK key length")
+		}
+		if cfg.RequireOSKEK && srcErr != nil {
+			return nil, "", fmt.Errorf("%w: %v", ErrProtectedKEKUnavailable, srcErr)
 		}
 	}
 
-	if cfg.RequireOSKEK {
-		return nil, "", errors.New("protected KEK required (systemd-creds or OS keychain unavailable)")
+	if requireProtected {
+		if srcErr != nil {
+			return nil, "", fmt.Errorf("%w: %v", ErrProtectedKEKUnavailable, srcErr)
+		}
+		return nil, "", ErrProtectedKEKUnavailable
 	}
 	return nil, KEKFileDevOnly, nil
+}
+
+// ProbeOSKEKAvailable reports whether a non-plaintext OS KEK (systemd-creds or OS keychain)
+// is reachable for dataDir without leaving plaintext key files on disk.
+func ProbeOSKEKAvailable(ctx context.Context, dataDir string) bool {
+	vaultDir := filepath.Join(strings.TrimSpace(dataDir), vaultDirName)
+	kek, _, err := resolveSigningKEK(ctx, vaultDir, Config{DataDir: dataDir, DaemonMode: true, RequireOSKEK: true})
+	if kek != nil {
+		clear(kek)
+	}
+	return err == nil
 }
 
 func readCredentialRegularFile(path string, maxBytes int64) ([]byte, error) {
@@ -195,6 +215,14 @@ func sealMasterKeyEnvelope(sealedPath, protection string, kek, masterKey []byte)
 }
 
 func loadOrCreateMasterKeyWithKEK(ctx context.Context, dir string, cfg Config) ([]byte, string, error) {
+	return loadMasterKeyWithKEK(ctx, dir, cfg, true)
+}
+
+func loadExistingMasterKeyWithKEK(ctx context.Context, dir string, cfg Config) ([]byte, string, error) {
+	return loadMasterKeyWithKEK(ctx, dir, cfg, false)
+}
+
+func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfMissing bool) ([]byte, string, error) {
 	kek, protection, err := resolveSigningKEK(ctx, dir, cfg)
 	if err != nil {
 		return nil, "", err
@@ -240,9 +268,17 @@ func loadOrCreateMasterKeyWithKEK(ctx context.Context, dir string, cfg Config) (
 			_ = os.Remove(legacyPath)
 			return rawLegacy, protection, nil
 		}
+		if cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK) {
+			clear(rawLegacy)
+			return nil, "", ErrProtectedKEKUnavailable
+		}
 		return rawLegacy, KEKFileDevOnly, nil
 	} else if !errors.Is(lErr, os.ErrNotExist) {
 		return nil, "", lErr
+	}
+
+	if !createIfMissing {
+		return nil, "", errors.New("existing signer master key missing")
 	}
 
 	// Brand-new vault master key.

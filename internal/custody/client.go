@@ -37,7 +37,7 @@ func (c *SocketClient) SetRPCUsageObserver(fn RPCUsageFunc) {
 	c.obsMu.Unlock()
 }
 
-// NewSocketClient connects to a running fased-signer Unix domain socket.
+// NewSocketClient connects to a running fased-signer daemon over Unix domain socket or Windows Named Pipe.
 func NewSocketClient(sockPath string) (*SocketClient, error) {
 	clean := strings.TrimSpace(sockPath)
 	if clean == "" {
@@ -45,7 +45,9 @@ func NewSocketClient(sockPath string) (*SocketClient, error) {
 	}
 	tr := &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", clean)
+			dCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			return dialCustodyTransport(dCtx, clean)
 		},
 	}
 	return &SocketClient{
@@ -84,6 +86,10 @@ func mapSentinelCode(code, msg string) error {
 		base = ErrTxTampered
 	case "ambiguous_state":
 		base = ErrAmbiguousState
+	case "vault_locked":
+		base = ErrVaultLocked
+	case "protected_kek_unavailable":
+		base = ErrProtectedKEKUnavailable
 	default:
 		if msg == "" {
 			return errors.New("signer daemon request failed")
@@ -743,5 +749,29 @@ func (c *SocketClient) SignHyperliquidUpdateLeverage(ctx context.Context, accoun
 	err := c.do(ctx, http.MethodPost, "/v1/hyperliquid/keys/"+url.PathEscape(accountID)+"/sign-leverage", map[string]any{
 		"intent": intent, "policy": policy,
 	}, &out)
+	return out, err
+}
+
+func (c *SocketClient) GetVaultLockStatus(ctx context.Context) (VaultLockStatus, error) {
+	var out VaultLockStatus
+	err := c.do(ctx, http.MethodGet, "/v1/vault/lock", nil, &out)
+	return out, err
+}
+
+func (c *SocketClient) LockVault(ctx context.Context, reason, actor string) (VaultLockStatus, error) {
+	var out VaultLockStatus
+	err := c.do(ctx, http.MethodPost, "/v1/vault/lock", map[string]string{"reason": reason, "actor": actor}, &out)
+	return out, err
+}
+
+func (c *SocketClient) UnlockVault(ctx context.Context, password string) (VaultLockStatus, error) {
+	var out VaultLockStatus
+	err := c.do(ctx, http.MethodPost, "/v1/vault/unlock", map[string]string{"password": password}, &out)
+	return out, err
+}
+
+func (c *SocketClient) SetIdleLockMinutes(ctx context.Context, minutes int, actor string) (VaultLockStatus, error) {
+	var out VaultLockStatus
+	err := c.do(ctx, http.MethodPut, "/v1/vault/idle-lock", map[string]any{"idleLockMinutes": minutes, "actor": actor}, &out)
 	return out, err
 }

@@ -251,16 +251,27 @@ export async function start(
   requirePassword = true,
 ) {
   output = "";
-  child = spawn(binary, [
-    "serve",
-    ...(aiFixture ? ["--ai-fixture"] : []),
-    ...(location === "remote" ? ["--instance-location", "remote"] : []),
-    ...(requirePassword && location === "local" ? ["--require-password"] : []),
-    "--listen",
-    listen,
-    "--data-dir",
-    dir,
-  ]);
+  child = spawn(
+    binary,
+    [
+      "serve",
+      ...(aiFixture ? ["--ai-fixture"] : []),
+      ...(location === "remote" ? ["--instance-location", "remote"] : []),
+      ...(requirePassword && location === "local"
+        ? ["--require-password"]
+        : []),
+      "--listen",
+      listen,
+      "--data-dir",
+      dir,
+    ],
+    {
+      env: {
+        ...process.env,
+        FASED_ALLOW_INSECURE_DEV_KEK: "1",
+      },
+    },
+  );
   child.stdout!.on("data", (data) => (output += String(data)));
   child.stderr!.on("data", (data) => (output += String(data)));
   try {

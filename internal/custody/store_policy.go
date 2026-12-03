@@ -485,10 +485,7 @@ func (s *Service) mainnetCustodyBlocked(w WalletPublic, op string) bool {
 	if !strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta") {
 		return false
 	}
-	if (s.cfg.DaemonMode || s.cfg.RequireOwnerAuth || strings.TrimSpace(s.cfg.SocketPath) != "") && !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody {
-		return true
-	}
-	return false
+	return !s.cfg.FixtureMode && !s.cfg.AllowMainnetCustody
 }
 
 func isOutgoingValueOp(op string) bool {

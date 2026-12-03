@@ -86,6 +86,7 @@ type Store struct {
 	custodySvc                    *custody.Service
 	custodySock                   *custody.SocketServer
 	custodySocketPath             string
+	custodyUnavailableReason      string
 	custodyClient                 *custody.SocketClient
 	custodyOwnerSocketPath        string
 	custodyOwnerClient            *custody.SocketClient
