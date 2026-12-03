@@ -385,6 +385,8 @@ type SecurityStatus struct {
 	VaultLocked       bool   `json:"vaultLocked"`
 	IdleLockMinutes   int    `json:"idleLockMinutes"`
 	LastActivityAt    int64  `json:"lastActivityAt,omitempty"`
+	AuditCount        int    `json:"auditCount"`
+	AuditAnchorValid  bool   `json:"auditAnchorValid"`
 	SocketPath        string `json:"socketPath,omitempty"`
 	AllowedPeerUID    int    `json:"allowedPeerUid,omitempty"`
 }

@@ -1075,6 +1075,8 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+
 	// Enforce minimum SOL gas/rent reserve floor (unlocked so RPC call never holds custody mutex).
 	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0)) {
 		solDebit := amountRaw + estFeeLamports
@@ -1085,11 +1087,18 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			var balOut struct {
 				Value uint64 `json:"value"`
 			}
-			if _, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut); bErr == nil {
-				curBal = balOut.Value
+			_, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut)
+			if bErr != nil && !isRateLimitError(bErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &balOut); fbErr == nil {
+					bErr = nil
+				}
 			}
+			if bErr != nil {
+				return WalletReview{}, fmt.Errorf("%w: cannot verify minimum SOL reserve floor (balance RPC failed: %s)", ErrPolicyDenied, scrubRPCSecrets(bErr.Error()))
+			}
+			curBal = balOut.Value
 		}
-		if curBal > 0 && (solDebit > curBal || curBal-solDebit < w.Policy.MinReserveLamports) {
+		if solDebit > curBal || curBal-solDebit < w.Policy.MinReserveLamports {
 			return WalletReview{}, fmt.Errorf("%w: transaction would breach minimum SOL reserve floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(w.Policy.MinReserveLamports))
 		}
 	}
@@ -1099,7 +1108,6 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 
-	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	priorityFeeMicro := uint64(0)
 	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap" {
 		var feeAccts []string
