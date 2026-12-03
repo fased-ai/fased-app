@@ -1,0 +1,405 @@
+import { safeHttpsHref } from "../../agents-v2";
+import {
+  formatCompactVolume,
+  formatMarketPrice,
+  venueDisplayName,
+  type CohortSnapshot,
+  type CompositeSnapshot,
+  type MacroPoint,
+  type OptionsGEXSnapshot,
+  type SECFiling,
+} from "../../market-data";
+
+export function CompositeTabView({
+  t,
+  composite,
+}: {
+  t: (key: string) => string;
+  composite: CompositeSnapshot | null;
+}) {
+  return (
+    <div
+      className="trade-pane-body trade-composite-stack"
+      data-testid="orderflow-composite-pane"
+    >
+      {composite ? (
+        <>
+          <div className="trade-composite-kpis">
+            <div className="trade-composite-kpi">
+              <small>{t("Total OI")}</small>
+              <strong className="mono">
+                ${formatCompactVolume(composite.totalOiUsd)}
+              </strong>
+            </div>
+            <div className="trade-composite-kpi">
+              <small>{t("Funding")}</small>
+              <strong
+                className={`mono ${composite.fundingWeighted >= 0 ? "is-ok" : "is-danger"}`}
+              >
+                {(composite.fundingWeighted * 100).toFixed(4)}%
+              </strong>
+            </div>
+            <div className="trade-composite-kpi">
+              <small>{t("Composite CVD")}</small>
+              <strong
+                className={`mono ${composite.compositeCvdUsd >= 0 ? "is-ok" : "is-danger"}`}
+              >
+                {composite.compositeCvdUsd >= 0 ? "+" : "-"}$
+                {formatCompactVolume(Math.abs(composite.compositeCvdUsd))}
+              </strong>
+            </div>
+            <div className="trade-composite-kpi">
+              <small>{t("Liquidations")}</small>
+              <strong className="mono">
+                ${formatCompactVolume(composite.totalLiqUsd)}
+              </strong>
+            </div>
+          </div>
+          <div className="trade-composite-head">
+            <span className="subtle">
+              {composite.base} · {t("Active venues")}: {composite.activeVenues}/
+              {composite.venues.length}
+            </span>
+            <span className="subtle mono">
+              L ${formatCompactVolume(composite.longLiqUsd)} · S $
+              {formatCompactVolume(composite.shortLiqUsd)}
+            </span>
+          </div>
+          <div className="trade-composite-table">
+            {composite.venues.map((leg) => (
+              <div
+                key={`${leg.venue}:${leg.symbol}`}
+                className={`trade-composite-row ${leg.status !== "ok" ? "is-muted" : ""}`}
+              >
+                <div className="trade-composite-venue">
+                  <strong>{venueDisplayName(leg.venue)}</strong>
+                  {leg.status === "geoblocked" ? (
+                    <span className="trade-source-pill">
+                      {t("Geo-blocked")}
+                    </span>
+                  ) : leg.status !== "ok" ? (
+                    <span className="trade-source-pill">{leg.status}</span>
+                  ) : (
+                    <small className="subtle mono">{leg.symbol}</small>
+                  )}
+                </div>
+                <div className="trade-composite-metrics mono">
+                  <span>${formatCompactVolume(leg.openInterestUsd)}</span>
+                  <span
+                    className={leg.fundingRate >= 0 ? "is-ok" : "is-danger"}
+                  >
+                    {(leg.fundingRate * 100).toFixed(3)}%
+                  </span>
+                  <span className={leg.cvdUsd >= 0 ? "is-ok" : "is-danger"}>
+                    {leg.cvdUsd >= 0 ? "+" : "-"}$
+                    {formatCompactVolume(Math.abs(leg.cvdUsd))}
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </>
+      ) : (
+        <div className="trade-pane-empty">{t("Loading")}</div>
+      )}
+    </div>
+  );
+}
+
+export function OptionsGexTabView({
+  t,
+  optionsGex,
+  optionsExpiry,
+  onSelectExpiry,
+  onPickPrice,
+}: {
+  t: (key: string) => string;
+  optionsGex: OptionsGEXSnapshot | null;
+  optionsExpiry: string;
+  onSelectExpiry: (exp: string) => void;
+  onPickPrice?: (price: number, side: "buy" | "sell") => void;
+}) {
+  return (
+    <div
+      className="trade-pane-body trade-composite-stack"
+      data-testid="orderflow-options-pane"
+    >
+      {optionsGex ? (
+        !optionsGex.supported ? (
+          <div className="trade-pane-empty">
+            {optionsGex.message ||
+              t("Deribit options GEX supports BTC, ETH, and SOL.")}
+          </div>
+        ) : (
+          <>
+            <div
+              className="trade-options-expiries"
+              role="group"
+              aria-label={t("Expiry")}
+            >
+              <button
+                type="button"
+                className={`trade-venue-filter-btn ${optionsExpiry === "all" ? "is-selected" : ""}`}
+                onClick={() => onSelectExpiry("all")}
+              >
+                {t("All")}
+              </button>
+              {optionsGex.expiries.slice(0, 5).map((exp) => (
+                <button
+                  key={exp}
+                  type="button"
+                  className={`trade-venue-filter-btn ${optionsExpiry === exp ? "is-selected" : ""}`}
+                  onClick={() => onSelectExpiry(exp)}
+                >
+                  {exp}
+                </button>
+              ))}
+            </div>
+
+            <div className="trade-composite-kpis">
+              <div className="trade-composite-kpi">
+                <small>{t("Call Wall")}</small>
+                <strong className="mono is-ok">
+                  {formatMarketPrice(optionsGex.callWall)}
+                </strong>
+              </div>
+              <div className="trade-composite-kpi">
+                <small>{t("Put Wall")}</small>
+                <strong className="mono is-danger">
+                  {formatMarketPrice(optionsGex.putWall)}
+                </strong>
+              </div>
+              <div className="trade-composite-kpi">
+                <small>{t("Gamma Flip")}</small>
+                <strong className="mono">
+                  {formatMarketPrice(optionsGex.gammaFlip)}
+                </strong>
+              </div>
+              <div className="trade-composite-kpi">
+                <small>{t("Max Pain")}</small>
+                <strong className="mono">
+                  {formatMarketPrice(optionsGex.maxPain)}
+                </strong>
+              </div>
+              <div className="trade-composite-kpi">
+                <small>{t("ATM IV / Skew")}</small>
+                <strong className="mono">
+                  {optionsGex.atmIv.toFixed(1)}% ·{" "}
+                  {optionsGex.skew25d >= 0 ? "+" : ""}
+                  {optionsGex.skew25d.toFixed(1)}
+                </strong>
+              </div>
+              <div className="trade-composite-kpi">
+                <small>{t("Implied Move")}</small>
+                <strong className="mono">
+                  ±{optionsGex.expectedMove1dPct.toFixed(1)}% 1d · ±
+                  {optionsGex.expectedMove7dPct.toFixed(1)}% 7d
+                </strong>
+              </div>
+            </div>
+
+            <div className="trade-composite-head">
+              <span className="subtle mono">
+                {optionsGex.base} · {t("Net GEX")}{" "}
+                {optionsGex.totalNetGexUsd >= 0 ? "+" : "-"}$
+                {formatCompactVolume(Math.abs(optionsGex.totalNetGexUsd))}
+              </span>
+              <span className="subtle mono">
+                P/C {optionsGex.putCallRatio.toFixed(2)} ·{" "}
+                {optionsGex.contractCount}
+              </span>
+            </div>
+
+            {optionsGex.strikes.length > 0 && (
+              <div className="trade-options-strikes">
+                {(() => {
+                  const near = [...optionsGex.strikes]
+                    .sort(
+                      (a, b) =>
+                        Math.abs(a.strike - optionsGex.spot) -
+                        Math.abs(b.strike - optionsGex.spot),
+                    )
+                    .slice(0, 10)
+                    .sort((a, b) => b.strike - a.strike);
+                  const maxAbs = Math.max(
+                    1,
+                    ...near.map((s) => Math.abs(s.netGexUsd)),
+                  );
+                  return near.map((st) => {
+                    const pct = Math.min(
+                      100,
+                      Math.max(4, (Math.abs(st.netGexUsd) / maxAbs) * 100),
+                    );
+                    const isPos = st.netGexUsd >= 0;
+                    return (
+                      <button
+                        key={st.strike}
+                        type="button"
+                        className="trade-options-strike-row"
+                        title={t("Prefill limit price in ticket")}
+                        onClick={() =>
+                          onPickPrice?.(st.strike, isPos ? "sell" : "buy")
+                        }
+                      >
+                        <span className="mono trade-options-strike-px">
+                          {formatMarketPrice(st.strike)}
+                        </span>
+                        <span className="trade-options-bar-track">
+                          <span
+                            className={`trade-options-bar-fill ${isPos ? "is-ok" : "is-danger"}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </span>
+                        <span
+                          className={`mono trade-options-gex-val ${isPos ? "is-ok" : "is-danger"}`}
+                        >
+                          {isPos ? "+" : "-"}$
+                          {formatCompactVolume(Math.abs(st.netGexUsd))}
+                        </span>
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+            )}
+
+            {optionsGex.termStructure.length > 0 && (
+              <div className="trade-options-term">
+                <div className="trade-composite-head">
+                  <span className="subtle">{t("IV Term Structure")}</span>
+                  <span className="subtle mono">Deribit</span>
+                </div>
+                {optionsGex.termStructure.slice(0, 5).map((ts) => (
+                  <div key={ts.expiry} className="trade-composite-row">
+                    <span className="mono">
+                      {ts.expiry}{" "}
+                      <small className="subtle">({ts.dte.toFixed(0)}d)</small>
+                    </span>
+                    <span className="trade-composite-metrics mono">
+                      <span>IV {ts.atmIv.toFixed(1)}%</span>
+                      <span>±{ts.expectedMovePct.toFixed(1)}%</span>
+                      <span>MP {formatMarketPrice(ts.maxPain)}</span>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        )
+      ) : (
+        <div className="trade-pane-empty">{t("Loading")}</div>
+      )}
+    </div>
+  );
+}
+
+export function MacroIntelTabView({
+  t,
+  cohorts,
+  macro,
+  seriesId,
+  onSelectSeries,
+  cikDraft,
+  onCikDraftChange,
+  onCommitCIK,
+  secFilings,
+}: {
+  t: (key: string) => string;
+  cohorts: CohortSnapshot | null;
+  macro: MacroPoint[];
+  seriesId: string;
+  onSelectSeries: (sid: string) => void;
+  cikDraft: string;
+  onCikDraftChange: (next: string) => void;
+  onCommitCIK: () => void;
+  secFilings: SECFiling[];
+}) {
+  return (
+    <div className="trade-pane-body trade-intel-stack">
+      <section>
+        <h3>{t("Cohorts")}</h3>
+        <ul className="trade-intel-list">
+          {(cohorts?.entries ?? []).slice(0, 4).map((c) => (
+            <li key={c.address}>
+              <span>
+                #{c.rank} {c.displayName || c.address.slice(0, 10)}
+              </span>
+              <span>{(c.weekRoi * 100).toFixed(1)}%</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section>
+        <div className="trade-intel-rowhead">
+          <h3>{t("Macro")}</h3>
+          <div
+            className="trade-venue-filter-row"
+            role="group"
+            aria-label={t("FRED series")}
+          >
+            {["CPIAUCSL", "UNRATE", "DFF", "DGS10"].map((sid) => (
+              <button
+                key={sid}
+                type="button"
+                className={`trade-venue-filter-btn ${seriesId === sid ? "is-selected" : ""}`}
+                onClick={() => onSelectSeries(sid)}
+              >
+                {sid}
+              </button>
+            ))}
+          </div>
+        </div>
+        <ul className="trade-intel-list">
+          {macro
+            .slice(-4)
+            .reverse()
+            .map((pt) => (
+              <li key={pt.date}>
+                <span>{pt.date}</span>
+                <span>{pt.value.toFixed(2)}</span>
+              </li>
+            ))}
+        </ul>
+      </section>
+
+      <section>
+        <div className="trade-intel-rowhead">
+          <h3>{t("Filings")}</h3>
+          <input
+            aria-label={t("SEC CIK")}
+            className="trade-cik-input"
+            maxLength={10}
+            value={cikDraft}
+            onChange={(e) => onCikDraftChange(e.target.value)}
+            onBlur={onCommitCIK}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                onCommitCIK();
+              }
+            }}
+          />
+        </div>
+        <ul className="trade-intel-list">
+          {secFilings.slice(0, 4).map((f) => (
+            <li key={f.accessionNumber}>
+              <span>
+                {f.form} · {f.filingDate}
+              </span>
+              {safeHttpsHref(f.url) ? (
+                <a
+                  href={safeHttpsHref(f.url)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  EDGAR
+                </a>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      </section>
+    </div>
+  );
+}

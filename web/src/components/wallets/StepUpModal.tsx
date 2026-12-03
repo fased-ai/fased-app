@@ -7,14 +7,21 @@ import {
 } from "../../wallets";
 
 export type StepUpMode = "" | "password_setup" | "step_up" | "passkey_register";
+export type SummaryRow = { label: string; value: string; mono?: boolean };
 
 export function StepUpModal({
   mode,
   summary,
+  technicalDetails,
+  technicalDetailsLabel,
+  titleOverride,
+  passwordLabelOverride,
+  submitLabelOverride,
   error,
   password,
   confirmPassword,
   securityPosture,
+  passkeyEnabled,
   busy,
   t,
   onPasswordChange,
@@ -24,11 +31,17 @@ export function StepUpModal({
   onClose,
 }: {
   mode: StepUpMode;
-  summary: { label: string; value: string; mono?: boolean }[];
+  summary: SummaryRow[];
+  technicalDetails?: SummaryRow[];
+  technicalDetailsLabel?: string;
+  titleOverride?: string;
+  passwordLabelOverride?: string;
+  submitLabelOverride?: string;
   error?: string;
   password: string;
   confirmPassword: string;
   securityPosture: WalletSecurityPosture | null;
+  passkeyEnabled?: boolean;
   busy: boolean;
   t: (key: string) => string;
   onPasswordChange: (val: string) => void;
@@ -40,11 +53,13 @@ export function StepUpModal({
   if (!mode) return null;
 
   const title =
-    mode === "password_setup"
+    titleOverride ||
+    (mode === "password_setup"
       ? t("Set Owner Password")
       : mode === "passkey_register"
         ? t("Add Passkey")
-        : t("Owner Confirmation");
+        : t("Owner Confirmation"));
+  const canPasskey = passkeyEnabled ?? securityPosture?.passkeyEnabled ?? false;
 
   return (
     <Dialog title={title} onClose={onClose}>
@@ -64,6 +79,20 @@ export function StepUpModal({
           </div>
         )}
 
+        {technicalDetails && technicalDetails.length > 0 && (
+          <details className="trd-tech-details">
+            <summary>{technicalDetailsLabel ?? t("Technical details")}</summary>
+            <div className="wt-review-box">
+              {technicalDetails.map((row) => (
+                <div key={row.label} className="wt-review-kv">
+                  <span>{row.label}</span>
+                  <code className="f-mono wt-wbreak">{row.value}</code>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+
         {error && (
           <div className="wt-notice-err" role="alert">
             {error}
@@ -72,9 +101,10 @@ export function StepUpModal({
 
         <label className="wt-field">
           <span>
-            {mode === "password_setup"
-              ? t("Set Owner Password")
-              : t("Owner password")}
+            {passwordLabelOverride ||
+              (mode === "password_setup"
+                ? t("Set Owner Password")
+                : t("Owner password"))}
           </span>
           <input
             type="password"
@@ -104,27 +134,26 @@ export function StepUpModal({
         )}
 
         <button type="submit" className="wt-btn-rose" disabled={busy}>
-          {t(
-            mode === "password_setup"
-              ? "Save"
-              : mode === "passkey_register"
-                ? "Continue"
-                : "Confirm",
-          )}
+          {submitLabelOverride ||
+            t(
+              mode === "password_setup"
+                ? "Save"
+                : mode === "passkey_register"
+                  ? "Continue"
+                  : "Confirm",
+            )}
         </button>
 
-        {mode === "step_up" &&
-          securityPosture?.passkeyEnabled &&
-          isWebAuthnAvailable() && (
-            <button
-              type="button"
-              className="wt-btn-soft"
-              disabled={busy}
-              onClick={onSubmitPasskey}
-            >
-              {t("Confirm with Passkey")}
-            </button>
-          )}
+        {mode === "step_up" && canPasskey && isWebAuthnAvailable() && (
+          <button
+            type="button"
+            className="wt-btn-soft"
+            disabled={busy}
+            onClick={onSubmitPasskey}
+          >
+            {t("Confirm with Passkey")}
+          </button>
+        )}
       </form>
     </Dialog>
   );
