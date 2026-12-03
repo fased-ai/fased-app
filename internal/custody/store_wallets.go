@@ -80,31 +80,116 @@ FROM wallets WHERE id = ? OR handle = ?`, cleanID, clean).Scan(
 	return w, nil
 }
 
-// ListWallets returns all public wallet metadata with daily signer usage.
+// ListWallets returns all public wallet metadata with daily signer usage in constant queries (no N+1).
 func (s *Service) ListWallets(ctx context.Context) ([]WalletPublic, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return nil, errors.New("custody store closed")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id FROM wallets ORDER BY created_at ASC, id ASC`)
+
+	defRPC, defRPCErr := s.getDefaultRPCStatusLocked(ctx)
+	hasDefRPC := defRPCErr == nil && defRPC.Configured
+
+	rows, err := s.db.QueryContext(ctx, `
+SELECT id, handle, name, custody, role, public_key, hd_root_id, derivation_path, policy_json, policy_acknowledged, connections_json, rpc_status_json, created_at, updated_at
+FROM wallets ORDER BY created_at ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
-	var ids []string
+	type rawWallet struct {
+		w      WalletPublic
+		polRaw string
+		ackInt int
+		conRaw string
+		rpcRaw string
+	}
+	var scanned []rawWallet
 	for rows.Next() {
-		var id string
-		if sErr := rows.Scan(&id); sErr == nil {
-			ids = append(ids, id)
+		var rw rawWallet
+		if sErr := rows.Scan(
+			&rw.w.ID, &rw.w.Handle, &rw.w.Name, &rw.w.Custody, &rw.w.Role, &rw.w.PublicKey,
+			&rw.w.HDRootID, &rw.w.DerivationPath,
+			&rw.polRaw, &rw.ackInt, &rw.conRaw, &rw.rpcRaw, &rw.w.CreatedAt, &rw.w.UpdatedAt,
+		); sErr != nil {
+			_ = rows.Close()
+			return nil, sErr
 		}
+		scanned = append(scanned, rw)
+	}
+	if rErr := rows.Err(); rErr != nil {
+		_ = rows.Close()
+		return nil, rErr
 	}
 	_ = rows.Close()
-	out := make([]WalletPublic, 0, len(ids))
-	for _, id := range ids {
-		w, gErr := s.getWalletLocked(ctx, id)
-		if gErr == nil {
-			out = append(out, w)
+
+	if len(scanned) == 0 {
+		return []WalletPublic{}, nil
+	}
+
+	day := s.dayUTC()
+	type usageKey struct {
+		walletID string
+		cluster  string
+	}
+	dailyUsageMap := make(map[usageKey][2]uint64, len(scanned))
+	if uRows, uErr := s.db.QueryContext(ctx, `SELECT wallet_id, cluster, spent_raw, reserved_raw FROM daily_usage WHERE day_utc = ?`, day); uErr == nil {
+		for uRows.Next() {
+			var wid, cl string
+			var sp, res uint64
+			if uRows.Scan(&wid, &cl, &sp, &res) == nil {
+				dailyUsageMap[usageKey{walletID: wid, cluster: cl}] = [2]uint64{sp, res}
+			}
 		}
+		_ = uRows.Close()
+	}
+
+	tokenUsageMap := make(map[usageKey]map[string]TokenDailyUsage)
+	if tRows, tErr := s.db.QueryContext(ctx, `SELECT wallet_id, cluster, asset_key, spent_raw, reserved_raw FROM daily_asset_usage WHERE day_utc = ? AND asset_key LIKE 'spl:%'`, day); tErr == nil {
+		for tRows.Next() {
+			var wid, cl, aKey string
+			var sp, res uint64
+			if tRows.Scan(&wid, &cl, &aKey, &sp, &res) == nil {
+				k := usageKey{walletID: wid, cluster: cl}
+				m := tokenUsageMap[k]
+				if m == nil {
+					m = make(map[string]TokenDailyUsage)
+					tokenUsageMap[k] = m
+				}
+				m[strings.TrimPrefix(aKey, "spl:")] = TokenDailyUsage{
+					SpentRaw:    sp,
+					ReservedRaw: res,
+				}
+			}
+		}
+		_ = tRows.Close()
+	}
+
+	out := make([]WalletPublic, 0, len(scanned))
+	for _, rw := range scanned {
+		w := rw.w
+		w.PolicyAcknowledged = rw.ackInt != 0
+		_ = json.Unmarshal([]byte(rw.polRaw), &w.Policy)
+		w.Policy.Operations = normalizeMiningOps(w.Policy.Operations)
+		_ = json.Unmarshal([]byte(rw.conRaw), &w.Connections)
+		_ = json.Unmarshal([]byte(rw.rpcRaw), &w.RPC)
+		if (w.RPC.UsingDefaultRPC || !w.RPC.Configured) && hasDefRPC {
+			d := defRPC
+			d.UsingDefaultRPC = true
+			w.RPC = d
+		}
+		cluster := firstStr(w.RPC.Cluster, "mainnet-beta")
+		w.DayUTC = day
+		k := usageKey{walletID: w.ID, cluster: cluster}
+		if u, ok := dailyUsageMap[k]; ok {
+			w.DailySpentLamports = u[0]
+			w.DailyReservedLamports = u[1]
+		}
+		if tu := tokenUsageMap[k]; len(tu) > 0 {
+			w.DailyTokenUsage = tu
+		}
+		w.Capabilities = ComputeWalletCapabilities(w)
+		out = append(out, w)
 	}
 	return out, nil
 }

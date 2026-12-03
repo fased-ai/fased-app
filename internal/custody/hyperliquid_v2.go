@@ -4,37 +4,53 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
+	"math"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
+const (
+	defaultHyperliquidMaxNotionalMicroUSD  uint64 = 5_000_000_000
+	defaultHyperliquidMaxPriceBpsDeviation uint32 = 500
+	maxAllowedHyperliquidPriceBpsDeviation uint32 = 2500
+)
+
 // HyperliquidKeyRegisterRequest seals a Hyperliquid API/Agent secp256k1 private key directly
 // inside fased-signer's encrypted SQLite custody vault so raw agent keys never touch Core JSON files.
 type HyperliquidKeyRegisterRequest struct {
-	AccountID           string `json:"accountId"`
-	MainAddress         string `json:"mainAddress,omitempty"`
-	AgentAddress        string `json:"agentAddress,omitempty"`
-	AgentPrivateKey     string `json:"agentPrivateKey"`
-	Network             string `json:"network"` // testnet | mainnet
-	MaxNotionalMicroUSD uint64 `json:"maxNotionalMicroUsd,omitempty"`
-	MaxLeverage         uint32 `json:"maxLeverage,omitempty"`
+	AccountID                string   `json:"accountId"`
+	MainAddress              string   `json:"mainAddress,omitempty"`
+	AgentAddress             string   `json:"agentAddress,omitempty"`
+	AgentPrivateKey          string   `json:"agentPrivateKey"`
+	Network                  string   `json:"network"` // testnet | mainnet
+	MaxNotionalMicroUSD      uint64   `json:"maxNotionalMicroUsd,omitempty"`
+	MaxDailyNotionalMicroUSD uint64   `json:"maxDailyNotionalMicroUsd,omitempty"`
+	MaxLeverage              uint32   `json:"maxLeverage,omitempty"`
+	AllowedAssets            []string `json:"allowedAssets,omitempty"`
+	MaxPriceBpsDeviation     uint32   `json:"maxPriceBpsDeviation,omitempty"`
+	AutoApproveMaxMicroUSD   uint64   `json:"autoApproveMaxMicroUsd,omitempty"`
 }
 
 // HyperliquidKeyPublic exposes safe public metadata for a Hyperliquid agent key held in fased-signer.
 type HyperliquidKeyPublic struct {
-	AccountID           string `json:"accountId"`
-	MainAddress         string `json:"mainAddress,omitempty"`
-	AgentAddress        string `json:"agentAddress"`
-	Network             string `json:"network"`
-	LastNonce           uint64 `json:"lastNonce"`
-	MaxNotionalMicroUSD uint64 `json:"maxNotionalMicroUsd"`
-	MaxLeverage         uint32 `json:"maxLeverage"`
-	CreatedAt           int64  `json:"createdAt"`
-	UpdatedAt           int64  `json:"updatedAt"`
+	AccountID                string   `json:"accountId"`
+	MainAddress              string   `json:"mainAddress,omitempty"`
+	AgentAddress             string   `json:"agentAddress"`
+	Network                  string   `json:"network"`
+	LastNonce                uint64   `json:"lastNonce"`
+	MaxNotionalMicroUSD      uint64   `json:"maxNotionalMicroUsd"`
+	MaxDailyNotionalMicroUSD uint64   `json:"maxDailyNotionalMicroUsd"`
+	DailySpentMicroUSD       uint64   `json:"dailySpentMicroUsd"`
+	MaxLeverage              uint32   `json:"maxLeverage"`
+	AllowedAssets            []string `json:"allowedAssets,omitempty"`
+	MaxPriceBpsDeviation     uint32   `json:"maxPriceBpsDeviation"`
+	AutoApproveMaxMicroUSD   uint64   `json:"autoApproveMaxMicroUsd,omitempty"`
+	CreatedAt                int64    `json:"createdAt"`
+	UpdatedAt                int64    `json:"updatedAt"`
 }
 
 func validateHyperliquidAccountID(id string) (string, error) {
@@ -48,6 +64,45 @@ func validateHyperliquidAccountID(id string) (string, error) {
 		}
 	}
 	return clean, nil
+}
+
+func normalizeHyperliquidAllowedAssets(assets []string) []string {
+	if len(assets) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(assets))
+	out := make([]string, 0, len(assets))
+	for _, a := range assets {
+		up := strings.ToUpper(strings.TrimSpace(a))
+		if up == "" {
+			continue
+		}
+		if _, ok := seen[up]; ok {
+			continue
+		}
+		seen[up] = struct{}{}
+		out = append(out, up)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func assetAllowedFold(allowed []string, asset string) bool {
+	if len(allowed) == 0 {
+		return true
+	}
+	target := strings.ToUpper(strings.TrimSpace(asset))
+	if target == "" {
+		return false
+	}
+	for _, a := range allowed {
+		if strings.ToUpper(strings.TrimSpace(a)) == target {
+			return true
+		}
+	}
+	return false
 }
 
 func decodeSecp256k1PrivateKeyHex(raw string) ([]byte, error) {
@@ -119,9 +174,39 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 		maxLev = venuecrypto.HyperliquidMaxHardLeverage
 	}
 	maxNotional := req.MaxNotionalMicroUSD
+	if maxNotional == 0 {
+		maxNotional = defaultHyperliquidMaxNotionalMicroUSD
+	}
 	if maxNotional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
 		maxNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
 	}
+	maxDailyNotional := req.MaxDailyNotionalMicroUSD
+	if maxDailyNotional == 0 {
+		if maxNotional <= venuecrypto.HyperliquidMaxHardNotionalMicroUSD/5 {
+			maxDailyNotional = maxNotional * 5
+		} else {
+			maxDailyNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+		}
+	}
+	if maxDailyNotional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
+		maxDailyNotional = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	}
+	maxPriceBps := req.MaxPriceBpsDeviation
+	if maxPriceBps == 0 {
+		maxPriceBps = defaultHyperliquidMaxPriceBpsDeviation
+	}
+	if maxPriceBps > maxAllowedHyperliquidPriceBpsDeviation {
+		maxPriceBps = maxAllowedHyperliquidPriceBpsDeviation
+	}
+	autoApprove := req.AutoApproveMaxMicroUSD
+	if autoApprove > maxNotional {
+		autoApprove = maxNotional
+	}
+	allowedAssets := normalizeHyperliquidAllowedAssets(req.AllowedAssets)
+	if allowedAssets == nil {
+		allowedAssets = []string{}
+	}
+	allowedAssetsJSON, _ := json.Marshal(allowedAssets)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -134,8 +219,12 @@ func (s *Service) RegisterHyperliquidAgentKey(ctx context.Context, req Hyperliqu
 	}
 	nowSec := s.now().UTC().Unix()
 	if _, err := s.db.ExecContext(ctx, `
-INSERT INTO hyperliquid_keys (account_id, main_address, agent_address, network, key_nonce, key_ciphertext, last_nonce, max_notional_micro_usd, max_leverage, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+INSERT INTO hyperliquid_keys (
+	account_id, main_address, agent_address, network, key_nonce, key_ciphertext, last_nonce,
+	max_notional_micro_usd, max_daily_notional_micro_usd, max_leverage, allowed_assets_json,
+	max_price_bps_deviation, auto_approve_max_micro_usd, created_at, updated_at
+)
+VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(account_id) DO UPDATE SET
 	main_address = excluded.main_address,
 	agent_address = excluded.agent_address,
@@ -143,9 +232,15 @@ ON CONFLICT(account_id) DO UPDATE SET
 	key_nonce = excluded.key_nonce,
 	key_ciphertext = excluded.key_ciphertext,
 	max_notional_micro_usd = excluded.max_notional_micro_usd,
+	max_daily_notional_micro_usd = excluded.max_daily_notional_micro_usd,
 	max_leverage = excluded.max_leverage,
+	allowed_assets_json = excluded.allowed_assets_json,
+	max_price_bps_deviation = excluded.max_price_bps_deviation,
+	auto_approve_max_micro_usd = excluded.auto_approve_max_micro_usd,
 	updated_at = excluded.updated_at`,
-		acctID, mainAddr, derivedAddr, netName, keyNonce, keyCT, int64(maxNotional), int64(maxLev), nowSec, nowSec,
+		acctID, mainAddr, derivedAddr, netName, keyNonce, keyCT,
+		int64(maxNotional), int64(maxDailyNotional), int64(maxLev), string(allowedAssetsJSON),
+		int64(maxPriceBps), int64(autoApprove), nowSec, nowSec,
 	); err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
@@ -156,18 +251,61 @@ ON CONFLICT(account_id) DO UPDATE SET
 	return s.getHyperliquidKeyLocked(ctx, acctID)
 }
 
+func hydrateHyperliquidKeyPublic(
+	item *HyperliquidKeyPublic,
+	lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, dailySpent int64,
+	allowedAssetsJSON string,
+) {
+	if lastNonce > 0 {
+		item.LastNonce = uint64(lastNonce)
+	}
+	if maxNotional > 0 {
+		item.MaxNotionalMicroUSD = uint64(maxNotional)
+	}
+	if maxDailyNotional > 0 {
+		item.MaxDailyNotionalMicroUSD = uint64(maxDailyNotional)
+	}
+	if dailySpent > 0 {
+		item.DailySpentMicroUSD = uint64(dailySpent)
+	}
+	if maxLev > 0 {
+		item.MaxLeverage = uint32(maxLev)
+	}
+	if maxPriceBps > 0 {
+		item.MaxPriceBpsDeviation = uint32(maxPriceBps)
+	} else {
+		item.MaxPriceBpsDeviation = defaultHyperliquidMaxPriceBpsDeviation
+	}
+	if autoApprove > 0 {
+		item.AutoApproveMaxMicroUSD = uint64(autoApprove)
+	}
+	if strings.TrimSpace(allowedAssetsJSON) != "" {
+		var assets []string
+		if json.Unmarshal([]byte(allowedAssetsJSON), &assets) == nil {
+			item.AllowedAssets = normalizeHyperliquidAllowedAssets(assets)
+		}
+	}
+}
+
 func (s *Service) getHyperliquidKeyLocked(ctx context.Context, accountID string) (HyperliquidKeyPublic, error) {
 	var (
-		out         HyperliquidKeyPublic
-		lastNonce   int64
-		maxNotional int64
-		maxLev      int64
+		out                                                                               HyperliquidKeyPublic
+		lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent int64
+		allowedAssetsJSON                                                                 string
 	)
+	day := s.dayUTC()
 	err := s.db.QueryRowContext(ctx, `
-SELECT account_id, main_address, agent_address, network, last_nonce, max_notional_micro_usd, max_leverage, created_at, updated_at
-FROM hyperliquid_keys WHERE account_id = ?`, accountID).Scan(
+SELECT k.account_id, k.main_address, k.agent_address, k.network, k.last_nonce,
+       k.max_notional_micro_usd, k.max_daily_notional_micro_usd, k.max_leverage,
+       k.allowed_assets_json, k.max_price_bps_deviation, k.auto_approve_max_micro_usd,
+       k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
+FROM hyperliquid_keys k
+LEFT JOIN hyperliquid_daily_usage d ON d.account_id = k.account_id AND d.day_utc = ?
+WHERE k.account_id = ?`, day, accountID).Scan(
 		&out.AccountID, &out.MainAddress, &out.AgentAddress, &out.Network,
-		&lastNonce, &maxNotional, &maxLev, &out.CreatedAt, &out.UpdatedAt,
+		&lastNonce, &maxNotional, &maxDailyNotional, &maxLev,
+		&allowedAssetsJSON, &maxPriceBps, &autoApprove,
+		&out.CreatedAt, &out.UpdatedAt, &spent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HyperliquidKeyPublic{}, fmt.Errorf("%w: hyperliquid account %q not registered", ErrWalletNotFound, accountID)
@@ -175,15 +313,7 @@ FROM hyperliquid_keys WHERE account_id = ?`, accountID).Scan(
 	if err != nil {
 		return HyperliquidKeyPublic{}, err
 	}
-	if lastNonce > 0 {
-		out.LastNonce = uint64(lastNonce)
-	}
-	if maxNotional > 0 {
-		out.MaxNotionalMicroUSD = uint64(maxNotional)
-	}
-	if maxLev > 0 {
-		out.MaxLeverage = uint32(maxLev)
-	}
+	hydrateHyperliquidKeyPublic(&out, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON)
 	return out, nil
 }
 
@@ -194,9 +324,15 @@ func (s *Service) ListHyperliquidAgentKeys(ctx context.Context) ([]HyperliquidKe
 	if s.closed || s.db == nil {
 		return nil, errors.New("custody store closed")
 	}
+	day := s.dayUTC()
 	rows, err := s.db.QueryContext(ctx, `
-SELECT account_id, main_address, agent_address, network, last_nonce, max_notional_micro_usd, max_leverage, created_at, updated_at
-FROM hyperliquid_keys ORDER BY created_at ASC`)
+SELECT k.account_id, k.main_address, k.agent_address, k.network, k.last_nonce,
+       k.max_notional_micro_usd, k.max_daily_notional_micro_usd, k.max_leverage,
+       k.allowed_assets_json, k.max_price_bps_deviation, k.auto_approve_max_micro_usd,
+       k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
+FROM hyperliquid_keys k
+LEFT JOIN hyperliquid_daily_usage d ON d.account_id = k.account_id AND d.day_utc = ?
+ORDER BY k.created_at ASC`, day)
 	if err != nil {
 		return nil, err
 	}
@@ -204,24 +340,19 @@ FROM hyperliquid_keys ORDER BY created_at ASC`)
 	out := make([]HyperliquidKeyPublic, 0)
 	for rows.Next() {
 		var (
-			item        HyperliquidKeyPublic
-			lastNonce   int64
-			maxNotional int64
-			maxLev      int64
+			item                                                                              HyperliquidKeyPublic
+			lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent int64
+			allowedAssetsJSON                                                                 string
 		)
-		if err := rows.Scan(&item.AccountID, &item.MainAddress, &item.AgentAddress, &item.Network,
-			&lastNonce, &maxNotional, &maxLev, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		if err := rows.Scan(
+			&item.AccountID, &item.MainAddress, &item.AgentAddress, &item.Network,
+			&lastNonce, &maxNotional, &maxDailyNotional, &maxLev,
+			&allowedAssetsJSON, &maxPriceBps, &autoApprove,
+			&item.CreatedAt, &item.UpdatedAt, &spent,
+		); err != nil {
 			return nil, err
 		}
-		if lastNonce > 0 {
-			item.LastNonce = uint64(lastNonce)
-		}
-		if maxNotional > 0 {
-			item.MaxNotionalMicroUSD = uint64(maxNotional)
-		}
-		if maxLev > 0 {
-			item.MaxLeverage = uint32(maxLev)
-		}
+		hydrateHyperliquidKeyPublic(&item, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON)
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -242,12 +373,53 @@ func (s *Service) DeleteHyperliquidAgentKey(ctx context.Context, accountID strin
 	if err != nil {
 		return false, err
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM hyperliquid_daily_usage WHERE account_id = ?`, acctID)
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return false, nil
 	}
 	_ = s.appendAuditLocked(ctx, "hl:"+acctID, "hyperliquid_key_deleted", "owner", "Deleted Hyperliquid agent key from custody vault", "")
 	return true, nil
+}
+
+// RequiresHyperliquidOrderStepUp reports whether signing intent via IPC requires an owner step-up proof.
+func (s *Service) RequiresHyperliquidOrderStepUp(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return false, errors.New("custody store closed")
+	}
+	hasOwner, err := s.hasOwnerAuthLocked(ctx)
+	if err != nil {
+		return false, err
+	}
+	var passkeyCount int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM owner_passkeys`).Scan(&passkeyCount)
+	if !hasOwner && passkeyCount == 0 && !s.cfg.RequireOwnerAuth {
+		return false, nil
+	}
+	acctID, err := validateHyperliquidAccountID(accountID)
+	if err != nil {
+		return true, nil
+	}
+	var netName string
+	var autoApprove int64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT network, auto_approve_max_micro_usd FROM hyperliquid_keys WHERE account_id = ?`, acctID,
+	).Scan(&netName, &autoApprove); err != nil {
+		return true, nil
+	}
+	if strings.EqualFold(strings.TrimSpace(netName), "mainnet") {
+		return true, nil
+	}
+	if autoApprove <= 0 {
+		return true, nil
+	}
+	notional, nErr := venuecrypto.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
+	if nErr != nil {
+		return false, nil
+	}
+	return notional > uint64(autoApprove), nil
 }
 
 func (s *Service) loadAndGuardHyperliquidKeyLocked(ctx context.Context, accountID, reqNetwork string, nonce uint64) (
@@ -261,16 +433,23 @@ func (s *Service) loadAndGuardHyperliquidKeyLocked(ctx context.Context, accountI
 		return HyperliquidKeyPublic{}, nil, err
 	}
 	var (
-		kn, kc      []byte
-		lastNonce   int64
-		maxNotional int64
-		maxLev      int64
+		kn, kc                                                                            []byte
+		lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent int64
+		allowedAssetsJSON                                                                 string
 	)
+	day := s.dayUTC()
 	err = s.db.QueryRowContext(ctx, `
-SELECT account_id, main_address, agent_address, network, key_nonce, key_ciphertext, last_nonce, max_notional_micro_usd, max_leverage, created_at, updated_at
-FROM hyperliquid_keys WHERE account_id = ?`, acctID).Scan(
+SELECT k.account_id, k.main_address, k.agent_address, k.network, k.key_nonce, k.key_ciphertext,
+       k.last_nonce, k.max_notional_micro_usd, k.max_daily_notional_micro_usd, k.max_leverage,
+       k.allowed_assets_json, k.max_price_bps_deviation, k.auto_approve_max_micro_usd,
+       k.created_at, k.updated_at, COALESCE(d.spent_micro_usd, 0)
+FROM hyperliquid_keys k
+LEFT JOIN hyperliquid_daily_usage d ON d.account_id = k.account_id AND d.day_utc = ?
+WHERE k.account_id = ?`, day, acctID).Scan(
 		&pub.AccountID, &pub.MainAddress, &pub.AgentAddress, &pub.Network,
-		&kn, &kc, &lastNonce, &maxNotional, &maxLev, &pub.CreatedAt, &pub.UpdatedAt,
+		&kn, &kc, &lastNonce, &maxNotional, &maxDailyNotional, &maxLev,
+		&allowedAssetsJSON, &maxPriceBps, &autoApprove,
+		&pub.CreatedAt, &pub.UpdatedAt, &spent,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid account %q not registered", ErrWalletNotFound, acctID)
@@ -278,15 +457,8 @@ FROM hyperliquid_keys WHERE account_id = ?`, acctID).Scan(
 	if err != nil {
 		return HyperliquidKeyPublic{}, nil, err
 	}
-	if lastNonce > 0 {
-		pub.LastNonce = uint64(lastNonce)
-	}
-	if maxNotional > 0 {
-		pub.MaxNotionalMicroUSD = uint64(maxNotional)
-	}
-	if maxLev > 0 {
-		pub.MaxLeverage = uint32(maxLev)
-	}
+	hydrateHyperliquidKeyPublic(&pub, lastNonce, maxNotional, maxDailyNotional, maxLev, maxPriceBps, autoApprove, spent, allowedAssetsJSON)
+
 	wantNet := strings.ToLower(strings.TrimSpace(reqNetwork))
 	if wantNet != "" && wantNet != pub.Network {
 		return HyperliquidKeyPublic{}, nil, fmt.Errorf("%w: hyperliquid network mismatch (stored=%s requested=%s)", ErrPolicyDenied, pub.Network, wantNet)
@@ -304,7 +476,8 @@ FROM hyperliquid_keys WHERE account_id = ?`, acctID).Scan(
 	return pub, privBytes, nil
 }
 
-// SignHyperliquidOrder validates policy, enforces monotonic SQLite nonce and Mainnet custody gate,
+// SignHyperliquidOrder validates signer-authoritative policy (caller can only tighten), enforces monotonic
+// SQLite nonce, atomic daily notional cap, price deviation collar, and Mainnet custody gate,
 // and computes a native secp256k1/EIP-712 Hyperliquid order signature inside fased-signer.
 func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (venuecrypto.HyperliquidSignedAction, error) {
 	s.mu.Lock()
@@ -326,38 +499,64 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 	}
 	defer clear(privBytes)
 
-	if len(policy.AllowedAssets) > 0 && !slices.Contains(policy.AllowedAssets, intent.Asset) {
+	if len(pub.AllowedAssets) > 0 && !assetAllowedFold(pub.AllowedAssets, intent.Asset) {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: asset %q not in vault allowedAssets", ErrPolicyDenied, intent.Asset)
+	}
+	if len(policy.AllowedAssets) > 0 && !assetAllowedFold(policy.AllowedAssets, intent.Asset) {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: asset %q not in allowedAssets", ErrPolicyDenied, intent.Asset)
 	}
-	if intent.Leverage == 0 || intent.Leverage > venuecrypto.HyperliquidMaxHardLeverage {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds hard cap %dx", ErrPolicyDenied, intent.Leverage, venuecrypto.HyperliquidMaxHardLeverage)
+
+	effectiveLev := uint32(venuecrypto.HyperliquidMaxHardLeverage)
+	if pub.MaxLeverage > 0 && pub.MaxLeverage < effectiveLev {
+		effectiveLev = pub.MaxLeverage
 	}
-	if policy.MaxLeverage > 0 && intent.Leverage > policy.MaxLeverage {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds policy cap %dx", ErrPolicyDenied, intent.Leverage, policy.MaxLeverage)
+	if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveLev {
+		effectiveLev = policy.MaxLeverage
 	}
-	if pub.MaxLeverage > 0 && intent.Leverage > pub.MaxLeverage {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds vault cap %dx", ErrPolicyDenied, intent.Leverage, pub.MaxLeverage)
+	if intent.Leverage == 0 || intent.Leverage > effectiveLev {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds effective cap %dx", ErrPolicyDenied, intent.Leverage, effectiveLev)
 	}
+
 	notional, err := venuecrypto.ComputeNotionalMicroUSD(intent.LimitPrice, intent.Size)
 	if err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, err)
 	}
-	if notional > venuecrypto.HyperliquidMaxHardNotionalMicroUSD {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional exceeds hard cap", ErrPolicyDenied)
+	effectiveNotional := venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	if pub.MaxNotionalMicroUSD > 0 && pub.MaxNotionalMicroUSD < effectiveNotional {
+		effectiveNotional = pub.MaxNotionalMicroUSD
 	}
-	if policy.MaxNotionalMicroUSD > 0 && notional > policy.MaxNotionalMicroUSD {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds policy cap %d", ErrPolicyDenied, notional, policy.MaxNotionalMicroUSD)
+	if policy.MaxNotionalMicroUSD > 0 && policy.MaxNotionalMicroUSD < effectiveNotional {
+		effectiveNotional = policy.MaxNotionalMicroUSD
 	}
-	if pub.MaxNotionalMicroUSD > 0 && notional > pub.MaxNotionalMicroUSD {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds vault cap %d", ErrPolicyDenied, notional, pub.MaxNotionalMicroUSD)
+	if notional > effectiveNotional {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d exceeds effective cap %d", ErrPolicyDenied, notional, effectiveNotional)
 	}
-	if policy.MaxOrderPriceBpsDeviation > 0 && strings.TrimSpace(intent.ReferenceMarkPrice) != "" {
+
+	effectiveDailyCap := pub.MaxDailyNotionalMicroUSD
+	if effectiveDailyCap == 0 {
+		effectiveDailyCap = venuecrypto.HyperliquidMaxHardNotionalMicroUSD
+	}
+	if notional > effectiveDailyCap || pub.DailySpentMicroUSD > math.MaxUint64-notional || pub.DailySpentMicroUSD+notional > effectiveDailyCap {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, pub.DailySpentMicroUSD, effectiveDailyCap)
+	}
+
+	effectivePriceBps := pub.MaxPriceBpsDeviation
+	if effectivePriceBps == 0 {
+		effectivePriceBps = defaultHyperliquidMaxPriceBpsDeviation
+	}
+	if policy.MaxOrderPriceBpsDeviation > 0 && policy.MaxOrderPriceBpsDeviation < effectivePriceBps {
+		effectivePriceBps = policy.MaxOrderPriceBpsDeviation
+	}
+	if effectivePriceBps > 0 {
+		if strings.TrimSpace(intent.ReferenceMarkPrice) == "" {
+			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: referenceMarkPrice is required for price deviation collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
+		}
 		devBps, hasRem, dErr := venuecrypto.PriceDeviationBps(intent.LimitPrice, intent.ReferenceMarkPrice)
 		if dErr != nil {
 			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: %v", ErrPolicyDenied, dErr)
 		}
-		if devBps > uint64(policy.MaxOrderPriceBpsDeviation) || (devBps == uint64(policy.MaxOrderPriceBpsDeviation) && hasRem) {
-			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: limit price deviation exceeds collar (%d bps)", ErrPolicyDenied, policy.MaxOrderPriceBpsDeviation)
+		if devBps > uint64(effectivePriceBps) || (devBps == uint64(effectivePriceBps) && hasRem) {
+			return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: limit price deviation exceeds collar (%d bps)", ErrPolicyDenied, effectivePriceBps)
 		}
 	}
 
@@ -378,7 +577,40 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
-	res, err := s.db.ExecContext(ctx,
+	day := s.dayUTC()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO hyperliquid_daily_usage(account_id, day_utc, spent_micro_usd) VALUES (?, ?, 0)`,
+		pub.AccountID, day,
+	); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	var spentRaw int64
+	if err := tx.QueryRowContext(ctx,
+		`SELECT spent_micro_usd FROM hyperliquid_daily_usage WHERE account_id = ? AND day_utc = ?`,
+		pub.AccountID, day,
+	).Scan(&spentRaw); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if spentRaw < 0 {
+		spentRaw = 0
+	}
+	curSpent := uint64(spentRaw)
+	if curSpent > math.MaxUint64-notional || curSpent+notional > effectiveDailyCap {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: notional %d + daily spent %d exceeds daily cap %d", ErrPolicyDenied, notional, curSpent, effectiveDailyCap)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE hyperliquid_daily_usage SET spent_micro_usd = spent_micro_usd + ? WHERE account_id = ? AND day_utc = ?`,
+		int64(notional), pub.AccountID, day,
+	); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	res, err := tx.ExecContext(ctx,
 		`UPDATE hyperliquid_keys SET last_nonce = ?, updated_at = ? WHERE account_id = ? AND last_nonce < ?`,
 		int64(intent.Nonce), nowSec, pub.AccountID, int64(intent.Nonce),
 	)
@@ -388,8 +620,11 @@ func (s *Service) SignHyperliquidOrder(ctx context.Context, accountID string, in
 	if n, _ := res.RowsAffected(); n != 1 {
 		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: concurrent hyperliquid nonce collision", ErrPolicyConflict)
 	}
-	if err := s.appendAuditLocked(ctx, "hl:"+pub.AccountID, "hyperliquid_order_signed", "signer",
+	if err := s.appendAuditExecLocked(ctx, tx, "hl:"+pub.AccountID, "hyperliquid_order_signed", "signer",
 		fmt.Sprintf("Signed HL %s order %s buy=%t sz=%s px=%s nonce=%d", pub.Network, intent.Asset, intent.IsBuy, intent.Size, intent.LimitPrice, intent.Nonce), ""); err != nil {
+		return venuecrypto.HyperliquidSignedAction{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 
@@ -423,6 +658,10 @@ func (s *Service) SignHyperliquidCancel(ctx context.Context, accountID string, i
 		return venuecrypto.HyperliquidSignedAction{}, err
 	}
 	defer clear(privBytes)
+
+	if len(pub.AllowedAssets) > 0 && strings.TrimSpace(intent.Asset) != "" && !assetAllowedFold(pub.AllowedAssets, intent.Asset) {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: asset %q not in vault allowedAssets", ErrPolicyDenied, intent.Asset)
+	}
 
 	actionMP, err := venuecrypto.EncodeHyperliquidCancelAction(intent)
 	if err != nil {
@@ -485,14 +724,19 @@ func (s *Service) SignHyperliquidUpdateLeverage(ctx context.Context, accountID s
 	}
 	defer clear(privBytes)
 
-	if intent.Leverage == 0 || intent.Leverage > venuecrypto.HyperliquidMaxHardLeverage {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds hard cap %dx", ErrPolicyDenied, intent.Leverage, venuecrypto.HyperliquidMaxHardLeverage)
+	if len(pub.AllowedAssets) > 0 && strings.TrimSpace(intent.Asset) != "" && !assetAllowedFold(pub.AllowedAssets, intent.Asset) {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: asset %q not in vault allowedAssets", ErrPolicyDenied, intent.Asset)
 	}
-	if policy.MaxLeverage > 0 && intent.Leverage > policy.MaxLeverage {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds policy cap %dx", ErrPolicyDenied, intent.Leverage, policy.MaxLeverage)
+
+	effectiveLev := uint32(venuecrypto.HyperliquidMaxHardLeverage)
+	if pub.MaxLeverage > 0 && pub.MaxLeverage < effectiveLev {
+		effectiveLev = pub.MaxLeverage
 	}
-	if pub.MaxLeverage > 0 && intent.Leverage > pub.MaxLeverage {
-		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds vault cap %dx", ErrPolicyDenied, intent.Leverage, pub.MaxLeverage)
+	if policy.MaxLeverage > 0 && policy.MaxLeverage < effectiveLev {
+		effectiveLev = policy.MaxLeverage
+	}
+	if intent.Leverage == 0 || intent.Leverage > effectiveLev {
+		return venuecrypto.HyperliquidSignedAction{}, fmt.Errorf("%w: leverage %dx exceeds effective cap %dx", ErrPolicyDenied, intent.Leverage, effectiveLev)
 	}
 
 	actionMP, err := venuecrypto.EncodeHyperliquidUpdateLeverageAction(intent)

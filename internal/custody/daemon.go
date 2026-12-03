@@ -365,22 +365,19 @@ func (s *SocketServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	list, err := s.svc.ListWallets(r.Context())
+	sec, err := s.svc.SecurityStatus(r.Context())
 	if err != nil {
 		writeSockErr(w, err)
 		return
 	}
-	sec, _ := s.svc.SecurityStatus(r.Context())
 	sec.ProcessIsolated = true
 	sec.SocketPath = s.sockPath
 	sec.AllowedPeerUID = s.allowedPeerUID
-	auditCount, auditErr := s.svc.VerifyAuditChain(r.Context())
 	writeSockJSON(w, http.StatusOK, map[string]any{
 		"ok":                 true,
-		"wallets":            len(list),
 		"security":           sec,
-		"auditChainCount":    auditCount,
-		"auditChainVerified": auditErr == nil,
+		"auditChainCount":    sec.AuditCount,
+		"auditChainVerified": sec.AuditAnchorValid,
 	})
 }
 
@@ -942,6 +939,14 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
+			return
+		}
+		needStepUp, err := s.svc.RequiresHyperliquidOrderStepUp(r.Context(), accountID, req.Intent)
+		if err != nil {
+			writeSockErr(w, err)
+			return
+		}
+		if needStepUp && !s.requireOwnerProof(w, r, "hyperliquid-sign", accountID) {
 			return
 		}
 		out, err := s.svc.SignHyperliquidOrder(r.Context(), accountID, req.Intent, req.Policy)

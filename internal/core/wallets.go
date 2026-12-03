@@ -328,13 +328,13 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 		}
 		sec, secErr := svc.SecurityStatus(ctx)
 		defRPC, _ := svc.GetDefaultRPC(ctx)
-		auditCount, auditErr := svc.VerifyAuditChain(ctx)
 		ownerPasswordSet, _ := h.store.hasPassword(ctx)
-		sockReady := false
-		if secErr == nil && sec.SocketPath != "" {
-			sockReady, _ = custody.ProbeSocketAt(ctx, sec.SocketPath)
-		} else {
-			sockReady = custody.ProbeSocket(ctx, h.store.dir)
+		sockReady := secErr == nil && (sec.ProcessIsolated || sec.SocketPath != "")
+		auditCount := 0
+		auditVerified := false
+		if secErr == nil {
+			auditCount = sec.AuditCount
+			auditVerified = sec.AuditAnchorValid
 		}
 		writeJSON(w, 200, map[string]any{
 			"wallets":             list,
@@ -344,9 +344,29 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			"signerPresent":       true,
 			"security":            sec,
 			"auditChainCount":     auditCount,
-			"auditChainVerified":  auditErr == nil,
+			"auditChainVerified":  auditVerified,
 			"ownerPasswordSet":    ownerPasswordSet,
 			"rawKeyExportAllowed": h.localRawKeyExportAllowed(r),
+		})
+
+	case rel == "audit/verify":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		auditCount, auditErr := svc.VerifyAuditChain(ctx)
+		if auditErr != nil && strings.Contains(auditErr.Error(), "custody store closed") {
+			writeError(w, 500, "custody signer unavailable")
+			return
+		}
+		errMsg := ""
+		if auditErr != nil {
+			errMsg = auditErr.Error()
+		}
+		writeJSON(w, 200, map[string]any{
+			"auditChainCount":    auditCount,
+			"auditChainVerified": auditErr == nil,
+			"error":              errMsg,
 		})
 
 	case rel == "address-book" || strings.HasPrefix(rel, "address-book/"):

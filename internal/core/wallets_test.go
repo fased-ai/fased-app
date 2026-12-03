@@ -3,14 +3,17 @@ package core
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
 )
@@ -582,5 +585,93 @@ func TestWalletsVaultLockUnlockAndIdlePolicyHTTP(t *testing.T) {
 	idleResp.Body.Close()
 	if idleResp.StatusCode != http.StatusOK || !strings.Contains(string(rawIdle), `"idleLockMinutes":10`) {
 		t.Fatalf("PUT /vault/idle-lock: %d %s", idleResp.StatusCode, rawIdle)
+	}
+}
+
+func TestWalletsListFastAnchorAndAuditVerifyEndpoint(t *testing.T) {
+	t.Parallel()
+	signerDir := t.TempDir()
+	signerSvc, err := custody.NewService(custody.Config{
+		DataDir:     signerDir,
+		FixtureMode: true,
+		FastKDF:     true,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = signerSvc.Close() })
+	sockSrv, err := custody.StartSocketServerAt(signerSvc, filepath.Join(signerDir, "app.sock"), os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt: %v", err)
+	}
+	t.Cleanup(func() { _ = sockSrv.Close(t.Context()) })
+
+	for i := 0; i < 20; i++ {
+		if _, cErr := signerSvc.CreateNativeWallet(t.Context(), fmt.Sprintf("HTTP-Fast-%02d", i), custody.RoleTrading, "https://api.devnet.solana.com"); cErr != nil {
+			t.Fatalf("CreateNativeWallet(%d): %v", i, cErr)
+		}
+	}
+
+	s := fixtureStore(t)
+	s.providerFixture = true
+	s.ConfigureCustodySocket(sockSrv.SocketPath())
+	ts, token, _ := startV2HTTPTestServer(t, s)
+
+	// Warm up + measure GET /api/v1/wallets.
+	warm := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets", "", token, "", "", "application/json")
+	warm.Body.Close()
+	if warm.StatusCode != http.StatusOK {
+		t.Fatalf("warmup GET /wallets: %d", warm.StatusCode)
+	}
+	start := time.Now()
+	const iters = 5
+	for i := 0; i < iters; i++ {
+		resp := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets", "", token, "", "", "application/json")
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /wallets iter %d: %d %s", i, resp.StatusCode, raw)
+		}
+		var out struct {
+			Count              int  `json:"count"`
+			SocketReady        bool `json:"socketReady"`
+			AuditChainCount    int  `json:"auditChainCount"`
+			AuditChainVerified bool `json:"auditChainVerified"`
+		}
+		if uErr := json.Unmarshal(raw, &out); uErr != nil {
+			t.Fatalf("unmarshal GET /wallets: %v", uErr)
+		}
+		if out.Count != 20 || !out.SocketReady || !out.AuditChainVerified || out.AuditChainCount < 20 {
+			t.Fatalf("unexpected GET /wallets response: %+v", out)
+		}
+	}
+	avg := time.Since(start) / iters
+	t.Logf("GET /api/v1/wallets (20 wallets, isolated socket) avg=%v", avg)
+
+	// 1. On-demand /audit/verify passes before tamper.
+	vOK := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/audit/verify", "", token, "", "", "application/json")
+	rawOK, _ := io.ReadAll(vOK.Body)
+	vOK.Body.Close()
+	if vOK.StatusCode != http.StatusOK || !strings.Contains(string(rawOK), `"auditChainVerified":true`) {
+		t.Fatalf("GET /audit/verify before tamper: %d %s", vOK.StatusCode, rawOK)
+	}
+
+	// 2. Tamper one audit row in SQLite; GET /wallets still uses O(1) anchor, while /audit/verify catches it!
+	dbPath := filepath.Join(signerDir, "signer-vault", "custody.sqlite")
+	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE audit_log SET payload_json = replace(payload_json, 'wallet_created', 'wallet_tampered') WHERE rowid = (SELECT MIN(rowid) FROM audit_log)`); err != nil {
+		_ = db.Close()
+		t.Fatalf("tamper audit_log: %v", err)
+	}
+	_ = db.Close()
+
+	vBad := doV2JSONRequest(t, http.MethodGet, ts.URL+"/api/v1/wallets/audit/verify", "", token, "", "", "application/json")
+	rawBad, _ := io.ReadAll(vBad.Body)
+	vBad.Body.Close()
+	if vBad.StatusCode != http.StatusOK || !strings.Contains(string(rawBad), `"auditChainVerified":false`) {
+		t.Fatalf("expected GET /audit/verify to detect tampered audit row, got %d %s", vBad.StatusCode, rawBad)
 	}
 }

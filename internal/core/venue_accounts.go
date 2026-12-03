@@ -246,6 +246,30 @@ func normalizeVenuePolicy(p VenueAccountPolicy, withdrawalsEnabled bool) (VenueA
 	return out, nil
 }
 
+func normalizeHyperliquidPairAssets(pairs []string) []string {
+	if len(pairs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(pairs))
+	out := make([]string, 0, len(pairs))
+	for _, p := range pairs {
+		clean := strings.ToUpper(strings.TrimSpace(p))
+		clean = strings.TrimSuffix(clean, "-PERP")
+		if idx := strings.IndexByte(clean, '/'); idx > 0 {
+			clean = clean[:idx]
+		}
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
+}
+
 func enrichVenueBrokerPublic(pub *VenueAccountPublic) {
 	if pub == nil {
 		return
@@ -347,14 +371,25 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 			if pol.MaxOrderUSD > 0 {
 				maxNotionalMicro = uint64(pol.MaxOrderUSD * 1_000_000)
 			}
+			maxDailyMicro := uint64(0)
+			if pol.MaxDailyVolumeUSD > 0 {
+				maxDailyMicro = uint64(pol.MaxDailyVolumeUSD * 1_000_000)
+			}
+			autoApproveMicro := uint64(0)
+			if !rec.WithdrawalsEnabled && (pol.ApprovalMode == "bounded_auto" || pol.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
+				autoApproveMicro = maxNotionalMicro
+			}
 			hlPub, hErr := cs.RegisterHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
-				AccountID:           id,
-				MainAddress:         rec.MainAddress,
-				AgentAddress:        rec.AgentAddress,
-				AgentPrivateKey:     strings.TrimSpace(req.AgentPrivateKey),
-				Network:             rec.Network,
-				MaxNotionalMicroUSD: maxNotionalMicro,
-				MaxLeverage:         pol.MaxLeverage,
+				AccountID:                id,
+				MainAddress:              rec.MainAddress,
+				AgentAddress:             rec.AgentAddress,
+				AgentPrivateKey:          strings.TrimSpace(req.AgentPrivateKey),
+				Network:                  rec.Network,
+				MaxNotionalMicroUSD:      maxNotionalMicro,
+				MaxDailyNotionalMicroUSD: maxDailyMicro,
+				MaxLeverage:              pol.MaxLeverage,
+				AllowedAssets:            normalizeHyperliquidPairAssets(pol.AllowedPairs),
+				AutoApproveMaxMicroUSD:   autoApproveMicro,
 			})
 			if hErr != nil {
 				return VenueAccountPublic{}, hErr
@@ -525,14 +560,25 @@ func (s *Store) MigrateLegacyHyperliquidAgentKeys(ctx context.Context) (int, err
 		if list[i].Policy.MaxOrderUSD > 0 {
 			maxNotionalMicro = uint64(list[i].Policy.MaxOrderUSD * 1_000_000)
 		}
+		maxDailyMicro := uint64(0)
+		if list[i].Policy.MaxDailyVolumeUSD > 0 {
+			maxDailyMicro = uint64(list[i].Policy.MaxDailyVolumeUSD * 1_000_000)
+		}
+		autoApproveMicro := uint64(0)
+		if !list[i].WithdrawalsEnabled && (list[i].Policy.ApprovalMode == "bounded_auto" || list[i].Policy.ApprovalMode == "semi_auto") && maxNotionalMicro > 0 {
+			autoApproveMicro = maxNotionalMicro
+		}
 		hlPub, rErr := cs.RegisterHyperliquidAgentKey(ctx, custody.HyperliquidKeyRegisterRequest{
-			AccountID:           list[i].ID,
-			MainAddress:         list[i].MainAddress,
-			AgentAddress:        list[i].AgentAddress,
-			AgentPrivateKey:     strings.TrimSpace(rawPriv),
-			Network:             list[i].Network,
-			MaxNotionalMicroUSD: maxNotionalMicro,
-			MaxLeverage:         list[i].Policy.MaxLeverage,
+			AccountID:                list[i].ID,
+			MainAddress:              list[i].MainAddress,
+			AgentAddress:             list[i].AgentAddress,
+			AgentPrivateKey:          strings.TrimSpace(rawPriv),
+			Network:                  list[i].Network,
+			MaxNotionalMicroUSD:      maxNotionalMicro,
+			MaxDailyNotionalMicroUSD: maxDailyMicro,
+			MaxLeverage:              list[i].Policy.MaxLeverage,
+			AllowedAssets:            normalizeHyperliquidPairAssets(list[i].Policy.AllowedPairs),
+			AutoApproveMaxMicroUSD:   autoApproveMicro,
 		})
 		if rErr != nil {
 			return migrated, rErr

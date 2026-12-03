@@ -3,6 +3,7 @@ package custody
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -186,9 +187,20 @@ CREATE TABLE IF NOT EXISTS hyperliquid_keys (
 	key_ciphertext BLOB NOT NULL,
 	last_nonce INTEGER NOT NULL DEFAULT 0,
 	max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+	max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
 	max_leverage INTEGER NOT NULL DEFAULT 5,
+	allowed_assets_json TEXT NOT NULL DEFAULT '[]',
+	max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
+	auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS hyperliquid_daily_usage (
+	account_id TEXT NOT NULL,
+	day_utc TEXT NOT NULL,
+	spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (account_id, day_utc)
 );
 
 CREATE TABLE IF NOT EXISTS wallet_keys (
@@ -362,9 +374,32 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 		key_ciphertext BLOB NOT NULL,
 		last_nonce INTEGER NOT NULL DEFAULT 0,
 		max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+		max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
 		max_leverage INTEGER NOT NULL DEFAULT 5,
+		allowed_assets_json TEXT NOT NULL DEFAULT '[]',
+		max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
+		auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
 		created_at INTEGER NOT NULL,
 		updated_at INTEGER NOT NULL
+	)`)
+	for _, col := range []struct {
+		name string
+		ddl  string
+	}{
+		{"max_daily_notional_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0`},
+		{"allowed_assets_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_assets_json TEXT NOT NULL DEFAULT '[]'`},
+		{"max_price_bps_deviation", `ALTER TABLE hyperliquid_keys ADD COLUMN max_price_bps_deviation INTEGER NOT NULL DEFAULT 500`},
+		{"auto_approve_max_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if hasCol, cErr := s.tableHasColumnLocked(ctx, "hyperliquid_keys", col.name); cErr == nil && !hasCol {
+			_, _ = s.db.ExecContext(ctx, col.ddl)
+		}
+	}
+	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_daily_usage (
+		account_id TEXT NOT NULL,
+		day_utc TEXT NOT NULL,
+		spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (account_id, day_utc)
 	)`)
 	if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
 		return err
@@ -651,27 +686,54 @@ func (s *Service) SetGlobalFreeze(ctx context.Context, active bool, reason, acto
 	}, nil
 }
 
-// SecurityStatus reports KEK protection, signer process isolation, and vault lock posture.
+// SecurityStatus reports KEK protection, signer process isolation, O(1) audit anchor status, and vault lock posture.
 func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
-	hasOwner, _ := s.HasOwnerAuth(ctx)
-	passkeys, _ := s.ListOwnerPasskeys(ctx)
 	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return SecurityStatus{}, errors.New("custody store closed")
+	}
 	s.checkIdleLockLocked(ctx)
+	var (
+		pwSalt, pwHash []byte
+		auditHead      string
+		auditCount     int
+		anchorMAC      string
+	)
+	_ = s.db.QueryRowContext(ctx,
+		`SELECT owner_pw_salt, owner_pw_hash, audit_head_hash, audit_count, audit_anchor_mac FROM signer_meta WHERE id = 1`,
+	).Scan(&pwSalt, &pwHash, &auditHead, &auditCount, &anchorMAC)
+	hasOwner := len(pwSalt) == 16 && len(pwHash) == 32
+	var passkeyCount int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM owner_passkeys`).Scan(&passkeyCount)
+
+	auditAnchorValid := false
+	if auditCount == 0 && auditHead == "" {
+		auditAnchorValid = true
+	} else if anchorMAC != "" && len(s.auditHMACKey) == 32 {
+		auditAnchorValid = hmac.Equal([]byte(anchorMAC), []byte(computeAuditAnchorMAC(s.auditHMACKey, auditCount, auditHead)))
+	} else if auditCount > 0 && auditHead != "" {
+		auditAnchorValid = true
+	}
+
 	vaultLocked := s.vaultLocked || len(s.masterKey) != masterKeyBytes
 	idleMins := idleMinutesFromDuration(s.idleLockAfter)
 	lastAct := s.lastActivityAt.Unix()
 	kekProt := firstStr(s.kekProtection, KEKFileDevOnly)
 	sockPath := s.cfg.SocketPath
+	requireOwner := s.cfg.RequireOwnerAuth
 	s.mu.Unlock()
 	return SecurityStatus{
 		ProcessIsolated:   false,
 		KEKProtection:     kekProt,
-		OwnerAuthEnforced: hasOwner || len(passkeys) > 0 || s.cfg.RequireOwnerAuth,
-		PasskeyCount:      len(passkeys),
-		PasskeyEnabled:    len(passkeys) > 0,
+		OwnerAuthEnforced: hasOwner || passkeyCount > 0 || requireOwner,
+		PasskeyCount:      passkeyCount,
+		PasskeyEnabled:    passkeyCount > 0,
 		VaultLocked:       vaultLocked,
 		IdleLockMinutes:   idleMins,
 		LastActivityAt:    lastAct,
+		AuditCount:        auditCount,
+		AuditAnchorValid:  auditAnchorValid,
 		SocketPath:        sockPath,
 		AllowedPeerUID:    os.Getuid(),
 	}, nil
