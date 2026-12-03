@@ -13,7 +13,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/bundle"
 	"github.com/fased-ai/fased-app/internal/localinstall"
-	"golang.org/x/sys/unix"
 )
 
 func TestBrowserInstallDoesNotRequireWalletWindowRuntime(t *testing.T) {
@@ -69,30 +68,8 @@ func TestBrowserInstallEntryDoesNotRequireWalletWindowRuntime(t *testing.T) {
 		t.Fatal(err)
 	}
 	pin := saveInstallationBundle(t, dir, manifest)
-	fd, err := unix.MemfdCreate("fased-verified-executable", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING|unix.MFD_EXEC)
-	if err == unix.EINVAL {
-		fd, err = unix.MemfdCreate("fased-verified-executable", unix.MFD_CLOEXEC|unix.MFD_ALLOW_SEALING)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	image := os.NewFile(uintptr(fd), "browser-install")
-	defer image.Close()
-	if _, err = source.Seek(0, io.SeekStart); err == nil {
-		_, err = io.Copy(image, source)
-	}
-	if err == nil {
-		err = image.Chmod(0500)
-	}
-	if err == nil {
-		_, err = unix.FcntlInt(image.Fd(), unix.F_ADD_SEALS, unix.F_SEAL_WRITE|unix.F_SEAL_GROW|unix.F_SEAL_SHRINK|unix.F_SEAL_SEAL)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
 	home := t.TempDir()
-	command := exec.CommandContext(t.Context(), "/proc/self/fd/3", "-test.run=^TestBrowserInstallEntryDoesNotRequireWalletWindowRuntime$")
-	command.ExtraFiles = []*os.File{image}
+	command := exec.CommandContext(t.Context(), filepath.Join(dir, localinstall.EngineName()), "-test.run=^TestBrowserInstallEntryDoesNotRequireWalletWindowRuntime$")
 	command.Env = append(os.Environ(), "HOME="+home, "FASED_TEST_BROWSER_INSTALL=1", "FASED_TEST_BUNDLE="+dir, "FASED_TEST_PIN="+pin,
 		"FASED_TEST_ROOT="+filepath.Join(home, "app"), "FASED_TEST_DATA="+filepath.Join(home, "data"))
 	if output, err := command.CombinedOutput(); err != nil {

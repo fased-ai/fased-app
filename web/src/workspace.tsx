@@ -159,12 +159,14 @@ function getRoute() {
     intel: "news",
     memory: "agents/memory",
     "agents/bots": "agents/tasks",
-    terminals: "terminals/jupiter",
+    terminals: "trade",
+    "terminals/jupiter": "trade",
+    "terminals/hyperliquid": "trade",
     mine: "mine",
     mining: "mine",
     "mine/discover": "mine",
-    onchain: "terminals/jupiter",
-    hyperliquid: "terminals/hyperliquid",
+    onchain: "trade",
+    hyperliquid: "trade",
     charts: "trade",
     markets: "trade",
     worldmap: "news",
@@ -190,7 +192,7 @@ function getRoute() {
     route === "terminals/loss"
   )
     return "mine";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|terminals(\/(hyperliquid|jupiter))?|agents\/(review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|agents\/(review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )
     ? route
@@ -461,7 +463,7 @@ function useWorkspaceState() {
         return;
       }
       const next = getRoute();
-      if (window.location.hash === "#terminals")
+      if (/^#terminals(\/(jupiter|hyperliquid))?$/.test(window.location.hash))
         window.history.replaceState(window.history.state, "", `#${next}`);
       if (window.location.hash === "#agents/bots") {
         setFocusedTask("strategies");

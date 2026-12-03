@@ -1,15 +1,11 @@
 package core
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -24,46 +20,9 @@ func TestUpdateStatusObservationsNeverGrantAuthority(t *testing.T) {
 	if view.State != "not-configured" || view.Core.Phase != "idle" || view.Signer.State != "not-configured" || view.Signer.Locked != nil {
 		t.Fatal(view)
 	}
-	status := signer.Status{FixtureOnly: true, Locked: true}
-	calls := 0
-	s.fixture = func(_ context.Context, r signer.Request) (signer.Response, error) {
-		calls++
-		if r.Action != "status" {
-			t.Fatalf("administrative channel requested: %s", r.Action)
-		}
-		return signer.Response{Status: status}, nil
-	}
-	for _, tc := range []struct {
-		held, recovery bool
-		state          string
-	}{{false, false, "observed"}, {true, false, "signer-held"}, {true, true, "recovery-required"}} {
-		status.UpdateHeld, status.RecoveryRequired = tc.held, tc.recovery
-		view = s.ReadUpdateStatus(t.Context())
-		if view.State != tc.state || !view.ReadOnly || view.WalletSigner || view.FinancialExecution || view.AutomaticUpdates || view.Signer.Locked == nil || !*view.Signer.Locked {
-			t.Fatal(view)
-		}
-	}
-	if calls != 3 {
-		t.Fatal(calls)
-	}
 	after, e := s.UpdateSnapshot(t.Context(), before.ProbeID)
 	if e != nil || update.SnapshotDigest("core", before) != update.SnapshotDigest("core", after) {
 		t.Fatal("status changed metadata", e)
-	}
-	for _, unsupported := range []signer.Status{{}, {FixtureOnly: true, WalletSigner: true}, {FixtureOnly: true, FinancialExecution: true}, {FixtureOnly: true, UnattendedUnlock: true}} {
-		status = unsupported
-		view = s.ReadUpdateStatus(t.Context())
-		if view.State != "unavailable" || view.Signer.State != "unavailable" || view.Signer.Locked != nil {
-			t.Fatal(view)
-		}
-	}
-	s.fixture = func(context.Context, signer.Request) (signer.Response, error) {
-		return signer.Response{}, errors.New("private signer diagnostic")
-	}
-	view = s.ReadUpdateStatus(t.Context())
-	b, _ := json.Marshal(view)
-	if view.State != "unavailable" || strings.Contains(string(b), "private signer diagnostic") {
-		t.Fatal(string(b))
 	}
 }
 
@@ -93,13 +52,6 @@ func TestUpdateStatusPauseReleaseRestartAndDamagedMetadata(t *testing.T) {
 	view = s.ReadUpdateStatus(t.Context())
 	if view.Core.Phase != "released" || view.State != "not-configured" {
 		t.Fatal(view)
-	}
-	// A released app-owned tombstone never means an installed release or clears a new signer hold.
-	s.fixture = func(context.Context, signer.Request) (signer.Response, error) {
-		return signer.Response{Status: signer.Status{FixtureOnly: true, Locked: true, UpdateHeld: true}}, nil
-	}
-	if v := s.ReadUpdateStatus(t.Context()); v.State != "signer-held" {
-		t.Fatal(v)
 	}
 	if _, e = s.db.Exec("UPDATE update_pause SET document='{}' WHERE id=1"); e != nil {
 		t.Fatal(e)

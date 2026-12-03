@@ -8,7 +8,7 @@ import {
   buildInstallGateProbeScript,
   parseSoakArgs,
 } from "./soak-multi-os.mjs";
-import { renderEntry } from "./render-install-entry.mjs";
+import { renderDualTrackCliEntry } from "./render-install-entry.mjs";
 
 test("parseSoakArgs validates flags and defaults cleanly", () => {
   const def = parseSoakArgs([]);
@@ -48,25 +48,16 @@ test("parseSoakArgs validates flags and defaults cleanly", () => {
   );
 });
 
-test("buildInstallGateProbeScript preserves REMOTE_PLATFORMS and target arch gates", () => {
+test("buildInstallGateProbeScript validates unified rendered install.sh syntax", () => {
   const tpl = readFileSync(path.resolve("install.sh"), "utf8");
-  for (const seedRel of [
-    "release/public/ubuntu-attested-seed.json",
-    "release/public/linux-arm64-attested-seed.json",
-  ]) {
-    const seed = readFileSync(path.resolve(seedRel), "utf8");
-    const rendered = renderEntry(tpl, {
-      version: "0.2.1",
-      installer: Buffer.from("installer-bytes"),
-      seed: Buffer.from(seed),
+  for (const arch of ["amd64", "arm64"]) {
+    const rendered = renderDualTrackCliEntry(tpl, {
+      version: "0.6.0",
+      targets: [{ os: "linux", arch, archive: Buffer.from("archive-bytes") }],
     });
     const probe = buildInstallGateProbeScript(rendered);
-    assert.match(probe, /debian:12\)/);
-    assert.match(probe, /debian:13\)/);
-    assert.match(probe, /fedora:41\)/);
-    assert.match(probe, /fedora:45\)/);
-    assert.match(probe, /Remote requires a supported Linux release/);
     assert.match(probe, /INSTALL_GATE_PASS:/);
     execFileSync("bash", ["-n"], { input: probe, encoding: "utf8" });
+    execFileSync("bash", ["-n"], { input: rendered, encoding: "utf8" });
   }
 });

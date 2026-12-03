@@ -2,14 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-export const lanes = [
-  "core",
-  "signer",
-  "handoff",
-  "handoff_uid",
-  "inspection",
-  "vm",
-];
+export const lanes = ["core"];
 
 const releaseConfig = "release/ubuntu.json";
 const versionLine =
@@ -29,7 +22,6 @@ function versionOnly(base, head) {
     )
       return false;
 
-    // Latin-1 preserves every byte, including bytes outside the version line.
     const read = (ref) =>
       execFileSync("git", ["show", `${ref}:${releaseConfig}`]).toString(
         "latin1",
@@ -53,10 +45,9 @@ function versionOnly(base, head) {
   }
 }
 
-const releaseScriptFile =
-  /^scripts\/(?:install-entry\.test\.mjs|release-acceptance(?:\.test)?\.mjs|staged-acceptance-contract\.json|prepare-ubuntu-release(?:\.test)?\.mjs|publish-ubuntu-release\.mjs|publisher-journal\.mjs|release-ubuntu\.mjs|release-source\.mjs|attested-release\.test\.mjs|staged-package-guest\.(?:py|test\.py))$/;
+const releaseScriptFile = /^scripts\/(?:install-entry\.test\.mjs)$/;
 const agentCoreFile =
-  /^internal\/core\/(?:agent_(?!strategies(?:_|\.))|ai_|provider_|news_)[a-z0-9_]+\.(?:go|json)$/;
+  /^internal\/core\/(?:agent_|ai_|provider_|news_)[a-z0-9_]+\.(?:go|json)$/;
 
 export function classify(paths) {
   const plan = Object.fromEntries(lanes.map((lane) => [lane, false]));
@@ -107,6 +98,7 @@ export function classify(paths) {
   }
   return { ...plan, scope };
 }
+
 export function verifyGate(needs) {
   if (needs.documentation?.result !== "success")
     throw new Error("documentation must pass");
@@ -130,8 +122,6 @@ export function verifyGate(needs) {
     lanes.some((lane) => outputs[lane] !== "false")
   )
     throw new Error("invalid release-only selection");
-  if (outputs.signer === "true" && outputs.scope !== "full")
-    throw new Error("signer checks require full scope");
   if (
     needs["core-scenarios"]?.result !==
     (outputs.scope === "full" ? "success" : "skipped")
@@ -144,20 +134,12 @@ export function verifyGate(needs) {
     throw new Error("required result missing: core-packages");
   if (
     needs["build-artifacts"]?.result !==
-    (outputs.core === "true" ||
-    outputs.signer === "true" ||
-    outputs.inspection === "true"
-      ? "success"
-      : "skipped")
+    (outputs.core === "true" ? "success" : "skipped")
   )
     throw new Error("required result missing: build-artifacts");
   for (const [job, flag] of [
     ["core", "core"],
     ["browser", "core"],
-    ["signer", "signer"],
-    ["handoff", "handoff"],
-    ["handoff-uid", "handoff_uid"],
-    ["inspection-installed", "inspection"],
   ]) {
     const selected = outputs[flag];
     if (!["true", "false"].includes(selected))
@@ -166,6 +148,7 @@ export function verifyGate(needs) {
       throw new Error(`required result missing: ${job}`);
   }
 }
+
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
@@ -181,8 +164,6 @@ if (
       /^[a-f0-9]{40}$/.test(head ?? "") &&
       !/^0+$/.test(base)
     ) {
-      // Full PR diff, including deletions and both sides of renames. Never use
-      // only the last commit or unverified prior-run evidence to skip coverage.
       const mergeBase = execFileSync("git", ["merge-base", base, head], {
         encoding: "utf8",
       }).trim();

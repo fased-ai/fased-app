@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/fased-ai/fased-app/internal/update"
 )
@@ -29,7 +30,7 @@ func (s *Store) applicationUpdatePause(ctx context.Context, id string) (update.C
 	// This configuration has no wallet network. The OS controller must still
 	// prove that the signer is stopped and its directory is empty; this metadata
 	// checkpoint never makes either assertion or clears any hold.
-	if s.custodyNetwork != "" || s.fixture != nil && !s.unconfiguredProtectedSigner {
+	if s.custodyNetwork != "" {
 		return update.CorePauseReceipt{}, errors.New("installed custody requires the existing paired update controller")
 	}
 	if !s.aiMu.TryLock() {
@@ -56,8 +57,8 @@ func (s *Store) applicationUpdatePause(ctx context.Context, id string) (update.C
 	if e = tx.QueryRowContext(ctx, "SELECT document FROM accounts WHERE id=1").Scan(&raw); e != nil {
 		return update.CorePauseReceipt{}, e
 	}
-	var accounts AccountsRecord
-	if update.StrictJSON([]byte(raw), &accounts) != nil {
+	var accounts accountsCompatRecord
+	if json.Unmarshal([]byte(raw), &accounts) != nil {
 		return update.CorePauseReceipt{}, errors.New("invalid account inventory")
 	}
 	for _, a := range accounts.Accounts {
@@ -72,11 +73,6 @@ func (s *Store) applicationUpdatePause(ctx context.Context, id string) (update.C
 	for _, r := range d.AIRequests {
 		if r.HeldMicrousd > 0 || oneOf(r.State, "queued", "dispatching", "running", "unknown", "uncertain") {
 			return update.CorePauseReceipt{}, errors.New("active or uncertain analysis must reconcile before updating")
-		}
-	}
-	for _, t := range d.Tasks {
-		if t.Swap != nil {
-			return update.CorePauseReceipt{}, errors.New("swap history requires the existing paired custody update controller")
 		}
 	}
 	phase, prior, e := readPause(ctx, tx)

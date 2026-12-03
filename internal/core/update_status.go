@@ -3,8 +3,6 @@ package core
 import (
 	"context"
 	"time"
-
-	"github.com/fased-ai/fased-app/internal/signer"
 )
 
 // UpdateStatus is an observation, never an installation receipt or a grant.
@@ -47,13 +45,6 @@ func (s *Store) ReadUpdateStatus(ctx context.Context) UpdateStatus {
 		v.Core.Phase = phase
 		if phase == "paused" || phase == "released" {
 			v.Core.IntentID = record.Request.IntentID
-		}
-	}
-	if s.fixture != nil && !s.unconfiguredProtectedSigner {
-		v.Signer.State = "unavailable"
-		r, e := s.fixture(ctx, signer.Request{Action: "status"})
-		if e == nil && r.Error == "" && r.Status.FixtureOnly && !r.Status.WalletSigner && !r.Status.FinancialExecution && !r.Status.UnattendedUnlock {
-			v.Signer = UpdateSignerStatus{State: "available", Locked: &r.Status.Locked, UpdateHeld: &r.Status.UpdateHeld, RecoveryRequired: &r.Status.RecoveryRequired}
 		}
 	}
 	v.ObservedAt = s.now().UTC()
@@ -99,9 +90,6 @@ func (s *Store) ReadUpdateStatus(ctx context.Context) UpdateStatus {
 		if *v.Signer.RecoveryRequired {
 			v.Guidance = append(v.Guidance, UpdateGuidance{Code: "recovery-required", Message: "The signer reports a recovery hold. Key-only recovery cannot reconstruct financial history. Preserve keys, original records, counters and holds; never restore old signer databases or unlock automatically."})
 		}
-	}
-	if s.fixture != nil && !s.unconfiguredProtectedSigner {
-		v.Guidance = append(v.Guidance, UpdateGuidance{Code: "owner-review", Message: "On the installed Linux owner's terminal, inspect actual core/signer inventory. This command requires the existing owner OS authorization and CLI login; it grants no installation, resume or unlock permission.", Command: "fased-app custody updates inventory --disposable-fixture --prepare-host"})
 	}
 	return v
 }

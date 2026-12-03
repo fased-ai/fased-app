@@ -29,11 +29,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       core: ${{ steps.route.outputs.core }}
-      signer: ${{ steps.route.outputs.signer }}
-      handoff: ${{ steps.route.outputs.handoff }}
-      handoff_uid: ${{ steps.route.outputs.handoff_uid }}
-      inspection: ${{ steps.route.outputs.inspection }}
-      vm: ${{ steps.route.outputs.vm }}
       scope: ${{ steps.route.outputs.scope }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -45,13 +40,7 @@ jobs:
           node-version: "24"
       - run: |
           /bin/bash -n install.sh install-cli.sh
-          node --test scripts/ci-routing.test.mjs scripts/ci-core-coverage.test.mjs scripts/install-entry.test.mjs scripts/fixture-installed-trade-journey.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/assemble-dual-track-release.test.mjs scripts/check-contract-canary.test.mjs scripts/check-release-tag.test.mjs scripts/check-signing-readiness.test.mjs scripts/ci-ubuntu-mirror.test.mjs scripts/fixture-core-storage.test.mjs scripts/handoff-transport-evidence.test.mjs scripts/macos-dmg.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/soak-multi-os.test.mjs scripts/ubuntu-preparation.test.mjs
-      - name: Verify installer and release acceptance contracts
-        run: |
-          node --test --test-isolation=none scripts/prepare-ubuntu-release.test.mjs scripts/release-acceptance.test.mjs scripts/attested-release.test.mjs
-          # The actual Playwright poller runs in core after dependency installation.
-          node --test --test-isolation=none --test-skip-pattern='^the actual poller stops on a terminal update failure$' scripts/staged-package-browser.test.mjs
-          python3 scripts/staged-package-guest.test.py
+          node --test scripts/ci-routing.test.mjs scripts/ci-core-coverage.test.mjs scripts/install-entry.test.mjs scripts/linux-desktop-package.test.mjs scripts/build-dual-track-cli.test.mjs scripts/assemble-dual-track-release.test.mjs scripts/check-contract-canary.test.mjs scripts/check-release-tag.test.mjs scripts/check-signing-readiness.test.mjs scripts/ci-ubuntu-mirror.test.mjs scripts/macos-dmg.test.mjs scripts/signing-helpers.test.mjs scripts/smoke-dual-track-installers.test.mjs scripts/soak-multi-os.test.mjs scripts/ubuntu-preparation.test.mjs
       - id: route
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -62,23 +51,12 @@ jobs:
           if [[ "$BASE_SHA" =~ ^[a-f0-9]{40}$ ]] && git show "$BASE_SHA:scripts/ci-routing.mjs" > .evidence/trusted-ci-routing.mjs; then
             node .evidence/trusted-ci-routing.mjs plan
           else
-            # Policy installation or unavailable base: require every lane.
-            for lane in core signer handoff handoff_uid inspection vm; do echo "$lane=true" >> "$GITHUB_OUTPUT"; done
+            echo "core=true" >> "$GITHUB_OUTPUT"
             echo "scope=full" >> "$GITHUB_OUTPUT"
           fi
-      - name: Validate version-only release inputs
-        if: steps.route.outputs.scope == 'version'
-        run: |
-          node --input-type=module <<'NODE'
-          import { readFileSync } from "node:fs";
-          import { validateConfig } from "./scripts/prepare-ubuntu-release.mjs";
-          const config = JSON.parse(readFileSync("release/ubuntu.json", "utf8"));
-          const missing = validateConfig(config);
-          if (missing.length) throw Error(`Missing release inputs: ${missing.join(", ")}`);
-          NODE
   build-artifacts:
     needs: classify
-    if: needs.classify.outputs.core == 'true' || needs.classify.outputs.signer == 'true' || needs.classify.outputs.inspection == 'true'
+    if: needs.classify.outputs.core == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -96,8 +74,6 @@ jobs:
           cache: true
       - run: npm run build
       - run: npm run build:core
-      - run: go build -trimpath -o .evidence/bin/fased-signer ./cmd/fased-signer
-      - run: go build -trimpath -o .evidence/bin/fased-unhealthy-core ./internal/custodyinstall/testdata/unhealthy-core
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ci-built-binaries
@@ -105,8 +81,6 @@ jobs:
           path: |
             dist/
             .evidence/bin/fased-app
-            .evidence/bin/fased-signer
-            .evidence/bin/fased-unhealthy-core
           retention-days: 1
   core:
     needs: classify
@@ -131,8 +105,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
       - run: node scripts/source-evidence.mjs
-      - name: Verify dependency-installed update observer
-        run: node --test --test-isolation=none --test-name-pattern='^the actual poller stops on a terminal update failure$' scripts/staged-package-browser.test.mjs
       - run: npm run check
       - name: Native protected provider credential runtime
         run: node scripts/check-native-provider-secret.mjs
@@ -149,13 +121,13 @@ jobs:
       - name: Go fuzz seed corpus regression
         env:
           FASED_FAST_TEST_KDF: "1"
-        run: go test -run='^Fuzz' ./internal/core ./internal/custody ./internal/onchain ./internal/auth ./internal/polymarket ./internal/kalshi ./internal/lighter ./internal/decision ./internal/marketdata ./internal/mcpclient ./internal/signer ./internal/update ./internal/worldintel ./internal/automation ./internal/telegram ./internal/fasedscript ./internal/quantlab ./internal/desk ./internal/cex ./internal/equities ./internal/hub ./internal/swarm ./internal/tasks ./internal/trade ./internal/venuecrypto
+        run: go test -run='^Fuzz' ./internal/core ./internal/custody ./internal/onchain ./internal/auth ./internal/polymarket ./internal/kalshi ./internal/lighter ./internal/decision ./internal/marketdata ./internal/mcpclient ./internal/update ./internal/worldintel ./internal/automation ./internal/telegram ./internal/fasedscript ./internal/quantlab ./internal/desk ./internal/cex ./internal/equities ./internal/hub ./internal/swarm ./internal/tasks ./internal/trade ./internal/venuecrypto
       - name: Full race coverage in bounded core groups
         if: needs.classify.outputs.scope == 'full'
         env:
           FASED_FAST_TEST_KDF: "1"
         run: |
-          # Update and sibling package race suites run in parallel required jobs on the same head.
+          # Sibling package race suites run in parallel required jobs on the same head.
           go test -race ./internal/core -skip '^Test(SwapRecovery|VenueCredential|.*WEN)'
           # The exact complementary partition is required in core-scenarios.
       - if: needs.classify.outputs.scope == 'rpc'
@@ -168,34 +140,6 @@ jobs:
           FASED_FAST_TEST_KDF: "1"
         run: go test -race ./internal/core -skip '^Test(SwapRecovery|VenueCredential|.*WEN)'
       - run: npm run build:core
-      - name: Portable encrypted history and quarantined recovery checks
-        if: needs.classify.outputs.signer == 'true'
-        run: node scripts/check-portable-recovery.mjs
-      - name: Disposable TUF trust and read-only CLI rehearsal
-        if: needs.classify.outputs.signer == 'true'
-        env:
-          FASED_TRUST_CORE: ${{ github.workspace }}/.evidence/bin/fased-app
-          FASED_TRUST_EVIDENCE: ${{ github.workspace }}/.evidence/p4-trust-rehearsal
-        run: |
-          mkdir -p .evidence/p4-trust-rehearsal
-          go test -v ./internal/update -run '^TestTrustRehearsalCompiledCLI$' > .evidence/p4-trust-rehearsal/trust-cli.log 2>&1
-          cat .evidence/p4-trust-rehearsal/trust-cli.log
-      - name: Retain selected recovery evidence
-        if: always() && needs.classify.outputs.signer == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: core-recovery-evidence
-          include-hidden-files: true
-          path: |
-            .evidence/p4-portable-recovery/local-result.json
-            .evidence/p4-portable-recovery/tests.jsonl
-            .evidence/p4-portable-recovery/stderr.log
-            .evidence/p4-portable-recovery/source-inputs.json
-            .evidence/p4-trust-rehearsal/trust-cli-result.json
-            .evidence/p4-trust-rehearsal/trust-cli.log
-            .evidence/native-provider-secret/result.json
-            .evidence/native-provider-secret/service-starts.log
-          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() || cancelled()
         with:
@@ -216,9 +160,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
@@ -228,48 +169,10 @@ jobs:
           name: ci-built-binaries
           path: .
       - run: chmod +x .evidence/bin/*
-      - name: Read-only signed development manifest and compatibility journey
-        if: needs.classify.outputs.signer == 'true'
-        env:
-          FASED_UPDATE_EVIDENCE: .evidence/p4-complete
-        run: node scripts/check-update-manifest.mjs
-      - name: Development HTTPS acquisition and independently pinned bootstrap trust
-        if: needs.classify.outputs.signer == 'true'
-        run: node scripts/check-update-acquisition.mjs
-      - name: Compiled private core state inventory journey
-        if: needs.classify.outputs.signer == 'true'
-        env:
-          FASED_STATE_EVIDENCE: .evidence/p4-complete
-        run: node scripts/check-update-state.mjs
-      - name: Inert release-unit and fixture provenance admission
-        if: needs.classify.outputs.signer == 'true'
-        env:
-          FASED_ADMISSION_CORE: ${{ github.workspace }}/.evidence/bin/fased-app
-          FASED_ADMISSION_EVIDENCE: ${{ github.workspace }}/.evidence/p4-release-admission
-        run: |
-          mkdir -p .evidence/p4-release-admission
-          go test -v ./internal/update -run '^TestReleaseAdmissionCompiledCLI$' > .evidence/p4-release-admission/admission-cli.log 2>&1
-          cat .evidence/p4-release-admission/admission-cli.log
       - name: Complementary core race scenarios
         env:
           FASED_FAST_TEST_KDF: "1"
         run: go test -race ./internal/core -run '^Test(SwapRecovery|VenueCredential|.*WEN)'
-      - name: Retain ordinary admission evidence
-        if: always() && needs.classify.outputs.signer == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: core-scenarios-evidence
-          include-hidden-files: true
-          path: |
-            .evidence/p4-release-admission/admission-cli-result.json
-            .evidence/p4-release-admission/admission-cli.log
-            .evidence/p4-acquisition/acquisition-cli-result.json
-            .evidence/p4-acquisition/acquisition-cli.log
-            .evidence/p4-complete/manifest-cli-result.json
-            .evidence/p4-complete/manifest-cli.log
-            .evidence/p4-complete/core-cli-result.json
-            .evidence/p4-complete/core-cli.log
-          retention-days: 7
   core-packages:
     needs: [classify, build-artifacts]
     if: needs.classify.outputs.scope == 'full'
@@ -279,9 +182,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
@@ -300,16 +200,14 @@ jobs:
           FASED_FAST_TEST_KDF: "1"
         run: |
           mkdir -p .evidence
-          go list ./internal/... ./cmd/fased-app ./cmd/fased-signer ./cmd/fased-install ./cmd/fased-package ./cmd/fased-release-candidate > .evidence/core-test-packages.txt
-          mapfile -t fased_other_packages < <(grep -vE '/internal/(core|update)$' .evidence/core-test-packages.txt)
+          go list ./internal/... ./cmd/fased-app ./cmd/fased-package > .evidence/core-test-packages.txt
+          mapfile -t fased_other_packages < <(grep -vE '/internal/core$' .evidence/core-test-packages.txt)
           test "${#fased_other_packages[@]}" -gt 0
           go test -race "${fased_other_packages[@]}"
   browser:
     needs: [classify, build-artifacts]
     if: needs.classify.outputs.core == 'true'
     runs-on: ubuntu-24.04
-    # The joined browser/CLI suite reached the ten-minute limit while tests
-    # were still completing; retain the full suite and allow normal teardown.
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -343,23 +241,19 @@ jobs:
       - name: Browser UI journey
         if: matrix.shard == 1
         run: npm run test:ui
-      - name: Build controlled Wallets browser adapters
+      - name: Build controlled core test binary
         if: needs.classify.outputs.scope != 'rpc'
         env:
           FASED_WALLET_BROWSER_BINARY: .evidence/bin/wallet-core.test
-          FASED_WALLET_OWNER_BINARY: .evidence/bin/wallet-owner.test
-        run: |
-          go test -c -o .evidence/bin/wallet-core.test ./internal/core
-          go test -c -o .evidence/bin/wallet-owner.test ./internal/signer
+        run: go test -c -o .evidence/bin/wallet-core.test ./internal/core
       - name: Joined browser and CLI journey
         if: needs.classify.outputs.scope != 'rpc'
         env:
           FASED_WALLET_BROWSER_BINARY: .evidence/bin/wallet-core.test
-          FASED_WALLET_OWNER_BINARY: .evidence/bin/wallet-owner.test
         run: npm run test:core-ui -- --fully-parallel --workers=4 --shard=${{ matrix.shard }}/2
-      - name: Affected RPC browser and CLI journey
+      - name: Affected RPC browser journey
         if: needs.classify.outputs.scope == 'rpc' && matrix.shard == 1
-        run: npm run test:core-ui -- --grep 'public account records share UI/CLI state without wallet authority'
+        run: npm run test:core-ui -- web/tests/wallets-workspace.spec.ts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure() || cancelled()
         with:
@@ -372,255 +266,6 @@ jobs:
             .evidence/browser/
             .evidence/core-browser/
           retention-days: 7
-  signer:
-    needs: [classify, build-artifacts]
-    if: needs.classify.outputs.signer == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          cache: npm
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.26.x"
-          cache: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-built-binaries
-          path: .
-      - run: chmod +x .evidence/bin/*
-      - name: Disposable three-UID signer boundary and recovery
-        run: node scripts/check-signer-isolation.mjs
-      - run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Managed account UI browser prerequisite
-        id: pw-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
-      - name: Install Playwright browser
-        if: steps.pw-cache.outputs.cache-hit != 'true'
-        # The Ubuntu runner supplies the shared libraries; actual browser launch checks them.
-        run: npx playwright install --only-shell chromium
-      - name: Installer-managed identities and protected owner recovery
-        env:
-          FASED_PORTABLE_ACCEPTANCE: "1"
-        run: node scripts/check-managed-custody.mjs
-      - name: Compile pinned predecessor and bad-health bootstrap fixtures
-        run: node scripts/build-bootstrap-fixtures.mjs
-      - name: Actual older-helper bootstrap and subsequent coordinated update
-        env:
-          FASED_BOOTSTRAP_ACCEPTANCE: "1"
-          FASED_MANAGED_CORE: .evidence/p4-bootstrap/fased-app-lifecycle3
-          FASED_MANAGED_SIGNER: .evidence/p4-bootstrap/fased-signer-lifecycle3
-          FASED_MANAGED_EVIDENCE: .evidence/p4-bootstrap/managed
-        run: node scripts/check-managed-custody.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: signer-isolation
-          include-hidden-files: true
-          path: |
-            .evidence/p4-release-admission/admission-cli-result.json
-            .evidence/p4-release-admission/admission-cli.log
-            .evidence/p4-acquisition/acquisition-cli-result.json
-            .evidence/p4-acquisition/acquisition-cli.log
-            .evidence/p4-bootstrap/fixture-builds.json
-            .evidence/p4-bootstrap/managed-bootstrap-result.json
-            .evidence/p4-bootstrap/managed/managed-install-result.json
-            .evidence/p4-bootstrap/managed/managed-install.log
-            .evidence/p3-signer/isolation-result.json
-            .evidence/p3-signer/isolation.log
-            .evidence/p4-portable-recovery/installed-result.json
-            .evidence/p4-portable-recovery/target-config.json
-            .evidence/p3-managed/managed-install-result.json
-            .evidence/p3-managed/managed-install.log
-            .evidence/p3-managed/accounts-ui-*.png
-            .evidence/p4-updates/manifest-cli-result.json
-            .evidence/p4-updates/manifest-cli.log
-            .evidence/p4-intents/core-cli-result.json
-            .evidence/p4-intents/core-cli.log
-            .evidence/p4-intents/managed-intent-result.json
-            .evidence/p4-intents/manifest-cli-result.json
-            .evidence/p4-intents/manifest-cli.log
-            .evidence/p4-staging/managed-staging-result.json
-            .evidence/p4-staging/manifest-cli-result.json
-            .evidence/p4-staging/manifest-cli.log
-            .evidence/p4-staging/core-cli-result.json
-            .evidence/p4-staging/core-cli.log
-            .evidence/p4-complete/managed-completion-result.json
-            .evidence/p4-complete/shared-status-*.png
-            .evidence/p4-complete/shared-policy-*.png
-            .evidence/p4-complete/manifest-cli-result.json
-            .evidence/p4-complete/manifest-cli.log
-            .evidence/p4-complete/core-cli-result.json
-            .evidence/p4-complete/core-cli.log
-            .evidence/p4-install/managed-install-controller-result.json
-            .evidence/p4-install/manifest-cli-result.json
-            .evidence/p4-install/manifest-cli.log
-            .evidence/p4-install/core-cli-result.json
-            .evidence/p4-install/core-cli.log
-            .evidence/p4-backup/managed-backup-result.json
-            .evidence/p4-backup/manifest-cli-result.json
-            .evidence/p4-backup/manifest-cli.log
-            .evidence/p4-backup/core-cli-result.json
-            .evidence/p4-backup/core-cli.log
-            .evidence/p4-preflight/managed-preflight-result.json
-            .evidence/p4-preflight/manifest-cli-result.json
-            .evidence/p4-preflight/manifest-cli.log
-            .evidence/p4-preflight/core-cli-result.json
-            .evidence/p4-preflight/core-cli.log
-          retention-days: 7
-  handoff:
-    needs: classify
-    if: needs.classify.outputs.handoff == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.26.x"
-          cache: true
-      - name: Update unit race coverage
-        if: needs.classify.outputs.scope == 'full'
-        env:
-          FASED_FAST_TEST_KDF: "1"
-        run: go test -race ./internal/update
-      - name: Fixture owner/signer handshake and combined checkpoints
-        env:
-          FASED_HANDOFF_EVIDENCE: .evidence/p4-handoff-model
-        run: node scripts/check-update-handoff.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: handoff-model
-          include-hidden-files: true
-          path: |
-            .evidence/p4-handoff-model/handoff-model-result.json
-            .evidence/p4-handoff-model/handoff-tests.jsonl
-            .evidence/p4-handoff-model/handoff-stderr.log
-            .evidence/p4-handoff-model/handoff-test-list.log
-            .evidence/p4-handoff-model/handoff-source-inputs.json
-          retention-days: 7
-  handoff-uid:
-    needs: classify
-    if: needs.classify.outputs.handoff_uid == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.26.x"
-          cache: true
-      - name: Compile and verify isolated local fixture peers
-        env:
-          FASED_HANDOFF_TRANSPORT_FIXTURE: "1"
-        run: node scripts/check-update-handoff-transport.mjs
-      - name: Disposable three-UID compiled transport and crash recovery
-        env:
-          FASED_HANDOFF_UID_CI: "1"
-        run: node scripts/check-update-handoff-uid.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: handoff-transport-uid
-          include-hidden-files: true
-          path: |
-            .evidence/p4-handoff-transport/*.json
-            .evidence/p4-handoff-transport/*.jsonl
-            .evidence/p4-handoff-transport/*.log
-            .evidence/p4-handoff-uid/*.json
-            .evidence/p4-handoff-uid/*.log
-          retention-days: 7
-  inspection-installed:
-    needs: [classify, build-artifacts]
-    if: needs.classify.outputs.inspection == 'true'
-    runs-on: ubuntu-24.04
-    # Measured attempts: 8m04s / 7m56s, including successful test teardown.
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [fixture, network]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24"
-          cache: npm
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: "1.26.x"
-          cache: true
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-built-binaries
-          path: .
-      - run: chmod +x .evidence/bin/*
-      - run: npm ci
-      - if: matrix.leg == 'fixture' || matrix.leg == 'network'
-        run: go test -c -o .evidence/bin/wallet-core.test ./internal/core
-      - if: matrix.leg == 'fixture'
-        run: node scripts/build-inspection-predecessor.mjs
-      - id: pw-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
-      # Reuse the headless browser/runtime proven by the core job.
-      - if: steps.pw-cache.outputs.cache-hit != 'true'
-        run: npx playwright install --only-shell chromium
-      - name: Actual disposable installed inspection and guarded bridge
-        if: matrix.leg == 'fixture'
-        env:
-          FASED_INSTALLED_INSPECTION_FIXTURE: "1"
-          FASED_INSPECTION_ACCEPTANCE: "1"
-          FASED_MANAGED_CORE: .evidence/p4-installed-inspection/predecessor-app
-          FASED_UNHEALTHY_CORE: .evidence/p4-installed-inspection/unhealthy-app
-          FASED_MANAGED_SIGNER: .evidence/p4-installed-inspection/predecessor-signer
-          FASED_MANAGED_EVIDENCE: .evidence/p4-installed-inspection/managed
-        run: node scripts/check-installed-inspection-fixture.mjs
-      - name: Installed network custody and reviewed replacement recovery
-        if: matrix.leg == 'network'
-        env:
-          FASED_MANAGED_NETWORK: "devnet"
-          FASED_MANAGED_EVIDENCE: .evidence/p3-network-managed
-        run: node scripts/check-managed-custody.mjs
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: installed-inspection-fixture-${{ matrix.leg }}
-          include-hidden-files: true
-          if-no-files-found: ignore
-          path: |
-            .evidence/p4-installed-inspection/*.json
-            .evidence/p4-installed-inspection/*.stdout
-            .evidence/p4-installed-inspection/*.stderr
-            .evidence/p4-installed-inspection/*.log
-            .evidence/p4-installed-inspection/managed/**
-            .evidence/p3-network-managed/*.json
-            .evidence/p3-network-managed/*.log
-            .evidence/p4-network-complete/*.json
-          retention-days: 7
   prototype:
     if: always()
     needs:
@@ -632,10 +277,6 @@ jobs:
         core-packages,
         core-scenarios,
         browser,
-        signer,
-        handoff,
-        handoff-uid,
-        inspection-installed,
       ]
     runs-on: ubuntu-latest
     steps:

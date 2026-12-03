@@ -168,28 +168,6 @@ func TestOrdinaryUpdateResumesSameOperationAfterRemoteGatewayError(t *testing.T)
 	}
 }
 
-func TestOfflineRecoveryRequiresExactPreviouslyAdmittedMetadata(t *testing.T) {
-	v := core.ApplicationOwnerView{}
-	v.View.InstanceID = "original"
-	v.View.Operation = core.ApplicationUpdateOperation{ID: strings.Repeat("a", 32), Phase: "recovery", Release: &core.ApplicationRelease{Sequence: 7, ManifestSHA256: strings.Repeat("b", 64)}}
-	if !recoveryMetadataMatches(v, v.View.Operation.ID, 7, strings.Repeat("b", 64)) {
-		t.Fatal("valid original refused")
-	}
-	for _, tc := range []struct {
-		id   string
-		seq  uint64
-		hash string
-	}{{strings.Repeat("c", 32), 7, strings.Repeat("b", 64)}, {v.View.Operation.ID, 8, strings.Repeat("b", 64)}, {v.View.Operation.ID, 7, strings.Repeat("c", 64)}} {
-		if recoveryMetadataMatches(v, tc.id, tc.seq, tc.hash) {
-			t.Fatal("recovery retargeted")
-		}
-	}
-	v.View.Operation.Phase = "available"
-	if recoveryMetadataMatches(v, v.View.Operation.ID, 7, strings.Repeat("b", 64)) {
-		t.Fatal("new apply authorized offline")
-	}
-}
-
 func TestUpdateWizardSignsInOnlyAtEntry(t *testing.T) {
 	for _, expired := range []bool{false, true} {
 		t.Run(map[bool]string{false: "valid-session", true: "expired-session"}[expired], func(t *testing.T) {

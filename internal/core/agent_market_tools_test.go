@@ -1,13 +1,14 @@
 package core
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 func marketJSONResponse(status int, body string) *http.Response {
@@ -262,87 +263,27 @@ func TestGetWalletBalancesTool(t *testing.T) {
 		t.Fatalf("expected count=0, got %#v", emptyOut)
 	}
 
-	// Seed a watch wallet without RPC -> rpc_not_configured.
-	v, err := s.Accounts(t.Context())
+	// Seed a native Custody V2 wallet and verify lookup by name & fixture mode handling.
+	cs, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.rpcAdmission = true
-	acctID := "0123456789abcdef0123456789abcdef"
-	v, err = s.UpdateAccounts(t.Context(), AccountsRecord{
-		Version:  v.Record.Version,
-		Revision: v.Record.Revision,
-		Accounts: []Account{{
-			Version:   2,
-			ID:        acctID,
-			Name:      "Trading Watch",
-			Mode:      "watch",
-			Network:   "devnet",
-			PublicKey: strings.Repeat("02", 32),
-		}},
-		Proposals: []ProposalDraft{},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	noRPCOut, err := toolGetWalletBalances(t.Context(), s, "", json.RawMessage(`{}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if noRPCOut.(map[string]any)["status"] != "rpc_not_configured" {
-		t.Fatalf("expected rpc_not_configured, got %#v", noRPCOut)
-	}
-
-	// Configure public devnet RPC endpoint and exercise both fixture fallback and ReadWallet fixture.
-	v, err = s.ConfigureAccountRPC(t.Context(), RPCConfigInput{
-		AccountID: acctID,
-		Revision:  v.Record.Revision,
-		Endpoint:  "https://api.devnet.solana.com",
-		Network:   "devnet",
-	})
+	w, err := cs.CreateNativeWallet(t.Context(), "Trading Watch", custody.RoleTrading, "https://api.devnet.solana.com")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	s.rpcAdmission = false
-	fixOut, err := toolGetWalletBalances(t.Context(), s, "", json.RawMessage(`{}`))
+	fixOut, err := toolGetWalletBalances(t.Context(), s, "", json.RawMessage(`{"accountId":"Trading Watch"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fixOut.(map[string]any)["status"] != "fixture_mode" {
-		t.Fatalf("expected fixture_mode, got %#v", fixOut)
+	fixMap := fixOut.(map[string]any)
+	if fixMap["status"] != "fixture_mode" || fixMap["accountId"] != w.ID || fixMap["signingEnabled"] != false {
+		t.Fatalf("expected fixture_mode for native wallet, got %#v", fixMap)
 	}
-
-	s.walletReadFixture = func(_ context.Context, a Account, addr string, _ []byte, _ func() error, _ *WalletSelection) (WalletSnapshot, error) {
-		return WalletSnapshot{
-			Version:   2,
-			AccountID: a.ID,
-			Revision:  v.Record.Revision,
-			Address:   addr,
-			Network:   a.Network,
-			Endpoint:  a.RPC.Endpoint,
-			Slot:      "420001",
-			Lamports:  "2500000000",
-			Tokens: []WalletTokenBalance{
-				{Program: "spl-token", Mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", Amount: "12500000", Decimals: 6},
-				{Program: token2022Program, Mint: "So11111111111111111111111111111111111111112", Amount: "500000000", Decimals: 9},
-			},
-			Activity:  []WalletActivity{{Signature: "sig1", Slot: "420000"}},
-			FetchedAt: 1795300000,
-			LiveRPC:   true,
-		}, nil
-	}
-	balOut, err := toolGetWalletBalances(t.Context(), s, "", json.RawMessage(`{"accountId":"Trading Watch"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	balMap := balOut.(map[string]any)
-	if balMap["sol"] != "2.5" || balMap["recentActivityCount"] != 1 || balMap["signingEnabled"] != false {
-		t.Fatalf("unexpected wallet balance output: %#v", balMap)
-	}
-	toks := balMap["tokens"].([]map[string]any)
-	if len(toks) != 2 || toks[0]["symbol"] != "USDC" || toks[0]["uiAmount"] != "12.5" {
-		t.Fatalf("unexpected formatted tokens: %#v", toks)
+	if _, err := toolGetWalletBalances(t.Context(), s, "", json.RawMessage(`{"accountId":"missing-wallet"}`)); err == nil {
+		t.Fatal("expected error for unknown wallet accountId")
 	}
 }
 
@@ -421,79 +362,7 @@ func TestMarketToolsSafetyFilteringAndRetry(t *testing.T) {
 		t.Fatal("expected invalid decoded-length or non-base58 strings rejected")
 	}
 
-	// 2. toolGetWalletBalances filters zero balances, orders known first, caps at 25, reports tokenCount/tokensTruncated.
-	s := fixtureStore(t)
-	s.rpcAdmission = true
-	acctID := strings.Repeat("d", 32)
-	rec, err := s.accountsRecord(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec.Accounts = append(rec.Accounts, Account{
-		Version:   2,
-		ID:        acctID,
-		Name:      "Watch Wallet",
-		Mode:      "watch",
-		Network:   "devnet",
-		PublicKey: strings.Repeat("02", 32),
-	})
-	vRec, err := s.UpdateAccounts(t.Context(), rec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ConfigureAccountRPC(t.Context(), RPCConfigInput{
-		AccountID: acctID,
-		Revision:  vRec.Record.Revision,
-		Endpoint:  "https://api.devnet.solana.com",
-		Network:   "devnet",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	tokens := make([]WalletTokenBalance, 0, 32)
-	tokens = append(tokens,
-		WalletTokenBalance{Mint: "ZeroMint1111111111111111111111111111111111", Amount: "0", Decimals: 6, Program: "spl-token"},
-		WalletTokenBalance{Mint: "EmptyMint111111111111111111111111111111111", Amount: "0000", Decimals: 6, Program: "spl-token"},
-	)
-	for i := 0; i < 28; i++ {
-		tokens = append(tokens, WalletTokenBalance{
-			Mint:     "UnkMint" + strings.Repeat(string(rune('a'+i%26)), 36),
-			Amount:   "5000",
-			Decimals: 6,
-			Program:  "spl-token",
-		})
-	}
-	// Put known USDC late in input to verify known tokens sort ahead of unknown tokens.
-	tokens = append(tokens, WalletTokenBalance{
-		Mint:     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
-		Amount:   "2500000",
-		Decimals: 6,
-		Program:  "spl-token",
-	})
-	s.walletReadFixture = func(_ context.Context, a Account, addr string, _ []byte, _ func() error, _ *WalletSelection) (WalletSnapshot, error) {
-		return WalletSnapshot{
-			Version:   2,
-			AccountID: a.ID,
-			Network:   a.Network,
-			Address:   addr,
-			Slot:      "42",
-			Lamports:  "1000000000",
-			Tokens:    tokens,
-		}, nil
-	}
-	balOut, err := toolGetWalletBalances(t.Context(), s, "", json.RawMessage(`{"accountId":"`+acctID+`"}`))
-	if err != nil {
-		t.Fatalf("toolGetWalletBalances failed: %v", err)
-	}
-	balMap := balOut.(map[string]any)
-	gotTokens := balMap["tokens"].([]map[string]any)
-	if len(gotTokens) != 25 || balMap["tokenCount"] != 29 || balMap["tokensTruncated"] != true {
-		t.Fatalf("unexpected wallet balance capping/counts: len=%d count=%v truncated=%v", len(gotTokens), balMap["tokenCount"], balMap["tokensTruncated"])
-	}
-	if gotTokens[0]["symbol"] != "USDC" {
-		t.Fatalf("expected known token USDC prioritized first, got %#v", gotTokens[0])
-	}
-
-	// 3. resolveSolanaSwapToken rejects missing decimals field in Jupiter Price v3 response.
+	// 2. resolveSolanaSwapToken rejects missing decimals field in Jupiter Price v3 response.
 	const customMint = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
 	s2 := fixtureStore(t)
 	s2.providerFixture = false

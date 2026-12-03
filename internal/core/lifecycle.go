@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -87,13 +86,6 @@ func (s *Store) snapshotTx(ctx context.Context, tx snapshotReader, probe string)
 			required := false
 			if feature == wenMiningFeature {
 				required = hasWENMiningRun(document)
-			} else {
-				for _, run := range document.Runs {
-					if run.Swap != nil && (feature == swapRecoveryFeature && run.Swap.Version == swapRecoveryVersion || feature == ordinaryTradeFeature && ordinarySwapRun(document, run.TaskID)) {
-						required = true
-						break
-					}
-				}
 			}
 			if !required {
 				continue
@@ -108,11 +100,6 @@ func (s *Store) snapshotTx(ctx context.Context, tx snapshotReader, probe string)
 	return update.CoreSnapshot{Version: 1, ProbeID: probe, BootID: s.bootID, InstanceID: v.Instance, State: state}, nil
 }
 
-func ordinarySwapRun(document agentDocument, id string) bool {
-	for _, task := range document.Tasks {
-		if task.ID == id && task.Swap != nil && task.Swap.Proposal.Version == signer.OrdinarySwapVersion {
-			return true
-		}
-	}
+func ordinarySwapRun(_ agentDocument, _ string) bool {
 	return false
 }

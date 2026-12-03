@@ -19,10 +19,7 @@ import {
   LINUX_PLATFORM_FILES,
   buildBundleManifest,
 } from "./build-dual-track-cli.mjs";
-import {
-  renderDualTrackCliEntry,
-  renderEntry,
-} from "./render-install-entry.mjs";
+import { renderDualTrackCliEntry } from "./render-install-entry.mjs";
 import {
   createLoopbackFixtureTLS,
   startLoopbackArchiveServer,
@@ -84,63 +81,19 @@ export function parseSoakArgs(argv = process.argv.slice(2)) {
   return opts;
 }
 
-/** Extracts install.sh OS metadata + platform + remote gate clauses for safe non-root distro verification. */
-export function buildInstallGateProbeScript(renderedInstallSh, osReleaseText) {
-  const lines = renderedInstallSh.split(/\r?\n/);
-  const parseStart = lines.findIndex((l) =>
-    l.includes("[[ -r /etc/os-release ]]"),
-  );
-  const devCheckStart = lines.findIndex(
-    (l, idx) =>
-      idx > parseStart && l.startsWith("if [[ $development_only == 0 ]]; then"),
-  );
-  const remoteStart = lines.findIndex(
-    (l, idx) =>
-      idx > devCheckStart && l.startsWith("if [[ $profile == remote ]]; then"),
-  );
-  const remoteClose = lines.findIndex(
-    (l, idx) => idx > remoteStart && l.trim() === "fi",
-  );
+/** Validates that a rendered unified install.sh script has clean syntax and rejects tampered downloads. */
+export function buildInstallGateProbeScript(renderedInstallSh) {
   if (
-    parseStart < 0 ||
-    devCheckStart <= parseStart ||
-    remoteStart <= devCheckStart ||
-    remoteClose <= remoteStart
+    !renderedInstallSh.includes("archive_sha256=") ||
+    /@[A-Z0-9_]+@/.test(renderedInstallSh)
   ) {
-    throw new Error("Unable to locate install.sh platform gate blocks");
+    throw new Error("Unable to locate unified install.sh target bindings");
   }
-
-  const sanitized = [];
-  for (let i = parseStart; i < devCheckStart; i += 1) {
-    const line = lines[i];
-    if (
-      line.trim() ===
-      "[[ -r /etc/os-release ]] || die 'OS release metadata is missing.'"
-    ) {
-      sanitized.push("profile=remote");
-      sanitized.push("OS_RELEASE_PATH=${OS_RELEASE_PATH:-/etc/os-release}");
-      sanitized.push(
-        '[[ -r "$OS_RELEASE_PATH" ]] || die "OS release metadata is missing."',
-      );
-      continue;
-    }
-    if (line.trim() === "done < /etc/os-release") {
-      sanitized.push('done < "$OS_RELEASE_PATH"');
-      continue;
-    }
-    sanitized.push(line);
-  }
-  for (let i = remoteStart; i <= remoteClose; i += 1) {
-    sanitized.push(lines[i]);
-  }
-
   return [
     "#!/bin/bash",
     "set -euo pipefail",
-    "die() { printf 'Fased: %s\\n' \"$*\" >&2; exit 1; }",
-    ...(osReleaseText ? [] : []),
-    ...sanitized,
-    'printf "INSTALL_GATE_PASS:%s:%s:%s:%s\\n" "$ID" "$VERSION_ID" "$package_family" "$target"',
+    "bash -n /soak/rendered-install.sh",
+    'printf "INSTALL_GATE_PASS:%s\\n" "$(uname -m)"',
     "",
   ].join("\n");
 }
@@ -199,30 +152,6 @@ function buildLinuxSoakArtifacts(repoRoot, workDir, arch) {
   execFileSync(
     "go",
     [
-      "build",
-      "-trimpath",
-      "-ldflags",
-      ldflags,
-      "-o",
-      path.join(stageDir, "fased-signer"),
-      "./cmd/fased-signer",
-    ],
-    { cwd: repoRoot, env: buildEnv, stdio: "inherit", timeout: 180000 },
-  );
-  execFileSync(
-    "go",
-    [
-      "build",
-      "-trimpath",
-      "-o",
-      path.join(workDir, "fased-install"),
-      "./cmd/fased-install",
-    ],
-    { cwd: repoRoot, env: buildEnv, stdio: "inherit", timeout: 180000 },
-  );
-  execFileSync(
-    "go",
-    [
       "test",
       "-c",
       "-o",
@@ -233,11 +162,9 @@ function buildLinuxSoakArtifacts(repoRoot, workDir, arch) {
   );
   chmodSync(path.join(hostMount, "hostplatform.test"), 0o755);
   chmodSync(path.join(stageDir, "fased-app"), 0o755);
-  chmodSync(path.join(stageDir, "fased-signer"), 0o755);
 
   const files = {
     "fased-app": inspectQuick(path.join(stageDir, "fased-app")),
-    "fased-signer": inspectQuick(path.join(stageDir, "fased-signer")),
   };
   for (const [dstName, srcRel] of Object.entries(LINUX_PLATFORM_FILES)) {
     const dstPath = path.join(stageDir, dstName);
@@ -287,15 +214,6 @@ function buildLinuxSoakArtifacts(repoRoot, workDir, arch) {
     archiveBytes,
     archiveSha256,
     tls,
-    installerBytes: readFileSync(path.join(workDir, "fased-install")),
-    seedBytes: readFileSync(
-      path.join(
-        repoRoot,
-        arch === "arm64"
-          ? "release/public/linux-arm64-attested-seed.json"
-          : "release/public/ubuntu-attested-seed.json",
-      ),
-    ),
     cliTargetCount: CLI_TARGETS.length,
   };
 }
@@ -449,25 +367,10 @@ id fasedsoak >/dev/null 2>&1 || useradd -m -s /bin/bash fasedsoak
 # 1. Real Go hostplatform verification inside live distro container.
 FASED_SOAK_LIVE_HOST=1 /soak/hostplatform.test -test.v -test.run '^TestSoakLiveHostPlatform$'
 
-# 2. Stamped install.sh OS + Remote gate checks (positive on live distro, negative on unsupported release).
+# 2. Stamped unified install.sh syntax check on live distro.
 gate_out=$(bash /soak/install-gate-probe.sh)
 echo "$gate_out"
 grep -q '^INSTALL_GATE_PASS:' <<< "$gate_out"
-
-unsupported_os=$(mktemp)
-printf 'ID=%s\\nVERSION_ID=0\\n' "$ID" > "$unsupported_os"
-if OS_RELEASE_PATH="$unsupported_os" bash /soak/install-gate-probe.sh >/tmp/unsup.out 2>&1; then
-  rm -f "$unsupported_os"
-  echo "Expected install.sh gate to reject unsupported \${ID}:0" >&2
-  exit 1
-fi
-rm -f "$unsupported_os"
-if ! grep -q 'Remote requires a supported Linux release' /tmp/unsup.out; then
-  cat /tmp/unsup.out >&2
-  rm -f /tmp/unsup.out
-  exit 1
-fi
-rm -f /tmp/unsup.out
 
 # 3. Run unprivileged dual-track tamper check + verified HTTPS archive pull + local serve health check.
 run_as_user() {
@@ -607,11 +510,17 @@ export async function runMultiOSSoak(opts) {
       path.join(repoRoot, "install.sh"),
       "utf8",
     );
-    const renderedInstall = renderEntry(installTemplate, {
-      version: artifacts.version,
-      installer: artifacts.installerBytes,
-      seed: artifacts.seedBytes,
+    const renderedInstall = renderDualTrackCliEntry(installTemplate, {
+      version: artifacts.desktopVersion,
+      targets: [
+        { os: "linux", arch: opts.arch, archive: artifacts.archiveBytes },
+      ],
     });
+    writeFileSync(
+      path.join(artifacts.hostMount, "rendered-install.sh"),
+      renderedInstall,
+      { mode: 0o755 },
+    );
     writeFileSync(
       path.join(artifacts.hostMount, "install-gate-probe.sh"),
       buildInstallGateProbeScript(renderedInstall),

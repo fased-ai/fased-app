@@ -21,7 +21,6 @@ import {
   RefreshCw,
   Wallet,
 } from "../icons";
-import { signWalletStandardTransaction } from "../wallet-standard";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import { updateMiningPolicy } from "../wen-mining";
 import {
@@ -59,7 +58,6 @@ import {
   setLocalOwnerPassword,
   setWalletClusterFreeze,
   setWalletFreeze,
-  submitHardwareSignedReview,
   updateDefaultSolanaRPC,
   updateWalletConnections,
   updateWalletPolicy,
@@ -122,7 +120,6 @@ import {
   VENUES_VIEW_ID,
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
-import { WatchAccountsSection } from "../components/wallets/WatchAccountsSection";
 import {
   buildTradingActivationConnections,
   buildTradingActivationPolicy,
@@ -172,7 +169,6 @@ export function WalletsWorkspace() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [copiedAddress, setCopiedAddress] = useState(false);
-  const [detectedProvider, setDetectedProvider] = useState("");
 
   // Modals
   const [createModal, setCreateModal] = useState<{
@@ -210,11 +206,6 @@ export function WalletsWorkspace() {
     fingerprint: string;
     filename: string;
   } | null>(null);
-
-  // Portable watch-account modals (kept out of primary workspace unless opened)
-  const [watchAddOpen, setWatchAddOpen] = useState(false);
-  const [watchBackupOpen, setWatchBackupOpen] = useState(false);
-  const [watchRefreshSignal, setWatchRefreshSignal] = useState(0);
 
   // Wave 7: Address Book, Multi-Venue Accounts, Hyperliquid Bridge & Panic Evacuate
   const [addressBook, setAddressBook] = useState<AddressBookEntry[]>([]);
@@ -713,7 +704,7 @@ export function WalletsWorkspace() {
   }
 
   async function handleAttachExternal(req: {
-    custody: "hardware_standard" | "watch_only";
+    custody: "watch_only";
     name: string;
     role: WalletRole;
     publicKey: string;
@@ -1283,18 +1274,6 @@ export function WalletsWorkspace() {
       },
     ];
     try {
-      if (rev.custody === "hardware_standard") {
-        const signedB64 = await signWalletStandardTransaction({
-          unsignedTxBase64: rev.unsignedTxBase64,
-          expectedAddress: target.publicKey,
-          cluster: target.rpc.cluster,
-          preferredWalletName: detectedProvider || undefined,
-        });
-        await submitHardwareSignedReview(core, target.id, rev.id, signedB64);
-        setNotice("Transaction submitted");
-        await Promise.all([loadWallets(), loadActivity(target.id)]);
-        return true;
-      }
       const completed = await runWithStepUp(
         "execute",
         target.id,
@@ -1659,9 +1638,6 @@ export function WalletsWorkspace() {
               setStepUpPasswordConfirm("");
               setStepUpMode("password_setup");
             }}
-            onOpenWatchAdd={() => setWatchAddOpen(true)}
-            onOpenWatchBackup={() => setWatchBackupOpen(true)}
-            onRefreshWatch={() => setWatchRefreshSignal((n) => n + 1)}
             onOpenAddressBook={() => setAddressBookOpen(true)}
             onOpenBridge={() =>
               setBridgeModal({
@@ -1725,20 +1701,6 @@ export function WalletsWorkspace() {
                   >
                     <Plus size={14} aria-hidden="true" />
                     <span>{t("Create Wallet")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    onClick={() =>
-                      setCreateModal({
-                        open: true,
-                        tab: "hardware",
-                        role: "vault",
-                        createdWallet: null,
-                      })
-                    }
-                  >
-                    {t("Connect Hardware")}
                   </button>
                   <button
                     type="button"
@@ -2115,14 +2077,6 @@ export function WalletsWorkspace() {
                 )}
               </>
             )}
-
-            <WatchAccountsSection
-              addOpen={watchAddOpen}
-              backupOpen={watchBackupOpen}
-              refreshSignal={watchRefreshSignal}
-              onCloseAdd={() => setWatchAddOpen(false)}
-              onCloseBackup={() => setWatchBackupOpen(false)}
-            />
           </section>
         </div>
 
@@ -2157,7 +2111,6 @@ export function WalletsWorkspace() {
             onRestoreBackup={handleRestoreBackup}
             onActivateMining={activateMiningDefaults}
             onActivateTrading={(w) => activateTradingDefaults(w)}
-            onDetectedProvider={setDetectedProvider}
           />
         )}
 

@@ -9,10 +9,6 @@ import {
   TrendingUp,
 } from "../../icons";
 import { Dialog } from "../shared";
-import {
-  connectWalletStandardAccount,
-  discoverSolanaWalletProviders,
-} from "../../wallet-standard";
 import type { SolanaWallet, WalletRole, WalletRPCStatus } from "../../wallets";
 import { SolanaRpcPicker } from "./SolanaRpcPicker";
 import {
@@ -25,7 +21,7 @@ import {
   type RpcFieldState,
 } from "./wallet-helpers";
 
-export type CreateModalTab = "create" | "hardware" | "watch" | "restore";
+export type CreateModalTab = "create" | "watch" | "restore";
 
 const PURPOSE_CAPABILITY_SUMMARY: Record<string, string> = {
   mining: "WEN Mining · Auto-reveal, auto-claim & optional Vault sweep",
@@ -58,7 +54,6 @@ export function CreateWalletModal({
   onRestoreBackup,
   onActivateMining,
   onActivateTrading,
-  onDetectedProvider,
 }: {
   initialTab?: CreateModalTab;
   initialRole?: WalletRole;
@@ -73,7 +68,7 @@ export function CreateWalletModal({
     rpcUrl: string;
   }) => Promise<SolanaWallet | null>;
   onAttachExternal: (req: {
-    custody: "hardware_standard" | "watch_only";
+    custody: "watch_only";
     name: string;
     role: WalletRole;
     publicKey: string;
@@ -87,7 +82,6 @@ export function CreateWalletModal({
   }) => Promise<SolanaWallet | null>;
   onActivateMining: (wallet: SolanaWallet) => Promise<void>;
   onActivateTrading: (wallet: SolanaWallet) => Promise<void>;
-  onDetectedProvider: (providerName: string) => void;
 }) {
   const [tab, setTab] = useState<CreateModalTab>(initialTab);
   const [localError, setLocalError] = useState("");
@@ -103,14 +97,13 @@ export function CreateWalletModal({
     defaultRpcState("mainnet-beta", "helius"),
   );
 
-  // Hardware / Watch state
+  // Watch state
   const [extName, setExtName] = useState("");
   const [extPubKey, setExtPubKey] = useState("");
   const [useCustomExtRpc, setUseCustomExtRpc] = useState(!hasGlobalRpc);
   const [extRpcState, setExtRpcState] = useState<RpcFieldState>(() =>
     defaultRpcState("mainnet-beta", "helius"),
   );
-  const [detectedName, setDetectedName] = useState("");
 
   // Restore state
   const [restoreArchiveText, setRestoreArchiveText] = useState("");
@@ -147,26 +140,6 @@ export function CreateWalletModal({
     setRpcState((p) => clearRpcSecrets(p));
   }
 
-  async function handleDetectHardware() {
-    setLocalError("");
-    try {
-      const available = discoverSolanaWalletProviders();
-      const { provider, account } = await connectWalletStandardAccount(
-        available[0]?.name,
-      );
-      setDetectedName(provider.name);
-      onDetectedProvider(provider.name);
-      setExtPubKey(account.address);
-      if (!extName.trim()) setExtName(`${provider.name} Vault`);
-    } catch (err) {
-      setLocalError(
-        err instanceof Error
-          ? err.message
-          : t("Could not detect a browser wallet"),
-      );
-    }
-  }
-
   async function handleAttachSubmit(e: FormEvent) {
     e.preventDefault();
     setLocalError("");
@@ -176,11 +149,10 @@ export function CreateWalletModal({
       setLocalError(t("Enter a Helius API key or Solana RPC URL"));
       return;
     }
-    const isWatch = tab === "watch";
     const attached = await onAttachExternal({
-      custody: isWatch ? "watch_only" : "hardware_standard",
-      name: extName.trim() || (isWatch ? "Watch Wallet" : "Hardware Vault"),
-      role: isWatch ? "watch" : "vault",
+      custody: "watch_only",
+      name: extName.trim() || "Watch Wallet",
+      role: "watch",
       publicKey: extPubKey.trim(),
       rpcUrl,
     });
@@ -323,7 +295,6 @@ export function CreateWalletModal({
           {(
             [
               { id: "create", label: "Create New" },
-              { id: "hardware", label: "Hardware" },
               { id: "watch", label: "Watch" },
               { id: "restore", label: "Restore" },
             ] as const
@@ -402,33 +373,17 @@ export function CreateWalletModal({
               <span>{t("Create Wallet")}</span>
             </button>
           </form>
-        ) : tab === "hardware" || tab === "watch" ? (
+        ) : tab === "watch" ? (
           <form
             className="wt-form-stack"
             onSubmit={(e) => void handleAttachSubmit(e)}
           >
-            {tab === "hardware" && (
-              <div className="wt-wdetect-row">
-                <button
-                  type="button"
-                  className="wt-btn-soft"
-                  disabled={busy}
-                  onClick={() => void handleDetectHardware()}
-                >
-                  {t("Detect browser wallet")}
-                </button>
-                {detectedName && (
-                  <span className="f-pill is-ok">{detectedName}</span>
-                )}
-              </div>
-            )}
-
             <label className="wt-field">
               <span>{t("Wallet name")}</span>
               <input
                 value={extName}
                 onChange={(e) => setExtName(e.target.value)}
-                placeholder={tab === "watch" ? "Watch Wallet" : "Ledger Vault"}
+                placeholder="Watch Wallet"
               />
             </label>
 
@@ -451,16 +406,8 @@ export function CreateWalletModal({
             )}
 
             <button type="submit" className="wt-btn-rose" disabled={busy}>
-              {tab === "watch" ? (
-                <Eye size={15} aria-hidden="true" />
-              ) : (
-                <LockKeyhole size={15} aria-hidden="true" />
-              )}
-              <span>
-                {tab === "watch"
-                  ? t("Add Watch Wallet")
-                  : t("Connect Hardware Wallet")}
-              </span>
+              <Eye size={15} aria-hidden="true" />
+              <span>{t("Add Watch Wallet")}</span>
             </button>
           </form>
         ) : (

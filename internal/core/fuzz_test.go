@@ -243,20 +243,6 @@ func FuzzVaultCiphertextBoundAndFormats(f *testing.F) {
 		if json.Unmarshal(data, &col) == nil {
 			_ = validateAIVaultCollection(col)
 		}
-		var rpcB RPCCredentialBackup
-		if json.Unmarshal(data, &rpcB) == nil {
-			if validPortableRPCBackup(rpcB) && (!rpcB.Portable || rpcB.Version != 3) {
-				t.Fatalf("validPortableRPCBackup accepted non-portable backup")
-			}
-		}
-		var vEnv venueEnvelope
-		if json.Unmarshal(data, &vEnv) == nil {
-			_ = validVenueEnvelope(vEnv)
-		}
-		var vBack VenueCredentialBackup
-		if json.Unmarshal(data, &vBack) == nil {
-			_ = validVenueBackup(vBack)
-		}
 	})
 }
 

@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/custody"
 )
 
 func sseHTTPResponse(lines ...string) *http.Response {
@@ -600,24 +600,12 @@ func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 	s := fixtureStore(t)
 	conn := saveTestConnection(t, s)
 
-	// Seed a read-only/watch wallet in accounts and a task in agent_workspace.
-	acctView, err := s.Accounts(t.Context())
+	// Seed a native Custody V2 wallet so list_wallets returns it.
+	cs, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.UpdateAccounts(t.Context(), AccountsRecord{
-		Version:  acctView.Record.Version,
-		Revision: acctView.Record.Revision,
-		Accounts: []Account{{
-			Version:   1,
-			ID:        "0123456789abcdef0123456789abcdef",
-			Name:      "Main Watch",
-			Mode:      "watch",
-			Network:   signer.FixtureNetwork,
-			PublicKey: strings.Repeat("a", 64),
-		}},
-		Proposals: []ProposalDraft{},
-	}); err != nil {
+	if _, err := cs.CreateNativeWallet(t.Context(), "Main Watch", custody.RoleMining, "https://api.devnet.solana.com"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1336,28 +1324,14 @@ func TestAgentV2ToolGetPortfolioSummary(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 
-	// Configure a watch wallet without RPC so portfolio summary cleanly summarizes status & counts.
-	view, err := s.Accounts(t.Context())
+	// Configure a native Custody V2 wallet on mainnet-beta so portfolio summary cleanly summarizes status & counts.
+	cs, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.rpcAdmission = true
-	if _, err := s.UpdateAccounts(t.Context(), AccountsRecord{
-		Version:  view.Record.Version,
-		Revision: view.Record.Revision,
-		Accounts: []Account{{
-			Version:   2,
-			ID:        "11111111111111111111111111111111",
-			Name:      "Primary Watch",
-			Mode:      "watch",
-			Network:   "mainnet-beta",
-			PublicKey: strings.Repeat("11", 32),
-		}},
-		Proposals: []ProposalDraft{},
-	}); err != nil {
+	if _, err := cs.CreateNativeWallet(t.Context(), "Primary Watch", custody.RoleVault, custody.OfficialMainnetRPC); err != nil {
 		t.Fatal(err)
 	}
-	s.rpcAdmission = false
 
 	entry, ok := lookupAgentV2Tool("get_portfolio_summary")
 	if !ok || entry.spec.Tier != toolTierRead {
@@ -1372,7 +1346,7 @@ func TestAgentV2ToolGetPortfolioSummary(t *testing.T) {
 		t.Fatalf("unexpected portfolio summary: %+v", res)
 	}
 	wallets := res["wallets"].([]map[string]any)
-	if len(wallets) != 1 || wallets[0]["name"] != "Primary Watch" || wallets[0]["status"] != "rpc_not_configured" {
+	if len(wallets) != 1 || wallets[0]["name"] != "Primary Watch" || wallets[0]["status"] != "fixture_mode" {
 		t.Fatalf("unexpected wallet entry: %+v", wallets)
 	}
 }

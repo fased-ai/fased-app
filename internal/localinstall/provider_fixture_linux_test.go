@@ -2,7 +2,6 @@ package localinstall
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -77,26 +76,4 @@ func TestInstalledProviderFixtureRetainsOrdinaryUnit(t *testing.T) {
 	if err = checkProviderFixture(p, false, filepath.Join(p.Root, engineName)); err != nil {
 		t.Fatal("ordinary startup required the latest unit template", err)
 	}
-}
-
-func TestInstalledProviderFixtureUpdateCannotSwitchMode(t *testing.T) {
-	f := applicationFixtureFor(t)
-	if _, err := f.apply(t, func(phase string) error {
-		if phase == "before-stop" {
-			return errors.New("controlled interruption before replacement")
-		}
-		return nil
-	}, false); err == nil {
-		t.Fatal("interruption did not hold the update")
-	}
-	j, err := readApplicationJournal(f.paths)
-	if err != nil || !validApplicationJournal(j, f.paths) {
-		t.Fatal("retained update journal invalid", err)
-	}
-	j.Target.ProviderFixture = !j.Previous.ProviderFixture
-	j.Status.TargetManifestSHA256 = ManifestSHA256(j.Target)
-	if validApplicationJournal(j, f.paths) {
-		t.Fatal("rehashing a journal changed provider-mode authority")
-	}
-	f.preserved(t)
 }

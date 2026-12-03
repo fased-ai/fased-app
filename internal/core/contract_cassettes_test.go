@@ -2,13 +2,11 @@ package core
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -102,68 +100,6 @@ func TestContractCassettesPlayback(t *testing.T) {
 		}
 		if doc.Issuer != googleIssuer || doc.Token != googleTokenURL || doc.JWKS != googleCertsURL || doc.Revoke != googleRevokeURL {
 			t.Fatalf("google discovery cassette drifted from runtime constants: %+v", doc)
-		}
-	})
-
-	t.Run("solana mainnet rpc batch cassette", func(t *testing.T) {
-		raw, err := os.ReadFile(cassettePath("solana-mainnet-rpc-batch.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var entries []json.RawMessage
-		if err := json.Unmarshal(raw, &entries); err != nil {
-			t.Fatal(err)
-		}
-		if len(entries) != 5 {
-			t.Fatalf("expected 5 JSON-RPC cassette frames, got %d", len(entries))
-		}
-		byID := map[int]json.RawMessage{}
-		for _, entry := range entries {
-			var header struct {
-				ID int `json:"id"`
-			}
-			if err := json.Unmarshal(entry, &header); err != nil {
-				t.Fatal(err)
-			}
-			byID[header.ID] = entry
-		}
-		rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-			var req struct {
-				ID int `json:"id"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-				return nil, err
-			}
-			frame, ok := byID[req.ID]
-			if !ok {
-				t.Fatalf("unexpected JSON-RPC request id=%d", req.ID)
-			}
-			return &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": []string{"application/json"}},
-				Body:       io.NopCloser(bytes.NewReader(frame)),
-				Request:    r,
-			}, nil
-		})
-		const ownerAddr = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
-		snap, err := walletRPC(
-			context.Background(),
-			"https://api.mainnet-beta.solana.com",
-			rt,
-			func() error { return nil },
-			false,
-			ownerAddr,
-			"mainnet-beta",
-			nil,
-		)
-		if err != nil {
-			t.Fatalf("walletRPC failed on mainnet cassette: %v", err)
-		}
-		if snap.Lamports != "2500000000" || snap.Slot != "318004200" || len(snap.Tokens) != 1 || snap.Tokens[0].Amount != "150000000" || len(snap.Activity) != 1 {
-			t.Fatalf("unexpected walletRPC snapshot: %+v", snap)
-		}
-		if !strings.HasPrefix(snap.Activity[0].Signature, "5VER") {
-			t.Fatalf("unexpected activity signature: %+v", snap.Activity[0])
 		}
 	})
 }

@@ -409,8 +409,8 @@ func applicationReaderAppOnly(ctx context.Context, r snapshotReader) error {
 	if e := r.QueryRowContext(ctx, "SELECT document FROM accounts WHERE id=1").Scan(&raw); e != nil {
 		return e
 	}
-	var accounts AccountsRecord
-	if update.StrictJSON([]byte(raw), &accounts) != nil {
+	var accounts accountsCompatRecord
+	if json.Unmarshal([]byte(raw), &accounts) != nil {
 		return errors.New("invalid predecessor accounts")
 	}
 	for _, a := range accounts.Accounts {
@@ -425,11 +425,6 @@ func applicationReaderAppOnly(ctx context.Context, r snapshotReader) error {
 	for _, a := range d.AIRequests {
 		if a.HeldMicrousd > 0 || oneOf(a.State, "queued", "dispatching", "running", "unknown", "uncertain") {
 			return errors.New("active or uncertain predecessor analysis must reconcile")
-		}
-	}
-	for _, task := range d.Tasks {
-		if task.Swap != nil {
-			return errors.New("predecessor swap history requires paired custody bootstrap")
 		}
 	}
 	return nil

@@ -160,14 +160,6 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.static(w, r)
 }
 func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
-	if r.Header.Get(custodyAccountsHeader) != "" && !h.custodyAccountsRequest(r) {
-		writeError(w, 403, "protected custody account access required")
-		return
-	}
-	if r.Header.Get(custodyOnchainHeader) != "" && !h.custodyOnchainRequest(r) {
-		writeError(w, 403, "protected custody Onchain access required")
-		return
-	}
 	if expected := r.Header.Get("X-Fased-Instance"); expected != "" && expected != h.store.instanceID {
 		writeError(w, 409, "Remote instance changed")
 		return
@@ -375,14 +367,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		h.writeSessionResponse(w, r, token)
 		return
 	}
-	// Capture before session authentication/body decoding so an admitted slow
-	// request cannot cross sign-out and establish a new credential generation.
-	var credentialGeneration uint64
-	if r.URL.Path == "/api/v1/accounts/venue-credential" {
-		h.store.venueCredentials.mu.Lock()
-		credentialGeneration = h.store.venueCredentials.generation
-		h.store.venueCredentials.mu.Unlock()
-	}
 	if r.URL.Path == "/api/v1/stream" && r.Header.Get("Origin") == "" && !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
 		writeError(w, 403, "origin or bearer auth required")
 		return
@@ -460,210 +444,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		v, e := h.store.UpdateSnapshot(r.Context(), r.URL.Query().Get("probe"))
 		if e != nil {
 			writeError(w, 400, "core inventory unavailable")
-			return
-		}
-		writeJSON(w, 200, v)
-		return
-	case "/api/v1/accounts/venue-credential":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		if !h.allowAuthRate(r, "credentials-kdf", 30) {
-			writeError(w, 429, ErrRateLimited.Error())
-			return
-		}
-		select {
-		case h.authSlots <- struct{}{}:
-			defer func() { <-h.authSlots }()
-		default:
-			writeError(w, 429, "credential operation busy; retry shortly")
-			return
-		}
-		var input VenueCredentialCommand
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		result, err := h.store.venueCredential(r.Context(), input, &credentialGeneration)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
-		return
-	case "/api/v1/accounts/rpc-credential":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		if !h.allowAuthRate(r, "credentials-kdf", 30) {
-			writeError(w, 429, ErrRateLimited.Error())
-			return
-		}
-		select {
-		case h.authSlots <- struct{}{}:
-			defer func() { <-h.authSlots }()
-		default:
-			writeError(w, 429, "credential operation busy; retry shortly")
-			return
-		}
-		var input RPCCredentialCommand
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		result, err := h.store.RPCCredential(r.Context(), input)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
-		return
-	case "/api/v1/accounts/setup":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		var input AccountSetupCommand
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		v, err := h.store.SetupAccount(r.Context(), input)
-		if errors.Is(err, ErrConflict) || errors.Is(err, ErrCorePaused) {
-			writeError(w, 409, err.Error())
-			return
-		}
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, v)
-		return
-	case "/api/v1/accounts/read":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		var input WalletReadCommand
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		result, err := h.store.readWallet(r.Context(), input, func() bool { return h.ownerSession(r, token) })
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
-		return
-	case "/api/v1/accounts/rpc":
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		var input RPCConfigInput
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		result, err := h.store.ConfigureAccountRPC(r.Context(), input)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
-		return
-	case "/api/v1/accounts/rpc-check":
-		if r.Method != http.MethodPost {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		var input RPCCheckRequest
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		result, err := h.store.CheckAccountRPC(r.Context(), input)
-		if err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		writeJSON(w, 200, result)
-		return
-	case "/api/v1/accounts/portable":
-		if r.Method == http.MethodGet {
-			v, e := h.store.ExportPortableWallets(r.Context())
-			if e != nil {
-				writeError(w, 500, "accounts unavailable")
-				return
-			}
-			writeJSON(w, 200, v)
-			return
-		}
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		var input PortableWalletsImportCommand
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		v, e := h.store.ImportPortableWallets(r.Context(), input)
-		if errors.Is(e, ErrConflict) || errors.Is(e, ErrCorePaused) {
-			writeError(w, 409, e.Error())
-			return
-		}
-		if e != nil {
-			writeError(w, 400, e.Error())
-			return
-		}
-		writeJSON(w, 200, v)
-		return
-	case "/api/v1/accounts":
-		if r.Method == http.MethodGet {
-			v, e := h.store.Accounts(r.Context())
-			if e != nil {
-				writeError(w, 500, "accounts unavailable")
-				return
-			}
-			writeJSON(w, 200, v)
-			return
-		}
-		if r.Method != http.MethodPut {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if !h.mutation(w, r) || !h.csrf(w, r, token) {
-			return
-		}
-		var input AccountsRecord
-		if !decodeJSON(w, r, &input) {
-			return
-		}
-		v, e := h.store.UpdateAccounts(r.Context(), input)
-		if errors.Is(e, ErrConflict) || errors.Is(e, ErrCorePaused) {
-			writeError(w, 409, e.Error())
-			return
-		}
-		if e != nil {
-			writeError(w, 400, e.Error())
 			return
 		}
 		writeJSON(w, 200, v)
@@ -1071,9 +851,6 @@ func (h *HTTPHandler) mutation(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 func (h *HTTPHandler) csrf(w http.ResponseWriter, r *http.Request, token string) bool {
-	if h.custodyAccountsRequest(r) || h.custodyOnchainRequest(r) {
-		return true
-	}
 	if !h.store.VerifyCSRF(r.Header.Get("X-CSRF-Token"), token) {
 		writeError(w, 403, "CSRF token required")
 		return false

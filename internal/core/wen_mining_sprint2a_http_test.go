@@ -73,15 +73,22 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 	if !strings.Contains(commitBypass.Body.String(), "step_up_required") &&
 		!strings.Contains(commitBypass.Body.String(), "entry window closed") &&
 		!strings.Contains(commitBypass.Body.String(), "was not opened on-chain") &&
-		!strings.Contains(commitBypass.Body.String(), "opens in ") {
+		!strings.Contains(commitBypass.Body.String(), "opens in ") &&
+		!strings.Contains(commitBypass.Body.String(), "RPC rate-limit") &&
+		!strings.Contains(commitBypass.Body.String(), "429") {
 		t.Fatalf("expected step_up_required (or closed/unopened-round dry-run rejection) on /commit, got (%d): %s", commitBypass.Code, commitBypass.Body.String())
 	}
 
-	// /claim with autonomous=true is time-independent and MUST ALWAYS return step_up_required!
+	// /claim with autonomous=true MUST NEVER succeed without step-up (403 step_up_required; tolerate transient public Devnet 429).
 	claimBypass := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/claim",
 		`{"walletId":"`+w1.ID+`","cluster":"devnet","asset":"sol","roundSlot":1,"shardId":0,"page":0,"entryRow":0,"autonomous":true}`,
 		token, srv.URL, csrf)
-	if claimBypass.Code != http.StatusForbidden || !strings.Contains(claimBypass.Body.String(), "step_up_required") {
+	if claimBypass.Code == http.StatusOK {
+		t.Fatalf("autonomous=true on /claim MUST NEVER succeed without step-up, got (200): %s", claimBypass.Body.String())
+	}
+	if !(claimBypass.Code == http.StatusForbidden && strings.Contains(claimBypass.Body.String(), "step_up_required")) &&
+		!strings.Contains(claimBypass.Body.String(), "RPC rate-limit") &&
+		!strings.Contains(claimBypass.Body.String(), "429") {
 		t.Fatalf("expected step_up_required blocking autonomous=true on /claim, got (%d): %s", claimBypass.Code, claimBypass.Body.String())
 	}
 

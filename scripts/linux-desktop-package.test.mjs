@@ -30,9 +30,6 @@ async function makeFixturePayload(dir) {
   await writeFile(join(dir, "fased-desktop"), "#!/bin/sh\nexit 0\n", {
     mode: 0o700,
   });
-  await writeFile(join(dir, "fased-signer"), "#!/bin/sh\nexit 0\n", {
-    mode: 0o700,
-  });
   await writeFile(join(dir, "bundle.json"), '{"schema":1,"desktop":true}\n', {
     mode: 0o600,
   });

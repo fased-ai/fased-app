@@ -74,7 +74,6 @@ type PaperBot struct {
 	SpentCents  int64  `json:"spentCents"`
 }
 type AgentTask struct {
-	Swap            *SwapTaskPolicy      `json:"swap,omitempty"`
 	WENMining       *WENMiningTaskPolicy `json:"wenMining,omitempty"`
 	StrategyPlan    *StrategyTaskPolicy  `json:"strategyPlan,omitempty"`
 	Watch           *TaskNewsWatch       `json:"watch,omitempty"`
@@ -95,7 +94,6 @@ type AgentTask struct {
 	State           string               `json:"state"`
 }
 type AgentRun struct {
-	Swap         *SwapExecution       `json:"swap,omitempty"`
 	WENMining    *WENMiningExecution  `json:"wenMining,omitempty"`
 	Paper        *StrategyPaperResult `json:"paper,omitempty"`
 	Analysis     *TaskAnalysisResult  `json:"analysis,omitempty"`
@@ -143,9 +141,7 @@ type agentDocument struct {
 	WENRehearsal            *wenSessionWorkspace `json:"wenRehearsal,omitempty"`
 }
 type AgentView struct {
-	Onchain                 *OnchainView        `json:"onchain,omitempty"`
 	WENMining               *WENMiningView      `json:"wenMining,omitempty"`
-	Hyperliquid             *HyperliquidView    `json:"hyperliquid,omitempty"`
 	Strategies              []AgentStrategy     `json:"strategies,omitempty"`
 	PaperExecutionAvailable bool                `json:"paperExecutionAvailable"`
 	ChatReview              *ChatPermission     `json:"chatReview,omitempty"`
@@ -180,9 +176,7 @@ type AgentView struct {
 // Optional fields are inert data for a fixed action; unknown fields/actions are
 // rejected. No arbitrary callback, URL, model tool or shell can be submitted.
 type AgentCommand struct {
-	Swap                 *SwapCommand         `json:"swap,omitempty"`
 	WENMining            *WENMiningCommand    `json:"wenMining,omitempty"`
-	Hyperliquid          *HyperliquidCommand  `json:"hyperliquid,omitempty"`
 	Strategy             *StrategyPlan        `json:"strategy,omitempty"`
 	StrategyID           string               `json:"strategyId,omitempty"`
 	StrategyVersion      int                  `json:"strategyVersion,omitempty"`
@@ -422,16 +416,6 @@ func (s *Store) Agents(ctx context.Context, profile, query string) (AgentView, e
 		return AgentView{}, errors.New("search is too long")
 	}
 	v, e := agentView(d, r, profile, query, s.now().Unix())
-	projection := s.swapProjection(d, r, v.ProfileID, s.onchain != nil)
-	if s.onchain != nil || len(projection.Tasks) > 0 || len(projection.Runs) > 0 {
-		v.Onchain = &projection
-	}
-	if stage4EnsureHyperliquidIPCHook != nil {
-		stage4EnsureHyperliquidIPCHook(ctx, s)
-	}
-	if hl := s.hyperliquidProjection(r, nil); hl != nil {
-		v.Hyperliquid = hl
-	}
 	v.PaperExecutionAvailable = s.paperExecutionAvailable()
 	return s.chatView(v), e
 }
@@ -467,7 +451,7 @@ func agentCapacity(d agentDocument) error {
 	if e != nil {
 		return e
 	}
-	reserved := swapFutureStorage(d) + strategyFutureStorage(d) + watchStorage(d) + taskAIFutureStorage(d) + newsStorage(d)
+	reserved := strategyFutureStorage(d) + watchStorage(d) + taskAIFutureStorage(d) + newsStorage(d)
 	for _, q := range d.AIRequests {
 		if q.State == "prepared" || q.State == "queued" || q.State == "running" {
 			reserved += agentAIResultReserve
@@ -503,35 +487,11 @@ func (s *Store) ChangeAgents(ctx context.Context, c AgentCommand) (AgentView, er
 	return s.changeAgents(ctx, c, false)
 }
 func (s *Store) changeAgents(ctx context.Context, c AgentCommand, fixture bool) (resultView AgentView, resultErr error) {
-	if strings.HasPrefix(c.Action, "swap-") {
-		view, e := s.changeOnchain(ctx, c)
-		if e != nil {
-			return AgentView{}, e
-		}
-		v, e := s.Agents(ctx, view.ProfileID, "")
-		v.Onchain = &view
-		return v, e
-	}
-	if c.Swap != nil {
-		return AgentView{}, errors.New("swap fields require their own action")
+	if strings.HasPrefix(c.Action, "swap-") || strings.HasPrefix(c.Action, "hyperliquid-") {
+		return AgentView{}, errors.New("legacy swap and hyperliquid agent actions are retired; use /api/v1/trade and /api/v1/wallets")
 	}
 	if c.WENMining != nil || strings.HasPrefix(c.Action, "wen-mining-") {
 		return AgentView{}, errors.New("legacy WEN mining fixture actions are retired; use /api/v1/mining")
-	}
-	if strings.HasPrefix(c.Action, "hyperliquid-") {
-		view, profileID, e := s.changeHyperliquid(ctx, c)
-		if e != nil {
-			return AgentView{}, e
-		}
-		v, e := s.Agents(ctx, profileID, "")
-		v.Hyperliquid = view
-		return v, e
-	}
-	if c.Hyperliquid != nil {
-		return AgentView{}, errors.New("hyperliquid fields require their own action")
-	}
-	if strings.HasPrefix(c.ID, swapPrefix) && (c.Action == "task-run" || c.Action == "task-pause" || c.Action == "task-resume") {
-		return s.controlSwapTask(ctx, c)
 	}
 
 	defer func() { resultView.PaperExecutionAvailable = s.paperExecutionAvailable() }()

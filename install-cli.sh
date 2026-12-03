@@ -18,8 +18,7 @@ server_transport='' server_domain='' purge=0 upgrade=0 no_autostart=0 prepare_ho
 while (($#)); do
   case "$1" in
     --local) profile=local; shift ;;
-    --remote) die 'Use install.sh --remote on Ubuntu 24.04 for attested Managed Remote setup.' ;;
-    --server) profile=server; shift ;;
+    --server|--remote) profile=server; shift ;;
     --connect) profile=connect; shift ;;
     --transport) (($# >= 2)) || die 'Missing server transport.'; server_transport=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'); shift 2 ;;
     --domain) (($# >= 2)) || die 'Missing server domain.'; server_domain=$2; shift 2 ;;

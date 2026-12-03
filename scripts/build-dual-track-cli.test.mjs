@@ -25,7 +25,6 @@ test("buildBundleManifest emits valid Schema-1 bundle inventory per platform", (
     source: "a".repeat(40),
     files: {
       "fased-app": { sha256: "b".repeat(64), bytes: 100 },
-      "fased-signer": { sha256: "c".repeat(64), bytes: 200 },
       LICENSE: { sha256: "d".repeat(64), bytes: 10 },
       NOTICE: { sha256: "e".repeat(64), bytes: 10 },
       "bwrap-userns-restrict": { sha256: "f".repeat(64), bytes: 10 },
@@ -135,7 +134,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
     assert.ok(rendered.includes(sha256(s.archive)));
   }
 
-  for (const flag of ["--url", "--insecure", "--skip-verify", "--remote"]) {
+  for (const flag of ["--url", "--insecure", "--skip-verify"]) {
     const r = spawnSync("bash", ["-c", rendered, "install-cli.sh", flag]);
     assert.equal(r.status, 1);
   }

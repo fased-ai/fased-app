@@ -2,7 +2,6 @@ package core
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -85,10 +83,6 @@ func reflectJSON(a, b any) bool {
 func TestReviewOnlyProposalsDeduplicateBindDigestAndNeverCallSigner(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	s.fixture = func(context.Context, signer.Request) (signer.Response, error) {
-		t.Fatal("preferences called signer")
-		return signer.Response{}, nil
-	}
 	c := candidateFixture()
 	v, e := s.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{Revision: 0, Action: "propose", Candidate: &c})
 	if e != nil {

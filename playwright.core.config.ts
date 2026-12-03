@@ -23,11 +23,6 @@ export default defineConfig({
     "trade-workspace.spec.ts",
     "news-workspace.spec.ts",
     "quant-lab-desk.spec.ts",
-    "strategies.spec.ts",
-    "onchain.spec.ts",
-    "wallet-read.spec.ts",
-    "portable-wallet-restore.spec.ts",
-    "hyperliquid.spec.ts",
   ],
   outputDir: ".evidence/core-browser",
   reporter: [

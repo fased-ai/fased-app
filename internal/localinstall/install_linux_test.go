@@ -301,58 +301,26 @@ func TestInstalledSandboxRefusesOrdinaryWritableProcess(t *testing.T) {
 	}
 }
 
-func TestInstallHeadlessLinuxWithVerifiedSigner(t *testing.T) {
-	p, engine := installFixture(t)
-	signerPath := filepath.Join(filepath.Dir(engine), "fased-signer")
-	if err := os.WriteFile(signerPath, []byte("headless signer fixture"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	signerHash, err := digest(signerPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := Install(t.Context(), p, Options{Engine: engine, Signer: signerPath, SignerSHA256: strings.Repeat("0", 64)}); err == nil {
-		t.Fatal("mismatched headless signer digest accepted")
-	}
-	m, err := Install(t.Context(), p, Options{Engine: engine, Signer: signerPath, SignerSHA256: signerHash})
-	if err != nil {
-		t.Fatalf("Install with headless verified signer failed: %v", err)
-	}
-	if m.Files["fased-signer"] != signerHash || m.Files[desktopName] != "" {
-		t.Fatalf("unexpected headless signer manifest: %+v", m.Files)
-	}
-	loaded, err := Load(p)
-	if err != nil || loaded.Files["fased-signer"] != signerHash {
-		t.Fatalf("Load after headless signer install failed: %v %+v", err, loaded.Files)
-	}
-	if err := Uninstall(t.Context(), p); err != nil {
-		t.Fatalf("Uninstall after headless signer install failed: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(p.Root, "fased-signer")); !os.IsNotExist(err) {
-		t.Fatalf("signer remained after uninstall: %v", err)
-	}
-}
-
 func TestUpgradeReplacesVerifiedFilesAndPreservesState(t *testing.T) {
 	p, engine := installFixture(t)
-	signerPath := filepath.Join(filepath.Dir(engine), "fased-signer")
-	if err := os.WriteFile(signerPath, []byte("signer-v1"), 0700); err != nil {
+	desktopPath := filepath.Join(filepath.Dir(engine), desktopName)
+	if err := os.WriteFile(desktopPath, []byte("desktop-v1"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	v1EngineHash, err := digest(engine)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v1SignerHash, err := digest(signerPath)
+	v1DesktopHash, err := digest(desktopPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	m1, err := Install(t.Context(), p, Options{
-		Engine:       engine,
-		EngineSHA256: v1EngineHash,
-		Signer:       signerPath,
-		SignerSHA256: v1SignerHash,
-		Location:     "local",
+		Engine:        engine,
+		EngineSHA256:  v1EngineHash,
+		Desktop:       desktopPath,
+		DesktopSHA256: v1DesktopHash,
+		Location:      "local",
 	})
 	if err != nil {
 		t.Fatalf("initial install failed: %v", err)
@@ -362,7 +330,7 @@ func TestUpgradeReplacesVerifiedFilesAndPreservesState(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Prepare v2 engine and omit signer to verify obsolete optional file removal too.
+	// Prepare v2 engine and omit desktop to verify obsolete optional file removal too.
 	if err = os.WriteFile(engine, []byte("engine-v2-binary"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -381,12 +349,12 @@ func TestUpgradeReplacesVerifiedFilesAndPreservesState(t *testing.T) {
 		t.Fatal("Upgrade=true allowed location switch")
 	}
 
-	// Verified Upgrade=true replaces engine, removes obsolete signer, and preserves data.
+	// Verified Upgrade=true replaces engine, removes obsolete desktop, and preserves data.
 	m2, err := Install(t.Context(), p, Options{Engine: engine, EngineSHA256: v2EngineHash, Location: "local", Upgrade: true})
 	if err != nil {
 		t.Fatalf("verified Upgrade=true failed: %v", err)
 	}
-	if m2.Phase != "ready" || m2.Files[engineName] != v2EngineHash || m2.Files["fased-signer"] != "" {
+	if m2.Phase != "ready" || m2.Files[engineName] != v2EngineHash || m2.Files[desktopName] != "" {
 		t.Fatalf("unexpected upgraded manifest: %+v", m2)
 	}
 	if m1.Files[engineName] == m2.Files[engineName] {
@@ -395,8 +363,8 @@ func TestUpgradeReplacesVerifiedFilesAndPreservesState(t *testing.T) {
 	if got, err := digest(filepath.Join(p.Root, engineName)); err != nil || got != v2EngineHash {
 		t.Fatalf("upgraded binary mismatch: got=%s err=%v", got, err)
 	}
-	if _, err := os.Stat(filepath.Join(p.Root, "fased-signer")); !os.IsNotExist(err) {
-		t.Fatalf("obsolete fased-signer was not removed on upgrade: %v", err)
+	if _, err := os.Stat(filepath.Join(p.Root, desktopName)); !os.IsNotExist(err) {
+		t.Fatalf("obsolete desktop binary was not removed on upgrade: %v", err)
 	}
 	if state, err := os.ReadFile(stateFile); err != nil || string(state) != "owner-wallet-state" {
 		t.Fatalf("instance data was altered during upgrade: %q err=%v", string(state), err)

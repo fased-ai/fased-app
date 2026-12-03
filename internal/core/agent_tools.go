@@ -802,16 +802,14 @@ func agentV2ToolRegistry() []agentToolEntry {
 			spec: AgentToolSpec{
 				Name:        "request_secret",
 				Tier:        toolTierAction,
-				Description: "Prompt the owner in chat with a masked Secret Request Card to save a provider API key or wallet RPC API key directly into the encrypted vault without pasting secrets into chat history.",
+				Description: "Prompt the owner in chat with a masked Secret Request Card to save a provider API key directly into the encrypted vault without pasting secrets into chat history.",
 				Parameters: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
-						"kind":      map[string]any{"type": "string", "description": "Secret category: provider_api_key or rpc_api_key."},
-						"provider":  map[string]any{"type": "string", "description": "Provider slug for provider_api_key (e.g., openai, anthropic, google, xai, openrouter)."},
-						"accountId": map[string]any{"type": "string", "description": "Optional wallet account ID or name for rpc_api_key."},
-						"ref":       map[string]any{"type": "string", "description": "Optional RPC credential reference hint."},
-						"label":     map[string]any{"type": "string", "description": "Short display label shown on the secret card."},
-						"reason":    map[string]any{"type": "string", "description": "Concise explanation of why this credential is needed."},
+						"kind":     map[string]any{"type": "string", "description": "Secret category: provider_api_key."},
+						"provider": map[string]any{"type": "string", "description": "Provider slug for provider_api_key (e.g., openai, anthropic, google, xai, openrouter)."},
+						"label":    map[string]any{"type": "string", "description": "Short display label shown on the secret card."},
+						"reason":   map[string]any{"type": "string", "description": "Concise explanation of why this credential is needed."},
 					},
 					"required": []string{"kind"},
 				},
@@ -1347,32 +1345,45 @@ func toolListWallets(ctx context.Context, s *Store, _ string, rawArgs json.RawMe
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	v, err := s.Accounts(ctx)
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
+		return map[string]any{
+			"accounts":       []any{},
+			"proposalCount":  0,
+			"signingEnabled": false,
+			"financialExec":  false,
+		}, nil
+	}
+	ws, err := cs.ListWallets(ctx)
 	if err != nil {
 		return nil, err
 	}
-	accounts := make([]map[string]any, 0, len(v.Record.Accounts))
-	for _, a := range v.Record.Accounts {
-		row := map[string]any{
-			"id":        a.ID,
-			"name":      a.Name,
-			"mode":      a.Mode,
-			"network":   a.Network,
-			"publicKey": a.PublicKey,
-			"state":     v.AccountStates[a.ID],
+	accounts := make([]map[string]any, 0, len(ws))
+	for _, w := range ws {
+		state := "ready"
+		if w.Policy.Frozen {
+			state = "frozen"
 		}
-		if a.RPC != nil && a.RPC.Endpoint != "" {
-			if clean := sanitizePublicURL(a.RPC.Endpoint); clean != "" {
-				row["rpcEndpoint"] = clean
-			}
+		row := map[string]any{
+			"id":        w.ID,
+			"handle":    w.Handle,
+			"name":      w.Name,
+			"mode":      w.Custody,
+			"role":      w.Role,
+			"network":   w.RPC.Cluster,
+			"publicKey": w.PublicKey,
+			"state":     state,
+		}
+		if w.RPC.Host != "" {
+			row["rpcEndpoint"] = w.RPC.Host
 		}
 		accounts = append(accounts, row)
 	}
 	return map[string]any{
 		"accounts":       accounts,
-		"proposalCount":  len(v.Record.Proposals),
-		"signingEnabled": false,
-		"financialExec":  false,
+		"proposalCount":  0,
+		"signingEnabled": s.liveCustodyEnabled(),
+		"financialExec":  s.liveCustodyEnabled(),
 	}, nil
 }
 

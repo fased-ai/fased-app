@@ -18,20 +18,15 @@ import (
 	"time"
 
 	fasedapp "github.com/fased-ai/fased-app"
-	"github.com/fased-ai/fased-app/internal/bootstrap"
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/custodyinstall"
 	"github.com/fased-ai/fased-app/internal/localinstall"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"golang.org/x/term"
 )
 
 func main() {
 	applyRestrictiveUmask()
-	err := dispatchPackageInstance(os.Args[1:])
-	if err == nil {
-		err = run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
-	}
+	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "fased-app:", err)
 		if errors.Is(err, core.ErrCoreUnavailable) {
@@ -69,63 +64,11 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) > 0 && (args[0] == "private-ingress-capability" || args[0] == "private-ingress-check") {
 		return privateIngressCommand(args, out)
 	}
-	if len(args) == 1 && args[0] == "native-release-binding" {
-		if os.Getuid() <= 0 || os.Geteuid() != os.Getuid() {
-			return errors.New("native release identity requires an unprivileged process")
-		}
-		version := 1
-		if compiledNativeDesktopSHA256 == "" {
-			version = 2
-		}
-		b := bootstrap.NativeReleaseBinding{Version: version, ProductVersion: core.Version, Source: compiledNativeSource, DesktopSHA256: compiledNativeDesktopSHA256, SignerSHA256: compiledNativeSignerSHA256}
-		if !b.Valid(core.Version, compiledNativeSource) {
-			return errors.New("native release identity is unavailable")
-		}
-		return json.NewEncoder(out).Encode(b)
-	}
-	if len(args) > 0 && (args[0] == "custody-maintenance" || args[0] == "custody-maintenance-inventory" || args[0] == "custody-maintenance-verify") {
-		return metadataMaintenanceCommand(args, in, out)
-	}
-	if len(args) > 0 && args[0] == "native-client" {
-		return nativeAppClient(args[1:], in, out)
-	}
-	if len(args) > 0 && args[0] == "acceptance-update" {
-		return candidateAcceptanceCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "settle-wallet-predecessor" {
-		return settleWalletPredecessorCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "reader-session-client" {
-		return readerSessionClient(args[1:], out)
-	}
-	if len(args) > 0 && args[0] == "install-command" {
-		return installedCommandCommand(args[1:], out, errOut)
-	}
 	if len(args) > 0 && args[0] == "update" {
 		return ordinaryUpdateCommand(args[1:], in, out, errOut)
 	}
-	if len(args) > 0 && args[0] == "maintain-update" {
-		return maintainUpdateCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "maintenance-delegate" {
-		return maintenanceDelegateCommand(args[1:], errOut)
-	}
-	if len(args) > 0 && args[0] == "maintenance-recover" {
-		return maintenanceRecoveryCommand(args[1:], errOut)
-	}
-	if len(args) > 0 && args[0] == "enrollment-image" {
-		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		return enrollmentImageCommand(ctx, args[1:], in, out, errOut)
-	}
 	if len(args) > 1 && args[0] == "pilot" && args[1] == "prepare" {
 		return pilotPrepareCommand(args[2:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "vps" {
-		return vpsCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "host" {
-		return hostSubcommand(args[1:], out, errOut)
 	}
 	if len(args) > 0 && args[0] == "connect" {
 		return connectCommand(args[1:], out, errOut)
@@ -142,12 +85,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) > 0 && (args[0] == "backup" || args[0] == "restore") {
 		return stateBackupCommand(args[0], args[1:], out, errOut)
 	}
-	if len(args) > 1 && args[0] == "custody" && args[1] == "fixture-inspection" {
-		return inspectionFixtureCommand(args[2:], in, out, errOut)
-	}
-	if len(args) > 0 && (args[0] == "owner-fixture-inspection" || args[0] == "fixture-reader-guard" || args[0] == "fixture-inspection-empty" || args[0] == "fixture-inspection-init" || args[0] == "fixture-inspection-cold" || args[0] == "fixture-update-pause-guard" || args[0] == "fixture-inspection-compatibility") {
-		return inspectionFixtureCommand(args, in, out, errOut)
-	}
 	if len(args) > 1 && args[0] == "updates" && args[1] == "preferences" {
 		return updatePreferencesCommand(args[2:], in, out, errOut)
 	}
@@ -156,27 +93,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	}
 	if len(args) > 0 && args[0] == "update-status" {
 		return updateStatusCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "owner-bootstrap" {
-		return ownerBootstrapCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "update-recovery" {
-		return updateRecoveryCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "update-backup" {
-		return updateBackupCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "update-pause" {
-		return updatePauseCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "update-inventory" {
-		return updateInventoryCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "owner-updates" {
-		return ownerUpdatesCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "updates" && (len(args) == 1 || args[1] == "status" || args[1] == "check" || args[1] == "apply" || args[1] == "recover") {
-		return applicationUpdatesCommand(args[1:], in, out, errOut)
 	}
 	if len(args) > 0 && args[0] == "updates" {
 		return updatesCommand(args[1:], out, errOut)
@@ -196,12 +112,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) > 0 && args[0] == "signer-daemon" {
 		return signerDaemonCommand(args[1:], out, errOut)
 	}
-	if len(args) > 0 && args[0] == "accounts" {
-		return accountsCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "custody" {
-		return custodyCommand(args[1:], in, out, errOut)
-	}
 	if len(args) == 0 {
 		return errors.New("usage: fased-app serve|service|update|uninstall|version [options]")
 	}
@@ -215,9 +125,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		return recoverCommand(args[1:], in, out, errOut)
 	}
 	if args[0] == "version" {
-		if len(args) == 2 && args[1] == "--entry-json" {
-			return json.NewEncoder(out).Encode(bootstrap.CurrentEntryCapabilities())
-		}
 		if len(args) == 2 && args[1] == "--json" {
 			return json.NewEncoder(out).Encode(map[string]any{"version": core.Version, "stateSchema": core.StateSchema, "maintenanceProtocol": 1})
 		}
@@ -242,7 +149,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	requireSandbox := flags.Bool("require-sandbox", false, "require installed Linux mount isolation before starting")
 	requirePassword := flags.Bool("require-password", false, "require explicit owner password instead of instant Local browser entry")
 	installationRoot := flags.String("installation-root", "", "immutable installed application directory")
-	custodyConfig := flags.String("custody-config", "", "root-owned managed fixture identity; never enables real wallets")
 	custodySocket := flags.String("custody-socket", "", "Unix socket path of isolated out-of-process fased-signer daemon")
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
 	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false)")
@@ -254,7 +160,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	host := flags.String("host", "", "setup deployment preference: local or vps")
 	wallet := flags.String("wallet-mode", "", "setup wallet preference: skip, watch, external, automation")
 	provider := flags.String("provider", "", "setup AI preference: none, openai, anthropic, xai")
-	executionProfile := flags.String("execution-profile", signer.ExecutionProfileOff, "Stage 4 non-WEN execution profile: off, testnet, or mainnet-capped")
+	executionProfile := flags.String("execution-profile", venuecrypto.ExecutionProfileOff, "Stage 4 non-WEN execution profile: off, testnet, or mainnet-capped")
 	agentVaultID := flags.String("agent-vault-id", "", "optional typed AgentVault ID for Stage 4 testnet or mainnet-capped execution")
 	solanaDevnetRPC := flags.String("solana-devnet-rpc", "", "optional HTTPS Solana Devnet JSON-RPC endpoint for Stage 4 rehearsal")
 	solanaMainnetRPC := flags.String("solana-mainnet-rpc", "", "optional HTTPS Solana Mainnet-Beta JSON-RPC endpoint for Stage 4 mainnet-capped execution")
@@ -264,33 +170,33 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if err = flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	if *executionProfile != signer.ExecutionProfileOff && *executionProfile != signer.ExecutionProfileTestnet && *executionProfile != signer.ExecutionProfileMainnetCapped {
+	if *executionProfile != venuecrypto.ExecutionProfileOff && *executionProfile != venuecrypto.ExecutionProfileTestnet && *executionProfile != venuecrypto.ExecutionProfileMainnetCapped {
 		return errors.New("execution profile must be off, testnet, or mainnet-capped")
 	}
-	if *executionProfile != signer.ExecutionProfileMainnetCapped && (*confirmMainnetCapped || *mainnetMaxOrderMicroUSD != 0 || *mainnetMaxDailyMicroUSD != 0) {
+	if *executionProfile != venuecrypto.ExecutionProfileMainnetCapped && (*confirmMainnetCapped || *mainnetMaxOrderMicroUSD != 0 || *mainnetMaxDailyMicroUSD != 0) {
 		return errors.New("--confirm-mainnet-capped and --mainnet-max-*-micro-usd require --execution-profile=mainnet-capped")
 	}
-	if *agentVaultID != "" && *executionProfile == signer.ExecutionProfileOff {
+	if *agentVaultID != "" && *executionProfile == venuecrypto.ExecutionProfileOff {
 		return errors.New("--agent-vault-id requires --execution-profile=testnet or mainnet-capped")
 	}
-	if *solanaDevnetRPC != "" && *executionProfile != signer.ExecutionProfileTestnet {
+	if *solanaDevnetRPC != "" && *executionProfile != venuecrypto.ExecutionProfileTestnet {
 		return errors.New("--solana-devnet-rpc requires --execution-profile=testnet")
 	}
-	if *solanaMainnetRPC != "" && *executionProfile != signer.ExecutionProfileMainnetCapped {
+	if *solanaMainnetRPC != "" && *executionProfile != venuecrypto.ExecutionProfileMainnetCapped {
 		return errors.New("--solana-mainnet-rpc requires --execution-profile=mainnet-capped")
 	}
-	if *executionProfile == signer.ExecutionProfileTestnet && (args[0] != "serve" || *custodyConfig == "" || *sessionFixture || *aiFixture) {
-		return errors.New("--execution-profile=testnet requires serve with --custody-config and no development fixture modes")
+	if *executionProfile == venuecrypto.ExecutionProfileTestnet && (args[0] != "serve" || *sessionFixture || *aiFixture) {
+		return errors.New("--execution-profile=testnet requires serve with no development fixture modes")
 	}
-	var mainnetPolicy signer.MainnetCappedPolicy
-	if *executionProfile == signer.ExecutionProfileMainnetCapped {
-		if args[0] != "serve" || *custodyConfig == "" || *sessionFixture || *aiFixture {
-			return errors.New("--execution-profile=mainnet-capped requires serve with --custody-config and no development fixture modes")
+	var mainnetPolicy venuecrypto.MainnetCappedPolicy
+	if *executionProfile == venuecrypto.ExecutionProfileMainnetCapped {
+		if args[0] != "serve" || *sessionFixture || *aiFixture {
+			return errors.New("--execution-profile=mainnet-capped requires serve with no development fixture modes")
 		}
 		if *agentVaultID == "" {
 			return errors.New("--execution-profile=mainnet-capped requires --agent-vault-id")
 		}
-		mainnetPolicy = signer.MainnetCappedPolicy{
+		mainnetPolicy = venuecrypto.MainnetCappedPolicy{
 			Confirmed:        *confirmMainnetCapped,
 			MaxOrderMicroUSD: *mainnetMaxOrderMicroUSD,
 			MaxDailyMicroUSD: *mainnetMaxDailyMicroUSD,
@@ -318,14 +224,14 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if *privateProofStdin && args[0] != "status" {
 		return errors.New("private access proof requires status")
 	}
-	installedProviderFixture := *aiFixture && *requireSandbox && *installationRoot != "" && *custodyConfig == "" && *researchOrigin == "" && *instanceLocation == "local" && *publicOrigin == ""
+	installedProviderFixture := *aiFixture && *requireSandbox && *installationRoot != "" && *researchOrigin == "" && *instanceLocation == "local" && *publicOrigin == ""
 	if (*aiFixture && !installedProviderFixture || *sessionFixture) && *instanceLocation != "local" {
 		return errors.New("development fixtures are local-only")
 	}
-	if *sessionFixture && (args[0] != "serve" || *aiFixture || *custodyConfig != "" || *requireSandbox || *publicOrigin != "" || *researchOrigin != "") {
+	if *sessionFixture && (args[0] != "serve" || *aiFixture || *requireSandbox || *publicOrigin != "" || *researchOrigin != "") {
 		return errors.New("session fixture is a standalone serve-only option; no AI, signer or external research")
 	}
-	if *researchOrigin != "" && (args[0] != "serve" || *aiFixture || *requireSandbox || *custodyConfig != "") {
+	if *researchOrigin != "" && (args[0] != "serve" || *aiFixture || *requireSandbox) {
 		return errors.New("research service is a standalone serve-only read option")
 	}
 	if *aiFixture && args[0] != "serve" {
@@ -347,30 +253,12 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 				return err
 			}
 		}
-		if *custodyConfig != "" {
-			if !*requireSandbox {
-				return errors.New("managed custody core requires its installed sandbox")
-			}
-			if err = signer.CheckApplication(*custodyConfig, *installationRoot, *dir); err != nil {
-				return err
-			}
-			config, e := signer.LoadConfig(*custodyConfig)
-			if e != nil {
-				return e
-			}
-			ownerUID = custodyRuntimeOwnerUID(config, *instanceLocation)
-		}
 		if *requireSandbox {
-			if *custodyConfig != "" {
-				err = localinstall.CheckManagedSandbox(*installationRoot, *dir)
-			} else {
-				err = localinstall.CheckSandbox(*installationRoot, *dir)
-			}
-			if err != nil {
+			if err = localinstall.CheckSandbox(*installationRoot, *dir); err != nil {
 				return err
 			}
 		}
-		if *requireSandbox && *installationRoot != "" && *custodyConfig == "" {
+		if *requireSandbox && *installationRoot != "" {
 			if err = localinstall.CheckProviderFixture(localinstall.Paths{Root: *installationRoot, Data: *dir}, installedProviderFixture); err != nil {
 				return err
 			}
@@ -384,13 +272,13 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 			return serveStarted(server, out)
 		}
 		if *aiFixture && !installedProviderFixture {
-			if *custodyConfig != "" || *requireSandbox || *publicOrigin != "" {
+			if *requireSandbox || *publicOrigin != "" {
 				return errors.New("AI fixture requires a standalone local development core")
 			}
 			return serveAgentFixture(*dir, *listen, *requirePassword, *custodySocket, out)
 		}
 		source := ""
-		if *requireSandbox && *installationRoot != "" && *custodyConfig == "" {
+		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
 		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *researchOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *custodySocket, *custodyOwnerSocket, out, core.TestnetExecutionConfig{
@@ -399,7 +287,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 			AgentVaultID:     *agentVaultID,
 			SolanaDevnetRPC:  *solanaDevnetRPC,
 			SolanaMainnetRPC: *solanaMainnetRPC,
-		}, *custodyConfig)
+		})
 	case "setup-link":
 		return ownerSetupLink(ctx, *dir, *publicOrigin, out)
 	case "claim-code":
@@ -556,46 +444,47 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 func defaultDir() (string, error) {
 	return core.DefaultDataDir()
 }
-func serve(dir, listen, publicOrigin string, out io.Writer, custodyConfig ...string) error {
-	return serveWithResearch(dir, listen, publicOrigin, "", out, custodyConfig...)
+func validateRuntimeUID(uid, euid int) error {
+	if uid == 0 || euid == 0 || uid != euid {
+		return errors.New("fased-app serve must run as an unprivileged user")
+	}
+	return nil
 }
-func serveWithResearch(dir, listen, publicOrigin, researchOrigin string, out io.Writer, custodyConfig ...string) error {
-	return serveRuntime(dir, listen, publicOrigin, researchOrigin, "local", 0, out, custodyConfig...)
+func serve(dir, listen, publicOrigin string, out io.Writer) error {
+	return serveWithResearch(dir, listen, publicOrigin, "", out)
 }
-func serveRuntime(dir, listen, publicOrigin, researchOrigin, location string, ownerUID int, out io.Writer, custodyConfig ...string) error {
-	return serveInstalledRuntime(dir, listen, publicOrigin, researchOrigin, location, "", ownerUID, out, custodyConfig...)
+func serveWithResearch(dir, listen, publicOrigin, researchOrigin string, out io.Writer) error {
+	return serveRuntime(dir, listen, publicOrigin, researchOrigin, "local", 0, out)
 }
-
-// Set only by the explicitly compiled disposable acceptance executable.
-// Ordinary builds have no selector, flag or endpoint/CA override for this hook.
-var compiledInstalledWalletRead func(*core.Server, string) (func(), error)
-
-func serveInstalledRuntime(dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, out io.Writer, custodyConfig ...string) error {
-	return serveInstalledRuntimeAt("", dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, out, custodyConfig...)
-}
-func serveInstalledRuntimeAt(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, out io.Writer, custodyConfig ...string) error {
-	return serveInstalledRuntimeWithProviderFixture(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, false, out, custodyConfig...)
-}
-func serveInstalledRuntimeWithProviderFixture(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, fixture bool, out io.Writer, custodyConfig ...string) error {
-	return serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, fixture, false, out, custodyConfig...)
-}
-func serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, fixture, requirePassword bool, out io.Writer, custodyConfig ...string) error {
-	return serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, "", source, ownerUID, fixture, requirePassword, out, custodyConfig...)
-}
-func serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword bool, out io.Writer, custodyConfig ...string) error {
-	return serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source, ownerUID, fixture, requirePassword, false, "", "", out, core.TestnetExecutionConfig{}, custodyConfig...)
+func serveRuntime(dir, listen, publicOrigin, researchOrigin, location string, ownerUID int, out io.Writer) error {
+	return serveInstalledRuntime(dir, listen, publicOrigin, researchOrigin, location, "", ownerUID, out)
 }
 
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig, custodyConfig ...string) error {
+func serveInstalledRuntime(dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, out io.Writer) error {
+	return serveInstalledRuntimeAt("", dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, out)
+}
+func serveInstalledRuntimeAt(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, out io.Writer) error {
+	return serveInstalledRuntimeWithProviderFixture(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, false, out)
+}
+func serveInstalledRuntimeWithProviderFixture(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, fixture bool, out io.Writer) error {
+	return serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, fixture, false, out)
+}
+func serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, fixture, requirePassword bool, out io.Writer) error {
+	return serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, "", source, ownerUID, fixture, requirePassword, out)
+}
+func serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword bool, out io.Writer) error {
+	return serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source, ownerUID, fixture, requirePassword, false, "", "", out, core.TestnetExecutionConfig{})
+}
+
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.Start
 	if fixture {
-		if installationRoot == "" || source != location || (source != "local" && source != "remote") || researchOrigin != "" || len(custodyConfig) > 1 || len(custodyConfig) == 1 && custodyConfig[0] != "" {
+		if installationRoot == "" || source != location || (source != "local" && source != "remote") || researchOrigin != "" {
 			return errors.New("provider fixture requires its validated app-only installation")
 		}
 		start = core.StartInstalledProviderFixture
-		custodyConfig = nil
 	}
-	server, err := start(context.Background(), dir, listen, publicOrigin, fasedapp.UI(), custodyConfig...)
+	server, err := start(context.Background(), dir, listen, publicOrigin, fasedapp.UI())
 	if err != nil {
 		return err
 	}
@@ -605,106 +494,24 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	if location == "local" && strings.TrimSpace(custodyOwnerSocket) != "" {
 		server.ConfigureCustodyOwnerSocket(custodyOwnerSocket)
 	}
-	if allowLiveCustody || stage4Cfg.Profile == signer.ExecutionProfileMainnetCapped {
+	if allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
 		server.Store.ConfigureLiveCustody(true)
 	}
 	if err = server.ConfigureConnectionWithTransport(location, remoteTransport, ownerUID); err == nil {
 		server.ConfigureRequirePassword(requirePassword)
-		projectionSource := source
-		if len(custodyConfig) == 1 && custodyConfig[0] != "" {
-			projectionSource, err = verifiedCustodyInstallationSource(custodyConfig[0], installationRoot, dir, location, publicOrigin)
-		}
-		if err == nil {
-			err = server.ConfigureInstallationSource(projectionSource)
-		}
+		err = server.ConfigureInstallationSource(source)
 	}
 	if err == nil && researchOrigin != "" {
 		err = errors.New("legacy WEN research service is retired")
 	}
-	if err == nil {
-		if len(custodyConfig) == 1 && custodyConfig[0] != "" {
-			err = bindCompiledCustodyMaintenance(server.Store, ownerUID, dir)
-		} else {
-			var check func(context.Context) (*core.ApplicationRelease, error)
-			check, err = installedChannelCheck(source, installationRoot, dir, ownerUID)
-			if err == nil && check != nil {
-				if source == "local" && installationRoot != "" {
-					err = bindCompiledLocalMaintenance(server.Store, installationRoot, dir, check)
-				}
-			}
-		}
-	}
-
-	if err == nil && (stage4Cfg.Profile == signer.ExecutionProfileTestnet || stage4Cfg.Profile == signer.ExecutionProfileMainnetCapped) {
-		if len(custodyConfig) != 1 || custodyConfig[0] == "" {
-			err = errors.New("stage 4 execution requires custody config")
-		} else {
-			var sCfg signer.Config
-			sCfg, err = signer.LoadConfig(custodyConfig[0])
-			if err == nil && stage4Cfg.Profile == signer.ExecutionProfileTestnet && (sCfg.Network == "mainnet" || sCfg.Network == "mainnet-beta") {
-				err = signer.ErrUnavailable
-			}
-			if err == nil && stage4Cfg.Profile == signer.ExecutionProfileMainnetCapped && sCfg.Network == "devnet" {
-				err = signer.ErrUnavailable
-			}
-			if err == nil {
-				stage4Cfg.SignerCall = func(callCtx context.Context, req signer.Request) (signer.Response, error) {
-					return signer.Call(callCtx, sCfg, false, req)
-				}
-				err = server.ConfigureTestnetExecution(context.Background(), stage4Cfg)
-			}
-		}
-	}
-	if err == nil && len(custodyConfig) == 1 && compiledInstalledWalletRead != nil {
-		var closeFixture func()
-		closeFixture, err = compiledInstalledWalletRead(server, custodyConfig[0])
-		if closeFixture != nil {
-			defer closeFixture()
-		}
+	if err == nil && (stage4Cfg.Profile == venuecrypto.ExecutionProfileTestnet || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped) {
+		err = server.ConfigureTestnetExecution(context.Background(), stage4Cfg)
 	}
 	if err != nil {
 		_ = server.Close(context.Background())
 		return err
 	}
 	return serveStarted(server, out)
-}
-
-// Custody keeps its own maintenance controller. Expose its verified installer
-// class to Wallets without selecting app-only update authority from that class.
-func verifiedCustodyInstallationSource(configPath, root, dir, location, origin string) (string, error) {
-	c, err := signer.LoadConfig(configPath)
-	if err != nil {
-		return "", err
-	}
-	var m custodyinstall.Manifest
-	if root == custodyinstall.Root(c.OwnerUID) {
-		m, err = custodyinstall.Load(c.OwnerUID)
-		if err == nil {
-			err = custodyinstall.Verify(m)
-		}
-	} else {
-		m, err = custodyinstall.LoadPackageInstance(c.OwnerUID, root)
-		if err == nil {
-			err = custodyinstall.VerifyPackageInstance(m)
-		}
-	}
-	if err != nil {
-		return "", errors.New("custody installation source is not verified")
-	}
-	return custodySourceProjection(m, c, root, dir, location, origin)
-}
-
-func custodySourceProjection(m custodyinstall.Manifest, c signer.Config, root, dir, location, origin string) (string, error) {
-	if m.Owner != c.OwnerUID || m.Root != root || dir != filepath.Join(root, "app-state") || m.ID != c.SignerID || m.App.UID != c.AppUID || m.Signer.UID != c.SignerUID || m.Network != c.Network {
-		return "", errors.New("custody installation source is not verified")
-	}
-	if !m.Enrollment {
-		return "", nil
-	}
-	if m.Location != location || m.PublicOrigin != origin || (m.Location != "local" && m.Location != "remote") {
-		return "", errors.New("custody installation source differs from its owner manifest")
-	}
-	return m.Location, nil
 }
 func serveAgentFixture(dir, listen string, requirePassword bool, custodySocket string, out io.Writer) error {
 	server, err := core.StartAgentFixture(context.Background(), dir, listen, "", fasedapp.UI())
@@ -732,13 +539,4 @@ func serveStarted(server *core.Server, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return errors.Join(result, server.Close(ctx))
-}
-
-// The installed service authenticates config before deriving its connection
-// owner. The app service UID is separate from that owner for enrolled custody.
-func custodyRuntimeOwnerUID(config signer.Config, location string) int {
-	if config.Version == 2 || config.Version == 3 || location == "remote" {
-		return config.OwnerUID
-	}
-	return 0
 }

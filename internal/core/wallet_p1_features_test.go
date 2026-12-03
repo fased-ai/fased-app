@@ -10,7 +10,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testing.T) {
@@ -25,11 +25,11 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 		t.Fatal(err)
 	}
 	privHex := "0x" + hex.EncodeToString(priv[:])
-	uncomp, _, err := signer.Secp256k1PublicKey(priv[:])
+	uncomp, _, err := venuecrypto.Secp256k1PublicKey(priv[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainAddr, err := signer.EthereumAddressFromPublicKey(uncomp)
+	mainAddr, err := venuecrypto.EthereumAddressFromPublicKey(uncomp)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestHyperliquidEIP712ApproveBuilderFeeLiveBalanceAndTradeAccounts(t *testin
 	}
 
 	// Real EIP-712 signature from mainAddr succeeds!
-	rHex, sHex, vByte, recovered, err := signer.SignHyperliquidApproveBuilderFeeWithKey(privHex, "mainnet", prepOut.BuilderAddress, prepOut.MaxFeeRatePct, prepOut.Nonce)
+	rHex, sHex, vByte, recovered, err := venuecrypto.SignHyperliquidApproveBuilderFeeWithKey(privHex, "mainnet", prepOut.BuilderAddress, prepOut.MaxFeeRatePct, prepOut.Nonce)
 	if err != nil || recovered != mainAddr {
 		t.Fatalf("SignHyperliquidApproveBuilderFeeWithKey failed: addr=%s want=%s err=%v", recovered, mainAddr, err)
 	}

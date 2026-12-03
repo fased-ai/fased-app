@@ -1,5 +1,4 @@
 import { swapState } from "../onchain";
-import { SwapRecoveryActions } from "./OnchainSwap";
 import { useUI } from "../ui-preferences";
 import { useEffect, useRef, useState } from "react";
 import type { AgentRun, AgentTask, AgentView, TaskCalendar } from "../agents";
@@ -218,13 +217,6 @@ export function AgentTasks({
       const recovery = v.onchain?.recovery?.find((r) => r.taskId === t.id);
       return (
         <div className="row-actions">
-          <SwapRecoveryActions
-            recovery={recovery}
-            disabled={agents.busy}
-            onAction={(action, id) =>
-              void agents.change({ action, swap: { id } })
-            }
-          />
           {(recovery?.pause || recovery?.resume) && (
             <button
               className="text-button"

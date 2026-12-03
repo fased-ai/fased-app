@@ -116,13 +116,8 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 	if store.pilot.binding != nil && !pilotStandaloneOptionsAllowed(fixture, sessionFixture, publicOrigin, custodyConfig) {
 		return nil, errors.New("pilot requires standalone Local core without fixture, signer or remote modes")
 	}
-	if len(custodyConfig) > 1 {
-		return nil, errors.New("one signer configuration required")
-	}
-	if len(custodyConfig) == 1 {
-		if err = store.configureSigner(custodyConfig[0]); err != nil {
-			return nil, err
-		}
+	if len(custodyConfig) > 0 {
+		return nil, errors.New("legacy --custody-config is retired; use --custody-socket (Custody V2)")
 	}
 	if err = func() error {
 		setupLock, err := LockOwnerSetup(dir)
@@ -228,11 +223,6 @@ func (s *Server) startAgentTasks() {
 					e = s.Store.advanceAgentNews(c, newsRT, s.Store.aiExecutionAvailable(s.agentFixture))
 				}
 				stop()
-				if e == nil && s.Store.onchain != nil {
-					onchainContext, done := context.WithTimeout(ctx, 15*time.Second)
-					e = s.Store.advanceOnchain(onchainContext)
-					done()
-				}
 				message := ""
 				if e != nil && !errors.Is(e, ErrCorePaused) && !errors.Is(e, context.Canceled) {
 					message = sanitizeDiagValue(e.Error(), 240)
@@ -671,7 +661,6 @@ func (s *Server) Close(ctx context.Context) error {
 	// Keep a stale endpoint harmless: clients verify the instance ID before sending credentials.
 	_ = os.Remove(filepath.Join(s.dir, "endpoint.json"))
 	_ = os.Remove(filepath.Join(s.dir, localBootstrapNonceFile))
-	s.Store.clearHyperliquidRuntime()
 	evictCodexAppServerSessions()
 	return errors.Join(err, s.Store.Close(), s.Lock.Close())
 }
@@ -724,7 +713,7 @@ func (s *Server) ConfigureConnectionWithTransport(location, remoteTransport stri
 	if s.Store != nil && s.Store.unconfiguredProtectedSigner && uid != s.Store.protectedOwnerUID {
 		return errors.New("verified pre-wallet owner identity required")
 	}
-	managedCustody := s.Store != nil && s.Store.fixture != nil && (s.Store.custodyNetwork != "" || s.Store.unconfiguredProtectedSigner)
+	managedCustody := s.Store != nil && (s.Store.custodyNetwork != "" || s.Store.unconfiguredProtectedSigner)
 	managedLocal := location == "local" && managedCustody
 	if uid < 0 || int64(uid) > 4294967294 || (uid > 0 && location != "remote" && !managedLocal) {
 		return errors.New("dedicated owner identity requires a verified managed profile and a valid UID")

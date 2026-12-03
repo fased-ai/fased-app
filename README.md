@@ -8,7 +8,7 @@ Self-hosted, source-available trading, mining, and AI agent terminal built by **
 
 **[Install](#install) · [User guide](https://docs.fased.ai) · [Wallets](https://docs.fased.ai/guide/wallets) · [Mining](https://docs.fased.ai/wen/mining) · [Privacy](PRIVACY.md) · [Commercial & Tiers](COMMERCIAL.md)**
 
-> **Architecture, Privacy & Safety:** **Zero background telemetry.** Keys, API secrets, and SQLite databases stay strictly on your own machine inside a two-process isolated signer (`fased-signer`) with OS Keychain / `systemd-creds` sealing, FIDO2/WebAuthn Passkeys, and cryptographic audit chains. Live non-WEN Mainnet execution and WEN Mainnet mining remain gated by explicit owner activation and safety caps; paper trading, charting, local market recording, News, and deterministic Tasks run immediately out of the box.
+> **Architecture, Privacy & Safety:** **Zero background telemetry.** Keys, API secrets, and SQLite databases stay strictly on your own machine inside an isolated custody signer (`fased-app signer-daemon`) with OS Keychain / `systemd-creds` sealing, FIDO2/WebAuthn Passkeys, and cryptographic audit chains. Live non-WEN Mainnet execution and WEN Mainnet mining remain gated by explicit owner activation and safety caps; paper trading, charting, local market recording, News, and deterministic Tasks run immediately out of the box.
 
 ## What’s inside
 
@@ -26,11 +26,11 @@ Self-hosted, source-available trading, mining, and AI agent terminal built by **
 
 Fased distributes signed/attested Linux installers (`Ubuntu 24.04`, `Debian 12–13`, `Fedora 41–45` on `amd64` and `arm64`), cross-platform CLI installers (`install-cli.sh` for macOS/Linux, `install.ps1` for Windows), and native Desktop packages (`.dmg`, `.exe`, `.deb`, `.AppImage`) via [GitHub Releases](https://github.com/fased-ai/fased-app/releases). No Go, Node, npm, or Git is required.
 
-| Mode                 | Setup and access                                                                                                                                                                                   |
-| :------------------- | :------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Desktop / Local**  | Automatic setup for your OS user with isolated `fased-signer` + OS Keychain sealing; set a recovery owner password and optionally enroll a 1-tap Passkey (`localhost`).                            |
-| **Remote Linux VPS** | Hardened 3-UID `systemd` deployment (`fased-signer` / `fased-app` / `fased-admin`) with `systemd-creds`, private HTTPS access, dual-stack firewall lockdown, and one-time browser/desktop pairing. |
-| **Updates**          | Shared **Settings → Updates** and `fased update` flow (Manual default; opt-in Automatic available) preserving all wallet keys, limits, and databases.                                              |
+| Mode                 | Setup and access                                                                                                                                                                   |
+| :------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Desktop / Local**  | Automatic setup for your OS user with isolated `fased-app signer-daemon` + OS Keychain sealing; set a recovery owner password and optionally enroll a 1-tap Passkey (`localhost`). |
+| **Remote Linux VPS** | Hardened separate-UID `systemd` deployment (`fased-app signer-daemon` / `fased-app`) with `systemd-creds`, private HTTPS access, and one-time browser/desktop pairing.             |
+| **Updates**          | Shared **Settings → Updates** and `fased update` flow (Manual default; opt-in Automatic available) preserving all wallet keys, limits, and databases.                              |
 
 ## Get started
 

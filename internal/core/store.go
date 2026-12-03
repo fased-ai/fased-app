@@ -25,7 +25,6 @@ import (
 	"github.com/fased-ai/fased-app/internal/mcpclient"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"github.com/fased-ai/fased-app/internal/quantlab"
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/soltokens"
 	"github.com/fased-ai/fased-app/internal/telegram"
 	"github.com/fased-ai/fased-app/internal/trade"
@@ -36,16 +35,11 @@ import (
 
 type Store struct {
 	appUpdates         applicationUpdates
-	venueCredentials   venueCredentials
-	onchain            *onchainRuntime // Explicit controlled constructor only; ordinary/live admission stays closed.
-	installationSource atomic.Uint32   // Verified installer class, never a browser preference.
+	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 
-	rpcCheckFixture               func(context.Context, RPCCheckRequest) (RPCCheckResult, error) // Tests only; never configuration or IPC.
 	providerFixture               bool
-	providerOnlyFixture           bool         // Installed provider proof never grants paper/mining/signer fixture authority.
-	rpcAdmission                  bool         // Disabled in ordinary constructors; tests only.
-	walletReadFixture             walletReader // Compiled Go tests only; never configuration or IPC.
-	walletReadMu                  sync.Mutex
+	providerOnlyFixture           bool // Installed provider proof never grants paper/mining/signer fixture authority.
+	rpcAdmission                  bool // Disabled in ordinary constructors; tests only.
 	sessionFixture                bool
 	aiMu                          sync.Mutex
 	chatEpoch                     atomic.Uint64
@@ -108,15 +102,14 @@ type Store struct {
 	localLaunchHash               string
 	localLaunchExpires            time.Time
 	remoteSignedOut               map[string]bool
-	fixture                       func(context.Context, signer.Request) (signer.Response, error)
-	protectedOwnerUID             int  // Verified Local OS-owner identity; never wallet authority.
-	custodyOwnerUID               int  // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
-	unconfiguredProtectedSigner   bool // Verified pre-wallet configuration; it does not prove the signer directory is empty.
+	protectedOwnerUID             int // Verified Local OS-owner identity; never wallet authority.
+	custodyOwnerUID               int // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
+	unconfiguredProtectedSigner   bool
 	custodyOwnerSupported         bool
-	custodyOwnerKey               bool   // Owner-input provenance, distinct from disposable fixtures.
-	custodyPackageLocation        string // Exact package signer profile; public routing metadata only.
-	custodyPackageID              string // Public package identifier for owner SSH.
-	custodyNetwork                string // Public immutable v2 configuration; no key material.
+	custodyOwnerKey               bool
+	custodyPackageLocation        string
+	custodyPackageID              string
+	custodyNetwork                string
 	busNotifyCh                   chan struct{}
 }
 
@@ -213,7 +206,7 @@ PRAGMA user_version=1;`)
 			return nil, e
 		}
 		defer tx.Rollback()
-		b, _ := json.Marshal(defaultAccounts())
+		b := defaultAccountsJSON()
 		if _, e = tx.ExecContext(ctx, `CREATE TABLE accounts(id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0);`); e != nil {
 			return nil, e
 		}
@@ -409,9 +402,6 @@ PRAGMA user_version=1;`)
 		return nil, err
 	}
 	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{}, 1)}
-	if err = store.recoverOnchain(ctx); err != nil {
-		return nil, err
-	}
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
 		return nil, err
 	}
@@ -435,7 +425,6 @@ PRAGMA user_version=1;`)
 func (s *Store) Close() error {
 	clearStoreSignal(s)
 	s.closeApplicationChecks()
-	s.closeVenueCredentials()
 	s.lockAIConnection()
 	evictCodexAppServerSessions()
 	s.agentV2Mu.Lock()
@@ -516,6 +505,7 @@ func (s *Store) Close() error {
 	if st != nil {
 		stErr = st.Close()
 	}
+	s.runStoreCloseHooks()
 	s.custodyMu.Lock()
 	cSvc := s.custodySvc
 	cSock := s.custodySock
@@ -541,8 +531,38 @@ func (s *Store) Close() error {
 	if cSvc != nil {
 		cErr = cSvc.Close()
 	}
-	hlErr := s.clearHyperliquidRuntime()
-	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, hlErr, s.db.Close())
+	return errors.Join(v2Err, mdErr, decErr, mcpCErr, wiErr, autoErr, qlErr, dkErr, trErr, stErr, cErr, s.db.Close())
+}
+
+var (
+	storeCloseHooksMu         sync.Mutex
+	storeCloseHooks           []func(*Store)
+	stage4LiveExecutionHook   func(*Store) bool
+	stage4MainnetCappedHook   func(*Store) (bool, uint64)
+	stage4ClearHook           func(*Store)
+	tradeGlobalKillActiveHook func(context.Context, *Store) bool
+)
+
+func registerStoreCloseHook(fn func(*Store)) {
+	if fn == nil {
+		return
+	}
+	storeCloseHooksMu.Lock()
+	storeCloseHooks = append(storeCloseHooks, fn)
+	storeCloseHooksMu.Unlock()
+}
+
+func (s *Store) runStoreCloseHooks() {
+	if stage4ClearHook != nil {
+		stage4ClearHook(s)
+	}
+	storeCloseHooksMu.Lock()
+	hooks := make([]func(*Store), len(storeCloseHooks))
+	copy(hooks, storeCloseHooks)
+	storeCloseHooksMu.Unlock()
+	for _, fn := range hooks {
+		fn(s)
+	}
 }
 func randomToken() (string, error) {
 	b := make([]byte, 32)

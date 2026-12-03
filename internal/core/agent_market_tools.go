@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"crypto/tls"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
@@ -288,99 +288,51 @@ func fetchMarketJSON(ctx context.Context, client *http.Client, targetURL string,
 	return errors.New("market request retry exhausted")
 }
 
-func readWalletBalanceSnapshot(ctx context.Context, s *Store, chosen *Account, revision int64, rpcRefOverride string, maxTokens int, skipActivity bool) (map[string]any, error) {
-	address := ""
-	if pub, decErr := hex.DecodeString(chosen.PublicKey); decErr == nil && len(pub) == 32 && hex.EncodeToString(pub) == chosen.PublicKey {
-		address = onchain.Base58(pub)
-	}
-	if !validProviderRPC(*chosen) {
-		return map[string]any{
-			"accountId":      chosen.ID,
-			"name":           chosen.Name,
-			"network":        chosen.Network,
-			"address":        address,
-			"status":         "rpc_not_configured",
-			"signingEnabled": false,
-			"message":        "Configure an RPC endpoint in Wallets to read live balances.",
-		}, nil
-	}
-
-	provider := rpcProvider(chosen.RPC.Endpoint, chosen.Network)
-	rpcRef := strings.TrimSpace(rpcRefOverride)
-	if rpcProviderRequiresKey(provider) {
-		vault, vErr := s.readRPCVault(chosen.ID)
-		if vErr != nil || vault.Version != 2 || vault.Binding != rpcBinding(*chosen) {
-			return map[string]any{
-				"accountId":      chosen.ID,
-				"name":           chosen.Name,
-				"network":        chosen.Network,
-				"address":        address,
-				"status":         "rpc_locked",
-				"signingEnabled": false,
-				"message":        "Unlock or configure the RPC provider key in Wallets first.",
-			}, nil
-		}
-		if !vault.OSProtected {
-			return map[string]any{
-				"accountId":      chosen.ID,
-				"name":           chosen.Name,
-				"network":        chosen.Network,
-				"address":        address,
-				"status":         "rpc_passphrase_required",
-				"signingEnabled": false,
-				"message":        "RPC key uses a vault passphrase; refresh balance directly in Wallets.",
-			}, nil
-		}
-		rpcRef = vault.Ref
-	}
-
-	if !s.rpcAdmission && s.walletReadFixture == nil {
+func readCustodyWalletBalanceSnapshot(ctx context.Context, s *Store, cs custody.Backend, chosen custody.WalletPublic, maxTokens int) (map[string]any, error) {
+	if !s.rpcAdmission {
 		return map[string]any{
 			"accountId":           chosen.ID,
 			"name":                chosen.Name,
-			"network":             chosen.Network,
-			"address":             address,
+			"network":             chosen.RPC.Cluster,
+			"address":             chosen.PublicKey,
 			"status":              "fixture_mode",
 			"fixtureOnly":         true,
 			"sol":                 "0",
 			"lamports":            "0",
 			"tokens":              []any{},
 			"recentActivityCount": 0,
-			"signingEnabled":      false,
+			"signingEnabled":      s.liveCustodyEnabled(),
 		}, nil
 	}
-
-	snap, err := s.ReadWallet(ctx, WalletReadCommand{
-		AccountID:    chosen.ID,
-		Revision:     revision,
-		Ref:          rpcRef,
-		SkipActivity: skipActivity,
-	})
+	bal, err := cs.FetchBalance(ctx, chosen.ID)
 	if err != nil {
 		return nil, err
 	}
-
-	knownTokens := make([]map[string]any, 0, len(snap.Tokens))
-	unknownTokens := make([]map[string]any, 0, len(snap.Tokens))
-	for _, tok := range snap.Tokens {
-		if isZeroAtomic(tok.Amount) {
+	knownTokens := make([]map[string]any, 0, len(bal.Tokens))
+	unknownTokens := make([]map[string]any, 0, len(bal.Tokens))
+	for _, tok := range bal.Tokens {
+		if tok.AmountRaw == 0 {
 			continue
 		}
-		sym := tok.Mint
-		if len(sym) > 10 {
-			sym = sym[:4] + "..." + sym[len(sym)-4:]
-		}
-		meta, known := lookupKnownMarketTokenByMint(tok.Mint)
-		if known {
+		sym := tok.Symbol
+		known := false
+		if meta, ok := lookupKnownMarketTokenByMint(tok.Mint); ok {
 			sym = meta.Symbol
+			known = true
+		}
+		if sym == "" {
+			sym = tok.Mint
+			if len(sym) > 10 {
+				sym = sym[:4] + "..." + sym[len(sym)-4:]
+			}
 		}
 		row := map[string]any{
 			"mint":     tok.Mint,
 			"symbol":   sym,
-			"amount":   tok.Amount,
-			"uiAmount": formatAtomicUnits(tok.Amount, tok.Decimals),
+			"amount":   strconv.FormatUint(tok.AmountRaw, 10),
+			"uiAmount": tok.AmountHuman,
 			"decimals": tok.Decimals,
-			"program":  tok.Program,
+			"program":  tok.TokenProgram,
 		}
 		if known {
 			knownTokens = append(knownTokens, row)
@@ -393,29 +345,21 @@ func readWalletBalanceSnapshot(ctx context.Context, s *Store, chosen *Account, r
 	if maxTokens > 0 && len(tokens) > maxTokens {
 		tokens = tokens[:maxTokens]
 	}
-	recent := snap.Activity
-	if len(recent) > 5 {
-		recent = recent[:5]
-	}
-
 	return map[string]any{
-		"accountId":           snap.AccountID,
+		"accountId":           chosen.ID,
 		"name":                chosen.Name,
-		"network":             snap.Network,
-		"address":             snap.Address,
-		"endpoint":            snap.Endpoint,
-		"slot":                snap.Slot,
-		"lamports":            snap.Lamports,
-		"sol":                 formatAtomicUnits(snap.Lamports, 9),
+		"network":             bal.Cluster,
+		"address":             bal.PublicKey,
+		"endpoint":            bal.RPCHost,
+		"lamports":            strconv.FormatUint(bal.Lamports, 10),
+		"sol":                 bal.SOL,
 		"tokens":              tokens,
 		"tokenCount":          totalNonZero,
 		"tokensTruncated":     totalNonZero > len(tokens),
-		"recentActivityCount": len(snap.Activity),
-		"recentActivity":      recent,
-		"fetchedAt":           snap.FetchedAt,
-		"liveRPC":             snap.LiveRPC,
-		"fixtureOnly":         snap.FixtureOnly,
-		"signingEnabled":      false,
+		"recentActivityCount": 0,
+		"liveRPC":             true,
+		"fixtureOnly":         false,
+		"signingEnabled":      s.liveCustodyEnabled(),
 	}, nil
 }
 
@@ -426,81 +370,88 @@ func toolGetWalletBalances(ctx context.Context, s *Store, _ string, rawArgs json
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
-	view, err := s.Accounts(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if len(view.Record.Accounts) == 0 {
+	cs, err := s.custodyBackend()
+	if err != nil || cs == nil {
 		return map[string]any{
 			"accounts":       []any{},
 			"count":          0,
 			"signingEnabled": false,
-			"message":        "No wallets configured. Add a watch or managed wallet in Wallets.",
+			"message":        "No wallets configured. Create or watch a wallet in Wallets.",
+		}, nil
+	}
+	ws, err := cs.ListWallets(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(ws) == 0 {
+		return map[string]any{
+			"accounts":       []any{},
+			"count":          0,
+			"signingEnabled": s.liveCustodyEnabled(),
+			"message":        "No wallets configured. Create or watch a wallet in Wallets.",
 		}, nil
 	}
 
 	targetQuery := strings.TrimSpace(args.AccountID)
-	var chosen *Account
-	for i := range view.Record.Accounts {
-		a := &view.Record.Accounts[i]
+	chosenIdx := -1
+	for i := range ws {
+		w := ws[i]
 		if targetQuery != "" {
-			if a.ID == targetQuery || strings.EqualFold(a.Name, targetQuery) {
-				chosen = a
+			if w.ID == targetQuery || strings.EqualFold(w.Name, targetQuery) || strings.EqualFold(w.Handle, targetQuery) {
+				chosenIdx = i
 				break
 			}
 			continue
 		}
-		if validProviderRPC(*a) {
-			chosen = a
+		if w.RPC.Host != "" {
+			chosenIdx = i
 			break
 		}
 	}
-	if chosen == nil {
+	if chosenIdx < 0 {
 		if targetQuery != "" {
 			return nil, fmt.Errorf("wallet account %q not found", targetQuery)
 		}
-		chosen = &view.Record.Accounts[0]
+		chosenIdx = 0
 	}
-	return readWalletBalanceSnapshot(ctx, s, chosen, view.Record.Revision, "", 25, false)
+	return readCustodyWalletBalanceSnapshot(ctx, s, cs, ws[chosenIdx], 25)
 }
 
 func toolGetPortfolioSummary(ctx context.Context, s *Store, profileID string, rawArgs json.RawMessage) (any, error) {
 	var args struct {
 		Network string `json:"network"`
-		RPCRef  string `json:"rpcRef"`
 	}
 	if err := decodeToolArgs(rawArgs, &args); err != nil {
 		return nil, err
 	}
 	netFilter := strings.ToLower(strings.TrimSpace(args.Network))
-	view, err := s.Accounts(ctx)
-	if err != nil {
-		return nil, err
+	cs, cErr := s.custodyBackend()
+	var ws []custody.WalletPublic
+	if cErr == nil && cs != nil {
+		ws, _ = cs.ListWallets(ctx)
 	}
 
-	wallets := make([]map[string]any, 0, len(view.Record.Accounts))
+	wallets := make([]map[string]any, 0, len(ws))
 	priceQueries := []string{"SOL"}
 	seenToken := map[string]bool{"SOL": true}
-	for i := range view.Record.Accounts {
-		acc := &view.Record.Accounts[i]
-		if netFilter != "" && strings.ToLower(strings.TrimSpace(acc.Network)) != netFilter {
+	for _, w := range ws {
+		if netFilter != "" && strings.ToLower(strings.TrimSpace(w.RPC.Cluster)) != netFilter {
 			continue
 		}
 		if len(wallets) >= 10 {
 			break
 		}
-		snap, readErr := readWalletBalanceSnapshot(ctx, s, acc, view.Record.Revision, args.RPCRef, 10, true)
+		snap, readErr := readCustodyWalletBalanceSnapshot(ctx, s, cs, w, 10)
 		if readErr != nil {
 			wallets = append(wallets, map[string]any{
-				"accountId": acc.ID,
-				"name":      acc.Name,
-				"network":   acc.Network,
+				"accountId": w.ID,
+				"name":      w.Name,
+				"network":   w.RPC.Cluster,
 				"status":    "locked_or_unavailable",
 				"error":     readErr.Error(),
 			})
 			continue
 		}
-		delete(snap, "recentActivity")
 		if toks, ok := snap["tokens"].([]map[string]any); ok {
 			for _, tok := range toks {
 				sym, _ := tok["symbol"].(string)

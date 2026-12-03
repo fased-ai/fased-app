@@ -12,11 +12,7 @@ import {
 } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
-const EXECUTABLE_FILES = new Set([
-  "fased-app",
-  "fased-desktop",
-  "fased-signer",
-]);
+const EXECUTABLE_FILES = new Set(["fased-app", "fased-desktop"]);
 
 export function linuxArch(arch) {
   if (arch === "x64" || arch === "amd64") return "amd64";

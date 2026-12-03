@@ -187,10 +187,7 @@ func TestSprint6BCustodyV2HyperliquidMigrationClustersAndGuards(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AttachExternalWallet: %v", err)
 	}
-	prevFix := st.providerFixture
-	st.providerFixture = false
 	subRec := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/wallets/"+hw.ID+"/reviews/rev_fake/submit-signed", `{"signedTxBase64":"AAAA"}`, token, srv.URL, csrf)
-	st.providerFixture = prevFix
 	if subRec.Code != 403 {
 		t.Fatalf("expected HTTP 403 mainnet custody lock on submit-signed, got (%d): %s", subRec.Code, subRec.Body.String())
 	}

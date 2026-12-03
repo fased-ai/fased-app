@@ -51,10 +51,6 @@ const APP_BIN = flagVal(
   "--app-bin",
   path.join(REPO_ROOT, ".evidence", "bin", "fased-app"),
 );
-const SIGNER_BIN = flagVal(
-  "--signer-bin",
-  path.join(REPO_ROOT, ".evidence", "bin", "fased-signer"),
-);
 
 const MOCK_CUSTOM_GENESIS = "FasedMockDevnetGenesis1111111111111111111111";
 
@@ -495,13 +491,6 @@ async function main() {
       stdio: "inherit",
     });
   }
-  if (!skipBuild || !fs.existsSync(SIGNER_BIN)) {
-    console.log(`[rpc-measure] Ensuring fresh ${SIGNER_BIN}...`);
-    execFileSync("go", ["build", "-o", SIGNER_BIN, "./cmd/fased-signer"], {
-      cwd: REPO_ROOT,
-      stdio: "inherit",
-    });
-  }
 
   let upstreamUrl = "";
   let mockUpstream = null;
@@ -559,11 +548,11 @@ async function main() {
       `[rpc-measure] mode=${USE_MOCK ? "mock" : "live"} upstream=${sanitizeHost(upstreamUrl)} window=${WINDOW_SEC}s`,
     );
 
-    // Spawn isolated fased-signer with --allow-loopback-rpc
+    // Spawn isolated fased-app signer-daemon with --allow-loopback-rpc
     const signerProc = spawn(
-      SIGNER_BIN,
+      APP_BIN,
       [
-        "daemon",
+        "signer-daemon",
         "--data-dir",
         signerDir,
         "--socket",

@@ -39,9 +39,6 @@ export function WalletSidebar({
   onRefreshAll,
   onRegisterPasskey,
   onOpenPasswordSetup,
-  onOpenWatchAdd,
-  onOpenWatchBackup,
-  onRefreshWatch,
   onOpenAddressBook,
   onOpenBridge,
   onExportTaxCsv,
@@ -64,9 +61,6 @@ export function WalletSidebar({
   onRefreshAll: () => void;
   onRegisterPasskey: () => void;
   onOpenPasswordSetup: () => void;
-  onOpenWatchAdd: () => void;
-  onOpenWatchBackup: () => void;
-  onRefreshWatch: () => void;
   onOpenAddressBook?: () => void;
   onOpenBridge?: () => void;
   onExportTaxCsv?: (format: "standard" | "cointracker" | "koinly") => void;
@@ -137,36 +131,6 @@ export function WalletSidebar({
             </button>
             {menuOpen && (
               <div className="wt-wmenu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenWatchAdd();
-                  }}
-                >
-                  {t("Add watch account")}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenWatchBackup();
-                  }}
-                >
-                  {t("Watch list backup")}
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onRefreshWatch();
-                  }}
-                >
-                  {t("Refresh watch accounts")}
-                </button>
                 {onOpenCreateCluster && (
                   <button
                     type="button"

@@ -19,20 +19,17 @@ import (
 	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/connection"
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/ownerclient"
 )
 
 type Handler struct {
-	openBrowser     func(string, string) error
-	openWalletOwner func(string) error
-	dir             string
-	assets          http.Handler
-	newClient       func(context.Context, string) (*core.Client, bool, json.RawMessage, error)
-	connectLimiter  auth.RateLimiter
-	mu              sync.Mutex
-	instance        string
-	// Pooled keep-alive client for unenrolled local desktop sessions (enrolled
-	// protected Linux instances always verify fresh native health per request).
+	openBrowser    func(string, string) error
+	dir            string
+	assets         http.Handler
+	newClient      func(context.Context, string) (*core.Client, bool, json.RawMessage, error)
+	connectLimiter auth.RateLimiter
+	mu             sync.Mutex
+	instance       string
+	// Pooled keep-alive client for local desktop sessions.
 	pooledClient *core.Client
 	pooledAt     time.Time
 	poolEnabled  bool
@@ -40,9 +37,13 @@ type Handler struct {
 
 const unenrolledClientPoolTTL = 15 * time.Second
 
-// The native launcher installs this public-intent callback. It cannot receive a
-// key/password or provide owner RPC authority to the ordinary core-proxy window.
-func (h *Handler) SetWalletOwnerOpener(open func(string) error) { h.openWalletOwner = open }
+func newPublicClient(ctx context.Context, dir string) (*core.Client, bool, json.RawMessage, error) {
+	c, err := core.NewClient(ctx, dir)
+	if err != nil {
+		return nil, false, nil, err
+	}
+	return c, false, nil, nil
+}
 
 func NewHandler(dir string, assets fs.FS) *Handler {
 	return &Handler{
@@ -165,32 +166,6 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, reqLimit+1))
 	if err != nil || int64(len(body)) > reqLimit {
 		fail(w, 413, "request too large")
-		return
-	}
-	if r.URL.Path == "/api/v1/installation/wallet-owner" {
-		var request struct {
-			Link string `json:"link"`
-		}
-		d := json.NewDecoder(bytes.NewReader(body))
-		d.DisallowUnknownFields()
-		if d.Decode(&request) != nil || d.Decode(new(any)) != io.EOF {
-			fail(w, 400, "invalid wallet owner intent")
-			return
-		}
-		if _, _, err := ownerclient.ParseLink(request.Link); err != nil {
-			fail(w, 400, "invalid wallet owner intent")
-			return
-		}
-		if h.openWalletOwner == nil {
-			fail(w, 503, "open the protected wallet in Fased")
-			return
-		}
-		if err := h.openWalletOwner(request.Link); err != nil {
-			fail(w, 503, "cannot open the protected owner window")
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]bool{"opened": true})
 		return
 	}
 	if r.URL.Path == "/api/v1/installation/connect" {
@@ -944,7 +919,7 @@ func allowed(method, route string) bool {
 	switch route {
 	case "/api/v1/health", "/api/v1/auth/state", "/api/v1/signer/status", "/api/v1/installation/claim-code":
 		return method == "GET"
-	case "/api/v1/installation/connect", "/api/v1/installation/local-owner", "/api/v1/installation/wallet-owner":
+	case "/api/v1/installation/connect", "/api/v1/installation/local-owner":
 		return method == "POST"
 	case "/api/v1/agents":
 		return method == "GET" || method == "POST"
@@ -954,12 +929,8 @@ func allowed(method, route string) bool {
 		return method == "GET" || method == "POST"
 	case "/api/v1/ai/connection":
 		return method == "GET" || method == "POST"
-	case "/api/v1/accounts", "/api/v1/accounts/portable", "/api/v1/updates/preferences":
+	case "/api/v1/updates/preferences":
 		return method == "GET" || method == "PUT"
-	case "/api/v1/accounts/setup", "/api/v1/accounts/rpc", "/api/v1/accounts/rpc-credential", "/api/v1/accounts/venue-credential":
-		return method == "PUT"
-	case "/api/v1/accounts/rpc-check", "/api/v1/accounts/read":
-		return method == "POST"
 	case "/api/v1/updates/status", "/api/v1/updates/desktop-release", "/api/v1/updates/summary":
 		return method == "GET"
 	case "/api/v1/setup":
@@ -1102,13 +1073,6 @@ func responseLimit(route string) int64 {
 	}
 	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
 		return 1 * 1024 * 1024
-	}
-	if route == "/api/v1/accounts/read" {
-		// Bounded wallet projection (up to 1024 token accounts per program, activity, and tx detail).
-		return core.WalletReadResponseLimit
-	}
-	if route == "/api/v1/accounts/portable" {
-		return 256 * 1024
 	}
 	if route == "/api/v1/updates/desktop-release" {
 		return 128 * 1024

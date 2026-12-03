@@ -558,8 +558,8 @@ func (s *Store) hyperliquidInfoClient(network string) (*hyperliquid.Client, erro
 	if netName != "testnet" {
 		netName = "mainnet"
 	}
-	if rt := s.hyperliquidRuntime(); rt != nil && rt.client != nil && strings.EqualFold(rt.client.Network(), netName) {
-		return rt.client, nil
+	if cli := s.stage4HyperliquidClient(netName); cli != nil {
+		return cli, nil
 	}
 	return hyperliquid.NewClient(netName)
 }
@@ -735,7 +735,7 @@ func (s *Store) FetchVenueAccountBalance(ctx context.Context, id string) (VenueA
 	if queryAddr == "" {
 		return acct, errors.New("Hyperliquid address missing")
 	}
-	if s.providerFixture && s.hyperliquidRuntime() == nil {
+	if s.providerFixture && s.stage4HyperliquidClient(acct.Network) == nil {
 		acct.AccountValueUSD = 1250.50
 		acct.WithdrawableUSD = 980.25
 		acct.MarginUsedUSD = 270.25
@@ -1127,7 +1127,7 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 
 	// Path A: Verify live on-chain maxBuilderFee without submitting a new signature.
 	if req.VerifyOnchainOnly {
-		if s.providerFixture && s.hyperliquidRuntime() == nil {
+		if s.providerFixture && s.stage4HyperliquidClient(acct.Network) == nil {
 			updated := saveApproved(true, 30)
 			return VenueBuilderFeeApproveResponse{
 				Account:                  updated,
@@ -1170,7 +1170,7 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 		if err := venuecrypto.VerifyHyperliquidApproveBuilderFeeSignature(mainAddr, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); err != nil {
 			return VenueBuilderFeeApproveResponse{}, fmt.Errorf("EIP-712 signature verification failed: %w", err)
 		}
-		if !(s.providerFixture && s.hyperliquidRuntime() == nil) {
+		if !(s.providerFixture && s.stage4HyperliquidClient(acct.Network) == nil) {
 			cli, cErr := s.hyperliquidInfoClient(acct.Network)
 			if cErr != nil {
 				return VenueBuilderFeeApproveResponse{}, cErr
@@ -1254,7 +1254,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 	}
 
 	// Offline / fixture deterministic quote for tests and offline previews.
-	if s.providerFixture || s.fixture != nil {
+	if s.providerFixture {
 		bridgeFee := usdEstimate * 0.0012
 		if bridgeFee < 0.25 {
 			bridgeFee = 0.25
@@ -1576,7 +1576,7 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 	if amtStr == "" {
 		return custody.WalletReview{}, errors.New("amountHuman required")
 	}
-	if !s.providerFixture && s.fixture == nil {
+	if !s.providerFixture {
 		if !hasVerifiedBridgeDeposit(w.PublicKey, asset, destEVM, depAddr) {
 			return custody.WalletReview{}, fmt.Errorf("%w: bridge depositAddress was not issued by a fresh server bridge quote for this wallet and destination", custody.ErrPolicyDenied)
 		}

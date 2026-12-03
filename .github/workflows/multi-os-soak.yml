@@ -42,7 +42,7 @@ jobs:
         env:
           FASED_FAST_TEST_KDF: "1"
         run: |
-          go test -race ./internal/hostplatform ./internal/vpsnetwork ./internal/custodyinstall ./internal/maintenance ./internal/update ./internal/signer
+          go test -race ./internal/hostplatform ./internal/maintenance ./internal/update ./internal/custody ./internal/venuecrypto
       - name: Native linux/arm64 dual-track CLI host smoke
         run: |
           node scripts/build-dual-track-cli.mjs

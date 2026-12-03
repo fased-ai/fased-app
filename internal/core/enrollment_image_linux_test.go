@@ -526,8 +526,7 @@ func TestEnrollmentImageWALCiphertextAndHolds(t *testing.T) {
 	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: "fased-test-enrollment-wal-key", Passphrase: "disposable enrollment vault password"}); err != nil {
 		t.Fatal(err)
 	}
-	rpc := rpcVault{Version: 2, Ref: strings.Repeat("r", 43), Binding: strings.Repeat("a", 64), Salt: bytes.Repeat([]byte{1}, 16), Nonce: bytes.Repeat([]byte{2}, 12), Ciphertext: bytes.Repeat([]byte{3}, 32)}
-	rpcRaw, _ := json.Marshal(rpc)
+	rpcRaw := []byte(`{"version":2,"ref":"` + strings.Repeat("r", 43) + `"}`)
 	rpcPath := "rpc-credential-" + strings.Repeat("a", 32) + ".json"
 	if err = os.WriteFile(filepath.Join(s.dir, rpcPath), rpcRaw, 0600); err != nil {
 		t.Fatal(err)

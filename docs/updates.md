@@ -43,4 +43,4 @@ Keep the installation and recovery records intact; an uncertain transaction must
 
 ## Verification
 
-Official releases verify repository origin, `SHA256SUMS.txt`, SLSA Build L3 provenance, and manifest signatures before installation. See the [maintainer release guide](maintainers/ubuntu-release.md#one-candidate-one-acceptance-flow) and [recovery details](maintainers/ubuntu-release.md#recovery-and-tag-discipline).
+Official releases verify repository origin, `SHA256SUMS.txt`, SLSA Build L3 provenance, and manifest signatures before installation.

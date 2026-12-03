@@ -339,7 +339,7 @@ func (s *Store) ListSolanaDeFiPools(ctx context.Context, category, query string)
 	} else {
 		pools = curatedSolanaDeFiPools()
 		// Optional live pool enrichment across Meteora, Raydium, Orca, and Sanctum when live networking is enabled.
-		if !s.providerFixture && s.fixture == nil {
+		if !s.providerFixture {
 			s.enrichDeFiPoolsLive(ctx, pools)
 		}
 		defiCacheMu.Lock()
@@ -534,7 +534,7 @@ func (s *Store) PreviewSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 		unitUSD = 1.0
 	} else if target.TokenASymbol == "WENSAT" || target.TokenASymbol == "FCOD" {
 		unitUSD = 1.0
-	} else if !s.providerFixture && s.fixture == nil {
+	} else if !s.providerFixture {
 		if eng, tErr := s.solTokens(); tErr == nil && eng != nil {
 			if pm := eng.FetchPrices(ctx, []string{target.TokenAMint}); pm[target.TokenAMint].USDPrice > 0 {
 				unitUSD = pm[target.TokenAMint].USDPrice
@@ -638,7 +638,7 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 	}
 
 	rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
-	isMainnetLive := !s.providerFixture && s.fixture == nil && strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta")
+	isMainnetLive := !s.providerFixture && strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta")
 	slipBps := req.SlippageBps
 	if slipBps == 0 || slipBps > 1000 {
 		slipBps = 50 // 0.50% default slippage protection

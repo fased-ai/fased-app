@@ -177,7 +177,7 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 }
 
 func (h *HTTPHandler) localOwnerAllowed() bool {
-	return h.instanceLocation == "local" && h.instanceOwnerUID == 0 && h.publicHost == "" && h.store.fixture == nil
+	return h.instanceLocation == "local" && h.instanceOwnerUID == 0 && h.publicHost == ""
 }
 
 func (h *HTTPHandler) protectedLocalOwnerAllowed() bool {

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"io"
+	"net/http"
 	"runtime"
 	"time"
 
@@ -12,27 +14,42 @@ import (
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
+func applicationUpdatesStatusCommand(args []string, out, errOut io.Writer) error {
+	f := flag.NewFlagSet("updates status", flag.ContinueOnError)
+	f.SetOutput(errOut)
+	base, err := defaultDir()
+	if err != nil {
+		return err
+	}
+	dir := f.String("data-dir", base, "private instance directory; existing CLI login required")
+	if err = f.Parse(args); err != nil {
+		return err
+	}
+	if f.NArg() != 0 {
+		return errors.New("updates status is read-only; unexpected arguments")
+	}
+	ctx := context.Background()
+	c, err := core.NewClient(ctx, *dir)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	if err = loadUpdateSession(ctx, c, *dir); err != nil {
+		return err
+	}
+	var v json.RawMessage
+	if err = c.Do(ctx, http.MethodGet, "/api/v1/updates/application", nil, &v); err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(v)
+}
+
 func updatesCommand(args []string, out, errOut io.Writer) error {
-	if len(args) > 0 && args[0] == "release-inspect" {
-		return updateFixtureInspectCommand(args[1:], out, errOut, true)
-	}
-	if len(args) > 0 && args[0] == "trust-inspect" {
-		return updateTrustCommand(args[1:], out, errOut)
-	}
-	if len(args) > 0 && args[0] == "acquire" {
-		return updateAcquireCommand(args[1:], out, errOut)
-	}
 	if len(args) > 0 && args[0] == "status" {
-		return updateStatusCommand(args[1:], out, errOut)
+		return applicationUpdatesStatusCommand(args[1:], out, errOut)
 	}
-	if len(args) == 1 && (args[0] == "compatibility" || args[0] == "custody-compatibility" || args[0] == "ordinary-custody-compatibility") {
+	if len(args) == 1 && args[0] == "compatibility" {
 		contract := core.UpdateContract()
-		if args[0] == "custody-compatibility" {
-			contract = core.ManagedUpdateContract()
-		}
-		if args[0] == "ordinary-custody-compatibility" {
-			contract = core.OrdinaryUpdateContract()
-		}
 		return json.NewEncoder(out).Encode(struct {
 			Version            int             `json:"version"`
 			Target             update.Target   `json:"target"`
@@ -43,7 +60,7 @@ func updatesCommand(args []string, out, errOut io.Writer) error {
 		}{Version: 1, Target: update.Target{OS: runtime.GOOS, Arch: runtime.GOARCH}, Contract: contract})
 	}
 	if len(args) == 0 || args[0] != "inspect" {
-		return errors.New("usage: fased-app updates status | preferences [--request-stdin] [--data-dir <directory>] | compatibility | inspect --development --manifest <file> --trust-file <file> --inventory <file> --artifact-dir <directory> | acquire --development --origin <https-origin> --manifest-url <https-url> --trust-file <file> --trust-sha256 <independent-pin> --inventory <file> --output <absent-private-directory> | release-inspect --development --policy-file <file> --policy-sha256 <pin> --evidence-file <file> --artifact-dir <inert-directory> [explicit trust-inspect inputs] | trust-inspect --development --seed-file <file> --seed-sha256 <pin> --fixture-time <unix> (--initial | --state-file <file> --state-sha256 <pin>)")
+		return errors.New("usage: fased-app updates status | preferences [--request-stdin] [--data-dir <directory>] | compatibility | inspect --development --manifest <file> --trust-file <file> --inventory <file> --artifact-dir <directory>")
 	}
 	f := flag.NewFlagSet("updates inspect", flag.ContinueOnError)
 	f.SetOutput(errOut)

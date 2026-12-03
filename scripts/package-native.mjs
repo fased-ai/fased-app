@@ -39,25 +39,6 @@ async function resolvePackageVersion() {
   return manifest.version || "0.0.0";
 }
 const appVersion = await resolvePackageVersion();
-// The owner client carries a matching Linux core/signer pair. The server app
-// package and old native inventories remain supported without this optional file.
-const signer = resolve(".evidence/bin/fased-signer");
-if (process.platform === "linux") {
-  execFileSync(
-    "go",
-    [
-      "build",
-      "-buildvcs=false",
-      "-trimpath",
-      "-ldflags",
-      "-s -w",
-      "-o",
-      signer,
-      "./cmd/fased-signer",
-    ],
-    { stdio: "inherit", env: { ...process.env, CGO_ENABLED: "0" } },
-  );
-}
 // Sign Windows PE binaries BEFORE cmd/fased-package computes bundle.json hashes
 // so both portable .zip archives and Inno Setup payloads carry authentic signatures.
 let preSignedWinPfxTmp = "";
@@ -109,7 +90,6 @@ execFileSync(
     engine,
     "--desktop",
     desktop,
-    ...(process.platform === "linux" ? ["--signer", signer] : []),
     "--out",
     output,
     "--source",
