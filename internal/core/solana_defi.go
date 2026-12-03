@@ -638,6 +638,9 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 	}
 
 	rawTx := strings.TrimSpace(req.RawUnsignedTxBase64)
+	if prev.Pool.Protocol == "orca" && prev.Action == "deposit_lp" && rawTx == "" {
+		return SolanaDeFiActionPrepareResponse{}, errors.New("Orca Whirlpool deposit_lp is not yet supported; use withdraw_lp or claim_fees on existing positions")
+	}
 	isMainnetLive := !s.providerFixture && strings.EqualFold(strings.TrimSpace(w.RPC.Cluster), "mainnet-beta")
 	slipBps := req.SlippageBps
 	if slipBps == 0 || slipBps > 1000 {

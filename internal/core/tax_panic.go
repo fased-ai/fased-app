@@ -48,6 +48,18 @@ type PanicEvacuateResponse struct {
 	Wallets            []PanicEvacuateWalletResult `json:"wallets"`
 }
 
+func isCanonicalUSDStablecoin(symbol, mint string) bool {
+	if strings.TrimSpace(mint) == onchain.USDC {
+		return true
+	}
+	switch strings.ToUpper(strings.TrimSpace(symbol)) {
+	case "USDC", "USDT", "PYUSD", "USDS":
+		return true
+	default:
+		return false
+	}
+}
+
 // BuildTaxExportCSV builds a PnL & tax-ready CSV ledger (standard, cointracker, or koinly format)
 // across custody wallet ledgers, decoded on-chain receives, trade fills, and Hyperliquid fills.
 func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, string, error) {
@@ -94,17 +106,11 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 					onchain.SOL:  "SOL",
 					onchain.USDC: "USDC",
 				}
-				tokenPriceByMint := map[string]float64{}
-				var solPriceUSD float64
 				if bal, bErr := svc.FetchBalance(ctx, w.ID); bErr == nil {
-					solPriceUSD = bal.SOLPriceUSD
 					for _, tok := range bal.Tokens {
 						tokenDecByMint[tok.Mint] = tok.Decimals
 						if tok.Symbol != "" {
 							tokenSymByMint[tok.Mint] = tok.Symbol
-						}
-						if tok.PriceUSD > 0 {
-							tokenPriceByMint[tok.Mint] = tok.PriceUSD
 						}
 					}
 				}
@@ -162,13 +168,9 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 						spotUSD := ""
 						if entry.EstimatedUSD > 0 {
 							spotUSD = fmt.Sprintf("%.2f", entry.EstimatedUSD)
-						} else if sym == "SOL" && solPriceUSD > 0 {
+						} else if isCanonicalUSDStablecoin(sym, entry.Mint) {
 							if v, pErr := strconv.ParseFloat(amt, 64); pErr == nil && v > 0 {
-								spotUSD = fmt.Sprintf("%.2f", v*solPriceUSD)
-							}
-						} else if px := tokenPriceByMint[entry.Mint]; px > 0 {
-							if v, pErr := strconv.ParseFloat(amt, 64); pErr == nil && v > 0 {
-								spotUSD = fmt.Sprintf("%.2f", v*px)
+								spotUSD = fmt.Sprintf("%.2f", v)
 							}
 						}
 
@@ -254,9 +256,9 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 								sym = td.Mint[:6]
 							}
 							spotUSD := ""
-							if px := tokenPriceByMint[td.Mint]; px > 0 {
+							if isCanonicalUSDStablecoin(sym, td.Mint) {
 								if v, pErr := strconv.ParseFloat(cleanDelta, 64); pErr == nil && v > 0 {
-									spotUSD = fmt.Sprintf("%.2f", v*px)
+									spotUSD = fmt.Sprintf("%.2f", v)
 								}
 							}
 							writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", cleanDelta, sym, feeSOL, "SOL", spotUSD, w.PublicKey, "confirmed", tx.Signature, "", "deposit")
@@ -264,13 +266,7 @@ func (s *Store) BuildTaxExportCSV(ctx context.Context, format string) ([]byte, s
 						}
 						if !wroteToken && tx.SOLDeltaLamports > 0 {
 							recvSOL := custody.FormatLamportsToSOL(uint64(tx.SOLDeltaLamports))
-							spotUSD := ""
-							if solPriceUSD > 0 {
-								if v, pErr := strconv.ParseFloat(recvSOL, 64); pErr == nil && v > 0 {
-									spotUSD = fmt.Sprintf("%.2f", v*solPriceUSD)
-								}
-							}
-							writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", recvSOL, "SOL", feeSOL, "SOL", spotUSD, w.PublicKey, "confirmed", tx.Signature, "", "deposit")
+							writeRow(ts, "solana-onchain", w.Name, "onchain.receive", "receive", "", "", recvSOL, "SOL", feeSOL, "SOL", "", w.PublicKey, "confirmed", tx.Signature, "", "deposit")
 						}
 					}
 				}

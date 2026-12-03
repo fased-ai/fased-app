@@ -1,10 +1,13 @@
 package core
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -208,5 +211,70 @@ func TestTaxCSVAccuracyAndServiceQuotasRuntimeEnforcement(t *testing.T) {
 	dec, err := s.CheckServiceQuota(ctx, "helius")
 	if err != nil || dec.Allowed || !dec.FailClosed {
 		t.Fatalf("expected paused FailClosed helius quota decision, got %+v err=%v", dec, err)
+	}
+}
+
+func TestTaxCSVNeverFabricatesHistoricalVolatileSpotUSD(t *testing.T) {
+	t.Parallel()
+	signerDir := t.TempDir()
+	signerSvc, err := custody.NewService(custody.Config{
+		DataDir:     signerDir,
+		FixtureMode: true,
+		FastKDF:     true,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = signerSvc.Close() })
+	sockSrv, err := custody.StartSocketServerAt(signerSvc, filepath.Join(signerDir, "app.sock"), os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt: %v", err)
+	}
+	t.Cleanup(func() { _ = sockSrv.Close(context.Background()) })
+
+	s := fixtureStore(t)
+	s.providerFixture = true
+	s.ConfigureCustodySocket(sockSrv.SocketPath())
+
+	svc, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := svc.CreateNativeWallet(t.Context(), "TaxSpot", custody.RoleTrading, custody.OfficialDevnetRPC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In FixtureMode, FetchBalance returns solPriceUSD=150 while FetchWalletHistoryPage
+	// returns a historical 0.5 SOL incoming transfer (5FixtureReceiveTx...).
+	// SpotUSD for historical volatile SOL MUST stay blank ("") rather than multiplying by live $150!
+	rawCSV, _, err := s.BuildTaxExportCSV(t.Context(), "standard")
+	if err != nil {
+		t.Fatalf("BuildTaxExportCSV: %v", err)
+	}
+	csvStr := string(rawCSV)
+	if !strings.Contains(csvStr, "5FixtureReceiveTx") {
+		t.Fatalf("expected fixture historical SOL receive row in CSV:\n%s", csvStr)
+	}
+	for _, line := range strings.Split(csvStr, "\n") {
+		if strings.Contains(line, "5FixtureReceiveTx") {
+			cols := strings.Split(strings.TrimRight(line, "\r"), ",")
+			if len(cols) < 14 {
+				t.Fatalf("expected 14 columns in standard CSV row %q", line)
+			}
+			if cols[13] != "" {
+				t.Fatalf("expected empty SpotUSD for historical volatile SOL receive, got %q in row %q", cols[13], line)
+			}
+		}
+	}
+
+	// Orca deposit_lp MUST fail closed cleanly instead of silently building a rehearsal placeholder.
+	_, err = s.PrepareSolanaDeFiAction(t.Context(), SolanaDeFiActionPrepareRequest{
+		WalletID:    w.ID,
+		PoolID:      "orca-sol-usdc-whirlpool",
+		Action:      "deposit_lp",
+		AmountHuman: "1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "Orca Whirlpool deposit_lp is not yet supported") {
+		t.Fatalf("expected Orca deposit_lp rejection, got %v", err)
 	}
 }

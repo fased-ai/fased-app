@@ -44,7 +44,10 @@ export function WalletSidebar({
   onExportTaxCsv,
   onOpenPanicEvacuate,
   onOpenCreateCluster,
+  onOpenImportCluster,
   onOpenBatchOps,
+  onDeriveClusterWallet,
+  onOpenClusterBackup,
   onToggleClusterFreeze,
 }: {
   wallets: SolanaWallet[];
@@ -66,7 +69,10 @@ export function WalletSidebar({
   onExportTaxCsv?: (format: "standard" | "cointracker" | "koinly") => void;
   onOpenPanicEvacuate?: () => void;
   onOpenCreateCluster?: () => void;
+  onOpenImportCluster?: () => void;
   onOpenBatchOps?: () => void;
+  onDeriveClusterWallet?: (cluster: WalletCluster) => void;
+  onOpenClusterBackup?: (cluster: WalletCluster) => void;
   onToggleClusterFreeze?: (cluster: WalletCluster) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -141,6 +147,18 @@ export function WalletSidebar({
                     }}
                   >
                     {t("Create Wallet Cluster")}
+                  </button>
+                )}
+                {onOpenImportCluster && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenImportCluster();
+                    }}
+                  >
+                    {t("Import HD Cluster")}
                   </button>
                 )}
                 {onOpenBatchOps && (
@@ -333,6 +351,26 @@ export function WalletSidebar({
             {clusters.map((c) => (
               <div key={c.id} className="wt-wcluster-chip">
                 <span>{`${c.name} (${c.walletIds.length})`}</span>
+                {onDeriveClusterWallet && (
+                  <button
+                    type="button"
+                    className="f-pill"
+                    disabled={busy}
+                    onClick={() => onDeriveClusterWallet(c)}
+                  >
+                    {t("Derive")}
+                  </button>
+                )}
+                {onOpenClusterBackup && (
+                  <button
+                    type="button"
+                    className="f-pill"
+                    disabled={busy}
+                    onClick={() => onOpenClusterBackup(c)}
+                  >
+                    {t("Backup")}
+                  </button>
+                )}
                 {onToggleClusterFreeze && (
                   <button
                     type="button"

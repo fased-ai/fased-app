@@ -71,3 +71,87 @@ func TestWalletCLIImportAndRawExport(t *testing.T) {
 		t.Fatalf("expected socketReady=true over owner socket, got %s", sockOut.String())
 	}
 }
+
+func TestWalletCLIClusterSLIP10RoundTrip(t *testing.T) {
+	ctx := t.Context()
+	sockDir := t.TempDir()
+	svc1, err := custody.NewService(custody.Config{DataDir: sockDir, FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatalf("custody.NewService(1): %v", err)
+	}
+	defer svc1.Close()
+	ownerSock1 := filepath.Join(sockDir, "owner1.sock")
+	srv1, err := custody.StartOwnerSocketServerAt(svc1, ownerSock1, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartOwnerSocketServerAt(1): %v", err)
+	}
+	defer srv1.Close(ctx)
+
+	var out, errOut bytes.Buffer
+	const testRPC = "https://api.devnet.solana.com"
+	if err := walletCommand([]string{"cluster", "create", "--socket", ownerSock1, "--name", "CLISwarm", "--count", "2", "--role", "trading", "--rpc-url", testRPC}, nil, &out, &errOut); err != nil {
+		t.Fatalf("wallet cluster create: %v stderr=%s", err, errOut.String())
+	}
+	var createRes struct {
+		RootID  string                 `json:"rootId"`
+		Wallets []custody.WalletPublic `json:"wallets"`
+	}
+	if uErr := json.Unmarshal(out.Bytes(), &createRes); uErr != nil || createRes.RootID == "" || len(createRes.Wallets) != 2 {
+		t.Fatalf("unexpected create output: %s err=%v", out.String(), uErr)
+	}
+
+	out.Reset()
+	if err := walletCommand([]string{"cluster", "derive", "--socket", ownerSock1, "--root-id", createRes.RootID, "--name", "CLISwarm #3", "--role", "trading", "--rpc-url", testRPC}, nil, &out, &errOut); err != nil {
+		t.Fatalf("wallet cluster derive: %v stderr=%s", err, errOut.String())
+	}
+	var derived custody.WalletPublic
+	if uErr := json.Unmarshal(out.Bytes(), &derived); uErr != nil || derived.HDRootID != createRes.RootID || derived.DerivationPath != "m/44'/501'/2'/0'" {
+		t.Fatalf("unexpected derive output: %s err=%v", out.String(), uErr)
+	}
+
+	passFile, err := os.CreateTemp(t.TempDir(), "hdpass-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = passFile.WriteString("slip10-cli-recovery-pass\n")
+	_, _ = passFile.Seek(0, 0)
+	defer passFile.Close()
+
+	recPath := filepath.Join(t.TempDir(), "hd-root-recovery.json")
+	out.Reset()
+	if err := walletCommand([]string{"cluster", "export-recovery", "--socket", ownerSock1, "--root-id", createRes.RootID, "--output", recPath}, passFile, &out, &errOut); err != nil {
+		t.Fatalf("wallet cluster export-recovery: %v stderr=%s", err, errOut.String())
+	}
+
+	sockDir2 := t.TempDir()
+	svc2, err := custody.NewService(custody.Config{DataDir: sockDir2, FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatalf("custody.NewService(2): %v", err)
+	}
+	defer svc2.Close()
+	ownerSock2 := filepath.Join(sockDir2, "owner2.sock")
+	srv2, err := custody.StartOwnerSocketServerAt(svc2, ownerSock2, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartOwnerSocketServerAt(2): %v", err)
+	}
+	defer srv2.Close(ctx)
+
+	_, _ = passFile.Seek(0, 0)
+	out.Reset()
+	if err := walletCommand([]string{"cluster", "import-recovery", "--socket", ownerSock2, "--file", recPath, "--name", "RestoredCLI", "--count", "3", "--role", "trading", "--rpc-url", testRPC}, passFile, &out, &errOut); err != nil {
+		t.Fatalf("wallet cluster import-recovery: %v stderr=%s", err, errOut.String())
+	}
+	var importRes struct {
+		RootID  string                 `json:"rootId"`
+		Wallets []custody.WalletPublic `json:"wallets"`
+	}
+	if uErr := json.Unmarshal(out.Bytes(), &importRes); uErr != nil || len(importRes.Wallets) != 3 {
+		t.Fatalf("unexpected import output: %s err=%v", out.String(), uErr)
+	}
+	want := []string{createRes.Wallets[0].PublicKey, createRes.Wallets[1].PublicKey, derived.PublicKey}
+	for i := range want {
+		if importRes.Wallets[i].PublicKey != want[i] {
+			t.Fatalf("restored wallet[%d] pubkey = %s, want %s", i, importRes.Wallets[i].PublicKey, want[i])
+		}
+	}
+}

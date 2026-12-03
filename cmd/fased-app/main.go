@@ -147,6 +147,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	custodySocket := flags.String("custody-socket", "", "Unix socket path of isolated out-of-process fased-signer daemon")
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
 	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false)")
+	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
 	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1", "development/CI-only flag allowing local signer-daemon plaintext KEK fallback when OS keychain is unavailable")
 	passwordStdin := flags.Bool("password-stdin", false, "read password from stdin instead of a terminal")
 	privateProofStdin := flags.Bool("private-proof-stdin", false, "verify a private Tailscale connection through owner IPC")
@@ -277,7 +278,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
-		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *researchOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, out, core.TestnetExecutionConfig{
+		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *researchOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, out, core.TestnetExecutionConfig{
 			Profile:          *executionProfile,
 			MainnetPolicy:    mainnetPolicy,
 			AgentVaultID:     *agentVaultID,
@@ -469,10 +470,10 @@ func serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigi
 	return serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, "", source, ownerUID, fixture, requirePassword, out)
 }
 func serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword bool, out io.Writer) error {
-	return serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source, ownerUID, fixture, requirePassword, false, false, "", "", out, core.TestnetExecutionConfig{})
+	return serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source, ownerUID, fixture, requirePassword, false, false, false, "", "", out, core.TestnetExecutionConfig{})
 }
 
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.Start
 	if fixture {
 		if installationRoot == "" || source != location || (source != "local" && source != "remote") || researchOrigin != "" {
@@ -500,6 +501,7 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		supCtx, supCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		sup, sErr := startLocalSignerSupervisor(supCtx, dir, localSignerOptions{
 			AllowInsecureDevKEK: allowInsecureDevKEK,
+			AllowLoopbackRPC:    allowLoopbackRPC,
 			AllowMainnetCustody: allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped,
 		})
 		supCancel()

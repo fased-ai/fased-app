@@ -269,6 +269,7 @@ export async function start(
       env: {
         ...process.env,
         FASED_ALLOW_INSECURE_DEV_KEK: "1",
+        FASED_ALLOW_LOOPBACK_RPC: "1",
       },
     },
   );
