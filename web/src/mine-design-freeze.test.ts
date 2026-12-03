@@ -44,6 +44,8 @@ import {
 } from "./pages/mine/MineStakePage";
 import {
   buildHitCurveWeights,
+  buildTop10RoiWeights,
+  morphCurveWeights,
   parseCurveUrlOrCsv,
   simulateStrategyOnRounds,
   summarizeStrategyWeights,
@@ -726,7 +728,7 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(stratSrc).toContain("Strategies status bar");
     expect(stratSrc).toContain("Avg credit");
     expect(stratSrc).toContain('className="mine-dialog"');
-    expect(stratSrc).toContain("Live Historical Replay Lab");
+    expect(stratSrc).toContain("Interactive Strategy Builder");
     expect(stratSrc).not.toContain("0.97");
 
     // Wide [20/20/20/20/20] on a settled round with winningRange=2 (C), innerBps=5, outerBps=20, moveBps=0:
@@ -853,6 +855,88 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       1000, 2000, 4000, 2000, 1000,
     ]);
     expect(parseCurveUrlOrCsv("invalid")).toBeNull();
+
+    // Curve morph & Top 10 ROI normalization sum strictly to 10,000 bps
+    const morphed = morphCurveWeights([2000, 2000, 2000, 2000, 2000], "center");
+    expect(morphed.reduce((a, b) => a + b, 0)).toBe(10000);
+    expect(morphed[2]).toBeGreaterThan(2000);
+    expect(morphCurveWeights([0, 0, 10000, 0, 0], "flat")).toEqual([
+      2000, 2000, 2000, 2000, 2000,
+    ]);
+    const top10Curve = buildTop10RoiWeights({
+      cluster: "devnet",
+      window: "all",
+      volumeSol: 10,
+      roundsCount: 2,
+      minersCount: 1,
+      satAwarded: 20,
+      miners: [],
+      source: "test",
+      observedAt: 1700000000,
+      winners: [
+        {
+          address: "Winner1111111111111111111111111111111111111",
+          shortAddress: "Winn…1111",
+          status: "active",
+          rounds: 2,
+          wins: 2,
+          committedSol: 5,
+          returnedSol: 5.2,
+          netSol: 0.2,
+          earnedSat: 10,
+          earnedBtc: 0.001,
+          lastRoundSlot: 1,
+          favoriteRange: 2,
+          rangeStakeSol: [0, 1, 8, 1, 0],
+        },
+      ],
+      rounds: [],
+    });
+    expect(top10Curve).not.toBeNull();
+    expect(top10Curve!.reduce((a, b) => a + b, 0)).toBe(10000);
+
+    // Zero-lookahead UTC window filtering + conditional curve switching
+    const utcMorningTs = Date.UTC(2026, 0, 1, 2, 0, 0) / 1000; // 02:00 UTC (Asia)
+    const utcAfternoonTs = Date.UTC(2026, 0, 1, 15, 0, 0) / 1000; // 15:00 UTC (NY)
+    const ruleSim = simulateStrategyOnRounds(
+      [2000, 2000, 2000, 2000, 2000],
+      0.2,
+      [
+        {
+          ...singleRound,
+          roundSlot: 600,
+          start: utcMorningTs,
+          settledAt: utcMorningTs + 600,
+        },
+        {
+          ...singleRound,
+          roundSlot: 601,
+          start: utcAfternoonTs,
+          settledAt: utcAfternoonTs + 600,
+          moveBps: 5,
+        },
+      ],
+      {
+        utcWindows: [{ startMinute: 780, endMinute: 1260 }],
+        rules: [
+          {
+            when: [
+              {
+                metric: "realizedVolBps",
+                lookbackMinutes: 60,
+                operator: "lte",
+                valueBps: 10,
+              },
+            ],
+            weightsBps: [0, 0, 10000, 0, 0],
+          },
+        ],
+      },
+    );
+    expect(ruleSim.skippedRounds).toBe(1);
+    expect(ruleSim.rounds).toBe(1);
+    // Prior round (02:00 UTC) had 0 moveBps -> rule fires on afternoon round -> 100% C -> 99.5% returned
+    expect(ruleSim.retainedPct).toBeCloseTo(99.5, 2);
     expect(summarizeStrategyWeights([1000, 2000, 4000, 2000, 1000])).toContain(
       "C 40%",
     );
@@ -1057,9 +1141,14 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(fcodSrc).not.toContain("0 or ≥ 1 xFCOD left");
     expect(fcodSrc).toContain("realWalletSharePct");
 
-    // Strategies & Pipeline Wave 2 + honest Max Drawdown label
+    // Strategies Visual Studio (M5.6b) & Pipeline Wave 2 + honest Max Drawdown label
     expect(stratSrc).toContain("is-draggable");
-    expect(stratSrc).toContain("Simulated Winner Matrix");
+    expect(stratSrc).toContain("Interactive Strategy Builder");
+    expect(stratSrc).toContain("Live BTC market advisor");
+    expect(stratSrc).toContain("Top 10 ROI (Live)");
+    expect(stratSrc).toContain("wrx-strat-rules-pane");
+    expect(stratSrc).toContain("wrx-strat-morph-bar");
+    expect(stratSrc).toContain("Comparison Winner Matrix");
     expect(stratSrc).toContain("wrx-forward-badge");
     expect(stratSrc).toContain("vs Wide");
     expect(pipeSrc).toContain("PipeSignalEdge");

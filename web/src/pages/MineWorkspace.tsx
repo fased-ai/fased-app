@@ -5022,6 +5022,7 @@ export function MineWorkspace() {
               presets={presets}
               savedStrategies={savedStrategies}
               currentWeightsBps={weightsBps}
+              leaderboard={leaderboard}
               rounds={
                 leaderboard?.roundsArchive?.length
                   ? leaderboard.roundsArchive
