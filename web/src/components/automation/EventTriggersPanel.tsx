@@ -207,35 +207,31 @@ export function EventTriggersPanel({
 
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
-  const unreadCountRef = useRef(unreadCount);
-  unreadCountRef.current = unreadCount;
 
   const loadAll = useCallback(async () => {
     if (core.mode !== "ready") return;
     const needTriggers = section !== "alerts";
-    const needAlerts = section !== "triggers";
     try {
       const [st, tr, ntfs, sc] = await Promise.all([
         getAutomationState(core),
         needTriggers ? listEventTriggers(core) : Promise.resolve(null),
-        needAlerts
-          ? listNotifications(core, { unreadOnly, limit: 50 })
-          : Promise.resolve(null),
+        listNotifications(core, {
+          unreadOnly,
+          limit: section === "triggers" ? 1 : 50,
+        }),
         needTriggers
           ? listLabScripts(core).catch(() => ({ scripts: [] }))
           : Promise.resolve(null),
       ]);
-      const nextUnread = ntfs
-        ? (ntfs.unreadCount ?? 0)
-        : unreadCountRef.current;
+      const nextUnread = ntfs.unreadCount ?? 0;
       setState(st);
       if (tr) setTriggers(tr.triggers ?? []);
-      if (ntfs) {
+      if (section !== "triggers") {
         setNotifications(ntfs.notifications ?? []);
-        setUnreadCount(nextUnread);
       }
+      setUnreadCount(nextUnread);
       if (sc) setLabScripts(sc.scripts ?? []);
-      onStateChangeRef.current?.(st, ntfs ? nextUnread : undefined);
+      onStateChangeRef.current?.(st, nextUnread);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load automation"),

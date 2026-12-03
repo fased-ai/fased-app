@@ -467,7 +467,7 @@ func parseStreamSubsParam(raw string) ([]marketdata.Filter, error) {
 			}
 			filters = append(filters, marketdata.Filter{
 				Type:   first,
-				Symbol: sym,
+				Symbol: strings.ToUpper(sym),
 			})
 			continue
 		}
