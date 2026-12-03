@@ -104,51 +104,67 @@ function WorkspaceShell() {
           )}
           <main id="main-content" tabIndex={-1} className="main-content">
             {section === "overview" ? (
-              <Overview />
+              <LocalizedErrorBoundary key="err-overview">
+                <Overview />
+              </LocalizedErrorBoundary>
             ) : section === "mine" ? (
-              <Suspense
-                key="mine"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <MineWorkspace />
-              </Suspense>
+              <LocalizedErrorBoundary key="err-mine">
+                <Suspense
+                  key="mine"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <MineWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : section === "trade" ? (
-              <Suspense
-                key="trade"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <TradeWorkspace />
-              </Suspense>
+              <LocalizedErrorBoundary key="err-trade">
+                <Suspense
+                  key="trade"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <TradeWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : section === "tasks" ? (
-              <Suspense
-                key="tasks"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <TasksWorkspace />
-              </Suspense>
+              <LocalizedErrorBoundary key="err-tasks">
+                <Suspense
+                  key="tasks"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <TasksWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : section === "news" ? (
-              <Suspense
-                key="news"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <NewsWorkspace />
-              </Suspense>
+              <LocalizedErrorBoundary key="err-news">
+                <Suspense
+                  key="news"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <NewsWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : section === "chat" || section === "agents" ? (
-              <Suspense
-                key="chat"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <ChatWorkspace />
-              </Suspense>
+              <LocalizedErrorBoundary key="err-chat">
+                <Suspense
+                  key="chat"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <ChatWorkspace />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : section === "wallets" ? (
-              <Suspense
-                key="wallets"
-                fallback={<p role="status">{t("Loading")}</p>}
-              >
-                <Wallets />
-              </Suspense>
+              <LocalizedErrorBoundary key="err-wallets">
+                <Suspense
+                  key="wallets"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <Wallets />
+                </Suspense>
+              </LocalizedErrorBoundary>
             ) : (
-              <Overview />
+              <LocalizedErrorBoundary key="err-fallback-overview">
+                <Overview />
+              </LocalizedErrorBoundary>
             )}
           </main>
           <footer className="shell-footer" aria-label={t("Status")}>
@@ -172,7 +188,9 @@ function WorkspaceShell() {
           </footer>
         </div>
       </div>
-      <WorkspaceDialogs />
+      <LocalizedErrorBoundary key="err-dialogs">
+        <WorkspaceDialogs />
+      </LocalizedErrorBoundary>
       {toast && (
         <div className="toast" role="status">
           <Check size={16} />

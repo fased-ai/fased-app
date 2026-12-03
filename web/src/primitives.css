@@ -965,3 +965,120 @@
   gap: 4px;
   justify-content: flex-end;
 }
+
+/* Shared SettingsModal form, quota, and status pill primitives (no cross-chunk leakage) */
+.tsk-error {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-danger-bg);
+  color: var(--wt-danger);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.tsk-note {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  color: var(--wt-muted);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.tsk-muted-empty {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--wt-muted);
+}
+
+.tsk-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tsk-field > span {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-muted);
+}
+
+.tsk-field input,
+.tsk-field select {
+  width: 100%;
+  min-width: 0;
+  height: 34px;
+  padding: 5px 9px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 12.5px;
+}
+
+.tsk-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--wt-text-2);
+  cursor: pointer;
+}
+
+.wt-wusage-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wt-wusage-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--wt-raised);
+  overflow: hidden;
+}
+
+.wt-wusage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--wt-coral);
+  transition: width 160ms ease;
+}
+
+.wt-wform-row2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 768px) {
+  .wt-wform-row2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.trade-source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--wt-muted);
+  background: var(--wt-raised);
+  border: 0;
+  border-radius: 999px;
+}
+
+.trade-source-pill.is-ok {
+  color: var(--wt-ok);
+}
+
+.trade-source-pill.is-danger {
+  color: var(--wt-danger);
+}

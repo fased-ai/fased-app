@@ -13,6 +13,11 @@ import { initialState, reducer, restoreState, STORAGE_KEY } from "./state";
 import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
 import { useAgentProfilesV2 } from "./agents-v2";
+import {
+  listNotifications,
+  markNotificationsRead,
+  type NotificationItem,
+} from "./automation";
 import { FasedStreamClient } from "./stream-store";
 import {
   dispatchOSNotification,
@@ -373,9 +378,80 @@ function useWorkspaceState() {
   const [storageError, setStorageError] = useState(false);
   const [toast, setToast] = useState("");
   const [profileName, setProfileName] = useState("");
-  const profile = state.profiles.find((p) => p.id === state.selectedProfile)!;
+  const profile =
+    state.profiles.find((p) => p.id === state.selectedProfile) ??
+    state.profiles[0];
   const [section, tab = "overview"] = route.split("/");
-  const unread = state.notices.filter((n) => !n.read).length;
+  const [liveNotices, setLiveNotices] = useState<NotificationItem[]>([]);
+  const [liveUnreadCount, setLiveUnreadCount] = useState(0);
+  const refreshLiveNotices = useCallback(async () => {
+    if (core.mode !== "ready") return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    try {
+      const res = await listNotifications(core, { limit: 50 });
+      setLiveNotices(res.notifications ?? []);
+      setLiveUnreadCount(res.unreadCount ?? 0);
+    } catch {
+      // Non-fatal: keep last known notification state.
+    }
+  }, [core.mode, core.request]);
+  useEffect(() => {
+    if (core.mode !== "ready") {
+      setLiveNotices((prev) => (prev.length === 0 ? prev : []));
+      setLiveUnreadCount(0);
+      return;
+    }
+    void refreshLiveNotices();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void refreshLiveNotices();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [core.mode, refreshLiveNotices]);
+  useEffect(() => {
+    if (noticesOpen && core.mode === "ready") {
+      void refreshLiveNotices();
+    }
+  }, [noticesOpen, core.mode, refreshLiveNotices]);
+  const markAllLiveNoticesRead = useCallback(async () => {
+    if (core.mode !== "ready") return;
+    try {
+      await markNotificationsRead(core, { all: true });
+      setLiveNotices((prev) => prev.map((n) => ({ ...n, read: true })));
+      setLiveUnreadCount(0);
+    } catch {
+      // Non-fatal.
+    }
+  }, [core.mode, core.request]);
+  const markLiveNoticeRead = useCallback(
+    async (id: string) => {
+      if (core.mode !== "ready" || !id) return;
+      try {
+        await markNotificationsRead(core, { id });
+        setLiveNotices((prev) => {
+          let decremented = false;
+          const next = prev.map((n) => {
+            if (n.id === id && !n.read) {
+              decremented = true;
+              return { ...n, read: true };
+            }
+            return n;
+          });
+          if (decremented) {
+            setLiveUnreadCount((c) => Math.max(0, c - 1));
+          }
+          return next;
+        });
+      } catch {
+        // Non-fatal.
+      }
+    },
+    [core.mode, core.request],
+  );
+  const unread =
+    core.mode === "ready"
+      ? liveUnreadCount
+      : state.notices.filter((n) => !n.read).length;
   useEffect(() => {
     const fn = () => {
       const modalTab = settingsTabFromHash(window.location.hash);
@@ -505,6 +581,9 @@ function useWorkspaceState() {
       section,
       tab,
       unread,
+      liveNotices,
+      markAllLiveNoticesRead,
+      markLiveNoticeRead,
       navigate,
       notify,
       pendingChatPrompt,
@@ -545,6 +624,9 @@ function useWorkspaceState() {
       section,
       tab,
       unread,
+      liveNotices,
+      markAllLiveNoticesRead,
+      markLiveNoticeRead,
       navigate,
       notify,
       pendingChatPrompt,

@@ -1,9 +1,11 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -109,34 +111,56 @@ function usePreferenceState() {
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, []);
-  function update(patch: Partial<UIPreferences>) {
-    const next = { ...preferences, ...patch };
-    try {
-      localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(next));
-      setStorageError(false);
-    } catch {
-      setStorageError(true);
-    }
-    if (patch.language !== undefined) {
-      const nextLanguage = resolveLanguage(next.language, navigator.languages);
-      if (!isLanguageLoaded(nextLanguage)) {
-        void ensureLanguageLoaded(nextLanguage).then(() => {
-          setCatalogTick((n) => n + 1);
-        });
+  const update = useCallback((patch: Partial<UIPreferences>) => {
+    setPreferences((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(next));
+        setStorageError(false);
+      } catch {
+        setStorageError(true);
       }
-    }
-    setPreferences(next);
-  }
-  return {
-    preferences,
-    resolvedTheme,
-    update,
-    language,
-    catalogTick,
-    storageError,
-    t: (key: string, values?: Record<string, string | number>) =>
-      translate(language, key, values),
-  };
+      if (patch.language !== undefined) {
+        const nextLanguage = resolveLanguage(
+          next.language,
+          navigator.languages,
+        );
+        if (!isLanguageLoaded(nextLanguage)) {
+          void ensureLanguageLoaded(nextLanguage).then(() => {
+            setCatalogTick((n) => n + 1);
+          });
+        }
+      }
+      return next;
+    });
+  }, []);
+  const t = useCallback(
+    (key: string, values?: Record<string, string | number>) => {
+      void catalogTick;
+      return translate(language, key, values);
+    },
+    [language, catalogTick],
+  );
+  return useMemo(
+    () => ({
+      preferences,
+      resolvedTheme,
+      update,
+      language,
+      catalogTick,
+      storageError,
+      t,
+    }),
+    [
+      preferences,
+      resolvedTheme,
+      update,
+      language,
+      catalogTick,
+      storageError,
+      t,
+    ],
+  );
 }
 const UIContext = createContext<ReturnType<typeof usePreferenceState> | null>(
   null,

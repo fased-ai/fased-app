@@ -43,6 +43,9 @@ export function WorkspaceDialogs() {
     setProvidersOpen,
     noticesOpen,
     setNoticesOpen,
+    liveNotices,
+    markAllLiveNoticesRead,
+    markLiveNoticeRead,
     profileOpen,
     setProfileOpen,
     resetOpen,
@@ -495,7 +498,11 @@ export function WorkspaceDialogs() {
             <button
               className="text-button"
               onClick={() => {
-                dispatch({ type: "read-notices" });
+                if (core.mode === "ready") {
+                  void markAllLiveNoticesRead();
+                } else {
+                  dispatch({ type: "read-notices" });
+                }
               }}
             >
               {uiText("Mark all read ")}
@@ -503,15 +510,37 @@ export function WorkspaceDialogs() {
             </button>
           </div>
           <div className="notice-list">
-            {state.notices.map((n) => (
-              <article key={n.id} className={n.read ? "read" : ""}>
-                <span className="dot" />
-                <div>
-                  <strong>{n.title}</strong>
-                  {core.mode !== "ready" && <p>{n.detail}</p>}
-                </div>
-              </article>
-            ))}
+            {core.mode === "ready" ? (
+              liveNotices.length === 0 ? (
+                <p className="subtle">{uiText("No notifications yet.")}</p>
+              ) : (
+                liveNotices.map((n) => (
+                  <article
+                    key={n.id}
+                    className={n.read ? "read" : ""}
+                    onClick={() => {
+                      if (!n.read) void markLiveNoticeRead(n.id);
+                    }}
+                  >
+                    <span className="dot" />
+                    <div>
+                      <strong>{n.title}</strong>
+                      {n.body && <p>{n.body}</p>}
+                    </div>
+                  </article>
+                ))
+              )
+            ) : (
+              state.notices.map((n) => (
+                <article key={n.id} className={n.read ? "read" : ""}>
+                  <span className="dot" />
+                  <div>
+                    <strong>{n.title}</strong>
+                    <p>{n.detail}</p>
+                  </div>
+                </article>
+              ))
+            )}
           </div>
         </Dialog>
       )}

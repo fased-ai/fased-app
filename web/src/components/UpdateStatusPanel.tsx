@@ -100,13 +100,7 @@ export function UpdateStatusPanel() {
                   <dt>{uiText("Signer connection")}</dt>
                   <dd>{view.signer.state}</dd>
                   <dt>{uiText("Wallet lock")}</dt>
-                  <dd>
-                    {flag(
-                      view.signer.locked,
-                      "Locked",
-                      "Unlocked (disposable fixture)",
-                    )}
-                  </dd>
+                  <dd>{flag(view.signer.locked, "Locked", "Unlocked")}</dd>
                   <dt>{uiText("Signer update / storage hold")}</dt>
                   <dd>
                     {flag(view.signer.updateHeld, "Reported", "Not reported")}

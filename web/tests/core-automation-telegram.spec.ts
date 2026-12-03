@@ -82,6 +82,17 @@ test("Event triggers, Telegram controller, Alerts widget, zero secret leakage, a
     "0 unread",
   );
 
+  // Verify top-bar Notification Bell displays live automation alerts (never P1 prototype text).
+  if (!isMobile) {
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+    const inbox = page.getByRole("dialog", { name: "Notification inbox" });
+    await expect(inbox).toBeVisible();
+    await expect(inbox).toContainText("Energy Shock Monitor");
+    await expect(inbox).not.toContainText("before the wiring");
+    await page.keyboard.press("Escape");
+    await expect(inbox).toHaveCount(0);
+  }
+
   await page.getByRole("tab", { name: /Alerts/ }).click();
   const alertsPanel = page.getByTestId("event-triggers-panel");
   await expect(alertsPanel.getByTestId("notifications-list")).toContainText(
