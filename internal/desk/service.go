@@ -82,6 +82,16 @@ func (s *Service) Subscribe() (<-chan DeskEvent, func()) {
 	return s.bus.Subscribe()
 }
 
+// IsKillSwitchActive checks the persisted desk kill-switch state via a single
+// control query without computing full snapshots or cascading external hooks.
+func (s *Service) IsKillSwitchActive(ctx context.Context) bool {
+	if s == nil || s.store == nil {
+		return false
+	}
+	st, err := s.store.getControl(ctx)
+	return err == nil && st.KillSwitchActive
+}
+
 func (s *Service) controlWithExternal(ctx context.Context) (ControlState, error) {
 	st, err := s.store.getControl(ctx)
 	if err != nil {

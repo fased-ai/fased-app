@@ -156,6 +156,8 @@ type HyperliquidBridgeQuoteResponse struct {
 	ETASeconds         int     `json:"etaSeconds"`
 	RouteSummary       string  `json:"routeSummary"`
 	BuilderFeeRatePct  string  `json:"builderFeeRatePct,omitempty"`
+	Estimated          bool    `json:"estimated,omitempty"`
+	Warning            string  `json:"warning,omitempty"`
 	Fixture            bool    `json:"fixture,omitempty"`
 }
 
@@ -1556,6 +1558,8 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 		ETASeconds:         22,
 		RouteSummary:       fmt.Sprintf("Solana %s -> %s Intent -> Hyperliquid %s USDC (estimated)", asset, strings.ToUpper(provider), strings.ToUpper(dest)),
 		BuilderFeeRatePct:  "0.03%",
+		Estimated:          true,
+		Warning:            fmt.Sprintf("Live %s bridge quote unavailable; showing unverified estimate only (deposit address not issued)", strings.ToUpper(provider)),
 	}, nil
 }
 

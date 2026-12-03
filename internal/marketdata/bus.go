@@ -137,6 +137,24 @@ func (b *Bus) SubscriberCount() int {
 	return len(b.subs)
 }
 
+// HasSubscribers reports whether at least one active subscriber matches evt.
+func (b *Bus) HasSubscribers(evt Event) bool {
+	if b == nil {
+		return false
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed || len(b.subs) == 0 {
+		return false
+	}
+	for _, sub := range b.subs {
+		if matchesFilters(sub.filters, evt) {
+			return true
+		}
+	}
+	return false
+}
+
 // Close closes all active subscriber channels deterministically.
 func (b *Bus) Close() {
 	b.mu.Lock()

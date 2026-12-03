@@ -107,3 +107,34 @@ func TestBusIntervalStyleAndSubscribeMulti(t *testing.T) {
 		t.Fatal("timed out waiting for SubscribeMulti event")
 	}
 }
+
+func TestBusHasSubscribers(t *testing.T) {
+	bus := NewBus()
+	defer bus.Close()
+
+	fpEvt := Event{Type: "footprint", Venue: VenueHyperliquid, Symbol: "BTC", Interval: "1m"}
+	if bus.HasSubscribers(fpEvt) {
+		t.Fatal("expected HasSubscribers=false on empty bus")
+	}
+
+	_, cancelCandle := bus.Subscribe(Filter{Type: "candle", Venue: VenueHyperliquid, Symbol: "BTC"})
+	if bus.HasSubscribers(fpEvt) {
+		t.Fatal("expected HasSubscribers=false with only candle subscriber")
+	}
+
+	_, cancelFP := bus.Subscribe(Filter{Type: "footprint", Venue: VenueHyperliquid, Symbol: "BTC"})
+	if !bus.HasSubscribers(fpEvt) {
+		t.Fatal("expected HasSubscribers=true with footprint subscriber")
+	}
+	cancelFP()
+	if bus.HasSubscribers(fpEvt) {
+		t.Fatal("expected HasSubscribers=false after cancelling footprint subscriber")
+	}
+	cancelCandle()
+
+	_, cancelAll := bus.Subscribe(Filter{})
+	if !bus.HasSubscribers(fpEvt) {
+		t.Fatal("expected HasSubscribers=true for wildcard subscriber")
+	}
+	cancelAll()
+}

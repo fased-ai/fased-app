@@ -111,18 +111,18 @@ func TestStage5CEXAndEquitiesCoreRoutesAndTools(t *testing.T) {
 		t.Fatalf("unexpected CEX receipt: %+v err=%v", cexRec, err)
 	}
 
-	// 4. Equities status, quotes, OCC options chain, live lock, and DU* paper order.
+	// 4. Equities status, fail-closed non-fixture quotes/options, fixture OCC chain, live lock, and DU* paper order.
 	eqStatus := stage4Req(h, "GET", srv.URL, "/api/v1/equities/status", "", token, "", "")
 	if eqStatus.Code != 200 || !strings.Contains(eqStatus.Body.String(), `"liveLocked":true`) {
 		t.Fatalf("GET /api/v1/equities/status failed (%d): %s", eqStatus.Code, eqStatus.Body.String())
 	}
-	optResp := stage4Req(h, "GET", srv.URL, "/api/v1/equities/options?symbol=NVDA", "", token, "", "")
-	if optResp.Code != 200 {
-		t.Fatalf("GET /api/v1/equities/options failed (%d): %s", optResp.Code, optResp.Body.String())
+	nonFixQuoteResp := stage4Req(h, "GET", srv.URL, "/api/v1/equities/quotes?symbol=NVDA", "", token, "", "")
+	if nonFixQuoteResp.Code != 400 {
+		t.Fatalf("expected 400 for non-fixture quote without Alpaca creds, got %d: %s", nonFixQuoteResp.Code, nonFixQuoteResp.Body.String())
 	}
-	var chain equities.OptionsChainView
-	if err := json.Unmarshal(optResp.Body.Bytes(), &chain); err != nil || len(chain.Contracts) == 0 {
-		t.Fatalf("unexpected options chain: %+v err=%v", chain, err)
+	nonFixOptResp := stage4Req(h, "GET", srv.URL, "/api/v1/equities/options?symbol=NVDA", "", token, "", "")
+	if nonFixOptResp.Code != 400 {
+		t.Fatalf("expected 400 for non-fixture options chain, got %d: %s", nonFixOptResp.Code, nonFixOptResp.Body.String())
 	}
 	badIBKR := stage4ReqWithStepUp(h, "POST", srv.URL, "/api/v1/equities/orders", `{
 		"venue":"ibkr","accountId":"U123456","symbol":"NVDA","side":"BUY","orderType":"MARKET","quantity":1
@@ -135,6 +135,18 @@ func TestStage5CEXAndEquitiesCoreRoutesAndTools(t *testing.T) {
 	}`, token, srv.URL, csrfToken(token), stage4StepUpToken(t, h, token, "execute", "equities"))
 	if goodEq.Code != 200 {
 		t.Fatalf("POST /api/v1/equities/orders failed (%d): %s", goodEq.Code, goodEq.Body.String())
+	}
+
+	// 4b. Fixture mode serves deterministic options chains cleanly.
+	_ = srv.Store.closeStage5Runtime()
+	srv.Store.providerFixture = true
+	optResp := stage4Req(h, "GET", srv.URL, "/api/v1/equities/options?symbol=NVDA", "", token, "", "")
+	if optResp.Code != 200 {
+		t.Fatalf("GET /api/v1/equities/options in fixture mode failed (%d): %s", optResp.Code, optResp.Body.String())
+	}
+	var chain equities.OptionsChainView
+	if err := json.Unmarshal(optResp.Body.Bytes(), &chain); err != nil || !chain.Fixture || len(chain.Contracts) == 0 {
+		t.Fatalf("unexpected fixture options chain: %+v err=%v", chain, err)
 	}
 
 	// 5. MCP tools & resources expose Stage 5 read/draft surfaces.

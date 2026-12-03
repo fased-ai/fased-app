@@ -149,7 +149,7 @@ func (s *Store) isExternalKillActiveForTrade(ctx context.Context) bool {
 		}
 	}
 	if ds := s.loadedOrExistingDeskService(); ds != nil {
-		if snap, err := ds.GetSnapshot(ctx); err == nil && snap.Control.KillSwitchActive {
+		if ds.IsKillSwitchActive(ctx) {
 			return true
 		}
 	}
@@ -186,7 +186,7 @@ func (s *Store) isGlobalKillActive(ctx context.Context) bool {
 		return true
 	}
 	if ts := s.loadedOrExistingTradeService(); ts != nil {
-		if snap, err := ts.GetSnapshot(ctx); err == nil && snap.KillSwitchActive {
+		if ts.IsKillSwitchActive(ctx) {
 			return true
 		}
 	}

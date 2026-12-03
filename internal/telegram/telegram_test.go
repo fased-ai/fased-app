@@ -489,3 +489,79 @@ func TestTelegramUniversalTaskCommands(t *testing.T) {
 		t.Fatalf("expected unauthorized rejection for /tasks: %+v", unauth)
 	}
 }
+
+func TestTelegramRunPollingLoopIdleDoesNotReportActiveUntilEnabled(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Unix(1_760_000_000, 0)
+	autoSvc, err := automation.NewService(automation.Config{
+		DataDir:     dir,
+		FixtureMode: true,
+		Now:         func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("automation.NewService: %v", err)
+	}
+	defer func() { _ = autoSvc.Close() }()
+
+	var pollCalls int
+	var mu sync.Mutex
+	polledCh := make(chan struct{}, 1)
+	svc, err := NewService(Config{
+		Secrets: autoSvc,
+		Now:     func() time.Time { return now },
+		HTTPTransport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			pollCalls++
+			mu.Unlock()
+			select {
+			case polledCh <- struct{}{}:
+			default:
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"ok":true,"result":[]}`)), Header: make(http.Header)}, nil
+		}),
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	loopCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		svc.RunPollingLoop(loopCtx)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	cfg, err := svc.GetConfig(context.Background())
+	if err != nil {
+		t.Fatalf("GetConfig: %v", err)
+	}
+	if cfg.PollingActive {
+		t.Fatal("expected PollingActive=false while Telegram is disabled")
+	}
+	mu.Lock()
+	if pollCalls != 0 {
+		t.Fatalf("expected 0 HTTP polls while disabled, got %d", pollCalls)
+	}
+	mu.Unlock()
+
+	if _, err := svc.SaveConfig(context.Background(), ConfigInput{
+		Enabled:        true,
+		AllowedChatIDs: []int64{777001},
+		BotToken:       "1234567890:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgh",
+	}); err != nil {
+		t.Fatalf("SaveConfig enable: %v", err)
+	}
+	select {
+	case <-polledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunPollingLoop did not wake promptly after enabling config")
+	}
+	cfgAfter, err := svc.GetConfig(context.Background())
+	if err != nil || !cfgAfter.PollingActive {
+		t.Fatalf("expected PollingActive=true after enabling, got %+v err=%v", cfgAfter, err)
+	}
+	cancel()
+	<-done
+}

@@ -85,6 +85,12 @@ type Engine struct {
 	lastEmit   map[string]time.Time
 	reflecting map[string]bool
 
+	activeCacheMu    sync.Mutex
+	activeCacheDirty atomic.Bool
+	activeCount      atomic.Int32
+	activeEventCount atomic.Int32
+	mutationSeq      atomic.Uint64
+
 	loopMu     sync.Mutex
 	stopped    bool
 	baseCtx    context.Context
@@ -122,7 +128,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 		return nil, err
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
-	return &Engine{
+	eng := &Engine{
 		store:        store,
 		now:          cfg.Now,
 		domainRunner: cfg.DomainRunner,
@@ -136,7 +142,55 @@ func NewEngine(cfg Config) (*Engine, error) {
 		reflecting:   make(map[string]bool),
 		baseCtx:      baseCtx,
 		baseCancel:   baseCancel,
-	}, nil
+	}
+	eng.activeCacheDirty.Store(true)
+	store.SetMutationHook(func(deletedTaskID string) {
+		eng.mutationSeq.Add(1)
+		eng.activeCacheDirty.Store(true)
+		if deletedTaskID != "" {
+			eng.runMu.Lock()
+			delete(eng.lastEmit, deletedTaskID)
+			eng.runMu.Unlock()
+		}
+	})
+	return eng, nil
+}
+
+func (e *Engine) ensureActiveCounts(ctx context.Context) (int32, int32) {
+	if e == nil || e.store == nil {
+		return 0, 0
+	}
+	if !e.activeCacheDirty.Load() {
+		return e.activeCount.Load(), e.activeEventCount.Load()
+	}
+	e.activeCacheMu.Lock()
+	defer e.activeCacheMu.Unlock()
+	if !e.activeCacheDirty.Load() {
+		return e.activeCount.Load(), e.activeEventCount.Load()
+	}
+	seq := e.mutationSeq.Load()
+	total, eventN, err := e.store.CountActiveTasks(ctx)
+	if err != nil {
+		return 1, 1
+	}
+	e.activeCount.Store(int32(total))
+	e.activeEventCount.Store(int32(eventN))
+	if e.mutationSeq.Load() == seq {
+		e.activeCacheDirty.Store(false)
+	}
+	return int32(total), int32(eventN)
+}
+
+// HasActiveTasks reports whether at least one active task exists in the store.
+func (e *Engine) HasActiveTasks(ctx context.Context) bool {
+	total, _ := e.ensureActiveCounts(ctx)
+	return total > 0
+}
+
+// HasActiveEventTasks reports whether at least one active event-listening task exists in the store.
+func (e *Engine) HasActiveEventTasks(ctx context.Context) bool {
+	_, eventN := e.ensureActiveCounts(ctx)
+	return eventN > 0
 }
 
 // Store returns the backing SQLite Store.
@@ -150,6 +204,9 @@ func (e *Engine) Close() error {
 		return nil
 	}
 	e.Stop()
+	e.runMu.Lock()
+	clear(e.lastEmit)
+	e.runMu.Unlock()
 	if e.store != nil {
 		return e.store.Close()
 	}
@@ -365,6 +422,9 @@ func (e *Engine) Pause(ctx context.Context, id, reason string) (Task, error) {
 // StopTask marks a task stopped and cancels any in-flight run.
 func (e *Engine) StopTask(ctx context.Context, id, reason string) (Task, error) {
 	e.cancelTaskRuns(id)
+	e.runMu.Lock()
+	delete(e.lastEmit, id)
+	e.runMu.Unlock()
 	t, err := e.store.SetTaskStatus(ctx, id, StatusStopped, reason)
 	if err != nil {
 		return Task{}, err
@@ -382,6 +442,7 @@ func (e *Engine) KillAll(ctx context.Context, reason, actor string) ([]string, e
 		fn()
 		delete(e.inFlight, id)
 	}
+	clear(e.lastEmit)
 	e.runMu.Unlock()
 	if strings.TrimSpace(reason) == "" {
 		reason = "emergency kill switch"
@@ -410,7 +471,7 @@ func (e *Engine) cancelTaskRuns(taskID string) {
 
 // Tick advances scheduled due tasks and enforces expiry constraints.
 func (e *Engine) Tick(ctx context.Context) {
-	if e.killBlocked(ctx) {
+	if e == nil || !e.HasActiveTasks(ctx) || e.killBlocked(ctx) {
 		return
 	}
 	tasks, err := e.store.ListTasks(ctx, TaskFilter{Status: StatusActive, Limit: 200})
@@ -464,7 +525,7 @@ func (e *Engine) hasInFlightLocked(taskID string) bool {
 // EmitEvent evaluates active event-scheduled and event-filtered continuous tasks matching topic,
 // enforces in-flight and cooldown deduplication, and returns the count of dispatched async runs.
 func (e *Engine) EmitEvent(ctx context.Context, topic, payloadJSON string) int {
-	if e == nil || e.killBlocked(ctx) {
+	if e == nil || !e.HasActiveEventTasks(ctx) || e.killBlocked(ctx) {
 		return 0
 	}
 	cleanTopic := strings.TrimSpace(topic)
