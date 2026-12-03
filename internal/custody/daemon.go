@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // SocketServer exposes ONLY typed custody operations over <dataDir>/signer-vault/app.sock
@@ -889,8 +889,8 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 	switch parts[1] {
 	case "sign-order":
 		var req struct {
-			Intent signer.HyperliquidOrderIntent `json:"intent"`
-			Policy signer.HyperliquidPolicy      `json:"policy"`
+			Intent venuecrypto.HyperliquidOrderIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy      `json:"policy"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
@@ -904,8 +904,8 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		writeSockJSON(w, http.StatusOK, out)
 	case "sign-cancel":
 		var req struct {
-			Intent signer.HyperliquidCancelIntent `json:"intent"`
-			Policy signer.HyperliquidPolicy       `json:"policy"`
+			Intent venuecrypto.HyperliquidCancelIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy       `json:"policy"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)
@@ -919,8 +919,8 @@ func (s *SocketServer) handleHyperliquidKeySubroute(w http.ResponseWriter, r *ht
 		writeSockJSON(w, http.StatusOK, out)
 	case "sign-leverage":
 		var req struct {
-			Intent signer.HyperliquidUpdateLeverageIntent `json:"intent"`
-			Policy signer.HyperliquidPolicy               `json:"policy"`
+			Intent venuecrypto.HyperliquidUpdateLeverageIntent `json:"intent"`
+			Policy venuecrypto.HyperliquidPolicy               `json:"policy"`
 		}
 		if err := decodeSockBody(r, &req); err != nil {
 			writeSockErr(w, err)

@@ -20,14 +20,14 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/netguard"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const maxResponseBytes = 1024 * 1024
 
 // RequestSigner signs a canonical Kalshi V2 request (timestampMs + METHOD + pathWithoutQuery)
 // inside fased-signer under AgentVaultPolicy bounds.
-type RequestSigner func(ctx context.Context, intent signer.KalshiSignIntent) (*signer.KalshiSignedRequest, error)
+type RequestSigner func(ctx context.Context, intent venuecrypto.KalshiSignIntent) (*venuecrypto.KalshiSignedRequest, error)
 
 // Client is a bounded SSRF-safe Kalshi V2 Demo API REST adapter.
 type Client struct {
@@ -325,7 +325,7 @@ func (c *Client) canMutate() error {
 	if c == nil || !c.controlled {
 		return ErrExecutionDisabled
 	}
-	if (c.environment == "prod" || c.origin == ProdAPIOrigin) && !signer.KalshiActivationEnabled {
+	if (c.environment == "prod" || c.origin == ProdAPIOrigin) && !venuecrypto.KalshiActivationEnabled {
 		return ErrExecutionDisabled
 	}
 	if c.environment != "demo" {
@@ -334,7 +334,7 @@ func (c *Client) canMutate() error {
 	return nil
 }
 
-func (c *Client) doRequest(ctx context.Context, method, pathAndQuery string, signed *signer.KalshiSignedRequest, body []byte) (int, []byte, error) {
+func (c *Client) doRequest(ctx context.Context, method, pathAndQuery string, signed *venuecrypto.KalshiSignedRequest, body []byte) (int, []byte, error) {
 	if c == nil || c.http == nil {
 		return 0, nil, errors.New("Kalshi client unavailable")
 	}
@@ -471,7 +471,7 @@ func (c *Client) FetchBalance(ctx context.Context, _ string, signFn RequestSigne
 	if err != nil {
 		return BalanceResponse{}, err
 	}
-	signed, err := signFn(ctx, signer.KalshiSignIntent{
+	signed, err := signFn(ctx, venuecrypto.KalshiSignIntent{
 		Environment: "demo",
 		Method:      http.MethodGet,
 		Path:        path,
@@ -518,7 +518,7 @@ func (c *Client) SubmitOrder(ctx context.Context, draft OrderDraft, signFn Reque
 		return OrderSubmissionResult{}, err
 	}
 	const path = "/trade-api/v2/portfolio/events/orders"
-	signed, err := signFn(ctx, signer.KalshiSignIntent{
+	signed, err := signFn(ctx, venuecrypto.KalshiSignIntent{
 		Environment:       "demo",
 		Method:            http.MethodPost,
 		Path:              path,
@@ -585,7 +585,7 @@ func (c *Client) CancelOrder(ctx context.Context, orderID, marketTicker string, 
 	if err != nil {
 		return OrderSubmissionResult{}, err
 	}
-	signed, err := signFn(ctx, signer.KalshiSignIntent{
+	signed, err := signFn(ctx, venuecrypto.KalshiSignIntent{
 		Environment: "demo",
 		Method:      http.MethodDelete,
 		Path:        basePath, // CRITICAL: query string stripped per Kalshi RSA-PSS spec

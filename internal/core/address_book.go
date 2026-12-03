@@ -16,7 +16,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 // AddressBookEntry is a verified labeled address shared across #wallets, #trade, and #tasks.
@@ -107,7 +107,7 @@ func (s *Store) UpsertAddressBookEntry(_ context.Context, in AddressBookEntry) (
 		}
 		addr = clean
 	case "evm", "hyperliquid":
-		clean, err := signer.ValidateEthereumAddress(addr)
+		clean, err := venuecrypto.ValidateEthereumAddress(addr)
 		if err != nil {
 			return AddressBookEntry{}, errors.New("invalid EVM/Hyperliquid 0x address")
 		}

@@ -24,8 +24,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/hyperliquid"
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
 	"github.com/fased-ai/fased-app/internal/trade"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const (
@@ -322,14 +322,14 @@ func (s *Store) CreateVenueAccount(ctx context.Context, req CreateVenueAccountRe
 
 	if acctType == "hyperliquid_api" {
 		if strings.TrimSpace(req.MainAddress) != "" {
-			canonMain, mErr := signer.ValidateEthereumAddress(req.MainAddress)
+			canonMain, mErr := venuecrypto.ValidateEthereumAddress(req.MainAddress)
 			if mErr != nil {
 				return VenueAccountPublic{}, errors.New("invalid Hyperliquid main 0x address")
 			}
 			rec.MainAddress = canonMain
 		}
 		if strings.TrimSpace(req.AgentAddress) != "" {
-			canonAgent, aErr := signer.ValidateEthereumAddress(req.AgentAddress)
+			canonAgent, aErr := venuecrypto.ValidateEthereumAddress(req.AgentAddress)
 			if aErr != nil {
 				return VenueAccountPublic{}, errors.New("invalid Hyperliquid API/Agent 0x address")
 			}
@@ -1167,7 +1167,7 @@ func (s *Store) ApproveVenueBuilderFee(ctx context.Context, id string, req Venue
 		if req.Nonce == 0 {
 			return VenueBuilderFeeApproveResponse{}, errors.New("nonce required with EIP-712 signature")
 		}
-		if err := signer.VerifyHyperliquidApproveBuilderFeeSignature(mainAddr, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); err != nil {
+		if err := venuecrypto.VerifyHyperliquidApproveBuilderFeeSignature(mainAddr, acct.Network, builderAddr, ratePct, req.Nonce, req.SignatureR, req.SignatureS, req.SignatureV); err != nil {
 			return VenueBuilderFeeApproveResponse{}, fmt.Errorf("EIP-712 signature verification failed: %w", err)
 		}
 		if !(s.providerFixture && s.hyperliquidRuntime() == nil) {
@@ -1230,7 +1230,7 @@ func (s *Store) QuoteHyperliquidBridge(ctx context.Context, req HyperliquidBridg
 	if dest != "hyperevm" {
 		dest = "hypercore"
 	}
-	destAddr, err := signer.ValidateEthereumAddress(req.DestinationAddress)
+	destAddr, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
 	if err != nil {
 		return HyperliquidBridgeQuoteResponse{}, errors.New("valid Hyperliquid 0x destinationAddress required")
 	}
@@ -1563,7 +1563,7 @@ func (s *Store) PrepareHyperliquidBridgeDeposit(ctx context.Context, req Hyperli
 	if w.Role == custody.RoleVault {
 		return custody.WalletReview{}, fmt.Errorf("%w: vault wallets cannot initiate unallowlisted bridge deposits", custody.ErrRoleDenied)
 	}
-	destEVM, err := signer.ValidateEthereumAddress(req.DestinationAddress)
+	destEVM, err := venuecrypto.ValidateEthereumAddress(req.DestinationAddress)
 	if err != nil {
 		return custody.WalletReview{}, errors.New("valid Hyperliquid 0x destinationAddress required")
 	}

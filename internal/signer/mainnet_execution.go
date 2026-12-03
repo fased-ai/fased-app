@@ -9,18 +9,13 @@ import (
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const (
-	// ExecutionProfileMainnetCapped enables owner-confirmed, small-cap non-WEN Mainnet
-	// execution strictly bounded by hard per-order ($250) and daily ($1,000) ceilings.
-	ExecutionProfileMainnetCapped = "mainnet-capped"
-
-	// MainnetCappedHardMaxOrderMicroUSD caps any single Mainnet-capped order at $250.
-	MainnetCappedHardMaxOrderMicroUSD uint64 = 250_000_000
-
-	// MainnetCappedHardMaxDailyMicroUSD caps aggregate daily Mainnet-capped spend at $1,000.
-	MainnetCappedHardMaxDailyMicroUSD uint64 = 1_000_000_000
+	ExecutionProfileMainnetCapped     = venuecrypto.ExecutionProfileMainnetCapped
+	MainnetCappedHardMaxOrderMicroUSD = venuecrypto.MainnetCappedHardMaxOrderMicroUSD
+	MainnetCappedHardMaxDailyMicroUSD = venuecrypto.MainnetCappedHardMaxDailyMicroUSD
 )
 
 func init() {
@@ -32,45 +27,8 @@ func init() {
 	}
 }
 
-// MainnetCappedPolicy defines hard owner-confirmed runtime ceilings for non-WEN
-// Stage 4/5 execution when --execution-profile=mainnet-capped is explicitly selected.
-type MainnetCappedPolicy struct {
-	Confirmed        bool   `json:"confirmed"`
-	MaxOrderMicroUSD uint64 `json:"maxOrderMicroUsd,string"`
-	MaxDailyMicroUSD uint64 `json:"maxDailyMicroUsd,string"`
-}
-
-// Validate enforces explicit confirmation and hard $250/order, $1,000/day ceilings.
-func (p MainnetCappedPolicy) Validate() error {
-	if !p.Confirmed {
-		return errors.New("mainnet-capped execution requires explicit owner confirmation")
-	}
-	if p.MaxOrderMicroUSD == 0 || p.MaxOrderMicroUSD > MainnetCappedHardMaxOrderMicroUSD {
-		return errors.New("mainnet-capped max order must be between 1 and 250000000 micro-USD ($250)")
-	}
-	if p.MaxDailyMicroUSD < p.MaxOrderMicroUSD || p.MaxDailyMicroUSD > MainnetCappedHardMaxDailyMicroUSD {
-		return errors.New("mainnet-capped max daily spend must be between max-order and 1000000000 micro-USD ($1000)")
-	}
-	return nil
-}
-
-// SolanaMainnetCappedSignIntent describes a strictly bounded, non-WEN Solana Mainnet-Beta
-// typed memo proof intent constructed inside fased-signer under a typed AgentVaultPolicy.
-// Raw caller-supplied MessageBase64 is unconditionally rejected; financial transfers and swaps
-// must use Custody V2 typed signer-constructed intents (internal/custody).
-type SolanaMainnetCappedSignIntent struct {
-	Network                  string `json:"network"`
-	GenesisHash              string `json:"genesisHash"`
-	OperationID              string `json:"operationId"`
-	Asset                    string `json:"asset"`
-	EstimatedMicroUSD        uint64 `json:"estimatedMicroUsd"`
-	Blockhash                string `json:"blockhash"`
-	ComputeUnitLimit         uint32 `json:"computeUnitLimit,omitempty"`
-	PriorityFeeMicroLamports uint64 `json:"priorityFeeMicroLamports,omitempty"`
-	Memo                     string `json:"memo"`
-	MessageBase64            string `json:"messageBase64,omitempty"` // deprecated: always rejected fail-closed
-	ExpiresAt                int64  `json:"expiresAt"`
-}
+type MainnetCappedPolicy = venuecrypto.MainnetCappedPolicy
+type SolanaMainnetCappedSignIntent = venuecrypto.SolanaMainnetCappedSignIntent
 
 // ConfigureMainnetCappedExecution enables owner-confirmed, small-cap non-WEN Mainnet signing
 // on a non-devnet Vault without modifying WEN SAT mining holds.

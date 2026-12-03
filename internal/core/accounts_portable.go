@@ -7,7 +7,7 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func newPortableAccountID() (string, error) {
@@ -58,7 +58,7 @@ func (s *Store) ExportPortableWallets(ctx context.Context) (PortableWalletsBundl
 		if solanaGenesis(a.Network) == "" {
 			continue
 		}
-		address, err := signer.FormatPublicKey(a.PublicKey)
+		address, err := venuecrypto.FormatPublicKey(a.PublicKey)
 		if err != nil {
 			continue
 		}
@@ -102,7 +102,7 @@ func (s *Store) ImportPortableWallets(ctx context.Context, cmd PortableWalletsIm
 		if !validName(name) || solanaGenesis(entry.Network) == "" {
 			return PortableWalletsImportResult{}, errors.New("invalid wallet entry")
 		}
-		pubHex, err := signer.ParsePublicAddress(strings.TrimSpace(entry.Address))
+		pubHex, err := venuecrypto.ParsePublicAddress(strings.TrimSpace(entry.Address))
 		if err != nil {
 			return PortableWalletsImportResult{}, err
 		}

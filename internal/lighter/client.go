@@ -23,7 +23,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 const maxResponseBytes = 4 * 1024 * 1024
@@ -358,24 +358,24 @@ func parseScaledUint(raw string, decimals int) (uint64, error) {
 
 // BuildCreateOrderIntent converts human-readable price & base size into exact fixed-point
 // Lighter L2 integers using OrderBookMeta decimal configuration.
-func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (signer.LighterOrderIntent, error) {
+func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (venuecrypto.LighterOrderIntent, error) {
 	asset := strings.ToUpper(strings.TrimSpace(draft.Symbol))
 	if asset == "" {
 		asset = strings.ToUpper(strings.TrimSpace(meta.Symbol))
 	}
 	if asset == "" {
-		return signer.LighterOrderIntent{}, errors.New("market symbol required")
+		return venuecrypto.LighterOrderIntent{}, errors.New("market symbol required")
 	}
 	if draft.AccountIndex < 0 {
-		return signer.LighterOrderIntent{}, errors.New("accountIndex must be non-negative")
+		return venuecrypto.LighterOrderIntent{}, errors.New("accountIndex must be non-negative")
 	}
 	baseU, err := parseScaledUint(draft.Size, meta.SupportedSizeDecimals)
 	if err != nil || baseU == 0 || baseU > (1<<48)-1 {
-		return signer.LighterOrderIntent{}, errors.New("lighter base size out of range or precision mismatch")
+		return venuecrypto.LighterOrderIntent{}, errors.New("lighter base size out of range or precision mismatch")
 	}
 	priceU, err := parseScaledUint(draft.Price, meta.SupportedPriceDecimals)
 	if err != nil || priceU == 0 || priceU > math.MaxUint32 {
-		return signer.LighterOrderIntent{}, errors.New("lighter price out of range or precision mismatch")
+		return venuecrypto.LighterOrderIntent{}, errors.New("lighter price out of range or precision mismatch")
 	}
 
 	var isAsk uint8
@@ -385,7 +385,7 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 	case "SELL", "ASK":
 		isAsk = 1
 	default:
-		return signer.LighterOrderIntent{}, errors.New("lighter order side must be BUY or SELL")
+		return venuecrypto.LighterOrderIntent{}, errors.New("lighter order side must be BUY or SELL")
 	}
 
 	var orderType uint8
@@ -395,7 +395,7 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 	case "MARKET":
 		orderType = 1
 	default:
-		return signer.LighterOrderIntent{}, errors.New("unsupported lighter orderType")
+		return venuecrypto.LighterOrderIntent{}, errors.New("unsupported lighter orderType")
 	}
 
 	var tif uint8
@@ -415,7 +415,7 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 	case "POST_ONLY":
 		tif = 2
 	default:
-		return signer.LighterOrderIntent{}, errors.New("unsupported lighter timeInForce")
+		return venuecrypto.LighterOrderIntent{}, errors.New("unsupported lighter timeInForce")
 	}
 
 	// Exact notional microUSD = baseU * priceU * 1_000_000 / 10^(sizeDecimals + priceDecimals)
@@ -424,14 +424,14 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 	num.Mul(num, big.NewInt(1_000_000))
 	microBig := new(big.Int).Div(num, denom)
 	if !microBig.IsUint64() || microBig.Sign() <= 0 {
-		return signer.LighterOrderIntent{}, errors.New("lighter notional micro-USD out of bounds")
+		return venuecrypto.LighterOrderIntent{}, errors.New("lighter notional micro-USD out of bounds")
 	}
 
 	clientOrderIdx := draft.ClientOrderIndex
 	if clientOrderIdx == 0 {
 		var b [6]byte
 		if _, err := rand.Read(b[:]); err != nil {
-			return signer.LighterOrderIntent{}, err
+			return venuecrypto.LighterOrderIntent{}, err
 		}
 		var padded [8]byte
 		copy(padded[2:], b[:])
@@ -442,7 +442,7 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 	if opID == "" {
 		var b [8]byte
 		if _, err := rand.Read(b[:]); err != nil {
-			return signer.LighterOrderIntent{}, err
+			return venuecrypto.LighterOrderIntent{}, err
 		}
 		opID = "lighter-ord-" + hex.EncodeToString(b[:])
 	}
@@ -456,9 +456,9 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 		orderExp = 0
 	}
 
-	return signer.LighterOrderIntent{
+	return venuecrypto.LighterOrderIntent{
 		Network:           "testnet",
-		ChainID:           signer.LighterTestnetChainID,
+		ChainID:           venuecrypto.LighterTestnetChainID,
 		OperationID:       opID,
 		Asset:             asset,
 		EstimatedMicroUSD: microBig.Uint64(),
@@ -483,16 +483,16 @@ func BuildCreateOrderIntent(draft OrderDraft, meta OrderBookMeta, now int64) (si
 	}, nil
 }
 
-func (c *Client) canSubmit(signed *signer.LighterSignedTx) error {
+func (c *Client) canSubmit(signed *venuecrypto.LighterSignedTx) error {
 	if c == nil || c.readOnly || !c.controlled {
 		return ErrExecutionDisabled
 	}
-	if signed == nil || c.network == "mainnet" || signed.Network == "mainnet" || signed.ChainID == signer.LighterMainnetChainID {
-		if !signer.LighterActivationEnabled {
+	if signed == nil || c.network == "mainnet" || signed.Network == "mainnet" || signed.ChainID == venuecrypto.LighterMainnetChainID {
+		if !venuecrypto.LighterActivationEnabled {
 			return ErrExecutionDisabled
 		}
 	}
-	if c.network != "testnet" || signed.Network != "testnet" || signed.ChainID != signer.LighterTestnetChainID {
+	if c.network != "testnet" || signed.Network != "testnet" || signed.ChainID != venuecrypto.LighterTestnetChainID {
 		return ErrExecutionDisabled
 	}
 	return nil
@@ -500,7 +500,7 @@ func (c *Client) canSubmit(signed *signer.LighterSignedTx) error {
 
 // SubmitSignedTx posts form-urlencoded (tx_type, tx_info, price_protection=true) to /api/v1/sendTx.
 // Mainnet execution remains blocked with ErrExecutionDisabled while locked.
-func (c *Client) SubmitSignedTx(ctx context.Context, signed *signer.LighterSignedTx) (SubmissionResult, error) {
+func (c *Client) SubmitSignedTx(ctx context.Context, signed *venuecrypto.LighterSignedTx) (SubmissionResult, error) {
 	if err := c.canSubmit(signed); err != nil {
 		return SubmissionResult{}, err
 	}

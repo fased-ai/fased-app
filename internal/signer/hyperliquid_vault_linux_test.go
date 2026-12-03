@@ -3,10 +3,20 @@
 package signer
 
 import (
+	"encoding/hex"
 	"errors"
 	"testing"
 	"time"
 )
+
+func mustHex(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatalf("hex decode %q: %v", s, err)
+	}
+	return b
+}
 
 func TestVaultHyperliquidFailClosedAndControlledSigning(t *testing.T) {
 	if HyperliquidActivationEnabled {

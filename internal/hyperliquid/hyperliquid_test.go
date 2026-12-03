@@ -2,6 +2,7 @@ package hyperliquid
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,8 +15,93 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
+
+type testHLSigner struct {
+	priv      []byte
+	addr      string
+	lastNonce uint64
+}
+
+func newTestHLSigner(t *testing.T) *testHLSigner {
+	t.Helper()
+	priv, err := venuecrypto.DeriveSecp256k1KeyFromSeed([]byte("0123456789abcdef0123456789abcdef"), "hyperliquid:test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubU, _, err := venuecrypto.Secp256k1PublicKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr, err := venuecrypto.EthereumAddressFromPublicKey(pubU)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &testHLSigner{priv: priv, addr: addr}
+}
+
+func (s *testHLSigner) signAction(network string, packed []byte, nonce uint64, vaultAddr string, notional uint64) (*venuecrypto.HyperliquidSignedAction, error) {
+	connID, err := venuecrypto.HyperliquidActionConnectionID(packed, nonce, vaultAddr)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := venuecrypto.HyperliquidAgentDigest(network, connID)
+	if err != nil {
+		return nil, err
+	}
+	sig, err := venuecrypto.SignSecp256k1Digest(s.priv, digest)
+	if err != nil {
+		return nil, err
+	}
+	s.lastNonce = nonce
+	return &venuecrypto.HyperliquidSignedAction{
+		Network:          network,
+		SignerAddress:    s.addr,
+		Nonce:            nonce,
+		ConnectionID:     "0x" + hex.EncodeToString(connID[:]),
+		TypedDataDigest:  "0x" + hex.EncodeToString(digest[:]),
+		SignatureHex:     sig.Hex(),
+		SignatureR:       sig.RHex(),
+		SignatureS:       sig.SHex(),
+		SignatureV:       sig.V,
+		NotionalMicroUSD: notional,
+	}, nil
+}
+
+func (s *testHLSigner) SignHyperliquidUpdateLeverage(intent venuecrypto.HyperliquidUpdateLeverageIntent, policy venuecrypto.HyperliquidPolicy) (*venuecrypto.HyperliquidSignedAction, error) {
+	if err := venuecrypto.ValidateHyperliquidUpdateLeverageIntent(intent, policy, s.lastNonce, time.Now().Unix()); err != nil {
+		return nil, err
+	}
+	packed, err := venuecrypto.EncodeHyperliquidUpdateLeverageAction(intent)
+	if err != nil {
+		return nil, err
+	}
+	return s.signAction(intent.Network, packed, intent.Nonce, policy.VaultAddress, 0)
+}
+
+func (s *testHLSigner) SignHyperliquidOrder(intent venuecrypto.HyperliquidOrderIntent, policy venuecrypto.HyperliquidPolicy) (*venuecrypto.HyperliquidSignedAction, error) {
+	notional, err := venuecrypto.ValidateHyperliquidOrderIntent(intent, policy, s.lastNonce, time.Now().Unix())
+	if err != nil {
+		return nil, err
+	}
+	packed, err := venuecrypto.EncodeHyperliquidOrderAction(intent)
+	if err != nil {
+		return nil, err
+	}
+	return s.signAction(intent.Network, packed, intent.Nonce, policy.VaultAddress, notional)
+}
+
+func (s *testHLSigner) SignHyperliquidCancel(intent venuecrypto.HyperliquidCancelIntent, policy venuecrypto.HyperliquidPolicy) (*venuecrypto.HyperliquidSignedAction, error) {
+	if err := venuecrypto.ValidateHyperliquidCancelIntent(intent, policy, s.lastNonce, time.Now().Unix()); err != nil {
+		return nil, err
+	}
+	packed, err := venuecrypto.EncodeHyperliquidCancelAction(intent)
+	if err != nil {
+		return nil, err
+	}
+	return s.signAction(intent.Network, packed, intent.Nonce, policy.VaultAddress, 0)
+}
 
 type mockHyperliquidTransport struct {
 	mu           sync.Mutex
@@ -184,13 +270,13 @@ func TestValidateOriginAndSSRFGuards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := liveClient.SubmitSignedOrder(t.Context(), signer.HyperliquidOrderIntent{Network: "testnet"}, &signer.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
+	if _, err := liveClient.SubmitSignedOrder(t.Context(), venuecrypto.HyperliquidOrderIntent{Network: "testnet"}, &venuecrypto.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
 		t.Fatalf("ordinary client SubmitSignedOrder got %v, want ErrExecutionDisabled", err)
 	}
-	if _, err := liveClient.SubmitSignedUpdateLeverage(t.Context(), signer.HyperliquidUpdateLeverageIntent{Network: "testnet", Leverage: 5}, &signer.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
+	if _, err := liveClient.SubmitSignedUpdateLeverage(t.Context(), venuecrypto.HyperliquidUpdateLeverageIntent{Network: "testnet", Leverage: 5}, &venuecrypto.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
 		t.Fatalf("ordinary client SubmitSignedUpdateLeverage got %v, want ErrExecutionDisabled", err)
 	}
-	if _, err := liveClient.SubmitSignedCancel(t.Context(), signer.HyperliquidCancelIntent{Network: "testnet"}, &signer.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
+	if _, err := liveClient.SubmitSignedCancel(t.Context(), venuecrypto.HyperliquidCancelIntent{Network: "testnet"}, &venuecrypto.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
 		t.Fatalf("ordinary client SubmitSignedCancel got %v, want ErrExecutionDisabled", err)
 	}
 
@@ -202,13 +288,13 @@ func TestValidateOriginAndSSRFGuards(t *testing.T) {
 	if execClient.Network() != "testnet" || execClient.Origin() != TestnetAPIOrigin || !execClient.Controlled() {
 		t.Fatalf("unexpected TestnetExecutionClient identity: network=%q origin=%q controlled=%v", execClient.Network(), execClient.Origin(), execClient.Controlled())
 	}
-	if _, err := execClient.SubmitSignedOrder(t.Context(), signer.HyperliquidOrderIntent{Network: "mainnet"}, &signer.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
+	if _, err := execClient.SubmitSignedOrder(t.Context(), venuecrypto.HyperliquidOrderIntent{Network: "mainnet"}, &venuecrypto.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
 		t.Fatalf("testnet exec client must reject mainnet SubmitSignedOrder, got %v", err)
 	}
-	if _, err := execClient.SubmitSignedUpdateLeverage(t.Context(), signer.HyperliquidUpdateLeverageIntent{Network: "mainnet", Leverage: 5}, &signer.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
+	if _, err := execClient.SubmitSignedUpdateLeverage(t.Context(), venuecrypto.HyperliquidUpdateLeverageIntent{Network: "mainnet", Leverage: 5}, &venuecrypto.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
 		t.Fatalf("testnet exec client must reject mainnet SubmitSignedUpdateLeverage, got %v", err)
 	}
-	if _, err := execClient.SubmitSignedCancel(t.Context(), signer.HyperliquidCancelIntent{Network: "mainnet"}, &signer.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
+	if _, err := execClient.SubmitSignedCancel(t.Context(), venuecrypto.HyperliquidCancelIntent{Network: "mainnet"}, &venuecrypto.HyperliquidSignedAction{}, ""); !errors.Is(err, ErrExecutionDisabled) {
 		t.Fatalf("testnet exec client must reject mainnet SubmitSignedCancel, got %v", err)
 	}
 }
@@ -218,34 +304,8 @@ func TestControlledHyperliquidEndToEndFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, err := os.MkdirTemp("", "hl-vault-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	v, err := signer.Open(dir, "0123456789abcdef0123456789abcdef")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		_ = v.ConfigureHyperliquidControlled(false)
-		_ = v.Close()
-	})
-	pass := []byte("hyperliquid-test-passphrase-2026")
-	if err := v.Create(pass); err != nil {
-		t.Fatal(err)
-	}
-	if err := v.Unlock(pass, 10*time.Minute); err != nil {
-		t.Fatal(err)
-	}
-	if err := v.ConfigureHyperliquidControlled(true); err != nil {
-		t.Fatal(err)
-	}
-	signerAddr, err := v.HyperliquidAddress()
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := newTestHLSigner(t)
+	signerAddr := v.addr
 
 	rt := &mockHyperliquidTransport{marketsRaw: cassette, signerAddr: signerAddr, nextOid: 5000}
 	client, err := NewControlledClient("testnet", rt)
@@ -264,7 +324,7 @@ func TestControlledHyperliquidEndToEndFlow(t *testing.T) {
 	}
 
 	now := time.Now().Unix()
-	policy := signer.HyperliquidPolicy{
+	policy := venuecrypto.HyperliquidPolicy{
 		Version:                   1,
 		Network:                   "testnet",
 		AllowedAssets:             []string{"BTC", "ETH", "SOL"},
@@ -273,7 +333,7 @@ func TestControlledHyperliquidEndToEndFlow(t *testing.T) {
 		MaxOrderPriceBpsDeviation: 500,
 		ExpiresAt:                 now + 3600,
 	}
-	levIntent := signer.HyperliquidUpdateLeverageIntent{
+	levIntent := venuecrypto.HyperliquidUpdateLeverageIntent{
 		Network:    "testnet",
 		Asset:      "ETH",
 		AssetIndex: 1,
@@ -340,7 +400,7 @@ func TestControlledHyperliquidEndToEndFlow(t *testing.T) {
 		t.Fatal("accepted malformed cloid")
 	}
 
-	cancelIntent := signer.HyperliquidCancelIntent{
+	cancelIntent := venuecrypto.HyperliquidCancelIntent{
 		Network:    "testnet",
 		Asset:      "ETH",
 		AssetIndex: 1,
@@ -367,7 +427,7 @@ func TestPreviewOrderMarginModeAndOnlyIsolated(t *testing.T) {
 			{AssetIndex: 2, Symbol: "MEME", SzDecimals: 1, MaxLeverage: 10, OnlyIsolated: true, MarkPrice: "1.5"},
 		},
 	}
-	policy := signer.HyperliquidPolicy{
+	policy := venuecrypto.HyperliquidPolicy{
 		Version:                   1,
 		Network:                   "testnet",
 		AllowedAssets:             []string{"ETH", "MEME"},
@@ -518,7 +578,7 @@ func TestPreviewOrderPerpPricePrecision(t *testing.T) {
 			{AssetIndex: 2, Symbol: "ALT", SzDecimals: 0, MaxLeverage: 10, MarkPrice: "0.12345"},
 		},
 	}
-	policy := signer.HyperliquidPolicy{
+	policy := venuecrypto.HyperliquidPolicy{
 		Version:                   1,
 		Network:                   "testnet",
 		AllowedAssets:             []string{"BTC", "ETH", "ALT"},
@@ -569,7 +629,7 @@ func TestWave6HyperliquidBuilderCodesAndApprovePayload(t *testing.T) {
 			{AssetIndex: 0, Symbol: "BTC", SzDecimals: 5, MaxLeverage: 40, MarkPrice: "100000"},
 		},
 	}
-	policy := signer.HyperliquidPolicy{
+	policy := venuecrypto.HyperliquidPolicy{
 		Version:                   1,
 		Network:                   "testnet",
 		AllowedAssets:             []string{"BTC"},
@@ -605,7 +665,7 @@ func TestWave6HyperliquidBuilderCodesAndApprovePayload(t *testing.T) {
 	}, 0, 100, now); err == nil {
 		t.Fatal("expected >0.10% builder fee cap rejection")
 	}
-	wireBody, err := BuildOrderWirePayload(intentBuilder, &signer.HyperliquidSignedAction{
+	wireBody, err := BuildOrderWirePayload(intentBuilder, &venuecrypto.HyperliquidSignedAction{
 		Nonce: 100, SignatureR: "0x1", SignatureS: "0x2", SignatureV: 27,
 	}, "")
 	if err != nil {

@@ -434,6 +434,7 @@ func ValidManagedAccountRef(r AccountRef) bool {
     "news",
     "providers",
     "agents",
+    "venuecrypto",
     "hyperliquid",
   ]) {
     const pkgRoot = path.join(archivedRoot, "internal", pkg);

@@ -18,6 +18,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/update"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -29,7 +30,7 @@ const maxDocument = 16 * 1024
 var (
 	ErrLocked      = errors.New("fixture vault is locked")
 	ErrCredential  = errors.New("invalid credential or damaged encrypted document")
-	ErrUnavailable = errors.New("real wallets and financial execution are unavailable")
+	ErrUnavailable = venuecrypto.ErrUnavailable
 )
 
 // AccountRef is public, versioned, and changes authority epoch on restore.

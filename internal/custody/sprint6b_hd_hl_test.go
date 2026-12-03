@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/signer"
+	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
 func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
@@ -100,7 +100,7 @@ func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
 		t.Fatalf("ListHyperliquidAgentKeys: %+v err=%v", keys, err)
 	}
 
-	pol := signer.HyperliquidPolicy{
+	pol := venuecrypto.HyperliquidPolicy{
 		Version:                   1,
 		Network:                   "testnet",
 		AllowedAssets:             []string{"BTC"},
@@ -109,7 +109,7 @@ func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
 		MaxOrderPriceBpsDeviation: 500,
 		ExpiresAt:                 1_800_000_300,
 	}
-	orderIntent := signer.HyperliquidOrderIntent{
+	orderIntent := venuecrypto.HyperliquidOrderIntent{
 		Network:            "testnet",
 		Asset:              "BTC",
 		AssetIndex:         0,
@@ -131,11 +131,11 @@ func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
 	digRaw, _ := hex.DecodeString(strings.TrimPrefix(signed.TypedDataDigest, "0x"))
 	var dig32 [32]byte
 	copy(dig32[:], digRaw)
-	ecSig, err := signer.ParseECDSASignature(signed.SignatureHex)
+	ecSig, err := venuecrypto.ParseECDSASignature(signed.SignatureHex)
 	if err != nil {
 		t.Fatalf("ParseECDSASignature: %v", err)
 	}
-	if err := signer.VerifySecp256k1Signature(hlPub.AgentAddress, dig32, ecSig); err != nil {
+	if err := venuecrypto.VerifySecp256k1Signature(hlPub.AgentAddress, dig32, ecSig); err != nil {
 		t.Fatalf("VerifySecp256k1Signature failed: %v", err)
 	}
 
@@ -145,12 +145,12 @@ func TestSprint6BHDRootsAndHyperliquidCustodyV2OverIPC(t *testing.T) {
 	}
 
 	// Update leverage & Cancel with strictly increasing nonces succeed.
-	if _, err := cli.SignHyperliquidUpdateLeverage(ctx, "ven_hl_testnet", signer.HyperliquidUpdateLeverageIntent{
+	if _, err := cli.SignHyperliquidUpdateLeverage(ctx, "ven_hl_testnet", venuecrypto.HyperliquidUpdateLeverageIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, Leverage: 4, IsCross: false, Nonce: 1002, ExpiresAt: 1_800_000_120,
 	}, pol); err != nil {
 		t.Fatalf("SignHyperliquidUpdateLeverage: %v", err)
 	}
-	if _, err := cli.SignHyperliquidCancel(ctx, "ven_hl_testnet", signer.HyperliquidCancelIntent{
+	if _, err := cli.SignHyperliquidCancel(ctx, "ven_hl_testnet", venuecrypto.HyperliquidCancelIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, OrderID: 777, Nonce: 1003, ExpiresAt: 1_800_000_120,
 	}, pol); err != nil {
 		t.Fatalf("SignHyperliquidCancel: %v", err)
