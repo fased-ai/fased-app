@@ -282,8 +282,9 @@ export function TradeWorkspace() {
     } catch {}
   }, [core.mode, core.request]);
 
-  // Consume deep-link handoff from #wallets token rows (Trade icon) or #news (Trade <TICKER>).
+  // Consume deep-link handoff from #wallets token rows (Trade icon), #trade/pools, or #news (Trade <TICKER>).
   useEffect(() => {
+    if (subTab !== "terminal") return;
     const newsHandoff = consumeTradeNewsHandoff();
     if (newsHandoff) {
       setConfig((prev) => ({
@@ -325,7 +326,7 @@ export function TradeWorkspace() {
         ),
       }));
     }
-  }, []);
+  }, [route, subTab]);
 
   // Load live balance when a Solana wallet is selected in #trade.
   useEffect(() => {
@@ -474,6 +475,7 @@ export function TradeWorkspace() {
     if (!streamClient || core.mode !== "ready") return;
     let timer: number | undefined;
     const unsub = streamClient.subscribe("desk", () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
@@ -488,7 +490,7 @@ export function TradeWorkspace() {
   }, [streamClient, core.mode, refreshDesk, refreshTrade]);
 
   useEffect(() => {
-    if (core.mode !== "ready" || !showEvents) return;
+    if (core.mode !== "ready" || subTab !== "terminal" || !showEvents) return;
     let cancelled = false;
     const loadIntel = () => {
       void fetchIntelEvents(core, { limit: 40 })
@@ -500,6 +502,7 @@ export function TradeWorkspace() {
     loadIntel();
     let timer: number | undefined;
     const unsub = streamClient?.subscribe("intel", (frame) => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (
         frame.event === "event" ||
         frame.event === "sync_complete" ||
@@ -517,7 +520,7 @@ export function TradeWorkspace() {
       if (timer !== undefined) window.clearTimeout(timer);
       unsub?.();
     };
-  }, [core.mode, core.request, showEvents, streamClient]);
+  }, [core.mode, core.request, subTab, showEvents, streamClient]);
 
   useEffect(() => {
     try {
@@ -1197,9 +1200,12 @@ export function TradeWorkspace() {
   async function handleApproveTicket(id: string) {
     if (core.mode !== "ready" || deskBusy) return;
     setDeskBusy(true);
+    setTradeError("");
     try {
       await approveDeskTicket(core, id);
       await Promise.all([refreshDesk(), refreshTrade()]);
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
       setDeskBusy(false);
     }
@@ -1208,9 +1214,12 @@ export function TradeWorkspace() {
   async function handleRejectTicket(id: string) {
     if (core.mode !== "ready" || deskBusy) return;
     setDeskBusy(true);
+    setTradeError("");
     try {
       await rejectDeskTicket(core, id, "Rejected in Trade");
       await refreshDesk();
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
       setDeskBusy(false);
     }
@@ -1219,9 +1228,12 @@ export function TradeWorkspace() {
   async function handleClosePosition(id: string) {
     if (core.mode !== "ready" || deskBusy) return;
     setDeskBusy(true);
+    setTradeError("");
     try {
       await closeDeskPosition(core, id, { reason: "MANUAL_CLOSE" });
       await refreshDesk();
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
       setDeskBusy(false);
     }
@@ -1259,9 +1271,12 @@ export function TradeWorkspace() {
   ) {
     if (core.mode !== "ready" || tradeBusy) return;
     setTradeBusy(true);
+    setTradeError("");
     try {
       await setTradeBotStatus(core, id, action);
       await refreshTrade();
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
       setTradeBusy(false);
     }
@@ -1270,9 +1285,12 @@ export function TradeWorkspace() {
   async function handleDeleteBot(id: string) {
     if (core.mode !== "ready" || tradeBusy) return;
     setTradeBusy(true);
+    setTradeError("");
     try {
       await deleteTradeBot(core, id);
       await refreshTrade();
+    } catch (err) {
+      setTradeError(err instanceof Error ? err.message : t("Delete failed"));
     } finally {
       setTradeBusy(false);
     }

@@ -459,6 +459,18 @@ func parseStreamSubsParam(raw string) ([]marketdata.Filter, error) {
 		if len(fields) < 2 || len(fields) > 4 {
 			return nil, fmt.Errorf("invalid subscription tuple %q", entry)
 		}
+		first := strings.ToLower(strings.TrimSpace(fields[0]))
+		if len(fields) == 2 && (first == "liquidation" || first == "composite") {
+			sym, err := marketdata.NormalizeSymbol(fields[1])
+			if err != nil {
+				return nil, err
+			}
+			filters = append(filters, marketdata.Filter{
+				Type:   first,
+				Symbol: sym,
+			})
+			continue
+		}
 		v, err := marketdata.NormalizeVenue(fields[0])
 		if err != nil {
 			return nil, err

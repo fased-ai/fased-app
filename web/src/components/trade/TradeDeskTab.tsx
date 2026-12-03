@@ -82,12 +82,18 @@ export function TradeDeskTab({
     }
   }, [scripts, selectedScriptId]);
 
+  const coreRef = useRef(core);
+  coreRef.current = core;
+  const onDeskChangedRef = useRef(onDeskChanged);
+  onDeskChangedRef.current = onDeskChanged;
+
   const loadDesk = useCallback(async () => {
-    if (core.mode !== "ready") return;
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
     try {
-      const snap = await getDeskState(core);
+      const snap = await getDeskState(curCore);
       setDesk(snap);
-      onDeskChanged?.(snap);
+      onDeskChangedRef.current?.(snap);
       if (!limitsDirtyRef.current) {
         setLimitsDraft(snap.limits);
         setCycleMode(snap.limits.mode === "paper" ? "paper" : "shadow");
@@ -97,7 +103,7 @@ export function TradeDeskTab({
         err instanceof Error ? err.message : t("Failed to load paper desk"),
       );
     }
-  }, [core, onDeskChanged, t]);
+  }, [core.mode, core.request, t]);
 
   useEffect(() => {
     void loadDesk();

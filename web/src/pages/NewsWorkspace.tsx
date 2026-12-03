@@ -102,36 +102,56 @@ export function NewsWorkspace() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
-  const loadAll = useCallback(async () => {
+  const loadMapAndPlugins = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
     setError("");
+    setBusy(true);
     try {
-      const [mapRes, predRes, plugRes] = await Promise.all([
+      const [mapRes, plugRes] = await Promise.all([
         fetchIntelMap(reqCore, { category, hours }),
-        fetchPredictions(reqCore, {
-          category,
-          q: debouncedQuery,
-          limit: 60,
-        }),
         fetchDataPlugins(reqCore),
       ]);
       setMapSummary(mapRes);
-      setPredictions(predRes);
       const count =
         (plugRes.summary?.activeNews ?? 0) +
         (plugRes.summary?.activePredictions ?? 0);
       setActiveFeedCount(count);
     } catch (err) {
       setError(err instanceof Error ? err.message : t("Failed to load news"));
+    } finally {
+      setBusy(false);
     }
-  }, [reqCore, category, hours, debouncedQuery, t]);
+  }, [reqCore, category, hours, t]);
+
+  const loadPredictions = useCallback(async () => {
+    if (reqCore.mode !== "ready") return;
+    setError("");
+    try {
+      const predRes = await fetchPredictions(reqCore, {
+        category,
+        q: debouncedQuery,
+        limit: 60,
+      });
+      setPredictions(predRes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to load news"));
+    }
+  }, [reqCore, category, debouncedQuery, t]);
+
+  const loadAll = useCallback(async () => {
+    await Promise.all([loadMapAndPlugins(), loadPredictions()]);
+  }, [loadMapAndPlugins, loadPredictions]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void loadMapAndPlugins();
+  }, [loadMapAndPlugins]);
+
+  useEffect(() => {
+    void loadPredictions();
+  }, [loadPredictions]);
 
   useEffect(() => {
     const onPluginsChanged = () => void loadAllRef.current();
@@ -158,6 +178,7 @@ export function NewsWorkspace() {
       }, 500);
     };
     const unsub = streamClient.subscribe("intel", (frame) => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (frame.event === "sync_complete") {
         scheduleReload(true);
       } else if (frame.event === "event" || frame.event === "prediction") {
@@ -715,7 +736,13 @@ export function NewsWorkspace() {
               );
             })}
 
-            {shownRows.length === 0 && (
+            {shownRows.length === 0 && busy && mapSummary === null && (
+              <div className="nws-empty-wire">
+                <p>{t("Loading…")}</p>
+              </div>
+            )}
+
+            {shownRows.length === 0 && !(busy && mapSummary === null) && (
               <div className="nws-empty-wire">
                 <p>
                   {hasFilters

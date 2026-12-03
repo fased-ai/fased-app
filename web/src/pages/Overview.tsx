@@ -281,7 +281,10 @@ export function Overview() {
       if (botsRes.status === "fulfilled") setTradeBots(botsRes.value ?? []);
 
       if (walletList.length > 0 && !cancelled) {
-        const balanceTargets = walletList.slice(0, 4);
+        const primaryCluster = walletList[0]?.rpc.cluster ?? "";
+        const balanceTargets = primaryCluster
+          ? walletList.filter((w) => w.rpc.cluster === primaryCluster)
+          : walletList;
         const balResults = await mapWithConcurrency(
           balanceTargets,
           2,
@@ -377,18 +380,25 @@ export function Overview() {
   async function toggleAutomationState() {
     if (!isReady || controlBusy) return;
     setControlBusy(true);
+    setLoadError("");
     try {
-      const action = autoState?.killSwitchActive
-        ? "unkill"
-        : autoState?.paused
-          ? "resume"
-          : "pause";
-      const next = await setAutomationState(core, action);
-      setAutoState(next);
-      if (action === "unkill" && tradeSnap?.killSwitchActive) {
-        await setGlobalKillSwitch(core, false, "Cleared from Dashboard");
-        setTradeSnap(await getTradeState(core));
+      if (emergencyTripped) {
+        if (autoState?.killSwitchActive) {
+          setAutoState(await setAutomationState(core, "unkill"));
+        }
+        if (tradeSnap?.killSwitchActive) {
+          await setGlobalKillSwitch(core, false, "Cleared from Dashboard");
+          setTradeSnap(await getTradeState(core));
+        }
+      } else {
+        const action = autoState?.paused ? "resume" : "pause";
+        const next = await setAutomationState(core, action);
+        setAutoState(next);
       }
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Failed to update control state",
+      );
     } finally {
       setControlBusy(false);
     }

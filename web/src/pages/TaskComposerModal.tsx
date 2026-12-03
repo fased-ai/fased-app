@@ -93,10 +93,17 @@ export function TaskComposerModal({
   const { t } = useUI();
   const isEdit = Boolean(initialTask);
 
+  const initialGoalDomain: GoalDomain =
+    initialTask?.goalDomain ?? initialDraft?.goalDomain ?? "mining";
+  const initialDefaults = defaultDefaultsForDomain(initialGoalDomain);
+
   const initialInterval = splitInterval(
     initialTask?.scheduleSpec?.intervalSec ?? initialDraft?.intervalSec ?? 60,
   );
-  const initialCron = initialTask?.scheduleSpec?.cronExpr || "0 */4 * * *";
+  const initialCron =
+    initialTask?.scheduleSpec?.cronExpr ||
+    initialDraft?.cronExpr ||
+    "0 */4 * * *";
   const initialCronPreset = TASK_CRON_PRESETS.some(
     (p) => p.value === initialCron,
   )
@@ -109,9 +116,7 @@ export function TaskComposerModal({
   const [name, setName] = useState(
     initialTask?.name ?? initialDraft?.name ?? "",
   );
-  const [goalDomain, setGoalDomain] = useState<GoalDomain>(
-    initialTask?.goalDomain ?? initialDraft?.goalDomain ?? "mining",
-  );
+  const [goalDomain, setGoalDomain] = useState<GoalDomain>(initialGoalDomain);
   const [goalObjective, setGoalObjective] = useState(
     initialTask?.goalObjective ?? initialDraft?.goalObjective ?? "",
   );
@@ -123,9 +128,7 @@ export function TaskComposerModal({
     initialInterval.unit,
   );
   const [cronPreset, setCronPreset] = useState(initialCronPreset);
-  const [cronExpr, setCronExpr] = useState(
-    initialDraft?.cronExpr || initialCron,
-  );
+  const [cronExpr, setCronExpr] = useState(initialCron);
   const [eventFilter, setEventFilter] = useState(
     normalizeEventTopic(
       initialTask?.scheduleSpec?.eventFilter ?? initialDraft?.eventFilter,
@@ -138,14 +141,15 @@ export function TaskComposerModal({
     initialTask?.approvalPolicy ?? "semi_auto",
   );
   const [personaId, setPersonaId] = useState(
-    initialTask?.attachments?.personaId ?? "miner",
+    initialTask?.attachments?.personaId ?? initialDefaults.personaId,
   );
   const [personaTouched, setPersonaTouched] = useState(Boolean(initialTask));
   const [skillIds, setSkillIds] = useState<string[]>(
     initialTask?.attachments?.skillIds ?? [],
   );
   const [strategyId, setStrategyId] = useState(
-    initialTask?.attachments?.strategyId ?? (initialTask ? "" : "wide"),
+    initialTask?.attachments?.strategyId ??
+      (initialTask ? "" : initialDefaults.strategyId),
   );
   const [strategyTouched, setStrategyTouched] = useState(Boolean(initialTask));
   const [walletHandle, setWalletHandle] = useState(

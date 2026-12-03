@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   ArrowLeftRight,
   Bot,
@@ -101,7 +101,10 @@ export function SolanaDeFiPanel({
     symbol?: string;
   }) => void;
 }) {
-  const nativeWallets = wallets.filter((w) => w.custody === "native_signer");
+  const nativeWallets = useMemo(
+    () => wallets.filter((w) => w.custody === "native_signer"),
+    [wallets],
+  );
   const [category, setCategory] = useState<string>("all");
   const [query, setQuery] = useState("");
   const [pools, setPools] = useState<SolanaDeFiPool[]>([]);
@@ -135,17 +138,21 @@ export function SolanaDeFiPanel({
 
   useEffect(() => {
     let cancelled = false;
-    void listSolanaDeFiPools(core, category, query)
-      .then((res) => {
-        if (!cancelled) setPools(res.pools ?? []);
-      })
-      .catch(() => {
-        if (!cancelled) setPools([]);
-      });
+    const delayMs = query.trim() ? 250 : 0;
+    const timer = window.setTimeout(() => {
+      void listSolanaDeFiPools({ request: core.request }, category, query)
+        .then((res) => {
+          if (!cancelled) setPools(res.pools ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setPools([]);
+        });
+    }, delayMs);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [core, category, query]);
+  }, [core.request, category, query]);
 
   useEffect(() => {
     if (!walletId) {
@@ -251,6 +258,9 @@ export function SolanaDeFiPanel({
         stepUpToken,
       );
       if (res.error) {
+        if (stepUpToken) {
+          throw new Error(res.error);
+        }
         setError(res.error);
       } else {
         setExecutedEntry(res.entry);
@@ -260,13 +270,13 @@ export function SolanaDeFiPanel({
         setStepUpError("");
       }
     } catch (err) {
+      if (stepUpToken) throw err;
       const msg =
         err instanceof Error ? err.message : "Signed execution failed";
       if (
-        !stepUpToken &&
-        (msg.toLowerCase().includes("step-up") ||
-          msg.toLowerCase().includes("step_up") ||
-          msg.toLowerCase().includes("owner authorization"))
+        msg.toLowerCase().includes("step-up") ||
+        msg.toLowerCase().includes("step_up") ||
+        msg.toLowerCase().includes("owner authorization")
       ) {
         setStepUpError("");
         setStepUpOpen(true);
@@ -287,7 +297,7 @@ export function SolanaDeFiPanel({
       const tok = await requestStepUpToken(
         core,
         stepUpPassword,
-        "wallet.execute",
+        "execute",
         walletId,
         prepared.review.txDigest,
       );
@@ -308,7 +318,7 @@ export function SolanaDeFiPanel({
     try {
       const tok = await requestPasskeyStepUpToken(
         core,
-        "wallet.execute",
+        "execute",
         walletId,
         prepared.review.txDigest,
       );

@@ -82,7 +82,7 @@ export function EventTriggersPanel({
   onCreateOpenChange?: (open: boolean) => void;
   onStateChange?: (
     state: AutomationControlState | null,
-    unreadCount: number,
+    unreadCount?: number,
   ) => void;
 }) {
   const { t } = useUI();
@@ -207,29 +207,41 @@ export function EventTriggersPanel({
 
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
+  const unreadCountRef = useRef(unreadCount);
+  unreadCountRef.current = unreadCount;
 
   const loadAll = useCallback(async () => {
     if (core.mode !== "ready") return;
+    const needTriggers = section !== "alerts";
+    const needAlerts = section !== "triggers";
     try {
       const [st, tr, ntfs, sc] = await Promise.all([
         getAutomationState(core),
-        listEventTriggers(core),
-        listNotifications(core, { unreadOnly, limit: 50 }),
-        listLabScripts(core).catch(() => ({ scripts: [] })),
+        needTriggers ? listEventTriggers(core) : Promise.resolve(null),
+        needAlerts
+          ? listNotifications(core, { unreadOnly, limit: 50 })
+          : Promise.resolve(null),
+        needTriggers
+          ? listLabScripts(core).catch(() => ({ scripts: [] }))
+          : Promise.resolve(null),
       ]);
-      const nextUnread = ntfs.unreadCount ?? 0;
+      const nextUnread = ntfs
+        ? (ntfs.unreadCount ?? 0)
+        : unreadCountRef.current;
       setState(st);
-      setTriggers(tr.triggers ?? []);
-      setNotifications(ntfs.notifications ?? []);
-      setUnreadCount(nextUnread);
-      setLabScripts(sc.scripts ?? []);
-      onStateChangeRef.current?.(st, nextUnread);
+      if (tr) setTriggers(tr.triggers ?? []);
+      if (ntfs) {
+        setNotifications(ntfs.notifications ?? []);
+        setUnreadCount(nextUnread);
+      }
+      if (sc) setLabScripts(sc.scripts ?? []);
+      onStateChangeRef.current?.(st, ntfs ? nextUnread : undefined);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : t("Failed to load automation"),
       );
     }
-  }, [core.mode, core.request, unreadOnly, t]);
+  }, [core.mode, core.request, section, unreadOnly, t]);
 
   const loadAllRef = useRef(loadAll);
   loadAllRef.current = loadAll;
@@ -257,6 +269,7 @@ export function EventTriggersPanel({
     if (!streamClient || core.mode !== "ready") return;
     let timer: number | undefined;
     const unsub = streamClient.subscribe("automation", () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;

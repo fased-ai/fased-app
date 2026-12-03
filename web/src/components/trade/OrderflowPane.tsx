@@ -55,7 +55,7 @@ function getCanvasPalette(): CanvasPalette {
     muted: g("--wt-muted", "#8D96A8"),
     cyan: g("--wt-ok-fill", g("--wt-cyan", "#2FB88C")),
     coral: g("--wt-danger-fill", g("--wt-coral", "#E0566F")),
-    violet: g("--wt-violet", "#9B8AE0"),
+    violet: g("--wt-violet", "#E5476A"),
   };
 }
 
@@ -322,16 +322,6 @@ export function OrderflowPane({
     crosshairBus && syncCrosshair ? busFocusedTime : syncedTime;
 
   useEffect(() => {
-    if (!crosshairBus || !syncCrosshair) {
-      setBusFocusedTime(null);
-      return;
-    }
-    return crosshairBus.subscribe((pt) => {
-      setBusFocusedTime(pt.time);
-    });
-  }, [crosshairBus, syncCrosshair]);
-
-  useEffect(() => {
     const clean = cikDraft.trim();
     if (!/^\d{1,10}$/.test(clean) || clean === cik) return;
     const timer = window.setTimeout(() => {
@@ -357,6 +347,33 @@ export function OrderflowPane({
   ];
   const effectiveTab: OrderflowTab =
     tab === "ticket" || tab === "desk" ? "dom" : tab;
+
+  useEffect(() => {
+    if (!crosshairBus || !syncCrosshair || effectiveTab !== "footprint") {
+      setBusFocusedTime(null);
+      return;
+    }
+    let rafId: number | null = null;
+    let pendingTime: number | null = null;
+    let lastCommittedTime: number | null = null;
+    const unsub = crosshairBus.subscribe((pt) => {
+      if (pt.time === lastCommittedTime || pt.time === pendingTime) return;
+      pendingTime = pt.time;
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        const nextTime = pendingTime;
+        if (nextTime !== null && nextTime !== lastCommittedTime) {
+          lastCommittedTime = nextTime;
+          setBusFocusedTime(nextTime);
+        }
+      });
+    });
+    return () => {
+      unsub();
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [crosshairBus, syncCrosshair, effectiveTab]);
 
   // Initial HTTP loads for Footprint, DOM, and Tape tabs with honest venue gating.
   useEffect(() => {
@@ -508,7 +525,7 @@ export function OrderflowPane({
     if (!streamClient || core.mode !== "ready") return;
     if (effectiveTab === "footprint") {
       return streamClient.subscribe(
-        `footprint:${venue}:${symbol}:${interval}`,
+        `footprint:${candleVenue}:${symbol}:${interval}`,
         (msg) => {
           const bar = msg.payload as FootprintBar | undefined;
           if (!bar || typeof bar.time !== "number") return;

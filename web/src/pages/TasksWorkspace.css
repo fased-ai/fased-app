@@ -179,6 +179,11 @@
   outline: none;
 }
 
+.tsk-search-wrap:has(.tsk-search-input:focus-visible) {
+  outline: 2px solid var(--wt-accent);
+  outline-offset: 2px;
+}
+
 :root.wt button.tsk-search-clear {
   display: inline-flex;
   align-items: center;

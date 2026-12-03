@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { Database, Plus, Trash2 } from "../../icons";
@@ -61,16 +61,20 @@ export function WatchlistPanel({
   const [csvInterval, setCsvInterval] = useState("1h");
   const [csvText, setCsvText] = useState("");
   const [csvStatus, setCsvStatus] = useState("");
+  const [error, setError] = useState("");
+  const coreRef = useRef(core);
+  coreRef.current = core;
 
   useEffect(() => {
     const controller = new AbortController();
     let mounted = true;
-    fetchWatchlists(core, controller.signal)
+    const curCore = coreRef.current;
+    fetchWatchlists(curCore, controller.signal)
       .then((res) => {
         if (mounted) setLists(res);
       })
       .catch(() => {});
-    fetchCustomFeeds(core, controller.signal)
+    fetchCustomFeeds(curCore, controller.signal)
       .then((res) => {
         if (mounted) setCustomFeeds(res);
       })
@@ -79,7 +83,7 @@ export function WatchlistPanel({
       mounted = false;
       controller.abort();
     };
-  }, [core]);
+  }, [core.mode, core.request]);
 
   const current: Watchlist = lists[0] ?? {
     id: "core-desk",
@@ -106,6 +110,7 @@ export function WatchlistPanel({
     const sym = symbol.trim().toUpperCase();
     if (!sym || saving) return;
     setSaving(true);
+    setError("");
     try {
       const next: Watchlist = {
         ...current,
@@ -120,6 +125,8 @@ export function WatchlistPanel({
       setLists([saved, ...lists.slice(1)]);
       setSymbol("");
       setAddModalOpen(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
       setSaving(false);
     }
@@ -128,6 +135,7 @@ export function WatchlistPanel({
   async function removeItem(item: WatchlistItem) {
     if (saving) return;
     setSaving(true);
+    setError("");
     try {
       const next: Watchlist = {
         ...current,
@@ -137,6 +145,8 @@ export function WatchlistPanel({
       };
       const saved = await saveWatchlist(core, next);
       setLists([saved, ...lists.slice(1)]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Save failed"));
     } finally {
       setSaving(false);
     }
@@ -232,6 +242,12 @@ export function WatchlistPanel({
           ))}
         </div>
       </div>
+
+      {error && (
+        <div className="trd-banner-error" role="alert">
+          {error}
+        </div>
+      )}
 
       <ul className="trd-watchlist-items">
         {visibleItems.map((item) => {

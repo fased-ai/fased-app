@@ -686,6 +686,9 @@ func TestNativeAutomationRoutesAndSSE(t *testing.T) {
 	if !StreamingRoute("/api/v1/automation/stream") {
 		t.Fatal("expected StreamingRoute(/api/v1/automation/stream) to return true")
 	}
+	if !StreamingRoute("/api/v1/tasks/stream") || !PublicRequestAllowed(httptest.NewRequest(http.MethodGet, "http://wails.localhost/api/v1/tasks/stream", nil)) {
+		t.Fatal("expected /api/v1/tasks/stream to be an allowed streaming route")
+	}
 	if RequestBodyLimit("/api/v1/automation/telegram") != 64*1024 || responseLimit("/api/v1/automation/notifications") != 1*1024*1024 {
 		t.Fatal("expected 64 KiB request limit and 1 MiB response limit on automation routes")
 	}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -331,5 +332,58 @@ func TestPhase5TasksAutoSweepAndDefaultMiningWallet(t *testing.T) {
 	}
 	if gotID := mEng.ResolveDefaultMiningWalletID(ctx, "devnet"); gotID != wMine.ID {
 		t.Fatalf("expected ResolveDefaultMiningWalletID=%s, got %q", wMine.ID, gotID)
+	}
+}
+
+func TestTasksStreamSSEEmitsReadyEvent(t *testing.T) {
+	t.Parallel()
+	dir := fixtureDir(t)
+	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- srv.Serve() }()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Close(ctx)
+		<-serveDone
+	})
+
+	token := claimFixture(t, srv.Store)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+"/api/v1/tasks/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "text/event-stream")
+
+	resp, err := (&http.Client{}).Do(req)
+	if err != nil {
+		t.Fatalf("GET /api/v1/tasks/stream failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("unexpected SSE status=%d content-type=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	var eventName, dataLine string
+	for {
+		line, readErr := reader.ReadString('\n')
+		if readErr != nil {
+			t.Fatalf("read SSE stream failed: %v", readErr)
+		}
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "event:") {
+			eventName = strings.TrimSpace(strings.TrimPrefix(trimmed, "event:"))
+		} else if strings.HasPrefix(trimmed, "data:") {
+			dataLine = strings.TrimSpace(strings.TrimPrefix(trimmed, "data:"))
+			break
+		}
+	}
+	if eventName != "ready" || !strings.Contains(dataLine, `"ok":true`) {
+		t.Fatalf("expected ready event with ok:true, got event=%q data=%q", eventName, dataLine)
 	}
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useCore } from "../../core";
 import { useUI } from "../../ui-preferences";
 import { CandlestickChart, Play, Plus, Shield, Trash2, Zap } from "../../icons";
@@ -93,18 +93,26 @@ export function TradeStrategiesTab({
     setScriptSourceInput(s.source);
   }, []);
 
+  const coreRef = useRef(core);
+  coreRef.current = core;
+  const selectedScriptIdRef = useRef(selectedScriptId);
+  selectedScriptIdRef.current = selectedScriptId;
+  const onScriptsChangedRef = useRef(onScriptsChanged);
+  onScriptsChangedRef.current = onScriptsChanged;
+
   const loadLab = useCallback(async () => {
-    if (core.mode !== "ready") return;
+    const curCore = coreRef.current;
+    if (curCore.mode !== "ready") return;
     try {
       const [scRes, runsRes] = await Promise.all([
-        listLabScripts(core),
-        listLabRuns(core, 12),
+        listLabScripts(curCore),
+        listLabRuns(curCore, 12),
       ]);
       const list = scRes.scripts ?? [];
       setScripts(list);
-      onScriptsChanged?.(list);
+      onScriptsChangedRef.current?.(list);
       setRecentRuns(runsRes.runs ?? []);
-      if (list.length > 0 && !selectedScriptId) {
+      if (list.length > 0 && !selectedScriptIdRef.current) {
         selectScriptRecord(
           list.find((s) => s.id === "ema-rsi-trend") ?? list[0],
         );
@@ -114,7 +122,7 @@ export function TradeStrategiesTab({
         err instanceof Error ? err.message : t("Failed to load strategies"),
       );
     }
-  }, [core, onScriptsChanged, selectScriptRecord, selectedScriptId, t]);
+  }, [core.mode, core.request, selectScriptRecord, t]);
 
   useEffect(() => {
     void loadLab();

@@ -334,12 +334,18 @@ export function TasksWorkspace() {
     if (!streamClient || reqCore.mode !== "ready") return;
     let timer: number | undefined;
     const schedule = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = undefined;
         void reloadRef.current.loadTasks();
         void reloadRef.current.loadSelectedDetail();
-        void reloadRef.current.loadAutomationMeta();
+        if (
+          reloadRef.current.activeTab !== "triggers" &&
+          reloadRef.current.activeTab !== "alerts"
+        ) {
+          void reloadRef.current.loadAutomationMeta();
+        }
         if (reloadRef.current.activeTab === "workflows") {
           void reloadRef.current.loadAllEdges();
         }
@@ -533,12 +539,12 @@ export function TasksWorkspace() {
       setStepUpPassword("");
       setStepUpError("");
     } catch (err) {
+      if (token) throw err;
       const msg = err instanceof Error ? err.message : t("Activation refused");
       if (
-        !token &&
-        (needsStepUpToActivate(task) ||
-          msg.toLowerCase().includes("step-up") ||
-          msg.toLowerCase().includes("step_up"))
+        needsStepUpToActivate(task) ||
+        msg.toLowerCase().includes("step-up") ||
+        msg.toLowerCase().includes("step_up")
       ) {
         setStepUpError("");
         setStepUpTarget({ kind: "activate", task });
@@ -552,11 +558,17 @@ export function TasksWorkspace() {
 
   async function handleSaveGraph(taskId: string, graph: WorkflowGraph) {
     setError("");
-    const res = await saveTaskGraph(reqCore, taskId, graph);
-    setTasks((prev) =>
-      prev.map((item) => (item.id === res.task.id ? res.task : item)),
-    );
-    await loadSelectedDetail();
+    try {
+      const res = await saveTaskGraph(reqCore, taskId, graph);
+      setTasks((prev) =>
+        prev.map((item) => (item.id === res.task.id ? res.task : item)),
+      );
+      await loadSelectedDetail();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to save workflow graph"),
+      );
+    }
   }
 
   async function handleUpdateReflectionPolicy(
@@ -607,13 +619,13 @@ export function TasksWorkspace() {
       setStepUpPassword("");
       setStepUpError("");
     } catch (err) {
+      if (token) throw err;
       const msg =
         err instanceof Error ? err.message : t("Revision approval refused");
       if (
-        !token &&
-        (needsStepUpToActivate(task) ||
-          msg.toLowerCase().includes("step-up") ||
-          msg.toLowerCase().includes("step_up"))
+        needsStepUpToActivate(task) ||
+        msg.toLowerCase().includes("step-up") ||
+        msg.toLowerCase().includes("step_up")
       ) {
         setStepUpError("");
         setStepUpTarget({ kind: "approve_revision", task, revision });
@@ -1241,7 +1253,7 @@ export function TasksWorkspace() {
             onCreateOpenChange={setTriggerCreateOpen}
             onStateChange={(st, unread) => {
               if (st) setAutomationStateLocal(st);
-              setUnreadAlerts(unread);
+              if (typeof unread === "number") setUnreadAlerts(unread);
             }}
           />
         </div>
@@ -1254,7 +1266,7 @@ export function TasksWorkspace() {
             embedded
             onStateChange={(st, unread) => {
               if (st) setAutomationStateLocal(st);
-              setUnreadAlerts(unread);
+              if (typeof unread === "number") setUnreadAlerts(unread);
             }}
           />
         </div>
