@@ -1480,12 +1480,27 @@ export async function runHostSmoke({
         rollbackRes.rollbackReason.length > 0,
       "Rollback receipt missing rollbackReason",
     );
+    assert.doesNotMatch(
+      rollbackRun.stderr,
+      /rollback encountered errors/i,
+      `Rollback hit recovery errors:\nstdout: ${rollbackRun.stdout}\nstderr: ${rollbackRun.stderr}`,
+    );
     assert.equal(
       sha256Hex(readFileSync(installedPaths.binary)),
       originalBinarySha,
       "Installed binary was not restored to exact pre-rollback SHA-256",
     );
-    await pollHealthOk(listenPort);
+    try {
+      await pollHealthOk(listenPort);
+    } catch (err) {
+      const diag =
+        process.platform === "win32"
+          ? `\n${collectWindowsInstallDiagnostic({ binaryPath: installedPaths.binary, workDir })}`
+          : "";
+      throw new Error(
+        `Post-rollback health check failed: ${err instanceof Error ? err.message : String(err)}\nrollbackRun stderr:\n${rollbackRun.stderr}${diag}`,
+      );
+    }
 
     const statusRun = await runInstallerCommand(
       liveScriptPath,
