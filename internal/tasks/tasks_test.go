@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"context"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -298,4 +299,35 @@ func TestEmitEventSubSecondPushCooldownAndKillSwitch(t *testing.T) {
 		t.Fatalf("expected 0 dispatches while killed, got %d", n)
 	}
 	eng.ClearKill()
+}
+
+func TestTasksSQLiteFileURIAndSpecialCharDataDir(t *testing.T) {
+	cases := []struct {
+		slashPath string
+		rawQuery  string
+		want      string
+	}{
+		{
+			slashPath: "/var/lib/fased/data #1/tasks?x=y/tasks.sqlite",
+			rawQuery:  "_pragma=journal_mode(WAL)",
+			want:      "file:///var/lib/fased/data%20%231/tasks%3Fx=y/tasks.sqlite?_pragma=journal_mode(WAL)",
+		},
+		{
+			slashPath: "C:/Users/Test #1/100%/tasks.sqlite",
+			rawQuery:  "_pragma=busy_timeout(5000)",
+			want:      "file:///C:/Users/Test%20%231/100%25/tasks.sqlite?_pragma=busy_timeout(5000)",
+		},
+	}
+	for _, tc := range cases {
+		if got := sqliteFileURIFromSlash(tc.slashPath, tc.rawQuery); got != tc.want {
+			t.Fatalf("sqliteFileURIFromSlash(%q, %q) = %q, want %q", tc.slashPath, tc.rawQuery, got, tc.want)
+		}
+	}
+
+	specialDir := filepath.Join(t.TempDir(), "tasks#1 50%")
+	st, err := NewStore(specialDir, time.Now)
+	if err != nil {
+		t.Fatalf("NewStore with special characters failed: %v", err)
+	}
+	defer func() { _ = st.Close() }()
 }

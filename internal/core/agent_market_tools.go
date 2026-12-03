@@ -17,9 +17,11 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
@@ -202,32 +204,26 @@ func (t *publicMarketRoundTripper) RoundTrip(r *http.Request) (*http.Response, e
 
 var (
 	publicMarketLiveTransportOnce sync.Once
-	publicMarketLiveTransport     *http.Transport
+	publicMarketLiveTransport     atomic.Pointer[http.Transport]
 )
 
 func getPublicMarketLiveTransport() *http.Transport {
 	publicMarketLiveTransportOnce.Do(func() {
-		d := &net.Dialer{Timeout: 5 * time.Second}
-		publicMarketLiveTransport = &http.Transport{
-			Proxy:               nil,
-			DisableKeepAlives:   false,
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     60 * time.Second,
-			ForceAttemptHTTP2:   true,
+		publicMarketLiveTransport.Store(netguard.NewSafeTransport(netguard.Options{
+			DialTimeout:            5 * time.Second,
+			TLSHandshakeTimeout:    5 * time.Second,
+			ResponseHeaderTimeout:  6 * time.Second,
+			MaxIdleConns:           16,
+			MaxIdleConnsPerHost:    8,
+			IdleConnTimeout:        60 * time.Second,
+			MaxResponseHeaderBytes: 16 * 1024,
 			TLSClientConfig: &tls.Config{
 				MinVersion:       tls.VersionTLS12,
 				CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384},
 			},
-			TLSHandshakeTimeout:    5 * time.Second,
-			ResponseHeaderTimeout:  6 * time.Second,
-			MaxResponseHeaderBytes: 16 * 1024,
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				return dialPublicRPC(ctx, network, address, net.DefaultResolver.LookupNetIP, d.DialContext)
-			},
-		}
+		}))
 	})
-	return publicMarketLiveTransport
+	return publicMarketLiveTransport.Load()
 }
 
 func newPublicMarketClient(s *Store) *http.Client {

@@ -1217,7 +1217,7 @@ func (s *Store) TestDataPlugin(ctx context.Context, id string) (DataPluginView, 
 	} else if rec.Endpoint != "" {
 		probeCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
-		transport := http.RoundTripper(custody.NewSafeTransport(rec.AllowLocalhost))
+		transport := http.RoundTripper(getSharedSafeTransport(rec.AllowLocalhost))
 		if s.marketDataTransport != nil {
 			transport = s.marketDataTransport
 		}

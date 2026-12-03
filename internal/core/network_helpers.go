@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"net"
@@ -10,9 +9,13 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/fased-ai/fased-app/internal/netguard"
 )
 
 const (
@@ -154,18 +157,56 @@ func dialPublicRPC(ctx context.Context, network, address string, lookup rpcLooku
 	return nil, errors.New("RPC connection failed")
 }
 
-func newPublicHTTPSClient(timeout time.Duration) *http.Client {
-	d := &net.Dialer{Timeout: 5 * time.Second}
+var (
+	sharedSafeTransportOnce         sync.Once
+	sharedSafeTransport             atomic.Pointer[http.Transport]
+	sharedSafeLoopbackTransportOnce sync.Once
+	sharedSafeLoopbackTransport     atomic.Pointer[http.Transport]
+)
+
+// getSharedSafeTransport returns the process-wide pooled SSRF-safe transport
+// so repeated Core REST calls reuse keep-alive connections without leaking pools.
+func getSharedSafeTransport(allowLocalhost bool) *http.Transport {
+	if allowLocalhost {
+		sharedSafeLoopbackTransportOnce.Do(func() {
+			sharedSafeLoopbackTransport.Store(netguard.NewSafeTransport(netguard.Options{AllowLoopback: true}))
+		})
+		return sharedSafeLoopbackTransport.Load()
+	}
+	sharedSafeTransportOnce.Do(func() {
+		sharedSafeTransport.Store(netguard.NewSafeTransport(netguard.Options{}))
+	})
+	return sharedSafeTransport.Load()
+}
+
+func (s *Store) sharedPublicHTTPClient(timeout time.Duration, checkRedirect func(*http.Request, []*http.Request) error) *http.Client {
+	var rt http.RoundTripper = getSharedSafeTransport(false)
+	if s != nil && s.marketDataTransport != nil {
+		rt = s.marketDataTransport
+	}
 	return &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			Proxy:               nil,
-			TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
-			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: 5 * time.Second,
-			DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
-				return dialPublicRPC(ctx, network, address, net.DefaultResolver.LookupNetIP, d.DialContext)
-			},
-		},
+		Transport:     rt,
+		Timeout:       timeout,
+		CheckRedirect: checkRedirect,
+	}
+}
+
+func closeSharedCoreIdleConnections() {
+	if t := sharedSafeTransport.Load(); t != nil {
+		t.CloseIdleConnections()
+	}
+	if t := sharedSafeLoopbackTransport.Load(); t != nil {
+		t.CloseIdleConnections()
+	}
+	if t := publicMarketLiveTransport.Load(); t != nil {
+		t.CloseIdleConnections()
+	}
+}
+
+func newPublicHTTPSClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		Transport:     getSharedSafeTransport(false),
+		CheckRedirect: netguard.RefuseRedirects,
 	}
 }

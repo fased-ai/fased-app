@@ -368,7 +368,7 @@ func (s *Store) ListSolanaDeFiPools(ctx context.Context, category, query string)
 }
 
 func (s *Store) enrichDeFiPoolsLive(ctx context.Context, pools []SolanaDeFiPool) {
-	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	client := s.sharedPublicHTTPClient(4*time.Second, netguard.RefuseRedirects)
 	fetchJSON := func(u string, out any) bool {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
@@ -1036,7 +1036,7 @@ func (s *Store) PrepareSolanaDeFiAction(ctx context.Context, req SolanaDeFiActio
 }
 
 func (s *Store) fetchMeteoraDLMMPoolMeta(ctx context.Context, poolAddr string) (onchain.MeteoraDLMMPoolMeta, error) {
-	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	client := s.sharedPublicHTTPClient(4*time.Second, netguard.RefuseRedirects)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dlmm-api.meteora.ag/pair/"+strings.TrimSpace(poolAddr), nil)
 	if err != nil {
 		return onchain.MeteoraDLMMPoolMeta{}, err
@@ -1087,7 +1087,7 @@ type clmmPoolLiveMeta struct {
 }
 
 func (s *Store) fetchRaydiumCLMMPoolMeta(ctx context.Context, poolAddr string) (clmmPoolLiveMeta, error) {
-	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	client := s.sharedPublicHTTPClient(4*time.Second, netguard.RefuseRedirects)
 	fetch := func(u string, out any) error {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
@@ -1146,7 +1146,7 @@ func (s *Store) fetchRaydiumCLMMPoolMeta(ctx context.Context, poolAddr string) (
 }
 
 func (s *Store) fetchOrcaWhirlpoolMeta(ctx context.Context, poolAddr string) (clmmPoolLiveMeta, error) {
-	client := netguard.NewSafeClient(4*time.Second, netguard.Options{})
+	client := s.sharedPublicHTTPClient(4*time.Second, netguard.RefuseRedirects)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.orca.so/v2/solana/pools/"+strings.TrimSpace(poolAddr), nil)
 	if err != nil {
 		return clmmPoolLiveMeta{}, err

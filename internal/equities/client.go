@@ -7,9 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -19,21 +17,12 @@ import (
 
 const maxQuoteResponseBytes = 256 * 1024
 
-// Client provides SSRF-safe HTTP transport for Alpaca Paper and loopback transport for IBKR.
+// Client provides SSRF-safe HTTP transport for Alpaca Paper equity market data.
 type Client struct {
 	alpacaHTTP *http.Client
-	ibkrHTTP   *http.Client
 }
 
-func isPublicUnicastIP(ip netip.Addr) bool {
-	return netguard.IsPublicUnicastIP(ip)
-}
-
-func dialPublicAddress(ctx context.Context, network, address string) (net.Conn, error) {
-	return netguard.SafeDialContext(netguard.Options{DialTimeout: 4 * time.Second})(ctx, network, address)
-}
-
-// NewClient initializes locked Paper clients for Alpaca (SSRF-filtered) and IBKR (loopback only).
+// NewClient initializes locked Paper clients for Alpaca (SSRF-filtered).
 func NewClient() *Client {
 	return NewClientWithTransport(nil)
 }
@@ -46,19 +35,10 @@ func NewClientWithTransport(override http.RoundTripper) *Client {
 	if override != nil {
 		publicTransport = override
 	}
-	loopbackTransport := netguard.NewSafeTransport(netguard.Options{
-		LoopbackOnly: true,
-		DialTimeout:  4 * time.Second,
-	})
 	return &Client{
 		alpacaHTTP: &http.Client{
 			Timeout:       8 * time.Second,
 			Transport:     publicTransport,
-			CheckRedirect: netguard.RefuseRedirects,
-		},
-		ibkrHTTP: &http.Client{
-			Timeout:       8 * time.Second,
-			Transport:     loopbackTransport,
 			CheckRedirect: netguard.RefuseRedirects,
 		},
 	}

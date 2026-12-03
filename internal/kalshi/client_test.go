@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -33,18 +34,16 @@ func jsonResponse(status int, body string) *http.Response {
 
 func TestSSRFPrivateIPDenied(t *testing.T) {
 	t.Parallel()
-	_, err := dialPublicAddress(
-		t.Context(),
-		"tcp",
-		"demo-api.kalshi.co:443",
-		func(context.Context, string, string) ([]netip.Addr, error) {
+	dialer := netguard.SafeDialContext(netguard.Options{
+		Lookup: func(context.Context, string, string) ([]netip.Addr, error) {
 			return []netip.Addr{netip.MustParseAddr("10.0.0.1")}, nil
 		},
-		func(context.Context, string, string) (net.Conn, error) {
+		Dial: func(context.Context, string, string) (net.Conn, error) {
 			t.Fatal("dial invoked for RFC1918 address")
 			return nil, nil
 		},
-	)
+	})
+	_, err := dialer(t.Context(), "tcp", "demo-api.kalshi.co:443")
 	if err == nil {
 		t.Fatal("expected private IP denial")
 	}

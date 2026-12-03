@@ -191,7 +191,7 @@ func (s *Store) jupiterHTTPClient() *http.Client {
 		rt = s.marketDataTransport
 	}
 	if rt == nil {
-		rt = custody.NewSafeTransport(false)
+		rt = getSharedSafeTransport(false)
 	}
 	return &http.Client{
 		Transport: rt,

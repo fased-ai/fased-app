@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -50,18 +49,6 @@ func ParseJSONRPCResult(raw []byte) (json.RawMessage, error) {
 		return nil, fmt.Errorf("MCP error (%d): %s", env.Error.Code, env.Error.Message)
 	}
 	return env.Result, nil
-}
-
-func dialSafeMCP(ctx context.Context, dialer *net.Dialer, network, addr string, allowLocalhost bool) (net.Conn, error) {
-	var dialFn func(context.Context, string, string) (net.Conn, error)
-	if dialer != nil {
-		dialFn = dialer.DialContext
-	}
-	return netguard.SafeDialContext(netguard.Options{
-		AllowLoopback: allowLocalhost,
-		DialTimeout:   5 * time.Second,
-		Dial:          dialFn,
-	})(ctx, network, addr)
 }
 
 func newHTTPClient(override http.RoundTripper, allowLocalhost bool) *http.Client {

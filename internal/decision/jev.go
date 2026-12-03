@@ -149,17 +149,6 @@ func isPublicUnicastIP(ip net.IP) bool {
 	return ip.IsGlobalUnicast()
 }
 
-func dialPublicAddress(ctx context.Context, dialer *net.Dialer, network, addr string) (net.Conn, error) {
-	var dialFn func(context.Context, string, string) (net.Conn, error)
-	if dialer != nil {
-		dialFn = dialer.DialContext
-	}
-	return netguard.SafeDialContext(netguard.Options{
-		DialTimeout: 5 * time.Second,
-		Dial:        dialFn,
-	})(ctx, network, addr)
-}
-
 // NewService initializes isolated encrypted Jev decision storage under <dataDir>/integrations/.
 func NewService(cfg Config) (*Service, error) {
 	if strings.TrimSpace(cfg.DataDir) == "" {

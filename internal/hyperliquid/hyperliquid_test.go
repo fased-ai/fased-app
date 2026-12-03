@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 )
 
@@ -260,7 +261,7 @@ func TestValidateOriginAndSSRFGuards(t *testing.T) {
 
 	for _, privateIP := range []string{"127.0.0.1", "::1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1"} {
 		ip := netip.MustParseAddr(privateIP)
-		if _, err := interleavePublicIPs([]netip.Addr{ip}); err == nil {
+		if netguard.IsPublicUnicastIP(ip) {
 			t.Fatalf("accepted non-public unicast IP %s", privateIP)
 		}
 	}

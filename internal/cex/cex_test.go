@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
 
@@ -176,7 +177,7 @@ func TestCEXServiceLifecycleEncryptionAndSSRF(t *testing.T) {
 	// SSRF protection blocks loopback / metadata / private targets.
 	for _, rawIP := range []string{"127.0.0.1", "169.254.169.254", "10.0.0.1", "100.64.0.5"} {
 		addr := netip.MustParseAddr(rawIP)
-		if isPublicUnicastIP(addr) {
+		if netguard.IsPublicUnicastIP(addr) {
 			t.Fatalf("expected private/CGNAT ip %s to be rejected", rawIP)
 		}
 	}

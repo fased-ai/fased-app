@@ -122,8 +122,11 @@ func (s *Service) releaseAgentPromptSlot() {
 	s.promptBudgetMu.Unlock()
 }
 
-// Close closes the pub/sub bus and isolated SQLite database cleanly.
+// Close closes the pub/sub bus, idle webhook connections, and isolated SQLite database cleanly.
 func (s *Service) Close() error {
+	if s.webhookClient != nil {
+		s.webhookClient.CloseIdleConnections()
+	}
 	if s.bus != nil {
 		s.bus.Close()
 	}
