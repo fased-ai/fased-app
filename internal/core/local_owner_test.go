@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -140,105 +139,6 @@ func TestLocalOwnerLaunchExpiresAndDoesNotCrossRestart(t *testing.T) {
 	if _, err = restarted.exchangeLocalLaunch(t.Context(), code); err == nil {
 		t.Fatal("proof survived restart")
 	}
-}
-
-func TestLocalOwnerCLIAndBrowserShareManualAndAutomaticUpdater(t *testing.T) {
-	t.Parallel()
-	dir := filepath.Join(t.TempDir(), "state")
-	srv, err := Start(t.Context(), dir, "127.0.0.1:0", "", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Drive controlled ticks explicitly; this is API/controller evidence, not
-	// a claim of installed file replacement or release authenticity.
-	srv.taskCancel()
-	<-srv.taskDone
-	driver := fixtureUpdateController()
-	if err = srv.Store.BindApplicationUpdateController(driver); err != nil {
-		t.Fatal(err)
-	}
-	go func() { _ = srv.Serve() }()
-	defer srv.Close(context.Background())
-	cli, err := NewClient(t.Context(), dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cli.Close()
-	if err = cli.LoadSession(t.Context(), dir); err != nil {
-		t.Fatal("password-free CLI", err)
-	}
-	if _, err = os.Stat(filepath.Join(dir, "cli-session.json")); err != nil {
-		t.Fatal(err)
-	}
-	proof, err := cli.LocalLaunch(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	web := &Client{Endpoint: cli.Endpoint, HTTP: &http.Client{}}
-	if err = web.authenticate(t.Context(), "/api/v1/auth/local", map[string]string{"action": "exchange", "code": proof}); err != nil {
-		t.Fatal(err)
-	}
-	read := func(c *Client) ApplicationUpdateView {
-		t.Helper()
-		var v ApplicationUpdateView
-		if e := c.Do(t.Context(), "GET", "/api/v1/updates/application", nil, &v); e != nil {
-			t.Fatal(e)
-		}
-		return v
-	}
-	command := func(c *Client, action string) {
-		t.Helper()
-		v := read(c)
-		r := ApplicationUpdateCommand{Action: action, Revision: v.Revision, PolicyRevision: v.PolicyRevision}
-		if action == "apply" {
-			r.ManifestSHA256 = v.Operation.Release.ManifestSHA256
-		}
-		if e := c.Do(t.Context(), "POST", "/api/v1/updates/application", r, nil); e != nil {
-			t.Fatal(e)
-		}
-	}
-	command(web, "check")
-	updateTickFixture(t, srv.Store)
-	if read(cli).Operation.Phase != "available" {
-		t.Fatal("CLI cannot observe UI check")
-	}
-	command(cli, "apply")
-	updateTickFixture(t, srv.Store)
-	view := read(web)
-	if view.Operation.Phase != "completed" || driver.applies != 1 || read(cli).Operation.ID != view.Operation.ID {
-		t.Fatal("UI/CLI operation diverged", view)
-	}
-	// Another release is consumed by the same scheduler/controller after all
-	// browser/CLI sessions are gone; no password, wallet unlock or SSH actor.
-	driver.release.Sequence++
-	driver.release.ManifestSHA256 = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
-	var prefs UpdatePreferencesView
-	if err = cli.Do(t.Context(), "GET", "/api/v1/updates/preferences", nil, &prefs); err != nil {
-		t.Fatal(err)
-	}
-	if err = cli.Do(t.Context(), "PUT", "/api/v1/updates/preferences", UpdatePreferencesRequest{Action: "policy", Revision: prefs.Revision, Policy: &UpdatePolicy{Mode: "automatic", Notify: true}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err = srv.Store.Logout(t.Context(), web.Token); err != nil {
-		t.Fatal(err)
-	}
-	if err = srv.Store.Logout(t.Context(), cli.Token); err != nil {
-		t.Fatal(err)
-	}
-	commandErr := cli.loadSavedSession(t.Context(), dir)
-	if !errors.Is(commandErr, ErrUnauthorized) {
-		t.Fatal("revoked CLI was still authenticated", commandErr)
-	}
-	nextCheck := srv.Store.now().Add(time.Hour)
-	srv.Store.now = func() time.Time { return nextCheck }
-	for n := 0; n < 5; n++ {
-		updateTickFixture(t, srv.Store)
-	}
-	after, err := srv.Store.ApplicationUpdates(t.Context())
-	if err != nil || !after.Operation.Automatic || after.Operation.Phase != "completed" || driver.applies != 2 {
-		t.Fatal("unattended update diverged", after, err, driver)
-	}
-	updateModeFixture(t, srv.Store, UpdatePolicy{Mode: "manual", Notify: true})
 }
 
 func TestLocalBrowserAutoEnterSecurity(t *testing.T) {

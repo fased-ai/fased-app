@@ -12,10 +12,7 @@ import (
 const pauseMigration = `CREATE TABLE update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
 INSERT INTO update_pause VALUES(1,'idle','');
 CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
-WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;
-CREATE TRIGGER update_pause_accounts BEFORE UPDATE ON accounts
-WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;
-PRAGMA user_version=3;`
+WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;`
 
 var ErrCorePaused = errors.New("core metadata paused for update")
 

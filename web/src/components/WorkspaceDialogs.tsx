@@ -1,4 +1,3 @@
-import { ApplicationUpdateNotice } from "./ApplicationUpdateNotice";
 import { AIModelPicker, useAIConnection } from "../pages/AIConnection";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { useUI } from "../ui-preferences";
@@ -29,7 +28,6 @@ const SettingsModal = lazy(() =>
   import("./SettingsModal").then((m) => ({ default: m.SettingsModal })),
 );
 export function WorkspaceDialogs() {
-  const [updateReadEpoch, setUpdateReadEpoch] = useState(0);
   const { t: uiText } = useUI();
   const {
     state,
@@ -503,7 +501,6 @@ export function WorkspaceDialogs() {
               className="text-button"
               onClick={() => {
                 dispatch({ type: "read-notices" });
-                setUpdateReadEpoch((n) => n + 1);
               }}
             >
               {uiText("Mark all read ")}
@@ -511,7 +508,6 @@ export function WorkspaceDialogs() {
             </button>
           </div>
           <div className="notice-list">
-            <ApplicationUpdateNotice readEpoch={updateReadEpoch} />
             {state.notices.map((n) => (
               <article key={n.id} className={n.read ? "read" : ""}>
                 <span className="dot" />

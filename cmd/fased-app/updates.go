@@ -14,7 +14,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
-func applicationUpdatesStatusCommand(args []string, out, errOut io.Writer) error {
+func updatesStatusCommand(args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("updates status", flag.ContinueOnError)
 	f.SetOutput(errOut)
 	base, err := defaultDir()
@@ -38,7 +38,7 @@ func applicationUpdatesStatusCommand(args []string, out, errOut io.Writer) error
 		return err
 	}
 	var v json.RawMessage
-	if err = c.Do(ctx, http.MethodGet, "/api/v1/updates/application", nil, &v); err != nil {
+	if err = c.Do(ctx, http.MethodGet, "/api/v1/updates/status", nil, &v); err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(v)
@@ -46,7 +46,7 @@ func applicationUpdatesStatusCommand(args []string, out, errOut io.Writer) error
 
 func updatesCommand(args []string, out, errOut io.Writer) error {
 	if len(args) > 0 && args[0] == "status" {
-		return applicationUpdatesStatusCommand(args[1:], out, errOut)
+		return updatesStatusCommand(args[1:], out, errOut)
 	}
 	if len(args) == 1 && args[0] == "compatibility" {
 		contract := core.UpdateContract()

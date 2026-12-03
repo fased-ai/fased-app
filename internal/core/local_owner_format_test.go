@@ -32,29 +32,23 @@ func TestLocalOwnerFormatPreservesExistingIdentity(t *testing.T) {
 				}
 			}
 			var salt, hash []byte
-			var workspace string
-			if err = s.db.QueryRow("SELECT password_salt,password_hash FROM instance").Scan(&salt, &hash); err != nil {
-				t.Fatal(err)
-			}
-			if err = s.db.QueryRow("SELECT document FROM agent_workspace").Scan(&workspace); err != nil {
+			var setup string
+			if err = s.db.QueryRow("SELECT password_salt,password_hash,setup FROM instance").Scan(&salt, &hash, &setup); err != nil {
 				t.Fatal(err)
 			}
 			if _, err = s.localOwnerSession(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			var nextSalt, nextHash []byte
-			var nextWorkspace string
+			var nextSetup string
 			var schema int
-			if err = s.db.QueryRow("SELECT password_salt,password_hash FROM instance").Scan(&nextSalt, &nextHash); err != nil {
-				t.Fatal(err)
-			}
-			if err = s.db.QueryRow("SELECT document FROM agent_workspace").Scan(&nextWorkspace); err != nil {
+			if err = s.db.QueryRow("SELECT password_salt,password_hash,setup FROM instance").Scan(&nextSalt, &nextHash, &nextSetup); err != nil {
 				t.Fatal(err)
 			}
 			if err = s.db.QueryRow("PRAGMA user_version").Scan(&schema); err != nil {
 				t.Fatal(err)
 			}
-			if nextWorkspace != workspace {
+			if nextSetup != setup {
 				t.Fatal("records changed")
 			}
 			if existing && (schema != 36 || !bytes.Equal(salt, nextSalt) || !bytes.Equal(hash, nextHash)) {

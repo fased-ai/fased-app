@@ -122,7 +122,7 @@ func TestUnsupportedLegacySignInPreservesAccountsAndPendingFlow(t *testing.T) {
 	s := fixtureStore(t)
 	addNativeAccount(t, s, "anthropic", false)
 	before, _ := ReadPrivateFile(s.aiVaultPath())
-	d, _, _ := readAgents(t.Context(), s.db)
+	d, _ := s.ListAgentProfiles(t.Context())
 	records, _ := json.Marshal(d)
 	pending := &providerSignInAttempt{view: ProviderSignInView{ID: "disposable-existing-google", Provider: "google", ExpiresAt: s.now().Unix() + 60}}
 	s.provider.signIn = pending
@@ -139,7 +139,7 @@ func TestUnsupportedLegacySignInPreservesAccountsAndPendingFlow(t *testing.T) {
 		}
 	}
 	after, _ := ReadPrivateFile(s.aiVaultPath())
-	d, _, _ = readAgents(t.Context(), s.db)
+	d, _ = s.ListAgentProfiles(t.Context())
 	afterRecords, _ := json.Marshal(d)
 	if !bytes.Equal(before, after) || !bytes.Equal(records, afterRecords) {
 		t.Fatal("unsupported login changed work")

@@ -6,63 +6,52 @@ import { useWorkspace } from "../workspace";
 import { Clock3 } from "../icons";
 import { Badge, Disclosure, ToggleSwitch } from "./shared";
 import {
-  applicationUpdateLabels,
-  readApplicationUpdates,
-  type ApplicationUpdateView,
-} from "../application-updates";
-import {
   formatByteSize,
   readDesktopReleaseCheck,
   type DesktopReleaseCheckView,
 } from "../desktop-release";
-import type { UpdatePolicy } from "../update-preferences";
+import {
+  readUpdatePreferences,
+  type UpdatePolicy,
+  type UpdatePreferencesView,
+} from "../update-preferences";
 import "../updates.css";
+
 export function ApplicationUpdatesPanel() {
   const { t } = useUI();
   const core = useCore();
   const { setAppUpdate } = useWorkspace();
   const request = core.request;
-  const [view, setView] = useState<ApplicationUpdateView | null>(null);
+  const [prefs, setPrefs] = useState<UpdatePreferencesView | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [review, setReview] = useState<ApplicationUpdateView | null>(null);
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [desktopRelease, setDesktopRelease] =
     useState<DesktopReleaseCheckView | null>(null);
   const [desktopReleaseError, setDesktopReleaseError] = useState("");
   const [desktopReleaseBusy, setDesktopReleaseBusy] = useState(false);
   const epoch = useRef(0);
+
   const refresh = useCallback(async () => {
     const n = ++epoch.current;
     try {
-      const v = readApplicationUpdates(
-        await request("updates/application"),
-        core.instanceId,
-      );
+      const next = readUpdatePreferences(await request("updates/preferences"));
       if (n === epoch.current) {
-        setView(v);
+        setPrefs(next);
         setError("");
-        if (v.controllerAvailable) {
-          const avail =
-            v.operation.phase === "available" ||
-            Boolean(v.notice && !v.notice.read);
-          setAppUpdate({
-            available: avail,
-            latestVersion: avail ? (v.operation.release?.version ?? "") : "",
-          });
-        }
       }
     } catch {
       if (n === epoch.current) {
-        setView(null);
+        setPrefs(null);
         setError("Update status unavailable. Refresh and try again.");
       }
     }
-  }, [request, core.instanceId]);
+  }, [request]);
+
   useEffect(() => {
     if (core.mode === "ready") void refresh();
     else {
-      setView(null);
+      setPrefs(null);
       setDesktopRelease(null);
       setDesktopReleaseError("");
     }
@@ -70,6 +59,7 @@ export function ApplicationUpdatesPanel() {
       epoch.current++;
     };
   }, [core.mode, refresh]);
+
   async function checkDesktopRelease() {
     setDesktopReleaseBusy(true);
     setDesktopReleaseError("");
@@ -93,88 +83,33 @@ export function ApplicationUpdatesPanel() {
       setDesktopReleaseBusy(false);
     }
   }
-  const phase = view?.operation.phase;
-  const running = ["check-queued", "checking", "queued", "applying"].includes(
-    phase ?? "",
-  );
-  useEffect(() => {
-    if (!running) return;
-    const timer = setInterval(() => void refresh(), 1000);
-    return () => clearInterval(timer);
-  }, [running, refresh]);
-  async function action(name: string, reviewed = view) {
-    if (!reviewed) return;
+
+  async function savePolicy(next: UpdatePolicy) {
+    if (!prefs) return;
+    const previous = prefs;
+    setPrefs({ ...prefs, policy: next });
     setBusy(true);
     setError("");
     try {
-      // A CLI or another tab may have checked since this panel was opened.
-      // Refresh only this metadata action; never retry Apply or recovery.
-      let current = reviewed;
-      if (name === "check") {
-        current = readApplicationUpdates(
-          await request("updates/application"),
-          core.instanceId,
-        );
-        if (
-          !current.controllerAvailable ||
-          [
-            "check-queued",
-            "checking",
-            "queued",
-            "applying",
-            "recovery",
-          ].includes(current.operation.phase)
-        ) {
-          setView(current);
-          setReview(null);
-          return;
-        }
-      }
-      const value = await request("updates/application", "POST", {
-        action: name,
-        revision: current.revision,
-        policyRevision: current.policyRevision,
-        ...(name === "apply"
-          ? { manifestSha256: reviewed.operation.release?.manifestSha256 }
-          : {}),
-      });
-      setView(readApplicationUpdates(value, core.instanceId));
-      setReview(null);
-    } catch (e) {
-      const message =
-        e instanceof Error
-          ? e.message
-          : "Could not update. Refresh before retrying.";
-      await refresh();
-      setError(message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function policy(next: UpdatePolicy) {
-    if (!view) return;
-    const previous = view;
-    setView({ ...view, policy: next });
-    setBusy(true);
-    setError("");
-    try {
-      await request("updates/preferences", "PUT", {
-        revision: view.policyRevision,
-        action: "policy",
-        policy: next,
-      });
-      await refresh();
+      const updated = readUpdatePreferences(
+        await request("updates/preferences", "PUT", {
+          revision: prefs.revision,
+          action: "policy",
+          policy: next,
+        }),
+      );
+      setPrefs(updated);
     } catch (e) {
       const message =
         e instanceof Error ? e.message : "Could not save update settings.";
-      setView(previous);
+      setPrefs(previous);
       await refresh();
       setError(message);
     } finally {
       setBusy(false);
     }
   }
-  const release = view?.operation.release;
+
   return (
     <section className="panel" aria-labelledby="application-updates-title">
       <div className="panel-heading">
@@ -193,195 +128,101 @@ export function ApplicationUpdatesPanel() {
         ) : (
           <>
             {error && <p role="alert">{t(error)}</p>}
-            {view && (
-              <>
-                <div className="row spread">
-                  <span>{t("Installed")}</span>
-                  <span>{view.installedVersion}</span>
-                </div>
-                <p role="status">
-                  {t(
-                    view.controllerAvailable
-                      ? applicationUpdateLabels[view.operation.phase]
-                      : "Release channel unavailable",
-                  )}
-                </p>
-                {!view.controllerAvailable && (
-                  <>
-                    <p className="subtle">
-                      {t(
-                        "Updates stay off until the trusted release channel is ready.",
-                      )}
-                    </p>
-                    <div className="desktop-release">
-                      <div className="desktop-release-head">
-                        <span>{t("Desktop release")}</span>
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={desktopReleaseBusy || busy}
-                          onClick={() => void checkDesktopRelease()}
-                        >
-                          {desktopReleaseBusy
-                            ? t("Checking…")
-                            : t("Check desktop release")}
-                        </button>
-                      </div>
-                      {desktopReleaseError && (
-                        <p role="alert">{t(desktopReleaseError)}</p>
-                      )}
-                      {desktopRelease && (
-                        <>
-                          <div className="desktop-release-head">
-                            <span>
-                              {t("Latest release")}: v
-                              {desktopRelease.latestVersion}
-                            </span>
-                            <div className="desktop-release-badges">
-                              <Badge
-                                tone={
-                                  desktopRelease.updateAvailable
-                                    ? "lime"
-                                    : "muted"
-                                }
-                              >
-                                {t(
-                                  desktopRelease.updateAvailable
-                                    ? "Update available"
-                                    : "Up to date",
-                                )}
-                              </Badge>
-                              {!desktopRelease.signed && (
-                                <Badge>{t("Unsigned")}</Badge>
-                              )}
-                            </div>
-                          </div>
-                          {desktopRelease.assets.length > 0 && (
-                            <ul
-                              className="desktop-release-assets"
-                              aria-label={t("Verified downloads")}
-                            >
-                              {desktopRelease.assets.map((asset) => (
-                                <li
-                                  key={asset.name}
-                                  className="desktop-release-asset"
-                                >
-                                  {safeHttpsHref(asset.url) ? (
-                                    <a
-                                      href={safeHttpsHref(asset.url)}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                    >
-                                      {asset.name}
-                                    </a>
-                                  ) : (
-                                    <span>{asset.name}</span>
-                                  )}
-                                  <span className="desktop-release-meta">
-                                    <span>{formatByteSize(asset.bytes)}</span>
-                                    <code title={asset.sha256}>
-                                      {asset.sha256.slice(0, 12)}…
-                                    </code>
-                                  </span>
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {safeHttpsHref(desktopRelease.releaseUrl) && (
-                            <div className="desktop-release-meta">
-                              <a
-                                href={safeHttpsHref(desktopRelease.releaseUrl)}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                              >
-                                {t("Release notes")}
-                              </a>
-                            </div>
-                          )}
-                        </>
-                      )}
+            {core.version && (
+              <div className="row spread">
+                <span>{t("Installed")}</span>
+                <span>{core.version}</span>
+              </div>
+            )}
+            <div className="desktop-release">
+              <div className="desktop-release-head">
+                <span>{t("Desktop release")}</span>
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={desktopReleaseBusy || busy}
+                  onClick={() => void checkDesktopRelease()}
+                >
+                  {desktopReleaseBusy
+                    ? t("Checking…")
+                    : t("Check desktop release")}
+                </button>
+              </div>
+              {desktopReleaseError && (
+                <p role="alert">{t(desktopReleaseError)}</p>
+              )}
+              {desktopRelease && (
+                <>
+                  <div className="desktop-release-head">
+                    <span>
+                      {t("Latest release")}: v{desktopRelease.latestVersion}
+                    </span>
+                    <div className="desktop-release-badges">
+                      <Badge
+                        tone={desktopRelease.updateAvailable ? "lime" : "muted"}
+                      >
+                        {t(
+                          desktopRelease.updateAvailable
+                            ? "Update available"
+                            : "Up to date",
+                        )}
+                      </Badge>
+                      {!desktopRelease.signed && <Badge>{t("Unsigned")}</Badge>}
                     </div>
-                  </>
-                )}
-                {view.operation.failure && (
-                  <p role="alert">{t(view.operation.failure)}</p>
-                )}
-                {release && (
-                  <div className="row spread">
-                    <span>{t("Available")}</span>
-                    <span>{release.version}</span>
                   </div>
-                )}
-                <div className="actions">
-                  <button
-                    className="secondary"
-                    disabled={
-                      busy ||
-                      running ||
-                      !view.controllerAvailable ||
-                      phase === "recovery"
-                    }
-                    onClick={() => void action("check")}
-                  >
-                    {t("Check")}
-                  </button>
-                  {phase === "available" && (
-                    <button
-                      className="primary"
-                      disabled={busy}
-                      onClick={() => setReview(view)}
+                  {desktopRelease.assets.length > 0 && (
+                    <ul
+                      className="desktop-release-assets"
+                      aria-label={t("Verified downloads")}
                     >
-                      {t("Update")}
-                    </button>
+                      {desktopRelease.assets.map((asset) => (
+                        <li key={asset.name} className="desktop-release-asset">
+                          {safeHttpsHref(asset.url) ? (
+                            <a
+                              href={safeHttpsHref(asset.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                            >
+                              {asset.name}
+                            </a>
+                          ) : (
+                            <span>{asset.name}</span>
+                          )}
+                          <span className="desktop-release-meta">
+                            <span>{formatByteSize(asset.bytes)}</span>
+                            <code title={asset.sha256}>
+                              {asset.sha256.slice(0, 12)}…
+                            </code>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
                   )}
-                  {phase === "recovery" && (
-                    <button
-                      className="secondary"
-                      disabled={busy || !view.controllerAvailable}
-                      onClick={() => void action("recover")}
-                    >
-                      {t("Check recovery")}
-                    </button>
-                  )}
-                </div>
-                {review && release && (
-                  <section className="panel" aria-label={t("Review update")}>
-                    <h3>{t("Review update")}</h3>
-                    <p>
-                      {t("Version")}: {review.operation.release?.version}
-                    </p>
-                    <p>
-                      {t(
-                        "Your data stays in this instance. Active work may delay the update.",
-                      )}
-                    </p>
-                    <div className="actions">
-                      <button
-                        className="secondary"
-                        disabled={busy}
-                        onClick={() => setReview(null)}
+                  {safeHttpsHref(desktopRelease.releaseUrl) && (
+                    <div className="desktop-release-meta">
+                      <a
+                        href={safeHttpsHref(desktopRelease.releaseUrl)}
+                        target="_blank"
+                        rel="noopener noreferrer"
                       >
-                        {t("Cancel")}
-                      </button>
-                      <button
-                        className="primary"
-                        disabled={busy}
-                        onClick={() => void action("apply", review)}
-                      >
-                        {t("Update now")}
-                      </button>
+                        {t("Release notes")}
+                      </a>
                     </div>
-                  </section>
-                )}
+                  )}
+                </>
+              )}
+            </div>
+            {prefs && (
+              <>
                 <label>
                   {t("Mode")}
                   <select
                     aria-label={t("Update mode")}
-                    value={view.policy.mode ?? "manual"}
-                    disabled={busy || running}
+                    value={prefs.policy.mode ?? "manual"}
+                    disabled={busy}
                     onChange={(e) =>
-                      void policy({
-                        ...view.policy,
+                      void savePolicy({
+                        ...prefs.policy,
                         mode: e.target.value as "manual" | "automatic",
                       })
                     }
@@ -390,18 +231,17 @@ export function ApplicationUpdatesPanel() {
                     <option value="automatic">{t("Automatic")}</option>
                   </select>
                 </label>
-                {view.policy.mode === "automatic" &&
-                  !view.activationEnabled && (
-                    <p className="subtle">
-                      {t("Automatic installation is not active.")}
-                    </p>
-                  )}
+                {prefs.policy.mode === "automatic" && !prefs.installAllowed && (
+                  <p className="subtle">
+                    {t("Automatic installation is not active.")}
+                  </p>
+                )}
                 <ToggleSwitch
-                  checked={view.policy.notify}
-                  disabled={busy || running}
+                  checked={prefs.policy.notify}
+                  disabled={busy}
                   label={t("Show in inbox")}
                   onChange={(checked) =>
-                    void policy({ ...view.policy, notify: checked })
+                    void savePolicy({ ...prefs.policy, notify: checked })
                   }
                 />
                 <Disclosure
@@ -412,12 +252,12 @@ export function ApplicationUpdatesPanel() {
                   className="update-schedule-disclosure"
                 >
                   <ToggleSwitch
-                    checked={!!view.policy.window}
-                    disabled={busy || running}
+                    checked={!!prefs.policy.window}
+                    disabled={busy}
                     label={t("Maintenance window")}
                     onChange={(checked) =>
-                      void policy({
-                        ...view.policy,
+                      void savePolicy({
+                        ...prefs.policy,
                         window: checked
                           ? {
                               timeZone:
@@ -431,19 +271,19 @@ export function ApplicationUpdatesPanel() {
                       })
                     }
                   />
-                  {view.policy.window && (
+                  {prefs.policy.window && (
                     <div className="actions" aria-label={t("Days")}>
                       {["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map(
                         (day, index) => (
                           <button
                             key={day}
                             className="secondary"
-                            aria-pressed={view.policy.window!.days.includes(
+                            aria-pressed={prefs.policy.window!.days.includes(
                               index,
                             )}
                             disabled={busy}
                             onClick={() => {
-                              const window = view.policy.window!;
+                              const window = prefs.policy.window!;
                               const days = window.days.includes(index)
                                 ? window.days.filter((d) => d !== index)
                                 : [...window.days, index].sort();
@@ -451,10 +291,10 @@ export function ApplicationUpdatesPanel() {
                                 setError("Choose at least one day.");
                                 return;
                               }
-                              setView({
-                                ...view,
+                              setPrefs({
+                                ...prefs,
                                 policy: {
-                                  ...view.policy,
+                                  ...prefs.policy,
                                   window: { ...window, days },
                                 },
                               });
@@ -466,20 +306,20 @@ export function ApplicationUpdatesPanel() {
                       )}
                     </div>
                   )}
-                  {view.policy.window && (
+                  {prefs.policy.window && (
                     <div className="row">
                       <label>
                         {t("Timezone")}
                         <input
-                          value={view.policy.window.timeZone}
+                          value={prefs.policy.window.timeZone}
                           disabled={busy}
                           onChange={(e) =>
-                            setView({
-                              ...view,
+                            setPrefs({
+                              ...prefs,
                               policy: {
-                                ...view.policy,
+                                ...prefs.policy,
                                 window: {
-                                  ...view.policy.window!,
+                                  ...prefs.policy.window!,
                                   timeZone: e.target.value,
                                 },
                               },
@@ -491,15 +331,15 @@ export function ApplicationUpdatesPanel() {
                         {t("From")}
                         <input
                           type="time"
-                          value={view.policy.window.start}
+                          value={prefs.policy.window.start}
                           disabled={busy}
                           onChange={(e) =>
-                            setView({
-                              ...view,
+                            setPrefs({
+                              ...prefs,
                               policy: {
-                                ...view.policy,
+                                ...prefs.policy,
                                 window: {
-                                  ...view.policy.window!,
+                                  ...prefs.policy.window!,
                                   start: e.target.value,
                                 },
                               },
@@ -511,15 +351,15 @@ export function ApplicationUpdatesPanel() {
                         {t("To")}
                         <input
                           type="time"
-                          value={view.policy.window.end}
+                          value={prefs.policy.window.end}
                           disabled={busy}
                           onChange={(e) =>
-                            setView({
-                              ...view,
+                            setPrefs({
+                              ...prefs,
                               policy: {
-                                ...view.policy,
+                                ...prefs.policy,
                                 window: {
-                                  ...view.policy.window!,
+                                  ...prefs.policy.window!,
                                   end: e.target.value,
                                 },
                               },
@@ -530,43 +370,25 @@ export function ApplicationUpdatesPanel() {
                       <button
                         className="secondary"
                         disabled={busy}
-                        onClick={() => void policy(view.policy)}
+                        onClick={() => void savePolicy(prefs.policy)}
                       >
                         {t("Save")}
                       </button>
                     </div>
                   )}
-                  {view.policy.pin ? (
+                  {prefs.policy.pin && (
                     <div className="row">
                       <span>{t("Version pinned")}</span>
                       <button
                         className="ghost"
                         disabled={busy}
                         onClick={() =>
-                          void policy({ ...view.policy, pin: undefined })
+                          void savePolicy({ ...prefs.policy, pin: undefined })
                         }
                       >
                         {t("Unpin")}
                       </button>
                     </div>
-                  ) : (
-                    release && (
-                      <button
-                        className="ghost"
-                        disabled={busy}
-                        onClick={() =>
-                          void policy({
-                            ...view.policy,
-                            pin: {
-                              sequence: release.sequence,
-                              manifestSha256: release.manifestSha256,
-                            },
-                          })
-                        }
-                      >
-                        {t("Pin release")}
-                      </button>
-                    )
                   )}
                 </Disclosure>
               </>

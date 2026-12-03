@@ -14,7 +14,7 @@ import (
 
 // Runs only as the data-owning OS user (or the verified Remote UID helper).
 // No browser endpoint issues a proof; opening a claimed workspace never resets it.
-var ownerSetupClient = newApplicationUpdatesClient
+var ownerSetupClient = newLocalCoreClient
 
 func ownerSetupLink(ctx context.Context, dir, origin string, out io.Writer) error {
 	client, enrolled, err := ownerSetupClient(ctx, dir)

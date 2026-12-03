@@ -89,14 +89,6 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 		return "", err
 	}
 	if owner.UserID == 0 || !remoteDeviceAllowed(owner, id) {
-		operation, _, e := readApplicationUpdate(ctx, tx)
-		if e != nil {
-			return "", e
-		}
-		if oneOf(operation.Phase, "applying", "recovery") {
-			return "", errors.New("finish Update recovery before enrolling a device")
-		}
-
 		phase, _, e := readPause(ctx, tx)
 		if e != nil {
 			return "", e

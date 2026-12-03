@@ -52,8 +52,8 @@ func TestGoogleAPIOAuthUsesSharedAccountAndModels(t *testing.T) {
 	if !bytes.Equal(before, after) {
 		t.Fatal("API key account changed")
 	}
-	doc, _, _ := readAgents(t.Context(), s.db)
-	if len(doc.AIRequests) != 0 {
+	threads, _ := s.ListThreads(t.Context(), "", false)
+	if len(threads) != 0 {
 		t.Fatal("sign-in generated a reply")
 	}
 }

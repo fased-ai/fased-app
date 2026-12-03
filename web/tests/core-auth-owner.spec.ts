@@ -167,7 +167,8 @@ test("Local owner setup opens without a password and keeps logout final", async 
   // The CLI uses the same protected OS owner and Update API, without login.
   await expect(readFile(join(dir, "cli-session.json"))).rejects.toThrow();
   const view = await privateCLI(["updates", "status"]);
-  expect(view.instanceId).toBeTruthy();
+  expect(view.version).toBe(1);
+  expect(view.core?.phase).toBe("idle");
   const saved = await readFile(join(dir, "cli-session.json"), "utf8");
   await privateCLI(["updates", "status"]);
   expect(await readFile(join(dir, "cli-session.json"), "utf8")).toBe(saved);
@@ -354,8 +355,13 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await revoke();
     if (isMobile) {
       await page.getByRole("button", { name: "Menu", exact: true }).click();
+      await page
+        .locator("#shell-mobile-menu")
+        .getByRole("button", { name: "Settings", exact: true })
+        .click();
+    } else {
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
     }
-    await page.getByRole("button", { name: /^Notifications,/ }).click();
     // A subsequent protected read ends the session while oldReadGate holds the prior request.
     await choosePasswordSignIn(page, 12000);
     await expect(

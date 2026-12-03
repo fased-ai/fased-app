@@ -4,8 +4,6 @@ package core
 // and optional key are encrypted together; a local server grants no wallet access.
 import (
 	"bytes"
-	"context"
-	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -115,25 +113,4 @@ func localFixtureResponse(r *http.Request) (*http.Response, error) {
 	copy.URL = &u
 	copy.Body = io.NopCloser(bytes.NewReader(b))
 	return (fixtureAITransport{}).RoundTrip(copy)
-}
-func migrateLocalProviders(ctx context.Context, db *sql.DB) error {
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var phase string
-	if err = tx.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase); err != nil {
-		return err
-	}
-	if phase == "paused" {
-		return errors.New("finish schema26 recovery before local provider migration")
-	}
-	if _, _, err = readAgents(ctx, tx); err != nil {
-		return err
-	}
-	if _, err = tx.ExecContext(ctx, "PRAGMA user_version=27"); err != nil {
-		return err
-	}
-	return tx.Commit()
 }

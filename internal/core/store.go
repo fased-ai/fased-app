@@ -34,8 +34,8 @@ import (
 )
 
 type Store struct {
-	appUpdates         applicationUpdates
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
+	updatePrefsMu      sync.Mutex
 
 	providerFixture               bool
 	providerOnlyFixture           bool // Installed provider proof never grants paper/mining/signer fixture authority.
@@ -178,9 +178,10 @@ func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *St
 			return nil, err
 		}
 		defer tx.Rollback()
-		_, err = tx.ExecContext(ctx, `CREATE TABLE instance(id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, setup TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, password_salt BLOB, password_hash BLOB, claim_hash BLOB, claim_expires INTEGER);
+		_, err = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE instance(id INTEGER PRIMARY KEY CHECK(id=1), instance_id TEXT NOT NULL, setup TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0, password_salt BLOB, password_hash BLOB, claim_hash BLOB, claim_expires INTEGER);
 CREATE TABLE sessions(token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL);
-PRAGMA user_version=1;`)
+%s
+PRAGMA user_version=%d;`, pauseMigration, StateSchema))
 		if err != nil {
 			return nil, err
 		}
@@ -195,207 +196,25 @@ PRAGMA user_version=1;`)
 		if err = tx.Commit(); err != nil {
 			return nil, err
 		}
-	}
-	if schema <= 1 {
-		tx, e := db.BeginTx(ctx, nil)
-		if e != nil {
-			return nil, e
-		}
-		defer tx.Rollback()
-		b := defaultAccountsJSON()
-		if _, e = tx.ExecContext(ctx, `CREATE TABLE accounts(id INTEGER PRIMARY KEY CHECK(id=1),document TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0);`); e != nil {
-			return nil, e
-		}
-		if _, e = tx.ExecContext(ctx, "INSERT INTO accounts(id,document) VALUES(1,?)", string(b)); e != nil {
-			return nil, e
-		}
-		if _, e = tx.ExecContext(ctx, "PRAGMA user_version=2"); e != nil {
-			return nil, e
-		}
-		if e = tx.Commit(); e != nil {
-			return nil, e
-		}
-	}
-	if schema <= 2 {
-		tx, e := db.BeginTx(ctx, nil)
-		if e != nil {
-			return nil, e
-		}
-		defer tx.Rollback()
-		if _, e = tx.ExecContext(ctx, pauseMigration); e != nil {
-			return nil, e
-		}
-		if e = tx.Commit(); e != nil {
-			return nil, e
-		}
-	}
-	if schema <= 3 {
-		if err = migrateAgents(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 4 {
-		if err = migrateAgentAI(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 5 {
-		if err = migrateTaskAI(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 6 {
-		if err = migrateAIConnections(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 7 {
-		if err = migrateAgentNews(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 8 {
-		if err = migrateAIAdmission(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 9 {
-		if err = migrateWENPaper(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 10 {
-		if err = migrateWENResearch(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 11 {
-		if err = migrateWENResearchAI(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 12 {
-		if err = migrateWENResearchLoop(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 13 {
-		if err = migrateWENSessions(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 14 {
-		if err = migrateWENFixtureRuns(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 15 {
-		if err = migratePlaybooks(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 16 {
-		if err = migrateTaskCalendar(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 17 {
-		if err = migrateTaskCron(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 18 {
-		if err = migrateAgentChat(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 19 {
-		if err = migrateAccountRPC(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 20 {
-		if err = migrateProviderRPC(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 21 {
-		if err = migrateManagedKeys(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 22 {
-		if err = migrateProviderAccounts(ctx, db, dir); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 23 {
-		if err = migrateProviderModels(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 24 {
-		if err = migrateNativeProviders(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 25 {
-		if err = migrateSignInPlan(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 26 {
-		if err = migrateLocalProviders(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 27 {
-		if err = migrateNewsWatch(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 28 {
-		if err = migrateTaskAnalysis(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 29 {
-		if err = migrateStrategies(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 30 {
-		if err = migrateOnchain(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 31 {
-		if err = migrateManagedSwaps(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 32 {
-		if err = migrateVenueCredentials(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 34 {
-		if err = migrateApplicationUpdates(ctx, db); err != nil {
-			return nil, err
-		}
-	}
-	if schema <= 35 {
-		if err = migrateOrdinaryCustody(ctx, db, dir); err != nil {
-			return nil, err
-		}
-	}
-	if schema == 0 {
 		if _, err = db.ExecContext(ctx, "PRAGMA synchronous=FULL; PRAGMA wal_checkpoint(TRUNCATE);"); err != nil {
 			return nil, err
 		}
-	}
-	if _, _, err = readAgents(ctx, db); err != nil {
-		return nil, err
+	} else if schema < StateSchema {
+		tx, e := db.BeginTx(ctx, nil)
+		if e != nil {
+			return nil, e
+		}
+		defer tx.Rollback()
+		if _, e = tx.ExecContext(ctx, fmt.Sprintf(`CREATE TABLE IF NOT EXISTS update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
+INSERT OR IGNORE INTO update_pause VALUES(1,'idle','');
+CREATE TRIGGER IF NOT EXISTS update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
+WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;
+PRAGMA user_version=%d;`, StateSchema)); e != nil {
+			return nil, e
+		}
+		if e = tx.Commit(); e != nil {
+			return nil, e
+		}
 	}
 	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{}, 1)}
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
@@ -414,7 +233,6 @@ PRAGMA user_version=1;`)
 }
 func (s *Store) Close() error {
 	clearStoreSignal(s)
-	s.closeApplicationChecks()
 	s.lockAIConnection()
 	evictCodexAppServerSessions()
 	s.agentV2Mu.Lock()

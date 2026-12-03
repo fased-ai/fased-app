@@ -43,23 +43,3 @@ func runV2TestTurn(t *testing.T, s *Store, ref, model, prompt string, transport 
 		ToolsEnabled:  &toolsDisabled,
 	}, nil)
 }
-
-func dropEmptyHistoryFixture(t *testing.T, s *Store) {
-	t.Helper()
-	var exists, n int
-	if e := s.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='agent_history'").Scan(&exists); e != nil {
-		t.Fatal(e)
-	}
-	if exists == 0 {
-		return
-	}
-	if e := s.db.QueryRow("SELECT count(*) FROM agent_history").Scan(&n); e != nil {
-		t.Fatal(e)
-	}
-	if n != 0 {
-		t.Fatal("unexpected non-empty history")
-	}
-	if _, e := s.db.Exec("DROP TRIGGER task_history_pause; DROP TRIGGER task_history_immutable_update; DROP TRIGGER task_history_immutable_delete; DROP TABLE agent_history;"); e != nil {
-		t.Fatal(e)
-	}
-}
