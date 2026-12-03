@@ -145,7 +145,22 @@ export function main() {
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true, mode: 0o755 });
 
-  const ldflags = `-s -w -X github.com/fased-ai/fased-app/internal/core.Version=${version} -X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true`;
+  const manifestPubKeyHex = (
+    process.env.FASED_MANIFEST_PUBKEY_HEX || ""
+  ).trim();
+  if (manifestPubKeyHex && !/^[0-9a-fA-F]{64}$/.test(manifestPubKeyHex)) {
+    throw new Error("FASED_MANIFEST_PUBKEY_HEX must be 64 hex characters");
+  }
+  const ldflags = [
+    "-s -w",
+    `-X github.com/fased-ai/fased-app/internal/core.Version=${version}`,
+    "-X github.com/fased-ai/fased-app/internal/onchain.FasedReleaseBuild=true",
+    ...(manifestPubKeyHex
+      ? [
+          `-X github.com/fased-ai/fased-app/internal/update.ManifestPubKeyHex=${manifestPubKeyHex.toLowerCase()}`,
+        ]
+      : []),
+  ].join(" ");
   const assets = {};
   const windowsTargets = [];
   const unixCliTargets = [];

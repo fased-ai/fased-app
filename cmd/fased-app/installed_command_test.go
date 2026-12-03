@@ -6,13 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
-func TestInstalledLocalCommandRoutesAccounts(t *testing.T) {
+func TestInstalledCommandPassThroughAndRemove(t *testing.T) {
 	home := t.TempDir()
-	corePath := filepath.Join(home, "core")
+	corePath := filepath.Join(home, "fased-app")
 	if err := os.WriteFile(corePath, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -21,9 +20,16 @@ func TestInstalledLocalCommandRoutesAccounts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := exec.Command(path, "accounts").CombinedOutput()
-	if err != nil || string(got) != "accounts\n--data-dir\n"+data+"\n" {
-		t.Fatal("installed accounts entry unavailable", err, string(got))
+	got, err := exec.Command(path, "wallet", "list", "--data-dir", data).CombinedOutput()
+	if err != nil || string(got) != "wallet\nlist\n--data-dir\n"+data+"\n" {
+		t.Fatal("pass-through invocation mismatch", err, string(got))
+	}
+	t.Setenv("HOME", home)
+	if err := removeCommand(corePath, home, data, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("expected symlink removal, got err=%v", err)
 	}
 }
 
@@ -38,7 +44,7 @@ func TestLocalEnrollmentRebindsOnlyKnownCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, image := range []string{oldCore, newCore} {
-		if err := os.WriteFile(image, []byte("#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n"), 0700); err != nil {
+		if err := os.WriteFile(image, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -52,9 +58,16 @@ func TestLocalEnrollmentRebindsOnlyKnownCommand(t *testing.T) {
 	if err = rebindLocalInstalledCommand(home, oldCore, newCore, root, data); err != nil {
 		t.Fatal("rebind must be idempotent", err)
 	}
+	target, err := os.Readlink(path)
+	if err != nil || target != newCore {
+		t.Fatalf("expected symlink target %q got %q (err=%v)", newCore, target, err)
+	}
 	got, err := exec.Command(path, "update", "status").CombinedOutput()
-	if err != nil || string(got) != newCore+"\nupdate\nstatus\n--data-dir\n"+data+"\n" {
-		t.Fatal("updated command did not use the enrolled executable", string(got), err)
+	if err != nil || string(got) != "update\nstatus\n" {
+		t.Fatal("updated command did not execute pass-through cleanly", string(got), err)
+	}
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
 	}
 	foreign := []byte("#!/bin/sh\nexit 77\n")
 	if err = os.WriteFile(path, foreign, 0700); err != nil {
@@ -77,15 +90,15 @@ func TestLocalEnrollmentRebindsPrimaryWhenSecondaryAlreadyCurrent(t *testing.T) 
 		t.Fatal(err)
 	}
 	secondary := filepath.Join(home, ".local", "bin", "fased-app")
-	if err = os.WriteFile(secondary, launcherBody(newCore, root, data, false), 0700); err != nil {
+	if err = os.Symlink(newCore, secondary); err != nil {
 		t.Fatal(err)
 	}
 	if err = rebindLocalInstalledCommand(home, oldCore, newCore, root, data); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(path)
-	if err != nil || string(got) != string(launcherBody(newCore, root, data, false)) {
-		t.Fatal("primary command still points at the predecessor", err)
+	got, err := os.Readlink(path)
+	if err != nil || got != newCore {
+		t.Fatal("primary command still points at the predecessor", got, err)
 	}
 }
 
@@ -98,68 +111,17 @@ func TestLocalEnrollmentRebindsBothKnownAliases(t *testing.T) {
 		t.Fatal(err)
 	}
 	secondary := filepath.Join(home, ".local", "bin", "fased-app")
-	if err = os.WriteFile(secondary, launcherBody(oldCore, root, data, false), 0700); err != nil {
+	if err = os.Symlink(oldCore, secondary); err != nil {
 		t.Fatal(err)
 	}
 	if err = rebindLocalInstalledCommand(home, oldCore, newCore, root, data); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{primary, secondary} {
-		got, err := os.ReadFile(name)
-		if err != nil || string(got) != string(launcherBody(newCore, root, data, false)) {
-			t.Fatal("command still points at the predecessor", name, err)
+		got, err := os.Readlink(name)
+		if err != nil || got != newCore {
+			t.Fatal("command still points at the predecessor", name, got, err)
 		}
-	}
-}
-
-func TestInstalledCommandPreservesForeignFilesAndRoutesUpdate(t *testing.T) {
-	home := t.TempDir()
-	root := filepath.Join(home, "app 'quoted")
-	if e := os.Mkdir(root, 0700); e != nil {
-		t.Fatal(e)
-	}
-	target := filepath.Join(root, "fased-app")
-	if e := os.WriteFile(target, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\"\n"), 0700); e != nil {
-		t.Fatal(e)
-	}
-	for _, remote := range []bool{false, true} {
-		host := filepath.Join(home, map[bool]string{false: "local", true: "remote"}[remote])
-		if e := os.Mkdir(host, 0700); e != nil {
-			t.Fatal(e)
-		}
-		path, e := installCommandAt(host, target, root, filepath.Join(home, "data"), remote)
-		if e != nil {
-			t.Fatal(e)
-		}
-		got, e := exec.Command(path, "update", "status").CombinedOutput()
-		if e != nil {
-			t.Fatal(e, string(got))
-		}
-		expected := "update\nstatus\n--data-dir\n"
-		if remote {
-			expected = "vps\nupdates\nstatus\n"
-		}
-		if !strings.HasPrefix(string(got), expected) {
-			t.Fatal(string(got))
-		}
-		if _, e = installCommandAt(host, target, root, filepath.Join(home, "data"), remote); e != nil {
-			t.Fatal("idempotence", e)
-		}
-	}
-	host := filepath.Join(home, "foreign")
-	if e := os.MkdirAll(filepath.Join(host, ".local", "bin"), 0755); e != nil {
-		t.Fatal(e)
-	}
-	foreign := filepath.Join(host, ".local", "bin", "fased")
-	if e := os.WriteFile(foreign, []byte("original"), 0700); e != nil {
-		t.Fatal(e)
-	}
-	path, e := installCommandAt(host, target, root, "/data", false)
-	if e != nil || filepath.Base(path) != "fased-app" {
-		t.Fatal(path, e)
-	}
-	if b, _ := os.ReadFile(foreign); string(b) != "original" {
-		t.Fatal("foreign command changed")
 	}
 }
 

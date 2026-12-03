@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   buildMacOSCodesignAppArgs,
   buildMacOSCodesignDmgArgs,
@@ -220,4 +221,19 @@ test("FASED_REQUIRE_SIGNED enforces fail-closed macOS and Windows signing secret
   });
   assert.equal(winOk.enabled, true);
   assert.equal(winOk.timestampUrl, "https://timestamp.digicert.com");
+});
+
+test("package-native verifies extracted Windows binaries without double-signing after cmd/fased-package", () => {
+  const src = readFileSync(
+    new URL("./package-native.mjs", import.meta.url),
+    "utf8",
+  );
+  const pkgIdx = src.indexOf("./cmd/fased-package");
+  assert.ok(pkgIdx > 0, "expected ./cmd/fased-package invocation");
+  const afterPkg = src.slice(pkgIdx);
+  assert.ok(!afterPkg.includes('signExe(join(payload, "fased-app.exe"))'));
+  assert.ok(!afterPkg.includes('signExe(join(payload, "fased-desktop.exe"))'));
+  assert.ok(afterPkg.includes('verifyExe(join(payload, "fased-app.exe"))'));
+  assert.ok(afterPkg.includes('verifyExe(join(payload, "fased-desktop.exe"))'));
+  assert.ok(afterPkg.includes("signExe(signedExe)"));
 });

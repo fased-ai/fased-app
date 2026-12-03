@@ -262,6 +262,19 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			return nil
 		case "stop":
 			return localinstall.Stop(ctx, paths)
+		case "restart":
+			if err = localinstall.Stop(ctx, paths); err != nil {
+				return err
+			}
+			if err = localinstall.Start(ctx, paths); err != nil {
+				return err
+			}
+			url, err := waitForCore(ctx, *data)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(out, url)
+			return nil
 		case "status":
 			state, err := localinstall.Status(ctx, paths)
 			if err != nil {
@@ -272,7 +285,7 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			}
 			return json.NewEncoder(out).Encode(state)
 		default:
-			return errors.New("service action must be start, stop or status")
+			return errors.New("service action must be start, stop, restart or status")
 		}
 	case "open":
 		if err = localinstall.Start(ctx, paths); err != nil {

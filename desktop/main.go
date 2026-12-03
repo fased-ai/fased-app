@@ -81,24 +81,22 @@ func main() {
 			startedUpgraded := false
 			if self, e := os.Executable(); e == nil {
 				packageDir := filepath.Dir(self)
-				if m, e := bundle.Verify(packageDir); e == nil && m.Desktop && !m.UnsignedEngineering {
+				if m, e := bundle.Verify(packageDir); e == nil && shouldAutoUpgradeDesktopBundle(installed, m) {
 					pkgEngine := m.Files[localinstall.EngineName()].SHA256
-					if pkgEngine != "" && installed.Files[localinstall.EngineName()] != pkgEngine {
-						if _, upErr := localinstall.Install(ctx, paths, localinstall.Options{
-							Engine:        filepath.Join(packageDir, localinstall.EngineName()),
-							EngineSHA256:  pkgEngine,
-							Desktop:       filepath.Join(packageDir, localinstall.DesktopName()),
-							DesktopSHA256: m.Files[localinstall.DesktopName()].SHA256,
-							Listen:        installed.Listen,
-							Autostart:     installed.Autostart,
-							Start:         true,
-							Upgrade:       true,
-							Location:      installed.Location,
-						}); upErr != nil {
-							fmt.Fprintln(os.Stderr, "Local desktop core upgrade failed:", upErr)
-						} else {
-							startedUpgraded = true
-						}
+					if _, upErr := localinstall.Install(ctx, paths, localinstall.Options{
+						Engine:        filepath.Join(packageDir, localinstall.EngineName()),
+						EngineSHA256:  pkgEngine,
+						Desktop:       filepath.Join(packageDir, localinstall.DesktopName()),
+						DesktopSHA256: m.Files[localinstall.DesktopName()].SHA256,
+						Listen:        installed.Listen,
+						Autostart:     installed.Autostart,
+						Start:         true,
+						Upgrade:       true,
+						Location:      installed.Location,
+					}); upErr != nil {
+						fmt.Fprintln(os.Stderr, "Local desktop core upgrade failed:", upErr)
+					} else {
+						startedUpgraded = true
 					}
 				}
 			}

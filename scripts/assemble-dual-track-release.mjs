@@ -1,4 +1,10 @@
-import { createHash } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  createPublicKey,
+  sign as cryptoSign,
+  verify as cryptoVerify,
+} from "node:crypto";
 import {
   copyFileSync,
   existsSync,
@@ -15,6 +21,52 @@ import { buildDesktopReleaseManifest } from "./build-dual-track-cli.mjs";
 import { verifyChecksumsAndManifest } from "./smoke-dual-track-installers.mjs";
 
 const sha256Hex = (buf) => createHash("sha256").update(buf).digest("hex");
+
+function loadEd25519PrivateKey(privateKeyInput) {
+  const raw = String(privateKeyInput || "").trim();
+  if (!raw) {
+    throw new Error("Ed25519 signing key is empty");
+  }
+  let keyObj;
+  if (raw.includes("BEGIN")) {
+    keyObj = createPrivateKey(raw);
+  } else {
+    const compact = raw.replace(/\s+/g, "");
+    let seed;
+    if (/^[0-9a-fA-F]{64}$/.test(compact)) {
+      seed = Buffer.from(compact, "hex");
+    } else {
+      seed = Buffer.from(compact, "base64");
+    }
+    if (seed.length !== 32) {
+      throw new Error(
+        "Ed25519 signing key must be PEM PKCS8, 64-hex seed, or base64 32-byte seed",
+      );
+    }
+    const pkcs8Der = Buffer.concat([
+      Buffer.from("302e020100300506032b657004220420", "hex"),
+      seed,
+    ]);
+    keyObj = createPrivateKey({ key: pkcs8Der, format: "der", type: "pkcs8" });
+  }
+  if (keyObj.asymmetricKeyType !== "ed25519") {
+    throw new Error(
+      `Expected ed25519 signing key, got ${keyObj.asymmetricKeyType}`,
+    );
+  }
+  return keyObj;
+}
+
+/** Signs raw manifest bytes with Ed25519 and returns base64 + newline for .sig files. */
+export function signManifestBytes(manifestBytes, privateKeyInput) {
+  const privKey = loadEd25519PrivateKey(privateKeyInput);
+  const sig = cryptoSign(null, manifestBytes, privKey);
+  const pubKey = createPublicKey(privKey);
+  if (!cryptoVerify(null, manifestBytes, pubKey, sig)) {
+    throw new Error("Ed25519 self-verification failed for manifest signature");
+  }
+  return sig.toString("base64") + "\n";
+}
 
 function inspectFile(filePath) {
   const bytes = readFileSync(filePath);
@@ -119,6 +171,9 @@ export function assembleDualTrackRelease({
   desktopRoot = "",
   desktopDirs = [],
   outDir,
+  signingKey = "",
+  signingKeyFile = "",
+  requireSig = false,
 }) {
   if (!cliDir || !existsSync(cliDir)) {
     throw new Error(`CLI archive directory not found: ${cliDir}`);
@@ -263,11 +318,42 @@ export function assembleDualTrackRelease({
       attested: true,
     },
   };
+  const manifestBytes = Buffer.from(
+    JSON.stringify(unifiedManifest, null, 2) + "\n",
+  );
   writeFileSync(
     path.join(outDir, "desktop-release-manifest.json"),
-    JSON.stringify(unifiedManifest, null, 2) + "\n",
+    manifestBytes,
     { mode: 0o644 },
   );
+
+  let rawSigningKey = String(signingKey || "").trim();
+  if (!rawSigningKey && signingKeyFile) {
+    rawSigningKey = readFileSync(path.resolve(signingKeyFile), "utf8").trim();
+  }
+  if (!rawSigningKey && process.env.FASED_MANIFEST_ED25519_PRIVATE_KEY) {
+    rawSigningKey = process.env.FASED_MANIFEST_ED25519_PRIVATE_KEY.trim();
+  }
+  const mustSign = Boolean(
+    requireSig || process.env.FASED_REQUIRE_MANIFEST_SIG === "1",
+  );
+  if (mustSign && !rawSigningKey) {
+    throw new Error(
+      "Manifest signature required (--require-sig / FASED_REQUIRE_MANIFEST_SIG=1) but no Ed25519 signing key provided",
+    );
+  }
+  let manifestSigned = false;
+  if (rawSigningKey) {
+    const sigText = signManifestBytes(manifestBytes, rawSigningKey);
+    writeFileSync(
+      path.join(outDir, "desktop-release-manifest.json.sig"),
+      sigText,
+      {
+        mode: 0o644,
+      },
+    );
+    manifestSigned = true;
+  }
 
   const sumTargets = readdirSync(outDir)
     .filter(
@@ -286,6 +372,7 @@ export function assembleDualTrackRelease({
     releaseTag,
     source,
     signed,
+    manifestSigned,
     assetCount: Object.keys(sortedAssets).length,
     desktopPlatforms: [...platformSigning.keys()].sort(),
     verification,
@@ -298,6 +385,8 @@ function parseArgs(argv) {
     desktopRoot: ".evidence/desktop-artifacts",
     desktopDirs: [],
     outDir: ".evidence/dual-track-release",
+    signingKeyFile: "",
+    requireSig: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -309,6 +398,10 @@ function parseArgs(argv) {
       opts.desktopDirs.push(argv[++i]);
     } else if (arg === "--out-dir" && i + 1 < argv.length) {
       opts.outDir = argv[++i];
+    } else if (arg === "--signing-key-file" && i + 1 < argv.length) {
+      opts.signingKeyFile = argv[++i];
+    } else if (arg === "--require-sig") {
+      opts.requireSig = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }

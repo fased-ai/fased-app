@@ -2,18 +2,22 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -108,12 +112,176 @@ func loadUpdateSession(ctx context.Context, c *core.Client, dir string) error {
 	return c.LocalOwner(ctx)
 }
 
+func verifySwappedBinaryVersion(ctx context.Context, binaryPath string) error {
+	vctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(vctx, binaryPath, "version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s version check failed: %w (%s)", filepath.Base(binaryPath), err, strings.TrimSpace(string(out)))
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return fmt.Errorf("%s version output was empty", filepath.Base(binaryPath))
+	}
+	return nil
+}
+
+func waitForHealthyCore(ctx context.Context, dataDir string, timeout time.Duration) error {
+	deadline, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		c, err := core.NewClient(deadline, dataDir)
+		if err == nil {
+			var health core.Health
+			hErr := c.Do(deadline, http.MethodGet, "/api/v1/health", nil, &health)
+			c.Close()
+			if hErr == nil {
+				return nil
+			}
+		}
+		select {
+		case <-deadline.Done():
+			return fmt.Errorf("restarted core at %s did not become healthy within %s", dataDir, timeout)
+		case <-ticker.C:
+		}
+	}
+}
+
+func probeCoreHealthy(ctx context.Context, dataDir string) bool {
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	c, err := core.NewClient(pctx, dataDir)
+	if err != nil {
+		return false
+	}
+	defer c.Close()
+	var health core.Health
+	return c.Do(pctx, http.MethodGet, "/api/v1/health", nil, &health) == nil
+}
+
+func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
+	before func(context.Context) (bool, error),
+	after func(context.Context, bool, string, map[string]string) error,
+	rollback func(context.Context, bool) error,
+) {
+	resolvedData := strings.TrimSpace(dataDir)
+	if resolvedData == "" {
+		return nil, nil, nil
+	}
+	if absData, err := filepath.Abs(resolvedData); err == nil {
+		resolvedData = absData
+	}
+	absTarget, err := filepath.Abs(targetDir)
+	if err != nil {
+		absTarget = filepath.Clean(targetDir)
+	}
+
+	paths := localinstall.Paths{Root: absTarget, Data: resolvedData}
+	if m, loadErr := localinstall.Load(paths); loadErr == nil && filepath.Clean(m.Root) == filepath.Clean(absTarget) {
+		priorVersion := m.Version
+		engineKey := localinstall.EngineName()
+		priorSHA := m.Files[engineKey]
+		before = func(ctx context.Context) (bool, error) {
+			st, stErr := localinstall.Status(ctx, paths)
+			if stErr != nil || !st.Active {
+				return false, nil
+			}
+			if stopErr := localinstall.Stop(ctx, paths); stopErr != nil {
+				return true, stopErr
+			}
+			return true, nil
+		}
+		after = func(ctx context.Context, wasRunning bool, newVer string, digests map[string]string) error {
+			newDigest := digests[engineKey]
+			if newDigest == "" {
+				return fmt.Errorf("missing swapped digest for %s", engineKey)
+			}
+			if _, recErr := localinstall.RecordEngineSwap(paths, newVer, newDigest); recErr != nil {
+				return recErr
+			}
+			if !wasRunning {
+				return nil
+			}
+			if startErr := localinstall.Start(ctx, paths); startErr != nil {
+				return startErr
+			}
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+		}
+		rollback = func(ctx context.Context, wasRunning bool) error {
+			var errs []error
+			if priorSHA != "" {
+				if _, recErr := localinstall.RecordEngineSwap(paths, priorVersion, priorSHA); recErr != nil {
+					errs = append(errs, recErr)
+				}
+			}
+			if wasRunning {
+				if startErr := localinstall.Start(ctx, paths); startErr != nil {
+					errs = append(errs, startErr)
+				} else if hErr := waitForHealthyCore(ctx, resolvedData, 15*time.Second); hErr != nil {
+					errs = append(errs, hErr)
+				}
+			}
+			return errors.Join(errs...)
+		}
+		return before, after, rollback
+	}
+
+	if raw, rErr := core.ReadPrivateFile(filepath.Join(resolvedData, serverConfigFile)); rErr == nil {
+		var cfg serverConfig
+		if json.Unmarshal(raw, &cfg) == nil && cfg.BinaryPath != "" && filepath.Clean(filepath.Dir(cfg.BinaryPath)) == filepath.Clean(absTarget) {
+			manager := cfg.ServiceManager
+			if norm, nErr := normalizeServerServiceManager(manager); nErr == nil {
+				manager = norm
+			}
+			unitPath := cfg.UnitPath
+			before = func(ctx context.Context) (bool, error) {
+				wasRunning := probeCoreHealthy(ctx, resolvedData)
+				if !wasRunning {
+					return false, nil
+				}
+				if stopErr := controlServerService(ctx, manager, unitPath, "stop"); stopErr != nil {
+					return true, stopErr
+				}
+				return true, nil
+			}
+			after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+				if !wasRunning {
+					return nil
+				}
+				if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+					return startErr
+				}
+				return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+			}
+			rollback = func(ctx context.Context, wasRunning bool) error {
+				if !wasRunning {
+					return nil
+				}
+				if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+					return startErr
+				}
+				return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+			}
+			return before, after, rollback
+		}
+	}
+
+	return nil, nil, nil
+}
+
 func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("update self", flag.ContinueOnError)
 	f.SetOutput(errOut)
+	baseDir, _ := defaultDir()
 	checkOnly := f.Bool("check", false, "check for a newer release without replacing binaries")
 	manifestURL := f.String("manifest-url", update.DefaultDesktopManifestURL, "HTTPS URL to desktop-release-manifest.json")
 	targetDir := f.String("target-dir", "", "directory containing fased-app binary (defaults to running executable directory)")
+	dataDir := f.String("data-dir", baseDir, "instance state directory for lifecycle restart and health verification")
+	noRestart := f.Bool("no-restart", false, "skip stopping and restarting any local/server service during swap")
+	pubkeyHex := f.String("pubkey-hex", "", "optional 64-hex Ed25519 manifest public key (only allowed when no compiled-in key is embedded)")
+	caCertPath := f.String("ca-cert", "", "path to TLS CA PEM certificate for --allow-loopback-mirror")
+	allowLoopbackMirror := f.Bool("allow-loopback-mirror", false, "allow HTTPS 127.0.0.1 release mirror pinned to --ca-cert and Ed25519 --pubkey-hex")
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -121,6 +289,43 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	if f.NArg() != 0 {
 		return errors.New("unexpected update self arguments")
 	}
+
+	pubKey, err := update.DefaultManifestPubKey()
+	if err != nil {
+		return err
+	}
+	if rawHex := strings.TrimSpace(*pubkeyHex); rawHex != "" {
+		if strings.TrimSpace(update.ManifestPubKeyHex) != "" {
+			return errors.New("cannot override compiled-in Ed25519 manifest verification key")
+		}
+		pubKey, err = update.ParseManifestPubKeyHex(rawHex)
+		if err != nil {
+			return err
+		}
+	}
+
+	rawManifestURL := strings.TrimSpace(*manifestURL)
+	var caPEM []byte
+	if *allowLoopbackMirror {
+		if len(pubKey) != ed25519.PublicKeySize {
+			return errors.New("--allow-loopback-mirror requires an Ed25519 manifest public key")
+		}
+		caFile := strings.TrimSpace(*caCertPath)
+		if caFile == "" {
+			return errors.New("--allow-loopback-mirror requires --ca-cert")
+		}
+		parsedURL, pErr := url.Parse(rawManifestURL)
+		if pErr != nil || parsedURL.Scheme != "https" || !strings.EqualFold(parsedURL.Hostname(), "127.0.0.1") || parsedURL.Port() == "" {
+			return errors.New("--allow-loopback-mirror requires an https://127.0.0.1:<port>/... --manifest-url")
+		}
+		caPEM, err = os.ReadFile(caFile)
+		if err != nil {
+			return fmt.Errorf("read --ca-cert: %w", err)
+		}
+	} else if strings.TrimSpace(*caCertPath) != "" {
+		return errors.New("--ca-cert requires --allow-loopback-mirror")
+	}
+
 	dir := strings.TrimSpace(*targetDir)
 	if dir == "" {
 		exe, err := os.Executable()
@@ -132,15 +337,28 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		}
 		dir = filepath.Dir(exe)
 	}
+
+	opts := update.CLISelfUpdateOptions{
+		CurrentVersion:      core.Version,
+		TargetDir:           dir,
+		ManifestURL:         rawManifestURL,
+		ManifestPubKey:      pubKey,
+		CheckOnly:           *checkOnly,
+		AllowLoopbackMirror: *allowLoopbackMirror,
+		CACertPEM:           caPEM,
+		VerifyNew:           verifySwappedBinaryVersion,
+	}
+	if !*noRestart && !*checkOnly {
+		opts.BeforeSwap, opts.AfterSwap, opts.AfterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir)
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	res, err := update.SelfUpdateCLI(ctx, update.CLISelfUpdateOptions{
-		CurrentVersion: core.Version,
-		TargetDir:      dir,
-		ManifestURL:    strings.TrimSpace(*manifestURL),
-		CheckOnly:      *checkOnly,
-	})
+	res, err := update.SelfUpdateCLI(ctx, opts)
 	if err != nil {
+		if *jsonOut && res.RolledBack {
+			_ = json.NewEncoder(out).Encode(res)
+		}
 		return err
 	}
 	if *jsonOut {

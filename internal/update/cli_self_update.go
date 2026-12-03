@@ -8,6 +8,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -29,18 +31,49 @@ const (
 	DefaultDesktopManifestURL = "https://github.com/fased-ai/fased-app/releases/latest/download/desktop-release-manifest.json"
 )
 
+// ManifestPubKeyHex can be injected at release build time via:
+// -ldflags "-X github.com/fased-ai/fased-app/internal/update.ManifestPubKeyHex=<64-hex>"
+var ManifestPubKeyHex = ""
+
+// ParseManifestPubKeyHex decodes a 32-byte Ed25519 public key encoded as 64 hex chars.
+func ParseManifestPubKeyHex(raw string) (ed25519.PublicKey, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("Ed25519 public key hex is required")
+	}
+	b, err := hex.DecodeString(trimmed)
+	if err != nil || len(b) != ed25519.PublicKeySize {
+		return nil, errors.New("invalid Ed25519 manifest public key hex (expected 64 hex characters)")
+	}
+	return ed25519.PublicKey(b), nil
+}
+
+// DefaultManifestPubKey returns the compiled-in release Ed25519 public key when configured.
+func DefaultManifestPubKey() (ed25519.PublicKey, error) {
+	if strings.TrimSpace(ManifestPubKeyHex) == "" {
+		return nil, nil
+	}
+	return ParseManifestPubKeyHex(ManifestPubKeyHex)
+}
+
 // CLISelfUpdateOptions configures verified cross-platform in-place CLI self-update.
 type CLISelfUpdateOptions struct {
-	CurrentVersion   string
-	TargetDir        string // directory containing fased-app(.exe) and optional fased-signer(.exe)
-	GOOS             string // defaults to runtime.GOOS
-	GOARCH           string // defaults to runtime.GOARCH
-	ManifestURL      string // defaults to DefaultDesktopManifestURL
-	SignatureURL     string // optional detached .sig URL (defaults to ManifestURL + ".sig" when ManifestPubKey is set or FASED_REQUIRE_MANIFEST_SIG=1)
-	ManifestPubKey   ed25519.PublicKey
-	CheckOnly        bool
-	HTTPClient       *http.Client // optional injected client for deterministic tests
-	AllowCustomHosts bool         // test-only override for httptest URLs
+	CurrentVersion      string
+	TargetDir           string // directory containing fased-app(.exe) and optional fased-signer(.exe)
+	GOOS                string // defaults to runtime.GOOS
+	GOARCH              string // defaults to runtime.GOARCH
+	ManifestURL         string // defaults to DefaultDesktopManifestURL
+	SignatureURL        string // optional detached .sig URL (defaults to ManifestURL + ".sig" when ManifestPubKey is set or FASED_REQUIRE_MANIFEST_SIG=1)
+	ManifestPubKey      ed25519.PublicKey
+	CheckOnly           bool
+	HTTPClient          *http.Client // optional injected client for deterministic tests
+	AllowCustomHosts    bool         // test-only override for httptest URLs
+	AllowLoopbackMirror bool         // allows https://127.0.0.1:<port>/... pinned exclusively to CACertPEM
+	CACertPEM           []byte       // required TLS root CA PEM when AllowLoopbackMirror is true
+	BeforeSwap          func(ctx context.Context) (wasRunning bool, err error)
+	VerifyNew           func(ctx context.Context, binaryPath string) error
+	AfterSwap           func(ctx context.Context, wasRunning bool, newVersion string, binaryDigests map[string]string) error
+	AfterRollback       func(ctx context.Context, wasRunning bool) error
 }
 
 // CLISelfUpdateResult reports the outcome of a verified CLI self-update check or apply.
@@ -50,6 +83,8 @@ type CLISelfUpdateResult struct {
 	ReleaseTag      string   `json:"releaseTag"`
 	UpdateAvailable bool     `json:"updateAvailable"`
 	Applied         bool     `json:"applied"`
+	RolledBack      bool     `json:"rolledBack,omitempty"`
+	RollbackReason  string   `json:"rollbackReason,omitempty"`
 	AssetName       string   `json:"assetName,omitempty"`
 	AssetSHA256     string   `json:"assetSha256,omitempty"`
 	UpdatedBinaries []string `json:"updatedBinaries,omitempty"`
@@ -75,20 +110,53 @@ func trustedGitHubReleaseURL(rawURL string) bool {
 	}
 }
 
+func trustedLoopbackMirrorURL(rawURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return false
+	}
+	return strings.EqualFold(u.Hostname(), "127.0.0.1") && u.Port() != ""
+}
+
 func defaultCLISelfUpdateClient(allowCustomHosts bool) *http.Client {
-	cli := netguard.NewSafeClient(60*time.Second, netguard.Options{})
+	cli, _ := buildCLISelfUpdateClient(allowCustomHosts, false, nil)
+	return cli
+}
+
+func buildCLISelfUpdateClient(allowCustomHosts, allowLoopbackMirror bool, caCertPEM []byte) (*http.Client, error) {
+	opts := netguard.Options{}
+	if allowLoopbackMirror {
+		if len(bytes.TrimSpace(caCertPEM)) == 0 {
+			return nil, errors.New("loopback mirror requires explicit CACertPEM")
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(caCertPEM) {
+			return nil, errors.New("invalid CACertPEM for loopback mirror")
+		}
+		opts.AllowLoopback = true
+		opts.LoopbackOnly = true
+		opts.TLSClientConfig = &tls.Config{
+			RootCAs:    pool,
+			MinVersion: tls.VersionTLS12,
+		}
+	}
+	cli := netguard.NewSafeClient(60*time.Second, opts)
 	cli.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 4 {
 			return errors.New("too many update redirects")
 		}
-		if !allowCustomHosts && !trustedGitHubReleaseURL(next.URL.String()) {
+		if allowLoopbackMirror {
+			if !trustedLoopbackMirrorURL(next.URL.String()) {
+				return fmt.Errorf("refusing non-loopback update redirect target %q", next.URL.Hostname())
+			}
+		} else if !allowCustomHosts && !trustedGitHubReleaseURL(next.URL.String()) {
 			return fmt.Errorf("refusing untrusted update redirect target %q", next.URL.Hostname())
 		}
 		next.Header.Del("Authorization")
 		next.Header.Del("Cookie")
 		return nil
 	}
-	return cli
+	return cli, nil
 }
 
 func resolveLatestDesktopManifestURL(ctx context.Context, cli *http.Client, latestURL string) (string, error) {
@@ -127,8 +195,12 @@ func resolveLatestDesktopManifestURL(ctx context.Context, cli *http.Client, late
 	return desktopReleaseDownloadBase + "v" + ver + "-desktop/desktop-release-manifest.json", nil
 }
 
-func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, maxBytes int64, allowCustomHosts bool) ([]byte, int, error) {
-	if !allowCustomHosts && !trustedGitHubReleaseURL(rawURL) {
+func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, maxBytes int64, allowCustomHosts, allowLoopbackMirror bool) ([]byte, int, error) {
+	if allowLoopbackMirror {
+		if !trustedLoopbackMirrorURL(rawURL) {
+			return nil, 0, fmt.Errorf("refusing non-loopback update URL %q", rawURL)
+		}
+	} else if !allowCustomHosts && !trustedGitHubReleaseURL(rawURL) {
 		return nil, 0, fmt.Errorf("refusing untrusted update URL %q", rawURL)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -154,10 +226,11 @@ func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, max
 	return raw, resp.StatusCode, nil
 }
 
-// SelfUpdateCLI fetches and verifies desktop-release-manifest.json (with optional/required
-// Ed25519 signature), checks semver, downloads the matching OS/arch CLI archive, verifies
-// SHA-256 (plus SHA256SUMS.txt if present), extracts fased-app and fased-signer safely,
-// and atomically swaps them in TargetDir.
+// SelfUpdateCLI fetches and verifies desktop-release-manifest.json (with Ed25519
+// signature enforcement whenever a key or signature policy is configured), checks semver,
+// downloads the matching OS/arch CLI archive, verifies SHA-256 (and SHA256SUMS.txt),
+// extracts binaries safely, and atomically swaps them in TargetDir with automatic
+// rollback on verification or restart health-check failure.
 func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdateResult, error) {
 	goos := strings.ToLower(strings.TrimSpace(opts.GOOS))
 	if goos == "" {
@@ -167,9 +240,21 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
+	pubKey := opts.ManifestPubKey
+	if len(pubKey) == 0 {
+		defKey, keyErr := DefaultManifestPubKey()
+		if keyErr != nil {
+			return CLISelfUpdateResult{}, keyErr
+		}
+		pubKey = defKey
+	}
 	cli := opts.HTTPClient
 	if cli == nil {
-		cli = defaultCLISelfUpdateClient(opts.AllowCustomHosts)
+		var cliErr error
+		cli, cliErr = buildCLISelfUpdateClient(opts.AllowCustomHosts, opts.AllowLoopbackMirror, opts.CACertPEM)
+		if cliErr != nil {
+			return CLISelfUpdateResult{}, cliErr
+		}
 	}
 	manifestURL := strings.TrimSpace(opts.ManifestURL)
 	if manifestURL == "" || manifestURL == DefaultDesktopManifestURL {
@@ -180,25 +265,25 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		manifestURL = resolved
 	}
 
-	rawManifest, _, err := safeDownloadBytes(ctx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts)
+	rawManifest, _, err := safeDownloadBytes(ctx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
 	if err != nil {
 		return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
 	}
 	var sigRaw []byte
 	requireSig := strings.TrimSpace(os.Getenv("FASED_REQUIRE_MANIFEST_SIG")) == "1"
-	if requireSig || len(opts.ManifestPubKey) == ed25519.PublicKeySize || strings.TrimSpace(opts.SignatureURL) != "" {
-		sigURL := strings.TrimSpace(opts.SignatureURL)
+	sigURL := strings.TrimSpace(opts.SignatureURL)
+	if requireSig || len(pubKey) > 0 || sigURL != "" {
 		if sigURL == "" {
 			sigURL = manifestURL + ".sig"
 		}
-		if sBytes, status, sErr := safeDownloadBytes(ctx, cli, sigURL, 1024, opts.AllowCustomHosts); sErr == nil {
-			sigRaw = sBytes
-		} else if requireSig || status != http.StatusNotFound {
+		sBytes, _, sErr := safeDownloadBytes(ctx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		if sErr != nil {
 			return CLISelfUpdateResult{}, fmt.Errorf("fetch manifest signature: %w", sErr)
 		}
+		sigRaw = sBytes
 	}
 
-	manifest, err := ParseVerifiedDesktopManifest(rawManifest, sigRaw, opts.ManifestPubKey)
+	manifest, err := ParseVerifiedDesktopManifest(rawManifest, sigRaw, pubKey)
 	if err != nil {
 		return CLISelfUpdateResult{}, err
 	}
@@ -217,7 +302,7 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		LatestVersion:   manifest.Version,
 		ReleaseTag:      manifest.ReleaseTag,
 		UpdateAvailable: avail,
-		SignatureOK:     len(sigRaw) > 0 && len(opts.ManifestPubKey) == ed25519.PublicKeySize,
+		SignatureOK:     len(sigRaw) > 0 && len(pubKey) == ed25519.PublicKeySize,
 	}
 	assetName, asset, err := SelectCLIAsset(manifest, goos, goarch)
 	if err != nil {
@@ -233,13 +318,14 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		return res, errors.New("target directory is required for CLI self-update")
 	}
 
+	rewriteToBase := opts.AllowCustomHosts || opts.AllowLoopbackMirror
 	// Cross-check SHA256SUMS.txt if present in manifest.
 	if sumsAsset, ok := manifest.Assets["SHA256SUMS.txt"]; ok {
 		sumsURL := sumsAsset.URL
-		if opts.AllowCustomHosts {
+		if rewriteToBase {
 			sumsURL = rewriteAssetURLToBase(manifestURL, "SHA256SUMS.txt")
 		}
-		sumsRaw, _, sErr := safeDownloadBytes(ctx, cli, sumsURL, MaxDesktopDocument, opts.AllowCustomHosts)
+		sumsRaw, _, sErr := safeDownloadBytes(ctx, cli, sumsURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
 		if sErr != nil {
 			return res, fmt.Errorf("fetch SHA256SUMS.txt: %w", sErr)
 		}
@@ -252,10 +338,10 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	}
 
 	assetURL := asset.URL
-	if opts.AllowCustomHosts {
+	if rewriteToBase {
 		assetURL = rewriteAssetURLToBase(manifestURL, assetName)
 	}
-	archiveBytes, _, err := safeDownloadBytes(ctx, cli, assetURL, MaxArtifact, opts.AllowCustomHosts)
+	archiveBytes, _, err := safeDownloadBytes(ctx, cli, assetURL, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
 	if err != nil {
 		return res, fmt.Errorf("download CLI archive %s: %w", assetName, err)
 	}
@@ -287,21 +373,192 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		return res, fmt.Errorf("archive %s missing %s binary", assetName, mainBin)
 	}
 
-	updated := make([]string, 0, len(extracted))
+	// Stage new binaries cleanly before calling BeforeSwap or touching existing binaries.
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return res, err
+	}
+	binOrder := make([]string, 0, 2)
+	stagedNew := make(map[string]string, 2)
+	binaryDigests := make(map[string]string, 2)
+	cleanupStaged := func() {
+		for _, p := range stagedNew {
+			_ = os.Remove(p)
+		}
+	}
 	for _, binName := range []string{mainBin, cliBinaryName("fased-signer", goos)} {
 		rawBin, ok := extracted[binName]
 		if !ok || len(rawBin) == 0 {
 			continue
 		}
 		dst := filepath.Join(targetDir, binName)
-		if err := atomicSwapBinary(dst, rawBin, goos == "windows"); err != nil {
-			return res, fmt.Errorf("replace %s: %w", binName, err)
+		newPath := dst + ".new"
+		if err := writeExecutableFileSynced(newPath, rawBin); err != nil {
+			cleanupStaged()
+			return res, fmt.Errorf("stage %s: %w", binName, err)
 		}
+		binOrder = append(binOrder, binName)
+		stagedNew[binName] = newPath
+		sum := sha256.Sum256(rawBin)
+		binaryDigests[binName] = hex.EncodeToString(sum[:])
+	}
+
+	var wasRunning bool
+	if opts.BeforeSwap != nil {
+		var bErr error
+		wasRunning, bErr = opts.BeforeSwap(ctx)
+		if bErr != nil {
+			cleanupStaged()
+			return res, fmt.Errorf("before-swap lifecycle hook: %w", bErr)
+		}
+	}
+
+	type swappedEntry struct {
+		dst     string
+		prev    string
+		hadPrev bool
+	}
+	swapped := make([]swappedEntry, 0, len(binOrder))
+	updated := make([]string, 0, len(binOrder))
+	isWindows := goos == "windows"
+
+	rollback := func(origErr error) (CLISelfUpdateResult, error) {
+		cleanupStaged()
+		var rbErrs []error
+		for i := len(swapped) - 1; i >= 0; i-- {
+			entry := swapped[i]
+			if !entry.hadPrev {
+				if rmErr := os.Remove(entry.dst); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+					rbErrs = append(rbErrs, rmErr)
+				}
+				continue
+			}
+			if err := restoreBackedUpBinary(entry.prev, entry.dst, isWindows); err != nil {
+				rbErrs = append(rbErrs, fmt.Errorf("restore %s: %w", filepath.Base(entry.dst), err))
+			}
+		}
+		if opts.AfterRollback != nil {
+			if arErr := opts.AfterRollback(ctx, wasRunning); arErr != nil {
+				rbErrs = append(rbErrs, fmt.Errorf("after-rollback hook: %w", arErr))
+			}
+		}
+		res.Applied = false
+		res.RolledBack = true
+		res.RollbackReason = origErr.Error()
+		res.UpdatedBinaries = nil
+		if len(rbErrs) > 0 {
+			return res, fmt.Errorf("self-update failed (%w) and rollback encountered errors: %v", origErr, errors.Join(rbErrs...))
+		}
+		return res, fmt.Errorf("self-update rolled back: %w", origErr)
+	}
+
+	for _, binName := range binOrder {
+		dst := filepath.Join(targetDir, binName)
+		prev := dst + ".prev"
+		newPath := stagedNew[binName]
+		_ = os.Remove(prev)
+		hadPrev := false
+		if _, statErr := os.Stat(dst); statErr == nil {
+			hadPrev = true
+			if isWindows {
+				if err := os.Rename(dst, prev); err != nil {
+					return rollback(fmt.Errorf("backup %s: %w", binName, err))
+				}
+			} else {
+				if err := copyExecutableFileSynced(dst, prev); err != nil {
+					return rollback(fmt.Errorf("backup %s: %w", binName, err))
+				}
+			}
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return rollback(fmt.Errorf("inspect %s: %w", binName, statErr))
+		}
+		if err := os.Rename(newPath, dst); err != nil {
+			if isWindows && hadPrev {
+				_ = os.Rename(prev, dst)
+				hadPrev = false
+			}
+			if hadPrev {
+				swapped = append(swapped, swappedEntry{dst: dst, prev: prev, hadPrev: true})
+			}
+			return rollback(fmt.Errorf("replace %s: %w", binName, err))
+		}
+		swapped = append(swapped, swappedEntry{dst: dst, prev: prev, hadPrev: hadPrev})
 		updated = append(updated, dst)
+	}
+
+	mainDst := filepath.Join(targetDir, mainBin)
+	if opts.VerifyNew != nil {
+		if err := opts.VerifyNew(ctx, mainDst); err != nil {
+			return rollback(fmt.Errorf("verify updated binary: %w", err))
+		}
+	}
+	if opts.AfterSwap != nil {
+		if err := opts.AfterSwap(ctx, wasRunning, manifest.Version, binaryDigests); err != nil {
+			return rollback(fmt.Errorf("post-swap activation: %w", err))
+		}
+	}
+
+	for _, entry := range swapped {
+		if entry.hadPrev {
+			_ = os.Remove(entry.prev)
+		}
 	}
 	res.Applied = true
 	res.UpdatedBinaries = updated
 	return res, nil
+}
+
+func writeExecutableFileSynced(dstPath string, data []byte) error {
+	_ = os.Remove(dstPath)
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	_, wErr := f.Write(data)
+	sErr := f.Sync()
+	cErr := f.Close()
+	if wErr != nil {
+		_ = os.Remove(dstPath)
+		return wErr
+	}
+	if sErr != nil {
+		_ = os.Remove(dstPath)
+		return sErr
+	}
+	if cErr != nil {
+		_ = os.Remove(dstPath)
+		return cErr
+	}
+	_ = os.Chmod(dstPath, 0o755)
+	return nil
+}
+
+func copyExecutableFileSynced(srcPath, dstPath string) error {
+	data, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
+	}
+	return writeExecutableFileSynced(dstPath, data)
+}
+
+func restoreBackedUpBinary(prevPath, dstPath string, isWindows bool) error {
+	if isWindows {
+		badPath := dstPath + ".bad"
+		_ = os.Remove(badPath)
+		if _, err := os.Stat(dstPath); err == nil {
+			if err := os.Rename(dstPath, badPath); err != nil {
+				return err
+			}
+		}
+		if err := os.Rename(prevPath, dstPath); err != nil {
+			return err
+		}
+		_ = os.Remove(badPath)
+		return nil
+	}
+	if err := os.Rename(prevPath, dstPath); err != nil {
+		return err
+	}
+	return nil
 }
 
 func cliBinaryName(base, goos string) string {
@@ -426,42 +683,4 @@ func extractBinariesFromZip(raw []byte, want map[string]bool) (map[string][]byte
 		out[base] = data
 	}
 	return out, nil
-}
-
-func atomicSwapBinary(dstPath string, data []byte, isWindows bool) error {
-	dir := filepath.Dir(dstPath)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmpPath := dstPath + ".new"
-	_ = os.Remove(tmpPath)
-	if err := os.WriteFile(tmpPath, data, 0o755); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmpPath, 0o755); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if isWindows {
-		oldPath := dstPath + ".old"
-		_ = os.Remove(oldPath)
-		if _, statErr := os.Stat(dstPath); statErr == nil {
-			if err := os.Rename(dstPath, oldPath); err != nil {
-				_ = os.Remove(tmpPath)
-				return err
-			}
-		}
-		if err := os.Rename(tmpPath, dstPath); err != nil {
-			_ = os.Rename(oldPath, dstPath)
-			_ = os.Remove(tmpPath)
-			return err
-		}
-		_ = os.Remove(oldPath)
-		return nil
-	}
-	if err := os.Rename(tmpPath, dstPath); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
 }

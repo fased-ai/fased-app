@@ -204,9 +204,9 @@ func VerifyDesktopManifestSignature(rawManifest, sigRaw []byte, pubKey ed25519.P
 // signature verification whenever sigRaw is non-empty, pubKey is configured, or FASED_REQUIRE_MANIFEST_SIG=1.
 func ParseVerifiedDesktopManifest(rawManifest, sigRaw []byte, pubKey ed25519.PublicKey) (DesktopManifest, error) {
 	requireSig := strings.TrimSpace(os.Getenv("FASED_REQUIRE_MANIFEST_SIG")) == "1"
-	if requireSig || len(sigRaw) > 0 {
+	if requireSig || len(pubKey) > 0 || len(sigRaw) > 0 {
 		if len(pubKey) != ed25519.PublicKeySize {
-			return DesktopManifest{}, errors.New("FASED_REQUIRE_MANIFEST_SIG requires a configured Ed25519 manifest verification key")
+			return DesktopManifest{}, errors.New("Ed25519 manifest signature requires a configured 32-byte public key")
 		}
 		if len(sigRaw) == 0 {
 			return DesktopManifest{}, errors.New("missing desktop manifest Ed25519 signature")

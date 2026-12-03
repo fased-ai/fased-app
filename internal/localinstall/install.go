@@ -587,6 +587,49 @@ func Status(ctx context.Context, paths Paths) (State, error) {
 	result.Location = m.Location
 	return result, e
 }
+
+// RecordEngineSwap updates install.json atomically under install.lock after an
+// authenticated self-update swaps the installed engine binary on disk.
+func RecordEngineSwap(paths Paths, newVersion, newEngineSHA256 string) (Manifest, error) {
+	wantDigest := strings.ToLower(strings.TrimSpace(newEngineSHA256))
+	if !validExpectedDigest(wantDigest) {
+		return Manifest{}, errors.New("valid 64-hex SHA-256 digest required for swapped engine")
+	}
+	p, err := normalize(paths)
+	if err != nil {
+		return Manifest{}, err
+	}
+	lock, err := core.LockInstance(filepath.Join(p.Root, "install.lock"))
+	if err != nil {
+		return Manifest{}, errors.New("another installation operation is active")
+	}
+	defer lock.Close()
+	m, err := Load(p)
+	if err != nil {
+		return Manifest{}, err
+	}
+	actual, err := digest(filepath.Join(m.Root, engineName))
+	if err != nil {
+		return Manifest{}, err
+	}
+	if actual != wantDigest {
+		return Manifest{}, fmt.Errorf("on-disk %s digest mismatch after swap: got %s want %s", engineName, actual, wantDigest)
+	}
+	if m.Files == nil {
+		m.Files = make(map[string]string)
+	}
+	m.Files[engineName] = wantDigest
+	if trimmed := strings.TrimSpace(newVersion); trimmed != "" {
+		m.Version = trimmed
+	}
+	if err := verify(m); err != nil {
+		return Manifest{}, err
+	}
+	if err := core.WritePrivateJSON(filepath.Join(m.Root, "install.json"), m); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
 func Uninstall(ctx context.Context, paths Paths) error {
 	m, err := Load(paths)
 	if err != nil {
