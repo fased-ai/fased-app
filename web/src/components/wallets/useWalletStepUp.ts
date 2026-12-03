@@ -24,7 +24,7 @@ export function isStepUpAuthError(err: unknown): boolean {
 
 export function useWalletStepUp({
   core,
-  ownerPasswordSet,
+  ownerPasswordSet = true,
   setOwnerPasswordSet,
   setBusy,
   setError,
@@ -33,12 +33,12 @@ export function useWalletStepUp({
   t,
 }: {
   core: CoreRequestOnly;
-  ownerPasswordSet: boolean;
-  setOwnerPasswordSet: (v: boolean) => void;
+  ownerPasswordSet?: boolean;
+  setOwnerPasswordSet?: (v: boolean) => void;
   setBusy: (v: boolean) => void;
   setError: (v: string) => void;
-  setNotice: (v: string) => void;
-  loadWallets: () => Promise<SolanaWallet[]>;
+  setNotice?: (v: string) => void;
+  loadWallets?: () => Promise<SolanaWallet[]>;
   t: (key: string) => string;
 }) {
   const [stepUpMode, setStepUpMode] = useState<StepUpMode>("");
@@ -48,11 +48,15 @@ export function useWalletStepUp({
   const [stepUpSummary, setStepUpSummary] = useState<
     { label: string; value: string; mono?: boolean }[]
   >([]);
+  const [stepUpTechDetails, setStepUpTechDetails] = useState<
+    { label: string; value: string; mono?: boolean }[]
+  >([]);
   const pendingStepUpRef = useRef<{
     action: string;
     walletId: string;
     bindingDigest?: string;
     summary?: { label: string; value: string; mono?: boolean }[];
+    technical?: { label: string; value: string; mono?: boolean }[];
     fn: (stepUpToken?: string) => Promise<void>;
   } | null>(null);
 
@@ -63,6 +67,7 @@ export function useWalletStepUp({
     initialToken?: string,
     bindingDigest?: string,
     summary?: { label: string; value: string; mono?: boolean }[],
+    technical?: { label: string; value: string; mono?: boolean }[],
   ): Promise<boolean> {
     try {
       await fn(initialToken || undefined);
@@ -76,27 +81,43 @@ export function useWalletStepUp({
       ) {
         const effectiveDigest = err.bindingDigest || bindingDigest;
         const rows = [...(summary ?? [])];
-        if (
-          effectiveDigest &&
-          !rows.some((r) => r.label === "Digest" || r.label === "Tx Digest")
-        ) {
-          rows.push({
-            label: "Digest",
-            value: shortAddress(effectiveDigest, 8, 8),
-            mono: true,
-          });
+        const techRows = [...(technical ?? [])];
+        if (effectiveDigest) {
+          if (technical !== undefined) {
+            if (
+              !techRows.some(
+                (r) => r.label === "Digest" || r.label === "Tx Digest",
+              )
+            ) {
+              techRows.push({
+                label: "Tx Digest",
+                value: effectiveDigest,
+                mono: true,
+              });
+            }
+          } else if (
+            !rows.some((r) => r.label === "Digest" || r.label === "Tx Digest")
+          ) {
+            rows.push({
+              label: "Digest",
+              value: shortAddress(effectiveDigest, 8, 8),
+              mono: true,
+            });
+          }
         }
         pendingStepUpRef.current = {
           action,
           walletId,
           bindingDigest: effectiveDigest,
           summary: rows,
+          technical: techRows,
           fn,
         };
         setStepUpPassword("");
         setStepUpPasswordConfirm("");
         setStepUpError("");
         setStepUpSummary(rows);
+        setStepUpTechDetails(techRows);
         setStepUpMode(
           err.code === "owner_password_required" ? "password_setup" : "step_up",
         );
@@ -112,6 +133,7 @@ export function useWalletStepUp({
     setBusy(true);
     setError("");
     setStepUpError("");
+    let authStage = true;
     try {
       const res = await requestPasskeyStepUpToken(
         core,
@@ -119,6 +141,7 @@ export function useWalletStepUp({
         pending.walletId,
         pending.bindingDigest ?? "",
       );
+      authStage = false;
       await runWithStepUp(
         pending.action,
         pending.walletId,
@@ -126,22 +149,25 @@ export function useWalletStepUp({
         res.stepUpToken,
         pending.bindingDigest,
         pending.summary,
+        pending.technical,
       );
       pendingStepUpRef.current = null;
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
       setStepUpSummary([]);
+      setStepUpTechDetails([]);
       setStepUpError("");
       setStepUpMode("");
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Passkey confirmation failed";
-      if (isStepUpAuthError(err)) {
+      if (authStage || isStepUpAuthError(err)) {
         setStepUpError(msg);
       } else {
         pendingStepUpRef.current = null;
         setStepUpMode("");
         setStepUpSummary([]);
+        setStepUpTechDetails([]);
         setStepUpError("");
         setError(msg);
       }
@@ -153,7 +179,7 @@ export function useWalletStepUp({
   async function completePasskeyRegistration(password?: string) {
     setBusy(true);
     setError("");
-    setNotice("");
+    setNotice?.("");
     try {
       let beginTok: string | undefined;
       let finishTok: string | undefined;
@@ -171,8 +197,8 @@ export function useWalletStepUp({
         beginTok,
         finishTok,
       );
-      setNotice(`Passkey added (${res.passkey.label})`);
-      await loadWallets();
+      setNotice?.(`Passkey added (${res.passkey.label})`);
+      await loadWallets?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Passkey setup failed");
     } finally {
@@ -192,6 +218,7 @@ export function useWalletStepUp({
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
       setStepUpSummary([{ label: t("Action"), value: t("Add Passkey") }]);
+      setStepUpTechDetails([]);
       setStepUpMode("passkey_register");
       return;
     }
@@ -211,6 +238,7 @@ export function useWalletStepUp({
       setStepUpError("");
       setStepUpMode("");
       setStepUpSummary([]);
+      setStepUpTechDetails([]);
       await completePasskeyRegistration(pw);
       return;
     }
@@ -222,7 +250,7 @@ export function useWalletStepUp({
       const pending = pendingStepUpRef.current;
       if (mode === "password_setup") {
         await setLocalOwnerPassword(core, pw);
-        setOwnerPasswordSet(true);
+        setOwnerPasswordSet?.(true);
       }
       let stepUpToken = "";
       if (pending) {
@@ -244,14 +272,16 @@ export function useWalletStepUp({
           stepUpToken,
           pending.bindingDigest,
           pending.summary,
+          pending.technical,
         );
       } else {
-        setNotice("Owner password saved");
-        await loadWallets();
+        setNotice?.("Owner password saved");
+        await loadWallets?.();
       }
       pendingStepUpRef.current = null;
       setStepUpMode("");
       setStepUpSummary([]);
+      setStepUpTechDetails([]);
       setStepUpError("");
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Confirmation failed";
@@ -261,6 +291,7 @@ export function useWalletStepUp({
         pendingStepUpRef.current = null;
         setStepUpMode("");
         setStepUpSummary([]);
+        setStepUpTechDetails([]);
         setStepUpError("");
         setError(msg);
       }
@@ -275,6 +306,7 @@ export function useWalletStepUp({
     pendingStepUpRef.current = null;
     setStepUpPassword("");
     setStepUpPasswordConfirm("");
+    setStepUpTechDetails([]);
     setStepUpMode("password_setup");
   }
 
@@ -283,6 +315,7 @@ export function useWalletStepUp({
     setStepUpPassword("");
     setStepUpPasswordConfirm("");
     setStepUpSummary([]);
+    setStepUpTechDetails([]);
     setStepUpError("");
     setStepUpMode("");
   }
@@ -296,6 +329,7 @@ export function useWalletStepUp({
     stepUpError,
     setStepUpError,
     stepUpSummary,
+    stepUpTechDetails,
     runWithStepUp,
     handleSubmitPasskeyStepUp,
     handleRegisterPasskey,

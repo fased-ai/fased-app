@@ -29,7 +29,7 @@ import { EventTriggersPanel } from "../components/automation/EventTriggersPanel"
 import { Dialog } from "../components/shared";
 import { mapWithConcurrency } from "../lib/rpc-pace";
 import { StepUpModal } from "../components/wallets/StepUpModal";
-import { Layers, Plus, RefreshCw, Search, Settings, Shield, X } from "../icons";
+import { Layers, Plus, RefreshCw, Settings, Shield } from "../icons";
 import {
   activateUniversalTask,
   addTaskEdge,
@@ -38,7 +38,6 @@ import {
   createUniversalTask,
   deleteTaskEdge,
   deleteUniversalTask,
-  formatTaskSchedule,
   getTaskDetail,
   instantiateTaskTemplate,
   killAllUniversalTasks,
@@ -53,10 +52,7 @@ import {
   rollbackTaskRevision,
   runUniversalTaskNow,
   saveTaskGraph,
-  statusPillTone,
   stopUniversalTask,
-  TASK_GOAL_FILTERS,
-  taskDomainLabel,
   updateUniversalTask,
   type EdgeCondition,
   type GoalDomain,
@@ -88,6 +84,7 @@ import {
 import { TaskLibraryModal } from "./TaskLibraryModal";
 import { TaskRunInspector } from "./TaskRunInspector";
 import { TaskWorkflowView } from "./TaskWorkflowView";
+import { TaskListSidebar } from "../components/tasks/TaskListSidebar";
 import "./TasksWorkspace.css";
 
 type TasksTab = "tasks" | "triggers" | "alerts" | "workflows";
@@ -1047,168 +1044,38 @@ export function TasksWorkspace() {
 
       {activeTab === "tasks" && (
         <div className="tsk-master-detail">
-          <aside className="f-panel tsk-rail" aria-label={t("Tasks list")}>
-            <div className="tsk-rail-controls">
-              <div className="tsk-search-wrap">
-                <Search size={13} aria-hidden="true" />
-                <input
-                  type="search"
-                  className="tsk-search-input"
-                  value={searchInput}
-                  onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder={t("Search tasks…")}
-                  aria-label={t("Search tasks")}
-                />
-                {searchInput && (
-                  <button
-                    type="button"
-                    className="tsk-search-clear"
-                    aria-label={t("Clear search")}
-                    onClick={() => setSearchInput("")}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <div
-                className="f-chip-group tsk-cat-chips"
-                role="group"
-                aria-label={t("Category filters")}
-              >
-                {TASK_GOAL_FILTERS.map((f) => (
-                  <button
-                    key={f.id || "all"}
-                    type="button"
-                    aria-pressed={goalFilter === f.id}
-                    className={`tsk-chip ${goalFilter === f.id ? "is-selected" : ""}`}
-                    onClick={() => setGoalFilter(f.id)}
-                  >
-                    {t(f.label)}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="tsk-rail-scroll">
-              {chatDrafts.length > 0 && (
-                <div
-                  className="tsk-drafts-block"
-                  role="region"
-                  aria-label={t("Drafts from Chat")}
-                >
-                  <div className="tsk-drafts-head">
-                    <span>{t("Drafts from Chat")}</span>
-                    <span className="f-pill">{chatDrafts.length}</span>
-                  </div>
-                  {chatDrafts.map((d) => (
-                    <div key={d.id} className="tsk-draft-card">
-                      <strong>{d.name}</strong>
-                      {d.description && <p>{d.description}</p>}
-                      <div className="tsk-draft-actions">
-                        <button
-                          type="button"
-                          className="wt-btn-soft"
-                          onClick={() =>
-                            setComposerState({
-                              mode: "single",
-                              draft: {
-                                name: d.name,
-                                goalObjective: d.description,
-                                intervalSec: d.intervalSeconds,
-                              },
-                              draftMemoryId: d.id,
-                            })
-                          }
-                        >
-                          {t("Schedule")}
-                        </button>
-                        <button
-                          type="button"
-                          className="wt-btn-soft"
-                          onClick={() =>
-                            launchChatPrompt({
-                              profileId,
-                              title: d.name,
-                              prompt: d.description,
-                            })
-                          }
-                        >
-                          {t("Run in Chat")}
-                        </button>
-                        <button
-                          type="button"
-                          className="f-icon-btn"
-                          aria-label={t("Dismiss")}
-                          onClick={() => void dismissChatDraft(d.id)}
-                        >
-                          <X size={12} aria-hidden="true" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {tasks.length === 0 ? (
-                <div className="tsk-rail-empty">
-                  <p>{t("No tasks matching this filter.")}</p>
-                  <div className="tsk-empty-actions">
-                    <button
-                      type="button"
-                      className="wt-btn-soft"
-                      onClick={() => setLibraryOpen(true)}
-                    >
-                      {t("Templates")}
-                    </button>
-                    <button
-                      type="button"
-                      className="wt-btn-rose-sm"
-                      onClick={() => setComposerState({ mode: "single" })}
-                    >
-                      {t("New Task")}
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="tsk-list" role="list" aria-label={t("Tasks")}>
-                  {tasks.map((task) => {
-                    const selected = task.id === selectedId;
-                    return (
-                      <button
-                        key={task.id}
-                        type="button"
-                        role="listitem"
-                        className={`tsk-row ${selected ? "is-selected" : ""}`}
-                        aria-current={selected ? "true" : undefined}
-                        onClick={() => setSelectedId(task.id)}
-                      >
-                        <div className="tsk-row-top">
-                          <span className="tsk-row-name">
-                            <span
-                              className={`tsk-dot ${statusPillTone(task.status)}`}
-                              aria-hidden="true"
-                            />
-                            <span>{task.name}</span>
-                          </span>
-                          <span className="tsk-row-tag">
-                            {t(taskDomainLabel(task.goalDomain))}
-                          </span>
-                        </div>
-                        <div className="tsk-row-meta f-mono">
-                          <span>{formatTaskSchedule(task)}</span>
-                          <span>
-                            {task.runCount}{" "}
-                            {task.runCount === 1 ? t("run") : t("runs")}
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </aside>
+          <TaskListSidebar
+            t={t}
+            searchInput={searchInput}
+            onChangeSearch={setSearchInput}
+            goalFilter={goalFilter}
+            onChangeGoalFilter={setGoalFilter}
+            chatDrafts={chatDrafts}
+            onScheduleDraft={(draft) =>
+              setComposerState({
+                mode: "single",
+                draft: {
+                  name: draft.name,
+                  goalObjective: draft.goalObjective,
+                  intervalSec: draft.intervalSec,
+                },
+                draftMemoryId: draft.draftMemoryId,
+              })
+            }
+            onRunDraftInChat={(draft) =>
+              launchChatPrompt({
+                profileId,
+                title: draft.title,
+                prompt: draft.prompt,
+              })
+            }
+            onDismissDraft={(id) => void dismissChatDraft(id)}
+            tasks={tasks}
+            selectedId={selectedId}
+            onSelectTask={setSelectedId}
+            onOpenTemplates={() => setLibraryOpen(true)}
+            onOpenNewTask={() => setComposerState({ mode: "single" })}
+          />
 
           <div className="tsk-detail-wrap">
             <TaskRunInspector

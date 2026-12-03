@@ -8,7 +8,6 @@ import {
   useRef,
   useState,
   type ReactNode,
-  type FormEvent,
 } from "react";
 import { initialState, reducer, restoreState, STORAGE_KEY } from "./state";
 import { useCore } from "./core";
@@ -96,43 +95,6 @@ export type AgentSettingsDraft = {
   baseline: string;
 };
 export type ChatModelDraft = { connectionRef: string; model: string };
-export type FocusedRun = { instanceId: string; profileId: string; id: string };
-export type TaskInputDraft = {
-  name: string;
-  text: string;
-  prompt: string;
-  bot: string;
-  news: string;
-  age: number;
-  contains: string;
-  seconds: number;
-  unit: number;
-  runs: number;
-  calendarMode: boolean;
-  cronMode: boolean;
-  zone: string;
-  cron: { enabled: boolean; expression: string };
-  at: string;
-  analyze: boolean;
-  failure: "required" | "optional";
-  overridden: boolean;
-  connectionRef: string;
-  model: string;
-  session: string;
-  input: number;
-  output: number;
-  deadline?: number;
-  perCall?: number;
-  budget?: number;
-  minutes: number;
-};
-export type TaskComposerDraft = {
-  open: boolean;
-  watchMode: boolean;
-  seedId?: string;
-  kind?: "reminder" | "analysis";
-  inputs?: Record<"reminder" | "analysis" | "watch", TaskInputDraft>;
-};
 function loadInitialState() {
   try {
     return restoreState(localStorage.getItem(STORAGE_KEY));
@@ -156,9 +118,13 @@ function getRoute() {
   const aliases: Record<string, string> = {
     dashboard: "overview",
     "agents/chat": "chat",
+    "agents/review": "chat",
     intel: "news",
-    memory: "agents/memory",
-    "agents/bots": "agents/tasks",
+    "agents/news": "news",
+    memory: "chat",
+    "agents/memory": "chat",
+    "agents/bots": "tasks",
+    "agents/tasks": "tasks",
     terminals: "trade",
     "terminals/jupiter": "trade",
     "terminals/hyperliquid": "trade",
@@ -193,7 +159,7 @@ function getRoute() {
   )
     return "mine";
   if (route === "wallets") return "wallets/overview";
-  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|agents\/(review|bots|tasks|news|memory)|wallets\/(overview|accounts|permissions|security|activity))$/.test(
+  return /^(overview|mine(\/(assets|strategies|portfolio|stake))?|trade(\/(strategies|pools|desk|journal))?|tasks|news|chat|wallets\/(overview|accounts|permissions|security|activity))$/.test(
     route,
   )
     ? route
@@ -341,17 +307,12 @@ function useWorkspaceState() {
       window.clearInterval(timer);
     };
   }, [core.mode, core.instanceId, core.request]);
-  const [focusedTask, setFocusedTask] = useState("");
-  const [focusedRun, setFocusedRun] = useState<FocusedRun | null>(null);
   const [chatDrafts, setChatDrafts] = useState(new Map<string, string>());
   const [chatModelDrafts, setChatModelDrafts] = useState(
     new Map<string, ChatModelDraft>(),
   );
   const [agentSettingsDrafts, setAgentSettingsDrafts] = useState(
     new Map<string, AgentSettingsDraft>(),
-  );
-  const [taskComposerDrafts, setTaskComposerDrafts] = useState(
-    new Map<string, TaskComposerDraft>(),
   );
   const [setupOpen, setSetupOpen] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
@@ -403,7 +364,6 @@ function useWorkspaceState() {
     setProvidersPreset(null);
   }, []);
   const [noticesOpen, setNoticesOpen] = useState(false);
-  const [actionOpen, setActionOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const [pendingChatPrompt, setPendingChatPrompt] =
@@ -412,11 +372,6 @@ function useWorkspaceState() {
     useState<PendingChatThread | null>(null);
   const [storageError, setStorageError] = useState(false);
   const [toast, setToast] = useState("");
-  const [messages, setMessages] = useState<{ role: string; text: string }[]>(
-    [],
-  );
-  const [message, setMessage] = useState("");
-  const [memoryText, setMemoryText] = useState("");
   const [profileName, setProfileName] = useState("");
   const profile = state.profiles.find((p) => p.id === state.selectedProfile)!;
   const [section, tab = "overview"] = route.split("/");
@@ -431,10 +386,6 @@ function useWorkspaceState() {
       const next = getRoute();
       if (/^#terminals(\/(jupiter|hyperliquid))?$/.test(window.location.hash))
         window.history.replaceState(window.history.state, "", `#${next}`);
-      if (window.location.hash === "#agents/bots") {
-        setFocusedTask("strategies");
-        window.history.replaceState(window.history.state, "", `#${next}`);
-      }
       if (
         next === "mine" &&
         window.location.hash !== "#mine" &&
@@ -461,10 +412,6 @@ function useWorkspaceState() {
     const id = setTimeout(() => setToast(""), 4500);
     return () => clearTimeout(id);
   }, [toast]);
-  useEffect(() => {
-    setMessages([]);
-    setMessage("");
-  }, [state.selectedProfile]);
   const launchChatPrompt = useCallback(
     (input: {
       profileId: string;
@@ -519,40 +466,17 @@ function useWorkspaceState() {
     },
     [dispatch],
   );
-  const sendChat = useCallback(
-    (event: FormEvent) => {
-      event.preventDefault();
-      const text = message.trim();
-      if (!text) return;
-      setMessages((old) => [
-        ...old,
-        { role: "you", text },
-        {
-          role: "agent",
-          text: "Example response: I can help turn this into a reviewable task or strategy. In the working app I would use your selected sources and provider, then show the inputs, limits and proposed action. This prototype has not contacted an AI provider.",
-        },
-      ]);
-      setMessage("");
-    },
-    [message],
-  );
   return useMemo(
     () => ({
       core,
       streamClient: streamClientRef.current ?? undefined,
       agents,
-      focusedTask,
-      setFocusedTask,
-      focusedRun,
-      setFocusedRun,
       chatDrafts,
       setChatDrafts,
       chatModelDrafts,
       setChatModelDrafts,
       agentSettingsDrafts,
       setAgentSettingsDrafts,
-      taskComposerDrafts,
-      setTaskComposerDrafts,
       state,
       dispatch,
       route,
@@ -568,8 +492,6 @@ function useWorkspaceState() {
       clearProvidersPreset,
       noticesOpen,
       setNoticesOpen,
-      actionOpen,
-      setActionOpen,
       profileOpen,
       setProfileOpen,
       resetOpen,
@@ -577,12 +499,6 @@ function useWorkspaceState() {
       storageError,
       toast,
       setToast,
-      messages,
-      setMessages,
-      message,
-      setMessage,
-      memoryText,
-      setMemoryText,
       profileName,
       setProfileName,
       profile,
@@ -591,7 +507,6 @@ function useWorkspaceState() {
       unread,
       navigate,
       notify,
-      sendChat,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,
@@ -605,12 +520,9 @@ function useWorkspaceState() {
       core,
       agents,
       appUpdate,
-      focusedTask,
-      focusedRun,
       chatDrafts,
       chatModelDrafts,
       agentSettingsDrafts,
-      taskComposerDrafts,
       state,
       dispatch,
       route,
@@ -624,14 +536,10 @@ function useWorkspaceState() {
       openProvidersWith,
       clearProvidersPreset,
       noticesOpen,
-      actionOpen,
       profileOpen,
       resetOpen,
       storageError,
       toast,
-      messages,
-      message,
-      memoryText,
       profileName,
       profile,
       section,
@@ -639,7 +547,6 @@ function useWorkspaceState() {
       unread,
       navigate,
       notify,
-      sendChat,
       pendingChatPrompt,
       launchChatPrompt,
       clearChatPrompt,

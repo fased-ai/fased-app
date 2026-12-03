@@ -21,7 +21,7 @@ import {
   type Provider,
   type WalletMode,
 } from "../state";
-import { Badge, Dialog } from "../components/shared";
+import { Dialog } from "../components/shared";
 import { useWorkspace } from "../workspace";
 
 const SettingsModal = lazy(() =>
@@ -34,7 +34,6 @@ export function WorkspaceDialogs() {
     core,
     agents,
     dispatch,
-    route,
     setupOpen,
     setSetupOpen,
     settingsModalTab,
@@ -44,17 +43,13 @@ export function WorkspaceDialogs() {
     setProvidersOpen,
     noticesOpen,
     setNoticesOpen,
-    actionOpen,
-    setActionOpen,
     profileOpen,
     setProfileOpen,
     resetOpen,
     setResetOpen,
     setToast,
-    setMessages,
     profileName,
     setProfileName,
-    profile,
     navigate,
     notify,
   } = useWorkspace();
@@ -520,62 +515,6 @@ export function WorkspaceDialogs() {
           </div>
         </Dialog>
       )}
-      {actionOpen && (
-        <Dialog
-          title={uiText("Review an action before it runs")}
-          onClose={() => setActionOpen(false)}
-        >
-          <div className="setup-body">
-            <Badge>{uiText("SIMULATED · NOT SIGNABLE")}</Badge>
-            <h3>{uiText("Example allocation review")}</h3>
-            <p>
-              {uiText(
-                "Actions become structured records with explicit authority. A chat message is not a wallet permission.",
-              )}
-            </p>
-            <dl className="review-list">
-              <div>
-                <dt>{uiText("Profile")}</dt>
-                <dd>{profile.name}</dd>
-              </div>
-              <div>
-                <dt>{uiText("Requested action")}</dt>
-                <dd>{uiText("Read and compare a draft strategy")}</dd>
-              </div>
-              <div>
-                <dt>{uiText("Funds or destination")}</dt>
-                <dd>{uiText("None")}</dd>
-              </div>
-              <div>
-                <dt>{uiText("Financial permission")}</dt>
-                <dd>{uiText("Not granted")}</dd>
-              </div>
-              <div>
-                <dt>{uiText("Result")}</dt>
-                <dd>{uiText("Local preview record only")}</dd>
-              </div>
-            </dl>
-          </div>
-          <div className="dialog-footer">
-            <button className="secondary" onClick={() => setActionOpen(false)}>
-              {uiText("Cancel")}
-            </button>
-            <button
-              className="primary"
-              onClick={() => {
-                setActionOpen(false);
-                notify(
-                  "Action preview recorded",
-                  "An illustrative read-only review was recorded. No permission was granted and no operation was submitted.",
-                );
-              }}
-            >
-              {uiText("Record preview ")}
-              <Check size={14} />
-            </button>
-          </div>
-        </Dialog>
-      )}
       {profileOpen && (
         <Dialog
           title={uiText("New agent")}
@@ -605,7 +544,7 @@ export function WorkspaceDialogs() {
                   setInstructions("");
                   setProfileOpen(false);
                   closeSettingsModal();
-                  if (route !== "agents/review") navigate("chat");
+                  navigate("chat");
                 }
                 return;
               }
@@ -781,7 +720,6 @@ export function WorkspaceDialogs() {
               className="primary"
               onClick={() => {
                 dispatch({ type: "reset" });
-                setMessages([]);
                 setResetOpen(false);
                 navigate("overview");
                 setToast("Prototype preferences reset");
