@@ -10,16 +10,17 @@ fixture_ca_base64='@FIXTURE_CA_BASE64@'
 
 die() { printf 'Fased: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf 'Usage: install-cli.sh [--local|--server|--connect] [--transport tailscale|cloudflare|domain|ssh] [--domain HOST] [--open|--start|--stop|--status|--uninstall] [--purge] [--upgrade] [--no-autostart] [--prepare-host] [--listen 127.0.0.1:PORT]\n'
+  printf 'Usage: install-cli.sh [--local|--server|--connect] [--hardened] [--transport tailscale|cloudflare|domain|ssh] [--domain HOST] [--open|--start|--stop|--status|--uninstall] [--purge] [--upgrade] [--no-autostart] [--prepare-host] [--listen 127.0.0.1:PORT]\n'
 }
 
 profile='' action=install listen='127.0.0.1:7331'
-server_transport='' server_domain='' purge=0 upgrade=0 no_autostart=0 prepare_host=0
+server_transport='' server_domain='' hardened=0 purge=0 upgrade=0 no_autostart=0 prepare_host=0
 while (($#)); do
   case "$1" in
     --local) profile=local; shift ;;
     --server|--remote) profile=server; shift ;;
     --connect) profile=connect; shift ;;
+    --hardened) hardened=1; shift ;;
     --transport) (($# >= 2)) || die 'Missing server transport.'; server_transport=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'); shift 2 ;;
     --domain) (($# >= 2)) || die 'Missing server domain.'; server_domain=$2; shift 2 ;;
     --open|--start|--stop|--status)
@@ -41,6 +42,9 @@ done
 [[ $entry_version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$ && ( $development_only == 0 || $development_only == 1 ) ]] || die 'No trusted installer release is published yet.'
 if [[ $profile == connect && $action != install ]]; then
   die 'Connect does not manage an installation.'
+fi
+if [[ $hardened == 1 && $profile != server ]]; then
+  die '--hardened requires --server.'
 fi
 if [[ -n $server_transport || -n $server_domain ]]; then
   [[ $profile == server && $action == install ]] || die '--transport and --domain require --server.'
@@ -98,8 +102,14 @@ else
   die 'Invalid installer binding.'
 fi
 
+if [[ $hardened == 1 && $os_name != linux ]]; then
+  die '--hardened is supported on Linux only.'
+fi
+
 if [[ $(id -u) == 0 ]]; then
-  die 'Run Fased CLI setup from your ordinary user account, without sudo.'
+  if [[ $profile != server || $hardened != 1 || $os_name != linux ]]; then
+    die 'Run Fased CLI setup from your ordinary user account, without sudo.'
+  fi
 fi
 
 if [[ $os_name == darwin ]]; then
@@ -115,7 +125,17 @@ fi
 
 if [[ $action != install ]]; then
   installed_bin=''
-  if [[ $profile == server ]]; then
+  if [[ $profile == server && $hardened == 1 ]]; then
+    installed_bin='/usr/local/bin/fased-app'
+    [[ -x $installed_bin ]] || die 'No installed hardened Fased server binary was found.'
+    hard_args=(server "$action" --hardened)
+    if [[ $action == uninstall && $purge == 1 ]]; then hard_args+=(--purge); fi
+    if [[ $action == status || $action == uninstall ]]; then
+      if [[ $(id -u) != 0 ]]; then exec sudo "$installed_bin" "${hard_args[@]}"; fi
+      exec "$installed_bin" "${hard_args[@]}"
+    fi
+    die "Use 'sudo fased-app server status|uninstall --hardened' or systemctl for hardened Server lifecycle."
+  elif [[ $profile == server ]]; then
     installed_bin="$server_root/fased-app"
     [[ -x $installed_bin ]] || die 'No installed Fased server binary was found.'
     case "$action" in
@@ -254,9 +274,15 @@ case "$profile" in
     fi
     ;;
   server)
-    srv_args=(server install --transport "$server_transport" --listen "$listen")
+    srv_args=(server install)
+    if [[ $hardened == 1 ]]; then srv_args+=(--hardened); fi
+    srv_args+=(--transport "$server_transport" --listen "$listen")
     if [[ -n $server_domain ]]; then srv_args+=(--domain "$server_domain"); fi
-    "$bundle_engine" "${srv_args[@]}"
+    if [[ $hardened == 1 && $(id -u) != 0 ]]; then
+      sudo "$bundle_engine" "${srv_args[@]}"
+    else
+      "$bundle_engine" "${srv_args[@]}"
+    fi
     ;;
   connect)
     [[ $has_tty == 1 ]] || die 'Run this command in an interactive terminal.'

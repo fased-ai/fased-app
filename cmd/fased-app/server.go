@@ -25,28 +25,38 @@ import (
 )
 
 type serverInitPlan struct {
-	ServiceManager string            `json:"serviceManager,omitempty"`
-	ServiceFile    string            `json:"serviceFile,omitempty"`
-	Transport      string            `json:"transport"`
-	Listen         string            `json:"listen"`
-	DataDir        string            `json:"dataDir"`
-	PublicOrigin   string            `json:"publicOrigin,omitempty"`
-	ServiceUnit    string            `json:"serviceUnit"`
-	CompanionFile  string            `json:"companionFile,omitempty"`
-	CompanionBody  string            `json:"companionBody,omitempty"`
-	Commands       []string          `json:"commands"`
-	WrittenFiles   map[string]string `json:"writtenFiles,omitempty"`
+	Hardened          bool              `json:"hardened,omitempty"`
+	ServiceManager    string            `json:"serviceManager,omitempty"`
+	ServiceFile       string            `json:"serviceFile,omitempty"`
+	SignerServiceFile string            `json:"signerServiceFile,omitempty"`
+	Transport         string            `json:"transport"`
+	Listen            string            `json:"listen"`
+	DataDir           string            `json:"dataDir"`
+	SignerDataDir     string            `json:"signerDataDir,omitempty"`
+	SocketPath        string            `json:"socketPath,omitempty"`
+	PublicOrigin      string            `json:"publicOrigin,omitempty"`
+	ServiceUnit       string            `json:"serviceUnit"`
+	SignerServiceUnit string            `json:"signerServiceUnit,omitempty"`
+	CompanionFile     string            `json:"companionFile,omitempty"`
+	CompanionBody     string            `json:"companionBody,omitempty"`
+	Commands          []string          `json:"commands"`
+	WrittenFiles      map[string]string `json:"writtenFiles,omitempty"`
 }
 
 type serverConfig struct {
 	Version        int    `json:"version"`
+	Hardened       bool   `json:"hardened,omitempty"`
 	ServiceManager string `json:"serviceManager,omitempty"`
 	Transport      string `json:"transport"`
 	Listen         string `json:"listen"`
 	PublicOrigin   string `json:"publicOrigin,omitempty"`
 	DataDir        string `json:"dataDir"`
+	SignerDataDir  string `json:"signerDataDir,omitempty"`
 	BinaryPath     string `json:"binaryPath"`
 	UnitPath       string `json:"unitPath"`
+	SignerUnitPath string `json:"signerUnitPath,omitempty"`
+	SocketPath     string `json:"socketPath,omitempty"`
+	CredDir        string `json:"credDir,omitempty"`
 	CompanionPath  string `json:"companionPath,omitempty"`
 }
 
@@ -477,10 +487,13 @@ WantedBy=default.target
 func serverInitCommand(args []string, defaultDataDir string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server init", flag.ContinueOnError)
 	f.SetOutput(errOut)
+	hardened := f.Bool("hardened", false, "generate hardened separate-UID systemd units (fased-signer + fased-app) with systemd-creds")
 	transport := f.String("transport", "tailscale", "remote ingress: tailscale, cloudflare, domain, or ssh")
 	domain := f.String("domain", "", "HTTPS domain (required for tailscale *.ts.net, cloudflare, or domain)")
 	listen := f.String("listen", "127.0.0.1:7331", "loopback listener")
 	dataDir := f.String("data-dir", defaultDataDir, "private instance state directory")
+	signerDataDir := f.String("signer-data-dir", hardenedDefaultSignerDataDir, "isolated signer state directory (with --hardened)")
+	credDir := f.String("cred-dir", hardenedDefaultCredDir, "encrypted systemd-creds directory (with --hardened)")
 	serviceManager := f.String("service-manager", "auto", "service manager: auto, systemd, launchd, or windows")
 	outputDir := f.String("output-dir", "", "optional directory to write service unit and proxy config")
 	binPath := f.String("binary", "", "path to fased-app binary for service definition")
@@ -491,17 +504,36 @@ func serverInitCommand(args []string, defaultDataDir string, out, errOut io.Writ
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
+	visited := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
 
+	if *hardened && !visited["data-dir"] {
+		*dataDir = hardenedDefaultAppDataDir
+	}
 	resolvedBin := strings.TrimSpace(*binPath)
 	if resolvedBin == "" {
-		if exe, err := os.Executable(); err == nil && exe != "" {
+		if *hardened {
+			resolvedBin = hardenedDefaultBinary
+		} else if exe, err := os.Executable(); err == nil && exe != "" {
 			resolvedBin = exe
 		} else {
 			resolvedBin = "fased-app"
 		}
 	}
 
-	plan, err := buildServerInitPlanForManager(*transport, *domain, *listen, *dataDir, resolvedBin, *serviceManager)
+	var (
+		plan serverInitPlan
+		err  error
+	)
+	if *hardened {
+		mgr, mErr := normalizeServerServiceManager(*serviceManager)
+		if mErr != nil {
+			return mErr
+		}
+		plan, err = buildHardenedServerInitPlan(*transport, *domain, *listen, *dataDir, *signerDataDir, resolvedBin, *credDir, mgr)
+	} else {
+		plan, err = buildServerInitPlanForManager(*transport, *domain, *listen, *dataDir, resolvedBin, *serviceManager)
+	}
 	if err != nil {
 		return err
 	}
@@ -515,6 +547,13 @@ func serverInitCommand(args []string, defaultDataDir string, out, errOut io.Writ
 			return err
 		}
 		written := map[string]string{}
+		if plan.SignerServiceFile != "" && plan.SignerServiceUnit != "" {
+			signerPath := filepath.Join(outAbs, plan.SignerServiceFile)
+			if err := os.WriteFile(signerPath, []byte(plan.SignerServiceUnit), 0644); err != nil {
+				return err
+			}
+			written["signerServiceUnit"] = signerPath
+		}
 		unitPath := filepath.Join(outAbs, plan.ServiceFile)
 		if err := os.WriteFile(unitPath, []byte(plan.ServiceUnit), 0600); err != nil {
 			return err
@@ -543,6 +582,9 @@ func serverInitCommand(args []string, defaultDataDir string, out, errOut io.Writ
 			fmt.Fprintf(out, "Wrote %s: %s\n", k, p)
 		}
 	} else {
+		if plan.SignerServiceUnit != "" {
+			fmt.Fprintf(out, "\n--- %s ---\n%s", plan.SignerServiceFile, plan.SignerServiceUnit)
+		}
 		fmt.Fprintf(out, "\n--- %s ---\n%s", plan.ServiceFile, plan.ServiceUnit)
 		if plan.CompanionFile != "" {
 			fmt.Fprintf(out, "\n--- %s ---\n%s", plan.CompanionFile, plan.CompanionBody)
@@ -578,10 +620,13 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 
 	f := flag.NewFlagSet("server install", flag.ContinueOnError)
 	f.SetOutput(errOut)
+	hardened := f.Bool("hardened", false, "install canonical hardened separate-UID Linux systemd Custody V2 topology (fased-signer + fased-app)")
 	transport := f.String("transport", "", "remote ingress: tailscale, cloudflare, domain, or ssh (default ssh)")
 	domain := f.String("domain", "", "HTTPS domain (required for tailscale *.ts.net, cloudflare, or domain)")
 	listen := f.String("listen", "127.0.0.1:7331", "loopback listener")
 	dataDir := f.String("data-dir", defaultDataDir, "private instance state directory")
+	signerDataDir := f.String("signer-data-dir", hardenedDefaultSignerDataDir, "isolated signer state directory (with --hardened)")
+	credDir := f.String("cred-dir", hardenedDefaultCredDir, "encrypted systemd-creds directory (with --hardened)")
 	prefix := f.String("prefix", prefixDefault, "server binary installation directory")
 	serviceManager := f.String("service-manager", "auto", "service manager: auto, systemd, launchd, or windows")
 	serviceDir := f.String("service-dir", "", "service unit/plist/task directory")
@@ -596,17 +641,12 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
+	visited := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
 
 	manager, err := normalizeServerServiceManager(*serviceManager)
 	if err != nil {
 		return err
-	}
-	resolvedServiceDir, err := resolveServerServiceDir(manager, *serviceDir, *systemdDir)
-	if err != nil {
-		return err
-	}
-	if resolvedServiceDir == "" {
-		return errors.New("service directory required")
 	}
 
 	chosenTransport := strings.ToLower(strings.TrimSpace(*transport))
@@ -615,6 +655,31 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 			return errors.New("--transport is required when --domain is set")
 		}
 		chosenTransport = "ssh"
+	}
+
+	if *hardened {
+		if !visited["data-dir"] {
+			*dataDir = hardenedDefaultAppDataDir
+		}
+		if !visited["prefix"] {
+			*prefix = filepath.Dir(hardenedDefaultBinary)
+		}
+		resolvedServiceDir := hardenedDefaultSystemdDir
+		if visited["service-dir"] || visited["systemd-dir"] {
+			resolvedServiceDir, err = resolveServerServiceDir(manager, *serviceDir, *systemdDir)
+			if err != nil {
+				return err
+			}
+		}
+		return installHardenedServer(manager, chosenTransport, *domain, *listen, *dataDir, *signerDataDir, *prefix, resolvedServiceDir, *credDir, *binPath, *start, *noQR, *jsonOut, out)
+	}
+
+	resolvedServiceDir, err := resolveServerServiceDir(manager, *serviceDir, *systemdDir)
+	if err != nil {
+		return err
+	}
+	if resolvedServiceDir == "" {
+		return errors.New("service directory required")
 	}
 
 	absData, err := filepath.Abs(*dataDir)
@@ -823,6 +888,7 @@ func serverInstallCommand(args []string, defaultDataDir string, out, errOut io.W
 func serverControlCommand(action string, args []string, defaultDataDir string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server "+action, flag.ContinueOnError)
 	f.SetOutput(errOut)
+	hardened := f.Bool("hardened", false, "manage canonical hardened system systemd units")
 	dataDir := f.String("data-dir", defaultDataDir, "private instance state directory")
 	serviceManager := f.String("service-manager", "auto", "service manager: auto, systemd, launchd, or windows")
 	jsonOut := f.Bool("json", false, "output JSON")
@@ -831,6 +897,11 @@ func serverControlCommand(action string, args []string, defaultDataDir string, o
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	visited := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if *hardened && !visited["data-dir"] {
+		*dataDir = hardenedDefaultAppDataDir
 	}
 	absData, err := filepath.Abs(*dataDir)
 	if err != nil {
@@ -841,10 +912,14 @@ func serverControlCommand(action string, args []string, defaultDataDir string, o
 		return err
 	}
 	unitPath := ""
+	useHardened := *hardened
 	if raw, rErr := core.ReadPrivateFile(filepath.Join(absData, serverConfigFile)); rErr == nil {
 		var cfg serverConfig
 		if json.Unmarshal(raw, &cfg) == nil {
 			unitPath = cfg.UnitPath
+			if cfg.Hardened {
+				useHardened = true
+			}
 			if (strings.TrimSpace(*serviceManager) == "" || strings.EqualFold(*serviceManager, "auto")) && cfg.ServiceManager != "" {
 				if norm, nErr := normalizeServerServiceManager(cfg.ServiceManager); nErr == nil {
 					manager = norm
@@ -854,6 +929,16 @@ func serverControlCommand(action string, args []string, defaultDataDir string, o
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	if useHardened {
+		if err := controlHardenedServerService(ctx, action); err != nil {
+			return err
+		}
+		if *jsonOut {
+			return json.NewEncoder(out).Encode(map[string]any{"action": action, "hardened": true, "serviceManager": "systemd", "ok": true})
+		}
+		fmt.Fprintf(out, "Hardened server %s completed (systemd)\n", action)
+		return nil
+	}
 	if err := controlServerService(ctx, manager, unitPath, action); err != nil {
 		return err
 	}
@@ -867,7 +952,10 @@ func serverControlCommand(action string, args []string, defaultDataDir string, o
 func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server uninstall", flag.ContinueOnError)
 	f.SetOutput(errOut)
+	hardened := f.Bool("hardened", false, "uninstall canonical hardened system systemd units")
 	dataDir := f.String("data-dir", defaultDataDir, "private instance state directory")
+	signerDataDir := f.String("signer-data-dir", hardenedDefaultSignerDataDir, "isolated signer state directory (with --hardened)")
+	credDir := f.String("cred-dir", hardenedDefaultCredDir, "encrypted systemd-creds directory (with --hardened)")
 	serviceManager := f.String("service-manager", "auto", "service manager: auto, systemd, launchd, or windows")
 	serviceDir := f.String("service-dir", "", "service unit/plist/task directory")
 	systemdDir := f.String("systemd-dir", "", "systemd unit directory (alias for --service-dir)")
@@ -878,6 +966,11 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
+	}
+	visited := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if *hardened && !visited["data-dir"] {
+		*dataDir = hardenedDefaultAppDataDir
 	}
 	absData, err := filepath.Abs(*dataDir)
 	if err != nil {
@@ -893,8 +986,10 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 	unitPath := ""
 	cfgPath := filepath.Join(absData, serverConfigFile)
 	var cfg serverConfig
+	hasCfg := false
 	if raw, rErr := core.ReadPrivateFile(cfgPath); rErr == nil {
 		if json.Unmarshal(raw, &cfg) == nil {
+			hasCfg = true
 			if cfg.UnitPath != "" {
 				unitPath = cfg.UnitPath
 			}
@@ -904,6 +999,38 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 				}
 			}
 		}
+	}
+	useHardened := *hardened || (hasCfg && cfg.Hardened)
+	if useHardened {
+		appUnitPath := unitPath
+		if appUnitPath == "" {
+			resolvedDir := hardenedDefaultSystemdDir
+			if visited["service-dir"] || visited["systemd-dir"] {
+				if d, dErr := resolveServerServiceDir("systemd", *serviceDir, *systemdDir); dErr == nil && d != "" {
+					resolvedDir = d
+				}
+			}
+			appUnitPath = filepath.Join(resolvedDir, hardenedAppUnitName)
+		}
+		signerUnitPath := cfg.SignerUnitPath
+		if signerUnitPath == "" {
+			signerUnitPath = filepath.Join(filepath.Dir(appUnitPath), hardenedSignerUnitName)
+		}
+		effSignerData := *signerDataDir
+		if !visited["signer-data-dir"] && cfg.SignerDataDir != "" {
+			effSignerData = cfg.SignerDataDir
+		}
+		absSignerData, sErr := filepath.Abs(effSignerData)
+		if sErr != nil {
+			return sErr
+		}
+		effCredDir := *credDir
+		if !visited["cred-dir"] && cfg.CredDir != "" {
+			effCredDir = cfg.CredDir
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return uninstallHardenedServer(ctx, &cfg, absData, absSignerData, appUnitPath, signerUnitPath, effCredDir, *purge, *jsonOut, out)
 	}
 	if unitPath == "" {
 		if resolvedDir, dErr := resolveServerServiceDir(manager, *serviceDir, *systemdDir); dErr == nil && resolvedDir != "" {
@@ -976,6 +1103,7 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 func serverStatusCommand(args []string, defaultDataDir string, out, errOut io.Writer) error {
 	f := flag.NewFlagSet("server status", flag.ContinueOnError)
 	f.SetOutput(errOut)
+	hardened := f.Bool("hardened", false, "inspect canonical hardened system systemd server")
 	dir := f.String("data-dir", defaultDataDir, "private instance state directory")
 	jsonOut := f.Bool("json", false, "output JSON")
 	if err := f.Parse(args); err != nil {
@@ -984,37 +1112,83 @@ func serverStatusCommand(args []string, defaultDataDir string, out, errOut io.Wr
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional arguments")
 	}
+	visited := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { visited[fl.Name] = true })
+	if *hardened && !visited["data-dir"] {
+		*dir = hardenedDefaultAppDataDir
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
+	var cfg serverConfig
+	hasCfg := false
+	if raw, rErr := core.ReadPrivateFile(filepath.Join(*dir, serverConfigFile)); rErr == nil {
+		if json.Unmarshal(raw, &cfg) == nil {
+			hasCfg = true
+		}
+	}
+
 	client, err := core.NewClient(ctx, *dir)
 	if err != nil {
-		if errors.Is(err, core.ErrCoreUnavailable) {
-			cfgPath := filepath.Join(*dir, serverConfigFile)
-			if raw, rErr := core.ReadPrivateFile(cfgPath); rErr == nil {
-				var cfg serverConfig
-				if json.Unmarshal(raw, &cfg) == nil {
-					_, unitErr := os.Stat(cfg.UnitPath)
-					status := map[string]any{
-						"running":       false,
-						"transport":     cfg.Transport,
-						"listen":        cfg.Listen,
-						"publicOrigin":  cfg.PublicOrigin,
-						"unitPath":      cfg.UnitPath,
-						"unitInstalled": unitErr == nil,
-						"pairedDevices": 0,
+		if errors.Is(err, core.ErrCoreUnavailable) && hasCfg {
+			if cfg.Hardened && probeHardenedHealth(ctx, cfg.Listen) {
+				req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+cfg.Listen+"/api/v1/health", nil)
+				if reqErr == nil {
+					resp, dErr := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+					if dErr == nil {
+						var health core.Health
+						decErr := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&health)
+						_ = resp.Body.Close()
+						if resp.StatusCode == http.StatusOK && decErr == nil {
+							status := map[string]any{
+								"running":        true,
+								"hardened":       true,
+								"instanceId":     health.InstanceID,
+								"version":        health.Version,
+								"transport":      cfg.Transport,
+								"listen":         cfg.Listen,
+								"publicOrigin":   cfg.PublicOrigin,
+								"unitPath":       cfg.UnitPath,
+								"signerUnitPath": cfg.SignerUnitPath,
+								"socketPath":     cfg.SocketPath,
+							}
+							if *jsonOut {
+								return json.NewEncoder(out).Encode(status)
+							}
+							fmt.Fprintf(out, "Status:    running (%s, hardened)\nTransport: %s\nListen:    %s\n", health.Version, cfg.Transport, cfg.Listen)
+							if cfg.PublicOrigin != "" {
+								fmt.Fprintf(out, "Origin:    %s\n", cfg.PublicOrigin)
+							}
+							fmt.Fprintf(out, "Socket:    %s\n", cfg.SocketPath)
+							return nil
+						}
 					}
-					if *jsonOut {
-						return json.NewEncoder(out).Encode(status)
-					}
-					fmt.Fprintf(out, "Status:    stopped\nTransport: %s\nListen:    %s\n", cfg.Transport, cfg.Listen)
-					if cfg.PublicOrigin != "" {
-						fmt.Fprintf(out, "Origin:    %s\n", cfg.PublicOrigin)
-					}
-					fmt.Fprintf(out, "Unit:      %s (present: %v)\n", cfg.UnitPath, unitErr == nil)
-					return nil
 				}
 			}
+			_, unitErr := os.Stat(cfg.UnitPath)
+			status := map[string]any{
+				"running":       false,
+				"hardened":      cfg.Hardened,
+				"transport":     cfg.Transport,
+				"listen":        cfg.Listen,
+				"publicOrigin":  cfg.PublicOrigin,
+				"unitPath":      cfg.UnitPath,
+				"unitInstalled": unitErr == nil,
+				"pairedDevices": 0,
+			}
+			if cfg.Hardened {
+				status["signerUnitPath"] = cfg.SignerUnitPath
+				status["socketPath"] = cfg.SocketPath
+			}
+			if *jsonOut {
+				return json.NewEncoder(out).Encode(status)
+			}
+			fmt.Fprintf(out, "Status:    stopped\nTransport: %s\nListen:    %s\n", cfg.Transport, cfg.Listen)
+			if cfg.PublicOrigin != "" {
+				fmt.Fprintf(out, "Origin:    %s\n", cfg.PublicOrigin)
+			}
+			fmt.Fprintf(out, "Unit:      %s (present: %v)\n", cfg.UnitPath, unitErr == nil)
+			return nil
 		}
 		return err
 	}

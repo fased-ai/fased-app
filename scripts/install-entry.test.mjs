@@ -121,7 +121,30 @@ test("unified install.sh and install-cli.sh pin GitHub release archives, pass ba
     ]);
     assert.equal(remoteNoAuto.status, 1);
     assert.match(remoteNoAuto.stderr.toString(), /--no-autostart/);
+
+    // --hardened is strictly --server-only.
+    const localHardened = spawnSync("bash", [
+      "-c",
+      script,
+      name,
+      "--local",
+      "--hardened",
+    ]);
+    assert.equal(localHardened.status, 1);
+    assert.match(
+      localHardened.stderr.toString(),
+      /--hardened requires --server/,
+    );
+
+    assert.match(script, /--hardened/);
   }
+
+  const vpsHardened = readFileSync(
+    new URL("../deploy/vps-install-hardened.sh", import.meta.url),
+    "utf8",
+  );
+  assert.match(vpsHardened, /server install/);
+  assert.match(vpsHardened, /--hardened/);
 });
 
 test("renderDualTrackCliEntry supports loopback HTTPS fixture profile only when fixture=true", () => {

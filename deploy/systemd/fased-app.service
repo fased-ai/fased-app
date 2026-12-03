@@ -13,7 +13,7 @@ StateDirectory=fased-app
 StateDirectoryMode=0700
 LoadCredentialEncrypted=fased-provider-task-key:/etc/credstore.encrypted/fased-provider-task-key
 EnvironmentFile=-/etc/fased/app.env
-ExecStart=/usr/local/bin/fased-app serve --data-dir /var/lib/fased-app --listen 127.0.0.1:7331 --instance-location remote --require-password --custody-socket /run/fased-signer/app.sock
+ExecStart=/usr/local/bin/fased-app serve --data-dir /var/lib/fased-app --listen 127.0.0.1:7331 --instance-location remote --remote-transport ssh --require-password --custody-socket /run/fased-signer/app.sock
 Restart=on-failure
 RestartSec=3
 

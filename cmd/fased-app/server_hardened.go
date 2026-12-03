@@ -1,0 +1,768 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/providersecrets"
+)
+
+const (
+	hardenedDefaultBinary        = "/usr/local/bin/fased-app"
+	hardenedDefaultAppDataDir    = "/var/lib/fased-app"
+	hardenedDefaultSignerDataDir = "/var/lib/fased-signer"
+	hardenedDefaultSystemdDir    = "/etc/systemd/system"
+	hardenedDefaultCredDir       = "/etc/credstore.encrypted"
+	hardenedAppSocket            = "/run/fased-signer/app.sock"
+	hardenedOwnerSocket          = "/run/fased-signer/owner.sock"
+	hardenedAppUnitName          = "fased-app.service"
+	hardenedSignerUnitName       = "fased-signer.service"
+	hardenedSignerCredName       = "fased-signer-kek"
+)
+
+type hardenedUnitSpec struct {
+	Transport     string
+	Listen        string
+	AppDataDir    string
+	SignerDataDir string
+	PublicOrigin  string
+	BinaryPath    string
+	CredDir       string
+}
+
+var (
+	serverSystemctlSystem       = runSystemctlSystem
+	serverHardenedProvisionOS   = provisionHardenedLinuxOS
+	serverHardenedHealthProbe   = waitForHardenedHealth
+	serverHardenedHealthTimeout = 15 * time.Second
+)
+
+func runSystemctlSystem(ctx context.Context, args ...string) error {
+	cmd := exec.CommandContext(ctx, "systemctl", args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("systemctl %s: %s: %w", strings.Join(args, " "), msg, err)
+		}
+		return fmt.Errorf("systemctl %s: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func runRootCmd(ctx context.Context, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("%s %s: %s: %w", name, strings.Join(args, " "), msg, err)
+		}
+		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func ensureSystemGroup(ctx context.Context, group string) error {
+	if exec.CommandContext(ctx, "getent", "group", group).Run() == nil {
+		return nil
+	}
+	return runRootCmd(ctx, "groupadd", "--system", group)
+}
+
+func ensureSystemUser(ctx context.Context, userName, homeDir, primaryGroup, suppGroup string) error {
+	if exec.CommandContext(ctx, "id", "-u", userName).Run() == nil {
+		return runRootCmd(ctx, "usermod", "--gid", primaryGroup, "--append", "--groups", suppGroup, userName)
+	}
+	return runRootCmd(ctx, "useradd", "--system", "--home", homeDir, "--shell", "/usr/sbin/nologin", "--gid", primaryGroup, "--groups", suppGroup, userName)
+}
+
+func provisionHardenedSealedCred(ctx context.Context, credDir, name string) error {
+	dest := filepath.Join(credDir, name)
+	if info, err := os.Lstat(dest); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Mode().Perm()&0077 == 0 {
+		return nil
+	}
+	credsBin, err := exec.LookPath("systemd-creds")
+	if err != nil {
+		return fmt.Errorf("systemd-creds required for hardened credential provisioning: %w", err)
+	}
+	key := make([]byte, 32)
+	if _, err = rand.Read(key); err != nil {
+		return err
+	}
+	defer clear(key)
+	tmp, err := os.CreateTemp(credDir, ".cred-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	_ = tmp.Close()
+	_ = os.Chmod(tmpPath, 0600)
+	defer func() {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	cmd := exec.CommandContext(ctx, credsBin, "encrypt", "--with-key=host", "--name="+name, "-", tmpPath)
+	cmd.Stdin = bytes.NewReader(key)
+	if out, runErr := cmd.CombinedOutput(); runErr != nil {
+		return fmt.Errorf("systemd-creds encrypt %s: %s: %w", name, strings.TrimSpace(string(out)), runErr)
+	}
+	if err = os.Chmod(tmpPath, 0400); err != nil {
+		return err
+	}
+	if err = os.Rename(tmpPath, dest); err != nil {
+		return err
+	}
+	tmpPath = ""
+	return nil
+}
+
+func provisionHardenedLinuxOS(ctx context.Context, spec hardenedUnitSpec) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("hardened systemd server topology requires Linux")
+	}
+	if os.Geteuid() != 0 {
+		return errors.New("hardened server install requires root privileges (run via sudo or as root)")
+	}
+	for _, g := range []string{"fased-ipc", "fased-signer", "fased-app"} {
+		if err := ensureSystemGroup(ctx, g); err != nil {
+			return err
+		}
+	}
+	if err := ensureSystemUser(ctx, "fased-signer", spec.SignerDataDir, "fased-signer", "fased-ipc"); err != nil {
+		return err
+	}
+	if err := ensureSystemUser(ctx, "fased-app", spec.AppDataDir, "fased-app", "fased-ipc"); err != nil {
+		return err
+	}
+	if err := runRootCmd(ctx, "install", "-d", "-m", "0700", "-o", "fased-signer", "-g", "fased-signer", spec.SignerDataDir); err != nil {
+		return err
+	}
+	if err := runRootCmd(ctx, "install", "-d", "-m", "0700", "-o", "fased-app", "-g", "fased-app", spec.AppDataDir); err != nil {
+		return err
+	}
+	if err := runRootCmd(ctx, "install", "-d", "-m", "0750", "-o", "root", "-g", "root", spec.CredDir, "/etc/fased"); err != nil {
+		return err
+	}
+	if err := provisionHardenedSealedCred(ctx, spec.CredDir, hardenedSignerCredName); err != nil {
+		return err
+	}
+	if err := provisionHardenedSealedCred(ctx, spec.CredDir, providersecrets.CredentialName); err != nil {
+		return err
+	}
+	linkPath := filepath.Join(filepath.Dir(spec.BinaryPath), "fased")
+	if _, err := os.Lstat(linkPath); errors.Is(err, os.ErrNotExist) {
+		_ = os.Symlink(spec.BinaryPath, linkPath)
+	}
+	return nil
+}
+
+func buildHardenedSignerUnit(spec hardenedUnitSpec) string {
+	execArgs := []string{
+		spec.BinaryPath,
+		"signer-daemon",
+		"--data-dir", spec.SignerDataDir,
+		"--socket", hardenedAppSocket,
+		"--socket-mode", "0660",
+		"--socket-group", "fased-ipc",
+		"--allowed-app-user", "fased-app",
+		"--owner-socket", hardenedOwnerSocket,
+		"--require-os-kek",
+		"--require-owner-auth",
+	}
+	credPath := filepath.Join(spec.CredDir, hardenedSignerCredName)
+	return fmt.Sprintf(`[Unit]
+Description=Fased Custody Signer Daemon (Isolated Private Key & Policy Authority)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+User=fased-signer
+Group=fased-signer
+SupplementaryGroups=fased-ipc
+UMask=0077
+RuntimeDirectory=fased-signer
+RuntimeDirectoryMode=0750
+StateDirectory=fased-signer
+StateDirectoryMode=0700
+LoadCredentialEncrypted=%s:%s
+ExecStart=%s
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+LimitCORE=0
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @obsolete @debug @mount @reboot @swap @cpu-emulation @raw-io
+SystemCallFilter=chown fchown fchownat lchown
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10 127.0.0.0/8 ::1/128 fc00::/7 fe80::/10
+IPAddressAllow=127.0.0.53/32 127.0.0.54/32
+ReadWritePaths=%s /run/fased-signer
+
+[Install]
+WantedBy=multi-user.target
+`, hardenedSignerCredName, credPath, quoteSystemdArgs(execArgs), spec.SignerDataDir)
+}
+
+func buildHardenedAppUnit(spec hardenedUnitSpec) string {
+	execArgs := []string{
+		spec.BinaryPath,
+		"serve",
+		"--data-dir", spec.AppDataDir,
+		"--listen", spec.Listen,
+		"--instance-location", "remote",
+		"--remote-transport", spec.Transport,
+	}
+	if spec.PublicOrigin != "" {
+		execArgs = append(execArgs, "--public-origin", spec.PublicOrigin)
+	}
+	execArgs = append(execArgs, "--require-password", "--custody-socket", hardenedAppSocket)
+	credPath := filepath.Join(spec.CredDir, providersecrets.CredentialName)
+	return fmt.Sprintf(`[Unit]
+Description=Fased Unified Trading OS Core Application (No Signer Key Access)
+After=network-online.target fased-signer.service
+Requires=fased-signer.service
+
+[Service]
+Type=simple
+User=fased-app
+Group=fased-app
+SupplementaryGroups=fased-ipc
+UMask=0077
+StateDirectory=fased-app
+StateDirectoryMode=0700
+LoadCredentialEncrypted=%s:%s
+EnvironmentFile=-/etc/fased/app.env
+ExecStart=%s
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+DevicePolicy=closed
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# Keep /proc/net/tcp readable for loopback peer-UID auth checks; fased-signer.service retains ProcSubset=pid.
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+KeyringMode=private
+LimitCORE=0
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @obsolete @debug @mount @reboot @swap @cpu-emulation @raw-io
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=%s
+
+[Install]
+WantedBy=multi-user.target
+`, providersecrets.CredentialName, credPath, quoteSystemdArgs(execArgs), spec.AppDataDir)
+}
+
+func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDataDir, binPath, credDir, manager string) (serverInitPlan, error) {
+	if manager != "systemd" {
+		return serverInitPlan{}, errors.New("--hardened is supported only with systemd on Linux")
+	}
+	basePlan, err := buildServerInitPlanForManager(transport, domain, listen, appDataDir, binPath, "systemd")
+	if err != nil {
+		return serverInitPlan{}, err
+	}
+	absSigner, err := filepath.Abs(signerDataDir)
+	if err != nil {
+		return serverInitPlan{}, err
+	}
+	if strings.ContainsAny(absSigner, "\r\n\t\"'") {
+		return serverInitPlan{}, errors.New("invalid signer-data-dir path")
+	}
+	absCred, err := filepath.Abs(credDir)
+	if err != nil {
+		return serverInitPlan{}, err
+	}
+	if strings.ContainsAny(absCred, "\r\n\t\"'") {
+		return serverInitPlan{}, errors.New("invalid cred-dir path")
+	}
+	if binPath == "" {
+		binPath = hardenedDefaultBinary
+	}
+	spec := hardenedUnitSpec{
+		Transport:     basePlan.Transport,
+		Listen:        basePlan.Listen,
+		AppDataDir:    basePlan.DataDir,
+		SignerDataDir: absSigner,
+		PublicOrigin:  basePlan.PublicOrigin,
+		BinaryPath:    binPath,
+		CredDir:       absCred,
+	}
+	basePlan.Hardened = true
+	basePlan.ServiceFile = hardenedAppUnitName
+	basePlan.SignerServiceFile = hardenedSignerUnitName
+	basePlan.SignerDataDir = absSigner
+	basePlan.SocketPath = hardenedAppSocket
+	basePlan.SignerServiceUnit = buildHardenedSignerUnit(spec)
+	basePlan.ServiceUnit = buildHardenedAppUnit(spec)
+	if basePlan.Transport == "domain" && basePlan.PublicOrigin != "" {
+		host := strings.TrimPrefix(basePlan.PublicOrigin, "https://")
+		basePlan.Commands = []string{
+			fmt.Sprintf("%s {\n\treverse_proxy %s\n}", host, basePlan.Listen),
+			fmt.Sprintf("sudo -u fased-app HOME=%s %s pair --data-dir %s", basePlan.DataDir, binPath, basePlan.DataDir),
+		}
+	}
+	return basePlan, nil
+}
+
+func waitForHardenedHealth(ctx context.Context, listen string, timeout time.Duration) error {
+	deadline, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	client := &http.Client{Timeout: 2 * time.Second}
+	healthURL := "http://" + listen + "/api/v1/health"
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		req, err := http.NewRequestWithContext(deadline, http.MethodGet, healthURL, nil)
+		if err == nil {
+			resp, dErr := client.Do(req)
+			if dErr == nil {
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return nil
+				}
+			}
+		}
+		select {
+		case <-deadline.Done():
+			return fmt.Errorf("hardened server health check at %s timed out after %s", healthURL, timeout)
+		case <-ticker.C:
+		}
+	}
+}
+
+func probeHardenedHealth(ctx context.Context, listen string) bool {
+	if strings.TrimSpace(listen) == "" {
+		return false
+	}
+	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	client := &http.Client{Timeout: 2 * time.Second}
+	req, err := http.NewRequestWithContext(pctx, http.MethodGet, "http://"+listen+"/api/v1/health", nil)
+	if err != nil {
+		return false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func controlHardenedServerService(ctx context.Context, action string) error {
+	switch action {
+	case "start":
+		if err := serverSystemctlSystem(ctx, "start", hardenedSignerUnitName); err != nil {
+			return err
+		}
+		return serverSystemctlSystem(ctx, "start", hardenedAppUnitName)
+	case "stop":
+		errApp := serverSystemctlSystem(ctx, "stop", hardenedAppUnitName)
+		errSig := serverSystemctlSystem(ctx, "stop", hardenedSignerUnitName)
+		return errors.Join(errApp, errSig)
+	case "restart":
+		if err := serverSystemctlSystem(ctx, "restart", hardenedSignerUnitName); err != nil {
+			return err
+		}
+		return serverSystemctlSystem(ctx, "restart", hardenedAppUnitName)
+	default:
+		return fmt.Errorf("unsupported hardened service action %q", action)
+	}
+}
+
+func readFileIfExists(path string) ([]byte, bool, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return b, true, nil
+}
+
+func restoreOrRemoveFile(path string, content []byte, existed bool, mode os.FileMode) error {
+	if !existed {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return os.WriteFile(path, content, mode)
+}
+
+func installHardenedServer(
+	manager, chosenTransport, domain, listen, dataDir, signerDataDir, prefix, serviceDir, credDir, explicitBin string,
+	shouldStart, noQR, jsonOut bool,
+	out io.Writer,
+) error {
+	if manager != "systemd" {
+		return errors.New("--hardened requires --service-manager=systemd on Linux")
+	}
+	absData, err := filepath.Abs(dataDir)
+	if err != nil {
+		return err
+	}
+	absSignerData, err := filepath.Abs(signerDataDir)
+	if err != nil {
+		return err
+	}
+	absServiceDir, err := filepath.Abs(serviceDir)
+	if err != nil {
+		return err
+	}
+	absCredDir, err := filepath.Abs(credDir)
+	if err != nil {
+		return err
+	}
+	resolvedBin := strings.TrimSpace(explicitBin)
+	installBinary := resolvedBin == ""
+	if installBinary {
+		absPrefix, pErr := filepath.Abs(prefix)
+		if pErr != nil {
+			return pErr
+		}
+		resolvedBin = filepath.Join(absPrefix, serverBinaryName(runtime.GOOS))
+	}
+
+	plan, err := buildHardenedServerInitPlan(chosenTransport, domain, listen, absData, absSignerData, resolvedBin, absCredDir, manager)
+	if err != nil {
+		return err
+	}
+
+	signerUnitPath := filepath.Join(absServiceDir, hardenedSignerUnitName)
+	appUnitPath := filepath.Join(absServiceDir, hardenedAppUnitName)
+	cfgPath := filepath.Join(absData, serverConfigFile)
+
+	prevSignerUnit, hadSignerUnit, err := readFileIfExists(signerUnitPath)
+	if err != nil {
+		return err
+	}
+	prevAppUnit, hadAppUnit, err := readFileIfExists(appUnitPath)
+	if err != nil {
+		return err
+	}
+	prevCfg, hadCfg, err := readFileIfExists(cfgPath)
+	if err != nil {
+		return err
+	}
+	prevBinBackup := resolvedBin + ".prev"
+	hadPrevBin := false
+	if installBinary {
+		if binBytes, binExists, bErr := readFileIfExists(resolvedBin); bErr != nil {
+			return bErr
+		} else if binExists {
+			if wErr := os.WriteFile(prevBinBackup, binBytes, 0700); wErr != nil {
+				return wErr
+			}
+			hadPrevBin = true
+		}
+	}
+	isUpgrade := hadSignerUnit || hadAppUnit || hadPrevBin
+
+	rollbackUpgrade := func(cause error) error {
+		if hadPrevBin {
+			defer os.Remove(prevBinBackup)
+		}
+		if !isUpgrade {
+			return cause
+		}
+		var rbErrs []error
+		if hadPrevBin {
+			if b, rErr := os.ReadFile(prevBinBackup); rErr == nil {
+				if wErr := os.WriteFile(resolvedBin, b, 0755); wErr != nil {
+					rbErrs = append(rbErrs, wErr)
+				}
+			} else {
+				rbErrs = append(rbErrs, rErr)
+			}
+		}
+		if rErr := restoreOrRemoveFile(signerUnitPath, prevSignerUnit, hadSignerUnit, 0644); rErr != nil {
+			rbErrs = append(rbErrs, rErr)
+		}
+		if rErr := restoreOrRemoveFile(appUnitPath, prevAppUnit, hadAppUnit, 0644); rErr != nil {
+			rbErrs = append(rbErrs, rErr)
+		}
+		if rErr := restoreOrRemoveFile(cfgPath, prevCfg, hadCfg, 0600); rErr != nil {
+			rbErrs = append(rbErrs, rErr)
+		}
+		if shouldStart {
+			rbCtx, rbCancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer rbCancel()
+			if dErr := serverSystemctlSystem(rbCtx, "daemon-reload"); dErr != nil {
+				rbErrs = append(rbErrs, dErr)
+			}
+			if cErr := controlHardenedServerService(rbCtx, "restart"); cErr != nil {
+				rbErrs = append(rbErrs, cErr)
+			}
+		}
+		if len(rbErrs) > 0 {
+			return fmt.Errorf("hardened upgrade failed (%w) and rollback encountered errors: %v", cause, errors.Join(rbErrs...))
+		}
+		return fmt.Errorf("hardened upgrade rolled back: %w", cause)
+	}
+
+	if installBinary {
+		installedPath, iErr := serverBinaryInstaller(resolvedBin)
+		if iErr != nil {
+			return rollbackUpgrade(iErr)
+		}
+		resolvedBin = installedPath
+	}
+
+	osCtx, osCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer osCancel()
+	if err = serverHardenedProvisionOS(osCtx, hardenedUnitSpec{
+		Transport:     plan.Transport,
+		Listen:        plan.Listen,
+		AppDataDir:    absData,
+		SignerDataDir: absSignerData,
+		PublicOrigin:  plan.PublicOrigin,
+		BinaryPath:    resolvedBin,
+		CredDir:       absCredDir,
+	}); err != nil {
+		return rollbackUpgrade(err)
+	}
+
+	if err = os.MkdirAll(absServiceDir, 0755); err != nil {
+		return rollbackUpgrade(err)
+	}
+	if err = core.EnsurePrivateDirectory(absData); err != nil {
+		return rollbackUpgrade(err)
+	}
+	if err = os.WriteFile(signerUnitPath, []byte(plan.SignerServiceUnit), 0644); err != nil {
+		return rollbackUpgrade(err)
+	}
+	if err = os.WriteFile(appUnitPath, []byte(plan.ServiceUnit), 0644); err != nil {
+		return rollbackUpgrade(err)
+	}
+
+	companionPath := ""
+	if plan.CompanionFile != "" && plan.CompanionBody != "" {
+		serverSubdir := filepath.Join(absData, "server")
+		if err = core.EnsurePrivateDirectory(serverSubdir); err != nil {
+			return rollbackUpgrade(err)
+		}
+		companionPath = filepath.Join(serverSubdir, plan.CompanionFile)
+		if err = os.WriteFile(companionPath, []byte(plan.CompanionBody), 0600); err != nil {
+			return rollbackUpgrade(err)
+		}
+	}
+
+	cfg := serverConfig{
+		Version:        1,
+		Hardened:       true,
+		ServiceManager: manager,
+		Transport:      plan.Transport,
+		Listen:         plan.Listen,
+		PublicOrigin:   plan.PublicOrigin,
+		DataDir:        absData,
+		SignerDataDir:  absSignerData,
+		BinaryPath:     resolvedBin,
+		UnitPath:       appUnitPath,
+		SignerUnitPath: signerUnitPath,
+		SocketPath:     hardenedAppSocket,
+		CredDir:        absCredDir,
+		CompanionPath:  companionPath,
+	}
+	if err = core.WritePrivateJSON(cfgPath, cfg); err != nil {
+		return rollbackUpgrade(err)
+	}
+
+	started := false
+	if shouldStart {
+		sCtx, sCancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer sCancel()
+		if err = serverSystemctlSystem(sCtx, "daemon-reload"); err != nil {
+			return rollbackUpgrade(err)
+		}
+		if isUpgrade {
+			if err = serverSystemctlSystem(sCtx, "enable", hardenedSignerUnitName); err != nil {
+				return rollbackUpgrade(err)
+			}
+			if err = serverSystemctlSystem(sCtx, "enable", hardenedAppUnitName); err != nil {
+				return rollbackUpgrade(err)
+			}
+			if err = controlHardenedServerService(sCtx, "restart"); err != nil {
+				return rollbackUpgrade(err)
+			}
+		} else {
+			if err = serverSystemctlSystem(sCtx, "enable", "--now", hardenedSignerUnitName); err != nil {
+				return rollbackUpgrade(err)
+			}
+			if err = serverSystemctlSystem(sCtx, "enable", "--now", hardenedAppUnitName); err != nil {
+				return rollbackUpgrade(err)
+			}
+		}
+		if err = serverHardenedHealthProbe(sCtx, plan.Listen, serverHardenedHealthTimeout); err != nil {
+			return rollbackUpgrade(err)
+		}
+		started = true
+	}
+
+	if hadPrevBin {
+		_ = os.Remove(prevBinBackup)
+	}
+	_ = noQR
+
+	if jsonOut {
+		payload := map[string]any{
+			"installed":      true,
+			"hardened":       true,
+			"started":        started,
+			"serviceManager": manager,
+			"transport":      cfg.Transport,
+			"listen":         cfg.Listen,
+			"dataDir":        cfg.DataDir,
+			"signerDataDir":  cfg.SignerDataDir,
+			"binaryPath":     cfg.BinaryPath,
+			"unitPath":       cfg.UnitPath,
+			"signerUnitPath": cfg.SignerUnitPath,
+			"socketPath":     cfg.SocketPath,
+			"credDir":        cfg.CredDir,
+			"publicOrigin":   cfg.PublicOrigin,
+			"commands":       plan.Commands,
+		}
+		if cfg.CompanionPath != "" {
+			payload["companionPath"] = cfg.CompanionPath
+		}
+		return json.NewEncoder(out).Encode(payload)
+	}
+
+	fmt.Fprintf(out, "Installed hardened %s + %s (%s on %s)\n", hardenedSignerUnitName, hardenedAppUnitName, cfg.Transport, cfg.Listen)
+	if cfg.PublicOrigin != "" {
+		fmt.Fprintf(out, "Origin:  %s\n", cfg.PublicOrigin)
+	}
+	if cfg.CompanionPath != "" {
+		fmt.Fprintf(out, "Config:  %s\n", cfg.CompanionPath)
+	}
+	fmt.Fprintln(out, "\nNext:")
+	for _, cmd := range plan.Commands {
+		fmt.Fprintf(out, "  %s\n", cmd)
+	}
+	return nil
+}
+
+func uninstallHardenedServer(ctx context.Context, cfg *serverConfig, absData, absSignerData, appUnitPath, signerUnitPath, credDir string, purge bool, jsonOut bool, out io.Writer) error {
+	_ = serverSystemctlSystem(ctx, "disable", "--now", hardenedAppUnitName)
+	_ = serverSystemctlSystem(ctx, "disable", "--now", hardenedSignerUnitName)
+	_ = serverSystemctlSystem(ctx, "daemon-reload")
+
+	removedApp, removedSigner := false, false
+	for _, item := range []struct {
+		path string
+		flag *bool
+	}{
+		{appUnitPath, &removedApp},
+		{signerUnitPath, &removedSigner},
+	} {
+		clean := filepath.Clean(item.path)
+		if fi, err := os.Lstat(clean); err == nil && fi.Mode()&os.ModeSymlink == 0 {
+			if rmErr := os.Remove(clean); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return rmErr
+			}
+			*item.flag = true
+		}
+	}
+
+	_ = os.RemoveAll(filepath.Join(absData, "server"))
+	_ = os.Remove(filepath.Join(absData, serverConfigFile))
+
+	purged := false
+	if purge {
+		for _, target := range []string{absData, absSignerData} {
+			clean := filepath.Clean(target)
+			if len(clean) >= 5 && clean != string(filepath.Separator) {
+				if err := os.RemoveAll(clean); err != nil {
+					return err
+				}
+			}
+		}
+		for _, credName := range []string{hardenedSignerCredName, providersecrets.CredentialName} {
+			_ = os.Remove(filepath.Join(credDir, credName))
+		}
+		if cfg != nil && cfg.BinaryPath != "" {
+			cleanupPurgedServerArtifacts(cfg.BinaryPath)
+		}
+		purged = true
+	}
+
+	if jsonOut {
+		return json.NewEncoder(out).Encode(map[string]any{
+			"uninstalled":       true,
+			"hardened":          true,
+			"unitRemoved":       removedApp,
+			"signerUnitRemoved": removedSigner,
+			"purged":            purged,
+			"dataDir":           absData,
+			"signerDataDir":     absSignerData,
+		})
+	}
+	if purged {
+		fmt.Fprintf(out, "Uninstalled hardened Fased server and purged %s and %s\n", absData, absSignerData)
+	} else {
+		fmt.Fprintf(out, "Uninstalled hardened Fased server units. State preserved at %s and %s\n", absData, absSignerData)
+	}
+	return nil
+}
