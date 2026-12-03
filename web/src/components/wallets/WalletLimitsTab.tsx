@@ -116,8 +116,6 @@ export function WalletLimitsTab({
   const [sweepReserveSol, setSweepReserveSol] = useState("0.1");
   const [sweepPct, setSweepPct] = useState(100);
   const [sweepTokens, setSweepTokens] = useState(false);
-  const [sweepShieldZk, setSweepShieldZk] = useState(false);
-  const [sweepCustomRingId, setSweepCustomRingId] = useState("");
   const [sweepPreview, setSweepPreview] = useState<SweepPlan | null>(null);
 
   const [destText, setDestText] = useState("");
@@ -166,8 +164,6 @@ export function WalletLimitsTab({
     );
     setSweepPct(sw?.sweepPercent || 100);
     setSweepTokens(Boolean(sw?.sweepTokens));
-    setSweepShieldZk(Boolean(sw?.shieldViaPrivacyRing));
-    setSweepCustomRingId(sw?.customRingId ?? "");
     setSweepPreview(null);
 
     setDestText((p.destinations ?? []).join("\n"));
@@ -228,8 +224,6 @@ export function WalletLimitsTab({
             keepReserveLamports: solToLamportsString(sweepReserveSol || "0.1"),
             sweepPercent: sweepPct,
             sweepTokens,
-            shieldViaPrivacyRing: sweepShieldZk,
-            customRingId: sweepCustomRingId.trim() || undefined,
           }
         : undefined,
       destinations: destText
@@ -689,30 +683,6 @@ export function WalletLimitsTab({
                     onChange={(e) => setSweepTokens(e.target.checked)}
                   />
                 </label>
-
-                <label className="wt-toggle-row">
-                  <span>
-                    {t(
-                      "Shield auto-sweep via Helius Privacy Rings (ZK confidential vault hop)",
-                    )}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={sweepShieldZk}
-                    onChange={(e) => setSweepShieldZk(e.target.checked)}
-                  />
-                </label>
-
-                {sweepShieldZk && (
-                  <label className="wt-field">
-                    <span>{t("Custom Ring ID (optional)")}</span>
-                    <input
-                      value={sweepCustomRingId}
-                      onChange={(e) => setSweepCustomRingId(e.target.value)}
-                      placeholder="permissionless-mainnet-v1"
-                    />
-                  </label>
-                )}
               </>
             )}
 

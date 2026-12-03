@@ -138,6 +138,8 @@ export function WalletsWorkspace() {
       : (wallets.find((w) => w.id === selectedId) ?? wallets[0] ?? null);
 
   const balanceFetchedRef = useRef<Set<string>>(new Set());
+  const balanceInFlightRef = useRef<Set<string>>(new Set());
+  const detailEpochRef = useRef(0);
   const historyCacheRef = useRef<
     Map<string, { fetchedAt: number; txs: OnchainTxRecord[] }>
   >(new Map());
@@ -190,34 +192,42 @@ export function WalletsWorkspace() {
   }, [core.mode, core.request]);
 
   const loadHistory = useCallback(
-    async (walletId: string, force = false) => {
+    async (walletId: string, force = false, epoch?: number) => {
       if (!walletId || core.mode !== "ready") return;
       const cached = historyCacheRef.current.get(walletId);
       if (!force && cached && Date.now() - cached.fetchedAt < 60_000) {
-        setHistory(cached.txs);
+        if (epoch === undefined || epoch === detailEpochRef.current) {
+          setHistory(cached.txs);
+        }
         return;
       }
       try {
         const res = await fetchWalletHistory(core, walletId, 15);
         const txs = res.transactions ?? [];
         historyCacheRef.current.set(walletId, { fetchedAt: Date.now(), txs });
-        setHistory(txs);
+        if (epoch === undefined || epoch === detailEpochRef.current) {
+          setHistory(txs);
+        }
       } catch {
-        setHistory(cached?.txs ?? []);
+        if (epoch === undefined || epoch === detailEpochRef.current) {
+          setHistory(cached?.txs ?? []);
+        }
       }
     },
     [core.mode, core.request],
   );
 
   const loadActivity = useCallback(
-    async (walletId: string) => {
+    async (walletId: string, epoch?: number) => {
       if (!walletId || core.mode !== "ready") return;
       try {
         const res = await listWalletActivity(core, walletId);
+        if (epoch !== undefined && epoch !== detailEpochRef.current) return;
         setReviews(res.reviews ?? []);
         setLedger(res.ledger ?? []);
         setAudit(res.audit ?? []);
       } catch {
+        if (epoch !== undefined && epoch !== detailEpochRef.current) return;
         setReviews([]);
         setLedger([]);
         setAudit([]);
@@ -254,27 +264,40 @@ export function WalletsWorkspace() {
     if (core.mode !== "ready" || wallets.length === 0) return;
     let active = true;
     const toFetch = wallets.filter(
-      (w) => w.rpc.configured && !balanceFetchedRef.current.has(w.id),
+      (w) =>
+        w.rpc.configured &&
+        !balanceFetchedRef.current.has(w.id) &&
+        !balanceInFlightRef.current.has(w.id),
     );
     if (toFetch.length === 0) return;
     for (const w of toFetch) {
-      balanceFetchedRef.current.add(w.id);
+      balanceInFlightRef.current.add(w.id);
     }
     void mapWithConcurrency(
       toFetch,
       2,
       async (w) => {
-        const bal = await fetchWalletBalance(core, w.id);
-        if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
+        try {
+          const bal = await fetchWalletBalance(core, w.id);
+          balanceFetchedRef.current.add(w.id);
+          if (active) setBalances((prev) => ({ ...prev, [w.id]: bal }));
+        } finally {
+          balanceInFlightRef.current.delete(w.id);
+        }
       },
       { minWaveDelayMs: 550, isCancelled: () => !active },
-    );
+    ).finally(() => {
+      for (const w of toFetch) {
+        balanceInFlightRef.current.delete(w.id);
+      }
+    });
     return () => {
       active = false;
     };
-  }, [core, core.mode, wallets]);
+  }, [core.mode, core.request, wallets]);
 
   useEffect(() => {
+    const epoch = ++detailEpochRef.current;
     if (!selected) {
       setReviews([]);
       setLedger([]);
@@ -284,9 +307,9 @@ export function WalletsWorkspace() {
     }
     const cachedHist = historyCacheRef.current.get(selected.id);
     setHistory(cachedHist ? cachedHist.txs : []);
-    void loadActivity(selected.id);
+    void loadActivity(selected.id, epoch);
     if (activeTab === "activity") {
-      void loadHistory(selected.id);
+      void loadHistory(selected.id, false, epoch);
     }
   }, [selected?.id, selected?.updatedAt, activeTab, loadActivity, loadHistory]);
 
