@@ -1,14 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, verify as cryptoVerify } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import {
+  buildSignedUpdateReleaseFixture,
+  buildSingleFileTarGz,
+  buildSingleFileZip,
+  createEphemeralEd25519Keypair,
   createLoopbackFixtureTLS,
   parseSmokeArgs,
   resolveOpenSSLBinary,
+  runBinaryCommand,
   runInstallerCommand,
   startLoopbackArchiveServer,
   verifyChecksumsAndManifest,
@@ -212,6 +218,145 @@ test("parseSmokeArgs and verifyDesktopPackages support CLI-only linux/arm64 host
       assert.equal(arm64Only.cliOnly, true);
     }
   } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("buildSingleFileTarGz, buildSingleFileZip, and buildSignedUpdateReleaseFixture produce valid signed fixtures", () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "fased-smoke-fixture-"));
+  try {
+    const payload = Buffer.from("#!/bin/sh\necho ok\n");
+    const tgz = buildSingleFileTarGz(
+      "fased-app-linux-amd64/fased-app",
+      payload,
+      0o755,
+    );
+    const tgzPath = path.join(workDir, "test.tar.gz");
+    writeFileSync(tgzPath, tgz);
+    if (process.platform !== "win32") {
+      const tarList = execFileSync("tar", ["-tzf", tgzPath], {
+        encoding: "utf8",
+      });
+      assert.equal(tarList.trim(), "fased-app-linux-amd64/fased-app");
+    }
+
+    const zipBuf = buildSingleFileZip(
+      "fased-app-windows-amd64/fased-app.exe",
+      payload,
+    );
+    // Validate ZIP Local File Header + Central Directory + EOCD signatures and payload inclusion.
+    assert.equal(zipBuf.readUInt32LE(0), 0x04034b50);
+    assert.equal(zipBuf.readUInt32LE(zipBuf.length - 22), 0x06054b50);
+    assert.ok(
+      zipBuf.includes(Buffer.from("fased-app-windows-amd64/fased-app.exe")),
+    );
+    assert.ok(zipBuf.includes(payload));
+
+    const kp = createEphemeralEd25519Keypair();
+    assert.match(kp.publicKeyHex, /^[0-9a-f]{64}$/);
+    const fixture = buildSignedUpdateReleaseFixture({
+      version: "9.9.8",
+      targetOS: "linux",
+      targetArch: "amd64",
+      archiveName: "fased-app-linux-amd64.tar.gz",
+      archiveBytes: tgz,
+      privateKey: kp.privateKey,
+    });
+    const manifest = JSON.parse(fixture.manifestBytes.toString("utf8"));
+    assert.equal(manifest.version, "9.9.8");
+    assert.equal(manifest.releaseTag, "v9.9.8-desktop");
+    assert.equal(manifest.signed, true);
+    assert.equal(
+      fixture.sumsBytes.toString("utf8"),
+      `${sha256Hex(tgz)}  fased-app-linux-amd64.tar.gz\n`,
+    );
+    const sigRaw = Buffer.from(
+      fixture.sigBytes.toString("utf8").trim(),
+      "base64",
+    );
+    assert.equal(sigRaw.length, 64);
+    assert.equal(
+      cryptoVerify(null, fixture.manifestBytes, kp.publicKey, sigRaw),
+      true,
+    );
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("startLoopbackArchiveServer setRoute and runBinaryCommand work for dynamic update routes and non-zero exits", async () => {
+  const workDir = mkdtempSync(path.join(os.tmpdir(), "fased-smoke-routes-"));
+  let server = null;
+  try {
+    const tls = createLoopbackFixtureTLS(workDir);
+    const kp = createEphemeralEd25519Keypair();
+    const archiveBytes = Buffer.from("upgrade-archive");
+    const fixture = buildSignedUpdateReleaseFixture({
+      version: "9.9.8",
+      targetOS: "linux",
+      targetArch: "amd64",
+      archiveName: "fased-app-linux-amd64.tar.gz",
+      archiveBytes,
+      privateKey: kp.privateKey,
+    });
+    server = await startLoopbackArchiveServer({
+      keyPem: tls.keyPem,
+      certPem: tls.certPem,
+      archiveName: "fased-app-linux-amd64.tar.gz",
+      archiveBytes,
+      extraRoutes: {
+        "/update-good/desktop-release-manifest.json": {
+          body: fixture.manifestBytes,
+          contentType: "application/json",
+        },
+        "/update-good/desktop-release-manifest.json.sig": fixture.sigBytes,
+      },
+    });
+    server.setRoute(
+      "/update-good/SHA256SUMS.txt",
+      fixture.sumsBytes,
+      "text/plain",
+    );
+
+    const fetchRoute = (reqPath) =>
+      new Promise((resolve, reject) => {
+        const req = https.get(
+          {
+            host: "127.0.0.1",
+            port: server.port,
+            path: reqPath,
+            ca: tls.certPem,
+          },
+          (res) => {
+            const chunks = [];
+            res.on("data", (c) => chunks.push(c));
+            res.on("end", () =>
+              resolve({ status: res.statusCode, body: Buffer.concat(chunks) }),
+            );
+          },
+        );
+        req.on("error", reject);
+      });
+
+    const mRes = await fetchRoute("/update-good/desktop-release-manifest.json");
+    assert.equal(mRes.status, 200);
+    assert.deepEqual(mRes.body, fixture.manifestBytes);
+
+    const sRes = await fetchRoute("/update-good/SHA256SUMS.txt");
+    assert.equal(sRes.status, 200);
+    assert.deepEqual(sRes.body, fixture.sumsBytes);
+
+    const failRun = await runBinaryCommand(
+      process.execPath,
+      ["-e", "process.exit(2)"],
+      {
+        timeoutMs: 10000,
+      },
+    );
+    assert.equal(failRun.status, 2);
+    assert.equal(failRun.timedOut, false);
+  } finally {
+    if (server) await server.close();
     rmSync(workDir, { recursive: true, force: true });
   }
 });

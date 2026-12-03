@@ -164,6 +164,28 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 
 	out.Reset()
 	errOut.Reset()
+	update.ManifestPubKeyHex = strings.Repeat("11", 32)
+	err = selfUpdateCLICommand([]string{
+		"--manifest-url", srv.URL + "/desktop-release-manifest.json",
+		"--target-dir", targetDir,
+		"--data-dir", t.TempDir(),
+		"--check",
+		"--allow-loopback-mirror",
+		"--ca-cert", caPath,
+		"--pubkey-hex", pubHex,
+		"--json",
+	}, &out, &errOut)
+	if err != nil {
+		t.Fatalf("expected --allow-loopback-mirror --check to allow ephemeral pubkey override when compiled-in key is set, got %v (out=%q err=%q)", err, out.String(), errOut.String())
+	}
+	var checkRes update.CLISelfUpdateResult
+	if jErr := json.Unmarshal(out.Bytes(), &checkRes); jErr != nil || !checkRes.SignatureOK || !checkRes.UpdateAvailable || checkRes.Applied {
+		t.Fatalf("expected verified check result with loopback mirror key, jErr=%v out=%q", jErr, out.String())
+	}
+	update.ManifestPubKeyHex = ""
+
+	out.Reset()
+	errOut.Reset()
 	err = selfUpdateCLICommand([]string{
 		"--manifest-url", srv.URL + "/desktop-release-manifest.json",
 		"--target-dir", targetDir,
