@@ -1126,7 +1126,7 @@ func (h *HTTPHandler) handleVaultLockAPI(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		unlockCtx := ctx
-		if strings.TrimSpace(in.Password) == "" && strings.TrimSpace(r.Header.Get("X-Fased-StepUp")) != "" {
+		if strings.TrimSpace(in.Password) == "" && strings.TrimSpace(r.Header.Get(stepUpHeaderName)) != "" {
 			authCtx, ok := h.requireStepUpCtx(w, r, token, "vault-unlock", "*")
 			if !ok {
 				return

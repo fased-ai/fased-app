@@ -17,7 +17,6 @@ import (
 func TestFetchClosableTokenAccountsAndPrivacyRecordsOnMockRPC(t *testing.T) {
 	t.Parallel()
 	var sawShowZeroTrue bool
-	var sawPrivacyAPIKey bool
 
 	transport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		raw, _ := io.ReadAll(r.Body)
@@ -44,11 +43,6 @@ func TestFetchClosableTokenAccountsAndPrivacyRecordsOnMockRPC(t *testing.T) {
 					{"id":"XsbEhLAtcf6HdfpFZ5xEMdqW8nfAvcsP5bdudRLJzJp","interface":"FungibleToken","token_info":{"symbol":"AAPLx","balance":0,"decimals":8,"token_program":"TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"}}
 				]
 			}}`
-		case "getUserRecords":
-			if strings.Contains(r.URL.String(), "https://devnet.helius-rpc.com/?api-key=secret-test-key") {
-				sawPrivacyAPIKey = true
-			}
-			respBody = `{"jsonrpc":"2.0","id":1,"result":{"records":[{"commitment":"cm_abc123","mint":"So11111111111111111111111111111111111111112","amount":"250000000","decimals":9}]}}`
 		default:
 			respBody = `{"jsonrpc":"2.0","id":1,"result":{}}`
 		}
@@ -99,15 +93,6 @@ func TestFetchClosableTokenAccountsAndPrivacyRecordsOnMockRPC(t *testing.T) {
 	}
 	if zeroCount != 2 {
 		t.Fatalf("expected 2 empty ATAs (SPL + Token-2022), got %d (%+v)", zeroCount, closable)
-	}
-
-	// FetchWalletPrivacyRecords must use the full unsealed Helius URL + API key inside fased-signer!
-	recs, err := svc.FetchWalletPrivacyRecords(t.Context(), w.ID, HeliusPrivacyProgramID, HeliusPermissionlessRingID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !sawPrivacyAPIKey || len(recs) != 1 || recs[0].Commitment != "cm_abc123" {
-		t.Fatalf("expected signer-proxied privacy records via full Helius URL, sawKey=%v recs=%+v", sawPrivacyAPIKey, recs)
 	}
 }
 

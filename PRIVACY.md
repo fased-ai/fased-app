@@ -14,7 +14,7 @@ All operational state lives strictly on your own machine or private server under
 
 - **Wallet keys & API credentials:** Sealed inside the isolated `fased-signer` process using OS Keychain (`Keychain` / `Secret Service` / `DPAPI`) or Linux `systemd-creds`, never stored in browser `localStorage` and never exported to cloud relays.
 - **Market Data Recorder (`marketdata.sqlite`):** Opt-in local 24/7 recorder storing trades, L2 orderbook snapshots, funding rates, open interest, and liquidations strictly on your local disk.
-- **Tasks, Chat & News (`fased.sqlite`, `tasks.sqlite`, `intel.sqlite`, `hub.sqlite`):** Stored locally with SQLite WAL encryption/permissions (`0o600` / `0o700`).
+- **Tasks, Chat & News (`core.sqlite`, `agents.sqlite`, `tasks.sqlite`, `intel.sqlite`, `hub.sqlite`):** Stored locally in SQLite WAL mode with strict owner-only file permissions (`0o600` / `0o700`).
 
 ## 3. Explicit Opt-In Network Connections
 

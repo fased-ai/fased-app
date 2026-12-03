@@ -1,27 +1,23 @@
 Required Notice: Copyright 2026 Fased AI contributors.
 
-Original Fased App source is provided under PolyForm Perimeter 1.0.0.
+Original Fased App source is provided under Fased Source-Available License 1.0 (FSAL-1.0).
 The unmodified license text is in LICENSE.
 
-P1 was implemented as new source. Apart from the logo asset recorded below, no source files from the legacy Fased,
-OpenClaw, OpenBot or Hermes implementations have been copied into this tree.
+No source files from legacy third-party implementations have been copied into this tree.
 Design references do not imply affiliation or a license to their code.
 
 Third-party packages remain subject to their respective licenses and notices,
-including React/React DOM (MIT) and Lucide (ISC), and the development tools
-recorded in package-lock.json. Their installed packages contain their own
-license texts. These terms are not replaced by the application license.
+including React/React DOM (MIT), Lucide (ISC), and TradingView Lightweight Charts
+(Apache-2.0), plus the development tools recorded in package-lock.json. Their
+installed packages contain their own license texts. These terms are not replaced
+by the application license.
 
-The Go private core adds modernc.org/sqlite (BSD-3-Clause), golang.org/x/crypto,
+The Go core includes modernc.org/sqlite (BSD-3-Clause), golang.org/x/crypto,
 golang.org/x/sys and golang.org/x/term (BSD-3-Clause), Microsoft/go-winio (MIT),
-and the transitive modules pinned in go.sum. Module downloads include their
-license texts; artifact distribution must collect all required notices.
-
-The development-only TUF rehearsal pins github.com/theupdateframework/go-tuf/v2
-v2.4.2 (Apache-2.0), including its metadata verification APIs. Its source revision
-is f5edbde31e5507f46db2069402dc38903fe6d9d4. Transitive crypto/signature modules
-retain their original terms as recorded in go.sum and their module license texts.
-No third-party implementation files were copied into the application source.
+github.com/coder/websocket (ISC), github.com/decred/dcrd/dcrec/secp256k1/v4 (ISC),
+filippo.io/edwards25519 (BSD-3-Clause), and the transitive modules pinned in
+go.sum. Module downloads include their license texts; artifact distribution
+must collect all required notices.
 
 The separate native-client module uses Wails v2 (MIT) and the modules pinned
 in desktop/go.sum, including the platform WebView integration. These are not

@@ -208,3 +208,31 @@ func TestSelfUpdateCLIValidationAndLoopbackMirrorRollback(t *testing.T) {
 		t.Fatalf("binary not restored on rollback: got=%q want=%q", gotApp, priorApp)
 	}
 }
+
+func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	prevFallback := hardenedServerFallbackDir
+	t.Cleanup(func() { hardenedServerFallbackDir = prevFallback })
+
+	fallbackDir := filepath.Join(t.TempDir(), "app-data")
+	sudoRootDir := t.TempDir()
+	binDir := t.TempDir()
+	hardenedServerFallbackDir = fallbackDir
+
+	if err := core.WritePrivateJSON(filepath.Join(fallbackDir, serverConfigFile), serverConfig{
+		Version:    1,
+		Hardened:   true,
+		Listen:     "127.0.0.1:7331",
+		DataDir:    fallbackDir,
+		BinaryPath: filepath.Join(binDir, "fased-app"),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	before, after, rollback := buildSelfUpdateLifecycleHooks(sudoRootDir, binDir)
+	if before == nil || after == nil || rollback == nil {
+		t.Fatalf("expected sudo data-dir fallback to find hardened server-config.json in %s", fallbackDir)
+	}
+}

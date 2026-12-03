@@ -74,7 +74,7 @@ func (h *HTTPHandler) resolveMiningExecuteStepUp(
 	if !h.miningStepUpNeeded(ctx) {
 		return ctx, "", true
 	}
-	presented := strings.TrimSpace(r.Header.Get("X-Fased-Step-Up"))
+	presented := strings.TrimSpace(r.Header.Get(stepUpHeaderName))
 	if presented != "" {
 		digest := strings.TrimSpace(h.presentedStepUpDigest(r, token, "execute", walletID))
 		if digest == "" {

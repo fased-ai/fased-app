@@ -226,6 +226,16 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	binPayload = []byte("fased-app-v2-broken")
 	healthErr = errors.New("health endpoint 503")
 	sysCalls = nil
+	ownershipCalls := 0
+	prevOwn := serverHardenedOwnershipFix
+	serverHardenedOwnershipFix = func(_ context.Context, cfgP, _ string) error {
+		ownershipCalls++
+		if cfgP == "" || !strings.HasSuffix(cfgP, serverConfigFile) {
+			t.Fatalf("unexpected ownership fix cfg arg: %q", cfgP)
+		}
+		return nil
+	}
+	defer func() { serverHardenedOwnershipFix = prevOwn }()
 	err := run([]string{
 		"server", "install", "--hardened",
 		"--service-manager", "systemd",
@@ -239,6 +249,13 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	}, nil, io.Discard, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("expected hardened upgrade rollback error, got %v", err)
+	}
+	if ownershipCalls != 1 {
+		t.Fatalf("expected 1 ownership fix call during upgrade, got %d", ownershipCalls)
+	}
+	// Rollback MUST stop services before restoring/restarting!
+	if len(sysCalls) < 9 || sysCalls[5][0] != "stop" || sysCalls[8][0] != "start" {
+		t.Fatalf("expected rollback to stop services before binary restore/start, sysCalls=%+v", sysCalls)
 	}
 	gotBin, _ := os.ReadFile(binPath)
 	if string(gotBin) != "fased-app-v1" {

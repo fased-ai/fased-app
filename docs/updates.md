@@ -25,10 +25,11 @@ Automatic updates remain **OFF by default** (`updater: false`). On managed insta
 
 ## Earlier installations
 
-If a managed Linux installation needs a compatibility upgrade, run the official installer:
+If a managed Linux installation needs an interactive reinstall/upgrade via the official cross-platform CLI installer, run:
 
 ```sh
-bash <(curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh) --update
+curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install-cli.sh | sh
+fased update self
 ```
 
 ## Recovery

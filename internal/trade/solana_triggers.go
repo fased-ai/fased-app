@@ -121,6 +121,7 @@ type SolanaTrigger struct {
 	NextRunAt               int64         `json:"nextRunAt,omitempty"`
 	FilledOutputAmountHuman string        `json:"filledOutputAmountHuman,omitempty"`
 	OnchainOrderPubkey      string        `json:"onchainOrderPubkey,omitempty"`
+	SkillGrantID            string        `json:"skillGrantId,omitempty"`
 	LastPriceUSD            float64       `json:"lastPriceUsd,omitempty"`
 	LastMarketCapUSD        float64       `json:"lastMarketCapUsd,omitempty"`
 	LastTxSignature         string        `json:"lastTxSignature,omitempty"`
@@ -182,6 +183,7 @@ type CreateSolanaTriggerRequest struct {
 	CopyScalePct           uint32        `json:"copyScalePct,omitempty"`
 	CopyAction             string        `json:"copyAction,omitempty"`
 	OnchainOrderPubkey     string        `json:"onchainOrderPubkey,omitempty"`
+	SkillGrantID           string        `json:"skillGrantId,omitempty"`
 	ExpiresAt              int64         `json:"expiresAt,omitempty"`
 }
 
@@ -607,6 +609,7 @@ func (s *Service) CreateSolanaTrigger(ctx context.Context, req CreateSolanaTrigg
 		CopyScalePct:           req.CopyScalePct,
 		CopyAction:             firstTriggerStr(strings.ToLower(strings.TrimSpace(req.CopyAction)), "mirror_swap"),
 		OnchainOrderPubkey:     strings.TrimSpace(req.OnchainOrderPubkey),
+		SkillGrantID:           strings.TrimSpace(req.SkillGrantID),
 		ExpiresAt:              req.ExpiresAt,
 		CreatedAt:              nowSec,
 		UpdatedAt:              nowSec,

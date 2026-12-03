@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -284,6 +285,35 @@ func fetchPublicDesktopRelease(
 	manifest, err := update.ParseDesktopManifest(raw)
 	if err != nil {
 		return DesktopReleaseCheckView{}, err
+	}
+	pubKey, kErr := update.DefaultManifestPubKey()
+	if kErr != nil {
+		return DesktopReleaseCheckView{}, kErr
+	}
+	if len(pubKey) > 0 {
+		sigReq, sReqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL+".sig", nil)
+		if sReqErr != nil {
+			return DesktopReleaseCheckView{}, sReqErr
+		}
+		sigReq.Header.Set("User-Agent", "fased-app")
+		sigResp, sDoErr := downloadClient.Do(sigReq)
+		if sDoErr != nil {
+			return DesktopReleaseCheckView{}, sDoErr
+		}
+		sigRaw, sReadErr := io.ReadAll(io.LimitReader(sigResp.Body, update.MaxDesktopDocument+1))
+		_ = sigResp.Body.Close()
+		if sigResp.StatusCode != http.StatusOK {
+			return DesktopReleaseCheckView{}, fmt.Errorf("unexpected desktop manifest signature status %d", sigResp.StatusCode)
+		}
+		if sReadErr != nil {
+			return DesktopReleaseCheckView{}, sReadErr
+		}
+		if len(sigRaw) > update.MaxDesktopDocument {
+			return DesktopReleaseCheckView{}, errors.New("desktop manifest signature exceeds size limit")
+		}
+		if vErr := update.VerifyDesktopManifestSignature(raw, sigRaw, pubKey); vErr != nil {
+			return DesktopReleaseCheckView{}, vErr
+		}
 	}
 	if manifest.Version != latestVersion || manifest.ReleaseTag != desktopTag {
 		return DesktopReleaseCheckView{}, errors.New("desktop manifest version mismatch")

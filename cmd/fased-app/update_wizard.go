@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -160,6 +161,46 @@ func probeCoreHealthy(ctx context.Context, dataDir string) bool {
 	return c.Do(pctx, http.MethodGet, "/api/v1/health", nil, &health) == nil
 }
 
+var hardenedServerFallbackDir = hardenedDefaultAppDataDir
+
+func readServerConfigBytes(cfgPath string) ([]byte, error) {
+	raw, err := core.ReadPrivateFile(cfgPath)
+	if err == nil || runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return raw, err
+	}
+	dirInfo, dErr := os.Lstat(filepath.Dir(cfgPath))
+	if dErr != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || dirInfo.Mode().Perm()&0o077 != 0 {
+		return nil, err
+	}
+	fileInfo, fErr := os.Lstat(cfgPath)
+	if fErr != nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode().Perm()&0o077 != 0 {
+		return nil, err
+	}
+	return os.ReadFile(cfgPath)
+}
+
+func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, bool) {
+	candidates := []string{filepath.Join(resolvedData, serverConfigFile)}
+	if runtime.GOOS == "linux" && hardenedServerFallbackDir != "" &&
+		filepath.Clean(resolvedData) != filepath.Clean(hardenedServerFallbackDir) {
+		candidates = append(candidates, filepath.Join(hardenedServerFallbackDir, serverConfigFile))
+	}
+	for _, cfgPath := range candidates {
+		raw, err := readServerConfigBytes(cfgPath)
+		if err != nil {
+			continue
+		}
+		var cfg serverConfig
+		if json.Unmarshal(raw, &cfg) != nil || cfg.BinaryPath == "" {
+			continue
+		}
+		if filepath.Clean(filepath.Dir(cfg.BinaryPath)) == filepath.Clean(absTarget) {
+			return cfg, true
+		}
+	}
+	return serverConfig{}, false
+}
+
 func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 	before func(context.Context) (bool, error),
 	after func(context.Context, bool, string, map[string]string) error,
@@ -227,52 +268,15 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 		return before, after, rollback
 	}
 
-	if raw, rErr := core.ReadPrivateFile(filepath.Join(resolvedData, serverConfigFile)); rErr == nil {
-		var cfg serverConfig
-		if json.Unmarshal(raw, &cfg) == nil && cfg.BinaryPath != "" && filepath.Clean(filepath.Dir(cfg.BinaryPath)) == filepath.Clean(absTarget) {
-			if cfg.Hardened {
-				listen := cfg.Listen
-				before = func(ctx context.Context) (bool, error) {
-					wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
-					if !wasRunning {
-						return false, nil
-					}
-					if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
-						return true, stopErr
-					}
-					return true, nil
-				}
-				after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
-					if !wasRunning {
-						return nil
-					}
-					if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
-						return startErr
-					}
-					return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
-				}
-				rollback = func(ctx context.Context, wasRunning bool) error {
-					if !wasRunning {
-						return nil
-					}
-					if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
-						return startErr
-					}
-					return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
-				}
-				return before, after, rollback
-			}
-			manager := cfg.ServiceManager
-			if norm, nErr := normalizeServerServiceManager(manager); nErr == nil {
-				manager = norm
-			}
-			unitPath := cfg.UnitPath
+	if cfg, ok := findHardenedServerConfig(resolvedData, absTarget); ok {
+		if cfg.Hardened {
+			listen := cfg.Listen
 			before = func(ctx context.Context) (bool, error) {
-				wasRunning := probeCoreHealthy(ctx, resolvedData)
+				wasRunning := probeHardenedHealth(ctx, listen) || probeCoreHealthy(ctx, resolvedData)
 				if !wasRunning {
 					return false, nil
 				}
-				if stopErr := controlServerService(ctx, manager, unitPath, "stop"); stopErr != nil {
+				if stopErr := controlHardenedServerService(ctx, "stop"); stopErr != nil {
 					return true, stopErr
 				}
 				return true, nil
@@ -281,22 +285,56 @@ func buildSelfUpdateLifecycleHooks(dataDir, targetDir string) (
 				if !wasRunning {
 					return nil
 				}
-				if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
 				}
-				return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+				return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
 			}
 			rollback = func(ctx context.Context, wasRunning bool) error {
 				if !wasRunning {
 					return nil
 				}
-				if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				if startErr := controlHardenedServerService(ctx, "start"); startErr != nil {
 					return startErr
 				}
-				return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+				return serverHardenedHealthProbe(ctx, listen, serverHardenedHealthTimeout)
 			}
 			return before, after, rollback
 		}
+		manager := cfg.ServiceManager
+		if norm, nErr := normalizeServerServiceManager(manager); nErr == nil {
+			manager = norm
+		}
+		unitPath := cfg.UnitPath
+		before = func(ctx context.Context) (bool, error) {
+			wasRunning := probeCoreHealthy(ctx, resolvedData)
+			if !wasRunning {
+				return false, nil
+			}
+			if stopErr := controlServerService(ctx, manager, unitPath, "stop"); stopErr != nil {
+				return true, stopErr
+			}
+			return true, nil
+		}
+		after = func(ctx context.Context, wasRunning bool, _ string, _ map[string]string) error {
+			if !wasRunning {
+				return nil
+			}
+			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				return startErr
+			}
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+		}
+		rollback = func(ctx context.Context, wasRunning bool) error {
+			if !wasRunning {
+				return nil
+			}
+			if startErr := controlServerService(ctx, manager, unitPath, "start"); startErr != nil {
+				return startErr
+			}
+			return waitForHealthyCore(ctx, resolvedData, 15*time.Second)
+		}
+		return before, after, rollback
 	}
 
 	return nil, nil, nil

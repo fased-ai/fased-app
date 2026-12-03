@@ -505,46 +505,6 @@ func (s *Service) FetchClosableTokenAccounts(ctx context.Context, walletID strin
 	return []TokenBalance{}, nil
 }
 
-// FetchWalletPrivacyRecords invokes Helius getUserRecords inside fased-signer using the wallet's
-// decrypted full Helius RPC URL + API key so credentials never leak to Core.
-func (s *Service) FetchWalletPrivacyRecords(ctx context.Context, walletID, programID, ringID string) ([]PrivacyRecordRPC, error) {
-	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
-	s.mu.Lock()
-	w, err := s.getWalletLocked(ctx, walletID)
-	var rpcCreds sealedRPCPayload
-	if err == nil {
-		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
-	}
-	s.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
-		return []PrivacyRecordRPC{}, nil
-	}
-	activeURL := strings.TrimSpace(rpcCreds.PrimaryURL)
-	if !isHeliusRPCHost(activeURL) && isHeliusRPCHost(rpcCreds.FallbackURL) {
-		activeURL = strings.TrimSpace(rpcCreds.FallbackURL)
-	}
-	if !isHeliusRPCHost(activeURL) {
-		return []PrivacyRecordRPC{}, nil
-	}
-	var out struct {
-		Records []PrivacyRecordRPC `json:"records"`
-	}
-	if _, rErr := rpcJSONCall(ctx, s.cfg.RPCTransport, activeURL, "getUserRecords", map[string]any{
-		"owner":     w.PublicKey,
-		"programId": firstStr(programID, HeliusPrivacyProgramID),
-		"ringId":    firstStr(ringID, HeliusPermissionlessRingID),
-	}, &out); rErr != nil {
-		return []PrivacyRecordRPC{}, nil
-	}
-	if out.Records == nil {
-		return []PrivacyRecordRPC{}, nil
-	}
-	return out.Records, nil
-}
-
 // FetchWalletHistory queries recent on-chain transactions (including incoming receives and swaps)
 // via the wallet's signer-encrypted RPC, using a 60s TTL cache + singleflight + incremental
 // `until` signature cursor and immutable per-signature decoded tx cache.

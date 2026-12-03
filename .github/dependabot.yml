@@ -33,20 +33,6 @@ updates:
         update-types:
           - "minor"
           - "patch"
-    ignore:
-      # Pinned by scripts/fixture-core-storage.mjs against baseline v0.1.6 for predecessor determinism:
-      - dependency-name: "lucide-react"
-      - dependency-name: "react"
-      - dependency-name: "react-dom"
-      - dependency-name: "@playwright/test"
-      - dependency-name: "@types/node"
-      - dependency-name: "@types/react"
-      - dependency-name: "@types/react-dom"
-      - dependency-name: "@vitejs/plugin-react"
-      - dependency-name: "prettier"
-      - dependency-name: "typescript"
-      - dependency-name: "vite"
-      - dependency-name: "vitest"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

@@ -438,23 +438,6 @@ func (c *SocketClient) FetchClosableTokenAccounts(ctx context.Context, walletID 
 	return resp.Tokens, nil
 }
 
-func (c *SocketClient) FetchWalletPrivacyRecords(ctx context.Context, walletID, programID, ringID string) ([]PrivacyRecordRPC, error) {
-	var resp struct {
-		Records []PrivacyRecordRPC `json:"records"`
-	}
-	err := c.do(ctx, http.MethodPost, "/v1/wallets/"+url.PathEscape(walletID)+"/privacy-records", map[string]any{
-		"programId": programID,
-		"ringId":    ringID,
-	}, &resp)
-	if err != nil {
-		return nil, err
-	}
-	if resp.Records == nil {
-		return []PrivacyRecordRPC{}, nil
-	}
-	return resp.Records, nil
-}
-
 func (c *SocketClient) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
 	if limit <= 0 || limit > 20 {
 		limit = 15

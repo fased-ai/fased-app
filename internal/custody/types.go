@@ -108,8 +108,6 @@ type SweepPolicy struct {
 	SweepPercent         uint8    `json:"sweepPercent,omitempty"` // 1..100 (default 100)
 	SweepTokens          bool     `json:"sweepTokens,omitempty"`
 	SweepTokenMints      []string `json:"sweepTokenMints,omitempty"` // empty = all non-zero tokens
-	ShieldViaPrivacyRing bool     `json:"shieldViaPrivacyRing,omitempty"`
-	CustomRingID         string   `json:"customRingId,omitempty"`
 }
 
 // RawKeyExport holds strictly Local-only owner-revealed private key material (never exposed on Remote VPS or app.sock).
@@ -399,14 +397,6 @@ type WalletAccountsRPCResult struct {
 	Accounts    [][]byte `json:"accounts"`
 	Owners      []string `json:"owners,omitempty"`
 	Lamports    []uint64 `json:"lamports,omitempty"`
-}
-
-// PrivacyRecordRPC holds a single shielded record returned by Helius getUserRecords inside fased-signer.
-type PrivacyRecordRPC struct {
-	Commitment string `json:"commitment"`
-	Mint       string `json:"mint"`
-	Amount     string `json:"amount"`
-	Decimals   uint8  `json:"decimals"`
 }
 
 // WalletSelector resolves a wallet deterministically according to the selection contract.

@@ -341,7 +341,20 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 		return
 	}
-	if err != nil || int64(len(data)) > limit || !strings.HasPrefix(ct, "application/json") {
+	if err != nil || int64(len(data)) > limit {
+		fail(w, 502, "invalid private core response")
+		return
+	}
+	if allowedPassthroughContentType(r.URL.Path, ct) {
+		w.Header().Set("Content-Type", ct)
+		if disp := strings.TrimSpace(response.Header.Get("Content-Disposition")); disp != "" {
+			w.Header().Set("Content-Disposition", disp)
+		}
+		w.WriteHeader(response.StatusCode)
+		_, _ = w.Write(data)
+		return
+	}
+	if !strings.HasPrefix(ct, "application/json") {
 		fail(w, 502, "invalid private core response")
 		return
 	}
@@ -622,6 +635,8 @@ func allowed(method, route string) bool {
 			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/sync"))
 		case strings.HasSuffix(rel, "/call"):
 			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/call"))
+		case strings.HasSuffix(rel, "/approve-schema"):
+			return method == http.MethodPost && validPathSegment(strings.TrimSuffix(rel, "/approve-schema"))
 		default:
 			return method == http.MethodDelete && validPathSegment(rel)
 		}
@@ -790,13 +805,15 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "vault/lock", "vault/unlock":
 			return method == http.MethodPost
+		case "vault/idle-lock":
+			return method == http.MethodPut
 		case "rpc/default":
 			return method == http.MethodGet || method == http.MethodPut
 		case "address-book", "venues":
 			return method == http.MethodGet || method == http.MethodPost
-		case "export/tax-csv", "clusters":
+		case "export/tax-csv", "clusters", "audit/verify":
 			return method == http.MethodGet
 		}
 		if strings.HasPrefix(rel, "clusters/") {
@@ -987,7 +1004,7 @@ func allowed(method, route string) bool {
 		return method == http.MethodGet || method == http.MethodPut
 	case "/api/v1/execution/status", "/api/v1/vaults", "/api/v1/execution/polymarket/status", "/api/v1/execution/kalshi/status", "/api/v1/execution/lighter/status":
 		return method == http.MethodGet
-	case "/api/v1/execution/solana-devnet/rehearse", "/api/v1/execution/polymarket/rehearse", "/api/v1/execution/kalshi/rehearse", "/api/v1/execution/lighter/rehearse":
+	case "/api/v1/execution/solana-devnet/rehearse", "/api/v1/execution/solana-mainnet/execute", "/api/v1/execution/polymarket/rehearse", "/api/v1/execution/kalshi/rehearse", "/api/v1/execution/lighter/rehearse":
 		return method == http.MethodPost
 	case "/api/v1/cex/status", "/api/v1/cex/venues", "/api/v1/equities/status", "/api/v1/equities/quotes", "/api/v1/equities/options":
 		return method == http.MethodGet
@@ -1053,6 +1070,21 @@ func fail(w http.ResponseWriter, status int, message string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
 }
 
+func allowedPassthroughContentType(route, ct string) bool {
+	switch route {
+	case "/llms.txt":
+		return strings.HasPrefix(ct, "text/plain")
+	case "/api/v1/wallets/export/tax-csv":
+		return strings.HasPrefix(ct, "text/csv")
+	case "/api/v1/market/points":
+		return strings.HasPrefix(ct, "application/json") ||
+			strings.HasPrefix(ct, "application/x-ndjson") ||
+			strings.HasPrefix(ct, "text/csv")
+	default:
+		return false
+	}
+}
+
 func responseLimit(route string) int64 {
 	// The agent view includes the bounded 512 KiB document plus JSON escaping,
 	// progress and view fields. Other routes keep their original small bound.
@@ -1065,7 +1097,7 @@ func responseLimit(route string) int64 {
 	if route == "/api/v1/mcp" || strings.HasPrefix(route, "/api/v1/mcp/clients") || strings.HasPrefix(route, "/api/v1/decision/") || strings.HasPrefix(route, "/api/v1/market/") || strings.HasPrefix(route, "/api/v1/intel/") || strings.HasPrefix(route, "/api/v1/automation/") || strings.HasPrefix(route, "/api/v1/desk/") || strings.HasPrefix(route, "/api/v1/trade/") || strings.HasPrefix(route, "/api/v1/cex/") || strings.HasPrefix(route, "/api/v1/equities/") || strings.HasPrefix(route, "/api/v1/hub/") || strings.HasPrefix(route, "/api/v1/swarm/") || strings.HasPrefix(route, "/api/v1/tasks") || strings.HasPrefix(route, "/api/v1/mining") || strings.HasPrefix(route, "/api/v1/wallets") || strings.HasPrefix(route, "/api/v1/solana/") || route == "/api/v1/settings/service-quotas" || strings.HasPrefix(route, "/api/v1/cloud/") {
 		return 1 * 1024 * 1024
 	}
-	if route == "/api/v1/updates/desktop-release" {
+	if route == "/api/v1/updates/desktop-release" || route == "/llms.txt" {
 		return 128 * 1024
 	}
 	return 32 * 1024

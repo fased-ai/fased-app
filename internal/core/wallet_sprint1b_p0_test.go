@@ -41,13 +41,13 @@ func TestSprint1BBridgeQuoteVerificationAndMainnetCoreGuards(t *testing.T) {
 	ctx := t.Context()
 
 	s := fixtureStore(t)
-	s.providerFixture = false
 	s.allowLiveCustody = false
 
 	svc, err := s.custodyBackend()
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.providerFixture = false
 
 	devTrader, err := svc.CreateNativeWallet(ctx, "Dev Trader", custody.RoleTrading, "https://api.devnet.solana.com")
 	if err != nil {
