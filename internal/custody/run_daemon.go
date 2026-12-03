@@ -38,6 +38,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
 	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "explicitly unlock non-WEN Mainnet native custody signing inside fased-signer")
 	fixtureRPC := flags.Bool("fixture-rpc", false, "development-only fixture RPC mode for isolated local testing")
+	parentPID := flags.Int("parent-pid", 0, "optional supervising parent PID; daemon exits cleanly if parent terminates")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -157,6 +158,9 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *parentPID > 0 {
+		go watchParentExit(sigCtx, *parentPID, stop)
+	}
 	<-sigCtx.Done()
 
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
