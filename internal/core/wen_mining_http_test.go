@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -16,6 +17,24 @@ import (
 	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
+func devnetRPCTestTransport() http.RoundTripper {
+	return aiTestTransport(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		body := `{"jsonrpc":"2.0","id":1,"result":{"value":[null]}}`
+		switch {
+		case strings.Contains(string(raw), `"getGenesisHash"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":"` + custody.SolanaDevnetGenesis + `"}`
+		case strings.Contains(string(raw), `"getSlot"`):
+			body = `{"jsonrpc":"2.0","id":1,"result":12345}`
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
+	})
+}
+
 func TestWENMiningMiningCoreRoutesAndMainnetGate(t *testing.T) {
 	t.Parallel()
 	dir := fixtureDir(t)
@@ -25,6 +44,7 @@ func TestWENMiningMiningCoreRoutesAndMainnetGate(t *testing.T) {
 	}
 	defer srv.Close(context.Background())
 
+	srv.Store.marketDataTransport = devnetRPCTestTransport()
 	token := claimFixture(t, srv.Store)
 	h := srv.HTTP.Handler.(*HTTPHandler)
 	csrf := csrfToken(token)
@@ -229,6 +249,7 @@ func TestWENMiningPolicyAllowsOwnerSOLAndTokenTransfers(t *testing.T) {
 	}
 	defer srv.Close(context.Background())
 
+	srv.Store.marketDataTransport = devnetRPCTestTransport()
 	token := claimFixture(t, srv.Store)
 	h := srv.HTTP.Handler.(*HTTPHandler)
 	csrf := csrfToken(token)

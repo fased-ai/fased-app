@@ -282,10 +282,6 @@ func parseGeminiStreamLine(line string, fullText *strings.Builder, result *provi
 	return ""
 }
 
-func init() {
-	cliAgentAIDispatch = dispatchCLIAgentAI
-}
-
 func streamProviderCLIV2(ctx context.Context, s *Store, target resolvedAgentProvider, prompt providerV2Prompt, cb providerStreamCallbacks) (providerTurnResult, error) {
 	s.provider.mu.Lock()
 	v, err := s.aiConnectionLocked(target.Ref)
@@ -475,127 +471,6 @@ func streamCLIWithCred(ctx context.Context, runner providerCLIRunner, target res
 	}
 	turnResult.FinishReason = "stop"
 	return turnResult, nil
-}
-
-func decodeCLIReviewOutput(raw, requestID string) (string, []AIActionCard, bool) {
-	trimmed := strings.TrimSpace(raw)
-	var out struct {
-		Answer string `json:"answer"`
-		Cards  []struct {
-			Kind  string `json:"kind"`
-			Title string `json:"title"`
-			Text  string `json:"text"`
-		} `json:"cards"`
-	}
-	if uniqueAIJSON([]byte(trimmed)) {
-		dec := json.NewDecoder(strings.NewReader(trimmed))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&out) == nil && dec.Decode(new(any)) == io.EOF && validAgentText(out.Answer, 2000, true) && out.Cards != nil && len(out.Cards) <= 3 {
-			cards := make([]AIActionCard, 0, len(out.Cards))
-			validCards := true
-			for _, c := range out.Cards {
-				if (c.Kind != "reminder-draft" && c.Kind != "paper-strategy-draft") || !validAgentText(c.Title, 80, true) || !validAgentText(c.Text, 1000, true) {
-					validCards = false
-					break
-				}
-				cards = append(cards, AIActionCard{
-					ID:     requestID + ":" + string(rune('1'+len(cards))),
-					Kind:   c.Kind,
-					Title:  c.Title,
-					Text:   c.Text,
-					Review: "unreviewed",
-				})
-			}
-			if validCards {
-				return out.Answer, cards, true
-			}
-		}
-	}
-	runes := []rune(trimmed)
-	if len(runes) > 2000 {
-		trimmed = strings.TrimSpace(string(runes[:2000]))
-	}
-	if validAgentText(trimmed, 2000, true) {
-		return trimmed, []AIActionCard{}, true
-	}
-	return "", nil, false
-}
-
-func dispatchCLIAgentAI(ctx context.Context, s *Store, q AgentAIRequest, onDelta func(string)) (AgentAIRequest, bool, error) {
-	if s == nil || q.ConnectionRef == "" {
-		return q, false, nil
-	}
-	s.provider.mu.Lock()
-	v, err := s.aiConnectionLocked(q.ConnectionRef)
-	if err != nil || v.Ref != q.ConnectionRef || v.AuthMethod != "cli" {
-		s.provider.mu.Unlock()
-		return q, false, nil
-	}
-	state := s.credentialLocked(q.ConnectionRef)
-	cred, ok := parseCLIProviderCredential(state.key)
-	allowed := ok && !v.Disabled && !v.PlanPaused && cred.Provider == v.Provider && policyProvider(q.Policy) == v.Provider && validateAIModelPolicy(q, s.now().Unix()) == nil
-	if allowed {
-		if q.TaskID != "" {
-			allowed = s.taskAccessMatches(q, state.taskAccess, true, state)
-		} else {
-			allowed = !v.Locked
-		}
-	}
-	runner := s.cliRunner()
-	s.provider.mu.Unlock()
-	if !allowed {
-		return q, true, errors.New("CLI subscription account is locked, disabled, or unavailable for this task")
-	}
-
-	nowUnix := s.now().Unix()
-	target := resolvedAgentProvider{
-		Ref:        v.Ref,
-		Provider:   v.Provider,
-		Name:       v.Name,
-		AuthMethod: "cli",
-		Model:      q.Model,
-	}
-	prompt := providerV2Prompt{
-		Instructions: aiInstructions,
-		Messages:     []AgentV2Message{{Role: "user", Content: q.Context}},
-	}
-	var streamed strings.Builder
-	turn, callErr := streamCLIWithCred(ctx, runner, target, cred, prompt, providerStreamCallbacks{
-		onTextDelta: func(delta string) {
-			streamed.WriteString(delta)
-			if onDelta != nil {
-				onDelta(streamed.String())
-			}
-		},
-	})
-	q.Admission = &OpenAIAdmission{
-		State:               "admitted",
-		ModelRecordSHA256:   q.Policy.ID,
-		AccessAt:            nowUnix,
-		CountedAt:           nowUnix,
-		InputTokens:         turn.InputTokens,
-		GenerationAttempted: true,
-	}
-	if callErr != nil {
-		return q, true, callErr
-	}
-	answer, cards, ok := decodeCLIReviewOutput(turn.Text, q.ID)
-	q.InputTokens = turn.InputTokens
-	q.OutputTokens = turn.OutputTokens
-	q.CachedInputTokens = turn.CachedTokens
-	q.CostBasis = cliUsageCostBasis
-	q.HeldMicrousd = 0
-	q.SpentMicrousd = 0
-	if !ok {
-		q.State = "failed"
-		q.Failure = "CLI response failed review validation. No action was executed."
-		return q, true, nil
-	}
-	q.State = "completed"
-	q.Answer = answer
-	q.Cards = cards
-	q.Failure = ""
-	return q, true, nil
 }
 
 func appendSafeCLIExecArgs(provider string, base, extra []string) []string {

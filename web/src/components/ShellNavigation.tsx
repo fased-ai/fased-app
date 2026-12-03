@@ -44,15 +44,8 @@ function isRouteActive(route: string, path: string): boolean {
 }
 
 export function ShellNavigation({ online = true }: { online?: boolean }) {
-  const {
-    core,
-    agents,
-    route,
-    navigate,
-    unread,
-    setNoticesOpen,
-    openSettingsModal,
-  } = useWorkspace();
+  const { core, route, navigate, unread, setNoticesOpen, openSettingsModal } =
+    useWorkspace();
   const { resolvedTheme, update, t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -194,7 +187,7 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
       </nav>
 
       <div className="shell-tools">
-        {(core.mode !== "ready" || agents.view?.aiFixtureAvailable) && (
+        {(core.mode !== "ready" || core.aiFixture) && (
           <span className="shell-demo">{t("Demo")}</span>
         )}
 

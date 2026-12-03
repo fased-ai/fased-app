@@ -58,9 +58,8 @@ func TestLocalNamedServerSetupAndScopes(t *testing.T) {
 			t.Fatal("preset bypassed setup scope", command.Action)
 		}
 	}
-	view, _, _ := readAgents(t.Context(), s.db)
-	if len(view.AIRequests) != 0 || len(view.Tasks) != 0 {
-		t.Fatal("setup generated work")
+	if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+		t.Fatal("setup generated work", len(threads), err)
 	}
 	for _, model := range []string{"gemma4:e2b", "google/gemma-4-e2b", "google/gemma-4-E2B-it"} {
 		m, _ := currentProviderModel(model)
@@ -124,20 +123,9 @@ func TestLocalNamedServersControlledHTTP(t *testing.T) {
 			if err != nil || !modelChoice(a, entry.model).Selectable {
 				t.Fatal("server-native model unavailable", err)
 			}
-			v := agentApply(t, s, AgentCommand{Action: "profile-create", Name: "Named local", Provider: "local", Model: entry.model, AccountRef: &a.Ref})
-			v = agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: v.ProfileID, Name: "Synthetic local Chat"})
-			session := v.Sessions[len(v.Sessions)-1].ID
-			v = agentApply(t, s, AgentCommand{Action: "chat-review", ProfileID: v.ProfileID, ID: session, UseAgentDefaults: true, Limits: &AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, DeadlineSeconds: 60}, MemorySelection: &AIMemorySelection{Mode: "relevant"}, MaxRuns: 1, AuthorizationSeconds: 900})
-			permission := *v.ChatReview
-			v = agentApply(t, s, AgentCommand{Action: "chat-allow", ProfileID: v.ProfileID, ID: session, ChatPermission: &permission, ConsentDigest: permission.ID})
-			v = chatSend(t, s, v, permission, "Synthetic local server note")
-			if err = s.advanceAgentAI(t.Context(), transport, true); err != nil {
-				t.Fatal(err)
-			}
-			v, _ = s.Agents(t.Context(), v.ProfileID, "")
-			q := v.AIRequests[len(v.AIRequests)-1]
-			if q.State != "completed" || q.Model != entry.model || q.ConnectionRef != a.Ref || q.SpentMicrousd != 0 || q.CostBasis != localUsageCostBasis || calls != 3 {
-				t.Fatal("controlled server completion", q.State, q.Failure, calls)
+			res, err := runV2TestTurn(t, s, a.Ref, entry.model, "Synthetic local server note", transport)
+			if err != nil || res.LastMessage == nil || calls != 2 {
+				t.Fatal("controlled server V2 completion failed", err, calls)
 			}
 		})
 	}

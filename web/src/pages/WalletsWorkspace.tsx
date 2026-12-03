@@ -31,7 +31,6 @@ import {
   deleteWallet,
   executeNativeWalletReview,
   exportEncryptedBackup,
-  exportPrivacyViewingKey,
   exportRawPrivateKey,
   exportTaxCSV,
   fetchWalletBalance,
@@ -70,7 +69,6 @@ import {
   type LedgerEntry,
   type OnchainTxRecord,
   type PanicEvacuateResponse,
-  type PrivacyViewingKeyExport,
   type RawKeyExport,
   type RentReclaimResponse,
   type SolanaWallet,
@@ -134,7 +132,7 @@ import {
   shortAddress,
   solToLamportsString,
 } from "../components/wallets/wallet-helpers";
-import "../accounts.css";
+import "../wallets.css";
 
 type WalletDetailTab = "tokens" | "activity" | "safety";
 
@@ -1965,7 +1963,7 @@ export function WalletsWorkspace() {
                   <WalletOverviewTab
                     wallet={selected}
                     balance={selBalance}
-                    agents={(agents.view?.profiles ?? []).map((p) => ({
+                    agents={agents.profiles.map((p) => ({
                       id: p.id,
                       name: p.name,
                     }))}
@@ -2012,7 +2010,6 @@ export function WalletsWorkspace() {
                   />
                 ) : activeTab === "safety" ? (
                   <WalletLimitsTab
-                    core={core}
                     wallet={selected}
                     wallets={wallets}
                     defaultRpc={defaultRpc}
@@ -2033,29 +2030,6 @@ export function WalletsWorkspace() {
                       setBackupOpen(true);
                     }}
                     onOpenExportKey={() => setExportKeyOpen(true)}
-                    onExportViewingKey={async (wid) => {
-                      let out: PrivacyViewingKeyExport | null = null;
-                      await runWithStepUp(
-                        "export-key",
-                        wid,
-                        async (stepUp) => {
-                          out = await exportPrivacyViewingKey(
-                            core,
-                            wid,
-                            stepUp,
-                          );
-                        },
-                        undefined,
-                        undefined,
-                        [
-                          {
-                            label: t("Action"),
-                            value: t("Export Read-Only Viewing Key"),
-                          },
-                        ],
-                      );
-                      return out;
-                    }}
                     onDeleteWallet={handleDeleteWallet}
                   />
                 ) : (

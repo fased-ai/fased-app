@@ -187,7 +187,7 @@ test("expired owner access returns to sign-in without replay or stale-session re
     if (request.method() !== "GET")
       writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
   });
-  await page.goto(url + "/#agents/tasks");
+  await page.goto(url + "/#overview");
   const claim = JSON.parse(
     await readFile(join(dir, "claim-code.json"), "utf8"),
   );
@@ -201,34 +201,6 @@ test("expired owner access returns to sign-in without replay or stale-session re
   const signIn = page.getByRole("button", { name: "Sign in", exact: true });
   const password = page.getByLabel("Owner password", { exact: true });
   await expect(signOut).toBeVisible();
-  const login = spawn(binary, ["login", "--data-dir", dir, "--password-stdin"]);
-  login.stdin!.end(fixturePassword + "\n");
-  expect((await once(login, "exit"))[0]).toBe(0);
-  const readAll = () =>
-    Promise.all(
-      ["wen-operator", "trading-analyst", "news-researcher"].map((id) =>
-        privateCLI(["agents", "--profile", id]),
-      ),
-    );
-  const initial = await readAll();
-  await privateCLI(["agents", "--request-stdin"], {
-    action: "task-create",
-    profileId: "trading-analyst",
-    revision: initial[1].revision,
-    name: "Owner-only fixture reminder",
-    text: "Retain this fixture record through authentication changes.",
-    intervalSeconds: 3600,
-    maxRuns: 1,
-  });
-  const baseline = await readAll();
-  const trading = () => page.getByLabel("Agent", { exact: true });
-  await revealControl(page, page.getByLabel("Agent", { exact: true }), "");
-  await page
-    .getByLabel("Agent", { exact: true })
-    .selectOption({ label: "Trading Analyst" });
-  await expect(
-    page.getByText("Owner-only fixture reminder", { exact: true }),
-  ).toBeVisible();
   const headers = async () => {
     const token = await page.evaluate(() =>
       sessionStorage.getItem("fased.core.session.v1"),
@@ -236,6 +208,40 @@ test("expired owner access returns to sign-in without replay or stale-session re
     expect(token).toBeTruthy();
     return { Authorization: `Bearer ${token}`, Origin: url };
   };
+  const readAll = async () => {
+    const res = await page.request.get(url + "/api/v1/agents/v2/profiles", {
+      headers: await headers(),
+    });
+    expect(res.status()).toBe(200);
+    return res.json();
+  };
+  const createState = await page.request.get(url + "/api/v1/auth/state", {
+    headers: await headers(),
+  });
+  const createResp = await page.request.post(url + "/api/v1/tasks", {
+    headers: {
+      ...(await headers()),
+      "X-CSRF-Token": (await createState.json()).csrfToken,
+    },
+    data: {
+      name: "Owner-only fixture reminder",
+      goalDomain: "news",
+      goalObjective:
+        "Retain this fixture record through authentication changes.",
+      scheduleKind: "interval",
+      scheduleSpec: { intervalSec: 3600 },
+      execMode: "standalone",
+      approvalPolicy: "manual",
+      status: "draft",
+      createdVia: "ui",
+    },
+  });
+  expect(createResp.ok()).toBe(true);
+  const baseline = await readAll();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(
+    page.getByText("Owner-only fixture reminder", { exact: true }),
+  ).toBeVisible();
   const revoke = async () => {
     const h = await headers();
     const state = await page.request.get(url + "/api/v1/auth/state", {
@@ -282,8 +288,8 @@ test("expired owner access returns to sign-in without replay or stale-session re
   await expect(signIn).toBeEnabled();
   await enter();
   await expect(
-    page.getByLabel("Agent", { exact: true }).locator("option:checked"),
-  ).toHaveText("Trading Analyst");
+    page.getByText("Owner-only fixture reminder", { exact: true }),
+  ).toBeVisible();
   expect(await readAll()).toEqual(baseline);
 
   // A committed write and an old 401 may arrive after the owner signs in again.
@@ -301,7 +307,7 @@ test("expired owner access returns to sign-in without replay or stale-session re
   let oldReadHeld = false;
   let oldReadDelivered = false;
   const setupURL = url + "/api/v1/setup";
-  const agentsURL = "**/api/v1/agents?**";
+  const overviewTasksURL = "**/api/v1/tasks**";
   await page.route(setupURL, async (route) => {
     if (route.request().method() !== "PUT") return route.continue();
     const response = await route.fetch();
@@ -332,8 +338,8 @@ test("expired owner access returns to sign-in without replay or stale-session re
     });
     const currentSetup = await current.json();
     expect(currentSetup.settings.host).toBe("vps");
-    await page.goto(url + "/#agents/tasks");
-    await page.route(agentsURL, async (route) => {
+    await page.goto(url + "/#overview");
+    await page.route(overviewTasksURL, async (route) => {
       if (oldReadStarted) return route.continue();
       oldReadStarted = true;
       oldReadHeld = true;
@@ -346,7 +352,11 @@ test("expired owner access returns to sign-in without replay or stale-session re
     await page.getByRole("button", { name: "Refresh", exact: true }).click();
     await expect.poll(() => oldReadHeld).toBe(true);
     await revoke();
-    // A subsequent protected poll ends the session; retain its original 12s poll allowance.
+    if (isMobile) {
+      await page.getByRole("button", { name: "Menu", exact: true }).click();
+    }
+    await page.getByRole("button", { name: /^Notifications,/ }).click();
+    // A subsequent protected read ends the session while oldReadGate holds the prior request.
     await choosePasswordSignIn(page, 12000);
     await expect(
       page.getByRole("heading", { name: "Sign in", exact: true }),
@@ -379,28 +389,34 @@ test("expired owner access returns to sign-in without replay or stale-session re
     releaseOldRead();
     releaseSetup();
     if (!page.isClosed()) {
-      await page.unroute(agentsURL);
+      await page.unroute(overviewTasksURL);
       await page.unroute(setupURL);
     }
   }
-  await page.route(agentsURL, (route) =>
+  await page.route("**/api/v1/wallets", (route) =>
     route.fulfill({
       status: 403,
       json: { error: "fixture permission denied" },
     }),
   );
-  await page.goto(url + "/#agents/tasks");
+  await page.goto(url + "/#overview");
+  while (
+    (await page.getByRole("button", { name: "Close dialog" }).count()) > 0
+  ) {
+    await page.getByRole("button", { name: "Close dialog" }).first().click();
+  }
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "fixture permission denied",
+  await expect(page.getByRole("alert").first()).toContainText(
+    "Dashboard data unavailable",
   );
   await expect(signOut).toBeVisible();
   await expect(password).toHaveCount(0);
-  await page.unroute(agentsURL);
-  await page
-    .getByRole("button", { name: "Refresh records", exact: true })
-    .click();
-  await expect(trading()).toBeEnabled();
+  await page.unroute("**/api/v1/wallets");
+  await page.getByRole("button", { name: "Reload", exact: true }).click();
+  await expect(
+    page.getByText("Owner-only fixture reminder", { exact: true }),
+  ).toBeVisible();
   expect(await readAll()).toEqual(baseline);
   expect(writes.filter((s) => s === "PUT /api/v1/setup")).toHaveLength(1);
   expect(writes.filter((s) => s === "POST /api/v1/auth/login")).toHaveLength(3);

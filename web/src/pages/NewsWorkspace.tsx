@@ -277,7 +277,7 @@ export function NewsWorkspace() {
   }
 
   function askAgent(ev: IntelEvent) {
-    const profileId = agents.view?.profileId || "trading-analyst";
+    const profileId = agents.profileId || "trading-analyst";
     launchChatPrompt({
       profileId,
       title: ev.title,

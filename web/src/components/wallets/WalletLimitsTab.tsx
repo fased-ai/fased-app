@@ -9,15 +9,12 @@ import {
 } from "../../icons";
 import type {
   ApprovalMode,
-  CoreRequestOnly,
-  PrivacyViewingKeyExport,
   SolanaWallet,
   SweepPlan,
   WalletBalanceResult,
   WalletPolicy,
   WalletRPCStatus,
 } from "../../wallets";
-import { PrivacyRingSection } from "./PrivacyRingSection";
 import { WalletRpcTab } from "./WalletRpcTab";
 import {
   approvalModeLabel,
@@ -57,7 +54,6 @@ const GENERAL_OPS = [
 ] as const;
 
 export function WalletLimitsTab({
-  core,
   wallet,
   wallets,
   defaultRpc,
@@ -75,10 +71,8 @@ export function WalletLimitsTab({
   onToggleFreeze,
   onOpenBackup,
   onOpenExportKey,
-  onExportViewingKey,
   onDeleteWallet,
 }: {
-  core?: CoreRequestOnly;
   wallet: SolanaWallet;
   wallets: SolanaWallet[];
   defaultRpc?: WalletRPCStatus | null;
@@ -96,9 +90,6 @@ export function WalletLimitsTab({
   onToggleFreeze: () => Promise<void>;
   onOpenBackup: () => void;
   onOpenExportKey?: () => void;
-  onExportViewingKey?: (
-    walletId: string,
-  ) => Promise<PrivacyViewingKeyExport | null>;
   onDeleteWallet: () => Promise<void>;
 }) {
   const [draft, setDraft] = useState<WalletPolicy>(wallet.policy);
@@ -875,17 +866,6 @@ export function WalletLimitsTab({
           )}
         </div>
       </section>
-
-      {core && wallet.custody === "native_signer" && (
-        <PrivacyRingSection
-          core={core}
-          wallet={wallet}
-          wallets={wallets}
-          busy={busy}
-          t={t}
-          onExportViewingKey={onExportViewingKey}
-        />
-      )}
     </div>
   );
 }

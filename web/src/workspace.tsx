@@ -13,7 +13,7 @@ import {
 import { initialState, reducer, restoreState, STORAGE_KEY } from "./state";
 import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
-import { useAgents } from "./agents";
+import { useAgentProfilesV2 } from "./agents-v2";
 import { FasedStreamClient } from "./stream-store";
 import {
   dispatchOSNotification,
@@ -111,7 +111,7 @@ export type TaskInputDraft = {
   calendarMode: boolean;
   cronMode: boolean;
   zone: string;
-  cron: import("./pages/TaskCronFields").CronSettings;
+  cron: { enabled: boolean; expression: string };
   at: string;
   analyze: boolean;
   failure: "required" | "optional";
@@ -250,17 +250,16 @@ function useWorkspaceState() {
       }
     });
   }, [core.mode, osNotifyEnabled]);
-  const agents = useAgents(core);
-  const activeAgents = core.mode === "ready" ? agents.view : null;
+  const agents = useAgentProfilesV2(core);
   const state = useMemo(
     () =>
       core.mode === "ready" && core.setup
         ? {
             ...prototypeState,
             setup: core.setup.settings,
-            ...(activeAgents
+            ...(agents.profiles.length > 0
               ? {
-                  profiles: activeAgents.profiles.map((p) => ({
+                  profiles: agents.profiles.map((p) => ({
                     id: p.id,
                     name: p.name,
                     role: p.persona,
@@ -270,59 +269,25 @@ function useWorkspaceState() {
                       .join("")
                       .slice(0, 2),
                     color: "lime",
-                    provider: p.provider,
+                    provider: p.provider as Provider,
                   })),
-                  selectedProfile: activeAgents.profileId,
-                  memories: activeAgents.memories.map((m) => ({
-                    id: m.id,
-                    profileId: m.profileId,
-                    text: m.text,
-                    source: m.source,
-                    verified: new Date(m.updatedAt * 1000).toLocaleDateString(),
-                  })),
-                  notices: activeAgents.notices.map((n) => ({
-                    id: n.id,
-                    title: n.text,
-                    detail:
-                      "Saved by the local task engine. No financial execution.",
-                    read: n.read,
-                    tone: "info" as const,
-                  })),
+                  selectedProfile: agents.profileId,
                 }
               : {}),
           }
         : prototypeState,
-    [core.mode, core.setup, activeAgents, prototypeState],
+    [core.mode, core.setup, agents.profiles, agents.profileId, prototypeState],
   );
   const agentsActionRef = useRef({
     select: agents.select,
-    change: agents.change,
-    notices: agents.view?.notices,
   });
   agentsActionRef.current = {
     select: agents.select,
-    change: agents.change,
-    notices: agents.view?.notices,
   };
   const dispatch = useCallback(
     (action: Action) => {
       if (core.mode === "ready" && action.type === "profile") {
         void agentsActionRef.current.select(action.id);
-        return;
-      }
-      if (core.mode === "ready" && action.type === "read-notices") {
-        void (async () => {
-          for (const n of agentsActionRef.current.notices ?? []) {
-            if (
-              !n.read &&
-              !(await agentsActionRef.current.change({
-                action: "notice-read",
-                id: n.id,
-              }))
-            )
-              break;
-          }
-        })();
         return;
       }
       if (action.type === "setup" && core.mode === "ready") {

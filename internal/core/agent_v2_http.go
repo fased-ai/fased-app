@@ -160,6 +160,87 @@ func (h *HTTPHandler) agentsV2API(w http.ResponseWriter, r *http.Request, token 
 		}
 		writeJSON(w, 200, links)
 
+	case rel == "/profiles":
+		switch r.Method {
+		case http.MethodGet:
+			profiles, err := h.store.ListAgentProfiles(r.Context())
+			if err != nil {
+				writeError(w, 500, "profiles unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"profiles": profiles})
+		case http.MethodPost:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var req AgentProfileInput
+			if !decodeV2JSON(w, r, &req, 16*1024) {
+				return
+			}
+			p, err := h.store.CreateAgentProfile(r.Context(), req)
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 201, map[string]any{"profile": p})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
+	case strings.HasPrefix(rel, "/profiles/"):
+		profileID := strings.TrimPrefix(rel, "/profiles/")
+		if strings.Contains(profileID, "/") || !validV2ID(profileID) {
+			writeError(w, 404, "profile not found")
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			p, err := h.store.GetAgentProfile(r.Context(), profileID)
+			if errors.Is(err, ErrProfileNotFound) {
+				writeError(w, 404, err.Error())
+				return
+			}
+			if err != nil {
+				writeError(w, 500, "profile unavailable")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"profile": p})
+		case http.MethodPatch:
+			if !h.v2Mutation(w, r, token, true) {
+				return
+			}
+			var req AgentProfileInput
+			if !decodeV2JSON(w, r, &req, 16*1024) {
+				return
+			}
+			p, err := h.store.UpdateAgentProfile(r.Context(), profileID, req)
+			if errors.Is(err, ErrProfileNotFound) {
+				writeError(w, 404, err.Error())
+				return
+			}
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"profile": p})
+		case http.MethodDelete:
+			if !h.v2Mutation(w, r, token, false) {
+				return
+			}
+			err := h.store.DeleteAgentProfile(r.Context(), profileID)
+			if errors.Is(err, ErrProfileNotFound) {
+				writeError(w, 404, err.Error())
+				return
+			}
+			if err != nil {
+				writeError(w, 400, err.Error())
+				return
+			}
+			writeJSON(w, 200, map[string]any{"deleted": profileID})
+		default:
+			writeError(w, 405, "method not allowed")
+		}
+
 	case rel == "/model-manifest":
 		switch r.Method {
 		case http.MethodGet:

@@ -215,8 +215,8 @@ export function SettingsModal() {
                     type="button"
                     className="text-button"
                     onClick={() => {
-                      if (agents.view) {
-                        const key = `${core.instanceId}:${agents.view.profileId}`;
+                      if (agents.activeProfile) {
+                        const key = `${core.instanceId}:${agents.profileId}`;
                         setAgentSettingsDrafts((drafts) => {
                           if (!drafts.has(key)) return drafts;
                           const next = new Map(drafts);
@@ -231,12 +231,8 @@ export function SettingsModal() {
                   </button>
                 </p>
               )}
-              {agents.view ? (
-                <AgentProfileSettings
-                  key={agents.view.profileId}
-                  view={agents.view}
-                  embedded
-                />
+              {agents.activeProfile ? (
+                <AgentProfileSettings key={agents.profileId} embedded />
               ) : (
                 <p role="status">{t("Loading")}</p>
               )}

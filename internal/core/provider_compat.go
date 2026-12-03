@@ -4,16 +4,13 @@ package core
 // reviewed model IDs and these fixed HTTPS routes are allowed. No tools, router
 // fallback, endpoint override or automatic generation is introduced here.
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 func compatibleProvider(id string) bool {
@@ -101,45 +98,6 @@ func providerRemoteModel(id, model string) string {
 	}
 	return model
 }
-func compatibleWire(q AgentAIRequest, original map[string]any) ([]byte, error) {
-	format, ok := original["text"].(map[string]any)
-	if !ok {
-		return nil, errors.New("output contract missing")
-	}
-	schema, err := json.Marshal(format)
-	if err != nil {
-		return nil, err
-	}
-	system, _ := original["instructions"].(string)
-	system += " Return one JSON object matching this contract, without markdown: " + string(schema)
-	body := map[string]any{"model": providerRemoteModel(policyProvider(q.Policy), q.Model), "messages": []any{map[string]string{"role": "system", "content": system}, map[string]string{"role": "user", "content": q.Context}}, "max_tokens": q.Limits.MaxOutputTokens, "response_format": map[string]string{"type": "json_object"}}
-	if policyProvider(q.Policy) == "ollama-cloud" {
-		delete(body, "response_format")
-	} // Cloud has no structured-output API; validate the prompted JSON locally.
-	if q.Stream {
-		body["stream"] = true
-		body["stream_options"] = map[string]bool{"include_usage": true}
-	}
-	switch policyProvider(q.Policy) {
-	case "kimi-code":
-		body["reasoning_effort"] = "low"
-	case "moonshot-intl":
-		body["reasoning_effort"] = "low"
-		body["prompt_cache_options"] = map[string]string{"mode": "implicit", "ttl": "5m"}
-	case "moonshot", "google":
-		body["reasoning_effort"] = "low"
-	case "qwen":
-		body["enable_thinking"] = false
-		body["enable_search"] = false
-	case "opencode":
-		body["thinking"] = map[string]string{"type": "disabled"}
-	case "openrouter":
-		body["reasoning"] = map[string]string{"effort": "low"}
-		body["provider"] = map[string]any{"allow_fallbacks": false, "require_parameters": true, "max_price": map[string]any{"prompt": float64(q.Policy.InputMicrousdPerMillion) / 1e6, "completion": float64(q.Policy.OutputMicrousdPerMillion) / 1e6, "request": 0}}
-		body["plugins"] = []any{}
-	}
-	return json.Marshal(body)
-}
 
 // Native Qwen discovery is paginated and is deliberately not accepted as an
 // OpenAI-shaped list. Both account refresh and generation admission use it.
@@ -226,63 +184,6 @@ func parseCompatibleModels(provider string, raw []byte, object *string, rows *[]
 	}
 	return nil
 }
-func admitCompatible(ctx context.Context, q *AgentAIRequest, rt http.RoundTripper, now func() time.Time) bool {
-	wire, wireErr := aiWire(*q)
-	provider := policyProvider(q.Policy)
-	a := &OpenAIAdmission{State: "checking", WireSHA256: newsHash(wire)}
-	q.Admission = a
-	refuse := func() bool {
-		a.State = "refused"
-		q.State = "failed"
-		q.HeldMicrousd = 0
-		q.Failure = "Provider/model/input limit changed; no generation attempted."
-		return false
-	}
-	if kimiCodePolicy(q.Policy) && (q.TaskID != "" || q.TaskDigest != "" || q.ChatPermissionID == "") {
-		return refuse()
-	}
-	if wireErr != nil || validateAIModelPolicy(*q, now().Unix()) != nil || !currentModelRequest(*q) || int64(len(wire))+512 > q.Limits.MaxInputTokens || ctx.Err() != nil {
-		return refuse()
-	}
-	var rows []discoveredModel
-	var hash string
-	if provider == "openrouter" || provider == "qwen" {
-		client := http.Client{Transport: rt, CheckRedirect: func(*http.Request, []*http.Request) error { return errors.New("provider redirect refused") }}
-		snapshot := fetchProviderModelList(ctx, &client, provider, now(), "api-key")
-		if snapshot.State != "ready" {
-			return refuse()
-		}
-		rows, hash = snapshot.Models, snapshot.SHA256
-	} else {
-		var raw json.RawMessage
-		var err error
-		hash, err = providerJSON(ctx, rt, provider, "GET", providerModelsPath(provider), nil, &raw, providerModelBodyLimit(provider))
-		var kind string
-		if err != nil || parseCompatibleModels(provider, raw, &kind, &rows) != nil {
-			return refuse()
-		}
-	}
-	found := false
-	seen := map[string]bool{}
-	for _, row := range rows {
-		if !validProviderModelID(row.ID) || seen[row.ID] || row.Created < 0 || row.Created > now().Unix()+300 {
-			return refuse()
-		}
-		seen[row.ID] = true
-		if row.ID == q.Model && row.Shutdown == nil {
-			found = true
-		}
-	}
-	if !found || aiRequestReservation(*q) > q.Limits.BudgetMicrousd || ctx.Err() != nil {
-		return refuse()
-	}
-	// A conservative bound over the complete transmitted UTF-8 JSON plus framing;
-	// this is not a provider-reported exact token count or a synthetic count receipt.
-	a.AccessAt, a.ModelRecordSHA256, a.CountPayloadSHA256 = now().Unix(), hash, newsHash(wire)
-	a.CountedAt, a.InputTokens = now().Unix(), int64(len(wire))+512
-	a.State, a.GenerationAttempted = "admitted", true
-	return true
-}
 
 type compatibleUsage struct {
 	Prompt        *int64 `json:"prompt_tokens"`
@@ -317,130 +218,6 @@ type compatibleCompletion struct {
 	Usage *compatibleUsage `json:"usage"`
 }
 
-func emptyCompatibleField(b json.RawMessage) bool {
-	return len(b) == 0 || string(b) == "null" || string(b) == "[]"
-}
-func normalizeCompatible(q AgentAIRequest, raw []byte) ([]byte, error) {
-	var c compatibleCompletion
-	if !uniqueAIJSON(raw, 32768) || json.Unmarshal(raw, &c) != nil || c.ID == "" || len(c.ID) > 256 || c.Object != "chat.completion" || c.Model != providerRemoteModel(policyProvider(q.Policy), q.Model) || len(c.Choices) != 1 || c.Choices[0].Index != 0 || c.Choices[0].Finish != "stop" || c.Choices[0].Message.Role != "assistant" || c.Choices[0].Message.Content == nil || len(*c.Choices[0].Message.Content) > 8192 || c.Usage == nil {
-		return nil, errors.New("completion identity or output refused")
-	}
-	m, u := c.Choices[0].Message, c.Usage
-	if !emptyCompatibleField(m.Tools) || !emptyCompatibleField(m.Function) || !emptyCompatibleField(m.Refusal) || u.Prompt == nil || u.Completion == nil || u.Total == nil || *u.Prompt <= 0 || *u.Prompt > q.Limits.MaxInputTokens || *u.Completion < 0 || *u.Completion > q.Limits.MaxOutputTokens || *u.Total != *u.Prompt+*u.Completion {
-		return nil, errors.New("completion tools or usage refused")
-	}
-	if policyProvider(q.Policy) == "moonshot-intl" && (u.PromptDetails.Cached == nil || u.PromptDetails.Write == nil || *u.PromptDetails.Cached < 0 || *u.PromptDetails.Write < 0 || *u.PromptDetails.Cached > *u.Prompt || *u.PromptDetails.Write > *u.Prompt-*u.PromptDetails.Cached) {
-		return nil, errors.New("Kimi cache read/write usage refused")
-	}
-	cached := int64(0)
-	if u.PromptDetails.Cached != nil {
-		cached = *u.PromptDetails.Cached
-	}
-	if cached < 0 || cached > *u.Prompt || u.CompletionDetails.Reasoning != nil && (*u.CompletionDetails.Reasoning < 0 || *u.CompletionDetails.Reasoning > *u.Completion) {
-		return nil, errors.New("completion token details refused")
-	}
-	result := map[string]any{"id": c.ID, "model": q.Model, "status": "completed", "service_tier": "default", "usage": map[string]any{"input_tokens": *u.Prompt, "output_tokens": *u.Completion, "total_tokens": *u.Total, "input_tokens_details": map[string]int64{"cached_tokens": cached}}, "output": []any{map[string]any{"type": "message", "role": "assistant", "status": "completed", "content": []any{map[string]string{"type": "output_text", "text": *m.Content}}}}}
-	return json.Marshal(result)
-}
-func readCompatibleStream(body io.Reader, q AgentAIRequest, onDelta func(string)) ([]byte, error) {
-	scanner := bufio.NewScanner(body)
-	scanner.Buffer(make([]byte, 4096), 32768)
-	var id, model string
-	var text strings.Builder
-	var usage *compatibleUsage
-	finished, done, role := false, false, false
-	frames := 0
-	for scanner.Scan() {
-		line := scanner.Text()
-		if line == "" || strings.HasPrefix(line, ":") {
-			continue
-		}
-		if !strings.HasPrefix(line, "data: ") {
-			return nil, errors.New("completion stream frame refused")
-		}
-		value := strings.TrimPrefix(line, "data: ")
-		if value == "[DONE]" {
-			if done || !finished || usage == nil {
-				return nil, errors.New("completion stream incomplete")
-			}
-			done = true
-			continue
-		}
-		frames++
-		if done || frames > 8192 || !uniqueAIJSON([]byte(value), 32768) {
-			return nil, errors.New("completion stream bound")
-		}
-		var f struct {
-			ID      string `json:"id"`
-			Object  string `json:"object"`
-			Model   string `json:"model"`
-			Choices []struct {
-				Index  int               `json:"index"`
-				Delta  compatibleMessage `json:"delta"`
-				Finish *string           `json:"finish_reason"`
-			} `json:"choices"`
-			Usage *compatibleUsage `json:"usage"`
-		}
-		if json.Unmarshal([]byte(value), &f) != nil || f.Object != "chat.completion.chunk" || f.ID == "" || f.Model != providerRemoteModel(policyProvider(q.Policy), q.Model) || id != "" && id != f.ID {
-			return nil, errors.New("completion stream identity refused")
-		}
-		id, model = f.ID, f.Model
-		if f.Usage != nil {
-			if usage != nil {
-				return nil, errors.New("duplicate completion usage")
-			}
-			usage = f.Usage
-		}
-		if len(f.Choices) == 0 {
-			if !finished || f.Usage == nil {
-				return nil, errors.New("unexpected completion event")
-			}
-			continue
-		}
-		if len(f.Choices) != 1 || finished || f.Choices[0].Index != 0 {
-			return nil, errors.New("completion choice refused")
-		}
-		d := f.Choices[0].Delta
-		if !emptyCompatibleField(d.Tools) || !emptyCompatibleField(d.Function) || !emptyCompatibleField(d.Refusal) {
-			return nil, errors.New("completion stream tools refused")
-		}
-		if d.Role != "" {
-			if role || d.Role != "assistant" {
-				return nil, errors.New("completion role refused")
-			}
-			role = true
-		}
-		if d.Content != nil {
-			if !role || text.Len()+len(*d.Content) > 8192 {
-				return nil, errors.New("completion text bound")
-			}
-			text.WriteString(*d.Content)
-			if onDelta != nil {
-				onDelta(partialAIAnswer(text.String()))
-			}
-		}
-		if f.Choices[0].Finish != nil {
-			if *f.Choices[0].Finish != "stop" {
-				return nil, errors.New("completion stopped without final result")
-			}
-			finished = true
-		}
-	}
-	if scanner.Err() != nil || !done || !finished || usage == nil || !role {
-		return nil, errors.New("completion stream interrupted")
-	}
-	var c compatibleCompletion
-	c.ID, c.Object, c.Model, c.Usage = id, "chat.completion", model, usage
-	content := text.String()
-	c.Choices = make([]struct {
-		Index   int               `json:"index"`
-		Message compatibleMessage `json:"message"`
-		Finish  string            `json:"finish_reason"`
-	}, 1)
-	c.Choices[0].Message = compatibleMessage{Role: "assistant", Content: &content}
-	c.Choices[0].Finish = "stop"
-	return json.Marshal(c)
-}
 func compatibleFixtureResponse(r *http.Request, provider string) (*http.Response, error) {
 	if r.Method == "GET" && r.URL.Path == providerModelsPath(provider) {
 		if provider == "qwen" {

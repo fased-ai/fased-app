@@ -49,6 +49,9 @@ func localProviderCLIPrivateRoundTrip(t *testing.T, preset, expectedModel string
 	}
 	defer client.Close()
 	client.Token = token
+	if err = client.RefreshCSRF(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err = client.SaveSession(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -77,32 +80,36 @@ func localProviderCLIPrivateRoundTrip(t *testing.T, preset, expectedModel string
 	if model == "" {
 		t.Fatal("named server model missing")
 	}
-	v, err := server.Store.Agents(t.Context(), "trading-analyst", "")
-	if err != nil {
+	var v2List struct {
+		Profiles []core.AgentProfile `json:"profiles"`
+	}
+	if err = client.Do(t.Context(), "GET", "/api/v1/agents/v2/profiles", nil, &v2List); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(core.AgentCommand{Action: "profile-create", Revision: v.Revision, Name: "CLI analyst", Text: "Keep sources", Provider: account.Provider, AccountRef: &account.Ref, Model: model})
-	r, w, err := os.Pipe()
-	if err != nil {
+	var created struct {
+		Profile core.AgentProfile `json:"profile"`
+	}
+	payload := map[string]any{
+		"name":          "CLI analyst",
+		"persona":       "Keep sources",
+		"provider":      account.Provider,
+		"connectionRef": account.Ref,
+		"model":         model,
+	}
+	if err = client.Do(t.Context(), "POST", "/api/v1/agents/v2/profiles", payload, &created); err != nil {
 		t.Fatal(err)
 	}
-	defer r.Close()
-	go func() { _, _ = w.Write(raw); _ = w.Close() }()
-	var out bytes.Buffer
-	if err = agentsCommand([]string{"--data-dir", dir, "--request-stdin"}, r, &out, io.Discard); err != nil {
+	p := created.Profile
+	if p.Name != "CLI analyst" || p.Persona != "Keep sources" || p.ConnectionRef != account.Ref || p.Provider != account.Provider || p.Model != model {
+		t.Fatalf("unexpected V2 profile created: %+v", p)
+	}
+	var afterList struct {
+		Profiles []core.AgentProfile `json:"profiles"`
+	}
+	if err = client.Do(t.Context(), "GET", "/api/v1/agents/v2/profiles", nil, &afterList); err != nil {
 		t.Fatal(err)
 	}
-	var created core.AgentView
-	if err = json.Unmarshal(out.Bytes(), &created); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, p := range created.Profiles {
-		if p.ID == created.ProfileID {
-			found = p.Name == "CLI analyst" && p.Persona == "Keep sources" && p.ConnectionRef == account.Ref && p.Provider == account.Provider && p.Model == model
-		}
-	}
-	if !found || len(created.Profiles) != len(v.Profiles)+1 || len(created.AIRequests) != 0 || len(created.Tasks) != 0 || len(created.Sessions) != 0 {
-		t.Fatal("CLI did not create one configured agent without execution")
+	if len(afterList.Profiles) != len(v2List.Profiles)+1 {
+		t.Fatalf("expected %d profiles, got %d", len(v2List.Profiles)+1, len(afterList.Profiles))
 	}
 }

@@ -84,9 +84,6 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 	if err != nil || !isLoopbackHost(host) {
 		return nil, errors.New("listen address must be an explicit loopback IP and port")
 	}
-	if err = preflightOpenAIPilotBinding(dir, compiledOpenAIPilotBinding, openAIPilotActivationEnabled); err != nil {
-		return nil, err
-	}
 	if err = privateDir(dir); err != nil {
 		return nil, err
 	}
@@ -113,9 +110,6 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 			lock.Close()
 		}
 	}()
-	if store.pilot.binding != nil && !pilotStandaloneOptionsAllowed(fixture, sessionFixture, publicOrigin, custodyConfig) {
-		return nil, errors.New("pilot requires standalone Local core without fixture, signer or remote modes")
-	}
 	if len(custodyConfig) > 0 {
 		return nil, errors.New("legacy --custody-config is retired; use --custody-socket (Custody V2)")
 	}
@@ -195,12 +189,6 @@ func (s *Server) startAgentTasks() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.taskCancel = cancel
 	s.taskDone = make(chan struct{})
-	var newsRT http.RoundTripper = newPublicNewsTransport()
-	var aiRT http.RoundTripper = s.Store.providerRuntimeTransport()
-	if s.agentFixture {
-		newsRT = fixtureNewsTransport{now: s.Store.now, store: s.Store}
-		aiRT = fixtureAITransport{}
-	}
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -216,12 +204,6 @@ func (s *Server) startAgentTasks() {
 			case <-ticker.C:
 				c, stop := context.WithTimeout(ctx, 5*time.Second)
 				e := s.Store.runApplicationUpdates(c)
-				if e == nil {
-					e = s.Store.runAgentTasks(c, s.agentFixture)
-				}
-				if e == nil && !s.Store.sessionFixture {
-					e = s.Store.advanceAgentNews(c, newsRT, s.Store.aiExecutionAvailable(s.agentFixture))
-				}
 				stop()
 				message := ""
 				if e != nil && !errors.Is(e, ErrCorePaused) && !errors.Is(e, context.Canceled) {
@@ -234,34 +216,6 @@ func (s *Server) startAgentTasks() {
 			}
 		}
 	}()
-	if !s.Store.sessionFixture {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer recoverBackgroundPanic("agent-ai-scheduler")
-			ticker := time.NewTicker(time.Second)
-			defer ticker.Stop()
-			lastError := ""
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					c, stop := context.WithTimeout(ctx, 130*time.Second)
-					e := s.Store.advanceAgentAI(c, aiRT, s.agentFixture)
-					stop()
-					message := ""
-					if e != nil && !errors.Is(e, ErrCorePaused) && !errors.Is(e, context.Canceled) {
-						message = sanitizeDiagValue(e.Error(), 240)
-					}
-					if message != "" && message != lastError {
-						coreLogger.Warn("local task scheduler held", "loop", "agent-ai", "err", message)
-					}
-					lastError = message
-				}
-			}
-		}()
-	}
 	if !s.Store.sessionFixture && !s.agentFixture {
 		wg.Add(1)
 		go func() {
@@ -691,9 +645,6 @@ func (s *Server) ConfigureConnection(location string, owner ...int) error {
 func (s *Server) ConfigureConnectionWithTransport(location, remoteTransport string, owner ...int) error {
 	if location != "local" && location != "remote" {
 		return errors.New("instance location must be local or remote")
-	}
-	if s.Store != nil && s.Store.pilot.binding != nil && location != "local" {
-		return errors.New("pilot is bound to Local mode")
 	}
 	if remoteTransport != "" && location != "remote" {
 		return errors.New("remote transport requires a remote instance location")

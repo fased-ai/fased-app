@@ -14,7 +14,7 @@ const test = base.extend({
 base(
   "an unavailable development core offers reconnect instead of prototype data",
   async ({ page }) => {
-    await page.goto("/#agents/chat");
+    await page.goto("/#chat");
     await expect(
       page.getByRole("heading", {
         name: "Connection unavailable",
@@ -323,10 +323,8 @@ test("setup resumes after reload and never creates signing authority", async ({
       ),
     ).toBe(true);
 });
-test("profiles keep separate model preferences and memories", async ({
-  page,
-}) => {
-  await page.goto("/#agents/settings");
+test("profiles keep separate model preferences", async ({ page }) => {
+  await page.goto("/#settings/agents");
   const settingsDialog = page.getByRole("dialog", { name: /Settings/ });
   await settingsDialog
     .getByLabel("Provider", { exact: true })
@@ -335,31 +333,6 @@ test("profiles keep separate model preferences and memories", async ({
   await expect(
     settingsDialog.getByLabel("Provider", { exact: true }),
   ).toHaveValue("none");
-  await page.evaluate(() => {
-    window.location.hash = "agents/memory";
-  });
-  await expect(
-    page.getByText("Compare strategy versions after fees", { exact: false }),
-  ).toBeVisible();
-  await expect(
-    page.getByText("Keep mining allocation reviews separate", { exact: false }),
-  ).toHaveCount(0);
-  await page
-    .getByLabel("Add a draft note")
-    .fill("Use a conservative research baseline.");
-  await page.getByRole("button", { name: "Save note" }).click();
-  await page.reload();
-  await expect(
-    page.getByText("Use a conservative research baseline.", { exact: true }),
-  ).toBeVisible();
-  await page
-    .getByRole("button", {
-      name: "Delete memory: Use a conservative research baseline.",
-    })
-    .click();
-  await expect(
-    page.getByText("Use a conservative research baseline.", { exact: true }),
-  ).toHaveCount(0);
 });
 test("deferred trading pages contain no imitation controls and make no remote requests", async ({
   page,
@@ -431,38 +404,6 @@ test("deferred trading pages contain no imitation controls and make no remote re
   });
   expect(external).toEqual([]);
   expect(mutations).toEqual([]);
-});
-test("chat creates an explicit local review preview without financial authority", async ({
-  page,
-  isMobile,
-}) => {
-  await page.goto("/#agents/chat");
-  await page
-    .getByLabel("Message your agent")
-    .fill("Draft a bounded allocation review.");
-  await page.getByRole("button", { name: "Send prototype message" }).click();
-  await expect(
-    page.getByText(/This prototype has not contacted an AI provider/),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Preview a review card" }).click();
-  await expect(page.getByText("Not granted", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Record preview" }).click();
-  await expect(page.getByRole("status")).toHaveText(/Action preview recorded/);
-  if (isMobile)
-    await page.getByRole("button", { name: "Menu", exact: true }).click();
-  await page.getByRole("button", { name: /Notifications, \d+ unread/ }).click();
-  await expect(
-    page.getByText("An illustrative read-only review was recorded.", {
-      exact: false,
-    }),
-  ).toBeVisible();
-  await page.getByRole("button", { name: "Mark all read" }).click();
-  await page.getByRole("button", { name: "Close dialog" }).click();
-  if (isMobile)
-    await page.getByRole("button", { name: "Menu", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "Notifications, 0 unread" }),
-  ).toBeVisible();
 });
 test("mobile navigation, keyboard escape and unknown routes are usable", async ({
   page,

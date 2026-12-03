@@ -46,9 +46,9 @@ func TestNetworkChaosSSEAndHTTPGuards(t *testing.T) {
 		prefix := "event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_chaos\",\"model\":\"gpt-5.4\"}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"output_index\":0,\"content_index\":0,\"delta\":\"partial"
 		for _, streamErr := range []error{io.EOF, io.ErrUnexpectedEOF, errors.New("connection reset by peer")} {
 			r := &failingReader{chunks: [][]byte{[]byte(prefix)}, err: streamErr}
-			completed, err := readAIStream(r, "gpt-5.4", nil, true)
-			if err == nil || completed != nil {
-				t.Fatalf("expected error on truncated stream (%v), got completed=%q err=%v", streamErr, completed, err)
+			_, err := parseResponsesV2SSE(r, providerStreamCallbacks{})
+			if err == nil {
+				t.Fatalf("expected error on truncated stream (%v), got nil", streamErr)
 			}
 		}
 	})

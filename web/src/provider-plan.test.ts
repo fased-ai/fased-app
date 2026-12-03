@@ -5,7 +5,7 @@ import {
   isUnmeteredPolicy,
   planFailureDetails,
   type OpenAIModelPolicy,
-} from "./agents";
+} from "./ai-connection";
 
 describe("plan presentation", () => {
   it("keeps retained fixture and API policies separate from plan usage", () => {

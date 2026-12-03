@@ -1,16 +1,18 @@
 package core
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
 )
+
+func admissionReply(w http.ResponseWriter, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(body)
+}
 
 func modelRows(ids ...string) map[string]any {
 	rows := []map[string]any{}
@@ -146,69 +148,16 @@ func TestProviderModelsMalformedAndForeignEvidenceRefused(t *testing.T) {
 		})
 	}
 }
-func TestProviderModelsLatestOnlyAndLegacyInspection(t *testing.T) {
+func TestProviderModelsLatestPolicyGuard(t *testing.T) {
 	t.Parallel()
-	s := fixtureStore(t)
-	a := saveTestConnection(t, s)
-	v := agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Latest"})
-	legacy := legacyOpenAIModelPolicy()
-	q := AgentAIRequest{Model: legacy.Model, Policy: &legacy, ConnectionRef: a.Ref, Limits: AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, DeadlineSeconds: 3, BudgetMicrousd: 30000}}
-	if s.providerRequestAllowed(q, true) || s.providerRequestAllowed(q, false) {
-		t.Fatal("old model executes")
+	if dynamicModelPolicy("openai", legacyOpenAIModel, "api-key") != nil {
+		t.Fatal("legacy OpenAI model admitted into active chat policy")
 	}
-	before := v.Revision
-	if _, err := s.ChangeAgents(t.Context(), AgentCommand{Revision: v.Revision, Action: "ai-prepare", ProfileID: v.ProfileID, ID: v.Sessions[0].ID, Text: "Retain", ConnectionRef: a.Ref, Model: legacy.Model, Limits: &q.Limits}); err == nil {
-		t.Fatal("old model prepared")
+	if _, ok := currentProviderModel(legacyOpenAIModel); ok {
+		t.Fatal("legacy OpenAI model present in current models")
 	}
-	v, _ = s.Agents(t.Context(), v.ProfileID, "")
-	if v.Revision != before {
-		t.Fatal("refusal mutated data")
-	}
-	p := ChatPermission{ID: "", ProfileID: v.ProfileID, SessionID: v.Sessions[0].ID, ConnectionRef: a.Ref, Model: legacy.Model, MemoryMode: "none", PersonaDigest: strings.Repeat("a", 64), BootID: strings.Repeat("b", 32), Revision: 0, CreatedAt: legacy.ReviewedAt, ExpiresAt: legacy.ReviewedAt + 900, Limits: q.Limits, MaxRequests: 1, BudgetMicrousd: 30000}
-	p.ID = chatDigest(p)
-	if !validChatPermission(p, true) || validChatPermission(p) {
-		t.Fatal("old receipt not inspectable or became executable")
-	}
-	current := openAIModelPolicy("gpt-6.2-sol")
-	q.Model = current.Model
-	q.Policy = &current
-	raw, _ := aiWire(q)
-	var wire map[string]json.RawMessage
-	json.Unmarshal(raw, &wire)
-	if string(wire["prompt_cache_options"]) != `{"mode":"explicit"}` || string(wire["reasoning"]) != `{"effort":"low"}` {
-		t.Fatal("unreviewed cache or reasoning tariff", string(raw))
-	}
-}
-func TestProviderModelsSchema23ReaderAndPausedMigration(t *testing.T) {
-	s := fixtureStore(t)
-	dir := s.dir
-	s.Close()
-	reader := os.Getenv("FASED_SCHEMA23_READER")
-	if reader != "" {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(ctx, reader, "serve", "--data-dir", dir, "--listen", "127.0.0.1:0").CombinedOutput()
-		if err == nil || !strings.Contains(string(out), "schema is newer") {
-			t.Fatalf("old reader accepted: %s %v", out, err)
-		}
-	}
-	s, err := OpenStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.db.Exec("PRAGMA user_version=23"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.db.Exec("UPDATE update_pause SET phase='paused'"); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	s, err = OpenStore(dir)
-	if s != nil {
-		s.Close()
-	}
-	if err == nil || !strings.Contains(err.Error(), "finish schema 23 recovery") {
-		t.Fatal("paused migration accepted", err)
+	if current := openAIModelPolicy("gpt-6.2-sol"); current.Model == "" || current.CacheMode != "explicit" {
+		t.Fatal("current OpenAI policy mismatch", current)
 	}
 }
 
@@ -218,21 +167,14 @@ func TestProviderModelsReasoningStreamAndEveryCurrentModel(t *testing.T) {
 		t.Run(model.ID, func(t *testing.T) {
 			s := fixtureStore(t)
 			a := saveTestConnection(t, s)
-			v := agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Current"})
-			v = agentApply(t, s, AgentCommand{Action: "ai-prepare", ProfileID: v.ProfileID, ID: v.Sessions[0].ID, Text: "Compare the supplied note", ConnectionRef: a.Ref, Model: model.ID, Limits: &AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, DeadlineSeconds: 5, BudgetMicrousd: 500000}})
-			v = aiStart(t, s, v)
-			if err := s.advanceAgentAI(t.Context(), fixtureAITransport{}, true); err != nil {
-				t.Fatal(err)
-			}
-			v, _ = s.Agents(t.Context(), v.ProfileID, "")
-			q := v.AIRequests[0]
-			if q.State != "completed" || q.Model != model.ID || q.Admission == nil || !q.Admission.GenerationAttempted || q.SpentMicrousd > 500000 {
-				t.Fatal("current model admission failed", q.State, q.Failure)
+			res, err := runV2TestTurn(t, s, a.Ref, model.ID, "Compare the supplied note", fixtureAITransport{})
+			if err != nil || res.LastMessage == nil || strings.TrimSpace(res.LastMessage.Content) == "" {
+				t.Fatal("current model V2 turn failed", err, res.LastMessage)
 			}
 		})
 	}
 	const model = "gpt-6.2-sol"
-	text := `{"answer":"Fixture answer","cards":[]}`
+	text := "Fixture answer"
 	frame := func(kind string, seq int, extra map[string]any) string {
 		m := map[string]any{"type": kind, "sequence_number": seq}
 		for k, v := range extra {
@@ -243,11 +185,9 @@ func TestProviderModelsReasoningStreamAndEveryCurrentModel(t *testing.T) {
 	}
 	final := map[string]any{"id": "r", "model": model, "status": "completed", "output": []any{map[string]any{"type": "reasoning"}, map[string]any{"type": "message", "content": []any{map[string]any{"text": text}}}}}
 	stream := frame("response.created", 0, map[string]any{"response": map[string]string{"id": "r", "model": model}}) + frame("response.output_text.delta", 1, map[string]any{"output_index": 1, "content_index": 0, "delta": text}) + frame("response.output_text.done", 2, map[string]any{"output_index": 1, "content_index": 0, "text": text}) + frame("response.completed", 3, map[string]any{"response": final})
-	if _, err := readAIStream(strings.NewReader(stream), model, nil); err != nil {
-		t.Fatal("reasoning companion rejected", err)
-	}
-	if _, err := readAIStream(strings.NewReader(strings.Replace(stream, `"output_index":1`, `"output_index":9`, 1)), model, nil); err == nil {
-		t.Fatal("foreign output index accepted")
+	res, err := parseResponsesV2SSE(strings.NewReader(stream), providerStreamCallbacks{})
+	if err != nil || res.Text != text {
+		t.Fatal("reasoning companion rejected", err, res.Text)
 	}
 }
 func TestProviderModelsNewGenerationRemovesOldSelection(t *testing.T) {
@@ -273,37 +213,8 @@ func TestProviderModelsNewGenerationRemovesOldSelection(t *testing.T) {
 	if m := modelChoice(v, "gpt-retired-1"); m.Selectable || m.Availability != "retired" {
 		t.Fatal("retired model became selectable", m)
 	}
-	if _, err := s.ChangeAgents(t.Context(), AgentCommand{Action: "profile-update", Name: "Analyst", Provider: "openai", AccountRef: &a.Ref, Model: "gpt-unlisted-9"}); err == nil {
-		t.Fatal("unlisted model selected on profile")
-	}
-	if !s.providerRequestAllowed(AgentAIRequest{ConnectionRef: a.Ref, Model: admittedOpenAIModel, Policy: modelChoice(v, admittedOpenAIModel).Policy}, true) {
-		t.Fatal("listed model blocked")
-	}
 	if !newerProviderGeneration("gpt-6.10-sol", "gpt-6.2-sol") || newerProviderGeneration("gpt-7-sol", "gpt-6.2-astra") {
 		t.Fatal("generation comparison")
-	}
-}
-
-func TestProviderModelsFrozenDraftSurvivesRegistryRemoval(t *testing.T) {
-	s := fixtureStore(t)
-	a := saveTestConnection(t, s)
-	v := agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Frozen"})
-	v = agentApply(t, s, AgentCommand{Action: "ai-prepare", ProfileID: v.ProfileID, ID: v.Sessions[0].ID, ConnectionRef: a.Ref, Model: "gpt-6.2-sol", Text: "Preserve this draft", Limits: &AILimits{MaxInputTokens: 24000, MaxOutputTokens: 1024, DeadlineSeconds: 5, BudgetMicrousd: 100000}})
-	q := v.AIRequests[0]
-	before, _ := aiWire(q)
-	saved := currentModels
-	defer func() { currentModels = saved }()
-	currentModels.Models = append([]currentModel(nil), saved.Models[0], saved.Models[2])
-	after, _ := aiWire(q)
-	if string(before) != string(after) {
-		t.Fatal("registry changed historical wire")
-	}
-	draft, err := s.AgentAIRequestDraft(t.Context(), v.ProfileID, q.ID)
-	if err != nil || draft.Model != q.Model || draft.Limits != q.Limits {
-		t.Fatal("old draft not inspectable", err)
-	}
-	if s.providerRequestAllowed(q, true) {
-		t.Fatal("removed model can execute")
 	}
 }
 

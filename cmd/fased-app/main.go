@@ -52,7 +52,7 @@ Core commands:
   version     Print installed Fased version (--json)
 
 Additional commands:
-  open, status, doctor, pair, connect, server, backup, restore, wallet, tasks, agents, signer-daemon
+  open, status, doctor, pair, connect, server, backup, restore, wallet, tasks, signer-daemon
 `)
 }
 
@@ -66,9 +66,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	}
 	if len(args) > 0 && args[0] == "update" {
 		return ordinaryUpdateCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 1 && args[0] == "pilot" && args[1] == "prepare" {
-		return pilotPrepareCommand(args[2:], out, errOut)
 	}
 	if len(args) > 0 && args[0] == "connect" {
 		return connectCommand(args[1:], out, errOut)
@@ -99,9 +96,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	}
 	if len(args) > 0 && args[0] == "ai-connection" {
 		return aiConnectionCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "agents" {
-		return agentsCommand(args[1:], in, out, errOut)
 	}
 	if len(args) > 0 && args[0] == "tasks" {
 		return tasksCommand(args[1:], in, out, errOut)

@@ -21,6 +21,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/tasks"
 )
 
 const (
@@ -484,14 +485,18 @@ func toolGetPortfolioSummary(ctx context.Context, s *Store, profileID string, ra
 	}
 
 	activeTasks, pendingApprovals, strategiesCount := 0, 0, 0
-	if d, _, aErr := readAgents(ctx, s.db); aErr == nil {
-		strategiesCount = len(d.Strategies)
-		for _, t := range d.Tasks {
-			if profileID == "" || t.ProfileID == profileID {
-				if t.State == "active" || t.State == "running" || t.State == "queued" || t.State == "pending" {
+	if eng, tErr := s.tasksEngine(); tErr == nil && eng != nil {
+		if list, lErr := eng.Store().ListTasks(ctx, tasks.TaskFilter{}); lErr == nil {
+			for _, t := range list {
+				if t.Status == tasks.StatusActive {
 					activeTasks++
 				}
 			}
+		}
+	}
+	if ql, qErr := s.quantLabService(); qErr == nil && ql != nil {
+		if scripts, sErr := ql.ListScripts(ctx); sErr == nil {
+			strategiesCount = len(scripts)
 		}
 	}
 	s.agentV2Mu.Lock()

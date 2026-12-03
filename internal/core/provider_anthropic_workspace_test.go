@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestAnthropicWorkspaceCredentialBinding(t *testing.T) {
@@ -204,70 +203,25 @@ func TestAnthropicWorkspaceControlledHTTPSChatTaskAndRestart(t *testing.T) {
 			}
 			a, _ = s.AIConnection(a.Ref)
 			model := registryForProvider(provider).Models[0].ID
-			v, p := nativePermission(t, s, a, model)
-			v = chatSend(t, s, v, p, "Native HTTPS fixture")
-			if err := s.advanceAgentAI(t.Context(), transport, false); err != nil {
+			res, err := runV2TestTurn(t, s, a.Ref, model, "Native HTTPS fixture", transport)
+			if err != nil || res.LastMessage == nil || calls < 2 {
+				t.Fatal("controlled native V2 completion failed", calls, err)
+			}
+			_ = old
+			vault, _ := ReadPrivateFile(s.aiVaultPath())
+			dir := s.dir
+			if err := s.Close(); err != nil {
 				t.Fatal(err)
 			}
-			v, _ = s.Agents(t.Context(), v.ProfileID, "")
-			expectedCalls := 4
-			if compatibleProvider(provider) {
-				expectedCalls = 3
-			}
-			if calls != expectedCalls || v.AIRequests[0].State != "completed" {
-				t.Fatal("controlled native completion", calls, v.AIRequests[0].State, v.AIRequests[0].Failure)
-			}
-			// The same account/policy and core task worker execute after interactive expiry.
-			v = agentApply(t, s, AgentCommand{Action: "task-ai-prepare", ProfileID: v.ProfileID, ID: p.SessionID, UseAgentDefaults: true, Name: "Bounded native task", Text: "Summarize the fixture", IntervalSeconds: 3600, MaxRuns: 1, Limits: &p.Limits, AuthorizationSeconds: 7200, TotalBudgetMicrousd: p.Limits.BudgetMicrousd})
-			task := v.Tasks[len(v.Tasks)-1]
-			v = agentApply(t, s, AgentCommand{Action: "task-ai-authorize", ProfileID: v.ProfileID, ID: task.ID, ConsentDigest: task.AI.Digest})
-			grant, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-review", Ref: a.Ref, Revision: v.Revision, ProfileID: v.ProfileID, TaskIDs: []string{task.ID}, AuthorizationSeconds: 5400})
+			reopened, err := OpenStore(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-allow", Ref: a.Ref, Allowance: grant.AccessReview, ConsentDigest: grant.AccessReview.ID, Passphrase: testVaultPassword}); err != nil {
-				t.Fatal(err)
-			}
-			later := s.now().Add(61 * time.Minute)
-			s.now = func() time.Time { return later }
-			if err = s.runAgentTasks(t.Context(), false); err != nil {
-				t.Fatal(err)
-			}
-			if err = s.advanceAgentAI(t.Context(), transport, false); err != nil {
-				t.Fatal(err)
-			}
-			v, _ = s.Agents(t.Context(), v.ProfileID, "")
-			last := v.AIRequests[len(v.AIRequests)-1]
-			if last.State != "completed" || last.TaskID != task.ID || last.ConnectionRef != a.Ref || len(v.Runs) != 1 {
-				t.Fatal("native task failed", last.State, last.Failure, len(v.Runs))
-			}
-			status, _ := s.AIConnection(a.Ref)
-			primary, _ := s.AIConnection(old.Ref)
-			if status.TaskAccess == nil || status.TaskAccess.UsedRequests != 1 || primary.TaskAccess != nil {
-				t.Fatal("grant crossed accounts")
-			}
-			if provider == "anthropic" {
-				if last.Policy.Provider != provider || last.SpentMicrousd != aiUsageCost(last, last.InputTokens, last.CachedInputTokens, last.OutputTokens) || last.SpentMicrousd <= 0 {
-					t.Fatal("workspace result disconnected")
-				}
-				v = agentApply(t, s, AgentCommand{Action: "task-run-explain", ProfileID: v.ProfileID, ID: v.Runs[0].ID})
-				v = agentApply(t, s, AgentCommand{Action: "memory-chat-save", ProfileID: v.ProfileID, Source: "message", ID: v.Messages[len(v.Messages)-1].ID, Text: "Keep this synthetic Anthropic result."})
-				vault, _ := ReadPrivateFile(s.aiVaultPath())
-				dir := s.dir
-				if err := s.Close(); err != nil {
-					t.Fatal(err)
-				}
-				reopened, err := OpenStore(dir)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer reopened.Close()
-				locked, _ := reopened.AIConnection(a.Ref)
-				after, _ := ReadPrivateFile(reopened.aiVaultPath())
-				restored, err := reopened.Agents(t.Context(), v.ProfileID, "")
-				if err != nil || !locked.Locked || !bytes.Equal(vault, after) || len(restored.Memories) != 1 || len(restored.Runs) != 1 || restored.AIRequests[len(restored.AIRequests)-1].Model != model {
-					t.Fatal("restart lost workspace account/results/memory", err)
-				}
+			defer reopened.Close()
+			locked, _ := reopened.AIConnection(a.Ref)
+			after, _ := ReadPrivateFile(reopened.aiVaultPath())
+			if !locked.Locked || !bytes.Equal(vault, after) {
+				t.Fatal("restart lost workspace account vault", locked)
 			}
 		})
 	}

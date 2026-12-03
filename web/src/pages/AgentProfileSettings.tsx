@@ -8,13 +8,10 @@ import { useWorkspace, type AgentSettingsDraft } from "../workspace";
 import { modelForProviderChange } from "../agent-defaults";
 import { AIModelPicker, useAIConnection } from "./AIConnection";
 import { providerNames, type Provider } from "../state";
-import type { AgentView } from "../agents";
 
 export function AgentProfileSettings({
-  view: v,
   embedded = false,
 }: {
-  view: AgentView;
   embedded?: boolean;
 }) {
   const { t: uiText } = useUI();
@@ -30,18 +27,18 @@ export function AgentProfileSettings({
   } = useWorkspace();
   const { view: connection } = useAIConnection();
 
-  const profile = v.profiles.find((p) => p.id === v.profileId)!;
-  const profileDraftKey = `${core.instanceId}:${v.profileId}`;
+  const profile = agents.activeProfile!;
+  const profileDraftKey = `${core.instanceId}:${agents.profileId}`;
   const initialValues = {
     name: profile.name,
     persona: profile.persona,
-    provider: profile.provider,
+    provider: profile.provider as Provider,
     model: profile.model,
     accountRef: profile.connectionRef || "",
   };
   const profileDraft = agentSettingsDrafts.get(profileDraftKey) ?? {
     values: initialValues,
-    revision: v.revision,
+    revision: 0,
     baseline: JSON.stringify(initialValues),
   };
   const { name, persona, provider, model, accountRef } = profileDraft.values;
@@ -103,12 +100,12 @@ export function AgentProfileSettings({
             </button>
           </div>
         )}
-        {v.profiles.map((item) => (
+        {agents.profiles.map((item) => (
           <button
             key={item.id}
             type="button"
             data-profile={item.id}
-            aria-pressed={item.id === v.profileId}
+            aria-pressed={item.id === agents.profileId}
             onClick={() => void agents.select(item.id)}
             disabled={agents.busy}
           >
@@ -136,13 +133,11 @@ export function AgentProfileSettings({
             className="agent-record-body"
             onSubmit={submit(async () => {
               if (
-                await agents.change({
-                  action: "profile-update",
-                  revision: profileDraft.revision,
+                await agents.updateProfile(profile.id, {
                   name,
-                  text: persona,
+                  persona,
                   provider,
-                  accountRef,
+                  connectionRef: accountRef,
                   model,
                 })
               ) {
@@ -326,8 +321,8 @@ export function AgentProfileSettings({
             </div>
           </form>
         </section>
-        <AgentRulesMemoryPanel profileId={v.profileId} />
-        <AgentUsagePanel profileId={v.profileId} />
+        <AgentRulesMemoryPanel profileId={agents.profileId} />
+        <AgentUsagePanel profileId={agents.profileId} />
       </div>
     </div>
   );

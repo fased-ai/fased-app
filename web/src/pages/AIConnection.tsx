@@ -13,15 +13,13 @@ import {
   TerminalSquare,
 } from "../icons";
 import { useUI } from "../ui-preferences";
-import { planFailureDetails } from "../agents";
 import { useEffect, useRef, useState } from "react";
 import { useWorkspace } from "../workspace";
 import { Dialog, ToggleSwitch } from "../components/shared";
 import { AddProviderWizard } from "../components/AddProviderWizard";
-import { TaskAccessSettings } from "./TaskAccess";
-import { OpenAIPilotSettings } from "./OpenAIPilot";
 import {
   defaultLocalEndpoint,
+  planFailureDetails,
   PROVIDER_API_KEY_URLS,
   toggleConnectionEnabled,
   useAIConnection,
@@ -30,21 +28,11 @@ import {
   type HostCLIStatus,
   type CLIAuthView,
 } from "../ai-connection";
-import {
-  ConnectionPicker,
-  AIModelPicker,
-  AIAdmissionReview,
-} from "./AIConnectionPickers";
+import { ConnectionPicker, AIModelPicker } from "./AIConnectionPickers";
 import { ProviderModelsPanel } from "./ProviderModelsPanel";
 import { isCompleteSignInCallback } from "../provider-signin-ui";
 
-export {
-  useAIConnection,
-  type Connection,
-  ConnectionPicker,
-  AIModelPicker,
-  AIAdmissionReview,
-};
+export { useAIConnection, type Connection, ConnectionPicker, AIModelPicker };
 
 export function AIConnectionSettings({
   startNew = false,
@@ -61,9 +49,7 @@ export function AIConnectionSettings({
   } = useAIConnection();
   const { setProvidersOpen, providersPreset, clearProvidersPreset, agents } =
     useWorkspace();
-  const assignedAccount =
-    agents.view?.profiles.find((p) => p.id === agents.view?.profileId)
-      ?.connectionRef || "";
+  const assignedAccount = agents.activeProfile?.connectionRef || "";
   const [search, setSearch] = useState("");
   const pageHeading = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
@@ -308,7 +294,7 @@ export function AIConnectionSettings({
       : signIn.state === "callback-ready"
     : false;
   const statusText = view?.ref
-    ? `${uiText(view.disabled ? "Disabled" : view.planPaused ? "Paused" : view.locked ? (view.taskAccess ? "Chat locked" : "Locked") : "Unlocked")} · ${providerName}`
+    ? `${uiText(view.disabled ? "Disabled" : view.planPaused ? "Paused" : view.locked ? "Locked" : "Unlocked")} · ${providerName}`
     : uiText(
         root && !view && selected && selected !== "new"
           ? "Unavailable"
@@ -452,16 +438,13 @@ export function AIConnectionSettings({
           action === "sign-in-complete" ||
           action === "cli-connect")
       ) {
-        const activeProfile = agents.view?.profiles.find(
-          (p) => p.id === agents.view?.profileId,
-        );
+        const activeProfile = agents.activeProfile;
         const added =
           refreshed.connections?.find((a) => a.ref === next.ref) ??
           (refreshed.ref === next.ref ? refreshed : next);
         if (
           activeProfile &&
           activeProfile.provider === "none" &&
-          agents.view &&
           added?.ref &&
           added.provider &&
           !added.locked
@@ -478,15 +461,12 @@ export function AIConnectionSettings({
             models.find((m) => m.provider === added.provider && m.recommended)
               ?.id ??
             "";
-          const revision = agents.view.revision;
           void agents
-            .change({
-              action: "profile-update",
-              revision,
+            .updateProfile(activeProfile.id, {
               name: activeProfile.name,
-              text: activeProfile.persona,
+              persona: activeProfile.persona,
               provider: added.provider as Provider,
-              accountRef: added.ref,
+              connectionRef: added.ref,
               model: firstModel,
             })
             .catch(() => {});
@@ -955,8 +935,7 @@ export function AIConnectionSettings({
                   busy ||
                   !view ||
                   (isLocal ? !endpoint : !key) ||
-                  (needsPassphrase && passphrase.length < 12) ||
-                  (view.pilotEnrollment && !!view.ref)
+                  (needsPassphrase && passphrase.length < 12)
                 }
               >
                 {view?.ref ? uiText("Replace") : uiText("Save")}
@@ -1090,7 +1069,7 @@ export function AIConnectionSettings({
               <button
                 type="button"
                 className="wt-btn-rose-sm"
-                disabled={busy || !!signIn || root?.pilotEnrollment}
+                disabled={busy || !!signIn}
                 onClick={() => setWizardOpen(true)}
               >
                 <Plus size={14} aria-hidden="true" />
@@ -1253,7 +1232,7 @@ export function AIConnectionSettings({
             <button
               type="button"
               className="secondary providers-guided-btn"
-              disabled={busy || !!signIn || root.pilotEnrollment}
+              disabled={busy || !!signIn}
               onClick={() => setWizardOpen(true)}
             >
               {uiText("Guided setup")}
@@ -1317,7 +1296,7 @@ export function AIConnectionSettings({
                   type="button"
                   aria-label={uiText(embedded ? "Add account" : "Add provider")}
                   title={uiText(embedded ? "Add account" : "Add provider")}
-                  disabled={busy || !!signIn || root?.pilotEnrollment}
+                  disabled={busy || !!signIn}
                   onClick={() => {
                     methodChosen.current = false;
                     setSelected("new");
@@ -1469,16 +1448,6 @@ export function AIConnectionSettings({
                   <Pencil size={14} />
                   <span>{uiText("Edit")}</span>
                 </button>
-                {view.provider !== "kimi-code" && (
-                  <TaskAccessSettings
-                    key={`${view.ref}:${core.instanceId}`}
-                    connection={view}
-                    onChanged={() =>
-                      window.dispatchEvent(new Event("ai-connection-changed"))
-                    }
-                  />
-                )}
-                <OpenAIPilotSettings connection={view} />
                 <ToggleSwitch
                   checked={!view.disabled}
                   disabled={busy || !!signIn}

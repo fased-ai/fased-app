@@ -25,83 +25,67 @@ import (
 )
 
 type AIConnectionCommand struct {
-	Workspace            string                `json:"workspace,omitempty"`
-	GoogleProject        string                `json:"googleProject,omitempty"`
-	Server               string                `json:"server,omitempty"`
-	Endpoint             string                `json:"endpoint,omitempty"`
-	SignInID             string                `json:"signInId,omitempty"`
-	Callback             string                `json:"callback,omitempty"`
-	Remote               bool                  `json:"remote,omitempty"`
-	Pilot                *OpenAIPilotAllowance `json:"pilot,omitempty"`
-	Provider             string                `json:"provider,omitempty"`
-	Binary               string                `json:"binary,omitempty"`
-	BinaryPath           string                `json:"binaryPath,omitempty"`
-	ConfigDir            string                `json:"configDir,omitempty"`
-	ShadowHome           string                `json:"shadowHome,omitempty"`
-	LaunchArgs           string                `json:"launchArgs,omitempty"`
-	AccentColor          string                `json:"accentColor,omitempty"`
-	Disabled             *bool                 `json:"disabled,omitempty"`
-	Name                 string                `json:"name,omitempty"`
-	CredentialMode       string                `json:"credentialMode,omitempty"`
-	Revision             int64                 `json:"revision,omitempty"`
-	ProfileID            string                `json:"profileId,omitempty"`
-	TaskIDs              []string              `json:"taskIds,omitempty"`
-	AuthorizationSeconds int64                 `json:"authorizationSeconds,omitempty"`
-	ContinueOnSignOut    bool                  `json:"continueOnSignOut,omitempty"`
-	ContinueAfterRestart bool                  `json:"continueAfterRestart,omitempty"`
-	Allowance            *TaskAccessAllowance  `json:"allowance,omitempty"`
-	ConsentDigest        string                `json:"consentDigest,omitempty"`
-	Action               string                `json:"action"`
-	Ref                  string                `json:"ref,omitempty"`
-	Key                  string                `json:"key,omitempty"`
-	Passphrase           string                `json:"passphrase,omitempty"`
+	Workspace      string `json:"workspace,omitempty"`
+	GoogleProject  string `json:"googleProject,omitempty"`
+	Server         string `json:"server,omitempty"`
+	Endpoint       string `json:"endpoint,omitempty"`
+	SignInID       string `json:"signInId,omitempty"`
+	Callback       string `json:"callback,omitempty"`
+	Remote         bool   `json:"remote,omitempty"`
+	Provider       string `json:"provider,omitempty"`
+	Binary         string `json:"binary,omitempty"`
+	BinaryPath     string `json:"binaryPath,omitempty"`
+	ConfigDir      string `json:"configDir,omitempty"`
+	ShadowHome     string `json:"shadowHome,omitempty"`
+	LaunchArgs     string `json:"launchArgs,omitempty"`
+	AccentColor    string `json:"accentColor,omitempty"`
+	Disabled       *bool  `json:"disabled,omitempty"`
+	Name           string `json:"name,omitempty"`
+	CredentialMode string `json:"credentialMode,omitempty"`
+	Action         string `json:"action"`
+	Ref            string `json:"ref,omitempty"`
+	Key            string `json:"key,omitempty"`
+	Passphrase     string `json:"passphrase,omitempty"`
 }
 type AIConnectionView struct {
-	Workspace                     string                `json:"workspace,omitempty"`
-	GoogleProject                 string                `json:"googleProject,omitempty"`
-	GoogleSignInAvailable         bool                  `json:"googleSignInAvailable"`
-	Endpoint                      string                `json:"endpoint,omitempty"`
-	AuthMethod                    string                `json:"authMethod"`
-	Disabled                      bool                  `json:"disabled,omitempty"`
-	Binary                        string                `json:"binary,omitempty"`
-	BinaryPath                    string                `json:"binaryPath,omitempty"`
-	ConfigDir                     string                `json:"configDir,omitempty"`
-	ShadowHome                    string                `json:"shadowHome,omitempty"`
-	LaunchArgs                    string                `json:"launchArgs,omitempty"`
-	AccentColor                   string                `json:"accentColor,omitempty"`
-	CLIVersion                    string                `json:"cliVersion,omitempty"`
-	PlanUse                       bool                  `json:"planUse"`
-	PlanPaused                    bool                  `json:"planPaused"`
-	PlanFailure                   string                `json:"planFailure,omitempty"`
-	SignInAvailable               bool                  `json:"signInAvailable"`
-	SignIn                        *ProviderSignInView   `json:"signIn,omitempty"`
-	HostCLIs                      []HostCLIStatus       `json:"hostClis,omitempty"`
-	CLIAuth                       *CLIAuthView          `json:"cliAuth,omitempty"`
-	PilotEnrollment               bool                  `json:"pilotEnrollment,omitempty"`
-	PilotAvailable                bool                  `json:"pilotAvailable,omitempty"`
-	Pilot                         *OpenAIPilotAllowance `json:"pilot,omitempty"`
-	PilotReview                   *OpenAIPilotAllowance `json:"pilotReview,omitempty"`
-	PilotState                    string                `json:"pilotState,omitempty"`
-	Name                          string                `json:"name,omitempty"`
-	Connections                   []AIConnectionView    `json:"connections,omitempty"`
-	Catalog                       ProviderCatalog       `json:"catalog"`
-	CredentialModes               []string              `json:"credentialModes"`
-	CredentialMode                string                `json:"credentialMode"`
-	TaskAccess                    *TaskAccessAllowance  `json:"taskAccess,omitempty"`
-	PersistentTaskAccessAvailable bool                  `json:"persistentTaskAccessAvailable"`
-	OSVaultAvailable              bool                  `json:"osVaultAvailable"`
-	OSProtected                   bool                  `json:"osProtected,omitempty"`
-	AccessReview                  *TaskAccessAllowance  `json:"accessReview,omitempty"`
-	AdmissionPolicy               OpenAIModelPolicy     `json:"admissionPolicy"`
-	Ref                           string                `json:"ref"`
-	Provider                      string                `json:"provider"`
-	Model                         string                `json:"model"`
-	Locked                        bool                  `json:"locked"`
-	UnlockExpires                 int64                 `json:"unlockExpires"`
-	TestOnly                      bool                  `json:"testOnly"`
-	LiveCallsEnabled              bool                  `json:"liveCallsEnabled"`
-	InputMicrousdPerToken         int64                 `json:"inputMicrousdPerToken,omitempty"`
-	OutputMicrousdPerToken        int64                 `json:"outputMicrousdPerToken,omitempty"`
+	Workspace                     string              `json:"workspace,omitempty"`
+	GoogleProject                 string              `json:"googleProject,omitempty"`
+	GoogleSignInAvailable         bool                `json:"googleSignInAvailable"`
+	Endpoint                      string              `json:"endpoint,omitempty"`
+	AuthMethod                    string              `json:"authMethod"`
+	Disabled                      bool                `json:"disabled,omitempty"`
+	Binary                        string              `json:"binary,omitempty"`
+	BinaryPath                    string              `json:"binaryPath,omitempty"`
+	ConfigDir                     string              `json:"configDir,omitempty"`
+	ShadowHome                    string              `json:"shadowHome,omitempty"`
+	LaunchArgs                    string              `json:"launchArgs,omitempty"`
+	AccentColor                   string              `json:"accentColor,omitempty"`
+	CLIVersion                    string              `json:"cliVersion,omitempty"`
+	PlanUse                       bool                `json:"planUse"`
+	PlanPaused                    bool                `json:"planPaused"`
+	PlanFailure                   string              `json:"planFailure,omitempty"`
+	SignInAvailable               bool                `json:"signInAvailable"`
+	SignIn                        *ProviderSignInView `json:"signIn,omitempty"`
+	HostCLIs                      []HostCLIStatus     `json:"hostClis,omitempty"`
+	CLIAuth                       *CLIAuthView        `json:"cliAuth,omitempty"`
+	Name                          string              `json:"name,omitempty"`
+	Connections                   []AIConnectionView  `json:"connections,omitempty"`
+	Catalog                       ProviderCatalog     `json:"catalog"`
+	CredentialModes               []string            `json:"credentialModes"`
+	CredentialMode                string              `json:"credentialMode"`
+	PersistentTaskAccessAvailable bool                `json:"persistentTaskAccessAvailable"`
+	OSVaultAvailable              bool                `json:"osVaultAvailable"`
+	OSProtected                   bool                `json:"osProtected,omitempty"`
+	AdmissionPolicy               OpenAIModelPolicy   `json:"admissionPolicy"`
+	Ref                           string              `json:"ref"`
+	Provider                      string              `json:"provider"`
+	Model                         string              `json:"model"`
+	Locked                        bool                `json:"locked"`
+	UnlockExpires                 int64               `json:"unlockExpires"`
+	TestOnly                      bool                `json:"testOnly"`
+	LiveCallsEnabled              bool                `json:"liveCallsEnabled"`
+	InputMicrousdPerToken         int64               `json:"inputMicrousdPerToken,omitempty"`
+	OutputMicrousdPerToken        int64               `json:"outputMicrousdPerToken,omitempty"`
 }
 type aiVaultEnvelope struct {
 	OSProtected bool   `json:"osProtected,omitempty"`
@@ -141,9 +125,6 @@ type providerCredential struct {
 	discovery      modelDiscovery
 	modelRefresh   uint64
 	epoch          uint64
-	taskAccessLast int64
-	taskAccess     *TaskAccessAllowance
-	durableAccess  bool
 	ref            string
 	key            []byte
 	expires        int64
@@ -156,10 +137,9 @@ func testAICredential(key string) bool {
 func (s *Store) aiVaultPath() string { return filepath.Join(s.dir, "ai-credentials.json") }
 
 type aiVaultCollection struct {
-	Version    int                `json:"version"`
-	Default    string             `json:"default"`
-	Accounts   []aiVaultEnvelope  `json:"accounts"`
-	TaskAccess []sealedTaskAccess `json:"taskAccess,omitempty"`
+	Version  int               `json:"version"`
+	Default  string            `json:"default"`
+	Accounts []aiVaultEnvelope `json:"accounts"`
 }
 
 // Sixteen maximum sign-in envelopes include base64 expansion and JSON metadata.
@@ -195,9 +175,9 @@ func (s *Store) readAIVaultCollection() (aiVaultCollection, error) {
 	if json.Unmarshal(b, &legacy) != nil {
 		return col, errors.New("invalid credential vault")
 	}
-	if legacy.Version == 3 || legacy.Version == taskAccessVaultVersion {
+	if legacy.Version == 3 || legacy.Version == 4 {
 		decoder := json.NewDecoder(bytes.NewReader(b))
-		if legacy.Version == taskAccessVaultVersion {
+		if legacy.Version == 4 {
 			decoder.DisallowUnknownFields()
 		}
 		if decoder.Decode(&col) != nil || decoder.Decode(new(any)) != io.EOF || len(col.Accounts) > aiMaxAccounts {
@@ -212,7 +192,7 @@ func (s *Store) readAIVaultCollection() (aiVaultCollection, error) {
 	return col, nil
 }
 func validateAIVaultCollection(col aiVaultCollection) error {
-	if col.Version != 3 && col.Version != taskAccessVaultVersion || len(col.Accounts) > aiMaxAccounts {
+	if col.Version != 3 && col.Version != 4 || len(col.Accounts) > aiMaxAccounts {
 		return errors.New("invalid credential collection")
 	}
 	seen := map[string]bool{}
@@ -225,7 +205,7 @@ func validateAIVaultCollection(col aiVaultCollection) error {
 	if col.Default != "" && !seen[col.Default] {
 		return errors.New("invalid default connection")
 	}
-	return validateSealedTaskAccess(col)
+	return nil
 }
 func (s *Store) writeAIVaultCollection(col aiVaultCollection) error {
 	if s.providerVaultFault != nil {
@@ -233,7 +213,6 @@ func (s *Store) writeAIVaultCollection(col aiVaultCollection) error {
 			return err
 		}
 	}
-	col.TaskAccess = retainedTaskAccess(col)
 	if err := validateAIVaultCollection(col); err != nil {
 		return err
 	}
@@ -289,15 +268,11 @@ func (s *Store) clearAIConnectionLocked(refs ...string) {
 	if ref == "" {
 		return
 	}
-	s.revokePilotLocked(ref)
 	state := s.credentialLocked(ref)
 	s.provider.nextEpoch++
 	state.epoch = s.provider.nextEpoch
 	clear(state.key)
 	state.osProtected = false
-	state.taskAccess = nil
-	state.durableAccess = false
-	state.taskAccessLast = 0
 	state.key = nil
 	state.discovery = modelDiscovery{}
 	state.ref = ""
@@ -382,12 +357,6 @@ func (s *Store) aiConnectionLocked(refs ...string) (v AIConnectionView, err erro
 				}
 			}
 		}
-		s.pilotViewLocked(&v)
-		if s.pilotBindingActiveLocked() {
-			v.PilotEnrollment = true
-			v.CredentialModes = []string{"openai"}
-			v.LiveCallsEnabled = v.Ref == s.pilot.binding.ConnectionRef && s.pilotCurrentLocked()
-		}
 		d := modelDiscovery{}
 		if state := s.provider.accounts[v.Ref]; state != nil {
 			d = state.discovery
@@ -395,22 +364,6 @@ func (s *Store) aiConnectionLocked(refs ...string) (v AIConnectionView, err erro
 		v.Catalog = discoveredProviderCatalog(v, d, s.now().Unix())
 		if modelManifestCatalogHook != nil {
 			modelManifestCatalogHook(s.dir, v, &v.Catalog)
-		}
-		if s.pilotBindingActiveLocked() {
-			providers := v.Catalog.Providers[:0]
-			for _, p := range v.Catalog.Providers {
-				if p.ID == "openai" {
-					providers = append(providers, p)
-				}
-			}
-			v.Catalog.Providers = providers
-			models := v.Catalog.Models[:0]
-			for _, m := range v.Catalog.Models {
-				if m.ID == s.pilot.binding.Model {
-					models = append(models, m)
-				}
-			}
-			v.Catalog.Models = models
 		}
 		if state := s.provider.accounts[v.Ref]; state != nil {
 			for i, m := range v.Catalog.Models {
@@ -468,7 +421,7 @@ func (s *Store) aiConnectionLocked(refs ...string) (v AIConnectionView, err erro
 		// admissionPolicy is authoritative for the actual model's fractional tariff.
 		v.InputMicrousdPerToken, v.OutputMicrousdPerToken = 0, 0
 	}
-	if !s.aiVaultModeAllowed(env) && !(s.pilotTargetLocked(v.Ref) && v.CredentialMode == "openai") {
+	if !s.aiVaultModeAllowed(env) {
 		s.clearAIConnectionLocked(env.Ref)
 
 		return v, nil
@@ -479,22 +432,8 @@ func (s *Store) aiConnectionLocked(refs ...string) (v AIConnectionView, err erro
 			v.Locked = false
 			v.UnlockExpires = state.expires
 		}
-		if s.taskAccessCurrent(state.taskAccess, state) {
-			copy := *state.taskAccess
-			copy.Tasks = append([]TaskAccessBinding(nil), copy.Tasks...)
-			v.TaskAccess = &copy
-		} else {
-			if state.taskAccess != nil && state.taskAccess.ContinueAfterRestart {
-				if e = s.removeDurableTaskAccess(env.Ref); e != nil {
-					s.clearAIConnectionLocked(env.Ref)
-					return v, e
-				}
-			}
-			state.taskAccess = nil
-		}
-		if v.Locked && v.TaskAccess == nil {
+		if v.Locked {
 			s.clearAIConnectionLocked(env.Ref)
-
 		}
 	} else {
 		s.clearAIConnectionLocked(env.Ref)
@@ -549,13 +488,8 @@ func (s *Store) pauseSignInAccount(ref, failure string) error {
 		return nil
 	}
 	state := s.credentialLocked(ref)
-	if err = s.removeDurableTaskAccess(ref); err != nil {
-		s.clearAIConnectionLocked(ref)
-		return errors.New("background revocation could not be saved; preserve the pending request")
-	}
 	s.provider.nextEpoch++
 	state.epoch = s.provider.nextEpoch
-	state.taskAccess, state.taskAccessLast = nil, 0
 	state.planPaused = true
 	if len(failure) == 0 || len(failure) > 2048 {
 		failure = "Plan access paused; inspect the request."
@@ -567,9 +501,6 @@ func (s *Store) pauseSignInAccount(ref, failure string) error {
 	return nil
 }
 func (s *Store) ChangeAIConnection(ctx context.Context, c AIConnectionCommand) (AIConnectionView, error) {
-	if (c.ContinueOnSignOut || c.ContinueAfterRestart) && c.Action != "task-access-review" {
-		return AIConnectionView{}, errors.New("logout policy requires a task access review")
-	}
 	if c.Workspace != "" && (c.Provider != "anthropic" || (c.Action != "add" && c.Action != "save") || !validAnthropicWorkspace(c.Workspace)) {
 		return AIConnectionView{}, errors.New("workspace belongs to Anthropic API-key setup")
 	}
@@ -632,21 +563,11 @@ func (s *Store) ChangeAIConnection(ctx context.Context, c AIConnectionCommand) (
 	if c.SignInID != "" || c.Callback != "" || c.Remote {
 		return AIConnectionView{}, errors.New("sign-in fields require a sign-in operation")
 	}
-	if pilotAction(c.Action) {
-		v, e := s.changeOpenAIPilot(ctx, c)
-		if e == nil && c.Action == "pilot-allow" && s.pilotTransport(c.Ref) != nil {
-			return s.refreshProviderModels(ctx, c.Ref, s.providerModelTransport(c.Ref))
-		}
-		return v, e
-	}
 	if c.GoogleProject != "" && !strings.HasPrefix(c.Action, "sign-in-") {
 		return AIConnectionView{}, errors.New("project selection requires Google sign-in")
 	}
-	if c.Pilot != nil {
-		return AIConnectionView{}, errors.New("pilot requires a dedicated review")
-	}
 	if c.Action == "models-refresh" {
-		if c.Provider != "" || c.Ref == "" || c.Key != "" || c.Passphrase != "" || c.Name != "" || c.CredentialMode != "" || c.Allowance != nil || c.ProfileID != "" || c.Revision != 0 || len(c.TaskIDs) > 0 || c.AuthorizationSeconds != 0 || c.ConsentDigest != "" {
+		if c.Provider != "" || c.Ref == "" || c.Key != "" || c.Passphrase != "" || c.Name != "" || c.CredentialMode != "" {
 			return AIConnectionView{}, errors.New("model refresh accepts an account only")
 		}
 		if v, err := s.AIConnection(c.Ref); err == nil && v.AuthMethod == "cli" {
@@ -689,9 +610,6 @@ func (s *Store) ChangeAIConnection(ctx context.Context, c AIConnectionCommand) (
 	return v, nil
 }
 func (s *Store) providerModelTransport(ref string) http.RoundTripper {
-	if t := s.pilotTransport(ref); t != nil {
-		return t
-	}
 	if s.providerFixture {
 		v, err := s.AIConnection(ref)
 		if err == nil && v.Provider == "openai" && v.AuthMethod == "sign-in" {
@@ -718,9 +636,6 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 		}
 	}
 	// All paths needing both locks acquire SQLite before the in-memory mutex.
-	if !taskAccessAction(c.Action) && (c.Allowance != nil || len(c.TaskIDs) > 0 || c.ProfileID != "" || c.AuthorizationSeconds != 0 || c.ContinueOnSignOut || c.ContinueAfterRestart || c.ConsentDigest != "" || c.Revision != 0) {
-		return AIConnectionView{}, errors.New("task credential scope requires a dedicated review")
-	}
 	if c.Action == "lock" {
 		if c.Key != "" || c.Passphrase != "" {
 			return AIConnectionView{}, errors.New("lock accepts no secrets")
@@ -734,10 +649,6 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 		if c.Ref != v.Ref {
 			return v, ErrConflict
 		}
-		if e = s.removeDurableTaskAccess(c.Ref); e != nil {
-			s.clearAIConnectionLocked(c.Ref)
-			return v, e
-		}
 		s.clearAIConnectionLocked(c.Ref)
 		if v.Ref != "" {
 			s.credentialLocked(v.Ref).manuallyLocked = true
@@ -748,7 +659,7 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 	defer preOpen.clear()
 	defer preSeal.clear()
 	if c.Passphrase != "" && validPassword(c.Passphrase) {
-		if c.Ref != "" && (c.Action == "unlock" || c.Action == "remove" || c.Action == "save" || c.Action == "task-access-allow") {
+		if c.Ref != "" && (c.Action == "unlock" || c.Action == "remove" || c.Action == "save") {
 			if env, err := s.readAIVault(c.Ref); err == nil && !env.OSProtected {
 				preOpen = derivePasswordKeyForSalt(c.Passphrase, env.Salt)
 			}
@@ -830,12 +741,6 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 		evictCodexAppServerSessions()
 		return s.aiConnectionLocked(c.Ref)
 	}
-	if taskAccessAction(c.Action) {
-		if c.Action != "task-access-revoke" && !s.aiCredentialModeAllowed(v.CredentialMode) && !(s.pilotTargetLocked(v.Ref) && v.CredentialMode == "openai") {
-			return v, errors.New("credential mode unavailable; real credentials disabled")
-		}
-		return s.changeTaskAccess(ctx, tx, c, v, preOpen)
-	}
 	if c.Action != "save" && c.Action != "add" && c.Action != "unlock" && c.Action != "remove" {
 		return v, errors.New("unknown credential operation")
 	}
@@ -856,11 +761,7 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 	if mode != "test" && mode != provider {
 		return v, errors.New("credential mode/provider mismatch")
 	}
-	bootstrap := s.pilotBootstrapAllowedLocked(c, provider, mode)
-	if s.pilotBindingActiveLocked() && (c.Action == "save" || c.Action == "add") && !bootstrap {
-		return v, errors.New("pilot permits one initial OpenAI account; preserve the existing vault")
-	}
-	if ((c.Action == "save" || c.Action == "add") && !s.aiCredentialModeAllowed(mode) && !bootstrap) || (c.Action == "unlock" && !s.aiCredentialModeAllowed(v.CredentialMode) && !(s.pilotTargetLocked(v.Ref) && v.CredentialMode == "openai")) {
+	if ((c.Action == "save" || c.Action == "add") && !s.aiCredentialModeAllowed(mode)) || (c.Action == "unlock" && !s.aiCredentialModeAllowed(v.CredentialMode)) {
 		return v, errors.New("credential mode unavailable; real credentials disabled")
 	}
 	if provider == "qwen" && (c.Action == "save" || c.Action == "add") && strings.HasPrefix(c.Key, "sk-sp-") {
@@ -886,20 +787,7 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 					return v, errors.New("vault unlock failed")
 				}
 			}
-			old := s.credentialLocked(env.Ref)
-			var taskAccess *TaskAccessAllowance
-			durable, last := old.durableAccess, int64(0)
 			encoded, _ := json.Marshal(env)
-			if !old.planPaused && !s.pilotTargetLocked(env.Ref) && old.digest == sha256.Sum256(encoded) && s.taskAccessCurrent(old.taskAccess, old) {
-				copy := *old.taskAccess
-				taskAccess = &copy
-				last = old.taskAccessLast
-			}
-			if taskAccess == nil {
-				if e = s.removeDurableTaskAccess(env.Ref); e != nil {
-					return v, e
-				}
-			}
 			s.clearAIConnectionLocked(env.Ref)
 			state := s.credentialLocked(env.Ref)
 			state.digest = sha256.Sum256(encoded)
@@ -911,7 +799,6 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 			} else {
 				state.expires = s.now().Add(15 * time.Minute).Unix()
 			}
-			state.taskAccess, state.durableAccess, state.taskAccessLast = taskAccess, durable && taskAccess != nil, last
 			state.planPaused, state.planFailure = false, ""
 			return s.aiConnectionLocked(env.Ref)
 		}
@@ -947,7 +834,7 @@ func (s *Store) changeAIConnection(ctx context.Context, c AIConnectionCommand) (
 	if !validAgentText(c.Name, 80, false) {
 		return v, errors.New("invalid connection name")
 	}
-	return s.persistAIConnectionLocked(ctx, c, col, provider, mode, bootstrap, preSeal)
+	return s.persistAIConnectionLocked(ctx, c, col, provider, mode, false, preSeal)
 }
 
 // Caller holds the metadata transaction and credential mutex, and has validated
@@ -983,9 +870,6 @@ func (s *Store) persistAIConnectionLocked(ctx context.Context, c AIConnectionCom
 	defer clear(plain)
 	if env.Ref, e = randomToken(); e != nil {
 		return v, e
-	}
-	if bootstrap {
-		env.Ref = s.pilot.binding.ConnectionRef
 	}
 	var key []byte
 	var osProtected bool
@@ -1023,14 +907,8 @@ func (s *Store) persistAIConnectionLocked(ctx context.Context, c AIConnectionCom
 	if col.Default == c.Ref && c.Action != "add" {
 		col.Default = env.Ref
 	}
-	if bootstrap {
-		col.Default = env.Ref
-	}
 	if e = s.writeAIVaultCollection(col); e != nil {
 		return v, errors.New("credential storage failed; inspect vault before retry")
-	}
-	if bootstrap {
-		s.pilot.bootstrap = false
 	}
 	s.clearAIConnectionLocked(c.Ref)
 	delete(s.provider.accounts, c.Ref)
@@ -1057,7 +935,6 @@ type authenticatedAITransport struct {
 	store      *Store
 	ref        string
 	next       http.RoundTripper
-	request    *AgentAIRequest
 }
 
 func (a authenticatedAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -1077,33 +954,20 @@ func (a authenticatedAITransport) RoundTrip(r *http.Request) (*http.Response, er
 	if a.modelsOnly && (r.URL.Path != providerModelsPath(v.Provider) || r.Method != "GET" || !providerRequestAllowed(v.Provider, r)) {
 		allowed = false
 	}
-
-	if a.request != nil && a.request.TaskID != "" {
-		allowed = e == nil && v.Ref == a.ref && !v.Disabled && a.store.taskAccessMatches(*a.request, state.taskAccess, true, state)
-	}
 	if v.PlanPaused && !a.modelsOnly {
 		allowed = false
 	}
-	if !a.modelsOnly && a.request != nil && (policyProvider(a.request.Policy) != v.Provider || !providerRequestAllowed(v.Provider, r)) {
-		allowed = false
-	}
 	if v.AuthMethod == "sign-in" {
-		if !((r.Method == "GET" && r.URL.Path == "/v1/models") || (r.Method == "POST" && r.URL.Path == "/v1/responses")) || (!a.modelsOnly && !a.agentV2 && (a.request == nil || !signInRequest(*a.request))) {
+		if !((r.Method == "GET" && r.URL.Path == "/v1/models") || (r.Method == "POST" && r.URL.Path == "/v1/responses")) || (!a.modelsOnly && !a.agentV2) {
 			allowed = false
 		}
-	} else if a.request != nil && signInRequest(*a.request) {
-		allowed = false
 	}
-	if v.CredentialMode != "test" && !a.modelsOnly && !a.agentV2 && (a.request == nil || !currentModelRequest(*a.request)) {
+	if v.CredentialMode != "test" && !a.modelsOnly && !a.agentV2 {
 		allowed = false
 	}
 	if !allowed {
 		a.store.provider.mu.Unlock()
 		return nil, errors.New("connection locked or changed")
-	}
-	if !a.store.pilotExchangeLocked(a.request, a.ref, r, a.modelsOnly) {
-		a.store.provider.mu.Unlock()
-		return nil, errors.New("pilot scope or allowance unavailable")
 	}
 	key := append([]byte(nil), state.key...)
 	workspace := ""
@@ -1157,7 +1021,7 @@ func (a authenticatedAITransport) RoundTrip(r *http.Request) (*http.Response, er
 	if v.Provider == "anthropic" && strings.HasPrefix(string(key), "sk-ant-oat") {
 		return nil, errors.New("Claude subscription tokens cannot use API-key access")
 	}
-	if v.Provider == "kimi-code" && (v.CredentialMode != "test" && !strings.HasPrefix(string(key), "sk-kimi-") || (!a.modelsOnly && !a.agentV2 && (a.request == nil || a.request.TaskID != "" || a.request.TaskDigest != "" || a.request.ChatPermissionID == ""))) {
+	if v.Provider == "kimi-code" && (v.CredentialMode != "test" && !strings.HasPrefix(string(key), "sk-kimi-") || (!a.modelsOnly && !a.agentV2)) {
 		return nil, errors.New("Kimi Code requires a membership key and personal interactive Chat")
 	}
 	if (v.Provider == "moonshot" || v.Provider == "moonshot-intl") && strings.HasPrefix(string(key), "sk-kimi-") {

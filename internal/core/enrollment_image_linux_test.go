@@ -146,7 +146,9 @@ func TestEnrollmentImagePreservesSameInstance(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	claimFixture(t, s)
-	agentApply(t, s, AgentCommand{Action: "session-create", Name: "Enrollment context"})
+	if _, err := s.UpdateSetup(t.Context(), 0, Setup{Step: 1, Host: "local", WalletMode: "skip", Provider: "none"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: "fased-test-enrollment-only-key", Passphrase: "disposable enrollment vault password"}); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +224,9 @@ func TestEnrollmentImageReacquisitionDetectsSourceChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	agentApply(t, s, AgentCommand{Action: "session-create", Name: "changed while unlocked"})
+	if _, err = s.db.ExecContext(t.Context(), "UPDATE agent_workspace SET document=?,revision=revision+1 WHERE id=1", `{"profiles":[{"id":"wen-operator","name":"Operator","persona":"x","provider":"none"}]}`); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +328,9 @@ func TestEnrollmentImageApplicationUpdateSettledHistory(t *testing.T) {
 			// Current work may change after a settled update. Its sealed original
 			// backup must be preserved independently, never compared to or restored
 			// over this newer workspace during enrollment.
-			agentApply(t, s, AgentCommand{Action: "session-create", Name: "After settled update"})
+			if _, e = s.db.ExecContext(t.Context(), "UPDATE agent_workspace SET revision=revision+1 WHERE id=1"); e != nil {
+				t.Fatal(e)
+			}
 			var raw string
 			var revision int64
 			if e = s.db.QueryRow("SELECT document,revision FROM application_updates WHERE id=1").Scan(&raw, &revision); e != nil {
@@ -511,23 +517,15 @@ func TestEnrollmentImageWALCiphertextAndHolds(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	claimFixture(t, s)
-	v := agentApply(t, s, AgentCommand{Action: "session-create", Name: "Retained enrollment"})
-	v = agentApply(t, s, AgentCommand{Action: "ai-prepare", ID: v.Sessions[0].ID, Text: "Synthetic uncertain request", Limits: &AILimits{MaxInputTokens: 8000, MaxOutputTokens: 128, DeadlineSeconds: 5, BudgetMicrousd: 10000}})
-	doc, _, err := readAgents(t.Context(), s.db)
-	if err != nil {
+	if _, err := s.db.ExecContext(t.Context(), `UPDATE agent_workspace SET document=?,revision=revision+1 WHERE id=1`, `{"profiles":[{"id":"wen-operator","name":"Operator","persona":"x","provider":"none"}],"aiRequests":[{"id":"req-1","state":"unknown","heldMicrousd":4200}]}`); err != nil {
 		t.Fatal(err)
 	}
-	q := &doc.AIRequests[0]
-	q.State, q.DispatchBoot, q.HeldMicrousd = "unknown", s.bootID, aiRequestReservation(*q)
-	raw, _ := json.Marshal(doc)
-	if _, err = s.db.ExecContext(t.Context(), "UPDATE agent_workspace SET document=?,revision=revision+1 WHERE id=1", string(raw)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: "fased-test-enrollment-wal-key", Passphrase: "disposable enrollment vault password"}); err != nil {
+	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Key: "fased-test-enrollment-wal-key", Passphrase: "disposable enrollment vault password"}); err != nil {
 		t.Fatal(err)
 	}
 	rpcRaw := []byte(`{"version":2,"ref":"` + strings.Repeat("r", 43) + `"}`)
 	rpcPath := "rpc-credential-" + strings.Repeat("a", 32) + ".json"
+	var err error
 	if err = os.WriteFile(filepath.Join(s.dir, rpcPath), rpcRaw, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -589,11 +587,8 @@ func TestEnrollmentImageWALCiphertextAndHolds(t *testing.T) {
 	}
 	defer next.Close()
 	got, _, err := readAgents(t.Context(), next.db)
-	if err != nil || len(got.AIRequests) != 1 || got.AIRequests[0].State != "unknown" || got.AIRequests[0].HeldMicrousd != q.HeldMicrousd || !aiHasUsageHold(got.AIRequests[0]) {
-		t.Fatal("uncertain usage hold changed", err)
-	}
-	if len(got.Sessions) != len(doc.Sessions) || next.instanceID != s.instanceID {
-		t.Fatal("WAL records or identity lost")
+	if err != nil || len(got.AIRequests) != 1 || got.AIRequests[0].State != "unknown" || got.AIRequests[0].HeldMicrousd != 4200 || next.instanceID != s.instanceID {
+		t.Fatal("WAL records or identity lost", err)
 	}
 }
 

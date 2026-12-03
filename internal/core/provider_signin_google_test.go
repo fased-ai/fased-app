@@ -86,12 +86,11 @@ func connectGoogleFixture(t *testing.T, s *Store, remote bool) AIConnectionView 
 	}
 	return a
 }
-func TestGoogleOAuthChatTaskRefreshResultMemoryAndRestart(t *testing.T) {
+func TestGoogleOAuthChatRefreshAndRestart(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
 	account := connectGoogleFixture(t, s, true)
 	s.provider.apiCredentials = true
-	v, p := nativePermission(t, s, account, "gemini-3.8-flash")
 	posts := 0
 	transport := nativeHTTPSFixture(t, "google", func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer fased-fixture-google-access-token" || r.Header.Get("X-Goog-User-Project") != "fased-fixture-project" || r.Header.Get("X-Api-Key") != "" {
@@ -110,49 +109,10 @@ func TestGoogleOAuthChatTaskRefreshResultMemoryAndRestart(t *testing.T) {
 		w.Header().Set("Content-Type", response.Header.Get("Content-Type"))
 		io.Copy(w, response.Body)
 	})
-	v = chatSend(t, s, v, p, "Synthetic Google API OAuth note")
-	if err := s.advanceAgentAI(t.Context(), transport, false); err != nil {
-		t.Fatal(err)
+	res, err := runV2TestTurn(t, s, account.Ref, "gemini-3.8-flash", "Synthetic Google API OAuth note", transport)
+	if err != nil || res.LastMessage == nil || posts != 1 {
+		t.Fatal("OAuth not joined to V2 Chat", err, posts)
 	}
-	v, _ = s.Agents(t.Context(), v.ProfileID, "")
-	q := v.AIRequests[len(v.AIRequests)-1]
-	if q.State != "completed" || q.SpentMicrousd <= 0 || q.ConnectionRef != account.Ref || q.Policy.Provider != "google" || posts != 1 {
-		t.Fatal("OAuth not joined to API Chat", q.State, q.Failure)
-	}
-	v = agentApply(t, s, AgentCommand{Action: "task-ai-prepare", ProfileID: v.ProfileID, ID: p.SessionID, UseAgentDefaults: true, Name: "Google API task", Text: "Summarize synthetic input", IntervalSeconds: 3600, MaxRuns: 1, Limits: &p.Limits, AuthorizationSeconds: 7200, TotalBudgetMicrousd: p.Limits.BudgetMicrousd})
-	task := v.Tasks[len(v.Tasks)-1]
-	v = agentApply(t, s, AgentCommand{Action: "task-ai-authorize", ProfileID: v.ProfileID, ID: task.ID, ConsentDigest: task.AI.Digest})
-	grant, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-review", Ref: account.Ref, Revision: v.Revision, ProfileID: v.ProfileID, TaskIDs: []string{task.ID}, AuthorizationSeconds: 5400})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "task-access-allow", Ref: account.Ref, Allowance: grant.AccessReview, ConsentDigest: grant.AccessReview.ID, Passphrase: testVaultPassword}); err != nil {
-		t.Fatal(err)
-	}
-	vault, _ := ReadPrivateFile(s.aiVaultPath())
-	later := s.now().Add(61 * time.Minute)
-	s.now = func() time.Time { return later }
-	if err = s.runAgentTasks(t.Context(), false); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.advanceAgentAI(t.Context(), transport, false); err != nil {
-		t.Fatal(err)
-	}
-	v, _ = s.Agents(t.Context(), v.ProfileID, "")
-	last := v.AIRequests[len(v.AIRequests)-1]
-	if last.State != "completed" || last.TaskID != task.ID || last.ConnectionRef != account.Ref || posts != 2 {
-		t.Fatal("bounded automatic OAuth refresh/task failed", last.State, last.Failure)
-	}
-	current, _ := s.AIConnection(account.Ref)
-	if current.TaskAccess == nil || current.TaskAccess.UsedRequests != 1 || !current.Locked {
-		t.Fatal("refresh extended interactive unlock or lost finite grant")
-	}
-	after, _ := ReadPrivateFile(s.aiVaultPath())
-	if !bytes.Equal(vault, after) {
-		t.Fatal("automatic access refresh rewrote vault")
-	}
-	v = agentApply(t, s, AgentCommand{Action: "task-run-explain", ProfileID: v.ProfileID, ID: v.Runs[0].ID})
-	v = agentApply(t, s, AgentCommand{Action: "memory-chat-save", ProfileID: v.ProfileID, Source: "message", ID: v.Messages[len(v.Messages)-1].ID, Text: "Keep this synthetic Google API result."})
 	dir := s.dir
 	if err = s.Close(); err != nil {
 		t.Fatal(err)
@@ -162,12 +122,8 @@ func TestGoogleOAuthChatTaskRefreshResultMemoryAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer reopened.Close()
-	retained, err := reopened.Agents(t.Context(), v.ProfileID, "")
-	if err != nil || len(retained.Memories) != 1 || len(retained.Runs) != 1 {
-		t.Fatal("OAuth result/memory lost across restart", err)
-	}
 	a, _ := reopened.AIConnection(account.Ref)
-	if !a.Locked || a.TaskAccess != nil || a.AuthMethod != "oauth" {
+	if !a.Locked || a.AuthMethod != "oauth" {
 		t.Fatal("restart granted OAuth authority")
 	}
 }
@@ -197,7 +153,7 @@ func TestGoogleOAuthRefreshDisconnectAndEncryptedBinding(t *testing.T) {
 		t.Fatal("protected Google refresh failed", err)
 	}
 	disconnected, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "sign-in-disconnect", Ref: a.Ref, Passphrase: testVaultPassword})
-	if err != nil || !disconnected.Locked || disconnected.TaskAccess != nil {
+	if err != nil || !disconnected.Locked {
 		t.Fatal("Google revocation failed", err)
 	}
 	env, _ = s.readAIVault(a.Ref)

@@ -62,9 +62,6 @@ func TestProviderSignInLocalRemoteStorageAndNoGeneration(t *testing.T) {
 			old := saveTestConnection(t, s)
 			oldEnvelope, _ := s.readAIVault(old.Ref)
 			oldBytes, _ := json.Marshal(oldEnvelope)
-			agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: "trading-analyst", Name: "Preserve this conversation"})
-			before, _, _ := readAgents(t.Context(), s.db)
-			beforeBytes, _ := json.Marshal(before)
 			v := completeSignInFixture(t, s, remote)
 			if v.Ref == old.Ref {
 				t.Fatal("account reference reused")
@@ -103,16 +100,8 @@ func TestProviderSignInLocalRemoteStorageAndNoGeneration(t *testing.T) {
 			if !selected {
 				t.Fatal("account-specific current sign-in model unavailable", v.Catalog.State)
 			}
-			if err = s.advanceAgentAI(t.Context(), aiTestTransport(func(*http.Request) (*http.Response, error) {
-				t.Error("setup dispatched generation")
-				return nil, errors.New("forbidden")
-			}), true); err != nil {
-				t.Fatal(err)
-			}
-			after, _, _ := readAgents(t.Context(), s.db)
-			afterBytes, _ := json.Marshal(after)
-			if !bytes.Equal(beforeBytes, afterBytes) {
-				t.Fatal("authentication changed conversations/tasks/grants")
+			if threads, err := s.ListThreads(t.Context(), "", false); err != nil || len(threads) != 0 {
+				t.Fatal("authentication created unexpected threads", len(threads), err)
 			}
 			if _, err = s.ChangeAIConnection(t.Context(), AIConnectionCommand{Action: "save", Ref: v.Ref, Provider: "openai", Key: testAPIKey, Passphrase: testVaultPassword}); err == nil {
 				t.Fatal("sign-in silently became API billing")
@@ -155,8 +144,8 @@ func TestProviderSignInRefreshRestartAndDisconnect(t *testing.T) {
 		t.Fatal("refresh failed identity/rotation")
 	}
 	s.provider.mu.Lock()
-	if s.credentialLocked(v.Ref).epoch <= epoch || s.credentialLocked(v.Ref).taskAccess != nil {
-		t.Fatal("refresh retained old grants")
+	if s.credentialLocked(v.Ref).epoch <= epoch {
+		t.Fatal("refresh did not advance credential epoch")
 	}
 	s.provider.mu.Unlock()
 	if err = s.Close(); err != nil {

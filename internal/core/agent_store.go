@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	agentV2SchemaVersion    = 3
+	agentV2SchemaVersion    = 4
 	agentV2MaxPromptBytes   = 32 * 1024
 	agentV2CompactMsgLimit  = 24
 	agentV2CompactCharLimit = 48000
@@ -372,6 +372,26 @@ PRAGMA user_version=3;
 		if err := tx.Commit(); err != nil {
 			return nil, err
 		}
+		version = 3
+	}
+	if version == 3 {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, agentProfilesSchemaSQL); err != nil {
+			return nil, fmt.Errorf("upgrade agents.sqlite schema v3->v4 profiles: %w", err)
+		}
+		if err := seedDefaultAgentProfilesLocked(ctx, tx, s.now().Unix()); err != nil {
+			return nil, fmt.Errorf("seed default agent profiles: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `PRAGMA user_version=4`); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS thread_taint(
@@ -504,15 +524,15 @@ func validV2ID(id string) bool {
 
 func (s *Store) validProfileOrDefault(ctx context.Context, profileID string) string {
 	profileID = strings.TrimSpace(profileID)
-	d, _, err := readAgents(ctx, s.db)
-	if err == nil {
-		for _, p := range d.Profiles {
+	profiles, err := s.ListAgentProfiles(ctx)
+	if err == nil && len(profiles) > 0 {
+		for _, p := range profiles {
 			if p.ID == profileID {
 				return p.ID
 			}
 		}
-		if profileID == "" && len(d.Profiles) > 0 {
-			return d.Profiles[0].ID
+		if profileID == "" {
+			return profiles[0].ID
 		}
 	}
 	if profileID != "" && validV2ID(profileID) {
@@ -1541,57 +1561,6 @@ func (s *Store) SearchMemories(ctx context.Context, profileID, query string, lim
 			appendRow(m)
 		}
 		rows.Close()
-	}
-
-	// Merge legacy agent_workspace memories read-only so existing facts remain searchable.
-	if len(out) < limit && s.db != nil {
-		d, _, err := readAgents(ctx, s.db)
-		if err == nil {
-			lowerQ := strings.ToLower(qTrim)
-			tokens := strings.Fields(strings.ToLower(strings.Map(func(r rune) rune {
-				if unicode.IsLetter(r) || unicode.IsDigit(r) {
-					return r
-				}
-				return ' '
-			}, qTrim)))
-			now := s.now().Unix()
-			for _, lm := range d.Memories {
-				if len(out) >= limit {
-					break
-				}
-				if lm.Expired || (lm.ExpiresAt > 0 && lm.ExpiresAt <= now) || (profileID != "" && lm.ProfileID != "" && lm.ProfileID != profileID) {
-					continue
-				}
-				if qTrim != "" {
-					hay := strings.ToLower(lm.Text + " " + lm.Source)
-					matched := false
-					if len(tokens) == 0 {
-						matched = strings.Contains(hay, lowerQ)
-					} else {
-						matched = true
-						for _, tok := range tokens {
-							if !strings.Contains(hay, tok) {
-								matched = false
-								break
-							}
-						}
-					}
-					if !matched {
-						continue
-					}
-				}
-				appendRow(AgentV2Memory{
-					ID:        "legacy-" + lm.ID,
-					ProfileID: lm.ProfileID,
-					Scope:     "legacy",
-					Title:     sanitizeV2Title(lm.Text, "Saved fact"),
-					Content:   lm.Text,
-					Source:    "legacy",
-					UpdatedAt: lm.UpdatedAt,
-					CreatedAt: lm.UpdatedAt,
-				})
-			}
-		}
 	}
 	return out, nil
 }

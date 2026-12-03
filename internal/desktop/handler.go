@@ -568,12 +568,17 @@ func allowedAgentsV2(method, route string) bool {
 	switch rel {
 	case "tools", "usage", "task-threads":
 		return method == http.MethodGet
+	case "profiles":
+		return method == http.MethodGet || method == http.MethodPost
 	case "model-manifest":
 		return method == http.MethodGet || method == http.MethodPut || method == http.MethodDelete
 	case "threads":
 		return method == http.MethodGet || method == http.MethodPost
 	case "memories":
 		return method == http.MethodGet || method == http.MethodPost
+	}
+	if strings.HasPrefix(rel, "profiles/") {
+		return (method == http.MethodGet || method == http.MethodPatch || method == http.MethodDelete) && validPathSegment(strings.TrimPrefix(rel, "profiles/"))
 	}
 	if strings.HasPrefix(rel, "threads/") {
 		sub := strings.TrimPrefix(rel, "threads/")
@@ -862,16 +867,6 @@ func allowed(method, route string) bool {
 			if validPathSegment(parts[0]) && parts[1] == "sweep" && (parts[2] == "plan" || parts[2] == "prepare") {
 				return method == http.MethodPost
 			}
-			if validPathSegment(parts[0]) && parts[1] == "privacy" {
-				switch parts[2] {
-				case "status":
-					return method == http.MethodGet
-				case "config":
-					return method == http.MethodPut
-				case "plan", "viewing-key":
-					return method == http.MethodPost
-				}
-			}
 			if validPathSegment(parts[0]) && parts[1] == "defi" && parts[2] == "positions" {
 				return method == http.MethodGet
 			}
@@ -921,8 +916,6 @@ func allowed(method, route string) bool {
 		return method == "GET"
 	case "/api/v1/installation/connect", "/api/v1/installation/local-owner":
 		return method == "POST"
-	case "/api/v1/agents":
-		return method == "GET" || method == "POST"
 	case "/api/v1/mcp":
 		return method == "GET" || method == "POST"
 	case "/api/v1/updates/application":
@@ -1096,15 +1089,6 @@ func allowedQuery(r *http.Request) bool {
 		}
 	}
 	switch {
-	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents":
-		for key := range q {
-			switch key {
-			case "profile", "q", "history", "before", "history-task", "history-q", "playbook-draft", "playbook-version", "memory-restore-draft", "memory-revision", "reminder-draft", "evidence", "evidence-id", "evidence-item", "ai-draft", "memory-search", "memory-source":
-			default:
-				return false
-			}
-		}
-		return true
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/agents/v2/usage":
 		for key := range q {
 			if key != "profileId" && key != "days" {

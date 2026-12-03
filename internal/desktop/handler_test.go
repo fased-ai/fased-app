@@ -122,7 +122,7 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 		t.Fatal("authenticated native request failed")
 	}
 
-	for _, path := range []string{"/api/v1/ai/connection", "/api/v1/agents?profile=news-researcher", "/api/v1/agents?profile=trading-analyst&memory-search=retained", "/api/v1/wallets", "/api/v1/updates/status", "/api/v1/updates/application"} {
+	for _, path := range []string{"/api/v1/ai/connection", "/api/v1/agents/v2/profiles", "/api/v1/agents/v2/memories", "/api/v1/wallets", "/api/v1/updates/status", "/api/v1/updates/application"} {
 		if got := request("GET", path, "", "", session.Token, ""); got.Code != 200 {
 			t.Fatalf("native flow %s: %d %s", path, got.Code, got.Body)
 		}
@@ -152,38 +152,41 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 	if got := request("POST", "/api/v1/ai/connection", `{"action":"lock"}`, "http://wails.localhost", session.Token, session.CSRF); got.Code != 200 {
 		t.Fatalf("provider control: %d %s", got.Code, got.Body)
 	}
-	got := request("GET", "/api/v1/agents?profile=news-researcher", "", "", session.Token, "")
-	var view core.AgentView
-	if json.Unmarshal(got.Body.Bytes(), &view) != nil || view.ProfileID != "news-researcher" {
-		t.Fatal("profile query dropped")
+	got := request("GET", "/api/v1/agents/v2/profiles", "", "", session.Token, "")
+	var profilesResp struct {
+		Profiles []core.AgentProfile `json:"profiles"`
 	}
-	command := `{"action":"session-create","profileId":"news-researcher","name":"Native conversation","revision":` + fmt.Sprint(view.Revision) + `}`
-	if got := request("POST", "/api/v1/agents", command, "http://wails.localhost", session.Token, ""); got.Code != 403 {
-		t.Fatal("agent CSRF bypass")
+	if json.Unmarshal(got.Body.Bytes(), &profilesResp) != nil || len(profilesResp.Profiles) < 3 {
+		t.Fatalf("profiles GET failed: %d %s", got.Code, got.Body)
 	}
-	if got := request("POST", "/api/v1/agents", command, "http://wails.localhost", session.Token, session.CSRF); got.Code != 200 {
-		t.Fatalf("agent mutation: %d %s", got.Code, got.Body)
+	if got := request("GET", "/api/v1/agents?profile=news-researcher", "", "", session.Token, ""); got.Code != 404 {
+		t.Fatalf("retired V1 /api/v1/agents should be 404, got %d", got.Code)
 	}
-	// A real retained view can exceed the old 32 KiB bridge limit.
+	createProfile := `{"name":"Native Researcher","persona":"Inspect V2 workspace state","provider":"none"}`
+	if got := request("POST", "/api/v1/agents/v2/profiles", createProfile, "http://wails.localhost", session.Token, ""); got.Code != 403 {
+		t.Fatal("agent profile CSRF bypass")
+	}
+	if got := request("POST", "/api/v1/agents/v2/profiles", createProfile, "http://wails.localhost", session.Token, session.CSRF); got.Code != 201 {
+		t.Fatalf("agent profile create: %d %s", got.Code, got.Body)
+	}
 	for i := 0; i < 10; i++ {
-		current, err := server.Store.Agents(t.Context(), "news-researcher", "")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = server.Store.ChangeAgents(t.Context(), core.AgentCommand{Action: "memory-put", Revision: current.Revision, ProfileID: current.ProfileID, Text: strings.Repeat("n", 3900), Source: "owner"}); err != nil {
+		if _, err := server.Store.CreateMemory(t.Context(), core.MemoryInput{ProfileID: "news-researcher", Title: fmt.Sprintf("Note %d", i), Content: strings.Repeat("n", 3900), Source: "owner"}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := request("GET", "/api/v1/agents?profile=news-researcher", "", "", session.Token, ""); got.Code != 200 || got.Body.Len() <= 32*1024 {
-		t.Fatal("retained view truncated", got.Code, got.Body.Len())
+	if got := request("GET", "/api/v1/agents/v2/memories?profileId=news-researcher", "", "", session.Token, ""); got.Code != 200 || got.Body.Len() <= 32*1024 {
+		t.Fatal("retained V2 memories truncated", got.Code, got.Body.Len())
 	}
-	if got := request("POST", "/api/v1/agents", strings.Repeat(" ", 16*1024+1), "http://wails.localhost", session.Token, session.CSRF); got.Code != 413 {
-		t.Fatal("request bound lost")
+	if got := request("POST", "/api/v1/agents/v2/profiles", strings.Repeat(" ", 256*1024+1), "http://wails.localhost", session.Token, session.CSRF); got.Code != 413 {
+		t.Fatal("request bound lost", got.Code)
+	}
+	if got := request("POST", "/api/v1/ai/connection", strings.Repeat(" ", 16*1024+1), "http://wails.localhost", session.Token, session.CSRF); got.Code != 413 {
+		t.Fatal("ai connection request bound lost", got.Code)
 	}
 	if got := request("POST", "/api/v1/ai/connection", `{"action":"save","key":"fased-test-disposable-native-key","passphrase":"disposable-native-passphrase"}`, "http://wails.localhost", session.Token, session.CSRF); got.Code != 200 {
 		t.Fatalf("provider save: %d %s", got.Code, got.Body)
 	}
-	for _, path := range []string{"/api/v1/agents?profile=a&profile=b", "/api/v1/agents?url=https://evil.example", "/api/v1/ai/connection?profile=a"} {
+	for _, path := range []string{"/api/v1/agents/v2/profiles?profile=a&profile=b", "/api/v1/agents/v2/profiles?url=https://evil.example", "/api/v1/ai/connection?profile=a"} {
 		if got := request("GET", path, "", "", session.Token, ""); got.Code != 404 {
 			t.Fatal("unbounded query accepted", path, got.Code)
 		}
@@ -221,6 +224,11 @@ func TestNativeAgentV2MCPAndAuthRoutesAllowlist(t *testing.T) {
 		{http.MethodGet, "/api/v1/agents/v2/tools"},
 		{http.MethodGet, "/api/v1/agents/v2/usage?profileId=news-researcher&days=7"},
 		{http.MethodGet, "/api/v1/agents/v2/task-threads?profileId=news-researcher"},
+		{http.MethodGet, "/api/v1/agents/v2/profiles"},
+		{http.MethodPost, "/api/v1/agents/v2/profiles"},
+		{http.MethodGet, "/api/v1/agents/v2/profiles/news-researcher"},
+		{http.MethodPatch, "/api/v1/agents/v2/profiles/news-researcher"},
+		{http.MethodDelete, "/api/v1/agents/v2/profiles/custom-123"},
 		{http.MethodGet, "/api/v1/agents/v2/model-manifest"},
 		{http.MethodPut, "/api/v1/agents/v2/model-manifest"},
 		{http.MethodDelete, "/api/v1/agents/v2/model-manifest"},

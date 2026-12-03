@@ -84,22 +84,19 @@ func FuzzUniqueAIJSON(f *testing.F) {
 	})
 }
 
-func FuzzPartialAIAnswerAndReadAIStream(f *testing.F) {
+func FuzzProviderV2SSEStream(f *testing.F) {
 	validStream := strings.Join([]string{
 		`event: response.created`,
 		`data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_fuzz","model":"gpt-5.4"}}`,
 		``,
 		`event: response.output_text.delta`,
-		`data: {"type":"response.output_text.delta","sequence_number":1,"output_index":0,"content_index":0,"delta":"{\"answer\":\"Hello"}`,
+		`data: {"type":"response.output_text.delta","sequence_number":1,"output_index":0,"content_index":0,"delta":"Hello"}`,
 		``,
 		`event: response.output_text.delta`,
-		`data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"content_index":0,"delta":" world\"}"}`,
-		``,
-		`event: response.output_text.done`,
-		`data: {"type":"response.output_text.done","sequence_number":3,"output_index":0,"content_index":0,"text":"{\"answer\":\"Hello world\"}"}`,
+		`data: {"type":"response.output_text.delta","sequence_number":2,"output_index":0,"content_index":0,"delta":" world"}`,
 		``,
 		`event: response.completed`,
-		`data: {"type":"response.completed","sequence_number":4,"response":{"id":"resp_fuzz","model":"gpt-5.4","status":"completed","output":[{"type":"message","content":[{"text":"{\"answer\":\"Hello world\"}"}]}]}}`,
+		`data: {"type":"response.completed","sequence_number":3,"response":{"id":"resp_fuzz","model":"gpt-5.4","status":"completed","output":[{"type":"message","content":[{"text":"Hello world"}]}]}}`,
 		``,
 		``,
 	}, "\n")
@@ -108,8 +105,6 @@ func FuzzPartialAIAnswerAndReadAIStream(f *testing.F) {
 		"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"r1\",\"model\":\"gpt-5.4\"}}\n\n",
 		"data: {\"type\":\"response.failed\",\"sequence_number\":1,\"response\":{\"id\":\"r1\",\"model\":\"gpt-5.4\",\"status\":\"failed\"}}\n\n",
 		"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":5,\"delta\":\"bad\"}\n\n",
-		`{"answer":"partial\nline`,
-		`{"status":"need_approval","answer":"ok"}`,
 		"data: [DONE]\n\n",
 		"",
 	}
@@ -117,15 +112,11 @@ func FuzzPartialAIAnswerAndReadAIStream(f *testing.F) {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
-		_ = partialAIAnswer(string(data))
-		completed, err := readAIStream(bytes.NewReader(data), "gpt-5.4", func(delta string) {
-			_ = len(delta)
-		}, true)
-		if err == nil && completed != nil {
-			if !uniqueAIJSON(completed, 16384) {
-				t.Fatalf("readAIStream accepted non-unique/invalid JSON completion")
-			}
-		}
+		_, _ = parseResponsesV2SSE(bytes.NewReader(data), providerStreamCallbacks{
+			onTextDelta: func(delta string) {
+				_ = len(delta)
+			},
+		})
 	})
 }
 

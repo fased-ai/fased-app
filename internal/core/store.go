@@ -50,7 +50,6 @@ type Store struct {
 	taskSecrets                   providersecrets.Source
 	providerVaultFault            func() error // Controlled interruption tests only; never configuration or IPC.
 	persistentTaskAccessAvailable bool
-	pilot                         openAIPilotState // No ordinary constructor configures a target.
 	db                            *sql.DB
 	agentV2Mu                     sync.Mutex
 	agentV2MirrorMu               sync.Mutex
@@ -134,9 +133,6 @@ func OpenStore(dir string) (_ *Store, resultErr error) {
 func openStoreWithTaskSecrets(dir string, secrets providersecrets.Source) (_ *Store, resultErr error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, err
-	}
-	if err = preflightOpenAIPilotBinding(dir, compiledOpenAIPilotBinding, openAIPilotActivationEnabled); err != nil {
 		return nil, err
 	}
 	if err = privateDir(dir); err != nil {
@@ -406,12 +402,6 @@ PRAGMA user_version=1;`)
 		return nil, err
 	}
 	if _, err = store.UpdatePause(ctx, update.CorePauseCommand{Action: "status", ProbeID: update.NewProbe()}); err != nil {
-		return nil, err
-	}
-	if err = store.bindOpenAIPilot(compiledOpenAIPilotBinding, openAIPilotActivationEnabled); err != nil {
-		return nil, err
-	}
-	if err = store.restoreTaskAccess(ctx); err != nil {
 		return nil, err
 	}
 	if err = store.initCSRFSecret(ctx); err != nil {

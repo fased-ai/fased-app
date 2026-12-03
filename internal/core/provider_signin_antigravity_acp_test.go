@@ -535,14 +535,8 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 			t.Fatalf("expected disabled catalog model, got %+v", m)
 		}
 	}
-	if _, err := resolveAgentV2Provider(t.Context(), s, conn.Ref, "", "", "", "wen-operator"); err == nil {
+	if _, err := resolveAgentV2Provider(t.Context(), s, conn.Ref, "", "", "", "news-researcher"); err == nil {
 		t.Fatal("expected disabled provider to be rejected in resolveAgentV2Provider")
-	}
-	if s.providerRequestAllowed(AgentAIRequest{ConnectionRef: conn.Ref, Model: "claude-sonnet-4-6", Policy: dynamicModelPolicy("anthropic", "claude-sonnet-4-6", "cli")}, false) {
-		t.Fatal("expected providerRequestAllowed=false while disabled")
-	}
-	if s.aiRequestConnectionValid(AgentAIRequest{ConnectionRef: conn.Ref}) {
-		t.Fatal("expected aiRequestConnectionValid=false while disabled")
 	}
 
 	// Re-enable and verify resolution works again.
@@ -554,12 +548,12 @@ func TestProviderCLIEnabledToggleConfigDirAndAccentColor(t *testing.T) {
 	if err != nil || enabledView.Disabled {
 		t.Fatalf("re-enable failed: %+v err=%v", enabledView, err)
 	}
-	if _, err := resolveAgentV2Provider(t.Context(), s, conn.Ref, "", "", "", "wen-operator"); err != nil {
+	if _, err := resolveAgentV2Provider(t.Context(), s, conn.Ref, "", "", "", "news-researcher"); err != nil {
 		t.Fatalf("expected re-enabled provider to resolve, got %v", err)
 	}
 }
 
-func TestProviderCLIScheduledTaskDispatch(t *testing.T) {
+func TestProviderCLIV2TurnDispatch(t *testing.T) {
 	t.Parallel()
 
 	runner := &fakeACPRunner{
@@ -607,7 +601,7 @@ func TestProviderCLIScheduledTaskDispatch(t *testing.T) {
 									"sessionId": "sess-task-1",
 									"update": map[string]any{
 										"sessionUpdate": "agent_message_chunk",
-										"content":       map[string]any{"type": "text", "text": `{"answer":"SOL watch clean","cards":[]}`},
+										"content":       map[string]any{"type": "text", "text": "SOL watch clean"},
 									},
 								},
 							})
@@ -637,97 +631,9 @@ func TestProviderCLIScheduledTaskDispatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cli-connect failed: %v", err)
 	}
-
-	profile := "trading-analyst"
-	v := agentApply(t, s, AgentCommand{Action: "session-create", ProfileID: profile, Name: "ACP task context"})
-	sessID := v.Sessions[len(v.Sessions)-1].ID
-
-	prep, err := s.ChangeAgents(t.Context(), AgentCommand{
-		Action:               "task-ai-prepare",
-		ProfileID:            profile,
-		Revision:             v.Revision,
-		ID:                   sessID,
-		ConnectionRef:        conn.Ref,
-		Model:                "gemini-4-neon",
-		Name:                 "Antigravity scheduled reminder",
-		Text:                 "Summarize status concisely.",
-		IntervalSeconds:      60,
-		MaxRuns:              1,
-		AuthorizationSeconds: 3600,
-		Limits:               &AILimits{MaxInputTokens: 8000, MaxOutputTokens: 512, DeadlineSeconds: 10, BudgetMicrousd: 0},
-		TotalBudgetMicrousd:  0,
-	})
-	if err != nil {
-		t.Fatalf("task-ai-prepare failed: %v", err)
-	}
-	task := prep.Tasks[len(prep.Tasks)-1]
-	authView, err := s.ChangeAgents(t.Context(), AgentCommand{
-		Action:        "task-ai-authorize",
-		ProfileID:     profile,
-		Revision:      prep.Revision,
-		ID:            task.ID,
-		ConsentDigest: task.AI.Digest,
-	})
-	if err != nil {
-		t.Fatalf("task-ai-authorize failed: %v", err)
-	}
-	review, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
-		Action:               "task-access-review",
-		Ref:                  conn.Ref,
-		ProfileID:            profile,
-		Revision:             authView.Revision,
-		TaskIDs:              []string{task.ID},
-		AuthorizationSeconds: 3600,
-	})
-	if err != nil || review.AccessReview == nil {
-		t.Fatalf("task-access-review failed: v=%+v err=%v", review, err)
-	}
-	if _, err := s.ChangeAIConnection(t.Context(), AIConnectionCommand{
-		Action:               "task-access-allow",
-		Ref:                  conn.Ref,
-		ProfileID:            profile,
-		Revision:             authView.Revision,
-		TaskIDs:              []string{task.ID},
-		AuthorizationSeconds: 3600,
-		Allowance:            review.AccessReview,
-		ConsentDigest:        review.AccessReview.ID,
-		Passphrase:           testPassword,
-	}); err != nil {
-		t.Fatalf("task-access-allow failed: %v", err)
-	}
-
-	// Make task immediately due and execute scheduler -> ACP dispatch -> completion.
-	tx, err := s.db.BeginTx(t.Context(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc, rev, err := readAgents(t.Context(), tx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	doc.Tasks[len(doc.Tasks)-1].NextAt = 0
-	if err := saveAgents(t.Context(), tx, doc, rev); err != nil {
-		t.Fatal(err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.runAgentTasks(t.Context(), false); err != nil {
-		t.Fatalf("runAgentTasks failed: %v", err)
-	}
-	if err := s.advanceAgentAI(t.Context(), nil, false); err != nil {
-		t.Fatalf("advanceAgentAI failed: %v", err)
-	}
-
-	after, err := s.Agents(t.Context(), profile, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(after.AIRequests) != 1 || after.AIRequests[0].State != "completed" || after.AIRequests[0].Answer != "SOL watch clean" || after.AIRequests[0].CostBasis != cliUsageCostBasis || after.AIRequests[0].SpentMicrousd != 0 {
-		t.Fatalf("unexpected completed task AIRequest: %+v", after.AIRequests)
-	}
-	if len(after.Tasks) == 0 || after.Tasks[len(after.Tasks)-1].Runs != 1 {
-		t.Fatalf("expected scheduled task Runs=1, got %+v", after.Tasks)
+	res, err := runV2TestTurn(t, s, conn.Ref, "gemini-4-neon", "Summarize status concisely.", nil)
+	if err != nil || res.LastMessage == nil || res.LastMessage.Content != "SOL watch clean" {
+		t.Fatalf("unexpected V2 ACP CLI turn result: err=%v msg=%+v", err, res.LastMessage)
 	}
 }
 

@@ -242,8 +242,8 @@ func (s *Store) changeProviderSignIn(ctx context.Context, c AIConnectionCommand)
 	if c.GoogleProject != "" && (c.Action != "sign-in-start" || c.Provider != "google") {
 		return AIConnectionView{}, errors.New("project selection requires Google sign-in")
 	}
-	if c.Key != "" || c.CredentialMode != "" || c.Pilot != nil || c.Allowance != nil || c.Revision != 0 || c.ProfileID != "" || len(c.TaskIDs) > 0 || c.AuthorizationSeconds != 0 || c.ConsentDigest != "" {
-		return AIConnectionView{}, errors.New("sign-in accepts no API key, task grant or pilot")
+	if c.Key != "" || c.CredentialMode != "" {
+		return AIConnectionView{}, errors.New("sign-in accepts no API key")
 	}
 	var phase string
 	if err := s.db.QueryRowContext(ctx, "SELECT phase FROM update_pause WHERE id=1").Scan(&phase); err != nil {
@@ -1042,11 +1042,6 @@ func (s *Store) renewProviderSignIn(ctx context.Context, c AIConnectionCommand) 
 		s.provider.mu.Unlock()
 		return AIConnectionView{}, errors.New("reconnect this signed-out account")
 	}
-	if err = s.removeDurableTaskAccess(c.Ref); err != nil {
-		s.clearAIConnectionLocked(c.Ref)
-		s.provider.mu.Unlock()
-		return AIConnectionView{}, errors.New("background revocation could not be saved; account remains locked")
-	}
 	s.provider.signInRenewals[c.Ref] = true
 	defer func() { s.provider.mu.Lock(); delete(s.provider.signInRenewals, c.Ref); s.provider.mu.Unlock() }()
 	encoded, _ := json.Marshal(env)
@@ -1220,14 +1215,8 @@ func (a authenticatedAITransport) ensureSignInAccess(request *http.Request) erro
 		s.provider.mu.Unlock()
 		return errors.New("sign-in route refused")
 	}
-	allowed := !v.Locked
-	if a.request != nil && a.request.TaskID != "" {
-		allowed = s.taskAccessMatches(*a.request, state.taskAccess, true, state)
-	}
-	if a.request != nil && (a.request.ConnectionRef != a.ref || policyProvider(a.request.Policy) != "openai" || !signInRequest(*a.request)) {
-		allowed = false
-	}
-	if !allowed || (a.request == nil && !a.modelsOnly && !a.agentV2) {
+	allowed := !v.Locked && (a.modelsOnly || a.agentV2)
+	if !allowed {
 		s.provider.mu.Unlock()
 		return errors.New("sign-in refresh requires current account permission")
 	}

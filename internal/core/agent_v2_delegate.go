@@ -69,14 +69,14 @@ func toolDelegateToAgent(ctx context.Context, s *Store, callerProfileID string, 
 		return nil, errors.New("nested agent delegation is not allowed")
 	}
 
-	d, _, err := readAgents(ctx, s.db)
+	profiles, err := s.ListAgentProfiles(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var targetProfile *AgentProfile
-	avail := make([]string, 0, len(d.Profiles))
-	for i := range d.Profiles {
-		p := d.Profiles[i]
+	avail := make([]string, 0, len(profiles))
+	for i := range profiles {
+		p := profiles[i]
 		avail = append(avail, p.ID)
 		if strings.EqualFold(p.ID, agentQuery) || strings.EqualFold(strings.TrimSpace(p.Name), agentQuery) {
 			copyP := p

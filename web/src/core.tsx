@@ -30,6 +30,8 @@ type Health = {
     walletSigner?: boolean;
     financialExecution?: boolean;
     updater?: boolean;
+    aiFixture?: boolean;
+    sessionFixture?: boolean;
   };
   connection: {
     location: "local" | "remote";
@@ -711,6 +713,8 @@ function useCoreState() {
       instanceId,
       version,
       capabilities,
+      aiFixture: Boolean(capabilities?.aiFixture),
+      sessionFixture: Boolean(capabilities?.sessionFixture),
       connection,
       authenticate,
       unlockLocalWalletPassword,

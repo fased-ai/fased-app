@@ -1966,3 +1966,209 @@ export function useAgentsV2(core: AgentV2CoreClient, profileId: string) {
     removeThread,
   };
 }
+
+export type AgentProfileV2 = {
+  id: string;
+  name: string;
+  persona: string;
+  provider: string;
+  model: string;
+  connectionRef?: string;
+  historyDays?: number;
+};
+
+export type AgentProfileV2Input = {
+  name: string;
+  persona?: string;
+  provider?: string;
+  model?: string;
+  connectionRef?: string;
+  historyDays?: number;
+};
+
+export async function listAgentProfilesV2(
+  core: AgentV2CoreClient,
+): Promise<AgentProfileV2[]> {
+  const res = await core.request<{ profiles: AgentProfileV2[] }>(
+    "agents/v2/profiles",
+  );
+  return res.profiles ?? [];
+}
+
+export async function createAgentProfileV2(
+  core: AgentV2CoreClient,
+  input: AgentProfileV2Input,
+): Promise<AgentProfileV2> {
+  const res = await core.request<{ profile: AgentProfileV2 }>(
+    "agents/v2/profiles",
+    "POST",
+    input,
+  );
+  return res.profile;
+}
+
+export async function updateAgentProfileV2(
+  core: AgentV2CoreClient,
+  profileId: string,
+  input: AgentProfileV2Input,
+): Promise<AgentProfileV2> {
+  const res = await core.request<{ profile: AgentProfileV2 }>(
+    `agents/v2/profiles/${encodeURIComponent(profileId)}`,
+    "PATCH",
+    input,
+  );
+  return res.profile;
+}
+
+export async function deleteAgentProfileV2(
+  core: AgentV2CoreClient,
+  profileId: string,
+): Promise<void> {
+  await core.request<{ deleted: boolean }>(
+    `agents/v2/profiles/${encodeURIComponent(profileId)}`,
+    "DELETE",
+  );
+}
+
+const SELECTED_PROFILE_STORAGE_KEY = "fased.selected.profile.v2";
+
+export function useAgentProfilesV2(
+  core: AgentV2CoreClient & { mode: string; instanceId: string },
+) {
+  const [profiles, setProfiles] = useState<AgentProfileV2[]>([]);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
+    try {
+      return (
+        localStorage.getItem(SELECTED_PROFILE_STORAGE_KEY) ?? "wen-operator"
+      );
+    } catch {
+      return "wen-operator";
+    }
+  });
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const genRef = useRef(0);
+
+  const refresh = useCallback(async () => {
+    if (core.mode !== "ready") {
+      setProfiles([]);
+      setLoading(false);
+      setError("");
+      return [] as AgentProfileV2[];
+    }
+    const gen = ++genRef.current;
+    setLoading(true);
+    try {
+      const next = await listAgentProfilesV2(core);
+      if (gen !== genRef.current) return next;
+      setProfiles(next);
+      setError("");
+      setSelectedProfileId((cur) => {
+        const valid = next.some((p) => p.id === cur)
+          ? cur
+          : (next[0]?.id ?? "wen-operator");
+        try {
+          localStorage.setItem(SELECTED_PROFILE_STORAGE_KEY, valid);
+        } catch {}
+        return valid;
+      });
+      return next;
+    } catch (e) {
+      if (gen === genRef.current) {
+        setError(
+          e instanceof Error ? e.message : "Could not load agent profiles",
+        );
+      }
+      return [] as AgentProfileV2[];
+    } finally {
+      if (gen === genRef.current) setLoading(false);
+    }
+  }, [core.mode, core.instanceId, core.request]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  const select = useCallback(async (profileId: string) => {
+    if (!profileId) return true;
+    setSelectedProfileId(profileId);
+    try {
+      localStorage.setItem(SELECTED_PROFILE_STORAGE_KEY, profileId);
+    } catch {}
+    return true;
+  }, []);
+
+  const createProfile = useCallback(
+    async (input: AgentProfileV2Input) => {
+      setBusy(true);
+      setError("");
+      try {
+        const created = await createAgentProfileV2(core, input);
+        await refresh();
+        await select(created.id);
+        return created;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not create agent");
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [core.request, refresh, select],
+  );
+
+  const updateProfile = useCallback(
+    async (profileId: string, input: AgentProfileV2Input) => {
+      setBusy(true);
+      setError("");
+      try {
+        const updated = await updateAgentProfileV2(core, profileId, input);
+        await refresh();
+        return updated;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not save agent");
+        return null;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [core.request, refresh],
+  );
+
+  const deleteProfile = useCallback(
+    async (profileId: string) => {
+      setBusy(true);
+      setError("");
+      try {
+        await deleteAgentProfileV2(core, profileId);
+        await refresh();
+        return true;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Could not delete agent");
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [core.request, refresh],
+  );
+
+  const activeProfile =
+    profiles.find((p) => p.id === selectedProfileId) ?? profiles[0] ?? null;
+
+  return {
+    profiles,
+    profileId: activeProfile?.id ?? selectedProfileId,
+    activeProfile,
+    loading,
+    busy,
+    error,
+    setError,
+    refresh,
+    select,
+    createProfile,
+    updateProfile,
+    deleteProfile,
+  };
+}
