@@ -299,44 +299,44 @@ type ProtocolStats struct {
 
 // LeaderboardMiner represents a single ranked miner entry matching WEN wen-protocol-stats/1.
 type LeaderboardMiner struct {
-	Address          string  `json:"address"`
-	ShortAddress     string  `json:"shortAddress"`
-	Status           string  `json:"status"` // winner | active | missed
-	Rounds           int     `json:"rounds"`
-	Entries          int     `json:"entries"`
-	Wins             int     `json:"wins"`
-	LossRounds       int     `json:"lossRounds"`
-	ExactHits        int     `json:"exactHits"`
-	HitRateBps       int     `json:"hitRateBps"`
-	CurrentStreak    int     `json:"currentStreak"`
-	BestStreak       int     `json:"bestStreak"`
-	WorstLossStreak  int     `json:"worstLossStreak"`
-	CommittedSOL     float64 `json:"committedSol"`
-	ReturnedSOL      float64 `json:"returnedSol"`
-	ExactStakeSOL    float64 `json:"exactStakeSol,omitempty"`
-	NetSOL           float64 `json:"netSol"`
-	ForfeitedSOL     float64 `json:"forfeitedSol"`
-	WinnerFeesSOL    float64 `json:"winnerFeesSol,omitempty"`
-	ROIBps           int     `json:"roiBps"`
-	EarnedSAT        float64 `json:"earnedSat"`
-	EarnedBTC        float64 `json:"earnedBtc"`
+	Address          string     `json:"address"`
+	ShortAddress     string     `json:"shortAddress"`
+	Status           string     `json:"status"` // winner | active | missed
+	Rounds           int        `json:"rounds"`
+	Entries          int        `json:"entries"`
+	Wins             int        `json:"wins"`
+	LossRounds       int        `json:"lossRounds"`
+	ExactHits        int        `json:"exactHits"`
+	HitRateBps       int        `json:"hitRateBps"`
+	CurrentStreak    int        `json:"currentStreak"`
+	BestStreak       int        `json:"bestStreak"`
+	WorstLossStreak  int        `json:"worstLossStreak"`
+	CommittedSOL     float64    `json:"committedSol"`
+	ReturnedSOL      float64    `json:"returnedSol"`
+	ExactStakeSOL    float64    `json:"exactStakeSol,omitempty"`
+	NetSOL           float64    `json:"netSol"`
+	ForfeitedSOL     float64    `json:"forfeitedSol"`
+	WinnerFeesSOL    float64    `json:"winnerFeesSol,omitempty"`
+	ROIBps           int        `json:"roiBps"`
+	EarnedSAT        float64    `json:"earnedSat"`
+	EarnedBTC        float64    `json:"earnedBtc"`
 	FavoriteRange    *uint8     `json:"favoriteRange,omitempty"`
 	RangeCounts      [5]int     `json:"rangeCounts,omitempty"`
 	RangeStakeSOL    [5]float64 `json:"rangeStakeSol,omitempty"`
 	BestRoundSlot    uint64     `json:"bestRoundSlot,omitempty"`
-	BestRoundNetSOL  float64 `json:"bestRoundNetSol,omitempty"`
-	BestRoundSat     float64 `json:"bestRoundSat,omitempty"`
-	WorstRoundSlot   uint64  `json:"worstRoundSlot,omitempty"`
-	WorstRoundNetSOL float64 `json:"worstRoundNetSol,omitempty"`
-	LastRoundSlot    uint64  `json:"lastRoundSlot"`
+	BestRoundNetSOL  float64    `json:"bestRoundNetSol,omitempty"`
+	BestRoundSat     float64    `json:"bestRoundSat,omitempty"`
+	WorstRoundSlot   uint64     `json:"worstRoundSlot,omitempty"`
+	WorstRoundNetSOL float64    `json:"worstRoundNetSol,omitempty"`
+	LastRoundSlot    uint64     `json:"lastRoundSlot"`
 }
 
 // RoundMinerEntry captures one miner's settled performance inside a specific round.
 type RoundMinerEntry struct {
-	Address       string  `json:"address"`
-	ShortAddress  string  `json:"shortAddress"`
-	Entries       int     `json:"entries"`
-	ExactHits     int     `json:"exactHits"`
+	Address       string     `json:"address"`
+	ShortAddress  string     `json:"shortAddress"`
+	Entries       int        `json:"entries"`
+	ExactHits     int        `json:"exactHits"`
 	CommittedSOL  float64    `json:"committedSol"`
 	ReturnedSOL   float64    `json:"returnedSol"`
 	ExactStakeSOL float64    `json:"exactStakeSol,omitempty"`
