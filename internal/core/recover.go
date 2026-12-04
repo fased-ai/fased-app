@@ -46,5 +46,9 @@ func RecoverPassword(ctx context.Context, dir, password string) error {
 	if _, err = tx.ExecContext(ctx, "DELETE FROM sessions"); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateAllCachedSessions("")
+	return nil
 }

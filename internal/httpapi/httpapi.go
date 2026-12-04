@@ -3,6 +3,8 @@ package httpapi
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -144,6 +146,43 @@ func gunzipAsset(gzData []byte) ([]byte, error) {
 	return plain, nil
 }
 
+func staticAssetETag(data []byte) string {
+	sum := sha256.Sum256(data)
+	return `"` + hex.EncodeToString(sum[:8]) + `"`
+}
+
+func ifNoneMatchMatches(headerVal, etag string) bool {
+	if headerVal == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerVal, ",") {
+		tok := strings.TrimSpace(part)
+		if tok == "*" {
+			return true
+		}
+		tok = strings.TrimPrefix(tok, "W/")
+		if tok == etag {
+			return true
+		}
+	}
+	return false
+}
+
+func setStaticCacheHeaders(w http.ResponseWriter, clean string, forceNoStore bool, rawForETag []byte) (etag string) {
+	if forceNoStore || clean == "index.html" {
+		w.Header().Set("Cache-Control", "no-store")
+		return ""
+	}
+	if strings.HasPrefix(clean, "assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
+	etag = staticAssetETag(rawForETag)
+	w.Header().Set("ETag", etag)
+	return etag
+}
+
 func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allowGzip bool, forceNoStore bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		WriteError(w, http.StatusMethodNotAllowed, "method not allowed")
@@ -165,13 +204,13 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allo
 		if kind := staticContentType(clean); kind != "" {
 			w.Header().Set("Content-Type", kind)
 		}
-		if forceNoStore || clean == "index.html" {
-			w.Header().Set("Cache-Control", "no-store")
-		} else {
-			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		}
 		if allowGzip {
 			w.Header().Set("Vary", "Accept-Encoding")
+		}
+		etag := setStaticCacheHeaders(w, clean, forceNoStore, gzData)
+		if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
 		}
 		if allowGzip && acceptsGzip(r) {
 			w.Header().Set("Content-Encoding", "gzip")
@@ -200,10 +239,10 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allo
 	if kind := staticContentType(clean); kind != "" {
 		w.Header().Set("Content-Type", kind)
 	}
-	if forceNoStore || clean == "index.html" {
-		w.Header().Set("Cache-Control", "no-store")
-	} else {
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	etag := setStaticCacheHeaders(w, clean, forceNoStore, data)
+	if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
 	}
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	if r.Method == http.MethodGet {

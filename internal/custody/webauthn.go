@@ -590,21 +590,34 @@ SELECT label, rp_id, alg, pub_key_json, sign_count FROM owner_passkeys WHERE cre
 		s.mu.Unlock()
 		return "", time.Time{}, "", "", "", errors.New("corrupted stored passkey public key")
 	}
+	s.mu.Unlock()
+
 	clientDataHash := sha256.Sum256(clientDataRaw)
 	signedPayload := make([]byte, 0, len(authData)+len(clientDataHash))
 	signedPayload = append(signedPayload, authData...)
 	signedPayload = append(signedPayload, clientDataHash[:]...)
 
+	// Verify WebAuthn signature outside s.mu so concurrent signer operations never stall.
 	if !verifyWebAuthnSignature(alg, pub, signedPayload, sigBytes) {
-		s.mu.Unlock()
 		s.recordOwnerAuthFailure(s.now().UTC())
 		return "", time.Time{}, "", "", "", fmt.Errorf("%w: invalid passkey signature", ErrOwnerAuthRequired)
 	}
 
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return "", time.Time{}, "", "", "", errors.New("custody store closed")
+	}
 	nowUnix := s.now().UTC().Unix()
-	if _, err := s.db.ExecContext(ctx, `UPDATE owner_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ?`, newSignCount, nowUnix, credID); err != nil {
+	res, err := s.db.ExecContext(ctx, `UPDATE owner_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ? AND sign_count = ?`, newSignCount, nowUnix, credID, prevCount)
+	if err != nil {
 		s.mu.Unlock()
 		return "", time.Time{}, "", "", "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		s.mu.Unlock()
+		s.recordOwnerAuthFailure(s.now().UTC())
+		return "", time.Time{}, "", "", "", fmt.Errorf("%w: passkey signCount did not advance (possible cloned authenticator)", ErrOwnerAuthRequired)
 	}
 	bindNote := ""
 	if chEntry.bindingDigest != "" {

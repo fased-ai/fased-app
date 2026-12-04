@@ -35,6 +35,12 @@ import (
 
 const StateSchema = 36
 
+type sessionCacheEntry struct {
+	expiresAt   int64
+	lastSeen    int64
+	dbTouchedAt int64
+}
+
 const pauseMigration = `CREATE TABLE update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
 INSERT INTO update_pause VALUES(1,'idle','');
 CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
@@ -114,6 +120,10 @@ type Store struct {
 	custodyNetwork                string
 	busNotifyMu                   sync.Mutex
 	busNotifyCh                   chan struct{}
+	mcpTokensOnce                 sync.Once
+	mcpTokensErr                  error
+	sessionCacheMu                sync.Mutex
+	sessionCache                  map[string]sessionCacheEntry
 }
 
 func (s *Store) busNotifyChannel() <-chan struct{} {

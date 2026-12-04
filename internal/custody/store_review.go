@@ -11,6 +11,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
 )
@@ -1088,179 +1089,171 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		return WalletReview{}, err
 	}
 
-	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
-
-	// Enforce minimum SOL gas/rent reserve floor (unlocked so RPC call never holds custody mutex).
-	if w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0)) {
-		solDebit := amountRaw + estFeeLamports
-		var curBal uint64
-		if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
-			curBal = 2_500_000_000
-		} else {
-			var balOut struct {
-				Value uint64 `json:"value"`
-			}
-			_, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut)
-			if bErr != nil && !isRateLimitError(bErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-				if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &balOut); fbErr == nil {
-					bErr = nil
-				}
-			}
-			if bErr != nil {
-				return WalletReview{}, fmt.Errorf("%w: cannot verify minimum SOL reserve floor (balance RPC failed: %s)", ErrPolicyDenied, scrubRPCSecrets(bErr.Error()))
-			}
-			curBal = balOut.Value
-		}
-		if solDebit > curBal || curBal-solDebit < w.Policy.MinReserveLamports {
-			return WalletReview{}, fmt.Errorf("%w: transaction would breach minimum SOL reserve floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(w.Policy.MinReserveLamports))
-		}
-	}
-
 	_, feePayerPK, err := ValidateSolanaPublicAddress(w.PublicKey)
 	if err != nil {
 		return WalletReview{}, err
 	}
 
-	priorityFeeMicro := uint64(0)
-	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap" {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+
+	needMinReserve := w.Policy.MinReserveLamports > 0 && (op == "solana.nativeTransfer" || (op == "jupiter.swap" && mintAddr == onchain.SOL) || (op == "jupiter.triggerV1" && mintAddr == onchain.SOL && amountRaw > 0) || (isSolanaDeFiOutgoingOp(op) && mintAddr == onchain.SOL) || op == MiningOpCommit || (op == MiningOpSession && amountRaw > 0))
+	needPriorityFee := !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) && op != "jupiter.swap"
+	needBlockhash := op == "solana.nativeTransfer" ||
+		op == "solana.batchNativeTransfer" ||
+		op == "solana.splTransferChecked" ||
+		op == "solana.closeTokenAccount" ||
+		op == "solana.batchCloseTokenAccount" ||
+		op == "solana.burnAndCloseTokenAccount" ||
+		op == "jupiter.swap" ||
+		isMiningOperation(op) ||
+		((op == DeFiOpDeposit || op == DeFiOpWithdraw || op == DeFiOpClaim || op == DeFiOpStake || op == DeFiOpSupply) &&
+			(strings.TrimSpace(req.RawUnsignedTxBase64) == "" || (!extHasCoSigs && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil))))
+
+	var altVerifyList []onchain.AddressLookupTable
+	if !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
+		switch op {
+		case "jupiter.triggerV1", DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
+			if (op == "jupiter.triggerV1" || strings.TrimSpace(req.RawUnsignedTxBase64) != "") && len(extALTKeys) > 0 {
+				altVerifyList = make([]onchain.AddressLookupTable, 0, len(extALTKeys))
+				for _, k := range extALTKeys {
+					altVerifyList = append(altVerifyList, onchain.AddressLookupTable{AccountKey: k})
+				}
+			}
+		case "jupiter.swap":
+			if len(req.JupiterQuote.AddressLookupTables) > 0 {
+				altVerifyList = req.JupiterQuote.AddressLookupTables
+			}
+		}
+	}
+
+	var (
+		minReserveErr        error
+		priorityFeeMicro     uint64
+		bhBytes              [32]byte
+		lastValidBlockHeight uint64
+		bhErr                error
+		altErr               error
+		preWG                sync.WaitGroup
+	)
+
+	if needMinReserve {
+		solDebit := amountRaw + estFeeLamports
+		preWG.Add(1)
+		go func() {
+			defer preWG.Done()
+			var curBal uint64
+			if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+				curBal = 2_500_000_000
+			} else {
+				var balOut struct {
+					Value uint64 `json:"value"`
+				}
+				_, bErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getBalance", []any{w.PublicKey}, &balOut)
+				if bErr != nil && !isRateLimitError(bErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+					if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getBalance", []any{w.PublicKey}, &balOut); fbErr == nil {
+						bErr = nil
+					}
+				}
+				if bErr != nil {
+					minReserveErr = fmt.Errorf("%w: cannot verify minimum SOL reserve floor (balance RPC failed: %s)", ErrPolicyDenied, scrubRPCSecrets(bErr.Error()))
+					return
+				}
+				curBal = balOut.Value
+			}
+			if solDebit > curBal || curBal-solDebit < w.Policy.MinReserveLamports {
+				minReserveErr = fmt.Errorf("%w: transaction would breach minimum SOL reserve floor (%s SOL)", ErrPolicyDenied, FormatLamportsToSOL(w.Policy.MinReserveLamports))
+			}
+		}()
+	}
+
+	if needPriorityFee {
 		var feeAccts []string
 		if isMiningOperation(op) && miningDetails.ProgramID != "" && miningDetails.LedgerID != "" {
 			if rtAddr, rErr := onchain.WENMiningRuntimePDA(miningDetails.ProgramID, miningDetails.LedgerID); rErr == nil && rtAddr != "" {
 				feeAccts = append(feeAccts, rtAddr)
 			}
 		}
-		var feeErr error
-		priorityFeeMicro, feeErr = estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
-		if feeErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-			if fbFee, fbErr := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, feeAccts...); fbErr == nil {
-				priorityFeeMicro = fbFee
+		preWG.Add(1)
+		go func() {
+			defer preWG.Done()
+			fee, fErr := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, feeAccts...)
+			if fErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				if fbFee, fbErr := estimatePriorityFeeRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, feeAccts...); fbErr == nil {
+					fee = fbFee
+				}
 			}
-		}
+			priorityFeeMicro = fee
+		}()
+	}
+
+	if needBlockhash {
+		preWG.Add(1)
+		go func() {
+			defer preWG.Done()
+			bhBytes, lastValidBlockHeight, bhErr = s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+		}()
+	}
+
+	if len(altVerifyList) > 0 {
+		preWG.Add(1)
+		go func() {
+			defer preWG.Done()
+			vErr := verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, altVerifyList)
+			if vErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+				vErr = verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, altVerifyList)
+			}
+			if vErr != nil {
+				altErr = fmt.Errorf("%w: %v", ErrPolicyDenied, vErr)
+			}
+		}()
+	}
+
+	preWG.Wait()
+	if minReserveErr != nil {
+		return WalletReview{}, minReserveErr
+	}
+	if altErr != nil {
+		return WalletReview{}, altErr
+	}
+	if bhErr != nil {
+		return WalletReview{}, bhErr
 	}
 
 	var msgBytes []byte
-	var bhBytes [32]byte
-	var lastValidBlockHeight uint64
 	switch op {
 	case "solana.nativeTransfer":
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildSolanaTransferMessage(feePayerPK, destPK, bh, amountRaw, 50_000, priorityFeeMicro)
+		msgBytes, err = onchain.BuildSolanaTransferMessage(feePayerPK, destPK, bhBytes, amountRaw, 50_000, priorityFeeMicro)
 	case "solana.batchNativeTransfer":
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildBatchSolanaTransferMessage(feePayerPK, bh, batchTransferLegs, 0, priorityFeeMicro)
+		msgBytes, err = onchain.BuildBatchSolanaTransferMessage(feePayerPK, bhBytes, batchTransferLegs, 0, priorityFeeMicro)
 	case "solana.splTransferChecked":
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildSPLTransferMessageForProgram(feePayerPK, destPK, mintPK, bh, req.TokenProgram, amountRaw, decimals, req.CreateDestATA, 100_000, priorityFeeMicro)
+		msgBytes, err = onchain.BuildSPLTransferMessageForProgram(feePayerPK, destPK, mintPK, bhBytes, req.TokenProgram, amountRaw, decimals, req.CreateDestATA, 100_000, priorityFeeMicro)
 	case "solana.closeTokenAccount":
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildCloseTokenAccountMessage(feePayerPK, destPK, mintPK, bh, req.TokenProgram, 40_000, priorityFeeMicro)
+		msgBytes, err = onchain.BuildCloseTokenAccountMessage(feePayerPK, destPK, mintPK, bhBytes, req.TokenProgram, 40_000, priorityFeeMicro)
 	case "solana.batchCloseTokenAccount":
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildBatchCloseTokenAccountMessage(feePayerPK, destPK, bh, batchCloseLegs, 0, priorityFeeMicro)
+		msgBytes, err = onchain.BuildBatchCloseTokenAccountMessage(feePayerPK, destPK, bhBytes, batchCloseLegs, 0, priorityFeeMicro)
 	case "solana.burnAndCloseTokenAccount":
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		msgBytes, err = onchain.BuildBatchBurnAndCloseTokenAccountMessage(feePayerPK, destPK, bh, batchBurnLegs, 0, priorityFeeMicro)
+		msgBytes, err = onchain.BuildBatchBurnAndCloseTokenAccountMessage(feePayerPK, destPK, bhBytes, batchBurnLegs, 0, priorityFeeMicro)
 	case "jupiter.triggerV1":
-		if len(extALTKeys) > 0 && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-			alts := make([]onchain.AddressLookupTable, 0, len(extALTKeys))
-			for _, k := range extALTKeys {
-				alts = append(alts, onchain.AddressLookupTable{AccountKey: k})
-			}
-			altErr := verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, alts)
-			if altErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-				altErr = verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, alts)
-			}
-			if altErr != nil {
-				return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, altErr)
-			}
-		}
 		msgBytes = extMsgBytes
 	case DeFiOpDeposit, DeFiOpWithdraw, DeFiOpClaim, DeFiOpStake, DeFiOpSupply:
 		if strings.TrimSpace(req.RawUnsignedTxBase64) != "" {
-			if len(extALTKeys) > 0 && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-				alts := make([]onchain.AddressLookupTable, 0, len(extALTKeys))
-				for _, k := range extALTKeys {
-					alts = append(alts, onchain.AddressLookupTable{AccountKey: k})
-				}
-				altErr := verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, alts)
-				if altErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-					altErr = verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, alts)
-				}
-				if altErr != nil {
-					return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, altErr)
-				}
-			}
 			msgBytes = extMsgBytes
 			if !extHasCoSigs && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-				bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-				if bErr != nil {
-					return WalletReview{}, bErr
-				}
-				if updatedMsg, repErr := ReplaceSolanaMessageBlockhash(msgBytes, bh); repErr == nil {
+				if updatedMsg, repErr := ReplaceSolanaMessageBlockhash(msgBytes, bhBytes); repErr == nil {
 					msgBytes = updatedMsg
-					bhBytes, lastValidBlockHeight = bh, lvh
 				}
 			}
 		} else {
-			bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-			if bErr != nil {
-				return WalletReview{}, bErr
-			}
-			bhBytes, lastValidBlockHeight = bh, lvh
-			msgBytes, err = onchain.BuildSolanaDeFiRehearsalMessage(feePayerPK, bh, destAddr, op, firstStr(strings.TrimSpace(req.DeFiPoolID), destAddr), amountHuman, 80_000, priorityFeeMicro)
+			msgBytes, err = onchain.BuildSolanaDeFiRehearsalMessage(feePayerPK, bhBytes, destAddr, op, firstStr(strings.TrimSpace(req.DeFiPoolID), destAddr), amountHuman, 80_000, priorityFeeMicro)
 		}
 	case "jupiter.swap":
 		q := *req.JupiterQuote
 		q.Owner = w.PublicKey
-		if len(q.AddressLookupTables) > 0 && !(s.cfg.FixtureMode && s.cfg.RPCTransport == nil) {
-			altErr := verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, q.AddressLookupTables)
-			if altErr != nil && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-				altErr = verifyAddressLookupTablesRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, q.AddressLookupTables)
-			}
-			if altErr != nil {
-				return WalletReview{}, fmt.Errorf("%w: %v", ErrPolicyDenied, altErr)
-			}
-		}
-		// Always populate recent blockhash from the signer's pinned RPC instead of trusting caller input.
-		bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-		if bErr != nil {
-			return WalletReview{}, bErr
-		}
-		bhBytes, lastValidBlockHeight = bh, lvh
-		q.Blockhash = Base58Encode(bh[:])
+		q.Blockhash = Base58Encode(bhBytes[:])
 		msgBytes, err = onchain.Message(q)
 	default:
 		if isMiningOperation(op) {
-			bh, lvh, bErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
-			if bErr != nil {
-				return WalletReview{}, bErr
-			}
-			bhBytes, lastValidBlockHeight = bh, lvh
-			msgBytes, err = buildMiningReviewMessage(feePayerPK, bh, priorityFeeMicro, op, miningDetails)
+			msgBytes, err = buildMiningReviewMessage(feePayerPK, bhBytes, priorityFeeMicro, op, miningDetails)
 		}
 	}
 	if err != nil {

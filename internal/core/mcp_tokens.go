@@ -36,7 +36,8 @@ func (s *Store) ensureMCPTokensTable(ctx context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("workspace store unavailable")
 	}
-	_, err := s.db.ExecContext(ctx, `
+	s.mcpTokensOnce.Do(func() {
+		_, err := s.db.ExecContext(ctx, `
 CREATE TABLE IF NOT EXISTS mcp_tokens (
 	id TEXT PRIMARY KEY,
 	label TEXT NOT NULL,
@@ -45,18 +46,20 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
 	created_at INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL
 );`)
-	if err != nil {
-		return err
-	}
-	for _, stmt := range []string{
-		`ALTER TABLE mcp_tokens ADD COLUMN tier TEXT NOT NULL DEFAULT 'free'`,
-		`ALTER TABLE mcp_tokens ADD COLUMN monthly_limit INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE mcp_tokens ADD COLUMN calls_month INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE mcp_tokens ADD COLUMN month_utc TEXT NOT NULL DEFAULT ''`,
-	} {
-		_, _ = s.db.ExecContext(ctx, stmt)
-	}
-	return nil
+		if err != nil {
+			s.mcpTokensErr = err
+			return
+		}
+		for _, stmt := range []string{
+			`ALTER TABLE mcp_tokens ADD COLUMN tier TEXT NOT NULL DEFAULT 'free'`,
+			`ALTER TABLE mcp_tokens ADD COLUMN monthly_limit INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE mcp_tokens ADD COLUMN calls_month INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE mcp_tokens ADD COLUMN month_utc TEXT NOT NULL DEFAULT ''`,
+		} {
+			_, _ = s.db.ExecContext(ctx, stmt)
+		}
+	})
+	return s.mcpTokensErr
 }
 
 // CreateMCPToken mints a dedicated, revocable MCP-only bearer token (`fased_mcp_...`)

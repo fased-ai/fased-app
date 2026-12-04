@@ -170,7 +170,9 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 	if err = tx.Commit(); err != nil {
 		return "", err
 	}
-	s.recordSessionActivity(ctx, tokenHash(token), s.now().Unix())
+	nowUnix := s.now().Unix()
+	s.recordSessionActivity(ctx, tokenHash(token), nowUnix)
+	s.cacheSession(tokenHash(token), s.now().Add(SessionLifetime).Unix(), nowUnix, nowUnix)
 	s.recordTestCSRFSecret(token)
 	s.restoreOSProtectedConnections(ctx)
 	return token, nil
@@ -348,10 +350,9 @@ func (h *HTTPHandler) localOwnerAPI(w http.ResponseWriter, r *http.Request) {
 			writeError(w, 400, setErr.Error())
 			return
 		}
-		token, err = h.store.Login(r.Context(), request.Password)
+		token, err = h.store.NewSession(r.Context())
 		if err != nil {
-			h.loginBackoff.RecordFailure(h.store.now())
-			writeError(w, 401, "Incorrect owner password.")
+			writeError(w, 500, "session unavailable")
 			return
 		}
 		h.loginBackoff.Reset()

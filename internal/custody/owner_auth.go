@@ -110,15 +110,38 @@ func (s *Service) ConfigureOwnerAuth(ctx context.Context, password string) error
 		return err
 	}
 	defer s.releaseKDFSlot()
+
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return errors.New("custody store closed")
+	}
+	enrolled, err := s.hasOwnerAuthLocked(ctx)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if enrolled {
+		return fmt.Errorf("%w: signer owner authorization already configured", ErrOwnerAuthRequired)
+	}
+
+	salt, err := vault.RandomBytes(16)
+	if err != nil {
+		return err
+	}
+	// Run Argon2id outside s.mu so concurrent signer RPCs never stall.
+	derived := vault.DeriveKey(password, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
+	defer clear(derived)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed || s.db == nil {
 		return errors.New("custody store closed")
 	}
-	return s.enrollOwnerAuthLocked(ctx, password, false)
+	return s.persistOwnerAuthLocked(ctx, salt, derived, s.kdfTime, s.kdfMemory, s.kdfThreads, false)
 }
 
-func (s *Service) enrollOwnerAuthLocked(ctx context.Context, password string, allowAlreadySet bool) error {
+func (s *Service) persistOwnerAuthLocked(ctx context.Context, salt, derived []byte, tParam, mParam uint32, pParam uint8, allowAlreadySet bool) error {
 	enrolled, err := s.hasOwnerAuthLocked(ctx)
 	if err != nil {
 		return err
@@ -129,17 +152,11 @@ func (s *Service) enrollOwnerAuthLocked(ctx context.Context, password string, al
 		}
 		return fmt.Errorf("%w: signer owner authorization already configured", ErrOwnerAuthRequired)
 	}
-	salt, err := vault.RandomBytes(16)
-	if err != nil {
-		return err
-	}
-	derived := vault.DeriveKey(password, salt, s.kdfTime, s.kdfMemory, s.kdfThreads)
-	defer clear(derived)
 	_, err = s.db.ExecContext(ctx, `
 UPDATE signer_meta
 SET owner_pw_salt = ?, owner_pw_hash = ?, owner_pw_time = ?, owner_pw_memory = ?, owner_pw_threads = ?
 WHERE id = 1`,
-		salt, derived, s.kdfTime, s.kdfMemory, s.kdfThreads,
+		salt, derived, tParam, mParam, pParam,
 	)
 	if err != nil {
 		return err

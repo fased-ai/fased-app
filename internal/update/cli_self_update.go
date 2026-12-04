@@ -124,7 +124,9 @@ func defaultCLISelfUpdateClient(allowCustomHosts bool) *http.Client {
 }
 
 func buildCLISelfUpdateClient(allowCustomHosts, allowLoopbackMirror bool, caCertPEM []byte) (*http.Client, error) {
-	opts := netguard.Options{}
+	opts := netguard.Options{
+		ResponseHeaderTimeout: 30 * time.Second,
+	}
 	if allowLoopbackMirror {
 		if len(bytes.TrimSpace(caCertPEM)) == 0 {
 			return nil, errors.New("loopback mirror requires explicit CACertPEM")
@@ -140,7 +142,9 @@ func buildCLISelfUpdateClient(allowCustomHosts, allowLoopbackMirror bool, caCert
 			MinVersion: tls.VersionTLS12,
 		}
 	}
-	cli := netguard.NewSafeClient(60*time.Second, opts)
+	cli := netguard.NewSafeClient(30*time.Second, opts)
+	// Per-operation deadlines are enforced via request contexts (30s for metadata, 5m for archive bodies).
+	cli.Timeout = 0
 	cli.CheckRedirect = func(next *http.Request, via []*http.Request) error {
 		if len(via) >= 4 {
 			return errors.New("too many update redirects")
@@ -314,20 +318,22 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			return CLISelfUpdateResult{}, cliErr
 		}
 	}
+	metaCtx, metaCancel := context.WithTimeout(ctx, 30*time.Second)
+	defer metaCancel()
 	manifestURL := strings.TrimSpace(opts.ManifestURL)
 	autoResolved := manifestURL == "" || manifestURL == DefaultDesktopManifestURL
 	if autoResolved {
-		resolved, err := resolveLatestDesktopManifestURL(ctx, cli, DefaultLatestReleaseURL)
+		resolved, err := resolveLatestDesktopManifestURL(metaCtx, cli, DefaultLatestReleaseURL)
 		if err != nil {
 			return CLISelfUpdateResult{}, fmt.Errorf("resolve latest desktop release: %w", err)
 		}
 		manifestURL = resolved
 	}
 
-	rawManifest, status, err := safeDownloadBytes(ctx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+	rawManifest, status, err := safeDownloadBytes(metaCtx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
 	if err != nil && status == http.StatusNotFound && autoResolved && !strings.Contains(manifestURL, "-desktop/") {
 		legacyURL := strings.TrimSuffix(manifestURL, "/desktop-release-manifest.json") + "-desktop/desktop-release-manifest.json"
-		if legacyRaw, _, legacyErr := safeDownloadBytes(ctx, cli, legacyURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror); legacyErr == nil {
+		if legacyRaw, _, legacyErr := safeDownloadBytes(metaCtx, cli, legacyURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror); legacyErr == nil {
 			rawManifest = legacyRaw
 			manifestURL = legacyURL
 			err = nil
@@ -343,7 +349,7 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		if sigURL == "" {
 			sigURL = manifestURL + ".sig"
 		}
-		sBytes, _, sErr := safeDownloadBytes(ctx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		sBytes, _, sErr := safeDownloadBytes(metaCtx, cli, sigURL, 1024, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
 		if sErr != nil {
 			return CLISelfUpdateResult{}, fmt.Errorf("fetch manifest signature: %w", sErr)
 		}
@@ -392,7 +398,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		if rewriteToBase {
 			sumsURL = rewriteAssetURLToBase(manifestURL, "SHA256SUMS.txt")
 		}
-		sumsRaw, _, sErr := safeDownloadBytes(ctx, cli, sumsURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		sumsCtx, sumsCancel := context.WithTimeout(ctx, 30*time.Second)
+		sumsRaw, _, sErr := safeDownloadBytes(sumsCtx, cli, sumsURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+		sumsCancel()
 		if sErr != nil {
 			return res, fmt.Errorf("fetch SHA256SUMS.txt: %w", sErr)
 		}
@@ -412,7 +420,9 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 	if rewriteToBase {
 		assetURL = rewriteAssetURLToBase(manifestURL, assetName)
 	}
-	archiveTmp, gotBytes, gotSHA, _, err := safeDownloadToTempFile(ctx, cli, assetURL, targetDir, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+	dlCtx, dlCancel := context.WithTimeout(ctx, 5*time.Minute)
+	archiveTmp, gotBytes, gotSHA, _, err := safeDownloadToTempFile(dlCtx, cli, assetURL, targetDir, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+	dlCancel()
 	if err != nil {
 		return res, fmt.Errorf("download CLI archive %s: %w", assetName, err)
 	}
@@ -520,7 +530,7 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 					return rollback(fmt.Errorf("backup %s: %w", binName, err))
 				}
 			} else {
-				if err := copyExecutableFileSynced(dst, prev); err != nil {
+				if err := backupExecutableFileZeroCopy(dst, prev); err != nil {
 					return rollback(fmt.Errorf("backup %s: %w", binName, err))
 				}
 			}
@@ -622,6 +632,13 @@ func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxByt
 	}
 	keep = true
 	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func backupExecutableFileZeroCopy(srcPath, dstPath string) error {
+	if err := os.Link(srcPath, dstPath); err == nil {
+		return syncDir(filepath.Dir(dstPath))
+	}
+	return copyExecutableFileSynced(srcPath, dstPath)
 }
 
 func copyExecutableFileSynced(srcPath, dstPath string) error {

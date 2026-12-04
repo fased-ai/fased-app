@@ -73,6 +73,7 @@ func TestServeStaticAsset(t *testing.T) {
 	t.Parallel()
 	assets := fstest.MapFS{
 		"index.html":        {Data: []byte("<html>ok</html>")},
+		"favicon.svg":       {Data: []byte("<svg></svg>")},
 		"assets/app-123.js": {Data: []byte("console.log(1)")},
 	}
 
@@ -84,8 +85,26 @@ func TestServeStaticAsset(t *testing.T) {
 
 	rec = httptest.NewRecorder()
 	ServeStaticAsset(rec, httptest.NewRequest(http.MethodGet, "/assets/app-123.js", nil), assets)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") || rec.Header().Get("ETag") == "" {
 		t.Fatalf("unexpected hashed asset response: %d %v", rec.Code, rec.Header())
+	}
+
+	// Non-hashed static assets must not receive immutable caching, and should support ETag/304.
+	favRec := httptest.NewRecorder()
+	ServeStaticAsset(favRec, httptest.NewRequest(http.MethodGet, "/favicon.svg", nil), assets)
+	if favRec.Code != http.StatusOK || strings.Contains(favRec.Header().Get("Cache-Control"), "immutable") || !strings.Contains(favRec.Header().Get("Cache-Control"), "max-age=3600") {
+		t.Fatalf("unexpected non-hashed asset response: %d %v", favRec.Code, favRec.Header())
+	}
+	etag := favRec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag header on static asset")
+	}
+	condReq := httptest.NewRequest(http.MethodGet, "/favicon.svg", nil)
+	condReq.Header.Set("If-None-Match", etag)
+	condRec := httptest.NewRecorder()
+	ServeStaticAsset(condRec, condReq, assets)
+	if condRec.Code != http.StatusNotModified || condRec.Body.Len() != 0 {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got %d len=%d", condRec.Code, condRec.Body.Len())
 	}
 
 	rec = httptest.NewRecorder()
