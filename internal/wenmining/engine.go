@@ -44,6 +44,7 @@ type Engine struct {
 	onRPCUsage           func(host, method string, credits int64)
 	httpClient           *http.Client
 	safeHTTPClient       *http.Client
+	oracle               *OracleClient
 	now                  func() time.Time
 
 	cacheMu                 sync.RWMutex
@@ -58,6 +59,7 @@ type Engine struct {
 	lpMarketCache           map[string]cachedLPMarket
 	walletLedgerSyncAt      map[string]int64
 	fcodCache               map[string]cachedFcodState
+	altCache                map[string][]string
 	lastRPCHost             string
 	lastUsingPublicFallback bool
 
@@ -82,6 +84,7 @@ type Engine struct {
 	keeperErrStreak     int
 	keeperRuntimePaused bool
 	keeperFailBackoff   map[string]keeperOpBackoff
+	keeperVolState      map[string]VolatilityRegimeState
 
 	mu     sync.RWMutex
 	subs   map[chan MiningEvent]struct{}
@@ -346,6 +349,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		onRPCUsage:           cfg.OnRPCUsage,
 		httpClient:           hc,
 		safeHTTPClient:       safeHC,
+		oracle:               NewOracleClient(hc, cfg.HTTPClient != nil, nowFn),
 		now:                  nowFn,
 		globalCache:          make(map[string]cachedGlobalSnapshot),
 		walletCache:          make(map[string]cachedWalletOverlay),
@@ -358,10 +362,12 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		lpMarketCache:        make(map[string]cachedLPMarket),
 		walletLedgerSyncAt:   make(map[string]int64),
 		fcodCache:            make(map[string]cachedFcodState),
+		altCache:             make(map[string][]string),
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
 		lastSweepCheckAt:     make(map[string]int64),
 		keeperFailBackoff:    make(map[string]keeperOpBackoff),
+		keeperVolState:       make(map[string]VolatilityRegimeState),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
 	initEnabled := !cfg.RequireActivation
@@ -595,11 +601,31 @@ func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) 
 		MainnetGateNote:     MainnetGateMessage,
 		Lifecycle:           life,
 		Round:               round,
+		Oracle:              e.oracle.CachedStatus(c),
 		Streak:              streak,
 		Presets:             BuiltInPresets(),
 		SavedStrategies:     saved,
 		Sessions:            sessions,
 	}, nil
+}
+
+func (e *Engine) resolveOracleEndpoints(bind clusterBinding) []string {
+	if bind.Manifest != nil {
+		if cl, ok := bind.Manifest.Payload.Clusters[bind.Cluster]; ok && len(cl.OracleEndpoints) == 3 {
+			return append([]string(nil), cl.OracleEndpoints...)
+		}
+	}
+	return DefaultOracleEndpoints[:]
+}
+
+// OracleStatus probes the standalone 3-node WEN oracle cluster (/v1/oracle/info, 15s cached).
+func (e *Engine) OracleStatus(ctx context.Context, cluster string) OracleClusterStatus {
+	c := normalizeCluster(cluster)
+	if e.oracle == nil {
+		return OracleClusterStatus{Cluster: c, Total: 3, Endpoints: DefaultOracleEndpoints[:]}
+	}
+	bind := e.resolveClusterBinding(ctx, c)
+	return e.oracle.FetchInfo(ctx, c, e.resolveOracleEndpoints(bind))
 }
 
 func (e *Engine) PreviewCommit(ctx context.Context, req CommitRequest) CommitPreview {

@@ -125,7 +125,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 					s.mu.Unlock()
 					return WalletReview{}, fmt.Errorf("%w: mining wallet requires Semi-Auto or Auto policy", ErrRoleDenied)
 				}
-				if w.Policy.ApprovalMode == ApprovalSemiAuto && !((isMiningClaimOp(op) && w.Policy.Mining.AutoClaim) || (op == MiningOpFallbackSettle && w.Policy.Mining.AllowFallbackCrank)) {
+				if w.Policy.ApprovalMode == ApprovalSemiAuto && !((isMiningClaimOp(op) && w.Policy.Mining.AutoClaim) || isMiningAutonomousKeeperOpAllowed(op, w.Policy.Mining)) {
 					s.mu.Unlock()
 					return WalletReview{}, fmt.Errorf("%w: Semi-Auto mining prohibits unattended commit, stake, or session operations", ErrRoleDenied)
 				}
@@ -1123,6 +1123,10 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			if len(req.JupiterQuote.AddressLookupTables) > 0 {
 				altVerifyList = req.JupiterQuote.AddressLookupTables
 			}
+		default:
+			if isMiningOperation(op) && len(miningDetails.AddressLookupTables) > 0 {
+				altVerifyList = miningDetails.AddressLookupTables
+			}
 		}
 	}
 
@@ -1133,6 +1137,7 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		lastValidBlockHeight uint64
 		bhErr                error
 		altErr               error
+		oracleVerifyErr      error
 		preWG                sync.WaitGroup
 	)
 
@@ -1208,9 +1213,116 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		}()
 	}
 
+	if op == MiningOpSubmitPriceWindow {
+		preWG.Add(1)
+		go func() {
+			defer preWG.Done()
+			progRaw, pErr := onchain.Key(miningDetails.ProgramID)
+			ledgerRaw, lErr := onchain.Key(miningDetails.LedgerID)
+			if pErr != nil || lErr != nil {
+				oracleVerifyErr = fmt.Errorf("%w: invalid program or ledger ID for oracle verification", ErrPolicyDenied)
+				return
+			}
+			var progK, ledgerK [32]byte
+			copy(progK[:], progRaw)
+			copy(ledgerK[:], ledgerRaw)
+
+			var rtRecorders [3][32]byte
+			if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+				if len(miningDetails.RuntimeRecorders) != 3 {
+					oracleVerifyErr = fmt.Errorf("%w: fixture oracle verification requires 3 runtimeRecorders", ErrPolicyDenied)
+					return
+				}
+				for i, rk := range miningDetails.RuntimeRecorders {
+					rkRaw, kErr := onchain.Key(strings.TrimSpace(rk))
+					if kErr != nil {
+						oracleVerifyErr = fmt.Errorf("%w: invalid fixture runtimeRecorders[%d]", ErrPolicyDenied, i)
+						return
+					}
+					copy(rtRecorders[i][:], rkRaw)
+				}
+			} else {
+				rtAddr, rErr := onchain.WENMiningRuntimePDA(miningDetails.ProgramID, miningDetails.LedgerID)
+				if rErr != nil {
+					oracleVerifyErr = fmt.Errorf("%w: derive runtime PDA failed: %v", ErrPolicyDenied, rErr)
+					return
+				}
+				var rtOut struct {
+					Value *struct {
+						Owner string   `json:"owner"`
+						Data  []string `json:"data"`
+					} `json:"value"`
+				}
+				_, rpcErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getAccountInfo", []any{
+					rtAddr, map[string]any{"encoding": "base64", "commitment": "confirmed"},
+				}, &rtOut)
+				if rpcErr != nil && !isRateLimitError(rpcErr) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
+					if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getAccountInfo", []any{
+						rtAddr, map[string]any{"encoding": "base64", "commitment": "confirmed"},
+					}, &rtOut); fbErr == nil {
+						rpcErr = nil
+					}
+				}
+				if rpcErr != nil || rtOut.Value == nil || rtOut.Value.Owner != miningDetails.ProgramID || len(rtOut.Value.Data) < 1 {
+					oracleVerifyErr = fmt.Errorf("%w: cannot load on-chain Runtime recorders for oracle verification", ErrPolicyDenied)
+					return
+				}
+				rtBytes, dErr := base64.StdEncoding.DecodeString(rtOut.Value.Data[0])
+				if dErr != nil {
+					oracleVerifyErr = fmt.Errorf("%w: invalid Runtime account base64", ErrPolicyDenied)
+					return
+				}
+				rtState, decErr := onchain.DecodeWENMiningRuntime(rtBytes)
+				if decErr != nil {
+					oracleVerifyErr = fmt.Errorf("%w: decode Runtime failed: %v", ErrPolicyDenied, decErr)
+					return
+				}
+				for i := 0; i < 3; i++ {
+					rkRaw, kErr := onchain.Key(strings.TrimSpace(rtState.Recorders[i]))
+					if kErr != nil {
+						oracleVerifyErr = fmt.Errorf("%w: invalid on-chain Runtime.Recorders[%d]", ErrPolicyDenied, i)
+						return
+					}
+					copy(rtRecorders[i][:], rkRaw)
+				}
+			}
+
+			verified := make([]onchain.WENMiningVerifiedOracleReport, 0, len(miningDetails.OracleReports))
+			seenRec := make(map[uint8]bool, 3)
+			var phase uint8
+			for i, p := range miningDetails.OracleReports {
+				v, vErr := onchain.VerifyWENMiningWindowReport(progK, ledgerK, rtRecorders, p)
+				if vErr != nil {
+					oracleVerifyErr = fmt.Errorf("%w: oracle report[%d] verification failed: %v", ErrPolicyDenied, i, vErr)
+					return
+				}
+				if miningDetails.RoundSlot > 0 && v.Report.Slot != miningDetails.RoundSlot {
+					oracleVerifyErr = fmt.Errorf("%w: oracle report[%d] slot %d != roundSlot %d", ErrPolicyDenied, i, v.Report.Slot, miningDetails.RoundSlot)
+					return
+				}
+				if i == 0 {
+					phase = v.Report.Phase
+				} else if v.Report.Phase != phase {
+					oracleVerifyErr = fmt.Errorf("%w: oracle report[%d] phase mismatch", ErrPolicyDenied, i)
+					return
+				}
+				if seenRec[v.Report.Recorder] {
+					oracleVerifyErr = fmt.Errorf("%w: duplicate oracle recorder index %d", ErrPolicyDenied, v.Report.Recorder)
+					return
+				}
+				seenRec[v.Report.Recorder] = true
+				verified = append(verified, v)
+			}
+			miningDetails.VerifiedOracleReports = verified
+		}()
+	}
+
 	preWG.Wait()
 	if minReserveErr != nil {
 		return WalletReview{}, minReserveErr
+	}
+	if oracleVerifyErr != nil {
+		return WalletReview{}, oracleVerifyErr
 	}
 	if altErr != nil {
 		return WalletReview{}, altErr

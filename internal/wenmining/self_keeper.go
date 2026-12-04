@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -1000,7 +1001,8 @@ ORDER BY round_slot DESC LIMIT 4`,
 							if expectedEnd <= 0 || nowSec-expectedEnd <= 180 {
 								continue
 							}
-							req, ok := e.planTier2FallbackStep(ctx, cluster, wid, bind.ProgramID, candAddrs[idx], candSlot, rk, snap.Runtime)
+							alts := e.loadClusterALT(ctx, cluster, wid, bind)
+							req, ok := e.planTier2FallbackStepWithALT(ctx, cluster, wid, bind.ProgramID, candAddrs[idx], candSlot, rk, snap.Runtime, alts)
 							if !ok {
 								continue
 							}
@@ -1018,6 +1020,35 @@ ORDER BY round_slot DESC LIMIT 4`,
 				}
 			}
 		}
+	}
+
+	// 4b. Autonomous Self-Keeper Public OpenRound (waits >= cut+15s for non-admin wallets).
+	if mPol.AllowSelfKeeper && !res.runtimePaused && !e.IsMiningStopping() {
+		if openReq, ok := e.planPublicOpenRoundStep(ctx, cluster, wid, wallet.PublicKey, bind, snap, nowSec); ok {
+			opKey := fmt.Sprintf("openround:%s:%s:%d", wid, cluster, openReq.RoundSlot)
+			if !e.keeperOpBackedOff(opKey, nowSec) {
+				if _, _, oErr := e.SubmitOpenRound(ctx, openReq); oErr == nil {
+					e.recordKeeperOpOutcome(opKey, true, nowSec)
+					res.summaryParts = append(res.summaryParts, fmt.Sprintf("opened round #%d", openReq.RoundSlot))
+					if !e.fixture {
+						e.reconcileWalletPending(ctx, wid)
+					}
+				} else {
+					e.recordKeeperOpOutcome(opKey, false, nowSec)
+					res.lastErr = oErr.Error()
+				}
+			}
+		}
+	}
+
+	// 4c. Standalone Oracle Relay (SubmitPriceWindow Tag 8 during [start+2, +30) & [start+602, +660)).
+	if (mPol.AllowSelfKeeper || mPol.AllowFallbackCrank) && !res.runtimePaused {
+		e.runOracleRelayPass(ctx, cluster, wid, bind, snap, nowSec, &res)
+	}
+
+	// 4d. Round Rent Reclamation on settled rounds (Stage 4) owned by this wallet as RentPayer.
+	if mPol.AllowSelfKeeper && !res.runtimePaused && wallet.PublicKey != "" {
+		e.runReclaimRentPass(ctx, cluster, wid, wallet.PublicKey, bind, snap, nowSec, &res)
 	}
 
 	// 5. Post-Claim Auto-Sweep to Vault when enabled on non-manual wallet policy.
@@ -1139,12 +1170,56 @@ ORDER BY round_slot DESC LIMIT 4`,
 //	         then FinishSettlement(12): Normal rounds (OriginalPhase==1) decouple from
 //	         PreviousSlot once Runtime.Phase != 0 && != 2; Bootstrap rounds still require
 //	         PreviousSlot == Runtime.SettledSlot.
+func (e *Engine) loadClusterALT(ctx context.Context, cluster, walletID string, bind clusterBinding) []onchain.AddressLookupTable {
+	if bind.Manifest == nil {
+		return nil
+	}
+	cl, ok := bind.Manifest.Payload.Clusters[normalizeCluster(cluster)]
+	if !ok {
+		return nil
+	}
+	altKey := strings.TrimSpace(cl.LookupTable)
+	if altKey == "" {
+		return nil
+	}
+	cacheKey := normalizeCluster(cluster) + ":" + altKey
+	e.cacheMu.RLock()
+	cached := e.altCache[cacheKey]
+	e.cacheMu.RUnlock()
+	if len(cached) > 0 {
+		return []onchain.AddressLookupTable{{AccountKey: altKey, Addresses: append([]string(nil), cached...)}}
+	}
+	raws, _, _, err := e.fetchAccounts(ctx, cluster, walletID, []string{altKey})
+	if err != nil || len(raws) == 0 || len(raws[0]) == 0 {
+		return nil
+	}
+	addrs, dErr := custody.DecodeAddressLookupTableData(raws[0])
+	if dErr != nil || len(addrs) == 0 {
+		return nil
+	}
+	e.cacheMu.Lock()
+	e.altCache[cacheKey] = append([]string(nil), addrs...)
+	e.cacheMu.Unlock()
+	return []onchain.AddressLookupTable{{AccountKey: altKey, Addresses: addrs}}
+}
+
 func (e *Engine) planTier2FallbackStep(
 	ctx context.Context,
 	cluster, walletID, prog, rkAddr string,
 	slot uint64,
 	rk onchain.WENMiningRoundAccount,
 	rt *onchain.WENMiningRuntimeAccount,
+) (FallbackSettleRequest, bool) {
+	return e.planTier2FallbackStepWithALT(ctx, cluster, walletID, prog, rkAddr, slot, rk, rt, nil)
+}
+
+func (e *Engine) planTier2FallbackStepWithALT(
+	ctx context.Context,
+	cluster, walletID, prog, rkAddr string,
+	slot uint64,
+	rk onchain.WENMiningRoundAccount,
+	rt *onchain.WENMiningRuntimeAccount,
+	alts []onchain.AddressLookupTable,
 ) (FallbackSettleRequest, bool) {
 	base := FallbackSettleRequest{
 		WalletID:   walletID,
@@ -1171,8 +1246,13 @@ func (e *Engine) planTier2FallbackStep(
 					}
 				}
 				if len(unmerged) > 0 {
-					if len(unmerged) > 8 {
-						unmerged = unmerged[:8]
+					capShards := 8
+					if len(alts) > 0 {
+						capShards = 16
+						base.AddressLookupTables = alts
+					}
+					if len(unmerged) > capShards {
+						unmerged = unmerged[:capShards]
 					}
 					base.FallbackStep = "merge_shards"
 					base.ShardID = unmerged[0]
@@ -1636,4 +1716,364 @@ GROUP BY round_slot`, walletID, c, sess.CreatedAt)
 		}
 	}
 	return maxDrawdownSOL, totalClaimedSOL, len(slots)
+}
+
+func (e *Engine) recentVolatilityBars(ctx context.Context) []CandleBar {
+	if e.feedProvider != nil {
+		if resp, err := e.feedProvider.GetCandles(ctx, "10m", 12); err == nil && len(resp.Candles) > 0 {
+			return resp.Candles
+		}
+	}
+	if e.candleProvider != nil {
+		if bars, _, err := e.candleProvider(ctx, "10m", 12); err == nil && len(bars) > 0 {
+			return bars
+		}
+	}
+	return nil
+}
+
+func (e *Engine) planPublicOpenRoundStep(
+	ctx context.Context,
+	cluster, wid, walletPubkey string,
+	bind clusterBinding,
+	snap rpcSnapshot,
+	nowSec int64,
+) (OpenRoundRequest, bool) {
+	c := normalizeCluster(cluster)
+	cut := (nowSec / onchain.WENMiningRoundIntervalSec) * onchain.WENMiningRoundIntervalSec
+	if snap.Round != nil && snap.Round.Start >= cut {
+		return OpenRoundRequest{}, false
+	}
+	var targetSlot uint64
+	if snap.Runtime != nil && snap.Runtime.Issuance.LatestSlot != nil {
+		targetSlot = *snap.Runtime.Issuance.LatestSlot + 1
+	} else if snap.Round != nil && snap.Round.Slot > 0 {
+		targetSlot = snap.Round.Slot + 1
+	} else {
+		return OpenRoundRequest{}, false
+	}
+	isAdmin := walletPubkey != "" && snap.Runtime != nil && slices.Contains(snap.Runtime.Admins[:], walletPubkey)
+	if isAdmin {
+		if nowSec < cut || nowSec >= cut+30 {
+			return OpenRoundRequest{}, false
+		}
+	} else {
+		if nowSec < cut+15 || nowSec >= cut+30 {
+			return OpenRoundRequest{}, false
+		}
+	}
+	if !e.fixture {
+		rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, targetSlot)
+		if err != nil {
+			return OpenRoundRequest{}, false
+		}
+		raws, _, _, fErr := e.fetchAccounts(ctx, c, wid, []string{rkAddr})
+		if fErr != nil {
+			return OpenRoundRequest{}, false
+		}
+		if len(raws) > 0 && len(raws[0]) > 0 {
+			return OpenRoundRequest{}, false
+		}
+	}
+	shardCount := uint8(4)
+	if snap.Round != nil && snap.Round.ShardCount > 0 {
+		shardCount = snap.Round.ShardCount
+	}
+	req := OpenRoundRequest{
+		WalletID:   wid,
+		Cluster:    c,
+		RoundSlot:  targetSlot,
+		ShardCount: shardCount,
+		Autonomous: true,
+	}
+	if snap.Runtime != nil && snap.Runtime.HasGovConfig {
+		if govAddr, gErr := onchain.WENMiningGovernanceConfigPDA(bind.ProgramID, bind.LedgerID); gErr == nil {
+			req.GovernanceConfigAddr = govAddr
+		}
+	}
+	if isAdmin {
+		volBps, cnt := ComputeRealizedVolBps(e.recentVolatilityBars(ctx))
+		e.keeperMu.Lock()
+		prevState := e.keeperVolState[c]
+		dec := SelectVolatilityRegime(prevState, volBps, cnt, nowSec)
+		e.keeperVolState[c] = dec.NextState
+		e.keeperMu.Unlock()
+		req.ShardCount = 0
+		req.InnerBps = dec.Params.InnerBps
+		req.OuterBps = dec.Params.OuterBps
+	}
+	return req, true
+}
+
+func (e *Engine) runOracleRelayPass(
+	ctx context.Context,
+	cluster, wid string,
+	bind clusterBinding,
+	snap rpcSnapshot,
+	nowSec int64,
+	res *walletSweepResult,
+) {
+	if e.oracle == nil || snap.Runtime == nil {
+		return
+	}
+	var rtRecs [3][32]byte
+	for i := 0; i < 3; i++ {
+		raw, err := onchain.Key(strings.TrimSpace(snap.Runtime.Recorders[i]))
+		if err != nil || len(raw) != 32 {
+			return
+		}
+		copy(rtRecs[i][:], raw)
+	}
+	cands := make([]*onchain.WENMiningRoundAccount, 0, 2)
+	if snap.Round != nil {
+		cands = append(cands, snap.Round)
+	}
+	if snap.LiveRaceRound != nil && (snap.Round == nil || snap.LiveRaceRound.Slot != snap.Round.Slot) {
+		cands = append(cands, snap.LiveRaceRound)
+	}
+	eps := e.resolveOracleEndpoints(bind)
+	for _, rk := range cands {
+		if rk == nil || rk.Stage != 0 {
+			continue
+		}
+		var phase uint8
+		var existing *onchain.WENMiningWindowVotes
+		switch {
+		case rk.OpenVotes.FinalizedPrice == nil && nowSec >= rk.Start+2 && nowSec < rk.Start+30:
+			phase = 0
+			existing = &rk.OpenVotes
+		case rk.CloseVotes.FinalizedPrice == nil && nowSec >= rk.Start+onchain.WENMiningRoundIntervalSec+2 && nowSec < rk.Start+onchain.WENMiningRoundIntervalSec+60:
+			phase = 1
+			existing = &rk.CloseVotes
+		default:
+			continue
+		}
+		opKey := fmt.Sprintf("oracle:%s:%s:%d:%d", wid, cluster, rk.Slot, phase)
+		if e.keeperOpBackedOff(opKey, nowSec) {
+			continue
+		}
+		clique, fErr := e.oracle.FetchVerifiedQuorumReports(ctx, bind.ProgramID, bind.LedgerID, rk.Slot, phase, rtRecs, eps, existing)
+		if fErr != nil {
+			res.lastErr = fErr.Error()
+			continue
+		}
+		payloads := make([]onchain.WENMiningOracleReportPayload, 0, len(clique))
+		for _, r := range clique {
+			if existing != nil && (existing.VotedMask&(1<<r.Report.Recorder)) != 0 {
+				continue
+			}
+			payloads = append(payloads, VerifiedOracleReportToPayload(r))
+		}
+		if len(payloads) == 0 {
+			continue
+		}
+		if _, _, sErr := e.SubmitOracleReports(ctx, OracleSubmitRequest{
+			WalletID:         wid,
+			Cluster:          cluster,
+			RoundSlot:        rk.Slot,
+			OracleReports:    payloads,
+			RuntimeRecorders: snap.Runtime.Recorders[:],
+			Autonomous:       true,
+		}); sErr == nil {
+			e.recordKeeperOpOutcome(opKey, true, nowSec)
+			res.summaryParts = append(res.summaryParts, fmt.Sprintf("relayed %d oracle reports #%d p%d", len(payloads), rk.Slot, phase))
+			if !e.fixture {
+				e.reconcileWalletPending(ctx, wid)
+			}
+		} else {
+			e.recordKeeperOpOutcome(opKey, false, nowSec)
+			res.lastErr = sErr.Error()
+		}
+		return
+	}
+}
+
+func (e *Engine) runReclaimRentPass(
+	ctx context.Context,
+	cluster, wid, walletPubkey string,
+	bind clusterBinding,
+	snap rpcSnapshot,
+	nowSec int64,
+	res *walletSweepResult,
+) {
+	if walletPubkey == "" {
+		return
+	}
+	seenSlots := make(map[uint64]bool)
+	var slots []uint64
+	if snap.LiveRaceRound != nil && snap.LiveRaceRound.Stage == 4 && snap.LiveRaceRound.RentPayer == walletPubkey {
+		seenSlots[snap.LiveRaceRound.Slot] = true
+		slots = append(slots, snap.LiveRaceRound.Slot)
+	}
+	if e.db != nil {
+		rows, qErr := e.db.QueryContext(ctx, `
+SELECT round_slot FROM mining_settled_rounds
+WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 4
+ORDER BY round_slot DESC LIMIT 6`,
+			normalizeCluster(cluster), bind.ProgramID, bind.LedgerID,
+		)
+		if qErr == nil {
+			for rows.Next() {
+				var sl uint64
+				if rows.Scan(&sl) == nil && !seenSlots[sl] {
+					seenSlots[sl] = true
+					slots = append(slots, sl)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	if len(slots) == 0 {
+		return
+	}
+	addrs := make([]string, 0, len(slots))
+	validSlots := make([]uint64, 0, len(slots))
+	for _, sl := range slots {
+		if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, sl); err == nil {
+			addrs = append(addrs, rkAddr)
+			validSlots = append(validSlots, sl)
+		}
+	}
+	if len(addrs) == 0 {
+		return
+	}
+	raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, addrs)
+	if fErr != nil {
+		return
+	}
+	alts := e.loadClusterALT(ctx, cluster, wid, bind)
+	for i, raw := range raws {
+		if i >= len(validSlots) || len(raw) != onchain.WENMiningSpaceRound {
+			continue
+		}
+		rk, dErr := onchain.DecodeWENMiningRound(raw)
+		if dErr != nil {
+			continue
+		}
+		req, ok := e.planReclaimRoundRentStep(ctx, cluster, wid, bind.ProgramID, addrs[i], rk, walletPubkey, alts)
+		if !ok {
+			continue
+		}
+		opKey := fmt.Sprintf("reclaim:%s:%s:%d:%s:%d", wid, cluster, rk.Slot, req.Action, req.ShardID)
+		if e.keeperOpBackedOff(opKey, nowSec) {
+			continue
+		}
+		if _, _, rErr := e.SubmitReclaimRent(ctx, req); rErr == nil {
+			e.recordKeeperOpOutcome(opKey, true, nowSec)
+			res.summaryParts = append(res.summaryParts, fmt.Sprintf("reclaim %s #%d", req.Action, rk.Slot))
+			if !e.fixture {
+				e.reconcileWalletPending(ctx, wid)
+			}
+		} else {
+			e.recordKeeperOpOutcome(opKey, false, nowSec)
+			res.lastErr = rErr.Error()
+		}
+		return
+	}
+}
+
+func (e *Engine) planReclaimRoundRentStep(
+	ctx context.Context,
+	cluster, walletID, prog, rkAddr string,
+	rk onchain.WENMiningRoundAccount,
+	walletPubkey string,
+	alts []onchain.AddressLookupTable,
+) (ReclaimRentRequest, bool) {
+	if rk.Stage != 4 || walletPubkey == "" || rk.RentPayer != walletPubkey {
+		return ReclaimRentRequest{}, false
+	}
+	base := ReclaimRentRequest{
+		WalletID:   walletID,
+		Cluster:    cluster,
+		RoundSlot:  rk.Slot,
+		RentPayer:  rk.RentPayer,
+		Autonomous: true,
+	}
+	if rk.ShardCount > 0 {
+		var fullMask uint32
+		if rk.ShardCount >= 32 {
+			fullMask = 0xFFFFFFFF
+		} else {
+			fullMask = (uint32(1) << rk.ShardCount) - 1
+		}
+		activeUnclosed := rk.ActiveShardsMask &^ rk.ClosedShardsMask
+		if activeUnclosed != 0 {
+			var sids []uint8
+			var shAddrs []string
+			for sid := uint8(0); sid < rk.ShardCount; sid++ {
+				if (activeUnclosed & (uint32(1) << sid)) == 0 {
+					continue
+				}
+				if shAddr, err := onchain.WENMiningShardPDA(prog, rkAddr, sid); err == nil {
+					sids = append(sids, sid)
+					shAddrs = append(shAddrs, shAddr)
+				}
+			}
+			if len(shAddrs) > 0 {
+				if raws, _, _, err := e.fetchAccounts(ctx, cluster, walletID, shAddrs); err == nil {
+					for idx, raw := range raws {
+						if idx >= len(sids) || len(raw) != onchain.WENMiningSpaceRoundShard {
+							continue
+						}
+						sh, dErr := onchain.DecodeWENMiningRoundShard(raw)
+						if dErr != nil || sh.Count == 0 {
+							continue
+						}
+						totalPages := (sh.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
+						if sh.ClosedPages < totalPages {
+							cnt := min(uint32(4), totalPages-sh.ClosedPages)
+							pages := make([]uint32, cnt)
+							for k := uint32(0); k < cnt; k++ {
+								pages[k] = sh.ClosedPages + k
+							}
+							base.Action = "close_shard_pages"
+							base.ShardID = sh.ShardID
+							base.Pages = pages
+							return base, true
+						}
+					}
+				}
+			}
+		}
+		if rk.ClosedShardsMask != fullMask {
+			unclosed := make([]uint8, 0, int(rk.ShardCount))
+			for sid := uint8(0); sid < rk.ShardCount; sid++ {
+				if (rk.ClosedShardsMask & (uint32(1) << sid)) == 0 {
+					unclosed = append(unclosed, sid)
+				}
+			}
+			if len(unclosed) > 0 {
+				capShards := 8
+				if len(alts) > 0 {
+					capShards = 16
+					base.AddressLookupTables = alts
+				}
+				if len(unclosed) > capShards {
+					unclosed = unclosed[:capShards]
+				}
+				base.Action = "close_shards"
+				base.ShardIDs = unclosed
+				return base, true
+			}
+		}
+		base.Action = "close_round"
+		return base, true
+	}
+
+	totalPages := (rk.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
+	if rk.TotalPages > totalPages {
+		totalPages = rk.TotalPages
+	}
+	if rk.ClosedPages < totalPages {
+		cnt := min(uint32(4), totalPages-rk.ClosedPages)
+		pages := make([]uint32, cnt)
+		for k := uint32(0); k < cnt; k++ {
+			pages[k] = rk.ClosedPages + k
+		}
+		base.Action = "close_pages"
+		base.Pages = pages
+		return base, true
+	}
+	base.Action = "close_round"
+	return base, true
 }

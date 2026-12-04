@@ -911,6 +911,8 @@ func TestNativeWENMiningMiningRoutes(t *testing.T) {
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/policy?walletId=w1", true},
 		{http.MethodPut, "http://wails.localhost/api/v1/mining/policy", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/manifest", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/mining/oracle?cluster=devnet", true},
+		{http.MethodGet, "http://wails.localhost/api/v1/mining/oracle?evil=1", false},
 		{http.MethodPost, "http://wails.localhost/api/v1/mining/manifest/sync", true},
 		{http.MethodGet, "http://wails.localhost/api/v1/mining/self-keeper", true},
 		{http.MethodPost, "http://wails.localhost/api/v1/mining/self-keeper/sweep", true},

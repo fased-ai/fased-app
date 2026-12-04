@@ -736,15 +736,124 @@ func (e *Engine) SubmitFallbackSettle(ctx context.Context, req FallbackSettleReq
 		IsBotOrAuto: req.Autonomous,
 		Venue:       "wen-mining",
 		WENMining: &custody.WENMiningRequest{
-			Cluster:      c,
-			ProgramID:    bind.ProgramID,
-			LedgerID:     bind.LedgerID,
-			RoundSlot:    req.RoundSlot,
-			FallbackStep: req.FallbackStep,
-			ShardID:      req.ShardID,
-			ShardIDs:     req.ShardIDs,
-			StartPage:    req.StartPage,
-			PageCount:    uint8(req.PageCount),
+			Cluster:             c,
+			ProgramID:           bind.ProgramID,
+			LedgerID:            bind.LedgerID,
+			RoundSlot:           req.RoundSlot,
+			FallbackStep:        req.FallbackStep,
+			ShardID:             req.ShardID,
+			ShardIDs:            req.ShardIDs,
+			StartPage:           req.StartPage,
+			PageCount:           uint8(req.PageCount),
+			AddressLookupTables: req.AddressLookupTables,
+		},
+	})
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	return rev, &entry, nil
+}
+
+// SubmitOracleReports submits 1..3 oracle price-window reports for on-chain SubmitPriceWindow (Tag 8) verification.
+func (e *Engine) SubmitOracleReports(ctx context.Context, req OracleSubmitRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    req.WalletID,
+		Operation:   custody.MiningOpSubmitPriceWindow,
+		IsBotOrAuto: req.Autonomous,
+		Venue:       "wen-mining",
+		WENMining: &custody.WENMiningRequest{
+			Cluster:          c,
+			ProgramID:        bind.ProgramID,
+			LedgerID:         bind.LedgerID,
+			RoundSlot:        req.RoundSlot,
+			OracleReports:    req.OracleReports,
+			RuntimeRecorders: req.RuntimeRecorders,
+		},
+	})
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	return rev, &entry, nil
+}
+
+// SubmitOpenRound opens an upcoming or ready mining round via Custody RoleMining policy.
+func (e *Engine) SubmitOpenRound(ctx context.Context, req OpenRoundRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    req.WalletID,
+		Operation:   custody.MiningOpOpenRound,
+		IsBotOrAuto: req.Autonomous,
+		Venue:       "wen-mining",
+		WENMining: &custody.WENMiningRequest{
+			Cluster:              c,
+			ProgramID:            bind.ProgramID,
+			LedgerID:             bind.LedgerID,
+			RoundSlot:            req.RoundSlot,
+			OpenShardCount:       req.ShardCount,
+			OpenInnerBps:         req.InnerBps,
+			OpenOuterBps:         req.OuterBps,
+			GovernanceConfigAddr: req.GovernanceConfigAddr,
+		},
+	})
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	return rev, &entry, nil
+}
+
+// SubmitReclaimRent reclaims rent from settled rounds/shards/pages back to the rent payer.
+func (e *Engine) SubmitReclaimRent(ctx context.Context, req ReclaimRentRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	rev, err := e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:    req.WalletID,
+		Operation:   custody.MiningOpReclaimRent,
+		IsBotOrAuto: req.Autonomous,
+		Venue:       "wen-mining",
+		WENMining: &custody.WENMiningRequest{
+			Cluster:             c,
+			ProgramID:           bind.ProgramID,
+			LedgerID:            bind.LedgerID,
+			RoundSlot:           req.RoundSlot,
+			ReclaimAction:       req.Action,
+			ShardID:             req.ShardID,
+			ShardIDs:            req.ShardIDs,
+			ReclaimPages:        req.Pages,
+			ReclaimRentPayer:    req.RentPayer,
+			AddressLookupTables: req.AddressLookupTables,
 		},
 	})
 	if err != nil {

@@ -71,6 +71,7 @@ const (
 	WENMiningTagCommit                   uint8 = 5
 	WENMiningTagCommitFromSession        uint8 = 6
 	WENMiningTagRevealBatch              uint8 = 7
+	WENMiningTagSubmitPriceWindow        uint8 = 8
 	WENMiningTagBeginSettlement          uint8 = 9
 	WENMiningTagFinishSettlement         uint8 = 12
 	WENMiningTagClaimSolBatch            uint8 = 13
@@ -78,6 +79,8 @@ const (
 	WENMiningTagClaimBtc                 uint8 = 16
 	WENMiningTagReclaimLp                uint8 = 17
 	WENMiningTagCloseNonce               uint8 = 18
+	WENMiningTagClosePage                uint8 = 19
+	WENMiningTagCloseRound               uint8 = 20
 	WENMiningTagStake                    uint8 = 21
 	WENMiningTagActivateStake            uint8 = 22
 	WENMiningTagClaimStakingReward       uint8 = 25
@@ -97,6 +100,8 @@ const (
 	WENMiningTagClaimShardSat            uint8 = 43
 	WENMiningTagClaimShardBtc            uint8 = 44
 	WENMiningTagReclaimShardLp           uint8 = 45
+	WENMiningTagCloseShardPage           uint8 = 46
+	WENMiningTagCloseShard               uint8 = 47
 	WENMiningTagClaimSatBatch            uint8 = 52
 	WENMiningTagClaimBtcBatch            uint8 = 53
 	WENMiningTagOpenRoundWithRanges      uint8 = 54
@@ -674,6 +679,170 @@ func encodeLegacyMessage(feePayer [32]byte, blockhash [32]byte, keysIn []legacyA
 	return msg, nil
 }
 
+func encodeV0MessageWithALT(
+	feePayer [32]byte,
+	blockhash [32]byte,
+	keysIn []legacyAccountSpec,
+	ixs []legacyIxSpec,
+	alts []AddressLookupTable,
+) ([]byte, error) {
+	if len(alts) == 0 {
+		return encodeLegacyMessage(feePayer, blockhash, keysIn, ixs)
+	}
+	if err := validateAddressLookupTables(alts); err != nil {
+		return nil, err
+	}
+	var wSign, roSign, wNon, roNon []legacyAccountSpec
+	progKeys := make(map[[32]byte]bool)
+	for _, ix := range ixs {
+		progKeys[ix.program] = true
+	}
+	for _, k := range keysIn {
+		switch {
+		case k.isSigner && k.isWritable:
+			wSign = append(wSign, k)
+		case k.isSigner && !k.isWritable:
+			roSign = append(roSign, k)
+		case !k.isSigner && k.isWritable:
+			wNon = append(wNon, k)
+		default:
+			roNon = append(roNon, k)
+		}
+	}
+	if len(wSign) == 0 || wSign[0].key != feePayer {
+		return nil, errors.New("fee payer must be writable signer #0")
+	}
+
+	type altEntry struct {
+		tableKey [32]byte
+		wIdx     []byte
+		wKeys    [][32]byte
+		roIdx    []byte
+		roKeys   [][32]byte
+	}
+	specByKey := make(map[[32]byte]legacyAccountSpec, len(keysIn))
+	for _, k := range keysIn {
+		specByKey[k.key] = k
+	}
+	assigned := make(map[[32]byte]bool)
+	usedALTs := make([]altEntry, 0, len(alts))
+	for _, tbl := range alts {
+		tk, err := mustKey32(tbl.AccountKey)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ALT key: %w", err)
+		}
+		ent := altEntry{tableKey: tk}
+		for pos, addr := range tbl.Addresses {
+			pk, err := mustKey32(addr)
+			if err != nil {
+				continue
+			}
+			sp, used := specByKey[pk]
+			if !used || sp.isSigner || progKeys[pk] || assigned[pk] {
+				continue
+			}
+			assigned[pk] = true
+			if sp.isWritable {
+				ent.wIdx = append(ent.wIdx, byte(pos))
+				ent.wKeys = append(ent.wKeys, pk)
+			} else {
+				ent.roIdx = append(ent.roIdx, byte(pos))
+				ent.roKeys = append(ent.roKeys, pk)
+			}
+		}
+		if len(ent.wIdx) > 0 || len(ent.roIdx) > 0 {
+			usedALTs = append(usedALTs, ent)
+		}
+	}
+	if len(usedALTs) == 0 {
+		return encodeLegacyMessage(feePayer, blockhash, keysIn, ixs)
+	}
+
+	var staticKeys []legacyAccountSpec
+	staticKeys = append(staticKeys, wSign...)
+	staticKeys = append(staticKeys, roSign...)
+	for _, k := range wNon {
+		if !assigned[k.key] {
+			staticKeys = append(staticKeys, k)
+		}
+	}
+	staticROStart := len(staticKeys)
+	for _, k := range roNon {
+		if !assigned[k.key] {
+			staticKeys = append(staticKeys, k)
+		}
+	}
+	if len(staticKeys) > 48 {
+		return nil, errors.New("WEN mining v0 static accounts exceed 48")
+	}
+
+	idxByKey := make(map[[32]byte]byte, len(keysIn))
+	for i, k := range staticKeys {
+		idxByKey[k.key] = byte(i)
+	}
+	nextIdx := len(staticKeys)
+	for _, ent := range usedALTs {
+		for _, k := range ent.wKeys {
+			if nextIdx >= 255 {
+				return nil, errors.New("WEN mining v0 exceeds 255 total accounts")
+			}
+			idxByKey[k] = byte(nextIdx)
+			nextIdx++
+		}
+	}
+	for _, ent := range usedALTs {
+		for _, k := range ent.roKeys {
+			if nextIdx >= 255 {
+				return nil, errors.New("WEN mining v0 exceeds 255 total accounts")
+			}
+			idxByKey[k] = byte(nextIdx)
+			nextIdx++
+		}
+	}
+
+	numReq := byte(len(wSign) + len(roSign))
+	numROSign := byte(len(roSign))
+	numROUnsigned := byte(len(staticKeys) - staticROStart)
+
+	var msg []byte
+	msg = append(msg, 0x80, numReq, numROSign, numROUnsigned)
+	msg = append(msg, short(len(staticKeys))...)
+	for _, k := range staticKeys {
+		msg = append(msg, k.key[:]...)
+	}
+	msg = append(msg, blockhash[:]...)
+	msg = append(msg, short(len(ixs))...)
+	for _, ix := range ixs {
+		progIdx, ok := idxByKey[ix.program]
+		if !ok {
+			return nil, errors.New("missing program key in v0 account table")
+		}
+		msg = append(msg, progIdx)
+		msg = append(msg, short(len(ix.accounts))...)
+		for _, rawPos := range ix.accounts {
+			acctIdx, ok := idxByKey[keysIn[rawPos].key]
+			if !ok {
+				return nil, errors.New("missing instruction account key in v0 table")
+			}
+			msg = append(msg, acctIdx)
+		}
+		msg = append(msg, short(len(ix.data))...)
+		msg = append(msg, ix.data...)
+	}
+	msg = append(msg, short(len(usedALTs))...)
+	for _, ent := range usedALTs {
+		msg = append(msg, ent.tableKey[:]...)
+		msg = append(msg, short(len(ent.wIdx))...)
+		msg = append(msg, ent.wIdx...)
+		msg = append(msg, short(len(ent.roIdx))...)
+		msg = append(msg, ent.roIdx...)
+	}
+	if len(msg)+65 > 1232 {
+		return nil, errors.New("WEN mining v0 message exceeds 1232 bytes")
+	}
+	return msg, nil
+}
+
 func mustKey32(b58 string) ([32]byte, error) {
 	var out [32]byte
 	raw, err := Key(b58)
@@ -758,6 +927,13 @@ func appendWENMiningOpenRoundIx(
 	case WENMiningTagOpenRound:
 		data = wenMiningIxPrefix(WENMiningTagOpenRound, 8)
 		data = append(data, u64LEBytes(slot)...)
+	case WENMiningTagOpenShardedRound:
+		if shardCount == 0 || int(shardCount) > WENMiningMaxShards {
+			return fmt.Errorf("invalid sharded open shardCount %d (must be 1..32)", shardCount)
+		}
+		data = wenMiningIxPrefix(WENMiningTagOpenShardedRound, 8+1)
+		data = append(data, u64LEBytes(slot)...)
+		data = append(data, shardCount)
 	case WENMiningTagOpenRoundWithRanges:
 		if int(shardCount) > WENMiningMaxShards {
 			return fmt.Errorf("invalid shardCount %d", shardCount)
@@ -792,6 +968,11 @@ func appendWENMiningOpenRoundIx(
 // BuildWENMiningOpenRoundMessage builds a standalone OpenRound (Tag 4) Solana legacy tx message.
 func BuildWENMiningOpenRoundMessage(p WENMiningOpenRoundParams) ([]byte, error) {
 	return buildWENMiningOpenRoundMessageWithTag(p, WENMiningTagOpenRound)
+}
+
+// BuildWENMiningOpenShardedRoundMessage builds a standalone OpenShardedRound (Tag 39) tx message.
+func BuildWENMiningOpenShardedRoundMessage(p WENMiningOpenRoundParams) ([]byte, error) {
+	return buildWENMiningOpenRoundMessageWithTag(p, WENMiningTagOpenShardedRound)
 }
 
 // BuildWENMiningOpenRoundWithRangesMessage builds OpenRoundWithRanges (Tag 54).
@@ -1177,17 +1358,45 @@ type WENMiningCloseNonceParams struct {
 
 // WENMiningFallbackSettleParams parameterizes Tier 2 permissionless fallback settlement builders.
 type WENMiningFallbackSettleParams struct {
+	ProgramID           string
+	LedgerID            string
+	FeePayer            [32]byte
+	Blockhash           [32]byte
+	Slot                uint64
+	ShardID             uint8
+	ShardIDs            []uint8
+	StartPage           uint32
+	PageCount           uint8
+	AddressLookupTables []AddressLookupTable
+	ComputeCU           uint32
+	MicroLam            uint64
+}
+
+// WENMiningSubmitPriceWindowParams builds paired [Ed25519VerifyIx, SubmitPriceWindow(8)] messages.
+type WENMiningSubmitPriceWindowParams struct {
 	ProgramID string
 	LedgerID  string
 	FeePayer  [32]byte
 	Blockhash [32]byte
-	Slot      uint64
-	ShardID   uint8
-	ShardIDs  []uint8
-	StartPage uint32
-	PageCount uint8
+	Reports   []WENMiningVerifiedOracleReport
 	ComputeCU uint32
 	MicroLam  uint64
+}
+
+// WENMiningReclaimRentParams builds ClosePage(19), CloseRound(20), CloseShardPage(46), or CloseShard(47).
+type WENMiningReclaimRentParams struct {
+	ProgramID           string
+	LedgerID            string
+	FeePayer            [32]byte
+	RentPayer           [32]byte
+	Blockhash           [32]byte
+	Slot                uint64
+	ShardID             uint8
+	ShardIDs            []uint8
+	Pages               []uint32
+	AddressLookupTables []AddressLookupTable
+	ComputeCU           uint32
+	MicroLam            uint64
 }
 
 // WENMiningStakeParams builds Stake (Tag 21), ActivateStake (Tag 22), ClaimStakingReward (Tag 25), or Unstake (Tag 26).
@@ -1890,7 +2099,7 @@ func BuildWENMiningMergeShardsBatchMessage(p WENMiningFallbackSettleParams) ([]b
 	}
 	_ = b.addKey(progPK, false, false)
 	b.ixs = append(b.ixs, legacyIxSpec{program: progPK, accounts: accts, data: data})
-	return encodeLegacyMessage(p.FeePayer, p.Blockhash, b.specs, b.ixs)
+	return encodeV0MessageWithALT(p.FeePayer, p.Blockhash, b.specs, b.ixs, p.AddressLookupTables)
 }
 
 // BuildWENMiningBeginSettlementMessage builds BeginSettlement (Tag 9).
@@ -2287,4 +2496,262 @@ func BuildWENMiningSessionMessage(p WENMiningSessionParams) ([]byte, error) {
 		return nil, fmt.Errorf("unsupported WEN mining session action %q", p.Action)
 	}
 	return encodeLegacyMessage(p.Owner, p.Blockhash, specs, ixs)
+}
+
+// BuildWENMiningSubmitPriceWindowMessage packs 1..3 [Ed25519Verify, SubmitPriceWindow(8)] pairs.
+// oracle.rs:102-106 enforces ed25519_ix == current_ix_index - 1 for each SubmitPriceWindow ix.
+func BuildWENMiningSubmitPriceWindowMessage(p WENMiningSubmitPriceWindowParams) ([]byte, error) {
+	if len(p.Reports) == 0 || len(p.Reports) > 3 {
+		return nil, errors.New("SubmitPriceWindow requires 1..3 verified oracle reports")
+	}
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	slot := p.Reports[0].Report.Slot
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, slot)
+	if err != nil {
+		return nil, err
+	}
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	edPK, _ := mustKey32(Ed25519ProgramID)
+	sysIxPK, _ := mustKey32(SysvarInstructionsID)
+
+	b, _ := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
+	iRT := b.addKey(rtPK, false, false)
+	iRK := b.addKey(rkPK, false, true)
+	iSysIx := b.addKey(sysIxPK, false, false)
+	_ = b.addKey(edPK, false, false)
+	_ = b.addKey(progPK, false, false)
+
+	seenRec := make(map[uint8]bool, len(p.Reports))
+	for _, rep := range p.Reports {
+		if rep.Report.Slot != slot {
+			return nil, errors.New("all reports in one SubmitPriceWindow tx must target the same slot")
+		}
+		if rep.Report.Recorder >= 3 || seenRec[rep.Report.Recorder] {
+			return nil, errors.New("invalid or duplicate recorder index in SubmitPriceWindow")
+		}
+		seenRec[rep.Report.Recorder] = true
+
+		edData := BuildEd25519VerifyIxData(rep.RecorderPubkey, rep.Digest, rep.Signature)
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  edPK,
+			accounts: nil, // verify_ed25519_sysvar requires empty accounts slice
+			data:     edData[:],
+		})
+		encRep := EncodeWENMiningPriceWindowReport(rep.Report)
+		ixData := wenMiningIxPrefix(WENMiningTagSubmitPriceWindow, WENMiningOracleReportBytes)
+		ixData = append(ixData, encRep[:]...)
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  progPK,
+			accounts: []int{iRT, iRK, iSysIx},
+			data:     ixData,
+		})
+	}
+	return encodeLegacyMessage(p.FeePayer, p.Blockhash, b.specs, b.ixs)
+}
+
+// BuildWENMiningClosePageBatchMessage packs up to 4 ClosePage (Tag 19) instructions into one tx.
+func BuildWENMiningClosePageBatchMessage(p WENMiningReclaimRentParams) ([]byte, error) {
+	if len(p.Pages) == 0 || len(p.Pages) > 4 {
+		return nil, errors.New("ClosePage batch requires 1..4 pages")
+	}
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, p.Slot)
+	if err != nil {
+		return nil, err
+	}
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	rentPK := p.RentPayer
+	if rentPK == ([32]byte{}) {
+		rentPK = p.FeePayer
+	}
+
+	b, _ := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
+	iRT := b.addKey(rtPK, false, false)
+	iRK := b.addKey(rkPK, false, true)
+	iRent := b.addKey(rentPK, false, true)
+	_ = b.addKey(progPK, false, false)
+	for _, pg := range p.Pages {
+		pgAddr, pErr := WENMiningPagePDA(p.ProgramID, rkAddr, pg)
+		if pErr != nil {
+			return nil, pErr
+		}
+		pgPK, _ := mustKey32(pgAddr)
+		iPG := b.addKey(pgPK, false, true)
+		data := wenMiningIxPrefix(WENMiningTagClosePage, 8+4)
+		data = append(data, u64LEBytes(p.Slot)...)
+		var b4 [4]byte
+		binary.LittleEndian.PutUint32(b4[:], pg)
+		data = append(data, b4[:]...)
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  progPK,
+			accounts: []int{iRT, iRK, iPG, iRent},
+			data:     data,
+		})
+	}
+	return encodeV0MessageWithALT(p.FeePayer, p.Blockhash, b.specs, b.ixs, p.AddressLookupTables)
+}
+
+// BuildWENMiningCloseShardPageBatchMessage packs up to 4 CloseShardPage (Tag 46) instructions for one shard.
+func BuildWENMiningCloseShardPageBatchMessage(p WENMiningReclaimRentParams) ([]byte, error) {
+	if int(p.ShardID) >= WENMiningMaxShards {
+		return nil, errors.New("CloseShardPage requires valid shardId 0..31")
+	}
+	if len(p.Pages) == 0 || len(p.Pages) > 4 {
+		return nil, errors.New("CloseShardPage batch requires 1..4 pages")
+	}
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, p.Slot)
+	if err != nil {
+		return nil, err
+	}
+	shAddr, err := WENMiningShardPDA(p.ProgramID, rkAddr, p.ShardID)
+	if err != nil {
+		return nil, err
+	}
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	shPK, _ := mustKey32(shAddr)
+	rentPK := p.RentPayer
+	if rentPK == ([32]byte{}) {
+		rentPK = p.FeePayer
+	}
+
+	b, _ := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
+	iRT := b.addKey(rtPK, false, false)
+	iRK := b.addKey(rkPK, false, true)
+	iSH := b.addKey(shPK, false, true)
+	iRent := b.addKey(rentPK, false, true)
+	_ = b.addKey(progPK, false, false)
+	for _, pg := range p.Pages {
+		spAddr, pErr := WENMiningShardPagePDA(p.ProgramID, rkAddr, p.ShardID, pg)
+		if pErr != nil {
+			return nil, pErr
+		}
+		spPK, _ := mustKey32(spAddr)
+		iSP := b.addKey(spPK, false, true)
+		data := wenMiningIxPrefix(WENMiningTagCloseShardPage, 8+1+4)
+		data = append(data, u64LEBytes(p.Slot)...)
+		data = append(data, p.ShardID)
+		var b4 [4]byte
+		binary.LittleEndian.PutUint32(b4[:], pg)
+		data = append(data, b4[:]...)
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  progPK,
+			accounts: []int{iRT, iRK, iSH, iSP, iRent},
+			data:     data,
+		})
+	}
+	return encodeV0MessageWithALT(p.FeePayer, p.Blockhash, b.specs, b.ixs, p.AddressLookupTables)
+}
+
+// BuildWENMiningCloseShardBatchMessage packs up to 16 CloseShard (Tag 47) instructions into one tx.
+func BuildWENMiningCloseShardBatchMessage(p WENMiningReclaimRentParams) ([]byte, error) {
+	if len(p.ShardIDs) == 0 || len(p.ShardIDs) > 16 {
+		return nil, errors.New("CloseShard batch requires 1..16 shard IDs")
+	}
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, p.Slot)
+	if err != nil {
+		return nil, err
+	}
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	rentPK := p.RentPayer
+	if rentPK == ([32]byte{}) {
+		rentPK = p.FeePayer
+	}
+
+	b, _ := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
+	iRT := b.addKey(rtPK, false, false)
+	iRK := b.addKey(rkPK, false, true)
+	iRent := b.addKey(rentPK, false, true)
+	_ = b.addKey(progPK, false, false)
+	seen := make(map[uint8]bool, len(p.ShardIDs))
+	for _, sid := range p.ShardIDs {
+		if int(sid) >= WENMiningMaxShards || seen[sid] {
+			return nil, fmt.Errorf("invalid or duplicate shardId %d", sid)
+		}
+		seen[sid] = true
+		shAddr, sErr := WENMiningShardPDA(p.ProgramID, rkAddr, sid)
+		if sErr != nil {
+			return nil, sErr
+		}
+		shPK, _ := mustKey32(shAddr)
+		iSH := b.addKey(shPK, false, true)
+		data := wenMiningIxPrefix(WENMiningTagCloseShard, 8+1)
+		data = append(data, u64LEBytes(p.Slot)...)
+		data = append(data, sid)
+		b.ixs = append(b.ixs, legacyIxSpec{
+			program:  progPK,
+			accounts: []int{iRT, iRK, iSH, iRent},
+			data:     data,
+		})
+	}
+	return encodeV0MessageWithALT(p.FeePayer, p.Blockhash, b.specs, b.ixs, p.AddressLookupTables)
+}
+
+// BuildWENMiningCloseRoundMessage builds CloseRound (Tag 20).
+func BuildWENMiningCloseRoundMessage(p WENMiningReclaimRentParams) ([]byte, error) {
+	progPK, err := mustKey32(p.ProgramID)
+	if err != nil {
+		return nil, err
+	}
+	rtAddr, err := WENMiningRuntimePDA(p.ProgramID, p.LedgerID)
+	if err != nil {
+		return nil, err
+	}
+	rkAddr, err := WENMiningRoundPDA(p.ProgramID, p.LedgerID, p.Slot)
+	if err != nil {
+		return nil, err
+	}
+	rtPK, _ := mustKey32(rtAddr)
+	rkPK, _ := mustKey32(rkAddr)
+	rentPK := p.RentPayer
+	if rentPK == ([32]byte{}) {
+		rentPK = p.FeePayer
+	}
+
+	b, _ := newWENMiningMsgBuilder(p.FeePayer, p.ComputeCU, p.MicroLam)
+	iRT := b.addKey(rtPK, false, false)
+	iRK := b.addKey(rkPK, false, true)
+	iRent := b.addKey(rentPK, false, true)
+	_ = b.addKey(progPK, false, false)
+	data := wenMiningIxPrefix(WENMiningTagCloseRound, 8)
+	data = append(data, u64LEBytes(p.Slot)...)
+	b.ixs = append(b.ixs, legacyIxSpec{
+		program:  progPK,
+		accounts: []int{iRT, iRK, iRent},
+		data:     data,
+	})
+	return encodeLegacyMessage(p.FeePayer, p.Blockhash, b.specs, b.ixs)
 }
