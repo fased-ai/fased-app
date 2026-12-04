@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -176,9 +177,19 @@ func TestOracleClientFetchInfoAndVerifiedQuorum(t *testing.T) {
 		// Node 2 (uncached because invalid) was retried, nodes 0 and 1 served from cache.
 		t.Fatalf("expected only uncached node 2 to be retried (before=%d after=%d)", before, after)
 	}
+
+	// Already-finalized window must short-circuit to nil, nil even when reports are warm-cached and VotedMask covers all nodes.
+	finalizedPrice := uint64(9_500_000)
+	finClique, finErr := oc.FetchVerifiedQuorumReports(context.Background(), progB58, ledgerB58, 900, 0, pubs, eps, &onchain.WENMiningWindowVotes{
+		VotedMask:      0b111,
+		FinalizedPrice: &finalizedPrice,
+	})
+	if finErr != nil || finClique != nil {
+		t.Fatalf("expected nil, nil on already-finalized window with warm cache, got clique=%+v err=%v", finClique, finErr)
+	}
 }
 
-func TestOracleClientRejectsUnsyncedClockAndPubkeyMismatch(t *testing.T) {
+func TestOracleClientRejectsUnsyncedClockWideBoundAndIndexMismatch(t *testing.T) {
 	t.Parallel()
 	_, priv0, _ := ed25519.GenerateKey(nil)
 	_, priv1, _ := ed25519.GenerateKey(nil)
@@ -187,23 +198,23 @@ func TestOracleClientRejectsUnsyncedClockAndPubkeyMismatch(t *testing.T) {
 	pub1 := onchain.Base58(priv1.Public().(ed25519.PublicKey))
 	pub2 := onchain.Base58(priv2.Public().(ed25519.PublicKey))
 
-	makeSrv := func(idx uint8, pub string, synced bool) *httptest.Server {
+	makeSrv := func(idx uint8, pub string, synced bool, boundUs uint64) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"schema":           "wen-oracle-info/1",
 				"recorderIndex":    idx,
 				"recorderPubkey":   pub,
 				"clockSynced":      synced,
-				"clockBoundUs":     55_000,
+				"clockBoundUs":     boundUs,
 				"latestWindowSlot": "901",
 			})
 		}))
 	}
-	s0 := makeSrv(0, pub0, false) // unsynced clock -> rejected
+	s0 := makeSrv(0, pub0, false, 55_000) // unsynced clock -> rejected
 	defer s0.Close()
-	s1 := makeSrv(1, pub2, true) // wrong pubkey -> rejected
+	s1 := makeSrv(1, pub2, true, 55_000) // wrong pubkey -> rejected
 	defer s1.Close()
-	s2 := makeSrv(2, pub2, true) // healthy
+	s2 := makeSrv(2, pub2, true, 55_000) // healthy
 	defer s2.Close()
 
 	oc := NewOracleClient(&http.Client{Timeout: 2 * time.Second}, true, nil)
@@ -219,5 +230,19 @@ func TestOracleClientRejectsUnsyncedClockAndPubkeyMismatch(t *testing.T) {
 	}
 	if !st.Nodes[2].Healthy || !st.Nodes[2].PubkeyVerified {
 		t.Fatalf("expected node 2 healthy & verified, got %+v", st.Nodes[2])
+	}
+
+	// Reject wide clockBoundUs (>250_000us) and recorderIndex mismatch.
+	sWide := makeSrv(0, pub0, true, 300_000)
+	defer sWide.Close()
+	sWrongIdx := makeSrv(2, pub1, true, 20_000) // endpoint index 1 answers with recorderIndex 2
+	defer sWrongIdx.Close()
+	oc2 := NewOracleClient(&http.Client{Timeout: 2 * time.Second}, true, nil)
+	st2 := oc2.FetchInfo(context.Background(), "devnet", []string{sWide.URL, sWrongIdx.URL, s2.URL}, pub0, pub1, pub2)
+	if st2.Online != 1 || st2.Nodes[0].Healthy || !strings.Contains(st2.Nodes[0].Error, "clock bound too wide") {
+		t.Fatalf("expected wide clock bound rejection on node 0, got %+v", st2.Nodes[0])
+	}
+	if st2.Nodes[1].Healthy || !strings.Contains(st2.Nodes[1].Error, "recorder index mismatch") {
+		t.Fatalf("expected recorder index mismatch on node 1, got %+v", st2.Nodes[1])
 	}
 }

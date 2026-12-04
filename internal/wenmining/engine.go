@@ -23,6 +23,13 @@ import (
 
 const MainnetGateMessage = "Mainnet WEN mining is strictly gated off until official Mainnet WEN mining program/mint IDs are published, signed manifest is verified active, BPF Loader ELF SHA-256 verified, and explicitly enabled by owner policy."
 
+type postWriteFloor struct {
+	slot      uint64
+	expiresAt int64
+}
+
+const postWriteFloorTTLSec = int64(15)
+
 // Engine manages WEN mining round telemetry, streak history, local/managed sessions,
 // staking, saved strategies, candles, autonomous Self-Keeper, and Custody RoleMining execution.
 type Engine struct {
@@ -62,7 +69,7 @@ type Engine struct {
 	walletLedgerSyncAt      map[string]int64
 	fcodCache               map[string]cachedFcodState
 	altCache                map[string][]string
-	clusterSlotFloor        map[string]uint64
+	writeSlotFloor          map[string]postWriteFloor
 	lastRPCHost             string
 	lastUsingPublicFallback bool
 
@@ -375,7 +382,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		walletLedgerSyncAt:   make(map[string]int64),
 		fcodCache:            make(map[string]cachedFcodState),
 		altCache:             make(map[string][]string),
-		clusterSlotFloor:     make(map[string]uint64),
+		writeSlotFloor:       make(map[string]postWriteFloor),
 		wsCancels:            make(map[string]context.CancelFunc),
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),

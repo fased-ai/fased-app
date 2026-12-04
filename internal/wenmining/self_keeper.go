@@ -1796,7 +1796,9 @@ func (e *Engine) planPublicOpenRoundStep(
 		}
 	}
 	shardCount := uint8(4)
-	if snap.Round != nil && snap.Round.ShardCount > 0 {
+	if snap.LiveRaceRound != nil && snap.LiveRaceRound.ShardCount > 0 {
+		shardCount = snap.LiveRaceRound.ShardCount
+	} else if snap.Round != nil && snap.Round.ShardCount > 0 {
 		shardCount = snap.Round.ShardCount
 	}
 	req := OpenRoundRequest{

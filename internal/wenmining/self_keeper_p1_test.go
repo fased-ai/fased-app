@@ -108,6 +108,15 @@ func TestPlanPublicOpenRoundStepTimingGuard(t *testing.T) {
 		t.Fatalf("expected admin OpenRound to preserve ShardCount=8 and set ranges, got ok=%v req=%+v", ok, reqAdmin)
 	}
 
+	// When snap.Round is nil and active round sits in snap.LiveRaceRound with 16 shards, inherit ShardCount=16.
+	snapLiveRace := snap
+	snapLiveRace.Round = nil
+	snapLiveRace.LiveRaceRound = &onchain.WENMiningRoundAccount{Slot: 400, Start: cut, ShardCount: 16}
+	reqLiveRace, ok := eng.planPublicOpenRoundStep(ctx, "devnet", "w1", "PubWallet111111111111111111111111111111111", bind, snapLiveRace, cut+16)
+	if !ok || reqLiveRace.ShardCount != 16 {
+		t.Fatalf("expected ShardCount=16 from LiveRaceRound when snap.Round is nil, got ok=%v req=%+v", ok, reqLiveRace)
+	}
+
 	// Already open next round (Start == cut+600 / Slot == 401) skips.
 	snapAlready := snap
 	snapAlready.Round = &onchain.WENMiningRoundAccount{Slot: 401, Start: cut + onchain.WENMiningRoundIntervalSec}

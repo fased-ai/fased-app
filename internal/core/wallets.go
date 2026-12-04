@@ -413,6 +413,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 				writeCustodyError(w, err)
 				return
 			}
+			h.store.syncSolanaRPCPluginFromCustody(authCtx, st.Cluster, in.PrimaryRPCURL)
 			writeJSON(w, 200, map[string]any{"defaultRpc": st})
 		default:
 			writeError(w, 405, "method not allowed")
@@ -439,6 +440,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
+		h.store.syncSolanaRPCPluginFromCustody(ctx, rec.RPC.Cluster, in.RPCURL)
 		writeJSON(w, 200, map[string]any{"wallet": rec})
 
 	case rel == "attach":
@@ -464,6 +466,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
+		h.store.syncSolanaRPCPluginFromCustody(ctx, rec.RPC.Cluster, in.RPCURL)
 		writeJSON(w, 200, map[string]any{"wallet": rec})
 
 	case rel == "restore":
@@ -623,6 +626,7 @@ func (h *HTTPHandler) walletsAPI(w http.ResponseWriter, r *http.Request, token s
 			writeCustodyError(w, err)
 			return
 		}
+		h.store.syncSolanaRPCPluginFromCustody(authCtx, rec.RPC.Cluster, in.PrimaryRPCURL)
 		writeJSON(w, 200, map[string]any{"wallet": rec})
 
 	case strings.HasSuffix(rel, "/balance"):

@@ -105,6 +105,15 @@ func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
 	e.StartWSWatcher(ctx, cluster)
 }
 
+// StartWSWatcherIfEnabled starts the cluster WebSocket watcher under the engine's long-lived context
+// when mining is active (used after runtime custody RPC updates).
+func (e *Engine) StartWSWatcherIfEnabled(cluster string) {
+	if e == nil || e.fixture || !e.IsMiningEnabled() {
+		return
+	}
+	e.StartWSWatcher(e.longLivedCtx(), cluster)
+}
+
 func (e *Engine) stopWSWatcher() {
 	e.wsMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(e.wsCancels))

@@ -21,6 +21,7 @@ type NewsShockState struct {
 
 // NewsShockInput captures an explicit or observed news catalyst signal.
 type NewsShockInput struct {
+	Cluster  string // optional target cluster; defaults to "all"
 	Headline string
 	Source   string
 	Severity string // high | critical
@@ -109,7 +110,7 @@ func (e *Engine) RecordNewsShock(in NewsShockInput) *NewsShockState {
 	case e.keeperWakeCh <- struct{}{}:
 	default:
 	}
-	e.publish(MiningEvent{Event: "news.shock", Cluster: "devnet", Timestamp: nowSec})
+	e.publish(MiningEvent{Event: "news.shock", Cluster: nonEmptyStr(in.Cluster, "all"), Timestamp: nowSec})
 	cp := *st
 	return &cp
 }

@@ -555,17 +555,22 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	if mask == 0 {
 		mask = uint8(1 << (req.EntryRow % 8))
 	}
-	claimDests := req.ClaimDests
-	if len(claimDests) == 0 && op == custody.MiningOpClaim && !e.fixture {
+	// Snapshot claimable items BEFORE executing so post-claim cache invalidation or RPC lag never loses fallback amounts.
+	var preClaimItems []ClaimableRoundItem
+	if !e.fixture {
 		if items, lErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); lErr == nil {
-			for _, it := range items {
-				if it.RoundSlot == req.RoundSlot && it.ShardID == req.ShardID && it.Page == req.Page && (mask&(1<<(it.EntryRow&7))) != 0 && it.SessionRef != 0 {
-					claimDests = append(claimDests, custody.WENMiningClaimDest{
-						Row:            it.EntryRow,
-						SessionRef:     it.SessionRef,
-						ReturnToBudget: it.ReturnToBudget,
-					})
-				}
+			preClaimItems = items
+		}
+	}
+	claimDests := req.ClaimDests
+	if len(claimDests) == 0 && op == custody.MiningOpClaim && len(preClaimItems) > 0 {
+		for _, it := range preClaimItems {
+			if it.RoundSlot == req.RoundSlot && it.ShardID == req.ShardID && it.Page == req.Page && (mask&(1<<(it.EntryRow&7))) != 0 && it.SessionRef != 0 {
+				claimDests = append(claimDests, custody.WENMiningClaimDest{
+					Row:            it.EntryRow,
+					SessionRef:     it.SessionRef,
+					ReturnToBudget: it.ReturnToBudget,
+				})
 			}
 		}
 	}
@@ -625,31 +630,35 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	var claimedSol, claimedSat, claimedBtc float64
 	fullyVestedRows := make(map[uint8]bool)
-	if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
-		for _, it := range items {
-			if it.RoundSlot != req.RoundSlot || it.ShardID != req.ShardID || it.Page != req.Page {
-				continue
+	fallbackItems := preClaimItems
+	if len(fallbackItems) == 0 {
+		if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
+			fallbackItems = items
+		}
+	}
+	for _, it := range fallbackItems {
+		if it.RoundSlot != req.RoundSlot || it.ShardID != req.ShardID || it.Page != req.Page {
+			continue
+		}
+		if rowsMask&(1<<(it.EntryRow&7)) == 0 {
+			continue
+		}
+		switch kind {
+		case "claim_sol":
+			claimedSol += float64(it.SolLamports) / 1e9
+		case "claim_sat":
+			vSat := float64(it.VestedAtoms) / 1e9
+			if vSat <= 0 {
+				vSat = float64(it.SatAtoms) / 1e9
 			}
-			if rowsMask&(1<<(it.EntryRow&7)) == 0 {
-				continue
+			claimedSat += vSat
+			// Bootstrap SAT vests linearly over 30d; only mark sat_claimed=1 once all awarded SAT is vested.
+			if it.SatAtoms <= it.VestedAtoms {
+				fullyVestedRows[it.EntryRow] = true
 			}
-			switch kind {
-			case "claim_sol":
-				claimedSol += float64(it.SolLamports) / 1e9
-			case "claim_sat":
-				vSat := float64(it.VestedAtoms) / 1e9
-				if vSat <= 0 {
-					vSat = float64(it.SatAtoms) / 1e9
-				}
-				claimedSat += vSat
-				// Bootstrap SAT vests linearly over 30d; only mark sat_claimed=1 once all awarded SAT is vested.
-				if it.SatAtoms <= it.VestedAtoms {
-					fullyVestedRows[it.EntryRow] = true
-				}
-			case "claim_btc":
-				claimedBtc += float64(it.BtcAtoms) / 1e8
-				claimedSol += float64(it.EscapeSolLamports) / 1e9
-			}
+		case "claim_btc":
+			claimedBtc += float64(it.BtcAtoms) / 1e8
+			claimedSol += float64(it.EscapeSolLamports) / 1e9
 		}
 	}
 	if !e.fixture && entry.State == custody.LedgerConfirmed && entry.TxSignature != "" {
@@ -664,7 +673,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 					e.advanceClusterSlotFloor(c, deltas.Slot)
 				}
 				if kind == "claim_sol" {
-					grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports)
+					grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports) + int64(deltas.ATARentLamports)
 					if grossSolLamports > 0 {
 						claimedSol = float64(grossSolLamports) / 1e9
 					}
@@ -681,7 +690,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 						}
 					}
 					if req.SolEscape || req.PartialDualEscape {
-						grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports)
+						grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports) + int64(deltas.ATARentLamports)
 						if grossSolLamports > 0 {
 							claimedSol = float64(grossSolLamports) / 1e9
 						}

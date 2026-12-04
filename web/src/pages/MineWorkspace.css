@@ -16485,6 +16485,14 @@ dialog.mine-dialog .mine-stop-blockers {
   color: var(--wt-warn-fill);
 }
 
+.wrx.fased-mine-root .mine-stage-banner.is-news-shock.is-critical {
+  background: color-mix(in srgb, var(--wt-danger-fill) 14%, var(--wt-surface));
+}
+
+.wrx.fased-mine-root .mine-stage-banner.is-news-shock.is-critical strong {
+  color: var(--wt-danger-fill);
+}
+
 dialog.mine-dialog .mine-oracle-node-row {
   display: flex;
   flex-direction: column;
