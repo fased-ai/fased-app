@@ -284,6 +284,16 @@ func (s *Service) unsealRPCLocked(ctx context.Context, walletID string) (sealedR
 // to getBalance + dual-program (SPL + Token-2022) getTokenAccountsByOwner, guarded by a 20s TTL
 // cache + singleflight coalescer so parallel UI/task callers never burst Helius DAS RPS limits.
 func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceResult, error) {
+	if s.rpcRT != nil && walletID != "" && !strings.HasPrefix(walletID, "@") {
+		now := s.now()
+		s.rpcRT.mu.Lock()
+		hit, ok := s.rpcRT.balanceCache[walletID]
+		s.rpcRT.mu.Unlock()
+		if ok && now.Before(hit.expiresAt) {
+			return hit.val, nil
+		}
+	}
+
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
 	var rpcCreds sealedRPCPayload
@@ -509,6 +519,28 @@ func (s *Service) FetchClosableTokenAccounts(ctx context.Context, walletID strin
 // via the wallet's signer-encrypted RPC, using a 60s TTL cache + singleflight + incremental
 // `until` signature cursor and immutable per-signature decoded tx cache.
 func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit int) ([]OnchainTxRecord, error) {
+	if limit <= 0 {
+		limit = 15
+	}
+	if limit > 20 {
+		limit = 20
+	}
+	if s.rpcRT != nil && walletID != "" && !strings.HasPrefix(walletID, "@") {
+		now := s.now()
+		s.rpcRT.mu.Lock()
+		prev, hasPrev := s.rpcRT.historyCache[walletID]
+		s.rpcRT.mu.Unlock()
+		if hasPrev && now.Before(prev.expiresAt) && prev.limit >= limit {
+			out := prev.records
+			if len(out) > limit {
+				out = out[:limit]
+			}
+			cp := make([]OnchainTxRecord, len(out))
+			copy(cp, out)
+			return cp, nil
+		}
+	}
+
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
 	var rpcCreds sealedRPCPayload
@@ -518,12 +550,6 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
-	}
-	if limit <= 0 {
-		limit = 15
-	}
-	if limit > 20 {
-		limit = 20
 	}
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
 		return []OnchainTxRecord{

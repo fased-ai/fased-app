@@ -538,13 +538,14 @@ func installHardenedServer(
 	prevBinBackup := resolvedBin + ".prev"
 	hadPrevBin := false
 	if installBinary {
-		if binBytes, binExists, bErr := readFileIfExists(resolvedBin); bErr != nil {
-			return bErr
-		} else if binExists {
-			if wErr := os.WriteFile(prevBinBackup, binBytes, 0700); wErr != nil {
-				return wErr
+		if _, statErr := os.Stat(resolvedBin); statErr == nil {
+			_ = os.Remove(prevBinBackup)
+			if cErr := copyHardenedFileSynced(resolvedBin, prevBinBackup, 0755); cErr != nil {
+				return cErr
 			}
 			hadPrevBin = true
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
 		}
 	}
 	isUpgrade := hadSignerUnit || hadAppUnit || hadPrevBin
@@ -565,30 +566,11 @@ func installHardenedServer(
 			}
 		}
 		if hadPrevBin {
-			if b, rErr := os.ReadFile(prevBinBackup); rErr == nil {
-				tmpFile, tErr := os.CreateTemp(filepath.Dir(resolvedBin), ".fased-rb-*")
-				if tErr != nil {
-					rbErrs = append(rbErrs, tErr)
-				} else {
-					tmpPath := tmpFile.Name()
-					_, wErr := tmpFile.Write(b)
-					cErr := tmpFile.Close()
-					if wErr == nil {
-						wErr = cErr
-					}
-					if wErr == nil {
-						wErr = os.Chmod(tmpPath, 0755)
-					}
-					if wErr == nil {
-						wErr = os.Rename(tmpPath, resolvedBin)
-					}
-					if wErr != nil {
-						_ = os.Remove(tmpPath)
-						rbErrs = append(rbErrs, wErr)
-					}
+			_ = os.Chmod(prevBinBackup, 0755)
+			if rErr := os.Rename(prevBinBackup, resolvedBin); rErr != nil {
+				if cErr := copyHardenedFileSynced(prevBinBackup, resolvedBin, 0755); cErr != nil {
+					rbErrs = append(rbErrs, fmt.Errorf("restore binary: %w", rErr))
 				}
-			} else {
-				rbErrs = append(rbErrs, rErr)
 			}
 		}
 		if rErr := restoreOrRemoveFile(signerUnitPath, prevSignerUnit, hadSignerUnit, 0644); rErr != nil {
@@ -825,5 +807,42 @@ func uninstallHardenedServer(ctx context.Context, cfg *serverConfig, absData, ab
 	} else {
 		fmt.Fprintf(out, "Uninstalled hardened Fased server units. State preserved at %s and %s\n", absData, absSignerData)
 	}
+	return nil
+}
+
+func copyHardenedFileSynced(srcPath, dstPath string, mode os.FileMode) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	tmpFile, err := os.CreateTemp(filepath.Dir(dstPath), ".fased-copy-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := io.Copy(tmpFile, src); err != nil {
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	keep = true
 	return nil
 }

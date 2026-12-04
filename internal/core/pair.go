@@ -352,6 +352,7 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 		evictCount := len(st.Devices) - maxPairedDevices + 1
 		for i := 0; i < evictCount; i++ {
 			_, _ = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", st.Devices[i].TokenHash)
+			s.invalidateCachedSession(st.Devices[i].TokenHash)
 		}
 		st.Devices = st.Devices[evictCount:]
 	}
@@ -455,6 +456,9 @@ func (s *Store) revokePairedDeviceReturningHash(ctx context.Context, deviceID st
 		return "", err
 	}
 	_, err = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", targetHash)
+	if err == nil {
+		s.invalidateCachedSession(targetHash)
+	}
 	return targetHash, err
 }
 
@@ -482,6 +486,7 @@ func (s *Store) RevokeAllPairedDevices(ctx context.Context) (int, error) {
 		if _, err = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", h); err != nil {
 			return 0, err
 		}
+		s.invalidateCachedSession(h)
 	}
 	return count, nil
 }

@@ -218,7 +218,11 @@ func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keep
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateAllCachedSessions(keepTokenHash)
+	return nil
 }
 func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID string) error {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires<=?", now); err != nil {
@@ -257,6 +261,55 @@ func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID stri
 	return nil
 }
 
+func (s *Store) cacheSession(th string, expiresAt, nowUnix, dbTouchedAt int64) {
+	if s == nil || th == "" {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	if s.sessionCache == nil {
+		s.sessionCache = make(map[string]sessionCacheEntry)
+	} else if len(s.sessionCache) >= 256 {
+		clear(s.sessionCache)
+	}
+	s.sessionCache[th] = sessionCacheEntry{
+		expiresAt:   expiresAt,
+		lastSeen:    nowUnix,
+		dbTouchedAt: dbTouchedAt,
+	}
+	s.sessionCacheMu.Unlock()
+}
+
+func (s *Store) invalidateCachedSession(hashes ...string) {
+	if s == nil || len(hashes) == 0 {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	for _, th := range hashes {
+		if th != "" {
+			delete(s.sessionCache, th)
+		}
+	}
+	s.sessionCacheMu.Unlock()
+}
+
+func (s *Store) invalidateAllCachedSessions(keepHash string) {
+	if s == nil {
+		return
+	}
+	keep := strings.TrimSpace(keepHash)
+	s.sessionCacheMu.Lock()
+	if keep == "" {
+		clear(s.sessionCache)
+	} else {
+		for k := range s.sessionCache {
+			if k != keep {
+				delete(s.sessionCache, k)
+			}
+		}
+	}
+	s.sessionCacheMu.Unlock()
+}
+
 func (s *Store) NewSession(ctx context.Context) (string, error) {
 	token, err := randomToken()
 	if err != nil {
@@ -267,16 +320,21 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
-	if err = pruneSessionsLocked(ctx, tx, s.now().Unix(), ""); err != nil {
+	now := s.now()
+	nowUnix := now.Unix()
+	expiresAt := now.Add(SessionLifetime).Unix()
+	if err = pruneSessionsLocked(ctx, tx, nowUnix, ""); err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", tokenHash(token), s.now().Add(SessionLifetime).Unix()); err != nil {
+	th := tokenHash(token)
+	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, expiresAt); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {
 		return "", err
 	}
-	s.recordSessionActivity(ctx, tokenHash(token), s.now().Unix())
+	s.recordSessionActivity(ctx, th, nowUnix)
+	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
 	s.recordTestCSRFSecret(token)
 	s.restoreOSProtectedConnections(ctx)
 	return token, nil
@@ -287,9 +345,33 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 	}
 	nowUnix := s.now().Unix()
 	th := tokenHash(token)
-	var valid bool
-	err := s.db.QueryRowContext(ctx, "SELECT expires>? FROM sessions WHERE token_hash=?", nowUnix, th).Scan(&valid)
-	if err != nil || !valid {
+
+	s.sessionCacheMu.Lock()
+	if entry, ok := s.sessionCache[th]; ok {
+		if entry.expiresAt <= nowUnix || nowUnix-entry.lastSeen > int64(SessionIdleTimeout.Seconds()) {
+			delete(s.sessionCache, th)
+			s.sessionCacheMu.Unlock()
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)
+			_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
+			return false
+		}
+		entry.lastSeen = nowUnix
+		touchDB := nowUnix-entry.dbTouchedAt >= 60
+		if touchDB {
+			entry.dbTouchedAt = nowUnix
+		}
+		s.sessionCache[th] = entry
+		s.sessionCacheMu.Unlock()
+		if touchDB {
+			s.recordSessionActivity(ctx, th, nowUnix)
+		}
+		return true
+	}
+	s.sessionCacheMu.Unlock()
+
+	var expiresAt int64
+	err := s.db.QueryRowContext(ctx, "SELECT expires FROM sessions WHERE token_hash=?", th).Scan(&expiresAt)
+	if err != nil || expiresAt <= nowUnix {
 		return false
 	}
 	if !s.touchSessionIdle(ctx, th, nowUnix) {
@@ -297,11 +379,13 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
 		return false
 	}
+	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
 	return true
 }
 func (s *Store) Logout(ctx context.Context, token string) error {
 	s.logoutAIConnections()
 	th := tokenHash(token)
+	s.invalidateCachedSession(th)
 	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)
 	_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
 	if err == nil && len(token) == 43 {

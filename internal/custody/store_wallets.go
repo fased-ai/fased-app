@@ -923,5 +923,8 @@ func (s *Service) DeleteWallet(ctx context.Context, walletID string) (bool, erro
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	if n > 0 && s.rpcRT != nil {
+		s.rpcRT.invalidateWallet(w.ID)
+	}
 	return n > 0, nil
 }

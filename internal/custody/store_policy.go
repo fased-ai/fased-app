@@ -17,7 +17,12 @@ import (
 // Tightening or freezing applies immediately; loosening requires confirmLoosen == true + matching expectedPolicyHash.
 func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext WalletPolicy, confirmLoosen bool, expectedPolicyHash, actor string) (WalletPublic, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	locked := true
+	defer func() {
+		if locked {
+			s.mu.Unlock()
+		}
+	}()
 	if s.closed || s.db == nil {
 		return WalletPublic{}, errors.New("custody store closed")
 	}
@@ -97,9 +102,25 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 			if rErr != nil {
 				return WalletPublic{}, rErr
 			}
+			origHash := cur.Policy.PolicyHash
 			cl := vm.Payload.Clusters["mainnet-beta"]
-			if bErr := s.verifyMiningProgramOnChain(ctx, rpcCreds.PrimaryURL, next.Mining, cl); bErr != nil {
+			locked = false
+			s.mu.Unlock()
+			bErr := s.verifyMiningProgramOnChain(ctx, rpcCreds.PrimaryURL, next.Mining, cl)
+			s.mu.Lock()
+			locked = true
+			if s.closed || s.db == nil {
+				return WalletPublic{}, errors.New("custody store closed")
+			}
+			if bErr != nil {
 				return WalletPublic{}, fmt.Errorf("%w: Mainnet WEN mining on-chain verification failed: %v", ErrPolicyDenied, bErr)
+			}
+			cur, err = s.getWalletLocked(ctx, cur.ID)
+			if err != nil {
+				return WalletPublic{}, err
+			}
+			if cur.Policy.PolicyHash != origHash {
+				return WalletPublic{}, ErrPolicyConflict
 			}
 		}
 	}

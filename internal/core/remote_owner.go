@@ -484,6 +484,9 @@ func (s *Store) changeRemoteDevicesWithRevoked(ctx context.Context, id tailnet.I
 	if err = tx.Commit(); err != nil {
 		return "", nil, err
 	}
+	if len(revokedHashes) > 0 {
+		s.invalidateCachedSession(revokedHashes...)
+	}
 	return proof, revokedHashes, nil
 }
 

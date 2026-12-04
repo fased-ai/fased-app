@@ -232,6 +232,7 @@ CREATE TABLE IF NOT EXISTS ledger (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_ledger_wallet ON ledger (wallet_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ledger_pending ON ledger (wallet_id, state) WHERE state IN ('reserved', 'broadcast', 'unknown');
 
 CREATE TABLE IF NOT EXISTS daily_usage (
 	wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
@@ -338,90 +339,98 @@ CREATE INDEX IF NOT EXISTS idx_audit_wallet ON audit_log (wallet_id, timestamp D
 	return svc, nil
 }
 
+const custodySchemaVersion = 2
+
 func (s *Service) initSignerMetaLocked(ctx context.Context) error {
-	// Idempotent schema migration for pre-Wave-S3/S5/S6 custody vaults.
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_head_hash TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_count INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_anchor_mac TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_reason TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_by TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_at INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_json TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_seq INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_verified_at INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_status_json TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_nonce BLOB`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_ciphertext BLOB`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN idle_lock_minutes INTEGER NOT NULL DEFAULT 0`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE ledger ADD COLUMN cluster TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN hd_root_id TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN derivation_path TEXT NOT NULL DEFAULT ''`)
-	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hd_roots (
-		id TEXT PRIMARY KEY,
-		name TEXT NOT NULL,
-		seed_nonce BLOB NOT NULL,
-		seed_ciphertext BLOB NOT NULL,
-		next_index INTEGER NOT NULL DEFAULT 0,
-		created_at INTEGER NOT NULL
-	)`)
-	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_keys (
-		account_id TEXT PRIMARY KEY,
-		main_address TEXT NOT NULL DEFAULT '',
-		agent_address TEXT NOT NULL,
-		network TEXT NOT NULL DEFAULT 'testnet',
-		key_nonce BLOB NOT NULL,
-		key_ciphertext BLOB NOT NULL,
-		last_nonce INTEGER NOT NULL DEFAULT 0,
-		max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
-		max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
-		max_leverage INTEGER NOT NULL DEFAULT 5,
-		allowed_assets_json TEXT NOT NULL DEFAULT '[]',
-		max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
-		auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
-		created_at INTEGER NOT NULL,
-		updated_at INTEGER NOT NULL
-	)`)
-	for _, col := range []struct {
-		name string
-		ddl  string
-	}{
-		{"max_daily_notional_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0`},
-		{"allowed_assets_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_assets_json TEXT NOT NULL DEFAULT '[]'`},
-		{"max_price_bps_deviation", `ALTER TABLE hyperliquid_keys ADD COLUMN max_price_bps_deviation INTEGER NOT NULL DEFAULT 500`},
-		{"auto_approve_max_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0`},
-		{"vault_address", `ALTER TABLE hyperliquid_keys ADD COLUMN vault_address TEXT NOT NULL DEFAULT ''`},
-		{"allowed_asset_indices_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_asset_indices_json TEXT NOT NULL DEFAULT '{}'`},
-	} {
-		if hasCol, cErr := s.tableHasColumnLocked(ctx, "hyperliquid_keys", col.name); cErr == nil && !hasCol {
-			_, _ = s.db.ExecContext(ctx, col.ddl)
+	var userVersion int
+	_ = s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&userVersion)
+	if userVersion < custodySchemaVersion {
+		// Idempotent schema migration for pre-Wave-S3/S5/S6 custody vaults.
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_head_hash TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_count INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN audit_anchor_mac TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_reason TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_by TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN global_freeze_at INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_json TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_seq INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN wen_mining_manifest_verified_at INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_status_json TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_nonce BLOB`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN default_rpc_ciphertext BLOB`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE signer_meta ADD COLUMN idle_lock_minutes INTEGER NOT NULL DEFAULT 0`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE ledger ADD COLUMN cluster TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN hd_root_id TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `ALTER TABLE wallets ADD COLUMN derivation_path TEXT NOT NULL DEFAULT ''`)
+		_, _ = s.db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_ledger_pending ON ledger (wallet_id, state) WHERE state IN ('reserved', 'broadcast', 'unknown')`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hd_roots (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			seed_nonce BLOB NOT NULL,
+			seed_ciphertext BLOB NOT NULL,
+			next_index INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_keys (
+			account_id TEXT PRIMARY KEY,
+			main_address TEXT NOT NULL DEFAULT '',
+			agent_address TEXT NOT NULL,
+			network TEXT NOT NULL DEFAULT 'testnet',
+			key_nonce BLOB NOT NULL,
+			key_ciphertext BLOB NOT NULL,
+			last_nonce INTEGER NOT NULL DEFAULT 0,
+			max_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+			max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0,
+			max_leverage INTEGER NOT NULL DEFAULT 5,
+			allowed_assets_json TEXT NOT NULL DEFAULT '[]',
+			max_price_bps_deviation INTEGER NOT NULL DEFAULT 500,
+			auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0,
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`)
+		for _, col := range []struct {
+			name string
+			ddl  string
+		}{
+			{"max_daily_notional_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN max_daily_notional_micro_usd INTEGER NOT NULL DEFAULT 0`},
+			{"allowed_assets_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_assets_json TEXT NOT NULL DEFAULT '[]'`},
+			{"max_price_bps_deviation", `ALTER TABLE hyperliquid_keys ADD COLUMN max_price_bps_deviation INTEGER NOT NULL DEFAULT 500`},
+			{"auto_approve_max_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0`},
+			{"vault_address", `ALTER TABLE hyperliquid_keys ADD COLUMN vault_address TEXT NOT NULL DEFAULT ''`},
+			{"allowed_asset_indices_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_asset_indices_json TEXT NOT NULL DEFAULT '{}'`},
+		} {
+			if hasCol, cErr := s.tableHasColumnLocked(ctx, "hyperliquid_keys", col.name); cErr == nil && !hasCol {
+				_, _ = s.db.ExecContext(ctx, col.ddl)
+			}
 		}
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_daily_usage (
+			account_id TEXT NOT NULL,
+			day_utc TEXT NOT NULL,
+			spent_micro_usd INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (account_id, day_utc)
+		)`)
+		if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
+			return err
+		}
+		_, _ = s.db.ExecContext(ctx, `UPDATE signer_meta SET wen_mining_manifest_json = lv1x_manifest_json, wen_mining_manifest_seq = lv1x_manifest_seq, wen_mining_manifest_verified_at = lv1x_manifest_verified_at WHERE id = 1 AND wen_mining_manifest_json = '' AND lv1x_manifest_json != ''`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mining_round_usage (
+			wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+			cluster TEXT NOT NULL,
+			round_slot INTEGER NOT NULL,
+			spent_lamports INTEGER NOT NULL DEFAULT 0,
+			reserved_lamports INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (wallet_id, cluster, round_slot)
+		)`)
+		_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mining_fallback_gas (
+			wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
+			day_utc TEXT NOT NULL,
+			spent_lamports INTEGER NOT NULL DEFAULT 0,
+			reserved_lamports INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (wallet_id, day_utc)
+		)`)
+		_, _ = s.db.ExecContext(ctx, `PRAGMA user_version = 2`)
 	}
-	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS hyperliquid_daily_usage (
-		account_id TEXT NOT NULL,
-		day_utc TEXT NOT NULL,
-		spent_micro_usd INTEGER NOT NULL DEFAULT 0,
-		PRIMARY KEY (account_id, day_utc)
-	)`)
-	if err := s.migrateDailyUsageClusterLocked(ctx); err != nil {
-		return err
-	}
-	_, _ = s.db.ExecContext(ctx, `UPDATE signer_meta SET wen_mining_manifest_json = lv1x_manifest_json, wen_mining_manifest_seq = lv1x_manifest_seq, wen_mining_manifest_verified_at = lv1x_manifest_verified_at WHERE id = 1 AND wen_mining_manifest_json = '' AND lv1x_manifest_json != ''`)
-	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mining_round_usage (
-		wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
-		cluster TEXT NOT NULL,
-		round_slot INTEGER NOT NULL,
-		spent_lamports INTEGER NOT NULL DEFAULT 0,
-		reserved_lamports INTEGER NOT NULL DEFAULT 0,
-		PRIMARY KEY (wallet_id, cluster, round_slot)
-	)`)
-	_, _ = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS mining_fallback_gas (
-		wallet_id TEXT NOT NULL REFERENCES wallets(id) ON DELETE CASCADE,
-		day_utc TEXT NOT NULL,
-		spent_lamports INTEGER NOT NULL DEFAULT 0,
-		reserved_lamports INTEGER NOT NULL DEFAULT 0,
-		PRIMARY KEY (wallet_id, day_utc)
-	)`)
 	if _, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO signer_meta (id) VALUES (1)`); err != nil {
 		return err
 	}

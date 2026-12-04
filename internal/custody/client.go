@@ -44,6 +44,9 @@ func NewSocketClient(sockPath string) (*SocketClient, error) {
 		return nil, errors.New("custody socket path required")
 	}
 	tr := &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			dCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
