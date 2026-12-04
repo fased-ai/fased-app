@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -38,23 +40,34 @@ type WENMiningManifestEnvelope struct {
 	Signature []byte          `json:"signature"`
 }
 
+// WENMiningManifestFcodPin captures pinned xFCOD staking program parameters in the signed manifest.
+type WENMiningManifestFcodPin struct {
+	ProgramID         string `json:"programId"`
+	Mint              string `json:"mint"`
+	ExpectedELFBytes  int    `json:"expectedElfBytes"`
+	ExpectedELFSHA256 string `json:"expectedElfSha256"`
+}
+
 // WENMiningManifestCluster describes one deployed WEN mining cluster in a signed deployment manifest.
 type WENMiningManifestCluster struct {
-	Status                    string   `json:"status"` // pending | active | deprecated
-	GenesisHash               string   `json:"genesisHash"`
-	ProgramID                 string   `json:"programId"`
-	ProgramDataAddress        string   `json:"programDataAddress"`
-	LedgerID                  string   `json:"ledgerId"`
-	Mint                      string   `json:"mint"`
-	BTCMint                   string   `json:"btcMint"`
-	ExpectedELFBytes          int      `json:"expectedElfBytes"`
-	ExpectedELFSHA256         string   `json:"expectedElfSha256"`
-	DeploymentSlot            string   `json:"deploymentSlot"`
-	AllowedUpgradeAuthorities []string `json:"allowedUpgradeAuthorities"`
-	AllowImmutable            bool     `json:"allowImmutable"`
-	MinStakeAtoms             string   `json:"minStakeAtoms"`
-	LookupTable               string   `json:"lookupTable"`
-	ReleaseNotesURL           string   `json:"releaseNotesUrl"`
+	Status                    string                    `json:"status"` // pending | active | deprecated
+	GenesisHash               string                    `json:"genesisHash"`
+	ProgramID                 string                    `json:"programId"`
+	ProgramDataAddress        string                    `json:"programDataAddress"`
+	LedgerID                  string                    `json:"ledgerId"`
+	Mint                      string                    `json:"mint"`
+	BTCMint                   string                    `json:"btcMint"`
+	ExpectedELFBytes          int                       `json:"expectedElfBytes"`
+	ExpectedELFSHA256         string                    `json:"expectedElfSha256"`
+	DeploymentSlot            string                    `json:"deploymentSlot"`
+	AllowedUpgradeAuthorities []string                  `json:"allowedUpgradeAuthorities"`
+	AllowImmutable            bool                      `json:"allowImmutable"`
+	MinStakeAtoms             string                    `json:"minStakeAtoms"`
+	LookupTable               string                    `json:"lookupTable"`
+	ReleaseNotesURL           string                    `json:"releaseNotesUrl"`
+	OracleEndpoints           []string                  `json:"oracleEndpoints,omitempty"`
+	OraclePubkeys             []string                  `json:"oraclePubkeys,omitempty"`
+	FcodStaking               *WENMiningManifestFcodPin `json:"fcodStaking,omitempty"`
 }
 
 // WENMiningManifestPayload captures the signed inner deployment payload.
@@ -86,6 +99,23 @@ type WENMiningVerifiedManifest struct {
 	CompatibilityError string                   `json:"compatibilityError,omitempty"`
 	Payload            WENMiningManifestPayload `json:"payload"`
 	RawEnvelope        []byte                   `json:"-"`
+}
+
+func isValidPublicHTTPSURLSyntax(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return false
+		}
+	}
+	return true
 }
 
 func decodeStrictJSONSingle(raw []byte, dst any) error {
@@ -244,6 +274,45 @@ func VerifyWENMiningManifest(raw []byte, opts WENMiningManifestVerifyOptions) (W
 		}
 		if _, err := hex.DecodeString(cl.ExpectedELFSHA256); err != nil {
 			return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s invalid ELF sha256", cname)
+		}
+		if len(cl.OracleEndpoints) > 0 {
+			if len(cl.OracleEndpoints) != 3 {
+				return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s oracleEndpoints must have length 3", cname)
+			}
+			for _, ep := range cl.OracleEndpoints {
+				if !isValidPublicHTTPSURLSyntax(ep) {
+					return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s invalid oracleEndpoint %q", cname, ep)
+				}
+			}
+		}
+		if len(cl.OraclePubkeys) > 0 {
+			if len(cl.OraclePubkeys) != 3 {
+				return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s oraclePubkeys must have length 3", cname)
+			}
+			seenPK := make(map[string]bool, 3)
+			for _, pk := range cl.OraclePubkeys {
+				if _, err := Key(pk); err != nil {
+					return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s invalid oraclePubkey: %w", cname, err)
+				}
+				if seenPK[pk] {
+					return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s duplicate oraclePubkey %q", cname, pk)
+				}
+				seenPK[pk] = true
+			}
+		}
+		if cl.FcodStaking != nil {
+			if _, err := Key(cl.FcodStaking.ProgramID); err != nil {
+				return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s invalid fcodStaking.programId: %w", cname, err)
+			}
+			if _, err := Key(cl.FcodStaking.Mint); err != nil {
+				return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s invalid fcodStaking.mint: %w", cname, err)
+			}
+			if cl.FcodStaking.ExpectedELFBytes <= 0 || len(cl.FcodStaking.ExpectedELFSHA256) != 64 {
+				return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s fcodStaking missing ELF pin", cname)
+			}
+			if _, err := hex.DecodeString(cl.FcodStaking.ExpectedELFSHA256); err != nil {
+				return WENMiningVerifiedManifest{}, fmt.Errorf("cluster %s invalid fcodStaking ELF sha256", cname)
+			}
 		}
 	}
 

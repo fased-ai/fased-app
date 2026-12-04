@@ -505,8 +505,8 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 			BtcClaimed:        btcClaimed,
 			StakedSOL:         float64(matched.Amount) / 1e9,
 			Nonce:             matched.Nonce,
-			SolEscape:         solEscape,
-			PartialDualEscape: partialDualEscape,
+			SolEscape:         solEscape && entryWeight.Sign() > 0,
+			PartialDualEscape: partialDualEscape && entryWeight.Sign() > 0,
 			EscapeSolLamports: unclaimedEscapeSol,
 			Revealed:          matched.Selection != nil,
 			NonceClosed:       r.nonceClose,
@@ -605,6 +605,19 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
+	}
+	if !e.fixture && entry.State == custody.LedgerBroadcast {
+		if rec, rErr := e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID); rErr == nil {
+			entry = rec
+		}
+	}
+	if entry.State == custody.LedgerFailed {
+		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		errMsg := strings.TrimSpace(entry.Error)
+		if errMsg == "" {
+			errMsg = entry.State
+		}
+		return rev, &entry, fmt.Errorf("claim transaction failed on-chain: %s", errMsg)
 	}
 	rowsMask := req.EntriesMask
 	if rowsMask == 0 {

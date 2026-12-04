@@ -213,7 +213,13 @@ type SessionRecord struct {
 	Status             string        `json:"status"`       // active | paused | stopped | closed
 	ScheduleMode       string        `json:"scheduleMode"` // every | choose | cycle | random
 	HorizonLabel       string        `json:"horizonLabel"` // 4h | 12h | 24h | 7d | 30d
-	StartMode          string        `json:"startMode"`    // now | next | plus2
+	ScheduleHours      int           `json:"scheduleHours,omitempty"`
+	ScheduleCadence    int           `json:"scheduleCadence,omitempty"`
+	ScheduleCycleOn    int           `json:"scheduleCycleOn,omitempty"`
+	ScheduleCycleOff   int           `json:"scheduleCycleOff,omitempty"`
+	SchedulePerDay     int           `json:"schedulePerDay,omitempty"`
+	ScheduleSeed       string        `json:"scheduleSeed,omitempty"`
+	StartMode          string        `json:"startMode"` // now | next | plus2
 	SelectedSlots      []uint64      `json:"selectedSlots,omitempty"`
 	RoundsCount        int           `json:"roundsCount"`
 	PerRoundSOL        float64       `json:"perRoundSol"`

@@ -365,6 +365,10 @@ export function MineComposer({
     phaseSec: phaseCountdownSec,
   } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
   const pastCommitCutoff = phaseUpper !== "COMMIT";
+  const isSessionSchedule = effectiveRounds > 1 || isCustomSchedule;
+  const rolledSessionCutoff =
+    isSessionSchedule && phaseUpper === "COMMIT" && phaseCountdownSec <= 30;
+  const effectivePastCutoff = pastCommitCutoff || rolledSessionCutoff;
   const isLiveRound = Boolean(
     round &&
     round.source !== "simulation" &&
@@ -372,17 +376,17 @@ export function MineComposer({
     round.source !== "gated",
   );
   const baseFloorMs = Math.floor(nowMs / roundPeriodMs) * roundPeriodMs;
-  const effectiveNowFloorMs = pastCommitCutoff
+  const effectiveNowFloorMs = effectivePastCutoff
     ? baseFloorMs + roundPeriodMs
     : baseFloorMs;
   const startOffset = startMode === "now" ? 0 : startMode === "next" ? 1 : 2;
   // Exact 10-minute BTC race observation window (start -> end):
-  // Entry closes at T-60s; observation always runs [T, T+10m] (never past entry-open clock!).
+  // Entry closes at T-60s (with 30s lead roll for sessions); observation always runs [T, T+10m].
   const liveEndsAtMs =
     round?.endsAt && round.endsAt > 0
       ? round.endsAt * 1000
       : effectiveNowFloorMs + roundPeriodMs;
-  const baseRaceStartMs = pastCommitCutoff
+  const baseRaceStartMs = effectivePastCutoff
     ? liveEndsAtMs + roundPeriodMs
     : liveEndsAtMs;
   const schedStartMs = baseRaceStartMs + startOffset * roundPeriodMs;
@@ -398,13 +402,22 @@ export function MineComposer({
 
   const liveEntrySlot =
     round?.roundSlot && round.roundSlot > 0
-      ? pastCommitCutoff
+      ? effectivePastCutoff
         ? round.roundSlot + 1
         : round.roundSlot
       : 0;
   const targetFirstSlot = liveEntrySlot > 0 ? liveEntrySlot + startOffset : 0;
   const targetLastSlot =
     targetFirstSlot > 0 ? targetFirstSlot + lastSlotOffset : 0;
+  const useRevealSlot =
+    startMode === "now" && phaseUpper === "REVEAL" && Boolean(round?.roundSlot);
+  const isRolledNext = Boolean(
+    targetFirstSlot > 0 &&
+    round?.roundSlot &&
+    !useRevealSlot &&
+    targetFirstSlot !== round.roundSlot,
+  );
+  const showFutureStart = startMode !== "now" || isRolledNext;
   const rollingNow = isLiveRound && phaseCountdownSec <= 0;
 
   // Live 5 SOL issuance gate & WENSAT/round estimate
@@ -1102,12 +1115,12 @@ export function MineComposer({
                 </span>
                 <b
                   title={
-                    phaseUpper === "COMMIT" && startMode === "now"
+                    !showFutureStart && phaseUpper === "COMMIT"
                       ? "Entry cutoff closes 60s before the 10-minute BTC race opens. The chart header shows the live observing race countdown."
                       : undefined
                   }
                 >
-                  {startMode !== "now"
+                  {showFutureStart
                     ? `Start · ${formatHm(schedStartMs)}`
                     : rollingNow
                       ? "Rolling…"

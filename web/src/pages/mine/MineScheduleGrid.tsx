@@ -20,6 +20,15 @@ export interface ScheduleDraft {
 
 const ROUND_MS = 600_000;
 const ENTRY_CUTOFF_MS = 60_000;
+export const SESSION_ENTRY_LEAD_MS = 30_000;
+
+export function scheduleEntryClosed(
+  startsAtMs: number,
+  now = Date.now(),
+  leadMs = SESSION_ENTRY_LEAD_MS,
+): boolean {
+  return startsAtMs + ROUND_MS - ENTRY_CUTOFF_MS <= now + leadMs;
+}
 
 export const HORIZON_HOURS: Record<ScheduleDraft["horizonLabel"], number> = {
   "4h": 4,
@@ -48,10 +57,12 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-export function openScheduleStartMs(nowMs = Date.now()): number {
+export function openScheduleStartMs(
+  nowMs = Date.now(),
+  leadMs = SESSION_ENTRY_LEAD_MS,
+): number {
   const floor = Math.floor(nowMs / ROUND_MS) * ROUND_MS;
-  const elapsed = nowMs - floor;
-  return elapsed >= ROUND_MS - ENTRY_CUTOFF_MS ? floor + ROUND_MS : floor;
+  return scheduleEntryClosed(floor, nowMs, leadMs) ? floor + ROUND_MS : floor;
 }
 
 function formatHm(ms: number): string {
@@ -548,8 +559,7 @@ export function MineScheduleGrid({
                           const slotMs = startMs + offset * ROUND_MS;
                           const label = formatDateLabel(slotMs);
                           const isSelected = activeSet.has(offset);
-                          const closed =
-                            slotMs + ROUND_MS - ENTRY_CUTOFF_MS <= nowMs;
+                          const closed = scheduleEntryClosed(slotMs, nowMs);
                           return draft.scheduleMode === "choose" ? (
                             <button
                               key={offset}

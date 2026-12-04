@@ -18,8 +18,10 @@ const (
 	historyCacheTTL         = 60 * time.Second
 	blockhashCacheTTL       = 4 * time.Second
 	altCacheTTL             = 5 * time.Minute
+	rentExemptionCacheTTL   = 5 * time.Minute
 	solPriceCacheTTL        = 5 * time.Minute
 	maxTxBySigCacheEntries  = 1000
+	maxRentCacheEntries     = 64
 	maxDASConcurrencyPerURL = 2
 	maxRetryAfterWait       = 15 * time.Second
 )
@@ -146,6 +148,11 @@ type cachedALTEntry struct {
 	expiresAt time.Time
 }
 
+type cachedRentEntry struct {
+	lamports  uint64
+	expiresAt time.Time
+}
+
 // rpcRuntime holds per-Service RPC caches, DAS concurrency semaphores, 429 cooldowns,
 // and usage/quota hooks so parallel tests never share mutable package globals.
 type rpcRuntime struct {
@@ -162,12 +169,14 @@ type rpcRuntime struct {
 	txBySigOrder   []string
 	blockhashCache map[string]cachedBlockhashEntry
 	altCache       map[string]cachedALTEntry
+	rentCache      map[string]cachedRentEntry
 	solPriceUSD    float64
 	solPriceAt     time.Time
 
 	balanceFlight   callFlight[BalanceResult]
 	historyFlight   callFlight[[]OnchainTxRecord]
 	blockhashFlight callFlight[cachedBlockhashEntry]
+	rentFlight      callFlight[uint64]
 }
 
 func newRPCRuntime(onUsage RPCUsageFunc, checkQuota RPCQuotaCheckFunc) *rpcRuntime {
@@ -181,6 +190,7 @@ func newRPCRuntime(onUsage RPCUsageFunc, checkQuota RPCQuotaCheckFunc) *rpcRunti
 		txBySig:        make(map[string]OnchainTxRecord),
 		blockhashCache: make(map[string]cachedBlockhashEntry),
 		altCache:       make(map[string]cachedALTEntry),
+		rentCache:      make(map[string]cachedRentEntry),
 	}
 }
 
@@ -302,8 +312,53 @@ func (rt *rpcRuntime) clearAll() {
 	clear(rt.balanceCache)
 	clear(rt.historyCache)
 	clear(rt.txBySig)
+	clear(rt.rentCache)
 	rt.txBySigOrder = nil
 	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) getOrFetchRentExemption(ctx context.Context, rpcURL string, dataLen uint64, fetch func(context.Context) (uint64, error)) (uint64, error) {
+	if fetch == nil {
+		return 0, errors.New("rent exemption fetch callback required")
+	}
+	if rt == nil {
+		val, err := fetch(ctx)
+		if err == nil && val == 0 {
+			return 0, errors.New("invalid zero rent exemption lamports")
+		}
+		return val, err
+	}
+	key := fmt.Sprintf("%s|%d", rpcURLHashKey(rpcURL), dataLen)
+	now := time.Now()
+	rt.mu.Lock()
+	if hit, ok := rt.rentCache[key]; ok && hit.lamports > 0 && now.Before(hit.expiresAt) {
+		rt.mu.Unlock()
+		return hit.lamports, nil
+	}
+	gen := rt.cacheGen
+	rt.mu.Unlock()
+
+	return rt.rentFlight.Do(fmt.Sprintf("%s:%d", key, gen), func() (uint64, error) {
+		val, err := fetch(ctx)
+		if err != nil {
+			return 0, err
+		}
+		if val == 0 {
+			return 0, errors.New("invalid zero rent exemption lamports")
+		}
+		rt.mu.Lock()
+		if rt.cacheGen == gen {
+			if len(rt.rentCache) >= maxRentCacheEntries {
+				clear(rt.rentCache)
+			}
+			rt.rentCache[key] = cachedRentEntry{
+				lamports:  val,
+				expiresAt: time.Now().Add(rentExemptionCacheTTL),
+			}
+		}
+		rt.mu.Unlock()
+		return val, nil
+	})
 }
 
 func (rt *rpcRuntime) getCachedTx(sig string) (OnchainTxRecord, bool) {

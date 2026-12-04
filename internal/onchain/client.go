@@ -35,6 +35,11 @@ type cachedALT struct {
 	expiresAt time.Time
 }
 
+type cachedRent struct {
+	lamports  uint64
+	expiresAt time.Time
+}
+
 type Client struct {
 	rpc      string
 	key      string
@@ -46,8 +51,7 @@ type Client struct {
 	cacheMu       sync.Mutex
 	cachedGenesis string
 	genesisExp    time.Time
-	cachedRent165 uint64
-	rent165Exp    time.Time
+	rentCache     map[uint64]cachedRent
 	cachedALTs    map[string]cachedALT
 }
 
@@ -460,20 +464,9 @@ func (c *Client) Prepare(ctx context.Context, q Quote) (Quote, error) {
 		needsRentCount++
 	}
 	if needsRentCount > 0 {
-		var perAccountRent uint64
-		c.cacheMu.Lock()
-		if c.cachedRent165 > 0 && time.Now().Before(c.rent165Exp) {
-			perAccountRent = c.cachedRent165
-		}
-		c.cacheMu.Unlock()
-		if perAccountRent == 0 {
-			if e = c.rpcCall(ctx, "getMinimumBalanceForRentExemption", []any{165, map[string]any{"commitment": "confirmed"}}, &perAccountRent); e != nil {
-				return q, e
-			}
-			c.cacheMu.Lock()
-			c.cachedRent165 = perAccountRent
-			c.rent165Exp = time.Now().Add(10 * time.Minute)
-			c.cacheMu.Unlock()
+		perAccountRent, e := c.RentExemption(ctx, 165)
+		if e != nil {
+			return q, e
 		}
 		q.RentLamports = perAccountRent * needsRentCount
 		if q.RentLamports > 6_000_000 {
@@ -886,4 +879,37 @@ func settlementError(raw json.RawMessage) (any, error) {
 		}
 	}
 	return nil, invalid
+}
+
+// RentExemption returns minimum rent-exempt lamports for dataLen using a 300s bounded cache.
+func (c *Client) RentExemption(ctx context.Context, dataLen uint64) (uint64, error) {
+	now := time.Now()
+	c.cacheMu.Lock()
+	if c.rentCache != nil {
+		if hit, ok := c.rentCache[dataLen]; ok && hit.lamports > 0 && now.Before(hit.expiresAt) {
+			c.cacheMu.Unlock()
+			return hit.lamports, nil
+		}
+	}
+	c.cacheMu.Unlock()
+
+	var lamports uint64
+	if err := c.rpcCall(ctx, "getMinimumBalanceForRentExemption", []any{dataLen, map[string]any{"commitment": "confirmed"}}, &lamports); err != nil {
+		return 0, err
+	}
+	if lamports == 0 {
+		return 0, errors.New("invalid zero rent exemption")
+	}
+	c.cacheMu.Lock()
+	if c.rentCache == nil {
+		c.rentCache = make(map[uint64]cachedRent)
+	} else if len(c.rentCache) >= 64 {
+		clear(c.rentCache)
+	}
+	c.rentCache[dataLen] = cachedRent{
+		lamports:  lamports,
+		expiresAt: time.Now().Add(5 * time.Minute),
+	}
+	c.cacheMu.Unlock()
+	return lamports, nil
 }

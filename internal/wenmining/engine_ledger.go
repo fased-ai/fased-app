@@ -3,11 +3,15 @@ package wenmining
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -143,6 +147,11 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 			offset = 1
 		case "plus2":
 			offset = 2
+		default:
+			// Match WEN SESSION_ENTRY_LEAD_MS (30s before the 60s commit cutoff => RemainingSec <= 90)
+			if cur.RemainingSec <= 90 || (cur.EndsAt > 0 && now >= cur.EndsAt-90) {
+				offset = 1
+			}
 		}
 		if cur.RoundSlot > 0 {
 			base := cur.RoundSlot + offset
@@ -152,13 +161,18 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 			// If a pipeline filters by a UTC sessionWindow (asia/london/ny), keep selectedSlots dynamic
 			// so dispatchActiveSessionsForWallet evaluates live windows until RoundsPlayed == RoundsCount.
 			if sanitizedPipe == nil || sanitizedPipe.Schedule.SessionWindow == "all" {
-				step := uint64(1)
-				if sanitizedPipe != nil && sanitizedPipe.Schedule.EveryN > 1 {
-					step = uint64(sanitizedPipe.Schedule.EveryN)
+				cadence := in.ScheduleCadence
+				if sanitizedPipe != nil && sanitizedPipe.Schedule.EveryN > 1 && cadence <= 0 {
+					cadence = sanitizedPipe.Schedule.EveryN
 				}
-				selectedSlots = make([]uint64, 0, roundsCount)
-				for i := 0; i < roundsCount; i++ {
-					selectedSlots = append(selectedSlots, base+uint64(i)*step)
+				seed := strings.TrimSpace(in.ScheduleSeed)
+				if seed == "" {
+					seed = hex.EncodeToString(b[:])
+				}
+				offsets := computeScheduleOffsets(schedMode, roundsCount, in.ScheduleHours, cadence, in.ScheduleCycleOn, in.ScheduleCycleOff, in.SchedulePerDay, seed)
+				selectedSlots = make([]uint64, 0, len(offsets))
+				for _, off := range offsets {
+					selectedSlots = append(selectedSlots, base+off)
 				}
 			}
 		}
@@ -413,4 +427,94 @@ ON CONFLICT(cluster, wallet_id, round_slot) DO UPDATE SET
 		Tags:      cleanTags,
 		UpdatedAt: nowSec,
 	}, err
+}
+
+func computeScheduleOffsets(mode string, maximum, hours, cadence, cycleOn, cycleOff, perDay int, seed string) []uint64 {
+	if maximum <= 0 {
+		return nil
+	}
+	if maximum == 1 {
+		return []uint64{0}
+	}
+	h := hours
+	if h < 1 {
+		h = 24
+	}
+	if h > 720 {
+		h = 720
+	}
+	size := h * 6
+	if size < maximum {
+		size = maximum
+	}
+	switch mode {
+	case "cycle":
+		on := max(1, cycleOn)
+		off := max(1, cycleOff)
+		period := on + off
+		out := make([]uint64, 0, min(maximum, size))
+		for i := 0; i < size && len(out) < maximum; i++ {
+			if i%period < on {
+				out = append(out, uint64(i))
+			}
+		}
+		return out
+	case "random":
+		days := max(1, (size+143)/144)
+		dayTarget := perDay
+		if dayTarget <= 0 {
+			dayTarget = max(1, (maximum+days-1)/days)
+		}
+		sum := sha256.Sum256([]byte("wen-sched:" + seed))
+		s := [4]uint32{
+			binary.LittleEndian.Uint32(sum[0:4]),
+			binary.LittleEndian.Uint32(sum[4:8]),
+			binary.LittleEndian.Uint32(sum[8:12]),
+			binary.LittleEndian.Uint32(sum[12:16]),
+		}
+		if s == [4]uint32{} {
+			s[0] = 1
+		}
+		rotl := func(x uint32, k int) uint32 { return (x << k) | (x >> (32 - k)) }
+		nextU32 := func() uint32 {
+			res := rotl(s[1]*5, 7) * 9
+			t := s[1] << 9
+			s[2] ^= s[0]
+			s[3] ^= s[1]
+			s[1] ^= s[2]
+			s[0] ^= s[3]
+			s[2] ^= t
+			s[3] = rotl(s[3], 11)
+			return res
+		}
+		out := make([]uint64, 0, min(maximum, size))
+		for d := 0; d < size && len(out) < maximum; d += 144 {
+			end := min(size, d+144)
+			chunk := make([]int, 0, end-d)
+			for slot := d; slot < end; slot++ {
+				chunk = append(chunk, slot)
+			}
+			for i := len(chunk) - 1; i > 0; i-- {
+				j := int(nextU32() % uint32(i+1))
+				chunk[i], chunk[j] = chunk[j], chunk[i]
+			}
+			take := min(dayTarget, len(chunk))
+			picked := slices.Clone(chunk[:take])
+			sort.Ints(picked)
+			for _, slot := range picked {
+				if len(out) >= maximum {
+					break
+				}
+				out = append(out, uint64(slot))
+			}
+		}
+		return out
+	default: // "every", "choose" fallback
+		step := max(1, cadence)
+		out := make([]uint64, 0, maximum)
+		for i := 0; i < maximum; i++ {
+			out = append(out, uint64(i*step))
+		}
+		return out
+	}
 }

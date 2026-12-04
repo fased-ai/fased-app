@@ -257,11 +257,33 @@ function classifyReceiptErrorStatus(msg: string): "warn" | "error" {
     low.includes("not included") ||
     low.includes("expired") ||
     low.includes("timed out") ||
-    low.includes("timeout")
+    low.includes("timeout") ||
+    low.includes("quote_unknown") ||
+    low.includes("recovery_window_exceeded") ||
+    low.includes("recovery window") ||
+    low.includes("no claimable btc")
   ) {
     return "warn";
   }
   return "error";
+}
+
+function formatMineActionError(raw: string): string {
+  const msg = String(raw || "").trim();
+  if (/QUOTE_UNKNOWN|Unknown quote/i.test(msg)) {
+    return "Quote expired — click again to refresh.";
+  }
+  if (
+    /RECOVERY_WINDOW_EXCEEDED|History outside bounded recovery window/i.test(
+      msg,
+    )
+  ) {
+    return "Saved action is past the recovery window — refresh and try Recover again.";
+  }
+  if (/No claimable BTC/i.test(msg)) {
+    return "BTC payout already settled — refreshed.";
+  }
+  return msg;
 }
 
 const DRAFT_STORAGE_KEY = "fased:mine:draft-v1";
@@ -915,6 +937,11 @@ export function MineWorkspace() {
   );
   const [rpcTesting, setRpcTesting] = useState(false);
   const [customRpcDraft, setCustomRpcDraft] = useState("");
+  const [claimProgress, setClaimProgress] = useState<{
+    current: number;
+    total: number;
+  } | null>(null);
+  const [stakeUncertain, setStakeUncertain] = useState(false);
   const [automationModalOpen, setAutomationModalOpen] = useState(false);
   const [saltBackupOpen, setSaltBackupOpen] = useState(false);
   const [saltBackupMode, setSaltBackupMode] = useState<"export" | "import">(
@@ -2321,13 +2348,17 @@ export function MineWorkspace() {
         stepUpToken,
       );
       if (!handled) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const st = classifyReceiptErrorStatus(msg);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const msg = formatMineActionError(rawMsg);
+        const st = classifyReceiptErrorStatus(rawMsg);
         emitReceipt({
           status: st,
           title: st === "warn" ? "Claim not included" : "Claim failed",
           detail: msg,
         });
+        if (/No claimable BTC|Already claimed/i.test(rawMsg)) {
+          void loadState();
+        }
       }
     } finally {
       setBusy(false);
@@ -2336,9 +2367,12 @@ export function MineWorkspace() {
 
   async function handleClaimAll(stepUpToken?: string) {
     if (!selectedWalletId) return;
+    const items = portfolio?.claimItems ?? [];
+    const totalCount = Math.max(1, items.length);
     setBusy(true);
     setError("");
     setNotice("");
+    setClaimProgress({ current: 1, total: totalCount });
     try {
       const res = await submitMiningClaimAll(
         core,
@@ -2347,6 +2381,10 @@ export function MineWorkspace() {
         ["sol", "sat", "btc"],
         stepUpToken,
       );
+      setClaimProgress({
+        current: Math.max(1, res.count),
+        total: Math.max(totalCount, res.count),
+      });
       const firstSig =
         Array.isArray(res.ledgers) && res.ledgers.length > 0
           ? extractTxSignature({ ledger: res.ledgers[0] })
@@ -2370,15 +2408,20 @@ export function MineWorkspace() {
         stepUpToken,
       );
       if (!handled) {
-        const msg = err instanceof Error ? err.message : "Claim All failed";
+        const rawMsg = err instanceof Error ? err.message : "Claim All failed";
+        const msg = formatMineActionError(rawMsg);
         setError(msg);
         emitReceipt({
-          status: classifyReceiptErrorStatus(msg),
+          status: classifyReceiptErrorStatus(rawMsg),
           title: "Claim All failed",
           detail: msg,
         });
+        if (/No claimable BTC|Already claimed/i.test(rawMsg)) {
+          void loadState();
+        }
       }
     } finally {
+      setClaimProgress(null);
       setBusy(false);
     }
   }
@@ -2394,9 +2437,12 @@ export function MineWorkspace() {
       setError("At least 1 vested WENSAT is required to Claim & Stake.");
       return;
     }
+    const items = portfolio?.claimItems ?? [];
+    const totalCount = Math.max(1, items.length);
     setBusy(true);
     setError("");
     setNotice("");
+    setClaimProgress({ current: 1, total: totalCount });
     try {
       const res = await submitMiningClaimAll(
         core,
@@ -2405,6 +2451,10 @@ export function MineWorkspace() {
         ["sol", "sat", "btc"],
         stepUpToken,
       );
+      setClaimProgress({
+        current: Math.max(1, res.count),
+        total: Math.max(totalCount, res.count),
+      });
       const confirmedSigs = (Array.isArray(res.ledgers) ? res.ledgers : [])
         .map((led) => extractTxSignature({ ledger: led }))
         .filter((sig): sig is string => Boolean(sig && sig.trim().length > 0));
@@ -2430,15 +2480,21 @@ export function MineWorkspace() {
         stepUpToken,
       );
       if (!handled) {
-        const msg = err instanceof Error ? err.message : "Claim & Stake failed";
+        const rawMsg =
+          err instanceof Error ? err.message : "Claim & Stake failed";
+        const msg = formatMineActionError(rawMsg);
         setError(msg);
         emitReceipt({
-          status: classifyReceiptErrorStatus(msg),
+          status: classifyReceiptErrorStatus(rawMsg),
           title: "Claim & Stake failed",
           detail: msg,
         });
+        if (/No claimable BTC|Already claimed/i.test(rawMsg)) {
+          void loadState();
+        }
       }
     } finally {
+      setClaimProgress(null);
       setBusy(false);
     }
   }
@@ -2594,6 +2650,7 @@ export function MineWorkspace() {
       setStepUpPending(null);
       setStepUpPassword("");
       setStepUpPasswordConfirm("");
+      setStakeUncertain(false);
       await loadState();
     } catch (err) {
       const handled = maybeHandleStepUp(
@@ -2603,14 +2660,34 @@ export function MineWorkspace() {
         stepUpToken,
       );
       if (!handled) {
-        const msg = err instanceof Error ? err.message : String(err);
-        const st = classifyReceiptErrorStatus(msg);
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const msg = formatMineActionError(rawMsg);
+        const st = classifyReceiptErrorStatus(rawMsg);
+        if (st === "warn") {
+          setStakeUncertain(true);
+        }
         emitReceipt({
           status: st,
           title: st === "warn" ? "Staking not included" : "Staking failed",
           detail: msg,
         });
+        if (/No claimable BTC|Already claimed/i.test(rawMsg)) {
+          void loadState();
+        }
       }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStakeRecover() {
+    if (core.mode !== "ready") return;
+    setBusy(true);
+    setError("");
+    try {
+      await loadState();
+      setStakeUncertain(false);
+      setNotice("Staking state refreshed.");
     } finally {
       setBusy(false);
     }
@@ -5334,6 +5411,7 @@ export function MineWorkspace() {
                 cluster={cluster}
                 selectedWalletId={selectedWalletId}
                 busy={busy}
+                claimProgress={claimProgress}
                 error={error}
                 inspectedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
                 highlightedSlot={highlightedSlot}
@@ -5391,6 +5469,7 @@ export function MineWorkspace() {
             <MineComposer
               composerTab={composerTab}
               onComposerTabChange={handleComposerTabChange}
+              claimProgress={claimProgress}
               presets={presets}
               presetId={presetId}
               weightsBps={weightsBps}
@@ -5704,6 +5783,8 @@ export function MineWorkspace() {
               onUnstake={(sat) => void handleStakeAction("unstake", sat)}
               onActivate={() => void handleStakeAction("activate")}
               onClaimBtc={() => void handleStakeAction("claim_btc")}
+              uncertain={stakeUncertain}
+              onRecover={() => void handleStakeRecover()}
               onFcodDeposit={(amt) =>
                 void handleFcodStakeAction("deposit", amt)
               }

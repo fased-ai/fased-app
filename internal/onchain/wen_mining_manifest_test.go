@@ -100,6 +100,68 @@ func TestWENMiningManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 	if err != nil || vmSchema.Compatible || !strings.Contains(vmSchema.CompatibilityError, "schema") {
 		t.Fatalf("expected schema incompatibility verdict, got compat=%v err=%q %v", vmSchema.Compatible, vmSchema.CompatibilityError, err)
 	}
+
+	// Extended manifest fields (oracleEndpoints, oraclePubkeys, fcodStaking) validate cleanly.
+	validClusters := map[string]WENMiningManifestCluster{
+		"devnet": func() WENMiningManifestCluster {
+			c := vm.Payload.Clusters["devnet"]
+			c.OracleEndpoints = []string{
+				"https://oracle0.wen.network",
+				"https://oracle1.wen.network",
+				"https://oracle2.wen.network",
+			}
+			c.OraclePubkeys = []string{
+				"C745kQBNohGPvAXLzcrQM8qUAhbjAK16sNWXCZdRtBZY",
+				"8nbSCGXsBvxcvqwcRvrjaSMzitFWxzL9B9oH2JeoDSFH",
+				"98q5JWQEcZguYuWwsjvRZ1uBFXARm3J9JQUHXwhcFfXR",
+			}
+			c.FcodStaking = &WENMiningManifestFcodPin{
+				ProgramID:         "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG",
+				Mint:              "DEWEH6Z8ft6oJ4nyD9HXXo8Ld7TkJVKyKGEY9HJ5H8hc",
+				ExpectedELFBytes:  262144,
+				ExpectedELFSHA256: strings.Repeat("b", 64),
+			}
+			return c
+		}(),
+	}
+	extPayload := WENMiningManifestPayload{
+		Schema:             WENMiningManifestSchema,
+		Sequence:           "4",
+		IssuedAt:           now - 10,
+		ExpiresAt:          now + 3600,
+		MinFasedVersion:    "0.5.0",
+		ProtocolSchemaHash: WENMiningProtocolSchemaHash,
+		Clusters:           validClusters,
+	}
+	extBytes, _ := json.Marshal(extPayload)
+	vmExt, err := VerifyWENMiningManifest(signTestManifest(t, priv, keyID, extBytes), WENMiningManifestVerifyOptions{
+		NowUnix:      now,
+		ExtraKeysHex: extra,
+	})
+	if err != nil || !vmExt.Compatible || len(vmExt.Payload.Clusters["devnet"].OracleEndpoints) != 3 {
+		t.Fatalf("expected valid extended manifest, got vm=%+v err=%v", vmExt, err)
+	}
+
+	// Private/loopback oracle endpoint or duplicate oracle pubkey must fail verification.
+	badEP := vmExt.Payload.Clusters["devnet"]
+	badEP.OracleEndpoints = []string{"https://127.0.0.1:8790", "https://oracle1.wen.network", "https://oracle2.wen.network"}
+	extPayload.Clusters = map[string]WENMiningManifestCluster{"devnet": badEP}
+	badEPBytes, _ := json.Marshal(extPayload)
+	if _, err := VerifyWENMiningManifest(signTestManifest(t, priv, keyID, badEPBytes), WENMiningManifestVerifyOptions{NowUnix: now, ExtraKeysHex: extra}); err == nil {
+		t.Fatal("expected loopback oracle endpoint to fail manifest verification")
+	}
+
+	badPK := vmExt.Payload.Clusters["devnet"]
+	badPK.OraclePubkeys = []string{
+		"C745kQBNohGPvAXLzcrQM8qUAhbjAK16sNWXCZdRtBZY",
+		"C745kQBNohGPvAXLzcrQM8qUAhbjAK16sNWXCZdRtBZY",
+		"98q5JWQEcZguYuWwsjvRZ1uBFXARm3J9JQUHXwhcFfXR",
+	}
+	extPayload.Clusters = map[string]WENMiningManifestCluster{"devnet": badPK}
+	badPKBytes, _ := json.Marshal(extPayload)
+	if _, err := VerifyWENMiningManifest(signTestManifest(t, priv, keyID, badPKBytes), WENMiningManifestVerifyOptions{NowUnix: now, ExtraKeysHex: extra}); err == nil {
+		t.Fatal("expected duplicate oracle pubkey to fail manifest verification")
+	}
 }
 
 func FuzzVerifyWENMiningManifest(f *testing.F) {
