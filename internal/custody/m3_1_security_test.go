@@ -1,6 +1,7 @@
 package custody
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 type m31KEKSource struct {
@@ -260,5 +263,42 @@ func TestVaultLockUnlockAndIdleAutoLockZeroizesMasterKey(t *testing.T) {
 			t.Fatalf("expected background idle auto-lock within 2s (os=%s), last=%+v", runtime.GOOS, st)
 		}
 		time.Sleep(25 * time.Millisecond)
+	}
+}
+
+func TestReleaseBuildRejectsDevKEKFixtureRPCAndSymlinkSealedKey(t *testing.T) {
+	origRel := onchain.FasedReleaseBuild
+	onchain.FasedReleaseBuild = "true"
+	t.Cleanup(func() { onchain.FasedReleaseBuild = origRel })
+
+	dir := t.TempDir()
+	var out, errOut bytes.Buffer
+	if err := RunDaemon([]string{"--data-dir", dir, "--allow-insecure-dev-kek"}, dir, &out, &errOut); err == nil || !strings.Contains(err.Error(), "--allow-insecure-dev-kek is disabled") {
+		t.Fatalf("expected release build to reject --allow-insecure-dev-kek, got %v", err)
+	}
+	if err := RunDaemon([]string{"--data-dir", dir, "--fixture-rpc"}, dir, &out, &errOut); err == nil || !strings.Contains(err.Error(), "--fixture-rpc is disabled") {
+		t.Fatalf("expected release build to reject --fixture-rpc, got %v", err)
+	}
+
+	if runtime.GOOS != "windows" {
+		vaultDir := filepath.Join(dir, vaultDirName)
+		if err := os.MkdirAll(vaultDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		targetFile := filepath.Join(t.TempDir(), "fake-sealed")
+		if err := os.WriteFile(targetFile, []byte(`{"version":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(targetFile, filepath.Join(vaultDir, sealedMasterKeyName)); err != nil {
+			t.Fatal(err)
+		}
+		kek := make([]byte, 32)
+		if _, _, err := loadMasterKeyWithKEK(t.Context(), vaultDir, Config{
+			DataDir:    dir,
+			DaemonMode: true,
+			KEKSource:  m31KEKSource{key: kek},
+		}, false); err == nil || (!strings.Contains(err.Error(), "symbolic link") && !strings.Contains(err.Error(), "symlink")) {
+			t.Fatalf("expected symlinked sealed master key to be rejected, got %v", err)
+		}
 	}
 }

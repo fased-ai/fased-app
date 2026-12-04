@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/fased-ai/fased-app/internal/update"
+	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
 const (
@@ -592,7 +592,7 @@ func (d *DevnetExecutor) rpcCall(ctx context.Context, method string, params any,
 		return errors.New("devnet RPC rejected bounded request")
 	}
 	var fields map[string]json.RawMessage
-	if update.StrictJSONBounded(raw, &fields, 512*1024) != nil {
+	if httpapi.StrictJSONBounded(raw, &fields, 512*1024) != nil {
 		return errors.New("invalid devnet RPC JSON response")
 	}
 	var rpcResp struct {

@@ -235,4 +235,31 @@ func TestHardenedFallbackDiscoveryForSudoSelfUpdate(t *testing.T) {
 	if before == nil || after == nil || rollback == nil {
 		t.Fatalf("expected sudo data-dir fallback to find hardened server-config.json in %s", fallbackDir)
 	}
+
+	// Symlinked targetDir resolves to BinaryPath dir; validHardenedConfigStats allows 0750/0640 and rejects world/group-write.
+	symlinkBinDir := filepath.Join(t.TempDir(), "bin-link")
+	if err := os.Symlink(binDir, symlinkBinDir); err != nil {
+		t.Fatal(err)
+	}
+	before2, after2, rollback2 := buildSelfUpdateLifecycleHooks(sudoRootDir, symlinkBinDir)
+	if before2 == nil || after2 == nil || rollback2 == nil {
+		t.Fatalf("expected symlink targetDir to discover hardened server-config.json")
+	}
+	cfgPath := filepath.Join(fallbackDir, serverConfigFile)
+	if err := os.Chmod(fallbackDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfgPath, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	dInfo, _ := os.Lstat(fallbackDir)
+	fInfo, _ := os.Lstat(cfgPath)
+	if !validHardenedConfigStats(dInfo, fInfo) {
+		t.Fatal("expected validHardenedConfigStats to accept 0750 dir and 0640 config")
+	}
+	_ = os.Chmod(cfgPath, 0o644)
+	fInfoWorld, _ := os.Lstat(cfgPath)
+	if validHardenedConfigStats(dInfo, fInfoWorld) {
+		t.Fatal("expected validHardenedConfigStats to reject world-readable config")
+	}
 }

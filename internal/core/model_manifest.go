@@ -542,6 +542,8 @@ func (s *Store) FetchAndSaveModelManifest(ctx context.Context, rawURL string) (M
 			if _, err := validPublicWebURL(req.URL.String(), allowTest); err != nil {
 				return err
 			}
+			req.Header.Del("Authorization")
+			req.Header.Del("Cookie")
 			return nil
 		},
 	}

@@ -24,8 +24,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/netguard"
-	"github.com/fased-ai/fased-app/internal/update"
 )
 
 const buildURL = "https://api.jup.ag/swap/v2/build"
@@ -188,7 +188,7 @@ func (c *Client) request(ctx context.Context, method, target string, body []byte
 		return nil, errors.New("swap service rejected bounded request")
 	}
 	var fields map[string]json.RawMessage
-	if update.StrictJSONBounded(raw, &fields, 512*1024) != nil {
+	if httpapi.StrictJSONBounded(raw, &fields, 512*1024) != nil {
 		return nil, errors.New("invalid or ambiguous swap response")
 	}
 	if c.valid != nil && c.valid() != nil {

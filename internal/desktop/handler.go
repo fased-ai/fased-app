@@ -807,8 +807,10 @@ func allowed(method, route string) bool {
 	if strings.HasPrefix(route, "/api/v1/wallets/") {
 		rel := strings.TrimPrefix(route, "/api/v1/wallets/")
 		switch rel {
-		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "vault/lock", "vault/unlock":
+		case "create", "attach", "restore", "panic-evacuate", "address-book/check", "bridge/hyperliquid/quote", "bridge/hyperliquid/prepare", "clusters/create", "clusters/import-recovery", "batch/disperse", "batch/consolidate", "batch/reclaim-rent", "vault/unlock":
 			return method == http.MethodPost
+		case "vault/lock":
+			return method == http.MethodGet || method == http.MethodPost
 		case "vault/idle-lock":
 			return method == http.MethodPut
 		case "rpc/default":
@@ -1375,7 +1377,9 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/status" || r.URL.Path == "/api/v1/mining/round" || r.URL.Path == "/api/v1/mining/protocol-stats" || r.URL.Path == "/api/v1/mining/lifecycle" || r.URL.Path == "/api/v1/mining/lifecycle/preflight-stop"):
+	case (r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/status" || r.URL.Path == "/api/v1/mining/round" || r.URL.Path == "/api/v1/mining/protocol-stats" || r.URL.Path == "/api/v1/mining/lifecycle" || r.URL.Path == "/api/v1/mining/lifecycle/preflight-stop")) ||
+		(r.Method == http.MethodPost && (r.URL.Path == "/api/v1/mining/lifecycle/activate" || r.URL.Path == "/api/v1/mining/lifecycle/resume" || r.URL.Path == "/api/v1/mining/lifecycle/reconcile" || r.URL.Path == "/api/v1/mining/lifecycle/deactivate" || r.URL.Path == "/api/v1/mining/self-keeper/toggle")) ||
+		(r.Method == http.MethodPut && (r.URL.Path == "/api/v1/mining/settings" || r.URL.Path == "/api/v1/mining/journal-notes")):
 		for key := range q {
 			if key != "cluster" && key != "walletId" {
 				return false
@@ -1424,7 +1428,8 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/policy" || r.URL.Path == "/api/v1/mining/sessions"):
+	case (r.Method == http.MethodGet || r.Method == http.MethodPut) && r.URL.Path == "/api/v1/mining/policy" ||
+		r.Method == http.MethodGet && r.URL.Path == "/api/v1/mining/sessions":
 		for key := range q {
 			if key != "walletId" {
 				return false

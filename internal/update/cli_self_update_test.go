@@ -191,9 +191,13 @@ func TestSprint6CSelfUpdateCLIEd25519TarGzAndWindowsZip(t *testing.T) {
 		t.Fatalf("expected Ed25519 signature rejection, got %v", err)
 	}
 
-	// 4. Path traversal archive MUST fail closed!
+	// 4. Path traversal archive MUST fail closed without staging anything!
 	evilTar := buildTestTarGz(t, map[string][]byte{"../../evil/fased-app": []byte("pwn")})
-	if _, err := extractBinariesFromTarGz(evilTar, map[string]bool{"fased-app": true}); err == nil || !strings.Contains(err.Error(), "path traversal") {
+	evilPath := filepath.Join(t.TempDir(), "evil.tar.gz")
+	if err := os.WriteFile(evilPath, evilTar, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := streamExtractBinariesFromTarGz(evilPath, t.TempDir(), map[string]bool{"fased-app": true}); err == nil || !strings.Contains(err.Error(), "path traversal") {
 		t.Fatalf("expected tar-slip rejection, got %v", err)
 	}
 
@@ -431,5 +435,43 @@ func TestSelfUpdateFailClosedSignatureAndAutomaticRollback(t *testing.T) {
 		CheckOnly:           true,
 	}); badCAErr == nil {
 		t.Fatal("expected invalid CACertPEM rejection")
+	}
+}
+
+func TestStreamExtractZipTraversalAndAtomicPrevCopy(t *testing.T) {
+	t.Parallel()
+	stageDir := t.TempDir()
+	evilZip := buildTestZip(t, map[string][]byte{"../evil/fased-app.exe": []byte("pwn")})
+	evilZipPath := filepath.Join(t.TempDir(), "evil.zip")
+	if err := os.WriteFile(evilZipPath, evilZip, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := streamExtractBinariesFromZip(evilZipPath, stageDir, map[string]bool{"fased-app.exe": true}); err == nil || !strings.Contains(err.Error(), "path traversal") {
+		t.Fatalf("expected zip-slip rejection, got %v", err)
+	}
+	entries, _ := os.ReadDir(stageDir)
+	if len(entries) != 0 {
+		t.Fatalf("expected clean stageDir after failed zip extraction, got %v", entries)
+	}
+
+	binDir := t.TempDir()
+	orig := filepath.Join(binDir, "fased-app")
+	prev := orig + ".prev"
+	payload := bytes.Repeat([]byte("FASED"), 10000)
+	if err := os.WriteFile(orig, payload, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyExecutableFileSynced(orig, prev); err != nil {
+		t.Fatalf("copyExecutableFileSynced: %v", err)
+	}
+	if err := os.WriteFile(orig, []byte("new-broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := restoreBackedUpBinary(prev, orig, false); err != nil {
+		t.Fatalf("restoreBackedUpBinary: %v", err)
+	}
+	got, err := os.ReadFile(orig)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("restored binary mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
 	}
 }
