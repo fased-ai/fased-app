@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"testing"
 	"unicode/utf8"
 )
 
@@ -410,7 +409,8 @@ func PrepareCodexShadowHome(configDir, shadowHome string) (string, error) {
 			}
 		}
 	}
-	if !allowedRoot && testing.Testing() {
+	isTestBin := len(os.Args) > 0 && (strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe"))
+	if !allowedRoot && isTestBin {
 		if tmpDir := filepath.Clean(os.TempDir()); tmpDir != "" {
 			if resolvedTmp, et := resolveExistingAncestor(tmpDir); et == nil {
 				if rel, relErr := filepath.Rel(resolvedTmp, cleanShadow); relErr == nil && rel != "." && !strings.HasPrefix(rel, "..") {

@@ -178,6 +178,8 @@ export function main() {
         "build",
         "-buildvcs=false",
         "-trimpath",
+        "-tags",
+        "fased_release",
         "-ldflags",
         ldflags,
         "-o",

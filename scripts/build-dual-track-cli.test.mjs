@@ -237,3 +237,11 @@ test("buildDesktopReleaseManifest matches update.ParseDesktopManifest structure"
   });
   assert.equal(legacyManifest.releaseTag, "v0.1.37-desktop");
 });
+
+test("build-dual-track-cli compiles official CLI binaries with -tags fased_release", () => {
+  const src = readFileSync(
+    new URL("./build-dual-track-cli.mjs", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /"-tags",\s*"fased_release"/);
+});

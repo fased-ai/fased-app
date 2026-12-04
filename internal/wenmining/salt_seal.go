@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"testing"
 
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 	"golang.org/x/crypto/argon2"
 )
@@ -191,7 +191,7 @@ func (e *Engine) ExportSaltBackup(ctx context.Context, req SaltBackupExportReque
 	}
 	kdfTime := uint32(saltBackupKDFTimeProd)
 	kdfMem := uint32(saltBackupKDFMemProd)
-	if testing.Testing() && os.Getenv("FASED_FAST_TEST_KDF") == "1" {
+	if !onchain.IsReleaseBuild() && len(os.Args) > 0 && (strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe")) && os.Getenv("FASED_FAST_TEST_KDF") == "1" {
 		kdfTime = saltBackupKDFTimeFast
 		kdfMem = saltBackupKDFMemFast
 	}

@@ -6,6 +6,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -57,6 +58,8 @@ function load() {
 }
 function usePreferenceState() {
   const [preferences, setPreferences] = useState(load);
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
   const [storageError, setStorageError] = useState(false);
   const [catalogTick, setCatalogTick] = useState(0);
   const language = resolveLanguage(preferences.language, navigator.languages);
@@ -96,9 +99,11 @@ function usePreferenceState() {
   useEffect(() => {
     if (isLanguageLoaded(language)) return;
     let active = true;
-    void ensureLanguageLoaded(language).then(() => {
-      if (active) setCatalogTick((n) => n + 1);
-    });
+    void ensureLanguageLoaded(language)
+      .then(() => {
+        if (active) setCatalogTick((n) => n + 1);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -112,27 +117,25 @@ function usePreferenceState() {
     return () => window.removeEventListener("storage", onStorage);
   }, []);
   const update = useCallback((patch: Partial<UIPreferences>) => {
-    setPreferences((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(next));
-        setStorageError(false);
-      } catch {
-        setStorageError(true);
-      }
-      if (patch.language !== undefined) {
-        const nextLanguage = resolveLanguage(
-          next.language,
-          navigator.languages,
-        );
-        if (!isLanguageLoaded(nextLanguage)) {
-          void ensureLanguageLoaded(nextLanguage).then(() => {
+    const next = { ...preferencesRef.current, ...patch };
+    preferencesRef.current = next;
+    setPreferences(next);
+    try {
+      localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(next));
+      setStorageError(false);
+    } catch {
+      setStorageError(true);
+    }
+    if (patch.language !== undefined) {
+      const nextLanguage = resolveLanguage(next.language, navigator.languages);
+      if (!isLanguageLoaded(nextLanguage)) {
+        void ensureLanguageLoaded(nextLanguage)
+          .then(() => {
             setCatalogTick((n) => n + 1);
-          });
-        }
+          })
+          .catch(() => {});
       }
-      return next;
-    });
+    }
   }, []);
   const t = useCallback(
     (key: string, values?: Record<string, string | number>) => {

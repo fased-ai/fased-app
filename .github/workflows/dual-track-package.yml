@@ -135,7 +135,12 @@ jobs:
       - name: Build core binary with release version
         env:
           FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
-        run: node scripts/build-core.mjs --version=${{ env.FASED_RELEASE_VERSION }}
+        run: |
+          if [ -z "${FASED_MANIFEST_PUBKEY_HEX:-}" ]; then
+            echo "FASED_MANIFEST_PUBKEY_HEX secret is required" >&2
+            exit 1
+          fi
+          node scripts/build-core.mjs --version=${{ env.FASED_RELEASE_VERSION }}
       - name: Linux desktop packaging unit checks
         if: runner.os == 'Linux'
         run: node --test scripts/linux-desktop-package.test.mjs

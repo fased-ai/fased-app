@@ -162,7 +162,7 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 
 	binPayload := []byte("fased-app-v1")
 	serverBinaryInstaller = func(target string) (string, error) {
-		if err := os.WriteFile(target, binPayload, 0o755); err != nil {
+		if err := os.WriteFile(target, binPayload, 0o700); err != nil {
 			return "", err
 		}
 		return target, nil
@@ -194,6 +194,9 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	}
 
 	binPath := filepath.Join(binDir, serverBinaryName("linux"))
+	if st, statErr := os.Stat(binPath); statErr != nil || st.Mode().Perm() != 0o755 {
+		t.Fatalf("hardened install binary mode = %v (err=%v), want 0755", st, statErr)
+	}
 	appUnitPath := filepath.Join(serviceDir, hardenedAppUnitName)
 	signerUnitPath := filepath.Join(serviceDir, hardenedSignerUnitName)
 	v1AppUnit, _ := os.ReadFile(appUnitPath)
@@ -250,8 +253,8 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "rolled back") {
 		t.Fatalf("expected hardened upgrade rollback error, got %v", err)
 	}
-	if ownershipCalls != 1 {
-		t.Fatalf("expected 1 ownership fix call during upgrade, got %d", ownershipCalls)
+	if ownershipCalls != 2 {
+		t.Fatalf("expected 2 ownership fix calls (install + rollback), got %d", ownershipCalls)
 	}
 	// Rollback MUST stop services before restoring/restarting!
 	if len(sysCalls) < 9 || sysCalls[5][0] != "stop" || sysCalls[8][0] != "start" {

@@ -10,11 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/vault"
 )
 
@@ -411,10 +411,17 @@ func (s *Store) VerifyCSRF(provided, token string) bool {
 	return auth.VerifyCSRFWithSecret(s.csrfSecret, provided, token)
 }
 
-var testCSRFSecrets sync.Map // testing.Testing() only: tokenHash -> []byte
+var testCSRFSecrets sync.Map // test-binary only: tokenHash -> []byte
+
+func isGoTestBinary() bool {
+	if onchain.IsReleaseBuild() || len(os.Args) == 0 {
+		return false
+	}
+	return strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe")
+}
 
 func (s *Store) recordTestCSRFSecret(token string) {
-	if !testing.Testing() || s == nil || len(s.csrfSecret) == 0 || token == "" {
+	if !isGoTestBinary() || s == nil || len(s.csrfSecret) == 0 || token == "" {
 		return
 	}
 	cp := append([]byte(nil), s.csrfSecret...)
@@ -422,7 +429,7 @@ func (s *Store) recordTestCSRFSecret(token string) {
 }
 
 func csrfToken(token string) string {
-	if testing.Testing() {
+	if isGoTestBinary() {
 		if v, ok := testCSRFSecrets.Load(tokenHash(token)); ok {
 			if sec, ok2 := v.([]byte); ok2 && len(sec) == 32 {
 				return auth.CSRFTokenWithSecret(sec, token)

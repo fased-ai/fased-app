@@ -302,3 +302,57 @@ func TestReleaseBuildRejectsDevKEKFixtureRPCAndSymlinkSealedKey(t *testing.T) {
 		}
 	}
 }
+
+func TestListenCustodyTransportPreservesGroupSharedDirOverOwnerSocket(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix socket permissions apply to unix targets")
+	}
+	baseDir, err := os.MkdirTemp("", "csock-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(baseDir) })
+
+	sharedDir := filepath.Join(baseDir, "signer")
+	appSock := filepath.Join(sharedDir, "app.sock")
+	ownerSock := filepath.Join(sharedDir, "owner.sock")
+
+	// Simulate hardened systemd layout: app.sock sets group-shared 0750, then owner.sock binds with socketGID=-1.
+	ln1, _, err := listenCustodyTransport(appSock, os.Getuid(), 0o660, os.Getgid())
+	if err != nil {
+		t.Fatalf("listen app.sock: %v", err)
+	}
+	defer ln1.Close()
+
+	ln2, _, err := listenCustodyTransport(ownerSock, os.Getuid(), 0o600, -1)
+	if err != nil {
+		t.Fatalf("listen owner.sock: %v", err)
+	}
+	defer ln2.Close()
+
+	st, err := os.Stat(sharedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := st.Mode().Perm(); perm != 0o750 {
+		t.Fatalf("shared socket dir perm = %04o, want 0750 (owner.sock must not clobber group-shared dir to 0700)", perm)
+	}
+
+	// Standalone loose directory (e.g. 0755) with socketGID=-1 MUST still tighten to 0700.
+	looseDir := filepath.Join(baseDir, "loose")
+	if err := os.MkdirAll(looseDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ln3, _, err := listenCustodyTransport(filepath.Join(looseDir, "app.sock"), os.Getuid(), 0o600, -1)
+	if err != nil {
+		t.Fatalf("listen loose app.sock: %v", err)
+	}
+	defer ln3.Close()
+	stLoose, err := os.Stat(looseDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := stLoose.Mode().Perm(); perm != 0o700 {
+		t.Fatalf("loose socket dir perm = %04o, want 0700", perm)
+	}
+}
