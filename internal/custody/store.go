@@ -390,6 +390,8 @@ func (s *Service) initSignerMetaLocked(ctx context.Context) error {
 		{"allowed_assets_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_assets_json TEXT NOT NULL DEFAULT '[]'`},
 		{"max_price_bps_deviation", `ALTER TABLE hyperliquid_keys ADD COLUMN max_price_bps_deviation INTEGER NOT NULL DEFAULT 500`},
 		{"auto_approve_max_micro_usd", `ALTER TABLE hyperliquid_keys ADD COLUMN auto_approve_max_micro_usd INTEGER NOT NULL DEFAULT 0`},
+		{"vault_address", `ALTER TABLE hyperliquid_keys ADD COLUMN vault_address TEXT NOT NULL DEFAULT ''`},
+		{"allowed_asset_indices_json", `ALTER TABLE hyperliquid_keys ADD COLUMN allowed_asset_indices_json TEXT NOT NULL DEFAULT '{}'`},
 	} {
 		if hasCol, cErr := s.tableHasColumnLocked(ctx, "hyperliquid_keys", col.name); cErr == nil && !hasCol {
 			_, _ = s.db.ExecContext(ctx, col.ddl)
@@ -620,6 +622,17 @@ func (s *Service) migrateDailyUsageClusterLocked(ctx context.Context) error {
 	return nil
 }
 
+// IsOwnedWalletAddress reports whether pubkey belongs to a wallet managed by this signer vault.
+func (s *Service) IsOwnedWalletAddress(ctx context.Context, pubkey string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return false
+	}
+	owned, _ := s.isOwnedWalletAddressLocked(ctx, pubkey)
+	return owned
+}
+
 func (s *Service) isGlobalFrozenLocked(ctx context.Context) (bool, string) {
 	if s.db == nil {
 		return true, "custody store closed"
@@ -627,7 +640,7 @@ func (s *Service) isGlobalFrozenLocked(ctx context.Context) (bool, string) {
 	var active int
 	var reason string
 	if err := s.db.QueryRowContext(ctx, `SELECT global_freeze, global_freeze_reason FROM signer_meta WHERE id = 1`).Scan(&active, &reason); err != nil {
-		return false, ""
+		return true, "global freeze state unavailable"
 	}
 	return active != 0, reason
 }
@@ -703,6 +716,7 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	_ = s.db.QueryRowContext(ctx,
 		`SELECT owner_pw_salt, owner_pw_hash, audit_head_hash, audit_count, audit_anchor_mac FROM signer_meta WHERE id = 1`,
 	).Scan(&pwSalt, &pwHash, &auditHead, &auditCount, &anchorMAC)
+	defer clear(pwHash)
 	hasOwner := len(pwSalt) == 16 && len(pwHash) == 32
 	var passkeyCount int
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM owner_passkeys`).Scan(&passkeyCount)
@@ -710,8 +724,8 @@ func (s *Service) SecurityStatus(ctx context.Context) (SecurityStatus, error) {
 	auditAnchorValid := false
 	if auditCount == 0 && auditHead == "" {
 		auditAnchorValid = true
-	} else if anchorMAC != "" && len(s.auditHMACKey) == 32 {
-		auditAnchorValid = hmac.Equal([]byte(anchorMAC), []byte(computeAuditAnchorMAC(s.auditHMACKey, auditCount, auditHead)))
+	} else if len(s.auditHMACKey) == 32 {
+		auditAnchorValid = anchorMAC != "" && hmac.Equal([]byte(anchorMAC), []byte(computeAuditAnchorMAC(s.auditHMACKey, auditCount, auditHead)))
 	} else if auditCount > 0 && auditHead != "" {
 		auditAnchorValid = true
 	}

@@ -119,6 +119,34 @@ func (s *Service) SubmitHardwareSignedReview(ctx context.Context, walletID, revi
 	return s.executePreparedReview(ctx, walletID, reviewID, signedTxBase64, firstStr(actor, "hardware-device"))
 }
 
+func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, reviewID, policyHash, connectionsHash string, allowGlobalFreeze bool) (int64, error) {
+	if s.closed || s.db == nil {
+		return 0, errors.New("custody store closed")
+	}
+	if !allowGlobalFreeze {
+		if frozen, reason := s.isGlobalFrozenLocked(ctx); frozen {
+			return 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(reason, "owner freeze"))
+		}
+	}
+	var curRevRaw string
+	if qErr := s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, reviewID, walletID).Scan(&curRevRaw); qErr != nil {
+		return 0, ErrReviewNotFound
+	}
+	var curRev WalletReview
+	if uErr := json.Unmarshal([]byte(curRevRaw), &curRev); uErr != nil || curRev.Status != ReviewStatusPrepared {
+		return 0, fmt.Errorf("review %s is %s, not prepared", reviewID, curRev.Status)
+	}
+	nowSec := s.now().UTC().Unix()
+	if curRev.ExpiresAt > 0 && nowSec > curRev.ExpiresAt {
+		return 0, fmt.Errorf("%w: review expired; re-prepare a fresh transaction", ErrPolicyDenied)
+	}
+	curW, wErr := s.getWalletLocked(ctx, walletID)
+	if wErr != nil || curW.Policy.Frozen || curW.Policy.PolicyHash != policyHash || ComputeConnectionsHash(curW.Connections) != connectionsHash {
+		return 0, fmt.Errorf("%w: wallet state changed during signing preparation", ErrPolicyConflict)
+	}
+	return nowSec, nil
+}
+
 func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID, hardwareSignedB64, actor string) (LedgerEntry, error) {
 	s.mu.Lock()
 	if s.closed || s.db == nil {
@@ -229,9 +257,11 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 				return LedgerEntry{}, fmt.Errorf("%w: live Mainnet BPF verification failed: %v", ErrPolicyDenied, bErr)
 			}
 			s.mu.Lock()
-			if s.closed || s.db == nil {
+			var reErr error
+			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+			if reErr != nil {
 				s.mu.Unlock()
-				return LedgerEntry{}, errors.New("custody store closed")
+				return LedgerEntry{}, reErr
 			}
 		}
 	}
@@ -258,25 +288,11 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			s.mu.Unlock()
 			freshBH, freshLVH, bhErr := s.fetchBlockhashOrFixture(ctx, w.ID, rpcRefresh.PrimaryURL, rpcRefresh.FallbackURL)
 			s.mu.Lock()
-			if s.closed || s.db == nil {
+			var reErr error
+			nowSec, reErr = s.recheckReviewAndWalletLocked(ctx, w.ID, review.ID, review.PolicyHash, review.ConnectionsHash, panicToVaultOK)
+			if reErr != nil {
 				s.mu.Unlock()
-				return LedgerEntry{}, errors.New("custody store closed")
-			}
-			// Re-verify review & wallet invariants after reacquiring mutex.
-			var curRevRaw string
-			if qErr := s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, review.ID, w.ID).Scan(&curRevRaw); qErr != nil {
-				s.mu.Unlock()
-				return LedgerEntry{}, ErrReviewNotFound
-			}
-			var curRev WalletReview
-			if uErr := json.Unmarshal([]byte(curRevRaw), &curRev); uErr != nil || curRev.Status != ReviewStatusPrepared {
-				s.mu.Unlock()
-				return LedgerEntry{}, fmt.Errorf("review %s is %s, not prepared", review.ID, curRev.Status)
-			}
-			curW, wErr := s.getWalletLocked(ctx, w.ID)
-			if wErr != nil || curW.Policy.Frozen || curW.Policy.PolicyHash != review.PolicyHash || ComputeConnectionsHash(curW.Connections) != review.ConnectionsHash {
-				s.mu.Unlock()
-				return LedgerEntry{}, fmt.Errorf("%w: wallet state changed during blockhash refresh", ErrPolicyConflict)
+				return LedgerEntry{}, reErr
 			}
 			if bhErr == nil {
 				if updatedMsg, repErr := ReplaceSolanaMessageBlockhash(msgBytes, freshBH); repErr == nil {

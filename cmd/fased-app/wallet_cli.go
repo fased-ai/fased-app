@@ -105,7 +105,7 @@ func readCLIOwnerPassword(in *os.File, errOut io.Writer, passFile string) (strin
 func openCLIWalletBackend(ctx context.Context, dataDir, explicitSocket string) (custody.Backend, *custody.SocketClient, *custody.Service, error) {
 	sock := strings.TrimSpace(explicitSocket)
 	if sock == "" {
-		candidate := filepath.Join(dataDir, "signer-vault", "owner.sock")
+		candidate := custody.DefaultOwnerEndpoint(dataDir)
 		if ok, _ := custody.ProbeSocketAt(ctx, candidate); ok {
 			sock = candidate
 		}

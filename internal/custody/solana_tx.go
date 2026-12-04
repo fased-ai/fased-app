@@ -333,6 +333,7 @@ func ParseSolanaKeypair64(raw []byte) (ed25519.PrivateKey, string, error) {
 	}
 	decoded, err := Base58Decode(trimmed)
 	if err != nil || len(decoded) != ed25519.PrivateKeySize {
+		clear(decoded)
 		return nil, "", errors.New("expected 64-byte Solana JSON array or Base58 private key")
 	}
 	priv := ed25519.NewKeyFromSeed(decoded[:32])

@@ -105,6 +105,9 @@ func NewHTTPHandler(store *Store, baseURL, publicOrigin string, assets fs.FS) (*
 func (h *HTTPHandler) SetRequirePassword(v bool) {
 	h.requirePassword = v
 }
+func (h *HTTPHandler) SetProxySharedSecret(secret string) {
+	h.proxySharedSecret = strings.TrimSpace(secret)
+}
 func isLoopbackHost(host string) bool { return httpapi.IsLoopbackHost(host) }
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	httpapi.SetSecurityHeaders(w)

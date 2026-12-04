@@ -528,61 +528,67 @@ func TestSignHyperliquidOrderSignerAuthoritativePolicyDailyCapAndStepUp(t *testi
 		ExpiresAt:                 nowTime.Unix() + 600,
 	}
 
-	stepProof := func(nonce uint64) context.Context {
+	stepProof := func(intent venuecrypto.HyperliquidOrderIntent) context.Context {
 		t.Helper()
-		pr, _, pErr := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-sign", "ven_hl_auth")
+		dig := HyperliquidOrderProofDigest("ven_hl_auth", intent, widePolicy)
+		pr, _, pErr := appCli.AuthorizeOwnerActionBound(ctx, ownerPass, "hyperliquid-sign", "ven_hl_auth", dig)
 		if pErr != nil {
-			t.Fatalf("AuthorizeOwnerAction(hyperliquid-sign, nonce=%d): %v", nonce, pErr)
+			t.Fatalf("AuthorizeOwnerActionBound(hyperliquid-sign, nonce=%d): %v", intent.Nonce, pErr)
 		}
 		return WithOwnerProof(ctx, pr)
 	}
 
 	// 1. Disallowed asset ETH rejected even though widePolicy allows ETH.
-	_, err = appCli.SignHyperliquidOrder(stepProof(1), "ven_hl_auth", venuecrypto.HyperliquidOrderIntent{
+	ethOrder := venuecrypto.HyperliquidOrderIntent{
 		Network: "testnet", Asset: "ETH", AssetIndex: 1, IsBuy: true,
 		LimitPrice: "3000", Size: "0.1", ReferenceMarkPrice: "3000",
 		Leverage: 2, TimeInForce: "Gtc", Grouping: "na", Nonce: 1, ExpiresAt: nowTime.Unix() + 300,
-	}, widePolicy)
+	}
+	_, err = appCli.SignHyperliquidOrder(stepProof(ethOrder), "ven_hl_auth", ethOrder, widePolicy)
 	if !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "vault allowedAssets") {
 		t.Fatalf("expected vault allowedAssets rejection, got %v", err)
 	}
 
 	// 2. Stored leverage cap (4x) beats widePolicy (25x).
-	_, err = appCli.SignHyperliquidOrder(stepProof(2), "ven_hl_auth", venuecrypto.HyperliquidOrderIntent{
+	lev5Order := venuecrypto.HyperliquidOrderIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, IsBuy: true,
 		LimitPrice: "50000", Size: "0.01", ReferenceMarkPrice: "50000",
 		Leverage: 5, TimeInForce: "Gtc", Grouping: "na", Nonce: 2, ExpiresAt: nowTime.Unix() + 300,
-	}, widePolicy)
+	}
+	_, err = appCli.SignHyperliquidOrder(stepProof(lev5Order), "ven_hl_auth", lev5Order, widePolicy)
 	if !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "leverage 5x") {
 		t.Fatalf("expected stored leverage 4x rejection, got %v", err)
 	}
 
 	// 3. Stored per-order notional cap ($1,000) beats widePolicy ($10,000).
-	_, err = appCli.SignHyperliquidOrder(stepProof(3), "ven_hl_auth", venuecrypto.HyperliquidOrderIntent{
+	notionalOrder := venuecrypto.HyperliquidOrderIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, IsBuy: true,
 		LimitPrice: "50000", Size: "0.025", ReferenceMarkPrice: "50000", // $1,250
 		Leverage: 3, TimeInForce: "Gtc", Grouping: "na", Nonce: 3, ExpiresAt: nowTime.Unix() + 300,
-	}, widePolicy)
+	}
+	_, err = appCli.SignHyperliquidOrder(stepProof(notionalOrder), "ven_hl_auth", notionalOrder, widePolicy)
 	if !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "notional") {
 		t.Fatalf("expected stored notional cap rejection, got %v", err)
 	}
 
 	// 4. Missing ReferenceMarkPrice fails closed whenever price collar is configured.
-	_, err = appCli.SignHyperliquidOrder(stepProof(4), "ven_hl_auth", venuecrypto.HyperliquidOrderIntent{
+	noMarkOrder := venuecrypto.HyperliquidOrderIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, IsBuy: true,
 		LimitPrice: "50000", Size: "0.01", ReferenceMarkPrice: "",
 		Leverage: 3, TimeInForce: "Gtc", Grouping: "na", Nonce: 4, ExpiresAt: nowTime.Unix() + 300,
-	}, widePolicy)
+	}
+	_, err = appCli.SignHyperliquidOrder(stepProof(noMarkOrder), "ven_hl_auth", noMarkOrder, widePolicy)
 	if !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "referenceMarkPrice") {
 		t.Fatalf("expected missing referenceMarkPrice rejection, got %v", err)
 	}
 
 	// 5. Stored 300 bps price collar rejects 500 bps deviation even though widePolicy sets 2000 bps.
-	_, err = appCli.SignHyperliquidOrder(stepProof(5), "ven_hl_auth", venuecrypto.HyperliquidOrderIntent{
+	collarOrder := venuecrypto.HyperliquidOrderIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, IsBuy: true,
 		LimitPrice: "52500", Size: "0.01", ReferenceMarkPrice: "50000",
 		Leverage: 3, TimeInForce: "Gtc", Grouping: "na", Nonce: 5, ExpiresAt: nowTime.Unix() + 300,
-	}, widePolicy)
+	}
+	_, err = appCli.SignHyperliquidOrder(stepProof(collarOrder), "ven_hl_auth", collarOrder, widePolicy)
 	if !errors.Is(err, ErrPolicyDenied) || !strings.Contains(err.Error(), "300 bps") {
 		t.Fatalf("expected 300 bps collar rejection, got %v", err)
 	}
@@ -613,7 +619,7 @@ func TestSignHyperliquidOrderSignerAuthoritativePolicyDailyCapAndStepUp(t *testi
 	if _, err := appCli.SignHyperliquidOrder(ctx, "ven_hl_auth", order800, widePolicy); !errors.Is(err, ErrOwnerAuthRequired) {
 		t.Fatalf("expected ErrOwnerAuthRequired for $800 > $600 auto-approve without proof, got %v", err)
 	}
-	if _, err := appCli.SignHyperliquidOrder(stepProof(11), "ven_hl_auth", order800, widePolicy); err != nil {
+	if _, err := appCli.SignHyperliquidOrder(stepProof(order800), "ven_hl_auth", order800, widePolicy); err != nil {
 		t.Fatalf("expected $800 order with owner proof to succeed (daily spent becomes $1,300), got %v", err)
 	}
 

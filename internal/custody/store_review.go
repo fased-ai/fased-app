@@ -812,16 +812,21 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 			s.mu.Unlock()
 			return WalletReview{}, fmt.Errorf("%w: swap output %d micro-USDC for %d lamports fails minimum price floor", ErrPolicyDenied, outRaw, inRaw)
 		}
-		if q.InputMint == onchain.USDC {
-			estimatedUSD = float64(inRaw) / 1_000_000.0
-		} else if q.OutputMint == onchain.USDC {
-			estimatedUSD = float64(outRaw) / 1_000_000.0
-		} else if q.InputMint == onchain.SOL {
-			estimatedUSD = max(effectiveSOLValuationUSD(solPriceUSD, inRaw, 0), req.EstimatedUSD)
-		} else if q.OutputMint == onchain.SOL {
-			estimatedUSD = max(effectiveSOLValuationUSD(solPriceUSD, outRaw, 0), req.EstimatedUSD)
-		} else if req.EstimatedUSD > 0 {
+		estimatedUSD = 0
+		if req.EstimatedUSD > estimatedUSD {
 			estimatedUSD = req.EstimatedUSD
+		}
+		if q.InputMint == onchain.USDC {
+			estimatedUSD = max(estimatedUSD, float64(inRaw)/1_000_000.0)
+		}
+		if q.OutputMint == onchain.USDC {
+			estimatedUSD = max(estimatedUSD, float64(outRaw)/1_000_000.0)
+		}
+		if q.InputMint == onchain.SOL {
+			estimatedUSD = max(estimatedUSD, effectiveSOLValuationUSD(solPriceUSD, inRaw, 0))
+		}
+		if q.OutputMint == onchain.SOL {
+			estimatedUSD = max(estimatedUSD, effectiveSOLValuationUSD(solPriceUSD, outRaw, 0))
 		}
 		if w.Policy.MaxDailyUSD > 0 && estimatedUSD > w.Policy.MaxDailyUSD {
 			s.mu.Unlock()
