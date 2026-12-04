@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 func desktopManifestFixture() DesktopManifest {
@@ -182,5 +184,22 @@ func TestParseDesktopManifestSigningByPlatformPreservesFalseFields(t *testing.T)
 	}
 	if gotFalse.SigningByPlatform["linux"].Attested == nil || *gotFalse.SigningByPlatform["linux"].Attested {
 		t.Fatalf("expected linux.attested=false, got %+v", gotFalse.SigningByPlatform["linux"])
+	}
+}
+
+func TestParseVerifiedDesktopManifestFailClosedInReleaseBuild(t *testing.T) {
+	orig := onchain.FasedReleaseBuild
+	onchain.FasedReleaseBuild = "true"
+	t.Cleanup(func() { onchain.FasedReleaseBuild = orig })
+
+	if !RequireManifestSignature() {
+		t.Fatal("expected RequireManifestSignature() == true in release build")
+	}
+	raw, err := json.Marshal(desktopManifestFixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseVerifiedDesktopManifest(raw, nil, nil); err == nil {
+		t.Fatal("expected ParseVerifiedDesktopManifest to fail closed without key/signature in release build")
 	}
 }

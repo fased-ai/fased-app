@@ -290,6 +290,9 @@ func fetchPublicDesktopRelease(
 	if kErr != nil {
 		return DesktopReleaseCheckView{}, kErr
 	}
+	if update.RequireManifestSignature() && len(pubKey) == 0 {
+		return DesktopReleaseCheckView{}, errors.New("desktop manifest Ed25519 public key not configured for release build")
+	}
 	if len(pubKey) > 0 {
 		sigReq, sReqErr := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL+".sig", nil)
 		if sReqErr != nil {

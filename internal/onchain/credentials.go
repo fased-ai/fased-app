@@ -10,7 +10,7 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/fased-ai/fased-app/internal/update"
+	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
 // CredentialAccess borrows an owned, short-lived byte copy for a single request.
@@ -146,7 +146,7 @@ func (t *credentialTransport) RoundTrip(r *http.Request) (*http.Response, error)
 			Method  string          `json:"method"`
 			Params  json.RawMessage `json:"params"`
 		}
-		if update.StrictJSONBounded(body, &call, 512*1024) != nil || call.JSONRPC != "2.0" || len(call.ID) == 0 || len(call.Params) == 0 || !allowedCredentialRPC(call.Method, t.readOnly) {
+		if httpapi.StrictJSONBounded(body, &call, 512*1024) != nil || call.JSONRPC != "2.0" || len(call.ID) == 0 || len(call.Params) == 0 || !allowedCredentialRPC(call.Method, t.readOnly) {
 			return nil, credentialError()
 		}
 		request.Body = io.NopCloser(bytes.NewReader(body))

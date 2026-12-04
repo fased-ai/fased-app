@@ -10,6 +10,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 const (
@@ -200,11 +202,17 @@ func VerifyDesktopManifestSignature(rawManifest, sigRaw []byte, pubKey ed25519.P
 	return nil
 }
 
+// RequireManifestSignature reports whether Ed25519 manifest signature
+// verification must fail closed (always true in official release builds or when
+// FASED_REQUIRE_MANIFEST_SIG=1).
+func RequireManifestSignature() bool {
+	return onchain.IsReleaseBuild() || strings.TrimSpace(os.Getenv("FASED_REQUIRE_MANIFEST_SIG")) == "1"
+}
+
 // ParseVerifiedDesktopManifest parses desktop-release-manifest.json and enforces Ed25519
-// signature verification whenever sigRaw is non-empty, pubKey is configured, or FASED_REQUIRE_MANIFEST_SIG=1.
+// signature verification whenever sigRaw is non-empty, pubKey is configured, or RequireManifestSignature() is true.
 func ParseVerifiedDesktopManifest(rawManifest, sigRaw []byte, pubKey ed25519.PublicKey) (DesktopManifest, error) {
-	requireSig := strings.TrimSpace(os.Getenv("FASED_REQUIRE_MANIFEST_SIG")) == "1"
-	if requireSig || len(pubKey) > 0 || len(sigRaw) > 0 {
+	if RequireManifestSignature() || len(pubKey) > 0 || len(sigRaw) > 0 {
 		if len(pubKey) != ed25519.PublicKeySize {
 			return DesktopManifest{}, errors.New("Ed25519 manifest signature requires a configured 32-byte public key")
 		}

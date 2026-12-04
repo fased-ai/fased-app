@@ -163,17 +163,24 @@ func probeCoreHealthy(ctx context.Context, dataDir string) bool {
 
 var hardenedServerFallbackDir = hardenedDefaultAppDataDir
 
+func validHardenedConfigStats(dirInfo, fileInfo os.FileInfo) bool {
+	if dirInfo == nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || dirInfo.Mode().Perm()&0o027 != 0 {
+		return false
+	}
+	if fileInfo == nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode().Perm()&0o027 != 0 {
+		return false
+	}
+	return true
+}
+
 func readServerConfigBytes(cfgPath string) ([]byte, error) {
 	raw, err := core.ReadPrivateFile(cfgPath)
 	if err == nil || runtime.GOOS != "linux" || os.Geteuid() != 0 {
 		return raw, err
 	}
 	dirInfo, dErr := os.Lstat(filepath.Dir(cfgPath))
-	if dErr != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 || dirInfo.Mode().Perm()&0o077 != 0 {
-		return nil, err
-	}
 	fileInfo, fErr := os.Lstat(cfgPath)
-	if fErr != nil || !fileInfo.Mode().IsRegular() || fileInfo.Mode().Perm()&0o077 != 0 {
+	if dErr != nil || fErr != nil || !validHardenedConfigStats(dirInfo, fileInfo) {
 		return nil, err
 	}
 	return os.ReadFile(cfgPath)
@@ -185,6 +192,10 @@ func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, boo
 		filepath.Clean(resolvedData) != filepath.Clean(hardenedServerFallbackDir) {
 		candidates = append(candidates, filepath.Join(hardenedServerFallbackDir, serverConfigFile))
 	}
+	resolvedTarget := filepath.Clean(absTarget)
+	if rt, err := filepath.EvalSymlinks(resolvedTarget); err == nil {
+		resolvedTarget = filepath.Clean(rt)
+	}
 	for _, cfgPath := range candidates {
 		raw, err := readServerConfigBytes(cfgPath)
 		if err != nil {
@@ -194,7 +205,11 @@ func findHardenedServerConfig(resolvedData, absTarget string) (serverConfig, boo
 		if json.Unmarshal(raw, &cfg) != nil || cfg.BinaryPath == "" {
 			continue
 		}
-		if filepath.Clean(filepath.Dir(cfg.BinaryPath)) == filepath.Clean(absTarget) {
+		binPath := cfg.BinaryPath
+		if rb, rErr := filepath.EvalSymlinks(binPath); rErr == nil {
+			binPath = rb
+		}
+		if filepath.Clean(filepath.Dir(binPath)) == resolvedTarget {
 			return cfg, true
 		}
 	}

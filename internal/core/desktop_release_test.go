@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
@@ -473,5 +474,35 @@ func TestFetchPublicDesktopReleaseVerifiesDetachedSignatureWhenConfigured(t *tes
 	serveMissingSig.Store(true)
 	if _, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, latestURL, downloadBase, "0.6.0", "linux", "amd64", now); err == nil {
 		t.Fatal("expected missing .sig signature to fail closed")
+	}
+}
+
+func TestFetchPublicDesktopReleaseRequiresPubKeyInReleaseBuild(t *testing.T) {
+	origRel := onchain.FasedReleaseBuild
+	origKey := update.ManifestPubKeyHex
+	onchain.FasedReleaseBuild = "true"
+	update.ManifestPubKeyHex = ""
+	t.Cleanup(func() {
+		onchain.FasedReleaseBuild = origRel
+		update.ManifestPubKeyHex = origKey
+	})
+
+	manifestBytes := sampleDesktopManifestJSON(t, "0.7.0", false)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fased-ai/fased-app/releases/latest":
+			http.Redirect(w, r, "/fased-ai/fased-app/releases/tag/v0.7.0", http.StatusFound)
+		case "/fased-ai/fased-app/releases/download/v0.7.0-desktop/desktop-release-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(manifestBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	_, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, srv.URL+"/fased-ai/fased-app/releases/latest", srv.URL+"/fased-ai/fased-app/releases/download/", "0.6.0", "linux", "amd64", time.Unix(1795400000, 0))
+	if err == nil || !strings.Contains(err.Error(), "public key not configured") {
+		t.Fatalf("expected missing release pubkey to fail closed, got err=%v", err)
 	}
 }

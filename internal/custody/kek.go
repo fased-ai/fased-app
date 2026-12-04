@@ -236,15 +236,23 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 	sealedPath := filepath.Join(dir, sealedMasterKeyName)
 	legacyPath := filepath.Join(dir, masterKeyName)
 
-	if rawSealed, sErr := os.ReadFile(sealedPath); sErr == nil {
+	if rawSealed, sErr := readCredentialRegularFile(sealedPath, 64*1024); sErr == nil {
 		var env sealedMasterKeyEnvelope
-		if jErr := json.Unmarshal(rawSealed, &env); jErr != nil || env.Version != 1 || len(env.Nonce) != 12 {
+		jErr := json.Unmarshal(rawSealed, &env)
+		clear(rawSealed)
+		if jErr != nil || env.Version != 1 || len(env.Nonce) != 12 {
+			clear(env.Nonce)
+			clear(env.Ciphertext)
 			return nil, "", errors.New("corrupt sealed signer master key")
 		}
 		if kek == nil {
+			clear(env.Nonce)
+			clear(env.Ciphertext)
 			return nil, "", fmt.Errorf("signer master key is sealed by %s, but KEK is unavailable", firstStr(env.KEKProtection, "protected-kek"))
 		}
 		masterKey, oErr := vault.OpenAESGCM(kek, env.Nonce, env.Ciphertext, []byte(masterKeyWrapAAD))
+		clear(env.Nonce)
+		clear(env.Ciphertext)
 		if oErr != nil || len(masterKey) != masterKeyBytes {
 			return nil, "", errors.New("failed to unwrap sealed signer master key with current KEK")
 		}
@@ -255,8 +263,9 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 	}
 
 	// Check for unsealed dev key (either reuse as dev-only or upgrade into sealed envelope if KEK is present).
-	if rawLegacy, lErr := os.ReadFile(legacyPath); lErr == nil {
+	if rawLegacy, lErr := readCredentialRegularFile(legacyPath, masterKeyBytes); lErr == nil {
 		if len(rawLegacy) != masterKeyBytes {
+			clear(rawLegacy)
 			return nil, "", errors.New("corrupt signer master key")
 		}
 		_ = os.Chmod(legacyPath, 0o600)

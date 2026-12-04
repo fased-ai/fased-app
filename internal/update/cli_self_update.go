@@ -195,13 +195,22 @@ func resolveLatestDesktopManifestURL(ctx context.Context, cli *http.Client, late
 	return desktopReleaseDownloadBase + "v" + ver + "-desktop/desktop-release-manifest.json", nil
 }
 
-func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, maxBytes int64, allowCustomHosts, allowLoopbackMirror bool) ([]byte, int, error) {
+func validateUpdateDownloadURL(rawURL string, allowCustomHosts, allowLoopbackMirror bool) error {
 	if allowLoopbackMirror {
 		if !trustedLoopbackMirrorURL(rawURL) {
-			return nil, 0, fmt.Errorf("refusing non-loopback update URL %q", rawURL)
+			return fmt.Errorf("refusing non-loopback update URL %q", rawURL)
 		}
-	} else if !allowCustomHosts && !trustedGitHubReleaseURL(rawURL) {
-		return nil, 0, fmt.Errorf("refusing untrusted update URL %q", rawURL)
+		return nil
+	}
+	if !allowCustomHosts && !trustedGitHubReleaseURL(rawURL) {
+		return fmt.Errorf("refusing untrusted update URL %q", rawURL)
+	}
+	return nil
+}
+
+func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, maxBytes int64, allowCustomHosts, allowLoopbackMirror bool) ([]byte, int, error) {
+	if err := validateUpdateDownloadURL(rawURL, allowCustomHosts, allowLoopbackMirror); err != nil {
+		return nil, 0, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
@@ -224,6 +233,55 @@ func safeDownloadBytes(ctx context.Context, cli *http.Client, rawURL string, max
 		return nil, resp.StatusCode, fmt.Errorf("download exceeds maximum allowed size (%d bytes)", maxBytes)
 	}
 	return raw, resp.StatusCode, nil
+}
+
+func safeDownloadToTempFile(ctx context.Context, cli *http.Client, rawURL, targetDir string, maxBytes int64, allowCustomHosts, allowLoopbackMirror bool) (tmpPath string, written int64, sha256Hex string, status int, err error) {
+	if err := validateUpdateDownloadURL(rawURL, allowCustomHosts, allowLoopbackMirror); err != nil {
+		return "", 0, "", 0, err
+	}
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if reqErr != nil {
+		return "", 0, "", 0, reqErr
+	}
+	req.Header.Set("User-Agent", "Fased-CLI-Updater/1.0")
+	resp, doErr := cli.Do(req)
+	if doErr != nil {
+		return "", 0, "", 0, doErr
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", 0, "", resp.StatusCode, fmt.Errorf("HTTP %d fetching %s", resp.StatusCode, rawURL)
+	}
+	f, tErr := os.CreateTemp(targetDir, ".fased-update-dl-*")
+	if tErr != nil {
+		return "", 0, "", resp.StatusCode, tErr
+	}
+	tmpName := f.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = f.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	_ = f.Chmod(0o600)
+	h := sha256.New()
+	buf := make([]byte, 32*1024)
+	n, cErr := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(resp.Body, maxBytes+1), buf)
+	if cErr != nil {
+		return "", n, "", resp.StatusCode, cErr
+	}
+	if n > maxBytes {
+		return "", n, "", resp.StatusCode, fmt.Errorf("download exceeds maximum allowed size (%d bytes)", maxBytes)
+	}
+	if sErr := f.Sync(); sErr != nil {
+		return "", n, "", resp.StatusCode, sErr
+	}
+	if clErr := f.Close(); clErr != nil {
+		return "", n, "", resp.StatusCode, clErr
+	}
+	keep = true
+	return tmpName, n, hex.EncodeToString(h.Sum(nil)), resp.StatusCode, nil
 }
 
 // SelfUpdateCLI fetches and verifies desktop-release-manifest.json (with Ed25519
@@ -270,7 +328,7 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
 	}
 	var sigRaw []byte
-	requireSig := strings.TrimSpace(os.Getenv("FASED_REQUIRE_MANIFEST_SIG")) == "1"
+	requireSig := RequireManifestSignature()
 	sigURL := strings.TrimSpace(opts.SignatureURL)
 	if requireSig || len(pubKey) > 0 || sigURL != "" {
 		if sigURL == "" {
@@ -337,18 +395,23 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 	}
 
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return res, err
+	}
+
 	assetURL := asset.URL
 	if rewriteToBase {
 		assetURL = rewriteAssetURLToBase(manifestURL, assetName)
 	}
-	archiveBytes, _, err := safeDownloadBytes(ctx, cli, assetURL, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+	archiveTmp, gotBytes, gotSHA, _, err := safeDownloadToTempFile(ctx, cli, assetURL, targetDir, MaxArtifact, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
 	if err != nil {
 		return res, fmt.Errorf("download CLI archive %s: %w", assetName, err)
 	}
-	if int64(len(archiveBytes)) != asset.Bytes {
-		return res, fmt.Errorf("archive size mismatch: got %d want %d", len(archiveBytes), asset.Bytes)
+	defer func() { _ = os.Remove(archiveTmp) }()
+	if gotBytes != asset.Bytes {
+		return res, fmt.Errorf("archive size mismatch: got %d want %d", gotBytes, asset.Bytes)
 	}
-	if !sha256HexEqual(archiveBytes, asset.SHA256) {
+	if !strings.EqualFold(gotSHA, strings.TrimSpace(asset.SHA256)) {
 		return res, errors.New("CLI archive SHA-256 verification failed; aborting update")
 	}
 
@@ -356,50 +419,34 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		cliBinaryName("fased-app", goos):    true,
 		cliBinaryName("fased-signer", goos): true,
 	}
-	var extracted map[string][]byte
+	var stagedNew map[string]string
+	var binaryDigests map[string]string
 	switch {
 	case strings.HasSuffix(strings.ToLower(assetName), ".zip"):
-		extracted, err = extractBinariesFromZip(archiveBytes, wantBins)
+		stagedNew, binaryDigests, err = streamExtractBinariesFromZip(archiveTmp, targetDir, wantBins)
 	case strings.HasSuffix(strings.ToLower(assetName), ".tar.gz"), strings.HasSuffix(strings.ToLower(assetName), ".tgz"):
-		extracted, err = extractBinariesFromTarGz(archiveBytes, wantBins)
+		stagedNew, binaryDigests, err = streamExtractBinariesFromTarGz(archiveTmp, targetDir, wantBins)
 	default:
 		return res, fmt.Errorf("unsupported CLI archive format %q", assetName)
 	}
 	if err != nil {
 		return res, err
 	}
-	mainBin := cliBinaryName("fased-app", goos)
-	if len(extracted[mainBin]) == 0 {
-		return res, fmt.Errorf("archive %s missing %s binary", assetName, mainBin)
-	}
-
-	// Stage new binaries cleanly before calling BeforeSwap or touching existing binaries.
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return res, err
-	}
-	binOrder := make([]string, 0, 2)
-	stagedNew := make(map[string]string, 2)
-	binaryDigests := make(map[string]string, 2)
 	cleanupStaged := func() {
 		for _, p := range stagedNew {
 			_ = os.Remove(p)
 		}
 	}
+	mainBin := cliBinaryName("fased-app", goos)
+	if stagedNew[mainBin] == "" {
+		cleanupStaged()
+		return res, fmt.Errorf("archive %s missing %s binary", assetName, mainBin)
+	}
+	binOrder := make([]string, 0, len(stagedNew))
 	for _, binName := range []string{mainBin, cliBinaryName("fased-signer", goos)} {
-		rawBin, ok := extracted[binName]
-		if !ok || len(rawBin) == 0 {
-			continue
+		if stagedNew[binName] != "" {
+			binOrder = append(binOrder, binName)
 		}
-		dst := filepath.Join(targetDir, binName)
-		newPath := dst + ".new"
-		if err := writeExecutableFileSynced(newPath, rawBin); err != nil {
-			cleanupStaged()
-			return res, fmt.Errorf("stage %s: %w", binName, err)
-		}
-		binOrder = append(binOrder, binName)
-		stagedNew[binName] = newPath
-		sum := sha256.Sum256(rawBin)
-		binaryDigests[binName] = hex.EncodeToString(sum[:])
 	}
 
 	var wasRunning bool
@@ -485,6 +532,10 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		updated = append(updated, dst)
 	}
 
+	if err := syncDir(targetDir); err != nil {
+		return rollback(fmt.Errorf("sync target directory: %w", err))
+	}
+
 	mainDst := filepath.Join(targetDir, mainBin)
 	if opts.VerifyNew != nil {
 		if err := opts.VerifyNew(ctx, mainDst); err != nil {
@@ -502,42 +553,76 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			_ = os.Remove(entry.prev)
 		}
 	}
+	_ = syncDir(targetDir)
 	res.Applied = true
 	res.UpdatedBinaries = updated
 	return res, nil
 }
 
-func writeExecutableFileSynced(dstPath string, data []byte) error {
-	_ = os.Remove(dstPath)
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+func syncDir(dir string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	_, wErr := f.Write(data)
-	sErr := f.Sync()
-	cErr := f.Close()
-	if wErr != nil {
-		_ = os.Remove(dstPath)
-		return wErr
+	defer d.Close()
+	return d.Sync()
+}
+
+func streamToExecutableAtomic(src io.Reader, dstPath, tempPattern string, maxBytes int64) (written int64, sha256Hex string, err error) {
+	dir := filepath.Dir(dstPath)
+	f, err := os.CreateTemp(dir, tempPattern)
+	if err != nil {
+		return 0, "", err
 	}
-	if sErr != nil {
-		_ = os.Remove(dstPath)
-		return sErr
-	}
+	tmpPath := f.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = f.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	h := sha256.New()
+	buf := make([]byte, 32*1024)
+	n, cErr := io.CopyBuffer(io.MultiWriter(f, h), io.LimitReader(src, maxBytes+1), buf)
 	if cErr != nil {
-		_ = os.Remove(dstPath)
-		return cErr
+		return n, "", cErr
 	}
-	_ = os.Chmod(dstPath, 0o755)
-	return nil
+	if n == 0 || n > maxBytes {
+		return n, "", fmt.Errorf("binary %s size %d out of bounds", filepath.Base(dstPath), n)
+	}
+	if err := f.Chmod(0o755); err != nil {
+		return n, "", err
+	}
+	if err := f.Sync(); err != nil {
+		return n, "", err
+	}
+	if err := f.Close(); err != nil {
+		return n, "", err
+	}
+	// Replace destination via atomic rename so running/just-exited executables never raise ETXTBSY.
+	_ = os.Remove(dstPath)
+	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return n, "", err
+	}
+	if err := syncDir(dir); err != nil {
+		return n, "", err
+	}
+	keep = true
+	return n, hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func copyExecutableFileSynced(srcPath, dstPath string) error {
-	data, err := os.ReadFile(srcPath)
+	src, err := os.Open(srcPath)
 	if err != nil {
 		return err
 	}
-	return writeExecutableFileSynced(dstPath, data)
+	defer src.Close()
+	_, _, err = streamToExecutableAtomic(src, dstPath, ".fased-prev-*", MaxArtifact)
+	return err
 }
 
 func restoreBackedUpBinary(prevPath, dstPath string, isWindows bool) error {
@@ -558,7 +643,7 @@ func restoreBackedUpBinary(prevPath, dstPath string, isWindows bool) error {
 	if err := os.Rename(prevPath, dstPath); err != nil {
 		return err
 	}
-	return nil
+	return syncDir(filepath.Dir(dstPath))
 }
 
 func cliBinaryName(base, goos string) string {
@@ -610,77 +695,127 @@ func safeArchiveBaseName(entry string) (string, error) {
 	return path.Base(norm), nil
 }
 
-func extractBinariesFromTarGz(raw []byte, want map[string]bool) (map[string][]byte, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(raw))
+func streamExtractBinariesFromTarGz(archivePath, targetDir string, want map[string]bool) (map[string]string, map[string]string, error) {
+	f, err := os.Open(archivePath)
 	if err != nil {
-		return nil, fmt.Errorf("invalid gzip archive: %w", err)
+		return nil, nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid gzip archive: %w", err)
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
-	out := make(map[string][]byte)
+	staged := make(map[string]string)
+	digests := make(map[string]string)
+	cleanup := func() {
+		for _, p := range staged {
+			_ = os.Remove(p)
+		}
+	}
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("corrupt tar archive: %w", err)
+			cleanup()
+			return nil, nil, fmt.Errorf("corrupt tar archive: %w", err)
 		}
 		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
-			return nil, fmt.Errorf("refusing symlink entry %q in release archive", hdr.Name)
+			cleanup()
+			return nil, nil, fmt.Errorf("refusing symlink entry %q in release archive", hdr.Name)
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		base, err := safeArchiveBaseName(hdr.Name)
 		if err != nil {
-			return nil, err
+			cleanup()
+			return nil, nil, err
 		}
 		if !want[base] {
 			continue
+		}
+		if _, dup := staged[base]; dup {
+			cleanup()
+			return nil, nil, fmt.Errorf("duplicate archive binary %s", base)
 		}
 		if hdr.Size <= 0 || hdr.Size > MaxArtifact {
-			return nil, fmt.Errorf("archive binary %s size out of bounds", base)
+			cleanup()
+			return nil, nil, fmt.Errorf("archive binary %s size out of bounds", base)
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, MaxArtifact+1))
-		if err != nil || int64(len(data)) > MaxArtifact {
-			return nil, fmt.Errorf("read binary %s: %w", base, err)
+		newPath := filepath.Join(targetDir, base+".new")
+		n, sumHex, sErr := streamToExecutableAtomic(tr, newPath, ".fased-stage-*", MaxArtifact)
+		if sErr != nil || n != hdr.Size {
+			cleanup()
+			if sErr != nil {
+				return nil, nil, fmt.Errorf("stage binary %s: %w", base, sErr)
+			}
+			return nil, nil, fmt.Errorf("archive binary %s size mismatch: got %d want %d", base, n, hdr.Size)
 		}
-		out[base] = data
+		staged[base] = newPath
+		digests[base] = sumHex
 	}
-	return out, nil
+	return staged, digests, nil
 }
 
-func extractBinariesFromZip(raw []byte, want map[string]bool) (map[string][]byte, error) {
-	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+func streamExtractBinariesFromZip(archivePath, targetDir string, want map[string]bool) (map[string]string, map[string]string, error) {
+	af, err := os.Open(archivePath)
 	if err != nil {
-		return nil, fmt.Errorf("invalid zip archive: %w", err)
+		return nil, nil, err
 	}
-	out := make(map[string][]byte)
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
+	defer af.Close()
+	info, err := af.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	zr, err := zip.NewReader(af, info.Size())
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid zip archive: %w", err)
+	}
+	staged := make(map[string]string)
+	digests := make(map[string]string)
+	cleanup := func() {
+		for _, p := range staged {
+			_ = os.Remove(p)
+		}
+	}
+	for _, zf := range zr.File {
+		if zf.FileInfo().IsDir() {
 			continue
 		}
-		if f.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("refusing symlink entry %q in release archive", f.Name)
+		if zf.Mode()&os.ModeSymlink != 0 {
+			cleanup()
+			return nil, nil, fmt.Errorf("refusing symlink entry %q in release archive", zf.Name)
 		}
-		base, err := safeArchiveBaseName(f.Name)
+		base, err := safeArchiveBaseName(zf.Name)
 		if err != nil {
-			return nil, err
+			cleanup()
+			return nil, nil, err
 		}
 		if !want[base] {
 			continue
 		}
-		rc, err := f.Open()
+		if _, dup := staged[base]; dup {
+			cleanup()
+			return nil, nil, fmt.Errorf("duplicate archive binary %s", base)
+		}
+		rc, err := zf.Open()
 		if err != nil {
-			return nil, err
+			cleanup()
+			return nil, nil, err
 		}
-		data, rErr := io.ReadAll(io.LimitReader(rc, MaxArtifact+1))
+		newPath := filepath.Join(targetDir, base+".new")
+		_, sumHex, sErr := streamToExecutableAtomic(rc, newPath, ".fased-stage-*", MaxArtifact)
 		_ = rc.Close()
-		if rErr != nil || int64(len(data)) > MaxArtifact {
-			return nil, fmt.Errorf("read binary %s: %w", base, rErr)
+		if sErr != nil {
+			cleanup()
+			return nil, nil, fmt.Errorf("stage binary %s: %w", base, sErr)
 		}
-		out[base] = data
+		staged[base] = newPath
+		digests[base] = sumHex
 	}
-	return out, nil
+	return staged, digests, nil
 }

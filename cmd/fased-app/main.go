@@ -21,6 +21,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/localinstall"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"golang.org/x/term"
 )
@@ -138,7 +139,8 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
 	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
-	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1", "development/CI-only flag allowing local signer-daemon plaintext KEK fallback when OS keychain is unavailable")
+	defaultInsecureDevKEK := !onchain.IsReleaseBuild() && strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1"
+	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", defaultInsecureDevKEK, "development/CI-only flag allowing local signer-daemon plaintext KEK fallback when OS keychain is unavailable")
 	passwordStdin := flags.Bool("password-stdin", false, "read password from stdin instead of a terminal")
 	aiFixture := flags.Bool("ai-fixture", false, "development-only in-process provider fixtures; test credentials only, no live API")
 	interactive := flags.Bool("interactive", false, "walk through setup in the terminal")
@@ -154,6 +156,9 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	mainnetMaxDailyMicroUSD := flags.Uint64("mainnet-max-daily-micro-usd", 0, "daily spend ceiling in micro-USD (<= 1000000000 = $1000) for mainnet-capped")
 	if err = flags.Parse(args[1:]); err != nil {
 		return err
+	}
+	if onchain.IsReleaseBuild() && *allowInsecureDevKEK {
+		return errors.New("--allow-insecure-dev-kek is disabled in release builds")
 	}
 	if *executionProfile != venuecrypto.ExecutionProfileOff && *executionProfile != venuecrypto.ExecutionProfileTestnet && *executionProfile != venuecrypto.ExecutionProfileMainnetCapped {
 		return errors.New("execution profile must be off, testnet, or mainnet-capped")

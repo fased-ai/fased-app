@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 // RunDaemon executes the unified hardened out-of-process custody signer daemon.
@@ -51,7 +53,14 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	if *idleLockMinutes < 0 || *idleLockMinutes > 1440 {
 		return errors.New("--idle-lock-minutes must be between 0 and 1440")
 	}
-	allowDevKEK := !*requireOSKEK && (*allowInsecureDevKEK || strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1")
+	isRelease := onchain.IsReleaseBuild()
+	if isRelease && *allowInsecureDevKEK {
+		return errors.New("--allow-insecure-dev-kek is disabled in release builds")
+	}
+	if isRelease && *fixtureRPC {
+		return errors.New("--fixture-rpc is disabled in release builds")
+	}
+	allowDevKEK := !isRelease && !*requireOSKEK && (*allowInsecureDevKEK || strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1")
 
 	// Suppress core dumps and same-UID ptrace attachment to protect in-memory keys.
 	_ = HardenProcessMemory()

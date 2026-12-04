@@ -40,11 +40,19 @@ func listenCustodyTransport(target string, allowedPeerUID int, mode os.FileMode,
 		mode = 0o600
 	}
 	parent := filepath.Dir(clean)
-	if err := os.MkdirAll(parent, 0o750); err != nil {
+	dirPerm := os.FileMode(0o700)
+	if socketGID >= 0 {
+		dirPerm = 0o750
+	}
+	if err := os.MkdirAll(parent, dirPerm); err != nil {
 		return nil, "", err
 	}
-	if socketGID >= 0 && parent != "/" && parent != "/tmp" && parent != "/run" && parent != "/var/run" {
-		_ = os.Chown(parent, -1, socketGID)
+	if parent != "/" && parent != "/tmp" && parent != "/run" && parent != "/var/run" {
+		if socketGID >= 0 {
+			_ = os.Chown(parent, -1, socketGID)
+		} else {
+			_ = os.Chmod(parent, 0o700)
+		}
 	}
 	if st, sErr := os.Lstat(clean); sErr == nil {
 		if st.Mode()&os.ModeSocket == 0 {
