@@ -62,9 +62,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		printCLIHelp(out)
 		return nil
 	}
-	if len(args) > 0 && (args[0] == "private-ingress-capability" || args[0] == "private-ingress-check") {
-		return privateIngressCommand(args, out)
-	}
 	if len(args) > 0 && args[0] == "update" {
 		return ordinaryUpdateCommand(args[1:], in, out, errOut)
 	}
@@ -85,12 +82,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	}
 	if len(args) > 1 && args[0] == "updates" && args[1] == "preferences" {
 		return updatePreferencesCommand(args[2:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "update-preferences" {
-		return updatePreferencesCommand(args[1:], in, out, errOut)
-	}
-	if len(args) > 0 && args[0] == "update-status" {
-		return updateStatusCommand(args[1:], out, errOut)
 	}
 	if len(args) > 0 && args[0] == "updates" {
 		return updatesCommand(args[1:], out, errOut)
@@ -138,7 +129,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	dir := flags.String("data-dir", dirDefault, "private instance state directory")
 	instanceLocation := flags.String("instance-location", "local", "runtime host profile set by installation: local or remote")
 	listen := flags.String("listen", "127.0.0.1:7331", "loopback listener")
-	researchOrigin := flags.String("wen-research-origin", "", "optional local read-only Kraken research service")
 	publicOrigin := flags.String("public-origin", "", "exact private HTTPS origin behind a trusted local proxy")
 	remoteTransport := flags.String("remote-transport", "", "remote ingress transport: tailscale, cloudflare, domain, proxy, or ssh")
 	requireSandbox := flags.Bool("require-sandbox", false, "require installed Linux mount isolation before starting")
@@ -150,9 +140,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
 	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1", "development/CI-only flag allowing local signer-daemon plaintext KEK fallback when OS keychain is unavailable")
 	passwordStdin := flags.Bool("password-stdin", false, "read password from stdin instead of a terminal")
-	privateProofStdin := flags.Bool("private-proof-stdin", false, "verify a private Tailscale connection through owner IPC")
 	aiFixture := flags.Bool("ai-fixture", false, "development-only in-process provider fixtures; test credentials only, no live API")
-	sessionFixture := flags.Bool("session-fixture", false, "development-only bounded shadow session fixtures; no model, market or wallet")
 	interactive := flags.Bool("interactive", false, "walk through setup in the terminal")
 	host := flags.String("host", "", "setup deployment preference: local or vps")
 	wallet := flags.String("wallet-mode", "", "setup wallet preference: skip, watch, external, automation")
@@ -182,12 +170,12 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if *solanaMainnetRPC != "" && *executionProfile != venuecrypto.ExecutionProfileMainnetCapped {
 		return errors.New("--solana-mainnet-rpc requires --execution-profile=mainnet-capped")
 	}
-	if *executionProfile == venuecrypto.ExecutionProfileTestnet && (args[0] != "serve" || *sessionFixture || *aiFixture) {
+	if *executionProfile == venuecrypto.ExecutionProfileTestnet && (args[0] != "serve" || *aiFixture) {
 		return errors.New("--execution-profile=testnet requires serve with no development fixture modes")
 	}
 	var mainnetPolicy venuecrypto.MainnetCappedPolicy
 	if *executionProfile == venuecrypto.ExecutionProfileMainnetCapped {
-		if args[0] != "serve" || *sessionFixture || *aiFixture {
+		if args[0] != "serve" || *aiFixture {
 			return errors.New("--execution-profile=mainnet-capped requires serve with no development fixture modes")
 		}
 		if *agentVaultID == "" {
@@ -218,18 +206,9 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 			return errors.New("--remote-transport must be tailscale, cloudflare, domain, proxy, or ssh")
 		}
 	}
-	if *privateProofStdin && args[0] != "status" {
-		return errors.New("private access proof requires status")
-	}
-	installedProviderFixture := *aiFixture && *requireSandbox && *installationRoot != "" && *researchOrigin == "" && *instanceLocation == "local" && *publicOrigin == ""
-	if (*aiFixture && !installedProviderFixture || *sessionFixture) && *instanceLocation != "local" {
+	installedProviderFixture := *aiFixture && *requireSandbox && *installationRoot != "" && *instanceLocation == "local" && *publicOrigin == ""
+	if *aiFixture && !installedProviderFixture && *instanceLocation != "local" {
 		return errors.New("development fixtures are local-only")
-	}
-	if *sessionFixture && (args[0] != "serve" || *aiFixture || *requireSandbox || *publicOrigin != "" || *researchOrigin != "") {
-		return errors.New("session fixture is a standalone serve-only option; no AI, signer or external research")
-	}
-	if *researchOrigin != "" && (args[0] != "serve" || *aiFixture || *requireSandbox) {
-		return errors.New("research service is a standalone serve-only read option")
 	}
 	if *aiFixture && args[0] != "serve" {
 		return errors.New("AI fixture is a serve-only development option")
@@ -260,14 +239,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 				return err
 			}
 		}
-		if *sessionFixture {
-			server, e := core.StartSessionFixture(context.Background(), *dir, *listen, fasedapp.UI())
-			if e != nil {
-				return e
-			}
-			server.ConfigureRequirePassword(*requirePassword)
-			return serveStarted(server, out)
-		}
 		if *aiFixture && !installedProviderFixture {
 			if *requireSandbox || *publicOrigin != "" {
 				return errors.New("AI fixture requires a standalone local development core")
@@ -278,7 +249,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
-		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *researchOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, out, core.TestnetExecutionConfig{
+		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, out, core.TestnetExecutionConfig{
 			Profile:          *executionProfile,
 			MainnetPolicy:    mainnetPolicy,
 			AgentVaultID:     *agentVaultID,
@@ -316,26 +287,6 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	defer client.Close()
 	switch args[0] {
 	case "status":
-		if *privateProofStdin {
-			if in == nil {
-				return errors.New("private access proof input required")
-			}
-			data, readErr := io.ReadAll(io.LimitReader(in, 1025))
-			if readErr != nil || len(data) > 1024 {
-				return errors.New("bounded private access proof required")
-			}
-			var request core.PrivateAccessProofRequest
-			decoder := json.NewDecoder(strings.NewReader(string(data)))
-			decoder.DisallowUnknownFields()
-			if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || request.Validate() != nil {
-				return errors.New("one private access proof request required")
-			}
-			var proof core.PrivateAccessProof
-			if err = client.Do(ctx, http.MethodPost, "/api/v1/private-access/control", request, &proof); err != nil {
-				return err
-			}
-			return json.NewEncoder(out).Encode(proof)
-		}
 		var health core.Health
 		if err = client.Do(ctx, http.MethodGet, "/api/v1/health", nil, &health); err != nil {
 			return err
@@ -448,35 +399,13 @@ func validateRuntimeUID(uid, euid int) error {
 	return nil
 }
 func serve(dir, listen, publicOrigin string, out io.Writer) error {
-	return serveWithResearch(dir, listen, publicOrigin, "", out)
-}
-func serveWithResearch(dir, listen, publicOrigin, researchOrigin string, out io.Writer) error {
-	return serveRuntime(dir, listen, publicOrigin, researchOrigin, "local", 0, out)
-}
-func serveRuntime(dir, listen, publicOrigin, researchOrigin, location string, ownerUID int, out io.Writer) error {
-	return serveInstalledRuntime(dir, listen, publicOrigin, researchOrigin, location, "", ownerUID, out)
+	return serveInstalledRuntimeWithStage4("", dir, listen, publicOrigin, "local", "", "", 0, false, false, false, false, false, "", "", out, core.TestnetExecutionConfig{})
 }
 
-func serveInstalledRuntime(dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, out io.Writer) error {
-	return serveInstalledRuntimeAt("", dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, out)
-}
-func serveInstalledRuntimeAt(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, out io.Writer) error {
-	return serveInstalledRuntimeWithProviderFixture(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, false, out)
-}
-func serveInstalledRuntimeWithProviderFixture(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, fixture bool, out io.Writer) error {
-	return serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source, ownerUID, fixture, false, out)
-}
-func serveInstalledRuntimeWithOptions(installationRoot, dir, listen, publicOrigin, researchOrigin, location, source string, ownerUID int, fixture, requirePassword bool, out io.Writer) error {
-	return serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, "", source, ownerUID, fixture, requirePassword, out)
-}
-func serveInstalledRuntimeWithTransport(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword bool, out io.Writer) error {
-	return serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source, ownerUID, fixture, requirePassword, false, false, false, "", "", out, core.TestnetExecutionConfig{})
-}
-
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, researchOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.Start
 	if fixture {
-		if installationRoot == "" || source != location || (source != "local" && source != "remote") || researchOrigin != "" {
+		if installationRoot == "" || source != location || (source != "local" && source != "remote") {
 			return errors.New("provider fixture requires its validated app-only installation")
 		}
 		start = core.StartInstalledProviderFixture
@@ -525,9 +454,6 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 	if err = server.ConfigureConnectionWithTransport(location, remoteTransport, ownerUID); err == nil {
 		server.ConfigureRequirePassword(requirePassword)
 		err = server.ConfigureInstallationSource(source)
-	}
-	if err == nil && researchOrigin != "" {
-		err = errors.New("legacy WEN research service is retired")
 	}
 	if err == nil && (stage4Cfg.Profile == venuecrypto.ExecutionProfileTestnet || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped) {
 		err = server.ConfigureTestnetExecution(context.Background(), stage4Cfg)

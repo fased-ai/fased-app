@@ -59,17 +59,7 @@ func TestUpdatePreferencesPersistFenceAndPreserveOlderSetup(t *testing.T) {
 	if e != nil || !reflectJSON(v.Policy, policy) {
 		t.Fatal(v, e)
 	}
-	command := pauseCommand(t, s, 1)
-	if _, e = s.UpdatePause(t.Context(), command); e != nil {
-		t.Fatal(e)
-	}
 	policy.Notify = true
-	if _, e = s.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{Revision: v.Revision, Action: "policy", Policy: &policy}); !errors.Is(e, ErrCorePaused) {
-		t.Fatal("preferences bypassed pause", e)
-	}
-	if _, e = s.UpdatePause(t.Context(), update.CorePauseCommand{Action: "release", ProbeID: command.ProbeID, Aborted: aborted(command)}); e != nil {
-		t.Fatal(e)
-	}
 	if _, e = s.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{Revision: v.Revision - 1, Action: "policy", Policy: &policy}); !errors.Is(e, ErrConflict) {
 		t.Fatal("stale write", e)
 	}
@@ -159,10 +149,6 @@ func TestMaintenanceWindowTimezoneOvernightAndDST(t *testing.T) {
 func TestUpdatePreferencesNotifyPinBoundsAndSetupCannotForgeReview(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	before, e := s.UpdateSnapshot(t.Context(), update.NewProbe())
-	if e != nil {
-		t.Fatal(e)
-	}
 	c := candidateFixture()
 	v, e := s.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{Revision: 0, Action: "propose", Candidate: &c})
 	if e != nil {
@@ -178,10 +164,6 @@ func TestUpdatePreferencesNotifyPinBoundsAndSetupCannotForgeReview(t *testing.T)
 	v, e = s.ChangeUpdatePreferences(t.Context(), UpdatePreferencesRequest{Revision: v.Revision, Action: "policy", Policy: &policy})
 	if e != nil || len(v.Notifications) != 1 || !v.Proposals[0].PinMatch {
 		t.Fatal(v, e)
-	}
-	after, e := s.UpdateSnapshot(t.Context(), before.ProbeID)
-	if e != nil || update.SameCoreMetadata(before, after) {
-		t.Fatal("snapshot omitted policy", e)
 	}
 	setup, e := s.Setup(t.Context())
 	if e != nil {

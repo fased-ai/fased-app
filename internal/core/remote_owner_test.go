@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -85,36 +84,24 @@ func TestRemoteOwnerEnrollmentPreservationAndReplay(t *testing.T) {
 			if _, err = s.remoteSession(t.Context(), other, code.Code, oldToken); err == nil {
 				t.Fatal("old claim or password session enrolled another device")
 			}
-			// Restart preserves owner/device/session and snapshot requirements.
-			before, err := s.UpdateSnapshot(t.Context(), strings.Repeat("a", 32))
-			if err != nil {
-				t.Fatal(err)
-			}
+			// Restart preserves owner/device/session requirements.
 			s.Close()
 			s, err = OpenStore(dir)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer s.Close()
-			after, err := s.UpdateSnapshot(t.Context(), strings.Repeat("a", 32))
-			if err != nil || before.State.Anchor != after.State.Anchor {
-				t.Fatal("owner snapshot drift", err)
-			}
 			owner, err := s.remoteOwner(t.Context())
 			if err != nil || !remoteDeviceAllowed(owner, id) || !s.Session(t.Context(), token) {
 				t.Fatal(owner, err)
 			}
-			// Revocation changes snapshot identity and immediately rejects a saved token.
+			// Revocation immediately rejects a saved token.
 			owner.Devices = []tailnet.Identity{other}
 			data, _ := json.Marshal(owner)
 			s.db.Exec("UPDATE remote_owner SET document=? WHERE id=1", string(data))
 			h.store = s
 			if h.ownerSession(request(id), token) {
 				t.Fatal("revoked device retained session")
-			}
-			revoked, err := s.UpdateSnapshot(t.Context(), strings.Repeat("a", 32))
-			if err != nil || revoked.State.Anchor == after.State.Anchor {
-				t.Fatal("device revocation missing from snapshot", err)
 			}
 		})
 	}
@@ -266,34 +253,6 @@ func TestRemoteExpiredHandoffAndPausedEnrollment(t *testing.T) {
 	}
 }
 
-func TestRemoteEnrollmentRespectsDurablePause(t *testing.T) {
-	t.Parallel()
-	s, err := OpenStore(filepath.Join(t.TempDir(), "fased"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close()
-	code, _ := s.IssueClaimCode(t.Context())
-	legacy, err := s.Claim(t.Context(), code.Code, "preserved-owner-password")
-	if err != nil {
-		t.Fatal(err)
-	}
-	pause := pauseCommand(t, s, 1)
-	if _, err = s.UpdatePause(t.Context(), pause); err != nil {
-		t.Fatal(err)
-	}
-	before, err := s.UpdateSnapshot(t.Context(), pause.ProbeID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.remoteSession(t.Context(), tailnet.Identity{UserID: 7, NodeID: "node-first", Login: "owner@example.test"}, "", legacy); !errors.Is(err, ErrCorePaused) {
-		t.Fatal("enrollment escaped pause", err)
-	}
-	after, err := s.UpdateSnapshot(t.Context(), pause.ProbeID)
-	if err != nil || before.State.Anchor != after.State.Anchor {
-		t.Fatal("paused identity changed", err)
-	}
-}
 func TestRemoteReenrollmentCannotResurrectRevokedToken(t *testing.T) {
 	t.Parallel()
 	s, err := OpenStore(filepath.Join(t.TempDir(), "fased"))

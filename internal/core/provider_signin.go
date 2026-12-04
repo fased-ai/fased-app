@@ -354,7 +354,7 @@ func (s *Store) startProviderSignIn(c AIConnectionCommand) (AIConnectionView, er
 	a.view.URL = signInIssuer + "/api/accounts/authorize?" + q.Encode()
 	a.wire = s.provider.signInTransport
 	if a.wire == nil && a.fixture {
-		fixture, err := newProviderSignInFixture(a, s.now)
+		fixture, clientID, err := startProviderSignInFixture(a, s.now)
 		if err != nil {
 			if listener != nil {
 				listener.Close()
@@ -362,7 +362,7 @@ func (s *Store) startProviderSignIn(c AIConnectionCommand) (AIConnectionView, er
 			return AIConnectionView{}, err
 		}
 		a.wire = fixture
-		a.view.URL = a.redirect + "?" + url.Values{"code": {"fixture-authorization-code"}, "state": {a.state}, "client_id": {fixture.clientID}}.Encode()
+		a.view.URL = a.redirect + "?" + url.Values{"code": {"fixture-authorization-code"}, "state": {a.state}, "client_id": {clientID}}.Encode()
 	} else if a.wire == nil && providerActivationEnabled {
 		a.wire = newOpenAITransport().wire
 	}
@@ -1048,7 +1048,7 @@ func (s *Store) renewProviderSignIn(ctx context.Context, c AIConnectionCommand) 
 	expected := sha256.Sum256(encoded)
 	wire := s.provider.signInTransport
 	if wire == nil && env.TestOnly && s.providerFixture {
-		wire, err = newProviderSignInRenewFixture(credential, s.now)
+		wire, err = startProviderSignInRenewFixture(credential, s.now)
 	} else if wire == nil && providerActivationEnabled {
 		wire = newOpenAITransport().wire
 	}

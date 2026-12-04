@@ -1437,15 +1437,6 @@ button {
   color: var(--wt-muted);
   margin-bottom: 21px;
 }
-.prototype-caption {
-  font-size: 9px !important;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--wt-cyan) !important;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
 .choice-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;

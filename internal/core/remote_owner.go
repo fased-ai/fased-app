@@ -88,15 +88,6 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 	if err != nil {
 		return "", err
 	}
-	if owner.UserID == 0 || !remoteDeviceAllowed(owner, id) {
-		phase, _, e := readPause(ctx, tx)
-		if e != nil {
-			return "", e
-		}
-		if phase == "paused" {
-			return "", ErrCorePaused
-		}
-	}
 	if owner.UserID == 0 {
 		var hash string
 		var expires int64
@@ -437,13 +428,6 @@ func (s *Store) changeRemoteDevicesWithRevoked(ctx context.Context, id tailnet.I
 		return "", nil, err
 	}
 	defer tx.Rollback()
-	phase, _, err := readPause(ctx, tx)
-	if err != nil {
-		return "", nil, err
-	}
-	if phase == "paused" {
-		return "", nil, ErrCorePaused
-	}
 	proof := ""
 	var revokedHashes []string
 	switch action {

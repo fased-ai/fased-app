@@ -22,7 +22,6 @@ import {
   SlidersHorizontal,
   Sparkles,
 } from "../icons";
-import { providerNames, type Provider } from "../state";
 import { AppearanceSettings, useUI } from "../ui-preferences";
 import { resolveMcpDisplayOrigin } from "../desktop-runtime";
 import { useWorkspace, type SettingsTab } from "../workspace";
@@ -64,14 +63,11 @@ export function SettingsModal() {
     core,
     agents,
     state,
-    dispatch,
-    profile,
     settingsModalTab,
     openSettingsModal,
     closeSettingsModal,
     setAgentSettingsDrafts,
     setSetupOpen,
-    setResetOpen,
   } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(
@@ -239,56 +235,6 @@ export function SettingsModal() {
             </>
           )}
 
-          {activeTab === "agents" && core.mode !== "ready" && (
-            <div className="agent-settings-workspace is-embedded">
-              <nav
-                className="panel agent-profile-list"
-                aria-label={t("Agents")}
-              >
-                {state.profiles.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-pressed={item.id === profile.id}
-                    onClick={() => dispatch({ type: "profile", id: item.id })}
-                  >
-                    <span className="avatar small" aria-hidden="true">
-                      {item.initials}
-                    </span>
-                    <span>{item.name}</span>
-                  </button>
-                ))}
-              </nav>
-              <section className="panel" aria-label={t("Agent settings")}>
-                <div className="panel-heading">
-                  <h2>{profile.name}</h2>
-                </div>
-                <div className="settings-body">
-                  <label htmlFor="preview-profile-provider">
-                    {t("Provider")}
-                  </label>
-                  <select
-                    id="preview-profile-provider"
-                    aria-label={t("Provider")}
-                    value={profile.provider}
-                    onChange={(e) =>
-                      dispatch({
-                        type: "provider",
-                        provider: e.target.value as Provider,
-                      })
-                    }
-                  >
-                    {Object.entries(providerNames).map(([id, name]) => (
-                      <option key={id} value={id}>
-                        {name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </section>
-            </div>
-          )}
-
           {activeTab === "data" && core.mode === "ready" && (
             <>
               <DataPluginsPanel />
@@ -322,23 +268,6 @@ export function SettingsModal() {
                 </div>
               </div>
               <RemoteDevices />
-              {core.mode !== "ready" && (
-                <div className="settings-modal-card">
-                  <strong>{t("Browser demo data")}</strong>
-                  <div className="agent-actions">
-                    <button
-                      type="button"
-                      className="secondary danger"
-                      onClick={() => {
-                        closeSettingsModal();
-                        setResetOpen(true);
-                      }}
-                    >
-                      {t("Reset prototype")}
-                    </button>
-                  </div>
-                </div>
-              )}
             </>
           )}
 

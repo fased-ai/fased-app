@@ -57,10 +57,6 @@ func TestLocalOwnerFormatPreservesExistingIdentity(t *testing.T) {
 			if !existing && (schema != 37 || !localPasswordDisabled(nextSalt)) {
 				t.Fatal("new Local identity not protected")
 			}
-			snap, err := s.UpdateSnapshot(t.Context(), "0123456789abcdef0123456789abcdef")
-			if err != nil || snap.State.Version != schema {
-				t.Fatal("wrong format snapshot", err)
-			}
 		})
 	}
 }

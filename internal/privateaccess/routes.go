@@ -2,20 +2,28 @@ package privateaccess
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
 
-	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 )
+
+func validTarget(value string) bool {
+	if len(value) > 5 && value[:5] == "unix:" {
+		path := value[5:]
+		return filepath.IsAbs(path) && filepath.Clean(path) == path && filepath.Base(path) == "tailscale.sock"
+	}
+	if len(value) > 7 && value[:7] == "http://" {
+		_, err := target(value[7:])
+		return err == nil
+	}
+	return false
+}
 
 // Route operations modify only one exclusive HTTPS port. Other Serve entries
 // are preserved; unknown top-level policy or any Funnel setting fails closed.
@@ -28,96 +36,6 @@ func routeParts(p Plan) (string, string, error) {
 		return "", "", err
 	}
 	return net.JoinHostPort(host, port), port, nil
-}
-
-// SelectIsolated chooses an unused private HTTPS port before deployment. A
-// retained setup receipt fixes the port on retry; an existing installation is
-// never adopted as a new one.
-func (m Manager) SelectIsolated(ctx context.Context, dir string, p Plan, protectedOrigin ...string) (Plan, error) {
-	if len(protectedOrigin) > 1 {
-		return p, errors.New("one protected private setup origin required")
-	}
-	protected := ""
-	if len(protectedOrigin) == 1 {
-		protected = protectedOrigin[0]
-	}
-	base, _, err := tailnet.Origin(p.Origin)
-	if err != nil || p.Mode != "tailscale" || !validTarget(p.Target) {
-		return p, errors.New("valid private setup required")
-	}
-	if _, err = load(dir); err == nil {
-		return p, errors.New("this owner already has a private installation; preserve it")
-	} else if !os.IsNotExist(err) {
-		return p, err
-	}
-	file := filepath.Join(dir, "private-setup.json")
-	if data, e := core.ReadPrivateFile(file); e == nil {
-		var saved preflightReceipt
-		if json.Unmarshal(data, &saved) != nil || saved.Version != 1 || saved.Plan.Mode != "tailscale" || !preflightSocketTarget(saved.Plan.Target, dir) {
-			return p, errors.New("unknown private setup receipt; preserve it")
-		}
-		host, _, e := tailnet.Origin(saved.Plan.Origin)
-		if e != nil || host != base {
-			return p, errors.New("private setup device changed; preserve its receipt")
-		}
-		if protected != "" && protected != saved.Plan.Origin {
-			return p, errors.New("private setup origin differs from protected operation")
-		}
-		return BindOrigin(p, saved.Plan.Origin)
-	} else if !os.IsNotExist(e) {
-		return p, e
-	}
-	if protected != "" {
-		return BindOrigin(p, protected)
-	}
-	cfg, _, err := m.config(ctx)
-	if err != nil {
-		return p, err
-	}
-	if _, _, err = inventory(cfg); err != nil {
-		return p, err
-	}
-	old := p.Origin
-	for index := -1; index < 100; index++ {
-		candidate := "https://" + base
-		if index >= 0 {
-			candidate = fmt.Sprintf("https://%s:%d", base, 8443+index)
-		}
-		p.Origin = candidate
-		state, e := routeState(cfg, p)
-		if e == nil && state == "absent" {
-			for i := range p.Instructions {
-				p.Instructions[i] = strings.ReplaceAll(p.Instructions[i], old, candidate)
-				if candidate != old {
-					p.Instructions[i] = strings.ReplaceAll(p.Instructions[i], "an unused port 443", "a separate unused HTTPS port")
-				}
-			}
-			return p, nil
-		}
-	}
-	return p, errors.New("no unused private HTTPS port; preserve existing routes")
-}
-
-// BindOrigin preserves the recorded isolated port while requiring the same
-// Tailscale device reported by the daemon.
-func BindOrigin(p Plan, origin string) (Plan, error) {
-	base, _, err := tailnet.Origin(p.Origin)
-	if err != nil {
-		return p, err
-	}
-	host, _, err := tailnet.Origin(origin)
-	if err != nil || host != base {
-		return p, errors.New("Tailscale device differs from the installed private origin")
-	}
-	old := p.Origin
-	p.Origin = origin
-	for i := range p.Instructions {
-		p.Instructions[i] = strings.ReplaceAll(p.Instructions[i], old, origin)
-		if origin != old {
-			p.Instructions[i] = strings.ReplaceAll(p.Instructions[i], "an unused port 443", "the recorded private HTTPS port")
-		}
-	}
-	return p, nil
 }
 
 func inventory(cfg map[string]any) (map[string]any, map[string]any, error) {

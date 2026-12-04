@@ -56,7 +56,7 @@ export function UpdateStatusPanel() {
         {mode !== "ready" ? (
           <p className="subtle">
             {uiText(
-              "Connect and sign in to a Fased instance to see actual status. Prototype preferences cannot report installation or signer state.",
+              "Connect and sign in to a Fased instance to see actual status.",
             )}
           </p>
         ) : (

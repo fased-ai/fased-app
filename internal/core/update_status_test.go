@@ -5,59 +5,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/fased-ai/fased-app/internal/update"
 )
 
 func TestUpdateStatusObservationsNeverGrantAuthority(t *testing.T) {
 	t.Parallel()
 	s := fixtureStore(t)
-	before, e := s.UpdateSnapshot(t.Context(), update.NewProbe())
-	if e != nil {
-		t.Fatal(e)
-	}
 	view := s.ReadUpdateStatus(t.Context())
 	if view.State != "not-configured" || view.Core.Phase != "idle" || view.Signer.State != "not-configured" || view.Signer.Locked != nil {
-		t.Fatal(view)
-	}
-	after, e := s.UpdateSnapshot(t.Context(), before.ProbeID)
-	if e != nil || update.SnapshotDigest("core", before) != update.SnapshotDigest("core", after) {
-		t.Fatal("status changed metadata", e)
-	}
-}
-
-func TestUpdateStatusPauseReleaseRestartAndDamagedMetadata(t *testing.T) {
-	t.Parallel()
-	s := fixtureStore(t)
-	c := pauseCommand(t, s, 1)
-	if _, e := s.UpdatePause(t.Context(), c); e != nil {
-		t.Fatal(e)
-	}
-	view := s.ReadUpdateStatus(t.Context())
-	if view.State != "paused" || view.Core.Phase != "paused" || view.Core.IntentID != c.Request.IntentID {
-		t.Fatal(view)
-	}
-	other, e := OpenStore(s.dir)
-	if e != nil {
-		t.Fatal(e)
-	}
-	view = other.ReadUpdateStatus(t.Context())
-	other.Close()
-	if view.Core.Phase != "paused" {
-		t.Fatal("restart lost observation", view)
-	}
-	if _, e = s.UpdatePause(t.Context(), update.CorePauseCommand{Action: "release", ProbeID: c.ProbeID, Aborted: aborted(c)}); e != nil {
-		t.Fatal(e)
-	}
-	view = s.ReadUpdateStatus(t.Context())
-	if view.Core.Phase != "released" || view.State != "not-configured" {
-		t.Fatal(view)
-	}
-	if _, e = s.db.Exec("UPDATE update_pause SET document='{}' WHERE id=1"); e != nil {
-		t.Fatal(e)
-	}
-	view = s.ReadUpdateStatus(t.Context())
-	if view.Core.Phase != "unavailable" || view.State != "unavailable" || view.Core.IntentID != "" {
 		t.Fatal(view)
 	}
 }

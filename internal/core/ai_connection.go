@@ -612,7 +612,7 @@ func (s *Store) providerModelTransport(ref string) http.RoundTripper {
 	if s.providerFixture {
 		v, err := s.AIConnection(ref)
 		if err == nil && v.Provider == "openai" && v.AuthMethod == "sign-in" {
-			return providerSignInModelFixture{}
+			return fixtureSignInModelTransport()
 		}
 		return fixtureAITransport{}
 	}
@@ -1197,10 +1197,6 @@ func validAICredential(mode, key string) bool {
 		}
 	}
 	return true
-}
-func (s *Store) isFixtureTaskSecrets() bool {
-	_, ok := s.taskSecrets.(fixtureTaskSecrets)
-	return ok
 }
 
 // Caller holds s.provider.mu or calls during construction before publication.

@@ -10,8 +10,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { PrototypeState } from "./state";
-export type CoreSetup = { revision: number; settings: PrototypeState["setup"] };
+import type { SetupSettings } from "./state";
+export type CoreSetup = { revision: number; settings: SetupSettings };
 export type InstanceConnection = {
   instanceId: string;
   location: "local" | "remote";
@@ -41,8 +41,7 @@ type Health = {
     ownerKind?: "custody";
   };
 };
-type Mode =
-  "loading" | "prototype" | "unclaimed" | "locked" | "ready" | "error";
+type Mode = "loading" | "unclaimed" | "locked" | "ready" | "error";
 const sessionKey = "fased.core.session.v1";
 export class CoreError extends Error {
   constructor(
@@ -391,26 +390,13 @@ function useCoreState() {
     } catch {
       token.current = "";
     }
-    refresh().catch((e) => {
+    refresh().catch(() => {
       if (!active) return;
-      let fixturePreview = false;
-      if (import.meta.env.DEV) {
-        try {
-          fixturePreview =
-            sessionStorage.getItem("fased.test.prototype") === "1";
-        } catch {
-          // An unavailable browser store is not permission to show sample data.
-        }
-      }
-      if (fixturePreview && e instanceof CoreError && e.status === 0)
-        setMode("prototype");
-      else {
-        setLocalAutoEnter(false);
-        setMode("error");
-        setError(
-          "The Fased instance is unavailable. Restart it or retry the connection.",
-        );
-      }
+      setLocalAutoEnter(false);
+      setMode("error");
+      setError(
+        "The Fased instance is unavailable. Restart it or retry the connection.",
+      );
     });
     return () => {
       active = false;
@@ -607,7 +593,7 @@ function useCoreState() {
     [request, inspect, refresh, changePending],
   );
   const updateSetup = useCallback(
-    (patch: Partial<PrototypeState["setup"]>) => {
+    (patch: Partial<SetupSettings>) => {
       const epoch = generation.current;
       const authEpoch = authGeneration.current;
       let saved = false;

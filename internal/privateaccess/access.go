@@ -5,8 +5,6 @@ package privateaccess
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,14 +29,10 @@ import (
 
 type Runner func(context.Context, ...string) ([]byte, error)
 type Manager struct {
-	Run          Runner
-	GetConfig    func(context.Context) ([]byte, string, error)
-	SetConfig    func(context.Context, []byte, string) error
-	Client       *http.Client
-	Proof        func(context.Context, core.PrivateAccessProofRequest) (core.PrivateAccessProof, error)
-	ProofOut     io.Writer
-	ExpectedPeer *tailnet.Identity
-	InitialPeer  func() (tailnet.Identity, bool, error)
+	Run       Runner
+	GetConfig func(context.Context) ([]byte, string, error)
+	SetConfig func(context.Context, []byte, string) error
+	Client    *http.Client
 	// ValidateIngress is set by managed Remote setup before a route is added
 	// or switched. Existing owned routes remain readable and removable.
 	ValidateIngress func(Plan) error
@@ -394,7 +388,7 @@ func (m Manager) Verify(ctx context.Context, p Plan, instanceID string) error {
 }
 
 func (m Manager) verifyEndpoint(ctx context.Context, p Plan, instanceID string) error {
-	self, selfID, err := m.ownTailscaleOrigin(ctx, p.Origin)
+	self, _, err := m.ownTailscaleOrigin(ctx, p.Origin)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -402,10 +396,7 @@ func (m Manager) verifyEndpoint(ctx context.Context, p Plan, instanceID string) 
 		return err
 	}
 	if self {
-		if m.Proof == nil || m.ProofOut == nil {
-			return errEndpointSelf
-		}
-		return m.verifyFromDevice(ctx, p, instanceID, selfID)
+		return errEndpointSelf
 	}
 	client := &http.Client{
 		Timeout: 8 * time.Second,
@@ -439,66 +430,6 @@ func (m Manager) verifyEndpoint(ctx context.Context, p Plan, instanceID string) 
 		return errors.New("private HTTPS reached a different or incompatible app; route remains recorded for recovery")
 	}
 	return nil
-}
-
-// verifyFromDevice asks the existing private ingress to observe a one-use
-// challenge. The status reader is bound to app-owner IPC, and the core binds
-// confirmation to the Tailscale device that actually reached this instance.
-func (m Manager) verifyFromDevice(ctx context.Context, p Plan, instanceID, selfID string) error {
-	var random [32]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		return err
-	}
-	token := base64.RawURLEncoding.EncodeToString(random[:])
-	request := core.PrivateAccessProofRequest{Action: "begin", Token: token}
-	proof, err := m.Proof(ctx, request)
-	if err != nil || proof.State != "pending" || proof.InstanceID != instanceID {
-		return errors.New("private access proof could not be started for this instance")
-	}
-	if _, err = fmt.Fprintf(m.ProofOut, "Open this private Fased link on your approved Tailscale device:\n%s/.fased-private-access#%s\n", p.Origin, token); err != nil {
-		return err
-	}
-	request.Action = "wait"
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		proof, err = m.Proof(ctx, request)
-		if err != nil {
-			return fmt.Errorf("private device confirmation did not complete: %w", err)
-		}
-		if proof.InstanceID != instanceID {
-			return errors.New("private confirmation reached a different instance")
-		}
-		if proof.State == "pending" {
-			// The normal IPC wait blocks for up to six seconds. A fast pending
-			// response must not create an unbounded helper-launch loop.
-			timer := time.NewTimer(250 * time.Millisecond)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return ctx.Err()
-			case <-timer.C:
-			}
-			continue
-		}
-		if proof.State != "verified" || proof.UserID <= 0 || proof.NodeID == "" || proof.NodeID == selfID {
-			return errors.New("invalid private device confirmation")
-		}
-		if m.ExpectedPeer != nil && (proof.UserID != m.ExpectedPeer.UserID || proof.NodeID != m.ExpectedPeer.NodeID) {
-			return errors.New("private confirmation came from a different device")
-		}
-		if !proof.OwnerBound {
-			if m.InitialPeer == nil {
-				return errors.New("initial Remote device handoff is required before verification")
-			}
-			initial, found, e := m.InitialPeer()
-			if e != nil || !found || proof.UserID != initial.UserID || proof.NodeID != initial.NodeID {
-				return errors.New("private confirmation differs from the initial device handoff")
-			}
-		}
-		return nil
-	}
 }
 func (m Manager) Remove(ctx context.Context, root string) error {
 	lock, err := core.LockInstance(filepath.Join(root, "access.lock"))
@@ -555,9 +486,6 @@ func (m Manager) Remove(ctx context.Context, root string) error {
 	return syncAccessDirectory(root)
 }
 
-// switchIngress resumes the exact owned transition to protected Unix ingress. A lost response
-// does not reset Serve, discard ownership or reopen access. Once device binding
-// may have happened, recover forward instead of silently restoring legacy HTTP.
 func (m Manager) switchIngress(ctx context.Context, root string, r receipt, next Plan, instance string, cfg map[string]any, etag string) error {
 	if r.Next != nil && (r.Next.Mode != next.Mode || r.Next.Origin != next.Origin || r.Next.Target != next.Target) {
 		return errors.New("another private ingress transition owns this receipt")
@@ -574,9 +502,6 @@ func (m Manager) switchIngress(ctx context.Context, root string, r receipt, next
 			return err
 		}
 	}
-	// The retained switching receipt might have been written by a predecessor
-	// that did not sync the directory. Protect both the pending write and the
-	// lost-response path, where the next route already appears in Serve.
 	if err := syncAccessDirectory(root); err != nil {
 		return err
 	}

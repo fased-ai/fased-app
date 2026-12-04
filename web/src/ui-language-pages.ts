@@ -1752,13 +1752,12 @@ export const pageCopy = {
     "전체 근거 응답",
   ],
   Connect: ["Подключить", "Conectar", "连接", "연결"],
-  "Connect and sign in to a Fased instance to see actual status. Prototype preferences cannot report installation or signer state.":
-    [
-      "Подключитесь к экземпляру Fased и войдите, чтобы увидеть реальное состояние. Настройки прототипа не отражают установку или подписант.",
-      "Conecta e inicia sesión en una instancia Fased para ver el estado real. Las preferencias del prototipo no indican el estado de instalación o firma.",
-      "请连接并登录 Fased 实例以查看实际状态。原型偏好无法反映安装或签名器状态。",
-      "Fased 인스턴스에 연결하고 로그인하면 실제 상태를 볼 수 있습니다. 프로토타입 설정으로는 설치 또는 서명기 상태를 알 수 없습니다.",
-    ],
+  "Connect and sign in to a Fased instance to see actual status.": [
+    "Подключитесь к экземпляру Fased и войдите, чтобы увидеть реальное состояние.",
+    "Conecta e inicia sesión en una instancia Fased para ver el estado real.",
+    "请连接并登录 Fased 实例以查看实际状态。",
+    "Fased 인스턴스에 연결하고 로그인하면 실제 상태를 볼 수 있습니다.",
+  ],
   "Connect and sign in to a Fased instance. Prototype mode does not save update policy.":
     [
       "Подключитесь к Fased и войдите. В прототипе политика обновлений не сохраняется.",

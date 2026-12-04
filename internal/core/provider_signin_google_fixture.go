@@ -1,3 +1,5 @@
+//go:build !fased_release
+
 package core
 
 import (

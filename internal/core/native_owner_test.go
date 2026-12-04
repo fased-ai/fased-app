@@ -27,17 +27,13 @@ func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
 	if err = s.db.QueryRow("SELECT password_salt,password_hash FROM instance WHERE id=1").Scan(&beforeSalt, &beforeHash); err != nil {
 		t.Fatal(err)
 	}
-	cmd := pauseCommand(t, s, 1)
-	if _, err = s.UpdatePause(t.Context(), cmd); err != nil {
-		t.Fatal(err)
-	}
 	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.instanceLocation, h.instanceOwnerUID = "local", 1000
 	s.protectedOwnerUID = 1000
-	s.custodyOwnerSupported, s.custodyNetwork = true, "devnet"
+	s.custodyNetwork = "devnet"
 	call := func(private bool, path, body, token, csrf string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "http://127.0.0.1:7331"+path, bytes.NewBufferString(body))
 		r.Header.Set("Origin", "http://127.0.0.1:7331")
@@ -66,13 +62,6 @@ func TestNativeOwnerSessionIsPrivateAndPreservesRecoveryFence(t *testing.T) {
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &session) != nil || session.Token == "" || session.CSRF == "" {
 		t.Fatal("native recovery login failed", w.Code, w.Body.String())
-	}
-	if w = call(false, "/api/v1/agents/v2/profiles", `{}`, session.Token, session.CSRF); w.Code != 409 {
-		t.Fatal("native session cleared recovery fence", w.Code)
-	}
-	phase, paused, err := readPause(t.Context(), s.db)
-	if err != nil || phase != "paused" || paused.Request.IntentID != cmd.Request.IntentID {
-		t.Fatal("pause state changed", err)
 	}
 	var afterSalt, afterHash []byte
 	if err = s.db.QueryRow("SELECT password_salt,password_hash FROM instance WHERE id=1").Scan(&afterSalt, &afterHash); err != nil || !bytes.Equal(beforeSalt, afterSalt) || !bytes.Equal(beforeHash, afterHash) {

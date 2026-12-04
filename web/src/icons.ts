@@ -35,7 +35,6 @@ export {
   Download,
   ExternalLink,
   Eye,
-  FlaskConical,
   Globe2,
   Grid2x2,
   Layers,

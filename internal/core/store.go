@@ -33,6 +33,13 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const StateSchema = 36
+
+const pauseMigration = `CREATE TABLE update_pause(id INTEGER PRIMARY KEY CHECK(id=1),phase TEXT NOT NULL CHECK(phase IN ('idle','paused','released')),document TEXT NOT NULL);
+INSERT INTO update_pause VALUES(1,'idle','');
+CREATE TRIGGER update_pause_instance BEFORE UPDATE OF setup,revision,password_salt,password_hash ON instance
+WHEN (SELECT phase FROM update_pause WHERE id=1)='paused' BEGIN SELECT RAISE(ABORT,'core metadata paused for update'); END;`
+
 type Store struct {
 	installationSource atomic.Uint32 // Verified installer class, never a browser preference.
 	updatePrefsMu      sync.Mutex
@@ -40,7 +47,6 @@ type Store struct {
 	providerFixture               bool
 	providerOnlyFixture           bool // Installed provider proof never grants paper/mining/signer fixture authority.
 	rpcAdmission                  bool // Disabled in ordinary constructors; tests only.
-	sessionFixture                bool
 	aiMu                          sync.Mutex
 	chatEpoch                     atomic.Uint64
 	progressMu                    sync.Mutex
@@ -105,10 +111,6 @@ type Store struct {
 	protectedOwnerUID             int // Verified Local OS-owner identity; never wallet authority.
 	custodyOwnerUID               int // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
 	unconfiguredProtectedSigner   bool
-	custodyOwnerSupported         bool
-	custodyOwnerKey               bool
-	custodyPackageLocation        string
-	custodyPackageID              string
 	custodyNetwork                string
 	busNotifyCh                   chan struct{}
 }
@@ -219,9 +221,6 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 	}
 	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{}, 1)}
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
-		return nil, err
-	}
-	if _, err = store.UpdatePause(ctx, update.CorePauseCommand{Action: "status", ProbeID: update.NewProbe()}); err != nil {
 		return nil, err
 	}
 	if err = store.initCSRFSecret(ctx); err != nil {
