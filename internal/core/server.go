@@ -187,8 +187,6 @@ func (s *Server) startAgentTasks() {
 		go func() {
 			defer wg.Done()
 			defer recoverBackgroundPanic("automation-evaluator")
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
 
 			var (
 				mdCh       <-chan marketdata.Event
@@ -232,8 +230,24 @@ func (s *Server) startAgentTasks() {
 				return svc
 			}
 
+			isActive := func() bool {
+				return activeService() != nil || s.Store.loadedOrExistingTradeService() != nil
+			}
+
+			for !isActive() {
+				notifyCh := s.Store.busNotifyChannel()
+				if isActive() {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-notifyCh:
+				}
+			}
+
 			attachBuses := func() {
-				if activeService() == nil && s.Store.loadedOrExistingTradeService() == nil {
+				if !isActive() {
 					return
 				}
 				if mdUnsub == nil {
@@ -298,18 +312,17 @@ func (s *Server) startAgentTasks() {
 			}
 
 			attachBuses()
-			notifyCh := s.Store.busNotifyCh
+			notifyCh := s.Store.busNotifyChannel()
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
 
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case _, ok := <-notifyCh:
-					if !ok {
-						notifyCh = nil
-						continue
-					}
+				case <-notifyCh:
 					attachBuses()
+					notifyCh = s.Store.busNotifyChannel()
 				case ev, ok := <-mdCh:
 					if !ok {
 						mdCh = nil
@@ -350,12 +363,20 @@ func (s *Server) startAgentTasks() {
 				s.Store.automationMu.Unlock()
 				if !initialized {
 					if _, statErr := os.Stat(autoDB); statErr != nil {
-						timer := time.NewTimer(5 * time.Second)
+						notifyCh := s.Store.busNotifyChannel()
+						if _, statAgain := os.Stat(autoDB); statAgain == nil {
+							continue
+						}
+						s.Store.automationMu.Lock()
+						initializedAgain := s.Store.telegramSvc != nil
+						s.Store.automationMu.Unlock()
+						if initializedAgain {
+							continue
+						}
 						select {
 						case <-ctx.Done():
-							timer.Stop()
 							return
-						case <-timer.C:
+						case <-notifyCh:
 						}
 						continue
 					}
@@ -385,15 +406,17 @@ func (s *Server) startAgentTasks() {
 			defer wg.Done()
 			defer recoverBackgroundPanic("worldintel-sync")
 			intelDB := filepath.Join(s.Store.dir, "worldintel", "intel.sqlite")
-			s.Store.worldIntelMu.Lock()
-			ready := s.Store.worldIntelSvc != nil
-			s.Store.worldIntelMu.Unlock()
-			if !ready {
-				if _, statErr := os.Stat(intelDB); statErr == nil {
-					ready = true
+			hasIntel := func() bool {
+				s.Store.worldIntelMu.Lock()
+				ready := s.Store.worldIntelSvc != nil
+				s.Store.worldIntelMu.Unlock()
+				if ready {
+					return true
 				}
+				_, statErr := os.Stat(intelDB)
+				return statErr == nil
 			}
-			if ready {
+			if hasIntel() {
 				startupTimer := time.NewTimer(4 * time.Second)
 				select {
 				case <-ctx.Done():
@@ -402,22 +425,15 @@ func (s *Server) startAgentTasks() {
 				case <-startupTimer.C:
 				}
 			} else {
-				for {
-					s.Store.worldIntelMu.Lock()
-					initialized := s.Store.worldIntelSvc != nil
-					s.Store.worldIntelMu.Unlock()
-					if initialized {
+				for !hasIntel() {
+					notifyCh := s.Store.busNotifyChannel()
+					if hasIntel() {
 						break
 					}
-					if _, statErr := os.Stat(intelDB); statErr == nil {
-						break
-					}
-					waitTimer := time.NewTimer(5 * time.Second)
 					select {
 					case <-ctx.Done():
-						waitTimer.Stop()
 						return
-					case <-waitTimer.C:
+					case <-notifyCh:
 					}
 				}
 			}
@@ -456,6 +472,28 @@ func (s *Server) startAgentTasks() {
 		go func() {
 			defer wg.Done()
 			defer recoverBackgroundPanic("desk-mark-positions")
+			deskDB := filepath.Join(s.Store.dir, "desk", "desk.sqlite")
+			hasDesk := func() bool {
+				s.Store.deskMu.Lock()
+				initialized := s.Store.deskSvc != nil
+				s.Store.deskMu.Unlock()
+				if initialized {
+					return true
+				}
+				_, statErr := os.Stat(deskDB)
+				return statErr == nil
+			}
+			for !hasDesk() {
+				notifyCh := s.Store.busNotifyChannel()
+				if hasDesk() {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-notifyCh:
+				}
+			}
 			ticker := time.NewTicker(30 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -463,15 +501,6 @@ func (s *Server) startAgentTasks() {
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					deskDB := filepath.Join(s.Store.dir, "desk", "desk.sqlite")
-					s.Store.deskMu.Lock()
-					initialized := s.Store.deskSvc != nil
-					s.Store.deskMu.Unlock()
-					if !initialized {
-						if _, statErr := os.Stat(deskDB); statErr != nil {
-							continue
-						}
-					}
 					svc, err := s.Store.deskService()
 					if err != nil {
 						continue

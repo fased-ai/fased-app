@@ -153,6 +153,7 @@ func (s *Store) telegramService() (*telegram.Service, error) {
 		return nil, err
 	}
 	s.telegramSvc = tg
+	s.notifyReactiveBus()
 	return tg, nil
 }
 

@@ -112,17 +112,32 @@ type Store struct {
 	custodyOwnerUID               int // Verified custody signer OwnerUID for loopback peer-UID auth checks; never wallet authority.
 	unconfiguredProtectedSigner   bool
 	custodyNetwork                string
+	busNotifyMu                   sync.Mutex
 	busNotifyCh                   chan struct{}
 }
 
+func (s *Store) busNotifyChannel() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.busNotifyMu.Lock()
+	defer s.busNotifyMu.Unlock()
+	if s.busNotifyCh == nil {
+		s.busNotifyCh = make(chan struct{})
+	}
+	return s.busNotifyCh
+}
+
 func (s *Store) notifyReactiveBus() {
-	if s == nil || s.busNotifyCh == nil {
+	if s == nil {
 		return
 	}
-	select {
-	case s.busNotifyCh <- struct{}{}:
-	default:
+	s.busNotifyMu.Lock()
+	if s.busNotifyCh != nil {
+		close(s.busNotifyCh)
 	}
+	s.busNotifyCh = make(chan struct{})
+	s.busNotifyMu.Unlock()
 }
 
 func sqliteDSN(dbPath string) string {
@@ -219,7 +234,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 			return nil, e
 		}
 	}
-	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{}, 1)}
+	store := &Store{db: db, dir: dir, now: time.Now, bootID: update.NewProbe(), rpcAdmission: rpcActivationEnabled, provider: providerState{apiCredentials: providerActivationEnabled}, taskSecrets: secrets, busNotifyCh: make(chan struct{})}
 	if err = db.QueryRowContext(ctx, "SELECT instance_id FROM instance WHERE id=1").Scan(&store.instanceID); err != nil {
 		return nil, err
 	}

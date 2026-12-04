@@ -24,7 +24,11 @@ import {
 } from "../icons";
 import { AppearanceSettings, useUI } from "../ui-preferences";
 import { resolveMcpDisplayOrigin } from "../desktop-runtime";
-import { useWorkspace, type SettingsTab } from "../workspace";
+import {
+  useWorkspace,
+  useWorkspaceDrafts,
+  type SettingsTab,
+} from "../workspace";
 import { AIConnectionSettings } from "../pages/AIConnection";
 import { AgentProfileSettings } from "../pages/AgentProfileSettings";
 import { ApplicationUpdatesPanel } from "./ApplicationUpdatesPanel";
@@ -66,9 +70,9 @@ export function SettingsModal() {
     settingsModalTab,
     openSettingsModal,
     closeSettingsModal,
-    setAgentSettingsDrafts,
     setSetupOpen,
   } = useWorkspace();
+  const { setAgentSettingsDrafts } = useWorkspaceDrafts();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>(
     settingsModalTab ?? "general",

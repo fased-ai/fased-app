@@ -177,15 +177,15 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 		}
 
 		attach()
-		ticker := time.NewTicker(1500 * time.Millisecond)
-		defer ticker.Stop()
+		busCh := s.busNotifyChannel()
 
 		for {
 			select {
 			case <-bridgeCtx.Done():
 				return
-			case <-ticker.C:
+			case <-busCh:
 				attach()
+				busCh = s.busNotifyChannel()
 			case ev, ok := <-mdCh:
 				if !ok {
 					mdCh = nil

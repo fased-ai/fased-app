@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { parsePreferences, defaultPreferences } from "./ui-preferences";
 import {
+  clearLoadedLanguagesForTest,
+  ensureLanguageLoaded,
   isLanguageLoaded,
   languages,
+  registerCatalog,
   resolveLanguage,
   translate,
 } from "./ui-language";
@@ -71,6 +74,28 @@ describe("UI preferences", () => {
         Object.hasOwn(catalog, key),
         `missing catalog row for ${key}`,
       ).toBe(true);
+    }
+  });
+  it("loads non-English locales lazily one language at a time", async () => {
+    clearLoadedLanguagesForTest();
+    try {
+      expect(isLanguageLoaded("en")).toBe(true);
+      expect(isLanguageLoaded("es")).toBe(false);
+      expect(isLanguageLoaded("ru")).toBe(false);
+      await ensureLanguageLoaded("es");
+      expect(isLanguageLoaded("es")).toBe(true);
+      expect(isLanguageLoaded("ru")).toBe(false);
+      expect(isLanguageLoaded("zh")).toBe(false);
+      expect(isLanguageLoaded("ko")).toBe(false);
+      expect(translate("es", "Connection settings")).toBe(
+        "Ajustes de conexión",
+      );
+      expect(translate("ru", "Connection settings")).toBe(
+        "Connection settings",
+      );
+    } finally {
+      clearLoadedLanguagesForTest();
+      registerCatalog(catalog);
     }
   });
 });

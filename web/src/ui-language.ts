@@ -11,30 +11,68 @@ export type Language = keyof typeof languages;
 export type LocaleRow = readonly [string, string, string, string];
 export type LocaleCatalog = Record<string, LocaleRow>;
 
-const localeIndex = { ru: 0, es: 1, zh: 2, ko: 3 } as const;
-let loadedCatalog: LocaleCatalog | null = null;
-let loadingPromise: Promise<void> | null = null;
+type NonEnglishLanguage = Exclude<Language, "en">;
+const localeIndex: Record<NonEnglishLanguage, 0 | 1 | 2 | 3> = {
+  ru: 0,
+  es: 1,
+  zh: 2,
+  ko: 3,
+};
+const loadedLocales = new Map<NonEnglishLanguage, Record<string, string>>();
+const loadingPromises = new Map<NonEnglishLanguage, Promise<void>>();
 
 export function registerCatalog(rows: LocaleCatalog): void {
-  loadedCatalog = rows;
+  for (const [lang, idx] of Object.entries(localeIndex) as [
+    NonEnglishLanguage,
+    0 | 1 | 2 | 3,
+  ][]) {
+    const dict: Record<string, string> = {};
+    for (const [key, row] of Object.entries(rows)) {
+      dict[key] = row[idx];
+    }
+    loadedLocales.set(lang, dict);
+  }
+}
+
+export function clearLoadedLanguagesForTest(): void {
+  loadedLocales.clear();
+  loadingPromises.clear();
 }
 
 export function isLanguageLoaded(language: Language): boolean {
-  return language === "en" || loadedCatalog !== null;
+  return language === "en" || loadedLocales.has(language);
+}
+
+function importLocaleModule(
+  language: NonEnglishLanguage,
+): Promise<{ locale: Record<string, string> }> {
+  switch (language) {
+    case "ru":
+      return import("virtual:fased-locale/ru");
+    case "es":
+      return import("virtual:fased-locale/es");
+    case "zh":
+      return import("virtual:fased-locale/zh");
+    case "ko":
+      return import("virtual:fased-locale/ko");
+  }
 }
 
 export function ensureLanguageLoaded(language: Language): Promise<void> {
-  if (language === "en" || loadedCatalog !== null) return Promise.resolve();
-  if (!loadingPromise) {
-    loadingPromise = import("./ui-language-catalog")
-      .then(({ catalog }) => {
-        loadedCatalog = catalog;
+  if (language === "en" || loadedLocales.has(language))
+    return Promise.resolve();
+  let pending = loadingPromises.get(language);
+  if (!pending) {
+    pending = importLocaleModule(language)
+      .then(({ locale }) => {
+        loadedLocales.set(language, locale);
       })
       .finally(() => {
-        loadingPromise = null;
+        loadingPromises.delete(language);
       });
+    loadingPromises.set(language, pending);
   }
-  return loadingPromise;
+  return pending;
 }
 
 // Interface copy only. Never translate user records, model output or server receipts.
@@ -49,10 +87,13 @@ export function translate(
     if (Object.hasOwn(previewEnglish, normalized)) {
       translated = previewEnglish[normalized];
     }
-  } else if (loadedCatalog && Object.hasOwn(loadedCatalog, normalized)) {
-    translated = loadedCatalog[normalized][localeIndex[language]];
-  } else if (Object.hasOwn(previewEnglish, normalized)) {
-    translated = previewEnglish[normalized];
+  } else {
+    const dict = loadedLocales.get(language);
+    if (dict && Object.hasOwn(dict, normalized)) {
+      translated = dict[normalized];
+    } else if (Object.hasOwn(previewEnglish, normalized)) {
+      translated = previewEnglish[normalized];
+    }
   }
   const result =
     translated === undefined

@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -95,5 +98,60 @@ func TestServeStaticAsset(t *testing.T) {
 	ServeStaticAsset(rec, httptest.NewRequest(http.MethodGet, "/", nil), nil)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 on nil FS, got %d", rec.Code)
+	}
+}
+
+func TestServePrecompressedStaticAsset(t *testing.T) {
+	t.Parallel()
+	const plainJS = "export const hello = 'precompressed';\n"
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write([]byte(plainJS)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	gzBytes := gzBuf.Bytes()
+	assets := fstest.MapFS{
+		"index.html":           {Data: []byte("<html>ok</html>")},
+		"assets/app-123.js.gz": {Data: gzBytes},
+	}
+
+	// Client accepts gzip: serve raw .gz with Content-Encoding: gzip + Vary
+	req := httptest.NewRequest(http.MethodGet, "/assets/app-123.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip, br")
+	rec := httptest.NewRecorder()
+	ServeStaticAsset(rec, req, assets)
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "gzip" || rec.Header().Get("Vary") != "Accept-Encoding" {
+		t.Fatalf("unexpected gzip response: %d headers=%v", rec.Code, rec.Header())
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") || !bytes.Equal(rec.Body.Bytes(), gzBytes) {
+		t.Fatalf("unexpected gzip payload/type: ct=%q len=%d", rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+
+	// HEAD returns exact gzip Content-Length and empty body
+	headReq := httptest.NewRequest(http.MethodHead, "/assets/app-123.js", nil)
+	headReq.Header.Set("Accept-Encoding", "gzip")
+	headRec := httptest.NewRecorder()
+	ServeStaticAsset(headRec, headReq, assets)
+	if headRec.Code != http.StatusOK || headRec.Header().Get("Content-Length") != strconv.Itoa(len(gzBytes)) || headRec.Body.Len() != 0 {
+		t.Fatalf("unexpected HEAD gzip response: code=%d cl=%q bodyLen=%d", headRec.Code, headRec.Header().Get("Content-Length"), headRec.Body.Len())
+	}
+
+	// Client does not accept gzip or explicitly sets gzip;q=0: serve decompressed body
+	for _, ae := range []string{"", "gzip;q=0, deflate"} {
+		plainReq := httptest.NewRequest(http.MethodGet, "/assets/app-123.js", nil)
+		if ae != "" {
+			plainReq.Header.Set("Accept-Encoding", ae)
+		}
+		plainRec := httptest.NewRecorder()
+		ServeStaticAsset(plainRec, plainReq, assets)
+		if plainRec.Code != http.StatusOK || plainRec.Header().Get("Content-Encoding") != "" || plainRec.Body.String() != plainJS {
+			t.Fatalf("Accept-Encoding=%q: expected plain decompressed body, got code=%d enc=%q body=%q", ae, plainRec.Code, plainRec.Header().Get("Content-Encoding"), plainRec.Body.String())
+		}
+		if plainRec.Header().Get("Content-Length") != strconv.Itoa(len(plainJS)) {
+			t.Fatalf("Accept-Encoding=%q: expected Content-Length=%d, got %q", ae, len(plainJS), plainRec.Header().Get("Content-Length"))
+		}
 	}
 }

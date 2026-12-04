@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1088,5 +1090,39 @@ func TestDesktopProxyCoreRouteAndContentTypeParity(t *testing.T) {
 		if tc.wantDisp != "" && rec.Header().Get("Content-Disposition") != tc.wantDisp {
 			t.Fatalf("%s Content-Disposition = %q, want %q", tc.url, rec.Header().Get("Content-Disposition"), tc.wantDisp)
 		}
+	}
+}
+
+func TestDesktopHandlerDecompressesGzippedAssets(t *testing.T) {
+	t.Parallel()
+	const plainJS = "console.log('desktop-gz');\n"
+	var gzBuf bytes.Buffer
+	zw := gzip.NewWriter(&gzBuf)
+	if _, err := zw.Write([]byte(plainJS)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler("fixture-assets", fstest.MapFS{
+		"index.html":           {Data: []byte("<html>desktop</html>")},
+		"assets/app-123.js.gz": {Data: gzBuf.Bytes()},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "http://wails.localhost/assets/app-123.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("desktop handler must not emit Content-Encoding: %q", rec.Header().Get("Content-Encoding"))
+	}
+	if rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("expected Cache-Control=no-store, got %q", rec.Header().Get("Cache-Control"))
+	}
+	if !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/javascript") || rec.Body.String() != plainJS {
+		t.Fatalf("unexpected desktop asset response: ct=%q body=%q", rec.Header().Get("Content-Type"), rec.Body.String())
 	}
 }

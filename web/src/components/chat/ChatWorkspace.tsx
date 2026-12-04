@@ -26,7 +26,11 @@ import { useAIConnection } from "../../pages/AIConnection";
 import { previewModel } from "../../ui-language-preview";
 import { useUI } from "../../ui-preferences";
 import { useVoiceInput } from "../../voice-input";
-import { useWorkspace, type ChatModelDraft } from "../../workspace";
+import {
+  useWorkspace,
+  useWorkspaceDrafts,
+  type ChatModelDraft,
+} from "../../workspace";
 import { ConnectAgentModal } from "../ConnectAgentModal";
 import { Dialog } from "../shared";
 import { ChatComposer } from "./ChatComposer";
@@ -82,15 +86,13 @@ function ChatWorkspaceInner({
     agents,
     openSettingsModal,
     setProfileOpen,
-    chatDrafts,
-    setChatDrafts,
-    chatModelDrafts,
-    setChatModelDrafts,
     pendingChatPrompt,
     clearChatPrompt,
     pendingChatThread,
     clearChatThread,
   } = useWorkspace();
+  const { chatDrafts, setChatDrafts, chatModelDrafts, setChatModelDrafts } =
+    useWorkspaceDrafts();
   const v2 = useAgentsV2(core, profile.id);
   const { view: connection } = useAIConnection();
 

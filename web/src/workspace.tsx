@@ -165,8 +165,92 @@ function getRoute() {
     ? route
     : "overview";
 }
+type WorkspaceDraftsValue = {
+  chatDrafts: Map<string, string>;
+  setChatDrafts: React.Dispatch<React.SetStateAction<Map<string, string>>>;
+  chatModelDrafts: Map<string, ChatModelDraft>;
+  setChatModelDrafts: React.Dispatch<
+    React.SetStateAction<Map<string, ChatModelDraft>>
+  >;
+  agentSettingsDrafts: Map<string, AgentSettingsDraft>;
+  setAgentSettingsDrafts: React.Dispatch<
+    React.SetStateAction<Map<string, AgentSettingsDraft>>
+  >;
+};
+type WorkspaceToastActions = {
+  setToast: React.Dispatch<React.SetStateAction<string>>;
+  notify: (title: string, detail?: string) => void;
+};
+const WorkspaceDraftsContext = createContext<WorkspaceDraftsValue | null>(null);
+const WorkspaceToastActionsContext =
+  createContext<WorkspaceToastActions | null>(null);
+const WorkspaceToastValueContext = createContext<string | null>(null);
+
+function WorkspaceDraftsProvider({ children }: { children: ReactNode }) {
+  const [chatDrafts, setChatDrafts] = useState(new Map<string, string>());
+  const [chatModelDrafts, setChatModelDrafts] = useState(
+    new Map<string, ChatModelDraft>(),
+  );
+  const [agentSettingsDrafts, setAgentSettingsDrafts] = useState(
+    new Map<string, AgentSettingsDraft>(),
+  );
+  const value = useMemo(
+    () => ({
+      chatDrafts,
+      setChatDrafts,
+      chatModelDrafts,
+      setChatModelDrafts,
+      agentSettingsDrafts,
+      setAgentSettingsDrafts,
+    }),
+    [chatDrafts, chatModelDrafts, agentSettingsDrafts],
+  );
+  return (
+    <WorkspaceDraftsContext.Provider value={value}>
+      {children}
+    </WorkspaceDraftsContext.Provider>
+  );
+}
+
+function WorkspaceToastProvider({ children }: { children: ReactNode }) {
+  const [toast, setToast] = useState("");
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(""), 4500);
+    return () => clearTimeout(id);
+  }, [toast]);
+  const notify = useCallback((title: string, _detail?: string) => {
+    setToast(title);
+  }, []);
+  const actions = useMemo(() => ({ setToast, notify }), [notify]);
+  return (
+    <WorkspaceToastActionsContext.Provider value={actions}>
+      <WorkspaceToastValueContext.Provider value={toast}>
+        {children}
+      </WorkspaceToastValueContext.Provider>
+    </WorkspaceToastActionsContext.Provider>
+  );
+}
+
+export function useWorkspaceDrafts() {
+  const value = useContext(WorkspaceDraftsContext);
+  if (!value) throw new Error("Workspace drafts provider is missing");
+  return value;
+}
+
+export function useWorkspaceToast() {
+  const actions = useContext(WorkspaceToastActionsContext);
+  const toast = useContext(WorkspaceToastValueContext);
+  if (!actions || toast === null)
+    throw new Error("Workspace toast provider is missing");
+  return useMemo(() => ({ toast, ...actions }), [toast, actions]);
+}
+
 function useWorkspaceState() {
   const core = useCore();
+  const toastActions = useContext(WorkspaceToastActionsContext);
+  if (!toastActions) throw new Error("Workspace toast provider is missing");
+  const { setToast, notify } = toastActions;
   const streamClientRef = useRef<FasedStreamClient | null>(null);
   if (!streamClientRef.current) {
     streamClientRef.current = new FasedStreamClient();
@@ -293,13 +377,6 @@ function useWorkspaceState() {
       window.clearInterval(timer);
     };
   }, [core.mode, core.instanceId, core.request]);
-  const [chatDrafts, setChatDrafts] = useState(new Map<string, string>());
-  const [chatModelDrafts, setChatModelDrafts] = useState(
-    new Map<string, ChatModelDraft>(),
-  );
-  const [agentSettingsDrafts, setAgentSettingsDrafts] = useState(
-    new Map<string, AgentSettingsDraft>(),
-  );
   const [setupOpen, setSetupOpen] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState<SettingsTab | null>(
     () => settingsTabFromHash(window.location.hash),
@@ -355,7 +432,6 @@ function useWorkspaceState() {
     useState<PendingChatPrompt | null>(null);
   const [pendingChatThread, setPendingChatThread] =
     useState<PendingChatThread | null>(null);
-  const [toast, setToast] = useState("");
   const [profileName, setProfileName] = useState("");
   const profile =
     state.profiles.find((p) => p.id === state.selectedProfile) ??
@@ -451,11 +527,6 @@ function useWorkspaceState() {
     window.addEventListener("hashchange", fn);
     return () => window.removeEventListener("hashchange", fn);
   }, []);
-  useEffect(() => {
-    if (!toast) return;
-    const id = setTimeout(() => setToast(""), 4500);
-    return () => clearTimeout(id);
-  }, [toast]);
   const launchChatPrompt = useCallback(
     (input: {
       profileId: string;
@@ -491,20 +562,11 @@ function useWorkspaceState() {
   const clearChatThread = useCallback((id: string) => {
     setPendingChatThread((cur) => (cur?.id === id ? null : cur));
   }, []);
-  const notify = useCallback((title: string, _detail?: string) => {
-    setToast(title);
-  }, []);
   return useMemo(
     () => ({
       core,
       streamClient: streamClientRef.current ?? undefined,
       agents,
-      chatDrafts,
-      setChatDrafts,
-      chatModelDrafts,
-      setChatModelDrafts,
-      agentSettingsDrafts,
-      setAgentSettingsDrafts,
       state,
       dispatch,
       route,
@@ -522,7 +584,6 @@ function useWorkspaceState() {
       setNoticesOpen,
       profileOpen,
       setProfileOpen,
-      toast,
       setToast,
       profileName,
       setProfileName,
@@ -548,9 +609,6 @@ function useWorkspaceState() {
       core,
       agents,
       appUpdate,
-      chatDrafts,
-      chatModelDrafts,
-      agentSettingsDrafts,
       state,
       dispatch,
       route,
@@ -565,7 +623,7 @@ function useWorkspaceState() {
       clearProvidersPreset,
       noticesOpen,
       profileOpen,
-      toast,
+      setToast,
       profileName,
       profile,
       section,
@@ -588,13 +646,22 @@ function useWorkspaceState() {
 const WorkspaceContext = createContext<ReturnType<
   typeof useWorkspaceState
 > | null>(null);
-export function WorkspaceProvider({ children }: { children: ReactNode }) {
+function WorkspaceCoreProvider({ children }: { children: ReactNode }) {
   const value = useWorkspaceState();
   return (
+    <WorkspaceContext.Provider value={value}>
+      {children}
+    </WorkspaceContext.Provider>
+  );
+}
+export function WorkspaceProvider({ children }: { children: ReactNode }) {
+  return (
     <AIConnectionProvider>
-      <WorkspaceContext.Provider value={value}>
-        {children}
-      </WorkspaceContext.Provider>
+      <WorkspaceToastProvider>
+        <WorkspaceDraftsProvider>
+          <WorkspaceCoreProvider>{children}</WorkspaceCoreProvider>
+        </WorkspaceDraftsProvider>
+      </WorkspaceToastProvider>
     </AIConnectionProvider>
   );
 }

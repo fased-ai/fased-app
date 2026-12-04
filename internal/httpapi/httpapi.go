@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"io"
@@ -69,8 +71,80 @@ func DecodeStrictJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, va
 	return true
 }
 
-// ServeStaticAsset serves read-only embedded SPA assets with no-store on index.html and immutable caching on hashed assets.
-func ServeStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
+const maxDecompressedAssetBytes = 16 << 20
+
+func acceptsGzip(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	for _, header := range r.Header.Values("Accept-Encoding") {
+		for _, item := range strings.Split(header, ",") {
+			token := strings.TrimSpace(item)
+			if token == "" {
+				continue
+			}
+			parts := strings.Split(token, ";")
+			name := strings.TrimSpace(parts[0])
+			if !strings.EqualFold(name, "gzip") {
+				continue
+			}
+			allowed := true
+			for _, param := range parts[1:] {
+				kv := strings.SplitN(strings.TrimSpace(param), "=", 2)
+				if len(kv) == 2 && strings.EqualFold(strings.TrimSpace(kv[0]), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(kv[1]), 64); err == nil && q <= 0 {
+						allowed = false
+					}
+				}
+			}
+			if allowed {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func staticContentType(clean string) string {
+	ext := strings.ToLower(path.Ext(clean))
+	if kind := mime.TypeByExtension(ext); kind != "" {
+		return kind
+	}
+	switch ext {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".woff2":
+		return "font/woff2"
+	default:
+		return ""
+	}
+}
+
+func gunzipAsset(gzData []byte) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(gzData))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	plain, err := io.ReadAll(io.LimitReader(gr, maxDecompressedAssetBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(plain) > maxDecompressedAssetBytes {
+		return nil, errors.New("decompressed asset exceeds limit")
+	}
+	return plain, nil
+}
+
+func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allowGzip bool, forceNoStore bool) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		WriteError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -87,16 +161,46 @@ func ServeStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 		WriteError(w, http.StatusNotFound, "not found")
 		return
 	}
+	if gzData, err := fs.ReadFile(assets, clean+".gz"); err == nil {
+		if kind := staticContentType(clean); kind != "" {
+			w.Header().Set("Content-Type", kind)
+		}
+		if forceNoStore || clean == "index.html" {
+			w.Header().Set("Cache-Control", "no-store")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
+		if allowGzip {
+			w.Header().Set("Vary", "Accept-Encoding")
+		}
+		if allowGzip && acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			w.Header().Set("Content-Length", strconv.Itoa(len(gzData)))
+			if r.Method == http.MethodGet {
+				_, _ = w.Write(gzData)
+			}
+			return
+		}
+		plain, gErr := gunzipAsset(gzData)
+		if gErr != nil {
+			WriteError(w, http.StatusInternalServerError, "UI asset corrupt")
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(plain)))
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(plain)
+		}
+		return
+	}
 	data, err := fs.ReadFile(assets, clean)
 	if err != nil {
 		WriteError(w, http.StatusNotFound, "not found")
 		return
 	}
-	kind := mime.TypeByExtension(path.Ext(clean))
-	if kind != "" {
+	if kind := staticContentType(clean); kind != "" {
 		w.Header().Set("Content-Type", kind)
 	}
-	if clean == "index.html" {
+	if forceNoStore || clean == "index.html" {
 		w.Header().Set("Cache-Control", "no-store")
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
@@ -105,4 +209,14 @@ func ServeStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
 	if r.Method == http.MethodGet {
 		_, _ = w.Write(data)
 	}
+}
+
+// ServeStaticAsset serves read-only embedded SPA assets with no-store on index.html and immutable caching on hashed assets.
+func ServeStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
+	serveStaticAsset(w, r, assets, true, false)
+}
+
+// ServeDesktopStaticAsset serves embedded SPA assets for native desktop WebViews, always decompressing .gz assets and keeping no-store.
+func ServeDesktopStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS) {
+	serveStaticAsset(w, r, assets, false, true)
 }
