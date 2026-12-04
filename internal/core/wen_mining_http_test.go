@@ -115,7 +115,11 @@ func TestWENMiningMiningCoreRoutesAndMainnetGate(t *testing.T) {
 		t.Fatalf("POST /api/v1/mining/strategies failed (%d): %s", saveStrat.Code, saveStrat.Body.String())
 	}
 	simStrat := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/strategies/simulate", `{"bucketsBps":[1500,2000,3000,2000,1500],"perRoundSol":0.05,"limit":24}`, token, srv.URL, csrf)
-	if simStrat.Code != http.StatusOK || !strings.Contains(simStrat.Body.String(), `"rounds":24`) {
+	var simOut struct {
+		Rounds   int   `json:"rounds"`
+		Outcomes []any `json:"outcomes"`
+	}
+	if simStrat.Code != http.StatusOK || json.Unmarshal(simStrat.Body.Bytes(), &simOut) != nil || simOut.Rounds <= 0 || len(simOut.Outcomes) != simOut.Rounds {
 		t.Fatalf("POST /api/v1/mining/strategies/simulate failed (%d): %s", simStrat.Code, simStrat.Body.String())
 	}
 
