@@ -505,26 +505,28 @@ export class FasedStreamClient {
 
   private getActiveSSETopics(): string[] {
     const out: string[] = [];
-    for (const topic of [
-      "mining:price",
-      "mining",
-      "desk",
-      "tasks",
-      "intel",
-      "automation",
-    ]) {
+    for (const topic of ["desk", "tasks", "intel", "automation"]) {
       if (this.topics.has(topic)) out.push(topic);
     }
     return out;
   }
 
   private buildDesiredSSEStreams(): Map<string, string> {
-    // Keep concurrent Wails SSE connections capped at 3 to avoid exhausting
-    // Chromium's 6-connection per-origin HTTP/1.1 pool.
-    const MAX_CONCURRENT_SSE = 3;
+    // Keep concurrent Wails SSE connections capped at 4 so #trade (market + desk +
+    // tasks + automation) stays active while keeping HTTP/1.1 slots free for REST.
+    const MAX_CONCURRENT_SSE = 4;
     const desired = new Map<string, string>();
+    const hasMiningEvents = this.topics.has("mining");
+    const hasMiningPrice = this.topics.has("mining:price");
+    if (hasMiningEvents && hasMiningPrice) {
+      desired.set("mining", "mining/stream?mode=all");
+    } else if (hasMiningPrice) {
+      desired.set("mining", "mining/stream?mode=price");
+    } else if (hasMiningEvents) {
+      desired.set("mining", "mining/stream?mode=events");
+    }
     const subs = this.buildMarketSSESubs();
-    if (subs) {
+    if (subs && desired.size < MAX_CONCURRENT_SSE) {
       const qs = new URLSearchParams({ noSnapshot: "1", subs });
       desired.set("market", `market/stream?${qs.toString()}`);
     }
@@ -533,8 +535,6 @@ export class FasedStreamClient {
       desk: "desk/stream",
       automation: "automation/stream",
       tasks: "tasks/stream",
-      mining: "mining/stream?mode=events",
-      "mining:price": "mining/stream?mode=price",
     };
     for (const topic of this.getActiveSSETopics()) {
       if (desired.size >= MAX_CONCURRENT_SSE) break;
@@ -573,6 +573,7 @@ export class FasedStreamClient {
       key === "market"
         ? (frame: SSEFrame) => {
             if (gen !== this.runGeneration || controller.signal.aborted) return;
+            this.retryAttempt = 0;
             if (
               !frame.data ||
               frame.event === "heartbeat" ||
@@ -616,6 +617,7 @@ export class FasedStreamClient {
           }
         : (frame: SSEFrame) => {
             if (gen !== this.runGeneration || controller.signal.aborted) return;
+            this.retryAttempt = 0;
             if (
               !frame.data ||
               frame.event === "heartbeat" ||
@@ -628,10 +630,17 @@ export class FasedStreamClient {
                 type?: string;
                 timestamp?: number;
               };
-              this.enqueueFrame(key, {
+              const targetTopic =
+                key === "mining"
+                  ? frame.event === "tick"
+                    ? "mining:price"
+                    : "mining"
+                  : key;
+              if (!this.topics.has(targetTopic)) return;
+              this.enqueueFrame(targetTopic, {
                 type: "event",
-                topic: key,
-                event: frame.event || ev.type || key,
+                topic: targetTopic,
+                event: frame.event || ev.type || targetTopic,
                 ts: ev.timestamp,
                 payload: ev,
               });

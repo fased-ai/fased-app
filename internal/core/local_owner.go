@@ -161,18 +161,23 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 			return "", err
 		}
 	}
-	if err = pruneSessionsLocked(ctx, tx, s.now().Unix(), ""); err != nil {
+	pruned, err := pruneSessionsLocked(ctx, tx, s.now().Unix(), "")
+	if err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", tokenHash(token), s.now().Add(SessionLifetime).Unix()); err != nil {
+	th := tokenHash(token)
+	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, s.now().Add(SessionLifetime).Unix()); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {
 		return "", err
 	}
+	if pruned {
+		s.invalidateAllCachedSessions(th)
+	}
 	nowUnix := s.now().Unix()
-	s.recordSessionActivity(ctx, tokenHash(token), nowUnix)
-	s.cacheSession(tokenHash(token), s.now().Add(SessionLifetime).Unix(), nowUnix, nowUnix)
+	s.recordSessionActivity(ctx, th, nowUnix)
+	s.cacheSession(th, s.now().Add(SessionLifetime).Unix(), nowUnix, nowUnix)
 	s.recordTestCSRFSecret(token)
 	s.restoreOSProtectedConnections(ctx)
 	return token, nil

@@ -488,27 +488,34 @@ describe("FasedStreamClient and CrosshairBus", () => {
     wailsClient.dispose();
   });
 
-  it("caps Wails SSE connections at 3 by priority and aborts only changed routes", async () => {
+  it("caps Wails SSE connections at 4 by priority, consolidates mining streams, and resets backoff", async () => {
     const active = new Set<string>();
     const aborted: string[] = [];
     const started: string[] = [];
+    const handlers = new Map<string, (frame: SSEFrame) => void>();
     const streamGet = vi
       .fn()
-      .mockImplementation((route: string, opts: { signal: AbortSignal }) => {
-        started.push(route);
-        active.add(route);
-        return new Promise<void>((resolve) => {
-          opts.signal.addEventListener(
-            "abort",
-            () => {
-              active.delete(route);
-              aborted.push(route);
-              resolve();
-            },
-            { once: true },
-          );
-        });
-      });
+      .mockImplementation(
+        (
+          route: string,
+          opts: { signal: AbortSignal; onEvent: (frame: SSEFrame) => void },
+        ) => {
+          started.push(route);
+          active.add(route);
+          handlers.set(route, opts.onEvent);
+          return new Promise<void>((resolve) => {
+            opts.signal.addEventListener(
+              "abort",
+              () => {
+                active.delete(route);
+                aborted.push(route);
+                resolve();
+              },
+              { once: true },
+            );
+          });
+        },
+      );
     const wailsClient = new FasedStreamClient({
       isWails: () => true,
       createWebSocket: () => {
@@ -517,30 +524,65 @@ describe("FasedStreamClient and CrosshairBus", () => {
     });
     wailsClient.setCore({ mode: "ready", request: vi.fn(), streamGet });
 
-    const u1 = wailsClient.subscribe("mining:price", () => {});
-    const u2 = wailsClient.subscribe("tasks", () => {});
-    const u3 = wailsClient.subscribe("intel", () => {});
-    const u4 = wailsClient.subscribe("automation", () => {});
+    const miningEvents: unknown[] = [];
+    const miningPrices: unknown[] = [];
+    const uMining = wailsClient.subscribe("mining", (m) =>
+      miningEvents.push(m.payload),
+    );
+    const uPrice = wailsClient.subscribe("mining:price", (m) =>
+      miningPrices.push(m.payload),
+    );
+    const uDesk = wailsClient.subscribe("desk", () => {});
+    const uTasks = wailsClient.subscribe("tasks", () => {});
+    const uIntel = wailsClient.subscribe("intel", () => {});
+    const uAuto = wailsClient.subscribe("automation", () => {});
     await vi.advanceTimersByTimeAsync(50);
 
-    // Priority order keeps mining:price, tasks, intel open and defers automation.
-    expect(active.size).toBe(3);
-    expect(started).toContain("mining/stream?mode=price");
+    // Mining events + mining:price share one mining/stream?mode=all slot,
+    // keeping total SSE slots at 4 (mining + desk + tasks + intel) and deferring automation.
+    expect(active.size).toBe(4);
+    expect(started).toContain("mining/stream?mode=all");
+    expect(started).toContain("desk/stream");
     expect(started).toContain("tasks/stream");
     expect(started).toContain("intel/stream");
     expect(started).not.toContain("automation/stream");
 
+    // Simulate elevated backoff before ready frame and confirm ready resets retryAttempt to 0.
+    (wailsClient as unknown as { retryAttempt: number }).retryAttempt = 5;
+    handlers.get("mining/stream?mode=all")?.({
+      event: "ready",
+      data: JSON.stringify({ mode: "all" }),
+    });
+    expect(
+      (wailsClient as unknown as { retryAttempt: number }).retryAttempt,
+    ).toBe(0);
+
+    // Consolidated stream routes tick frames to mining:price and mining frames to mining.
+    handlers.get("mining/stream?mode=all")?.({
+      event: "tick",
+      data: JSON.stringify({ priceUsd: 98100 }),
+    });
+    handlers.get("mining/stream?mode=all")?.({
+      event: "mining",
+      data: JSON.stringify({ type: "round", roundId: 42 }),
+    });
+    await vi.advanceTimersByTimeAsync(20);
+    expect(miningPrices).toEqual([{ priceUsd: 98100 }]);
+    expect(miningEvents).toEqual([{ type: "round", roundId: 42 }]);
+
     // Unsubscribing intel aborts only intel and promotes automation without disturbing tasks.
     const abortsBefore = aborted.length;
-    u3();
+    uIntel();
     await vi.advanceTimersByTimeAsync(50);
     expect(aborted.slice(abortsBefore)).toEqual(["intel/stream"]);
     expect(active.has("tasks/stream")).toBe(true);
     expect(active.has("automation/stream")).toBe(true);
 
-    u1();
-    u2();
-    u4();
+    uMining();
+    uPrice();
+    uDesk();
+    uTasks();
+    uAuto();
     wailsClient.dispose();
   });
 });

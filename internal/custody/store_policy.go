@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -103,6 +104,8 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 				return WalletPublic{}, rErr
 			}
 			origHash := cur.Policy.PolicyHash
+			origRPCVersion := cur.RPC.Version
+			origRPCCluster := cur.RPC.Cluster
 			cl := vm.Payload.Clusters["mainnet-beta"]
 			locked = false
 			s.mu.Unlock()
@@ -119,7 +122,20 @@ func (s *Service) UpdatePolicy(ctx context.Context, walletID string, rawNext Wal
 			if err != nil {
 				return WalletPublic{}, err
 			}
-			if cur.Policy.PolicyHash != origHash {
+			if cur.Role != RoleMining {
+				return WalletPublic{}, fmt.Errorf("%w: MiningPolicy requires role=mining", ErrRoleDenied)
+			}
+			if cur.Policy.PolicyHash != origHash || cur.RPC.Version != origRPCVersion || cur.RPC.Cluster != origRPCCluster {
+				return WalletPublic{}, ErrPolicyConflict
+			}
+			var vm2 *onchain.WENMiningVerifiedManifest
+			if m2, mErr := s.getVerifiedMiningManifestLocked(ctx); mErr == nil {
+				vm2 = m2
+			}
+			if mErr := ValidateMiningPolicyWithManifest(next.Mining, vm2); mErr != nil {
+				return WalletPublic{}, mErr
+			}
+			if vm2 == nil || !reflect.DeepEqual(vm2.Payload.Clusters["mainnet-beta"], cl) {
 				return WalletPublic{}, ErrPolicyConflict
 			}
 		}

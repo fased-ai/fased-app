@@ -153,6 +153,7 @@ type rpcRuntime struct {
 	checkQuota RPCQuotaCheckFunc
 
 	mu             sync.Mutex
+	cacheGen       uint64
 	hostCooldown   map[string]time.Time
 	dasSem         map[string]chan struct{}
 	balanceCache   map[string]cachedBalanceEntry
@@ -256,17 +257,52 @@ func (rt *rpcRuntime) acquireDAS(ctx context.Context, host string) (func(), erro
 	}
 }
 
+func (rt *rpcRuntime) gen() uint64 {
+	if rt == nil {
+		return 0
+	}
+	rt.mu.Lock()
+	g := rt.cacheGen
+	rt.mu.Unlock()
+	return g
+}
+
 func (rt *rpcRuntime) invalidateWallet(walletID string) {
 	if rt == nil || walletID == "" {
 		return
 	}
 	rt.mu.Lock()
+	rt.cacheGen++
 	delete(rt.balanceCache, walletID)
 	// Expire history freshness while preserving immutable txBySig cache.
 	if hc, ok := rt.historyCache[walletID]; ok {
 		hc.expiresAt = time.Time{}
 		rt.historyCache[walletID] = hc
 	}
+	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) purgeWallet(walletID string) {
+	if rt == nil || walletID == "" {
+		return
+	}
+	rt.mu.Lock()
+	rt.cacheGen++
+	delete(rt.balanceCache, walletID)
+	delete(rt.historyCache, walletID)
+	rt.mu.Unlock()
+}
+
+func (rt *rpcRuntime) clearAll() {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.cacheGen++
+	clear(rt.balanceCache)
+	clear(rt.historyCache)
+	clear(rt.txBySig)
+	rt.txBySigOrder = nil
 	rt.mu.Unlock()
 }
 

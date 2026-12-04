@@ -135,6 +135,7 @@ export function SettingsModal() {
   const [manifestUrl, setManifestUrl] = useState("");
   const [manifestBusy, setManifestBusy] = useState(false);
   const [manifestError, setManifestError] = useState("");
+  const [updateRecoveryOpen, setUpdateRecoveryOpen] = useState(false);
 
   useEffect(() => {
     if (!settingsModalTab) return;
@@ -341,9 +342,15 @@ export function SettingsModal() {
             {activeTab === "updates" && (
               <>
                 <ApplicationUpdatesPanel />
-                <details className="update-settings">
+                <details
+                  className="update-settings"
+                  open={updateRecoveryOpen}
+                  onToggle={(e) => setUpdateRecoveryOpen(e.currentTarget.open)}
+                >
                   <summary>{t("Updates & recovery")}</summary>
-                  <UpdateStatusPanel />
+                  {updateRecoveryOpen && core.mode === "ready" && (
+                    <UpdateStatusPanel />
+                  )}
                 </details>
               </>
             )}

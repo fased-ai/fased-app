@@ -609,7 +609,12 @@ SELECT label, rp_id, alg, pub_key_json, sign_count FROM owner_passkeys WHERE cre
 		return "", time.Time{}, "", "", "", errors.New("custody store closed")
 	}
 	nowUnix := s.now().UTC().Unix()
-	res, err := s.db.ExecContext(ctx, `UPDATE owner_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ? AND sign_count = ?`, newSignCount, nowUnix, credID, prevCount)
+	var res sql.Result
+	if newSignCount > 0 {
+		res, err = s.db.ExecContext(ctx, `UPDATE owner_passkeys SET sign_count = ?, last_used_at = ? WHERE credential_id = ? AND sign_count < ?`, newSignCount, nowUnix, credID, newSignCount)
+	} else {
+		res, err = s.db.ExecContext(ctx, `UPDATE owner_passkeys SET sign_count = 0, last_used_at = ? WHERE credential_id = ? AND sign_count = 0`, nowUnix, credID)
+	}
 	if err != nil {
 		s.mu.Unlock()
 		return "", time.Time{}, "", "", "", err

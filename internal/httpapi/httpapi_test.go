@@ -172,5 +172,17 @@ func TestServePrecompressedStaticAsset(t *testing.T) {
 		if plainRec.Header().Get("Content-Length") != strconv.Itoa(len(plainJS)) {
 			t.Fatalf("Accept-Encoding=%q: expected Content-Length=%d, got %q", ae, len(plainJS), plainRec.Header().Get("Content-Length"))
 		}
+		if plainRec.Header().Get("ETag") == rec.Header().Get("ETag") {
+			t.Fatalf("expected distinct gzip vs plain ETag, both were %q", plainRec.Header().Get("ETag"))
+		}
+	}
+
+	// Cross-encoding If-None-Match must not return 304 when gzip ETag is sent by non-gzip client.
+	crossReq := httptest.NewRequest(http.MethodGet, "/assets/app-123.js", nil)
+	crossReq.Header.Set("If-None-Match", rec.Header().Get("ETag"))
+	crossRec := httptest.NewRecorder()
+	ServeStaticAsset(crossRec, crossReq, assets)
+	if crossRec.Code != http.StatusOK || crossRec.Body.String() != plainJS {
+		t.Fatalf("expected 200 plain body on cross-encoding ETag, got code=%d body=%q", crossRec.Code, crossRec.Body.String())
 	}
 }

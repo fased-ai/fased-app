@@ -78,6 +78,7 @@ export function OrderflowPane({
   const [cikDraft, setCikDraft] = useState("0000320193");
   const [cik, setCik] = useState("0000320193");
   const [paneError, setPaneError] = useState("");
+  const [paneLoading, setPaneLoading] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [busFocusedTime, setBusFocusedTime] = useState<number | null>(null);
 
@@ -140,66 +141,112 @@ export function OrderflowPane({
     };
   }, [crosshairBus, syncCrosshair, effectiveTab]);
 
+  // Reset symbol-scoped panes immediately whenever the target symbol/venue/expiry changes
+  // so stale data from a prior symbol is never rendered under the new header.
+  useEffect(() => {
+    setFootprint(null);
+    setBook(null);
+    setTrades([]);
+    setComposite(null);
+    setOptionsGex(null);
+  }, [
+    venue,
+    candleVenue,
+    symbol,
+    baseAsset,
+    interval,
+    optionsExpiry,
+    core.mode,
+  ]);
+
   // Initial HTTP loads for Footprint, DOM, and Tape tabs with honest venue gating.
   useEffect(() => {
-    if (core.mode !== "ready" || effectiveTab === "intel") return;
+    if (core.mode !== "ready" || effectiveTab === "intel") {
+      setPaneLoading(false);
+      return;
+    }
     const controller = new AbortController();
     let mounted = true;
     setPaneError("");
+    setPaneLoading(true);
 
     if (effectiveTab === "footprint") {
       fetchFootprint(core, candleVenue, symbol, interval, 24, controller.signal)
         .then((res) => {
-          if (mounted) setFootprint(res);
+          if (mounted) {
+            setFootprint(res);
+            setPaneLoading(false);
+          }
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
           setPaneError(err instanceof Error ? err.message : t("Error"));
+          setPaneLoading(false);
         });
     } else if (effectiveTab === "dom") {
       if (!domSupported) {
         setBook(null);
+        setPaneLoading(false);
       } else {
         fetchOrderBook(core, venue, symbol, 12, controller.signal)
           .then((res) => {
-            if (mounted) setBook(res);
+            if (mounted) {
+              setBook(res);
+              setPaneLoading(false);
+            }
           })
           .catch((err) => {
             if (!mounted || controller.signal.aborted) return;
             setPaneError(err instanceof Error ? err.message : t("Error"));
+            setPaneLoading(false);
           });
       }
     } else if (effectiveTab === "tape") {
       if (!tapeSupported) {
         setTrades([]);
+        setPaneLoading(false);
       } else {
         fetchTrades(core, venue, symbol, 35, controller.signal)
           .then((res) => {
-            if (mounted) setTrades(res);
+            if (mounted) {
+              setTrades(res);
+              setPaneLoading(false);
+            }
           })
           .catch((err) => {
             if (!mounted || controller.signal.aborted) return;
             setPaneError(err instanceof Error ? err.message : t("Error"));
+            setPaneLoading(false);
           });
       }
     } else if (effectiveTab === "composite") {
       fetchCrossExchangeComposite(core, baseAsset, 3600, controller.signal)
         .then((snap) => {
-          if (mounted) setComposite(snap);
+          if (mounted) {
+            setComposite(snap);
+            setPaneLoading(false);
+          }
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
           setPaneError(err instanceof Error ? err.message : t("Error"));
+          setPaneLoading(false);
         });
     } else if (effectiveTab === "options") {
       fetchOptionsGEX(core, baseAsset, optionsExpiry, controller.signal)
         .then((snap) => {
-          if (mounted) setOptionsGex(snap);
+          if (mounted) {
+            setOptionsGex(snap);
+            setPaneLoading(false);
+          }
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
           setPaneError(err instanceof Error ? err.message : t("Error"));
+          setPaneLoading(false);
         });
+    } else {
+      setPaneLoading(false);
     }
 
     return () => {
@@ -580,13 +627,22 @@ export function OrderflowPane({
       )}
 
       {effectiveTab === "composite" && (
-        <CompositeTabView t={t} composite={composite} />
+        <CompositeTabView
+          t={t}
+          composite={composite}
+          loading={paneLoading}
+          error={paneError}
+          offline={core.mode !== "ready"}
+        />
       )}
 
       {effectiveTab === "options" && (
         <OptionsGexTabView
           t={t}
           optionsGex={optionsGex}
+          loading={paneLoading}
+          error={paneError}
+          offline={core.mode !== "ready"}
           optionsExpiry={optionsExpiry}
           onSelectExpiry={setOptionsExpiry}
           onPickPrice={onPickPrice}

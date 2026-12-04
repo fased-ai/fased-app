@@ -15,6 +15,7 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
+	"github.com/fased-ai/fased-app/internal/marketdata"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
@@ -1346,6 +1347,54 @@ func (h *HTTPHandler) miningStreamSSE(w http.ResponseWriter, r *http.Request, en
 
 	hb := time.NewTicker(20 * time.Second)
 	defer hb.Stop()
+
+	if mode == "all" {
+		rec, recErr := h.store.miningPriceRecorder()
+		var readyPayload = map[string]any{"mode": "all", "timestamp": time.Now().UTC().UnixMilli()}
+		if recErr == nil && rec != nil {
+			snap := rec.Snapshot(r.Context())
+			readyPayload["activeFeed"] = snap.ActiveFeed
+			readyPayload["stale"] = snap.Stale
+		} else {
+			readyPayload["stale"] = true
+		}
+		if !writeSSE("ready", readyPayload) {
+			return
+		}
+		evCh, evUnsub := eng.Subscribe()
+		defer evUnsub()
+		var priceCh <-chan marketdata.USDQuoteTick
+		if recErr == nil && rec != nil {
+			ch, pUnsub := rec.Subscribe()
+			defer pUnsub()
+			priceCh = ch
+		}
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-hb.C:
+				if !writeSSE("heartbeat", map[string]any{"timestamp": time.Now().UTC().UnixMilli()}) {
+					return
+				}
+			case evt, ok := <-evCh:
+				if !ok {
+					return
+				}
+				if !writeSSE(nonEmpty(evt.Event, "mining"), evt) {
+					return
+				}
+			case tick, ok := <-priceCh:
+				if !ok {
+					priceCh = nil
+					continue
+				}
+				if !writeSSE("tick", tick) {
+					return
+				}
+			}
+		}
+	}
 
 	if mode == "events" {
 		if !writeSSE("ready", map[string]any{"mode": "events", "timestamp": time.Now().UTC().UnixMilli()}) {

@@ -7,12 +7,13 @@ import "../updates.css";
 
 export function UpdateStatusPanel() {
   const { t: uiText } = useUI();
-  const { request } = useCore();
+  const { mode, request } = useCore();
   const [view, setView] = useState<UpdateStatus | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const refresh = useCallback(async () => {
+    if (mode !== "ready") return;
     const current = ++generation.current;
     setView(null);
     setError("");
@@ -28,13 +29,14 @@ export function UpdateStatusPanel() {
     } finally {
       if (current === generation.current) setBusy(false);
     }
-  }, [request]);
+  }, [mode, request]);
   useEffect(() => {
+    if (mode !== "ready") return;
     void refresh();
     return () => {
       generation.current++;
     };
-  }, [refresh]);
+  }, [mode, refresh]);
   const flag = (v: boolean | null, yes: string, no: string) =>
     uiText(v === null ? "Unknown" : v ? yes : no);
   return (
@@ -49,7 +51,7 @@ export function UpdateStatusPanel() {
       <div className="settings-body">
         <button
           className="secondary"
-          disabled={busy}
+          disabled={busy || mode !== "ready"}
           onClick={() => void refresh()}
         >
           {busy

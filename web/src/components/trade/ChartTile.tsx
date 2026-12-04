@@ -115,6 +115,7 @@ export function ChartTile({
   const [candles, setCandles] = useState<Candle[]>([]);
   const [footprint, setFootprint] = useState<FootprintSeries | null>(null);
   const [sourceLabel, setSourceLabel] = useState("loading");
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [tool, setTool] = useState<DrawingToolMode>("none");
   const [openMenu, setOpenMenu] = useState<TileMenu>(null);
@@ -187,11 +188,13 @@ export function ChartTile({
     setFootprint(null);
     setError("");
     if (core.mode !== "ready") {
+      setLoading(false);
       setSourceLabel("offline");
       return;
     }
     const controller = new AbortController();
     let mounted = true;
+    setLoading(true);
     setSourceLabel("loading");
 
     if (isFootprint) {
@@ -206,12 +209,14 @@ export function ChartTile({
         .then((res) => {
           if (!mounted) return;
           setFootprint(res);
+          setLoading(false);
           setSourceLabel(
             res.fixture ? t("Preview") : venueDisplayName(tile.venue),
           );
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
+          setLoading(false);
           setError(
             err instanceof Error ? err.message : "Failed to load footprint",
           );
@@ -229,12 +234,14 @@ export function ChartTile({
         .then((res) => {
           if (!mounted) return;
           setCandles(res.candles);
+          setLoading(false);
           setSourceLabel(
             res.fixture ? t("Preview") : venueDisplayName(tile.venue),
           );
         })
         .catch((err) => {
           if (!mounted || controller.signal.aborted) return;
+          setLoading(false);
           setError(
             err instanceof Error ? err.message : "Failed to load candles",
           );
@@ -392,7 +399,7 @@ export function ChartTile({
   }, [core.mode, core.request, showTPO, isFootprint, tile.venue, tile.symbol]);
 
   useEffect(() => {
-    if (!showLiquidations || isFootprint) {
+    if (!showLiquidations || isFootprint || core.mode !== "ready") {
       setLiquidations([]);
       return;
     }
@@ -837,7 +844,15 @@ export function ChartTile({
             )}
           </>
         ) : (
-          <span>{error || t("Loading")}</span>
+          <span>
+            {error
+              ? error
+              : loading
+                ? t("Loading")
+                : core.mode !== "ready"
+                  ? t("Offline")
+                  : t("Unavailable")}
+          </span>
         )}
       </div>
 

@@ -92,8 +92,14 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
         settingsDialog.locator(".settings-modal-pane"),
       ).toBeVisible();
       await expect(
-        settingsDialog.locator(".settings-modal-pane").getByText("Loading…"),
+        settingsDialog.locator(".settings-modal-pane").getByText(/^Loading…?$/),
       ).toHaveCount(0);
+      await expect(
+        settingsDialog
+          .locator(".settings-modal-pane")
+          .locator("h2, h3, button, input, select, dl, form, details")
+          .first(),
+      ).toBeVisible();
       const tabReport = await auditPageAccessibility(page, {
         checkContrast: true,
       });

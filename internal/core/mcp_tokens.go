@@ -32,12 +32,20 @@ type MCPTokenView struct {
 	ExpiresAt    int64    `json:"expiresAt"`
 }
 
-func (s *Store) ensureMCPTokensTable(ctx context.Context) error {
+func (s *Store) ensureMCPTokensTable(_ context.Context) error {
 	if s == nil || s.db == nil {
 		return errors.New("workspace store unavailable")
 	}
-	s.mcpTokensOnce.Do(func() {
-		_, err := s.db.ExecContext(ctx, `
+	s.mcpTokensMu.Lock()
+	defer s.mcpTokensMu.Unlock()
+	if s.mcpTokensReady {
+		return nil
+	}
+	// Run schema DDL under an internal background timeout so a cancelled caller HTTP
+	// request cannot poison subsequent unauthenticated or owner MCP initialization.
+	ddlCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := s.db.ExecContext(ddlCtx, `
 CREATE TABLE IF NOT EXISTS mcp_tokens (
 	id TEXT PRIMARY KEY,
 	label TEXT NOT NULL,
@@ -45,21 +53,21 @@ CREATE TABLE IF NOT EXISTS mcp_tokens (
 	scopes TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	expires_at INTEGER NOT NULL
-);`)
-		if err != nil {
-			s.mcpTokensErr = err
-			return
+);`); err != nil {
+		return err
+	}
+	for _, stmt := range []string{
+		`ALTER TABLE mcp_tokens ADD COLUMN tier TEXT NOT NULL DEFAULT 'free'`,
+		`ALTER TABLE mcp_tokens ADD COLUMN monthly_limit INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mcp_tokens ADD COLUMN calls_month INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE mcp_tokens ADD COLUMN month_utc TEXT NOT NULL DEFAULT ''`,
+	} {
+		if _, err := s.db.ExecContext(ddlCtx, stmt); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return err
 		}
-		for _, stmt := range []string{
-			`ALTER TABLE mcp_tokens ADD COLUMN tier TEXT NOT NULL DEFAULT 'free'`,
-			`ALTER TABLE mcp_tokens ADD COLUMN monthly_limit INTEGER NOT NULL DEFAULT 0`,
-			`ALTER TABLE mcp_tokens ADD COLUMN calls_month INTEGER NOT NULL DEFAULT 0`,
-			`ALTER TABLE mcp_tokens ADD COLUMN month_utc TEXT NOT NULL DEFAULT ''`,
-		} {
-			_, _ = s.db.ExecContext(ctx, stmt)
-		}
-	})
-	return s.mcpTokensErr
+	}
+	s.mcpTokensReady = true
+	return nil
 }
 
 // CreateMCPToken mints a dedicated, revocable MCP-only bearer token (`fased_mcp_...`)
@@ -183,27 +191,38 @@ func (s *Store) ValidateAndMeterMCPToken(ctx context.Context, raw string) (bool,
 	if err := s.ensureMCPTokensTable(ctx); err != nil {
 		return false, nil, nil
 	}
-	var id, scopeStr, monthUTC string
-	var exp, monthlyLimit, callsMonth int64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, expires_at, scopes, monthly_limit, calls_month, month_utc FROM mcp_tokens WHERE token_hash = ?`,
-		tokenHash(trimmed),
-	).Scan(&id, &exp, &scopeStr, &monthlyLimit, &callsMonth, &monthUTC)
+	th := tokenHash(trimmed)
 	nowUTC := s.now().UTC()
-	if err != nil || nowUTC.Unix() >= exp {
+	nowUnix := nowUTC.Unix()
+	curMonth := nowUTC.Format("2006-01")
+	var id, scopeStr string
+	var exp, monthlyLimit int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, expires_at, scopes, monthly_limit FROM mcp_tokens WHERE token_hash = ?`,
+		th,
+	).Scan(&id, &exp, &scopeStr, &monthlyLimit)
+	if err != nil || nowUnix >= exp {
 		return false, nil, nil
 	}
-	curMonth := nowUTC.Format("2006-01")
-	if monthUTC != curMonth {
-		callsMonth = 0
-	}
-	if monthlyLimit > 0 && callsMonth >= monthlyLimit {
-		return false, nil, ErrMCPQuotaExceeded
-	}
-	_, _ = s.db.ExecContext(ctx,
-		`UPDATE mcp_tokens SET calls_month = ?, month_utc = ? WHERE id = ?`,
-		callsMonth+1, curMonth, id,
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE mcp_tokens
+		SET calls_month = CASE WHEN month_utc = ? THEN calls_month + 1 ELSE 1 END,
+		    month_utc = ?
+		WHERE id = ?
+		  AND expires_at > ?
+		  AND (monthly_limit <= 0 OR CASE WHEN month_utc = ? THEN calls_month ELSE 0 END < monthly_limit)`,
+		curMonth, curMonth, id, nowUnix, curMonth,
 	)
+	if err != nil {
+		return false, nil, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		var curExp, curLimit int64
+		if qErr := s.db.QueryRowContext(ctx, `SELECT expires_at, monthly_limit FROM mcp_tokens WHERE id = ?`, id).Scan(&curExp, &curLimit); qErr == nil && nowUnix < curExp && curLimit > 0 {
+			return false, nil, ErrMCPQuotaExceeded
+		}
+		return false, nil, nil
+	}
 	out := map[string]bool{}
 	for _, sc := range strings.Split(scopeStr, ",") {
 		sc = strings.ToLower(strings.TrimSpace(sc))
