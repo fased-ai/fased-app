@@ -625,12 +625,12 @@ func (h *HTTPHandler) streamWSAPI(w http.ResponseWriter, r *http.Request, token 
 				}
 			}()
 		case "mining:price":
-			feed, fErr := h.store.miningUSDFeed()
+			rec, fErr := h.store.miningPriceRecorder()
 			if fErr != nil {
 				stopEntry()
 				return errors.New("mining USD feed unavailable")
 			}
-			ch, unsub := feed.Subscribe()
+			ch, unsub := rec.Subscribe()
 			subWG.Add(1)
 			go func() {
 				defer subWG.Done()

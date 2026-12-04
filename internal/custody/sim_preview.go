@@ -24,8 +24,10 @@ func humanProgramName(progID string) string {
 		return "Jupiter v6"
 	case onchain.JupiterTriggerV1:
 		return "Jupiter Trigger V1"
-	case onchain.WENMiningDevnetProgramID:
+	case onchain.WENMiningDevnetProgramID, onchain.WENMiningDevnetQAProgramID:
 		return "WEN Mining"
+	case onchain.FcodStakingDevnetProgramID:
+		return "FCOD Staking"
 	case SolanaMemoProgram:
 		return "SPL Memo v2"
 	default:
@@ -44,11 +46,11 @@ func resolveOutputDecimals(outputMint string, outDecimals, fallbackDecimals uint
 		return outDecimals
 	}
 	switch strings.TrimSpace(outputMint) {
-	case onchain.SOL, "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm":
+	case onchain.SOL, "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", "mSoLzYCxHdYgdzU16g5QSh3i5K3z3KZK7ytfqcJm7So", "5oVNBeEEQvYi1cX3ir8Dx5n1P7pdxydbGF2X4TxVusJm", "9GYRUQfTjz68Fuab7Mt1r9F8NT7YpV7qKyARw66RRwUE", onchain.WENMiningDevnetQAMint:
 		return 9
 	case onchain.USDC, "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB":
 		return 6
-	case "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9", "9GYRUQfTjz68Fuab7Mt1r9F8NT7YpV7qKyARw66RRwUE":
+	case "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9", onchain.WENMiningDevnetQABTCMint:
 		return 8
 	}
 	if fallbackDecimals > 0 {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -34,7 +35,13 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 
 	phase := "commit"
 	if rem <= 30 {
-		phase = "locked"
+		if snap.Round != nil && snap.Round.Stage >= 3 {
+			phase = "settled"
+		} else if rem == 0 {
+			phase = "settling"
+		} else {
+			phase = "observe"
+		}
 	} else if rem <= 60 {
 		phase = "reveal"
 	}
@@ -114,8 +121,36 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 
 	bpfVerified = snap.ProgramLive && (c == "devnet" || snap.MainnetActive)
 	deployedSHA := onchain.WENMiningDevnetELFSHA256
-	if c == "mainnet-beta" {
+	if prog == onchain.WENMiningDevnetQAProgramID {
+		deployedSHA = onchain.WENMiningDevnetQAELFSHA256
+	} else if c == "mainnet-beta" {
 		deployedSHA = onchain.WENMiningMainnetELFSHA256
+	}
+
+	var oracleThreshold, oracleOpenVotes, oracleCloseVotes uint8
+	oracleHealthy := false
+	if snap.Runtime != nil {
+		oracleThreshold = snap.Runtime.QuorumThreshold
+	}
+	voteSource := snap.LiveRaceRound
+	if voteSource == nil {
+		voteSource = snap.Round
+	}
+	if voteSource != nil {
+		oracleOpenVotes = uint8(bits.OnesCount8(voteSource.OpenVotes.VotedMask & 0x07))
+		oracleCloseVotes = uint8(bits.OnesCount8(voteSource.CloseVotes.VotedMask & 0x07))
+	}
+	if oracleThreshold > 0 {
+		oracleHealthy = oracleOpenVotes >= oracleThreshold || oracleCloseVotes >= oracleThreshold || (voteSource != nil && voteSource.Stage >= 3)
+	}
+	if e.fixture {
+		if oracleThreshold == 0 {
+			oracleThreshold = 2
+		}
+		if oracleOpenVotes == 0 {
+			oracleOpenVotes = 3
+		}
+		oracleHealthy = true
 	}
 
 	var epoch int64
@@ -201,36 +236,42 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 	}
 
 	return RoundTelemetry{
-		Cluster:           c,
-		ProgramID:         prog,
-		LedgerID:          ledger,
-		Epoch:             epoch,
-		RoundSlot:         slot,
-		Phase:             phase,
-		EndsAt:            endsAt,
-		RemainingSec:      rem,
-		LiveRaceSlot:      liveRaceSlot,
-		LiveRaceStartSec:  liveRaceStartSec,
-		LiveRaceEndSec:    liveRaceEndSec,
-		LiveOracleOpenUSD: liveOracleOpenUSD,
-		LiveRaceInnerBps:  liveRaceInnerBps,
-		LiveRaceOuterBps:  liveRaceOuterBps,
-		OpenPriceUSD:      openPrice,
-		MarkPriceUSD:      markPrice,
-		MoveBps:           moveBps,
-		InnerBps:          innerBps,
-		OuterBps:          outerBps,
-		TotalPoolSOL:      totalPool,
-		MinerCount:        minerCount,
-		BTCVaultSat:       btcVaultSat,
-		CrowdHidden:       crowdHidden,
-		Buckets:           buckets,
-		Source:            source,
-		BPFVerified:       bpfVerified,
-		DeployedSHA256:    deployedSHA,
-		RoundAvailable:    roundAvailable,
-		CanOpenRound:      canOpenRound,
-		PublicOpenInSec:   publicOpenInSec,
+		Cluster:               c,
+		ProgramID:             prog,
+		LedgerID:              ledger,
+		Epoch:                 epoch,
+		RoundSlot:             slot,
+		Phase:                 phase,
+		EndsAt:                endsAt,
+		RemainingSec:          rem,
+		LiveRaceSlot:          liveRaceSlot,
+		LiveRaceStartSec:      liveRaceStartSec,
+		LiveRaceEndSec:        liveRaceEndSec,
+		LiveOracleOpenUSD:     liveOracleOpenUSD,
+		LiveRaceInnerBps:      liveRaceInnerBps,
+		LiveRaceOuterBps:      liveRaceOuterBps,
+		OpenPriceUSD:          openPrice,
+		MarkPriceUSD:          markPrice,
+		MoveBps:               moveBps,
+		InnerBps:              innerBps,
+		OuterBps:              outerBps,
+		TotalPoolSOL:          totalPool,
+		MinerCount:            minerCount,
+		BTCVaultSat:           btcVaultSat,
+		CrowdHidden:           crowdHidden,
+		Buckets:               buckets,
+		Source:                source,
+		BPFVerified:           bpfVerified,
+		DeployedSHA256:        deployedSHA,
+		RoundAvailable:        roundAvailable,
+		CanOpenRound:          canOpenRound,
+		PublicOpenInSec:       publicOpenInSec,
+		OracleQuorumThreshold: oracleThreshold,
+		OracleOpenVotes:       oracleOpenVotes,
+		OracleCloseVotes:      oracleCloseVotes,
+		OracleHealthy:         oracleHealthy,
+		UsingPublicFallback:   snap.UsingPublicFallback,
+		DevnetProfile:         e.DevnetProfile(),
 	}
 }
 
@@ -509,6 +550,12 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	bind := e.resolveClusterBinding(ctx, c)
 	if c == "mainnet-beta" && !bind.Enabled {
 		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if !e.IsMiningEnabled() {
+		return custody.WalletReview{}, nil, errors.New("activate mining before submitting commits")
+	}
+	if e.IsMiningStopping() {
+		return custody.WalletReview{}, nil, errors.New("mining is stopping; resume mining before submitting new commits")
 	}
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")

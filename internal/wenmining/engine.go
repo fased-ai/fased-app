@@ -38,23 +38,28 @@ type Engine struct {
 	keeperInterval       time.Duration
 	manifestSyncInterval time.Duration
 	fixture              bool
+	requireActivation    bool
+	defaultDevnetProfile string
+	priceRecorder        *MiningPriceRecorder
 	onRPCUsage           func(host, method string, credits int64)
 	httpClient           *http.Client
 	safeHTTPClient       *http.Client
 	now                  func() time.Time
 
-	cacheMu            sync.RWMutex
-	globalCache        map[string]cachedGlobalSnapshot
-	walletCache        map[string]cachedWalletOverlay
-	progAuthCache      map[string]cachedProgramAuthority
-	roundItemsCache    map[string]cachedRoundItems
-	nilSlotTombstones  map[string]bool
-	streakSyncAt       map[string]int64
-	streakSyncSlot     map[string]uint64
-	indexerCache       map[string]cachedIndexerPayload
-	lpMarketCache      map[string]cachedLPMarket
-	walletLedgerSyncAt map[string]int64
-	fcodCache          map[string]cachedFcodState
+	cacheMu                 sync.RWMutex
+	globalCache             map[string]cachedGlobalSnapshot
+	walletCache             map[string]cachedWalletOverlay
+	progAuthCache           map[string]cachedProgramAuthority
+	roundItemsCache         map[string]cachedRoundItems
+	nilSlotTombstones       map[string]bool
+	streakSyncAt            map[string]int64
+	streakSyncSlot          map[string]uint64
+	indexerCache            map[string]cachedIndexerPayload
+	lpMarketCache           map[string]cachedLPMarket
+	walletLedgerSyncAt      map[string]int64
+	fcodCache               map[string]cachedFcodState
+	lastRPCHost             string
+	lastUsingPublicFallback bool
 
 	globalFlight     callFlight[rpcSnapshot]
 	walletFlight     callFlight[cachedWalletOverlay]
@@ -65,6 +70,7 @@ type Engine struct {
 
 	keeperMu            sync.Mutex
 	keeperStarted       bool
+	keeperBaseCtx       context.Context
 	keeperStop          context.CancelFunc
 	keeperWG            sync.WaitGroup
 	keeperWakeCh        chan struct{}
@@ -239,6 +245,11 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 	tags_json TEXT NOT NULL DEFAULT '[]',
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (cluster, wallet_id, round_slot)
+);
+CREATE TABLE IF NOT EXISTS mining_settings (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
 );`
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
@@ -306,6 +317,16 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 			pStatsURLs[normalizeCluster(k)] = append([]string(nil), v...)
 		}
 	}
+	defaultProfile := strings.ToLower(strings.TrimSpace(cfg.DefaultDevnetProfile))
+	if defaultProfile != DevnetProfileQA {
+		defaultProfile = DevnetProfileRelease
+	}
+	pr, prErr := newMiningPriceRecorder(dir, db, cfg.FixtureMode, nowFn, hc, nil)
+	if prErr != nil {
+		_ = db.Close()
+		clear(saltKey)
+		return nil, fmt.Errorf("init price recorder: %w", prErr)
+	}
 	eng := &Engine{
 		dir:                  dir,
 		db:                   db,
@@ -319,6 +340,9 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 		keeperInterval:       kInterval,
 		manifestSyncInterval: mInterval,
 		fixture:              cfg.FixtureMode,
+		requireActivation:    cfg.RequireActivation,
+		defaultDevnetProfile: defaultProfile,
+		priceRecorder:        pr,
 		onRPCUsage:           cfg.OnRPCUsage,
 		httpClient:           hc,
 		safeHTTPClient:       safeHC,
@@ -340,14 +364,37 @@ CREATE TABLE IF NOT EXISTS mining_journal_notes (
 		keeperFailBackoff:    make(map[string]keeperOpBackoff),
 		subs:                 make(map[chan MiningEvent]struct{}),
 	}
+	initEnabled := !cfg.RequireActivation
+	if cfg.RequireActivation && !cfg.FixtureMode {
+		// Preserve active live mining on upgrade if unrevealed commits or running sessions exist.
+		var liveCnt int
+		_ = db.QueryRow(`SELECT (SELECT COUNT(1) FROM mining_sessions WHERE status IN ('active','paused')) + (SELECT COUNT(1) FROM mining_entries WHERE kind = 'commit' AND revealed = 0)`).Scan(&liveCnt)
+		if liveCnt > 0 {
+			initEnabled = true
+		}
+	}
+	enabledStr := "false"
+	if initEnabled {
+		enabledStr = "true"
+	}
+	_ = eng.seedSettingIfMissing(context.Background(), settingMiningEnabled, enabledStr)
+	_ = eng.seedSettingIfMissing(context.Background(), settingSelfKeeperEnabled, enabledStr)
+	_ = eng.seedSettingIfMissing(context.Background(), settingMiningStopping, "false")
+	_ = eng.seedSettingIfMissing(context.Background(), settingDevnetProfile, defaultProfile)
 	if eng.fixture {
 		eng.seedInitialStreakIfEmpty(context.Background())
+		if eng.IsMiningEnabled() {
+			eng.priceRecorder.Start(context.Background())
+		}
 	}
 	return eng, nil
 }
 
 func (e *Engine) Close() error {
 	e.StopKeeper()
+	if e.priceRecorder != nil {
+		_ = e.priceRecorder.Close()
+	}
 	e.mu.Lock()
 	e.closed = true
 	for ch := range e.subs {
@@ -446,7 +493,13 @@ func (e *Engine) getFeedProvider() FeedProvider {
 	e.mu.RLock()
 	p := e.feedProvider
 	e.mu.RUnlock()
-	return p
+	if p != nil {
+		return p
+	}
+	if e.priceRecorder != nil && e.priceRecorder.IsRunning() {
+		return e.priceRecorder
+	}
+	return nil
 }
 
 func (e *Engine) liveBTCPrices(ctx context.Context) (openPrice float64, markPrice float64, moveBps int, ok bool) {
@@ -533,15 +586,19 @@ func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) 
 		return MiningStatus{}, err
 	}
 	saved, _ := e.ListSavedStrategies(ctx)
+	life := e.GetLifecycleStatus(ctx, c, walletID)
 	return MiningStatus{
-		Cluster:         c,
-		MainnetEnabled:  e.IsMainnetEnabled(ctx),
-		MainnetGateNote: MainnetGateMessage,
-		Round:           round,
-		Streak:          streak,
-		Presets:         BuiltInPresets(),
-		SavedStrategies: saved,
-		Sessions:        sessions,
+		Cluster:             c,
+		DevnetProfile:       e.DevnetProfile(),
+		UsingPublicFallback: round.UsingPublicFallback || life.UsingPublicFallback,
+		MainnetEnabled:      e.IsMainnetEnabled(ctx),
+		MainnetGateNote:     MainnetGateMessage,
+		Lifecycle:           life,
+		Round:               round,
+		Streak:              streak,
+		Presets:             BuiltInPresets(),
+		SavedStrategies:     saved,
+		Sessions:            sessions,
 	}, nil
 }
 

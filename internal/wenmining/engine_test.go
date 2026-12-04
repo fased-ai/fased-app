@@ -281,8 +281,8 @@ func TestRuntimeEpochSlotAndLiveCandleSync(t *testing.T) {
 		t.Fatalf("at rem=45 phase=%q want reveal", got)
 	}
 	curUnix = baseEnd - 15
-	if got := eng.CurrentRound(ctx, "devnet").Phase; got != "locked" {
-		t.Fatalf("at rem=15 phase=%q want locked", got)
+	if got := eng.CurrentRound(ctx, "devnet").Phase; got != "observe" {
+		t.Fatalf("at rem=15 phase=%q want observe", got)
 	}
 }
 

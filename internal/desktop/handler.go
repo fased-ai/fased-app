@@ -756,10 +756,12 @@ func allowed(method, route string) bool {
 		rel := strings.TrimPrefix(route, "/api/v1/mining")
 		rel = strings.TrimPrefix(rel, "/")
 		switch rel {
-		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper", "wallet-ledger", "fcod-staking/state":
+		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper", "wallet-ledger", "fcod-staking/state", "lifecycle", "lifecycle/preflight-stop":
 			return method == http.MethodGet
-		case "preview", "commit", "reveal", "claim", "claim-all", "reclaim-lp", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "salts/export", "salts/import", "pipeline/backtest", "fcod-staking/deposit", "fcod-staking/redeem":
+		case "preview", "commit", "reveal", "claim", "claim-all", "close-nonce", "reclaim-lp", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "self-keeper/toggle", "salts/export", "salts/import", "pipeline/backtest", "fcod-staking/deposit", "fcod-staking/redeem", "lifecycle/activate", "lifecycle/resume", "lifecycle/reconcile", "lifecycle/deactivate", "rpc/test":
 			return method == http.MethodPost
+		case "settings":
+			return method == http.MethodPut
 		case "strategies":
 			return method == http.MethodGet || method == http.MethodPost
 		case "sessions":
@@ -1373,7 +1375,7 @@ func allowedQuery(r *http.Request) bool {
 			}
 		}
 		return true
-	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/status" || r.URL.Path == "/api/v1/mining/round" || r.URL.Path == "/api/v1/mining/protocol-stats"):
+	case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/mining/status" || r.URL.Path == "/api/v1/mining/round" || r.URL.Path == "/api/v1/mining/protocol-stats" || r.URL.Path == "/api/v1/mining/lifecycle" || r.URL.Path == "/api/v1/mining/lifecycle/preflight-stop"):
 		for key := range q {
 			if key != "cluster" && key != "walletId" {
 				return false

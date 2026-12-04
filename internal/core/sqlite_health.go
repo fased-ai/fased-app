@@ -128,6 +128,7 @@ func OptionalStateSQLitePaths() []string {
 		"automation/automation.sqlite",
 		"tasks/tasks.sqlite",
 		"mining/mining.sqlite",
+		"mining/prices.sqlite",
 		"quantlab/lab.sqlite",
 		"desk/desk.sqlite",
 		"trade/trade.sqlite",

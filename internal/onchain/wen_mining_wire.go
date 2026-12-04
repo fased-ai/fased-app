@@ -42,13 +42,20 @@ const (
 	WENMiningDevnetELFBytes          = 642_624
 	WENMiningMainnetELFBytes         = 644_896
 
-	// Pinned Devnet & Zero-Pyth Mainnet ELF metadata (Mainnet addresses come from signed manifest).
+	// Pinned Devnet (Release & Live 24/7 QA) & Zero-Pyth Mainnet ELF metadata (Mainnet addresses come from signed manifest).
 	WENMiningDevnetProgramID        = "WAcbznz9veHLEU4qup2eqvwQcGzLeV7hYvAtfaQTrVY"
 	WENMiningDevnetProgramDataID    = "6YHn2R8rauQs5JT1ACd6oyrZ5PsJ2SKEP6oZLdvx1S7z"
 	WENMiningDevnetLedgerID         = "DXYmEs4veeHR5sFXMdnsfmrjL3gEuGhuawcQwxgb5V46"
 	WENMiningDevnetBTCMint          = "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9"
 	WENMiningDevnetELFSHA256        = "0f1a356ce4960f2fa50d3792f79eb41c9a1e8c4f94f1ccf94c81ebef8e44bb46"
 	WENMiningDevnetVendorELFSHA256  = "0f1a356ce4960f2fa50d3792f79eb41c9a1e8c4f94f1ccf94c81ebef8e44bb46"
+	WENMiningDevnetQAProgramID      = "2p7AcpX49n6rMxqj2T9iDk4ANUF5w3eDC8LAdmSv6WpG"
+	WENMiningDevnetQAProgramDataID  = "5XTGYV2SSDS1qep871JxTzRkMwYmt3VrBkUco4uUGdfN"
+	WENMiningDevnetQALedgerID       = "HpQ6rcRaCX1d6Top4wwqARHa6uDyuwT2tfuMDTDa1ZeR"
+	WENMiningDevnetQAMint           = "9MruTUbDQZ8aMWZYnhvoLS6M7nhfkiZtCjHveyxZbLLo"
+	WENMiningDevnetQABTCMint        = "9Hqm6M2sm42y3Wg6YgYWyPPdQNNMnZDQ9JET5oiQ4B7x"
+	WENMiningDevnetQAELFBytes       = 641_656
+	WENMiningDevnetQAELFSHA256      = "c53da714c399c1c76d5582eeb7c5c4178c24219be6a9926e3652a6a815215029"
 	WENMiningMainnetELFSHA256       = "260e34771cdad30e0cb8d86aa19c7145bee9b0b295f39b62645514896cfd34c6"
 	WENMiningMainnetVendorELFSHA256 = "260e34771cdad30e0cb8d86aa19c7145bee9b0b295f39b62645514896cfd34c6"
 	WENMiningMainnetBTCMint         = "cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij"

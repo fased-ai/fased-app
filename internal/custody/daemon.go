@@ -101,6 +101,7 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	}
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
+	mux.HandleFunc("/v1/rpc/default/accounts", ss.handleDefaultRPCAccounts)
 	mux.HandleFunc("/v1/wallets/create", ss.handleCreateWallet)
 	mux.HandleFunc("/v1/wallets/cluster", ss.handleCreateWalletCluster)
 	mux.HandleFunc("/v1/wallets/clusters/", ss.handleWalletClusterSubroute)
@@ -1614,6 +1615,35 @@ func (s *SocketServer) handleDefaultRPC(w http.ResponseWriter, r *http.Request) 
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *SocketServer) handleDefaultRPCAccounts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Addrs     []string `json:"addrs"`
+		DataSlice *struct {
+			Offset int `json:"offset"`
+			Length int `json:"length"`
+		} `json:"dataSlice,omitempty"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	off, length := -1, 0
+	if req.DataSlice != nil && req.DataSlice.Offset >= 0 && req.DataSlice.Length > 0 {
+		off = req.DataSlice.Offset
+		length = req.DataSlice.Length
+	}
+	out, err := s.svc.ReadDefaultSolanaAccountsSlicedRPC(r.Context(), req.Addrs, off, length)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, out)
 }
 
 func (s *SocketServer) handleMiningManifest(w http.ResponseWriter, r *http.Request) {

@@ -19,7 +19,7 @@ import (
 const (
 	revealWindowStartRemSec = 58 // Start Auto-Reveal at <= 58s remaining (on-chain opens at 60s)
 	revealWindowEndRemSec   = 30 // Strictly > 30s remaining (on-chain locks at <= 30s)
-	revealFastPollInterval  = 4 * time.Second
+	revealFastPollInterval  = 3 * time.Second
 )
 
 // Start begins the background sovereign Personal Self-Keeper loop (Auto-Reveal, Auto-Claim,
@@ -202,7 +202,11 @@ func (e *Engine) SyncManifest(ctx context.Context) (ManifestStatus, error) {
 	}
 	urls := e.manifestURLs
 	if len(urls) == 0 {
-		urls = []string{onchain.WENMiningManifestDefaultURL, onchain.WENMiningManifestMirrorURL}
+		urls = []string{
+			onchain.WENMiningManifestDefaultURL,
+			onchain.WENMiningManifestMirrorURL,
+			onchain.WENMiningDevnetManifestMirrorURL,
+		}
 	}
 	cli := e.manifestHTTPClient()
 	var lastErr error
@@ -397,6 +401,16 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 // 6. Optional Post-Claim Auto-Sweep to Vault (when Policy.Sweep.Enabled on non-manual wallet)
 // 7. Periodic 6h signed manifest sync
 func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, error) {
+	if !e.IsMiningEnabled() || !e.IsSelfKeeperEnabled() {
+		st := e.SelfKeeperStatus(ctx)
+		st.Running = false
+		if !e.IsMiningEnabled() {
+			st.LastSweepSummary = "inactive"
+		} else {
+			st.LastSweepSummary = "standby (auto-mining disabled)"
+		}
+		return st, nil
+	}
 	nowSec := e.now().UTC().Unix()
 
 	type sweepTarget struct {
@@ -642,8 +656,8 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 	}
 	mPol := wallet.Policy.Mining
 
-	// 0. Autonomous Multi-Round & Scheduled Session Dispatch (entry window only: RemainingSec > 65s).
-	if round.RemainingSec > 65 && round.RoundSlot > 0 {
+	// 0. Autonomous Multi-Round & Scheduled Session Dispatch (entry window only: RemainingSec > 65s, never while stopping).
+	if !e.IsMiningStopping() && round.RemainingSec > 65 && round.RoundSlot > 0 {
 		e.dispatchActiveSessionsForWallet(ctx, cluster, wallet, snap, round, nowSec, &res)
 	}
 

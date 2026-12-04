@@ -58,10 +58,16 @@ func TestWENMiningMiningCoreRoutesAndMainnetGate(t *testing.T) {
 		t.Fatalf("missing mining/mining.sqlite in OptionalStateSQLitePaths(): %v", OptionalStateSQLitePaths())
 	}
 
-	// 1. /api/v1/mining/status returns Devnet round telemetry, 24 streak chips, 6 presets, and mainnetEnabled=false.
+	// 1. /api/v1/mining/status returns dormant inactive lifecycle + Devnet telemetry + mainnetEnabled=false.
 	stResp := stage4Req(h, http.MethodGet, srv.URL, "/api/v1/mining/status?cluster=devnet", "", token, "", "")
-	if stResp.Code != http.StatusOK || !strings.Contains(stResp.Body.String(), `"mainnetEnabled":false`) || !strings.Contains(stResp.Body.String(), `"trend-up"`) {
+	if stResp.Code != http.StatusOK || !strings.Contains(stResp.Body.String(), `"mainnetEnabled":false`) || !strings.Contains(stResp.Body.String(), `"trend-up"`) || !strings.Contains(stResp.Body.String(), `"stage":"inactive"`) {
 		t.Fatalf("GET /api/v1/mining/status failed (%d): %s", stResp.Code, stResp.Body.String())
+	}
+
+	// Activate Stage 1 before creating Devnet sessions.
+	actResp := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/lifecycle/activate", `{}`, token, srv.URL, csrf)
+	if actResp.Code != http.StatusOK || !strings.Contains(actResp.Body.String(), `"stage":"pricing_only"`) {
+		t.Fatalf("POST /api/v1/mining/lifecycle/activate failed (%d): %s", actResp.Code, actResp.Body.String())
 	}
 
 	// 2. /api/v1/mining/preview flags mainnetBlocked=true for mainnet-beta.
@@ -221,6 +227,7 @@ func TestWENMiningSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 	}
 	defer srv.Close(context.Background())
 
+	srv.Store.marketDataTransport = devnetRPCTestTransport()
 	vaultPath := filepath.Join(dir, "signer-vault", "custody.sqlite")
 	if _, statErr := os.Stat(vaultPath); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("expected empty Start not to create %s eagerly, got err=%v", vaultPath, statErr)
@@ -232,16 +239,45 @@ func TestWENMiningSelfKeeperDefersCustodyVaultInitOnEmptyStore(t *testing.T) {
 	if cErr != nil || cust == nil {
 		t.Fatalf("custodyBackend failed: %v", cErr)
 	}
-	if _, wErr := cust.CreateNativeWallet(t.Context(), "Keeper Deferred", custody.RoleMining, "https://api.devnet.solana.com"); wErr != nil {
+	w, wErr := cust.CreateNativeWallet(t.Context(), "Keeper Deferred", custody.RoleMining, "https://api.devnet.solana.com")
+	if wErr != nil {
 		t.Fatal(wErr)
+	}
+	w, pErr := cust.UpdatePolicy(t.Context(), w.ID, custody.WalletPolicy{
+		Role:              custody.RoleMining,
+		ApprovalMode:      custody.ApprovalBoundedAuto,
+		AutoApproveMaxUSD: 50,
+		Operations:        custody.AllMiningOperations(),
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetQAProgramID},
+		SOLCap:            custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 50_000_000, MaxDailyRaw: 200_000_000},
+		Mining: &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetQAProgramID,
+			LedgerID:              onchain.WENMiningDevnetQALedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetQAELFSHA256,
+			MaxSOLPerRoundLamport: 50_000_000,
+			MaxDailySOLLamports:   200_000_000,
+		},
+	}, true, w.Policy.PolicyHash, "owner")
+	if pErr != nil {
+		t.Fatal(pErr)
 	}
 	srv.Store.startWENMiningSelfKeeper(t.Context())
 	eng, eErr := srv.Store.wenMiningEngine()
 	if eErr != nil || eng == nil {
 		t.Fatalf("wenMiningEngine failed: %v", eErr)
 	}
+	if sk := eng.SelfKeeperStatus(t.Context()); sk.Running {
+		t.Fatalf("expected SelfKeeper dormant before explicit activation, got %+v", sk)
+	}
+	if _, aErr := eng.ActivateMining(t.Context()); aErr != nil {
+		t.Fatalf("ActivateMining: %v", aErr)
+	}
+	if _, tErr := eng.SetSelfKeeperEnabled(t.Context(), true); tErr != nil {
+		t.Fatalf("SetSelfKeeperEnabled: %v", tErr)
+	}
 	if sk := eng.SelfKeeperStatus(t.Context()); !sk.Running {
-		t.Fatalf("expected SelfKeeper Running=true once custody state exists, got %+v", sk)
+		t.Fatalf("expected SelfKeeper Running=true once activated & bound, got %+v", sk)
 	}
 }
 

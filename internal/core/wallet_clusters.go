@@ -1098,7 +1098,9 @@ func (s *Store) ScanReclaimRent(ctx context.Context, req RentReclaimRequest) (Re
 				tok.Mint == onchain.USDC ||
 				tok.Mint == "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" ||
 				tok.Mint == onchain.WENMiningMainnetBTCMint ||
-				tok.Mint == onchain.WENMiningDevnetBTCMint
+				tok.Mint == onchain.WENMiningDevnetBTCMint ||
+				tok.Mint == onchain.WENMiningDevnetQABTCMint ||
+				tok.Mint == onchain.WENMiningDevnetQAMint
 			isVerified := tok.Verified != nil && *tok.Verified
 			isPricedDust := tok.ValueUSD > 0 && tok.ValueUSD < 0.01
 			isUnpricedSpam := tok.ValueUSD == 0 && !isVerified && !isProtectedMint

@@ -133,8 +133,8 @@ var mcpResources = []mcpResourceDescriptor{
 	},
 	{
 		URI:         "fased://market/recorder",
-		Name:        "Local Market Data Recorder",
-		Description: "Opt-in 24/7 local SQLite recorder status, tracked symbols, daily partitions, row counts, and disk usage.",
+		Name:        "Perp Data Archiver",
+		Description: "Opt-in 24/7 local SQLite perp market archiver status, tracked symbols, daily partitions, row counts, and disk usage.",
 		MimeType:    "application/json",
 	},
 	{

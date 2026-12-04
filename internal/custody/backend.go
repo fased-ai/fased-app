@@ -60,6 +60,7 @@ type Backend interface {
 	PlanWalletSweep(ctx context.Context, walletID string) (SweepPlan, error)
 	ReadWalletAccountsRPC(ctx context.Context, walletID string, addrs []string) (WalletAccountsRPCResult, error)
 	ReadWalletAccountsSlicedRPC(ctx context.Context, walletID string, addrs []string, offset, length int) (WalletAccountsRPCResult, error)
+	ReadDefaultSolanaAccountsSlicedRPC(ctx context.Context, addrs []string, offset, length int) (WalletAccountsRPCResult, error)
 	ReadWalletRecentBlockhashRPC(ctx context.Context, walletID string) (blockhash [32]byte, lastValidHeight uint64, err error)
 	SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error)
 	GetVerifiedMiningManifest(ctx context.Context) (*onchain.WENMiningVerifiedManifest, error)

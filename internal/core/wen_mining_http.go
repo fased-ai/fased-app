@@ -15,14 +15,13 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
-	"github.com/fased-ai/fased-app/internal/marketdata"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
 var (
 	wenMiningMu        sync.RWMutex
 	wenMiningEngines   = map[*Store]*wenmining.Engine{}
-	wenMiningUSDFeeds  = map[*Store]*marketdata.BTCUSDFeed{}
 	wenMiningKeeperCtx = map[*Store]context.Context{}
 	miningReviewMu     sync.Mutex
 	miningReviewByTxDg = map[string]string{}
@@ -130,15 +129,9 @@ func init() {
 	registerStoreCloseHook(func(s *Store) {
 		wenMiningMu.Lock()
 		eng := wenMiningEngines[s]
-		feed := wenMiningUSDFeeds[s]
 		delete(wenMiningEngines, s)
-		delete(wenMiningUSDFeeds, s)
 		delete(wenMiningKeeperCtx, s)
 		wenMiningMu.Unlock()
-		// Close USD feed BEFORE closing mining.sqlite so final dirty bars flush cleanly.
-		if feed != nil {
-			feed.Close()
-		}
 		if eng != nil {
 			_ = eng.Close()
 		}
@@ -155,115 +148,16 @@ func (s *Store) loadedWENMiningEngine() *wenmining.Engine {
 	return eng
 }
 
-type miningUSDFeedAdapter struct {
-	feed *marketdata.BTCUSDFeed
-}
-
-func (a *miningUSDFeedAdapter) GetCandles(ctx context.Context, interval string, limit int) (wenmining.CandleResponse, error) {
-	if a == nil || a.feed == nil {
-		return wenmining.CandleResponse{}, errors.New("mining USD feed unavailable")
-	}
-	bars, snap := a.feed.GetBars(ctx, interval, limit)
-	out := make([]wenmining.CandleBar, len(bars))
-	for i, c := range bars {
-		out[i] = wenmining.CandleBar{
-			Time:   c.Time,
-			Open:   c.Open,
-			High:   c.High,
-			Low:    c.Low,
-			Close:  c.Close,
-			Volume: c.Volume,
-		}
-	}
-	return wenmining.CandleResponse{
-		Interval:          interval,
-		Symbol:            "BTC/USD",
-		Source:            snap.Source,
-		ActiveFeed:        snap.ActiveFeed,
-		Connection:        snap.Connection,
-		Stale:             snap.Stale,
-		Fixture:           snap.Fixture,
-		ObservedAtMs:      snap.ObservedAtMs,
-		LivePrice:         snap.LivePrice,
-		Bid:               snap.Bid,
-		Ask:               snap.Ask,
-		Change24hPct:      snap.Change24hPct,
-		Volume24h:         snap.Volume24h,
-		High24h:           snap.High24h,
-		Low24h:            snap.Low24h,
-		OracleRefPriceUSD: snap.OracleRefPriceUSD,
-		OracleAgreeing:    snap.OracleAgreeing,
-		Candles:           out,
-	}, nil
-}
-
-func (a *miningUSDFeedAdapter) LiveQuote(_ context.Context) (float64, float64, int, bool, bool) {
-	if a == nil || a.feed == nil {
-		return 0, 0, 0, true, false
-	}
-	snap := a.feed.Snapshot()
-	if snap.Stale || snap.LivePrice <= 0 {
-		return snap.Open10m, snap.LivePrice, snap.MoveBps10m, true, false
-	}
-	openP := snap.Open10m
-	if openP <= 0 {
-		openP = snap.LivePrice
-	}
-	return openP, snap.LivePrice, snap.MoveBps10m, false, true
-}
-
-func newMiningUSDFeedForEngine(eng *wenmining.Engine, fixtureMode bool) *marketdata.BTCUSDFeed {
-	return marketdata.NewBTCUSDFeed(marketdata.BTCUSDFeedConfig{
-		FixtureMode: fixtureMode,
-		LoadBars: func(ctx context.Context, interval string, limit int) ([]marketdata.Candle, error) {
-			bars, err := eng.LoadPersistedBars(ctx, interval, limit)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]marketdata.Candle, len(bars))
-			for i, b := range bars {
-				out[i] = marketdata.Candle{
-					Time:   b.Time,
-					Open:   b.Open,
-					High:   b.High,
-					Low:    b.Low,
-					Close:  b.Close,
-					Volume: b.Volume,
-				}
-			}
-			return out, nil
-		},
-		UpsertBars: func(ctx context.Context, interval string, bars []marketdata.Candle, source string) error {
-			in := make([]wenmining.CandleBar, len(bars))
-			for i, b := range bars {
-				in[i] = wenmining.CandleBar{
-					Time:   b.Time,
-					Open:   b.Open,
-					High:   b.High,
-					Low:    b.Low,
-					Close:  b.Close,
-					Volume: b.Volume,
-				}
-			}
-			return eng.UpsertPersistedBars(ctx, interval, in, source)
-		},
-		PruneBars: func(ctx context.Context, interval string, cutoffTsSec int64) error {
-			return eng.PrunePersistedBars(ctx, interval, cutoffTsSec)
-		},
-	})
-}
-
-func (s *Store) miningUSDFeed() (*marketdata.BTCUSDFeed, error) {
-	if _, err := s.wenMiningEngine(); err != nil {
+func (s *Store) miningPriceRecorder() (*wenmining.MiningPriceRecorder, error) {
+	eng, err := s.wenMiningEngine()
+	if err != nil {
 		return nil, err
 	}
-	wenMiningMu.RLock()
-	feed := wenMiningUSDFeeds[s]
-	wenMiningMu.RUnlock()
-	if feed == nil {
-		return nil, errors.New("mining USD feed unavailable")
+	rec := eng.PriceRecorder()
+	if rec == nil {
+		return nil, errors.New("mining price recorder unavailable")
 	}
-	return feed, nil
+	return rec, nil
 }
 
 func (s *Store) hasCustodyState() bool {
@@ -298,24 +192,35 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		wenMiningMu.Unlock()
 		return existing, nil
 	}
+	defProfile := wenmining.DevnetProfileRelease
+	if !isFixture {
+		defProfile = wenmining.DevnetProfileQA
+	}
 	eng, err := wenmining.NewEngine(wenmining.Config{
-		DataDir:     s.dir,
-		Custody:     cust,
-		FixtureMode: isFixture,
-		OnRPCUsage:  s.recordSolanaRPCUsage,
+		DataDir:              s.dir,
+		Custody:              cust,
+		FixtureMode:          isFixture,
+		RequireActivation:    !isFixture,
+		DefaultDevnetProfile: defProfile,
+		OnRPCUsage:           s.recordSolanaRPCUsage,
 	})
 	if err != nil {
 		wenMiningMu.Unlock()
 		return nil, err
 	}
-	feed := newMiningUSDFeedForEngine(eng, isFixture)
-	eng.SetFeedProvider(&miningUSDFeedAdapter{feed: feed})
 	wenMiningEngines[s] = eng
-	wenMiningUSDFeeds[s] = feed
 	keeperCtx := wenMiningKeeperCtx[s]
 	wenMiningMu.Unlock()
 	if keeperCtx != nil {
-		eng.Start(keeperCtx)
+		eng.SetKeeperBaseContext(keeperCtx)
+		if eng.IsMiningEnabled() {
+			if rec := eng.PriceRecorder(); rec != nil {
+				rec.Start(keeperCtx)
+			}
+			if eng.IsSelfKeeperEnabled() {
+				eng.Start(keeperCtx)
+			}
+		}
 	}
 	return eng, nil
 }
@@ -367,6 +272,153 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			return
 		}
 		writeJSON(w, 200, st)
+
+	case rel == "lifecycle":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		writeJSON(w, 200, eng.GetLifecycleStatus(ctx, r.URL.Query().Get("cluster"), r.URL.Query().Get("walletId")))
+
+	case rel == "lifecycle/activate":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		st, aErr := eng.ActivateMining(ctx)
+		if aErr != nil {
+			writeMiningErr(w, aErr)
+			return
+		}
+		writeJSON(w, 200, st)
+
+	case rel == "lifecycle/resume":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		st, rErr := eng.ResumeMining(ctx)
+		if rErr != nil {
+			writeMiningErr(w, rErr)
+			return
+		}
+		writeJSON(w, 200, st)
+
+	case rel == "lifecycle/preflight-stop":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		pf, pErr := eng.PreflightStop(ctx, r.URL.Query().Get("cluster"), r.URL.Query().Get("walletId"))
+		if pErr != nil {
+			writeMiningErr(w, pErr)
+			return
+		}
+		writeJSON(w, 200, pf)
+
+	case rel == "lifecycle/reconcile":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenmining.ReconcileStopRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		res, rErr := eng.ReconcileForStop(ctx, in)
+		if rErr != nil {
+			writeMiningErr(w, rErr)
+			return
+		}
+		writeJSON(w, 200, res)
+
+	case rel == "lifecycle/deactivate":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenmining.DeactivateMiningRequest
+		if !httpapi.DecodeStrictJSON(w, r, 16*1024, &in) {
+			return
+		}
+		st, pf, dErr := eng.DeactivateMining(ctx, in)
+		if dErr != nil {
+			if errors.Is(dErr, wenmining.ErrStopBlocked) {
+				writeJSON(w, http.StatusConflict, map[string]any{"error": dErr.Error(), "preflight": pf})
+				return
+			}
+			writeMiningErr(w, dErr)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"lifecycle": st, "preflight": pf})
+
+	case rel == "self-keeper/toggle":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			Enabled bool `json:"enabled"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		st, tErr := eng.SetSelfKeeperEnabled(ctx, in.Enabled)
+		if tErr != nil {
+			writeMiningErr(w, tErr)
+			return
+		}
+		writeJSON(w, 200, st)
+
+	case rel == "settings":
+		if r.Method != http.MethodPut {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			DevnetProfile string `json:"devnetProfile"`
+		}
+		if !httpapi.DecodeStrictJSON(w, r, 4*1024, &in) {
+			return
+		}
+		st, sErr := eng.SetDevnetProfile(ctx, in.DevnetProfile)
+		if sErr != nil {
+			writeMiningErr(w, sErr)
+			return
+		}
+		writeJSON(w, 200, st)
+
+	case rel == "rpc/test":
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in wenmining.RPCTestRequest
+		if !httpapi.DecodeStrictJSON(w, r, 8*1024, &in) {
+			return
+		}
+		writeJSON(w, 200, eng.TestMiningRPC(ctx, in))
 
 	case rel == "round":
 		if r.Method != http.MethodGet {
@@ -1042,12 +1094,22 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			ops = append(ops, cur.Policy.Operations...)
 			nextPol.Operations = ops
 			progFallback := custody.EffectiveDevnetProgramID()
+			if !strings.EqualFold(strings.TrimSpace(in.Mining.Cluster), "mainnet-beta") && eng.DevnetProfile() == wenmining.DevnetProfileQA && progFallback == onchain.WENMiningDevnetProgramID {
+				progFallback = onchain.WENMiningDevnetQAProgramID
+				if strings.TrimSpace(in.Mining.LedgerID) == "" {
+					in.Mining.LedgerID = onchain.WENMiningDevnetQALedgerID
+				}
+				if strings.TrimSpace(in.Mining.ExpectedELFSHA256) == "" {
+					in.Mining.ExpectedELFSHA256 = onchain.WENMiningDevnetQAELFSHA256
+				}
+			}
 			if strings.EqualFold(strings.TrimSpace(in.Mining.Cluster), "mainnet-beta") {
 				if mp := strings.TrimSpace(eng.GetManifestStatus(ctx).MainnetProgramID); mp != "" {
 					progFallback = mp
 				}
 			}
 			prog := nonEmpty(in.Mining.ProgramID, progFallback)
+			in.Mining.ProgramID = prog
 			progs := []string{
 				custody.SolanaSystemProgram,
 				custody.SolanaComputeBudget,
@@ -1055,6 +1117,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				custody.SolanaToken2022,
 				custody.SolanaATAProgram,
 				prog,
+			}
+			if fcodProg, _, ok := custody.EffectiveFcodStakingConfig(in.Mining.Cluster); ok && fcodProg != "" {
+				progs = append(progs, fcodProg)
 			}
 			progs = append(progs, cur.Policy.Programs...)
 			nextPol.Programs = progs
@@ -1306,16 +1371,16 @@ func (h *HTTPHandler) miningStreamSSE(w http.ResponseWriter, r *http.Request, en
 		}
 	}
 
-	feed, err := h.store.miningUSDFeed()
+	rec, err := h.store.miningPriceRecorder()
 	if err != nil {
 		_ = writeSSE("ready", map[string]any{"mode": "price", "stale": true, "timestamp": time.Now().UTC().UnixMilli()})
 		return
 	}
-	snap := feed.Snapshot()
+	snap := rec.Snapshot(r.Context())
 	if !writeSSE("ready", map[string]any{"mode": "price", "activeFeed": snap.ActiveFeed, "stale": snap.Stale, "timestamp": time.Now().UTC().UnixMilli()}) {
 		return
 	}
-	ch, unsub := feed.Subscribe()
+	ch, unsub := rec.Subscribe()
 	defer unsub()
 	for {
 		select {

@@ -17,6 +17,8 @@ const (
 	FcodVirtualShares   uint64 = 1_000
 	FcodVirtualAssets   uint64 = 1_000
 	FcodTimelockSecs    int64  = 86_400
+	FcodStakingDevnetProgramID = "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG"
+	FcodStakingDevnetMint      = "DEWEH6Z8ft6oJ4nyD9HXXo8Ld7TkJVKyKGEY9HJ5H8hc"
 	FcodIxInitialize    uint8  = 0
 	FcodIxDeposit       uint8  = 1
 	FcodIxRedeemInstant uint8  = 2

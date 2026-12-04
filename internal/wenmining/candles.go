@@ -155,8 +155,11 @@ func (e *Engine) GetCandles(ctx context.Context, rawInterval string, limit int) 
 	}, nil
 }
 
-// LoadPersistedBars reads recent BTC/USD OHLCV bars from mining/mining.sqlite in ascending timestamp order.
+// LoadPersistedBars reads recent BTC/USD OHLCV bars from mining/prices.sqlite in ascending timestamp order.
 func (e *Engine) LoadPersistedBars(ctx context.Context, rawInterval string, limit int) ([]CandleBar, error) {
+	if e != nil && e.priceRecorder != nil {
+		return e.priceRecorder.LoadPersistedBars(ctx, rawInterval, limit)
+	}
 	if e == nil || e.db == nil {
 		return nil, nil
 	}
@@ -191,8 +194,11 @@ func (e *Engine) LoadPersistedBars(ctx context.Context, rawInterval string, limi
 	return out, rows.Err()
 }
 
-// UpsertPersistedBars atomically persists live or backfilled BTC/USD bars into mining/mining.sqlite.
+// UpsertPersistedBars atomically persists live or backfilled BTC/USD bars into mining/prices.sqlite.
 func (e *Engine) UpsertPersistedBars(ctx context.Context, rawInterval string, bars []CandleBar, source string) error {
+	if e != nil && e.priceRecorder != nil {
+		return e.priceRecorder.UpsertPersistedBars(ctx, rawInterval, bars, source)
+	}
 	if e == nil || e.db == nil || len(bars) == 0 {
 		return nil
 	}
@@ -234,6 +240,9 @@ func (e *Engine) UpsertPersistedBars(ctx context.Context, rawInterval string, ba
 
 // PrunePersistedBars removes expired persisted bars older than cutoffTsSec.
 func (e *Engine) PrunePersistedBars(ctx context.Context, rawInterval string, cutoffTsSec int64) error {
+	if e != nil && e.priceRecorder != nil {
+		return e.priceRecorder.PrunePersistedBars(ctx, rawInterval, cutoffTsSec)
+	}
 	if e == nil || e.db == nil || cutoffTsSec <= 0 {
 		return nil
 	}
