@@ -102,6 +102,8 @@ func startSocketServer(svc *Service, sockPath string, allowedPeerUID int, mode o
 	mux.HandleFunc("/v1/wallets", ss.handleWallets)
 	mux.HandleFunc("/v1/rpc/default", ss.handleDefaultRPC)
 	mux.HandleFunc("/v1/rpc/default/accounts", ss.handleDefaultRPCAccounts)
+	mux.HandleFunc("/v1/rpc/signatures", ss.handleRPCSignatures)
+	mux.HandleFunc("/v1/rpc/tx-deltas", ss.handleRPCTxDeltas)
 	mux.HandleFunc("/v1/wallets/create", ss.handleCreateWallet)
 	mux.HandleFunc("/v1/wallets/cluster", ss.handleCreateWalletCluster)
 	mux.HandleFunc("/v1/wallets/clusters/", ss.handleWalletClusterSubroute)
@@ -1665,6 +1667,52 @@ func (s *SocketServer) handleDefaultRPCAccounts(w http.ResponseWriter, r *http.R
 		length = req.DataSlice.Length
 	}
 	out, err := s.svc.ReadDefaultSolanaAccountsSlicedRPC(r.Context(), req.Addrs, off, length)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, out)
+}
+
+func (s *SocketServer) handleRPCSignatures(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		WalletID string `json:"walletId"`
+		Cluster  string `json:"cluster"`
+		Addr     string `json:"addr"`
+		Limit    int    `json:"limit"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	out, err := s.svc.ReadWalletAddressSignaturesRPC(r.Context(), req.WalletID, req.Cluster, req.Addr, req.Limit)
+	if err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	writeSockJSON(w, http.StatusOK, map[string]any{"signatures": out})
+}
+
+func (s *SocketServer) handleRPCTxDeltas(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		WalletID    string `json:"walletId"`
+		Cluster     string `json:"cluster"`
+		TxSignature string `json:"txSignature"`
+		OwnerPubkey string `json:"ownerPubkey"`
+	}
+	if err := decodeSockBody(r, &req); err != nil {
+		writeSockErr(w, err)
+		return
+	}
+	out, err := s.svc.ReadWalletTxBalanceDeltasRPC(r.Context(), req.WalletID, req.Cluster, req.TxSignature, req.OwnerPubkey)
 	if err != nil {
 		writeSockErr(w, err)
 		return

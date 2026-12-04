@@ -5264,6 +5264,36 @@ export function MineWorkspace() {
                   </div>
                 </section>
               )}
+              {status?.newsShock?.active && (
+                <section
+                  className={`mine-stage-banner is-news-shock${status.newsShock.severity === "critical" ? " is-critical" : ""}`}
+                  role="status"
+                  aria-label={t("News shock guard")}
+                >
+                  <div className="mine-stage-copy">
+                    <strong>
+                      {t("News shock guard")} ·{" "}
+                      {status.newsShock.action === "wide"
+                        ? t("Wide defensive mode")
+                        : t("Auto-mining paused")}
+                    </strong>
+                    <span>
+                      {status.newsShock.headline}
+                      {status.newsShock.source
+                        ? ` · ${status.newsShock.source}`
+                        : ""}
+                      {status.newsShock.expiresAt > 0
+                        ? ` · ${new Date(
+                            status.newsShock.expiresAt * 1000,
+                          ).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}`
+                        : ""}
+                    </span>
+                  </div>
+                </section>
+              )}
               {isBootstrap && protoStats && (
                 <section
                   className="wrx-bootstrap-banner"
@@ -7415,6 +7445,11 @@ export function MineWorkspace() {
                 : (oracleStatus?.endpoints ?? []).map((endpoint, idx) => ({
                     endpoint,
                     recorderIndex: idx,
+                    recorderPubkey: undefined,
+                    expectedPubkey: undefined,
+                    pubkeyVerified: false,
+                    clockSynced: undefined,
+                    clockBoundUs: undefined,
                     healthy: false,
                     latestWindowSlot: undefined,
                     latencyMs: undefined,
@@ -7425,30 +7460,71 @@ export function MineWorkspace() {
                 try {
                   hostLabel = new URL(node.endpoint).host || node.endpoint;
                 } catch {}
+                const shortPk = node.recorderPubkey
+                  ? `${node.recorderPubkey.slice(0, 4)}…${node.recorderPubkey.slice(-4)}`
+                  : "";
+                const boundLabel =
+                  typeof node.clockBoundUs === "number" && node.clockBoundUs > 0
+                    ? node.clockBoundUs >= 1000
+                      ? `±${(node.clockBoundUs / 1000).toFixed(1)}ms`
+                      : `±${node.clockBoundUs}µs`
+                    : "";
                 return (
                   <div
                     key={`${node.recorderIndex}-${node.endpoint}`}
-                    className="wt-hairline-row"
+                    className="wt-hairline-row mine-oracle-node-row"
                   >
-                    <span>
-                      <i
-                        className={`wrx-tel-dot ${node.healthy ? "is-ok" : "is-warn"}`}
-                        aria-hidden="true"
-                        style={{
-                          display: "inline-block",
-                          marginRight: 6,
-                        }}
-                      />
-                      {hostLabel}
-                      {node.latestWindowSlot
-                        ? ` · ${t("Window")} #${node.latestWindowSlot}`
-                        : ""}
-                    </span>
-                    <strong>
-                      {node.healthy
-                        ? `${t("Online")}${node.latencyMs ? ` · ${node.latencyMs}ms` : ""}`
-                        : t("Offline")}
-                    </strong>
+                    <div className="mine-oracle-node-main">
+                      <span>
+                        <i
+                          className={`wrx-tel-dot ${node.healthy ? "is-ok" : "is-warn"}`}
+                          aria-hidden="true"
+                          style={{
+                            display: "inline-block",
+                            marginRight: 6,
+                          }}
+                        />
+                        {hostLabel}
+                        {node.latestWindowSlot
+                          ? ` · ${t("Window")} #${node.latestWindowSlot}`
+                          : ""}
+                      </span>
+                      <strong>
+                        {node.healthy
+                          ? `${t("Online")}${node.latencyMs ? ` · ${node.latencyMs}ms` : ""}`
+                          : t("Offline")}
+                      </strong>
+                    </div>
+                    {(shortPk ||
+                      node.clockSynced !== undefined ||
+                      boundLabel ||
+                      node.error) && (
+                      <div className="mine-oracle-node-meta">
+                        {shortPk && (
+                          <span className="wt-mono" title={node.recorderPubkey}>
+                            {shortPk}
+                            {node.pubkeyVerified
+                              ? ` · ${t("Key verified")}`
+                              : node.expectedPubkey
+                                ? ` · ${t("Key mismatch")}`
+                                : ""}
+                          </span>
+                        )}
+                        {node.clockSynced !== undefined && (
+                          <span>
+                            {node.clockSynced
+                              ? t("Clock synced")
+                              : t("Clock unsynced")}
+                            {boundLabel ? ` (${boundLabel})` : ""}
+                          </span>
+                        )}
+                        {!node.healthy && node.error && (
+                          <span className="mine-oracle-node-err">
+                            {node.error}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}

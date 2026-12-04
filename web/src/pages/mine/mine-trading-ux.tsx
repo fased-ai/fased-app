@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useUI } from "../../ui-preferences";
 
 export type SoundMode = "all" | "important" | "muted";
 export type TradingSoundKind =
@@ -238,6 +239,7 @@ const NAMED_ARIA_TAGS = new Set([
  * so SVG icon children resolve cleanly) and renders a single Muted Pro themed glass tooltip.
  */
 export function ThemedTooltipLayer() {
+  const { t } = useUI();
   const [tip, setTip] = useState<TipState | null>(null);
   const tipNodeRef = useRef<HTMLDivElement | null>(null);
   const activeElRef = useRef<Element | null>(null);
@@ -415,7 +417,7 @@ export function ThemedTooltipLayer() {
       role="tooltip"
       style={{ left: tip.x, top: tip.y }}
     >
-      {tip.text}
+      {t(tip.text)}
     </div>
   );
 }

@@ -55,15 +55,21 @@ func TestPlanPublicOpenRoundStepTimingGuard(t *testing.T) {
 	}
 	defer eng.Close()
 
+	epoch := int64(1_699_760_400) // divisible by 600; 400 slots earlier than cut
+	curIdx := uint64(400)
+	cut := epoch + int64(curIdx)*onchain.WENMiningRoundIntervalSec
 	prevSlot := uint64(400)
-	cut := int64(1_700_000_400) // divisible by 600
+	adminPub := "AdminWallet11111111111111111111111111111111"
 	snap := rpcSnapshot{
 		Runtime: &onchain.WENMiningRuntimeAccount{
+			Epoch:    epoch,
+			Admins:   [3]string{adminPub},
 			Issuance: onchain.WENMiningIssuanceAccount{LatestSlot: &prevSlot},
 		},
+		// Active live round right now has Start == cut and Slot == 400; must still plan next slot 401.
 		Round: &onchain.WENMiningRoundAccount{
 			Slot:       400,
-			Start:      cut - 600,
+			Start:      cut,
 			ShardCount: 8,
 		},
 	}
@@ -83,11 +89,30 @@ func TestPlanPublicOpenRoundStepTimingGuard(t *testing.T) {
 		t.Fatalf("unexpected public OpenRound plan: ok=%v req=%+v", ok, req)
 	}
 
-	// Already open round at cut skips.
+	// Missed previous slot (LatestSlot == 398 while runtime epoch is at curIdx=400) still computes targetSlot=401 (no drift).
+	missedSlot := uint64(398)
+	snapMissed := snap
+	snapMissed.Runtime = &onchain.WENMiningRuntimeAccount{
+		Epoch:    epoch,
+		Admins:   [3]string{adminPub},
+		Issuance: onchain.WENMiningIssuanceAccount{LatestSlot: &missedSlot},
+	}
+	reqMissed, ok := eng.planPublicOpenRoundStep(ctx, "devnet", "w1", "PubWallet111111111111111111111111111111111", bind, snapMissed, cut+16)
+	if !ok || reqMissed.RoundSlot != 401 {
+		t.Fatalf("expected non-drifting targetSlot=401 on missed slot, got ok=%v req=%+v", ok, reqMissed)
+	}
+
+	// Admin opens at cut+2 with Tag 54 ranges AND preserved ShardCount=8.
+	reqAdmin, ok := eng.planPublicOpenRoundStep(ctx, "devnet", "w1", adminPub, bind, snap, cut+2)
+	if !ok || reqAdmin.RoundSlot != 401 || reqAdmin.ShardCount != 8 || reqAdmin.InnerBps == 0 || reqAdmin.OuterBps == 0 {
+		t.Fatalf("expected admin OpenRound to preserve ShardCount=8 and set ranges, got ok=%v req=%+v", ok, reqAdmin)
+	}
+
+	// Already open next round (Start == cut+600 / Slot == 401) skips.
 	snapAlready := snap
-	snapAlready.Round = &onchain.WENMiningRoundAccount{Slot: 401, Start: cut}
+	snapAlready.Round = &onchain.WENMiningRoundAccount{Slot: 401, Start: cut + onchain.WENMiningRoundIntervalSec}
 	if _, ok := eng.planPublicOpenRoundStep(ctx, "devnet", "w1", "PubWallet111111111111111111111111111111111", bind, snapAlready, cut+16); ok {
-		t.Fatal("expected already-open cut round to be skipped")
+		t.Fatal("expected already-open next round to be skipped")
 	}
 }
 

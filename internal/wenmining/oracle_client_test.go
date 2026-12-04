@@ -98,8 +98,19 @@ func TestOracleClientFetchInfoAndVerifiedQuorum(t *testing.T) {
 					"schema":           "wen-oracle-info/1",
 					"recorderIndex":    idx,
 					"recorderPubkey":   onchain.Base58(pubs[idx][:]),
+					"clockSynced":      true,
+					"clockBoundUs":     17900 + uint64(idx),
 					"latestWindowSlot": "900",
 					"latestPhase":      0,
+				})
+			case "/v1/oracle/latest":
+				oldRep := buildSignedOracleTestPayload(t, privs[idx], progK, ledgerK, 899, 1, idx, 9_400_000+uint64(idx*100))
+				newRep := buildSignedOracleTestPayload(t, privs[idx], progK, ledgerK, 900, 0, idx, 9_500_000+uint64(idx*100))
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"schema":         "wen-oracle-latest/1",
+					"recorderIndex":  idx,
+					"recorderPubkey": onchain.Base58(pubs[idx][:]),
+					"reports":        []onchain.WENMiningOracleReportPayload{oldRep, newRep},
 				})
 			case "/v1/oracle/report/900/0":
 				reportCalls.Add(1)
@@ -123,12 +134,23 @@ func TestOracleClientFetchInfoAndVerifiedQuorum(t *testing.T) {
 	nowT := time.Unix(1_700_000_000, 0)
 	oc := NewOracleClient(&http.Client{Timeout: 2 * time.Second}, true, func() time.Time { return nowT })
 
-	info := oc.FetchInfo(context.Background(), "devnet", eps)
+	info := oc.FetchInfo(context.Background(), "devnet", eps, onchain.Base58(pubs[0][:]), onchain.Base58(pubs[1][:]), onchain.Base58(pubs[2][:]))
 	if !info.QuorumMet || info.Online != 2 || info.Total != 3 {
 		t.Fatalf("unexpected info quorum: %+v", info)
 	}
+	if !info.Nodes[0].PubkeyVerified || info.Nodes[0].ClockSynced == nil || !*info.Nodes[0].ClockSynced || info.Nodes[0].ClockBoundUs != 17900 {
+		t.Fatalf("expected verified pubkey and clock telemetry on node 0, got %+v", info.Nodes[0])
+	}
 	if cached := oc.CachedStatus("devnet"); cached == nil || !cached.QuorumMet {
 		t.Fatalf("expected CachedStatus hit, got %+v", cached)
+	}
+
+	latest, err := oc.FetchLatestReports(context.Background(), progB58, ledgerB58, pubs, eps)
+	if err != nil {
+		t.Fatalf("FetchLatestReports failed: %v", err)
+	}
+	if len(latest) != 3 || latest[0].Report.Slot != 900 || latest[1].Report.Slot != 900 {
+		t.Fatalf("expected 3 newest reports from live reports wrapper at slot 900, got %+v", latest)
 	}
 
 	clique, err := oc.FetchVerifiedQuorumReports(context.Background(), progB58, ledgerB58, 900, 0, pubs, eps, nil)
@@ -153,5 +175,49 @@ func TestOracleClientFetchInfoAndVerifiedQuorum(t *testing.T) {
 	if after := reportCalls.Load(); after != before+1 {
 		// Node 2 (uncached because invalid) was retried, nodes 0 and 1 served from cache.
 		t.Fatalf("expected only uncached node 2 to be retried (before=%d after=%d)", before, after)
+	}
+}
+
+func TestOracleClientRejectsUnsyncedClockAndPubkeyMismatch(t *testing.T) {
+	t.Parallel()
+	_, priv0, _ := ed25519.GenerateKey(nil)
+	_, priv1, _ := ed25519.GenerateKey(nil)
+	_, priv2, _ := ed25519.GenerateKey(nil)
+	pub0 := onchain.Base58(priv0.Public().(ed25519.PublicKey))
+	pub1 := onchain.Base58(priv1.Public().(ed25519.PublicKey))
+	pub2 := onchain.Base58(priv2.Public().(ed25519.PublicKey))
+
+	makeSrv := func(idx uint8, pub string, synced bool) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"schema":           "wen-oracle-info/1",
+				"recorderIndex":    idx,
+				"recorderPubkey":   pub,
+				"clockSynced":      synced,
+				"clockBoundUs":     55_000,
+				"latestWindowSlot": "901",
+			})
+		}))
+	}
+	s0 := makeSrv(0, pub0, false) // unsynced clock -> rejected
+	defer s0.Close()
+	s1 := makeSrv(1, pub2, true) // wrong pubkey -> rejected
+	defer s1.Close()
+	s2 := makeSrv(2, pub2, true) // healthy
+	defer s2.Close()
+
+	oc := NewOracleClient(&http.Client{Timeout: 2 * time.Second}, true, nil)
+	st := oc.FetchInfo(context.Background(), "devnet", []string{s0.URL, s1.URL, s2.URL}, pub0, pub1, pub2)
+	if st.QuorumMet || st.Online != 1 {
+		t.Fatalf("expected unsynced and pubkey-mismatched nodes to be marked unhealthy, got %+v", st)
+	}
+	if st.Nodes[0].Healthy || st.Nodes[0].Error != "oracle clock unsynced" {
+		t.Fatalf("expected clock unsynced error on node 0, got %+v", st.Nodes[0])
+	}
+	if st.Nodes[1].Healthy || st.Nodes[1].Error != "recorder pubkey mismatch" {
+		t.Fatalf("expected pubkey mismatch error on node 1, got %+v", st.Nodes[1])
+	}
+	if !st.Nodes[2].Healthy || !st.Nodes[2].PubkeyVerified {
+		t.Fatalf("expected node 2 healthy & verified, got %+v", st.Nodes[2])
 	}
 }

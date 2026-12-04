@@ -1754,19 +1754,25 @@ func (e *Engine) planPublicOpenRoundStep(
 	nowSec int64,
 ) (OpenRoundRequest, bool) {
 	c := normalizeCluster(cluster)
-	cut := (nowSec / onchain.WENMiningRoundIntervalSec) * onchain.WENMiningRoundIntervalSec
-	if snap.Round != nil && snap.Round.Start >= cut {
+	rt := snap.Runtime
+	if rt == nil || rt.Paused || rt.Epoch <= 0 || nowSec < rt.Epoch {
 		return OpenRoundRequest{}, false
 	}
-	var targetSlot uint64
-	if snap.Runtime != nil && snap.Runtime.Issuance.LatestSlot != nil {
-		targetSlot = *snap.Runtime.Issuance.LatestSlot + 1
-	} else if snap.Round != nil && snap.Round.Slot > 0 {
-		targetSlot = snap.Round.Slot + 1
-	} else {
+	curIdx := uint64((nowSec - rt.Epoch) / onchain.WENMiningRoundIntervalSec)
+	cut := rt.Epoch + int64(curIdx)*onchain.WENMiningRoundIntervalSec
+	targetSlot := curIdx + 1
+	nextStart := cut + onchain.WENMiningRoundIntervalSec
+	if !isOpenRoundPhaseEligible(rt, targetSlot) {
 		return OpenRoundRequest{}, false
 	}
-	isAdmin := walletPubkey != "" && snap.Runtime != nil && slices.Contains(snap.Runtime.Admins[:], walletPubkey)
+	if rt.Issuance.LatestSlot != nil && targetSlot <= *rt.Issuance.LatestSlot {
+		return OpenRoundRequest{}, false
+	}
+	if (snap.Round != nil && (snap.Round.Slot >= targetSlot || snap.Round.Start >= nextStart)) ||
+		(snap.LiveRaceRound != nil && (snap.LiveRaceRound.Slot >= targetSlot || snap.LiveRaceRound.Start >= nextStart)) {
+		return OpenRoundRequest{}, false
+	}
+	isAdmin := walletPubkey != "" && slices.Contains(rt.Admins[:], walletPubkey)
 	if isAdmin {
 		if nowSec < cut || nowSec >= cut+30 {
 			return OpenRoundRequest{}, false
@@ -1812,7 +1818,6 @@ func (e *Engine) planPublicOpenRoundStep(
 		dec := SelectVolatilityRegime(prevState, volBps, cnt, nowSec)
 		e.keeperVolState[c] = dec.NextState
 		e.keeperMu.Unlock()
-		req.ShardCount = 0
 		req.InnerBps = dec.Params.InnerBps
 		req.OuterBps = dec.Params.OuterBps
 	}

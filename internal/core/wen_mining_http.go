@@ -205,6 +205,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		DefaultDevnetProfile: defProfile,
 		OnRPCUsage:           s.recordSolanaRPCUsage,
 		CheckRPCQuota:        s.checkSolanaRPCQuota,
+		ResolveSolanaRPC:     s.resolveSolanaRPC,
 	})
 	if err != nil {
 		wenMiningMu.Unlock()
@@ -219,6 +220,12 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		if eng.IsMiningEnabled() {
 			if rec := eng.PriceRecorder(); rec != nil {
 				rec.Start(keeperCtx)
+			}
+			if !isFixture {
+				eng.StartWSWatcher(keeperCtx, "devnet")
+				if eng.IsMainnetEnabled(keeperCtx) {
+					eng.StartWSWatcher(keeperCtx, "mainnet-beta")
+				}
 			}
 			if eng.IsSelfKeeperEnabled() {
 				eng.Start(keeperCtx)

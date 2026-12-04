@@ -568,6 +568,30 @@ func (c *SocketClient) ReadWalletRecentBlockhashRPC(ctx context.Context, walletI
 	return bh, resp.LastValidBlockHeight, nil
 }
 
+func (c *SocketClient) ReadWalletAddressSignaturesRPC(ctx context.Context, walletID, cluster, addr string, limit int) ([]SolanaSignatureSummary, error) {
+	var resp struct {
+		Signatures []SolanaSignatureSummary `json:"signatures"`
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/rpc/signatures", map[string]any{
+		"walletId": walletID,
+		"cluster":  cluster,
+		"addr":     addr,
+		"limit":    limit,
+	}, &resp)
+	return resp.Signatures, err
+}
+
+func (c *SocketClient) ReadWalletTxBalanceDeltasRPC(ctx context.Context, walletID, cluster, txSig, ownerPubkey string) (TxBalanceDeltas, error) {
+	var out TxBalanceDeltas
+	err := c.do(ctx, http.MethodPost, "/v1/rpc/tx-deltas", map[string]any{
+		"walletId":    walletID,
+		"cluster":     cluster,
+		"txSignature": txSig,
+		"ownerPubkey": ownerPubkey,
+	}, &out)
+	return out, err
+}
+
 func (c *SocketClient) SetVerifiedMiningManifest(ctx context.Context, rawEnvelope []byte) (onchain.WENMiningVerifiedManifest, error) {
 	var out onchain.WENMiningVerifiedManifest
 	err := c.do(ctx, http.MethodPost, "/v1/mining/manifest", map[string]any{

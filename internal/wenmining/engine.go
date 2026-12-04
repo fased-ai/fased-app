@@ -43,6 +43,7 @@ type Engine struct {
 	priceRecorder        *MiningPriceRecorder
 	onRPCUsage           func(host, method string, credits int64)
 	checkRPCQuota        func(host, method string) error
+	resolveSolanaRPC     func(cluster string) (rawURL string, host string, ok bool)
 	httpClient           *http.Client
 	safeHTTPClient       *http.Client
 	oracle               *OracleClient
@@ -61,6 +62,7 @@ type Engine struct {
 	walletLedgerSyncAt      map[string]int64
 	fcodCache               map[string]cachedFcodState
 	altCache                map[string][]string
+	clusterSlotFloor        map[string]uint64
 	lastRPCHost             string
 	lastUsingPublicFallback bool
 
@@ -87,10 +89,9 @@ type Engine struct {
 	keeperFailBackoff   map[string]keeperOpBackoff
 	keeperVolState      map[string]VolatilityRegimeState
 
-	wsMu     sync.Mutex
-	wsCancel context.CancelFunc
-	wsWG     sync.WaitGroup
-	wsActive bool
+	wsMu      sync.Mutex
+	wsCancels map[string]context.CancelFunc
+	wsWG      sync.WaitGroup
 
 	newsMu    sync.Mutex
 	newsShock *NewsShockState
@@ -357,6 +358,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		priceRecorder:        pr,
 		onRPCUsage:           cfg.OnRPCUsage,
 		checkRPCQuota:        cfg.CheckRPCQuota,
+		resolveSolanaRPC:     cfg.ResolveSolanaRPC,
 		httpClient:           hc,
 		safeHTTPClient:       safeHC,
 		oracle:               NewOracleClient(hc, cfg.HTTPClient != nil, nowFn),
@@ -373,6 +375,8 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		walletLedgerSyncAt:   make(map[string]int64),
 		fcodCache:            make(map[string]cachedFcodState),
 		altCache:             make(map[string][]string),
+		clusterSlotFloor:     make(map[string]uint64),
+		wsCancels:            make(map[string]context.CancelFunc),
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
 		lastSweepCheckAt:     make(map[string]int64),
@@ -630,6 +634,21 @@ func (e *Engine) resolveOracleEndpoints(bind clusterBinding) []string {
 	return DefaultOracleEndpoints[:]
 }
 
+func (e *Engine) resolveOracleExpectedPubkeys(ctx context.Context, bind clusterBinding) []string {
+	if bind.Manifest != nil {
+		if cl, ok := bind.Manifest.Payload.Clusters[bind.Cluster]; ok && len(cl.OraclePubkeys) == 3 {
+			return append([]string(nil), cl.OraclePubkeys...)
+		}
+	}
+	if !e.fixture {
+		snap := e.readSnapshot(ctx, bind.Cluster, "")
+		if snap.Runtime != nil && strings.TrimSpace(snap.Runtime.Recorders[0]) != "" {
+			return append([]string(nil), snap.Runtime.Recorders[:]...)
+		}
+	}
+	return nil
+}
+
 // OracleStatus probes the standalone 3-node WEN oracle cluster (/v1/oracle/info, 15s cached).
 func (e *Engine) OracleStatus(ctx context.Context, cluster string) OracleClusterStatus {
 	c := normalizeCluster(cluster)
@@ -637,7 +656,7 @@ func (e *Engine) OracleStatus(ctx context.Context, cluster string) OracleCluster
 		return OracleClusterStatus{Cluster: c, Total: 3, Endpoints: DefaultOracleEndpoints[:]}
 	}
 	bind := e.resolveClusterBinding(ctx, c)
-	return e.oracle.FetchInfo(ctx, c, e.resolveOracleEndpoints(bind))
+	return e.oracle.FetchInfo(ctx, c, e.resolveOracleEndpoints(bind), e.resolveOracleExpectedPubkeys(ctx, bind)...)
 }
 
 func (e *Engine) PreviewCommit(ctx context.Context, req CommitRequest) CommitPreview {

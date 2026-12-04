@@ -150,3 +150,74 @@ func TestAccountSubscribeInvalidatesRPCCache(t *testing.T) {
 
 	eng.stopWSWatcher()
 }
+
+func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var mainnetCalled, devnetCalled atomic.Int32
+	mainnetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mainnetCalled.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": []any{}})
+	}))
+	defer mainnetSrv.Close()
+
+	devnetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		devnetCalled.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": []any{}})
+	}))
+	defer devnetSrv.Close()
+
+	engNoMainnet, err := NewEngine(Config{
+		DataDir:      t.TempDir(),
+		DevnetRPCURL: devnetSrv.URL,
+		HTTPClient:   devnetSrv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer engNoMainnet.Close()
+
+	if _, _, ok := engNoMainnet.resolveClusterDirectRPC("mainnet-beta"); ok {
+		t.Fatalf("mainnet-beta must never fall back to devnetRPC")
+	}
+	engNoMainnet.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "VaultState111111111111111111111111111111111")
+	if devnetCalled.Load() != 0 {
+		t.Fatalf("mainnet buyback read must never hit devnetRPC, got %d calls", devnetCalled.Load())
+	}
+
+	eng, err := NewEngine(Config{
+		DataDir:      t.TempDir(),
+		DevnetRPCURL: devnetSrv.URL,
+		HTTPClient:   mainnetSrv.Client(),
+		ResolveSolanaRPC: func(cluster string) (string, string, bool) {
+			if cluster == "mainnet-beta" {
+				return mainnetSrv.URL + "/?api-key=mn-secret", "https://mainnet.helius-rpc.com", true
+			}
+			return "", "", false
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	eng.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "VaultState111111111111111111111111111111111")
+	if mainnetCalled.Load() != 1 || devnetCalled.Load() != 0 {
+		t.Fatalf("expected mainnet resolver hit (mainnet=%d devnet=%d)", mainnetCalled.Load(), devnetCalled.Load())
+	}
+
+	// Idempotent per-cluster WS watcher start & clean shutdown.
+	eng.StartWSWatcher(ctx, "devnet")
+	eng.StartWSWatcher(ctx, "devnet")
+	eng.wsMu.Lock()
+	activeCount := len(eng.wsCancels)
+	eng.wsMu.Unlock()
+	if activeCount != 1 {
+		t.Fatalf("expected 1 active watcher map entry after idempotent StartWSWatcher, got %d", activeCount)
+	}
+	eng.stopWSWatcher()
+}

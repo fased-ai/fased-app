@@ -256,7 +256,10 @@ func (e *Engine) ActivateMining(ctx context.Context) (MiningLifecycleStatus, err
 		}
 	}
 	if !e.fixture {
-		e.startWSWatcher(e.longLivedCtx(), "devnet")
+		e.StartWSWatcher(e.longLivedCtx(), "devnet")
+		if e.IsMainnetEnabled(ctx) {
+			e.StartWSWatcher(e.longLivedCtx(), "mainnet-beta")
+		}
 	}
 	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
 	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
@@ -298,6 +301,9 @@ func (e *Engine) SetSelfKeeperEnabled(ctx context.Context, enabled bool) (Mining
 		return MiningLifecycleStatus{}, err
 	}
 	e.Start(e.longLivedCtx())
+	if !e.fixture {
+		e.StartWSWatcher(e.longLivedCtx(), wallet.Policy.Mining.Cluster)
+	}
 	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: wallet.Policy.Mining.Cluster})
 	return e.GetLifecycleStatus(ctx, wallet.Policy.Mining.Cluster, wallet.ID), nil
 }
