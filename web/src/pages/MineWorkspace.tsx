@@ -60,6 +60,7 @@ import {
   fetchMiningLeaderboard,
   fetchMiningLifecycle,
   fetchMiningManifest,
+  fetchMiningOracleStatus,
   fetchMiningPortfolio,
   fetchMiningProtocolStats,
   fetchMiningStaking,
@@ -98,6 +99,7 @@ import {
   type FcodStakingState,
   type LeaderboardResponse,
   type ManifestStatus,
+  type OracleClusterStatus,
   type MiningLifecycleStatus,
   type MiningPriceTick,
   type MiningStatus,
@@ -919,6 +921,12 @@ export function MineWorkspace() {
     useState(false);
   const [policyAllowMainnet, setPolicyAllowMainnet] = useState(false);
   const [manifest, setManifest] = useState<ManifestStatus | null>(null);
+  const [oracleModalOpen, setOracleModalOpen] = useState(false);
+  const [oracleStatus, setOracleStatus] = useState<OracleClusterStatus | null>(
+    null,
+  );
+  const [oracleLoading, setOracleLoading] = useState(false);
+  const [oracleError, setOracleError] = useState("");
   const [selfKeeper, setSelfKeeper] = useState<SelfKeeperStatus | null>(null);
   const [lifecycle, setLifecycle] = useState<MiningLifecycleStatus | null>(
     null,
@@ -4050,6 +4058,19 @@ export function MineWorkspace() {
     return base;
   }, [status?.round, candleFeedMeta, candlesAreStale]);
 
+  const refreshOracleStatus = useCallback(async () => {
+    setOracleLoading(true);
+    setOracleError("");
+    try {
+      const next = await fetchMiningOracleStatus(core, cluster);
+      setOracleStatus(next);
+    } catch (err) {
+      setOracleError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOracleLoading(false);
+    }
+  }, [core, cluster]);
+
   // Live browser tab countdown timer aligned to live observing race ("04:12 · C · Fased" or "[00:24 REVEAL] Fased")
   useEffect(() => {
     if (typeof document === "undefined") return;
@@ -5826,9 +5847,14 @@ export function MineWorkspace() {
             </span>
           )}
           {(round?.oracleQuorumThreshold ?? 0) > 0 && (
-            <span
-              className="wrx-tel-item wrx-tel-hide-lg"
+            <button
+              type="button"
+              className="wrx-tel-item wrx-tel-btn wrx-tel-hide-lg"
               title="On-chain oracle recorder quorum agreement"
+              onClick={() => {
+                setOracleModalOpen(true);
+                void refreshOracleStatus();
+              }}
             >
               <i
                 className={`wrx-tel-dot ${round?.oracleHealthy ? "is-ok" : "is-warn"}`}
@@ -5840,7 +5866,7 @@ export function MineWorkspace() {
                 round?.oracleCloseVotes ?? 0,
               )}
               /{round?.oracleQuorumThreshold ?? 2}
-            </span>
+            </button>
           )}
           <span
             className="wrx-tel-item"
@@ -7361,6 +7387,94 @@ export function MineWorkspace() {
                 onClick={() => void handleConfirmStopMining()}
               >
                 Stop Mining Completely
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
+
+      {oracleModalOpen && (
+        <Dialog
+          title={t("Oracle quorum")}
+          className="mine-dialog"
+          onClose={() => setOracleModalOpen(false)}
+        >
+          <div className="mine-modal-form">
+            <div className="wt-hairline-row">
+              <span>{t("Verifiers online")}</span>
+              <strong>
+                {oracleStatus
+                  ? `${oracleStatus.online}/${oracleStatus.total} · ${oracleStatus.quorumMet ? t("Quorum met") : t("Degraded")}`
+                  : `${Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0)}/${round?.oracleQuorumThreshold ?? 2}`}
+              </strong>
+            </div>
+
+            <div className="mine-list-panel">
+              {(oracleStatus?.nodes && oracleStatus.nodes.length > 0
+                ? oracleStatus.nodes
+                : (oracleStatus?.endpoints ?? []).map((endpoint, idx) => ({
+                    endpoint,
+                    recorderIndex: idx,
+                    healthy: false,
+                    latestWindowSlot: undefined,
+                    latencyMs: undefined,
+                    error: undefined,
+                  }))
+              ).map((node) => {
+                let hostLabel = node.endpoint;
+                try {
+                  hostLabel = new URL(node.endpoint).host || node.endpoint;
+                } catch {}
+                return (
+                  <div
+                    key={`${node.recorderIndex}-${node.endpoint}`}
+                    className="wt-hairline-row"
+                  >
+                    <span>
+                      <i
+                        className={`wrx-tel-dot ${node.healthy ? "is-ok" : "is-warn"}`}
+                        aria-hidden="true"
+                        style={{
+                          display: "inline-block",
+                          marginRight: 6,
+                        }}
+                      />
+                      {hostLabel}
+                      {node.latestWindowSlot
+                        ? ` · ${t("Window")} #${node.latestWindowSlot}`
+                        : ""}
+                    </span>
+                    <strong>
+                      {node.healthy
+                        ? `${t("Online")}${node.latencyMs ? ` · ${node.latencyMs}ms` : ""}`
+                        : t("Offline")}
+                    </strong>
+                  </div>
+                );
+              })}
+            </div>
+
+            {oracleError && (
+              <p role="alert" className="wrx-error">
+                {oracleError}
+              </p>
+            )}
+
+            <div className="mine-modal-actions">
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={oracleLoading}
+                onClick={() => void refreshOracleStatus()}
+              >
+                {t("Refresh")}
+              </button>
+              <button
+                type="button"
+                className="wrx-primary wrx-dialog-done-sm"
+                onClick={() => setOracleModalOpen(false)}
+              >
+                {t("Close")}
               </button>
             </div>
           </div>

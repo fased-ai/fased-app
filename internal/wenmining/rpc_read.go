@@ -130,6 +130,12 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	if e.fixture || strings.TrimSpace(e.devnetRPC) == "" {
 		return nil, errors.New("fixture mode active")
 	}
+	rpcHost := sanitizeRPCHost(e.devnetRPC)
+	if e.checkRPCQuota != nil {
+		if qErr := e.checkRPCQuota(rpcHost, method); qErr != nil {
+			return nil, qErr
+		}
+	}
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      1,
@@ -141,11 +147,11 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.devnetRPC, bytes.NewReader(payload))
 	if err != nil {
-		return nil, fmt.Errorf("rpc request init failed (%s)", sanitizeRPCHost(e.devnetRPC))
+		return nil, fmt.Errorf("rpc request init failed (%s)", rpcHost)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if e.onRPCUsage != nil {
-		e.onRPCUsage(sanitizeRPCHost(e.devnetRPC), method, custody.ClassifyHeliusCredits(method, params))
+		e.onRPCUsage(rpcHost, method, custody.ClassifyHeliusCredits(method, params))
 	}
 	resp, err := e.httpClient.Do(req)
 	if err != nil {

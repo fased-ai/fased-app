@@ -1479,6 +1479,17 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			continue
 		}
 
+		// News shock catalyst guard: pause new auto-commits on critical shock (reveals/claims still run above).
+		shock := e.ActiveNewsShock()
+		if shock != nil && shock.Action == "pause" {
+			msg := fmt.Sprintf("Paused by BTC news guard (%s)", shock.Severity)
+			if sess.LastDecision != msg {
+				sess.LastDecision = msg
+				saveSession(sess)
+			}
+			continue
+		}
+
 		// Dynamic wen-strategy-pipeline/1 evaluation: check sessionWindow, everyN cadence,
 		// maxDrawdownSol circuit breaker, and select live curve weights from 10m BTC candles.
 		commitCurve := sess.Curve
@@ -1567,6 +1578,9 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 					commitCurve = WeightsBpsToCurve([5]int{int(wBps[0]), int(wBps[1]), int(wBps[2]), int(wBps[3]), int(wBps[4])})
 				}
 			}
+		}
+		if shock != nil && shock.Action == "wide" {
+			commitCurve = WeightsBpsToCurve([5]int{2000, 2000, 2000, 2000, 2000})
 		}
 
 		// On live RPC, verify sufficient SOL + 0.005 SOL gas reserve before committing.

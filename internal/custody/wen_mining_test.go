@@ -1407,3 +1407,135 @@ func TestSendTransactionPreflightFailFastAndBlockhashRetry(t *testing.T) {
 		t.Fatalf("expected exactly 2 sendTransaction attempts on Blockhash not found retry, got %d", sendCalls.Load())
 	}
 }
+
+func TestVerifyFcodStakingELFManifestPin(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	buildELF := func(seed byte) ([]byte, string) {
+		elf := make([]byte, 8192)
+		for i := range elf {
+			elf[i] = byte((i*17 + int(seed)) & 0xff)
+		}
+		sum := sha256.Sum256(elf)
+		return elf, hex.EncodeToString(sum[:])
+	}
+	miningELF, miningHash := buildELF(1)
+	fcodELF, fcodHash := buildELF(9)
+
+	progAddr := onchain.WENMiningDevnetProgramID
+	ledgerID := onchain.WENMiningDevnetLedgerID
+	mintID, err := onchain.WENMiningMintPDA(progAddr, ledgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rtAddr, err := onchain.WENMiningRuntimePDA(progAddr, ledgerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	progDataAddr, err := onchain.BPFLoaderProgramDataPDA(progAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fcodProgID := onchain.FcodStakingDevnetProgramID
+	fcodPDAddr, err := onchain.BPFLoaderProgramDataPDA(fcodProgID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeProgAcct := func(pdAddr string) []byte {
+		b := make([]byte, 36)
+		binary.LittleEndian.PutUint32(b[0:4], 2)
+		_, pdBytes, decErr := ValidateSolanaPublicAddress(pdAddr)
+		if decErr != nil {
+			t.Fatal(decErr)
+		}
+		copy(b[4:36], pdBytes[:])
+		return b
+	}
+	makePDAcct := func(elf []byte) []byte {
+		b := make([]byte, 45+len(elf))
+		binary.LittleEndian.PutUint32(b[0:4], 3)
+		binary.LittleEndian.PutUint64(b[4:12], 420000)
+		b[12] = 0
+		copy(b[45:], elf)
+		return b
+	}
+
+	var fcodTampered atomic.Bool
+	rt := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body struct {
+			Method string            `json:"method"`
+			Params []json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&body)
+		var res any
+		switch body.Method {
+		case "getGenesisHash":
+			res = SolanaDevnetGenesis
+		case "getMultipleAccounts":
+			var addrs []string
+			_ = json.Unmarshal(body.Params[0], &addrs)
+			vals := make([]any, 0, len(addrs))
+			for _, a := range addrs {
+				switch a {
+				case progAddr:
+					vals = append(vals, map[string]any{"owner": onchain.BPFLoaderUpgradeableID, "executable": true, "lamports": 1_000_000, "data": []string{base64.StdEncoding.EncodeToString(makeProgAcct(progDataAddr)), "base64"}})
+				case progDataAddr:
+					vals = append(vals, map[string]any{"owner": onchain.BPFLoaderUpgradeableID, "executable": false, "lamports": 5_000_000, "data": []string{base64.StdEncoding.EncodeToString(makePDAcct(miningELF)), "base64"}})
+				case rtAddr:
+					rtAcct := buildTestWENMiningRuntimeAccount(t, ledgerID, mintID, onchain.WENMiningDevnetBTCMint)
+					vals = append(vals, map[string]any{"owner": progAddr, "executable": false, "lamports": 1_000_000, "data": []string{base64.StdEncoding.EncodeToString(rtAcct), "base64"}})
+				case fcodProgID:
+					vals = append(vals, map[string]any{"owner": onchain.BPFLoaderUpgradeableID, "executable": true, "lamports": 1_000_000, "data": []string{base64.StdEncoding.EncodeToString(makeProgAcct(fcodPDAddr)), "base64"}})
+				case fcodPDAddr:
+					curELF := fcodELF
+					if fcodTampered.Load() {
+						curELF, _ = buildELF(99)
+					}
+					vals = append(vals, map[string]any{"owner": onchain.BPFLoaderUpgradeableID, "executable": false, "lamports": 5_000_000, "data": []string{base64.StdEncoding.EncodeToString(makePDAcct(curELF)), "base64"}})
+				default:
+					vals = append(vals, nil)
+				}
+			}
+			res = map[string]any{"value": vals}
+		}
+		out, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "result": res})
+		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(bytes.NewReader(out))}, nil
+	})
+
+	svc, err := NewService(Config{DataDir: t.TempDir(), FastKDF: true, RPCTransport: rt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	cl := onchain.WENMiningManifestCluster{
+		Status:             "active",
+		GenesisHash:        SolanaDevnetGenesis,
+		ProgramID:          progAddr,
+		ProgramDataAddress: progDataAddr,
+		DeploymentSlot:     "420000",
+		LedgerID:           ledgerID,
+		Mint:               mintID,
+		BTCMint:            onchain.WENMiningDevnetBTCMint,
+		ExpectedELFBytes:   len(miningELF),
+		ExpectedELFSHA256:  miningHash,
+		AllowImmutable:     true,
+		FcodStaking: &onchain.WENMiningManifestFcodPin{
+			ProgramID:         fcodProgID,
+			Mint:              onchain.FcodStakingDevnetMint,
+			ExpectedELFBytes:  len(fcodELF),
+			ExpectedELFSHA256: fcodHash,
+		},
+	}
+	pol := &MiningPolicy{Cluster: "devnet", ProgramID: progAddr, LedgerID: ledgerID, ExpectedELFSHA256: miningHash}
+	if err := svc.verifyMiningProgramOnChain(ctx, "https://primary.helius-rpc.com/?api-key=secret-1", pol, cl); err != nil {
+		t.Fatalf("expected valid FCOD ELF manifest pin verification to pass, got: %v", err)
+	}
+
+	fcodTampered.Store(true)
+	if err := svc.verifyMiningProgramOnChain(ctx, "https://primary.helius-rpc.com/?api-key=secret-1", pol, cl); err == nil || !strings.Contains(err.Error(), "fcod staking ELF verification failed") {
+		t.Fatalf("expected tampered fcode-staking ELF to fail closed, got: %v", err)
+	}
+}

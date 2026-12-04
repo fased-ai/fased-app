@@ -690,8 +690,8 @@ func TestAgentV2SSEToolLoopAndApprovals(t *testing.T) {
 		t.Fatal(err)
 	}
 	toolsResp.Body.Close()
-	if len(toolsBody.Tools) != 67 {
-		t.Fatalf("expected 67 registered tools, got %d", len(toolsBody.Tools))
+	if len(toolsBody.Tools) != 73 {
+		t.Fatalf("expected 73 registered tools, got %d", len(toolsBody.Tools))
 	}
 
 	// Create thread -> 201.

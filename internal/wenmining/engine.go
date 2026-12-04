@@ -42,6 +42,7 @@ type Engine struct {
 	defaultDevnetProfile string
 	priceRecorder        *MiningPriceRecorder
 	onRPCUsage           func(host, method string, credits int64)
+	checkRPCQuota        func(host, method string) error
 	httpClient           *http.Client
 	safeHTTPClient       *http.Client
 	oracle               *OracleClient
@@ -85,6 +86,14 @@ type Engine struct {
 	keeperRuntimePaused bool
 	keeperFailBackoff   map[string]keeperOpBackoff
 	keeperVolState      map[string]VolatilityRegimeState
+
+	wsMu     sync.Mutex
+	wsCancel context.CancelFunc
+	wsWG     sync.WaitGroup
+	wsActive bool
+
+	newsMu    sync.Mutex
+	newsShock *NewsShockState
 
 	mu     sync.RWMutex
 	subs   map[chan MiningEvent]struct{}
@@ -347,6 +356,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		defaultDevnetProfile: defaultProfile,
 		priceRecorder:        pr,
 		onRPCUsage:           cfg.OnRPCUsage,
+		checkRPCQuota:        cfg.CheckRPCQuota,
 		httpClient:           hc,
 		safeHTTPClient:       safeHC,
 		oracle:               NewOracleClient(hc, cfg.HTTPClient != nil, nowFn),
@@ -398,6 +408,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 
 func (e *Engine) Close() error {
 	e.StopKeeper()
+	e.stopWSWatcher()
 	if e.priceRecorder != nil {
 		_ = e.priceRecorder.Close()
 	}
@@ -602,6 +613,7 @@ func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) 
 		Lifecycle:           life,
 		Round:               round,
 		Oracle:              e.oracle.CachedStatus(c),
+		NewsShock:           e.ActiveNewsShock(),
 		Streak:              streak,
 		Presets:             BuiltInPresets(),
 		SavedStrategies:     saved,

@@ -339,6 +339,11 @@ func (s *Server) startAgentTasks() {
 						wiCh = nil
 						continue
 					}
+					if ev.Type == "event" && ev.Event != nil {
+						if eng := s.Store.loadedWENMiningEngine(); eng != nil && eng.IsMiningEnabled() {
+							eng.ObserveNewsEvent(ev.Event.Title, ev.Event.SourceName, ev.Event.Category, ev.Event.Urgency, ev.Event.Tickers)
+						}
+					}
 					if ev.Type == "event" || ev.Type == "prediction" {
 						scheduleDebounce(&wiDebounce, &wiDebCh)
 					}

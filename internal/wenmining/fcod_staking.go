@@ -124,8 +124,9 @@ func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID stri
 			return c2.state, nil
 		}
 
-		// 1. Direct sovereign RPC read when operator configured FCOD vault env pins.
-		if progID, fcodMint, ok := custody.EffectiveFcodStakingConfig(c); ok {
+		// 1. Direct sovereign RPC read when manifest-pinned or operator-configured FCOD vault exists.
+		bind := e.resolveClusterBinding(ctx, c)
+		if progID, fcodMint, _, ok := custody.EffectiveFcodStakingConfigFromManifest(c, bind.Manifest); ok {
 			if st, err := e.readFcodVaultOnChain(ctx, c, walletID, pub, progID, fcodMint, tNow); err == nil {
 				e.cacheMu.Lock()
 				if len(e.fcodCache) > 256 {
@@ -230,6 +231,7 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	if vs.StreamDurationSecs > 0 {
 		pol.StreamDays = max(1, int(math.Round(float64(vs.StreamDurationSecs)/86400.0)))
 	}
+	buybacks, totalBuybackSol, totalBuybackFcod := e.readFcodBuybacksOnChain(ctx, pdas.VaultState)
 	return FcodStakingState{
 		Cluster:               cluster,
 		Mode:                  "live",
@@ -262,11 +264,87 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 		WalletPositionFcod:    walletPosFcod,
 		WalletSharePct:        sharePct,
 		RateHistory:           []FcodRatePoint{{Ts: nowSec, Rate: proj.ExchangeRate}},
-		Buybacks:              []FcodBuybackEvent{},
+		Buybacks:              buybacks,
+		TotalBuybackSol:       totalBuybackSol,
+		TotalBuybackFcod:      totalBuybackFcod,
 		Policy:                pol,
 		Source:                "rpc:" + src,
 		ObservedAt:            nowSec,
 	}, nil
+}
+
+func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, vaultStateAddr string) ([]FcodBuybackEvent, float64, float64) {
+	if strings.TrimSpace(vaultStateAddr) == "" || e.fixture {
+		return []FcodBuybackEvent{}, 0, 0
+	}
+	raw, err := e.callSolanaRPC(ctx, "getSignaturesForAddress", []any{
+		vaultStateAddr,
+		map[string]any{"limit": 25, "commitment": "confirmed"},
+	})
+	if err != nil {
+		return []FcodBuybackEvent{}, 0, 0
+	}
+	var sigs []struct {
+		Signature string `json:"signature"`
+		BlockTime *int64 `json:"blockTime"`
+		Err       any    `json:"err"`
+		Memo      string `json:"memo"`
+	}
+	if err := json.Unmarshal(raw, &sigs); err != nil || len(sigs) == 0 {
+		return []FcodBuybackEvent{}, 0, 0
+	}
+	out := make([]FcodBuybackEvent, 0, len(sigs))
+	seenEpoch := make(map[uint64]bool)
+	var totalSol, totalFcod float64
+	for _, s := range sigs {
+		if s.Err != nil || strings.TrimSpace(s.Signature) == "" || strings.TrimSpace(s.Memo) == "" {
+			continue
+		}
+		var memoParsed *onchain.FcodBuybackMemo
+		if m, ok := onchain.ParseFcodBuybackMemo(s.Memo); ok {
+			memoParsed = m
+		} else if strings.Contains(s.Memo, ";") {
+			for _, part := range strings.Split(s.Memo, ";") {
+				if m, ok := onchain.ParseFcodBuybackMemo(part); ok {
+					memoParsed = m
+					break
+				}
+			}
+		}
+		if memoParsed == nil {
+			continue
+		}
+		if memoParsed.Epoch > 0 && seenEpoch[memoParsed.Epoch] {
+			continue
+		}
+		if memoParsed.Epoch > 0 {
+			seenEpoch[memoParsed.Epoch] = true
+		}
+		var solSpent, fcodBought float64
+		if memoParsed.BuybackSol != nil {
+			solSpent = *memoParsed.BuybackSol
+		} else if memoParsed.NetSol != nil {
+			solSpent = *memoParsed.NetSol
+		}
+		if memoParsed.FcodStreamed != nil {
+			fcodBought = *memoParsed.FcodStreamed
+		}
+		var bt int64
+		if s.BlockTime != nil && *s.BlockTime > 0 {
+			bt = *s.BlockTime
+		}
+		out = append(out, FcodBuybackEvent{
+			Signature:  s.Signature,
+			BlockTime:  bt,
+			SolSpent:   solSpent,
+			FcodBought: fcodBought,
+			Epoch:      memoParsed.Epoch,
+			Source:     "rpc-memo",
+		})
+		totalSol += solSpent
+		totalFcod += fcodBought
+	}
+	return out, totalSol, totalFcod
 }
 
 func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, nowSec int64) (FcodStakingState, bool) {
@@ -536,7 +614,8 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
-	progID, fcodMint, ok := custody.EffectiveFcodStakingConfig(c)
+	bind := e.resolveClusterBinding(ctx, c)
+	progID, fcodMint, _, ok := custody.EffectiveFcodStakingConfigFromManifest(c, bind.Manifest)
 	if !ok {
 		return custody.WalletReview{}, nil, fmt.Errorf("%w: FCOD staking vault is in read-only preview mode on %s", custody.ErrPolicyDenied, c)
 	}

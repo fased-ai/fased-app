@@ -35,6 +35,7 @@ type Config struct {
 	RequireActivation    bool                                     // live installs default mining_enabled=false & self_keeper_enabled=false until user activates
 	DefaultDevnetProfile string                                   // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
 	OnRPCUsage           func(host, method string, credits int64) // optional telemetry/quota callback for direct RPC calls
+	CheckRPCQuota        func(host, method string) error          // optional fail-closed quota guard evaluated before upstream RPC calls
 	HTTPClient           any                                      // optional *http.Client
 	Now                  any                                      // optional func() time.Time
 }
@@ -994,6 +995,7 @@ type MiningStatus struct {
 	Lifecycle           MiningLifecycleStatus `json:"lifecycle"`
 	Round               RoundTelemetry        `json:"round"`
 	Oracle              *OracleClusterStatus  `json:"oracle,omitempty"`
+	NewsShock           *NewsShockState       `json:"newsShock,omitempty"`
 	Streak              []StreakEntry         `json:"streak"`
 	Presets             []StrategyPreset      `json:"presets"`
 	SavedStrategies     []SavedStrategy       `json:"savedStrategies,omitempty"`

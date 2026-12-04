@@ -5369,6 +5369,24 @@ dialog.mine-dialog .wrx-dialog-done-sm {
   font-weight: 450;
 }
 
+.wrx.fased-mine-root button.wrx-tel-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.wrx.fased-mine-root button.wrx-tel-btn:hover,
+.wrx.fased-mine-root button.wrx-tel-btn:focus-visible {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
 .wrx.fased-mine-root .wrx-tel-dot {
   width: 7px;
   height: 7px;
