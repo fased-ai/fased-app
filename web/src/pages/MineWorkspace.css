@@ -205,9 +205,11 @@
   min-width: 224px;
   padding: 5px;
   border-radius: 10px;
-  background: var(--wt-panel);
-  border: 1px solid var(--wt-border);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--wt-bg) 70%, transparent);
+  background: var(--wt-surface);
+  border: 0;
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -16145,7 +16147,7 @@ dialog.mine-dialog .wrx-strat-import-area {
   gap: 12px;
   padding: 16px;
   border-radius: 10px;
-  background: var(--wt-panel);
+  background: var(--wt-surface);
   box-shadow: var(--wt-shadow);
 }
 

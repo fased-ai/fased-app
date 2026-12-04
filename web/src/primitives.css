@@ -68,7 +68,13 @@
   gap: 16px;
   border-bottom: 1px solid var(--wt-border);
   overflow-x: auto;
-  scrollbar-width: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .f-tabs,
+  .wt-tabs-underline {
+    scrollbar-width: none;
+  }
 }
 
 .f-tabs::-webkit-scrollbar,
@@ -209,6 +215,29 @@
   color: var(--wt-text);
 }
 
+:where(:root.wt) .wt-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--wt-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+:where(:root.wt) .wt-icon-btn:hover:not(:disabled),
+:where(:root.wt) .wt-icon-btn.is-active {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
 .f-pill,
 .pill {
   display: inline-flex;
@@ -258,16 +287,19 @@
   padding: 10px 14px;
   border: 0;
   border-radius: 10px;
-  background: var(--shell-primary);
+  background-color: var(--shell-primary);
+  background-image: var(--wt-cta-bg);
+  box-shadow: var(--wt-cta-shadow);
   color: var(--shell-primary-text);
   font-size: 14px;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
 }
 
 :root.wt button.f-btn-primary:hover:not(:disabled),
 :root.wt button.wt-btn-rose:hover:not(:disabled) {
-  background: var(--shell-primary-hover);
+  background-color: var(--shell-primary-hover);
+  background-image: none;
   border-color: transparent;
 }
 
@@ -573,7 +605,7 @@
   > form:has(> .dialog-footer, > .setup-body, > .settings-body)
   > :not(.dialog-footer)::-webkit-scrollbar-track,
 :root.wt dialog.dialog .settings-modal-pane::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--wt-sb-track);
 }
 
 :root.wt dialog.dialog > :not(.dialog-heading)::-webkit-scrollbar-thumb,
@@ -582,7 +614,7 @@
   > form:has(> .dialog-footer, > .setup-body, > .settings-body)
   > :not(.dialog-footer)::-webkit-scrollbar-thumb,
 :root.wt dialog.dialog .settings-modal-pane::-webkit-scrollbar-thumb {
-  background: var(--wt-border-strong);
+  background: var(--wt-sb-thumb);
   border-radius: 999px;
 }
 
@@ -592,16 +624,7 @@
   > form:has(> .dialog-footer, > .setup-body, > .settings-body)
   > :not(.dialog-footer)::-webkit-scrollbar-thumb:hover,
 :root.wt dialog.dialog .settings-modal-pane::-webkit-scrollbar-thumb:hover {
-  background: var(--wt-muted);
-}
-
-.f-scroll-thin {
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-.f-scroll-thin:hover {
-  scrollbar-color: var(--wt-border-strong) transparent;
+  background: var(--wt-sb-thumb-hover);
 }
 
 @media (max-width: 760px) {
@@ -714,7 +737,7 @@
 
 .wt-swap-flip-btn {
   background: var(--wt-surface);
-  box-shadow: 0 0 0 2px var(--wt-canvas);
+  box-shadow: 0 0 0 2px var(--wt-bg);
 }
 
 .wt-swap-slip-group {
@@ -773,8 +796,10 @@
   min-width: 250px;
   border-radius: var(--radius-sm);
   background: var(--wt-surface);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--wt-canvas) 65%, transparent);
-  border: 1px solid var(--wt-border-strong);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
+  border: 0;
   overflow: hidden;
 }
 

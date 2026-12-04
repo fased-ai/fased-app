@@ -98,7 +98,6 @@
 }
 .wt .provider-methods button[aria-pressed="true"] {
   background: var(--wt-raised-2);
-  border-color: var(--wt-border-hi);
   color: var(--wt-text);
 }
 .wt .provider-models {
@@ -189,14 +188,13 @@
   min-height: 32px;
   padding: 5px 12px;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--wt-border);
+  border: 0;
   background: var(--wt-raised);
   color: var(--wt-text);
   font-size: 13px;
   font-weight: 500;
 }
 .wt .provider-action-btn:hover:not(:disabled) {
-  border-color: var(--wt-btn-hover-border);
   background: var(--wt-btn-hover);
 }
 .wt .provider-action-dot {
@@ -224,15 +222,15 @@
   font-weight: 500;
   color: var(--wt-muted);
   background: var(--wt-raised);
-  border: 1px solid var(--wt-border);
+  border: 0;
 }
 .wt .provider-model-pill[data-state="recommended"] {
   color: var(--wt-cyan);
-  border-color: var(--wt-cyan);
+  background: var(--wt-info-bg);
 }
 .wt .provider-model-pill[data-state="stale"] {
   color: var(--wt-warn);
-  border-color: var(--wt-warn);
+  background: var(--wt-warn-bg);
 }
 .wt .signin-modal {
   gap: 14px;
@@ -255,7 +253,7 @@
   height: 24px;
   border-radius: 50%;
   background: var(--wt-raised);
-  border: 1px solid var(--wt-border);
+  border: 0;
   color: var(--wt-text);
   font-size: 12px;
   font-weight: 600;
@@ -267,7 +265,7 @@
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--wt-bg);
-  border: 1px solid var(--wt-border);
+  border: 0;
   color: var(--wt-muted);
   font-size: 12px;
   line-height: 1.45;
@@ -331,7 +329,7 @@
   padding: 6px 8px;
   border-radius: var(--radius-sm);
   background: var(--wt-bg);
-  border: 1px solid var(--wt-border);
+  border: 0;
 }
 .wt .cli-hint-row code {
   flex: 1;
@@ -349,7 +347,7 @@
   padding: 10px 12px;
   border-radius: var(--radius-sm);
   background: var(--wt-bg);
-  border: 1px solid var(--wt-border);
+  border: 0;
 }
 .wt .cli-code-box code {
   font-size: 18px;

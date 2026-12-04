@@ -180,7 +180,7 @@
 }
 
 .tsk-search-wrap:has(.tsk-search-input:focus-visible) {
-  outline: 2px solid var(--wt-accent);
+  outline: 2px solid var(--wt-coral);
   outline-offset: 2px;
 }
 
@@ -990,7 +990,9 @@
   padding: 8px;
   border-radius: var(--radius-sm);
   background: var(--wt-surface);
-  box-shadow: 0 10px 28px color-mix(in srgb, var(--wt-bg) 72%, transparent);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
   display: flex;
   flex-direction: column;
   gap: 8px;

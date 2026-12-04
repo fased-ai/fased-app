@@ -10,7 +10,6 @@
   --radius: 12px;
   container-type: normal;
   container-name: none;
-  font-size: 13px;
   scroll-padding-top: 96px;
 }
 .wt body {
@@ -85,13 +84,13 @@
   background: var(--wt-raised);
 }
 .wt :is(button, a, input, select, textarea, summary):focus-visible {
-  outline: 2px solid var(--wt-violet);
+  outline: 2px solid var(--wt-coral);
   outline-offset: 2px;
 }
 .wt :is(input, select, textarea) {
   min-width: 0;
   max-width: 100%;
-  border: 1px solid transparent;
+  border: 0;
   background: var(--wt-raised);
   color: var(--wt-text);
   border-radius: var(--radius-sm);
@@ -99,7 +98,8 @@
   box-shadow: none;
 }
 .wt :is(input, select, textarea):focus {
-  border-color: var(--wt-border-strong);
+  outline: none;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--wt-coral) 55%, transparent);
 }
 .wt label {
   font-size: 12px;

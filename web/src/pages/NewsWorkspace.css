@@ -113,7 +113,7 @@
 }
 
 .nws-search-wrap:has(.nws-search-input:focus-visible) {
-  outline: 2px solid var(--wt-accent);
+  outline: 2px solid var(--wt-coral);
   outline-offset: 2px;
 }
 
