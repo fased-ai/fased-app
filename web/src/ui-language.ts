@@ -4,13 +4,15 @@ export const languages = {
   es: "Español",
   zh: "简体中文",
   ko: "한국어",
+  tr: "Türkçe",
 } as const;
 export type Language = keyof typeof languages;
 export type LocaleRow = readonly [string, string, string, string];
 export type LocaleCatalog = Record<string, LocaleRow>;
 
 type NonEnglishLanguage = Exclude<Language, "en">;
-const localeIndex: Record<NonEnglishLanguage, 0 | 1 | 2 | 3> = {
+type TupleLanguage = Exclude<NonEnglishLanguage, "tr">;
+const localeIndex: Record<TupleLanguage, 0 | 1 | 2 | 3> = {
   ru: 0,
   es: 1,
   zh: 2,
@@ -19,9 +21,12 @@ const localeIndex: Record<NonEnglishLanguage, 0 | 1 | 2 | 3> = {
 const loadedLocales = new Map<NonEnglishLanguage, Record<string, string>>();
 const loadingPromises = new Map<NonEnglishLanguage, Promise<void>>();
 
-export function registerCatalog(rows: LocaleCatalog): void {
+export function registerCatalog(
+  rows: LocaleCatalog,
+  trDict?: Record<string, string>,
+): void {
   for (const [lang, idx] of Object.entries(localeIndex) as [
-    NonEnglishLanguage,
+    TupleLanguage,
     0 | 1 | 2 | 3,
   ][]) {
     const dict: Record<string, string> = {};
@@ -29,6 +34,9 @@ export function registerCatalog(rows: LocaleCatalog): void {
       dict[key] = row[idx];
     }
     loadedLocales.set(lang, dict);
+  }
+  if (trDict) {
+    loadedLocales.set("tr", { ...trDict });
   }
 }
 
@@ -53,6 +61,8 @@ function importLocaleModule(
       return import("virtual:fased-locale/zh");
     case "ko":
       return import("virtual:fased-locale/ko");
+    case "tr":
+      return import("virtual:fased-locale/tr");
   }
 }
 

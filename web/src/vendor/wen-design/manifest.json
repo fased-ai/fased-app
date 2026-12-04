@@ -2,11 +2,11 @@
   "schema": "wen-design-artifact/2",
   "version": "0.2.0",
   "source": "wen/src/features/mining/retail-theme.css",
-  "sourceRevision": "ac3e01c",
+  "sourceRevision": "8dcedbd",
   "sourceWorkingTree": false,
-  "sourceSHA256": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22",
+  "sourceSHA256": "55569e0029e31b161e9c6ae35d209d7946de0bdfa4317b52faf769782a615a42",
   "files": {
-    "style.css": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22"
+    "style.css": "55569e0029e31b161e9c6ae35d209d7946de0bdfa4317b52faf769782a615a42"
   },
   "scope": "Canonical shared WEN Muted Pro presentation tokens; no terminal JavaScript, data, scheduler or execution adapter",
   "license": "Private owner-controlled WEN source, reused with owner authorization; no new distribution grant. Fased FSAL-1.0 terms remain unchanged.",

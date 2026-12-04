@@ -9,13 +9,18 @@ import {
   resolveLanguage,
   translate,
 } from "./ui-language";
-import { catalog, copyKeys } from "./ui-language-catalog";
+import { catalog, copyKeys, trCatalog } from "./ui-language-catalog";
 describe("UI preferences", () => {
   it("translates reachable setup and agent controls while preserving owner content", () => {
     expect(translate("ru", "Refresh records")).toBe("Обновить записи");
     expect(translate("es", "Notifications")).toBe("Notificaciones");
     expect(translate("zh", "Appearance")).toBe("外观");
     expect(translate("ko", "Settings")).toBe("설정");
+    expect(translate("tr", "Settings")).toBe("Ayarlar");
+    expect(translate("tr", "Round")).toBe("Tur");
+    expect(
+      translate("tr", "Step {step} of {total}", { step: 1, total: 3 }),
+    ).toContain("1");
     expect(translate("ru", "Owner fact: 250 SOL")).toBe("Owner fact: 250 SOL");
     expect(translate("es", " Open Chat ")).toBe(" Abrir Chat ");
     expect(
@@ -59,6 +64,7 @@ describe("UI preferences", () => {
   it("resolves browser languages and provides complete shipped interface catalogs", () => {
     expect(resolveLanguage("system", ["fr-FR", "zh-TW"])).toBe("zh");
     expect(resolveLanguage("system", ["es-MX"])).toBe("es");
+    expect(resolveLanguage("system", ["tr-TR"])).toBe("tr");
     expect(resolveLanguage("system", ["ja-JP"])).toBe("en");
     expect(resolveLanguage("ru", ["en"])).toBe("ru");
     expect(resolveLanguage("constructor", [])).toBe("en");
@@ -82,11 +88,16 @@ describe("UI preferences", () => {
       expect(isLanguageLoaded("ru")).toBe(false);
       expect(isLanguageLoaded("zh")).toBe(false);
       expect(isLanguageLoaded("ko")).toBe(false);
+      expect(isLanguageLoaded("tr")).toBe(false);
       expect(translate("es", "Notifications")).toBe("Notificaciones");
       expect(translate("ru", "Notifications")).toBe("Notifications");
+      await ensureLanguageLoaded("tr");
+      expect(isLanguageLoaded("tr")).toBe(true);
+      expect(translate("tr", "Settings")).toBe("Ayarlar");
+      expect(translate("tr", "Round")).toBe("Tur");
     } finally {
       clearLoadedLanguagesForTest();
-      registerCatalog(catalog);
+      registerCatalog(catalog, trCatalog);
     }
   });
 });

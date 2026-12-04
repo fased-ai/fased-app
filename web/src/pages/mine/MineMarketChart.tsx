@@ -21,6 +21,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { CandleBar, RoundTelemetry, StreakEntry } from "../../wen-mining";
+import { useUI } from "../../ui-preferences";
 import {
   distributionMicrobarHeights,
   formatBoundaryTicks,
@@ -4872,6 +4873,7 @@ export function MineMarketChart({
   claimBusy = false,
   onPriceAlertTriggered,
 }: MineMarketChartProps) {
+  const { t } = useUI();
   const topbarRef = useRef<HTMLDivElement | null>(null);
   const streakStripRef = useRef<HTMLDivElement | null>(null);
   const initialPrefs = useMemo(() => loadStoredChartPrefs(), []);
@@ -5997,8 +5999,8 @@ export function MineMarketChart({
             <button
               type="button"
               className={`rmc-dd-trigger rmc-dd-tf${openMenu === "interval" ? " is-open" : ""}`}
-              aria-label={`${activeTimeLabel} — Timeframe`}
-              title="Timeframe"
+              aria-label={`${activeTimeLabel} — ${t("Timeframe")}`}
+              title={t("Timeframe")}
               aria-haspopup="menu"
               aria-expanded={openMenu === "interval"}
               onClick={() =>
@@ -6014,7 +6016,7 @@ export function MineMarketChart({
               <div
                 className="rmc-dd-menu rmc-dd-time"
                 role="menu"
-                aria-label="Select timeframe"
+                aria-label={t("Select timeframe")}
               >
                 {styleMode !== "pulse"
                   ? INTERVALS.map(([iv, lbl]) => (
@@ -6061,8 +6063,8 @@ export function MineMarketChart({
             <button
               type="button"
               className={`rmc-dd-trigger rmc-dd-icon${openMenu === "style" ? " is-open" : ""}`}
-              aria-label="Chart type"
-              title={`Chart type: ${activeStyleLabel}`}
+              aria-label={t("Chart type")}
+              title={`${t("Chart type")}: ${t(activeStyleLabel)}`}
               aria-haspopup="menu"
               aria-expanded={openMenu === "style"}
               onClick={() =>
@@ -6078,7 +6080,7 @@ export function MineMarketChart({
               <div
                 className="rmc-dd-menu"
                 role="menu"
-                aria-label="Select chart style"
+                aria-label={t("Select chart style")}
               >
                 {CHART_MODES.map((m) => (
                   <button
@@ -6094,7 +6096,7 @@ export function MineMarketChart({
                     }}
                   >
                     <ChartIcon kind={m.id} />
-                    <span className="rmc-dd-label">{m.label}</span>
+                    <span className="rmc-dd-label">{t(m.label)}</span>
                   </button>
                 ))}
               </div>
@@ -6109,10 +6111,10 @@ export function MineMarketChart({
                 className={`rmc-dd-trigger rmc-dd-icon${openMenu === "indicators" ? " is-open" : ""}${activeIndicatorCount > 0 ? " has-active" : ""}`}
                 aria-label={
                   activeIndicatorCount > 0
-                    ? `${activeIndicatorCount} Indicators`
-                    : "Indicators"
+                    ? `${activeIndicatorCount} ${t("Indicators")}`
+                    : t("Indicators")
                 }
-                title="Indicators"
+                title={t("Indicators")}
                 aria-haspopup="menu"
                 aria-expanded={openMenu === "indicators"}
                 onClick={() =>
@@ -6131,7 +6133,7 @@ export function MineMarketChart({
                 <div
                   className="rmc-dd-menu"
                   role="menu"
-                  aria-label="Toggle chart indicators"
+                  aria-label={t("Toggle chart indicators")}
                 >
                   {indicatorList.map((ind) => (
                     <button
@@ -6152,7 +6154,7 @@ export function MineMarketChart({
                       >
                         {ind.active ? "✓" : ""}
                       </span>
-                      <span className="rmc-dd-label">{ind.label}</span>
+                      <span className="rmc-dd-label">{t(ind.label)}</span>
                     </button>
                   ))}
                 </div>
@@ -6408,12 +6410,12 @@ export function MineMarketChart({
       {styleMode === "pulse" ? (
         <div
           className="rmc-pulse"
-          aria-label="10m range sentiment and hit-rate distribution"
+          aria-label={t("10m range sentiment and hit-rate distribution")}
         >
           <div className="rmc-pulse-head">
             <div className="rmc-pulse-badges">
               <span className={`rmc-regime is-${pulseSkew.toLowerCase()}`}>
-                {pulseSkew}
+                {t(pulseSkew)}
               </span>
               {pulseSampleCount > 0 && (
                 <span
@@ -6426,15 +6428,15 @@ export function MineMarketChart({
               {validCurve && (
                 <span className="rmc-edge-legend">
                   <i className="is-hit" aria-hidden="true" />
-                  Hit rate
+                  {t("Hit rate")}
                   <i className="is-curve" aria-hidden="true" />
-                  Your curve
+                  {t("Your curve")}
                 </span>
               )}
             </div>
             <div className="rmc-pulse-actions">
               <span className="rmc-muted">
-                10m move{" "}
+                {t("10m move")}{" "}
                 <b
                   style={{
                     color: hasLiveMove ? RANGE_TEXT_COLORS[winIdx] : undefined,
@@ -6456,7 +6458,7 @@ export function MineMarketChart({
                     )
                   }
                 >
-                  Apply
+                  {t("Apply")}
                 </button>
               )}
             </div>

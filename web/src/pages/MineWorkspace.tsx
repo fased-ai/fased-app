@@ -4322,11 +4322,11 @@ export function MineWorkspace() {
 
   // Reordered 1:1 with WEN so keyboard shortcuts 1–5 align left-to-right!
   const navSubTabs: Array<{ id: MineSubRoute; label: string }> = [
-    { id: "mine", label: "Mine" },
-    { id: "assets", label: "Assets" },
-    { id: "portfolio", label: "Portfolio" },
-    { id: "stake", label: "Stake" },
-    { id: "strategies", label: "Strategies" },
+    { id: "mine", label: t("Mine") },
+    { id: "assets", label: t("Assets") },
+    { id: "portfolio", label: t("Portfolio") },
+    { id: "stake", label: t("Stake") },
+    { id: "strategies", label: t("Strategies") },
   ];
 
   // Shared modal budget preview for Allocation & Save Strategy modals
@@ -4474,7 +4474,7 @@ export function MineWorkspace() {
               onClick={() => void handleActivateMining()}
             >
               <Play size={12} aria-hidden="true" />
-              <span>Activate Mining</span>
+              <span>{t("Activate Mining")}</span>
             </button>
           ) : lifecycle?.stage === "stopping" ? (
             <>
@@ -4485,7 +4485,7 @@ export function MineWorkspace() {
                 onClick={() => void openStopMiningModal()}
               >
                 <Square size={11} aria-hidden="true" />
-                <span>Finish Stop</span>
+                <span>{t("Finish Stop")}</span>
               </button>
               <button
                 type="button"
@@ -4494,7 +4494,7 @@ export function MineWorkspace() {
                 onClick={() => void handleResumeMining()}
               >
                 <Play size={12} aria-hidden="true" />
-                <span>Resume</span>
+                <span>{t("Resume")}</span>
               </button>
             </>
           ) : (
@@ -4523,7 +4523,7 @@ export function MineWorkspace() {
                   onClick={() => void openStopMiningModal()}
                 >
                   <Square size={11} aria-hidden="true" />
-                  <span>Stop Mining</span>
+                  <span>{t("Stop Mining")}</span>
                 </button>
               </>
             )
@@ -5999,7 +5999,7 @@ export function MineWorkspace() {
 
       {allocModalOpen && (
         <Dialog
-          title="Allocation"
+          title={t("Allocation")}
           className="mine-dialog"
           onClose={() => setAllocModalOpen(false)}
         >
@@ -6109,7 +6109,7 @@ export function MineWorkspace() {
 
       {marketsOpen && (
         <Dialog
-          title="Mining markets"
+          title={t("Mining markets")}
           className="mine-dialog"
           onClose={() => setMarketsOpen(false)}
         >
@@ -6178,7 +6178,7 @@ export function MineWorkspace() {
 
       {shortcutsOpen && (
         <Dialog
-          title="Keyboard shortcuts"
+          title={t("Keyboard shortcuts")}
           className="mine-dialog"
           onClose={() => setShortcutsOpen(false)}
         >
@@ -6291,7 +6291,7 @@ export function MineWorkspace() {
 
       {curveInfoOpen && (
         <Dialog
-          title="Curve strategies"
+          title={t("Curve strategies")}
           className="mine-dialog"
           onClose={() => setCurveInfoOpen(false)}
         >
@@ -6341,7 +6341,7 @@ export function MineWorkspace() {
 
       {rulesOpen && (
         <Dialog
-          title="Mining rules"
+          title={t("Mining rules")}
           className="mine-dialog"
           onClose={() => setRulesOpen(false)}
         >
@@ -6422,7 +6422,7 @@ export function MineWorkspace() {
 
       {saveStratOpen && (
         <Dialog
-          title="Save allocation"
+          title={t("Save allocation")}
           className="mine-dialog"
           onClose={() => setSaveStratOpen(false)}
         >
@@ -6476,7 +6476,7 @@ export function MineWorkspace() {
 
       {walletPolicyOpen && (
         <Dialog
-          title="Mining Wallet & Policy"
+          title={t("Mining Wallet & Policy")}
           className="mine-dialog"
           onClose={() => setWalletPolicyOpen(false)}
         >
@@ -6682,7 +6682,7 @@ export function MineWorkspace() {
 
       {automationModalOpen && (
         <Dialog
-          title="Mining Tasks & Automation"
+          title={t("Mining Tasks & Automation")}
           className="mine-dialog"
           onClose={() => setAutomationModalOpen(false)}
         >
@@ -6850,7 +6850,7 @@ export function MineWorkspace() {
 
       {saltBackupOpen && (
         <Dialog
-          title="Encrypted Reveal Backup"
+          title={t("Encrypted Reveal Backup")}
           className="mine-dialog"
           onClose={() => setSaltBackupOpen(false)}
         >
@@ -7004,7 +7004,7 @@ export function MineWorkspace() {
 
       {automateOpen && (
         <Dialog
-          title="New Mining Task"
+          title={t("New Mining Task")}
           className="mine-dialog"
           onClose={() => setAutomateOpen(false)}
         >
@@ -7122,8 +7122,8 @@ export function MineWorkspace() {
         <Dialog
           title={
             stepUpPending.mode === "password_setup"
-              ? "Set Owner Password"
-              : "Confirm with Password"
+              ? t("Set Owner Password")
+              : t("Confirm with Password")
           }
           className="mine-dialog"
           onClose={() => {
@@ -7225,7 +7225,7 @@ export function MineWorkspace() {
 
       {stopModalOpen && (
         <Dialog
-          title="Stop Mining & Reconcile"
+          title={t("Stop Mining & Reconcile")}
           className="mine-dialog"
           onClose={() => setStopModalOpen(false)}
         >

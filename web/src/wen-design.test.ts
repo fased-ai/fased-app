@@ -45,6 +45,9 @@ it("preserves the pinned WEN Muted Pro artifact and rejects stale purple or Obsi
     expect(cssText).toContain(`--wt-${key}: ${value}`);
   }
   expect(cssText).not.toMatch(/#15141C|#343144|#9A7AFF|#ff4f7c|#0d0d12/i);
+  expect(cssText).toContain("--wt-cyan: #116676");
+  expect(cssText).toContain("--b-text: #E59B7F");
+  expect(cssText).toContain("--c-text: #9AA3B5");
   expect(cssText).toContain("prefers-reduced-motion");
   expect(
     readFileSync(new URL("./styles.css", import.meta.url), "utf8"),
@@ -192,4 +195,10 @@ it("M5.8b enforces zero undefined --wt-* vars, styled .wt-icon-btn, safe scrollb
   expect(scrollThinHits).toEqual([]);
   expect(unsafeScrollbarHits).toEqual([]);
   expect(demoRemnants).toEqual([]);
+
+  const mineCssRaw = readFileSync(
+    join(srcRoot, "pages/MineWorkspace.css"),
+    "utf8",
+  );
+  expect(mineCssRaw).not.toMatch(/#8b7cf6|#6b5ce6|#6d28d9|#c4b5fd/i);
 });

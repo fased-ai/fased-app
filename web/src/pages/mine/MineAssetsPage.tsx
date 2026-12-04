@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
+import { useUI } from "../../ui-preferences";
 import type {
   LeaderboardMiner,
   LeaderboardResponse,
@@ -742,6 +743,7 @@ export function MineAssetsPage({
   onNavigateStake,
   onUseCurve,
 }: MineAssetsPageProps) {
+  const { t } = useUI();
   const initialHash = useMemo(() => parseAssetsHashParams(), []);
   const [subTab, setSubTab] = useState<AssetSubTab>(
     () => initialHash.tab ?? "overview",
@@ -1969,7 +1971,7 @@ export function MineAssetsPage({
                 aria-pressed={windowChoice === w}
                 onClick={() => onWindowChange(w)}
               >
-                {w === "all" ? "All" : w}
+                {w === "all" ? t("All") : w}
               </button>
             ))}
           </div>
@@ -1978,7 +1980,7 @@ export function MineAssetsPage({
             className="wrx-primary wrx-asset-mine-cta"
             onClick={onNavigateMine}
           >
-            Mine →
+            {t("Mine →")}
           </button>
         </div>
       </header>
@@ -1993,12 +1995,12 @@ export function MineAssetsPage({
           {/* Supply Card */}
           <article className="wrx-card wrx-asset-left-card">
             <div className="wrx-card-head">
-              <h3>Supply</h3>
+              <h3>{t("Supply")}</h3>
               <span className="wrx-lb-muted mono">{mintedPct.toFixed(2)}%</span>
             </div>
             <div className="wrx-asset-block">
               <div className="wrx-asset-row">
-                <span>Minted</span>
+                <span>{t("Minted")}</span>
                 <b
                   className="mono"
                   title={exactFloatTip(mintedSat, 9, "WENSAT")}
@@ -2286,7 +2288,7 @@ export function MineAssetsPage({
                 aria-pressed={subTab === "overview"}
                 onClick={() => setSubTab("overview")}
               >
-                Analytics
+                {t("Analytics")}
               </button>
               <button
                 type="button"
@@ -2295,7 +2297,7 @@ export function MineAssetsPage({
                 aria-pressed={subTab === "miners"}
                 onClick={() => setSubTab("miners")}
               >
-                Miners
+                {t("Miners")}
               </button>
               <button
                 type="button"
@@ -2304,7 +2306,7 @@ export function MineAssetsPage({
                 aria-pressed={subTab === "rounds"}
                 onClick={() => setSubTab("rounds")}
               >
-                Rounds
+                {t("Rounds")}
               </button>
               {subTab === "addresses" && (
                 <button
@@ -2314,7 +2316,7 @@ export function MineAssetsPage({
                   aria-pressed={true}
                   onClick={() => setSubTab("addresses")}
                 >
-                  Addresses
+                  {t("Addresses")}
                 </button>
               )}
             </div>
@@ -2339,7 +2341,7 @@ export function MineAssetsPage({
                       aria-pressed={minerMode === id}
                       onClick={() => setMinerMode(id)}
                     >
-                      {label}
+                      {t(label)}
                     </button>
                   ))}
                 </div>
@@ -3328,13 +3330,13 @@ export function MineAssetsPage({
                     <thead>
                       <tr>
                         <th>#</th>
-                        <th>Miner</th>
-                        <th>Curve</th>
-                        <th>Hit %</th>
+                        <th>{t("Miner")}</th>
+                        <th>{t("Curve")}</th>
+                        <th>{t("Hit %")}</th>
                         <th>
                           {minerMode === "missed"
-                            ? "Miss Streak"
-                            : "Best Streak"}
+                            ? t("Miss Streak")
+                            : t("Best Streak")}
                         </th>
                         <th
                           title={
@@ -3343,31 +3345,35 @@ export function MineAssetsPage({
                               : "Share of committed SOL retained after settlement (miss fees fund WENSAT + BTC rewards)"
                           }
                         >
-                          {minerMode === "missed" ? "Deduction" : "SOL Ret."}
+                          {minerMode === "missed"
+                            ? t("Deduction")
+                            : t("SOL Ret.")}
                         </th>
-                        <th>WENSAT</th>
-                        <th>BTC won</th>
+                        <th>{t("WENSAT")}</th>
+                        <th>{t("BTC won")}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {loading ? (
                         <tr>
                           <td colSpan={8} className="wrx-table-empty">
-                            Loading miner rankings…
+                            {t("Loading miner rankings…")}
                           </td>
                         </tr>
                       ) : !leaderboard ? (
                         <tr>
                           <td colSpan={8} className="wrx-table-empty">
-                            Protocol leaderboard feed unavailable.
+                            {t("Protocol leaderboard feed unavailable.")}
                           </td>
                         </tr>
                       ) : visibleMiners.length === 0 ? (
                         <tr>
                           <td colSpan={8} className="wrx-table-empty">
                             {walletFilter.trim()
-                              ? "No wallets match that filter."
-                              : "No settled miner stats in this timeframe yet."}
+                              ? t("No wallets match that filter.")
+                              : t(
+                                  "No settled miner stats in this timeframe yet.",
+                                )}
                           </td>
                         </tr>
                       ) : (
@@ -3723,7 +3729,7 @@ export function MineAssetsPage({
               <article className="wrx-card wrx-table-card">
                 <div className="wrx-card-head">
                   <h3>
-                    Settled rounds{" "}
+                    {t("Settled rounds")}{" "}
                     <span className="wrx-lb-muted mono">
                       ({filteredRounds.length})
                     </span>
@@ -3749,7 +3755,7 @@ export function MineAssetsPage({
                       aria-pressed={rangeFilter === null}
                       onClick={() => setRangeFilter(null)}
                     >
-                      All
+                      {t("All")}
                     </button>
                     {RANGE_LABELS.map((code, idx) => (
                       <button
@@ -3773,12 +3779,12 @@ export function MineAssetsPage({
                   >
                     <thead>
                       <tr>
-                        <th>Round</th>
-                        <th>Win</th>
-                        <th>Move</th>
-                        <th>Pool</th>
-                        <th>Miners</th>
-                        <th>Win %</th>
+                        <th>{t("Round")}</th>
+                        <th>{t("Win")}</th>
+                        <th>{t("Move")}</th>
+                        <th>{t("Pool")}</th>
+                        <th>{t("Miners")}</th>
+                        <th>{t("Win %")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -4006,18 +4012,18 @@ export function MineAssetsPage({
           {/* Recent Rounds Card */}
           <article className="wrx-card wrx-side-card">
             <div className="wrx-card-head">
-              <h3>Recent Rounds</h3>
+              <h3>{t("Recent Rounds")}</h3>
               <button
                 type="button"
                 className="wrx-mini-link"
                 onClick={() => setSubTab("rounds")}
               >
-                All →
+                {t("All")} →
               </button>
             </div>
 
             {loading && recentRounds.length === 0 ? (
-              <p className="wrx-muted-line">Loading settled rounds…</p>
+              <p className="wrx-muted-line">{t("Loading settled rounds…")}</p>
             ) : (
               <div className="wrx-side-list">
                 {round && round.roundSlot > 0 && (
@@ -4082,7 +4088,7 @@ export function MineAssetsPage({
       >
         <span className="wrx-tel-item">
           <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? "Live" : "Offline"}
+          {online ? t("Live") : t("Offline")}
         </span>
         <span className="wrx-tel-item">{settledRoundsCount} rounds</span>
         <span className="wrx-tel-item wrx-tel-hide-md">
@@ -4113,7 +4119,7 @@ export function MineAssetsPage({
       {assetModalOpen && (
         <Dialog
           onClose={() => setAssetModalOpen(false)}
-          title="Markets"
+          title={t("Markets")}
           className="mine-dialog"
         >
           <section
@@ -4126,7 +4132,7 @@ export function MineAssetsPage({
                 name="asset-filter"
                 className="wrx-lb-search wrx-assets-modal-search"
                 aria-label="Filter assets"
-                placeholder="Filter assets…"
+                placeholder={t("Filter assets…")}
                 value={assetQuery}
                 onChange={(e) => setAssetQuery(e.target.value)}
               />
@@ -4136,7 +4142,7 @@ export function MineAssetsPage({
             </div>
 
             {filteredAssets.length === 0 ? (
-              <p className="wrx-muted-line">No matching assets.</p>
+              <p className="wrx-muted-line">{t("No matching assets.")}</p>
             ) : (
               <div className="wrx-assets-modal-list">
                 {filteredAssets.map((a) => (

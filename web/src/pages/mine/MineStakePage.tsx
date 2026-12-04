@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink } from "../../icons";
+import { useUI } from "../../ui-preferences";
 import type {
   FcodStakingState,
   LeaderboardRound,
@@ -335,6 +336,7 @@ export function MineStakePage({
   onAddWallet,
   onNavigateMine,
 }: MineStakePageProps) {
+  const { t } = useUI();
   const [activeAsset, setActiveAsset] = useState<"wensat" | "fcod">("wensat");
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [midTab, setMidTab] = useState<"inflows" | "contracts">("inflows");
@@ -921,7 +923,7 @@ export function MineStakePage({
               className="wrx-primary wrx-asset-mine-cta"
               onClick={onAddWallet}
             >
-              + Add Wallet
+              {t("+ Add Wallet")}
             </button>
           ) : (
             onNavigateMine && (
@@ -930,7 +932,7 @@ export function MineStakePage({
                 className="wrx-primary wrx-asset-mine-cta"
                 onClick={onNavigateMine}
               >
-                Mine →
+                {t("Mine →")}
               </button>
             )
           )}
@@ -946,7 +948,7 @@ export function MineStakePage({
         >
           <article className="wrx-card wrx-asset-left-card">
             <header className="wrx-asset-side-head">
-              <h2>Position</h2>
+              <h2>{t("Position")}</h2>
               {hasWallet && pendingBig > 0n && (
                 <button
                   type="button"
@@ -962,8 +964,8 @@ export function MineStakePage({
                   }}
                 >
                   {busy && pendingOp === "activate"
-                    ? "Activating…"
-                    : "Activate"}
+                    ? t("Activating…")
+                    : t("Activate")}
                 </button>
               )}
             </header>
@@ -1019,7 +1021,7 @@ export function MineStakePage({
                   <b>{formatSatHuman(pendingBig.toString())} WENSAT</b>
                   <small>
                     {staking?.canActivate
-                      ? "Ready to activate"
+                      ? t("Ready to activate")
                       : warmupRemSec > 0
                         ? `Activates in ${formatDuration(warmupRemSec)}`
                         : "24h warmup in progress"}
@@ -1030,7 +1032,7 @@ export function MineStakePage({
             <div className="wrx-asset-block">
               <dl className="wrx-asset-dl">
                 <div>
-                  <dt>Active</dt>
+                  <dt>{t("Active")}</dt>
                   <dd
                     title={
                       staking
@@ -1081,7 +1083,7 @@ export function MineStakePage({
 
           <article className="wrx-card wrx-asset-left-card">
             <header className="wrx-asset-side-head">
-              <h2>Pool</h2>
+              <h2>{t("Pool")}</h2>
               {headerSolscanAddr && (
                 <a
                   className="wrx-icon-btn wrx-icon-btn-sm"
@@ -1098,7 +1100,7 @@ export function MineStakePage({
             <div className="wrx-asset-block">
               <dl className="wrx-asset-dl">
                 <div>
-                  <dt>Active</dt>
+                  <dt>{t("Active")}</dt>
                   <dd
                     title={
                       staking
@@ -1112,7 +1114,7 @@ export function MineStakePage({
                   </dd>
                 </div>
                 <div>
-                  <dt>Pending</dt>
+                  <dt>{t("Pending")}</dt>
                   <dd
                     title={
                       staking
@@ -1126,7 +1128,7 @@ export function MineStakePage({
                   </dd>
                 </div>
                 <div>
-                  <dt>Paid</dt>
+                  <dt>{t("Paid")}</dt>
                   <dd
                     className="wrx-lb-pos"
                     title={
@@ -1146,7 +1148,7 @@ export function MineStakePage({
                 </div>
                 {pendingSolForBtcLamports > 0n && (
                   <div>
-                    <dt>Queued</dt>
+                    <dt>{t("Queued")}</dt>
                     <dd
                       title={exactTip(
                         pendingSolForBtcLamports.toString(),
@@ -1160,7 +1162,7 @@ export function MineStakePage({
                 )}
                 {lpBurnedLamports > 0n && (
                   <div>
-                    <dt>Deepened</dt>
+                    <dt>{t("Deepened")}</dt>
                     <dd title={exactTip(lpBurnedLamports.toString(), 9, "LP")}>
                       {formatSolHuman(lpBurnedLamports.toString())} LP (5%)
                     </dd>
@@ -1240,7 +1242,7 @@ export function MineStakePage({
                   : undefined
               }
             >
-              <span>BTC APY</span>
+              <span>{t("BTC APY")}</span>
               <b
                 className={
                   yieldSummary.liveBtcApyPct !== null ? "wrx-lb-pos" : undefined
@@ -1250,7 +1252,7 @@ export function MineStakePage({
               </b>
             </div>
             <div className="wrx-proto-kpi">
-              <span>Est. 24h</span>
+              <span>{t("Est. 24h")}</span>
               <b
                 className={
                   yieldSummary.estUser24hBtc !== null ? "wrx-lb-pos" : undefined
@@ -1266,7 +1268,7 @@ export function MineStakePage({
           <section className="wrx-card wrx-chart-card" aria-label="BTC Rewards">
             <header>
               <div className="wrx-perf-head-l">
-                <h2>BTC Rewards</h2>
+                <h2>{t("BTC Rewards")}</h2>
                 {hoveredInflow && (
                   <span className="wrx-perf-hover-readout">
                     #{hoveredInflow.roundSlot} · +
@@ -1326,8 +1328,8 @@ export function MineStakePage({
                   }}
                 >
                   {busy && pendingOp === "claim_btc"
-                    ? "Claiming…"
-                    : "Claim BTC"}
+                    ? t("Claiming…")
+                    : t("Claim BTC")}
                 </button>
               )}
             </div>
@@ -1659,7 +1661,7 @@ export function MineStakePage({
                 aria-pressed={midTab === "inflows"}
                 onClick={() => setMidTab("inflows")}
               >
-                Inflows
+                {t("Inflows")}
                 {yieldSummary.recentStakerRounds.length > 0 && (
                   <span className="wrx-tab-count">
                     {yieldSummary.recentStakerRounds.length}
@@ -1671,7 +1673,7 @@ export function MineStakePage({
                 aria-pressed={midTab === "contracts"}
                 onClick={() => setMidTab("contracts")}
               >
-                Contracts
+                {t("Contracts")}
               </button>
             </div>
           </div>
@@ -1686,9 +1688,9 @@ export function MineStakePage({
                   >
                     <thead>
                       <tr>
-                        <th>Round</th>
-                        <th>Pool</th>
-                        <th>Staker share</th>
+                        <th>{t("Round")}</th>
+                        <th>{t("Pool")}</th>
+                        <th>{t("Staker share")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1719,7 +1721,7 @@ export function MineStakePage({
                 </div>
               ) : (
                 <p className="wrx-muted-line">
-                  No staking inflows recorded yet.
+                  {t("No staking inflows recorded yet.")}
                 </p>
               )
             ) : stakingContracts.length > 0 ? (
@@ -1763,7 +1765,9 @@ export function MineStakePage({
                 ))}
               </div>
             ) : (
-              <p className="wrx-muted-line">Contract addresses unavailable.</p>
+              <p className="wrx-muted-line">
+                {t("Contract addresses unavailable.")}
+              </p>
             )}
           </div>
         </div>
@@ -1783,14 +1787,14 @@ export function MineStakePage({
               aria-pressed={mode === "stake"}
               onClick={() => setMode("stake")}
             >
-              Stake
+              {t("Stake")}
             </button>
             <button
               type="button"
               aria-pressed={mode === "unstake"}
               onClick={() => setMode("unstake")}
             >
-              Unstake
+              {t("Unstake")}
             </button>
           </div>
 
@@ -1802,20 +1806,20 @@ export function MineStakePage({
                   className="wrx-primary"
                   onClick={onAddWallet}
                 >
-                  + Add Mining Wallet
+                  {t("+ Add Mining Wallet")}
                 </button>
               </div>
             ) : (
               <>
                 <div className="wrx-amount-meta">
-                  <span>{mode === "stake" ? "Wallet" : "Staked"}</span>
+                  <span>{mode === "stake" ? t("Wallet") : t("Staked")}</span>
                   <b title={exactTip(sourceAtoms.toString(), 9, "WENSAT")}>
                     {formatSatHuman(sourceAtoms.toString())} WENSAT
                   </b>
                 </div>
 
                 <label className="wrx-amount">
-                  Amount
+                  {t("Amount")}
                   <input
                     name="stakeAmount"
                     aria-label="Amount in WENSAT"
@@ -1851,7 +1855,7 @@ export function MineStakePage({
                         }
                       }}
                     >
-                      Max wallet
+                      {t("Max wallet")}
                     </button>
                   ) : (
                     <button
@@ -1863,7 +1867,7 @@ export function MineStakePage({
                         }
                       }}
                     >
-                      Max staked
+                      {t("Max staked")}
                     </button>
                   )}
                 </div>
@@ -1874,7 +1878,7 @@ export function MineStakePage({
                     title="Projected share of the active staking pool after this transaction"
                   >
                     <div className="wrx-stake-preview-head">
-                      <span>Pool share</span>
+                      <span>{t("Pool share")}</span>
                       <b>
                         {currentSharePct}% →{" "}
                         <span
@@ -1901,31 +1905,31 @@ export function MineStakePage({
 
                 <dl className="wrx-dense-dl">
                   <div>
-                    <dt>Minimum</dt>
+                    <dt>{t("Minimum")}</dt>
                     <dd>{formatSatHuman(minStakeAtoms.toString())} WENSAT</dd>
                   </div>
                   {projection.projectedSharePct !== null && (
                     <div>
-                      <dt>Share</dt>
+                      <dt>{t("Share")}</dt>
                       <dd>{projection.projectedSharePct}%</dd>
                     </div>
                   )}
                   {yieldSummary.estUser24hBtc !== null && (
                     <>
                       <div>
-                        <dt>Est. 24h</dt>
+                        <dt>{t("Est. 24h")}</dt>
                         <dd className="wrx-lb-pos">
                           {fmtBtcFloat(yieldSummary.estUser24hBtc)} BTC
                         </dd>
                       </div>
                       <div>
-                        <dt>Est. 7d</dt>
+                        <dt>{t("Est. 7d")}</dt>
                         <dd className="wrx-lb-pos">
                           {fmtBtcFloat(yieldSummary.estUser24hBtc * 7)} BTC
                         </dd>
                       </div>
                       <div>
-                        <dt>Est. 30d</dt>
+                        <dt>{t("Est. 30d")}</dt>
                         <dd className="wrx-lb-pos">
                           {fmtBtcFloat(yieldSummary.estUser24hBtc * 30)} BTC
                         </dd>
@@ -1934,7 +1938,7 @@ export function MineStakePage({
                   )}
                   {projection.warmupResetActive && (
                     <div>
-                      <dt>Warmup</dt>
+                      <dt>{t("Warmup")}</dt>
                       <dd className="wrx-lb-neg">24h reset</dd>
                     </div>
                   )}
@@ -1979,7 +1983,7 @@ export function MineStakePage({
                       disabled={busy}
                       onClick={onRecover}
                     >
-                      Recover
+                      {t("Recover")}
                     </button>
                   </div>
                 )}
@@ -2000,12 +2004,12 @@ export function MineStakePage({
                   }}
                 >
                   {busy && pendingOp === "stake"
-                    ? "Staking…"
+                    ? t("Staking…")
                     : projection.stakeBlocked
                       ? paused
-                        ? "Paused"
-                        : "Wind-down"
-                      : "Stake WENSAT"}
+                        ? t("Paused")
+                        : t("Wind-down")
+                      : t("Stake WENSAT")}
                 </button>
               ) : (
                 <button
@@ -2017,7 +2021,9 @@ export function MineStakePage({
                     onUnstake(submitAmountSat);
                   }}
                 >
-                  {busy && pendingOp === "unstake" ? "Unstaking…" : "Unstake"}
+                  {busy && pendingOp === "unstake"
+                    ? t("Unstaking…")
+                    : t("Unstake")}
                 </button>
               )}
             </div>
@@ -2033,14 +2039,14 @@ export function MineStakePage({
       >
         <span className="wrx-tel-item">
           <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? "Live" : "Offline"}
+          {online ? t("Live") : t("Offline")}
         </span>
         <span className="wrx-tel-item">
-          Pool {formatSatHuman(poolActiveBig.toString())} WENSAT
+          {t("Pool")} {formatSatHuman(poolActiveBig.toString())} WENSAT
         </span>
         {stakedSupplyPct !== null && (
           <span className="wrx-tel-item wrx-tel-hide-md">
-            Staked {stakedSupplyPct.toFixed(1)}%
+            {t("Staked")} {stakedSupplyPct.toFixed(1)}%
           </span>
         )}
         <span className="wrx-tel-group-right">
@@ -2052,12 +2058,14 @@ export function MineStakePage({
                 : undefined
             }
           >
-            BTC APY {formatApyPct(yieldSummary.liveBtcApyPct)}
+            {t("BTC APY")} {formatApyPct(yieldSummary.liveBtcApyPct)}
           </span>
           <span className="wrx-tel-item wrx-tel-hide-md">
             24h stream {formatBtcHuman(streamRemainingBtcAtoms.toString())} BTC
           </span>
-          <span className="wrx-tel-item">Share {currentSharePct}%</span>
+          <span className="wrx-tel-item">
+            {t("Share")} {currentSharePct}%
+          </span>
           <ShellFooterVersion />
         </span>
       </footer>

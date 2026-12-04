@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "../../components/shared";
+import { useUI } from "../../ui-preferences";
 import type {
   ClaimableRoundItem,
   EntryHistoryItem,
@@ -523,6 +524,7 @@ export function MineClaimsPanel({
   onOpenLookup,
   onAddWallet,
 }: MineClaimsPanelProps) {
+  const { t } = useUI();
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
   const claimItems = portfolio?.claimItems ?? [];
   const history = portfolio?.history ?? [];
@@ -691,24 +693,24 @@ export function MineClaimsPanel({
     allUnclaimedSlots.length + (canClaimStakingBtc ? 1 : 0);
 
   const claimAllLabel = claimProgress
-    ? `Claiming ${claimProgress.current}/${claimProgress.total}…`
+    ? `${t("Claiming…")} (${claimProgress.current}/${claimProgress.total})`
     : busy
-      ? "Claiming…"
+      ? t("Claiming…")
       : totalClaimSteps >= 2
-        ? `Claim all (${totalClaimSteps})`
+        ? `${t("Claim all")} (${totalClaimSteps})`
         : readyKindsCount >= 2
-          ? "Claim all"
+          ? t("Claim all")
           : currentReadySol.length > 0
-            ? "Claim SOL"
+            ? t("Claim SOL")
             : currentReadySat.length > 0
-              ? "Claim WENSAT"
+              ? t("Claim WENSAT")
               : currentReadyBtc.length > 0
-                ? "Claim BTC"
+                ? t("Claim BTC")
                 : otherUnclaimed.length > 0
-                  ? `Open Round #${otherUnclaimed[0].roundSlot}`
+                  ? `${t("Open round")} #${otherUnclaimed[0].roundSlot}`
                   : canClaimStakingBtc
-                    ? "Claim BTC"
-                    : "Claim all";
+                    ? t("Claim BTC")
+                    : t("Claim all");
 
   const triggerClaimAll = () => {
     if (totalClaimSteps >= 2 || readyKindsCount >= 2) {
@@ -1490,6 +1492,7 @@ export function MineRecordsPanel({
   onNavigateSub,
   claimProgress = null,
 }: MineRecordsPanelProps) {
+  const { t } = useUI();
   const panelRef = useRef<HTMLElement | null>(null);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupInput, setLookupInput] = useState("");
@@ -1952,7 +1955,7 @@ export function MineRecordsPanel({
             aria-pressed={activeTab === "active"}
             onClick={() => onTabChange("active")}
           >
-            <span>Active</span>
+            <span>{t("Active")}</span>
             {activeBadgeCount > 0 && (
               <em className="mine-tab-badge">{activeBadgeCount}</em>
             )}
@@ -1964,7 +1967,7 @@ export function MineRecordsPanel({
             aria-pressed={activeTab === "rounds"}
             onClick={() => onTabChange("rounds")}
           >
-            <span>Rounds</span>
+            <span>{t("Rounds")}</span>
             {pastRounds.length > 0 && (
               <em className="mine-tab-badge">{pastRounds.length}</em>
             )}
@@ -1976,7 +1979,7 @@ export function MineRecordsPanel({
             aria-pressed={activeTab === "claims"}
             onClick={() => onTabChange("claims")}
           >
-            <span>Claims</span>
+            <span>{t("Claims")}</span>
             {claimBadgeCount > 0 && (
               <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
             )}
@@ -1988,7 +1991,7 @@ export function MineRecordsPanel({
             aria-pressed={activeTab === "activity"}
             onClick={() => onTabChange("activity")}
           >
-            <span>Activity</span>
+            <span>{t("Activity")}</span>
           </button>
           <button
             type="button"
@@ -1997,7 +2000,7 @@ export function MineRecordsPanel({
             aria-pressed={activeTab === "market"}
             onClick={() => onTabChange("market")}
           >
-            <span>Market</span>
+            <span>{t("Market")}</span>
           </button>
         </div>
 
@@ -2384,8 +2387,8 @@ export function MineRecordsPanel({
                             <button
                               type="button"
                               className="wrx-icon-btn wrx-focus-btn"
-                              aria-label="Focus round on chart"
-                              title="Focus round on chart"
+                              aria-label={t("Focus round on chart")}
+                              title={t("Focus round on chart")}
                               onClick={() => setFocusedSlot(pos.slot)}
                             >
                               <svg

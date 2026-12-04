@@ -7355,6 +7355,8 @@
   --range-d: #2fb88c;
   --range-e: #33a9b8;
   --a-text: #ec8396;
+  --b-text: #e59b7f;
+  --c-text: #9aa3b5;
   --d-text: #5fcfa6;
   --e-text: #62c0cc;
   --gold: #d4a24c;
@@ -7397,8 +7399,10 @@ html[data-theme="light"] .wrx.fased-mine-root {
   --range-d: #178663;
   --range-e: #1b7989;
   --a-text: #b52d48;
+  --b-text: #9a4322;
+  --c-text: #4e5768;
   --d-text: #0f7350;
-  --e-text: #136b7a;
+  --e-text: #116676;
   --gold: #a6731e;
   --gold-text: #855c14;
   --accent: #c92a4b;

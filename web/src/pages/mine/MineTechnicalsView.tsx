@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useUI } from "../../ui-preferences";
 import {
   TECHNICAL_BAND_COLORS,
   computeRetailTechnicals,
@@ -41,6 +42,7 @@ function TechnicalGauge({
   gauge: TechnicalGaugeSummary;
   large?: boolean;
 }) {
+  const { t } = useUI();
   const segments: [number, number][] = [
     [-180, -147],
     [-143, -110],
@@ -103,19 +105,19 @@ function TechnicalGauge({
       </svg>
       <div className="rmc-tech-gauge-title">{title}</div>
       <div className="rmc-tech-gauge-label" style={{ color: gauge.color }}>
-        {gauge.label}
+        {t(gauge.label)}
       </div>
       <div className="rmc-tech-counts">
         <span>
-          <small>Sell</small>
+          <small>{t("Sell")}</small>
           <b className="is-sell">{gauge.sell}</b>
         </span>
         <span>
-          <small>Neutral</small>
+          <small>{t("Neutral")}</small>
           <b>{gauge.neutral}</b>
         </span>
         <span>
-          <small>Buy</small>
+          <small>{t("Buy")}</small>
           <b className="is-buy">{gauge.buy}</b>
         </span>
       </div>
@@ -132,6 +134,7 @@ export function MineTechnicalsView({
   intervalLabel: string;
   onApplyCurve?: (weightsBps: number[]) => void;
 }) {
+  const { t } = useUI();
   const tech = useMemo(() => computeRetailTechnicals(bars), [bars]);
 
   if (!tech.ready) {
@@ -146,7 +149,7 @@ export function MineTechnicalsView({
     <div
       className="rmc-tech-view"
       role="region"
-      aria-label="Technical sentiment gauges"
+      aria-label={t("Technical sentiment gauges")}
     >
       <div className="rmc-tech-bar">
         <span className="rmc-tech-meta">
@@ -158,26 +161,29 @@ export function MineTechnicalsView({
             className="rmc-pulse-apply"
             onClick={() => onApplyCurve(tech.summary.suggestedWeights)}
           >
-            Apply
+            {t("Apply")}
           </button>
         )}
       </div>
 
       <div className="rmc-tech-gauges">
-        <TechnicalGauge title="Oscillators" gauge={tech.oscillators} />
-        <TechnicalGauge title="Summary" gauge={tech.summary} large />
-        <TechnicalGauge title="Moving Averages" gauge={tech.movingAverages} />
+        <TechnicalGauge title={t("Oscillators")} gauge={tech.oscillators} />
+        <TechnicalGauge title={t("Summary")} gauge={tech.summary} large />
+        <TechnicalGauge
+          title={t("Moving Averages")}
+          gauge={tech.movingAverages}
+        />
       </div>
 
       <div className="rmc-tech-tables">
-        <section className="rmc-tech-table-box" aria-label="Oscillators">
-          <h4>Oscillators</h4>
+        <section className="rmc-tech-table-box" aria-label={t("Oscillators")}>
+          <h4>{t("Oscillators")}</h4>
           <table>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Value</th>
-                <th>Action</th>
+                <th>{t("Name")}</th>
+                <th>{t("Value")}</th>
+                <th>{t("Action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -186,7 +192,7 @@ export function MineTechnicalsView({
                   <td>{row.name}</td>
                   <td>{fmtVal(row.value)}</td>
                   <td className={`is-${row.action.toLowerCase()}`}>
-                    {row.action}
+                    {t(row.action)}
                   </td>
                 </tr>
               ))}
@@ -194,14 +200,17 @@ export function MineTechnicalsView({
           </table>
         </section>
 
-        <section className="rmc-tech-table-box" aria-label="Moving Averages">
-          <h4>Moving Averages</h4>
+        <section
+          className="rmc-tech-table-box"
+          aria-label={t("Moving Averages")}
+        >
+          <h4>{t("Moving Averages")}</h4>
           <table>
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Value</th>
-                <th>Action</th>
+                <th>{t("Name")}</th>
+                <th>{t("Value")}</th>
+                <th>{t("Action")}</th>
               </tr>
             </thead>
             <tbody>
@@ -210,7 +219,7 @@ export function MineTechnicalsView({
                   <td>{row.name}</td>
                   <td>{fmtVal(row.value)}</td>
                   <td className={`is-${row.action.toLowerCase()}`}>
-                    {row.action}
+                    {t(row.action)}
                   </td>
                 </tr>
               ))}
