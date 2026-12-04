@@ -101,3 +101,95 @@ it("keeps shared primitives single-sourced in primitives.css with zero hardcoded
   expect(undefVarViolations).toEqual([]);
   expect(collisionViolations).toEqual([]);
 });
+
+function walkAllFiles(dir: string, exts: string[]): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "vendor") continue;
+      out.push(...walkAllFiles(full, exts));
+    } else if (exts.some((ext) => entry.name.endsWith(ext))) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function stripScrollbarSupportsBlocks(css: string): string {
+  const marker =
+    /@supports\s+not\s+selector\(\s*::-webkit-scrollbar\s*\)\s*\{/g;
+  let result = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = marker.exec(css)) !== null) {
+    result += css.slice(cursor, match.index);
+    let depth = 1;
+    let i = match.index + match[0].length;
+    while (i < css.length && depth > 0) {
+      if (css[i] === "{") depth++;
+      else if (css[i] === "}") depth--;
+      i++;
+    }
+    cursor = i;
+    marker.lastIndex = i;
+  }
+  return result + css.slice(cursor);
+}
+
+it("M5.8b enforces zero undefined --wt-* vars, styled .wt-icon-btn, safe scrollbars, and zero DemoChart remnants", () => {
+  const srcRoot = fileURLToPath(new URL("./", import.meta.url));
+  const nonVendorCssFiles = collectCssFiles(srcRoot);
+  const allCssWithVendor = [
+    join(srcRoot, "vendor/wen-design/style.css"),
+    ...nonVendorCssFiles,
+  ];
+  const definedWtVars = new Set<string>();
+  for (const file of allCssWithVendor) {
+    const raw = readFileSync(file, "utf8");
+    for (const m of raw.matchAll(/(--wt-[a-z0-9-]+)\s*:/g)) {
+      definedWtVars.add(m[1]);
+    }
+  }
+
+  const undefinedWtVars: string[] = [];
+  const scrollThinHits: string[] = [];
+  const unsafeScrollbarHits: string[] = [];
+  for (const file of nonVendorCssFiles) {
+    const rel = file.replace(srcRoot, "");
+    const raw = readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const m of raw.matchAll(/var\((--wt-[a-z0-9-]+)/g)) {
+      if (!definedWtVars.has(m[1])) {
+        undefinedWtVars.push(`${rel}: ${m[1]}`);
+      }
+    }
+    if (raw.includes(".f-scroll-thin")) {
+      scrollThinHits.push(rel);
+    }
+    const outsideSupports = stripScrollbarSupportsBlocks(raw);
+    if (/\bscrollbar-(?:width|color)\s*:/.test(outsideSupports)) {
+      unsafeScrollbarHits.push(rel);
+    }
+  }
+
+  const primitivesCss = readFileSync(join(srcRoot, "primitives.css"), "utf8");
+  expect(primitivesCss).toMatch(/\.wt-icon-btn\s*\{/);
+
+  const nonTestSrcFiles = walkAllFiles(srcRoot, [".ts", ".tsx", ".css"]);
+  const demoRemnants: string[] = [];
+  for (const file of nonTestSrcFiles) {
+    const rel = file.replace(srcRoot, "");
+    if (rel.endsWith(".test.ts") || rel.endsWith(".test.tsx")) {
+      continue;
+    }
+    const raw = readFileSync(file, "utf8");
+    if (/#b9e765|\bDemoChart\b/i.test(raw)) {
+      demoRemnants.push(rel);
+    }
+  }
+
+  expect(undefinedWtVars).toEqual([]);
+  expect(scrollThinHits).toEqual([]);
+  expect(unsafeScrollbarHits).toEqual([]);
+  expect(demoRemnants).toEqual([]);
+});

@@ -24,6 +24,7 @@
   --shell-header: #0a0c10;
   --shell-input: #161a22;
   --shell-hover: #1d222c;
+  --shell-primary: #d4365a;
   --shell-primary-text: #ffffff;
   --shell-primary-hover: #c22b4e;
   --shell-shadow: rgba(0, 0, 0, 0.45);
@@ -41,8 +42,8 @@
   --wt-info-border: rgba(51, 169, 184, 0.28);
   --wt-accent-soft: rgba(229, 71, 106, 0.14);
   --wt-accent-border: rgba(229, 71, 106, 0.34);
-  --wt-violet-soft: rgba(155, 138, 224, 0.12);
-  --wt-violet-border: rgba(155, 138, 224, 0.28);
+  --wt-violet-soft: rgba(255, 255, 255, 0.08);
+  --wt-violet-border: transparent;
   --wt-btn-hover: #1d222c;
   --wt-btn-hover-border: rgba(255, 255, 255, 0.12);
   --wt-backdrop: rgba(5, 7, 11, 0.78);
@@ -94,8 +95,8 @@ a:focus-visible,
 input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
-  outline: 2px solid var(--lime);
-  outline-offset: 4px;
+  outline: 2px solid var(--wt-coral);
+  outline-offset: 2px;
 }
 button {
   color: inherit;

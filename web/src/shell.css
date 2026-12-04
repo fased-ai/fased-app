@@ -9,12 +9,24 @@
 }
 :root.wt {
   --wt-surface-2: #161a22;
+  --wt-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --shell-header: #0a0c10;
   --shell-input: #161a22;
   --shell-hover: #1d222c;
   --shell-primary: #d4365a;
   --shell-primary-text: #ffffff;
   --shell-primary-hover: #c22b4e;
+  --wt-cta-shade: #000000;
+  --wt-cta-bg: linear-gradient(
+    180deg,
+    var(--wt-coral),
+    color-mix(in srgb, var(--wt-coral) 84%, var(--wt-cta-shade))
+  );
+  --wt-cta-shadow: 0 6px 18px
+    color-mix(in srgb, var(--wt-coral) 22%, transparent);
+  --wt-sb-track: rgba(148, 163, 184, 0.05);
+  --wt-sb-thumb: rgba(148, 163, 184, 0.36);
+  --wt-sb-thumb-hover: rgba(148, 163, 184, 0.56);
   --shell-active: var(--wt-raised-2);
   --shell-shadow: rgba(0, 0, 0, 0.45);
   --wt-ok-bg: color-mix(in srgb, var(--wt-ok-fill) 14%, transparent);
@@ -37,7 +49,7 @@
   --swatch-violet: #6f7889;
   --swatch-ok: #2fb88c;
   --swatch-warn: #d4a24c;
-  --swatch-blue: #33a9b8;
+  --swatch-blue: #3b82f6;
   color-scheme: dark;
   font-family: "Fased Inter", Inter, ui-sans-serif, system-ui, sans-serif;
   font-feature-settings: "cv11", "ss03";
@@ -81,7 +93,7 @@
   --swatch-violet: #5b6475;
   --swatch-ok: #178663;
   --swatch-warn: #a6731e;
-  --swatch-blue: #1b7989;
+  --swatch-blue: #2563eb;
   color-scheme: light;
 }
 .wt body {
@@ -118,8 +130,9 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  font-size: 18px;
-  font-weight: 600;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
   flex-shrink: 0;
   color: var(--wt-text);
 }
@@ -232,7 +245,7 @@
   height: 36px;
   padding: 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 9px;
   color: var(--wt-muted);
   background: transparent;
   position: relative;
@@ -889,8 +902,8 @@
   border-radius: 8px;
 }
 .wt .agent-profile-list button[aria-pressed="true"] {
-  background: var(--shell-active);
-  color: var(--wt-coral);
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 .wt .agent-profile-list button:hover {
   background: var(--shell-hover);
@@ -950,12 +963,12 @@
 .wt .avatar {
   background: var(--wt-surface-2);
   border-color: var(--wt-border-strong);
-  color: var(--wt-ink);
+  color: var(--wt-text);
 }
 .wt .agent-profile-list button[aria-pressed="true"] .avatar {
-  background: var(--shell-active);
-  border-color: var(--wt-coral);
-  color: var(--wt-coral);
+  background: var(--wt-raised-2);
+  border-color: var(--wt-border-strong);
+  color: var(--wt-text);
 }
 .wt .account-permission {
   display: flex;
@@ -1079,7 +1092,7 @@
     scrollbar-color: transparent transparent;
   }
   .wt *:hover {
-    scrollbar-color: var(--wt-border-strong) transparent;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
   }
 }
 .wt ::-webkit-scrollbar {
@@ -1087,12 +1100,12 @@
   height: 7px;
 }
 .wt ::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--wt-sb-track);
 }
 .wt ::-webkit-scrollbar-thumb {
-  background: var(--wt-border-strong);
+  background: var(--wt-sb-thumb);
   border-radius: 999px;
 }
 .wt ::-webkit-scrollbar-thumb:hover {
-  background: var(--wt-muted);
+  background: var(--wt-sb-thumb-hover);
 }

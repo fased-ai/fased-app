@@ -314,11 +314,11 @@ export const PROVIDER_API_KEY_URLS: Record<string, string> = {
 };
 
 export const ACCENT_SWATCHES = [
-  { hex: "#E5476A", cssVar: "--swatch-coral", name: "Coral" },
-  { hex: "#27c5da", cssVar: "--swatch-cyan", name: "Cyan" },
-  { hex: "#64748B", cssVar: "--swatch-violet", name: "Slate" },
-  { hex: "#5be0a5", cssVar: "--swatch-ok", name: "Mint" },
-  { hex: "#f3c677", cssVar: "--swatch-warn", name: "Amber" },
+  { hex: "#e5476a", cssVar: "--swatch-coral", name: "Coral" },
+  { hex: "#33a9b8", cssVar: "--swatch-cyan", name: "Cyan" },
+  { hex: "#6f7889", cssVar: "--swatch-violet", name: "Slate" },
+  { hex: "#2fb88c", cssVar: "--swatch-ok", name: "Mint" },
+  { hex: "#d4a24c", cssVar: "--swatch-warn", name: "Amber" },
   { hex: "#3b82f6", cssVar: "--swatch-blue", name: "Blue" },
 ] as const;
 

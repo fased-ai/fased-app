@@ -366,7 +366,7 @@ export function SendSwapModal({
                   </button>
 
                   {assetMenuOpen && (
-                    <div className="wt-asset-dropdown">
+                    <div className="wt-asset-dropdown is-inline">
                       <div className="wt-asset-search">
                         <Search size={13} aria-hidden="true" />
                         <input

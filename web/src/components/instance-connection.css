@@ -52,7 +52,7 @@
   padding: 9px 12px;
 }
 .remote-connect input:focus-visible {
-  outline: 2px solid var(--wt-violet);
+  outline: 2px solid var(--wt-coral);
   outline-offset: 2px;
 }
 .wt .remote-connect form button.primary,
@@ -85,7 +85,7 @@
 .wt .core-auth {
   width: min(520px, 100%);
   background: var(--wt-surface);
-  border: 1px solid var(--wt-border);
+  border: 0;
   border-radius: 10px;
   padding: 24px;
   box-shadow: none;

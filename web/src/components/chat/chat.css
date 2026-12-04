@@ -591,7 +591,7 @@
 
 .wt .cht-pill-completed,
 .wt .cht-pill-approved {
-  color: var(--wt-pos);
+  color: var(--wt-ok);
 }
 
 .wt .cht-pill-running {
@@ -1083,7 +1083,7 @@
 
 .wt .cht-voice-btn.is-listening {
   background: var(--wt-coral);
-  color: var(--wt-coral-ink);
+  color: var(--wt-on-accent);
 }
 
 .wt .cht-composer .cht-send-btn {
@@ -1093,7 +1093,7 @@
   min-height: 34px;
   border-radius: 50%;
   background: var(--wt-coral);
-  color: var(--wt-coral-ink);
+  color: var(--wt-on-accent);
   border: 0;
   cursor: pointer;
 }
@@ -1235,7 +1235,7 @@
 }
 
 .wt .cht-visual-metric-delta.is-positive {
-  color: var(--wt-pos);
+  color: var(--wt-ok);
 }
 
 .wt .cht-visual-metric-delta.is-negative {

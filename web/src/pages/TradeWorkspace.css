@@ -232,7 +232,7 @@
 .trd-strat-editor::-webkit-scrollbar-track,
 .trd-strat-validation::-webkit-scrollbar-track,
 .trade-tape-list::-webkit-scrollbar-track {
-  background: transparent;
+  background: var(--wt-sb-track);
 }
 
 .trd-rail::-webkit-scrollbar-thumb,
@@ -243,8 +243,19 @@
 .trd-strat-editor::-webkit-scrollbar-thumb,
 .trd-strat-validation::-webkit-scrollbar-thumb,
 .trade-tape-list::-webkit-scrollbar-thumb {
-  background: var(--wt-raised-2);
+  background: var(--wt-sb-thumb);
   border-radius: 999px;
+}
+
+.trd-rail::-webkit-scrollbar-thumb:hover,
+.trd-center::-webkit-scrollbar-thumb:hover,
+.trd-composer-body::-webkit-scrollbar-thumb:hover,
+.trd-subview-scroll::-webkit-scrollbar-thumb:hover,
+.trd-strat-rail::-webkit-scrollbar-thumb:hover,
+.trd-strat-editor::-webkit-scrollbar-thumb:hover,
+.trd-strat-validation::-webkit-scrollbar-thumb:hover,
+.trade-tape-list::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
 }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -257,7 +268,7 @@
   .trd-strat-validation,
   .trade-tape-list {
     scrollbar-width: thin;
-    scrollbar-color: var(--wt-raised-2) transparent;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
   }
 }
 
@@ -550,8 +561,8 @@
   min-height: 410px;
 }
 
-.trade-tile.is-active {
-  box-shadow: inset 0 0 0 1px var(--wt-border-strong);
+.trade-tile.is-active .trade-tile-bar {
+  background: var(--wt-raised);
 }
 
 .trade-tile-bar {
@@ -651,14 +662,14 @@
 
 .wt-role-chip {
   padding: 1px 5px;
-  font-size: 0.66rem;
+  font-size: 0.6875rem;
   border-radius: 999px;
   background: var(--wt-raised-2);
   color: var(--wt-muted);
 }
 
 .wt-muted-mini {
-  font-size: 0.68rem;
+  font-size: 0.6875rem;
   color: var(--wt-muted);
   margin-left: auto;
 }
@@ -676,37 +687,12 @@
   color: var(--wt-muted);
 }
 
-.wt-seg-bar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px;
-  padding: 3px;
-  background: var(--wt-raised);
-  border-radius: var(--radius-xs);
-}
-
-.wt-seg-bar button {
-  height: 30px;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--wt-muted);
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.wt-seg-bar button.is-selected {
-  background: var(--wt-raised-2);
-  color: var(--wt-text);
-}
-
-.wt-seg-bar button.is-buy {
+:root.wt .trd-composer-body .wt-seg-bar button.is-buy {
   background: var(--wt-raised-2);
   color: var(--wt-ok);
 }
 
-.wt-seg-bar button.is-sell {
+:root.wt .trd-composer-body .wt-seg-bar button.is-sell {
   background: var(--wt-raised-2);
   color: var(--wt-danger);
 }
@@ -892,41 +878,8 @@
   color: var(--wt-text);
 }
 
-.wt-btn-rose-sm {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 10px;
-  background: var(--wt-coral);
-  color: var(--wt-on-coral);
-  border: 0;
-  border-radius: var(--radius-xs);
-  font-size: 0.74rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.wt-btn-rose-sm:hover:not(:disabled) {
-  background: var(--wt-coral-hover);
-}
-
-.wt-btn-soft {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
+.trd-defi-drawer .wt-btn-soft {
   width: 100%;
-  min-height: 32px;
-  padding: 0 12px;
-  background: var(--wt-raised-2);
-  color: var(--wt-text);
-  border: 0;
-  border-radius: var(--radius-xs);
-  font-size: 0.76rem;
-  font-weight: 600;
-  cursor: pointer;
 }
 
 .trade-mini-btn {
@@ -1571,7 +1524,7 @@
   padding: 3px 4px;
   border-radius: var(--radius-xs);
   background: var(--wt-surface);
-  font-size: 0.68rem;
+  font-size: 0.6875rem;
   text-align: center;
 }
 
@@ -1805,7 +1758,7 @@
   gap: 8px;
   padding: 6px 10px;
   border-radius: var(--radius-xs);
-  background: var(--wt-panel);
+  background: var(--wt-surface);
   font-size: 12px;
 }
 
@@ -1818,7 +1771,7 @@
 
 .trd-defi-table-wrap {
   border-radius: var(--radius-sm);
-  background: var(--wt-panel);
+  background: var(--wt-surface);
   overflow-x: auto;
 }
 
@@ -1864,7 +1817,7 @@
   width: 320px;
   padding: 14px;
   border-radius: var(--radius-sm);
-  background: var(--wt-panel);
+  background: var(--wt-surface);
   display: grid;
   gap: 12px;
 }
@@ -1937,7 +1890,9 @@
   padding: 12px;
   border-radius: var(--radius-sm);
   background: var(--wt-surface);
-  box-shadow: 0 12px 28px color-mix(in srgb, black 42%, transparent);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
   display: flex;
   flex-direction: column;
   gap: 8px;
