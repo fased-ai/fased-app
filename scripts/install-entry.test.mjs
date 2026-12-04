@@ -93,11 +93,7 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
     );
     assertShellSyntax(script);
 
-    for (const flag of [
-      "--insecure",
-      "--skip-verify",
-      "--development",
-    ]) {
+    for (const flag of ["--insecure", "--skip-verify", "--development"]) {
       const r = spawnSync("bash", ["-c", script, name, flag]);
       assert.equal(r.status, 1);
       assert.match(r.stderr.toString(), /Unknown option/);
@@ -113,7 +109,10 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
       "https://box.tailnet.ts.net",
     ]);
     assert.equal(urlWithoutConnect.status, 1);
-    assert.match(urlWithoutConnect.stderr.toString(), /--url requires --connect/);
+    assert.match(
+      urlWithoutConnect.stderr.toString(),
+      /--url requires --connect/,
+    );
 
     const badConnectUrl = spawnSync("bash", [
       "-c",
