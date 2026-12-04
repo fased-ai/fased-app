@@ -97,7 +97,8 @@ type Engine struct {
 	keeperVolState      map[string]VolatilityRegimeState
 
 	wsMu      sync.Mutex
-	wsCancels map[string]context.CancelFunc
+	wsGen     uint64
+	wsCancels map[string]wsWatcherHandle
 	wsWG      sync.WaitGroup
 
 	newsMu    sync.Mutex
@@ -106,6 +107,11 @@ type Engine struct {
 	mu     sync.RWMutex
 	subs   map[chan MiningEvent]struct{}
 	closed bool
+}
+
+type wsWatcherHandle struct {
+	gen    uint64
+	cancel context.CancelFunc
 }
 
 // MiningEvent is fanned out to WebSocket "mining" listeners and the Tasks Engine event bus.
@@ -383,7 +389,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		fcodCache:            make(map[string]cachedFcodState),
 		altCache:             make(map[string][]string),
 		writeSlotFloor:       make(map[string]postWriteFloor),
-		wsCancels:            make(map[string]context.CancelFunc),
+		wsCancels:            make(map[string]wsWatcherHandle),
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
 		lastSweepCheckAt:     make(map[string]int64),

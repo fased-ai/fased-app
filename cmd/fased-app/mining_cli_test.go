@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type recordedMiningCall struct {
@@ -130,5 +131,8 @@ func TestMiningCLIValidationAndDispatch(t *testing.T) {
 	}
 	if mcStep.calls[1].path != "/api/v1/mining/claim-all" || mcStep.calls[1].headers["X-Fased-Step-Up"] != "stepup-tok-123" {
 		t.Fatalf("expected X-Fased-Step-Up header on claim-all, got %+v", mcStep.calls[1])
+	}
+	if miningCommandTimeout("claim-all") != 120*time.Second || miningCommandTimeout("status") != 30*time.Second {
+		t.Fatalf("unexpected CLI command timeouts: claim-all=%s status=%s", miningCommandTimeout("claim-all"), miningCommandTimeout("status"))
 	}
 }

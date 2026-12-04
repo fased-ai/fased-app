@@ -22,6 +22,13 @@ type miningHeaderHTTPDoer interface {
 	DoWithHeaders(ctx context.Context, method, path string, headers map[string]string, in, out any) error
 }
 
+func miningCommandTimeout(sub string) time.Duration {
+	if strings.EqualFold(strings.TrimSpace(sub), "claim-all") {
+		return 120 * time.Second
+	}
+	return 30 * time.Second
+}
+
 func miningCommand(args []string, in *os.File, out, errOut io.Writer) error {
 	if len(args) == 0 {
 		return errors.New("usage: fased-app mining status|oracle|self-keeper|claim-all|manifest-sync [flags]")
@@ -62,7 +69,7 @@ func miningCommand(args []string, in *os.File, out, errOut io.Writer) error {
 		stepUpPassword = pw
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), miningCommandTimeout(sub))
 	defer cancel()
 	c, enrolled, err := newLocalCoreClient(ctx, *dir)
 	if err != nil {
