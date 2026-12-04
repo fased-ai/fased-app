@@ -68,6 +68,7 @@ func readCLIOwnerPassword(in *os.File, errOut io.Writer, passFile string) (strin
 		if err != nil {
 			return "", err
 		}
+		defer clear(raw)
 		pass := strings.TrimRight(string(raw), "\r\n")
 		if strings.TrimSpace(pass) == "" {
 			return "", errors.New("owner password file is empty")

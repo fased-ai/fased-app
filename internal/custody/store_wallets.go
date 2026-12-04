@@ -864,6 +864,7 @@ func (s *Service) ExportRawKeypairFile(ctx context.Context, walletID, absOutPath
 	for i, by := range priv {
 		nums[i] = int(by)
 	}
+	defer clear(nums)
 	rawJSON, _ := json.Marshal(nums)
 	rawJSON = append(rawJSON, '\n')
 	defer clear(rawJSON)

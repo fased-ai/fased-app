@@ -5,6 +5,7 @@ param(
   [switch]$Local,
   [switch]$Server,
   [switch]$Connect,
+  [string]$Url = '',
   [string]$Transport = '',
   [string]$Domain = '',
   [string]$Listen = '127.0.0.1:7331',
@@ -32,7 +33,7 @@ function Fail {
 }
 
 function Show-Usage {
-  Write-Output "Usage: install.ps1 [-Local|-Server|-Connect] [-Transport ssh|tailscale|cloudflare|domain] [-Domain HOST] [-Open|-Start|-Stop|-Status|-Uninstall] [-Purge] [-Upgrade] [-NoAutostart] [-Listen 127.0.0.1:PORT]"
+  Write-Output "Usage: install.ps1 [-Local|-Server|-Connect] [-Url URL] [-Transport ssh|tailscale|cloudflare|domain] [-Domain HOST] [-Open|-Start|-Stop|-Status|-Uninstall] [-Purge] [-Upgrade] [-NoAutostart] [-Listen 127.0.0.1:PORT]"
 }
 
 if ($Help) {
@@ -58,6 +59,9 @@ $Action = if ($Open) { 'open' } elseif ($Start) { 'start' } elseif ($Stop) { 'st
 
 if ($Profile -eq 'connect' -and $Action -ne 'install') {
   Fail 'Connect does not manage an installation.'
+}
+if (-not [string]::IsNullOrWhiteSpace($Url) -and ($Profile -ne 'connect' -or $Action -ne 'install')) {
+  Fail '-Url requires -Connect.'
 }
 if ($Purge -and $Action -ne 'uninstall') {
   Fail '-Purge requires -Uninstall.'
@@ -293,6 +297,103 @@ if ($Profile -eq 'server') {
   }
 }
 
+if ($Profile -eq 'connect') {
+  if ([string]::IsNullOrWhiteSpace($Url)) {
+    $Url = (Read-Host 'Fased instance URL (e.g. https://box.tailnet.ts.net)').Trim()
+  }
+  $Url = $Url.Trim()
+  if (-not (($Url -match '^https://\S+$') -or ($Url -match '^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?$'))) {
+    Fail 'Connect URL must be an https:// address (or loopback http://127.0.0.1).'
+  }
+}
+
+function Invoke-PinnedDownload {
+  param(
+    [Parameter(Mandatory = $true)][string]$Uri,
+    [Parameter(Mandatory = $true)][string]$OutFile,
+    [Parameter(Mandatory = $true)][bool]$IsDevelopmentFixture
+  )
+  $allowedHosts = @(
+    'github.com',
+    'objects.githubusercontent.com',
+    'release-assets.githubusercontent.com',
+    'github-releases.githubusercontent.com'
+  )
+  $currentUri = [Uri]$Uri
+  for ($hop = 0; $hop -le 5; $hop++) {
+    if ($currentUri.Scheme -ine 'https') {
+      Fail "Refusing non-HTTPS download URL: $($currentUri.AbsoluteUri)"
+    }
+    $hostLower = $currentUri.Host.ToLowerInvariant()
+    if ($IsDevelopmentFixture) {
+      if ($hostLower -ne '127.0.0.1') {
+        Fail "Refusing unexpected fixture download host: $($currentUri.Host)"
+      }
+    } else {
+      if (-not $currentUri.IsDefaultPort -or ($hostLower -notin $allowedHosts)) {
+        Fail "Refusing untrusted download redirect host: $($currentUri.Host)"
+      }
+    }
+    $request = [System.Net.HttpWebRequest]::Create($currentUri)
+    $request.Method = 'GET'
+    $request.AllowAutoRedirect = $false
+    $request.Timeout = 180000
+    $request.ReadWriteTimeout = 180000
+    $response = $null
+    try {
+      try {
+        $response = [System.Net.HttpWebResponse]$request.GetResponse()
+      } catch [System.Net.WebException] {
+        if ($null -ne $_.Exception.Response) {
+          $response = [System.Net.HttpWebResponse]$_.Exception.Response
+        } else {
+          throw
+        }
+      }
+      $status = [int]$response.StatusCode
+      if ($status -in @(301, 302, 303, 307, 308)) {
+        $location = $response.Headers['Location']
+        if ([string]::IsNullOrWhiteSpace($location)) {
+          Fail 'Download redirect is missing a Location header.'
+        }
+        $currentUri = [Uri]::new($currentUri, $location)
+        continue
+      }
+      if ($status -lt 200 -or $status -ge 300) {
+        Fail "Download failed with HTTP $status."
+      }
+      $stream = $response.GetResponseStream()
+      if ($null -eq $stream) {
+        Fail 'Download response stream was empty.'
+      }
+      try {
+        $fs = [System.IO.File]::Open($OutFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        try {
+          $buf = New-Object byte[] 65536
+          [long]$total = 0
+          while (($read = $stream.Read($buf, 0, $buf.Length)) -gt 0) {
+            $total += $read
+            if ($total -gt 268435456) {
+              Fail 'Downloaded Windows archive size exceeds 256 MiB limit.'
+            }
+            $fs.Write($buf, 0, $read)
+          }
+        } finally {
+          $fs.Dispose()
+        }
+      } finally {
+        $stream.Dispose()
+      }
+      return
+    } finally {
+      if ($null -ne $response) {
+        $response.Dispose()
+      }
+    }
+  }
+  Fail 'Too many download redirects.'
+}
+
 $CacheRoot = Join-Path $BaseRoot 'cache'
 New-Item -ItemType Directory -Path $CacheRoot -Force | Out-Null
 $WorkDir = Join-Path $CacheRoot ('entry-' + [Guid]::NewGuid().ToString('N'))
@@ -302,7 +403,7 @@ try {
   $ZipPath = Join-Path $WorkDir "fased-app-windows-$TargetArch.zip"
   $ExtractDir = Join-Path $WorkDir 'extract'
   Write-Host 'Downloading and verifying Fased for Windows...'
-  $req = Invoke-WebRequest -UseBasicParsing -MaximumRedirection 5 -TimeoutSec 180 -Uri $ArchiveUrl -OutFile $ZipPath -PassThru
+  Invoke-PinnedDownload -Uri $ArchiveUrl -OutFile $ZipPath -IsDevelopmentFixture ($DevelopmentOnly -eq '1')
   $zipInfo = Get-Item -LiteralPath $ZipPath
   if ($zipInfo.Length -le 0 -or $zipInfo.Length -gt 268435456) {
     Fail 'Downloaded Windows archive size is outside safe bounds.'
@@ -385,7 +486,7 @@ try {
       Ensure-UserPath -Dir $UserBinDir
     }
     'connect' {
-      & $Engine 'connect'
+      & $Engine 'connect' '--url' $Url
       if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
   }

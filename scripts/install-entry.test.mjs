@@ -94,7 +94,6 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
     assertShellSyntax(script);
 
     for (const flag of [
-      "--url",
       "--insecure",
       "--skip-verify",
       "--development",
@@ -103,6 +102,30 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
       assert.equal(r.status, 1);
       assert.match(r.stderr.toString(), /Unknown option/);
     }
+
+    // --url requires --connect and validates https:// / loopback URL format.
+    const urlWithoutConnect = spawnSync("bash", [
+      "-c",
+      script,
+      name,
+      "--local",
+      "--url",
+      "https://box.tailnet.ts.net",
+    ]);
+    assert.equal(urlWithoutConnect.status, 1);
+    assert.match(urlWithoutConnect.stderr.toString(), /--url requires --connect/);
+
+    const badConnectUrl = spawnSync("bash", [
+      "-c",
+      script,
+      name,
+      "--connect",
+      "--url",
+      "http://evil.example/connect",
+    ]);
+    assert.equal(badConnectUrl.status, 1);
+    assert.match(badConnectUrl.stderr.toString(), /https:\/\//);
+    assert.match(script, /connect --url "\$connect_url"/);
 
     // --remote aliases to --server cleanly and rejects incompatible local-only flags.
     const remoteNoAuto = spawnSync("bash", [
@@ -266,6 +289,12 @@ test("install.ps1 enforces fail-closed TLS, SHA-256 pre-extraction verification,
   for (const required of [
     "Set-StrictMode -Version Latest",
     "SecurityProtocolType]::Tls12",
+    "AllowAutoRedirect = $false",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "Refusing non-HTTPS download URL",
+    "[string]$Url = ''",
+    "'--url' $Url",
     "^127\\.0\\.0\\.1:([0-9]{4,5})$",
     "$ListenPort -lt 1024 -or $ListenPort -gt 65535",
     "[switch]$Local",

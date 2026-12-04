@@ -128,6 +128,9 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 			return 0, fmt.Errorf("%w: global emergency freeze active: %s", ErrPolicyDenied, firstStr(reason, "owner freeze"))
 		}
 	}
+	if s.hasUnresolvedBroadcastLocked(ctx, walletID) {
+		return 0, ErrAmbiguousState
+	}
 	var curRevRaw string
 	if qErr := s.db.QueryRowContext(ctx, `SELECT payload_json FROM reviews WHERE id = ? AND wallet_id = ?`, reviewID, walletID).Scan(&curRevRaw); qErr != nil {
 		return 0, ErrReviewNotFound
@@ -143,6 +146,9 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 	curW, wErr := s.getWalletLocked(ctx, walletID)
 	if wErr != nil || curW.Policy.Frozen || curW.Policy.PolicyHash != policyHash || ComputeConnectionsHash(curW.Connections) != connectionsHash {
 		return 0, fmt.Errorf("%w: wallet state changed during signing preparation", ErrPolicyConflict)
+	}
+	if curW.Policy.ExpiresAt > 0 && nowSec > curW.Policy.ExpiresAt {
+		return 0, fmt.Errorf("%w: wallet policy window expired; re-enable authorization in Wallets", ErrPolicyDenied)
 	}
 	return nowSec, nil
 }

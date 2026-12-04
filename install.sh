@@ -10,16 +10,17 @@ fixture_ca_base64='@FIXTURE_CA_BASE64@'
 
 die() { printf 'Fased: %s\n' "$*" >&2; exit 1; }
 usage() {
-  printf 'Usage: install.sh [--local|--server|--remote|--connect] [--hardened] [--transport tailscale|cloudflare|domain|ssh] [--domain HOST] [--open|--start|--stop|--status|--uninstall] [--purge] [--upgrade] [--no-autostart] [--prepare-host] [--listen 127.0.0.1:PORT]\n'
+  printf 'Usage: install.sh [--local|--server|--remote|--connect] [--url URL] [--hardened] [--transport tailscale|cloudflare|domain|ssh] [--domain HOST] [--open|--start|--stop|--status|--uninstall] [--purge] [--upgrade] [--no-autostart] [--prepare-host] [--listen 127.0.0.1:PORT]\n'
 }
 
 profile='' action=install listen='127.0.0.1:7331'
-server_transport='' server_domain='' hardened=0 purge=0 upgrade=0 no_autostart=0 prepare_host=0
+server_transport='' server_domain='' connect_url='' hardened=0 purge=0 upgrade=0 no_autostart=0 prepare_host=0
 while (($#)); do
   case "$1" in
     --local) profile=local; shift ;;
     --server|--remote) profile=server; shift ;;
     --connect) profile=connect; shift ;;
+    --url) (($# >= 2)) || die 'Missing connect URL.'; connect_url=$2; shift 2 ;;
     --hardened) hardened=1; shift ;;
     --transport) (($# >= 2)) || die 'Missing server transport.'; server_transport=$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]'); shift 2 ;;
     --domain) (($# >= 2)) || die 'Missing server domain.'; server_domain=$2; shift 2 ;;
@@ -42,6 +43,9 @@ done
 [[ $entry_version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][a-zA-Z0-9.-]+)?$ && ( $development_only == 0 || $development_only == 1 ) ]] || die 'No trusted installer release is published yet.'
 if [[ $profile == connect && $action != install ]]; then
   die 'Connect does not manage an installation.'
+fi
+if [[ -n $connect_url ]]; then
+  [[ $profile == connect && $action == install ]] || die '--url requires --connect.'
 fi
 if [[ $hardened == 1 && $profile != server ]]; then
   die '--hardened requires --server.'
@@ -165,7 +169,7 @@ if { exec 3<>/dev/tty; } 2>/dev/null; then
   has_tty=1
 fi
 needs_tty=0
-if [[ -z $profile || $profile == connect ]]; then
+if [[ -z $profile || ( $profile == connect && -z $connect_url ) ]]; then
   needs_tty=1
 elif [[ $profile == server ]]; then
   if [[ -z $server_transport || ( ( $server_transport == tailscale || $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ) ]]; then
@@ -208,6 +212,13 @@ if [[ $profile == server ]]; then
     IFS= read -r server_domain <&3
     [[ ${#server_domain} -le 253 && $server_domain == *.* && $server_domain =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]] || die 'Invalid server HTTPS domain.'
   fi
+fi
+if [[ $profile == connect ]]; then
+  if [[ -z $connect_url ]]; then
+    printf 'Fased instance URL (e.g. https://box.tailnet.ts.net): ' >&3
+    IFS= read -r connect_url <&3
+  fi
+  [[ $connect_url =~ ^https://[^[:space:]]+$ || $connect_url =~ ^http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/.*)?$ ]] || die 'Connect URL must be an https:// address (or loopback http://127.0.0.1).'
 fi
 
 mkdir -p -m 0700 "$cache_root"
@@ -286,7 +297,6 @@ case "$profile" in
     fi
     ;;
   connect)
-    [[ $has_tty == 1 ]] || die 'Run this command in an interactive terminal.'
-    "$bundle_engine" connect <&3
+    "$bundle_engine" connect --url "$connect_url"
     ;;
 esac

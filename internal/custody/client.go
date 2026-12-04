@@ -104,12 +104,15 @@ func mapSentinelCode(code, msg string) error {
 
 func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out any) error {
 	var bodyReader io.Reader
+	var reqBytes []byte
 	if reqBody != nil {
-		raw, err := json.Marshal(reqBody)
+		var err error
+		reqBytes, err = json.Marshal(reqBody)
 		if err != nil {
 			return err
 		}
-		bodyReader = bytes.NewReader(raw)
+		defer clear(reqBytes)
+		bodyReader = bytes.NewReader(reqBytes)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, "http://fased-signer"+path, bodyReader)
 	if err != nil {
@@ -144,6 +147,7 @@ func (c *SocketClient) do(ctx context.Context, method, path string, reqBody, out
 	if err != nil {
 		return err
 	}
+	defer clear(raw)
 	if resp.StatusCode >= 400 {
 		var errEnv struct {
 			Error string `json:"error"`
