@@ -36,8 +36,9 @@ type Config struct {
 	DefaultDevnetProfile string                                   // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
 	OnRPCUsage           func(host, method string, credits int64) // optional telemetry/quota callback for direct RPC calls
 	CheckRPCQuota        func(host, method string) error          // optional fail-closed quota guard evaluated before upstream RPC calls
-	HTTPClient           any                                      // optional *http.Client
-	Now                  any                                      // optional func() time.Time
+	ResolveSolanaRPC     func(cluster string) (rawURL string, host string, ok bool)
+	HTTPClient           any // optional *http.Client
+	Now                  any // optional func() time.Time
 }
 
 // StrategyPreset defines a named 80-range distribution shape matching WEN's allocation curve.

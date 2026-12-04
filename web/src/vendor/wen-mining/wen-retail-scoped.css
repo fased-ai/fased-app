@@ -98,74 +98,12 @@
   font-weight: 650;
   color: white;
 }
-.wrx-nav {
-  display: flex;
-  align-items: center;
-  padding: 17px 28px;
-  border-bottom: 1px solid var(--line);
-  gap: 34px;
-}
-.wrx-brand {
-  display: flex;
-  align-items: center;
-  font-weight: 750;
-  font-size: 24px;
-  gap: 10px;
-}
-.wrx-brand img {
-  width: 32px;
-  height: 32px;
-}
-.wrx-nav nav {
-  display: flex;
-  gap: 24px;
-}
-.wrx-nav nav a {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--muted);
-}
-.wrx-nav nav a[aria-current] {
-  color: var(--pink);
-}
-.wrx-nav-end {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  margin-left: auto;
-}
-.wrx-status {
-  color: var(--muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-.wrx-status.is-active {
-  color: var(--text);
-}
-.wrx-status i {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  background: var(--muted);
-  border-radius: 100%;
-  margin-right: 7px;
-}
-.wrx-status.is-active i {
-  background: var(--range-e);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--range-e) 50%, transparent);
-}
+
 .wrx-wallet {
   color: var(--pink) !important;
   background: var(--raised-2) !important;
 }
-.wrx-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 30px;
-  gap: 12px;
-}
+
 .wrx-discover,
 .wrx-page {
   padding: 20px 16px;
@@ -182,20 +120,7 @@
   color: var(--muted);
   font-size: 12px;
 }
-.wrx-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-.wrx-toolbar > input {
-  margin-left: auto;
-  width: 260px;
-}
-.wrx-toolbar > span {
-  margin-right: auto;
-  color: var(--muted);
-}
+
 .wrx-segments {
   display: flex;
   gap: 5px;
@@ -210,15 +135,7 @@
   background: var(--raised-2);
   color: var(--text);
 }
-.wrx-market-card {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 24px;
-}
+
 .wrx-asset {
   display: grid;
   place-items: center;
@@ -231,18 +148,7 @@
   font-weight: 650;
   flex: none;
 }
-.wrx-market-card span:not(.wrx-asset) {
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-market-value {
-  margin-left: auto;
-  display: grid;
-  gap: 6px;
-}
-.wrx-market-value b {
-  font-weight: 500;
-}
+
 .wrx-icon {
   padding: 8px !important;
   background: transparent !important;
@@ -250,50 +156,16 @@
 .wrx-icon[aria-pressed="true"] {
   color: var(--pink);
 }
-.wrx-discover-grid {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 18px;
-  margin: 28px 0;
-}
+
 .wrx-card {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
   overflow: hidden;
 }
-.wrx-feature {
-  padding: 24px;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: flex-start !important;
-  gap: 18px !important;
-  text-align: left;
-}
-.wrx-feature > svg:first-child {
-  width: 30px;
-  height: 30px;
-  color: var(--accent);
-}
-.wrx-feature > svg:last-child {
-  margin-left: auto;
-  color: var(--muted);
-}
-.wrx-feature span {
-  color: var(--muted);
-}
 
 /* === Source: retail-layout.css === */
-.wrx-terminal {
-  display: grid;
-  grid-template-columns: 220px minmax(0, 1fr) 360px;
-  gap: 12px;
-  padding: 0 20px 24px;
-  align-items: start;
-}
-.wrx-market-info {
-  padding: 20px;
-}
+
 .wrx.fased-mine-root dl {
   margin: 18px 0;
   display: grid;
@@ -313,81 +185,7 @@
   text-align: right;
   font-size: 13px;
 }
-.wrx-market-info h2:not(:first-child) {
-  border-top: 1px solid var(--line);
-  padding-top: 20px;
-  margin-top: 25px;
-}
-.wrx-bars {
-  display: flex;
-  height: 125px;
-  gap: 7px;
-  align-items: end;
-  margin: 20px 0 8px;
-}
-.wrx-bar {
-  height: 100%;
-  flex: 1;
-  display: flex;
-  justify-content: flex-end;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-}
-.wrx-bar i {
-  width: 100%;
-  min-height: 2px;
-  border-radius: 3px 3px 0 0;
-  background: var(--cyan);
-}
-.wrx-bar span {
-  font-size: 10px;
-  color: var(--muted);
-  height: 15px;
-}
-.wrx-bar.range-3 i,
-.wrx-bar.range-4 i {
-  background: var(--accent);
-}
-.wrx-market-center {
-  display: grid;
-  gap: 12px;
-  min-width: 0;
-}
-.wrx-tabs {
-  display: flex;
-  gap: 20px;
-  border-bottom: 1px solid var(--line);
-  padding: 0 20px;
-  overflow: auto;
-}
-.wrx-tabs button {
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-  padding: 17px 0;
-  white-space: nowrap;
-  border-bottom: 2px solid transparent;
-}
-.wrx-tabs button[aria-pressed="true"] {
-  color: var(--text);
-  border-bottom-color: var(--pink);
-}
-.wrx-chart-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12px 16px;
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-chart-toolbar .wrx-segments {
-  gap: 0;
-}
-.wrx-chart-toolbar button {
-  padding: 5px 8px;
-  font-size: 12px;
-}
+
 .wrx-chart .wrx-empty {
   min-height: 290px;
   background-image:
@@ -422,26 +220,7 @@
   max-width: 350px;
   font-size: 13px;
 }
-.wrx-range-band {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-top: 1px solid var(--line);
-}
-.wrx-range-band > div {
-  display: grid;
-  gap: 4px;
-  padding: 12px 7px;
-  text-align: center;
-  border-right: 1px solid var(--line);
-}
-.wrx-range-band b {
-  color: var(--cyan);
-}
-.wrx-range-band span {
-  font-size: 9px;
-  color: var(--muted);
-  white-space: nowrap;
-}
+
 .wrx-composer {
   padding: 20px;
 }
@@ -489,15 +268,7 @@
   border-color: var(--accent);
   background: var(--raised-2);
 }
-.wrx-shapes .wrx-bars {
-  height: 38px;
-  width: 100%;
-  gap: 2px;
-  margin: 3px 0;
-}
-.wrx-shapes .wrx-bar span {
-  display: none;
-}
+
 .wrx-allocation-cards {
   display: grid;
   gap: 6px;
@@ -540,107 +311,7 @@
   font-size: 12px;
   margin-top: 10px !important;
 }
-.wrx-library {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
-}
-.wrx-library article {
-  padding: 20px;
-}
-.wrx-library input {
-  accent-color: var(--pink);
-  width: 20px;
-  height: 20px;
-}
-.wrx-library article > button {
-  width: 100%;
-}
-.wrx-metrics {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin: 25px 0;
-}
-.wrx-metrics > div {
-  padding: 24px;
-  display: grid;
-  gap: 15px;
-}
-.wrx-metrics span {
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-metrics b {
-  font-size: 28px;
-  font-weight: 500;
-}
-.wrx-rights {
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 12px;
-  padding: 15px;
-  border-top: 1px solid var(--line);
-  color: var(--muted) !important;
-}
-.wrx-trade {
-  max-width: 460px;
-  margin: 35px auto;
-  padding: 24px;
-  text-align: center;
-}
-.wrx-token-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 20px;
-  border-radius: 8px;
-  background: var(--raised-2);
-  margin: 15px 0;
-}
-.wrx-token-row strong {
-  margin-left: auto;
-}
-.wrx-trade .wrx-primary {
-  width: 100%;
-}
-.wrx-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 15px;
-  flex-wrap: wrap;
-  padding: 20px;
-  border-top: 1px solid var(--line);
-}
-.wrx-actions a {
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx-footer {
-  display: flex;
-  gap: 24px;
-  padding: 20px 28px;
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx-footer > span {
-  margin-right: auto;
-  font-weight: 700;
-}
-.wrx-skip {
-  position: fixed;
-  top: -100px;
-}
-.wrx-skip:focus {
-  top: 8px;
-  left: 8px;
-  z-index: 100;
-  background: var(--panel);
-  padding: 12px;
-}
+
 .wrx-dialog {
   color: var(--text);
   background: var(--panel);
@@ -675,11 +346,7 @@
   color: var(--cyan);
   font-size: 13px;
 }
-.wrx-dialog .wrx-name {
-  display: grid;
-  gap: 8px;
-  font-size: 12px;
-}
+
 .wrx-review-amounts {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -889,41 +556,6 @@
   }
 }
 
-.wrx-allocation-preview {
-  padding: 22px 24px;
-  min-height: 290px;
-}
-.wrx-preview-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.wrx-preview-heading h2 {
-  font-size: 14px;
-}
-.wrx-allocation-preview .wrx-bars {
-  height: 180px;
-  gap: 16px;
-}
-.wrx-preview-values {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  text-align: center;
-  gap: 10px;
-}
-.wrx-preview-values > div {
-  display: grid;
-  gap: 3px;
-}
-.wrx-preview-values span {
-  color: var(--muted);
-  font-size: 11px;
-}
-.wrx-preview-values b {
-  font-weight: 500;
-  font-size: 13px;
-}
 @media (max-width: 750px) {
   .wrx-allocation-preview {
     padding: 16px;
@@ -943,13 +575,6 @@
   }
 }
 
-.wrx-existing-rights .wrx-page {
-  min-height: 75vh;
-}
-.wrx-existing-rights .wrx-rights-notice {
-  color: var(--muted);
-  margin: 0 0 24px;
-}
 .wrx.fased-mine-root,
 :where(.wrx.fased-mine-root) button,
 :where(.wrx.fased-mine-root) input,
@@ -960,67 +585,7 @@
 }
 /* The retained financial panels have older global CSS. Keep their host shell
    within the shared terminal layout without changing panel financial logic. */
-.wrx-existing-rights .wrx-nav {
-  height: auto;
-  min-height: 0;
-  letter-spacing: normal;
-  color: var(--text);
-}
-.wrx-existing-rights .wrx-nav nav {
-  margin: 0;
-  position: static;
-}
-.wrx-existing-rights .wrx-nav nav a {
-  border: 0;
-  background: transparent;
-  padding: 6px 0;
-  min-height: 32px;
-  font-size: 13px;
-  letter-spacing: normal;
-}
-.wrx-existing-rights .wrx-nav nav a[aria-current] {
-  color: var(--pink);
-  background: transparent;
-  border: 0;
-}
-.wrx-existing-rights .wrx-page {
-  width: 100%;
-  padding: 28px 24px;
-}
-.wrx-existing-rights .retail-empty {
-  background: var(--panel);
-  border-color: var(--line);
-  color: var(--text);
-}
-.wrx-existing-rights .retail-empty .empty-symbol {
-  background: var(--raised-2);
-  border-color: var(--line);
-  color: var(--accent);
-}
-.wrx-existing-rights .retail-empty h2 {
-  font-size: 22px;
-  color: var(--text);
-}
-.wrx-existing-rights .wallet-actions button {
-  background: var(--raised-2);
-  color: var(--pink);
-  letter-spacing: normal;
-}
-.wrx-existing-rights .asset-selector {
-  margin: 0;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  font-size: 12px;
-}
-.wrx-existing-rights .asset-selector label {
-  display: none;
-}
-.wrx-existing-rights .asset-selector select {
-  background: var(--panel);
-  border-color: var(--line);
-  max-width: 150px;
-}
+
 @media (max-width: 750px) {
   .wrx-existing-rights .wrx-title {
     align-items: flex-start;
@@ -1047,12 +612,7 @@
 }
 
 /* Joined retail mining: one allocation chart and controls before secondary data. */
-.wrx-allocation-preview {
-  min-height: 200px;
-}
-.wrx-allocation-preview .wrx-bars {
-  height: 110px;
-}
+
 .wrx-round {
   padding: 18px;
   min-width: 0;
@@ -1069,22 +629,7 @@
 .wrx-round > header h2 {
   font-size: 15px;
 }
-.wrx-round-wallet {
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-round-entry {
-  padding: 14px 0;
-  border-bottom: 1px solid var(--line);
-}
-.wrx-round-entry strong span {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-.wrx-round-entry b {
-  font-size: 12px;
-}
+
 .wrx-round-actions {
   width: 100%;
   justify-content: flex-start;
@@ -1092,11 +637,7 @@
 .wrx-round-actions button {
   font-size: 12px;
 }
-.wrx-admitted-allocation {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 12px;
-}
+
 .wrx-job,
 .wrx-receipts li {
   display: grid;
@@ -1104,30 +645,12 @@
   padding: 12px 0;
   overflow-wrap: anywhere;
 }
-.wrx-receipts {
-  list-style: none;
-  padding: 0;
-}
-.wrx-receipts li {
-  border-top: 1px solid var(--line);
-  font-size: 12px;
-}
+
 .wrx-job a,
 .wrx-receipts a {
   color: var(--cyan);
 }
-.wrx-wallet-state {
-  display: grid;
-  gap: 12px;
-  padding: 18px 0;
-}
-.wrx-wallet-state svg {
-  width: 28px;
-  height: 28px;
-}
-.wrx-wallet-state code {
-  overflow-wrap: anywhere;
-}
+
 @media (max-width: 750px) {
   .wrx-terminal .wrx-composer {
     order: 0;
@@ -1166,47 +689,13 @@
   }
 }
 
-.wrx-wallet-address {
-  overflow-wrap: anywhere;
-  max-width: 70%;
-}
-
-.wrx-chart-toolbar[hidden] {
-  display: none;
-}
-
-.wrx-skip {
-  position: absolute;
-  left: 12px;
-  top: 8px;
-  transform: translateY(-200%);
-  padding: 10px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  z-index: 20;
-}
-.wrx-skip:focus {
-  transform: none;
-}
-
 .wrx-portfolio-records {
   padding: 20px;
 }
 .wrx-portfolio-records section {
   padding: 20px 0;
 }
-.wrx-account-summary {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
-  padding: 18px 0;
-  border-bottom: 1px solid var(--line);
-}
-.wrx-account-summary span {
-  color: var(--muted);
-  font-size: 12px;
-}
+
 .wrx-portfolio-records dl {
   display: grid;
   gap: 12px;
@@ -1232,54 +721,7 @@
 }
 
 /* Shared retail account/round journey; no operator controls in the normal app. */
-.wrx-rehearsal-bar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 10px 28px;
-  background: var(--raised-2);
-  border-bottom: 1px solid var(--raised-2);
-  color: var(--muted);
-  flex-wrap: wrap;
-}
-.wrx-rehearsal-bar strong {
-  color: var(--text-2);
-}
-.wrx-rehearsal-bar button {
-  margin-left: auto;
-  padding: 6px 12px;
-}
-.wrx-entry-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-  margin: 16px 0;
-}
-.wrx-user-entry {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--raised-2);
-  padding: 12px;
-  min-width: 0;
-}
-.wrx-user-entry > div {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.wrx-user-entry small {
-  color: var(--muted);
-}
-.wrx-user-entry dl {
-  margin: 0;
-}
-.wrx-user-entry dl div {
-  padding: 3px 0;
-  font-size: 12px;
-}
+
 .wrx-user-actions,
 .wrx-round-empty {
   display: flex;
@@ -1288,37 +730,12 @@
   flex-wrap: wrap;
   margin-top: 18px;
 }
-.wrx-round-empty span {
-  color: var(--muted);
-  flex: 1;
-}
+
 .wrx-user-actions a {
   color: var(--cyan);
   margin-left: auto;
 }
-.wrx-wallet-choice {
-  width: 100%;
-  margin-top: 10px;
-}
-.wrx.fased-mine-root a.wrx-wallet-choice {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: var(--raised-2);
-  color: var(--text);
-  font-size: 14px;
-}
-.wrx-wallet-state > code {
-  overflow-wrap: anywhere;
-  word-break: break-all;
-}
-.wrx-portfolio-metrics small {
-  font-size: 13px;
-  color: var(--muted);
-}
+
 .wrx-user-round > p {
   margin-top: 12px;
 }
@@ -1344,27 +761,6 @@
   }
 }
 
-.wrx-portfolio-metrics {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-  margin: 20px 0;
-}
-.wrx-portfolio-metrics > .wrx-card {
-  padding: 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-.wrx-portfolio-metrics span {
-  color: var(--muted);
-}
-.wrx-portfolio-metrics strong {
-  font-size: clamp(18px, 2vw, 26px);
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
-}
 @media (max-width: 700px) {
   .wrx-portfolio-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1378,16 +774,16 @@
 }
 
 /* === Source: retail-panels.css === */
-/* Owner-approved compact terminal, Soft Range / rose-red identity. */
+/* Muted Pro compact terminal tokens. */
 .wrx.fased-mine-root {
-  --bg: #15141c;
-  --panel: #1e1d29;
-  --raised: #292738;
-  --line: #373447;
-  --text: #f3f2f7;
-  --muted: #b7b2c8;
-  --pink: #ff456b;
-  --cyan: #27c5da;
+  --bg: #0a0c10;
+  --panel: #0f1218;
+  --raised: #161a22;
+  --line: #222733;
+  --text: #e6e9f0;
+  --muted: #868fa2;
+  --pink: #e5476a;
+  --cyan: #33a9b8;
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
@@ -1404,81 +800,7 @@
   padding: 12px;
   background: var(--panel);
 }
-.wrx-nav {
-  height: 56px;
-  min-height: 56px;
-  padding: 0 16px;
-  gap: 24px;
-  flex-wrap: nowrap;
-}
-.wrx-brand {
-  font-size: 24px;
-  gap: 8px;
-}
-.wrx-brand img {
-  width: 32px;
-  height: 24px;
-  object-fit: contain;
-}
-.wrx-nav nav {
-  gap: 22px;
-  height: 100%;
-  align-items: center;
-  white-space: nowrap;
-}
-.wrx-nav nav > a {
-  height: 100%;
-  border-bottom: 2px solid transparent;
-  font-size: 14px;
-  gap: 6px;
-}
-.wrx-nav nav > a[aria-current] {
-  color: var(--text);
-  border-color: var(--pink);
-}
-.wrx-nav nav > a svg {
-  display: none;
-}
-.wrx-search {
-  flex: 1;
-  max-width: 440px;
-  margin-left: auto;
-  min-width: 120px;
-}
-.wrx-search input {
-  width: 100%;
-  height: 36px;
-  padding: 6px 12px;
-  background: var(--panel);
-}
-.wrx-nav-end {
-  gap: 10px;
-  margin-left: auto;
-}
-.wrx-status {
-  font-size: 12px;
-}
-.wrx-nav .wrx-wallet {
-  padding: 8px 12px;
-  white-space: nowrap;
-  min-height: 36px;
-}
-.wrx.fased-mine-root .wrx-mobile-menu,
-.wrx-mobile-views,
-.wrx-mobile-action {
-  display: none;
-}
-.wrx-rehearsal-bar {
-  min-height: 30px;
-  padding: 4px 16px;
-  background: var(--raised-2);
-  border-bottom: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-rehearsal-bar strong {
-  color: var(--cyan);
-}
+
 .wrx-asset {
   background: var(--raised-2) !important;
   color: var(--text);
@@ -1487,24 +809,7 @@
   font-size: 14px;
   border-radius: 4px;
 }
-.wrx-terminal {
-  grid-template-columns: 232px minmax(0, 1fr) 334px;
-  gap: 8px;
-  padding: 0 12px 12px;
-  align-items: stretch;
-}
-.wrx-market-center {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.wrx-market-info {
-  min-width: 0;
-}
-.wrx.fased-mine-root .wrx-market-info {
-  padding: 12px;
-}
+
 .wrx.fased-mine-root dl {
   margin: 14px 0;
   gap: 12px;
@@ -1515,39 +820,7 @@
 .wrx.fased-mine-root dt {
   font-size: 12px;
 }
-.wrx-market-info h2 {
-  font-size: 14px;
-}
-.wrx-rail-bootstrap {
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  padding: 12px 0;
-  margin: 16px 0;
-}
-.wrx-rail-bootstrap h3 {
-  margin: 0 0 8px;
-}
-.wrx-rail-bootstrap label {
-  display: grid;
-  gap: 5px;
-  margin: 12px 0;
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-rail-bootstrap label span {
-  display: flex;
-  justify-content: space-between;
-  gap: 4px;
-}
-.wrx-rail-bootstrap b {
-  font-weight: 500;
-  color: var(--text);
-}
-.wrx-rail-bootstrap progress {
-  width: 100%;
-  height: 4px;
-  accent-color: var(--cyan);
-}
+
 .wrx.fased-mine-root .wrx-composer {
   padding: 12px;
   display: flex;
@@ -1591,15 +864,7 @@
   border-color: var(--pink);
   background: var(--raised);
 }
-.wrx-shapes .wrx-bars {
-  height: 22px;
-}
-.wrx-shapes .wrx-bar i {
-  background: var(--cyan) !important;
-}
-.wrx-shapes .wrx-bar {
-  min-width: 0;
-}
+
 .wrx-allocation-title {
   display: flex;
   justify-content: space-between;
@@ -1612,25 +877,7 @@
 .wrx-allocation-title .wrx-icon {
   padding: 4px;
 }
-.wrx.fased-mine-root .wrx-distribution {
-  padding: 0;
-  background: transparent;
-  width: 100%;
-  border-radius: 0;
-  display: block;
-}
-.wrx-distribution .wrx-bars {
-  height: 140px;
-  margin: 0;
-  gap: 6px;
-  border-bottom: 1px solid var(--line);
-}
-.wrx-distribution .wrx-bar i {
-  border-radius: 2px 2px 0 0;
-}
-.wrx-distribution .wrx-bar span {
-  display: none;
-}
+
 .wrx-allocation-cards {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0;
@@ -1667,11 +914,7 @@
   padding: 10px;
   min-height: 44px;
 }
-.wrx.fased-mine-root .wrx-records {
-  padding: 0;
-  border-radius: 4px;
-  flex: 1;
-}
+
 .wrx-user-round {
   padding: 12px;
   min-width: 0;
@@ -1725,14 +968,7 @@
   font-size: 12px;
   color: var(--muted);
 }
-.wrx-round-empty {
-  padding: 12px 0 !important;
-  min-height: 0 !important;
-  font-size: 12px;
-}
-.wrx-round-empty .wrx-primary {
-  display: none;
-}
+
 .wrx-activity-header {
   display: flex;
   align-items: center;
@@ -1757,58 +993,18 @@
 .wrx-activity-header a {
   color: var(--violet);
 }
-.wrx.fased-mine-root .wrx-tabs button[aria-pressed="true"] {
-  border-color: var(--pink);
-  background: transparent;
-}
-.wrx.fased-mine-root .wrx-tabs button {
-  border-radius: 0;
-}
-.wrx-footer {
-  padding: 12px 16px;
-  font-size: 12px;
-  border-top: 1px solid var(--line);
-}
-.wrx-menu-links {
-  display: grid;
-  gap: 0;
-}
-.wrx-menu-links a {
-  padding: 12px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  border-bottom: 1px solid var(--line);
-}
+
 .wrx-page,
 .wrx-discover {
   padding: 20px 16px;
   max-width: none;
 }
-.wrx-title {
-  margin-bottom: 16px;
-}
-.wrx-market-card {
-  border-radius: 4px;
-  padding: 16px;
-  gap: 16px;
-}
-.wrx-discover-grid {
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-feature {
-  padding: 12px;
-}
+
 .wrx.fased-mine-root .wrx-empty {
   padding: 18px;
   min-height: 140px;
 }
-.wrx-portfolio-metrics {
-  gap: 8px;
-}
-.wrx-portfolio-metrics .wrx-card {
-  padding: 14px;
-}
+
 .wrx.fased-mine-root .wrx-dialog {
   border-radius: 6px;
   background: var(--panel);
@@ -2066,9 +1262,7 @@
 .wrx-shapes button[data-preset="trend-down"] svg {
   color: var(--range-a);
 }
-.wrx-distribution .wrx-bars {
-  height: 110px;
-}
+
 .wrx-allocation-cards button {
   padding: 6px 0;
   gap: 2px;
@@ -2133,17 +1327,7 @@
     margin: 6px 0;
   }
 }
-.wrx-data-scope {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 10px 0 16px !important;
-}
-.wrx-read-coverage {
-  padding: 10px 12px;
-  color: var(--muted);
-  font-size: 12px;
-  border-bottom: 1px solid var(--line);
-}
+
 /* Approved terminal detail pass: the existing shell, with restrained violet. */
 .wrx.fased-mine-root {
   --violet: #a99af4;
@@ -2192,94 +1376,14 @@
   color: var(--text);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 22%, transparent);
 }
-.wrx.fased-mine-root .wrx-distribution .wrx-bars {
-  height: 130px;
-  padding-top: 12px;
-  gap: 5px;
-}
-.wrx.fased-mine-root .wrx-distribution .wrx-bar {
-  display: flex;
-  justify-content: flex-end;
-  flex-direction: column;
-  align-items: stretch;
-}
-.wrx.fased-mine-root .wrx-bin-group {
-  display: flex;
-  gap: 2px;
-  align-items: stretch;
-  min-height: 0;
-  max-height: 100%;
-}
-.wrx.fased-mine-root .wrx-bin-group i {
-  position: static !important;
-  display: block;
-  width: auto !important;
-  flex: 1;
-  min-width: 0;
-  height: 100% !important;
-  background: var(--allocation-color);
-  border-radius: 2px 2px 0 0;
-  opacity: 0.88;
-}
+
 .wrx.fased-mine-root .wrx-allocation-cards {
   margin-bottom: 10px;
 }
 .wrx.fased-mine-root .wrx-allocation-cards button + button {
   border-left: 1px solid var(--line) !important;
 }
-.wrx.fased-mine-root .wrx-schedule-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-}
-.wrx-schedule-heading h3 {
-  margin: 0;
-  font-size: 13px;
-}
-.wrx-schedule-heading .wrx-icon {
-  padding: 4px;
-}
-.wrx.fased-mine-root .wrx-quick-rounds {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
-}
-.wrx.fased-mine-root .wrx-quick-rounds button {
-  min-height: 28px;
-  padding: 4px 8px;
-  font-size: 11px;
-  border-radius: 4px;
-  background: transparent;
-  border: 1px solid var(--line, var(--line));
-  color: var(--muted, var(--text-2));
-}
-.wrx.fased-mine-root .wrx-quick-rounds button[aria-pressed="true"] {
-  background: var(
-    --violet-surface,
-    color-mix(in srgb, var(--text) 9%, transparent)
-  );
-  border-color: color-mix(in srgb, var(--text) 27%, transparent);
-  color: var(--text);
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-round-schedule .wrx-schedule-trigger {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 40px;
-  padding: 6px 8px;
-  background: var(--raised);
-  color: var(--text);
-  font-size: 12px;
-}
-.wrx.fased-mine-root .wrx-schedule-trigger svg {
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
-}
+
 .wrx.fased-mine-root .wrx-user-round {
   padding: 12px;
 }
@@ -2303,92 +1407,7 @@
   }
 }
 /* Compact asset selection replaces the duplicate market title strip. */
-.wrx-visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-.wrx.fased-mine-root .wrx-terminal {
-  padding-top: 10px;
-}
-.wrx.fased-mine-root .wrx-market-info {
-  align-self: start;
-  padding: 10px;
-}
-.wrx-picker-heading {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  margin-bottom: 10px;
-}
-.wrx.fased-mine-root .wrx-picker-heading h2 {
-  font-size: 15px;
-  margin: 0;
-  flex: 1;
-}
-.wrx-picker-heading > span {
-  font-size: 10px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.wrx-picker-heading .wrx-icon {
-  padding: 3px;
-}
-.wrx.fased-mine-root .wrx-asset-search {
-  width: 100%;
-  min-width: 0;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 7px 9px;
-  font-size: 11px;
-  height: 34px;
-  color: var(--text);
-}
-.wrx-asset-filters {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 9px 0;
-}
-.wrx.fased-mine-root .wrx-asset-filters button {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  background: transparent;
-  color: var(--muted);
-  padding: 5px 8px;
-  font-size: 10px;
-  min-height: 30px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-}
-.wrx.fased-mine-root .wrx-asset-filters svg {
-  width: 12px;
-  height: 12px;
-}
-.wrx.fased-mine-root .wrx-asset-filters button[aria-pressed="true"] {
-  color: var(--text);
-  border-color: color-mix(in srgb, var(--text) 27%, transparent);
-  background: var(--violet-surface);
-}
-.wrx.fased-mine-root .wrx-asset-choice {
-  padding: 10px;
-  border: 1px solid color-mix(in srgb, var(--text) 38%, transparent);
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--text) 2%, transparent);
-}
-.wrx-asset-choice > header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  justify-content: space-between;
-}
+
 .wrx.fased-mine-root .wrx-asset-select {
   display: flex;
   align-items: center;
@@ -2405,74 +1424,7 @@
   width: 28px;
   height: 28px;
 }
-.wrx-asset-choice .wrx-icon {
-  padding: 3px;
-}
-.wrx-asset-choice .wrx-icon[aria-pressed="true"] {
-  color: var(--gold);
-}
-.wrx-asset-choice .wrx-icon[aria-pressed="true"] svg {
-  fill: currentColor;
-}
-.wrx.fased-mine-root .wrx-picker-prices {
-  display: grid;
-  gap: 10px;
-  margin: 12px 0;
-}
-.wrx.fased-mine-root .wrx-picker-prices > div {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-}
-.wrx.fased-mine-root .wrx-picker-prices dt {
-  font-size: 11px;
-}
-.wrx.fased-mine-root .wrx-picker-prices dd {
-  font-size: 21px;
-  margin: 0;
-  font-weight: 600;
-  letter-spacing: -0.025em;
-  line-height: 1.25;
-}
-.wrx.fased-mine-root .wrx-asset-facts {
-  font-size: 11px;
-  color: var(--muted);
-  margin: 10px 0 0;
-  display: flex;
-  gap: 5px;
-}
-.wrx-picker-empty {
-  font-size: 12px;
-  color: var(--muted);
-  padding: 18px 0;
-}
-.wrx.fased-mine-root .wrx-picker-bootstrap {
-  margin-top: 10px;
-  font-size: 10px;
-  color: var(--muted);
-}
-.wrx-picker-bootstrap summary {
-  cursor: pointer;
-  line-height: 1.5;
-}
-.wrx-picker-bootstrap summary > span {
-  display: block;
-  padding-left: 11px;
-  font-size: 10px;
-}
-.wrx.fased-mine-root .wrx-picker-bootstrap .wrx-rail-bootstrap {
-  margin: 8px 0 0;
-  padding: 0;
-  border-bottom: 0;
-}
-.wrx.fased-mine-root .wrx-picker-bootstrap .wrx-rail-bootstrap label {
-  font-size: 10px;
-  margin: 8px 0;
-}
-.wrx.fased-mine-root .wrx-mobile-asset-switch {
-  display: none;
-}
+
 @media (max-width: 1150px) {
   .wrx.fased-mine-root .wrx-mobile-asset-switch {
     display: flex;
@@ -2586,64 +1538,11 @@
   color: var(--text);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 27%, transparent);
 }
-.wrx.fased-mine-root .wrx-shapes .wrx-bars {
-  height: 20px;
-  margin: 0 0 3px;
-  gap: 2px;
-}
-.wrx.fased-mine-root .wrx-shapes .wrx-bar span {
-  display: none;
-}
 
 /* The chart keeps each range as one semantic group while its thin bars add
    the reference's cyan-to-magenta texture. Inline heights come from the
    weight-preserving helper in RetailAllocationChart.tsx. */
-.wrx.fased-mine-root .wrx-allocation-chart {
-  height: 130px;
-  gap: 5px;
-  margin: 0;
-  padding: 10px 3px 0;
-  align-items: end;
-  border-bottom: 1px solid var(--line);
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bar {
-  align-items: stretch;
-  gap: 5px;
-  min-width: 0;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bin-group {
-  display: flex;
-  align-items: end;
-  gap: 2px;
-  width: 100%;
-  height: calc(100% - 20px);
-  min-height: 0;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bin-group i {
-  display: block;
-  flex: 1 1 0;
-  width: auto;
-  min-width: 0;
-  min-height: 0;
-  max-height: 100%;
-  height: var(--microbar-height) !important;
-  background: var(--microbar-color) !important;
-  border-radius: 2px 2px 0 0;
-  opacity: 0.96;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bar > span {
-  height: 15px;
-  color: var(--muted);
-  font-size: 10px;
-  text-align: center;
-}
-.wrx.fased-mine-root .wrx-allocation-preview .wrx-allocation-chart {
-  height: 150px;
-  margin: 14px 0 8px;
-}
-.wrx.fased-mine-root .wrx-distribution .wrx-allocation-chart {
-  height: 130px;
-}
+
 @media (max-width: 750px) {
   .wrx.fased-mine-root .wrx-shapes {
     gap: 5px;
@@ -2689,9 +1588,7 @@
   margin-top: 7px;
 }
 /* WEN Carbon-Obsidian surfaces: sharp neutral slate contrast, Rose-to-Emerald identity. */
-.wrx.fased-mine-root {
-  background: var(--bg);
-}
+
 .wrx.fased-mine-root {
   --bg: #0a0c10;
   --panel: #11141b;
@@ -2732,10 +1629,7 @@
   background: var(--raised) !important;
   color: var(--text);
 }
-.wrx.fased-mine-root .wrx-asset-choice {
-  background: var(--raised);
-  border: 1px solid var(--line) !important;
-}
+
 .wrx.fased-mine-root .rmc-toolbar,
 .wrx.fased-mine-root .rmc-tabs,
 .wrx.fased-mine-root .wrx-user-round > header,
@@ -2743,10 +1637,7 @@
 .wrx.fased-mine-root .wrx-range-band {
   border-color: var(--line) !important;
 }
-.wrx.fased-mine-root .wrx-tabs button[aria-pressed="true"],
-.wrx.fased-mine-root .rmc-tabs button[aria-selected="true"] {
-  box-shadow: inset 0 -2px var(--pink);
-}
+
 .wrx.fased-mine-root .wrx-shapes {
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -2794,58 +1685,7 @@
   text-align: center;
   white-space: normal;
 }
-.wrx.fased-mine-root .wrx-distribution .wrx-allocation-chart {
-  height: 112px;
-  gap: 4px;
-  padding-top: 16px;
-  position: relative;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bar {
-  position: relative;
-  gap: 0;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bar:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 2px;
-  right: -2.5px;
-  bottom: 0;
-  width: 1px;
-  background: linear-gradient(
-    180deg,
-    transparent 0%,
-    color-mix(in srgb, var(--muted) 22%, transparent) 40%,
-    color-mix(in srgb, var(--muted) 42%, transparent) 100%
-  );
-  pointer-events: none;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bound-tick {
-  position: absolute;
-  top: -13px;
-  right: -2px;
-  transform: translateX(50%);
-  font-style: normal;
-  font-size: 8.5px;
-  font-weight: 600;
-  color: var(--muted);
-  white-space: nowrap;
-  pointer-events: none;
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.02em;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bin-group {
-  gap: 1px;
-  height: 100%;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bin-group i {
-  border-radius: 1px 1px 0 0;
-  opacity: 1;
-}
-.wrx.fased-mine-root .wrx-allocation-chart .wrx-bin-group i.has-fill {
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.34),
-    inset 0 -8px 12px rgba(10, 12, 16, 0.26);
-}
+
 .wrx.fased-mine-root .wrx-allocation-cards button + button {
   border: 0 !important;
 }
@@ -2889,9 +1729,7 @@
 .wrx.fased-mine-root .wrx-shapes button svg {
   color: var(--text-2) !important;
 }
-.wrx.fased-mine-root .wrx-shapes button[aria-pressed="true"] svg {
-  color: var(--text) !important;
-}
+
 .wrx.fased-mine-root .wrx-allocation-cards small {
   max-width: 100%;
   min-width: 0;
@@ -2905,59 +1743,9 @@
 .wrx.fased-mine-root .wrx-allocation-cards small img {
   flex-shrink: 0;
 }
-.wrx.fased-mine-root .wrx-mobile-views button[aria-pressed="true"] {
-  background: var(--raised-2);
-  color: var(--text);
-  box-shadow: none;
-  border-radius: 4px;
-}
+
 /* A quiet header and shared histogram-led allocation dialogs. */
-.wrx.fased-mine-root .wrx-brand {
-  font-size: 18px;
-  font-weight: 650;
-  line-height: 24px;
-  gap: 7px;
-  letter-spacing: 0;
-}
-.wrx.fased-mine-root .wrx-brand img {
-  width: 24px;
-  height: 18px;
-  object-fit: contain;
-}
-.wrx.fased-mine-root .wrx-cluster-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  margin-left: -14px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
-  color: var(--range-b);
-  border: 1px solid color-mix(in srgb, var(--range-b) 40%, transparent);
-  background: color-mix(in srgb, var(--range-b) 10%, transparent);
-  white-space: nowrap;
-}
-.wrx.fased-mine-root .wrx-more-button svg {
-  display: block;
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-menu-links a {
-  font-size: 15px;
-  color: var(--text);
-  padding: 12px 4px;
-  min-height: 44px;
-  border: 0;
-}
-.wrx.fased-mine-root .wrx-menu-links svg {
-  width: 18px;
-  height: 18px;
-  color: var(--muted);
-}
+
 .wrx.fased-mine-root .wrx-dialog {
   padding: 16px;
   box-shadow: 0 14px 48px #0006;
@@ -2994,22 +1782,7 @@
   margin: 8px 0 14px;
   min-width: 0;
 }
-.wrx.fased-mine-root .wrx-modal-distribution .wrx-allocation-chart {
-  height: 138px;
-  gap: 1px;
-  padding-top: 6px;
-}
-.wrx.fased-mine-root .wrx-modal-distribution .wrx-bin-group {
-  height: calc(100% - 20px);
-  gap: 1px;
-}
-.wrx.fased-mine-root .wrx-modal-distribution .wrx-bar > span {
-  display: block;
-  height: 20px;
-  line-height: 20px;
-  color: var(--muted);
-  font-size: 11px;
-}
+
 .wrx.fased-mine-root .wrx-allocation-row {
   display: block;
   margin: 10px 0;
@@ -3246,45 +2019,6 @@
     min-height: 28px;
   }
 }
-.wrx.fased-mine-root .wrx-session-setup {
-  display: grid;
-  gap: 12px;
-}
-.wrx.fased-mine-root .wrx-session-setup > label {
-  display: grid;
-  gap: 6px;
-}
-.wrx.fased-mine-root .wrx-session-setup input[type="text"],
-.wrx.fased-mine-root .wrx-session-setup input[type="password"],
-.wrx.fased-mine-root .wrx-session-setup input[type="file"] {
-  width: 100%;
-  min-width: 0;
-  padding: 10px;
-  background: var(--raised);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-.wrx.fased-mine-root .wrx-session-setup fieldset {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-  border: 0;
-  padding: 0;
-  margin: 0;
-}
-.wrx.fased-mine-root .wrx-session-setup fieldset label {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-.wrx.fased-mine-root .wrx-session-setup p {
-  margin: 0;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-session-setup button {
-  min-height: 42px;
-}
 
 /* Keep navigation available while each desktop terminal pane scrolls smoothly. */
 
@@ -3422,15 +2156,7 @@
   border-color: var(--pink);
   color: var(--text);
 }
-.wrx.fased-mine-root .wrx-composer-pane {
-  padding-bottom: 14px;
-}
-.wrx.fased-mine-root .wrx-budget-preview,
-.wrx.fased-mine-root .wrx-composer .wrx-data-scope {
-  font-size: 12px;
-  color: var(--muted);
-  margin: 8px 0;
-}
+
 .wrx.fased-mine-root .wrx-round-status {
   display: flex;
   justify-content: space-between;
@@ -3449,65 +2175,11 @@
   font-size: 15px;
   margin: 4px 0 10px;
 }
-.wrx.fased-mine-root .wrx-session-funds {
-  display: grid;
-  gap: 8px;
-  margin-top: 18px;
-}
-.wrx.fased-mine-root .wrx-session-funds button {
-  justify-self: start;
-}
-.wrx.fased-mine-root .wrx-session-funds input {
-  max-width: 100%;
-}
-.wrx.fased-mine-root .wrx-session-balance {
-  display: grid;
-  gap: 6px;
-}
-.wrx.fased-mine-root .wrx-session-funds small {
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-existing-toggle {
-  display: block;
-  margin: 12px 0;
-  padding: 9px 0;
-  background: none;
-  border: 0;
-  color: var(--muted);
-  text-align: left;
-}
-.wrx.fased-mine-root .wrx-claims .retail-wallet-content section {
-  padding: 10px 0;
-  border-top: 1px solid var(--line);
-}
-.wrx.fased-mine-root .wrx-claims .retail-wallet-content label {
-  display: block;
-  margin: 8px 0;
-}
+
 .wrx.fased-mine-root .wrx-entry-table td[colspan] {
   text-align: left;
 }
-.wrx.fased-mine-root .wrx-expired-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-}
-.wrx.fased-mine-root .wrx-expired-row .wrx-error {
-  margin-top: 0 !important;
-}
-.wrx.fased-mine-root .wrx-expired-reset {
-  min-height: 28px;
-  padding: 4px 10px;
-  background: var(--violet-surface);
-  color: var(--text);
-  border: 1px solid color-mix(in srgb, var(--text) 27%, transparent);
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-}
+
 .wrx.fased-mine-root .wrx-jobs-card {
   padding: 12px 14px;
 }
@@ -3591,35 +2263,7 @@
 }
 
 /* Asset rail on-chain lifecycle, LP, treasury & staking details */
-.wrx.fased-mine-root .wrx-asset-subrow {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin: 8px 0 4px;
-}
-.wrx.fased-mine-root .wrx-asset-subrow .wrx-asset-facts {
-  margin: 0;
-}
-.wrx.fased-mine-root .wrx-rail-info {
-  background: transparent !important;
-  color: var(--muted) !important;
-  box-shadow: none !important;
-  padding: 4px !important;
-}
-.wrx.fased-mine-root .wrx-rail-info:hover {
-  color: var(--text) !important;
-  background: color-mix(in srgb, var(--text) 3%, transparent) !important;
-}
-.wrx.fased-mine-root .wrx-status-text.is-graduated {
-  color: var(--range-d) !important;
-}
-.wrx.fased-mine-root .wrx-status-text.is-bootstrap {
-  color: var(--range-a) !important;
-}
-.wrx.fased-mine-root .wrx-status-text.is-paused {
-  color: var(--gold) !important;
-}
+
 .wrx.fased-mine-root .wrx-lifecycle-badge {
   display: inline-flex;
   align-items: center;
@@ -3650,82 +2294,6 @@
   background: color-mix(in srgb, var(--range-a) 11%, transparent);
   color: var(--range-a);
   border: 1px solid color-mix(in srgb, var(--range-a) 27%, transparent);
-}
-.wrx.fased-mine-root .wrx-rail-protocol {
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  display: grid;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-asset-metrics {
-  margin: 0 !important;
-  display: grid;
-  gap: 7px !important;
-}
-.wrx.fased-mine-root .wrx-asset-metrics > div {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-}
-.wrx.fased-mine-root .wrx-asset-metrics dt {
-  font-size: 11px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.wrx.fased-mine-root .wrx-asset-metrics dd {
-  margin: 0;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text);
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  min-width: 0;
-  white-space: nowrap;
-}
-.wrx.fased-mine-root .wrx-lp-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-.wrx.fased-mine-root .wrx-burned-pill {
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-size: 9px;
-  font-weight: 700;
-  background: color-mix(in srgb, var(--range-d) 16%, var(--panel));
-  color: var(--d-text);
-  white-space: nowrap;
-}
-.wrx.fased-mine-root .wrx-lp-row a {
-  color: var(--violet);
-  font-size: 11px;
-  text-decoration: none;
-}
-.wrx.fased-mine-root .wrx-lp-row a:hover {
-  text-decoration: underline;
-}
-.wrx.fased-mine-root .wrx-rail-stake-link {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 8px;
-  border-radius: 5px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  text-decoration: none;
-}
-.wrx.fased-mine-root .wrx-rail-stake-link:hover {
-  background: color-mix(in srgb, var(--range-d) 10%, transparent);
-  border-color: color-mix(in srgb, var(--range-d) 40%, transparent);
-  color: var(--d-text);
 }
 
 /* Past rounds, cross-round claims & inline reveal pill */
@@ -3777,32 +2345,7 @@
 .wrx.fased-mine-root .wrx-entry-table tr.is-selected {
   background: color-mix(in srgb, var(--text) 6%, transparent);
 }
-.wrx.fased-mine-root .wrx-past-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 5px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-past-hint b {
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-past-hint button {
-  min-height: 28px;
-  padding: 4px 10px;
-  border-radius: 4px;
-  background: var(--violet-surface);
-  border: 1px solid color-mix(in srgb, var(--text) 27%, transparent);
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-}
+
 .wrx.fased-mine-root .wrx-cross-claims {
   margin-top: 12px;
   padding-top: 10px;
@@ -3848,144 +2391,7 @@
 }
 
 /* WEN rail fine bar-meter histogram, composer quick chips & bottom telemetry bar */
-.wrx.fased-mine-root .wrx-asset-head-end {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-.wrx.fased-mine-root .wrx-rail-pulse {
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
-  display: grid;
-  gap: 7px;
-}
-.wrx.fased-mine-root .wrx-rail-pulse > header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-rail-pulse > header button {
-  min-height: 24px;
-  padding: 2px 9px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  color: var(--text);
-  cursor: pointer;
-}
-.wrx.fased-mine-root .wrx-rail-pulse > header button:hover {
-  border-color: color-mix(in srgb, var(--range-a) 53%, transparent);
-  background: color-mix(in srgb, var(--range-a) 12%, transparent);
-  color: var(--a-text);
-}
-.wrx.fased-mine-root .wrx-rail-meter-wrap {
-  position: relative;
-  height: 68px;
-  padding-top: 8px;
-  border-bottom: 1px solid var(--line);
-  overflow: visible;
-}
-.wrx.fased-mine-root .wrx-rail-meter-bars {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 3px;
-  align-items: end;
-  height: 100%;
-}
-.wrx.fased-mine-root .wrx-rail-meter-group {
-  position: relative;
-  display: flex;
-  align-items: flex-end;
-  gap: 1px;
-  height: 100%;
-  opacity: 0.88;
-  transition: opacity 0.15s ease;
-}
-.wrx.fased-mine-root .wrx-rail-meter-group:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  right: -2px;
-  bottom: 0;
-  width: 1px;
-  background: color-mix(in srgb, var(--muted) 18%, transparent);
-  pointer-events: none;
-}
-.wrx.fased-mine-root .wrx-rail-meter-group.is-current {
-  opacity: 1;
-}
-.wrx.fased-mine-root .wrx-rail-meter-group i {
-  display: block;
-  flex: 1;
-  min-width: 0;
-  border-radius: 1px 1px 0 0;
-  box-shadow:
-    inset 0 2px 0 rgba(255, 255, 255, 0.32),
-    inset 0 -6px 10px rgba(10, 12, 16, 0.24);
-  transition: height 0.22s ease;
-}
-.wrx.fased-mine-root .wrx-rail-meter-needle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 1.5px;
-  margin-left: -0.75px;
-  background: var(--text);
-  box-shadow: 0 0 6px rgba(242, 244, 248, 0.75);
-  pointer-events: none;
-}
-.wrx.fased-mine-root .wrx-rail-meter-axis {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 3px;
-  text-align: center;
-}
-.wrx.fased-mine-root .wrx-rail-meter-tick {
-  display: grid;
-  justify-items: center;
-  gap: 1px;
-}
-.wrx.fased-mine-root .wrx-rail-meter-tick b {
-  font-size: 11px;
-  line-height: 1.1;
-  font-weight: 700;
-}
-.wrx.fased-mine-root .wrx-rail-meter-tick small {
-  font-size: 10px;
-  color: var(--muted);
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-rail-meter-tick.is-current small {
-  color: var(--text);
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-rail-pulse-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 11px;
-  color: var(--muted);
-  padding-top: 2px;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-rail-skew {
-  font-weight: 600;
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-rail-skew.is-bullish {
-  color: var(--range-d);
-}
-.wrx.fased-mine-root .wrx-rail-skew.is-bearish {
-  color: var(--range-a);
-}
+
 .wrx.fased-mine-root .wrx-strategy-tools {
   display: inline-flex;
   align-items: center;
@@ -4005,46 +2411,11 @@
   color: var(--text);
   border-color: var(--line-strong);
 }
-.wrx.fased-mine-root .wrx-deposit-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-deposit-head small {
-  font-size: 11px;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
+
 .wrx.fased-mine-root .wrx-composer .wrx-amount {
   margin-top: 2px;
 }
-.wrx.fased-mine-root .wrx-sol-chips {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin: 6px 0 4px;
-}
-.wrx.fased-mine-root .wrx-sol-chips button {
-  flex: 1;
-  min-height: 26px;
-  padding: 3px 4px;
-  border-radius: 4px;
-  border: 1px solid var(--line);
-  background: var(--raised);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-sol-chips button[aria-pressed="true"],
-.wrx.fased-mine-root .wrx-sol-chips button:hover {
-  border-color: color-mix(in srgb, var(--range-a) 40%, transparent);
-  color: var(--a-text);
-  background: color-mix(in srgb, var(--range-a) 10%, transparent);
-}
+
 .wrx.fased-mine-root .wrx-telemetry-bar {
   display: flex;
   align-items: center;
@@ -4082,157 +2453,14 @@
   align-items: center;
   gap: 14px;
 }
-.wrx.fased-mine-root .wrx-tel-right {
-  margin-left: auto;
-  color: var(--range-d);
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-menu-button-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 12px;
-  padding: 12px;
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  font-size: 14px;
-}
-.wrx.fased-mine-root .wrx-menu-button-row svg {
-  width: 18px;
-  height: 18px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-more-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  height: 100%;
-}
-.wrx.fased-mine-root .wrx-more-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 8px;
-  background: transparent;
-  border: 0;
-  color: var(--muted);
-  font-size: 14px;
-  border-radius: 5px;
-}
-.wrx.fased-mine-root .wrx-more-button:hover,
-.wrx.fased-mine-root .wrx-more-button[aria-expanded="true"] {
-  color: var(--text);
-  background: var(--raised);
-}
+
 .wrx.fased-mine-root .wrx-caret {
   font-size: 11px;
   opacity: 0.8;
 }
-.wrx.fased-mine-root .wrx-more-menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  min-width: 210px;
-  padding: 6px;
-  border-radius: 8px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
-  display: grid;
-  gap: 2px;
-  z-index: 50;
-}
-.wrx.fased-mine-root .wrx-more-menu a,
-.wrx.fased-mine-root .wrx-more-menu button {
-  width: 100%;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 10px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text);
-  font-size: 13px;
-  font-weight: 500;
-  text-align: left;
-  line-height: 1;
-}
-.wrx.fased-mine-root .wrx-more-menu a:hover,
-.wrx.fased-mine-root .wrx-more-menu button:hover {
-  background: var(--raised);
-}
-.wrx.fased-mine-root .wrx-more-menu svg {
-  display: inline-block !important;
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
-  flex: none;
-}
-.wrx.fased-mine-root .wrx-more-menu .wrx-ext {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx.fased-mine-root .rmc-skeleton {
-  height: 469px;
-  border-radius: 4px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-}
 
 /* Shared high-density headers & key-value rows */
-.wrx.fased-mine-root .wrx-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-}
-.wrx.fased-mine-root .wrx-title-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.wrx.fased-mine-root .wrx-ghost-link {
-  display: inline-flex;
-  align-items: center;
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 12px;
-  text-decoration: none;
-}
-.wrx.fased-mine-root .wrx-ghost-link:hover {
-  color: var(--text);
-  border-color: var(--violet);
-}
-.wrx.fased-mine-root .wrx-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 10px;
-}
-.wrx.fased-mine-root .wrx-panel-head h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-panel-head a {
-  font-size: 12px;
-  color: var(--violet);
-  text-decoration: none;
-}
+
 .wrx.fased-mine-root .wrx-dense-dl {
   margin: 0 !important;
   display: grid;
@@ -4256,19 +2484,6 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.wrx.fased-mine-root .wrx-inline-dl {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px !important;
-}
-.wrx.fased-mine-root .wrx-inline-dl > div {
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-  padding: 8px 10px;
-  border-radius: 5px;
-  background: var(--raised);
-  border: 1px solid var(--line);
-}
 
 /* 2-Column Stake Terminal */
 .wrx.fased-mine-root .wrx-stake-page {
@@ -4280,11 +2495,7 @@
   align-content: start;
   min-height: 0;
 }
-.wrx.fased-mine-root .wrx-stake-kpis {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
-}
+
 .wrx.fased-mine-root .wrx-kpi {
   display: grid;
   gap: 4px;
@@ -4311,19 +2522,12 @@
 .wrx.fased-mine-root .wrx-kpi.is-highlight b {
   color: var(--e-text);
 }
-.wrx.fased-mine-root .wrx-stake-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(300px, 380px);
-  gap: 12px;
-  align-items: start;
-}
+
 .wrx.fased-mine-root .wrx-stake-left {
   display: grid;
   gap: 10px;
 }
-.wrx.fased-mine-root .wrx-stake-panel {
-  padding: 14px;
-}
+
 .wrx.fased-mine-root .wrx-stream-pill {
   font-size: 11px;
   font-weight: 600;
@@ -4352,10 +2556,7 @@
   color: var(--muted);
   font-weight: 500;
 }
-.wrx.fased-mine-root .wrx-sub-metric {
-  font-size: 12px;
-  color: var(--muted);
-}
+
 .wrx.fased-mine-root .wrx-position-bar {
   display: flex;
   height: 6px;
@@ -4408,16 +2609,6 @@
   color: var(--text);
   background: var(--violet-surface);
 }
-.wrx.fased-mine-root .wrx-stake-cta-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  margin-top: 4px;
-}
-.wrx.fased-mine-root .wrx-stake-cta-row button {
-  min-height: 42px;
-  font-weight: 600;
-}
 
 /* Unified Portfolio Command Center */
 .wrx.fased-mine-root .wrx-portfolio-page {
@@ -4429,82 +2620,7 @@
   align-content: start;
   min-height: 0;
 }
-.wrx.fased-mine-root .wrx-portfolio-summary {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-summary-card {
-  display: grid;
-  gap: 6px;
-  padding: 12px 14px;
-  align-content: start;
-}
-.wrx.fased-mine-root .wrx-summary-card.is-highlight {
-  border-color: color-mix(in srgb, var(--range-a) 27%, transparent);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--range-a) 16%, var(--panel)),
-    var(--raised)
-  );
-}
-.wrx.fased-mine-root .wrx-summary-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-summary-head a {
-  font-size: 11px;
-  color: var(--violet);
-  text-decoration: none;
-}
-.wrx.fased-mine-root .wrx-summary-label {
-  font-size: 11px;
-  color: var(--muted);
-  font-weight: 500;
-}
-.wrx.fased-mine-root .wrx-summary-value {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-summary-value small {
-  font-size: 12px;
-  color: var(--muted);
-  font-weight: 500;
-}
-.wrx.fased-mine-root .wrx-summary-sub {
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-inline-cta {
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--range-a) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--range-a) 40%, transparent);
-  color: var(--a-text);
-  font-size: 11px;
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-holdings-stack {
-  display: grid;
-  gap: 14px;
-  padding-top: 12px;
-}
-.wrx.fased-mine-root .wrx-holdings-section {
-  display: grid;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--line);
-}
-.wrx.fased-mine-root .wrx-holdings-section:last-child {
-  border-bottom: 0;
-  padding-bottom: 0;
-}
+
 .wrx.fased-mine-root .wrx-muted-line {
   margin: 0;
   font-size: 12px;
@@ -4515,58 +2631,13 @@
   gap: 12px;
   padding-top: 12px;
 }
-.wrx.fased-mine-root .wrx-advanced-funds {
-  border-top: 1px solid var(--line);
-  padding-top: 10px;
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-advanced-funds summary {
-  cursor: pointer;
-}
+
 .wrx.fased-mine-root .wrx-history-section {
   display: grid;
   gap: 10px;
   padding-top: 12px;
 }
-.wrx.fased-mine-root .wrx-history-grid {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  overflow: hidden;
-}
-.wrx.fased-mine-root .wrx-history-head,
-.wrx.fased-mine-root .wrx-history-row {
-  display: grid;
-  grid-template-columns: 100px 60px 1fr 1fr 1fr 1fr 96px;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 12px;
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-history-head {
-  background: var(--raised);
-  color: var(--muted);
-  font-size: 11px;
-  border-bottom: 1px solid var(--line);
-}
-.wrx.fased-mine-root .wrx-history-row {
-  border-bottom: 1px solid var(--line);
-}
-.wrx.fased-mine-root .wrx-history-row:last-child {
-  border-bottom: 0;
-}
-.wrx.fased-mine-root .wrx-history-row > span:not(:first-child),
-.wrx.fased-mine-root .wrx-history-head > span:not(:first-child) {
-  text-align: right;
-}
-.wrx.fased-mine-root .wrx-history-row button {
-  justify-self: end;
-}
+
 .wrx.fased-mine-root .wrx-verified-ops {
   padding-top: 8px;
   border-top: 1px solid var(--line);
@@ -4610,47 +2681,6 @@
 }
 
 /* Interactive drag-to-draw curve, target-round picker, unified claims, swap tab & settlement toast */
-.wrx.fased-mine-root .wrx-allocation-chart.is-interactive {
-  cursor: ns-resize;
-  user-select: none;
-  touch-action: none;
-}
-.wrx.fased-mine-root .wrx-allocation-chart.is-interactive:hover {
-  background: linear-gradient(
-    180deg,
-    transparent,
-    color-mix(in srgb, var(--range-d) 4%, transparent)
-  );
-}
-.wrx.fased-mine-root .wrx-target-rounds {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  margin-top: 6px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-target-rounds button {
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--line);
-  background: transparent;
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-target-rounds button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--range-a) 10%, transparent);
-  border-color: color-mix(in srgb, var(--range-a) 40%, transparent);
-  color: var(--a-text);
-}
-.wrx.fased-mine-root .wrx-target-rounds time {
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-}
 
 .wrx.fased-mine-root .wrx-unified-claims {
   display: grid;
@@ -4666,9 +2696,7 @@
   justify-content: space-between;
   gap: 8px;
 }
-.wrx.fased-mine-root .wrx-claims-subhead {
-  justify-content: flex-end;
-}
+
 .wrx.fased-mine-root .wrx-claims-head h2 {
   margin: 0;
   font-size: 15px;
@@ -4697,21 +2725,7 @@
   color: var(--text);
   background: var(--violet-surface);
 }
-.wrx.fased-mine-root .wrx-live-pill {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--range-e) 13%, transparent);
-  color: var(--e-text);
-  font-size: 11px;
-  font-weight: 600;
-  cursor: pointer;
-}
-.wrx.fased-mine-root .wrx-live-pill:hover {
-  background: color-mix(in srgb, var(--range-e) 21%, transparent);
-}
+
 .wrx.fased-mine-root .wrx-lookup-modal {
   display: grid;
   gap: 14px;
@@ -4914,30 +2928,6 @@
   font-size: 11px;
   font-weight: 600;
 }
-.wrx.fased-mine-root .wrx-advanced-claims {
-  border-top: 1px solid var(--line);
-  padding-top: 8px;
-  font-size: 11px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-advanced-claims summary {
-  cursor: pointer;
-}
-.wrx.fased-mine-root .wrx-advanced-claims-body {
-  display: grid;
-  gap: 10px;
-  padding-top: 10px;
-}
-.wrx.fased-mine-root .wrx-session-funds-bar {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.wrx.fased-mine-root .wrx-session-funds h3 {
-  margin: 0;
-  font-size: 12px;
-  color: var(--text);
-}
 
 .wrx.fased-mine-root .wrx-swap-panel {
   display: grid;
@@ -4995,42 +2985,13 @@
 }
 
 /* Tier 1 Cap Gate bar & Tier 3 Protocol Tab */
-.wrx.fased-mine-root .wrx-cap-gate-row {
-  flex-wrap: wrap !important;
-  row-gap: 4px !important;
-}
-.wrx.fased-mine-root .wrx-cap-gate-bar {
-  flex-basis: 100%;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--raised);
-  overflow: hidden;
-  display: block;
-}
-.wrx.fased-mine-root .wrx-cap-gate-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    var(--range-a),
-    var(--range-b) 45%,
-    var(--range-d)
-  );
-  transition: width 0.25s ease;
-}
+
 .wrx.fased-mine-root .wrx-proto-panel {
   display: grid;
   gap: 10px;
   padding-top: 10px;
 }
-.wrx.fased-mine-root .wrx-proto-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
+
 .wrx.fased-mine-root .wrx-proto-toggle {
   display: inline-flex;
   gap: 2px;
@@ -5053,28 +3014,7 @@
   background: var(--raised-2);
   color: var(--text);
 }
-.wrx.fased-mine-root .wrx-proto-reserves {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-proto-reserves b {
-  color: var(--text);
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-proto-reserves small {
-  color: var(--muted);
-  font-size: 10px;
-}
-.wrx.fased-mine-root .wrx-proto-kpis {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-}
+
 .wrx.fased-mine-root .wrx-proto-kpi {
   display: grid;
   gap: 2px;
@@ -5114,37 +3054,11 @@
   font-size: 11px;
   font-weight: 700;
 }
-.wrx.fased-mine-root .wrx-crowd-bar {
-  display: inline-flex;
-  width: 72px;
-  height: 8px;
-  border-radius: 3px;
-  overflow: hidden;
-  background: var(--raised);
-  gap: 1px;
-  vertical-align: middle;
-}
-.wrx.fased-mine-root .wrx-crowd-bar i {
-  display: block;
-  height: 100%;
-}
+
 .wrx.fased-mine-root .wrx-proto-muted {
   color: var(--muted);
 }
-.wrx.fased-mine-root .wrx-tel-legal {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  margin-left: 14px;
-}
-.wrx.fased-mine-root .wrx-tel-legal a {
-  color: var(--muted);
-  text-decoration: none;
-  font-size: 11px;
-}
-.wrx.fased-mine-root .wrx-tel-legal a:hover {
-  color: var(--text);
-}
+
 .wrx.fased-mine-root .wrx-markets-drawer {
   display: grid;
   gap: 8px;
@@ -5238,17 +3152,7 @@
   background: color-mix(in srgb, var(--range-d) 10%, transparent);
   color: var(--range-d);
 }
-.wrx.fased-mine-root .wrx-proto-controls {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.wrx.fased-mine-root .wrx-lb-wallet {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
+
 .wrx.fased-mine-root .wrx-lb-pos {
   color: var(--range-d);
   font-weight: 600;
@@ -5332,39 +3236,7 @@
 }
 
 /* Dedicated Leaderboard Page */
-.wrx-lb-page {
-  display: grid;
-  gap: 14px;
-  max-width: none;
-  width: 100%;
-  margin: 0;
-  padding: 16px 16px 28px;
-}
-.wrx-lb-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.wrx-lb-title-group {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 14px;
-}
-.wrx-lb-title-group h1 {
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-.wrx-lb-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-}
+
 .wrx-lb-search {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -5378,43 +3250,7 @@
   outline: none;
   border-color: var(--range-a);
 }
-.wrx-lb-kpis {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
-  gap: 10px;
-}
-.wrx-lb-table-card {
-  padding: 12px;
-}
-.wrx-lb-rounds-layout {
-  display: grid;
-  grid-template-columns: minmax(290px, 380px) minmax(0, 1fr);
-  gap: 14px;
-  align-items: start;
-}
-.wrx-lb-rounds-list,
-.wrx-lb-round-detail {
-  padding: 12px;
-}
-.wrx-lb-pane-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 10px;
-}
-.wrx-lb-pane-head h2 {
-  margin: 0;
-  font-size: 0.92rem;
-  font-weight: 600;
-}
-.wrx-lb-submeta {
-  display: block;
-  margin-top: 2px;
-  font-size: 0.74rem;
-  color: var(--text-2);
-}
+
 .wrx-lb-round-row {
   cursor: pointer;
 }
@@ -5452,41 +3288,7 @@
 .retail-market-chart *::before {
   box-sizing: border-box;
 }
-.retail-market-chart .rmc-heading {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 20px 22px 16px;
-}
-.retail-market-chart .rmc-heading > div:first-child {
-  display: grid;
-  gap: 3px;
-}
-.retail-market-chart .rmc-market-label {
-  font-size: 12px;
-  color: var(--muted, var(--text-2));
-}
-.retail-market-chart .rmc-price {
-  font-size: clamp(23px, 3vw, 30px);
-  font-weight: 600;
-  letter-spacing: -0.04em;
-  font-variant-numeric: tabular-nums;
-}
-.retail-market-chart .rmc-status {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 7px 10px;
-  flex-wrap: wrap;
-  font-size: 10px;
-  max-width: 55%;
-}
-.retail-market-chart .rmc-status > :last-child {
-  flex-basis: 100%;
-  text-align: right;
-}
+
 .retail-market-chart .rmc-source,
 .retail-market-chart .rmc-phase {
   border-radius: 5px;
@@ -5498,42 +3300,14 @@
   background: color-mix(in srgb, var(--range-e) 8%, transparent);
   color: var(--text);
 }
-.retail-market-chart .rmc-phase {
-  color: var(--text-2);
-  background: color-mix(in srgb, var(--text) 4%, transparent);
-}
+
 .retail-market-chart .rmc-muted {
   color: var(--muted, var(--text-2));
 }
 .retail-market-chart .rmc-stale {
   color: var(--range-a);
 }
-.retail-market-chart .rmc-tabs {
-  display: flex;
-  gap: 24px;
-  border-bottom: 1px solid var(--line, var(--line));
-  padding: 0 22px;
-}
-.retail-market-chart .rmc-tabs button,
-.retail-market-chart .rmc-ranges button {
-  appearance: none;
-  background: transparent;
-  border: 0;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
-}
-.retail-market-chart .rmc-tabs button {
-  padding: 11px 0 12px;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  color: var(--muted, var(--text-2));
-  font-size: 13px;
-}
-.retail-market-chart .rmc-tabs button[aria-selected="true"] {
-  color: var(--text);
-  border-color: var(--range-e);
-}
+
 .retail-market-chart button:focus-visible,
 .retail-market-chart .rmc-data-table summary:focus-visible,
 .retail-market-chart .rmc-table-scroll:focus-visible {
@@ -5544,42 +3318,7 @@
 .retail-market-chart [hidden] {
   display: none;
 }
-.retail-market-chart .rmc-chart-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 82px;
-  height: 266px;
-  padding-right: 10px;
-}
-.retail-market-chart .rmc-svg {
-  display: block;
-  width: 100%;
-  height: 100%;
-  overflow: visible;
-}
-.retail-market-chart .rmc-price-axis {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  padding: 13px 0 12px 4px;
-  color: var(--muted, var(--text-2));
-  font-size: 10px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.retail-market-chart .rmc-time-axis {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 0 98px 12px 16px;
-  color: var(--muted, var(--text-2));
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-.retail-market-chart .rmc-grid {
-  stroke: var(--line, var(--line));
-  opacity: 0.6;
-}
+
 .retail-market-chart .rmc-unavailable {
   min-height: 228px;
   display: flex;
@@ -5604,62 +3343,7 @@
   font-size: 11px;
   max-width: 285px;
 }
-.retail-market-chart .rmc-ranges {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  border-top: 1px solid var(--line, var(--line));
-}
-.retail-market-chart .rmc-ranges button {
-  display: grid;
-  gap: 2px;
-  padding: 11px 4px;
-  min-width: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-}
-.retail-market-chart .rmc-ranges button + button {
-  border-left: 1px solid var(--line, var(--line));
-}
-.retail-market-chart .rmc-ranges b {
-  font-size: 12px;
-  color: var(--rmc-range-color);
-}
-.retail-market-chart .rmc-ranges span {
-  color: var(--muted, var(--text-2));
-  font-size: 10px;
-  line-height: 1.4;
-}
-.retail-market-chart .rmc-ranges button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--text) 2%, transparent);
-  border-bottom-color: var(--pink, var(--range-a));
-}
-.retail-market-chart .rmc-ranges button:hover {
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-}
-.retail-market-chart .rmc-range-note {
-  font-size: 11px;
-  color: var(--muted, var(--text-2));
-  margin: 9px 0 0;
-}
-.retail-market-chart .rmc-range-note {
-  padding: 0 18px 10px;
-}
-.retail-market-chart .rmc-data-table {
-  margin: 0;
-  font-size: 11px;
-}
-.retail-market-chart .rmc-data-table summary {
-  cursor: pointer;
-  color: var(--muted, var(--text-2));
-  padding: 9px 18px;
-}
-.retail-market-chart .rmc-table-scroll {
-  max-width: 100%;
-  overflow: auto;
-}
-.retail-market-chart .rmc-data-table .retail-market-chart .rmc-table-scroll {
-  max-height: 220px;
-}
+
 .retail-market-chart table {
   width: 100%;
   border-collapse: collapse;
@@ -5686,75 +3370,7 @@
 .retail-market-chart td {
   color: var(--text);
 }
-.retail-market-chart .rmc-bootstrap h3 {
-  font-size: 12px;
-  font-weight: 500;
-  margin: 0;
-}
-.retail-market-chart .rmc-bootstrap {
-  padding: 15px 20px 17px;
-  background: color-mix(in srgb, var(--bg) 16%, transparent);
-  border-top: 1px solid var(--line, var(--line));
-}
-.retail-market-chart .rmc-bootstrap h3 {
-  margin-bottom: 11px;
-}
-.retail-market-chart .rmc-bootstrap-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px;
-}
-.retail-market-chart .rmc-bootstrap label {
-  display: grid;
-  gap: 7px;
-  font-size: 10px;
-  color: var(--muted, var(--text-2));
-}
-.retail-market-chart .rmc-bootstrap label > span {
-  display: flex;
-  gap: 8px;
-  justify-content: space-between;
-}
-.retail-market-chart .rmc-bootstrap b {
-  color: var(--text);
-  font-weight: 400;
-  text-align: right;
-}
-.retail-market-chart .rmc-bootstrap progress {
-  appearance: none;
-  display: block;
-  width: 100%;
-  height: 4px;
-  border: 0;
-  border-radius: 4px;
-  overflow: hidden;
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-  accent-color: var(--range-e);
-}
-.retail-market-chart .rmc-bootstrap progress::-webkit-progress-bar {
-  background: color-mix(in srgb, var(--text) 3%, transparent);
-}
-.retail-market-chart .rmc-bootstrap progress::-webkit-progress-value {
-  background: var(--range-e);
-}
-.retail-market-chart .rmc-bootstrap label:last-child progress {
-  accent-color: var(--range-e);
-}
-.retail-market-chart
-  .rmc-bootstrap
-  label:last-child
-  progress::-webkit-progress-value {
-  background: var(--range-e);
-}
-.retail-market-chart .rmc-bootstrap progress::-moz-progress-bar {
-  background: var(--range-e);
-}
-.retail-market-chart
-  .rmc-bootstrap
-  label:last-child
-  progress::-moz-progress-bar {
-  background: var(--range-e);
-}
+
 @media (max-width: 520px) {
   .retail-market-chart .rmc-heading {
     padding: 16px;
@@ -5795,43 +3411,7 @@
   border-radius: 6px;
   background: var(--panel);
 }
-.retail-market-chart .rmc-heading {
-  padding: 12px;
-  gap: 8px;
-}
-.retail-market-chart .rmc-heading > div:first-child {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-.retail-market-chart .rmc-price {
-  font-size: 22px;
-}
-.retail-market-chart .rmc-status {
-  font-size: 12px;
-}
-.retail-market-chart .rmc-status > :last-child {
-  flex-basis: auto;
-}
-.retail-market-chart .rmc-tabs {
-  padding: 0 12px;
-  gap: 24px;
-}
-.retail-market-chart .rmc-tabs button[aria-selected="true"] {
-  border-color: var(--pink, var(--range-a));
-}
-.retail-market-chart .rmc-chart-grid {
-  height: 340px;
-  grid-template-columns: minmax(0, 1fr) 70px;
-}
-.retail-market-chart .rmc-price-axis,
-.retail-market-chart .rmc-time-axis,
-.retail-market-chart .rmc-ranges span {
-  font-size: 12px;
-}
-.retail-market-chart .rmc-ranges button {
-  padding: 8px 3px;
-}
+
 .retail-market-chart .rmc-source,
 .retail-market-chart .rmc-phase {
   border-radius: 3px;
@@ -5873,23 +3453,7 @@
     height: 250px;
   }
 }
-.retail-market-chart .rmc-horizons {
-  display: flex;
-  gap: 4px;
-  padding: 0 12px 8px;
-  border-bottom: 1px solid var(--line);
-}
-.retail-market-chart .rmc-horizons button {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
-  font-size: 12px;
-  padding: 6px 10px;
-}
-.retail-market-chart .rmc-horizons button[aria-pressed="true"] {
-  border-bottom-color: var(--pink, var(--range-a));
-}
+
 @media (max-width: 750px) {
   .retail-market-chart .rmc-horizons button {
     min-height: 44px;
@@ -5897,116 +3461,7 @@
   }
 }
 /* Compact terminal hierarchy; research remains separate from settlement. */
-.retail-market-chart .rmc-toolbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid var(--line);
-  gap: 8px;
-  padding: 0 12px;
-  flex-wrap: wrap;
-}
-.retail-market-chart .rmc-tabs {
-  padding: 0;
-  border: 0;
-  gap: 18px;
-  flex: none;
-}
-.retail-market-chart .rmc-tabs button[aria-selected="true"] {
-  border-color: var(--pink, var(--range-a));
-}
-.retail-market-chart .rmc-controls {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 4px 0;
-}
-.retail-market-chart .rmc-candle-modes {
-  display: flex;
-  gap: 2px;
-  background: color-mix(in srgb, var(--text) 2%, transparent);
-  border: 1px solid var(--line, var(--line));
-  border-radius: 4px;
-  padding: 2px;
-}
-.retail-market-chart .rmc-candle-modes button {
-  font-size: 10px;
-  padding: 4px 7px;
-  min-height: 26px;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--muted, var(--text-2));
-  cursor: pointer;
-}
-.retail-market-chart .rmc-candle-modes button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--range-d) 13%, transparent);
-  color: var(--d-text);
-  font-weight: 600;
-}
-.retail-market-chart .rmc-lines-toggle {
-  appearance: none;
-  cursor: pointer;
-  font-size: 10px;
-  padding: 4px 8px;
-  min-height: 26px;
-  border-radius: 4px;
-  border: 1px solid var(--line, var(--line));
-  background: transparent;
-  color: var(--muted, var(--text-2));
-}
-.retail-market-chart .rmc-lines-toggle[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--range-d) 9%, transparent);
-  border-color: color-mix(in srgb, var(--range-d) 33%, transparent);
-  color: var(--d-text);
-  font-weight: 600;
-}
-.retail-market-chart .rmc-horizons {
-  display: flex;
-  gap: 2px;
-  padding: 0;
-  border: 0;
-  margin: 0;
-}
-.retail-market-chart .rmc-horizons button {
-  font-size: 11px;
-  padding: 7px 8px;
-  min-width: 30px;
-  min-height: 32px;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-}
-.retail-market-chart .rmc-horizons button[aria-pressed="true"] {
-  background: var(--raised);
-  border-color: var(--line);
-  color: var(--text);
-}
-.retail-market-chart .rmc-heading {
-  padding: 10px 14px 8px;
-  gap: 12px;
-  flex-wrap: nowrap;
-  min-height: 48px;
-}
-.retail-market-chart .rmc-heading .rmc-quote {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  flex-wrap: nowrap;
-  white-space: nowrap;
-  min-width: 0;
-}
-.retail-market-chart .rmc-ohlc {
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-  font-size: 11px;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
-  flex-wrap: wrap;
-}
+
 .retail-market-chart .rmc-meta {
   display: flex;
   align-items: center;
@@ -6081,58 +3536,7 @@
   box-shadow: 0 0 8px color-mix(in srgb, var(--range-d) 50%, transparent);
   display: inline-block;
 }
-.retail-market-chart .rmc-market-label {
-  font-size: 17px;
-  font-weight: 600;
-  color: var(--text);
-}
-.retail-market-chart .rmc-price {
-  font-size: 26px;
-  letter-spacing: -0.025em;
-}
-.retail-market-chart .rmc-positive {
-  color: var(--range-d);
-  font-size: 12px;
-}
-.retail-market-chart .rmc-negative {
-  color: var(--range-a);
-  font-size: 12px;
-}
-.retail-market-chart .rmc-metrics {
-  display: flex;
-  gap: 18px;
-  margin: 0 !important;
-}
-.retail-market-chart .rmc-metrics > div {
-  display: grid;
-  gap: 4px;
-}
-.retail-market-chart .rmc-metrics dt {
-  font-size: 10px;
-  color: var(--muted);
-}
-.retail-market-chart .rmc-metrics dd {
-  font-size: 12px;
-  margin: 0;
-}
-.retail-market-chart .rmc-status {
-  padding: 0 14px 10px;
-  max-width: none;
-  justify-content: flex-start;
-  font-size: 10px;
-}
-.retail-market-chart .rmc-status > :last-child {
-  flex-basis: auto;
-  text-align: left;
-  margin-left: auto;
-}
-.retail-market-chart .rmc-chart-grid {
-  height: 304px;
-}
-.retail-market-chart .rmc-time-axis {
-  height: 24px;
-  padding: 4px 98px 8px 16px;
-}
+
 .retail-market-chart .rmc-pulse {
   padding: 14px 16px 14px;
   display: grid;
@@ -6557,18 +3961,7 @@
   flex-shrink: 0;
   min-width: 0;
 }
-.retail-market-chart .rmc-tv-head-right .rmc-quote {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-  white-space: nowrap;
-}
-.retail-market-chart .rmc-tv-head-right .rmc-price {
-  font-size: 19px;
-  font-weight: 650;
-  letter-spacing: -0.025em;
-  color: var(--text);
-}
+
 .retail-market-chart .rmc-ind-tag {
   font-size: 10px;
   font-weight: 600;
@@ -6581,24 +3974,7 @@
   border-radius: 0 0 6px 6px;
   overflow: hidden;
 }
-.retail-market-chart .rmc-sentiment-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 14px 6px;
-  border-bottom: 1px solid var(--line);
-  min-width: 0;
-}
-.retail-market-chart .rmc-sentiment-tags {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex-shrink: 0;
-}
-.retail-market-chart .rmc-sentiment-tags .rmc-regime {
-  font-size: 11px;
-  padding: 3px 7px;
-}
+
 .retail-market-chart .rmc-inline-meter {
   position: relative;
   flex: 1;
@@ -6645,27 +4021,7 @@
   box-shadow: 0 0 5px rgba(242, 244, 248, 0.75);
   pointer-events: none;
 }
-.retail-market-chart .rmc-inline-stats {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  flex-wrap: nowrap;
-  overflow: hidden;
-  font-size: 11px;
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
-}
-.retail-market-chart .rmc-inline-stats span {
-  white-space: nowrap;
-}
-.retail-market-chart .rmc-inline-stats span.is-current {
-  color: var(--text);
-  font-weight: 600;
-}
-.retail-market-chart .rmc-inline-stats b {
-  font-weight: 700;
-  margin-right: 2px;
-}
+
 .retail-market-chart .rmc-sentiment-apply {
   appearance: none;
   cursor: pointer;
@@ -6685,23 +4041,7 @@
   background: color-mix(in srgb, var(--range-a) 12%, transparent);
   color: var(--a-text);
 }
-.retail-market-chart .rmc-streak-strip {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 14px 7px;
-  overflow: hidden;
-  background: var(--panel);
-}
-.retail-market-chart .rmc-streak-label {
-  flex: none;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--muted);
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
+
 .retail-market-chart .rmc-streak-cells {
   display: flex;
   gap: 3px;
@@ -6759,15 +4099,7 @@
   background: var(--gold);
   box-shadow: 0 0 5px var(--gold);
 }
-.retail-market-chart .rmc-streak-readout {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11px;
-  white-space: nowrap;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
+
 .retail-market-chart .rmc-streak-clear {
   appearance: none;
   cursor: pointer;
@@ -6809,24 +4141,7 @@
   flex-wrap: wrap;
   max-width: calc(100% - 140px);
 }
-.retail-market-chart .rmc-planned-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--bg) 92%, transparent);
-  border: 1px solid color-mix(in srgb, var(--gold) 33%, transparent);
-  color: var(--gold-text);
-  font-size: 10px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-.retail-market-chart .rmc-planned-pill i {
-  font-style: normal;
-  color: var(--gold);
-}
+
 .retail-market-chart .rmc-live-snap {
   appearance: none;
   cursor: pointer;
@@ -7076,210 +4391,7 @@
 }
 
 /* === Source: RetailStrategyLibrary.css === */
-.wrx-version-library .wrx-library-toolbar {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
-}
-.wrx-library-toolbar > div {
-  display: flex;
-  gap: 6px;
-}
-.wrx-version-library .wrx-tabs {
-  padding: 0;
-  margin: 0;
-  gap: 20px;
-}
-.wrx-version-library .wrx-tabs button {
-  padding: 10px 4px;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: none;
-}
-.wrx-version-library .wrx-tabs button[aria-pressed="true"] {
-  border-color: var(--violet);
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-library-search {
-  display: grid;
-  gap: 5px;
-  font-size: 11px;
-  color: var(--muted);
-  max-width: 420px;
-  margin: 12px 0;
-}
-.wrx-library-search input,
-.wrx-version-library textarea,
-.wrx-version-library input:not([type="checkbox"]) {
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--text);
-  padding: 9px;
-  font: inherit;
-  max-width: 100%;
-  min-width: 0;
-}
-.wrx-library-table {
-  overflow: auto;
-  max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-}
-.wrx-library-table table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 12px;
-  white-space: nowrap;
-}
-.wrx-library-table th,
-.wrx-library-table td {
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
-  font-weight: 400;
-}
-.wrx-library-table thead {
-  color: var(--muted);
-}
-.wrx-library-table th[scope="row"] b,
-.wrx-library-table th[scope="row"] small,
-.wrx-library-table th[scope="row"] code {
-  display: block;
-}
-.wrx-library-table code {
-  font-size: 10px;
-  color: var(--violet);
-  margin: 4px 0;
-}
-.wrx-library-table small {
-  font-size: 10px;
-  color: var(--muted);
-}
-.wrx-version-actions {
-  display: flex;
-  gap: 5px;
-}
-.wrx.fased-mine-root .wrx-version-actions button {
-  font-size: 11px;
-  min-height: 34px;
-  padding: 6px 9px;
-}
-.wrx-library-empty {
-  padding: 20px;
-  color: var(--muted);
-}
-.wrx-version-library .wrx-version-source {
-  font-size: 11px;
-  color: var(--muted);
-}
-.wrx-version-library .wrx-dialog label {
-  display: grid;
-  gap: 5px;
-  font-size: 12px;
-  margin: 10px 0;
-}
-.wrx-version-library .wrx-dialog input,
-.wrx-version-library .wrx-dialog textarea {
-  font: inherit;
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  color: var(--text);
-  padding: 9px;
-  min-width: 0;
-  width: 100%;
-}
-.wrx-version-library .wrx-dialog textarea {
-  min-height: 220px;
-  font:
-    11px/1.5 ui-monospace,
-    monospace;
-  resize: vertical;
-}
-.wrx-version-weights {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 6px;
-}
-.wrx-version-limits {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 12px;
-}
-.wrx-version-footer {
-  display: flex;
-  gap: 8px;
-  justify-content: space-between;
-  margin-top: 16px;
-}
-.wrx-version-library details {
-  margin: 14px 0;
-}
-.wrx-version-library summary {
-  cursor: pointer;
-  color: var(--muted);
-  font-size: 12px;
-}
-.wrx-version-library .wr-panel {
-  padding: 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  min-width: 0;
-}
-.wrx-version-library .wr-panel h3 {
-  margin: 0 0 14px;
-  font-size: 16px;
-}
-.wrx-version-library .wr-panel p {
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx-version-library .wr-panel > label {
-  display: grid;
-  gap: 5px;
-  max-width: 500px;
-  font-size: 12px;
-  margin: 12px 0;
-}
-.wrx-version-library .wr-panel select {
-  background: var(--raised);
-  color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  padding: 8px;
-  max-width: 100%;
-}
-.wrx-version-library .wr-table {
-  overflow: auto;
-  max-width: 100%;
-}
-.wrx-version-library .wr-table table {
-  border-collapse: collapse;
-  min-width: 550px;
-  width: 100%;
-  font-size: 12px;
-  text-align: left;
-}
-.wrx-version-library .wr-table th,
-.wrx-version-library .wr-table td {
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
-  vertical-align: top;
-  max-width: 260px;
-  overflow-wrap: anywhere;
-}
-.wrx-version-library .wr-table th {
-  font-weight: 500;
-  color: var(--muted);
-}
-.wrx-version-library .wr-table code {
-  font-size: 10px;
-}
+
 @media (max-width: 700px) {
   .wrx.fased-mine-root .wrx-version-library {
     padding: 14px 10px;
@@ -7309,27 +4421,6 @@
   .wrx-version-library .wr-panel {
     padding: 12px;
   }
-}
-.wrx-version-constraints {
-  white-space: normal;
-  max-width: 340px;
-}
-.wrx.fased-mine-root .wrx-version-constraints dl {
-  display: grid;
-  gap: 10px;
-  margin: 10px 0;
-}
-.wrx.fased-mine-root .wrx-version-constraints dl > div {
-  display: grid;
-  gap: 4px;
-}
-.wrx.fased-mine-root .wrx-version-constraints dt {
-  font-size: 11px;
-}
-.wrx.fased-mine-root .wrx-version-constraints dd {
-  font-size: 11px;
-  overflow-wrap: anywhere;
-  margin: 0;
 }
 
 /* === Source: retail-theme.css === */
@@ -7447,29 +4538,6 @@ html[data-theme="light"] .wrx.fased-mine-root {
 
 /* ---------- Header ---------- */
 
-.wrx.fased-mine-root .wrx-brand {
-  font-size: 17px;
-  font-weight: 650;
-  letter-spacing: -0.01em;
-}
-
-.wrx.fased-mine-root .wrx-theme-toggle {
-  width: 36px;
-  height: 36px;
-  padding: 0 !important;
-  border-radius: 9px;
-  background: transparent !important;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-theme-toggle:hover {
-  background: var(--raised) !important;
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-theme-toggle svg {
-  width: 18px;
-  height: 18px;
-}
-
 .wrx.fased-mine-root .wrx-more-menu,
 .wrx.fased-mine-root .retail-market-chart .rmc-dd-menu {
   border: 0 !important;
@@ -7517,46 +4585,18 @@ html[data-theme="light"] .wrx.fased-mine-root {
   padding: 12px 16px;
   border-bottom: 1px solid var(--line);
 }
-.wrx.fased-mine-root .wrx-dialog > .wrx-dialog-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 16px 16px;
-}
+
 @supports not selector(::-webkit-scrollbar) {
   .wrx.fased-mine-root .wrx-dialog > .wrx-dialog-body {
     scrollbar-width: thin;
     scrollbar-color: var(--line-strong) transparent;
   }
 }
-.wrx.fased-mine-root .wrx-dialog > .wrx-dialog-body::-webkit-scrollbar {
-  width: 6px;
-}
-.wrx.fased-mine-root .wrx-dialog > .wrx-dialog-body::-webkit-scrollbar-thumb {
-  background: var(--raised-2);
-  border-radius: 999px;
-}
-.wrx.fased-mine-root .wrx-dialog .wrx-dialog-body dl {
-  margin: 8px 0;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-dialog .wrx-dialog-body p {
-  margin: 8px 0;
-}
-.wrx.fased-mine-root .wrx-dialog .wrx-dialog-body h3 {
-  margin: 10px 0 6px;
-}
-.wrx.fased-mine-root .wrx-dialog .wrx-dialog-body > .wrx-primary,
-.wrx.fased-mine-root .wrx-dialog .wrx-dialog-body > section > .wrx-primary {
-  width: 100%;
-  margin-top: 10px;
-}
+
 .wrx.fased-mine-root .wrx-dialog .wrx-modal-distribution {
   margin: 4px 0 8px;
 }
-.wrx.fased-mine-root .wrx-dialog .wrx-modal-distribution .wrx-allocation-chart {
-  height: 86px;
-}
+
 .wrx.fased-mine-root .wrx-dialog .wrx-allocation-row {
   margin: 5px 0;
 }
@@ -7564,14 +4604,7 @@ html[data-theme="light"] .wrx.fased-mine-root {
   background: color-mix(in srgb, var(--bg) 72%, transparent);
   backdrop-filter: blur(4px);
 }
-.wrx.fased-mine-root .wrx-asset-choice {
-  border: 0 !important;
-  background: transparent;
-  padding: 2px 2px 0;
-}
-.wrx.fased-mine-root .wrx-terminal {
-  gap: 10px;
-}
+
 .wrx.fased-mine-root .wrx-composer-foot,
 .wrx.fased-mine-root .wrx-composer-tabs,
 .wrx.fased-mine-root .retail-market-chart .rmc-tv-topbar,
@@ -7838,113 +4871,6 @@ html[data-theme="light"] .wrx.fased-mine-root {
 }
 
 /* ---------- Left rail ---------- */
-.wrx.fased-mine-root .wrx-picker-prices dd {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-.wrx.fased-mine-root .wrx-rail-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 4px;
-  font-size: 13px;
-  font-weight: 550;
-}
-.wrx.fased-mine-root .wrx-rail-status-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: currentColor;
-  flex: none;
-}
-.wrx.fased-mine-root .wrx-rail-pool-link {
-  margin-left: auto;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-rail-pool-link:hover {
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-rail-protocol {
-  border-top: 0 !important;
-  padding-top: 4px;
-  gap: 14px;
-}
-.wrx.fased-mine-root .wrx-rail-stats {
-  margin: 0 !important;
-  display: grid !important;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px 12px !important;
-}
-.wrx.fased-mine-root .wrx-rail-stats > div {
-  display: grid !important;
-  grid-template-columns: minmax(0, 1fr);
-  justify-content: stretch !important;
-  gap: 3px;
-  min-width: 0;
-}
-.wrx.fased-mine-root .wrx-rail-stats > div.is-wide {
-  grid-column: 1 / -1;
-}
-.wrx.fased-mine-root .wrx-rail-stats dt {
-  font-size: 12px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.wrx.fased-mine-root .wrx-rail-stats dd {
-  margin: 0;
-  text-align: left;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text);
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.wrx.fased-mine-root .wrx-rail-stats dd small {
-  margin-left: 3px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-rail-stats .wrx-cap-gate-bar {
-  display: block;
-  width: 100%;
-  margin-top: 6px;
-  height: 4px;
-  background: var(--raised-2);
-}
-.wrx.fased-mine-root .wrx-cap-gate-bar i {
-  background: linear-gradient(
-    90deg,
-    var(--range-a),
-    var(--range-b) 45%,
-    var(--range-d)
-  );
-}
-.wrx.fased-mine-root .wrx-rail-divider {
-  grid-column: 1 / -1;
-  height: 1px;
-  background: var(--line);
-}
-.wrx.fased-mine-root .wrx-rail-stake-link {
-  min-height: 36px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-status-text.is-graduated {
-  color: var(--d-text) !important;
-}
-.wrx.fased-mine-root .wrx-status-text.is-bootstrap {
-  color: var(--a-text) !important;
-}
-.wrx.fased-mine-root .wrx-status-text.is-paused {
-  color: var(--gold-text) !important;
-}
 
 /* ---------- Bars & histograms: calmer fills ---------- */
 .wrx.fased-mine-root .wrx-allocation-chart .wrx-bin-group i,
@@ -8114,120 +5040,21 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 }
 
 /* Rail: Bitcoin proof card on top, unwrapped user stats below, round pool beside the timer */
-.wrx.fased-mine-root .wrx-rail-proof-card {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border-radius: 10px;
-  background: var(--raised);
-}
-.wrx.fased-mine-root .wrx-rail-proof-card .wrx-rail-stats {
-  gap: 12px 10px !important;
-}
-.wrx.fased-mine-root .wrx-rail-you-plain {
-  display: grid;
-  gap: 10px;
-  padding: 2px 2px 0;
-}
-.wrx.fased-mine-root .wrx-rail-claimable {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 10px;
-  white-space: normal !important;
-}
 
 /* Sentiment icon badge & floating 10m round hover tip */
 .wrx.fased-mine-root .retail-market-chart .rmc-sentiment-footer {
   overflow: visible !important;
 }
-.wrx.fased-mine-root .retail-market-chart .rmc-regime-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 24px;
-  padding: 0 !important;
-  border-radius: 6px;
-}
-.wrx.fased-mine-root .retail-market-chart .rmc-regime-icon .rmc-ico {
-  width: 14px;
-  height: 14px;
-  color: currentColor;
-}
+
 .wrx.fased-mine-root .retail-market-chart .rmc-regime.is-balanced {
   background: var(--raised);
   color: var(--muted);
 }
-.wrx.fased-mine-root .retail-market-chart .rmc-streak-strip {
-  position: relative;
-  overflow: visible !important;
-}
-.wrx.fased-mine-root .retail-market-chart .rmc-streak-tip {
-  position: absolute;
-  bottom: calc(100% + 4px);
-  transform: translateX(-50%);
-  z-index: 25;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 9px;
-  border-radius: 7px;
-  background: var(--panel);
-  box-shadow:
-    var(--shadow),
-    0 0 0 1px var(--line-strong);
-  font-size: 11px;
-  line-height: 1.2;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .retail-market-chart .rmc-streak-tip b {
-  font-weight: 650;
-}
-.wrx.fased-mine-root .wrx-rail-claim {
-  min-height: 34px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent) !important;
-  color: var(--a-text) !important;
-  font-size: 13px;
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-rail-claim:hover {
-  background: color-mix(in srgb, var(--accent) 24%, transparent) !important;
-}
-.wrx.fased-mine-root .wrx-round-pool {
-  font-style: normal;
-  color: var(--muted);
-}
 
 /* Language menu */
-.wrx.fased-mine-root .wrx-lang {
-  position: relative;
-  display: inline-flex;
-}
-.wrx.fased-mine-root .wrx-lang-menu {
-  left: auto;
-  right: 0;
-  min-width: 160px;
-}
-.wrx.fased-mine-root .wrx-lang-menu button.is-active {
-  background: var(--raised);
-  font-weight: 650;
-}
 
 /* ---------- Mine Left Rail: 4 Global Stats Card + Wrapped Personal Card ---------- */
-.wrx.fased-mine-root .wrx-rail-global-card,
-.wrx.fased-mine-root .wrx-rail-you-card {
-  display: grid;
-  gap: 10px;
-  padding: 12px 13px;
-  border-radius: 10px;
-  background: var(--raised);
-}
-.wrx.fased-mine-root .wrx-rail-global-stats {
-  padding: 0;
-}
+
 .wrx.fased-mine-root .wrx-icon-btn {
   display: inline-flex;
   align-items: center;
@@ -8250,28 +5077,9 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 .wrx.fased-mine-root .wrx-icon-btn.is-copied {
   color: var(--range-d);
 }
-.wrx.fased-mine-root .wrx-rail-card-links {
-  display: flex;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-rail-card-links .wrx-rail-stake-link {
-  flex: 1;
-  background: var(--panel);
-  border: 0 !important;
-}
-.wrx.fased-mine-root .wrx-rail-card-links .wrx-rail-stake-link:hover {
-  background: var(--raised-2);
-}
 
 /* ---------- Mine Protocol Tab: 4 Uniform Single-Value KPI Tiles ---------- */
-.wrx.fased-mine-root .wrx-proto-kpis-4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
-  gap: 8px !important;
-}
-.wrx.fased-mine-root .wrx-proto-kpis-4 .wrx-proto-kpi {
-  padding: 10px 12px;
-  gap: 4px;
-}
+
 @media (max-width: 820px) {
   .wrx.fased-mine-root .wrx-proto-kpis-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
@@ -8279,69 +5087,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 }
 
 /* ---------- Assets Analytics Hub (#/assets) ---------- */
-.wrx.fased-mine-root .wrx-assets-page {
-  display: grid;
-  gap: 14px;
-}
-.wrx.fased-mine-root .wrx-asset-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 12px 16px;
-}
-.wrx.fased-mine-root .wrx-asset-bar-left,
-.wrx.fased-mine-root .wrx-asset-bar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.wrx.fased-mine-root .wrx-asset-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.wrx.fased-mine-root .wrx-asset-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 5px 12px;
-  border-radius: 8px;
-  background: var(--raised);
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 550;
-  border: 0 !important;
-  cursor: pointer;
-}
-.wrx.fased-mine-root .wrx-asset-pill.is-active {
-  background: var(--raised-2);
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-asset-pill.is-active span {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-asset-pill.is-upcoming {
-  opacity: 0.42;
-  cursor: default;
-}
-.wrx.fased-mine-root .wrx-asset-bar-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12.5px;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-asset-btc-px {
-  color: var(--muted);
-}
+
 .wrx.fased-mine-root .wrx-asset-mine-cta {
   display: inline-flex;
   align-items: center;
@@ -8355,39 +5101,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 }
 
 /* Personal vs Crowd Benchmark Card */
-.wrx.fased-mine-root .wrx-you-benchmark {
-  display: grid;
-  gap: 10px;
-  padding: 12px 16px;
-}
-.wrx.fased-mine-root .wrx-you-benchmark-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 13px;
-}
-.wrx.fased-mine-root .wrx-you-benchmark-head code {
-  font-size: 12px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-you-benchmark-grid {
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 10px;
-}
-.wrx.fased-mine-root .wrx-you-benchmark-grid > div {
-  display: grid;
-  gap: 2px;
-}
-.wrx.fased-mine-root .wrx-you-benchmark-grid span {
-  font-size: 11px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-you-benchmark-grid b {
-  font-size: 14px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
+
 @media (max-width: 960px) {
   .wrx.fased-mine-root .wrx-you-benchmark-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -8399,46 +5113,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   display: grid;
   gap: 14px;
 }
-.wrx.fased-mine-root .wrx-assets-kpis-6 {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 10px;
-}
-.wrx.fased-mine-root .wrx-assets-kpis-6 .wrx-proto-kpi {
-  padding: 12px 14px;
-  gap: 4px;
-  border-radius: 10px;
-  background: var(--panel);
-}
-.wrx.fased-mine-root .wrx-assets-kpis-6 .wrx-proto-kpi b {
-  font-size: 16px;
-}
-.wrx.fased-mine-root .wrx-assets-ratios {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-  padding: 12px 16px;
-  border-radius: 12px;
-  background: var(--panel);
-}
-.wrx.fased-mine-root .wrx-assets-ratios > div {
-  display: grid;
-  gap: 3px;
-}
-.wrx.fased-mine-root .wrx-assets-ratios span {
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-assets-ratios b {
-  font-size: 14px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-assets-charts-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
+
 .wrx.fased-mine-root .wrx-chart-card {
   display: grid;
   gap: 12px;
@@ -8471,37 +5146,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   height: auto;
   display: block;
 }
-.wrx.fased-mine-root .wrx-chart-legend {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-chart-legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.wrx.fased-mine-root .wrx-chart-legend i {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 3px;
-  background: var(--range-d);
-}
-.wrx.fased-mine-root .wrx-chart-legend i.is-soft {
-  opacity: 0.38;
-}
-.wrx.fased-mine-root .wrx-range-compare {
-  display: grid;
-  gap: 10px;
-}
-.wrx.fased-mine-root .wrx-range-compare-bars {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 10px;
-}
+
 .wrx.fased-mine-root .wrx-rc-col {
   display: grid;
   gap: 5px;
@@ -8535,47 +5180,9 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.wrx.fased-mine-root .wrx-trend-wrap {
-  display: grid;
-  gap: 8px;
-}
 
 /* Supply & Fee Flow */
-.wrx.fased-mine-root .wrx-supply-flow {
-  display: grid;
-  gap: 16px;
-  padding-top: 4px;
-}
-.wrx.fased-mine-root .wrx-supply-meter-row {
-  display: grid;
-  gap: 7px;
-}
-.wrx.fased-mine-root .wrx-supply-meter-head,
-.wrx.fased-mine-root .wrx-supply-meter-sub {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-supply-meter-head b {
-  color: var(--text);
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-meter-track {
-  position: relative;
-  height: 10px;
-  border-radius: 999px;
-  background: var(--raised);
-  overflow: hidden;
-}
-.wrx.fased-mine-root .wrx-meter-track > i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-}
+
 .wrx.fased-mine-root .wrx-fee-flow-bar {
   display: flex;
   gap: 3px;
@@ -8588,31 +5195,9 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   height: 100%;
   border-radius: 3px;
 }
-.wrx.fased-mine-root .wrx-fee-flow-legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-fee-flow-legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.wrx.fased-mine-root .wrx-fee-flow-legend i {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
 
 /* 2 Reserves Cards (Burned LP + Bitcoin Staking) */
-.wrx.fased-mine-root .wrx-assets-reserves-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
-}
+
 .wrx.fased-mine-root .wrx-trust-strip {
   display: flex;
   flex-wrap: wrap;
@@ -8655,33 +5240,6 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 }
 .wrx.fased-mine-root .wrx-share-card-btn:hover {
   background: var(--wt-hover, rgba(255, 255, 255, 0.1));
-}
-.wrx.fased-mine-root .wrx-reserve-card {
-  display: grid;
-  gap: 12px;
-  padding: 16px;
-  align-content: start;
-}
-.wrx.fased-mine-root .wrx-reserve-dl {
-  margin: 0;
-  display: grid;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-reserve-dl > div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 12.5px;
-}
-.wrx.fased-mine-root .wrx-reserve-dl dt {
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-reserve-dl dd {
-  margin: 0;
-  font-weight: 600;
-  color: var(--text);
-  font-variant-numeric: tabular-nums;
 }
 
 /* Round Detail Strip */
@@ -8782,36 +5340,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   display: grid;
   gap: 5px;
 }
-.wrx.fased-mine-root .wrx-round-gate-bar {
-  height: 3px;
-  border-radius: 999px;
-  background: var(--raised);
-  overflow: hidden;
-}
-.wrx.fased-mine-root .wrx-round-gate-bar i {
-  display: block;
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, var(--range-b), var(--range-d));
-  transition: width 0.25s ease;
-}
-.wrx.fased-mine-root .wrx-last-outcome-pill {
-  display: inline-flex;
-  align-items: center;
-  min-height: 24px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 0 !important;
-  background: color-mix(in srgb, var(--range-d) 14%, transparent);
-  color: var(--d-text);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-.wrx.fased-mine-root .wrx-last-outcome-pill:hover {
-  background: color-mix(in srgb, var(--range-d) 22%, transparent);
-}
+
 .wrx.fased-mine-root .wrx-past-row-actions {
   display: inline-flex;
   align-items: center;
@@ -8826,36 +5355,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 .wrx.fased-mine-root .wrx-live-round-row:hover {
   background: color-mix(in srgb, var(--range-d) 12%, transparent);
 }
-.wrx.fased-mine-root .wrx-live-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 650;
-  color: var(--d-text);
-}
-.wrx.fased-mine-root .wrx-live-badge i {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--range-d);
-}
-.wrx.fased-mine-root .wrx-wallet-link-btn {
-  background: transparent !important;
-  border: 0 !important;
-  padding: 0 !important;
-  color: var(--text);
-  cursor: pointer;
-  font: inherit;
-}
-.wrx.fased-mine-root .wrx-wallet-link-btn:hover code {
-  color: var(--range-e);
-}
-.wrx.fased-mine-root .wrx-wallet-inspector,
-.wrx.fased-mine-root .wrx-sim-panel {
-  display: grid;
-  gap: 14px;
-}
+
 .wrx.fased-mine-root .wrx-inspector-head {
   display: flex;
   align-items: center;
@@ -8895,116 +5395,11 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 }
 
 /* ---------- Portfolio Earnings Chart ---------- */
-.wrx.fased-mine-root .wrx-portfolio-perf {
-  display: grid;
-  grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr);
-  gap: 16px;
-  padding: 16px;
-  margin-bottom: 14px;
-  align-items: center;
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-chart {
-  display: grid;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-chart header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-chart h2 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 640;
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-chart span {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--d-text);
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-stats {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-stats > div {
-  display: grid;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--raised);
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-stats span {
-  font-size: 11px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-portfolio-perf-stats b {
-  font-size: 14.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
 
 /* ---------- Stake Upgrades: Stream Bar, Yield Strip, Payouts ---------- */
-.wrx.fased-mine-root .wrx-stream-progress {
-  display: grid;
-  gap: 6px;
-  margin-top: 12px;
-}
-.wrx.fased-mine-root .wrx-stream-progress-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-stream-progress-head b {
-  color: var(--text);
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-stake-yield-strip {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 12px;
-}
-.wrx.fased-mine-root .wrx-stake-yield-strip > div {
-  display: grid;
-  gap: 3px;
-  padding: 10px 12px;
-  border-radius: 9px;
-  background: var(--raised);
-}
-.wrx.fased-mine-root .wrx-stake-yield-strip span {
-  font-size: 11px;
-  color: var(--muted);
-}
-.wrx.fased-mine-root .wrx-stake-yield-strip b {
-  font-size: 13.5px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-.wrx.fased-mine-root .wrx-stake-payouts {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-.wrx.fased-mine-root .wrx-stake-payouts h3 {
-  margin: 0 0 8px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
 
 /* ---------- Strategies Visual Curve Cards & Replay ---------- */
-.wrx.fased-mine-root .wrx-library-tools {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
+
 .wrx.fased-mine-root .wrx-strat-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -9170,36 +5565,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
 }
 
 /* ── Multi-Round Composer Spread & Custom Schedule Controls ── */
-.wrx.fased-mine-root .wrx-alloc-per-round {
-  display: inline-flex;
-  align-items: center;
-  margin-left: 6px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  background: var(--surface-3);
-  color: var(--text);
-}
-.wrx.fased-mine-root .wrx-round-schedule .wrx-schedule-trigger {
-  min-height: 28px;
-  padding: 4px 9px;
-  gap: 5px;
-  font-size: 11px;
-  border-radius: 6px;
-}
-.wrx.fased-mine-root .wrx-round-schedule .wrx-schedule-trigger svg {
-  width: 13px;
-  height: 13px;
-}
-.wrx.fased-mine-root
-  .wrx-round-schedule
-  .wrx-schedule-trigger[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--range-a) 16%, var(--surface-3));
-  color: var(--a-text);
-  font-weight: 600;
-}
+
 .wrx.fased-mine-root .wrx-schedule-summary {
   display: flex;
   align-items: center;
@@ -9213,15 +5579,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.wrx.fased-mine-root .wrx-schedule-summary-count {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.wrx.fased-mine-root .wrx-schedule-summary-count b {
-  color: var(--text);
-  font-weight: 600;
-}
+
 .wrx.fased-mine-root .wrx-schedule-pattern-tag {
   font-style: normal;
   padding: 1px 6px;
@@ -9257,37 +5615,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   font-size: 11px;
   color: var(--muted);
 }
-.wrx.fased-mine-root .wrx-budget-warn {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--range-b) 12%, var(--surface-2));
-  color: var(--gold-text);
-  font-size: 11px;
-  font-weight: 500;
-}
-.wrx.fased-mine-root .wrx-budget-warn-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.wrx.fased-mine-root .wrx-budget-warn-actions button {
-  min-height: 24px;
-  padding: 2px 9px;
-  border-radius: 6px;
-  border: 0;
-  background: color-mix(in srgb, var(--range-b) 22%, var(--surface-3));
-  color: var(--text);
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  cursor: pointer;
-}
-.wrx.fased-mine-root .wrx-budget-warn-actions button:hover {
-  background: color-mix(in srgb, var(--range-b) 34%, var(--surface-3));
-}
+
 .wrx.fased-mine-root .wrx-active-sessions-head {
   display: flex;
   align-items: center;
@@ -9295,20 +5623,7 @@ html[data-theme="light"] .wrx.fased-mine-root .wrx-primary {
   gap: 8px;
   flex-wrap: wrap;
 }
-.wrx.fased-mine-root .wrx-sessions-filter {
-  display: inline-flex;
-  gap: 4px;
-}
-.wrx.fased-mine-root .wrx-sessions-filter button {
-  min-height: 24px;
-  padding: 2px 9px;
-  font-size: 11px;
-  font-weight: 600;
-}
-.wrx.fased-mine-root .wrx-sessions-filter button[aria-pressed="true"] {
-  background: var(--text) !important;
-  color: var(--bg) !important;
-}
+
 .wrx.fased-mine-root .wrx-alert-toggle.is-active {
   color: var(--range-d);
   background: color-mix(in srgb, var(--range-d) 14%, var(--raised));

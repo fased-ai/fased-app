@@ -394,9 +394,28 @@ type WalletAccountsRPCResult struct {
 	Cluster     string   `json:"cluster"`
 	RPCHost     string   `json:"rpcHost"`
 	GenesisHash string   `json:"genesisHash,omitempty"`
+	ContextSlot uint64   `json:"contextSlot,omitempty"`
 	Accounts    [][]byte `json:"accounts"`
 	Owners      []string `json:"owners,omitempty"`
 	Lamports    []uint64 `json:"lamports,omitempty"`
+}
+
+// SolanaSignatureSummary captures a verified read-only transaction signature summary returned by Custody.
+type SolanaSignatureSummary struct {
+	Signature string `json:"signature"`
+	BlockTime *int64 `json:"blockTime,omitempty"`
+	Err       string `json:"err,omitempty"`
+	Memo      string `json:"memo,omitempty"`
+}
+
+// TxBalanceDeltas captures parsed preBalances/postBalances & token balance deltas for one owner in a confirmed tx.
+type TxBalanceDeltas struct {
+	Confirmed         bool             `json:"confirmed"`
+	Slot              uint64           `json:"slot,omitempty"`
+	FeeLamports       uint64           `json:"feeLamports,omitempty"`
+	SolDeltaLamports  int64            `json:"solDeltaLamports,omitempty"`
+	TokenDeltasByMint map[string]int64 `json:"tokenDeltasByMint,omitempty"`
+	Err               string           `json:"err,omitempty"`
 }
 
 // WalletSelector resolves a wallet deterministically according to the selection contract.

@@ -30,13 +30,18 @@ func deriveSolanaWSURL(rawHTTP string) (string, error) {
 	return u.String(), nil
 }
 
-// startWSWatcher starts optional Solana WebSocket accountSubscribe invalidation so cached
+// StartWSWatcher starts optional per-cluster Solana WebSocket accountSubscribe invalidation so cached
 // runtime/staking snapshots invalidate immediately on accountNotification frames instead of polling.
-func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
+func (e *Engine) StartWSWatcher(ctx context.Context, cluster string) {
 	if e.fixture || strings.TrimSpace(os.Getenv("FASED_MINING_WS_DISABLE")) == "1" {
 		return
 	}
-	if _, err := deriveSolanaWSURL(e.devnetRPC); err != nil {
+	c := normalizeCluster(cluster)
+	rawRPC, _, ok := e.resolveClusterDirectRPC(c)
+	if !ok {
+		return
+	}
+	if _, err := deriveSolanaWSURL(rawRPC); err != nil {
 		return
 	}
 	e.mu.RLock()
@@ -47,13 +52,15 @@ func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
 	}
 
 	e.wsMu.Lock()
-	if e.wsActive {
+	if e.wsCancels == nil {
+		e.wsCancels = make(map[string]context.CancelFunc)
+	}
+	if e.wsCancels[c] != nil {
 		e.wsMu.Unlock()
 		return
 	}
 	wsCtx, cancel := context.WithCancel(ctx)
-	e.wsCancel = cancel
-	e.wsActive = true
+	e.wsCancels[c] = cancel
 	e.wsWG.Add(1)
 	e.wsMu.Unlock()
 
@@ -61,8 +68,7 @@ func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
 		defer e.wsWG.Done()
 		defer func() {
 			e.wsMu.Lock()
-			e.wsActive = false
-			e.wsCancel = nil
+			delete(e.wsCancels, c)
 			e.wsMu.Unlock()
 		}()
 
@@ -71,7 +77,7 @@ func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
 			if wsCtx.Err() != nil {
 				return
 			}
-			err := e.runWSSubscriptionSession(wsCtx, cluster)
+			err := e.runWSSubscriptionSession(wsCtx, c)
 			if wsCtx.Err() != nil {
 				return
 			}
@@ -95,11 +101,19 @@ func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
 	}()
 }
 
+func (e *Engine) startWSWatcher(ctx context.Context, cluster string) {
+	e.StartWSWatcher(ctx, cluster)
+}
+
 func (e *Engine) stopWSWatcher() {
 	e.wsMu.Lock()
-	cancel := e.wsCancel
+	cancels := make([]context.CancelFunc, 0, len(e.wsCancels))
+	for c, cancel := range e.wsCancels {
+		cancels = append(cancels, cancel)
+		delete(e.wsCancels, c)
+	}
 	e.wsMu.Unlock()
-	if cancel != nil {
+	for _, cancel := range cancels {
 		cancel()
 	}
 	e.wsWG.Wait()
@@ -121,16 +135,21 @@ func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) []stri
 }
 
 func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) error {
-	wsURL, err := deriveSolanaWSURL(e.devnetRPC)
+	c := normalizeCluster(cluster)
+	rawRPC, rpcHost, ok := e.resolveClusterDirectRPC(c)
+	if !ok {
+		return errors.New("Solana RPC unavailable for cluster")
+	}
+	wsURL, err := deriveSolanaWSURL(rawRPC)
 	if err != nil {
 		return err
 	}
 	if e.checkRPCQuota != nil {
-		if qErr := e.checkRPCQuota(sanitizeRPCHost(e.devnetRPC), "accountSubscribe"); qErr != nil {
+		if qErr := e.checkRPCQuota(rpcHost, "accountSubscribe"); qErr != nil {
 			return qErr
 		}
 	}
-	addrs := e.wsSubscribeAccounts(ctx, cluster)
+	addrs := e.wsSubscribeAccounts(ctx, c)
 	if len(addrs) == 0 {
 		return errors.New("no WEN mining PDAs to watch")
 	}

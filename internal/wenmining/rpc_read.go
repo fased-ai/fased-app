@@ -126,11 +126,56 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 	return out
 }
 
+func (e *Engine) resolveClusterDirectRPC(cluster string) (rawURL string, host string, ok bool) {
+	c := normalizeCluster(cluster)
+	if e.resolveSolanaRPC != nil {
+		if raw, h, found := e.resolveSolanaRPC(c); found && strings.TrimSpace(raw) != "" {
+			clean := strings.TrimSpace(raw)
+			return clean, nonEmptyStr(h, sanitizeRPCHost(clean)), true
+		}
+	}
+	if c != "mainnet-beta" && strings.TrimSpace(e.devnetRPC) != "" {
+		clean := strings.TrimSpace(e.devnetRPC)
+		return clean, sanitizeRPCHost(clean), true
+	}
+	return "", "", false
+}
+
+func (e *Engine) clusterSlotFloorValue(cluster string) uint64 {
+	c := normalizeCluster(cluster)
+	e.cacheMu.RLock()
+	floor := e.clusterSlotFloor[c]
+	e.cacheMu.RUnlock()
+	return floor
+}
+
+func (e *Engine) advanceClusterSlotFloor(cluster string, slot uint64) uint64 {
+	if slot == 0 {
+		return e.clusterSlotFloorValue(cluster)
+	}
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	if slot > e.clusterSlotFloor[c] {
+		e.clusterSlotFloor[c] = slot
+	}
+	cur := e.clusterSlotFloor[c]
+	e.cacheMu.Unlock()
+	return cur
+}
+
 func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
-	if e.fixture || strings.TrimSpace(e.devnetRPC) == "" {
+	return e.callSolanaRPCForCluster(ctx, "devnet", method, params)
+}
+
+func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method string, params any) (json.RawMessage, error) {
+	if e.fixture {
 		return nil, errors.New("fixture mode active")
 	}
-	rpcHost := sanitizeRPCHost(e.devnetRPC)
+	c := normalizeCluster(cluster)
+	rawRPC, rpcHost, ok := e.resolveClusterDirectRPC(c)
+	if !ok {
+		return nil, fmt.Errorf("%s RPC not configured", c)
+	}
 	if e.checkRPCQuota != nil {
 		if qErr := e.checkRPCQuota(rpcHost, method); qErr != nil {
 			return nil, qErr
@@ -145,7 +190,7 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.devnetRPC, bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rawRPC, bytes.NewReader(payload))
 	if err != nil {
 		return nil, fmt.Errorf("rpc request init failed (%s)", rpcHost)
 	}
@@ -155,11 +200,11 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 	}
 	resp, err := e.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("rpc unreachable (%s)", sanitizeRPCHost(e.devnetRPC))
+		return nil, fmt.Errorf("rpc unreachable (%s)", rpcHost)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("rpc status %d (%s)", resp.StatusCode, sanitizeRPCHost(e.devnetRPC))
+		return nil, fmt.Errorf("rpc status %d (%s)", resp.StatusCode, rpcHost)
 	}
 	var out struct {
 		Result json.RawMessage `json:"result"`
@@ -169,28 +214,39 @@ func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (
 		} `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("rpc decode failed (%s)", sanitizeRPCHost(e.devnetRPC))
+		return nil, fmt.Errorf("rpc decode failed (%s)", rpcHost)
 	}
 	if out.Error != nil {
-		return nil, fmt.Errorf("rpc error %d (%s)", out.Error.Code, sanitizeRPCHost(e.devnetRPC))
+		lowerMsg := strings.ToLower(out.Error.Message)
+		if out.Error.Code == -32016 || strings.Contains(lowerMsg, "min context slot") {
+			return nil, fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: minContextSlot not reached (%s)", rpcHost)
+		}
+		return nil, fmt.Errorf("rpc error %d (%s)", out.Error.Code, rpcHost)
 	}
 	return out.Result, nil
 }
 
 func (e *Engine) getMultipleAccountsRaw(ctx context.Context, addrs []string) ([][]byte, []string, []uint64, error) {
-	return e.getMultipleAccountsSlicedRaw(ctx, addrs, -1, 0)
+	accts, owners, lamps, _, err := e.getMultipleAccountsSlicedRawWithSlot(ctx, "devnet", addrs, -1, 0, 0)
+	return accts, owners, lamps, err
 }
 
-func (e *Engine) getMultipleAccountsSlicedRaw(ctx context.Context, addrs []string, offset, length int) ([][]byte, []string, []uint64, error) {
+func (e *Engine) getMultipleAccountsSlicedRawWithSlot(ctx context.Context, cluster string, addrs []string, offset, length int, minSlot uint64) ([][]byte, []string, []uint64, uint64, error) {
 	opts := map[string]any{"encoding": "base64", "commitment": "confirmed"}
 	if offset >= 0 && length > 0 {
 		opts["dataSlice"] = map[string]int{"offset": offset, "length": length}
 	}
-	raw, err := e.callSolanaRPC(ctx, "getMultipleAccounts", []any{addrs, opts})
+	if minSlot > 0 {
+		opts["minContextSlot"] = minSlot
+	}
+	raw, err := e.callSolanaRPCForCluster(ctx, cluster, "getMultipleAccounts", []any{addrs, opts})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, err
 	}
 	var res struct {
+		Context struct {
+			Slot uint64 `json:"slot"`
+		} `json:"context"`
 		Value []*struct {
 			Owner    string    `json:"owner"`
 			Lamports uint64    `json:"lamports"`
@@ -198,7 +254,7 @@ func (e *Engine) getMultipleAccountsSlicedRaw(ctx context.Context, addrs []strin
 		} `json:"value"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, 0, err
 	}
 	out := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
@@ -215,7 +271,7 @@ func (e *Engine) getMultipleAccountsSlicedRaw(ctx context.Context, addrs []strin
 			}
 		}
 	}
-	return out, owners, lamps, nil
+	return out, owners, lamps, res.Context.Slot, nil
 }
 
 func walletMatchesCluster(w custody.WalletPublic, targetCluster string) bool {
@@ -337,6 +393,25 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 				if rawResCluster != "" && rawResCluster != "custom" && normalizeCluster(rawResCluster) != c {
 					return nil, nil, nil, c + "-rpc", fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", res.Cluster, c)
 				}
+				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
+					// Monotonic batchRequiredFloor: refresh once if custody RPC returned a bank behind floor.
+					var retry custody.WalletAccountsRPCResult
+					var rErr error
+					if offset >= 0 && length > 0 {
+						retry, rErr = e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, addrs, offset, length)
+					} else {
+						retry, rErr = e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
+					}
+					if rErr == nil {
+						res = retry
+					}
+					if res.ContextSlot > 0 && res.ContextSlot < floor {
+						return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: wallet RPC slot %d behind floor %d", res.ContextSlot, floor)
+					}
+				}
+				if res.ContextSlot > 0 {
+					e.advanceClusterSlotFloor(c, res.ContextSlot)
+				}
 				src := "devnet-rpc"
 				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
 					src = "mainnet-rpc"
@@ -352,6 +427,17 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 		} else if res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); err == nil {
 			rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
 			if rawResCluster == "" || rawResCluster == "custom" || normalizeCluster(rawResCluster) == c {
+				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
+					if retry, rErr := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); rErr == nil {
+						res = retry
+					}
+					if res.ContextSlot > 0 && res.ContextSlot < floor {
+						return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: default RPC slot %d behind floor %d", res.ContextSlot, floor)
+					}
+				}
+				if res.ContextSlot > 0 {
+					e.advanceClusterSlotFloor(c, res.ContextSlot)
+				}
 				src := "devnet-rpc"
 				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
 					src = "mainnet-rpc"
@@ -366,13 +452,50 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 		return nil, nil, nil, "simulation", errors.New("fixture mode")
 	}
 	if c == "mainnet-beta" {
-		return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet or workspace default RPC")
+		if _, _, ok := e.resolveClusterDirectRPC(c); !ok {
+			return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet or workspace default RPC")
+		}
 	}
-	accts, owners, lamps, err := e.getMultipleAccountsSlicedRaw(ctx, addrs, offset, length)
+	floor := e.clusterSlotFloorValue(c)
+	accts, owners, lamps, ctxSlot, err := e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
+	if err == nil && floor > 0 && ctxSlot > 0 && ctxSlot < floor {
+		accts, owners, lamps, ctxSlot, err = e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
+		if err == nil && ctxSlot > 0 && ctxSlot < floor {
+			return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: rpc context slot %d behind floor %d", ctxSlot, floor)
+		}
+	}
 	if err == nil {
-		e.recordRPCSource(sanitizeRPCHost(e.devnetRPC), true)
+		if ctxSlot > 0 {
+			e.advanceClusterSlotFloor(c, ctxSlot)
+		}
+		_, rpcHost, _ := e.resolveClusterDirectRPC(c)
+		pubFB := strings.EqualFold(rpcHost, custody.OfficialDevnetRPC) || strings.EqualFold(rpcHost, custody.OfficialMainnetRPC)
+		e.recordRPCSource(rpcHost, pubFB)
+	}
+	if c == "mainnet-beta" {
+		return accts, owners, lamps, "mainnet-rpc", err
 	}
 	return accts, owners, lamps, "devnet-rpc", err
+}
+
+func (e *Engine) readTxBalanceDeltas(ctx context.Context, cluster, walletID, txSig, ownerPubkey string) (custody.TxBalanceDeltas, error) {
+	c := normalizeCluster(cluster)
+	if e.custody != nil && !e.fixture {
+		if deltas, err := e.custody.ReadWalletTxBalanceDeltasRPC(ctx, walletID, c, txSig, ownerPubkey); err == nil {
+			return deltas, nil
+		}
+	}
+	if e.fixture {
+		return custody.TxBalanceDeltas{}, nil
+	}
+	raw, err := e.callSolanaRPCForCluster(ctx, c, "getTransaction", []any{
+		txSig,
+		map[string]any{"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"},
+	})
+	if err != nil {
+		return custody.TxBalanceDeltas{}, err
+	}
+	return custody.ParseSolanaTxBalanceDeltas(raw, ownerPubkey)
 }
 
 // parseVerifiedSPLTokenAmount validates a 165-byte SPL Token Account owned by the SPL Token

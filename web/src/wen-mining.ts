@@ -687,6 +687,16 @@ export interface CommitPreview {
   mainnetReason?: string;
 }
 
+export interface NewsShockState {
+  active: boolean;
+  headline: string;
+  source?: string;
+  severity: "high" | "critical" | string;
+  action: "pause" | "wide" | "none" | string;
+  detectedAt: number;
+  expiresAt: number;
+}
+
 export interface MiningStatus {
   cluster: string;
   devnetProfile?: string;
@@ -694,6 +704,8 @@ export interface MiningStatus {
   mainnetEnabled: boolean;
   mainnetGateNote: string;
   lifecycle?: MiningLifecycleStatus;
+  oracle?: OracleClusterStatus | null;
+  newsShock?: NewsShockState | null;
   round: RoundTelemetry;
   streak: StreakEntry[];
   presets: StrategyPreset[];
@@ -1404,6 +1416,10 @@ export interface OracleNodeInfo {
   schema?: string;
   recorderIndex: number;
   recorderPubkey?: string;
+  expectedPubkey?: string;
+  pubkeyVerified?: boolean;
+  clockSynced?: boolean;
+  clockBoundUs?: number;
   latestWindowSlot?: string;
   latestPhase?: number;
   healthy: boolean;

@@ -1,11 +1,13 @@
 package custody
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -1509,11 +1511,11 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			GovernanceConfigAddr: md.GovernanceConfigAddr,
 			MicroLam:             priorityFee,
 		}
-		if md.OpenShardCount > 0 {
-			return onchain.BuildWENMiningOpenShardedRoundMessage(opParams)
-		}
 		if md.OpenInnerBps > 0 || md.OpenOuterBps > 0 {
 			return onchain.BuildWENMiningOpenRoundWithRangesMessage(opParams)
+		}
+		if md.OpenShardCount > 0 {
+			return onchain.BuildWENMiningOpenShardedRoundMessage(opParams)
 		}
 		return onchain.BuildWENMiningOpenRoundMessage(opParams)
 	case MiningOpReclaimRent:
@@ -1886,7 +1888,15 @@ func fetchMultipleAccountsWithExecRPC(ctx context.Context, tr http.RoundTripper,
 }
 
 func fetchMultipleAccountsSlicedWithExecRPC(ctx context.Context, tr http.RoundTripper, rpcURL string, addrs []string, sliceOffset, sliceLength int) ([][]byte, []string, []uint64, []bool, error) {
+	accts, owners, lamps, execs, _, err := fetchMultipleAccountsSlicedWithSlotExecRPC(ctx, tr, rpcURL, addrs, sliceOffset, sliceLength)
+	return accts, owners, lamps, execs, err
+}
+
+func fetchMultipleAccountsSlicedWithSlotExecRPC(ctx context.Context, tr http.RoundTripper, rpcURL string, addrs []string, sliceOffset, sliceLength int) ([][]byte, []string, []uint64, []bool, uint64, error) {
 	var rpcOut struct {
+		Context struct {
+			Slot uint64 `json:"slot"`
+		} `json:"context"`
 		Value []*struct {
 			Owner      string   `json:"owner"`
 			Lamports   uint64   `json:"lamports"`
@@ -1899,7 +1909,7 @@ func fetchMultipleAccountsSlicedWithExecRPC(ctx context.Context, tr http.RoundTr
 		opts["dataSlice"] = map[string]int{"offset": sliceOffset, "length": sliceLength}
 	}
 	if _, err := rpcJSONCall(ctx, tr, rpcURL, "getMultipleAccounts", []any{addrs, opts}, &rpcOut); err != nil {
-		return nil, nil, nil, nil, err
+		return nil, nil, nil, nil, 0, err
 	}
 	accts := make([][]byte, len(addrs))
 	owners := make([]string, len(addrs))
@@ -1919,7 +1929,7 @@ func fetchMultipleAccountsSlicedWithExecRPC(ctx context.Context, tr http.RoundTr
 			}
 		}
 	}
-	return accts, owners, lamps, execs, nil
+	return accts, owners, lamps, execs, rpcOut.Context.Slot, nil
 }
 
 // ReadWalletAccountsRPC reads read-only Solana account frames through the specified wallet's
@@ -2003,19 +2013,20 @@ func (s *Service) readAccountsSlicedViaCreds(ctx context.Context, clean []string
 			Lamports: make([]uint64, len(clean)),
 		}, nil
 	}
-	accts, owners, lamps, _, err := fetchMultipleAccountsSlicedWithExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, clean, offset, length)
+	accts, owners, lamps, _, ctxSlot, err := fetchMultipleAccountsSlicedWithSlotExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, clean, offset, length)
 	if err != nil && !isRateLimitError(err) && strings.TrimSpace(rpcCreds.FallbackURL) != "" {
-		accts, owners, lamps, _, err = fetchMultipleAccountsSlicedWithExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, clean, offset, length)
+		accts, owners, lamps, _, ctxSlot, err = fetchMultipleAccountsSlicedWithSlotExecRPC(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, clean, offset, length)
 	}
 	if err != nil {
 		return WalletAccountsRPCResult{}, err
 	}
 	return WalletAccountsRPCResult{
-		Cluster:  cluster,
-		RPCHost:  host,
-		Accounts: accts,
-		Owners:   owners,
-		Lamports: lamps,
+		Cluster:     cluster,
+		RPCHost:     host,
+		ContextSlot: ctxSlot,
+		Accounts:    accts,
+		Owners:      owners,
+		Lamports:    lamps,
 	}, nil
 }
 
@@ -2034,4 +2045,211 @@ func (s *Service) ReadWalletRecentBlockhashRPC(ctx context.Context, walletID str
 		return [32]byte{}, 0, err
 	}
 	return s.fetchBlockhashOrFixture(ctx, w.ID, rpcCreds.PrimaryURL, rpcCreds.FallbackURL)
+}
+
+func (s *Service) resolveReadRPCCredsForCluster(ctx context.Context, walletID, cluster string) (sealedRPCPayload, error) {
+	wantCluster := strings.ToLower(strings.TrimSpace(cluster))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.db == nil {
+		return sealedRPCPayload{}, errors.New("custody store closed")
+	}
+	if wid := strings.TrimSpace(walletID); wid != "" {
+		w, err := s.getWalletLocked(ctx, wid)
+		if err != nil {
+			return sealedRPCPayload{}, err
+		}
+		rc := strings.ToLower(strings.TrimSpace(w.RPC.Cluster))
+		if wantCluster != "" && rc != "" && rc != "custom" && rc != wantCluster {
+			return sealedRPCPayload{}, fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", w.RPC.Cluster, cluster)
+		}
+		return s.unsealRPCLocked(ctx, w.ID)
+	}
+	defRPC, err := s.getDefaultRPCStatusLocked(ctx)
+	if err != nil {
+		return sealedRPCPayload{}, err
+	}
+	if !defRPC.Configured {
+		return sealedRPCPayload{}, errors.New("workspace default Solana RPC is not configured")
+	}
+	rc := strings.ToLower(strings.TrimSpace(defRPC.Cluster))
+	if wantCluster != "" && rc != "" && rc != "custom" && rc != wantCluster {
+		return sealedRPCPayload{}, fmt.Errorf("default RPC cluster %q does not match requested cluster %q", defRPC.Cluster, cluster)
+	}
+	return s.unsealDefaultRPCLocked(ctx)
+}
+
+// ReadWalletAddressSignaturesRPC fetches recent confirmed transaction signatures + memos for addr
+// through sealed wallet/default RPC credentials without ever leaking keys or API secrets.
+func (s *Service) ReadWalletAddressSignaturesRPC(ctx context.Context, walletID, cluster, addr string, limit int) ([]SolanaSignatureSummary, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	cleanAddr, _, err := ValidateSolanaPublicAddress(addr)
+	if err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = 25
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		return []SolanaSignatureSummary{}, nil
+	}
+	rpcCreds, err := s.resolveReadRPCCredsForCluster(ctx, walletID, cluster)
+	if err != nil {
+		return nil, err
+	}
+	type rawSigItem struct {
+		Signature string          `json:"signature"`
+		BlockTime *int64          `json:"blockTime"`
+		Err       json.RawMessage `json:"err"`
+		Memo      string          `json:"memo"`
+	}
+	var raw []rawSigItem
+	params := []any{cleanAddr, map[string]any{"limit": limit, "commitment": "confirmed"}}
+	if _, rpcErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getSignaturesForAddress", params, &raw); rpcErr != nil {
+		if isRateLimitError(rpcErr) || strings.TrimSpace(rpcCreds.FallbackURL) == "" {
+			return nil, rpcErr
+		}
+		if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getSignaturesForAddress", params, &raw); fbErr != nil {
+			return nil, fbErr
+		}
+	}
+	out := make([]SolanaSignatureSummary, 0, len(raw))
+	for _, item := range raw {
+		errStr := ""
+		trimmedErr := strings.TrimSpace(string(item.Err))
+		if trimmedErr != "" && trimmedErr != "null" {
+			errStr = trimmedErr
+		}
+		out = append(out, SolanaSignatureSummary{
+			Signature: strings.TrimSpace(item.Signature),
+			BlockTime: item.BlockTime,
+			Err:       errStr,
+			Memo:      item.Memo,
+		})
+	}
+	return out, nil
+}
+
+// ParseSolanaTxBalanceDeltas extracts verified preBalances/postBalances & SPL token deltas for ownerPubkey
+// from a getTransaction (jsonParsed) JSON result payload.
+func ParseSolanaTxBalanceDeltas(rawResult json.RawMessage, ownerPubkey string) (TxBalanceDeltas, error) {
+	owner := strings.TrimSpace(ownerPubkey)
+	if len(bytes.TrimSpace(rawResult)) == 0 || bytes.Equal(bytes.TrimSpace(rawResult), []byte("null")) {
+		return TxBalanceDeltas{}, errors.New("transaction not yet available")
+	}
+	type tokenBalEntry struct {
+		AccountIndex  int    `json:"accountIndex"`
+		Mint          string `json:"mint"`
+		Owner         string `json:"owner"`
+		UITokenAmount struct {
+			Amount string `json:"amount"`
+		} `json:"uiTokenAmount"`
+	}
+	var txRes struct {
+		Slot        uint64 `json:"slot"`
+		Transaction struct {
+			Message struct {
+				AccountKeys []json.RawMessage `json:"accountKeys"`
+			} `json:"message"`
+		} `json:"transaction"`
+		Meta *struct {
+			Err               json.RawMessage `json:"err"`
+			Fee               uint64          `json:"fee"`
+			PreBalances       []uint64        `json:"preBalances"`
+			PostBalances      []uint64        `json:"postBalances"`
+			PreTokenBalances  []tokenBalEntry `json:"preTokenBalances"`
+			PostTokenBalances []tokenBalEntry `json:"postTokenBalances"`
+		} `json:"meta"`
+	}
+	if err := json.Unmarshal(rawResult, &txRes); err != nil {
+		return TxBalanceDeltas{}, err
+	}
+	if txRes.Meta == nil {
+		return TxBalanceDeltas{}, errors.New("transaction metadata unavailable")
+	}
+	out := TxBalanceDeltas{
+		Confirmed:         true,
+		Slot:              txRes.Slot,
+		FeeLamports:       txRes.Meta.Fee,
+		TokenDeltasByMint: map[string]int64{},
+	}
+	if trimmedErr := strings.TrimSpace(string(txRes.Meta.Err)); trimmedErr != "" && trimmedErr != "null" {
+		out.Err = trimmedErr
+	}
+	for i, rawKey := range txRes.Transaction.Message.AccountKeys {
+		var pub string
+		if json.Unmarshal(rawKey, &pub) != nil {
+			var obj struct {
+				Pubkey string `json:"pubkey"`
+			}
+			_ = json.Unmarshal(rawKey, &obj)
+			pub = obj.Pubkey
+		}
+		if strings.TrimSpace(pub) == owner && i < len(txRes.Meta.PreBalances) && i < len(txRes.Meta.PostBalances) {
+			pre := txRes.Meta.PreBalances[i]
+			post := txRes.Meta.PostBalances[i]
+			if post >= pre {
+				out.SolDeltaLamports = int64(post - pre)
+			} else {
+				out.SolDeltaLamports = -int64(pre - post)
+			}
+			break
+		}
+	}
+	parseU64 := func(s string) int64 {
+		var v int64
+		for _, ch := range strings.TrimSpace(s) {
+			if ch < '0' || ch > '9' {
+				return 0
+			}
+			v = v*10 + int64(ch-'0')
+		}
+		return v
+	}
+	for _, tb := range txRes.Meta.PreTokenBalances {
+		if strings.TrimSpace(tb.Owner) == owner && strings.TrimSpace(tb.Mint) != "" {
+			out.TokenDeltasByMint[strings.TrimSpace(tb.Mint)] -= parseU64(tb.UITokenAmount.Amount)
+		}
+	}
+	for _, tb := range txRes.Meta.PostTokenBalances {
+		if strings.TrimSpace(tb.Owner) == owner && strings.TrimSpace(tb.Mint) != "" {
+			out.TokenDeltasByMint[strings.TrimSpace(tb.Mint)] += parseU64(tb.UITokenAmount.Amount)
+		}
+	}
+	return out, nil
+}
+
+// ReadWalletTxBalanceDeltasRPC fetches a confirmed transaction via sealed RPC and returns
+// verified preBalances/postBalances and SPL token balance deltas for ownerPubkey.
+func (s *Service) ReadWalletTxBalanceDeltasRPC(ctx context.Context, walletID, cluster, txSig, ownerPubkey string) (TxBalanceDeltas, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	sig := strings.TrimSpace(txSig)
+	if sig == "" {
+		return TxBalanceDeltas{}, errors.New("tx signature required")
+	}
+	cleanOwner, _, err := ValidateSolanaPublicAddress(ownerPubkey)
+	if err != nil {
+		return TxBalanceDeltas{}, err
+	}
+	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
+		return TxBalanceDeltas{}, nil
+	}
+	rpcCreds, err := s.resolveReadRPCCredsForCluster(ctx, walletID, cluster)
+	if err != nil {
+		return TxBalanceDeltas{}, err
+	}
+	var raw json.RawMessage
+	params := []any{sig, map[string]any{"encoding": "jsonParsed", "maxSupportedTransactionVersion": 0, "commitment": "confirmed"}}
+	if _, rpcErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.PrimaryURL, "getTransaction", params, &raw); rpcErr != nil {
+		if isRateLimitError(rpcErr) || strings.TrimSpace(rpcCreds.FallbackURL) == "" {
+			return TxBalanceDeltas{}, rpcErr
+		}
+		if _, fbErr := rpcJSONCall(ctx, s.cfg.RPCTransport, rpcCreds.FallbackURL, "getTransaction", params, &raw); fbErr != nil {
+			return TxBalanceDeltas{}, fbErr
+		}
+	}
+	return ParseSolanaTxBalanceDeltas(raw, cleanOwner)
 }

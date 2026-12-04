@@ -231,7 +231,7 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	if vs.StreamDurationSecs > 0 {
 		pol.StreamDays = max(1, int(math.Round(float64(vs.StreamDurationSecs)/86400.0)))
 	}
-	buybacks, totalBuybackSol, totalBuybackFcod := e.readFcodBuybacksOnChain(ctx, pdas.VaultState)
+	buybacks, totalBuybackSol, totalBuybackFcod := e.readFcodBuybacksOnChain(ctx, cluster, walletID, pdas.VaultState)
 	return FcodStakingState{
 		Cluster:               cluster,
 		Mode:                  "live",
@@ -273,31 +273,55 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	}, nil
 }
 
-func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, vaultStateAddr string) ([]FcodBuybackEvent, float64, float64) {
+func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID, vaultStateAddr string) ([]FcodBuybackEvent, float64, float64) {
 	if strings.TrimSpace(vaultStateAddr) == "" || e.fixture {
 		return []FcodBuybackEvent{}, 0, 0
 	}
-	raw, err := e.callSolanaRPC(ctx, "getSignaturesForAddress", []any{
-		vaultStateAddr,
-		map[string]any{"limit": 25, "commitment": "confirmed"},
-	})
-	if err != nil {
-		return []FcodBuybackEvent{}, 0, 0
+	c := normalizeCluster(cluster)
+	var sigs []custody.SolanaSignatureSummary
+	if e.custody != nil {
+		if proxySigs, cErr := e.custody.ReadWalletAddressSignaturesRPC(ctx, walletID, c, vaultStateAddr, 25); cErr == nil {
+			sigs = proxySigs
+		}
 	}
-	var sigs []struct {
-		Signature string `json:"signature"`
-		BlockTime *int64 `json:"blockTime"`
-		Err       any    `json:"err"`
-		Memo      string `json:"memo"`
+	if sigs == nil {
+		raw, err := e.callSolanaRPCForCluster(ctx, c, "getSignaturesForAddress", []any{
+			vaultStateAddr,
+			map[string]any{"limit": 25, "commitment": "confirmed"},
+		})
+		if err != nil {
+			return []FcodBuybackEvent{}, 0, 0
+		}
+		var rawItems []struct {
+			Signature string          `json:"signature"`
+			BlockTime *int64          `json:"blockTime"`
+			Err       json.RawMessage `json:"err"`
+			Memo      string          `json:"memo"`
+		}
+		if err := json.Unmarshal(raw, &rawItems); err != nil {
+			return []FcodBuybackEvent{}, 0, 0
+		}
+		for _, item := range rawItems {
+			errStr := ""
+			if te := strings.TrimSpace(string(item.Err)); te != "" && te != "null" {
+				errStr = te
+			}
+			sigs = append(sigs, custody.SolanaSignatureSummary{
+				Signature: item.Signature,
+				BlockTime: item.BlockTime,
+				Err:       errStr,
+				Memo:      item.Memo,
+			})
+		}
 	}
-	if err := json.Unmarshal(raw, &sigs); err != nil || len(sigs) == 0 {
+	if len(sigs) == 0 {
 		return []FcodBuybackEvent{}, 0, 0
 	}
 	out := make([]FcodBuybackEvent, 0, len(sigs))
 	seenEpoch := make(map[uint64]bool)
 	var totalSol, totalFcod float64
 	for _, s := range sigs {
-		if s.Err != nil || strings.TrimSpace(s.Signature) == "" || strings.TrimSpace(s.Memo) == "" {
+		if s.Err != "" || strings.TrimSpace(s.Signature) == "" || strings.TrimSpace(s.Memo) == "" {
 			continue
 		}
 		var memoParsed *onchain.FcodBuybackMemo

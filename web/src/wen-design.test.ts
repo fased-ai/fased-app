@@ -45,6 +45,13 @@ it("preserves the pinned WEN Muted Pro artifact and rejects stale purple or Obsi
     expect(cssText).toContain(`--wt-${key}: ${value}`);
   }
   expect(cssText).not.toMatch(/#15141C|#343144|#9A7AFF|#ff4f7c|#0d0d12/i);
+  const scopedCss = readFileSync(
+    new URL("./vendor/wen-mining/wen-retail-scoped.css", import.meta.url),
+    "utf8",
+  );
+  expect(scopedCss).not.toMatch(
+    /#15141C|#1e1d29|#292738|#373447|#343144|#9A7AFF|#ff4f7c|#0d0d12/i,
+  );
   expect(cssText).toContain("--wt-cyan: #116676");
   expect(cssText).toContain("--b-text: #E59B7F");
   expect(cssText).toContain("--c-text: #9AA3B5");

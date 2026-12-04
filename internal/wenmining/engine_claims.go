@@ -652,6 +652,44 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 			}
 		}
 	}
+	if !e.fixture && entry.State == custody.LedgerConfirmed && entry.TxSignature != "" {
+		ownerPub := e.resolveWalletPublicKey(ctx, req.WalletID)
+		if ownerPub != "" {
+			if deltas, dErr := e.readTxBalanceDeltas(ctx, c, req.WalletID, entry.TxSignature, ownerPub); dErr == nil {
+				if deltas.Err != "" {
+					e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", 0, 0, 0, "", entry.TxSignature, custody.LedgerFailed)
+					return rev, &entry, fmt.Errorf("claim transaction failed on-chain: %s", deltas.Err)
+				}
+				if deltas.Slot > 0 {
+					e.advanceClusterSlotFloor(c, deltas.Slot)
+				}
+				if kind == "claim_sol" {
+					grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports)
+					if grossSolLamports > 0 {
+						claimedSol = float64(grossSolLamports) / 1e9
+					}
+				}
+				if kind == "claim_sat" && bind.Mint != "" {
+					if satDelta := deltas.TokenDeltasByMint[bind.Mint]; satDelta > 0 {
+						claimedSat = float64(satDelta) / 1e9
+					}
+				}
+				if kind == "claim_btc" {
+					if bind.BTCMint != "" {
+						if btcDelta := deltas.TokenDeltasByMint[bind.BTCMint]; btcDelta > 0 {
+							claimedBtc = float64(btcDelta) / 1e8
+						}
+					}
+					if req.SolEscape || req.PartialDualEscape {
+						grossSolLamports := deltas.SolDeltaLamports + int64(deltas.FeeLamports)
+						if grossSolLamports > 0 {
+							claimedSol = float64(grossSolLamports) / 1e9
+						}
+					}
+				}
+			}
+		}
+	}
 	for row := uint8(0); row < 8; row++ {
 		if rowsMask&(1<<row) == 0 {
 			continue

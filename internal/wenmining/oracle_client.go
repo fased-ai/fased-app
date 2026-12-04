@@ -36,6 +36,10 @@ type OracleNodeInfo struct {
 	Schema           string `json:"schema,omitempty"`
 	RecorderIndex    uint8  `json:"recorderIndex"`
 	RecorderPubkey   string `json:"recorderPubkey,omitempty"`
+	ExpectedPubkey   string `json:"expectedPubkey,omitempty"`
+	PubkeyVerified   bool   `json:"pubkeyVerified,omitempty"`
+	ClockSynced      *bool  `json:"clockSynced,omitempty"`
+	ClockBoundUs     uint64 `json:"clockBoundUs,omitempty"`
 	LatestWindowSlot string `json:"latestWindowSlot,omitempty"`
 	LatestPhase      uint8  `json:"latestPhase,omitempty"`
 	Healthy          bool   `json:"healthy"`
@@ -128,19 +132,35 @@ func (c *OracleClient) CachedStatus(cluster string) *OracleClusterStatus {
 }
 
 // FetchInfo queries /v1/oracle/info across the 3 oracle nodes with a 15s cache.
-func (c *OracleClient) FetchInfo(ctx context.Context, cluster string, endpoints []string) OracleClusterStatus {
+// Optional expectedPubkeys (3 entries) enforce RecorderPubkey matching per recorder index.
+func (c *OracleClient) FetchInfo(ctx context.Context, cluster string, endpoints []string, expectedPubkeys ...string) OracleClusterStatus {
 	cl := normalizeCluster(cluster)
 	eps := c.normalizeEndpoints(endpoints)
+	var exp [3]string
+	for i := 0; i < 3 && i < len(expectedPubkeys); i++ {
+		exp[i] = strings.TrimSpace(expectedPubkeys[i])
+	}
 	nowT := c.now().UTC()
 
 	c.mu.Lock()
 	if ent, ok := c.infoCache[cl]; ok && nowT.Sub(ent.fetchedAt) < oracleInfoCacheTTL {
 		if len(ent.status.Endpoints) == 3 && ent.status.Endpoints[0] == eps[0] && ent.status.Endpoints[1] == eps[1] && ent.status.Endpoints[2] == eps[2] {
-			cp := ent.status
-			cp.Endpoints = append([]string(nil), ent.status.Endpoints...)
-			cp.Nodes = append([]OracleNodeInfo(nil), ent.status.Nodes...)
-			c.mu.Unlock()
-			return cp
+			pubkeyCacheMatch := true
+			if len(ent.status.Nodes) == 3 {
+				for i := 0; i < 3; i++ {
+					if ent.status.Nodes[i].ExpectedPubkey != exp[i] {
+						pubkeyCacheMatch = false
+						break
+					}
+				}
+			}
+			if pubkeyCacheMatch {
+				cp := ent.status
+				cp.Endpoints = append([]string(nil), ent.status.Endpoints...)
+				cp.Nodes = append([]OracleNodeInfo(nil), ent.status.Nodes...)
+				c.mu.Unlock()
+				return cp
+			}
 		}
 	}
 	c.mu.Unlock()
@@ -149,10 +169,10 @@ func (c *OracleClient) FetchInfo(ctx context.Context, cluster string, endpoints 
 	var wg sync.WaitGroup
 	for i := 0; i < 3; i++ {
 		wg.Add(1)
-		go func(idx int, ep string) {
+		go func(idx int, ep, expectedPK string) {
 			defer wg.Done()
-			nodes[idx] = c.fetchNodeInfo(ctx, uint8(idx), ep)
-		}(i, eps[i])
+			nodes[idx] = c.fetchNodeInfo(ctx, uint8(idx), ep, expectedPK)
+		}(i, eps[i], exp[i])
 	}
 	wg.Wait()
 
@@ -177,8 +197,8 @@ func (c *OracleClient) FetchInfo(ctx context.Context, cluster string, endpoints 
 	return st
 }
 
-func (c *OracleClient) fetchNodeInfo(ctx context.Context, idx uint8, ep string) OracleNodeInfo {
-	info := OracleNodeInfo{Endpoint: ep, RecorderIndex: idx}
+func (c *OracleClient) fetchNodeInfo(ctx context.Context, idx uint8, ep, expectedPubkey string) OracleNodeInfo {
+	info := OracleNodeInfo{Endpoint: ep, RecorderIndex: idx, ExpectedPubkey: expectedPubkey}
 	reqCtx, cancel := context.WithTimeout(ctx, oracleHTTPTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, ep+"/v1/oracle/info", nil)
@@ -207,6 +227,8 @@ func (c *OracleClient) fetchNodeInfo(ctx context.Context, idx uint8, ep string) 
 		Schema           string          `json:"schema"`
 		RecorderIndex    *uint8          `json:"recorderIndex"`
 		RecorderPubkey   string          `json:"recorderPubkey"`
+		ClockSynced      *bool           `json:"clockSynced"`
+		ClockBoundUs     uint64          `json:"clockBoundUs"`
 		LatestWindowSlot json.RawMessage `json:"latestWindowSlot"`
 		LatestSlot       json.RawMessage `json:"latestSlot"`
 		LatestPhase      uint8           `json:"latestPhase"`
@@ -224,10 +246,29 @@ func (c *OracleClient) fetchNodeInfo(ctx context.Context, idx uint8, ep string) 
 		info.RecorderIndex = *raw.RecorderIndex
 	}
 	info.RecorderPubkey = strings.TrimSpace(raw.RecorderPubkey)
+	info.ClockSynced = raw.ClockSynced
+	info.ClockBoundUs = raw.ClockBoundUs
 	info.LatestPhase = raw.LatestPhase
 	info.LatestWindowSlot = parseFlexibleSlotString(raw.LatestWindowSlot)
 	if info.LatestWindowSlot == "" {
 		info.LatestWindowSlot = parseFlexibleSlotString(raw.LatestSlot)
+	}
+	if raw.ClockSynced != nil && !*raw.ClockSynced {
+		info.Error = "oracle clock unsynced"
+		return info
+	}
+	if info.RecorderPubkey != "" {
+		if kRaw, kErr := onchain.Key(info.RecorderPubkey); kErr != nil || len(kRaw) != 32 {
+			info.Error = "invalid recorder pubkey"
+			return info
+		}
+	}
+	if expectedPubkey != "" {
+		if info.RecorderPubkey != expectedPubkey {
+			info.Error = "recorder pubkey mismatch"
+			return info
+		}
+		info.PubkeyVerified = true
 	}
 	info.Healthy = true
 	return info
@@ -484,9 +525,10 @@ func (c *OracleClient) fetchReportPayload(ctx context.Context, rawURL string, ac
 	}
 	if acceptLatestWrapper {
 		var wrap struct {
-			Schema       string                                `json:"schema"`
-			LatestWindow *onchain.WENMiningOracleReportPayload `json:"latestWindow,omitempty"`
-			Report       *onchain.WENMiningOracleReportPayload `json:"reportPayload,omitempty"`
+			Schema       string                                 `json:"schema"`
+			LatestWindow *onchain.WENMiningOracleReportPayload  `json:"latestWindow,omitempty"`
+			Report       *onchain.WENMiningOracleReportPayload  `json:"reportPayload,omitempty"`
+			Reports      []onchain.WENMiningOracleReportPayload `json:"reports,omitempty"`
 		}
 		if json.Unmarshal(body, &wrap) == nil {
 			if wrap.Schema != "" && wrap.Schema != "wen-oracle-latest/1" && wrap.Schema != "wen-lean-recorder-report/1" {
@@ -498,6 +540,10 @@ func (c *OracleClient) fetchReportPayload(ctx context.Context, rawURL string, ac
 			if wrap.Report != nil {
 				return validateReportPayloadSchema(*wrap.Report)
 			}
+			if len(wrap.Reports) > 0 {
+				best := pickLatestOracleReportPayload(wrap.Reports)
+				return validateReportPayloadSchema(best)
+			}
 		}
 	}
 	var payload onchain.WENMiningOracleReportPayload
@@ -505,6 +551,25 @@ func (c *OracleClient) fetchReportPayload(ctx context.Context, rawURL string, ac
 		return onchain.WENMiningOracleReportPayload{}, err
 	}
 	return validateReportPayloadSchema(payload)
+}
+
+func pickLatestOracleReportPayload(reports []onchain.WENMiningOracleReportPayload) onchain.WENMiningOracleReportPayload {
+	best := reports[0]
+	bestSlot, _ := strconv.ParseUint(strings.TrimSpace(best.Report.Slot), 10, 64)
+	bestPhase := best.Report.Phase
+	for i := 1; i < len(reports); i++ {
+		cand := reports[i]
+		slot, err := strconv.ParseUint(strings.TrimSpace(cand.Report.Slot), 10, 64)
+		if err != nil {
+			continue
+		}
+		if slot > bestSlot || (slot == bestSlot && cand.Report.Phase > bestPhase) {
+			best = cand
+			bestSlot = slot
+			bestPhase = cand.Report.Phase
+		}
+	}
+	return best
 }
 
 func validateReportPayloadSchema(p onchain.WENMiningOracleReportPayload) (onchain.WENMiningOracleReportPayload, error) {
