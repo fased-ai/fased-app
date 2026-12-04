@@ -444,6 +444,10 @@ export interface ClaimableRoundItem {
   isBootstrap?: boolean;
   partialDualEscape?: boolean;
   escapeSolLamports?: string;
+  sessionRef?: number;
+  returnToBudget?: boolean;
+  lpReclaimed?: boolean;
+  canReclaimLp?: boolean;
 }
 
 export interface EntryHistoryItem {
@@ -1265,6 +1269,20 @@ export async function submitMiningCloseNonce(
 ): Promise<{ review: unknown; ledger: unknown }> {
   return core.request(
     "mining/close-nonce",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function submitMiningReclaimLp(
+  core: CoreReq,
+  req: ClaimRequest,
+  stepUpToken?: string,
+): Promise<{ review: unknown; ledger: unknown }> {
+  return core.request(
+    "mining/reclaim-lp",
     "POST",
     req,
     undefined,

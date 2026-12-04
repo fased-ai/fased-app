@@ -1,4 +1,24 @@
-/* WEN Muted Pro Mine Terminal (#mine/*) — 1:1 WEN parity, zero hardcoded hex/rgb values */
+/* WEN Muted Pro Mine Terminal (#mine/*) — 1:1 WEN parity, zero hardcoded hex/rgb values outside :root */
+
+:root.wt {
+  --b-text: #e59b7f;
+  --c-text: #9aa3b5;
+  --e-text: #62c0cc;
+  --mine-split-sol: #f5b841;
+  --mine-split-sat: #8b7cf6;
+  --mine-split-proto: #64748b;
+  --mine-split-burn: #e5476a;
+}
+
+:root.wt[data-theme="light"] {
+  --b-text: #9a4322;
+  --c-text: #4e5768;
+  --e-text: #116676;
+  --mine-split-sol: #c88a1a;
+  --mine-split-sat: #6b5ce6;
+  --mine-split-proto: #5b6475;
+  --mine-split-burn: #c92a4b;
+}
 
 .mine-shell {
   display: flex;
@@ -4070,7 +4090,8 @@
 .mine-portfolio-mid::-webkit-scrollbar,
 .mine-portfolio-right::-webkit-scrollbar,
 .mine-strat-left::-webkit-scrollbar,
-.mine-strat-lab-body::-webkit-scrollbar {
+.mine-strat-lab-body::-webkit-scrollbar,
+.wrx-strat-lab-body::-webkit-scrollbar {
   width: 7px;
   height: 7px;
 }
@@ -4085,7 +4106,8 @@
 .mine-portfolio-mid::-webkit-scrollbar-track,
 .mine-portfolio-right::-webkit-scrollbar-track,
 .mine-strat-left::-webkit-scrollbar-track,
-.mine-strat-lab-body::-webkit-scrollbar-track {
+.mine-strat-lab-body::-webkit-scrollbar-track,
+.wrx-strat-lab-body::-webkit-scrollbar-track {
   background: transparent;
 }
 
@@ -4099,7 +4121,8 @@
 .mine-portfolio-mid::-webkit-scrollbar-thumb,
 .mine-portfolio-right::-webkit-scrollbar-thumb,
 .mine-strat-left::-webkit-scrollbar-thumb,
-.mine-strat-lab-body::-webkit-scrollbar-thumb {
+.mine-strat-lab-body::-webkit-scrollbar-thumb,
+.wrx-strat-lab-body::-webkit-scrollbar-thumb {
   background: var(--wt-border-strong);
   border-radius: 999px;
 }
@@ -4115,7 +4138,8 @@
   .mine-portfolio-mid,
   .mine-portfolio-right,
   .mine-strat-left,
-  .mine-strat-lab-body {
+  .mine-strat-lab-body,
+  .wrx-strat-lab-body {
     scrollbar-width: thin;
     scrollbar-color: var(--wt-border-strong) transparent;
   }
@@ -5221,7 +5245,12 @@ dialog.mine-dialog button.wrx-primary {
 .wrx.fased-mine-root button.wrx-primary:hover:not(:disabled),
 .wrx.fased-mine-root a.wrx-primary:hover,
 dialog.mine-dialog button.wrx-primary:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background-color: var(--wt-coral-hover);
+  background-image: linear-gradient(
+    180deg,
+    var(--wt-coral-hover) 0%,
+    color-mix(in srgb, var(--wt-coral-hover) 86%, black) 100%
+  );
 }
 
 .wrx.fased-mine-root button.wrx-primary:disabled,
@@ -7937,8 +7966,8 @@ dialog.mine-dialog .wrx-assets-modal-drawer .mono {
   font-variant-numeric: tabular-nums;
 }
 
-/* Close 1181px-1200px viewport deadband & lock 3-column desktop scroll only >=500px height */
-@media (min-width: 1121px) and (min-height: 500px) {
+/* Lock 3-column Assets desktop scroll at canonical WEN >= 769px & >= 500px height */
+@media (min-width: 769px) and (min-height: 500px) {
   .wrx.fased-mine-root.mine-shell.is-mine-terminal:has(.mine-assets-terminal) {
     height: 100%;
     overflow: hidden;
@@ -18669,4 +18698,408 @@ dialog.mine-dialog .wrx-strat-import-area {
   font-size: 11px;
   overflow: auto;
   max-height: 220px;
+}
+
+/* ============================================================================
+ * M5.8a WEN Parity Rules (10 missing WEN classes + Swap Quote + Switches + Journal + Bootstrap)
+ * ============================================================================ */
+
+.wrx.fased-mine-root .retail-market-chart .rmc-alert-dir {
+  color: var(--wt-warn);
+  font-weight: 700;
+  font-size: 11px;
+  line-height: 1;
+}
+
+.wrx.fased-mine-root
+  .retail-market-chart
+  .rmc-alert-tag.is-triggered
+  .rmc-alert-dir {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-clear-draw-btn:hover svg {
+  color: var(--wt-danger);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-dd-item.rmc-dd-sep {
+  border-top: 1px solid var(--wt-border);
+  margin-top: 2px;
+  padding-top: 6px;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-pulse-history-label {
+  font-weight: 600;
+  color: var(--wt-text-2);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-pulse-history-hint {
+  color: var(--wt-muted);
+  font-size: 10.5px;
+}
+
+.wrx.fased-mine-root .wrx-journal-filter-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+}
+
+.wrx.fased-mine-root .wrx-journal-heat-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.wrx.fased-mine-root .wrx-jh-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  display: inline-block;
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-jh-dot.is-low {
+  background: color-mix(in srgb, var(--wt-range-a) 45%, var(--wt-raised));
+}
+
+.wrx.fased-mine-root .wrx-jh-dot.is-mid {
+  background: color-mix(in srgb, var(--wt-warn-fill) 55%, var(--wt-raised));
+}
+
+.wrx.fased-mine-root .wrx-jh-dot.is-good {
+  background: color-mix(in srgb, var(--wt-ok-fill) 52%, var(--wt-raised));
+}
+
+.wrx.fased-mine-root .wrx-jh-dot.is-strong {
+  background: color-mix(in srgb, var(--wt-ok-fill) 85%, var(--wt-raised));
+}
+
+.wrx.fased-mine-root .wrx-journal-hour-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.wrx.fased-mine-root .wrx-journal-hour-cell span {
+  font-size: 10px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-journal-bar-track.is-primary {
+  height: 7px;
+}
+
+.wrx.fased-mine-root button.wrx-journal-note-text {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  color: var(--wt-text-2);
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root button.wrx-journal-note-text:hover {
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-replay-btn {
+  width: 26px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+}
+
+.wrx.fased-mine-root .wrx-replay-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-round-lookup-icon {
+  width: 26px;
+  height: 26px;
+  background: transparent;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-tape-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 2px 4px;
+}
+
+.wrx.fased-mine-root .wrx-tape-table td,
+.wrx.fased-mine-root .wrx-tape-table th {
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-tape-table tr.is-selected {
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .wrx-claim-pin-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--wt-raised);
+  font-size: 11.5px;
+  color: var(--wt-text-2);
+}
+
+.wrx.fased-mine-root .wrx-miner-streak-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-stake-all-btn {
+  padding: 0 10px;
+  color: var(--wt-muted);
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .wrx-stake-all-btn:hover {
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-box {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-in,
+.wrx.fased-mine-root .wrx-swap-quote-out {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-in span,
+.wrx.fased-mine-root .wrx-swap-quote-out span {
+  font-size: 10.5px;
+  color: var(--wt-muted);
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-in input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wt-text);
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 0;
+  outline: none;
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-out {
+  text-align: right;
+}
+
+.wrx.fased-mine-root .wrx-swap-quote-out b {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--wt-text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wrx.fased-mine-root .wrx-swap-flip-btn {
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+}
+
+.wrx.fased-mine-root .wrx-swap-flip-btn:hover {
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-dp-mini-btn {
+  padding: 0 8px;
+  min-height: 24px;
+  border-radius: 5px;
+  border: 0;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .wrx-dp-mini-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-dp-toggles {
+  display: grid;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .wrx-dp-toggle-row {
+  appearance: none;
+  border: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wt-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .wrx-dp-toggle-row:hover {
+  background: var(--wt-raised);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-dp-switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  transition: background-color 0.14s ease;
+}
+
+.wrx.fased-mine-root .wrx-dp-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--wt-muted);
+  transition:
+    transform 0.14s ease,
+    background-color 0.14s ease;
+}
+
+.wrx.fased-mine-root .wrx-dp-switch.is-on {
+  background: color-mix(in srgb, var(--wt-ok-fill) 36%, var(--wt-raised-2));
+}
+
+.wrx.fased-mine-root .wrx-dp-switch.is-on::after {
+  transform: translateX(13px);
+  background: var(--wt-ok-fill);
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner {
+  display: grid;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--wt-range-a) 16%, var(--wt-surface)) 0%,
+    var(--wt-surface) 52%,
+    color-mix(in srgb, var(--wt-range-e) 16%, var(--wt-surface)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--wt-range-a) 27%, transparent);
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-head strong {
+  color: var(--wt-text);
+  font-weight: 650;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--wt-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-pills b {
+  color: var(--wt-text);
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-bars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-bars label {
+  display: grid;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--wt-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-bars label span {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-bars label b {
+  color: var(--wt-text);
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .wrx-bootstrap-banner-bars progress {
+  width: 100%;
+  height: 5px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  accent-color: var(--wt-coral);
 }

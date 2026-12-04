@@ -910,7 +910,11 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 				res.lastErr = sErr.Error()
 			}
 		}
-		if computeClaimableStakingBtcAtoms(snap.Staking, snap.StakePos, nowSec) > 0 {
+		var rtPhase uint8
+		if snap.Runtime != nil {
+			rtPhase = snap.Runtime.Phase
+		}
+		if computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, nowSec, rtPhase) > 0 {
 			if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, CreateATA: true}, custody.MiningOpClaimStaking, "claim_staking", true, ""); sErr == nil {
 				res.summaryParts = append(res.summaryParts, "claimed staking btc")
 				didClaimOrUnstake = true

@@ -9,6 +9,6 @@
     "style.css": "698ecf949869c5b1d30b26886f89b8054beafd2bdf248473c5acc09a44736d22"
   },
   "scope": "Canonical shared WEN Muted Pro presentation tokens; no terminal JavaScript, data, scheduler or execution adapter",
-  "license": "Private owner-controlled WEN source, reused with owner authorization; no new distribution grant. Fased PolyForm Perimeter terms remain unchanged.",
+  "license": "Private owner-controlled WEN source, reused with owner authorization; no new distribution grant. Fased FSAL-1.0 terms remain unchanged.",
   "generation": "Derived directly from wen/src/features/mining/retail-theme.css WEN Muted Pro tokens under .wt; refresh both SHA-256 fields whenever updating."
 }

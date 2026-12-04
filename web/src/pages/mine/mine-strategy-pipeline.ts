@@ -107,10 +107,10 @@ export interface PipelineBacktestResult {
 
 export const CURVE_PRESET_BPS: Record<CurvePresetKey, readonly number[]> = {
   wide: [2000, 2000, 2000, 2000, 2000],
-  center: [0, 2000, 6000, 2000, 0],
-  trendUp: [0, 1000, 2000, 4000, 3000],
-  trendDown: [3000, 4000, 2000, 1000, 0],
-  tails: [3500, 1000, 1000, 1000, 3500],
+  center: [500, 1500, 6000, 1500, 500],
+  trendUp: [500, 1000, 1500, 4500, 2500],
+  trendDown: [2500, 4500, 1500, 1000, 500],
+  tails: [4000, 1000, 0, 1000, 4000],
 };
 
 export const RULE_BRANCHES: readonly RuleBranchKey[] = [
@@ -575,8 +575,19 @@ export function isInSessionWindow(
 function calcEmaLast(bars: readonly OhlcBar[], period: number): number {
   if (!bars.length) return 0;
   const k = 2 / (period + 1);
-  let ema = bars[0].close;
-  for (let i = 1; i < bars.length; i++) {
+  if (bars.length < period || period <= 0) {
+    let ema = bars[0].close;
+    for (let i = 1; i < bars.length; i++) {
+      ema = bars[i].close * k + ema * (1 - k);
+    }
+    return ema;
+  }
+  let ema = 0;
+  for (let i = 0; i < period; i++) {
+    ema += bars[i].close;
+  }
+  ema /= period;
+  for (let i = period; i < bars.length; i++) {
     ema = bars[i].close * k + ema * (1 - k);
   }
   return ema;
@@ -732,7 +743,7 @@ export function evaluatePipelineLive(
     }
 
     const atrThreshold = th.atrHighBps;
-    const isHighVol = readings.atr10mBps >= atrThreshold || readings.isHighVol;
+    const isHighVol = readings.atr10mBps >= atrThreshold;
     const isAnd = th.combinator === "and";
     const isBull = isAnd
       ? activeVotes > 0 && bullVotes === activeVotes
@@ -799,17 +810,22 @@ function scoreRoundWeights(
   ) {
     return { ret: 1, exactWeight: 0, credit: 0, sat: 0, voided: true };
   }
-  const moveBpsExact = ((close - open) / open) * 10_000;
+  const openBig = BigInt(Math.round(open * 1e8));
+  const closeBig = BigInt(Math.round(close * 1e8));
+  const lhs = (closeBig - openBig) * 10_000n;
+  const innerT = BigInt(inner) * openBig;
+  const outerT = BigInt(outer) * openBig;
   const win =
-    moveBpsExact < -outer
+    lhs < -outerT
       ? 0
-      : moveBpsExact < -inner
+      : lhs < -innerT
         ? 1
-        : moveBpsExact < inner
+        : lhs < innerT
           ? 2
-          : moveBpsExact < outer
+          : lhs < outerT
             ? 3
             : 4;
+  const moveBpsExact = ((close - open) / open) * 10_000;
   const bounds = [-outer, -inner, inner, outer];
   let roundRet = 0;
   let roundCredit = 0;
@@ -937,6 +953,7 @@ export function backtestPipeline({
       perRoundSol,
       r,
     );
+    if (scored.voided) continue;
     const wideScored = scoreRoundWeights(CURVE_PRESET_BPS.wide, perRoundSol, r);
 
     roundsTested += 1;

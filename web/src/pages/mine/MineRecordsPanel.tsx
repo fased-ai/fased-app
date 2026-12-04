@@ -495,6 +495,7 @@ export interface MineClaimsPanelProps {
   onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
+  onReclaimLp?: (item: ClaimableRoundItem) => void;
   onSelectRound?: (slot: number | null) => void;
   onOpenLookup?: () => void;
   onAddWallet?: () => void;
@@ -517,6 +518,7 @@ export function MineClaimsPanel({
   onClaimAndStake,
   onClaimStakingBtc,
   onCloseNonce,
+  onReclaimLp,
   onSelectRound,
   onOpenLookup,
   onAddWallet,
@@ -1051,6 +1053,17 @@ export function MineClaimsPanel({
                           Reclaim Rent
                         </button>
                       )}
+                      {item.canReclaimLp &&
+                        !item.lpReclaimed &&
+                        onReclaimLp && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => onReclaimLp(item)}
+                          >
+                            Reclaim LP
+                          </button>
+                        )}
                     </div>
                   </div>
                 );
@@ -1427,6 +1440,8 @@ interface MineRecordsPanelProps {
   onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
+  onReclaimLp?: (item: ClaimableRoundItem) => void;
+  onClaimWinRound?: (slot: number) => void;
   onLoadCurveFromSlot: (selection: number) => void;
   onLoadCurveWeights?: (weightsBps: number[]) => void;
   onClonePosition?: (weightsBps: number[], amountSol?: string) => void;
@@ -1465,6 +1480,8 @@ export function MineRecordsPanel({
   onClaimAndStake,
   onClaimStakingBtc,
   onCloseNonce,
+  onReclaimLp,
+  onClaimWinRound,
   onLoadCurveFromSlot,
   onLoadCurveWeights,
   onClonePosition,
@@ -1989,10 +2006,15 @@ export function MineRecordsPanel({
             <button
               type="button"
               className="mine-round-win-pill"
-              title="Open latest unclaimed round"
+              title="Claim latest unclaimed round reward"
+              disabled={busy}
               onClick={() => {
-                setFocusedSlot(latestUnclaimedWin.slot);
-                onTabChange("claims");
+                if (onClaimWinRound) {
+                  onClaimWinRound(latestUnclaimedWin.slot);
+                } else {
+                  setFocusedSlot(latestUnclaimedWin.slot);
+                  onTabChange("claims");
+                }
               }}
             >
               #{latestUnclaimedWin.slot} · +
@@ -2841,6 +2863,7 @@ export function MineRecordsPanel({
             onClaimAndStake={onClaimAndStake}
             onClaimStakingBtc={onClaimStakingBtc}
             onCloseNonce={onCloseNonce}
+            onReclaimLp={onReclaimLp}
             onSelectRound={setFocusedSlot}
             onAddWallet={onAddWallet}
           />

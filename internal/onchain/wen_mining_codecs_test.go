@@ -167,3 +167,46 @@ func TestDecodeWENMiningRoundGoldenFromWENReferenceCodec(t *testing.T) {
 		t.Fatalf("unsharded round mismatch: %+v", un)
 	}
 }
+
+func TestDecodeWENMiningRuntimeLegacyDefaults(t *testing.T) {
+	t.Parallel()
+	var k [32]byte
+	k[0] = 9
+	var body []byte
+	body = append(body, k[:]...)                   // ledger
+	body = append(body, i64LEBytes(1700000000)...) // epoch
+	for range 3 {
+		body = append(body, k[:]...) // admins[3]
+	}
+	for range 3 {
+		body = append(body, k[:]...) // recorders[3]
+	}
+	body = append(body, 2)                          // quorum
+	body = append(body, k[:]...)                    // mint
+	body = append(body, k[:]...)                    // btc_mint
+	body = append(body, 1, 0, 0)                    // phase=1, paused=false, winddown=false
+	body = append(body, make([]byte, 8*4+1+1+8)...) // issuance: 4*u64 + bool + opt_u64(none=1) + wait: opt_u64=1+8? No, opt_u64(none)=1 byte!
+	// Let's write canonical optU64(none)=1 byte for issuance.latest_slot and settled_slot:
+	body = body[:len(body)-(8*4+1+1+8)]
+	body = append(body, make([]byte, 8*4)...)      // awarded, pending, boost_awarded, boost_pending
+	body = append(body, 0)                         // boost_retired
+	body = append(body, 0)                         // issuance.latest_slot = None
+	body = append(body, 0)                         // settled_slot = None
+	body = append(body, make([]byte, 8*4+8)...)    // bootstrap_gross, lp_sol, lp_sat, operating, normal_from
+	body = append(body, i64LEBytes(1700001000)...) // graduated_at
+	body = append(body, k[:]...)                   // pool
+	body = append(body, k[:]...)                   // btc_pool
+	body = append(body, make([]byte, 16)...)       // lp_sol_min, lp_sat_min
+	frame, err := writeWENMiningFrame(WENMiningMagicRuntime, body, WENMiningSpaceRuntime)
+	if err != nil {
+		t.Fatalf("write legacy runtime frame: %v", err)
+	}
+	dec, err := DecodeWENMiningRuntime(frame)
+	if err != nil {
+		t.Fatalf("DecodeWENMiningRuntime legacy failed: %v", err)
+	}
+	if dec.TGEBps != 2500 || dec.VestingDuration != 604800 || dec.BoostBudgetSat != 60000 || dec.BoostMultiplier != 8 || dec.HasGovConfig {
+		t.Fatalf("unexpected legacy runtime defaults: tge=%d vest=%d budget=%d mult=%d gov=%v",
+			dec.TGEBps, dec.VestingDuration, dec.BoostBudgetSat, dec.BoostMultiplier, dec.HasGovConfig)
+	}
+}

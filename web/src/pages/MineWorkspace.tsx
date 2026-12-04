@@ -76,6 +76,7 @@ import {
   submitMiningClaimStaking,
   submitMiningCloseNonce,
   submitMiningCommit,
+  submitMiningReclaimLp,
   submitMiningStake,
   submitMiningUnstake,
   syncMiningManifest,
@@ -2684,6 +2685,56 @@ export function MineWorkspace() {
     }
   }
 
+  async function handleReclaimLp(
+    item: ClaimableRoundItem,
+    stepUpToken?: string,
+  ) {
+    if (!selectedWalletId) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await submitMiningReclaimLp(
+        core,
+        {
+          walletId: selectedWalletId,
+          cluster,
+          roundSlot: item.roundSlot,
+          shardId: item.shardId,
+          page: item.page,
+          entryRow: item.entryRow,
+          createAta: true,
+        },
+        stepUpToken,
+      );
+      emitReceipt({
+        status: "ok",
+        title: "LP reclaimed",
+        detail: `#${item.roundSlot}`,
+        txSignature: extractTxSignature(res),
+      });
+      setStepUpPending(null);
+      await loadState();
+    } catch (err) {
+      const handled = maybeHandleStepUp(
+        err,
+        "execute",
+        (tok) => handleReclaimLp(item, tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        const msg = err instanceof Error ? err.message : String(err);
+        emitReceipt({
+          status: classifyReceiptErrorStatus(msg),
+          title: "LP reclaim failed",
+          detail: msg,
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleTriggerSweep() {
     if (core.mode !== "ready") return;
     setBusy(true);
@@ -3023,13 +3074,34 @@ export function MineWorkspace() {
     amount: string;
     hours: number;
     cadence: number;
+    rounds?: number;
     sourceLabel: string;
   }) {
     const cleanCadence = Math.max(1, Math.min(6, Math.round(payload.cadence)));
-    const totalRounds = Math.max(
+    const rawHours = Math.max(1, Math.round(payload.hours || 4));
+    const explicitRounds =
+      typeof payload.rounds === "number" &&
+      Number.isFinite(payload.rounds) &&
+      payload.rounds >= 1
+        ? Math.round(payload.rounds)
+        : null;
+    const minHoursForRounds = explicitRounds
+      ? Math.ceil((explicitRounds * cleanCadence) / 6)
+      : rawHours;
+    const clampedHours = Math.max(
       1,
-      Math.round((Math.max(1, payload.hours) * 6) / cleanCadence),
+      Math.min(720, Math.max(rawHours, minHoursForRounds)),
     );
+    const totalRounds =
+      explicitRounds !== null
+        ? Math.max(
+            1,
+            Math.min(
+              explicitRounds,
+              Math.ceil((clampedHours * 6) / cleanCadence),
+            ),
+          )
+        : Math.max(1, Math.round((clampedHours * 6) / cleanCadence));
     const totalDeposit = +(
       Math.max(0.01, Number(payload.amount) || 0.1) * totalRounds
     ).toFixed(4);
@@ -3044,13 +3116,13 @@ export function MineWorkspace() {
     setAmountStr(String(totalDeposit));
     setRoundsCount(totalRounds);
     const horizonChoice: ScheduleDraft["horizonLabel"] =
-      payload.hours <= 4
+      clampedHours <= 4
         ? "4h"
-        : payload.hours <= 12
+        : clampedHours <= 12
           ? "12h"
-          : payload.hours <= 24
+          : clampedHours <= 24
             ? "24h"
-            : payload.hours <= 168
+            : clampedHours <= 168
               ? "7d"
               : "30d";
     setScheduleDraft((d) => ({
@@ -4483,8 +4555,8 @@ export function MineWorkspace() {
                     ))}
                     <button
                       type="button"
+                      className="wrx-dp-mini-btn"
                       title="Play test sound"
-                      disabled={displayPrefs.soundMode === "muted"}
                       onClick={() =>
                         playTradingSound(
                           "win",
@@ -4499,27 +4571,43 @@ export function MineWorkspace() {
                   </div>
                 </div>
 
-                <label className="wrx-dp-toggle">
-                  <span>Curve preview bands</span>
-                  <input
-                    type="checkbox"
-                    checked={displayPrefs.showPreviewBands}
-                    onChange={(e) =>
-                      updateDisplayPrefs({ showPreviewBands: e.target.checked })
+                <div className="wrx-dp-toggles">
+                  <button
+                    type="button"
+                    className="wrx-dp-toggle-row"
+                    role="switch"
+                    aria-checked={displayPrefs.showPreviewBands}
+                    onClick={() =>
+                      updateDisplayPrefs({
+                        showPreviewBands: !displayPrefs.showPreviewBands,
+                      })
                     }
-                  />
-                </label>
+                  >
+                    <span>Curve preview bands</span>
+                    <span
+                      className={`wrx-dp-switch${displayPrefs.showPreviewBands ? " is-on" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
 
-                <label className="wrx-dp-toggle">
-                  <span>High contrast</span>
-                  <input
-                    type="checkbox"
-                    checked={displayPrefs.highContrast}
-                    onChange={(e) =>
-                      updateDisplayPrefs({ highContrast: e.target.checked })
+                  <button
+                    type="button"
+                    className="wrx-dp-toggle-row"
+                    role="switch"
+                    aria-checked={displayPrefs.highContrast}
+                    onClick={() =>
+                      updateDisplayPrefs({
+                        highContrast: !displayPrefs.highContrast,
+                      })
                     }
-                  />
-                </label>
+                  >
+                    <span>High contrast</span>
+                    <span
+                      className={`wrx-dp-switch${displayPrefs.highContrast ? " is-on" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -4689,35 +4777,78 @@ export function MineWorkspace() {
               className={`mine-center-col${chartExpanded ? " is-chart-expanded" : ""}`}
             >
               {isBootstrap && protoStats && (
-                <div
+                <section
                   className="wrx-bootstrap-banner"
-                  role="status"
                   aria-label="LP bootstrap progress"
                 >
-                  <div className="wrx-bootstrap-banner-copy">
+                  <div className="wrx-bootstrap-banner-head">
                     <strong>LP Bootstrap</strong>
-                    <span>
-                      SOL{" "}
-                      <b>
-                        {formatSolFloat(protoStats.lpSol)} /{" "}
-                        {formatSolFloat(protoStats.lpSolMin)}
-                      </b>{" "}
-                      ({bootstrapSolPct.toFixed(0)}%) · WENSAT{" "}
-                      <b>
-                        {formatSatFloat(protoStats.lpSat, { compact: true })} /{" "}
-                        {formatSatFloat(protoStats.lpSatMin, { compact: true })}
-                      </b>{" "}
-                      ({bootstrapSatPct.toFixed(0)}%)
-                    </span>
+                    <div className="wrx-bootstrap-banner-pills">
+                      <span>
+                        {protoStats.boostMultiplier ?? 24}× Boost{" "}
+                        <b>
+                          {(() => {
+                            const budget = protoStats.boostBudgetSat ?? 0;
+                            const rem = Math.max(
+                              0,
+                              budget - (protoStats.boostAwardedSat ?? 0),
+                            );
+                            return budget > 0 && rem <= 0
+                              ? "Retired"
+                              : `${formatSatFloat(rem, { compact: true })} WENSAT left`;
+                          })()}
+                        </b>
+                      </span>
+                      <span>
+                        Vesting{" "}
+                        <b>
+                          {Math.round((protoStats.tgeBps ?? 1000) / 100)}% TGE ·{" "}
+                          {Math.max(
+                            1,
+                            Math.round(
+                              (protoStats.vestingDurationSec ?? 2592000) /
+                                86400,
+                            ),
+                          )}
+                          d
+                        </b>
+                      </span>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    className="mine-link-btn"
-                    onClick={() => setRulesOpen(true)}
-                  >
-                    Rules
-                  </button>
-                </div>
+                  <div className="wrx-bootstrap-banner-bars">
+                    <label>
+                      <span>
+                        SOL Seed{" "}
+                        <b>
+                          {formatSolFloat(protoStats.lpSol)} /{" "}
+                          {formatSolFloat(protoStats.lpSolMin)} SOL
+                        </b>
+                      </span>
+                      <progress
+                        max={10000}
+                        value={Math.round(bootstrapSolPct * 100)}
+                        aria-label="Bootstrap SOL target progress"
+                      />
+                    </label>
+                    <label>
+                      <span>
+                        WENSAT Seed{" "}
+                        <b>
+                          {formatSatFloat(protoStats.lpSat, { compact: true })}{" "}
+                          /{" "}
+                          {formatSatFloat(protoStats.lpSatMin, {
+                            compact: true,
+                          })}
+                        </b>
+                      </span>
+                      <progress
+                        max={10000}
+                        value={Math.round(bootstrapSatPct * 100)}
+                        aria-label="Bootstrap WENSAT target progress"
+                      />
+                    </label>
+                  </div>
+                </section>
               )}
 
               <div ref={chartPaneHostRef} className="mine-chart-pane-host">
@@ -4835,6 +4966,8 @@ export function MineWorkspace() {
                 onClaimAndStake={() => void handleClaimAndStake()}
                 onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
                 onCloseNonce={(it) => void handleCloseNonce(it)}
+                onReclaimLp={(it) => void handleReclaimLp(it)}
+                onClaimWinRound={handleClaimUserRound}
                 onClonePosition={handleClonePosition}
                 onLoadCurveWeights={(weights) => {
                   const matched = presets.find(
@@ -4921,6 +5054,7 @@ export function MineWorkspace() {
               onClaimAndStake={() => void handleClaimAndStake()}
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
               onCloseNonce={(it) => void handleCloseNonce(it)}
+              onReclaimLp={(it) => void handleReclaimLp(it)}
               onCopyAddress={(label, addr) => {
                 void navigator.clipboard?.writeText(addr);
                 setNotice(`Copied ${label} address.`);
@@ -4935,6 +5069,9 @@ export function MineWorkspace() {
               mainnetGateNote={status?.mainnetGateNote}
               mintAddress={protoStats?.mintAddress ?? ""}
               poolAddress={protoStats?.poolAddress ?? ""}
+              lpPriceNative={protoStats?.lpMarket?.priceNative ?? null}
+              lpPriceUsd={protoStats?.lpMarket?.priceUsd ?? null}
+              lpTvlUsd={protoStats?.lpMarket?.tvlUsd ?? null}
               lpSol={protoStats?.lpSol ?? 0}
               lpSat={protoStats?.lpSat ?? 0}
               busy={busy}
@@ -4993,7 +5130,6 @@ export function MineWorkspace() {
               staking={staking}
               portfolio={portfolio}
               round={round}
-              countdownSec={countdownSec}
               cluster={cluster}
               online={telemetryOnline}
               loading={!leaderboard && core.mode === "ready"}
@@ -5053,7 +5189,20 @@ export function MineWorkspace() {
                 await deleteMiningStrategy(core, id);
                 await loadState();
               }}
-              onUseInMine={(id, weights) => {
+              onUseInMine={(id, weights, opts) => {
+                if (opts) {
+                  handleApplyPipelineSignal({
+                    weightsBps: [...weights],
+                    amount: String(
+                      Math.max(0.01, Number(opts.amount ?? "0.1") || 0.1),
+                    ),
+                    hours: opts.hours ?? 4,
+                    cadence: opts.cadence ?? 1,
+                    rounds: opts.rounds,
+                    sourceLabel: id,
+                  });
+                  return;
+                }
                 const matched = presets.some((p) => p.id === id);
                 setPresetId(matched ? id : "custom");
                 setSelectedBucket(null);
@@ -5099,6 +5248,7 @@ export function MineWorkspace() {
               }
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
               onCloseNonce={(it) => void handleCloseNonce(it)}
+              onReclaimLp={(it) => void handleReclaimLp(it)}
               onDepositSession={(id, sol) =>
                 void handleSessionAction("deposit", id, sol)
               }
@@ -5518,34 +5668,6 @@ export function MineWorkspace() {
                     : "Live"}
               </span>
             </button>
-            {(
-              [
-                ["Solana", "SOL / USD · 10m"],
-                ["Ethereum", "ETH / USD · 10m"],
-                ["Gold", "XAU / USD · 10m"],
-              ] as const
-            ).map(([name, sub]) => (
-              <div
-                key={sub}
-                className="wrx-market-row is-upcoming"
-                aria-disabled="true"
-              >
-                <span className="wrx-market-id">
-                  <span className="wrx-market-monogram">
-                    {name.slice(0, 1)}
-                  </span>
-                  <span>
-                    <b>{name}</b>
-                    <small>{sub}</small>
-                  </span>
-                </span>
-                <span className="wrx-market-price">
-                  <b>—</b>
-                  <small>Isolated pool</small>
-                </span>
-                <span className="wrx-market-badge">Upcoming</span>
-              </div>
-            ))}
           </section>
         </Dialog>
       )}

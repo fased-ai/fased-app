@@ -50,17 +50,26 @@ func projectStakingStream(distributedAtoms, remainingAtoms uint64, streamLastTs,
 }
 
 func projectStakingStreamWithActive(distributedAtoms, remainingAtoms, totalActiveStake uint64, streamLastTs, streamEndTs, nowSec int64) (projDistAtoms, projRemAtoms uint64) {
+	return projectStakingStreamWithActiveForPhase(distributedAtoms, remainingAtoms, totalActiveStake, streamLastTs, streamEndTs, nowSec, 0)
+}
+
+func projectStakingStreamWithActiveForPhase(distributedAtoms, remainingAtoms, totalActiveStake uint64, streamLastTs, streamEndTs, nowSec int64, phase uint8) (projDistAtoms, projRemAtoms uint64) {
 	projDistAtoms = distributedAtoms
 	projRemAtoms = remainingAtoms
-	if remainingAtoms == 0 || totalActiveStake == 0 || nowSec <= streamLastTs {
+	effectiveEndTs := streamEndTs
+	if phase == 3 {
+		// In WindDown (phase 3), any remaining BTC reward stream releases immediately.
+		effectiveEndTs = nowSec
+	}
+	if remainingAtoms == 0 || totalActiveStake == 0 || (nowSec <= streamLastTs && nowSec < effectiveEndTs) {
 		return projDistAtoms, projRemAtoms
 	}
 	var released uint64
-	if nowSec >= streamEndTs || streamEndTs <= streamLastTs {
+	if nowSec >= effectiveEndTs || effectiveEndTs <= streamLastTs {
 		released = remainingAtoms
 	} else {
 		elapsed := nowSec - streamLastTs
-		dur := streamEndTs - streamLastTs
+		dur := effectiveEndTs - streamLastTs
 		if elapsed > 0 && dur > 0 {
 			num := new(big.Int).Mul(new(big.Int).SetUint64(remainingAtoms), big.NewInt(elapsed))
 			released = new(big.Int).Div(num, big.NewInt(dur)).Uint64()
@@ -78,6 +87,10 @@ var stakingAccScaleE18 = big.NewInt(1_000_000_000_000_000_000)
 // ((activeStake * projectedAccBtcPerSatE18 - rewardDebtBtc) / 1e18), matching
 // wen/server/mining-lean-v1-read-staking.mjs:113-143 and on-chain staking.rs:22-72, 111-120.
 func computeClaimableStakingBtcAtoms(st *onchain.WENMiningStakingStateAccount, pos *onchain.WENMiningStakePositionAccount, nowSec int64) uint64 {
+	return computeClaimableStakingBtcAtomsForPhase(st, pos, nowSec, 0)
+}
+
+func computeClaimableStakingBtcAtomsForPhase(st *onchain.WENMiningStakingStateAccount, pos *onchain.WENMiningStakePositionAccount, nowSec int64, phase uint8) uint64 {
 	if pos == nil {
 		return 0
 	}
@@ -89,10 +102,10 @@ func computeClaimableStakingBtcAtoms(st *onchain.WENMiningStakingStateAccount, p
 	if st.AccBtcPerSatE18 != nil {
 		projAcc.Set(st.AccBtcPerSatE18)
 	}
-	if st.StreamRemainingBtc > 0 && st.TotalActiveStake > 0 && nowSec > st.StreamLastTs {
-		projDist, _ := projectStakingStreamWithActive(
+	if st.StreamRemainingBtc > 0 && st.TotalActiveStake > 0 && (nowSec > st.StreamLastTs || phase == 3 || nowSec >= st.StreamEndTs) {
+		projDist, _ := projectStakingStreamWithActiveForPhase(
 			st.TotalBtcDistributed, st.StreamRemainingBtc, st.TotalActiveStake,
-			st.StreamLastTs, st.StreamEndTs, nowSec,
+			st.StreamLastTs, st.StreamEndTs, nowSec, phase,
 		)
 		if projDist > st.TotalBtcDistributed {
 			released := projDist - st.TotalBtcDistributed
@@ -491,15 +504,22 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 		vestedSAT += float64(it.VestedAtoms) / 1e9
 		if !it.BtcClaimed {
 			claimBTC += float64(it.BtcAtoms) / 1e8
+			if it.SolEscape || it.PartialDualEscape {
+				claimSOL += float64(it.EscapeSolLamports) / 1e9
+			}
 		}
 	}
 
-	vestPct := 100.0
+	vestPct := 0.0
 	var vestEnd int64
-	if pStats.Phase == 1 && pStats.GraduatedAt > 0 && pStats.VestingDurationSec > 0 {
-		vestEnd = pStats.GraduatedAt + int64(pStats.VestingDurationSec)
-		elapsed := max(int64(0), nowSec-pStats.GraduatedAt)
-		vestPct = math.Min(100.0, (float64(elapsed)/float64(pStats.VestingDurationSec))*100.0)
+	if pStats.Phase == 3 {
+		vestPct = 100.0
+	} else if pStats.Phase == 1 {
+		if pStats.GraduatedAt > 0 && pStats.VestingDurationSec > 0 {
+			vestEnd = pStats.GraduatedAt + int64(pStats.VestingDurationSec)
+		}
+		vestedBps := onchain.WENMiningVestedBootstrapSat(10_000, pStats.Phase, pStats.GraduatedAt, nowSec, pStats.VestingDurationSec, pStats.TGEBps)
+		vestPct = float64(vestedBps) / 100.0
 	}
 
 	return PortfolioResponse{
@@ -550,18 +570,21 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		Source:           snap.Source,
 		ObservedAt:       nowSec,
 	}
+	var rtPhase uint8
 	if snap.Runtime != nil {
+		rtPhase = snap.Runtime.Phase
 		out.Phase = snap.Runtime.Phase
 		out.Paused = snap.Runtime.Paused
 	}
 	if snap.Staking != nil {
-		projDist, projRem := projectStakingStreamWithActive(
+		projDist, projRem := projectStakingStreamWithActiveForPhase(
 			snap.Staking.TotalBtcDistributed,
 			snap.Staking.StreamRemainingBtc,
 			snap.Staking.TotalActiveStake,
 			snap.Staking.StreamLastTs,
 			snap.Staking.StreamEndTs,
 			nowSec,
+			rtPhase,
 		)
 		out.TotalActiveSat = float64(snap.Staking.TotalActiveStake) / 1e9
 		out.TotalPendingSat = float64(snap.Staking.TotalPendingStake) / 1e9
@@ -588,7 +611,7 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		out.UserPendingSat = float64(snap.StakePos.PendingStake) / 1e9
 		out.PendingMatureAt = snap.StakePos.PendingMatureAt
 		out.CanActivate = snap.StakePos.PendingStake > 0 && nowSec >= snap.StakePos.PendingMatureAt
-		out.ClaimableBtc = float64(computeClaimableStakingBtcAtoms(snap.Staking, snap.StakePos, nowSec)) / 1e8
+		out.ClaimableBtc = float64(computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, nowSec, rtPhase)) / 1e8
 	}
 	if out.TotalActiveSat > 0 && out.UserActiveSat > 0 {
 		out.SharePct = math.Round((out.UserActiveSat/out.TotalActiveSat)*10000) / 100.0

@@ -788,12 +788,47 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		}
 		writeJSON(w, 200, map[string]any{"ledgers": ledgers, "count": len(ledgers)})
 
-	case rel == "close-nonce":
+	case rel == "close-nonce", rel == "reclaim-lp":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")
 			return
 		}
 		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		if rel == "reclaim-lp" {
+			var in wenmining.ClaimRequest
+			if !httpapi.DecodeStrictJSON(w, r, 32*1024, &in) {
+				return
+			}
+			if strings.TrimSpace(in.WalletID) == "" {
+				writeError(w, 400, "walletId is required")
+				return
+			}
+			in.Autonomous = false
+			execCtx := ctx
+			if !in.DryRunPreview {
+				authCtx, revID, ok := h.resolveMiningExecuteStepUp(w, r, token, in.WalletID, func(pCtx context.Context) (custody.WalletReview, error) {
+					dry := in
+					dry.DryRunPreview = true
+					dry.ReviewID = ""
+					rev, _, err := eng.SubmitReclaimLp(pCtx, dry)
+					return rev, err
+				})
+				if !ok {
+					return
+				}
+				execCtx = authCtx
+				if revID != "" {
+					in.ReviewID = revID
+				}
+			}
+			rev, led, lpErr := eng.SubmitReclaimLp(execCtx, in)
+			if lpErr != nil {
+				writeMiningErr(w, lpErr)
+				return
+			}
+			writeJSON(w, 200, map[string]any{"review": rev, "ledger": led})
 			return
 		}
 		var in wenmining.CloseNonceRequest

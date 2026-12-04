@@ -182,6 +182,7 @@ export interface MineComposerProps {
   onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
+  onReclaimLp?: (item: ClaimableRoundItem) => void;
   onCopyAddress: (label: string, addr: string) => void;
   onOpenJupiter: () => void;
   portfolio: PortfolioResponse | null;
@@ -193,6 +194,7 @@ export interface MineComposerProps {
   mainnetGateNote?: string;
   mintAddress: string;
   poolAddress?: string;
+  lpPriceNative?: number | null;
   lpPriceUsd?: number | null;
   lpTvlUsd?: number | null;
   lpSol?: number;
@@ -250,6 +252,7 @@ export function MineComposer({
   onClaimAndStake,
   onClaimStakingBtc,
   onCloseNonce,
+  onReclaimLp,
   onCopyAddress,
   onOpenJupiter,
   portfolio,
@@ -261,6 +264,7 @@ export function MineComposer({
   mainnetGateNote,
   mintAddress,
   poolAddress = "",
+  lpPriceNative = null,
   lpPriceUsd = null,
   lpTvlUsd = null,
   busy,
@@ -274,6 +278,10 @@ export function MineComposer({
 }: MineComposerProps) {
   const [hoveredRange, setHoveredRange] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState("");
+  const [swapDir, setSwapDir] = useState<"sol-to-sat" | "sat-to-sol">(
+    "sol-to-sat",
+  );
+  const [swapAmount, setSwapAmount] = useState("1");
 
   const safeRounds = Math.max(0, roundsCount);
   const effectiveRounds = Math.max(1, safeRounds);
@@ -421,10 +429,29 @@ export function MineComposer({
 
   const isMainnet = cluster === "mainnet-beta";
   const isBootstrap = stats?.phase === 0;
+  const isDraining = stats?.phase === 2 || round?.phase === "draining";
   const isPaused = Boolean(stats?.paused);
+  const isSolIn = swapDir === "sol-to-sat";
+  const parsedSwapIn = Number(swapAmount);
+  const validSwapIn =
+    Number.isFinite(parsedSwapIn) && parsedSwapIn > 0 ? parsedSwapIn : 0;
+  const priceSolPerSat =
+    typeof lpPriceNative === "number" &&
+    Number.isFinite(lpPriceNative) &&
+    lpPriceNative > 0
+      ? lpPriceNative
+      : null;
+  const estSwapOut =
+    validSwapIn > 0 && priceSolPerSat !== null
+      ? isSolIn
+        ? validSwapIn / priceSolPerSat
+        : validSwapIn * priceSolPerSat
+      : null;
   const solscanCluster = isMainnet ? "" : "?cluster=devnet";
   const raydiumUrl = mintAddress
-    ? `https://raydium.io/swap/?inputMint=sol&outputMint=${encodeURIComponent(mintAddress)}`
+    ? isSolIn
+      ? `https://raydium.io/swap/?inputMint=sol&outputMint=${encodeURIComponent(mintAddress)}`
+      : `https://raydium.io/swap/?inputMint=${encodeURIComponent(mintAddress)}&outputMint=sol`
     : "https://raydium.io/swap/";
 
   const triggerCopy = (key: string, label: string, addr: string) => {
@@ -1132,6 +1159,7 @@ export function MineComposer({
             onClaimAndStake={onClaimAndStake}
             onClaimStakingBtc={onClaimStakingBtc}
             onCloseNonce={onCloseNonce}
+            onReclaimLp={onReclaimLp}
             onAddWallet={onAddWallet}
           />
         </div>
@@ -1172,6 +1200,56 @@ export function MineComposer({
               <div className="wrx-swap-balances-market">
                 <span>Pool TVL</span>
                 <b>{fmtSwapUsd(lpTvlUsd, 0)}</b>
+              </div>
+            </div>
+
+            <div className="wrx-swap-quote-box">
+              <div className="wrx-swap-quote-row">
+                <label className="wrx-swap-quote-in">
+                  <span>{isSolIn ? "SOL" : "WENSAT"}</span>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    name="swapAmount"
+                    aria-label={
+                      isSolIn ? "SOL input amount" : "WENSAT input amount"
+                    }
+                    value={swapAmount}
+                    onChange={(e) => {
+                      const cleaned = e.target.value.replace(/[^0-9.]/g, "");
+                      const dotIdx = cleaned.indexOf(".");
+                      const normalized =
+                        dotIdx >= 0
+                          ? `${cleaned.slice(0, dotIdx + 1)}${cleaned.slice(dotIdx + 1).replace(/\./g, "")}`
+                          : cleaned;
+                      setSwapAmount(normalized.slice(0, 14));
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="wrx-icon wrx-swap-flip-btn"
+                  aria-label="Flip swap direction"
+                  title="SOL ⇄ WENSAT"
+                  onClick={() =>
+                    setSwapDir((d) =>
+                      d === "sol-to-sat" ? "sat-to-sol" : "sol-to-sat",
+                    )
+                  }
+                >
+                  ⇄
+                </button>
+                <div
+                  className="wrx-swap-quote-out"
+                  title="Indicative Raydium pool output before slippage and fees"
+                >
+                  <span>{isSolIn ? "WENSAT" : "SOL"}</span>
+                  <b>
+                    {estSwapOut !== null
+                      ? `~${estSwapOut >= 100 ? estSwapOut.toFixed(1) : estSwapOut >= 1 ? estSwapOut.toFixed(3) : estSwapOut.toFixed(5)}`
+                      : "—"}
+                  </b>
+                </div>
               </div>
             </div>
 
@@ -1253,6 +1331,11 @@ export function MineComposer({
                 {formatSatFloat(stats?.lpSatMin ?? 200000, { compact: true })}{" "}
                 WENSAT).
               </p>
+            ) : isDraining ? (
+              <p className="wrx-muted-line">
+                Protocol is in WindDown mode. LP swapping is disabled while
+                mining rounds drain and settle.
+              </p>
             ) : !isMainnet || !poolAddress ? (
               <div className="wrx-swap-foot">
                 <div className="wrx-swap-actions-grid">
@@ -1264,7 +1347,7 @@ export function MineComposer({
                       !isMainnet ? "Available on Mainnet" : "Pool unavailable"
                     }
                   >
-                    {!isMainnet ? "Jupiter ↗" : "Pool unavailable"}
+                    Jupiter
                   </button>
                   <button
                     type="button"
@@ -1274,7 +1357,7 @@ export function MineComposer({
                       !isMainnet ? "Available on Mainnet" : "Pool unavailable"
                     }
                   >
-                    {!isMainnet ? "LP ↗" : "Pool unavailable"}
+                    Raydium
                   </button>
                 </div>
                 <span className="wrx-swap-cluster-note">
@@ -1299,7 +1382,7 @@ export function MineComposer({
                   className="wrx-primary wrx-swap-btn"
                   onClick={onOpenJupiter}
                 >
-                  Jupiter ↗
+                  Jupiter
                 </button>
                 <a
                   className="wrx-swap-btn is-secondary"
@@ -1307,7 +1390,7 @@ export function MineComposer({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  LP ↗
+                  Raydium
                 </a>
               </div>
             )}

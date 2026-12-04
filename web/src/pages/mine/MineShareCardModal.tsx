@@ -465,7 +465,7 @@ export function MineShareCardModal({
     [payload],
   );
 
-  const tweetText = `${payload.title ?? "Fased · Satcoin"} — ${payload.hitPct} hit rate · ${payload.satLabel} WENSAT · ${payload.btcLabel} · ${payload.netSolLabel} (${payload.rounds} rounds)${payload.rank ? ` · Rank #${payload.rank}` : ""}\nhttps://wen.network`;
+  const tweetText = `${payload.title ?? "Fased · Satcoin"} · ${payload.hitPct} hit rate · ${payload.satLabel} WENSAT · ${payload.btcLabel} · ${payload.netSolLabel} (${payload.rounds} rounds)${payload.rank ? ` · Rank #${payload.rank}` : ""}\nhttps://wen.network`;
   const xIntentUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(tweetText)}`;
 
   const handleCopy = async () => {
