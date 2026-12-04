@@ -437,7 +437,7 @@
   border-color: var(--shell-primary);
   color: var(--shell-primary-text);
 }
-:root.wt button:not(.fased-mine-root *):hover:not(:disabled) {
+:root.wt button:where(:not(.fased-mine-root *)):hover:not(:disabled) {
   border-color: transparent;
   background: var(--wt-btn-hover);
 }

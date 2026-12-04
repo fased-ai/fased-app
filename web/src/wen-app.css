@@ -24,7 +24,7 @@
 .wt textarea {
   font: inherit;
 }
-.wt button:not(.fased-mine-root *) {
+.wt button:where(:not(.fased-mine-root *)) {
   min-height: 30px;
   border-radius: 8px;
   box-shadow: none;

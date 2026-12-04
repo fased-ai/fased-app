@@ -126,7 +126,7 @@ h3 {
   font-size: 15px;
   font-weight: 550;
 }
-p:not(.fased-mine-root p) {
+p:where(:not(.fased-mine-root p)) {
   line-height: 1.65;
 }
 small {
