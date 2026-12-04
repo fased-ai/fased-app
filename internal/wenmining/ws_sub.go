@@ -53,14 +53,16 @@ func (e *Engine) StartWSWatcher(ctx context.Context, cluster string) {
 
 	e.wsMu.Lock()
 	if e.wsCancels == nil {
-		e.wsCancels = make(map[string]context.CancelFunc)
+		e.wsCancels = make(map[string]wsWatcherHandle)
 	}
-	if e.wsCancels[c] != nil {
+	if h, exists := e.wsCancels[c]; exists && h.cancel != nil {
 		e.wsMu.Unlock()
 		return
 	}
+	e.wsGen++
+	myGen := e.wsGen
 	wsCtx, cancel := context.WithCancel(ctx)
-	e.wsCancels[c] = cancel
+	e.wsCancels[c] = wsWatcherHandle{gen: myGen, cancel: cancel}
 	e.wsWG.Add(1)
 	e.wsMu.Unlock()
 
@@ -68,7 +70,9 @@ func (e *Engine) StartWSWatcher(ctx context.Context, cluster string) {
 		defer e.wsWG.Done()
 		defer func() {
 			e.wsMu.Lock()
-			delete(e.wsCancels, c)
+			if cur, ok := e.wsCancels[c]; ok && cur.gen == myGen {
+				delete(e.wsCancels, c)
+			}
 			e.wsMu.Unlock()
 		}()
 
@@ -114,11 +118,33 @@ func (e *Engine) StartWSWatcherIfEnabled(cluster string) {
 	e.StartWSWatcher(e.longLivedCtx(), cluster)
 }
 
+// RestartWSWatcherIfEnabled cancels any active watcher for cluster and launches a fresh watcher
+// against the latest resolved RPC endpoint when mining is enabled.
+func (e *Engine) RestartWSWatcherIfEnabled(cluster string) {
+	if e == nil || e.fixture || !e.IsMiningEnabled() {
+		return
+	}
+	c := normalizeCluster(cluster)
+	var prev context.CancelFunc
+	e.wsMu.Lock()
+	if h, ok := e.wsCancels[c]; ok {
+		prev = h.cancel
+		delete(e.wsCancels, c)
+	}
+	e.wsMu.Unlock()
+	if prev != nil {
+		prev()
+	}
+	e.StartWSWatcher(e.longLivedCtx(), c)
+}
+
 func (e *Engine) stopWSWatcher() {
 	e.wsMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(e.wsCancels))
-	for c, cancel := range e.wsCancels {
-		cancels = append(cancels, cancel)
+	for c, h := range e.wsCancels {
+		if h.cancel != nil {
+			cancels = append(cancels, h.cancel)
+		}
 		delete(e.wsCancels, c)
 	}
 	e.wsMu.Unlock()

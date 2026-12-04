@@ -1211,7 +1211,7 @@ func (s *Store) syncSolanaRPCPluginFromCustody(ctx context.Context, cluster, raw
 	en := true
 	_, _ = s.UpdateDataPlugin(ctx, targetID, DataPluginPatch{Enabled: &en, Endpoint: &raw})
 	if eng := s.loadedWENMiningEngine(); eng != nil && eng.IsMiningEnabled() {
-		eng.StartWSWatcherIfEnabled(c)
+		eng.RestartWSWatcherIfEnabled(c)
 	}
 }
 

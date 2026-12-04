@@ -225,3 +225,70 @@ func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 		t.Fatalf("isNonKeyedCustodyRPCHost misclassified RPC host")
 	}
 }
+
+func TestRestartWSWatcherReplacesActiveWatcher(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var urlSwitch atomic.Int32
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "ws a", http.StatusServiceUnavailable)
+	}))
+	defer srvA.Close()
+
+	srvBConnected := make(chan struct{}, 1)
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case srvBConnected <- struct{}{}:
+		default:
+		}
+		http.Error(w, "ws b", http.StatusServiceUnavailable)
+	}))
+	defer srvB.Close()
+
+	eng, err := NewEngine(Config{
+		DataDir:           t.TempDir(),
+		RequireActivation: true,
+		DevnetRPCURL:      srvA.URL,
+		HTTPClient:        srvA.Client(),
+		ResolveSolanaRPC: func(cluster string) (string, string, bool) {
+			if urlSwitch.Load() == 0 {
+				return srvA.URL, srvA.URL, true
+			}
+			return srvB.URL, srvB.URL, true
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	if err := eng.writeSetting(ctx, settingMiningEnabled, "true"); err != nil {
+		t.Fatal(err)
+	}
+	eng.SetKeeperBaseContext(ctx)
+	eng.StartWSWatcherIfEnabled("devnet")
+
+	eng.wsMu.Lock()
+	genBefore := eng.wsGen
+	eng.wsMu.Unlock()
+
+	urlSwitch.Store(1)
+	eng.RestartWSWatcherIfEnabled("devnet")
+
+	select {
+	case <-srvBConnected:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for restarted WS watcher to dial updated RPC URL")
+	}
+
+	eng.wsMu.Lock()
+	cur, ok := eng.wsCancels["devnet"]
+	genAfter := eng.wsGen
+	eng.wsMu.Unlock()
+	if !ok || genAfter <= genBefore || cur.gen != genAfter {
+		t.Fatalf("expected active replacement watcher (before=%d after=%d cur=%+v ok=%v)", genBefore, genAfter, cur, ok)
+	}
+	eng.stopWSWatcher()
+}
