@@ -374,10 +374,6 @@ func (h *HTTPHandler) mcpAPI(w http.ResponseWriter, r *http.Request, token strin
 					writeMCPRPCError(w, req.ID, -32001, "MCP token lacks required 'draft' scope")
 					return
 				}
-				if phase, _, pErr := readPause(r.Context(), h.store.db); pErr != nil || phase == "paused" {
-					writeMCPRPCError(w, req.ID, -32000, ErrCorePaused.Error())
-					return
-				}
 			}
 			entry, known := lookupAgentV2Tool(params.Name)
 			if !known || entry.execute == nil {

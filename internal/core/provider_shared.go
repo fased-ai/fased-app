@@ -3,14 +3,12 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
-	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -463,16 +461,6 @@ func (s *Store) probeTaskSecrets(ctx context.Context) bool {
 	return s.persistentTaskAccessAvailable
 }
 
-type fixtureTaskSecrets struct{}
-
-func (fixtureTaskSecrets) Key(_ context.Context, instance string, _ bool) ([]byte, error) {
-	if runtime.GOOS != "linux" {
-		return nil, providersecrets.ErrUnavailable
-	}
-	key := sha256.Sum256([]byte("fased-disposable-task-secret-v1:" + instance))
-	return append([]byte(nil), key[:]...), nil
-}
-
 // Logout removes all interactive provider credentials from memory.
 func (s *Store) logoutAIConnections() {
 	s.chatEpoch.Add(1)
@@ -577,7 +565,7 @@ func (fixtureAITransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	if r.Method == "GET" && r.URL.String() == "https://api.openai.com/v1/models" {
 		if r.Context().Value(providerMethodContextKey{}) == "sign-in" {
-			return (providerSignInModelFixture{}).RoundTrip(r)
+			return fixtureSignInModelRoundTrip(r)
 		}
 		rows := []map[string]any{}
 		for _, m := range currentModels.Models {

@@ -25,7 +25,7 @@ func TestInstalledProviderFixtureNativeFailClosed(t *testing.T) {
 	if _, ok := s.Store.taskSecrets.(providersecrets.Native); !ok || !s.agentFixture || !s.Store.providerOnlyFixture {
 		t.Fatal("installed fixture replaced the Native source or selected a general fixture")
 	}
-	if s.Store.sessionFixture || s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
+	if s.Store.provider.apiCredentials || s.Store.probeTaskSecrets(t.Context()) {
 		t.Fatal("provider fixture widened permission or fell back to a test key")
 	}
 	connection := saveTestConnection(t, s.Store)
@@ -95,7 +95,7 @@ func TestInstalledProviderFixtureCredentialRestartWorker(t *testing.T) {
 	t.Parallel()
 	key := &testTaskSecrets{key: bytes.Repeat([]byte{71}, 32)}
 	installedProviderCredentialJourney(t, func(dir string) (*Server, error) {
-		return startModesWithTaskSecrets(t.Context(), dir, "127.0.0.1:0", "", nil, true, false, key, true)
+		return startModesWithTaskSecrets(t.Context(), dir, "127.0.0.1:0", "", nil, true, key, true)
 	})
 }
 

@@ -6,7 +6,6 @@ import {
   ArrowRight,
   Check,
   CheckCheck,
-  FlaskConical,
   Globe2,
   LockKeyhole,
   Monitor,
@@ -48,9 +47,6 @@ export function WorkspaceDialogs() {
     markLiveNoticeRead,
     profileOpen,
     setProfileOpen,
-    resetOpen,
-    setResetOpen,
-    setToast,
     profileName,
     setProfileName,
     navigate,
@@ -201,14 +197,6 @@ export function WorkspaceDialogs() {
               ))}
             </div>
             <div className="setup-body">
-              <p className="prototype-caption">
-                <FlaskConical size={14} />
-                {connected
-                  ? uiText("Preferences are saved on this instance.")
-                  : uiText(
-                      "Setup simulation · no services or accounts are created",
-                    )}
-              </p>
               {core.error && connected && (
                 <p className="core-error" role="alert">
                   {core.error}
@@ -381,7 +369,7 @@ export function WorkspaceDialogs() {
                   </div>
                   <p className="subtle">
                     {uiText(
-                      "No API keys, login tokens or subscription credentials are accepted in this prototype.",
+                      "Save an AI preference here. Configure credentials in Settings → Providers.",
                     )}
                   </p>
                 </>
@@ -414,7 +402,7 @@ export function WorkspaceDialogs() {
                     </div>
                     <div>
                       <dt>{uiText("Execution")}</dt>
-                      <dd>{uiText("Unavailable · prototype only")}</dd>
+                      <dd>{uiText("Managed by Custody V2")}</dd>
                     </div>
                   </dl>
                   <div className="info-banner">
@@ -462,23 +450,18 @@ export function WorkspaceDialogs() {
                   else {
                     if (connected) {
                       if (!(await core.updateSetup({ complete: true }))) return;
-                    } else
-                      dispatch({ type: "setup", patch: { complete: true } });
+                    }
                     setSetupOpen(false);
                     notify(
                       "Setup preferences saved",
-                      connected
-                        ? "Preferences saved to this instance. No wallet or AI connection was created."
-                        : "Only prototype preferences were saved. No wallet, AI connection or service was created.",
+                      "Preferences saved to this instance. No wallet or AI connection was created.",
                     );
                   }
                 }}
               >
                 {state.setup.step < 3
                   ? uiText("Continue")
-                  : connected
-                    ? uiText("Save setup preferences")
-                    : uiText("Save prototype preferences")}
+                  : uiText("Save setup preferences")}
                 <ArrowRight size={15} />
               </button>
             </div>
@@ -490,18 +473,11 @@ export function WorkspaceDialogs() {
           onClose={() => setNoticesOpen(false)}
         >
           <div className="notice-tools">
-            {core.mode !== "ready" && (
-              <p className="subtle">
-                {uiText("Durable prototype events. No external deliveries.")}
-              </p>
-            )}
             <button
               className="text-button"
               onClick={() => {
                 if (core.mode === "ready") {
                   void markAllLiveNoticesRead();
-                } else {
-                  dispatch({ type: "read-notices" });
                 }
               }}
             >
@@ -510,33 +486,21 @@ export function WorkspaceDialogs() {
             </button>
           </div>
           <div className="notice-list">
-            {core.mode === "ready" ? (
-              liveNotices.length === 0 ? (
-                <p className="subtle">{uiText("No notifications yet.")}</p>
-              ) : (
-                liveNotices.map((n) => (
-                  <article
-                    key={n.id}
-                    className={n.read ? "read" : ""}
-                    onClick={() => {
-                      if (!n.read) void markLiveNoticeRead(n.id);
-                    }}
-                  >
-                    <span className="dot" />
-                    <div>
-                      <strong>{n.title}</strong>
-                      {n.body && <p>{n.body}</p>}
-                    </div>
-                  </article>
-                ))
-              )
+            {liveNotices.length === 0 ? (
+              <p className="subtle">{uiText("No notifications yet.")}</p>
             ) : (
-              state.notices.map((n) => (
-                <article key={n.id} className={n.read ? "read" : ""}>
+              liveNotices.map((n) => (
+                <article
+                  key={n.id}
+                  className={n.read ? "read" : ""}
+                  onClick={() => {
+                    if (!n.read) void markLiveNoticeRead(n.id);
+                  }}
+                >
                   <span className="dot" />
                   <div>
                     <strong>{n.title}</strong>
-                    <p>{n.detail}</p>
+                    {n.body && <p>{n.body}</p>}
                   </div>
                 </article>
               ))
@@ -577,18 +541,6 @@ export function WorkspaceDialogs() {
                 }
                 return;
               }
-              dispatch({
-                type: "add-profile",
-                name: profileName,
-                role: "Custom research profile",
-              });
-              setProfileName("");
-              setProfileOpen(false);
-              navigate("chat");
-              notify(
-                "Prototype profile created",
-                "A local persona was added. No wallet or spending authority was created.",
-              );
             }}
           >
             <div className="settings-body">
@@ -726,37 +678,6 @@ export function WorkspaceDialogs() {
               </button>
             </div>
           </form>
-        </Dialog>
-      )}
-      {resetOpen && (
-        <Dialog
-          title={uiText("Reset prototype preferences?")}
-          onClose={() => setResetOpen(false)}
-        >
-          <div className="settings-body">
-            <p>
-              {uiText(
-                "This removes this browser's demo setup, custom profiles, notes and inbox events. It affects no wallet, account or external service.",
-              )}
-              {connected && uiText(" Your setup is preserved.")}
-            </p>
-          </div>
-          <div className="dialog-footer">
-            <button className="secondary" onClick={() => setResetOpen(false)}>
-              {uiText("Keep preferences")}
-            </button>
-            <button
-              className="primary"
-              onClick={() => {
-                dispatch({ type: "reset" });
-                setResetOpen(false);
-                navigate("overview");
-                setToast("Prototype preferences reset");
-              }}
-            >
-              {uiText("Reset prototype")}
-            </button>
-          </div>
         </Dialog>
       )}
     </>

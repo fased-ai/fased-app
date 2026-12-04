@@ -20,7 +20,7 @@ func (s *Store) solTokens() (*soltokens.Engine, error) {
 		DataDir:       s.dir,
 		HTTPTransport: s.marketDataTransport,
 		APIKeyFunc:    s.jupiterAPIKey,
-		FixtureMode:   s.providerFixture || s.sessionFixture,
+		FixtureMode:   s.providerFixture,
 		Now:           s.now,
 	})
 	if err != nil {

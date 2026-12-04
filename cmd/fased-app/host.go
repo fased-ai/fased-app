@@ -18,7 +18,6 @@ import (
 
 	"github.com/fased-ai/fased-app/internal/bundle"
 	"github.com/fased-ai/fased-app/internal/core"
-	"github.com/fased-ai/fased-app/internal/hostprep"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/privateaccess"
 	"golang.org/x/term"
@@ -157,11 +156,10 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 			return errors.New("Remote installation uses 'fased server install' (or install.sh --remote)")
 		}
 		var accessWizard *bufio.Reader
-		plan, err := installationPrivateAccess(ctx, accessWizard, errOut, *access, *listen, privateaccess.System().Plan, hostprep.PrepareTailscale)
+		plan, err := installationPrivateAccess(ctx, accessWizard, errOut, *access, *listen, privateaccess.System().Plan)
 		if err != nil {
 			return err
 		}
-		plan = installationSSHPlan(plan, os.Getenv("SSH_CONNECTION"))
 		*access = plan.Mode
 		if *access == "tailscale" {
 			if *origin != "" && *origin != plan.Origin {

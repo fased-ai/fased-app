@@ -41,6 +41,7 @@ test("build-core builds fased-app with optional release version ldflags and reje
     const plainArgs = await readFile(join(dir, "args"), "utf8");
     assert.match(plainArgs, /\.\/cmd\/fased-app/);
     assert.ok(!plainArgs.includes("FasedReleaseBuild=true"));
+    assert.ok(!plainArgs.includes("fased_release"));
 
     const release = spawnSync(
       process.execPath,
@@ -49,6 +50,7 @@ test("build-core builds fased-app with optional release version ldflags and reje
     );
     assert.equal(release.status, 0, release.stderr);
     const relArgs = await readFile(join(dir, "args"), "utf8");
+    assert.ok(relArgs.includes("-tags\nfased_release"));
     assert.ok(relArgs.includes("internal/core.Version=0.6.0"));
     assert.ok(relArgs.includes("internal/onchain.FasedReleaseBuild=true"));
 

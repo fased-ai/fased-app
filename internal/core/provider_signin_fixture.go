@@ -1,3 +1,5 @@
+//go:build !fased_release
+
 package core
 
 // Inert authentication for the existing --ai-fixture core. It signs disposable

@@ -567,15 +567,6 @@ func TestMCPSecurityToolsAndResources(t *testing.T) {
 	if !strings.Contains(contents, "MCP Visible Rule") || strings.Contains(contents, "task_draft") {
 		t.Fatalf("unexpected fased://memories payload: %s", contents)
 	}
-
-	// Draft tool call refuses when instance is paused!
-	if _, err := s.UpdatePause(t.Context(), pauseCommand(t, s, 1)); err != nil {
-		t.Fatal(err)
-	}
-	_, pausedDraft := callRPC(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"draft_task","arguments":{"name":"Blocked","description":"Should pause","intervalSeconds":300}}}`)
-	if pausedDraft["error"] == nil {
-		t.Fatalf("expected MCP draft tool error when paused, got %+v", pausedDraft)
-	}
 }
 
 func TestAgentV2GetThreadPaginationAndRemoteMCPBearer(t *testing.T) {

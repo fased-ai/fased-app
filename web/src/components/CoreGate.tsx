@@ -441,7 +441,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
       /* error is rendered by the core controller */
     }
   }
-  if ((core.mode === "ready" || core.mode === "prototype") && !passkeyPrompt) {
+  if (core.mode === "ready" && !passkeyPrompt) {
     return children;
   }
   const pairingInProgress =

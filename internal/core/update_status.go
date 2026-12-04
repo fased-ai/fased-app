@@ -2,8 +2,25 @@ package core
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"strings"
 	"time"
 )
+
+var ErrCorePaused = errors.New("core metadata paused for update")
+
+func metadataWriteError(e error) error {
+	if e != nil && strings.Contains(e.Error(), ErrCorePaused.Error()) {
+		return ErrCorePaused
+	}
+	return e
+}
+
+type snapshotReader interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
 
 // UpdateStatus is an observation, never an installation receipt or a grant.
 // It deliberately excludes owner inventory, financial counters and recovery
@@ -37,16 +54,8 @@ type UpdateGuidance struct {
 }
 
 func (s *Store) ReadUpdateStatus(ctx context.Context) UpdateStatus {
-	v := UpdateStatus{Version: 1, ReadOnly: true, Core: UpdateCoreStatus{Phase: "unavailable"}, Signer: UpdateSignerStatus{State: "not-configured"}}
-	// A single read validates the persisted fence without changing it, taking
-	// an owner lock, reading a backup or creating any lifecycle record.
-	phase, record, err := readPause(ctx, s.db)
-	if err == nil {
-		v.Core.Phase = phase
-		if phase == "paused" || phase == "released" {
-			v.Core.IntentID = record.Request.IntentID
-		}
-	}
+	_ = ctx
+	v := UpdateStatus{Version: 1, ReadOnly: true, Core: UpdateCoreStatus{Phase: "idle"}, Signer: UpdateSignerStatus{State: "not-configured"}}
 	v.ObservedAt = s.now().UTC()
 	switch {
 	case v.Core.Phase == "unavailable":

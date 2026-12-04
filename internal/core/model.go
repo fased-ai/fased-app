@@ -101,7 +101,6 @@ func (s *Store) Health() Health {
 		"aiConnections":       s.aiConnectionsCapability(),
 		"updater":             updater,
 		"aiFixture":           s.providerFixture,
-		"sessionFixture":      s.sessionFixture,
 	}}
 }
 

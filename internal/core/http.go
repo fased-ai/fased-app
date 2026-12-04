@@ -27,6 +27,14 @@ const (
 	hostSessionCookie = "__Host-fased_session"
 )
 
+type privateIPCKey struct{}
+
+func privateIPCHandler(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), privateIPCKey{}, true)))
+	})
+}
+
 type HTTPHandler struct {
 	agentFixture      bool
 	store             *Store
@@ -44,7 +52,6 @@ type HTTPHandler struct {
 	assets            fs.FS
 	authSlots         chan struct{}
 	aiSlots           chan struct{}
-	privateProof      privateAccessProofCache
 	desktopRelease    desktopReleaseCache
 	limiter           auth.RateLimiter
 	unauthLimiter     auth.RateLimiter
@@ -149,10 +156,6 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.api(w, r)
 		return
 	}
-	if r.URL.Path == "/.fased-private-access" {
-		h.privateAccessProofPage(w, r)
-		return
-	}
 	if r.URL.Path == "/llms.txt" {
 		h.llmsTxtAPI(w, r)
 		return
@@ -165,12 +168,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
-	case "/api/v1/private-access/control":
-		h.privateAccessProofControl(w, r)
-		return
-	case "/api/v1/private-access/confirm":
-		h.privateAccessProofConfirm(w, r)
-		return
 	case "/api/v1/auth/devices":
 		h.remoteDevicesAPI(w, r)
 		return
@@ -416,28 +413,6 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/updates/summary":
 		h.updateSummaryAPI(w, r)
-		return
-	case "/api/v1/updates/backup", "/api/v1/updates/recovery":
-		h.backupAPI(w, r, token)
-		return
-	case "/api/v1/updates/pause":
-		h.pauseAPI(w, r, token)
-		return
-	case "/api/v1/updates/inventory":
-		if r.Method != http.MethodGet {
-			writeError(w, 405, "method not allowed")
-			return
-		}
-		if len(r.URL.Query()) != 1 || len(r.URL.Query()["probe"]) != 1 {
-			writeError(w, 400, "one inventory challenge required")
-			return
-		}
-		v, e := h.store.UpdateSnapshot(r.Context(), r.URL.Query().Get("probe"))
-		if e != nil {
-			writeError(w, 400, "core inventory unavailable")
-			return
-		}
-		writeJSON(w, 200, v)
 		return
 	case "/api/v1/setup":
 		if r.Method == http.MethodGet {

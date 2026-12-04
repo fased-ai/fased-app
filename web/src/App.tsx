@@ -41,7 +41,7 @@ const ChatWorkspace = lazy(() =>
 
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
-  const { core, storageError, toast, setToast, section } = useWorkspace();
+  const { core, toast, setToast, section } = useWorkspace();
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
   );
@@ -93,13 +93,6 @@ function WorkspaceShell() {
           {core.error && core.mode === "ready" && (
             <div className="storage-warning" role="alert">
               {core.error}
-            </div>
-          )}
-          {storageError && (
-            <div className="storage-warning" role="alert">
-              {t(
-                "Browser storage is unavailable. Changes last only until this page is closed.",
-              )}
             </div>
           )}
           <main id="main-content" tabIndex={-1} className="main-content">

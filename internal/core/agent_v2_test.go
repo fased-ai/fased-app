@@ -1292,14 +1292,6 @@ func TestAgentV2PauseSlotsAndApprovalErrorPropagation(t *testing.T) {
 	if apResp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("expected 400 when non-SSE approval resume fails, got %d", apResp.StatusCode)
 	}
-
-	// 3. v2Mutation returns 409 when core is paused for update/backup.
-	_ = pausedBackup(t, s)
-	pausedResp := doV2JSONRequest(t, http.MethodPost, ts.URL+"/api/v1/agents/v2/threads/"+thread.ID+"/messages", ts.URL, token, csrf, `{"content":"while paused"}`, "application/json")
-	pausedResp.Body.Close()
-	if pausedResp.StatusCode != http.StatusConflict {
-		t.Fatalf("expected 409 when core paused, got %d", pausedResp.StatusCode)
-	}
 }
 
 func TestAgentV2ToolGetPortfolioSummary(t *testing.T) {

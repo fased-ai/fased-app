@@ -474,11 +474,6 @@ func (s *Store) SaveModelManifest(ctx context.Context, raw []byte, source string
 	if err != nil {
 		return ModelManifestStatus{}, err
 	}
-	if s.db != nil {
-		if phase, _, pErr := readPause(ctx, s.db); pErr == nil && phase == "paused" {
-			return ModelManifestStatus{}, ErrCorePaused
-		}
-	}
 	if strings.TrimSpace(source) != "" {
 		if !validManifestPrintable(strings.TrimSpace(source), 256) {
 			return ModelManifestStatus{}, errors.New("invalid model manifest source")
@@ -579,11 +574,6 @@ func (s *Store) FetchAndSaveModelManifest(ctx context.Context, rawURL string) (M
 func (s *Store) ClearModelManifest(ctx context.Context) (ModelManifestStatus, error) {
 	if s == nil || s.dir == "" {
 		return ModelManifestStatus{}, errors.New("workspace directory unavailable")
-	}
-	if s.db != nil {
-		if phase, _, pErr := readPause(ctx, s.db); pErr == nil && phase == "paused" {
-			return ModelManifestStatus{}, ErrCorePaused
-		}
 	}
 	path := filepath.Join(s.dir, modelManifestFileName)
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {

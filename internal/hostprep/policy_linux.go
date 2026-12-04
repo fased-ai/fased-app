@@ -17,13 +17,12 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
 	"github.com/fased-ai/fased-app/internal/core"
 	"github.com/fased-ai/fased-app/internal/localinstall"
-	"github.com/fased-ai/fased-app/internal/maintenance"
-	"github.com/fased-ai/fased-app/internal/privateaccess"
 )
 
 const PolicySHA256 = "11d39094f044f0cda0febb3ad517b830301da6b2ce929664af09ee9e4dd264f9"
@@ -169,27 +168,6 @@ func (s *System) Run(ctx context.Context, input []byte, args ...string) ([]byte,
 		return nil, errors.New("missing OS operation")
 	}
 	switch args[0] {
-	case "/usr/bin/curl":
-		if !privateaccess.AllowedOwnedServeCommand(ctx, input, args) {
-			return nil, errors.New("only the fixed conditional private Serve setup request is allowed")
-		}
-		if _, err := maintenance.ReadAuthority(os.Getuid()); err == nil {
-			var etag string
-			for _, arg := range args {
-				if strings.HasPrefix(arg, "If-Match: ") {
-					etag = strings.TrimPrefix(arg, "If-Match: ")
-				}
-			}
-			_, err := maintenance.Call(ctx, maintenance.Request{Version: 1, Action: "serve", Serve: &maintenance.ServeRequest{Configuration: append([]byte(nil), input...), ETag: etag}}, s.Out)
-			if err != nil {
-				return nil, err
-			}
-			// Preserve this adapter's existing HTTP-status result contract. The
-			// protected helper emitted completion only after the real API POST.
-			return []byte("200"), nil
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
-		}
 	case "/usr/bin/apt-get", "/usr/bin/cat", "/usr/bin/install", "/usr/bin/ln", "/usr/bin/rm", "/usr/bin/sync", "/usr/sbin/apparmor_parser":
 	case "/usr/bin/dnf":
 		if !allowedDnfCommand(args) {
@@ -476,4 +454,28 @@ func allowedDnfCommand(args []string) bool {
 		}
 	}
 	return len(pkgs) > 0
+}
+
+func supportedTailscaleRelease(version string) bool {
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var nums [3]int
+	for i, part := range parts {
+		if len(part) == 0 || len(part) > 6 || (len(part) > 1 && part[0] == '0') {
+			return false
+		}
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return false
+			}
+		}
+		v, err := strconv.Atoi(part)
+		if err != nil || v < 0 {
+			return false
+		}
+		nums[i] = v
+	}
+	return nums[0] == 1 && (nums[1] > 104 || (nums[1] == 104 && nums[2] >= 5))
 }

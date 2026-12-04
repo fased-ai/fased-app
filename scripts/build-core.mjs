@@ -37,6 +37,7 @@ execFileSync(
     "build",
     "-buildvcs=false",
     "-trimpath",
+    ...(version ? ["-tags", "fased_release"] : []),
     "-ldflags",
     flags.join(" "),
     "-o",

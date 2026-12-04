@@ -116,8 +116,7 @@ func (s *Store) googleOAuthWire(c googleOAuthCredential) http.RoundTripper {
 		return s.provider.signInTransport
 	}
 	if s.providerFixture {
-		f, _ := newGoogleOAuthFixture(c, "", "", s.now)
-		return f
+		return startGoogleSignInFixture(c, "", "", s.now)
 	}
 	if providerActivationEnabled && s.provider.apiCredentials {
 		return newNativeProviderTransport("google").wire
@@ -190,7 +189,10 @@ func (s *Store) startGoogleSignIn(c AIConnectionCommand) (AIConnectionView, erro
 	a.view.URL = googleIssuer + "/o/oauth2/v2/auth?" + query.Encode()
 	a.wire = s.provider.signInTransport
 	if a.wire == nil && a.fixture {
-		a.wire, err = newGoogleOAuthFixture(client, a.nonce, a.verifier, s.now)
+		a.wire = startGoogleSignInFixture(client, a.nonce, a.verifier, s.now)
+		if a.wire == nil {
+			err = errors.New("Google fixture unavailable")
+		}
 		a.view.URL = a.redirect + "?" + url.Values{"code": {"fixture-google-code"}, "state": {a.state}}.Encode()
 	} else if a.wire == nil {
 		a.wire = s.googleOAuthWire(client)

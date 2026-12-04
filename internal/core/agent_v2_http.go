@@ -27,13 +27,6 @@ func (h *HTTPHandler) v2Mutation(w http.ResponseWriter, r *http.Request, token s
 			return false
 		}
 	}
-	if phase, _, pErr := readPause(r.Context(), h.store.db); pErr != nil {
-		writeError(w, 500, "pause state unavailable")
-		return false
-	} else if phase == "paused" {
-		writeError(w, 409, ErrCorePaused.Error())
-		return false
-	}
 	return h.csrf(w, r, token)
 }
 

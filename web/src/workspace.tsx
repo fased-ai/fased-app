@@ -4,12 +4,11 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { initialState, reducer, restoreState, STORAGE_KEY } from "./state";
+import { defaultSetup, type Provider, type SetupSettings } from "./state";
 import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
 import { useAgentProfilesV2 } from "./agents-v2";
@@ -24,7 +23,9 @@ import {
   getOSNotificationsEnabled,
   OS_NOTIFY_PREF_EVENT,
 } from "./os-notifications";
-import type { Action, Provider } from "./state";
+type WorkspaceAction =
+  | { type: "setup"; patch: Partial<SetupSettings> }
+  | { type: "profile"; id: string };
 export type ProvidersPreset = {
   provider?: string;
   method?: "api-key" | "sign-in" | "local";
@@ -100,26 +101,20 @@ export type AgentSettingsDraft = {
   baseline: string;
 };
 export type ChatModelDraft = { connectionRef: string; model: string };
-function loadInitialState() {
-  try {
-    return restoreState(localStorage.getItem(STORAGE_KEY));
-  } catch {
-    return initialState();
-  }
-}
-function defaultLandingRoute() {
-  if (import.meta.env.DEV) {
-    try {
-      if (sessionStorage.getItem("fased.test.prototype") === "1")
-        return "overview";
-    } catch {}
-  }
-  return "overview";
-}
+const fallbackProfiles = [
+  {
+    id: "wen",
+    name: "WEN Operator",
+    role: "Mining research & allocation",
+    initials: "WO",
+    color: "lime",
+    provider: "none" as Provider,
+  },
+];
 function getRoute() {
   const rawHash = window.location.hash.slice(1);
   const raw = rawHash.split("?")[0] ?? "";
-  if (!raw || settingsTabFromHash(raw) !== null) return defaultLandingRoute();
+  if (!raw || settingsTabFromHash(raw) !== null) return "overview";
   const aliases: Record<string, string> = {
     dashboard: "overview",
     "agents/chat": "chat",
@@ -168,14 +163,9 @@ function getRoute() {
     route,
   )
     ? route
-    : defaultLandingRoute();
+    : "overview";
 }
 function useWorkspaceState() {
-  const [prototypeState, localDispatch] = useReducer(
-    reducer,
-    undefined,
-    loadInitialState,
-  );
   const core = useCore();
   const streamClientRef = useRef<FasedStreamClient | null>(null);
   if (!streamClientRef.current) {
@@ -223,33 +213,28 @@ function useWorkspaceState() {
     });
   }, [core.mode, osNotifyEnabled]);
   const agents = useAgentProfilesV2(core);
-  const state = useMemo(
-    () =>
-      core.mode === "ready" && core.setup
-        ? {
-            ...prototypeState,
-            setup: core.setup.settings,
-            ...(agents.profiles.length > 0
-              ? {
-                  profiles: agents.profiles.map((p) => ({
-                    id: p.id,
-                    name: p.name,
-                    role: p.persona,
-                    initials: p.name
-                      .split(" ")
-                      .map((x) => x[0])
-                      .join("")
-                      .slice(0, 2),
-                    color: "lime",
-                    provider: p.provider as Provider,
-                  })),
-                  selectedProfile: agents.profileId,
-                }
-              : {}),
-          }
-        : prototypeState,
-    [core.mode, core.setup, agents.profiles, agents.profileId, prototypeState],
-  );
+  const state = useMemo(() => {
+    const profiles =
+      agents.profiles.length > 0
+        ? agents.profiles.map((p) => ({
+            id: p.id,
+            name: p.name,
+            role: p.persona,
+            initials: p.name
+              .split(" ")
+              .map((x) => x[0])
+              .join("")
+              .slice(0, 2),
+            color: "lime",
+            provider: p.provider as Provider,
+          }))
+        : fallbackProfiles;
+    return {
+      setup: core.setup?.settings ?? defaultSetup,
+      profiles,
+      selectedProfile: agents.profileId || profiles[0].id,
+    };
+  }, [core.setup, agents.profiles, agents.profileId]);
   const agentsActionRef = useRef({
     select: agents.select,
   });
@@ -257,18 +242,14 @@ function useWorkspaceState() {
     select: agents.select,
   };
   const dispatch = useCallback(
-    (action: Action) => {
-      if (core.mode === "ready" && action.type === "profile") {
+    (action: WorkspaceAction) => {
+      if (action.type === "profile") {
         void agentsActionRef.current.select(action.id);
         return;
       }
-      if (action.type === "setup" && core.mode === "ready") {
-        void core.updateSetup(action.patch);
-        return;
-      }
-      localDispatch(action);
+      void core.updateSetup(action.patch);
     },
-    [core.mode, core.updateSetup],
+    [core.updateSetup],
   );
   const [route, setRoute] = useState(getRoute);
   const routeRef = useRef(route);
@@ -370,12 +351,10 @@ function useWorkspaceState() {
   }, []);
   const [noticesOpen, setNoticesOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
-  const [resetOpen, setResetOpen] = useState(false);
   const [pendingChatPrompt, setPendingChatPrompt] =
     useState<PendingChatPrompt | null>(null);
   const [pendingChatThread, setPendingChatThread] =
     useState<PendingChatThread | null>(null);
-  const [storageError, setStorageError] = useState(false);
   const [toast, setToast] = useState("");
   const [profileName, setProfileName] = useState("");
   const profile =
@@ -448,10 +427,7 @@ function useWorkspaceState() {
     },
     [core.mode, core.request],
   );
-  const unread =
-    core.mode === "ready"
-      ? liveUnreadCount
-      : state.notices.filter((n) => !n.read).length;
+  const unread = liveUnreadCount;
   useEffect(() => {
     const fn = () => {
       const modalTab = settingsTabFromHash(window.location.hash);
@@ -475,14 +451,6 @@ function useWorkspaceState() {
     window.addEventListener("hashchange", fn);
     return () => window.removeEventListener("hashchange", fn);
   }, []);
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(prototypeState));
-      setStorageError(false);
-    } catch {
-      setStorageError(true);
-    }
-  }, [prototypeState]);
   useEffect(() => {
     if (!toast) return;
     const id = setTimeout(() => setToast(""), 4500);
@@ -523,25 +491,9 @@ function useWorkspaceState() {
   const clearChatThread = useCallback((id: string) => {
     setPendingChatThread((cur) => (cur?.id === id ? null : cur));
   }, []);
-  const notify = useCallback(
-    (
-      title: string,
-      detail = "Recorded in this prototype only. No external action was performed.",
-    ) => {
-      dispatch({
-        type: "notice",
-        notice: {
-          id: crypto.randomUUID(),
-          title,
-          detail,
-          read: false,
-          tone: "success",
-        },
-      });
-      setToast(title);
-    },
-    [dispatch],
-  );
+  const notify = useCallback((title: string, _detail?: string) => {
+    setToast(title);
+  }, []);
   return useMemo(
     () => ({
       core,
@@ -570,9 +522,6 @@ function useWorkspaceState() {
       setNoticesOpen,
       profileOpen,
       setProfileOpen,
-      resetOpen,
-      setResetOpen,
-      storageError,
       toast,
       setToast,
       profileName,
@@ -616,8 +565,6 @@ function useWorkspaceState() {
       clearProvidersPreset,
       noticesOpen,
       profileOpen,
-      resetOpen,
-      storageError,
       toast,
       profileName,
       profile,

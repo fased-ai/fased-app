@@ -25,7 +25,6 @@ type Server struct {
 	IPC          net.Listener
 	IPCServer    *http.Server
 	Remote       net.Listener
-	RemoteLegacy net.Listener
 	RemoteHTTP   *http.Server
 	Lock         *InstanceLock
 	URL          string
@@ -43,42 +42,11 @@ func Start(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, 
 	return start(ctx, dir, listen, publicOrigin, assets, false, custodyConfig...)
 }
 
-// StartAgentFixture enables only compiled, in-process model fixtures; bound
-// disposable credentials may exercise authentication without contacting OpenAI.
-func StartAgentFixture(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS) (*Server, error) {
-	return start(ctx, dir, listen, publicOrigin, assets, true)
-}
-
-// StartInstalledProviderFixture is the installed launcher composition after
-// identity/sandbox validation. Only compiled provider transports are selected;
-// credentials use the OS source before restoration, never the standalone key.
-func StartInstalledProviderFixture(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, custodyConfig ...string) (*Server, error) {
-	if len(custodyConfig) != 0 {
-		return nil, errors.New("installed provider fixture cannot configure a signer")
-	}
-	return startModesWithTaskSecrets(ctx, dir, listen, publicOrigin, assets, true, false, providersecrets.Native{}, true)
-}
-
-// StartSessionFixture enables only finite compiled shadow sessions. It cannot
-// configure a signer, model transport, external news or research endpoint.
-func StartSessionFixture(ctx context.Context, dir, listen string, assets fs.FS) (*Server, error) {
-	return startModes(ctx, dir, listen, "", assets, false, true)
-}
 func start(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture bool, custodyConfig ...string) (*Server, error) {
-	return startModes(ctx, dir, listen, publicOrigin, assets, fixture, false, custodyConfig...)
-}
-func startModes(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture, sessionFixture bool, custodyConfig ...string) (*Server, error) {
-	var taskSecrets providersecrets.Source = providersecrets.Native{}
-	if fixture {
-		taskSecrets = fixtureTaskSecrets{}
-	}
-	return startModesWithTaskSecrets(ctx, dir, listen, publicOrigin, assets, fixture, sessionFixture, taskSecrets, false, custodyConfig...)
+	return startModesWithTaskSecrets(ctx, dir, listen, publicOrigin, assets, fixture, providersecrets.Native{}, false, custodyConfig...)
 }
 
-func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture, sessionFixture bool, taskSecrets providersecrets.Source, providerOnly bool, custodyConfig ...string) (*Server, error) {
-	if sessionFixture && (fixture || len(custodyConfig) > 0 || publicOrigin != "") {
-		return nil, errors.New("session fixture requires a standalone local core")
-	}
+func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, fixture bool, taskSecrets providersecrets.Source, providerOnly bool, custodyConfig ...string) (*Server, error) {
 
 	host, _, err := net.SplitHostPort(listen)
 	if err != nil || !isLoopbackHost(host) {
@@ -96,10 +64,9 @@ func startModesWithTaskSecrets(ctx context.Context, dir, listen, publicOrigin st
 		lock.Close()
 		return nil, err
 	}
-	store.sessionFixture = sessionFixture
 	store.providerFixture = fixture
 	store.providerOnlyFixture = providerOnly
-	if fixture || sessionFixture {
+	if fixture {
 		store.rpcAdmission = false
 		store.provider.apiCredentials = false
 	}
@@ -190,7 +157,7 @@ func (s *Server) startAgentTasks() {
 	s.taskCancel = cancel
 	s.taskDone = make(chan struct{})
 	var wg sync.WaitGroup
-	if !s.Store.sessionFixture && !s.agentFixture {
+	if !s.agentFixture {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -215,7 +182,7 @@ func (s *Server) startAgentTasks() {
 			}
 		}()
 	}
-	if !s.Store.sessionFixture && !s.agentFixture {
+	if !s.agentFixture {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -554,9 +521,6 @@ func (s *Server) Serve() error {
 	go func() { errorsC <- s.IPCServer.Serve(s.IPC) }()
 	if s.RemoteHTTP != nil {
 		go func() { errorsC <- s.RemoteHTTP.Serve(s.Remote) }()
-		if s.RemoteLegacy != nil {
-			go func() { errorsC <- s.RemoteHTTP.Serve(s.RemoteLegacy) }()
-		}
 	}
 	err := <-errorsC
 	if errors.Is(err, http.ErrServerClosed) {
@@ -578,9 +542,6 @@ func (s *Server) Close(ctx context.Context) error {
 	if s.RemoteHTTP != nil {
 		err = errors.Join(err, s.RemoteHTTP.Shutdown(ctx))
 		_ = s.RemoteHTTP.Close()
-		if s.RemoteLegacy != nil {
-			_ = s.RemoteLegacy.Close()
-		}
 	}
 	if err != nil {
 		_ = s.HTTP.Close()
@@ -666,27 +627,9 @@ func (s *Server) ConfigureConnectionWithTransport(location, remoteTransport stri
 		if s.RemoteHTTP != nil {
 			return errors.New("Remote ingress is already configured")
 		}
-		listener, activated, err := tailnet.ActivatedListener(s.dir, uid)
-		if err == nil && !activated {
-			if tailnet.ProtectedDataSocketReady(s.dir, uid) {
-				return errors.New("protected private listener was not passed by the service manager")
-			}
-			listener, err = tailnet.Listen(s.dir)
-		}
+		listener, err := tailnet.Listen(s.dir)
 		if err != nil {
 			return err
-		}
-		if activated && !tailnet.ProtectedPackageData(s.dir, uid) {
-			// Keep the original root-peer-only listener alive during the
-			// conditional Serve handoff. It remains available if the route
-			// change fails; no existing route is reset or silently adopted.
-			// New package instances have no older route to hand off and must not
-			// expose an app-writable replacement for their protected socket.
-			s.RemoteLegacy, err = tailnet.Listen(s.dir)
-			if err != nil {
-				listener.Close()
-				return err
-			}
 		}
 		s.Remote = listener
 		h.remoteIngress = true
