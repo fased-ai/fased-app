@@ -39,10 +39,20 @@ func TestNewsShockGuardPauseWideAndExpiry(t *testing.T) {
 		t.Fatalf("expected ActiveNewsShock wide, got %+v", got)
 	}
 
-	// 3. Critical shock triggers pause action on auto-commits without closing reveal/claim.
+	// 3. Critical shock triggers pause action and broadcasts Cluster="all" instead of hardcoded devnet.
+	ch, unsub := eng.Subscribe()
+	defer unsub()
 	stPause := eng.ObserveNewsEvent("Bitcoin flash crash amid exchange exploit", "DeskWire", "security", 0.94, []string{"BTC"})
 	if stPause == nil || stPause.Action != "pause" || stPause.Severity != "critical" {
 		t.Fatalf("expected critical pause action, got %+v", stPause)
+	}
+	select {
+	case ev := <-ch:
+		if ev.Event != "news.shock" || ev.Cluster != "all" {
+			t.Fatalf("expected news.shock event with Cluster=all, got %+v", ev)
+		}
+	default:
+		t.Fatalf("expected news.shock broadcast event")
 	}
 
 	// Verify session auto-commit pass pauses safely while shock is active.

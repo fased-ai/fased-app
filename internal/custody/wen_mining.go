@@ -2209,14 +2209,24 @@ func ParseSolanaTxBalanceDeltas(rawResult json.RawMessage, ownerPubkey string) (
 		}
 		return v
 	}
+	preTokenIdx := make(map[int]bool, len(txRes.Meta.PreTokenBalances))
 	for _, tb := range txRes.Meta.PreTokenBalances {
+		preTokenIdx[tb.AccountIndex] = true
 		if strings.TrimSpace(tb.Owner) == owner && strings.TrimSpace(tb.Mint) != "" {
 			out.TokenDeltasByMint[strings.TrimSpace(tb.Mint)] -= parseU64(tb.UITokenAmount.Amount)
 		}
 	}
+	rentAccounted := make(map[int]bool)
 	for _, tb := range txRes.Meta.PostTokenBalances {
 		if strings.TrimSpace(tb.Owner) == owner && strings.TrimSpace(tb.Mint) != "" {
 			out.TokenDeltasByMint[strings.TrimSpace(tb.Mint)] += parseU64(tb.UITokenAmount.Amount)
+			idx := tb.AccountIndex
+			if !preTokenIdx[idx] && !rentAccounted[idx] && idx >= 0 && idx < len(txRes.Meta.PreBalances) && idx < len(txRes.Meta.PostBalances) {
+				if txRes.Meta.PreBalances[idx] == 0 && txRes.Meta.PostBalances[idx] > 0 {
+					out.ATARentLamports += txRes.Meta.PostBalances[idx]
+					rentAccounted[idx] = true
+				}
+			}
 		}
 	}
 	return out, nil

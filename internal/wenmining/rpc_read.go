@@ -126,12 +126,32 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 	return out
 }
 
+func isNonKeyedCustodyRPCHost(host string) bool {
+	u, err := url.Parse(strings.TrimSpace(host))
+	if err != nil || u.Host == "" {
+		return false
+	}
+	h := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return h != "" && !strings.Contains(h, "helius-rpc.com") && !strings.Contains(h, "alchemy.com")
+}
+
 func (e *Engine) resolveClusterDirectRPC(cluster string) (rawURL string, host string, ok bool) {
 	c := normalizeCluster(cluster)
 	if e.resolveSolanaRPC != nil {
 		if raw, h, found := e.resolveSolanaRPC(c); found && strings.TrimSpace(raw) != "" {
 			clean := strings.TrimSpace(raw)
 			return clean, nonEmptyStr(h, sanitizeRPCHost(clean)), true
+		}
+	}
+	if e.custody != nil {
+		if w := e.resolveMiningWallet(context.Background(), c, ""); w != nil && isNonKeyedCustodyRPCHost(w.RPC.Host) {
+			return w.RPC.Host, w.RPC.Host, true
+		}
+		if def, err := e.custody.GetDefaultRPC(context.Background()); err == nil && def.Configured && isNonKeyedCustodyRPCHost(def.Host) {
+			dc := strings.ToLower(strings.TrimSpace(def.Cluster))
+			if dc == "" || dc == "custom" || normalizeCluster(dc) == c {
+				return def.Host, def.Host, true
+			}
 		}
 	}
 	if c != "mainnet-beta" && strings.TrimSpace(e.devnetRPC) != "" {
@@ -143,24 +163,50 @@ func (e *Engine) resolveClusterDirectRPC(cluster string) (rawURL string, host st
 
 func (e *Engine) clusterSlotFloorValue(cluster string) uint64 {
 	c := normalizeCluster(cluster)
-	e.cacheMu.RLock()
-	floor := e.clusterSlotFloor[c]
-	e.cacheMu.RUnlock()
-	return floor
+	nowSec := e.now().UTC().Unix()
+	e.cacheMu.Lock()
+	defer e.cacheMu.Unlock()
+	ent, ok := e.writeSlotFloor[c]
+	if !ok || ent.slot == 0 {
+		return 0
+	}
+	if nowSec > ent.expiresAt {
+		delete(e.writeSlotFloor, c)
+		return 0
+	}
+	return ent.slot
 }
 
+// advanceClusterSlotFloor sets a short post-write minimum contextSlot floor for cluster
+// so read-after-write verification awaits propagation without failing ordinary reads on lag.
 func (e *Engine) advanceClusterSlotFloor(cluster string, slot uint64) uint64 {
 	if slot == 0 {
 		return e.clusterSlotFloorValue(cluster)
 	}
 	c := normalizeCluster(cluster)
+	nowSec := e.now().UTC().Unix()
 	e.cacheMu.Lock()
-	if slot > e.clusterSlotFloor[c] {
-		e.clusterSlotFloor[c] = slot
+	ent := e.writeSlotFloor[c]
+	if slot > ent.slot {
+		ent.slot = slot
 	}
-	cur := e.clusterSlotFloor[c]
+	ent.expiresAt = nowSec + postWriteFloorTTLSec
+	e.writeSlotFloor[c] = ent
+	cur := ent.slot
 	e.cacheMu.Unlock()
 	return cur
+}
+
+func (e *Engine) clearClusterSlotFloor(cluster string, observedSlot uint64) {
+	if observedSlot == 0 {
+		return
+	}
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	if ent, ok := e.writeSlotFloor[c]; ok && observedSlot >= ent.slot {
+		delete(e.writeSlotFloor, c)
+	}
+	e.cacheMu.Unlock()
 }
 
 func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
@@ -394,23 +440,35 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 					return nil, nil, nil, c + "-rpc", fmt.Errorf("wallet RPC cluster %q does not match requested cluster %q", res.Cluster, c)
 				}
 				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
-					// Monotonic batchRequiredFloor: refresh once if custody RPC returned a bank behind floor.
-					var retry custody.WalletAccountsRPCResult
-					var rErr error
-					if offset >= 0 && length > 0 {
-						retry, rErr = e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, addrs, offset, length)
-					} else {
-						retry, rErr = e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
-					}
-					if rErr == nil {
-						res = retry
+					for retryIdx, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
+						_ = retryIdx
+						t := time.NewTimer(delay)
+						select {
+						case <-ctx.Done():
+							t.Stop()
+							return nil, nil, nil, c + "-rpc", ctx.Err()
+						case <-t.C:
+						}
+						var retry custody.WalletAccountsRPCResult
+						var rErr error
+						if offset >= 0 && length > 0 {
+							retry, rErr = e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, addrs, offset, length)
+						} else {
+							retry, rErr = e.custody.ReadWalletAccountsRPC(ctx, wid, addrs)
+						}
+						if rErr == nil {
+							res = retry
+							if res.ContextSlot == 0 || res.ContextSlot >= floor {
+								break
+							}
+						}
 					}
 					if res.ContextSlot > 0 && res.ContextSlot < floor {
 						return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: wallet RPC slot %d behind floor %d", res.ContextSlot, floor)
 					}
 				}
 				if res.ContextSlot > 0 {
-					e.advanceClusterSlotFloor(c, res.ContextSlot)
+					e.clearClusterSlotFloor(c, res.ContextSlot)
 				}
 				src := "devnet-rpc"
 				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
@@ -428,15 +486,27 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 			rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
 			if rawResCluster == "" || rawResCluster == "custom" || normalizeCluster(rawResCluster) == c {
 				if floor := e.clusterSlotFloorValue(c); floor > 0 && res.ContextSlot > 0 && res.ContextSlot < floor {
-					if retry, rErr := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); rErr == nil {
-						res = retry
+					for _, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
+						t := time.NewTimer(delay)
+						select {
+						case <-ctx.Done():
+							t.Stop()
+							return nil, nil, nil, c + "-rpc", ctx.Err()
+						case <-t.C:
+						}
+						if retry, rErr := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); rErr == nil {
+							res = retry
+							if res.ContextSlot == 0 || res.ContextSlot >= floor {
+								break
+							}
+						}
 					}
 					if res.ContextSlot > 0 && res.ContextSlot < floor {
 						return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: default RPC slot %d behind floor %d", res.ContextSlot, floor)
 					}
 				}
 				if res.ContextSlot > 0 {
-					e.advanceClusterSlotFloor(c, res.ContextSlot)
+					e.clearClusterSlotFloor(c, res.ContextSlot)
 				}
 				src := "devnet-rpc"
 				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
@@ -458,15 +528,30 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 	}
 	floor := e.clusterSlotFloorValue(c)
 	accts, owners, lamps, ctxSlot, err := e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
-	if err == nil && floor > 0 && ctxSlot > 0 && ctxSlot < floor {
-		accts, owners, lamps, ctxSlot, err = e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
+	if floor > 0 && ((err != nil && strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED")) || (err == nil && ctxSlot > 0 && ctxSlot < floor)) {
+		for _, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
+			t := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return nil, nil, nil, c + "-rpc", ctx.Err()
+			case <-t.C:
+			}
+			accts, owners, lamps, ctxSlot, err = e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
+			if err == nil && (ctxSlot == 0 || ctxSlot >= floor) {
+				break
+			}
+			if err != nil && !strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED") {
+				break
+			}
+		}
 		if err == nil && ctxSlot > 0 && ctxSlot < floor {
 			return nil, nil, nil, c + "-rpc", fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: rpc context slot %d behind floor %d", ctxSlot, floor)
 		}
 	}
 	if err == nil {
-		if ctxSlot > 0 {
-			e.advanceClusterSlotFloor(c, ctxSlot)
+		if ctxSlot > 0 && floor > 0 {
+			e.clearClusterSlotFloor(c, ctxSlot)
 		}
 		_, rpcHost, _ := e.resolveClusterDirectRPC(c)
 		pubFB := strings.EqualFold(rpcHost, custody.OfficialDevnetRPC) || strings.EqualFold(rpcHost, custody.OfficialMainnetRPC)

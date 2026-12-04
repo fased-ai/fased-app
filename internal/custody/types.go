@@ -414,6 +414,7 @@ type TxBalanceDeltas struct {
 	Slot              uint64           `json:"slot,omitempty"`
 	FeeLamports       uint64           `json:"feeLamports,omitempty"`
 	SolDeltaLamports  int64            `json:"solDeltaLamports,omitempty"`
+	ATARentLamports   uint64           `json:"ataRentLamports,omitempty"`
 	TokenDeltasByMint map[string]int64 `json:"tokenDeltasByMint,omitempty"`
 	Err               string           `json:"err,omitempty"`
 }

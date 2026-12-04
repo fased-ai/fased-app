@@ -84,6 +84,10 @@ func NewClient(ctx context.Context, dir string) (*Client, error) {
 }
 func (c *Client) Close() { c.HTTP.CloseIdleConnections() }
 func (c *Client) Do(ctx context.Context, method, route string, input, output any) error {
+	return c.DoWithHeaders(ctx, method, route, nil, input, output)
+}
+
+func (c *Client) DoWithHeaders(ctx context.Context, method, route string, headers map[string]string, input, output any) error {
 	var body io.Reader
 	if input != nil {
 		data, err := json.Marshal(input)
@@ -101,6 +105,11 @@ func (c *Client) Do(ctx context.Context, method, route string, input, output any
 		req.Header.Set("Content-Type", "application/json")
 		if c.CSRF != "" {
 			req.Header.Set("X-CSRF-Token", c.CSRF)
+		}
+	}
+	for k, v := range headers {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			req.Header.Set(k, v)
 		}
 	}
 	if c.remote {

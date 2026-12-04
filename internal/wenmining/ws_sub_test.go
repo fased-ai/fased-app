@@ -220,4 +220,8 @@ func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 		t.Fatalf("expected 1 active watcher map entry after idempotent StartWSWatcher, got %d", activeCount)
 	}
 	eng.stopWSWatcher()
+
+	if !isNonKeyedCustodyRPCHost("https://rpc.example.com") || isNonKeyedCustodyRPCHost("https://mainnet.helius-rpc.com") || isNonKeyedCustodyRPCHost("https://solana-mainnet.g.alchemy.com") {
+		t.Fatalf("isNonKeyedCustodyRPCHost misclassified RPC host")
+	}
 }

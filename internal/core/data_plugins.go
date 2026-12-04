@@ -1188,6 +1188,33 @@ func isTrustedHeliusHost(u *url.URL) bool {
 	return h == "helius-rpc.com" || strings.HasSuffix(h, ".helius-rpc.com")
 }
 
+// syncSolanaRPCPluginFromCustody mirrors a custom Custody wallet/default RPC into the cluster's
+// Data Plugin (sealing embedded Helius/Alchemy secrets) and activates WS watching if mining is enabled.
+func (s *Store) syncSolanaRPCPluginFromCustody(ctx context.Context, cluster, rawPrimaryURL string) {
+	if s == nil || s.dir == "" || !s.rpcAdmission {
+		return
+	}
+	raw := strings.TrimSpace(rawPrimaryURL)
+	if raw == "" || strings.EqualFold(raw, custody.OfficialDevnetRPC) || strings.EqualFold(raw, custody.OfficialMainnetRPC) {
+		return
+	}
+	c := strings.ToLower(strings.TrimSpace(cluster))
+	var targetID string
+	switch c {
+	case "mainnet-beta":
+		targetID = "solana-mainnet"
+	case "devnet":
+		targetID = "solana-devnet"
+	default:
+		return
+	}
+	en := true
+	_, _ = s.UpdateDataPlugin(ctx, targetID, DataPluginPatch{Enabled: &en, Endpoint: &raw})
+	if eng := s.loadedWENMiningEngine(); eng != nil && eng.IsMiningEnabled() {
+		eng.StartWSWatcherIfEnabled(c)
+	}
+}
+
 func isTrustedAlchemyHost(u *url.URL) bool {
 	if u == nil || !strings.EqualFold(u.Scheme, "https") {
 		return false

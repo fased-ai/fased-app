@@ -28,6 +28,7 @@ const (
 	oracleReportCacheCap  = 512
 	oracleHTTPTimeout     = 3 * time.Second
 	oracleQuorumGraceWait = 1200 * time.Millisecond
+	oracleMaxClockBoundUs = uint64(250_000)
 )
 
 // OracleNodeInfo summarizes health and latency for one standalone WEN oracle node.
@@ -244,6 +245,10 @@ func (c *OracleClient) fetchNodeInfo(ctx context.Context, idx uint8, ep, expecte
 	info.Schema = raw.Schema
 	if raw.RecorderIndex != nil {
 		info.RecorderIndex = *raw.RecorderIndex
+		if *raw.RecorderIndex != idx {
+			info.Error = fmt.Sprintf("recorder index mismatch: got %d want %d", *raw.RecorderIndex, idx)
+			return info
+		}
 	}
 	info.RecorderPubkey = strings.TrimSpace(raw.RecorderPubkey)
 	info.ClockSynced = raw.ClockSynced
@@ -255,6 +260,10 @@ func (c *OracleClient) fetchNodeInfo(ctx context.Context, idx uint8, ep, expecte
 	}
 	if raw.ClockSynced != nil && !*raw.ClockSynced {
 		info.Error = "oracle clock unsynced"
+		return info
+	}
+	if raw.ClockBoundUs > oracleMaxClockBoundUs {
+		info.Error = fmt.Sprintf("oracle clock bound too wide (%dus)", raw.ClockBoundUs)
 		return info
 	}
 	if info.RecorderPubkey != "" {
@@ -365,6 +374,9 @@ func (c *OracleClient) FetchVerifiedQuorumReports(
 	if c == nil {
 		return nil, errors.New("oracle client unavailable")
 	}
+	if existing != nil && existing.FinalizedPrice != nil {
+		return nil, nil
+	}
 	progRaw, err := onchain.Key(programID)
 	if err != nil {
 		return nil, err
@@ -397,9 +409,6 @@ func (c *OracleClient) FetchVerifiedQuorumReports(
 
 	if len(missing) == 0 {
 		return onchain.SelectMaximalOracleClique(collected, existing), nil
-	}
-	if existing != nil && existing.FinalizedPrice != nil {
-		return nil, nil
 	}
 
 	fanCtx, cancelFan := context.WithTimeout(ctx, oracleHTTPTimeout)

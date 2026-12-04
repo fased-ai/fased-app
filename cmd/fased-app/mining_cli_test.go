@@ -10,19 +10,28 @@ import (
 )
 
 type recordedMiningCall struct {
-	method string
-	path   string
-	in     any
+	method  string
+	path    string
+	headers map[string]string
+	in      any
 }
 
 type mockMiningClient struct {
 	calls []recordedMiningCall
 }
 
-func (m *mockMiningClient) Do(_ context.Context, method, path string, in, out any) error {
-	m.calls = append(m.calls, recordedMiningCall{method: method, path: path, in: in})
+func (m *mockMiningClient) Do(ctx context.Context, method, path string, in, out any) error {
+	return m.DoWithHeaders(ctx, method, path, nil, in, out)
+}
+
+func (m *mockMiningClient) DoWithHeaders(_ context.Context, method, path string, headers map[string]string, in, out any) error {
+	m.calls = append(m.calls, recordedMiningCall{method: method, path: path, headers: headers, in: in})
 	if ptr, ok := out.(*map[string]any); ok {
 		*ptr = map[string]any{"ok": true, "path": path, "method": method}
+	} else if ptr, ok := out.(*struct {
+		StepUpToken string `json:"stepUpToken"`
+	}); ok {
+		ptr.StepUpToken = "stepup-tok-123"
 	}
 	return nil
 }
@@ -100,5 +109,26 @@ func TestMiningCLIValidationAndDispatch(t *testing.T) {
 	var decoded map[string]any
 	if err := json.Unmarshal(out.Bytes(), &decoded); err != nil || decoded["ok"] != true {
 		t.Fatalf("expected valid JSON output from CLI, got %q err=%v", out.String(), err)
+	}
+
+	// 6. claim-all with --step-up issues /api/v1/auth/step-up and attaches X-Fased-Step-Up header.
+	mcStep := &mockMiningClient{}
+	out.Reset()
+	if err := executeMiningCLI(ctx, mcStep, "claim-all", miningCLIOptions{
+		Cluster:        "devnet",
+		WalletID:       "w1",
+		StepUp:         true,
+		StepUpPassword: "owner-secret-password",
+	}, &out); err != nil {
+		t.Fatalf("claim-all --step-up failed: %v", err)
+	}
+	if len(mcStep.calls) != 2 {
+		t.Fatalf("expected 2 calls for --step-up claim-all, got %d", len(mcStep.calls))
+	}
+	if mcStep.calls[0].path != "/api/v1/auth/step-up" {
+		t.Fatalf("expected step-up token request first, got %+v", mcStep.calls[0])
+	}
+	if mcStep.calls[1].path != "/api/v1/mining/claim-all" || mcStep.calls[1].headers["X-Fased-Step-Up"] != "stepup-tok-123" {
+		t.Fatalf("expected X-Fased-Step-Up header on claim-all, got %+v", mcStep.calls[1])
 	}
 }

@@ -39,14 +39,15 @@ func TestParseClaimTxBalanceDeltasAndBatchRequiredFloor(t *testing.T) {
 							"accountKeys": []any{
 								map[string]any{"pubkey": owner},
 								map[string]any{"pubkey": "11111111111111111111111111111111"},
+								map[string]any{"pubkey": "NewATA1111111111111111111111111111111111111"},
 							},
 						},
 					},
 					"meta": map[string]any{
 						"err":          nil,
 						"fee":          5000,
-						"preBalances":  []uint64{1_000_000_000, 1},
-						"postBalances": []uint64{1_249_995_000, 1},
+						"preBalances":  []uint64{1_000_000_000, 1, 0},
+						"postBalances": []uint64{1_247_955_720, 1, 2_039_280},
 						"preTokenBalances": []any{
 							map[string]any{
 								"accountIndex":  1,
@@ -61,6 +62,12 @@ func TestParseClaimTxBalanceDeltasAndBatchRequiredFloor(t *testing.T) {
 								"mint":          satMint,
 								"owner":         owner,
 								"uiTokenAmount": map[string]any{"amount": "3500000000"},
+							},
+							map[string]any{
+								"accountIndex":  2,
+								"mint":          "2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9",
+								"owner":         owner,
+								"uiTokenAmount": map[string]any{"amount": "50000"},
 							},
 						},
 					},
@@ -111,17 +118,31 @@ func TestParseClaimTxBalanceDeltasAndBatchRequiredFloor(t *testing.T) {
 	if !deltas.Confirmed || deltas.Slot != 55500 || deltas.FeeLamports != 5000 {
 		t.Fatalf("unexpected tx delta header: %+v", deltas)
 	}
-	if deltas.SolDeltaLamports+int64(deltas.FeeLamports) != 250_000_000 {
-		t.Fatalf("expected 0.25 SOL gross delta, got %d", deltas.SolDeltaLamports+int64(deltas.FeeLamports))
+	if deltas.ATARentLamports != 2_039_280 {
+		t.Fatalf("expected ATA rent 2039280 lamports, got %d", deltas.ATARentLamports)
+	}
+	if deltas.SolDeltaLamports+int64(deltas.FeeLamports)+int64(deltas.ATARentLamports) != 250_000_000 {
+		t.Fatalf("expected 0.25 SOL gross delta after fee + ATA rent adjustment, got %d", deltas.SolDeltaLamports+int64(deltas.FeeLamports)+int64(deltas.ATARentLamports))
 	}
 	if deltas.TokenDeltasByMint[satMint] != 2_500_000_000 {
 		t.Fatalf("expected +2.5 SAT atom delta, got %d", deltas.TokenDeltasByMint[satMint])
 	}
 
+	// Ordinary read at 55600 then 55400 must NOT trip RECOVERY_WINDOW_EXCEEDED across load-balanced RPC nodes.
+	mode = "ok"
+	if _, _, _, _, okErr := eng.fetchAccountsSlicedWithOwners(ctx, "devnet", "", []string{owner}, -1, 0); okErr != nil {
+		t.Fatalf("expected ordinary read 1 to succeed, got %v", okErr)
+	}
+	mode = "staleSlot"
+	if _, _, _, _, jitterErr := eng.fetchAccountsSlicedWithOwners(ctx, "devnet", "", []string{owner}, -1, 0); jitterErr != nil {
+		t.Fatalf("expected ordinary read to tolerate 1-slot LB jitter without RECOVERY_WINDOW_EXCEEDED, got %v", jitterErr)
+	}
+
+	// Explicit post-write floor MUST enforce until satisfied or time out with RECOVERY_WINDOW_EXCEEDED.
 	eng.advanceClusterSlotFloor("devnet", deltas.Slot)
 	mode = "staleSlot"
 	if _, _, _, _, sErr := eng.fetchAccountsSlicedWithOwners(ctx, "devnet", "", []string{owner}, -1, 0); sErr == nil || !strings.Contains(sErr.Error(), "RECOVERY_WINDOW_EXCEEDED") {
-		t.Fatalf("expected RECOVERY_WINDOW_EXCEEDED on stale context slot below floor, got %v", sErr)
+		t.Fatalf("expected RECOVERY_WINDOW_EXCEEDED on stale context slot below post-write floor, got %v", sErr)
 	}
 
 	mode = "minContextError"
@@ -131,9 +152,9 @@ func TestParseClaimTxBalanceDeltasAndBatchRequiredFloor(t *testing.T) {
 
 	mode = "ok"
 	if _, _, _, _, okErr := eng.fetchAccountsSlicedWithOwners(ctx, "devnet", "", []string{owner}, -1, 0); okErr != nil {
-		t.Fatalf("expected fresh slot >= floor to succeed, got %v", okErr)
+		t.Fatalf("expected fresh slot >= post-write floor to succeed, got %v", okErr)
 	}
-	if eng.clusterSlotFloorValue("devnet") != 55600 {
-		t.Fatalf("expected monotonic slot floor advance to 55600, got %d", eng.clusterSlotFloorValue("devnet"))
+	if eng.clusterSlotFloorValue("devnet") != 0 {
+		t.Fatalf("expected post-write floor to clear once fresh slot >= floor is observed, got %d", eng.clusterSlotFloorValue("devnet"))
 	}
 }
