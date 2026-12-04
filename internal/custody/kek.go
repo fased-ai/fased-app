@@ -56,7 +56,7 @@ func allowedCredDir(credDir string) bool {
 	return false
 }
 
-func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, string, error) {
+func resolveSigningKEK(ctx context.Context, dir string, cfg Config, allowCreate bool) ([]byte, string, error) {
 	requireProtected := cfg.RequireOSKEK || (cfg.DaemonMode && !cfg.FixtureMode && !cfg.AllowInsecureDevKEK)
 	if credDir := strings.TrimSpace(os.Getenv("CREDENTIALS_DIRECTORY")); credDir != "" {
 		if !allowedCredDir(credDir) {
@@ -91,7 +91,7 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, str
 				}
 			}
 		}
-		key, err := src.Key(ctx, instID, true)
+		key, err := src.Key(ctx, instID, allowCreate)
 		if err == nil && len(key) == masterKeyBytes {
 			return key, KEKOSKeychain, nil
 		}
@@ -102,13 +102,13 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, str
 			srcErr = errors.New("invalid OS KEK key length")
 		}
 		if cfg.RequireOSKEK && srcErr != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrProtectedKEKUnavailable, srcErr)
+			return nil, "", fmt.Errorf("%w: %w", ErrProtectedKEKUnavailable, srcErr)
 		}
 	}
 
 	if requireProtected {
 		if srcErr != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrProtectedKEKUnavailable, srcErr)
+			return nil, "", fmt.Errorf("%w: %w", ErrProtectedKEKUnavailable, srcErr)
 		}
 		return nil, "", ErrProtectedKEKUnavailable
 	}
@@ -116,14 +116,15 @@ func resolveSigningKEK(ctx context.Context, dir string, cfg Config) ([]byte, str
 }
 
 // ProbeOSKEKAvailable reports whether a non-plaintext OS KEK (systemd-creds or OS keychain)
-// is reachable for dataDir without leaving plaintext key files on disk.
+// is reachable for dataDir without creating new keychain entries or leaving plaintext key files on disk.
 func ProbeOSKEKAvailable(ctx context.Context, dataDir string) bool {
 	vaultDir := filepath.Join(strings.TrimSpace(dataDir), vaultDirName)
-	kek, _, err := resolveSigningKEK(ctx, vaultDir, Config{DataDir: dataDir, DaemonMode: true, RequireOSKEK: true})
+	kek, _, err := resolveSigningKEK(ctx, vaultDir, Config{DataDir: dataDir, DaemonMode: true, RequireOSKEK: true}, false)
 	if kek != nil {
 		clear(kek)
+		return true
 	}
-	return err == nil
+	return errors.Is(err, providersecrets.ErrMissing)
 }
 
 func readCredentialRegularFile(path string, maxBytes int64) ([]byte, error) {
@@ -138,6 +139,9 @@ func readCredentialRegularFile(path string, maxBytes int64) ([]byte, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("credential must be a regular non-symlink file")
+	}
+	if err := verifyCredentialOwner(info); err != nil {
+		return nil, err
 	}
 	if info.Size() <= 0 || info.Size() > maxBytes {
 		return nil, errors.New("credential file empty or oversized")
@@ -223,7 +227,11 @@ func loadExistingMasterKeyWithKEK(ctx context.Context, dir string, cfg Config) (
 }
 
 func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfMissing bool) ([]byte, string, error) {
-	kek, protection, err := resolveSigningKEK(ctx, dir, cfg)
+	sealedPath := filepath.Join(dir, sealedMasterKeyName)
+	legacyPath := filepath.Join(dir, masterKeyName)
+	_, sealedStatErr := os.Stat(sealedPath)
+	sealedExists := sealedStatErr == nil
+	kek, protection, err := resolveSigningKEK(ctx, dir, cfg, createIfMissing && !sealedExists)
 	if err != nil {
 		return nil, "", err
 	}
@@ -232,9 +240,6 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 			clear(kek)
 		}
 	}()
-
-	sealedPath := filepath.Join(dir, sealedMasterKeyName)
-	legacyPath := filepath.Join(dir, masterKeyName)
 
 	if rawSealed, sErr := readCredentialRegularFile(sealedPath, 64*1024); sErr == nil {
 		var env sealedMasterKeyEnvelope
@@ -254,6 +259,7 @@ func loadMasterKeyWithKEK(ctx context.Context, dir string, cfg Config, createIfM
 		clear(env.Nonce)
 		clear(env.Ciphertext)
 		if oErr != nil || len(masterKey) != masterKeyBytes {
+			clear(masterKey)
 			return nil, "", errors.New("failed to unwrap sealed signer master key with current KEK")
 		}
 		_ = os.Chmod(sealedPath, 0o600)

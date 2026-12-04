@@ -137,6 +137,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	installationRoot := flags.String("installation-root", "", "immutable installed application directory")
 	custodySocket := flags.String("custody-socket", "", "Unix socket path of isolated out-of-process fased-signer daemon")
 	custodyOwnerSocket := flags.String("custody-owner-socket", "", "optional Local-only owner Unix socket path of fased-signer for initial local owner auth enrollment")
+	proxySecretFile := flags.String("proxy-secret-file", strings.TrimSpace(os.Getenv("FASED_PROXY_SECRET_FILE")), "optional file containing shared X-Fased-Proxy-Secret for trusted loopback reverse proxy")
 	allowLiveCustody := flags.Bool("allow-live-custody", false, "explicitly enable Mainnet-Beta native Custody V2 signing & broadcast (default false)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", strings.TrimSpace(os.Getenv("FASED_ALLOW_LOOPBACK_RPC")) == "1", "development/CI-only flag allowing loopback http://127.0.0.1 Solana RPC URLs")
 	defaultInsecureDevKEK := !onchain.IsReleaseBuild() && strings.TrimSpace(os.Getenv("FASED_ALLOW_INSECURE_DEV_KEK")) == "1"
@@ -224,6 +225,16 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	if *interactive && (*host != "" || *wallet != "" || *provider != "") {
 		return errors.New("choose interactive setup or explicit preference flags so every saved choice is reviewed")
 	}
+	if strings.TrimSpace(*proxySecretFile) != "" && args[0] != "serve" {
+		return errors.New("--proxy-secret-file is a serve-only option")
+	}
+	var proxySecret string
+	if strings.TrimSpace(*proxySecretFile) != "" {
+		proxySecret, err = loadProxySharedSecretFile(*proxySecretFile)
+		if err != nil {
+			return err
+		}
+	}
 	// Interactive owner input has no expiry. Each API request has its own bounded timeout.
 	ctx := context.Background()
 	switch args[0] {
@@ -254,7 +265,7 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 		if *requireSandbox && *installationRoot != "" {
 			source = "local"
 		}
-		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, out, core.TestnetExecutionConfig{
+		return serveInstalledRuntimeWithStage4(*installationRoot, *dir, *listen, *publicOrigin, *instanceLocation, *remoteTransport, source, ownerUID, installedProviderFixture, *requirePassword, *allowLiveCustody, *allowLoopbackRPC, *allowInsecureDevKEK, *custodySocket, *custodyOwnerSocket, proxySecret, out, core.TestnetExecutionConfig{
 			Profile:          *executionProfile,
 			MainnetPolicy:    mainnetPolicy,
 			AgentVaultID:     *agentVaultID,
@@ -403,11 +414,38 @@ func validateRuntimeUID(uid, euid int) error {
 	}
 	return nil
 }
-func serve(dir, listen, publicOrigin string, out io.Writer) error {
-	return serveInstalledRuntimeWithStage4("", dir, listen, publicOrigin, "local", "", "", 0, false, false, false, false, false, "", "", out, core.TestnetExecutionConfig{})
+func loadProxySharedSecretFile(path string) (string, error) {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return "", nil
+	}
+	info, err := os.Lstat(clean)
+	if err != nil {
+		return "", fmt.Errorf("proxy secret file unavailable: %w", err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return "", errors.New("proxy secret file must be a regular non-symlink file")
+	}
+	if info.Size() <= 0 || info.Size() > 4096 {
+		return "", errors.New("proxy secret file must be 1..4096 bytes")
+	}
+	raw, err := os.ReadFile(clean)
+	if err != nil {
+		return "", fmt.Errorf("read proxy secret file: %w", err)
+	}
+	defer clear(raw)
+	secret := strings.TrimSpace(string(raw))
+	if len(secret) < 16 {
+		return "", errors.New("proxy shared secret must be at least 16 characters")
+	}
+	return secret, nil
 }
 
-func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
+func serve(dir, listen, publicOrigin string, out io.Writer) error {
+	return serveInstalledRuntimeWithStage4("", dir, listen, publicOrigin, "local", "", "", 0, false, false, false, false, false, "", "", "", out, core.TestnetExecutionConfig{})
+}
+
+func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin, location, remoteTransport, source string, ownerUID int, fixture, requirePassword, allowLiveCustody, allowLoopbackRPC, allowInsecureDevKEK bool, custodySocket, custodyOwnerSocket, proxySecret string, out io.Writer, stage4Cfg core.TestnetExecutionConfig) error {
 	start := core.Start
 	if fixture {
 		if installationRoot == "" || source != location || (source != "local" && source != "remote") {
@@ -452,6 +490,11 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 			server.ConfigureCustodySocket(sup.AppEndpoint())
 			server.ConfigureCustodyOwnerSocket(sup.OwnerEndpoint())
 		}
+	} else if location == "remote" && !fixture {
+		server.ConfigureCustodyUnavailable("remote server mode requires isolated --custody-socket")
+	}
+	if strings.TrimSpace(proxySecret) != "" {
+		server.ConfigureProxySharedSecret(proxySecret)
 	}
 	if allowLiveCustody || stage4Cfg.Profile == venuecrypto.ExecutionProfileMainnetCapped {
 		server.Store.ConfigureLiveCustody(true)

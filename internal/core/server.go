@@ -738,3 +738,14 @@ func (s *Server) ConfigureCustodyOwnerSocket(sockPath string) {
 	}
 	s.Store.ConfigureCustodyOwnerSocket(sockPath)
 }
+
+// ConfigureProxySharedSecret configures the shared secret checked against X-Fased-Proxy-Secret
+// on trusted loopback reverse-proxy remote ingress requests.
+func (s *Server) ConfigureProxySharedSecret(secret string) {
+	if s == nil || s.HTTP == nil || s.HTTP.Handler == nil {
+		return
+	}
+	if h, ok := s.HTTP.Handler.(*HTTPHandler); ok {
+		h.SetProxySharedSecret(secret)
+	}
+}

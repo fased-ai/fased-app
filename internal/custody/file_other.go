@@ -8,6 +8,10 @@ import (
 	"os"
 )
 
+func verifyCredentialOwner(_ os.FileInfo) error {
+	return nil
+}
+
 func openNoFollowReadOnly(path string) (*os.File, error) {
 	info, err := os.Lstat(path)
 	if err != nil {

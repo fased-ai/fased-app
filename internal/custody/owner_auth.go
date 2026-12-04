@@ -202,6 +202,7 @@ func (s *Service) verifyOwnerPassword(ctx context.Context, password string) (boo
 	err := s.db.QueryRowContext(ctx, `
 SELECT owner_pw_salt, owner_pw_hash, owner_pw_time, owner_pw_memory, owner_pw_threads
 FROM signer_meta WHERE id = 1`).Scan(&salt, &hash, &tParam, &mParam, &pParam)
+	defer clear(hash)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		s.mu.Unlock()
 		return false, err

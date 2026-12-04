@@ -175,7 +175,10 @@ func (s *Service) VerifyAuditChain(ctx context.Context) (int, error) {
 	if count != expectedCount || !hmac.Equal([]byte(prevHash), []byte(expectedHead)) {
 		return count, fmt.Errorf("audit chain truncated or head mismatch (got count=%d, want count=%d)", count, expectedCount)
 	}
-	if anchorMAC != "" && len(s.auditHMACKey) == 32 {
+	if expectedCount > 0 && len(s.auditHMACKey) == 32 {
+		if anchorMAC == "" {
+			return count, errors.New("audit anchor HMAC missing")
+		}
 		wantAnchor := computeAuditAnchorMAC(s.auditHMACKey, expectedCount, expectedHead)
 		if !hmac.Equal([]byte(anchorMAC), []byte(wantAnchor)) {
 			return count, errors.New("audit anchor HMAC tampered")

@@ -323,6 +323,7 @@ func (s *Service) ImportEncryptedHDRootRecovery(ctx context.Context, archiveRaw 
 
 	rootSeed, err := vault.OpenAESGCM(key, pkg.Nonce, pkg.Ciphertext, hdRootRecoveryAAD(pkg))
 	if err != nil || len(rootSeed) != 64 {
+		clear(rootSeed)
 		return "", nil, ErrWrongPassword
 	}
 	defer clear(rootSeed)

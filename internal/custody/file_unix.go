@@ -11,6 +11,13 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+func verifyCredentialOwner(info os.FileInfo) error {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 && st.Uid != uint32(os.Geteuid()) {
+		return errors.New("credential file owned by unexpected uid")
+	}
+	return nil
+}
+
 func openNoFollowReadOnly(path string) (*os.File, error) {
 	return os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW, 0)
 }

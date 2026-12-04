@@ -145,16 +145,26 @@ func TestP0InSignerOwnerAuthBlocksCompromisedApp(t *testing.T) {
 	pol.Destinations = []string{destAddr}
 	pol.SOLCap.MaxPerTxRaw = 500_000_000
 	pol.SOLCap.MaxDailyRaw = 1_000_000_000
-	// Owner socket bypasses app-facing owner proof (local owner CLI trust boundary).
+	// Even over owner.sock, once owner auth is enrolled, privileged mutations require owner proofs.
 	w, err = ownerClient.GetWallet(ctx, w.ID)
 	if err != nil {
 		t.Fatalf("ownerClient.GetWallet: %v", err)
 	}
-	w, err = ownerClient.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner-cli")
-	if err != nil {
-		t.Fatalf("ownerClient.UpdatePolicy: %v", err)
+	if _, err := ownerClient.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner-cli"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected ownerClient.UpdatePolicy without proof to fail once enrolled, got %v", err)
 	}
-	w, err = ownerClient.UpdateConnections(ctx, w.ID, WalletConnections{
+	nextPolForHash := pol
+	nextPolForHash.Role = w.Role
+	nextPolForHash.Version = w.Policy.Version + 1
+	polProof, _, err := ownerClient.AuthorizeOwnerActionBound(ctx, ownerPass, "policy", w.ID, ComputePolicyHash(nextPolForHash))
+	if err != nil {
+		t.Fatalf("AuthorizeOwnerActionBound(policy): %v", err)
+	}
+	w, err = ownerClient.UpdatePolicy(WithOwnerProof(ctx, polProof), w.ID, pol, true, w.Policy.PolicyHash, "owner-cli")
+	if err != nil {
+		t.Fatalf("ownerClient.UpdatePolicy with proof: %v", err)
+	}
+	conns := WalletConnections{
 		AllowTradeBots: true,
 		SkillGrants: []SkillGrant{{
 			SkillID:          "bot-skill-1",
@@ -162,9 +172,17 @@ func TestP0InSignerOwnerAuthBlocksCompromisedApp(t *testing.T) {
 			MaxPerTxUSD:      50,
 			ScheduledAllowed: true,
 		}},
-	}, "owner-cli")
+	}
+	if _, err := ownerClient.UpdateConnections(ctx, w.ID, conns, "owner-cli"); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected ownerClient.UpdateConnections without proof to fail once enrolled, got %v", err)
+	}
+	connProof, _, err := ownerClient.AuthorizeOwnerAction(ctx, ownerPass, "connections", w.ID)
 	if err != nil {
-		t.Fatalf("ownerClient.UpdateConnections: %v", err)
+		t.Fatalf("AuthorizeOwnerAction(connections): %v", err)
+	}
+	w, err = ownerClient.UpdateConnections(WithOwnerProof(ctx, connProof), w.ID, conns, "owner-cli")
+	if err != nil {
+		t.Fatalf("ownerClient.UpdateConnections with proof: %v", err)
 	}
 
 	revManual, err := appClient.PrepareReview(ctx, PrepareReviewRequest{

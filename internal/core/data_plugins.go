@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -203,13 +204,21 @@ type sealedPluginKeyEnvelope struct {
 	Ciphertext []byte `json:"ciphertext"`
 }
 
+func dataPluginsKEKInstanceID(dir string) string {
+	sum := sha256.Sum256([]byte("fased-data-plugins-kek-instance:v1\x00" + filepath.Clean(dir)))
+	return "fased-data-plugins-" + hex.EncodeToString(sum[:16])
+}
+
 func (s *Store) pluginSecretKey(create bool) ([]byte, error) {
 	sealedPath := filepath.Join(s.dir, "data-plugins.key.sealed")
 	keyPath := filepath.Join(s.dir, "data-plugins.key")
+	_, sealedStatErr := os.Stat(sealedPath)
+	sealedExists := sealedStatErr == nil
 
 	var kek []byte
 	if s.taskSecrets != nil {
-		if k, err := s.taskSecrets.Key(context.Background(), s.dir+":data-plugins", create); err == nil && len(k) == 32 {
+		instID := dataPluginsKEKInstanceID(s.dir)
+		if k, err := s.taskSecrets.Key(context.Background(), instID, create && !sealedExists); err == nil && len(k) == 32 {
 			kek = k
 			defer clear(kek)
 		}
@@ -220,14 +229,24 @@ func (s *Store) pluginSecretKey(create bool) ([]byte, error) {
 		if jErr := json.Unmarshal(rawSealed, &env); jErr != nil || env.Version != 1 {
 			return nil, errors.New("corrupt sealed data-plugins key")
 		}
+		if len(kek) == 32 {
+			if plain, oErr := providersecrets.Open(kek, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1")); oErr == nil && len(plain) == 32 {
+				return plain, nil
+			}
+		}
+		// On Linux, fallback read-only to legacy key ID (s.dir+":data-plugins") for pre-upgrade sealed files.
+		if runtime.GOOS == "linux" && s.taskSecrets != nil {
+			if legacyK, lErr := s.taskSecrets.Key(context.Background(), s.dir+":data-plugins", false); lErr == nil && len(legacyK) == 32 {
+				defer clear(legacyK)
+				if plain, oErr := providersecrets.Open(legacyK, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1")); oErr == nil && len(plain) == 32 {
+					return plain, nil
+				}
+			}
+		}
 		if len(kek) != 32 {
 			return nil, providersecrets.ErrUnavailable
 		}
-		plain, oErr := providersecrets.Open(kek, env.Nonce, env.Ciphertext, []byte("fased-data-plugins-kek:v1"))
-		if oErr != nil || len(plain) != 32 {
-			return nil, errors.New("failed to unwrap sealed data-plugins key")
-		}
-		return plain, nil
+		return nil, errors.New("failed to unwrap sealed data-plugins key")
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}

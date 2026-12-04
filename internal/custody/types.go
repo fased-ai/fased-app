@@ -776,11 +776,14 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 		return false
 	}
 	prevTokens := map[string]AssetCap{}
+	nextTokens := map[string]AssetCap{}
 	for _, tc := range prev.TokenCaps {
 		prevTokens[strings.TrimSpace(tc.Mint)] = tc
 	}
 	for _, tc := range next.TokenCaps {
-		ptc, ok := prevTokens[strings.TrimSpace(tc.Mint)]
+		mint := strings.TrimSpace(tc.Mint)
+		nextTokens[mint] = tc
+		ptc, ok := prevTokens[mint]
 		if !ok {
 			return false
 		}
@@ -791,10 +794,18 @@ func IsPolicyTighterOrEqual(prevRaw, nextRaw WalletPolicy) bool {
 			return false
 		}
 	}
+	// Deleting a restrictive per-mint cap while swap/USD spending remains permitted widens spend on that mint.
+	if next.AllowAnySwapToken || next.MaxDailyUSD > 0 {
+		for mint := range prevTokens {
+			if _, ok := nextTokens[mint]; !ok {
+				return false
+			}
+		}
+	}
 	if next.MaxSlippageBps > prev.MaxSlippageBps {
 		return false
 	}
-	if next.DailyLossCapUSD > prev.DailyLossCapUSD {
+	if prev.DailyLossCapUSD > 0 && (next.DailyLossCapUSD == 0 || next.DailyLossCapUSD > prev.DailyLossCapUSD) {
 		return false
 	}
 	if prev.MinReserveLamports > 0 && next.MinReserveLamports < prev.MinReserveLamports {
