@@ -45,7 +45,7 @@ type agentToolEntry struct {
 }
 
 func agentV2ToolRegistry() []agentToolEntry {
-	return []agentToolEntry{
+	entries := []agentToolEntry{
 		{
 			spec: AgentToolSpec{
 				Name:        "workspace_status",
@@ -1216,6 +1216,7 @@ func agentV2ToolRegistry() []agentToolEntry {
 			execute: executeDraftTradeOrder,
 		},
 	}
+	return append(entries, wenMiningAgentToolEntries()...)
 }
 
 func agentV2ToolSpecs() []AgentToolSpec {

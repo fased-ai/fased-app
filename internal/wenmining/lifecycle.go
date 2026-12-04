@@ -255,6 +255,9 @@ func (e *Engine) ActivateMining(ctx context.Context) (MiningLifecycleStatus, err
 			e.Start(e.longLivedCtx())
 		}
 	}
+	if !e.fixture {
+		e.startWSWatcher(e.longLivedCtx(), "devnet")
+	}
 	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
 	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
 }
@@ -666,6 +669,7 @@ func (e *Engine) DeactivateMining(ctx context.Context, req DeactivateMiningReque
 		return MiningLifecycleStatus{}, nil, err
 	}
 	e.StopKeeper()
+	e.stopWSWatcher()
 	if e.priceRecorder != nil {
 		e.priceRecorder.Stop()
 	}

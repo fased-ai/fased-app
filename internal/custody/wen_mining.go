@@ -101,6 +101,33 @@ func EffectiveFcodStakingConfig(cluster string) (programID, fcodMint string, ok 
 	return prog, mint, true
 }
 
+// EffectiveFcodStakingConfigFromManifest resolves the active FCOD/xFCOD SPL Share Vault
+// from a verified signed deployment manifest when present, falling back to EffectiveFcodStakingConfig.
+func EffectiveFcodStakingConfigFromManifest(cluster string, vm *onchain.WENMiningVerifiedManifest) (programID, fcodMint string, pin *onchain.WENMiningManifestFcodPin, ok bool) {
+	c := strings.ToLower(strings.TrimSpace(cluster))
+	if c == "" {
+		c = "devnet"
+	}
+	if vm != nil && vm.Compatible {
+		if cl, exists := vm.Payload.Clusters[c]; exists && cl.Status == "active" && cl.FcodStaking != nil {
+			prog := strings.TrimSpace(cl.FcodStaking.ProgramID)
+			mint := strings.TrimSpace(cl.FcodStaking.Mint)
+			if prog != "" && mint != "" {
+				if _, _, err := ValidateSolanaPublicAddress(prog); err == nil {
+					if _, _, err := ValidateSolanaPublicAddress(mint); err == nil {
+						pinCopy := *cl.FcodStaking
+						pinCopy.ProgramID = prog
+						pinCopy.Mint = mint
+						return prog, mint, &pinCopy, true
+					}
+				}
+			}
+		}
+	}
+	prog, mint, baseOK := EffectiveFcodStakingConfig(c)
+	return prog, mint, nil, baseOK
+}
+
 // AllMiningOperations returns all WEN mining native RoleMining custody operations.
 func AllMiningOperations() []string {
 	return []string{
@@ -698,7 +725,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		}
 	}
 	if op == MiningOpFcodDeposit || op == MiningOpFcodRedeem {
-		fcodProg, fcodMint, fcodOK := EffectiveFcodStakingConfig(cluster)
+		fcodProg, fcodMint, _, fcodOK := EffectiveFcodStakingConfigFromManifest(cluster, vm)
 		if !fcodOK {
 			return out, fmt.Errorf("%w: FCOD staking vault is not configured for cluster %q (preview mode only)", ErrPolicyDenied, cluster)
 		}
@@ -1803,6 +1830,32 @@ func (s *Service) verifyMiningProgramOnChain(ctx context.Context, rpcURL string,
 	}
 	if cl.BTCMint != "" && rt.BTCMint != cl.BTCMint {
 		return fmt.Errorf("runtime btcMint mismatch: got %s want %s", rt.BTCMint, cl.BTCMint)
+	}
+	if cl.FcodStaking != nil && strings.TrimSpace(cl.FcodStaking.ProgramID) != "" {
+		fcodProgID := strings.TrimSpace(cl.FcodStaking.ProgramID)
+		fcodPDAddr, fErr := onchain.BPFLoaderProgramDataPDA(fcodProgID)
+		if fErr != nil {
+			return fmt.Errorf("fcod staking programData PDA failed: %w", fErr)
+		}
+		fAccts, fOwners, _, fExecs, fErr := fetchMultipleAccountsWithExecRPC(ctx, s.cfg.RPCTransport, rpcURL, []string{fcodProgID, fcodPDAddr})
+		if fErr != nil {
+			return fmt.Errorf("fcod staking program RPC verify failed: %w", fErr)
+		}
+		if len(fAccts) != 2 || len(fAccts[0]) == 0 || len(fAccts[1]) == 0 {
+			return errors.New("missing on-chain fcode-staking program or programData account")
+		}
+		if !fExecs[0] || fExecs[1] {
+			return errors.New("on-chain fcode-staking executable flag mismatch")
+		}
+		fProgOwner, _ := ValidateSolanaPublicAddressOnly(fOwners[0])
+		fPDOwner, _ := ValidateSolanaPublicAddressOnly(fOwners[1])
+		if _, _, vErr := onchain.VerifyBPFLoaderProgramDataPrefix(
+			fcodProgID, fProgOwner, fAccts[0], fPDOwner, fAccts[1],
+			cl.FcodStaking.ExpectedELFBytes, cl.FcodStaking.ExpectedELFSHA256,
+			cl.AllowedUpgradeAuthorities, cl.AllowImmutable,
+		); vErr != nil {
+			return fmt.Errorf("fcod staking ELF verification failed: %w", vErr)
+		}
 	}
 	cacheKey := fmt.Sprintf("%s:%s:%d:%s", pol.Cluster, pol.ProgramID, slot, strings.ToLower(cl.ExpectedELFSHA256))
 	s.bpfVerifiedMu.Lock()

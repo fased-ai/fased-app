@@ -1399,6 +1399,37 @@ export async function requestMiningStepUpToken(
   return res.stepUpToken;
 }
 
+export interface OracleNodeInfo {
+  endpoint: string;
+  schema?: string;
+  recorderIndex: number;
+  recorderPubkey?: string;
+  latestWindowSlot?: string;
+  latestPhase?: number;
+  healthy: boolean;
+  latencyMs?: number;
+  error?: string;
+}
+
+export interface OracleClusterStatus {
+  cluster: string;
+  quorumMet: boolean;
+  online: number;
+  total: number;
+  endpoints: string[];
+  nodes: OracleNodeInfo[];
+  observedAt: number;
+}
+
+export async function fetchMiningOracleStatus(
+  core: CoreReq,
+  cluster = "devnet",
+): Promise<OracleClusterStatus> {
+  return core.request<OracleClusterStatus>(
+    `mining/oracle?cluster=${encodeURIComponent(cluster)}`,
+  );
+}
+
 export async function fetchMiningManifest(
   core: CoreReq,
 ): Promise<ManifestStatus> {

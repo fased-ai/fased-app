@@ -54,7 +54,7 @@ Core commands:
   version     Print installed Fased version (--json)
 
 Additional commands:
-  open, status, doctor, pair, connect, server, backup, restore, wallet, tasks, signer-daemon
+  open, status, doctor, pair, connect, server, backup, restore, wallet, tasks, mining, signer-daemon
 `)
 }
 
@@ -92,6 +92,9 @@ func run(args []string, in *os.File, out, errOut io.Writer) error {
 	}
 	if len(args) > 0 && args[0] == "tasks" {
 		return tasksCommand(args[1:], in, out, errOut)
+	}
+	if len(args) > 0 && args[0] == "mining" {
+		return miningCommand(args[1:], in, out, errOut)
 	}
 	if len(args) > 0 && args[0] == "wallet" {
 		return walletCommand(args[1:], in, out, errOut)

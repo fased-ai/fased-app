@@ -204,6 +204,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 		RequireActivation:    !isFixture,
 		DefaultDevnetProfile: defProfile,
 		OnRPCUsage:           s.recordSolanaRPCUsage,
+		CheckRPCQuota:        s.checkSolanaRPCQuota,
 	})
 	if err != nil {
 		wenMiningMu.Unlock()
