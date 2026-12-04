@@ -10,23 +10,24 @@ import {
   translate,
 } from "./ui-language";
 import { catalog, copyKeys } from "./ui-language-catalog";
-import { previewEnglish } from "./ui-language-preview";
 describe("UI preferences", () => {
   it("translates reachable setup and agent controls while preserving owner content", () => {
     expect(translate("ru", "Refresh records")).toBe("Обновить записи");
-    expect(translate("es", "Connection settings")).toBe("Ajustes de conexión");
-    expect(translate("zh", "Updates and recovery")).toBe("更新与恢复");
-    expect(translate("ko", "No expiry")).toBe("만료 없음");
+    expect(translate("es", "Notifications")).toBe("Notificaciones");
+    expect(translate("zh", "Appearance")).toBe("外观");
+    expect(translate("ko", "Settings")).toBe("설정");
     expect(translate("ru", "Owner fact: 250 SOL")).toBe("Owner fact: 250 SOL");
     expect(translate("es", " Open Chat ")).toBe(" Abrir Chat ");
     expect(
-      translate("zh", "Once · {schedule}", { schedule: "09:00 UTC" }),
-    ).toBe("单次 · 09:00 UTC");
-    expect(translate("ko", "Daily at {time}")).toBe("매일 {time}");
+      translate("zh", "Step {step} of {total}", { step: 1, total: 3 }),
+    ).toBe("第 1 步，共 3 步");
+    expect(translate("ko", "Handoff from {model}")).toBe("{model}에서 인계됨");
   });
   it("translates finite Chat and credential permissions without changing values", () => {
     for (const language of ["ru", "es", "zh", "ko"] as const) {
-      expect(translate(language, "Allow and send")).not.toBe("Allow and send");
+      expect(translate(language, "Archived conversations")).not.toBe(
+        "Archived conversations",
+      );
       const limits = translate(
         language,
         "{count} replies · {minutes} minutes",
@@ -35,8 +36,8 @@ describe("UI preferences", () => {
       expect(limits).toContain("20");
       expect(limits).toContain("15");
       expect(limits).not.toContain("{count}");
-      expect(translate(language, "Unattended tasks")).not.toBe(
-        "Unattended tasks",
+      expect(translate(language, "Archive conversation")).not.toBe(
+        "Archive conversation",
       );
     }
   });
@@ -69,12 +70,6 @@ describe("UI preferences", () => {
     expect(translate("ru", "constructor")).toBe("constructor");
     expect(translate("es", "toString")).toBe("toString");
     expect(isLanguageLoaded("en")).toBe(true);
-    for (const key of Object.keys(previewEnglish)) {
-      expect(
-        Object.hasOwn(catalog, key),
-        `missing catalog row for ${key}`,
-      ).toBe(true);
-    }
   });
   it("loads non-English locales lazily one language at a time", async () => {
     clearLoadedLanguagesForTest();
@@ -87,12 +82,8 @@ describe("UI preferences", () => {
       expect(isLanguageLoaded("ru")).toBe(false);
       expect(isLanguageLoaded("zh")).toBe(false);
       expect(isLanguageLoaded("ko")).toBe(false);
-      expect(translate("es", "Connection settings")).toBe(
-        "Ajustes de conexión",
-      );
-      expect(translate("ru", "Connection settings")).toBe(
-        "Connection settings",
-      );
+      expect(translate("es", "Notifications")).toBe("Notificaciones");
+      expect(translate("ru", "Notifications")).toBe("Notifications");
     } finally {
       clearLoadedLanguagesForTest();
       registerCatalog(catalog);

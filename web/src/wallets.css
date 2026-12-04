@@ -453,29 +453,6 @@
   gap: 5px;
 }
 
-.wt-wusage-labels {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--wt-muted);
-}
-
-.wt-wusage-track {
-  height: 4px;
-  border-radius: 999px;
-  background: var(--wt-raised);
-  overflow: hidden;
-}
-
-.wt-wusage-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--wt-coral);
-  transition: width 160ms ease;
-}
-
 .wt-whero-tabs {
   margin-top: 2px;
 }
@@ -713,11 +690,6 @@
   color: var(--wt-text);
 }
 
-.wt-tok-verified {
-  color: var(--wt-ok);
-  flex-shrink: 0;
-}
-
 .wt-tok-tag {
   font-size: 9px;
   font-weight: 700;
@@ -798,10 +770,6 @@
   justify-content: space-between;
   gap: 8px;
   flex-wrap: wrap;
-}
-
-.wt-asset-select-wrap {
-  position: relative;
 }
 
 :root.wt button.wt-asset-select-btn {
@@ -997,35 +965,6 @@
   font-weight: 600;
 }
 
-.wt-field {
-  display: grid;
-  gap: 5px;
-}
-
-.wt-field > span {
-  font-size: 11px;
-  color: var(--wt-muted);
-}
-
-.wt-field input,
-.wt-field textarea {
-  width: 100%;
-  min-width: 0;
-  background: var(--wt-raised);
-  color: var(--wt-text);
-  border: 0;
-  border-radius: var(--radius-xs);
-  padding: 9px 11px;
-  font-size: 13px;
-}
-
-.wt-field input:focus,
-.wt-field textarea:focus {
-  outline: none;
-  box-shadow: 0 0 0 1.5px
-    color-mix(in srgb, var(--shell-primary) 55%, transparent);
-}
-
 .wt-amount-wrap {
   position: relative;
 }
@@ -1113,19 +1052,6 @@
 .wt-toggle-list {
   display: grid;
   gap: 6px;
-}
-
-.wt-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 9px 11px;
-  border-radius: var(--radius-xs);
-  background: var(--wt-raised);
-  font-size: 13px;
-  color: var(--wt-text);
-  cursor: pointer;
 }
 
 .wt-wadv {
@@ -1278,21 +1204,11 @@
   gap: 10px;
 }
 
-.wt-review-kv span {
-  color: var(--wt-muted);
-}
-
 .wt-wbreak {
   word-break: break-all;
 }
 
 /* Wave 7: Address Book, Multi-Venue Accounts, Bridge & Panic */
-.wt-wform-row2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
 .wt-wform-row3 {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1402,7 +1318,6 @@
 @media (max-width: 760px) {
   .wt-wlayout,
   .wt-policy-grid,
-  .wt-wform-row2,
   .wt-wform-row3 {
     grid-template-columns: 1fr;
   }

@@ -14,10 +14,15 @@ import {
   type InlineSegment,
   type StreamDraft,
 } from "../../agents-v2";
-import { previewModel } from "../../ui-language-preview";
 import { useUI } from "../../ui-preferences";
 import { AgentVisualBlock } from "../AgentVisualBlock";
 import { ChatApprovalCard } from "./ChatApprovalCard";
+
+function displayModelName(value: string, t: (key: string) => string): string {
+  return value === "fixture-openai-v1" || value === "OpenAI fixture"
+    ? t("OpenAI test")
+    : value;
+}
 
 function renderInline(segments: InlineSegment[]) {
   return segments.map((seg, i) => {
@@ -378,7 +383,7 @@ export function ChatMessageList({
                     if (!showMeta) return null;
                     return (
                       <footer className="cht-msg-meta">
-                        {m.model && <span>{previewModel(m.model, t)}</span>}
+                        {m.model && <span>{displayModelName(m.model, t)}</span>}
                         {(m.outputTokens ?? 0) > 0 && (
                           <span>{formatTokenCount(totalTokens, t)}</span>
                         )}
@@ -394,7 +399,7 @@ export function ChatMessageList({
                           <span className="cht-handoff-pill">
                             {t("Handoff from {model}").replace(
                               "{model}",
-                              previewModel(
+                              displayModelName(
                                 lastHandoff.fromModel ||
                                   lastHandoff.fromProvider,
                                 t,
@@ -434,7 +439,7 @@ export function ChatMessageList({
                   <span className="cht-handoff-pill">
                     {t("Handoff from {model}").replace(
                       "{model}",
-                      previewModel(
+                      displayModelName(
                         lastHandoff.fromModel || lastHandoff.fromProvider,
                         t,
                       ),

@@ -9,10 +9,13 @@ import {
   WorkspaceProvider,
 } from "./workspace";
 import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
-import { Overview } from "./pages/Overview";
 import { CoreProvider } from "./core";
 import { CoreGate } from "./components/CoreGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+
+const Overview = lazy(() =>
+  import("./pages/Overview").then((m) => ({ default: m.Overview })),
+);
 
 const Wallets = lazy(() =>
   import("./pages/Wallets").then((m) => ({ default: m.Wallets })),
@@ -121,7 +124,12 @@ function WorkspaceShell() {
           <main id="main-content" tabIndex={-1} className="main-content">
             {section === "overview" ? (
               <LocalizedErrorBoundary key="err-overview">
-                <Overview />
+                <Suspense
+                  key="overview"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <Overview />
+                </Suspense>
               </LocalizedErrorBoundary>
             ) : section === "mine" ? (
               <LocalizedErrorBoundary key="err-mine">
@@ -179,7 +187,12 @@ function WorkspaceShell() {
               </LocalizedErrorBoundary>
             ) : (
               <LocalizedErrorBoundary key="err-fallback-overview">
-                <Overview />
+                <Suspense
+                  key="fallback-overview"
+                  fallback={<p role="status">{t("Loading")}</p>}
+                >
+                  <Overview />
+                </Suspense>
               </LocalizedErrorBoundary>
             )}
           </main>

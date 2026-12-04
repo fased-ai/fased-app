@@ -408,17 +408,6 @@
   color: var(--wt-muted);
   font-size: 13px;
 }
-.wt .review-list > div {
-  border-color: var(--wt-border);
-  font-size: 13px;
-  padding: 10px 0;
-}
-.wt .review-list dt {
-  color: var(--wt-muted);
-}
-.wt .review-list dd {
-  color: var(--wt-text);
-}
 .wt input::placeholder,
 .wt textarea::placeholder {
   color: var(--wt-muted);
@@ -465,16 +454,6 @@
   border: 0;
   border-radius: var(--radius);
   overflow: clip;
-}
-.wt .agent-chat {
-  gap: 12px;
-  background: var(--wt-bg);
-  border: 0;
-}
-.wt .agent-chat > :is(.conversation-rail, .chat-workspace) {
-  background: var(--wt-surface);
-  border-radius: var(--radius);
-  border: 0;
 }
 @media (max-width: 1100px) {
   .wt .shell-header {
@@ -523,14 +502,6 @@
   .wt .appearance-settings {
     grid-template-columns: minmax(0, 1fr);
   }
-  .wt .agent-header-actions {
-    flex-wrap: wrap;
-    gap: 6px;
-    justify-content: flex-start;
-  }
-  .wt .profile-select {
-    max-width: 100%;
-  }
 }
 @media (pointer: coarse) {
   .wt .shell-header button,
@@ -539,31 +510,6 @@
   }
 }
 /* Chat fills the available viewport, including wrapped mobile navigation. */
-.wt .workspace-shell:has(.agent-page:not([hidden]) .agent-chat) {
-  height: 100dvh;
-  min-height: 0;
-  overflow: hidden;
-}
-.wt .shell-body:has(.agent-page:not([hidden]) .agent-chat),
-.wt .main-content:has(.agent-page:not([hidden]) .agent-chat),
-.wt .agent-page:not([hidden]):has(.agent-chat),
-.wt .local-agents:has(> .agent-chat) {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-}
-.wt .agent-page:not([hidden]):has(.agent-chat) > .section-head {
-  flex-shrink: 0;
-}
-.wt .local-agents > .agent-chat {
-  flex: 1;
-  min-height: 0;
-  height: auto;
-}
-.wt .chat-thread > .chat-message-form {
-  margin-top: auto;
-}
 /* Connected agent controls share the compact Meteora toolbar. */
 .wt .shell-demo {
   color: var(--wt-muted);
@@ -573,9 +519,6 @@
   padding: 4px 8px;
   border: 0;
   border-radius: var(--radius-xs);
-}
-.wt .chat-workspace .chat-composer {
-  position: relative;
 }
 .wt .chat-composer-toolbar {
   min-width: 0;
@@ -646,51 +589,11 @@
   width: 100%;
   margin-top: 5px;
 }
-.wt .chat-workspace {
-  container-type: size;
-}
 .wt .chat-composer-toolbar > .message-options,
 .wt .chat-composer-toolbar > .message-options[open] {
   position: static;
   display: block;
   flex: 0 0 32px;
-}
-.wt .message-options-panel {
-  position: absolute;
-  z-index: 30;
-  bottom: 44px;
-  right: 8px;
-  width: min(480px, calc(100% - 16px));
-  max-height: min(55dvh, calc(100cqh - 52px));
-  overflow: auto;
-  background: var(--wt-raised);
-  border: 1px solid var(--wt-border);
-  border-radius: 8px;
-  box-shadow: 0 8px 30px var(--shell-shadow);
-  padding: 10px;
-}
-.wt .composer-context {
-  grid-column: 1 / -1;
-  min-width: 0;
-  max-height: min(25dvh, 18cqh);
-  overflow: auto;
-}
-.wt .composer-context > summary {
-  font-size: 12px;
-}
-.wt .reply-unavailable {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--wt-muted);
-}
-.wt .agent-header-actions .profile-select {
-  display: block;
-}
-.wt .agent-header-actions .profile-select select {
-  max-width: 210px;
-  padding: 5px 8px;
 }
 .wt .chat-input > span {
   position: absolute;
@@ -702,200 +605,6 @@
 @media (max-width: 600px) {
   .wt .reply-model-menu > summary {
     max-width: 170px;
-  }
-  .wt .agent-header-actions .profile-select select {
-    max-width: 160px;
-  }
-}
-
-.wt .news-toolbar {
-  gap: 8px;
-}
-.wt .news-toolbar select {
-  min-width: 0;
-  max-width: 280px;
-  margin-right: auto;
-}
-.wt .news-headlines {
-  padding: 0 18px;
-}
-.wt .news-headline {
-  padding: 17px 0;
-  border-bottom: 1px solid var(--wt-border);
-}
-.wt .news-headline:last-child {
-  border-bottom: 0;
-}
-.wt .news-headline-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 14px;
-  align-items: center;
-  color: var(--wt-muted);
-  font-size: 12px;
-}
-.wt .news-title {
-  display: block;
-  color: var(--wt-text);
-  font-size: 15px;
-  line-height: 1.5;
-  font-weight: 600;
-  padding: 8px 0;
-  overflow-wrap: anywhere;
-  text-decoration: none;
-}
-.wt .news-title:hover {
-  color: var(--wt-coral);
-}
-.wt .news-headline-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 8px 18px;
-}
-.wt .news-details {
-  min-width: 0;
-  flex: 1;
-}
-.wt .news-details summary {
-  padding: 7px 0;
-  color: var(--wt-muted);
-  font-size: 12px;
-  cursor: pointer;
-}
-.wt .news-details p,
-.wt .news-source p,
-.wt .news-source dd {
-  overflow-wrap: anywhere;
-}
-.wt .news-fresh {
-  color: var(--wt-text);
-  font-weight: 600;
-}
-.wt .news-empty {
-  min-height: 200px;
-  display: grid;
-  place-items: center;
-  color: var(--wt-muted);
-  font-size: 13px;
-}
-.wt .news-status {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--wt-border);
-  font-size: 13px;
-}
-.wt .news-source-settings {
-  padding: 8px 18px 18px;
-}
-.wt .news-source-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 8px;
-}
-.wt .news-source-form {
-  display: grid;
-  gap: 12px;
-  padding: 12px 0 16px;
-}
-.wt .news-source {
-  border-bottom: 1px solid var(--wt-border);
-  padding: 10px 0;
-}
-.wt .news-source-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0;
-  cursor: pointer;
-  font-size: 13px;
-}
-.wt .news-source-heading span {
-  color: var(--wt-muted);
-  font-size: 12px;
-}
-.wt .news-source-url {
-  color: var(--wt-muted);
-  font-size: 12px;
-}
-.wt .news-fetch,
-.wt .source-rules {
-  margin-top: 12px;
-  font-size: 12px;
-  color: var(--wt-muted);
-}
-.wt .memory-search {
-  display: flex;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.wt .memory-search label {
-  flex: 1;
-  margin: 0;
-}
-.wt .memory-search input {
-  width: 100%;
-}
-.wt .memory-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 6px 12px;
-  padding: 12px 0;
-  margin: 0;
-  border: 0;
-  border-bottom: 1px solid var(--wt-border);
-  border-radius: 0;
-  background: transparent;
-}
-.wt .memory-card > p {
-  margin: 0;
-  align-self: center;
-}
-.wt .memory-card > small {
-  grid-column: 1;
-}
-.wt .memory-card > details,
-.wt .memory-card > section {
-  grid-column: 1 / -1;
-}
-.wt .memory-actions {
-  grid-column: 2;
-  grid-row: 1;
-  gap: 2px;
-  margin: 0;
-}
-.wt .memory-actions button {
-  min-width: 30px;
-  min-height: 30px;
-  padding: 5px;
-}
-@media (max-width: 600px) {
-  .wt .news-headlines {
-    padding: 0 12px;
-  }
-  .wt .news-toolbar {
-    flex-wrap: wrap;
-  }
-  .wt .news-toolbar select {
-    flex: 1;
-    width: 120px;
-  }
-  .wt .memory-card {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .wt .memory-actions {
-    grid-column: 1;
-    grid-row: auto;
-  }
-}
-@media (pointer: coarse) {
-  .wt .memory-actions button {
-    min-width: 44px;
-    min-height: 44px;
   }
 }
 
@@ -934,17 +643,6 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-.wt .deferred-workspace {
-  min-height: 340px;
-}
-.wt .deferred-workspace > .section-head {
-  margin: 0;
-  padding: 16px 20px;
-  border-bottom: 1px solid var(--line);
-}
-.wt .deferred-workspace .empty-state {
-  padding: 64px 20px;
-}
 @media (max-width: 760px) {
   .wt .agent-settings-workspace {
     grid-template-columns: minmax(0, 1fr);
@@ -958,14 +656,6 @@
     flex: 0 0 auto;
     width: auto;
   }
-}
-
-.wt .notice-result {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 6px;
-  color: var(--wt-coral);
 }
 
 .wt .profile-defaults > :only-of-type {
@@ -987,14 +677,6 @@
   background: var(--wt-raised-2);
   border-color: var(--wt-border-strong);
   color: var(--wt-text);
-}
-.wt .account-permission {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 0;
-  border-block-start: 1px solid var(--line);
 }
 @media (pointer: coarse) {
   .wt .tasks-toolbar :is(button, select) {
@@ -1078,20 +760,6 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-  }
-  .wt .shell-body .main-content:has(.agent-page:not([hidden]) .agent-chat) {
-    display: flex;
-    flex-direction: column;
-    overflow: hidden;
-  }
-  .wt
-    .shell-body
-    .main-content:has(.agent-page:not([hidden]) .agent-chat)
-    .agent-page:not([hidden]) {
-    display: flex;
-    flex-direction: column;
-    flex: 1 1 auto;
-    min-height: 0;
   }
   .wt .shell-body:has(.fased-mine-root.is-mine-terminal),
   .wt .main-content:has(.fased-mine-root.is-mine-terminal),

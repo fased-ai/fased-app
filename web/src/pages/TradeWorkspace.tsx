@@ -165,13 +165,28 @@ export function TradeWorkspace() {
     crosshairBusRef.current = new CrosshairBus();
   }
 
+  const mountedRef = useRef(true);
+  const pluginsReqRef = useRef(0);
+  const deskReqRef = useRef(0);
+  const tradeReqRef = useRef(0);
+  const venueAcctReqRef = useRef(0);
+  const quoteReqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const refreshPlugins = useCallback(async () => {
+    const epoch = ++pluginsReqRef.current;
     if (core.mode !== "ready") {
       setEnabledExchanges(null);
       return;
     }
     try {
       const res = await fetchDataPlugins(core);
+      if (!mountedRef.current || epoch !== pluginsReqRef.current) return;
       const active = (res.plugins ?? [])
         .filter(
           (p) => p.category === "exchanges" && p.enabled && p.dataFeedEnabled,
@@ -193,19 +208,24 @@ export function TradeWorkspace() {
         }));
       }
     } catch {
+      if (!mountedRef.current || epoch !== pluginsReqRef.current) return;
       setEnabledExchanges([]);
     }
   }, [core.mode, core.request]);
 
   const refreshDesk = useCallback(async () => {
     if (core.mode !== "ready") return;
+    const epoch = ++deskReqRef.current;
     try {
-      setDesk(await getDeskState(core));
+      const next = await getDeskState(core);
+      if (!mountedRef.current || epoch !== deskReqRef.current) return;
+      setDesk(next);
     } catch {}
   }, [core.mode, core.request]);
 
   const refreshTrade = useCallback(async () => {
     if (core.mode !== "ready") return;
+    const epoch = ++tradeReqRef.current;
     try {
       const [snap, accs, bts, trigs] = await Promise.all([
         getTradeState(core),
@@ -213,6 +233,7 @@ export function TradeWorkspace() {
         listTradeBots(core),
         listSolanaTriggers(core),
       ]);
+      if (!mountedRef.current || epoch !== tradeReqRef.current) return;
       setTrade(snap);
       setAccounts(accs);
       setBots(bts);
@@ -300,14 +321,17 @@ export function TradeWorkspace() {
   const refreshVenueAccountState = useCallback(
     async (acctId: string) => {
       if (core.mode !== "ready" || !acctId) return;
+      const epoch = ++venueAcctReqRef.current;
       try {
         const [posRes, ordRes] = await Promise.all([
           fetchVenueAccountPositions(core, acctId),
           fetchVenueAccountOpenOrders(core, acctId),
         ]);
+        if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions(posRes.positions ?? []);
         setVenueOrders(ordRes.orders ?? []);
       } catch {
+        if (!mountedRef.current || epoch !== venueAcctReqRef.current) return;
         setVenuePositions([]);
         setVenueOrders([]);
       }
@@ -430,10 +454,14 @@ export function TradeWorkspace() {
   useEffect(() => {
     if (core.mode !== "ready" || subTab !== "terminal" || !showEvents) return;
     let cancelled = false;
+    let intelEpoch = 0;
     const loadIntel = () => {
+      const epoch = ++intelEpoch;
       void fetchIntelEvents(core, { limit: 40 })
         .then((res) => {
-          if (!cancelled) setIntelEvents(res.events ?? []);
+          if (!cancelled && epoch === intelEpoch) {
+            setIntelEvents(res.events ?? []);
+          }
         })
         .catch(() => {});
     };
@@ -708,6 +736,7 @@ export function TradeWorkspace() {
     req: JupiterSwapQuoteRequest,
   ): Promise<JupiterSwapQuoteResponse | null> {
     if (core.mode !== "ready") return null;
+    const epoch = ++quoteReqRef.current;
     setTradeError("");
     setTradeNotice("");
     try {
@@ -715,10 +744,13 @@ export function TradeWorkspace() {
         ...req,
         prepareReview: false,
       });
+      if (!mountedRef.current || epoch !== quoteReqRef.current) return null;
       setJupiterQuote(res);
       return res;
     } catch (err) {
-      setJupiterQuote(null);
+      if (mountedRef.current && epoch === quoteReqRef.current) {
+        setJupiterQuote(null);
+      }
       throw err;
     }
   }

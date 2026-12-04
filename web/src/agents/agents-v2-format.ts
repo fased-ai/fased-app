@@ -1,3 +1,4 @@
+import { parseSSEChunkBuffer } from "../lib/sse";
 import type {
   AgentToolCall,
   AgentV2Memory,
@@ -7,8 +8,9 @@ import type {
   MarkdownBlock,
   MessageCitation,
   ParsedTaskDraft,
-  SSEFrame,
 } from "./agents-v2-types";
+
+export { parseSSEChunkBuffer };
 
 export function parseChatSlashCommand(raw: string): ChatSlashCommand {
   const trimmed = raw.trim();
@@ -39,34 +41,6 @@ export function formatCompactTokens(count: number): string {
     return `${(n / 1_000).toFixed(n >= 10_000 ? 0 : 1)}k`;
   }
   return String(n);
-}
-
-export function parseSSEChunkBuffer(buffer: string): {
-  frames: SSEFrame[];
-  rest: string;
-} {
-  const normalized = buffer.replace(/\r\n/g, "\n");
-  const blocks = normalized.split("\n\n");
-  const rest = blocks.pop() ?? "";
-  const frames: SSEFrame[] = [];
-
-  for (const block of blocks) {
-    if (!block.trim()) continue;
-    let event = "message";
-    const dataLines: string[] = [];
-    for (const line of block.split("\n")) {
-      if (!line || line.startsWith(":")) continue;
-      if (line.startsWith("event:")) {
-        event = line.slice(6).trim() || "message";
-      } else if (line.startsWith("data:")) {
-        dataLines.push(line.slice(5).replace(/^ /, ""));
-      }
-    }
-    if (dataLines.length > 0) {
-      frames.push({ event, data: dataLines.join("\n") });
-    }
-  }
-  return { frames, rest };
 }
 
 const toolLabels: Record<string, string> = {

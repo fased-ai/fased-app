@@ -183,12 +183,16 @@ export function ChartTile({
   }, [openMenu]);
 
   useEffect(() => {
-    const controller = new AbortController();
-    let mounted = true;
     setCandles([]);
     setFootprint(null);
-    setSourceLabel("loading");
     setError("");
+    if (core.mode !== "ready") {
+      setSourceLabel("offline");
+      return;
+    }
+    const controller = new AbortController();
+    let mounted = true;
+    setSourceLabel("loading");
 
     if (isFootprint) {
       fetchFootprint(
@@ -341,7 +345,7 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (!showHeatmap || isFootprint) {
+    if (core.mode !== "ready" || !showHeatmap || isFootprint) {
       setHeatmap(null);
       return;
     }
@@ -368,7 +372,7 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (!showTPO || isFootprint) {
+    if (core.mode !== "ready" || !showTPO || isFootprint) {
       setTpoProfile(null);
       return;
     }
@@ -424,7 +428,7 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (!showCompositePane || isFootprint) {
+    if (core.mode !== "ready" || !showCompositePane || isFootprint) {
       setCompositeHistory([]);
       return;
     }
@@ -461,7 +465,7 @@ export function ChartTile({
   ]);
 
   useEffect(() => {
-    if (!showOptionsGex || isFootprint) {
+    if (core.mode !== "ready" || !showOptionsGex || isFootprint) {
       setOptionsGex(null);
       return;
     }

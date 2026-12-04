@@ -11,7 +11,7 @@ import {
   listOwnerPasskeys,
   registerOwnerPasskey,
   requestStepUpToken,
-} from "../wallets";
+} from "../auth-passkeys";
 import {
   defaultPasskeyLabel,
   isPasskeyOnboardingDismissed,

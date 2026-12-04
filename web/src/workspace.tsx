@@ -11,7 +11,7 @@ import {
 import { defaultSetup, type Provider, type SetupSettings } from "./state";
 import { useCore } from "./core";
 import { AIConnectionProvider } from "./ai-connection";
-import { useAgentProfilesV2 } from "./agents-v2";
+import { useAgentProfilesV2 } from "./agents/useAgentProfilesV2";
 import {
   listNotifications,
   markNotificationsRead,

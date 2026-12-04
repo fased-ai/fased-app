@@ -1,13 +1,15 @@
 import "./settings-modal.css";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   clearModelManifestV2,
   getMCPDiscovery,
   getModelManifestV2,
   saveModelManifestV2,
-  type MCPDiscovery,
-  type ModelManifestStatus,
-} from "../agents-v2";
+} from "../agents/agents-v2-api";
+import type {
+  MCPDiscovery,
+  ModelManifestStatus,
+} from "../agents/agents-v2-types";
 import {
   ArrowRight,
   Bell,
@@ -29,20 +31,69 @@ import {
   useWorkspaceDrafts,
   type SettingsTab,
 } from "../workspace";
-import { AIConnectionSettings } from "../pages/AIConnection";
-import { AgentProfileSettings } from "../pages/AgentProfileSettings";
-import { ApplicationUpdatesPanel } from "./ApplicationUpdatesPanel";
-import { CloudSettingsPanel } from "./CloudSettingsPanel";
-import { ConnectAgentModal } from "./ConnectAgentModal";
-import { DataPluginsPanel } from "./DataPluginsPanel";
 import { InstanceSummary, RemoteConnection } from "./InstanceConnection";
-import { IntegrationsPanel } from "./IntegrationsPanel";
-import { NotificationsPanel } from "./NotificationsPanel";
-import { PasskeysSettingsSection } from "./PasskeysSettingsSection";
-import { RemoteDevices } from "./RemoteDevices";
-import { ServiceQuotasSection } from "./ServiceQuotasSection";
-import { UpdateStatusPanel } from "./UpdateStatusPanel";
 import { Dialog } from "./shared";
+
+const AIConnectionSettings = lazy(() =>
+  import("../pages/AIConnection").then((m) => ({
+    default: m.AIConnectionSettings,
+  })),
+);
+const AgentProfileSettings = lazy(() =>
+  import("../pages/AgentProfileSettings").then((m) => ({
+    default: m.AgentProfileSettings,
+  })),
+);
+const ApplicationUpdatesPanel = lazy(() =>
+  import("./ApplicationUpdatesPanel").then((m) => ({
+    default: m.ApplicationUpdatesPanel,
+  })),
+);
+const CloudSettingsPanel = lazy(() =>
+  import("./CloudSettingsPanel").then((m) => ({
+    default: m.CloudSettingsPanel,
+  })),
+);
+const ConnectAgentModal = lazy(() =>
+  import("./ConnectAgentModal").then((m) => ({
+    default: m.ConnectAgentModal,
+  })),
+);
+const DataPluginsPanel = lazy(() =>
+  import("./DataPluginsPanel").then((m) => ({
+    default: m.DataPluginsPanel,
+  })),
+);
+const IntegrationsPanel = lazy(() =>
+  import("./IntegrationsPanel").then((m) => ({
+    default: m.IntegrationsPanel,
+  })),
+);
+const NotificationsPanel = lazy(() =>
+  import("./NotificationsPanel").then((m) => ({
+    default: m.NotificationsPanel,
+  })),
+);
+const PasskeysSettingsSection = lazy(() =>
+  import("./PasskeysSettingsSection").then((m) => ({
+    default: m.PasskeysSettingsSection,
+  })),
+);
+const RemoteDevices = lazy(() =>
+  import("./RemoteDevices").then((m) => ({
+    default: m.RemoteDevices,
+  })),
+);
+const ServiceQuotasSection = lazy(() =>
+  import("./ServiceQuotasSection").then((m) => ({
+    default: m.ServiceQuotasSection,
+  })),
+);
+const UpdateStatusPanel = lazy(() =>
+  import("./UpdateStatusPanel").then((m) => ({
+    default: m.UpdateStatusPanel,
+  })),
+);
 
 const SETTINGS_TABS: {
   id: SettingsTab;
@@ -159,303 +210,318 @@ export function SettingsModal() {
         </aside>
 
         <div className="settings-modal-pane">
-          {activeTab === "general" && (
-            <>
-              <div className="settings-modal-card">
-                <AppearanceSettings />
-              </div>
-              {core.mode === "ready" && (
-                <PasskeysSettingsSection core={core} t={t} />
-              )}
-              <div
-                className="settings-modal-card"
-                data-testid="privacy-zero-telemetry-card"
-              >
-                <div className="settings-modal-row">
-                  <strong>{t("Privacy & Zero Telemetry")}</strong>
-                  <span className="pill">{t("Local-first")}</span>
+          <Suspense
+            key={activeTab}
+            fallback={<p role="status">{t("Loading")}</p>}
+          >
+            {activeTab === "general" && (
+              <>
+                <div className="settings-modal-card">
+                  <AppearanceSettings />
                 </div>
-                <dl className="settings-detail-kv">
-                  <div>
-                    <dt>{t("Background telemetry")}</dt>
-                    <dd className="mono">{t("Off (0 beacons)")}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Market & task storage")}</dt>
-                    <dd className="mono">{t("Local SQLite only")}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Wallet custody")}</dt>
-                    <dd className="mono">
-                      {t("Isolated signer & OS keychain")}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{t("Cloud & News relays")}</dt>
-                    <dd className="mono">{t("Opt-in only")}</dd>
-                  </div>
-                </dl>
-              </div>
-            </>
-          )}
-
-          {activeTab === "providers" && core.mode === "ready" && (
-            <>
-              <AIConnectionSettings embedded />
-              <ServiceQuotasSection core={core} category="ai_provider" t={t} />
-            </>
-          )}
-
-          {activeTab === "agents" && core.mode === "ready" && (
-            <>
-              {agents.error && (
-                <p className="storage-warning" role="alert">
-                  {agents.error}{" "}
-                  <button
-                    type="button"
-                    className="text-button"
-                    onClick={() => {
-                      if (agents.activeProfile) {
-                        const key = `${core.instanceId}:${agents.profileId}`;
-                        setAgentSettingsDrafts((drafts) => {
-                          if (!drafts.has(key)) return drafts;
-                          const next = new Map(drafts);
-                          next.delete(key);
-                          return next;
-                        });
-                      }
-                      void agents.refresh().catch(() => {});
-                    }}
-                  >
-                    {t("Refresh records")}
-                  </button>
-                </p>
-              )}
-              {agents.activeProfile ? (
-                <AgentProfileSettings key={agents.profileId} embedded />
-              ) : (
-                <p role="status">{t("Loading")}</p>
-              )}
-            </>
-          )}
-
-          {activeTab === "data" && core.mode === "ready" && (
-            <>
-              <DataPluginsPanel />
-              <ServiceQuotasSection core={core} category="data_api" t={t} />
-            </>
-          )}
-
-          {activeTab === "cloud" && core.mode === "ready" && (
-            <CloudSettingsPanel core={core} />
-          )}
-
-          {activeTab === "instance" && (
-            <>
-              <div className="settings-modal-card">
-                <InstanceSummary />
-                <RemoteConnection />
-                <div className="agent-actions">
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => {
-                      closeSettingsModal();
-                      setSetupOpen(true);
-                    }}
-                  >
-                    <span>
-                      {core.mode === "ready" ? t("Setup") : t("Review setup")}
-                    </span>
-                    <ArrowRight size={14} />
-                  </button>
-                </div>
-              </div>
-              <RemoteDevices />
-            </>
-          )}
-
-          {activeTab === "notifications" && core.mode === "ready" && (
-            <NotificationsPanel />
-          )}
-
-          {activeTab === "updates" && (
-            <>
-              <ApplicationUpdatesPanel />
-              <details className="update-settings">
-                <summary>{t("Updates & recovery")}</summary>
-                <UpdateStatusPanel />
-              </details>
-            </>
-          )}
-
-          {activeTab === "diagnostics" && core.mode === "ready" && (
-            <>
-              <ConnectAgentModal
-                open={connectAgentOpen}
-                core={core}
-                onClose={() => setConnectAgentOpen(false)}
-              />
-              <div className="settings-modal-card">
-                <dl className="settings-detail-kv">
-                  <div>
-                    <dt>{t("Saved deployment preference")}</dt>
-                    <dd data-testid="saved-deployment-preference">
-                      {state.setup.host === "vps" ? t("Remote") : t("Local")}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              <div className="settings-modal-card">
-                <div className="settings-modal-row">
-                  <strong>{t("MCP endpoint")}</strong>
-                  <div className="mcp-connect-badges">
-                    <span className="pill">{t("Read & draft")}</span>
-                    <button
-                      type="button"
-                      className="secondary"
-                      data-testid="system-connect-agent-btn"
-                      onClick={() => setConnectAgentOpen(true)}
-                    >
-                      <Plug size={12} aria-hidden="true" />
-                      <span>{t("Connect Agent")}</span>
-                    </button>
-                  </div>
-                </div>
-                <div className="settings-endpoint-row">
-                  <code className="mono">
-                    {`${resolveMcpDisplayOrigin(window.location.href)}${mcp?.endpoint ?? "/api/v1/mcp"}`}
-                  </code>
-                  <button
-                    type="button"
-                    className="secondary"
-                    onClick={() => {
-                      const target = `${resolveMcpDisplayOrigin(window.location.href)}${mcp?.endpoint ?? "/api/v1/mcp"}`;
-                      void navigator.clipboard?.writeText(target);
-                      setMcpCopied(true);
-                      setTimeout(() => setMcpCopied(false), 1200);
-                    }}
-                  >
-                    {mcpCopied ? <Check size={13} /> : <Copy size={13} />}
-                    <span>{mcpCopied ? t("Copied") : t("Copy")}</span>
-                  </button>
-                </div>
-                {mcp && (
-                  <dl className="settings-detail-kv">
-                    <div>
-                      <dt>{t("Tools")}</dt>
-                      <dd>{mcp.toolCount}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("Resources")}</dt>
-                      <dd>{mcp.resourceCount}</dd>
-                    </div>
-                  </dl>
+                {core.mode === "ready" && (
+                  <PasskeysSettingsSection core={core} t={t} />
                 )}
-              </div>
-
-              <div className="settings-modal-card">
-                <div className="settings-modal-row">
-                  <strong>{t("Model manifest")}</strong>
-                  <span className="pill">
-                    {manifest?.loaded
-                      ? t("{count} models", { count: manifest.modelCount })
-                      : t("Built-in")}
-                  </span>
-                </div>
-                {manifest?.loaded && (
-                  <dl className="settings-detail-kv">
-                    {manifest.source && (
-                      <div>
-                        <dt>{t("Source")}</dt>
-                        <dd>{manifest.source}</dd>
-                      </div>
-                    )}
-                    {manifest.sha256 && (
-                      <div>
-                        <dt>{t("SHA-256")}</dt>
-                        <dd className="mono">{manifest.sha256.slice(0, 12)}</dd>
-                      </div>
-                    )}
-                  </dl>
-                )}
-                <form
-                  className="settings-inline-form"
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const rawUrl = manifestUrl.trim();
-                    if (!rawUrl || manifestBusy) return;
-                    setManifestBusy(true);
-                    setManifestError("");
-                    try {
-                      const updated = await saveModelManifestV2(core, {
-                        url: rawUrl,
-                      });
-                      setManifest(updated);
-                      setManifestUrl("");
-                      window.dispatchEvent(new Event("ai-connection-changed"));
-                    } catch (err) {
-                      setManifestError(
-                        err instanceof Error
-                          ? err.message
-                          : "Could not import model manifest",
-                      );
-                    } finally {
-                      setManifestBusy(false);
-                    }
-                  }}
+                <div
+                  className="settings-modal-card"
+                  data-testid="privacy-zero-telemetry-card"
                 >
-                  <input
-                    type="url"
-                    aria-label={t("Manifest URL")}
-                    placeholder={t("Manifest URL")}
-                    value={manifestUrl}
-                    disabled={manifestBusy}
-                    onChange={(e) => setManifestUrl(e.target.value)}
-                  />
-                  <button
-                    type="submit"
-                    className="primary"
-                    disabled={manifestBusy || !manifestUrl.trim()}
-                  >
-                    {t("Import")}
-                  </button>
-                  {manifest?.loaded && (
+                  <div className="settings-modal-row">
+                    <strong>{t("Privacy & Zero Telemetry")}</strong>
+                    <span className="pill">{t("Local-first")}</span>
+                  </div>
+                  <dl className="settings-detail-kv">
+                    <div>
+                      <dt>{t("Background telemetry")}</dt>
+                      <dd className="mono">{t("Off (0 beacons)")}</dd>
+                    </div>
+                    <div>
+                      <dt>{t("Market & task storage")}</dt>
+                      <dd className="mono">{t("Local SQLite only")}</dd>
+                    </div>
+                    <div>
+                      <dt>{t("Wallet custody")}</dt>
+                      <dd className="mono">
+                        {t("Isolated signer & OS keychain")}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{t("Cloud & News relays")}</dt>
+                      <dd className="mono">{t("Opt-in only")}</dd>
+                    </div>
+                  </dl>
+                </div>
+              </>
+            )}
+
+            {activeTab === "providers" && core.mode === "ready" && (
+              <>
+                <AIConnectionSettings embedded />
+                <ServiceQuotasSection
+                  core={core}
+                  category="ai_provider"
+                  t={t}
+                />
+              </>
+            )}
+
+            {activeTab === "agents" && core.mode === "ready" && (
+              <>
+                {agents.error && (
+                  <p className="storage-warning" role="alert">
+                    {agents.error}{" "}
                     <button
                       type="button"
-                      className="secondary"
-                      disabled={manifestBusy}
-                      onClick={async () => {
-                        setManifestBusy(true);
-                        setManifestError("");
-                        try {
-                          const updated = await clearModelManifestV2(core);
-                          setManifest(updated);
-                          window.dispatchEvent(
-                            new Event("ai-connection-changed"),
-                          );
-                        } catch (err) {
-                          setManifestError(
-                            err instanceof Error
-                              ? err.message
-                              : "Could not clear model manifest",
-                          );
-                        } finally {
-                          setManifestBusy(false);
+                      className="text-button"
+                      onClick={() => {
+                        if (agents.activeProfile) {
+                          const key = `${core.instanceId}:${agents.profileId}`;
+                          setAgentSettingsDrafts((drafts) => {
+                            if (!drafts.has(key)) return drafts;
+                            const next = new Map(drafts);
+                            next.delete(key);
+                            return next;
+                          });
                         }
+                        void agents.refresh().catch(() => {});
                       }}
                     >
-                      {t("Clear")}
+                      {t("Refresh records")}
                     </button>
-                  )}
-                </form>
-                {manifestError && <p role="alert">{manifestError}</p>}
-              </div>
+                  </p>
+                )}
+                {agents.activeProfile ? (
+                  <AgentProfileSettings key={agents.profileId} embedded />
+                ) : (
+                  <p role="status">{t("Loading")}</p>
+                )}
+              </>
+            )}
 
-              <IntegrationsPanel />
-            </>
-          )}
+            {activeTab === "data" && core.mode === "ready" && (
+              <>
+                <DataPluginsPanel />
+                <ServiceQuotasSection core={core} category="data_api" t={t} />
+              </>
+            )}
+
+            {activeTab === "cloud" && core.mode === "ready" && (
+              <CloudSettingsPanel core={core} />
+            )}
+
+            {activeTab === "instance" && (
+              <>
+                <div className="settings-modal-card">
+                  <InstanceSummary />
+                  <RemoteConnection />
+                  <div className="agent-actions">
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        closeSettingsModal();
+                        setSetupOpen(true);
+                      }}
+                    >
+                      <span>
+                        {core.mode === "ready" ? t("Setup") : t("Review setup")}
+                      </span>
+                      <ArrowRight size={14} />
+                    </button>
+                  </div>
+                </div>
+                <RemoteDevices />
+              </>
+            )}
+
+            {activeTab === "notifications" && core.mode === "ready" && (
+              <NotificationsPanel />
+            )}
+
+            {activeTab === "updates" && (
+              <>
+                <ApplicationUpdatesPanel />
+                <details className="update-settings">
+                  <summary>{t("Updates & recovery")}</summary>
+                  <UpdateStatusPanel />
+                </details>
+              </>
+            )}
+
+            {activeTab === "diagnostics" && core.mode === "ready" && (
+              <>
+                {connectAgentOpen && (
+                  <ConnectAgentModal
+                    open={connectAgentOpen}
+                    core={core}
+                    onClose={() => setConnectAgentOpen(false)}
+                  />
+                )}
+                <div className="settings-modal-card">
+                  <dl className="settings-detail-kv">
+                    <div>
+                      <dt>{t("Saved deployment preference")}</dt>
+                      <dd data-testid="saved-deployment-preference">
+                        {state.setup.host === "vps" ? t("Remote") : t("Local")}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                <div className="settings-modal-card">
+                  <div className="settings-modal-row">
+                    <strong>{t("MCP endpoint")}</strong>
+                    <div className="mcp-connect-badges">
+                      <span className="pill">{t("Read & draft")}</span>
+                      <button
+                        type="button"
+                        className="secondary"
+                        data-testid="system-connect-agent-btn"
+                        onClick={() => setConnectAgentOpen(true)}
+                      >
+                        <Plug size={12} aria-hidden="true" />
+                        <span>{t("Connect Agent")}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="settings-endpoint-row">
+                    <code className="mono">
+                      {`${resolveMcpDisplayOrigin(window.location.href)}${mcp?.endpoint ?? "/api/v1/mcp"}`}
+                    </code>
+                    <button
+                      type="button"
+                      className="secondary"
+                      onClick={() => {
+                        const target = `${resolveMcpDisplayOrigin(window.location.href)}${mcp?.endpoint ?? "/api/v1/mcp"}`;
+                        void navigator.clipboard?.writeText(target);
+                        setMcpCopied(true);
+                        setTimeout(() => setMcpCopied(false), 1200);
+                      }}
+                    >
+                      {mcpCopied ? <Check size={13} /> : <Copy size={13} />}
+                      <span>{mcpCopied ? t("Copied") : t("Copy")}</span>
+                    </button>
+                  </div>
+                  {mcp && (
+                    <dl className="settings-detail-kv">
+                      <div>
+                        <dt>{t("Tools")}</dt>
+                        <dd>{mcp.toolCount}</dd>
+                      </div>
+                      <div>
+                        <dt>{t("Resources")}</dt>
+                        <dd>{mcp.resourceCount}</dd>
+                      </div>
+                    </dl>
+                  )}
+                </div>
+
+                <div className="settings-modal-card">
+                  <div className="settings-modal-row">
+                    <strong>{t("Model manifest")}</strong>
+                    <span className="pill">
+                      {manifest?.loaded
+                        ? t("{count} models", { count: manifest.modelCount })
+                        : t("Built-in")}
+                    </span>
+                  </div>
+                  {manifest?.loaded && (
+                    <dl className="settings-detail-kv">
+                      {manifest.source && (
+                        <div>
+                          <dt>{t("Source")}</dt>
+                          <dd>{manifest.source}</dd>
+                        </div>
+                      )}
+                      {manifest.sha256 && (
+                        <div>
+                          <dt>{t("SHA-256")}</dt>
+                          <dd className="mono">
+                            {manifest.sha256.slice(0, 12)}
+                          </dd>
+                        </div>
+                      )}
+                    </dl>
+                  )}
+                  <form
+                    className="settings-inline-form"
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      const rawUrl = manifestUrl.trim();
+                      if (!rawUrl || manifestBusy) return;
+                      setManifestBusy(true);
+                      setManifestError("");
+                      try {
+                        const updated = await saveModelManifestV2(core, {
+                          url: rawUrl,
+                        });
+                        setManifest(updated);
+                        setManifestUrl("");
+                        window.dispatchEvent(
+                          new Event("ai-connection-changed"),
+                        );
+                      } catch (err) {
+                        setManifestError(
+                          err instanceof Error
+                            ? err.message
+                            : "Could not import model manifest",
+                        );
+                      } finally {
+                        setManifestBusy(false);
+                      }
+                    }}
+                  >
+                    <input
+                      type="url"
+                      aria-label={t("Manifest URL")}
+                      placeholder={t("Manifest URL")}
+                      value={manifestUrl}
+                      disabled={manifestBusy}
+                      onChange={(e) => setManifestUrl(e.target.value)}
+                    />
+                    <button
+                      type="submit"
+                      className="primary"
+                      disabled={manifestBusy || !manifestUrl.trim()}
+                    >
+                      {t("Import")}
+                    </button>
+                    {manifest?.loaded && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={manifestBusy}
+                        onClick={async () => {
+                          setManifestBusy(true);
+                          setManifestError("");
+                          try {
+                            const updated = await clearModelManifestV2(core);
+                            setManifest(updated);
+                            window.dispatchEvent(
+                              new Event("ai-connection-changed"),
+                            );
+                          } catch (err) {
+                            setManifestError(
+                              err instanceof Error
+                                ? err.message
+                                : "Could not clear model manifest",
+                            );
+                          } finally {
+                            setManifestBusy(false);
+                          }
+                        }}
+                      >
+                        {t("Clear")}
+                      </button>
+                    )}
+                  </form>
+                  {manifestError && <p role="alert">{manifestError}</p>}
+                </div>
+
+                <IntegrationsPanel />
+              </>
+            )}
+          </Suspense>
         </div>
       </div>
     </Dialog>

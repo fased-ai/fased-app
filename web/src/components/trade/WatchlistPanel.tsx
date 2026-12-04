@@ -66,6 +66,7 @@ export function WatchlistPanel({
   coreRef.current = core;
 
   useEffect(() => {
+    if (core.mode !== "ready") return;
     const controller = new AbortController();
     let mounted = true;
     const curCore = coreRef.current;

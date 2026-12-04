@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { catalog } from "./ui-language-catalog";
-import { previewEnglish } from "./ui-language-preview";
 
 const sourceFiles = [
   "ui-language-pages.ts",
@@ -74,13 +73,6 @@ describe("UI translation catalog hygiene", () => {
     }
     expect(badTuples).toEqual([]);
     expect(placeholderMismatches).toEqual([]);
-  });
-
-  it("keeps previewEnglish aligned with catalog entries", () => {
-    const missing = Object.keys(previewEnglish).filter(
-      (key) => !Object.hasOwn(catalog, key),
-    );
-    expect(missing).toEqual([]);
   });
 
   it("has zero missing translation keys across active Core UI components", () => {

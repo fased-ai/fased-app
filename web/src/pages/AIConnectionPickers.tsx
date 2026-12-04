@@ -1,6 +1,11 @@
-import { previewModel } from "../ui-language-preview";
 import { useUI } from "../ui-preferences";
 import { useAIConnection } from "../ai-connection";
+
+function displayModelName(value: string, t: (key: string) => string): string {
+  return value === "fixture-openai-v1" || value === "OpenAI fixture"
+    ? t("OpenAI test")
+    : value;
+}
 
 export function ConnectionPicker({
   value,
@@ -121,11 +126,11 @@ export function AIModelPicker({
                   }
                   title={
                     model.selectable
-                      ? previewModel(model.id, uiText)
+                      ? displayModelName(model.id, uiText)
                       : uiText("Unavailable")
                   }
                 >
-                  {previewModel(model.name, uiText)}
+                  {displayModelName(model.name, uiText)}
                 </option>
               ))}
             </optgroup>

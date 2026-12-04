@@ -22,8 +22,7 @@ import {
   Trash2,
   X,
 } from "../../icons";
-import { useAIConnection } from "../../pages/AIConnection";
-import { previewModel } from "../../ui-language-preview";
+import { useAIConnection } from "../../ai-connection";
 import { useUI } from "../../ui-preferences";
 import { useVoiceInput } from "../../voice-input";
 import {
@@ -560,7 +559,9 @@ function ChatWorkspaceInner({
       )?.name || activeAccount.provider
     : "";
   const modelSummaryLabel =
-    previewModel(activeModel, t) ||
+    (activeModel === "fixture-openai-v1" || activeModel === "OpenAI fixture"
+      ? t("OpenAI test")
+      : activeModel) ||
     activeAccount?.name ||
     activeProviderName ||
     t("Auto model");
@@ -962,10 +963,14 @@ function ChatWorkspaceInner({
                 <strong>{t("Side question")}</strong>
                 {(v2.sideChat.model || v2.sideChat.provider) && (
                   <span className="cht-pill">
-                    {previewModel(
-                      v2.sideChat.model || v2.sideChat.provider || "",
-                      t,
-                    )}
+                    {(() => {
+                      const raw =
+                        v2.sideChat.model || v2.sideChat.provider || "";
+                      return raw === "fixture-openai-v1" ||
+                        raw === "OpenAI fixture"
+                        ? t("OpenAI test")
+                        : raw;
+                    })()}
                   </span>
                 )}
               </div>

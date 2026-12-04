@@ -278,13 +278,8 @@ function useAIConnectionState(enabled: boolean): AIConnectionContextValue {
     window.addEventListener("ai-connection-changed", load);
     window.addEventListener("focus", load);
     document.addEventListener("visibilitychange", onVisibility);
-    const timer = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      load();
-    }, 15000);
     return () => {
       generation.current++;
-      clearInterval(timer);
       window.removeEventListener("ai-connection-changed", load);
       window.removeEventListener("focus", load);
       document.removeEventListener("visibilitychange", onVisibility);

@@ -487,4 +487,60 @@ describe("FasedStreamClient and CrosshairBus", () => {
     u3();
     wailsClient.dispose();
   });
+
+  it("caps Wails SSE connections at 3 by priority and aborts only changed routes", async () => {
+    const active = new Set<string>();
+    const aborted: string[] = [];
+    const started: string[] = [];
+    const streamGet = vi
+      .fn()
+      .mockImplementation((route: string, opts: { signal: AbortSignal }) => {
+        started.push(route);
+        active.add(route);
+        return new Promise<void>((resolve) => {
+          opts.signal.addEventListener(
+            "abort",
+            () => {
+              active.delete(route);
+              aborted.push(route);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      });
+    const wailsClient = new FasedStreamClient({
+      isWails: () => true,
+      createWebSocket: () => {
+        throw new Error("should not dial WS on Wails");
+      },
+    });
+    wailsClient.setCore({ mode: "ready", request: vi.fn(), streamGet });
+
+    const u1 = wailsClient.subscribe("mining:price", () => {});
+    const u2 = wailsClient.subscribe("tasks", () => {});
+    const u3 = wailsClient.subscribe("intel", () => {});
+    const u4 = wailsClient.subscribe("automation", () => {});
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Priority order keeps mining:price, tasks, intel open and defers automation.
+    expect(active.size).toBe(3);
+    expect(started).toContain("mining/stream?mode=price");
+    expect(started).toContain("tasks/stream");
+    expect(started).toContain("intel/stream");
+    expect(started).not.toContain("automation/stream");
+
+    // Unsubscribing intel aborts only intel and promotes automation without disturbing tasks.
+    const abortsBefore = aborted.length;
+    u3();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(aborted.slice(abortsBefore)).toEqual(["intel/stream"]);
+    expect(active.has("tasks/stream")).toBe(true);
+    expect(active.has("automation/stream")).toBe(true);
+
+    u1();
+    u2();
+    u4();
+    wailsClient.dispose();
+  });
 });

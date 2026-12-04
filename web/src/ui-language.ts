@@ -1,5 +1,3 @@
-import { previewEnglish } from "./ui-language-preview";
-
 export const languages = {
   en: "English",
   ru: "Русский",
@@ -83,16 +81,10 @@ export function translate(
 ): string {
   const normalized = key.trim();
   let translated: string | undefined;
-  if (language === "en") {
-    if (Object.hasOwn(previewEnglish, normalized)) {
-      translated = previewEnglish[normalized];
-    }
-  } else {
+  if (language !== "en") {
     const dict = loadedLocales.get(language);
     if (dict && Object.hasOwn(dict, normalized)) {
       translated = dict[normalized];
-    } else if (Object.hasOwn(previewEnglish, normalized)) {
-      translated = previewEnglish[normalized];
     }
   }
   const result =

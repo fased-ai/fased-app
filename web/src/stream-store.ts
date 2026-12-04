@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { SSEFrame } from "./agents-v2";
+import type { SSEFrame } from "./lib/sse";
 import type { CrosshairSyncPoint } from "./market-data";
 
 export type StreamStatus =
@@ -108,7 +108,10 @@ export class FasedStreamClient {
   private statusListeners = new Set<() => void>();
 
   private ws: WebSocketLike | null = null;
-  private sseAbort: AbortController | null = null;
+  private sseStreams = new Map<
+    string,
+    { route: string; controller: AbortController }
+  >();
   private sseDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private runGeneration = 0;
@@ -179,7 +182,7 @@ export class FasedStreamClient {
     this.binding = next;
 
     if (next.mode !== "ready") {
-      if (prevMode === "ready" || this.ws || this.sseAbort) {
+      if (prevMode === "ready" || this.ws || this.sseStreams.size > 0) {
         this.teardownTransport();
         this.wsFailCount = 0;
         this.retryAttempt = 0;
@@ -190,7 +193,7 @@ export class FasedStreamClient {
     if (handlesChanged && prevMode === "ready") {
       this.teardownTransport();
     }
-    if (this.topics.size > 0 && !this.ws && !this.sseAbort) {
+    if (this.topics.size > 0 && !this.ws && this.sseStreams.size === 0) {
       this.ensureConnected();
     }
   }
@@ -210,7 +213,7 @@ export class FasedStreamClient {
     if (isNewTopic && this.binding.mode === "ready" && !this.disposed) {
       if (this.ws && this.ws.readyState === WS_OPEN) {
         this.safeSend({ op: "sub", topics: [cleanTopic] });
-      } else if (this.sseAbort) {
+      } else if (this.sseStreams.size > 0) {
         this.scheduleSSERestart();
       } else {
         this.ensureConnected();
@@ -236,7 +239,7 @@ export class FasedStreamClient {
       }
       if (this.ws && this.ws.readyState === WS_OPEN) {
         this.safeSend({ op: "unsub", topics: [cleanTopic] });
-      } else if (this.sseAbort) {
+      } else if (this.sseStreams.size > 0) {
         this.scheduleSSERestart();
       }
     };
@@ -278,9 +281,11 @@ export class FasedStreamClient {
       clearTimeout(this.sseDebounceTimer);
       this.sseDebounceTimer = null;
     }
-    if (this.sseAbort) {
-      this.sseAbort.abort();
-      this.sseAbort = null;
+    if (this.sseStreams.size > 0) {
+      for (const entry of this.sseStreams.values()) {
+        entry.controller.abort();
+      }
+      this.sseStreams.clear();
     }
     if (this.ws) {
       const sock = this.ws;
@@ -317,16 +322,17 @@ export class FasedStreamClient {
     ) {
       return;
     }
-    if (this.ws || this.sseAbort) return;
+    if (this.ws) return;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
 
     if (this.shouldUseSSE()) {
-      void this.startSSELoop();
+      this.syncSSEStreams();
       return;
     }
+    if (this.sseStreams.size > 0) return;
     void this.startWebSocket();
   }
 
@@ -464,11 +470,7 @@ export class FasedStreamClient {
       ) {
         return;
       }
-      if (this.sseAbort) {
-        this.sseAbort.abort();
-        this.sseAbort = null;
-      }
-      void this.startSSELoop();
+      this.syncSSEStreams();
     }, 40);
   }
 
@@ -504,37 +506,72 @@ export class FasedStreamClient {
   private getActiveSSETopics(): string[] {
     const out: string[] = [];
     for (const topic of [
-      "intel",
-      "desk",
-      "automation",
-      "tasks",
-      "mining",
       "mining:price",
+      "mining",
+      "desk",
+      "tasks",
+      "intel",
+      "automation",
     ]) {
       if (this.topics.has(topic)) out.push(topic);
     }
     return out;
   }
 
-  private async startSSELoop(): Promise<void> {
+  private buildDesiredSSEStreams(): Map<string, string> {
+    // Keep concurrent Wails SSE connections capped at 3 to avoid exhausting
+    // Chromium's 6-connection per-origin HTTP/1.1 pool.
+    const MAX_CONCURRENT_SSE = 3;
+    const desired = new Map<string, string>();
     const subs = this.buildMarketSSESubs();
-    const auxTopics = this.getActiveSSETopics();
-    if (!subs && auxTopics.length === 0) {
+    if (subs) {
+      const qs = new URLSearchParams({ noSnapshot: "1", subs });
+      desired.set("market", `market/stream?${qs.toString()}`);
+    }
+    const auxRoutes: Record<string, string> = {
+      intel: "intel/stream",
+      desk: "desk/stream",
+      automation: "automation/stream",
+      tasks: "tasks/stream",
+      mining: "mining/stream?mode=events",
+      "mining:price": "mining/stream?mode=price",
+    };
+    for (const topic of this.getActiveSSETopics()) {
+      if (desired.size >= MAX_CONCURRENT_SSE) break;
+      const route = auxRoutes[topic];
+      if (route) desired.set(topic, route);
+    }
+    return desired;
+  }
+
+  private syncSSEStreams(): void {
+    const desired = this.buildDesiredSSEStreams();
+    for (const [key, existing] of this.sseStreams.entries()) {
+      const nextRoute = desired.get(key);
+      if (nextRoute !== existing.route) {
+        existing.controller.abort();
+        this.sseStreams.delete(key);
+      }
+    }
+    if (desired.size === 0) {
       this.setStatus("idle");
       return;
     }
-    const gen = ++this.runGeneration;
-    const controller = new AbortController();
-    this.sseAbort = controller;
+    const gen = this.runGeneration;
     this.setStatus("sse");
+    for (const [key, route] of desired.entries()) {
+      if (this.sseStreams.has(key)) continue;
+      this.startSingleSSEStream(gen, key, route);
+    }
+  }
 
-    const tasks: Promise<void>[] = [];
-    if (subs) {
-      const qs = new URLSearchParams({ noSnapshot: "1", subs });
-      tasks.push(
-        this.binding.streamGet(`market/stream?${qs.toString()}`, {
-          signal: controller.signal,
-          onEvent: (frame) => {
+  private startSingleSSEStream(gen: number, key: string, route: string): void {
+    const controller = new AbortController();
+    this.sseStreams.set(key, { route, controller });
+
+    const onEvent =
+      key === "market"
+        ? (frame: SSEFrame) => {
             if (gen !== this.runGeneration || controller.signal.aborted) return;
             if (
               !frame.data ||
@@ -576,26 +613,8 @@ export class FasedStreamClient {
             } catch {
               /* ignore malformed SSE payload */
             }
-          },
-        }),
-      );
-    }
-
-    const auxRoutes: Record<string, string> = {
-      intel: "intel/stream",
-      desk: "desk/stream",
-      automation: "automation/stream",
-      tasks: "tasks/stream",
-      mining: "mining/stream?mode=events",
-      "mining:price": "mining/stream?mode=price",
-    };
-    for (const topic of auxTopics) {
-      const route = auxRoutes[topic];
-      if (!route) continue;
-      tasks.push(
-        this.binding.streamGet(route, {
-          signal: controller.signal,
-          onEvent: (frame) => {
+          }
+        : (frame: SSEFrame) => {
             if (gen !== this.runGeneration || controller.signal.aborted) return;
             if (
               !frame.data ||
@@ -609,41 +628,37 @@ export class FasedStreamClient {
                 type?: string;
                 timestamp?: number;
               };
-              this.enqueueFrame(topic, {
+              this.enqueueFrame(key, {
                 type: "event",
-                topic,
-                event: frame.event || ev.type || topic,
+                topic: key,
+                event: frame.event || ev.type || key,
                 ts: ev.timestamp,
                 payload: ev,
               });
             } catch {
               /* ignore malformed SSE payload */
             }
-          },
-        }),
-      );
-    }
+          };
 
-    try {
-      await Promise.allSettled(tasks);
-    } catch {
-      /* reconnect below if not aborted */
-    } finally {
-      if (this.sseAbort === controller) {
-        this.sseAbort = null;
-      }
-    }
-
-    if (
-      gen !== this.runGeneration ||
-      controller.signal.aborted ||
-      this.disposed ||
-      this.topics.size === 0 ||
-      this.binding.mode !== "ready"
-    ) {
-      return;
-    }
-    this.scheduleReconnect();
+    void this.binding
+      .streamGet(route, { signal: controller.signal, onEvent })
+      .catch(() => {})
+      .finally(() => {
+        const cur = this.sseStreams.get(key);
+        if (cur && cur.controller === controller) {
+          this.sseStreams.delete(key);
+        }
+        if (
+          gen !== this.runGeneration ||
+          controller.signal.aborted ||
+          this.disposed ||
+          this.topics.size === 0 ||
+          this.binding.mode !== "ready"
+        ) {
+          return;
+        }
+        this.scheduleReconnect();
+      });
   }
 
   private enqueueFrame(topic: string, msg: StreamEnvelope): void {
