@@ -211,6 +211,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 	wenMiningEngines[s] = eng
 	keeperCtx := wenMiningKeeperCtx[s]
 	wenMiningMu.Unlock()
+	s.notifyReactiveBus()
 	if keeperCtx != nil {
 		eng.SetKeeperBaseContext(keeperCtx)
 		if eng.IsMiningEnabled() {

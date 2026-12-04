@@ -96,7 +96,18 @@ type Engine struct {
 	baseCtx    context.Context
 	baseCancel context.CancelFunc
 	loopCancel context.CancelFunc
+	wakeCh     chan struct{}
 	wg         sync.WaitGroup
+}
+
+func (e *Engine) signalWake() {
+	if e == nil || e.wakeCh == nil {
+		return
+	}
+	select {
+	case e.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (e *Engine) spawnTracked(fn func(context.Context)) bool {
@@ -142,11 +153,13 @@ func NewEngine(cfg Config) (*Engine, error) {
 		reflecting:   make(map[string]bool),
 		baseCtx:      baseCtx,
 		baseCancel:   baseCancel,
+		wakeCh:       make(chan struct{}, 1),
 	}
 	eng.activeCacheDirty.Store(true)
 	store.SetMutationHook(func(deletedTaskID string) {
 		eng.mutationSeq.Add(1)
 		eng.activeCacheDirty.Store(true)
+		eng.signalWake()
 		if deletedTaskID != "" {
 			eng.runMu.Lock()
 			delete(eng.lastEmit, deletedTaskID)
@@ -231,15 +244,33 @@ func (e *Engine) Start(ctx context.Context) {
 
 	go func() {
 		defer e.wg.Done()
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
 		for {
-			select {
-			case <-lCtx.Done():
-				return
-			case <-ticker.C:
-				e.Tick(lCtx)
+			if !e.HasActiveTasks(lCtx) {
+				select {
+				case <-lCtx.Done():
+					return
+				case <-e.wakeCh:
+					continue
+				}
 			}
+			e.Tick(lCtx)
+			ticker := time.NewTicker(time.Second)
+		activeLoop:
+			for e.HasActiveTasks(lCtx) {
+				select {
+				case <-lCtx.Done():
+					ticker.Stop()
+					return
+				case <-e.wakeCh:
+					e.Tick(lCtx)
+				case <-ticker.C:
+					e.Tick(lCtx)
+					if !e.HasActiveTasks(lCtx) {
+						break activeLoop
+					}
+				}
+			}
+			ticker.Stop()
 		}
 	}()
 }
@@ -302,6 +333,7 @@ func (e *Engine) publish(ev TaskEvent) {
 // ClearKill resets the internal killed flag (for owner unkill workflows).
 func (e *Engine) ClearKill() {
 	e.killed.Store(false)
+	e.signalWake()
 }
 
 func (e *Engine) killBlocked(ctx context.Context) bool {

@@ -4,7 +4,11 @@ import { AgentRulesMemoryPanel } from "../components/AgentRulesMemoryPanel";
 import { AgentUsagePanel } from "../components/AgentUsagePanel";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
-import { useWorkspace, type AgentSettingsDraft } from "../workspace";
+import {
+  useWorkspace,
+  useWorkspaceDrafts,
+  type AgentSettingsDraft,
+} from "../workspace";
 import { modelForProviderChange } from "../agent-defaults";
 import { AIModelPicker, useAIConnection } from "./AIConnection";
 import { providerNames, type Provider } from "../state";
@@ -17,14 +21,9 @@ export function AgentProfileSettings({
   const { t: uiText } = useUI();
   const t = uiText;
   const core = useCore();
-  const {
-    agents,
-    setProvidersOpen,
-    openProvidersWith,
-    setProfileOpen,
-    agentSettingsDrafts,
-    setAgentSettingsDrafts,
-  } = useWorkspace();
+  const { agents, setProvidersOpen, openProvidersWith, setProfileOpen } =
+    useWorkspace();
+  const { agentSettingsDrafts, setAgentSettingsDrafts } = useWorkspaceDrafts();
   const { view: connection } = useAIConnection();
 
   const profile = agents.activeProfile!;

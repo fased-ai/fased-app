@@ -431,3 +431,51 @@ func TestTasksIdleTickAndEmitEventSkipKillProbeAndReactivateOnStoreMutation(t *t
 		t.Fatalf("expected 0 IsKillActive calls after deleting tasks, got %d vs %d", killCalls.Load(), killAfterDelete)
 	}
 }
+
+func TestEngineWakesImmediatelyFromIdleOnActiveTask(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	executed := make(chan string, 1)
+	eng, err := NewEngine(Config{
+		DataDir: t.TempDir(),
+		Now:     time.Now,
+		DomainRunner: func(_ context.Context, task Task, _ RunInput) (RunOutput, error) {
+			select {
+			case executed <- task.ID:
+			default:
+			}
+			return RunOutput{Status: "completed"}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer func() { _ = eng.Close() }()
+
+	// Start engine with zero active tasks so it enters idle wakeCh wait.
+	eng.Start(ctx)
+	time.Sleep(30 * time.Millisecond)
+
+	created, err := eng.CreateTask(ctx, Task{
+		Name:         "Wake Immediate Due",
+		GoalDomain:   GoalMonitoring,
+		ScheduleKind: ScheduleOnce,
+		ScheduleSpec: ScheduleSpec{RunAt: time.Now().Add(-2 * time.Second).Unix()},
+		NextRunAt:    time.Now().Add(-2 * time.Second).Unix(),
+		Status:       StatusActive,
+	})
+	if err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	// Must run in well under the 1s active ticker interval, proving wakeCh woke the idle loop.
+	select {
+	case gotID := <-executed:
+		if gotID != created.ID {
+			t.Fatalf("executed task %q, want %q", gotID, created.ID)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("timed out waiting for idle Engine to wake immediately on active due task")
+	}
+}

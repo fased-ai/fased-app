@@ -3,7 +3,11 @@ import { ShellFooterVersion } from "./components/ShellFooterVersion";
 import { ShellNavigation } from "./components/ShellNavigation";
 import { UIProvider, useUI } from "./ui-preferences";
 import { Check, X } from "./icons";
-import { useWorkspace, WorkspaceProvider } from "./workspace";
+import {
+  useWorkspace,
+  useWorkspaceToast,
+  WorkspaceProvider,
+} from "./workspace";
 import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
 import { Overview } from "./pages/Overview";
 import { CoreProvider } from "./core";
@@ -39,9 +43,28 @@ const ChatWorkspace = lazy(() =>
   })),
 );
 
+function WorkspaceToast() {
+  const { t } = useUI();
+  const { toast, setToast } = useWorkspaceToast();
+  if (!toast) return null;
+  return (
+    <div className="toast" role="status">
+      <Check size={16} />
+      {toast}
+      <button
+        className="icon-button"
+        aria-label={t("Dismiss notification")}
+        onClick={() => setToast("")}
+      >
+        <X size={14} />
+      </button>
+    </div>
+  );
+}
+
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
-  const { core, toast, setToast, section } = useWorkspace();
+  const { core, section } = useWorkspace();
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
   );
@@ -184,19 +207,7 @@ function WorkspaceShell() {
       <LocalizedErrorBoundary key="err-dialogs">
         <WorkspaceDialogs />
       </LocalizedErrorBoundary>
-      {toast && (
-        <div className="toast" role="status">
-          <Check size={16} />
-          {toast}
-          <button
-            className="icon-button"
-            aria-label={t("Dismiss notification")}
-            onClick={() => setToast("")}
-          >
-            <X size={14} />
-          </button>
-        </div>
-      )}
+      <WorkspaceToast />
     </>
   );
 }

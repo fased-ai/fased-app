@@ -170,6 +170,7 @@ func (s *Store) deskService() (*desk.Service, error) {
 	}
 	s.deskSvc = svc
 	s.deskMu.Unlock()
+	s.notifyReactiveBus()
 	return svc, nil
 }
 

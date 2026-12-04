@@ -88,6 +88,7 @@ func (s *Store) tradeService() (*trade.Service, error) {
 	}
 	s.tradeSvc = svc
 	s.tradeMu.Unlock()
+	s.notifyReactiveBus()
 	return svc, nil
 }
 

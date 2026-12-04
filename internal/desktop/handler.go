@@ -19,12 +19,13 @@ import (
 	"github.com/fased-ai/fased-app/internal/auth"
 	"github.com/fased-ai/fased-app/internal/connection"
 	"github.com/fased-ai/fased-app/internal/core"
+	"github.com/fased-ai/fased-app/internal/httpapi"
 )
 
 type Handler struct {
 	openBrowser    func(string, string) error
 	dir            string
-	assets         http.Handler
+	assets         fs.FS
 	newClient      func(context.Context, string) (*core.Client, bool, json.RawMessage, error)
 	connectLimiter auth.RateLimiter
 	mu             sync.Mutex
@@ -48,7 +49,7 @@ func newPublicClient(ctx context.Context, dir string) (*core.Client, bool, json.
 func NewHandler(dir string, assets fs.FS) *Handler {
 	return &Handler{
 		dir:         dir,
-		assets:      http.FileServer(http.FS(assets)),
+		assets:      assets,
 		newClient:   newPublicClient,
 		openBrowser: func(url, id string) error { return connection.OpenBrowser(url, id) },
 		poolEnabled: true,
@@ -145,12 +146,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/llms.txt" {
-		if r.Method != "GET" && r.Method != "HEAD" {
-			fail(w, 405, "method not allowed")
-			return
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		h.assets.ServeHTTP(w, r)
+		httpapi.ServeDesktopStaticAsset(w, r, h.assets)
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
