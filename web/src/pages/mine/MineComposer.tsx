@@ -499,7 +499,7 @@ export function MineComposer({
             : entryClosedForSingle
               ? phaseUpper === "REVEAL"
                 ? "Entry closed · Reveal"
-                : "Entry closed · Locked"
+                : "Entry closed · Observe"
               : roundNotOpenedYet
                 ? publicOpenWaitSec > 0
                   ? `Opens in ${publicOpenWaitSec}s`

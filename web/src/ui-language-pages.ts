@@ -10361,11 +10361,11 @@ export const pageCopy = {
     "活跃交易所",
     "활성 거래소",
   ],
-  "Local Market Data Recorder": [
-    "Локальный регистратор рынка",
-    "Grabador local de mercado",
-    "本地行情记录器",
-    "로컬 시장 데이터 레코더",
+  "Perp Data Archiver": [
+    "Локальный архиватор перп-данных",
+    "Archivador de datos perps",
+    "永续合约归档器",
+    "무기한 데이터 아카이버",
   ],
   "Record 24/7": ["Запись 24/7", "Grabar 24/7", "24/7 持续记录", "24/7 기록"],
   "Retention (days)": [

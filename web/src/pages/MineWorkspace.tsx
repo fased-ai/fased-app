@@ -29,6 +29,7 @@ import {
   RefreshCw,
   Settings2,
   SlidersHorizontal,
+  Square,
   Wallet,
   Zap,
 } from "../icons";
@@ -46,8 +47,10 @@ import {
   type UniversalTask,
 } from "../tasks";
 import {
+  activateMining,
   closeMiningSession,
   createMiningSession,
+  deactivateMining,
   DEFAULT_PRESETS,
   deleteMiningStrategy,
   depositMiningSession,
@@ -55,17 +58,21 @@ import {
   fetchFcodStakingState,
   fetchMiningCandles,
   fetchMiningLeaderboard,
+  fetchMiningLifecycle,
   fetchMiningManifest,
   fetchMiningPortfolio,
   fetchMiningProtocolStats,
   fetchMiningStaking,
   fetchMiningStatus,
+  fetchMiningStopPreflight,
   fetchMiningWalletLedger,
   fetchSelfKeeperStatus,
   importMiningSaltBackup,
   listRoleMiningWallets,
   listSavedMiningStrategies,
+  reconcileMiningForStop,
   requestMiningStepUpToken,
+  resumeMining,
   saveMiningStrategy,
   stopMiningSession,
   submitFcodStakeDeposit,
@@ -80,21 +87,28 @@ import {
   submitMiningStake,
   submitMiningUnstake,
   syncMiningManifest,
+  testMiningRpc,
+  toggleMiningSelfKeeper,
   triggerSelfKeeperSweep,
   updateMiningPolicy,
+  updateMiningSettings,
   upsertMiningJournalNote,
   type CandleBar,
   type ClaimableRoundItem,
   type FcodStakingState,
   type LeaderboardResponse,
   type ManifestStatus,
+  type MiningLifecycleStatus,
   type MiningPriceTick,
   type MiningStatus,
   type PortfolioResponse,
   type ProtocolStats,
+  type ReconcileStopResult,
+  type RPCTestResult,
   type SavedStrategy,
   type SelfKeeperStatus,
   type StakingOverviewResponse,
+  type StopPreflightStatus,
   type StrategyPreset,
 } from "../wen-mining";
 import { useUI } from "../ui-preferences";
@@ -884,6 +898,23 @@ export function MineWorkspace() {
   const [policyAllowMainnet, setPolicyAllowMainnet] = useState(false);
   const [manifest, setManifest] = useState<ManifestStatus | null>(null);
   const [selfKeeper, setSelfKeeper] = useState<SelfKeeperStatus | null>(null);
+  const [lifecycle, setLifecycle] = useState<MiningLifecycleStatus | null>(
+    null,
+  );
+  const [stopModalOpen, setStopModalOpen] = useState(false);
+  const [stopPreflight, setStopPreflight] =
+    useState<StopPreflightStatus | null>(null);
+  const [stopIncludeStaking, setStopIncludeStaking] = useState(false);
+  const [stopAckForfeit, setStopAckForfeit] = useState(false);
+  const [stopReconcileResult, setStopReconcileResult] =
+    useState<ReconcileStopResult | null>(null);
+  const [stopError, setStopError] = useState("");
+  const [devnetProfile, setDevnetProfile] = useState<"qa" | "release">("qa");
+  const [rpcTestResult, setRpcTestResult] = useState<RPCTestResult | null>(
+    null,
+  );
+  const [rpcTesting, setRpcTesting] = useState(false);
+  const [customRpcDraft, setCustomRpcDraft] = useState("");
   const [automationModalOpen, setAutomationModalOpen] = useState(false);
   const [saltBackupOpen, setSaltBackupOpen] = useState(false);
   const [saltBackupMode, setSaltBackupMode] = useState<"export" | "import">(
@@ -1088,7 +1119,7 @@ export function MineWorkspace() {
           setSelectedWalletId(activeWalletId);
         }
 
-        const [pf, stk, lb, ss, mf, sk, sq] = await Promise.all([
+        const [pf, stk, lb, ss, mf, sk, sq, lc] = await Promise.all([
           fetchMiningPortfolio(core, cluster, activeWalletId).catch(() => null),
           fetchMiningStaking(core, cluster, activeWalletId).catch(() => null),
           fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
@@ -1096,6 +1127,7 @@ export function MineWorkspace() {
           fetchMiningManifest(core).catch(() => null),
           fetchSelfKeeperStatus(core).catch(() => null),
           listServiceQuotas(core).catch(() => null),
+          fetchMiningLifecycle(core, cluster, activeWalletId).catch(() => null),
         ]);
         if (pf) setPortfolio(pf);
         if (stk) setStaking(stk);
@@ -1103,6 +1135,17 @@ export function MineWorkspace() {
         if (ss?.strategies) setSavedStrategies(ss.strategies);
         if (mf) setManifest(mf);
         if (sk) setSelfKeeper(sk);
+        if (lc) {
+          setLifecycle(lc);
+          if (lc.devnetProfile === "release" || lc.devnetProfile === "qa") {
+            setDevnetProfile(lc.devnetProfile);
+          }
+        } else if (
+          st.devnetProfile === "release" ||
+          st.devnetProfile === "qa"
+        ) {
+          setDevnetProfile(st.devnetProfile);
+        }
         if (sq?.quotas) {
           const hel =
             sq.quotas.find((q) =>
@@ -2638,6 +2681,201 @@ export function MineWorkspace() {
     setWalletPolicyOpen(true);
   }
 
+  async function handleActivateMining() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const lc = await activateMining(core, cluster, selectedWalletId);
+      setLifecycle(lc);
+      setNotice(t("Mining price feed activated."));
+      await loadState();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to activate mining"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResumeMining() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const lc = await resumeMining(core, cluster, selectedWalletId);
+      setLifecycle(lc);
+      setStopModalOpen(false);
+      setNotice(t("Mining resumed."));
+      await loadState();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to resume mining"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function openStopMiningModal() {
+    setStopError("");
+    setStopAckForfeit(false);
+    setStopReconcileResult(null);
+    setStopModalOpen(true);
+    try {
+      const pf = await fetchMiningStopPreflight(
+        core,
+        cluster,
+        selectedWalletId,
+      );
+      setStopPreflight(pf);
+    } catch (err) {
+      setStopError(
+        err instanceof Error ? err.message : t("Failed to inspect positions"),
+      );
+    }
+  }
+
+  async function handleReconcileForStop(stepUpToken?: string) {
+    setBusy(true);
+    setStopError("");
+    try {
+      const res = await reconcileMiningForStop(
+        core,
+        {
+          walletId: selectedWalletId,
+          cluster,
+          includeStaking: stopIncludeStaking,
+        },
+        stepUpToken,
+      );
+      setStopReconcileResult(res);
+      setStopPreflight(res.preflight);
+      setStepUpPending(null);
+      await loadState();
+    } catch (err) {
+      const handled = maybeHandleStepUp(
+        err,
+        "mining-claim-all",
+        (tok) => handleReconcileForStop(tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        setStopError(
+          err instanceof Error
+            ? err.message
+            : t("Failed to reconcile positions"),
+        );
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmStopMining() {
+    setBusy(true);
+    setStopError("");
+    try {
+      const res = await deactivateMining(core, {
+        walletId: selectedWalletId,
+        cluster,
+        force: stopAckForfeit,
+        acknowledgeForfeit: stopAckForfeit,
+      });
+      setLifecycle(res.lifecycle);
+      setStopPreflight(res.preflight);
+      setStopModalOpen(false);
+      setNotice(t("Mining stopped completely."));
+      await loadState();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : t("Unable to stop mining yet");
+      setStopError(msg);
+      const pf = await fetchMiningStopPreflight(
+        core,
+        cluster,
+        selectedWalletId,
+      ).catch(() => null);
+      if (pf) setStopPreflight(pf);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleToggleSelfKeeper() {
+    setBusy(true);
+    setError("");
+    try {
+      const next = !(lifecycle?.selfKeeperEnabled ?? selfKeeper?.running);
+      const lc = await toggleMiningSelfKeeper(
+        core,
+        next,
+        cluster,
+        selectedWalletId,
+      );
+      setLifecycle(lc);
+      setNotice(
+        next ? t("Auto-mining automation enabled.") : t("Auto-mining paused."),
+      );
+      await loadState();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to update auto-mining"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDevnetProfileChange(next: "qa" | "release") {
+    setBusy(true);
+    setError("");
+    try {
+      setDevnetProfile(next);
+      const lc = await updateMiningSettings(
+        core,
+        { devnetProfile: next },
+        cluster,
+        selectedWalletId,
+      );
+      setLifecycle(lc);
+      setNotice(
+        next === "qa"
+          ? t("Switched Devnet profile to QA.")
+          : t("Switched Devnet profile to Release."),
+      );
+      await loadState();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : t("Failed to update profile"),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleTestRpc() {
+    setRpcTesting(true);
+    try {
+      const res = await testMiningRpc(core, {
+        walletId: selectedWalletId,
+        cluster,
+        rpcUrl: customRpcDraft.trim() || undefined,
+      });
+      setRpcTestResult(res);
+    } catch (err) {
+      setRpcTestResult({
+        ok: false,
+        sanitizedHost: lifecycle?.rpcHost || "rpc",
+        latencyMs: 0,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setRpcTesting(false);
+    }
+  }
+
   async function handleCloseNonce(
     item: ClaimableRoundItem,
     stepUpToken?: string,
@@ -4151,6 +4389,69 @@ export function MineWorkspace() {
         </div>
 
         <div className="mine-top-actions">
+          {lifecycle?.stage === "inactive" ? (
+            <button
+              type="button"
+              className="mine-lifecycle-pill is-primary"
+              disabled={busy}
+              onClick={() => void handleActivateMining()}
+            >
+              <Play size={12} aria-hidden="true" />
+              <span>Activate Mining</span>
+            </button>
+          ) : lifecycle?.stage === "stopping" ? (
+            <>
+              <button
+                type="button"
+                className="mine-lifecycle-pill is-warn"
+                disabled={busy}
+                onClick={() => void openStopMiningModal()}
+              >
+                <Square size={11} aria-hidden="true" />
+                <span>Finish Stop</span>
+              </button>
+              <button
+                type="button"
+                className="mine-lifecycle-pill"
+                disabled={busy}
+                onClick={() => void handleResumeMining()}
+              >
+                <Play size={12} aria-hidden="true" />
+                <span>Resume</span>
+              </button>
+            </>
+          ) : (
+            lifecycle && (
+              <>
+                {lifecycle.stage === "ready" && (
+                  <button
+                    type="button"
+                    className={`mine-lifecycle-pill${lifecycle.selfKeeperEnabled ? " is-active" : ""}`}
+                    aria-pressed={lifecycle.selfKeeperEnabled}
+                    disabled={busy}
+                    title="Toggle automatic round claim/reveal automation"
+                    onClick={() => void handleToggleSelfKeeper()}
+                  >
+                    <Zap size={12} aria-hidden="true" />
+                    <span>
+                      Auto-Mining {lifecycle.selfKeeperEnabled ? "On" : "Off"}
+                    </span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mine-lifecycle-pill"
+                  disabled={busy}
+                  title="Reconcile positions and stop mining"
+                  onClick={() => void openStopMiningModal()}
+                >
+                  <Square size={11} aria-hidden="true" />
+                  <span>Stop Mining</span>
+                </button>
+              </>
+            )
+          )}
+
           {revealUntilStr && (
             <span
               className="mine-awake-pill"
@@ -4776,6 +5077,95 @@ export function MineWorkspace() {
             <div
               className={`mine-center-col${chartExpanded ? " is-chart-expanded" : ""}`}
             >
+              {lifecycle?.stage === "inactive" && (
+                <section
+                  className="mine-stage-banner is-inactive"
+                  aria-label="Mining activation required"
+                >
+                  <div className="mine-stage-copy">
+                    <strong>Mining Offline</strong>
+                    <span>
+                      Activate mining to start live BTC/USD price recording,
+                      then connect a Mining wallet and Solana RPC.
+                    </span>
+                  </div>
+                  <div className="mine-stage-actions">
+                    <button
+                      type="button"
+                      className="wrx-primary mine-stage-cta"
+                      disabled={busy}
+                      onClick={() => void handleActivateMining()}
+                    >
+                      <Play size={13} aria-hidden="true" />
+                      <span>Activate Mining</span>
+                    </button>
+                  </div>
+                </section>
+              )}
+              {lifecycle?.stage === "pricing_only" && (
+                <section
+                  className="mine-stage-banner is-pricing"
+                  aria-label="Connect mining wallet and RPC"
+                >
+                  <div className="mine-stage-copy">
+                    <strong>Price Feed Active</strong>
+                    <span>
+                      Attach a Mining wallet &amp; dedicated Solana RPC to
+                      submit rounds.
+                    </span>
+                  </div>
+                  <div className="mine-stage-actions">
+                    <button
+                      type="button"
+                      className="wt-btn-soft mine-stage-btn"
+                      onClick={() => void handleTestRpc()}
+                      disabled={rpcTesting}
+                    >
+                      {rpcTesting ? "Testing…" : "Test RPC"}
+                    </button>
+                    <button
+                      type="button"
+                      className="wrx-primary mine-stage-cta"
+                      onClick={() => openAddMiningWallet()}
+                    >
+                      <Plus size={13} aria-hidden="true" />
+                      <span>Add Mining Wallet</span>
+                    </button>
+                  </div>
+                </section>
+              )}
+              {lifecycle?.stage === "stopping" && (
+                <section
+                  className="mine-stage-banner is-stopping"
+                  aria-label="Mining stopping reconciliation"
+                >
+                  <div className="mine-stage-copy">
+                    <strong>Stopping Mining</strong>
+                    <span>
+                      Reconcile open sessions, claims, or staking positions
+                      before completing shutdown.
+                    </span>
+                  </div>
+                  <div className="mine-stage-actions">
+                    <button
+                      type="button"
+                      className="wt-btn-soft mine-stage-btn"
+                      disabled={busy}
+                      onClick={() => void handleResumeMining()}
+                    >
+                      Resume Mining
+                    </button>
+                    <button
+                      type="button"
+                      className="wrx-primary mine-stage-cta"
+                      disabled={busy}
+                      onClick={() => void openStopMiningModal()}
+                    >
+                      Review &amp; Stop
+                    </button>
+                  </div>
+                </section>
+              )}
               {isBootstrap && protoStats && (
                 <section
                   className="wrx-bootstrap-banner"
@@ -5336,8 +5726,41 @@ export function MineWorkspace() {
               className={`wrx-tel-dot ${telemetryOnline ? "is-ok" : "is-warn"}`}
               aria-hidden="true"
             />
-            {telemetryOnline ? "Live" : "Offline"}
+            {lifecycle?.stage === "inactive"
+              ? "Paused"
+              : telemetryOnline
+                ? "Live"
+                : "Offline"}
           </span>
+          {lifecycle && (
+            <span
+              className="wrx-tel-item wrx-tel-hide-md"
+              title={`Price recorder: ${lifecycle.recorder?.activeFeed || "idle"} (${lifecycle.recorder?.barsStored ?? 0} bars)`}
+            >
+              <i
+                className={`wrx-tel-dot ${lifecycle.recorder?.running && !lifecycle.recorder?.stale ? "is-ok" : "is-warn"}`}
+                aria-hidden="true"
+              />
+              Price Feed {lifecycle.recorder?.running ? "On" : "Off"}
+            </span>
+          )}
+          {(round?.oracleQuorumThreshold ?? 0) > 0 && (
+            <span
+              className="wrx-tel-item wrx-tel-hide-lg"
+              title="On-chain oracle recorder quorum agreement"
+            >
+              <i
+                className={`wrx-tel-dot ${round?.oracleHealthy ? "is-ok" : "is-warn"}`}
+                aria-hidden="true"
+              />
+              Oracle{" "}
+              {Math.max(
+                round?.oracleOpenVotes ?? 0,
+                round?.oracleCloseVotes ?? 0,
+              )}
+              /{round?.oracleQuorumThreshold ?? 2}
+            </span>
+          )}
           <span
             className="wrx-tel-item"
             title="Live round SOL pool vs. 5 SOL full-issuance gate"
@@ -6073,7 +6496,86 @@ export function MineWorkspace() {
               <span>Enable Mainnet mining</span>
             </label>
 
+            {cluster === "devnet" && (
+              <div className="mine-field">
+                <label htmlFor="mine-devnet-profile-sel">
+                  Devnet Program Profile
+                </label>
+                <select
+                  id="mine-devnet-profile-sel"
+                  className="mine-modal-input"
+                  value={devnetProfile}
+                  disabled={busy}
+                  onChange={(e) =>
+                    void handleDevnetProfileChange(
+                      e.target.value === "release" ? "release" : "qa",
+                    )
+                  }
+                >
+                  <option value="qa">Devnet QA (2p7A…6WpG)</option>
+                  <option value="release">Devnet Release (WAcb…p271)</option>
+                </select>
+              </div>
+            )}
+
+            <div className="mine-rpc-diag">
+              <div className="mine-rpc-diag-head">
+                <span>
+                  Solana RPC:{" "}
+                  <strong>{lifecycle?.rpcHost || "public devnet"}</strong>
+                </span>
+                {lifecycle?.usingPublicFallback && (
+                  <span className="wt-pill is-warn">Rate-limited public</span>
+                )}
+              </div>
+              <div className="mine-rpc-diag-row">
+                <input
+                  type="url"
+                  className="mine-modal-input"
+                  placeholder="Optional custom RPC URL to test (Helius / QuickNode)…"
+                  value={customRpcDraft}
+                  onChange={(e) => setCustomRpcDraft(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={rpcTesting}
+                  onClick={() => void handleTestRpc()}
+                >
+                  {rpcTesting ? "Testing…" : "Test RPC"}
+                </button>
+              </div>
+              {rpcTestResult && (
+                <p
+                  className={`mine-rpc-test-msg ${rpcTestResult.ok ? "is-ok" : "is-warn"}`}
+                >
+                  {rpcTestResult.ok
+                    ? `${rpcTestResult.sanitizedHost || "rpc"} · ${rpcTestResult.latencyMs ?? 0}ms · slot ${rpcTestResult.slot ?? "—"}`
+                    : `${rpcTestResult.sanitizedHost || "rpc"}: ${rpcTestResult.error || "failed"}`}
+                </p>
+              )}
+              {lifecycle?.usingPublicFallback && (
+                <p className="mine-muted-note">
+                  Set your own Solana RPC in Wallets for uninterrupted
+                  Devnet/Mainnet execution.
+                </p>
+              )}
+            </div>
+
             <div className="mine-modal-actions">
+              {lifecycle?.miningEnabled && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy}
+                  onClick={() => {
+                    setWalletPolicyOpen(false);
+                    void openStopMiningModal();
+                  }}
+                >
+                  Stop Mining
+                </button>
+              )}
               <button
                 type="button"
                 className="wt-btn-soft"
@@ -6637,6 +7139,150 @@ export function MineWorkspace() {
               </button>
             </div>
           </form>
+        </Dialog>
+      )}
+
+      {stopModalOpen && (
+        <Dialog
+          title="Stop Mining & Reconcile"
+          className="mine-dialog"
+          onClose={() => setStopModalOpen(false)}
+        >
+          <div className="mine-modal-form">
+            {stopPreflight ? (
+              <div className="wt-hairline-table">
+                <div className="wt-hairline-row">
+                  <span>Active Sessions</span>
+                  <strong>{stopPreflight.activeSessions}</strong>
+                </div>
+                <div className="wt-hairline-row">
+                  <span>Unrevealed Commits</span>
+                  <strong>{stopPreflight.unrevealedCommits}</strong>
+                </div>
+                <div className="wt-hairline-row">
+                  <span>In-Flight Rounds</span>
+                  <strong>{stopPreflight.inFlightRounds}</strong>
+                </div>
+                <div className="wt-hairline-row">
+                  <span>Unclaimed Rewards</span>
+                  <strong>
+                    {stopPreflight.claimableRounds} (
+                    {formatSolFloat(
+                      Number(stopPreflight.claimableSolLamports || "0") / 1e9,
+                    )}{" "}
+                    SOL ·{" "}
+                    {formatSatFloat(
+                      Number(stopPreflight.claimableSatAtoms || "0") / 1e9,
+                      {
+                        compact: true,
+                      },
+                    )}{" "}
+                    WENSAT)
+                  </strong>
+                </div>
+                <div className="wt-hairline-row">
+                  <span>Open Nonces / Staked</span>
+                  <strong>
+                    {stopPreflight.openNonces} nonces ·{" "}
+                    {formatSatFloat(
+                      (Number(stopPreflight.wensatActiveAtoms || "0") +
+                        Number(stopPreflight.wensatWarmingAtoms || "0")) /
+                        1e9,
+                      {
+                        compact: true,
+                      },
+                    )}{" "}
+                    WENSAT
+                  </strong>
+                </div>
+              </div>
+            ) : (
+              <p className="mine-muted-note">Inspecting open positions…</p>
+            )}
+
+            <label className="mine-toggle-row">
+              <input
+                type="checkbox"
+                checked={stopIncludeStaking}
+                onChange={(e) => setStopIncludeStaking(e.target.checked)}
+              />
+              <span>
+                Also request WENSAT unstake / FCOD redeem during reconcile
+              </span>
+            </label>
+
+            {stopPreflight &&
+              (stopPreflight.blockingReasons?.length ?? 0) > 0 && (
+                <div className="mine-stop-blockers">
+                  {(stopPreflight.blockingReasons ?? []).map((b, i) => (
+                    <p key={i} className="mine-stop-blocker-line">
+                      • {b}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+            {stopReconcileResult &&
+              (stopReconcileResult.actions?.length ?? 0) > 0 && (
+                <div className="wt-hairline-table">
+                  {(stopReconcileResult.actions ?? []).map((a, i) => (
+                    <div key={i} className="wt-hairline-row">
+                      <span>
+                        {a.step}: {a.detail}
+                      </span>
+                      <strong>{a.status}</strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+            {stopPreflight && !stopPreflight.canStopCompletely && (
+              <label className="mine-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={stopAckForfeit}
+                  onChange={(e) => setStopAckForfeit(e.target.checked)}
+                />
+                <span>
+                  Force stop now and handle remaining open positions manually
+                  later
+                </span>
+              </label>
+            )}
+
+            {stopError && <p className="mine-stop-err">{stopError}</p>}
+
+            <div className="mine-modal-actions">
+              <button
+                type="button"
+                className="wt-btn-soft"
+                onClick={() => setStopModalOpen(false)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="wt-btn-soft"
+                disabled={busy}
+                onClick={() => void handleReconcileForStop()}
+              >
+                Reconcile &amp; Claim All
+              </button>
+              <button
+                type="button"
+                className="wrx-primary wrx-dialog-done-sm"
+                disabled={
+                  busy ||
+                  (stopPreflight
+                    ? !stopPreflight.canStopCompletely && !stopAckForfeit
+                    : false)
+                }
+                onClick={() => void handleConfirmStopMining()}
+              >
+                Stop Mining Completely
+              </button>
+            </div>
+          </div>
         </Dialog>
       )}
     </section>

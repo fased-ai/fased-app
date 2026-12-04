@@ -298,7 +298,7 @@
 
 :root.wt button.f-btn-primary:hover:not(:disabled),
 :root.wt button.wt-btn-rose:hover:not(:disabled) {
-  background-color: var(--shell-primary-hover);
+  background-color: var(--wt-coral-hover);
   background-image: none;
   border-color: transparent;
 }
