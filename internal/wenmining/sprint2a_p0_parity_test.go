@@ -289,3 +289,108 @@ func TestJournalNotesWalletLedgerAndFcodStaking(t *testing.T) {
 		t.Fatalf("expected ErrPolicyDenied when FCOD vault env pins are unset, got %v", err)
 	}
 }
+
+func TestSprint8aWENMechanicsParityFixes(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+
+	// 1. Frozen vault escape MUST allow sol_escape even when MinerBtcRemaining == 0.
+	snapFrozen := rpcSnapshot{
+		Runtime:             &onchain.WENMiningRuntimeAccount{Phase: 1},
+		MinerBTCVaultFrozen: true,
+	}
+	solEsc, partialDual := computeClaimEscapeFlags(snapFrozen, onchain.WENMiningRoundAccount{
+		Start:             1_700_000_000,
+		MinerBtcTotal:     0,
+		MinerBtcRemaining: 0,
+	}, 1_700_001_000)
+	if !solEsc || partialDual {
+		t.Fatalf("expected frozenVaultEscape with remaining==0 to set solEscape=true, partialDual=false; got sol=%v dual=%v", solEsc, partialDual)
+	}
+
+	// 2. WindDown (Phase 3) releases remaining staking BTC stream immediately even when nowSec <= streamEndTs / streamLastTs.
+	dist, rem := projectStakingStreamWithActiveForPhase(1000, 4000, 100, 2000, 3000, 2000, 3)
+	if dist != 5000 || rem != 0 {
+		t.Fatalf("WindDown phase=3 expected full stream release (5000, 0), got (%d, %d)", dist, rem)
+	}
+	st := &onchain.WENMiningStakingStateAccount{
+		TotalActiveStake:   100,
+		StreamRemainingBtc: 1000,
+		StreamLastTs:       2000,
+		StreamEndTs:        5000,
+	}
+	pos := &onchain.WENMiningStakePositionAccount{ActiveStake: 50}
+	if claimable := computeClaimableStakingBtcAtomsForPhase(st, pos, 2000, 3); claimable != 500 {
+		t.Fatalf("WindDown phase=3 expected 500 pro-rata BTC atoms immediately, got %d", claimable)
+	}
+
+	// 3. Custody ClaimDests derives session PDA + owner destinations when ReturnToBudget == false.
+	svc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+	w, err := svc.CreateNativeWallet(ctx, "Parity Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := w.Policy
+	pol.Operations = custody.AllMiningOperations()
+	pol.Programs = []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, custody.EffectiveDevnetProgramID()}
+	pol.SOLCap = custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 500_000_000, MaxDailyRaw: 2_000_000_000}
+	pol.Mining = &custody.MiningPolicy{
+		Cluster:               "devnet",
+		ProgramID:             custody.EffectiveDevnetProgramID(),
+		LedgerID:              custody.EffectiveDevnetLedgerID(),
+		ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+		MaxSOLPerRoundLamport: 500_000_000,
+		MaxDailySOLLamports:   2_000_000_000,
+		AutoClaim:             true,
+	}
+	if _, err := svc.UpdatePolicy(ctx, w.ID, pol, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	revClaim, err := svc.PrepareReview(ctx, custody.PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: custody.MiningOpClaim,
+		WENMining: &custody.WENMiningRequest{
+			Cluster:     "devnet",
+			RoundSlot:   42,
+			EntriesMask: 0x03, // row 0 (session, returnToBudget=false -> 2 dests) + row 1 (direct -> 1 dest)
+			ClaimDests: []custody.WENMiningClaimDest{
+				{Row: 0, SessionRef: 77, ReturnToBudget: false},
+				{Row: 1, SessionRef: 0},
+			},
+		},
+	})
+	if err != nil || revClaim.ID == "" {
+		t.Fatalf("PrepareReview(Claim with ClaimDests) failed: %v", err)
+	}
+
+	// 4. ReclaimLp end-to-end engine dry-run & execution succeeds cleanly.
+	eng, err := NewEngine(Config{DataDir: t.TempDir(), Custody: svc, FixtureMode: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+	lpRev, lpLed, err := eng.SubmitReclaimLp(ctx, ClaimRequest{
+		WalletID:  w.ID,
+		Cluster:   "devnet",
+		RoundSlot: 42,
+		Page:      0,
+		EntryRow:  0,
+		CreateATA: true,
+	})
+	if err != nil || lpRev.Operation != custody.MiningOpReclaimLp || lpLed == nil {
+		t.Fatalf("SubmitReclaimLp failed: rev=%+v led=%+v err=%v", lpRev, lpLed, err)
+	}
+
+	// 5. Phase 0 bootstrap Portfolio VestingProgressPct starts at 0.0 (not 100.0).
+	pf, err := eng.Portfolio(ctx, "devnet", w.ID)
+	if err != nil {
+		t.Fatalf("Portfolio: %v", err)
+	}
+	if pf.VestingProgressPct != 0 {
+		t.Fatalf("expected Phase 0 VestingProgressPct == 0, got %.1f", pf.VestingProgressPct)
+	}
+}

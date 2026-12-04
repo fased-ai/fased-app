@@ -30,7 +30,7 @@ func computeClaimEscapeFlags(snap rpcSnapshot, rk onchain.WENMiningRoundAccount,
 	// - Frozen miner_btc_vault unlocks sol_escape only when miner_btc_total == 0 or grace elapsed,
 	//   and strictly disables partial_dual_escape (!miner_btc_vault_frozen required).
 	freezeGraceElapsed := (snap.Runtime != nil && snap.Runtime.Phase == 3) || (rk.Start > 0 && nowSec >= rk.Start+720+86_400)
-	frozenVaultEscape := snap.MinerBTCVaultFrozen && rk.MinerBtcRemaining > 0 && (rk.MinerBtcTotal == 0 || freezeGraceElapsed)
+	frozenVaultEscape := snap.MinerBTCVaultFrozen && (rk.MinerBtcTotal == 0 || freezeGraceElapsed)
 	allocWeightPos := rk.MinerBtcAllocatedWeight != nil && rk.MinerBtcAllocatedWeight.Sign() > 0
 	timeoutOrDustEscape := rk.MinerBtcRemaining > 0 && rk.MinerBtcTotal == 0 && (freezeGraceElapsed || frozenVaultEscape || rk.MinerBtcRemaining < 10_000_000)
 	solEscape = frozenVaultEscape || (rk.MinerBtcTotal == 0 && rk.MinerBtcRemaining > 0 && allocWeightPos) || timeoutOrDustEscape
@@ -293,10 +293,38 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		e.cacheMu.Unlock()
 	}
 	pagesByKey := make(map[string]onchain.WENMiningPageAccount, len(pageSet))
+	sessionRefSet := make(map[uint64]string)
 	for pk, addr := range pageSet {
 		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpacePage {
 			if pg, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
 				pagesByKey[pk] = pg
+				for _, row := range pg.Rows {
+					if row.Owner == pub && row.SessionRef != 0 {
+						if _, seen := sessionRefSet[row.SessionRef]; !seen {
+							if sAddr, sErr := onchain.WENMiningSessionPDA(bind.ProgramID, bind.LedgerID, pub, row.SessionRef); sErr == nil && sAddr != "" {
+								sessionRefSet[row.SessionRef] = sAddr
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	sessionReturnByRef := make(map[uint64]bool, len(sessionRefSet))
+	if len(sessionRefSet) > 0 {
+		sessRefs := make([]uint64, 0, len(sessionRefSet))
+		sessAddrs := make([]string, 0, len(sessionRefSet))
+		for ref, addr := range sessionRefSet {
+			sessRefs = append(sessRefs, ref)
+			sessAddrs = append(sessAddrs, addr)
+		}
+		if raws, _, _, sErr := e.fetchAccounts(ctx, c, walletID, sessAddrs); sErr == nil {
+			for i, ref := range sessRefs {
+				if i < len(raws) && len(raws[i]) == onchain.WENMiningSpaceSessionState {
+					if st, dErr := onchain.DecodeWENMiningSessionState(raws[i]); dErr == nil {
+						sessionReturnByRef[ref] = st.ReturnToBudget
+					}
+				}
 			}
 		}
 	}
@@ -426,7 +454,9 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 				c, walletID, int64(r.slot), int(r.shardID), int(r.page), int(r.entryRow),
 			)
 		}
-		if !includeClaimed && solDone && btcDone && vestedAtoms == 0 && nonceDone {
+		isWindDown := snap.Runtime != nil && snap.Runtime.Phase == 3
+		canReclaimLp := isWindDown && !matched.LpReclaimed && (matched.LPSolContribution > 0 || matched.LPSatContribution > 0)
+		if !includeClaimed && solDone && btcDone && vestedAtoms == 0 && nonceDone && !canReclaimLp {
 			continue
 		}
 		sel := r.selection
@@ -446,6 +476,14 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 			if w, _, ok := onchain.WENMiningClassifyOpenClose(*rk.Open, *rk.Close, inner, outer); ok {
 				wCopy := w
 				winPtr = &wCopy
+			}
+		}
+		var returnToBudget bool
+		if matched.SessionRef != 0 {
+			if rb, ok := sessionReturnByRef[matched.SessionRef]; ok {
+				returnToBudget = rb
+			} else {
+				returnToBudget = true
 			}
 		}
 		out = append(out, ClaimableRoundItem{
@@ -475,6 +513,10 @@ WHERE kind = 'commit' AND cluster = ? AND wallet_id = ? AND round_slot = ? AND s
 			Exact:             matched.Exact,
 			WinningRange:      winPtr,
 			IsBootstrap:       rk.OriginalPhase == 0,
+			SessionRef:        matched.SessionRef,
+			ReturnToBudget:    returnToBudget,
+			LpReclaimed:       matched.LpReclaimed,
+			CanReclaimLp:      canReclaimLp,
 		})
 	}
 	return out, nil
@@ -513,6 +555,20 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	if mask == 0 {
 		mask = uint8(1 << (req.EntryRow % 8))
 	}
+	claimDests := req.ClaimDests
+	if len(claimDests) == 0 && op == custody.MiningOpClaim && !e.fixture {
+		if items, lErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); lErr == nil {
+			for _, it := range items {
+				if it.RoundSlot == req.RoundSlot && it.ShardID == req.ShardID && it.Page == req.Page && (mask&(1<<(it.EntryRow&7))) != 0 && it.SessionRef != 0 {
+					claimDests = append(claimDests, custody.WENMiningClaimDest{
+						Row:            it.EntryRow,
+						SessionRef:     it.SessionRef,
+						ReturnToBudget: it.ReturnToBudget,
+					})
+				}
+			}
+		}
+	}
 	var rev custody.WalletReview
 	var err error
 	if strings.TrimSpace(req.ReviewID) != "" {
@@ -532,6 +588,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 				Page:              req.Page,
 				EntryRow:          req.EntryRow,
 				EntriesMask:       mask,
+				ClaimDests:        claimDests,
 				BtcMint:           bind.BTCMint,
 				CreateATA:         req.CreateATA && (!req.SolEscape || req.PartialDualEscape),
 				SolEscape:         req.SolEscape,
@@ -687,12 +744,61 @@ func (e *Engine) SubmitFallbackSettle(ctx context.Context, req FallbackSettleReq
 	return rev, &entry, nil
 }
 
+// SubmitReclaimLp reclaims trapped bootstrap LP SOL/WENSAT during WindDown via ReclaimLp (Tag 17/45).
+func (e *Engine) SubmitReclaimLp(ctx context.Context, req ClaimRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
+	c := normalizeCluster(req.Cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if c == "mainnet-beta" && !bind.Enabled {
+		return custody.WalletReview{}, nil, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
+	}
+	if e.custody == nil {
+		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
+	}
+	var rev custody.WalletReview
+	var err error
+	if strings.TrimSpace(req.ReviewID) != "" {
+		rev, err = e.custody.GetReview(ctx, req.WalletID, strings.TrimSpace(req.ReviewID))
+	} else {
+		rev, err = e.custody.PrepareReview(ctx, custody.PrepareReviewRequest{
+			WalletID:    req.WalletID,
+			Operation:   custody.MiningOpReclaimLp,
+			IsBotOrAuto: req.Autonomous,
+			Venue:       "wen-mining",
+			WENMining: &custody.WENMiningRequest{
+				Cluster:   c,
+				ProgramID: bind.ProgramID,
+				LedgerID:  bind.LedgerID,
+				RoundSlot: req.RoundSlot,
+				ShardID:   req.ShardID,
+				Page:      req.Page,
+				EntryRow:  req.EntryRow,
+				CreateATA: req.CreateATA,
+			},
+		})
+	}
+	if err != nil {
+		return custody.WalletReview{}, nil, err
+	}
+	if req.DryRunPreview {
+		return rev, nil, nil
+	}
+	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	if execErr != nil {
+		return rev, nil, execErr
+	}
+	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, false, "reclaim_lp", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	e.invalidateRPCCache(c)
+	e.publish(MiningEvent{Event: "claim.submitted", Cluster: c, RoundSlot: req.RoundSlot})
+	return rev, &entry, nil
+}
+
 type coalescedClaimBatch struct {
 	RoundSlot         uint64
 	ShardID           uint8
 	Page              uint32
 	FirstEntryRow     uint8
 	EntriesMask       uint8
+	ClaimDests        []custody.WENMiningClaimDest
 	SolEscape         bool
 	PartialDualEscape bool
 }
@@ -734,16 +840,32 @@ func coalesceClaimItemsByPage(items []ClaimableRoundItem, asset string) []coales
 		if mask == 0 {
 			mask = uint8(1 << (it.EntryRow & 7))
 		}
+		var destEntry *custody.WENMiningClaimDest
+		if norm == "sol" && it.SessionRef != 0 {
+			destEntry = &custody.WENMiningClaimDest{
+				Row:            it.EntryRow & 7,
+				SessionRef:     it.SessionRef,
+				ReturnToBudget: it.ReturnToBudget,
+			}
+		}
 		if cur, ok := byKey[k]; ok {
 			cur.EntriesMask |= mask
+			if destEntry != nil {
+				cur.ClaimDests = append(cur.ClaimDests, *destEntry)
+			}
 		} else {
 			order = append(order, k)
+			var dests []custody.WENMiningClaimDest
+			if destEntry != nil {
+				dests = []custody.WENMiningClaimDest{*destEntry}
+			}
 			byKey[k] = &coalescedClaimBatch{
 				RoundSlot:         it.RoundSlot,
 				ShardID:           it.ShardID,
 				Page:              it.Page,
 				FirstEntryRow:     it.EntryRow,
 				EntriesMask:       mask,
+				ClaimDests:        dests,
 				SolEscape:         solEsc,
 				PartialDualEscape: dualEsc,
 			}
@@ -783,6 +905,7 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 				Page:              b.Page,
 				EntryRow:          b.FirstEntryRow,
 				EntriesMask:       b.EntriesMask,
+				ClaimDests:        b.ClaimDests,
 				Batch:             true,
 				SolEscape:         b.SolEscape,
 				PartialDualEscape: b.PartialDualEscape,

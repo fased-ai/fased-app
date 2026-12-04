@@ -207,4 +207,30 @@ func TestBuildWENMiningClaimSolBatchTwoDestsSessionAllowance(t *testing.T) {
 	}); err == nil {
 		t.Fatalf("expected > destCount*2 destinations to be rejected")
 	}
+
+	// OpenRoundWithRanges MUST validate inner/outer bounds against WEN bounds [4..50] / [8..200] & outer >= 2*inner.
+	if _, err := BuildWENMiningOpenRoundWithRangesMessage(WENMiningOpenRoundParams{
+		ProgramID:  WENMiningDevnetProgramID,
+		LedgerID:   WENMiningDevnetLedgerID,
+		Payer:      owner,
+		Blockhash:  bh,
+		Slot:       50,
+		ShardCount: 1,
+		InnerBps:   3,
+		OuterBps:   20,
+	}); err == nil {
+		t.Fatalf("expected OpenRoundWithRanges to reject innerBps < 4")
+	}
+	if _, err := BuildWENMiningOpenRoundWithRangesMessage(WENMiningOpenRoundParams{
+		ProgramID:  WENMiningDevnetProgramID,
+		LedgerID:   WENMiningDevnetLedgerID,
+		Payer:      owner,
+		Blockhash:  bh,
+		Slot:       50,
+		ShardCount: 1,
+		InnerBps:   12,
+		OuterBps:   20,
+	}); err == nil {
+		t.Fatalf("expected OpenRoundWithRanges to reject outerBps < 2*innerBps")
+	}
 }

@@ -755,8 +755,13 @@ func appendWENMiningOpenRoundIx(
 		if int(shardCount) > WENMiningMaxShards {
 			return fmt.Errorf("invalid shardCount %d", shardCount)
 		}
-		if (innerBps == 0) != (outerBps == 0) || (innerBps > 0 && innerBps >= outerBps) {
+		if (innerBps == 0) != (outerBps == 0) {
 			return fmt.Errorf("invalid range bounds inner=%d outer=%d", innerBps, outerBps)
+		}
+		if innerBps > 0 {
+			if err := validateWENMiningRangeBounds(innerBps, outerBps); err != nil {
+				return err
+			}
 		}
 		data = wenMiningIxPrefix(WENMiningTagOpenRoundWithRanges, 8+1+2+2)
 		data = append(data, u64LEBytes(slot)...)

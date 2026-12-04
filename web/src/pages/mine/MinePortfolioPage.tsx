@@ -142,6 +142,7 @@ export interface MinePortfolioPageProps {
   onPersistJournalNote?: (slot: number, note: string, tags: string[]) => void;
   onClaimStakingBtc?: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
+  onReclaimLp?: (item: ClaimableRoundItem) => void;
   onDepositSession?: (id: string, amountSol: number) => void;
   onStopSession?: (id: string) => void;
   onCloseSession?: (id: string) => void;
@@ -864,6 +865,7 @@ export function MinePortfolioPage({
   onPersistJournalNote,
   onClaimStakingBtc,
   onCloseNonce,
+  onReclaimLp,
   onDepositSession,
   onStopSession,
   onCloseSession,
@@ -2185,7 +2187,9 @@ export function MinePortfolioPage({
                       className="wrx-proto-kpi"
                       title="Share of committed SOL that landed directly on the winning range (99.5% return). Compare with Round Hit % in Insights, which counts any round with a winning range."
                     >
-                      <span>{isAllScope ? "Overall hit %" : "Hit %"}</span>
+                      <span>
+                        {isAllScope ? "Overall hit %" : "Exact hit %"}
+                      </span>
                       <b>
                         {hitNum !== null ? `${hitNum.toFixed(1)}%` : "—"}
                         {!isAllScope &&
@@ -3387,6 +3391,7 @@ export function MinePortfolioPage({
               onClaimAndStake={onClaimAndStake}
               onClaimStakingBtc={() => onClaimStakingBtc?.()}
               onCloseNonce={onCloseNonce}
+              onReclaimLp={onReclaimLp}
               onSelectRound={(slot) => {
                 if (slot !== null) {
                   if (onOpenRound) onOpenRound(slot);

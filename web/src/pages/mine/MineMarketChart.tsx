@@ -4380,7 +4380,7 @@ function TradingViewCanvas({
                 }}
               >
                 <span className="rmc-alert-dir" aria-hidden="true">
-                  {al.direction === "above" ? "▲" : "▼"}
+                  {al.triggered ? "✓" : al.direction === "above" ? "▲" : "▼"}
                 </span>
                 <b>${al.price.toFixed(2)}</b>
                 {al.triggered && (
@@ -5814,13 +5814,11 @@ export function MineMarketChart({
             )}
             {showBbSqueeze && bbSqueeze?.ready && (
               <span
-                className={`rmc-ind-tag${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
-                style={{
-                  color: bbSqueeze.isSqueeze ? "#D4A24C" : "var(--wt-text-2)",
-                }}
+                className={`rmc-squeeze-pill${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
+                title={`BB Width ${bbSqueeze.widthBps}bps`}
               >
                 {bbSqueeze.isSqueeze
-                  ? "BB Squeeze"
+                  ? "Squeeze"
                   : `BBW ${bbSqueeze.widthBps}bps`}
               </span>
             )}
@@ -6294,7 +6292,7 @@ export function MineMarketChart({
                     type="button"
                     role="menuitemcheckbox"
                     aria-checked={stickyTool}
-                    className={`rmc-dd-item${stickyTool ? " is-selected" : ""}`}
+                    className={`rmc-dd-item rmc-dd-sep${stickyTool ? " is-selected" : ""}`}
                     onClick={() => setStickyTool((v) => !v)}
                   >
                     <span className="rmc-dd-check">
@@ -6306,7 +6304,7 @@ export function MineMarketChart({
                     <button
                       type="button"
                       role="menuitem"
-                      className="rmc-dd-item"
+                      className="rmc-dd-item rmc-dd-danger"
                       onClick={() => {
                         const empty = { alerts: [], trendlines: [] };
                         setDrawings(empty);

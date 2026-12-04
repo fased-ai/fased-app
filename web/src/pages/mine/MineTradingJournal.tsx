@@ -139,7 +139,34 @@ export function MineTradingJournal({
     );
   }
 
-  const maxHourRounds = Math.max(1, ...analytics.hourly.map((h) => h.rounds));
+  const hourlyBlocks = useMemo(() => {
+    const blocks: Array<{
+      startHour: number;
+      label: string;
+      rounds: number;
+      hitPct: number;
+      netSol: number;
+      sat: number;
+    }> = [];
+    for (let b = 0; b < 12; b++) {
+      const h1 = analytics.hourly[b * 2];
+      const h2 = analytics.hourly[b * 2 + 1];
+      const roundsSum = (h1?.rounds ?? 0) + (h2?.rounds ?? 0);
+      const hitSum =
+        (h1?.rounds ?? 0) * (h1?.hitPct ?? 0) +
+        (h2?.rounds ?? 0) * (h2?.hitPct ?? 0);
+      blocks.push({
+        startHour: b * 2,
+        label: `${String(b * 2).padStart(2, "0")}`,
+        rounds: roundsSum,
+        hitPct: roundsSum > 0 ? hitSum / roundsSum : 0,
+        netSol: (h1?.netSol ?? 0) + (h2?.netSol ?? 0),
+        sat: (h1?.sat ?? 0) + (h2?.sat ?? 0),
+      });
+    }
+    return blocks;
+  }, [analytics.hourly]);
+  const maxBlockRounds = Math.max(1, ...hourlyBlocks.map((h) => h.rounds));
   const maxDayRounds = Math.max(1, ...analytics.daily.map((d) => d.rounds));
   const activeBreakdown =
     breakdownTab === "preset" ? analytics.byPreset : analytics.byRegime;
@@ -203,21 +230,27 @@ export function MineTradingJournal({
         </div>
       ) : (
         <>
-          {/* 1. Daily Calendar & 24h Hour-of-Day Heatmaps */}
+          {/* 1. Daily Calendar & 12x 2h Windows Heatmaps */}
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
                 <h4>Daily Activity</h4>
-                <span className="wrx-proto-muted">
-                  {analytics.daily.length}d
-                </span>
+                <div className="wrx-journal-heat-legend">
+                  <span className="wrx-jh-dot is-low" title="Below 30% hit" />
+                  <span className="wrx-jh-dot is-mid" title="30%–49% hit" />
+                  <span className="wrx-jh-dot is-good" title="50%–69% hit" />
+                  <span className="wrx-jh-dot is-strong" title="70%+ hit" />
+                  <span className="wrx-proto-muted">
+                    {analytics.daily.length}d
+                  </span>
+                </div>
               </div>
               {analytics.daily.length > 0 ? (
                 <div className="wrx-journal-cal-grid" role="list">
                   {analytics.daily.map((d) => {
                     const intensity = Math.max(
-                      0.18,
-                      Math.min(1, d.rounds / maxDayRounds),
+                      0.42,
+                      Math.min(1, 0.35 + (d.rounds / maxDayRounds) * 0.65),
                     );
                     const tone =
                       d.hitPct >= 70
@@ -236,8 +269,8 @@ export function MineTradingJournal({
                         title={`${d.date} · ${d.rounds}r · Hit ${d.hitPct.toFixed(0)}% · ${fmtSol(d.netSol, true)} · +${fmtWensat(d.sat)} WENSAT`}
                       >
                         <small>{d.date.slice(5)}</small>
-                        <b>{d.rounds}r</b>
-                        <span>{d.hitPct.toFixed(0)}%</span>
+                        <b>{d.hitPct.toFixed(0)}%</b>
+                        <span>{d.rounds}r</span>
                       </div>
                     );
                   })}
@@ -250,13 +283,21 @@ export function MineTradingJournal({
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
                 <h4>Hour of Day</h4>
-                <span className="wrx-proto-muted">{localTzLabel}</span>
+                <span className="wrx-proto-muted">
+                  12 × 2h · {localTzLabel}
+                </span>
               </div>
               <div className="wrx-journal-hour-grid" role="list">
-                {analytics.hourly.map((h) => {
+                {hourlyBlocks.map((h) => {
                   const intensity =
                     h.rounds > 0
-                      ? Math.max(0.2, Math.min(1, h.rounds / maxHourRounds))
+                      ? Math.max(
+                          0.42,
+                          Math.min(
+                            1,
+                            0.35 + (h.rounds / maxBlockRounds) * 0.65,
+                          ),
+                        )
                       : 0;
                   const tone =
                     h.rounds === 0
@@ -270,18 +311,19 @@ export function MineTradingJournal({
                             : "is-low";
                   return (
                     <div
-                      key={h.hour}
+                      key={h.startHour}
                       role="listitem"
                       className={`wrx-journal-hour-cell ${tone}`}
                       style={{ "--heat": intensity } as CSSProperties}
                       title={
                         h.rounds > 0
-                          ? `${String(h.hour).padStart(2, "0")}:00 · ${h.rounds}r · Hit ${h.hitPct.toFixed(0)}% · ${fmtSol(h.netSol, true)} · +${fmtWensat(h.sat)} WENSAT`
-                          : `${String(h.hour).padStart(2, "0")}:00 · 0r`
+                          ? `${String(h.startHour).padStart(2, "0")}:00–${String(h.startHour + 2).padStart(2, "0")}:00 · ${h.rounds}r · Hit ${h.hitPct.toFixed(0)}% · ${fmtSol(h.netSol, true)} · +${fmtWensat(h.sat)} WENSAT`
+                          : `${String(h.startHour).padStart(2, "0")}:00–${String(h.startHour + 2).padStart(2, "0")}:00 · 0r`
                       }
                     >
-                      <small>{String(h.hour).padStart(2, "0")}</small>
+                      <small>{h.label}</small>
                       <b>{h.rounds > 0 ? `${h.hitPct.toFixed(0)}%` : "·"}</b>
+                      <span>{h.rounds > 0 ? `${h.rounds}r` : "—"}</span>
                     </div>
                   );
                 })}
@@ -289,62 +331,69 @@ export function MineTradingJournal({
             </div>
           </div>
 
-          {/* 3. Predicted vs Actual A..E Matrix + Curve Shape / Vol Regime Breakdown */}
+          {/* 3. Actual vs Curve A..E Matrix + Curve Shape / Vol Regime Breakdown */}
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Predicted vs Actual</h4>
-                <span className="wrx-proto-muted">Curve % / Actual %</span>
+                <h4>Actual vs Curve</h4>
+                <span className="wrx-proto-muted">Actual % / Curve %</span>
               </div>
               <div className="wrx-journal-matrix">
-                {analytics.rangeMatrix.map((row) => (
-                  <div key={row.letter} className="wrx-journal-matrix-row">
-                    <span
-                      className="wrx-journal-rng"
-                      style={{ color: RANGE_SPECTRUM_COLORS[row.range] }}
-                    >
-                      {row.letter}
-                    </span>
-                    <div
-                      className="wrx-journal-matrix-bars"
-                      title={`Curve ${row.allocPct}% vs Actual ${row.actualHitPct}% (${row.hits} hits)`}
-                    >
-                      <div className="wrx-journal-bar-track">
-                        <i
-                          className="is-alloc"
-                          style={{
-                            width: `${Math.min(100, row.allocPct)}%`,
-                            background: RANGE_SPECTRUM_COLORS[row.range],
-                          }}
-                        />
+                {analytics.rangeMatrix.map((row) => {
+                  const barColor = RANGE_SPECTRUM_COLORS[row.range];
+                  const primaryPct = analytics.hasActualOutcomes
+                    ? row.actualHitPct
+                    : row.allocPct;
+                  return (
+                    <div key={row.letter} className="wrx-journal-matrix-row">
+                      <span
+                        className="wrx-journal-rng"
+                        style={{ color: barColor }}
+                      >
+                        {row.letter}
+                      </span>
+                      <div
+                        className="wrx-journal-matrix-bars"
+                        title={`Actual Hit ${row.actualHitPct.toFixed(0)}% (${row.hits} hits) · Curve ${row.allocPct.toFixed(0)}%`}
+                      >
+                        <div className="wrx-journal-bar-track is-primary">
+                          <i
+                            className="is-hit-pill"
+                            style={{
+                              width: `${Math.max(primaryPct > 0 ? 4 : 0, Math.min(100, primaryPct))}%`,
+                              background: barColor,
+                            }}
+                          />
+                        </div>
+                        <div className="wrx-journal-bar-track">
+                          <i
+                            className="is-alloc"
+                            style={{
+                              width: `${Math.max(row.allocPct > 0 ? 4 : 0, Math.min(100, row.allocPct))}%`,
+                              background: barColor,
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="wrx-journal-bar-track">
-                        <i
-                          className="is-actual"
-                          style={{
-                            width: `${Math.min(100, row.actualHitPct)}%`,
-                          }}
-                        />
-                      </div>
-                    </div>
-                    <span className="wrx-journal-matrix-nums">
-                      <em>{row.allocPct.toFixed(0)}%</em>
-                      <small>/</small>
-                      <b>
+                      <span className="wrx-journal-matrix-nums">
+                        <b>
+                          {analytics.hasActualOutcomes
+                            ? `${row.actualHitPct.toFixed(0)}%`
+                            : "—"}
+                        </b>
+                        <small>/</small>
+                        <em>{row.allocPct.toFixed(0)}%</em>
+                      </span>
+                      <span
+                        className={`wrx-journal-edge ${row.edgePct > 4 ? "is-pos" : row.edgePct < -4 ? "is-neg" : ""}`}
+                      >
                         {analytics.hasActualOutcomes
-                          ? `${row.actualHitPct.toFixed(0)}%`
+                          ? `${row.edgePct > 0 ? "+" : ""}${row.edgePct.toFixed(0)}%`
                           : "—"}
-                      </b>
-                    </span>
-                    <span
-                      className={`wrx-journal-edge ${row.edgePct > 4 ? "is-pos" : row.edgePct < -4 ? "is-neg" : ""}`}
-                    >
-                      {analytics.hasActualOutcomes
-                        ? `${row.edgePct > 0 ? "+" : ""}${row.edgePct.toFixed(0)}%`
-                        : "—"}
-                    </span>
-                  </div>
-                ))}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -438,7 +487,8 @@ export function MineTradingJournal({
                           />
                         </form>
                       ) : (
-                        <span
+                        <button
+                          type="button"
                           className="wrx-journal-note-text"
                           onClick={() => {
                             setEditingSlot(slot);
@@ -447,7 +497,7 @@ export function MineTradingJournal({
                           title="Click to edit note"
                         >
                           {note || "Add note…"}
-                        </span>
+                        </button>
                       )}
                     </div>
                     <button

@@ -118,10 +118,10 @@ type PipelineEvalResult struct {
 
 var pipelinePresetBps = map[string][5]int{
 	"wide":      {2000, 2000, 2000, 2000, 2000},
-	"center":    {0, 2000, 6000, 2000, 0},
-	"trendUp":   {0, 1000, 2000, 4000, 3000},
-	"trendDown": {3000, 4000, 2000, 1000, 0},
-	"tails":     {3500, 1000, 1000, 1000, 3500},
+	"center":    {500, 1500, 6000, 1500, 500},
+	"trendUp":   {500, 1000, 1500, 4500, 2500},
+	"trendDown": {2500, 4500, 1500, 1000, 500},
+	"tails":     {4000, 1000, 0, 1000, 4000},
 }
 
 func validRulePresetOption(v string) bool {
@@ -342,8 +342,19 @@ func calcPipelineEmaLast(bars []CandleBar, period int) float64 {
 		return 0
 	}
 	k := 2.0 / float64(period+1)
-	ema := bars[0].Close
-	for i := 1; i < len(bars); i++ {
+	if len(bars) < period || period <= 0 {
+		ema := bars[0].Close
+		for i := 1; i < len(bars); i++ {
+			ema = bars[i].Close*k + ema*(1-k)
+		}
+		return ema
+	}
+	var sum float64
+	for i := 0; i < period; i++ {
+		sum += bars[i].Close
+	}
+	ema := sum / float64(period)
+	for i := period; i < len(bars); i++ {
 		ema = bars[i].Close*k + ema*(1-k)
 	}
 	return ema
@@ -730,7 +741,7 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 	}
 
 	bounds := [4]float64{float64(-outerBps), float64(-innerBps), float64(innerBps), float64(outerBps)}
-	scoreWeights := func(wBps [5]int, win uint8, moveBpsExact float64) (retFrac float64, hit bool) {
+	scoreWeights := func(wBps [5]int, win uint8, moveBpsExact float64) (retFrac float64, exactWeight float64) {
 		for sel := 0; sel < 5; sel++ {
 			wf := float64(wBps[sel]) / 10000.0
 			if wf <= 0 {
@@ -743,7 +754,7 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 			switch dist {
 			case 0:
 				retFrac += wf * 0.995
-				hit = true
+				exactWeight = wf
 			case 1:
 				var edge float64
 				if sel < int(win) {
@@ -758,13 +769,12 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 				retFrac += wf * 0.90
 			}
 		}
-		return retFrac, hit
+		return retFrac, exactWeight
 	}
 
 	wideBps := pipelinePresetBps["wide"]
 	cumNet, wideCumNet, peak, maxDD := 0.0, 0.0, 0.0, 0.0
-	hits := 0
-	slotStepIdx := 0
+	exactStakeSum := 0.0
 
 	for i := warmup; i < len(bars); i++ {
 		bar := bars[i]
@@ -772,25 +782,37 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 			continue
 		}
 		out.RoundsEvaluated++
-		if !IsInSessionWindow(bar.Time, safe.Schedule.SessionWindow) {
+		roundIdx := i - warmup
+		if (safe.Schedule.EveryN > 1 && roundIdx%safe.Schedule.EveryN != 0) || !IsInSessionWindow(bar.Time, safe.Schedule.SessionWindow) {
 			continue
 		}
-		if safe.Schedule.EveryN > 1 && slotStepIdx%safe.Schedule.EveryN != 0 {
-			slotStepIdx++
-			continue
-		}
-		slotStepIdx++
 
-		// Zero-lookahead: strictly prior closed bars bars[:i].
-		eval := EvaluatePipelineLive(safe, bars[:i], innerBps, outerBps)
+		// Zero-lookahead: strictly prior closed bars (64-bar window matching WEN backtestPipeline).
+		priorBars := bars[:i]
+		if len(priorBars) > 64 {
+			priorBars = priorBars[len(priorBars)-64:]
+		}
+		eval := EvaluatePipelineLive(safe, priorBars, innerBps, outerBps)
 		moveExact := ((bar.Close - bar.Open) / bar.Open) * 10000.0
 		moveBps := int(math.Round(moveExact))
-		win := winningBucketFromMoveBps(moveBps, innerBps, outerBps)
+		var win uint8
+		switch {
+		case moveExact < -float64(outerBps):
+			win = 0
+		case moveExact < -float64(innerBps):
+			win = 1
+		case moveExact < float64(innerBps):
+			win = 2
+		case moveExact < float64(outerBps):
+			win = 3
+		default:
+			win = 4
+		}
 		if bar.WinningRange != nil && *bar.WinningRange <= 4 {
 			win = *bar.WinningRange
 		}
 
-		retFrac, hit := scoreWeights(eval.RecommendedWeights, win, moveExact)
+		retFrac, exactWeight := scoreWeights(eval.RecommendedWeights, win, moveExact)
 		wideFrac, _ := scoreWeights(wideBps, win, moveExact)
 		perRound := safe.Sizing.PerRoundSol
 		retSol := perRound * retFrac
@@ -800,11 +822,9 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 		out.RoundsPlayed++
 		out.TotalCommitted += perRound
 		out.TotalReturned += retSol
+		exactStakeSum += perRound * exactWeight
 		cumNet += roundNet
 		wideCumNet += wideRoundNet
-		if hit {
-			hits++
-		}
 		if cumNet > peak {
 			peak = cumNet
 		}
@@ -823,7 +843,7 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 			NetSOL:           math.Round(roundNet*1e6) / 1e6,
 			CumulativeNetSOL: math.Round(cumNet*1e6) / 1e6,
 			WideNetSOL:       math.Round(wideCumNet*1e6) / 1e6,
-			Hit:              hit,
+			Hit:              exactWeight > 0,
 		})
 		if safe.Sizing.MaxDrawdownSol != nil && *safe.Sizing.MaxDrawdownSol > 0 && maxDD >= *safe.Sizing.MaxDrawdownSol {
 			out.StoppedByDD = true
@@ -835,8 +855,8 @@ func BacktestPipeline(p PipelineSpec, bars []CandleBar, innerBps, outerBps int) 
 	out.WideNetSOL = math.Round(wideCumNet*1e6) / 1e6
 	out.EdgeVsWideSOL = math.Round((cumNet-wideCumNet)*1e6) / 1e6
 	out.MaxDrawdownSOL = math.Round(maxDD*1e6) / 1e6
-	if out.RoundsPlayed > 0 {
-		out.HitRatePct = math.Round((float64(hits)/float64(out.RoundsPlayed))*1000) / 10
+	if out.TotalCommitted > 0 {
+		out.HitRatePct = math.Round((exactStakeSum/out.TotalCommitted)*1000) / 10
 	}
 	return out
 }

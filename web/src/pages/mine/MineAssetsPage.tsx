@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
@@ -491,6 +491,31 @@ export function formatCountdownSec(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
+const LiveRoundCountdown = memo(function LiveRoundCountdown({
+  endsAt,
+  fallbackSec,
+}: {
+  endsAt?: number;
+  fallbackSec?: number;
+}) {
+  const [sec, setSec] = useState<number>(() =>
+    endsAt && endsAt > 0
+      ? Math.max(0, Math.round(endsAt - Date.now() / 1000))
+      : Math.max(0, Math.round(fallbackSec ?? 0)),
+  );
+  useEffect(() => {
+    const compute = () =>
+      endsAt && endsAt > 0
+        ? Math.max(0, Math.round(endsAt - Date.now() / 1000))
+        : Math.max(0, Math.round(fallbackSec ?? 0));
+    setSec(compute());
+    if (!endsAt || endsAt <= 0) return;
+    const t = window.setInterval(() => setSec(compute()), 1000);
+    return () => window.clearInterval(t);
+  }, [endsAt, fallbackSec]);
+  return <>{formatCountdownSec(sec)}</>;
+});
+
 function formatRoundTimestamp(sec: number | undefined): string {
   if (!sec || !Number.isFinite(sec) || sec <= 0) return "—";
   const d = new Date(sec * 1000);
@@ -692,7 +717,6 @@ interface MineAssetsPageProps {
   staking: StakingOverviewResponse | null;
   portfolio: PortfolioResponse | null;
   round?: RoundTelemetry;
-  countdownSec: number;
   cluster: "devnet" | "mainnet-beta";
   online?: boolean;
   loading?: boolean;
@@ -709,7 +733,6 @@ export function MineAssetsPage({
   staking,
   portfolio,
   round,
-  countdownSec,
   cluster,
   online = true,
   loading = false,
@@ -1469,9 +1492,10 @@ export function MineAssetsPage({
         : minerMode === "active"
           ? activeList
           : missedList;
+    const ranked = base.map((m, i) => ({ ...m, __globalRank: i + 1 }));
     const q = walletFilter.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q) return ranked;
+    return ranked.filter(
       (m) =>
         m.address.toLowerCase().includes(q) ||
         m.shortAddress.toLowerCase().includes(q),
@@ -2036,13 +2060,13 @@ export function MineAssetsPage({
                       <i
                         style={{
                           width: "90%",
-                          background: "var(--wt-range-a)",
+                          background: "var(--mine-split-sat)",
                         }}
                       />
                       <i
                         style={{
                           width: "10%",
-                          background: "var(--wt-range-c)",
+                          background: "var(--mine-split-proto)",
                         }}
                       />
                     </>
@@ -2051,25 +2075,25 @@ export function MineAssetsPage({
                       <i
                         style={{
                           width: "72%",
-                          background: "var(--wt-range-d)",
+                          background: "var(--mine-split-sol)",
                         }}
                       />
                       <i
                         style={{
                           width: "13%",
-                          background: "var(--wt-range-e)",
+                          background: "var(--mine-split-sat)",
                         }}
                       />
                       <i
                         style={{
                           width: "10%",
-                          background: "var(--wt-range-c)",
+                          background: "var(--mine-split-proto)",
                         }}
                       />
                       <i
                         style={{
                           width: "5%",
-                          background: "var(--wt-range-a)",
+                          background: "var(--mine-split-burn)",
                         }}
                       />
                     </>
@@ -3306,7 +3330,6 @@ export function MineAssetsPage({
                         <th>#</th>
                         <th>Miner</th>
                         <th>Curve</th>
-                        <th>Form</th>
                         <th>Hit %</th>
                         <th>
                           {minerMode === "missed"
@@ -3329,19 +3352,19 @@ export function MineAssetsPage({
                     <tbody>
                       {loading ? (
                         <tr>
-                          <td colSpan={9} className="wrx-table-empty">
+                          <td colSpan={8} className="wrx-table-empty">
                             Loading miner rankings…
                           </td>
                         </tr>
                       ) : !leaderboard ? (
                         <tr>
-                          <td colSpan={9} className="wrx-table-empty">
+                          <td colSpan={8} className="wrx-table-empty">
                             Protocol leaderboard feed unavailable.
                           </td>
                         </tr>
                       ) : visibleMiners.length === 0 ? (
                         <tr>
-                          <td colSpan={9} className="wrx-table-empty">
+                          <td colSpan={8} className="wrx-table-empty">
                             {walletFilter.trim()
                               ? "No wallets match that filter."
                               : "No settled miner stats in this timeframe yet."}
@@ -3376,13 +3399,14 @@ export function MineAssetsPage({
                                   ),
                                 )
                               : null;
+                          const intel = minerIntelByWallet.get(m.address);
                           return (
                             <tr
                               key={m.address}
                               className={isYou ? "is-selected" : undefined}
                             >
                               <th scope="row" className="mono">
-                                {idx + 1}
+                                {m.__globalRank ?? idx + 1}
                               </th>
                               <td>
                                 <span className="wrx-miner-cell">
@@ -3401,27 +3425,14 @@ export function MineAssetsPage({
                                 </span>
                               </td>
                               <td>
-                                {(() => {
-                                  const intel = minerIntelByWallet.get(
-                                    m.address,
-                                  );
-                                  return intel?.pcts ? (
-                                    <MinerMiniFingerprint
-                                      pcts={intel.pcts}
-                                      archetype={intel.archetype}
-                                    />
-                                  ) : (
-                                    <RangeLetter index={m.favoriteRange} />
-                                  );
-                                })()}
-                              </td>
-                              <td>
-                                <MinerFormDots
-                                  form={
-                                    minerIntelByWallet.get(m.address)?.form ??
-                                    []
-                                  }
-                                />
+                                {intel?.pcts ? (
+                                  <MinerMiniFingerprint
+                                    pcts={intel.pcts}
+                                    archetype={intel.archetype}
+                                  />
+                                ) : (
+                                  <RangeLetter index={m.favoriteRange} />
+                                )}
                               </td>
                               <td
                                 className={`mono${hitPct >= 35 ? " wrx-lb-pos" : ""}`}
@@ -3433,9 +3444,16 @@ export function MineAssetsPage({
                                 </small>
                               </td>
                               <td className="mono">
-                                {minerMode === "missed"
-                                  ? `${m.worstLossStreak ?? m.lossRounds ?? 0} missed`
-                                  : `${m.currentStreak ?? 0} (best ${m.bestStreak ?? 0})`}
+                                <div className="wrx-miner-streak-cell">
+                                  <span>
+                                    {minerMode === "missed"
+                                      ? `${m.worstLossStreak ?? m.lossRounds ?? 0} missed`
+                                      : `${m.currentStreak ?? 0} (best ${m.bestStreak ?? 0})`}
+                                  </span>
+                                  {intel && intel.form.length > 0 && (
+                                    <MinerFormDots form={intel.form} />
+                                  )}
+                                </div>
                               </td>
                               {minerMode === "missed" ? (
                                 <td
@@ -3782,7 +3800,10 @@ export function MineAssetsPage({
                               </span>
                             </td>
                             <td className="mono wrx-lb-muted">
-                              {formatCountdownSec(countdownSec)}
+                              <LiveRoundCountdown
+                                endsAt={round.endsAt}
+                                fallbackSec={round.remainingSec}
+                              />
                             </td>
                             <td
                               className="mono"
@@ -4011,7 +4032,10 @@ export function MineAssetsPage({
                       Live
                     </span>
                     <span className="wrx-lb-muted mono">
-                      {formatCountdownSec(countdownSec)}
+                      <LiveRoundCountdown
+                        endsAt={round.endsAt}
+                        fallbackSec={round.remainingSec}
+                      />
                     </span>
                     <span className="mono">
                       {formatSolFloat(round.totalPoolSol ?? 0, {

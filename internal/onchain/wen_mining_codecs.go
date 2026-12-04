@@ -232,11 +232,12 @@ func DecodeWENMiningRuntime(data []byte) (WENMiningRuntimeAccount, error) {
 	if err != nil {
 		return WENMiningRuntimeAccount{}, err
 	}
+	// Legacy truncated Runtime account defaults match token/sat/wen-genesis/satcoin-mining/src/lean_v1/state.rs:160-165.
 	out := WENMiningRuntimeAccount{
-		TGEBps:          WENMiningDefaultTGEBps,
-		VestingDuration: WENMiningBootstrapVestingSec,
-		BoostBudgetSat:  uint32(WENMiningDefaultBoostBudget),
-		BoostMultiplier: uint8(WENMiningDefaultBoostMult),
+		TGEBps:          2500,
+		VestingDuration: 604800,
+		BoostBudgetSat:  60000,
+		BoostMultiplier: 8,
 	}
 	readKey := func() (string, error) {
 		k, e := r.key()

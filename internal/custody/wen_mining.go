@@ -173,6 +173,14 @@ type WENMiningRevealItem struct {
 	SaltHex   string `json:"saltHex"`
 }
 
+// WENMiningClaimDest describes a single row's destination routing inside a batched SOL claim.
+// When SessionRef != 0, Custody derives the owner's Session PDA directly so external callers cannot redirect funds.
+type WENMiningClaimDest struct {
+	Row            uint8  `json:"row"`
+	SessionRef     uint64 `json:"sessionRef,string,omitempty"`
+	ReturnToBudget bool   `json:"returnToBudget,omitempty"`
+}
+
 // WENMiningRequest parameterizes a mining.wen.* review.
 type WENMiningRequest struct {
 	Cluster              string                `json:"cluster,omitempty"`
@@ -190,6 +198,7 @@ type WENMiningRequest struct {
 	SaltHex              string                `json:"saltHex,omitempty"`
 	CommitItems          []WENMiningCommitItem `json:"commitItems,omitempty"`
 	RevealItems          []WENMiningRevealItem `json:"revealItems,omitempty"`
+	ClaimDests           []WENMiningClaimDest  `json:"claimDests,omitempty"`
 	PrependOpenRound     bool                  `json:"prependOpenRound,omitempty"`
 	GovernanceConfigAddr string                `json:"governanceConfigAddr,omitempty"`
 	EntriesMask          uint8                 `json:"entriesMask,omitempty"`
@@ -534,6 +543,7 @@ type preparedMiningDetails struct {
 	AmountLamports       uint64
 	SatAmountAtoms       uint64
 	EntriesMask          uint8
+	ClaimDests           []WENMiningClaimDest
 	BTCMint              string
 	CreateATA            bool
 	SolEscape            bool
@@ -681,6 +691,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	out.Nonce = m.Nonce
 	out.Selection = m.Selection
 	out.EntriesMask = m.EntriesMask
+	out.ClaimDests = slices.Clone(m.ClaimDests)
 	out.CreateATA = m.CreateATA
 	out.SolEscape = m.SolEscape
 	out.PrependOpenRound = m.PrependOpenRound
@@ -1092,17 +1103,54 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			MicroLam:  priorityFee,
 		})
 	case MiningOpClaim:
+		var claimDests [][32]byte
+		if len(md.ClaimDests) > 0 {
+			byRow := make(map[uint8]WENMiningClaimDest, len(md.ClaimDests))
+			hasSession := false
+			for _, cd := range md.ClaimDests {
+				byRow[cd.Row&7] = cd
+				if cd.SessionRef != 0 {
+					hasSession = true
+				}
+			}
+			if hasSession {
+				ownerB58 := onchain.Base58(feePayer[:])
+				for row := uint8(0); row < 8; row++ {
+					if md.EntriesMask&(1<<row) == 0 {
+						continue
+					}
+					cd, ok := byRow[row]
+					if !ok || cd.SessionRef == 0 {
+						claimDests = append(claimDests, feePayer)
+						continue
+					}
+					sessAddr, sErr := onchain.WENMiningSessionPDA(md.ProgramID, md.LedgerID, ownerB58, cd.SessionRef)
+					if sErr != nil {
+						return nil, sErr
+					}
+					_, sessPK, kErr := ValidateSolanaPublicAddress(sessAddr)
+					if kErr != nil {
+						return nil, kErr
+					}
+					claimDests = append(claimDests, sessPK)
+					if !cd.ReturnToBudget {
+						claimDests = append(claimDests, feePayer)
+					}
+				}
+			}
+		}
 		return onchain.BuildWENMiningClaimSolBatchMessage(onchain.WENMiningClaimSolParams{
-			ProgramID:   md.ProgramID,
-			LedgerID:    md.LedgerID,
-			FeePayer:    feePayer,
-			Destination: feePayer,
-			Blockhash:   bh,
-			Slot:        md.RoundSlot,
-			ShardID:     md.ShardID,
-			Page:        md.Page,
-			EntriesMask: md.EntriesMask,
-			MicroLam:    priorityFee,
+			ProgramID:    md.ProgramID,
+			LedgerID:     md.LedgerID,
+			FeePayer:     feePayer,
+			Destination:  feePayer,
+			Destinations: claimDests,
+			Blockhash:    bh,
+			Slot:         md.RoundSlot,
+			ShardID:      md.ShardID,
+			Page:         md.Page,
+			EntriesMask:  md.EntriesMask,
+			MicroLam:     priorityFee,
 		})
 	case MiningOpClaimSat:
 		return onchain.BuildWENMiningClaimSatMessage(onchain.WENMiningClaimTokenParams{

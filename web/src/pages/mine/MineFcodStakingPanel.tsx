@@ -716,11 +716,6 @@ export function MineFcodStakingPanel({
                 <strong className="wrx-big-num">
                   1 xFCOD = {rateText} <small>FCOD</small>
                 </strong>
-                <span className="wrx-sub-metric">
-                  {configured
-                    ? `Vault share ${realWalletSharePct.toFixed(2)}%`
-                    : `${policy.fcodShareBaselinePct}% baseline (up to ${policy.fcodShareTargetCeilingPct}%) · ${policy.streamDays}d linear stream`}
-                </span>
               </div>
             </div>
 

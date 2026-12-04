@@ -223,7 +223,7 @@ func TestSelfKeeperDynamicPipelineDispatchWindowAndDrawdownGuard(t *testing.T) {
 	if byID[sAsia.ID].RoundsPlayed != 1 || byID[sAsia.ID].LastPipelineBranch != "bullish" {
 		t.Fatalf("expected Asia dynamic session to play 1 round with bullish branch, got %+v", byID[sAsia.ID])
 	}
-	wantBuckets := [5]uint16{0, 1000, 2000, 4000, 3000}
+	wantBuckets := [5]uint16{500, 1000, 1500, 4500, 2500}
 	if gotBuckets := BucketsFromCurve(byID[sAsia.ID].Curve); gotBuckets != wantBuckets {
 		t.Fatalf("expected dynamically selected trendUp weights %v, got %v", wantBuckets, gotBuckets)
 	}
@@ -295,10 +295,48 @@ func TestBacktestPipelineForfeitureMatchesOnChainConstants(t *testing.T) {
 	if bt.RoundsPlayed == 0 {
 		t.Fatal("expected non-zero RoundsPlayed")
 	}
-	// Tails preset is {3500,1000,1000,1000,3500}; on 0 bps move (inner=5, outer=20, prox=0.5):
-	// ret = 0.10*0.995 + 0.20*(0.90 + 0.05*0.5) + 0.70*0.90 = 0.9145 (vs legacy broken 0.8870).
-	wantNet := float64(bt.RoundsPlayed) * 0.1 * (0.9145 - 1.0)
+	// Tails preset is {4000,1000,0,1000,4000}; on 0 bps move (inner=5, outer=20, prox=0.5):
+	// ret = 0*0.995 + 0.20*(0.90 + 0.05*0.5) + 0.80*0.90 = 0.9050.
+	wantNet := float64(bt.RoundsPlayed) * 0.1 * (0.905 - 1.0)
 	if bt.NetSOL < wantNet-0.0001 || bt.NetSOL > wantNet+0.0001 {
-		t.Fatalf("expected on-chain forfeiture NetSOL=%.6f (0.9145 payout), got %.6f", wantNet, bt.NetSOL)
+		t.Fatalf("expected on-chain forfeiture NetSOL=%.6f (0.905 payout), got %.6f", wantNet, bt.NetSOL)
+	}
+	if bt.HitRatePct != 0 {
+		t.Fatalf("expected 0.0%% stake-weighted hit rate on 0%% bucket C tails preset, got %.1f%%", bt.HitRatePct)
+	}
+}
+
+func TestPipelineEmaSMASeedAndStakeWeightedHitRate(t *testing.T) {
+	t.Parallel()
+	bars := make([]CandleBar, 10)
+	for i := range bars {
+		bars[i] = CandleBar{Time: int64(1_760_000_000 + i*600), Open: 100, High: 101, Low: 99, Close: float64(10 + i*10)}
+	}
+	// Period 5: SMA(10,20,30,40,50) = 30; k = 2/6 = 1/3.
+	// Step 5 (60): 30 + (60-30)/3 = 40; Step 6 (70): 50; Step 7 (80): 60; Step 8 (90): 70; Step 9 (100): 80.
+	gotEma := calcPipelineEmaLast(bars, 5)
+	if math.Abs(gotEma-80.0) > 1e-6 {
+		t.Fatalf("expected SMA-seeded EMA(5)=80.0, got %.6f", gotEma)
+	}
+
+	// Flat 50/50 center/B on bucket C rounds => stake-weighted HitRatePct MUST be 50.0% (not 100%).
+	flatBars := make([]CandleBar, 30)
+	for i := range flatBars {
+		flatBars[i] = CandleBar{Time: int64(1_760_000_000 + i*600), Open: 100_000, High: 100_005, Low: 99_995, Close: 100_000, Volume: 1}
+	}
+	halfSpec := SanitizePipeline(PipelineSpec{
+		Schema:   PipelineSchemaV1,
+		ID:       "half-hit",
+		Name:     "Half Hit",
+		Schedule: PipelineSchedule{DurationHours: 4, EveryN: 1, SessionWindow: "all"},
+		Rules:    PipelineRules{Squeeze: "custom", HighVol: "custom", Bullish: "custom", Bearish: "custom", Neutral: "custom"},
+		CustomWeights: map[string][]int{
+			"neutral": {0, 5000, 5000, 0, 0},
+		},
+		Sizing: PipelineSizing{PerRoundSol: 0.1},
+	})
+	bt := BacktestPipeline(halfSpec, flatBars, 5, 20)
+	if bt.HitRatePct != 50.0 {
+		t.Fatalf("expected 50.0%% stake-weighted HitRatePct, got %.1f%%", bt.HitRatePct)
 	}
 }

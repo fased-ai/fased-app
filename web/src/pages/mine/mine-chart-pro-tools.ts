@@ -65,40 +65,75 @@ export function computeMacd(
   const macd: Array<{ time: number; value: number }> = [];
   const signal: Array<{ time: number; value: number }> = [];
   const histogram: Array<{ time: number; value: number; color: string }> = [];
-  if (!Array.isArray(bars) || bars.length < slow + 2) {
+  if (
+    !Array.isArray(bars) ||
+    bars.length < slow + 2 ||
+    fast <= 0 ||
+    slow <= fast
+  ) {
     return { macd, signal, histogram };
   }
 
   const kFast = 2 / (fast + 1);
   const kSlow = 2 / (slow + 1);
   const kSig = 2 / (signalPeriod + 1);
-  let emaFast = bars[0].close;
-  let emaSlow = bars[0].close;
-  let emaSig = 0;
-  let sigReady = false;
 
-  for (let i = 0; i < bars.length; i++) {
+  // SMA-seed both fast & slow EMAs matching wen/src/features/mining/chart-pro-tools.mjs.
+  let emaFast = 0;
+  for (let i = 0; i < fast; i++) emaFast += bars[i].close;
+  emaFast /= fast;
+  for (let i = fast; i < slow; i++) {
+    emaFast = bars[i].close * kFast + emaFast * (1 - kFast);
+  }
+
+  let emaSlow = 0;
+  for (let i = 0; i < slow; i++) emaSlow += bars[i].close;
+  emaSlow /= slow;
+
+  const rawMacd: Array<{ time: number; value: number }> = [
+    { time: bars[slow - 1].time, value: emaFast - emaSlow },
+  ];
+  for (let i = slow; i < bars.length; i++) {
     const c = bars[i].close;
-    emaFast = i === 0 ? c : c * kFast + emaFast * (1 - kFast);
-    emaSlow = i === 0 ? c : c * kSlow + emaSlow * (1 - kSlow);
-    if (i < slow - 1) continue;
-    const mVal = emaFast - emaSlow;
-    if (!sigReady) {
-      emaSig = mVal;
-      sigReady = true;
-    } else {
-      emaSig = mVal * kSig + emaSig * (1 - kSig);
+    emaFast = c * kFast + emaFast * (1 - kFast);
+    emaSlow = c * kSlow + emaSlow * (1 - kSlow);
+    rawMacd.push({ time: bars[i].time, value: emaFast - emaSlow });
+  }
+
+  let emaSig = 0;
+  if (rawMacd.length >= signalPeriod && signalPeriod > 0) {
+    for (let i = 0; i < signalPeriod; i++) emaSig += rawMacd[i].value;
+    emaSig /= signalPeriod;
+    for (let i = signalPeriod - 1; i < rawMacd.length; i++) {
+      const mVal = rawMacd[i].value;
+      if (i > signalPeriod - 1) emaSig = mVal * kSig + emaSig * (1 - kSig);
+      const hist = mVal - emaSig;
+      const t = rawMacd[i].time;
+      macd.push({ time: t, value: mVal });
+      signal.push({ time: t, value: emaSig });
+      histogram.push({
+        time: t,
+        value: hist,
+        color:
+          hist >= 0 ? "rgba(47, 184, 140, 0.55)" : "rgba(224, 86, 111, 0.55)",
+      });
     }
-    const hist = mVal - emaSig;
-    const t = bars[i].time;
-    macd.push({ time: t, value: mVal });
-    signal.push({ time: t, value: emaSig });
-    histogram.push({
-      time: t,
-      value: hist,
-      color:
-        hist >= 0 ? "rgba(47, 184, 140, 0.55)" : "rgba(224, 86, 111, 0.55)",
-    });
+  } else {
+    emaSig = rawMacd[0].value;
+    for (let i = 0; i < rawMacd.length; i++) {
+      const mVal = rawMacd[i].value;
+      if (i > 0) emaSig = mVal * kSig + emaSig * (1 - kSig);
+      const hist = mVal - emaSig;
+      const t = rawMacd[i].time;
+      macd.push({ time: t, value: mVal });
+      signal.push({ time: t, value: emaSig });
+      histogram.push({
+        time: t,
+        value: hist,
+        color:
+          hist >= 0 ? "rgba(47, 184, 140, 0.55)" : "rgba(224, 86, 111, 0.55)",
+      });
+    }
   }
   return { macd, signal, histogram };
 }

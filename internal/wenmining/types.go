@@ -476,6 +476,10 @@ type ClaimableRoundItem struct {
 	Exact             bool    `json:"exact,omitempty"`
 	WinningRange      *uint8  `json:"winningRange,omitempty"`
 	IsBootstrap       bool    `json:"isBootstrap,omitempty"`
+	SessionRef        uint64  `json:"sessionRef,omitempty"`
+	ReturnToBudget    bool    `json:"returnToBudget,omitempty"`
+	LpReclaimed       bool    `json:"lpReclaimed,omitempty"`
+	CanReclaimLp      bool    `json:"canReclaimLp,omitempty"`
 }
 
 // EntryHistoryItem records one commit/claim/stake action in local mining history.
@@ -702,22 +706,23 @@ type SaltBackupImportResult struct {
 
 // ClaimRequest claims settled SOL, SAT, or cbBTC rewards for a wallet & round.
 type ClaimRequest struct {
-	WalletID          string `json:"walletId"`
-	Cluster           string `json:"cluster,omitempty"`
-	Asset             string `json:"asset,omitempty"` // sol | sat | btc (default sol)
-	RoundSlot         uint64 `json:"roundSlot"`
-	ShardID           uint8  `json:"shardId"`
-	Page              uint32 `json:"page"`
-	EntryRow          uint8  `json:"entryRow"`
-	EntriesMask       uint8  `json:"entriesMask,omitempty"`
-	Batch             bool   `json:"batch,omitempty"`
-	SolEscape         bool   `json:"solEscape,omitempty"`
-	PartialDualEscape bool   `json:"partialDualEscape,omitempty"`
-	CreateATA         bool   `json:"createAta,omitempty"`
-	Autonomous        bool   `json:"autonomous,omitempty"`
-	TaskID            string `json:"taskId,omitempty"`
-	DryRunPreview     bool   `json:"dryRunPreview,omitempty"`
-	ReviewID          string `json:"reviewId,omitempty"`
+	WalletID          string                       `json:"walletId"`
+	Cluster           string                       `json:"cluster,omitempty"`
+	Asset             string                       `json:"asset,omitempty"` // sol | sat | btc (default sol)
+	RoundSlot         uint64                       `json:"roundSlot"`
+	ShardID           uint8                        `json:"shardId"`
+	Page              uint32                       `json:"page"`
+	EntryRow          uint8                        `json:"entryRow"`
+	EntriesMask       uint8                        `json:"entriesMask,omitempty"`
+	ClaimDests        []custody.WENMiningClaimDest `json:"claimDests,omitempty"`
+	Batch             bool                         `json:"batch,omitempty"`
+	SolEscape         bool                         `json:"solEscape,omitempty"`
+	PartialDualEscape bool                         `json:"partialDualEscape,omitempty"`
+	CreateATA         bool                         `json:"createAta,omitempty"`
+	Autonomous        bool                         `json:"autonomous,omitempty"`
+	TaskID            string                       `json:"taskId,omitempty"`
+	DryRunPreview     bool                         `json:"dryRunPreview,omitempty"`
+	ReviewID          string                       `json:"reviewId,omitempty"`
 }
 
 // CloseNonceRequest reclaims SOL rent from a settled round's nonce PDA via CloseNonce (Tag 18).

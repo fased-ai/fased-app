@@ -1004,12 +1004,22 @@ export interface MineStrategiesPageProps {
     },
   ) => Promise<void>;
   onDeleteStrategy: (id: string) => Promise<void>;
-  onUseInMine: (id: string, weightsBps: number[]) => void;
+  onUseInMine: (
+    id: string,
+    weightsBps: number[],
+    opts?: {
+      amount?: string;
+      rounds?: number;
+      cadence?: number;
+      hours?: number;
+    },
+  ) => void;
   onApplyPipelineSignal?: (payload: {
     weightsBps: number[];
     amount: string;
     hours: number;
     cadence: number;
+    rounds?: number;
     sourceLabel: string;
   }) => void;
   onLaunchDynamicPipeline?: (
@@ -1676,6 +1686,7 @@ export function MineStrategiesPage({
         amount: String(Math.max(0.05, Number(replaySol.toFixed(6)))),
         hours: computedHours,
         cadence: Math.max(1, cadence),
+        rounds: totalRounds,
         sourceLabel,
       });
       return;

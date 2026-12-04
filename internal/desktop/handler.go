@@ -758,7 +758,7 @@ func allowed(method, route string) bool {
 		switch rel {
 		case "", "status", "round", "presets", "history", "candles", "stream", "protocol-stats", "leaderboard", "portfolio", "staking", "manifest", "self-keeper", "wallet-ledger", "fcod-staking/state":
 			return method == http.MethodGet
-		case "preview", "commit", "reveal", "claim", "claim-all", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "salts/export", "salts/import", "pipeline/backtest", "fcod-staking/deposit", "fcod-staking/redeem":
+		case "preview", "commit", "reveal", "claim", "claim-all", "reclaim-lp", "stake", "activate-stake", "unstake", "claim-staking", "strategies/simulate", "manifest/sync", "self-keeper/sweep", "salts/export", "salts/import", "pipeline/backtest", "fcod-staking/deposit", "fcod-staking/redeem":
 			return method == http.MethodPost
 		case "strategies":
 			return method == http.MethodGet || method == http.MethodPost

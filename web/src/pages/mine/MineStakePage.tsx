@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink } from "../../icons";
 import type {
@@ -666,6 +667,50 @@ export function MineStakePage({
   const poolRingArc =
     poolRingPct > 0 ? Math.max(3.5, (poolRingPct / 100) * poolRingC) : 0;
 
+  const [showVaultModal, setShowVaultModal] = useState(false);
+  const [vaultQuery, setVaultQuery] = useState("");
+  const stakeVaultOptions = useMemo(
+    () => [
+      {
+        id: "wensat" as const,
+        name: "Satcoin",
+        ticker: "WENSAT",
+        subtitle: "BTC Treasury Yield Vault",
+        stat:
+          totalStakedAtoms > 0n
+            ? `${formatSatHuman(totalStakedAtoms.toString())} WENSAT`
+            : "—",
+        sub:
+          yieldSummary.liveBtcApyPct !== null
+            ? `${formatApyPct(yieldSummary.liveBtcApyPct)} APY`
+            : "BTC yield",
+      },
+      {
+        id: "fcod" as const,
+        name: "FCOD",
+        ticker: "xFCOD",
+        subtitle: "Auto-compounding SPL Share Vault",
+        stat: fcodState?.configured
+          ? `${(fcodState.exchangeRate ?? 1).toFixed(4)} FCOD`
+          : "Preview",
+        sub: fcodState?.annualizedApyPct
+          ? `${fcodState.annualizedApyPct.toFixed(1)}% APY`
+          : "Buyback share",
+      },
+    ],
+    [totalStakedAtoms, yieldSummary.liveBtcApyPct, fcodState],
+  );
+  const filteredStakeVaults = useMemo(() => {
+    const q = vaultQuery.trim().toLowerCase();
+    if (!q) return stakeVaultOptions;
+    return stakeVaultOptions.filter(
+      (v) =>
+        v.name.toLowerCase().includes(q) ||
+        v.ticker.toLowerCase().includes(q) ||
+        v.subtitle.toLowerCase().includes(q),
+    );
+  }, [vaultQuery, stakeVaultOptions]);
+
   const assetSwitcher = (
     <div
       className="wrx-stake-asset-switch"
@@ -690,6 +735,17 @@ export function MineStakePage({
       </button>
       <button
         type="button"
+        className="wrx-stake-switch-tab wrx-stake-all-btn"
+        aria-label="Browse staking vaults"
+        title="Browse staking vaults"
+        onClick={() => setShowVaultModal(true)}
+      >
+        <span className="wrx-caret" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+      <button
+        type="button"
         role="tab"
         aria-selected={activeAsset === "fcod"}
         className={`wrx-stake-switch-tab wrx-stake-fcod-tab${activeAsset === "fcod" ? " is-active" : ""}`}
@@ -702,6 +758,73 @@ export function MineStakePage({
       </button>
     </div>
   );
+
+  const vaultModal = showVaultModal ? (
+    <Dialog
+      title="Staking Vaults"
+      className="mine-dialog"
+      onClose={() => setShowVaultModal(false)}
+    >
+      <section
+        className="wrx-markets-drawer wrx-assets-modal-drawer"
+        aria-label="Select staking vault"
+      >
+        <div className="wrx-assets-modal-search-row">
+          <input
+            type="search"
+            name="stake-vault-filter"
+            className="wrx-lb-search wrx-assets-modal-search"
+            aria-label="Filter staking vaults"
+            placeholder="Filter staking assets…"
+            value={vaultQuery}
+            onChange={(e) => setVaultQuery(e.target.value)}
+          />
+          <span className="wrx-assets-live-count">
+            {filteredStakeVaults.length} vaults
+          </span>
+        </div>
+        {filteredStakeVaults.length === 0 ? (
+          <p className="wrx-muted-line">No matching vaults.</p>
+        ) : (
+          filteredStakeVaults.map((v) => (
+            <button
+              key={v.id}
+              type="button"
+              className={`wrx-market-row${activeAsset === v.id ? " is-active" : ""}`}
+              onClick={() => {
+                setActiveAsset(v.id);
+                setShowVaultModal(false);
+              }}
+            >
+              <span className="wrx-market-id">
+                {v.id === "wensat" ? (
+                  <img
+                    className="wrx-asset-logo"
+                    src="/wen/sat-icon-small.svg"
+                    alt=""
+                    width={22}
+                    height={22}
+                  />
+                ) : (
+                  <span className="wrx-market-monogram">F</span>
+                )}
+                <span>
+                  <b>{v.name}</b>
+                  <small>
+                    {v.ticker} · {v.subtitle}
+                  </small>
+                </span>
+              </span>
+              <span className="wrx-market-price">
+                <b>{v.stat}</b>
+                <small>{v.sub}</small>
+              </span>
+            </button>
+          ))
+        )}
+      </section>
+    </Dialog>
+  ) : null;
 
   if (activeAsset === "fcod") {
     return (
@@ -722,6 +845,7 @@ export function MineStakePage({
           onAddWallet={onAddWallet}
           onNavigateMine={onNavigateMine}
         />
+        {vaultModal}
       </section>
     );
   }
@@ -1921,6 +2045,7 @@ export function MineStakePage({
           <ShellFooterVersion />
         </span>
       </footer>
+      {vaultModal}
     </section>
   );
 }

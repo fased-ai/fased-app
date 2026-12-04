@@ -63,6 +63,7 @@ import {
 import { computeTradingJournal } from "./pages/mine/mine-journal-analytics";
 import {
   backtestPipeline,
+  CURVE_PRESET_BPS,
   DEFAULT_PIPELINES,
   evaluatePipelineLive,
   sanitizePipeline,
@@ -1154,5 +1155,72 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(pipeSrc).toContain("PipeSignalEdge");
     expect(pipeSrc).toContain("Max Drawdown");
     expect(pipeSrc).toContain("wrx-pipe-edge-pulse");
+  });
+
+  it("enforces M5.8a WEN preset weights, SMA-seeded MACD, strict atrHighBps, voided backtest skip, and missing Mine CSS parity", () => {
+    expect(CURVE_PRESET_BPS.center).toEqual([500, 1500, 6000, 1500, 500]);
+    expect(CURVE_PRESET_BPS.trendUp).toEqual([500, 1000, 1500, 4500, 2500]);
+    expect(CURVE_PRESET_BPS.trendDown).toEqual([2500, 4500, 1500, 1000, 500]);
+    expect(CURVE_PRESET_BPS.tails).toEqual([4000, 1000, 0, 1000, 4000]);
+
+    // Strict atrHighBps: calm bars with high atrHighBps MUST NOT fire highVol.
+    const mildVolBars = Array.from({ length: 45 }, (_, i) => {
+      const base = 90_000 + i * 20;
+      return {
+        time: 1_730_000_000 + i * 600,
+        open: base,
+        high: base + 190,
+        low: base - 190,
+        close: base + 170, // ~18.9 bps >= outerBps*0.92 (18.4), < atrHighBps (26)
+      };
+    });
+    const strictPipe = sanitizePipeline(DEFAULT_PIPELINES[0]);
+    const liveMild = evaluatePipelineLive(strictPipe, mildVolBars, {
+      innerBps: 5,
+      outerBps: 20,
+    });
+    expect(liveMild.readings.isHighVol).toBe(true);
+    expect(liveMild.activeBranch).not.toBe("highVol");
+
+    // MACD SMA-seeded check (length >= 35 produces full signal points)
+    const macd = computeMacd(mildVolBars);
+    expect(macd.macd.length).toBeGreaterThanOrEqual(9);
+    expect(macd.signal.length).toBeGreaterThanOrEqual(1);
+
+    // Backtest skips voided rounds (openPriceUsd = 0)
+    const btWithVoid = backtestPipeline({
+      pipeline: strictPipe,
+      rounds: [
+        {
+          roundSlot: 901,
+          start: mildVolBars[30].time,
+          openPriceUsd: 0,
+          closePriceUsd: 0,
+          winningRange: 2,
+          innerBps: 5,
+          outerBps: 20,
+        },
+        {
+          roundSlot: 902,
+          start: mildVolBars[31].time,
+          openPriceUsd: 90_000,
+          closePriceUsd: 90_000,
+          winningRange: 2,
+          innerBps: 5,
+          outerBps: 20,
+        },
+      ],
+      tenMinBars: mildVolBars,
+    });
+    expect(btWithVoid.roundsTested).toBe(1);
+
+    // M5.8a CSS tokens & 10 WEN rules present
+    expect(mineCss).toContain("--b-text:");
+    expect(mineCss).toContain("--c-text:");
+    expect(mineCss).toContain(".wrx-strat-lab-body::-webkit-scrollbar");
+    expect(mineCss).toContain(".wrx-claim-pin-bar");
+    expect(mineCss).toContain(".wrx-tape-head");
+    expect(mineCss).toContain(".rmc-alert-dir");
+    expect(mineCss).toContain(".wrx-journal-filter-empty");
   });
 });
