@@ -1,12 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { catalog } from "./ui-language-catalog";
+import { catalog, trCatalog } from "./ui-language-catalog";
 
 const sourceFiles = [
   "ui-language-pages.ts",
   "ui-language-onchain.ts",
   "ui-language-priority.ts",
   "ui-language-catalog.ts",
+  "ui-language-mine.ts",
 ] as const;
 
 function extractPlaceholders(text: string): string {
@@ -75,6 +76,31 @@ describe("UI translation catalog hygiene", () => {
     expect(placeholderMismatches).toEqual([]);
   });
 
+  it("provides complete Turkish (tr) translations with matching placeholders for every key", () => {
+    const missingTr: string[] = [];
+    const emptyTr: string[] = [];
+    const trPlaceholders: string[] = [];
+    for (const key of Object.keys(catalog)) {
+      if (!Object.hasOwn(trCatalog, key)) {
+        missingTr.push(key);
+        continue;
+      }
+      const trVal = trCatalog[key];
+      if (typeof trVal !== "string" || trVal.trim().length === 0) {
+        emptyTr.push(key);
+        continue;
+      }
+      const expected = extractPlaceholders(key);
+      const actual = extractPlaceholders(trVal);
+      if (actual !== expected) {
+        trPlaceholders.push(`${key}: expected {${expected}} got {${actual}}`);
+      }
+    }
+    expect(missingTr).toEqual([]);
+    expect(emptyTr).toEqual([]);
+    expect(trPlaceholders).toEqual([]);
+  });
+
   it("has zero missing translation keys across active Core UI components", () => {
     const activeCoreFiles = [
       "App.tsx",
@@ -125,8 +151,25 @@ describe("UI translation catalog hygiene", () => {
       "components/trade/TradeStrategiesTab.tsx",
       "components/trade/TradeTerminalGrid.tsx",
       "components/trade/WatchlistPanel.tsx",
+      "pages/MineWorkspace.tsx",
+      "pages/MineAllocationCurve.tsx",
+      "pages/mine/MineLeftRail.tsx",
+      "pages/mine/MineComposer.tsx",
+      "pages/mine/MineScheduleGrid.tsx",
+      "pages/mine/MineMarketChart.tsx",
+      "pages/mine/MineRecordsPanel.tsx",
+      "pages/mine/MineStakePage.tsx",
+      "pages/mine/MineFcodStakingPanel.tsx",
+      "pages/mine/MinePortfolioPage.tsx",
+      "pages/mine/MineAssetsPage.tsx",
+      "pages/mine/MineStrategiesPage.tsx",
+      "pages/mine/MineStrategyPipeline.tsx",
+      "pages/mine/MineTradingJournal.tsx",
+      "pages/mine/MineShareCardModal.tsx",
+      "pages/mine/MineTechnicalsView.tsx",
     ];
     const missing: string[] = [];
+    const missingTr: string[] = [];
     for (const rel of activeCoreFiles) {
       const txt = readFileSync(new URL(rel, import.meta.url), "utf8");
       const re = /\b(?:t|uiText)\(\s*"((?:[^"\\]|\\.)+)"/g;
@@ -136,8 +179,12 @@ describe("UI translation catalog hygiene", () => {
         if (!Object.hasOwn(catalog, key)) {
           missing.push(`${rel}: ${JSON.stringify(key)}`);
         }
+        if (!Object.hasOwn(trCatalog, key)) {
+          missingTr.push(`${rel}: ${JSON.stringify(key)}`);
+        }
       }
     }
     expect(missing).toEqual([]);
+    expect(missingTr).toEqual([]);
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useUI } from "../../ui-preferences";
 import type {
   PortfolioResponse,
   ProtocolStats,
@@ -169,6 +170,7 @@ export function MineLeftRail({
   onOpenClaim,
   onNavigateSub,
 }: MineLeftRailProps) {
+  const { t } = useUI();
   const hasRoundPrice =
     round !== undefined &&
     Number.isFinite(round.markPriceUsd) &&
@@ -197,14 +199,16 @@ export function MineLeftRail({
       ? "bootstrap"
       : "graduated";
   const phaseLabel = stats?.paused
-    ? "Paused"
+    ? t("Paused")
     : stats?.bootstrapWinddown
-      ? "Wind down"
+      ? t("Wind down")
       : isBootstrap
-        ? "Bootstrap"
-        : stats?.phaseName || "Graduated";
+        ? t("Bootstrap")
+        : stats?.phaseName
+          ? t(stats.phaseName)
+          : t("Graduated");
   const phaseTitle =
-    phaseTone === "graduated" ? `${phaseLabel} · LP Live` : phaseLabel;
+    phaseTone === "graduated" ? `${phaseLabel} · ${t("Live")}` : phaseLabel;
 
   const lpSolPct =
     stats && stats.lpSolMin > 0
@@ -236,10 +240,10 @@ export function MineLeftRail({
   const walletSat = portfolio?.satBalance ?? 0;
 
   return (
-    <aside className="mine-left-rail" aria-label="Asset selection">
+    <aside className="mine-left-rail" aria-label={t("Asset selection")}>
       <article
         className="mine-rail-article"
-        aria-label="Selected asset Satcoin"
+        aria-label={t("Selected asset Satcoin")}
       >
         {/* Compact Asset Selector + Lifecycle / Analytics / Rules Icons */}
         <div className="mine-rail-header">
@@ -277,8 +281,8 @@ export function MineLeftRail({
             <button
               type="button"
               className="mine-rail-head-ico"
-              aria-label="Analytics →"
-              title="Full WEN Satcoin analytics"
+              aria-label={t("Analytics →")}
+              title={t("Analytics →")}
               onClick={() => onNavigateSub("assets")}
             >
               <AnalyticsIcon />
@@ -286,8 +290,8 @@ export function MineLeftRail({
             <button
               type="button"
               className="mine-rail-head-ico"
-              aria-label="Mining rules"
-              title="Mining rules"
+              aria-label={t("Mining rules")}
+              title={t("Mining rules")}
               onClick={onOpenRules}
             >
               <RulesInfoIcon />
@@ -337,12 +341,12 @@ export function MineLeftRail({
             >
               <dl className="mine-asset-dl">
                 <div>
-                  <dt>Status</dt>
+                  <dt>{t("Status")}</dt>
                   <dd>{phaseLabel}</dd>
                 </div>
               </dl>
               <div className="mine-rail-prog-row">
-                <span>SOL</span>
+                <span>{t("SOL")}</span>
                 <b>
                   {formatSolFloat(stats.lpSol)} /{" "}
                   {formatSolFloat(stats.lpSolMin)}
@@ -352,10 +356,10 @@ export function MineLeftRail({
                 className="mine-bootstrap-progress"
                 max={10000}
                 value={Math.round(lpSolPct * 100)}
-                aria-label="SOL bootstrap target"
+                aria-label={t("SOL bootstrap target")}
               />
               <div className="mine-rail-prog-row">
-                <span>WENSAT</span>
+                <span>{t("WENSAT")}</span>
                 <b>
                   {formatSatFloat(stats.lpSat, { compact: true })} /{" "}
                   {formatSatFloat(stats.lpSatMin, { compact: true })}
@@ -365,21 +369,25 @@ export function MineLeftRail({
                 className="mine-bootstrap-progress"
                 max={10000}
                 value={Math.round(lpSatPct * 100)}
-                aria-label="WENSAT bootstrap target"
+                aria-label={t("WENSAT bootstrap target")}
               />
               <dl className="mine-asset-dl">
                 {boostLeft !== null && (
                   <div>
-                    <dt>{stats.boostMultiplier || 24}× Boost left</dt>
+                    <dt>
+                      {t("{mult}× Boost left", {
+                        mult: stats.boostMultiplier || 24,
+                      })}
+                    </dt>
                     <dd>
                       {boostLeft <= 0
-                        ? "Retired"
+                        ? t("Retired")
                         : `${formatSatFloat(boostLeft, { compact: true })} WENSAT`}
                     </dd>
                   </div>
                 )}
                 <div>
-                  <dt>Vesting</dt>
+                  <dt>{t("Vesting")}</dt>
                   <dd>
                     {tgePct}% TGE · {vestDays}d
                   </dd>
@@ -425,7 +433,7 @@ export function MineLeftRail({
             <div className="mine-rail-box-card mine-rail-global-card">
               <dl className="mine-rail-stats-grid">
                 <div>
-                  <dt>24H</dt>
+                  <dt>{t("24H")}</dt>
                   <dd title={exactFloatTip(stats?.volume24hSol ?? 0, 9, "SOL")}>
                     {formatSolFloat(stats?.volume24hSol ?? 0, {
                       compact: true,
@@ -434,13 +442,13 @@ export function MineLeftRail({
                   </dd>
                 </div>
                 <div>
-                  <dt>Paid</dt>
+                  <dt>{t("Paid")}</dt>
                   <dd title={exactFloatTip(paidBtc, 8, "BTC")}>
                     {formatBtcFloat(paidBtc)} <small>BTC</small>
                   </dd>
                 </div>
                 <div>
-                  <dt>Staked</dt>
+                  <dt>{t("Staked")}</dt>
                   <dd
                     title={exactFloatTip(
                       stats?.totalStakedSat ?? 0,
@@ -452,7 +460,7 @@ export function MineLeftRail({
                   </dd>
                 </div>
                 <div>
-                  <dt>Minted</dt>
+                  <dt>{t("Minted")}</dt>
                   <dd title={exactFloatTip(stats?.mintedSat ?? 0, 9, "WENSAT")}>
                     {formatSatFloat(stats?.mintedSat ?? 0, { compact: true })}
                   </dd>
@@ -464,12 +472,12 @@ export function MineLeftRail({
             <div className="mine-rail-box-card mine-rail-stake-card">
               <dl className="mine-rail-stats-grid">
                 <div>
-                  <dt>WENSAT</dt>
+                  <dt>{t("WENSAT")}</dt>
                   <dd
                     title={
                       selectedWalletId
                         ? exactFloatTip(walletSat, 9, "WENSAT")
-                        : "Connect wallet"
+                        : t("Connect wallet")
                     }
                   >
                     {selectedWalletId
@@ -478,11 +486,11 @@ export function MineLeftRail({
                   </dd>
                 </div>
                 <div>
-                  <dt>Staked</dt>
+                  <dt>{t("Staked")}</dt>
                   <dd
                     title={
                       !selectedWalletId
-                        ? "Connect wallet"
+                        ? t("Connect wallet")
                         : userPoolSharePct !== null && userPoolSharePct > 0
                           ? `Pool share: ${userPoolSharePct.toFixed(1)}%`
                           : exactFloatTip(stakedSat, 9, "WENSAT")
@@ -499,7 +507,7 @@ export function MineLeftRail({
                 className="mine-rail-card-btn"
                 onClick={() => onNavigateSub("stake")}
               >
-                Stake
+                {t("Stake")}
               </button>
             </div>
           </div>
@@ -509,11 +517,11 @@ export function MineLeftRail({
         {hasClaimable && (
           <div
             className="mine-rail-box-card mine-rail-claim-card"
-            aria-label="Claim"
+            aria-label={t("Claim")}
           >
             <div className="mine-rail-claim-head">
               <span>
-                Claim
+                {t("Claim")}
                 {claimBadgeCount > 0 && (
                   <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
                 )}
@@ -553,7 +561,7 @@ export function MineLeftRail({
               className="mine-rail-card-btn is-claim"
               onClick={onOpenClaim}
             >
-              Claim
+              {t("Claim")}
             </button>
           </div>
         )}

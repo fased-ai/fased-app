@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
+import { useUI } from "../../ui-preferences";
 
 export interface ShareCardPayload {
   title?: string;
@@ -455,6 +456,7 @@ export function MineShareCardModal({
   payload: ShareCardPayload;
   onClose: () => void;
 }) {
+  const { t } = useUI();
   const [copyState, setCopyState] = useState<"idle" | "copied" | "blocked">(
     "idle",
   );
@@ -488,7 +490,11 @@ export function MineShareCardModal({
   };
 
   return (
-    <Dialog onClose={onClose} title="Share Performance" className="mine-dialog">
+    <Dialog
+      onClose={onClose}
+      title={t("Share Performance")}
+      className="mine-dialog"
+    >
       <div className="wrx-share-modal">
         <div className="wrx-share-preview-frame">
           {previewUrl ? (
@@ -500,7 +506,7 @@ export function MineShareCardModal({
               height={315}
             />
           ) : (
-            <p className="wrx-muted-line">Preview unavailable.</p>
+            <p className="wrx-muted-line">{t("Preview unavailable.")}</p>
           )}
         </div>
         <div className="wrx-share-actions">
@@ -510,17 +516,17 @@ export function MineShareCardModal({
             onClick={() => void handleCopy()}
           >
             {copyState === "copied"
-              ? "Copied ✓"
+              ? t("Copied ✓")
               : copyState === "blocked"
-                ? "Copy blocked — download"
-                : "Copy PNG"}
+                ? t("Copy blocked — download")
+                : t("Copy PNG")}
           </button>
           <button
             type="button"
             className="wrx-primary wrx-share-action-btn"
             onClick={() => void handleDownload()}
           >
-            {saved ? "Saved PNG ✓" : "Download PNG"}
+            {saved ? t("Saved PNG ✓") : t("Download PNG")}
           </button>
           <a
             className="wrx-share-action-btn"
@@ -528,7 +534,7 @@ export function MineShareCardModal({
             target="_blank"
             rel="noreferrer"
           >
-            Post on X ↗
+            {t("Post on X ↗")}
           </a>
         </div>
       </div>

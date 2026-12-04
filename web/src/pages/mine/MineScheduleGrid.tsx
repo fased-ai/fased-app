@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
+import { useUI } from "../../ui-preferences";
 import type { ScheduleMode } from "../../wen-mining";
 import { computeMiningBudget, hasConsecutiveSlots } from "./mine-budget";
 import { formatSolHuman } from "./mine-format";
@@ -194,6 +195,7 @@ export function MineScheduleGrid({
   onChange,
   onClose,
 }: MineScheduleGridProps) {
+  const { t } = useUI();
   const [day, setDay] = useState(0);
 
   const totalSlots = HORIZON_HOURS[draft.horizonLabel] * 6;
@@ -288,9 +290,14 @@ export function MineScheduleGrid({
   };
 
   return (
-    <Dialog title="Schedule" className="mine-dialog" onClose={onClose} wide>
+    <Dialog
+      title={t("Schedule")}
+      className="mine-dialog"
+      onClose={onClose}
+      wide
+    >
       <section className="wrx-schedule-dialog" aria-label="Schedule settings">
-        <h3>Rounds</h3>
+        <h3>{t("Rounds")}</h3>
         <div
           className="wrx-segments"
           role="group"
@@ -308,7 +315,7 @@ export function MineScheduleGrid({
               })
             }
           >
-            One round
+            {t("One round")}
           </button>
           <button
             type="button"
@@ -325,13 +332,13 @@ export function MineScheduleGrid({
               })
             }
           >
-            Multiple rounds
+            {t("Multiple rounds")}
           </button>
         </div>
 
         {isMulti && (
           <section className="wrx-round-editor" aria-label="Round editor">
-            <h3>Duration</h3>
+            <h3>{t("Duration")}</h3>
             <div
               className="wrx-segments wrx-round-segments"
               role="group"
@@ -349,11 +356,11 @@ export function MineScheduleGrid({
               ))}
             </div>
 
-            <h3>Pattern</h3>
+            <h3>{t("Pattern")}</h3>
             <div
               className="wrx-segments wrx-round-segments"
               role="group"
-              aria-label="Schedule pattern"
+              aria-label={t("Schedule pattern")}
             >
               {(
                 [
@@ -369,7 +376,7 @@ export function MineScheduleGrid({
                   aria-pressed={draft.scheduleMode === k}
                   onClick={() => selectPattern(k)}
                 >
-                  {lbl}
+                  {t(lbl)}
                 </button>
               ))}
             </div>
@@ -377,7 +384,7 @@ export function MineScheduleGrid({
             <div className="wrx-round-settings">
               {draft.scheduleMode === "every" && (
                 <label>
-                  Every{" "}
+                  {t("Every")}{" "}
                   <input
                     type="number"
                     min={1}
@@ -396,7 +403,7 @@ export function MineScheduleGrid({
               {draft.scheduleMode === "cycle" && (
                 <>
                   <label>
-                    Mine{" "}
+                    {t("Mine")}{" "}
                     <input
                       type="number"
                       min={1}
@@ -416,7 +423,7 @@ export function MineScheduleGrid({
                     rounds
                   </label>
                   <label>
-                    Skip{" "}
+                    {t("Skip")}{" "}
                     <input
                       type="number"
                       min={1}
@@ -460,7 +467,7 @@ export function MineScheduleGrid({
                       onChange({ ...draft, randomSeed: createRandomSeed() })
                     }
                   >
-                    Shuffle
+                    {t("Shuffle")}
                   </button>
                 </>
               )}
@@ -591,8 +598,8 @@ export function MineScheduleGrid({
               <span>{selectedOffsets.length} selected</span>
               <button type="button" onClick={toggleStartNext}>
                 {draft.startMode === "now"
-                  ? "Start next round"
-                  : "Start current round"}
+                  ? t("Start next round")
+                  : t("Start current round")}
               </button>
             </div>
           </section>
@@ -600,11 +607,11 @@ export function MineScheduleGrid({
 
         <dl className="wrx-schedule-summary-dl">
           <div>
-            <dt>Rounds</dt>
+            <dt>{t("Rounds")}</dt>
             <dd>{selectedOffsets.length}</dd>
           </div>
           <div>
-            <dt>Per round</dt>
+            <dt>{t("Per round")}</dt>
             <dd>
               {budget.valid
                 ? `${formatSolHuman(budget.perRoundLamports.toString())} SOL`
@@ -618,7 +625,7 @@ export function MineScheduleGrid({
           className="wrx-primary wrx-dialog-done-btn"
           onClick={onClose}
         >
-          Done
+          {t("Done")}
         </button>
       </section>
     </Dialog>

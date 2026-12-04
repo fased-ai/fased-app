@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { ExternalLink } from "../../icons";
+import { useUI } from "../../ui-preferences";
 import type { FcodStakingState } from "../../wen-mining";
 
 function formatCompactNum(val: number | null | undefined): string {
@@ -100,6 +101,7 @@ export function MineFcodStakingPanel({
   onAddWallet,
   onNavigateMine,
 }: MineFcodStakingPanelProps) {
+  const { t } = useUI();
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [midTab, setMidTab] = useState<"buybacks" | "policy">("buybacks");
   const [chartView, setChartView] = useState<"rate" | "buybacks">("rate");
@@ -427,10 +429,12 @@ export function MineFcodStakingPanel({
         <div className="wrx-portfolio-topbar-left">
           {assetSwitcher}
           {!configured && (
-            <span className="wrx-lifecycle-badge is-bootstrap">Preview</span>
+            <span className="wrx-lifecycle-badge is-bootstrap">
+              {t("Preview")}
+            </span>
           )}
           {configured && paused && (
-            <span className="wrx-lifecycle-badge is-paused">Paused</span>
+            <span className="wrx-lifecycle-badge is-paused">{t("Paused")}</span>
           )}
           <div
             className="wrx-assets-topbar-stats"
@@ -482,7 +486,7 @@ export function MineFcodStakingPanel({
               className="wrx-primary wrx-asset-mine-cta"
               onClick={onAddWallet}
             >
-              + Add Wallet
+              {t("+ Add Wallet")}
             </button>
           ) : (
             onNavigateMine && (
@@ -491,7 +495,7 @@ export function MineFcodStakingPanel({
                 className="wrx-primary wrx-asset-mine-cta"
                 onClick={onNavigateMine}
               >
-                Mine →
+                {t("Mine →")}
               </button>
             )
           )}
@@ -507,7 +511,7 @@ export function MineFcodStakingPanel({
         >
           <article className="wrx-card wrx-asset-left-card">
             <header className="wrx-asset-side-head">
-              <h2>Position</h2>
+              <h2>{t("Position")}</h2>
             </header>
             <div className="wrx-asset-block">
               <dl className="wrx-asset-dl">
@@ -553,7 +557,7 @@ export function MineFcodStakingPanel({
 
           <article className="wrx-card wrx-asset-left-card">
             <header className="wrx-asset-side-head">
-              <h2>Vault</h2>
+              <h2>{t("Vault")}</h2>
               <span className="wrx-asset-head-val">
                 {policy.labSharePct}% / {policy.fcodShareBaselinePct}%
               </span>
@@ -561,7 +565,7 @@ export function MineFcodStakingPanel({
             <div className="wrx-asset-block">
               <dl className="wrx-asset-dl">
                 <div>
-                  <dt>Total pooled</dt>
+                  <dt>{t("Total pooled")}</dt>
                   <dd>
                     {configured
                       ? `${formatCompactNum(totalPooledFcod)} FCOD`
@@ -569,7 +573,7 @@ export function MineFcodStakingPanel({
                   </dd>
                 </div>
                 <div>
-                  <dt>Rewards funded</dt>
+                  <dt>{t("Rewards funded")}</dt>
                   <dd
                     className={
                       configured && (fcodState?.totalRewardsFunded ?? 0) > 0
@@ -583,7 +587,7 @@ export function MineFcodStakingPanel({
                   </dd>
                 </div>
                 <div>
-                  <dt>Exit fees kept</dt>
+                  <dt>{t("Exit fees kept")}</dt>
                   <dd>
                     {configured
                       ? `${formatCompactNum(fcodState?.totalExitFeesRetained ?? 0)} FCOD`
@@ -591,7 +595,7 @@ export function MineFcodStakingPanel({
                   </dd>
                 </div>
                 <div>
-                  <dt>Buyback SOL</dt>
+                  <dt>{t("Buyback SOL")}</dt>
                   <dd
                     className={totalBuybackSol > 0 ? "wrx-lb-pos" : undefined}
                   >
@@ -601,7 +605,7 @@ export function MineFcodStakingPanel({
                   </dd>
                 </div>
                 <div>
-                  <dt>Est. xFCOD APY</dt>
+                  <dt>{t("Est. xFCOD APY")}</dt>
                   <dd
                     className={fcodApyPct !== null ? "wrx-lb-pos" : undefined}
                   >
@@ -609,7 +613,7 @@ export function MineFcodStakingPanel({
                   </dd>
                 </div>
                 <div>
-                  <dt>Supply</dt>
+                  <dt>{t("Supply")}</dt>
                   <dd>
                     {activeSupplyTag} / {burnedSupplyTag} burned
                   </dd>
@@ -698,7 +702,7 @@ export function MineFcodStakingPanel({
             aria-label="xFCOD Share Vault"
           >
             <header>
-              <h2>xFCOD Share Vault</h2>
+              <h2>{t("xFCOD Share Vault")}</h2>
               {isStreaming ? (
                 <span className="wrx-stream-pill">
                   Streaming {formatCompactNum(streamRemainingFcod)} FCOD ·{" "}
@@ -706,7 +710,7 @@ export function MineFcodStakingPanel({
                 </span>
               ) : (
                 <span className="wrx-chart-sub-meta">
-                  Auto-compounding SPL share vault
+                  {t("Auto-compounding SPL share vault")}
                 </span>
               )}
             </header>
@@ -721,7 +725,7 @@ export function MineFcodStakingPanel({
 
             <div className="wrx-portfolio-econ-strip">
               <span title="Cumulative SOL deployed into FCOD buybacks across recorded epochs">
-                <em>Buyback SOL</em>
+                <em>{t("Buyback SOL")}</em>
                 <b className={totalBuybackSol > 0 ? "wrx-lb-pos" : undefined}>
                   {totalBuybackSol > 0
                     ? `${totalBuybackSol.toFixed(2)} SOL`
@@ -729,13 +733,13 @@ export function MineFcodStakingPanel({
                 </b>
               </span>
               <span title="Annualized xFCOD yield from active remaining stream">
-                <em>Est. xFCOD APY</em>
+                <em>{t("Est. xFCOD APY")}</em>
                 <b className={fcodApyPct !== null ? "wrx-lb-pos" : undefined}>
                   {fcodApyLabel}
                 </b>
               </span>
               <span title="Total FCOD funded into the auto-compounding vault">
-                <em>FCOD funded</em>
+                <em>{t("FCOD funded")}</em>
                 <b>
                   {configured
                     ? formatCompactNum(fcodState?.totalRewardsFunded ?? 0)
@@ -1162,7 +1166,7 @@ export function MineFcodStakingPanel({
                 aria-pressed={midTab === "buybacks"}
                 onClick={() => setMidTab("buybacks")}
               >
-                Buybacks
+                {t("Buybacks")}
                 {buybacks.length > 0 && (
                   <span className="wrx-tab-count">{buybacks.length}</span>
                 )}
@@ -1172,7 +1176,7 @@ export function MineFcodStakingPanel({
                 aria-pressed={midTab === "policy"}
                 onClick={() => setMidTab("policy")}
               >
-                Policy
+                {t("Policy")}
               </button>
             </div>
             {midTab === "buybacks" && totalBuybackSol > 0 && (
@@ -1193,11 +1197,11 @@ export function MineFcodStakingPanel({
                   >
                     <thead>
                       <tr>
-                        <th>Epoch</th>
-                        <th>Date</th>
-                        <th>SOL</th>
-                        <th>Streamed</th>
-                        <th>Proof</th>
+                        <th>{t("Epoch")}</th>
+                        <th>{t("Date")}</th>
+                        <th>{t("SOL")}</th>
+                        <th>{t("Streamed")}</th>
+                        <th>{t("Proof")}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1242,7 +1246,7 @@ export function MineFcodStakingPanel({
                 </div>
               ) : (
                 <p className="wrx-muted-line">
-                  No FCOD buyback epochs recorded yet.
+                  {t("No FCOD buyback epochs recorded yet.")}
                 </p>
               )
             ) : (
@@ -1293,22 +1297,22 @@ export function MineFcodStakingPanel({
                     <dd>Liquid xFCOD (SPL)</dd>
                   </div>
                   <div>
-                    <dt>Flow</dt>
+                    <dt>{t("Flow")}</dt>
                     <dd>
                       {policy.labSharePct}/{policy.fcodShareBaselinePct} (to{" "}
                       {policy.fcodShareTargetCeilingPct}%)
                     </dd>
                   </div>
                   <div>
-                    <dt>Exit fee</dt>
+                    <dt>{t("Exit fee")}</dt>
                     <dd>{exitFeePctLabel}% → Stakers</dd>
                   </div>
                   <div>
-                    <dt>Stream</dt>
+                    <dt>{t("Stream")}</dt>
                     <dd>{policy.streamDays} days linear</dd>
                   </div>
                   <div>
-                    <dt>Supply</dt>
+                    <dt>{t("Supply")}</dt>
                     <dd>
                       {activeSupplyTag} active / {burnedSupplyTag} burned
                     </dd>
@@ -1320,7 +1324,8 @@ export function MineFcodStakingPanel({
                   target="_blank"
                   rel="noreferrer"
                 >
-                  FCOD Policy <ExternalLink size={13} aria-hidden="true" />
+                  {t("FCOD Policy")}{" "}
+                  <ExternalLink size={13} aria-hidden="true" />
                 </a>
               </div>
             </div>
@@ -1336,14 +1341,14 @@ export function MineFcodStakingPanel({
                   aria-pressed={mode === "stake"}
                   onClick={() => switchMode("stake")}
                 >
-                  Deposit
+                  {t("Deposit")}
                 </button>
                 <button
                   type="button"
                   aria-pressed={mode === "unstake"}
                   onClick={() => switchMode("unstake")}
                 >
-                  Redeem
+                  {t("Redeem")}
                 </button>
               </div>
               <div className="wrx-stake-composer-body mine-stake-composer-body">
@@ -1354,20 +1359,20 @@ export function MineFcodStakingPanel({
                       className="wrx-primary"
                       onClick={onAddWallet}
                     >
-                      + Add Mining Wallet
+                      {t("+ Add Mining Wallet")}
                     </button>
                   </div>
                 ) : (
                   <>
                     <div className="wrx-amount-meta">
-                      <span>{mode === "stake" ? "Wallet" : "xFCOD"}</span>
+                      <span>{mode === "stake" ? t("Wallet") : "xFCOD"}</span>
                       <b>
                         {formatCompactNum(sourceBalance)}{" "}
                         {mode === "stake" ? "FCOD" : "xFCOD"}
                       </b>
                     </div>
                     <label className="wrx-amount">
-                      Amount
+                      {t("Amount")}
                       <input
                         name="fcodStakeAmount"
                         aria-label={
@@ -1435,7 +1440,7 @@ export function MineFcodStakingPanel({
                     )}
                     <dl className="wrx-dense-dl">
                       <div>
-                        <dt>Est. receive</dt>
+                        <dt>{t("Est. receive")}</dt>
                         <dd className="wrx-lb-pos">
                           {estOut
                             ? `${formatCompactNum(estOut.out)} ${estOut.symbol}`
@@ -1444,13 +1449,15 @@ export function MineFcodStakingPanel({
                       </div>
                       {mode === "unstake" && estOut && estOut.fee > 0 && (
                         <div>
-                          <dt>Exit fee ({exitFeePctLabel}%)</dt>
+                          <dt>
+                            {t("Exit fee")} ({exitFeePctLabel}%)
+                          </dt>
                           <dd>{formatCompactNum(estOut.fee)} FCOD</dd>
                         </div>
                       )}
                       {mode === "stake" && (
                         <div>
-                          <dt>Minimum</dt>
+                          <dt>{t("Minimum")}</dt>
                           <dd>1 FCOD</dd>
                         </div>
                       )}
@@ -1482,13 +1489,13 @@ export function MineFcodStakingPanel({
                   >
                     {busy
                       ? mode === "stake"
-                        ? "Depositing…"
-                        : "Redeeming…"
+                        ? t("Depositing…")
+                        : t("Redeeming…")
                       : mode === "stake" && paused
-                        ? "Vault paused"
+                        ? t("Vault paused")
                         : mode === "stake"
-                          ? "Deposit FCOD"
-                          : "Redeem xFCOD"}
+                          ? t("Deposit FCOD")
+                          : t("Redeem xFCOD")}
                   </button>
                 </div>
               )}
@@ -1507,20 +1514,24 @@ export function MineFcodStakingPanel({
           <i
             className={`wrx-tel-dot ${configured && online ? "is-ok" : "is-warn"}`}
           />
-          {configured ? (online ? "Live" : "Offline") : "Preview"}
+          {configured ? (online ? t("Live") : t("Offline")) : t("Preview")}
         </span>
         <span className="wrx-tel-item">
-          Pooled{" "}
+          {t("Pooled")}{" "}
           {configured ? `${formatCompactNum(totalPooledFcod)} FCOD` : "—"}
         </span>
         {configured && (
           <span className="wrx-tel-item wrx-tel-hide-md">
-            Epochs {fcodState?.epochCount ?? 0}
+            {t("Epochs")} {fcodState?.epochCount ?? 0}
           </span>
         )}
         <span className="wrx-tel-group-right">
-          <span className="wrx-tel-item wrx-tel-hide-md">Rate {rateText}</span>
-          <span className="wrx-tel-item">Exit {exitFeePctLabel}%</span>
+          <span className="wrx-tel-item wrx-tel-hide-md">
+            {t("Rate")} {rateText}
+          </span>
+          <span className="wrx-tel-item">
+            {t("Exit")} {exitFeePctLabel}%
+          </span>
           <ShellFooterVersion />
         </span>
       </footer>

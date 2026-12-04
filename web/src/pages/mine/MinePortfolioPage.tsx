@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { ExternalLink, SlidersHorizontal } from "../../icons";
+import { useUI } from "../../ui-preferences";
 import type {
   ClaimableRoundItem,
   EntryHistoryItem,
@@ -877,6 +878,7 @@ export function MinePortfolioPage({
   onReplayCurve,
   onOpenRound,
 }: MinePortfolioPageProps) {
+  const { t } = useUI();
   const [assetScope, setAssetScope] = useState<"all" | "satcoin">("all");
   const [showAssetModal, setShowAssetModal] = useState(false);
   const [assetQuery, setAssetQuery] = useState("");
@@ -1490,7 +1492,7 @@ export function MinePortfolioPage({
               disabled={busy}
               onClick={onClaimAll}
             >
-              Claim all ({unclaimedBadgeCount})
+              {t("Claim all")} ({unclaimedBadgeCount})
             </button>
           )}
           {wallet && pastRounds.length > 0 && (
@@ -1533,7 +1535,7 @@ export function MinePortfolioPage({
               className="wrx-primary wrx-asset-mine-cta"
               onClick={onAddWallet ?? onOpenPolicy}
             >
-              + Add Wallet
+              {t("+ Add Wallet")}
             </button>
           ) : (
             <button
@@ -1541,7 +1543,7 @@ export function MinePortfolioPage({
               className="wrx-primary wrx-asset-mine-cta"
               onClick={onNavigateMine}
             >
-              Mine →
+              {t("Mine →")}
             </button>
           )}
         </div>
@@ -1558,7 +1560,7 @@ export function MinePortfolioPage({
             <>
               <article className="wrx-card wrx-asset-left-card">
                 <header className="wrx-asset-side-head">
-                  <h2>Wallet</h2>
+                  <h2>{t("Wallet")}</h2>
                 </header>
                 <div className="wrx-asset-block">
                   <dl className="wrx-asset-dl">
@@ -1697,7 +1699,7 @@ export function MinePortfolioPage({
                 <div className="wrx-asset-block">
                   <dl className="wrx-asset-dl">
                     <div>
-                      <dt>Liquid</dt>
+                      <dt>{t("Liquid")}</dt>
                       <dd
                         title={exactTip(liquidSatAtoms.toString(), 9, "WENSAT")}
                       >
@@ -1707,7 +1709,7 @@ export function MinePortfolioPage({
                       </dd>
                     </div>
                     <div>
-                      <dt>Staked</dt>
+                      <dt>{t("Staked")}</dt>
                       <dd
                         title={exactTip(
                           totalStakedSatAtoms.toString(),
@@ -1721,7 +1723,7 @@ export function MinePortfolioPage({
                       </dd>
                     </div>
                     <div>
-                      <dt>Unclaimed</dt>
+                      <dt>{t("Unclaimed")}</dt>
                       <dd
                         title={exactTip(
                           unclaimedSatTotal.toString(),
@@ -1733,7 +1735,7 @@ export function MinePortfolioPage({
                       </dd>
                     </div>
                     <div>
-                      <dt>Total</dt>
+                      <dt>{t("Total")}</dt>
                       <dd
                         className="wrx-lb-pos"
                         title={exactTip(
@@ -1753,21 +1755,21 @@ export function MinePortfolioPage({
 
               <article className="wrx-card wrx-asset-left-card">
                 <header className="wrx-asset-side-head">
-                  <h2>Staking position</h2>
+                  <h2>{t("Staking position")}</h2>
                   {onNavigateStake && (
                     <button
                       type="button"
                       className="wrx-mini-link"
                       onClick={onNavigateStake}
                     >
-                      Manage →
+                      {t("Manage →")}
                     </button>
                   )}
                 </header>
                 <div className="wrx-asset-block">
                   <dl className="wrx-asset-dl">
                     <div>
-                      <dt>Active</dt>
+                      <dt>{t("Active")}</dt>
                       <dd
                         title={exactTip(
                           activeStakedSatAtoms.toString(),
@@ -1782,7 +1784,7 @@ export function MinePortfolioPage({
                     </div>
                     {pendingStakedSatAtoms > 0n && (
                       <div>
-                        <dt>Pending</dt>
+                        <dt>{t("Pending")}</dt>
                         <dd
                           title={exactTip(
                             pendingStakedSatAtoms.toString(),
@@ -1797,12 +1799,12 @@ export function MinePortfolioPage({
                     )}
                     {stakingSharePct !== null && (
                       <div>
-                        <dt>Pool share</dt>
+                        <dt>{t("Pool share")}</dt>
                         <dd>{stakingSharePct}%</dd>
                       </div>
                     )}
                     <div>
-                      <dt>Est. 24h</dt>
+                      <dt>{t("Est. 24h")}</dt>
                       <dd>
                         {estDailyBtcAtoms > 0n
                           ? `${formatBtcHuman(estDailyBtcAtoms.toString())} BTC`
@@ -2124,12 +2126,14 @@ export function MinePortfolioPage({
                 <>
                   <div className="wrx-assets-kpis-4">
                     <div className="wrx-proto-kpi">
-                      <span>{isAllScope ? "Total rounds" : "Rounds"}</span>
+                      <span>
+                        {isAllScope ? t("Total rounds") : t("Rounds")}
+                      </span>
                       <b>{pastRounds.length}</b>
                     </div>
                     {isAllScope ? (
                       <div className="wrx-proto-kpi">
-                        <span>Earned</span>
+                        <span>{t("Earned")}</span>
                         <b
                           className="wrx-kpi-btc"
                           title={exactTip(totalBtcEarned.toString(), 8, "BTC")}
@@ -2153,7 +2157,7 @@ export function MinePortfolioPage({
                         className="wrx-proto-kpi"
                         title="Share of committed SOL returned after settlement (miss fees fund WENSAT & BTC rewards)"
                       >
-                        <span>SOL retained</span>
+                        <span>{t("SOL retained")}</span>
                         <b
                           className={
                             retentionPct >= 95 ? "wrx-lb-pos" : undefined
@@ -2171,7 +2175,7 @@ export function MinePortfolioPage({
                       </div>
                     ) : (
                       <div className="wrx-proto-kpi">
-                        <span>{isAllScope ? "Net P&L" : "Net SOL"}</span>
+                        <span>{isAllScope ? t("Net P&L") : t("Net SOL")}</span>
                         <b
                           className={
                             netSolTotal >= 0n ? "wrx-lb-pos" : "wrx-lb-neg"
@@ -2188,7 +2192,7 @@ export function MinePortfolioPage({
                       title="Share of committed SOL that landed directly on the winning range (99.5% return). Compare with Round Hit % in Insights, which counts any round with a winning range."
                     >
                       <span>
-                        {isAllScope ? "Overall hit %" : "Exact hit %"}
+                        {isAllScope ? t("Overall hit %") : t("Exact hit %")}
                       </span>
                       <b>
                         {hitNum !== null ? `${hitNum.toFixed(1)}%` : "—"}
@@ -2212,8 +2216,8 @@ export function MinePortfolioPage({
                       <div className="wrx-perf-head-l">
                         <h2>
                           {isAllScope
-                            ? "Wallet performance"
-                            : "Satcoin performance"}
+                            ? t("Wallet performance")
+                            : t("Satcoin performance")}
                         </h2>
                         {hoveredPt && hoveredVal !== null && (
                           <span className="wrx-chart-hover-chip">
@@ -2644,12 +2648,12 @@ export function MinePortfolioPage({
                     onClick={() => setMidTab(tabId)}
                   >
                     {tabId === "journal"
-                      ? "Insights"
+                      ? t("Insights")
                       : tabId === "history"
-                        ? "History"
+                        ? t("History")
                         : tabId === "sessions"
-                          ? "Sessions"
-                          : "Activity"}
+                          ? t("Sessions")
+                          : t("Activity")}
                     {tabId === "history" && pastRounds.length > 0 && (
                       <span className="wrx-tab-count">{pastRounds.length}</span>
                     )}
@@ -2678,21 +2682,21 @@ export function MinePortfolioPage({
                     aria-pressed={historyFilter === "all"}
                     onClick={() => setHistoryFilter("all")}
                   >
-                    All
+                    {t("All")}
                   </button>
                   <button
                     type="button"
                     aria-pressed={historyFilter === "unclaimed"}
                     onClick={() => setHistoryFilter("unclaimed")}
                   >
-                    Unclaimed
+                    {t("Unclaimed")}
                   </button>
                   <button
                     type="button"
                     aria-pressed={historyFilter === "wins"}
                     onClick={() => setHistoryFilter("wins")}
                   >
-                    Wins
+                    {t("Wins")}
                   </button>
                 </div>
                 {pastRounds.length > 0 && (
@@ -2707,7 +2711,7 @@ export function MinePortfolioPage({
                 )}
                 <form className="wrx-inline-form" onSubmit={handleLookupSubmit}>
                   <label>
-                    Round #
+                    {t("Round #")}
                     <input
                       name="roundSlot"
                       inputMode="numeric"
@@ -2717,7 +2721,7 @@ export function MinePortfolioPage({
                     />
                   </label>
                   <button type="submit" disabled={!validLookup || busy}>
-                    Open round #
+                    {t("Open round #")}
                   </button>
                 </form>
               </div>
@@ -2741,13 +2745,13 @@ export function MinePortfolioPage({
           <div className="wrx-card wrx-portfolio-records">
             {!wallet ? (
               <div className="wrx-empty">
-                <h2>No mining wallet selected</h2>
+                <h2>{t("No mining wallet selected")}</h2>
                 <button
                   type="button"
                   className="wrx-primary"
                   onClick={onAddWallet ?? onOpenPolicy}
                 >
-                  + Add Mining Wallet
+                  {t("+ Add Mining Wallet")}
                 </button>
               </div>
             ) : midTab === "history" ? (
@@ -2761,13 +2765,13 @@ export function MinePortfolioPage({
                       <thead>
                         <tr>
                           {isAllScope && <th>Asset</th>}
-                          <th>Round</th>
-                          <th>Entries</th>
-                          <th>Committed</th>
-                          <th>Net SOL</th>
-                          <th>WENSAT</th>
-                          <th>BTC</th>
-                          <th>Action</th>
+                          <th>{t("Round")}</th>
+                          <th>{t("Entries")}</th>
+                          <th>{t("Committed")}</th>
+                          <th>{t("Net SOL")}</th>
+                          <th>{t("WENSAT")}</th>
+                          <th>{t("BTC")}</th>
+                          <th>{t("Action")}</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -3070,7 +3074,7 @@ export function MinePortfolioPage({
                 >
                   {activeSessions.length > 0 && closedSessionsCount > 0 && (
                     <header className="wrx-active-sessions-head">
-                      <h3>Sessions</h3>
+                      <h3>{t("Sessions")}</h3>
                       <div
                         className="wrx-proto-toggle wrx-side-mini-toggle"
                         role="group"
@@ -3081,21 +3085,21 @@ export function MinePortfolioPage({
                           aria-pressed={sessionsFilter === "all"}
                           onClick={() => setSessionsFilter("all")}
                         >
-                          All ({allSessions.length})
+                          {t("All")} ({allSessions.length})
                         </button>
                         <button
                           type="button"
                           aria-pressed={sessionsFilter === "active"}
                           onClick={() => setSessionsFilter("active")}
                         >
-                          Active ({activeSessions.length})
+                          {t("Active")} ({activeSessions.length})
                         </button>
                         <button
                           type="button"
                           aria-pressed={sessionsFilter === "closed"}
                           onClick={() => setSessionsFilter("closed")}
                         >
-                          Closed ({closedSessionsCount})
+                          {t("Closed")} ({closedSessionsCount})
                         </button>
                       </div>
                     </header>
@@ -3103,7 +3107,7 @@ export function MinePortfolioPage({
 
                   {visibleSessions.length === 0 ? (
                     <p className="wrx-active-sessions-empty">
-                      No mining sessions yet.
+                      {t("No mining sessions yet.")}
                     </p>
                   ) : (
                     <div className="wrx-entry-table-scroll" tabIndex={0}>
@@ -3113,13 +3117,13 @@ export function MinePortfolioPage({
                       >
                         <thead>
                           <tr>
-                            <th>Strategy</th>
-                            <th>State</th>
-                            <th>Available</th>
-                            <th>Committed</th>
-                            <th>Earned</th>
-                            <th>Next</th>
-                            <th>Actions</th>
+                            <th>{t("Strategy")}</th>
+                            <th>{t("State")}</th>
+                            <th>{t("Available")}</th>
+                            <th>{t("Committed")}</th>
+                            <th>{t("Earned")}</th>
+                            <th>{t("Next")}</th>
+                            <th>{t("Actions")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -3194,7 +3198,7 @@ export function MinePortfolioPage({
                                           disabled={busy}
                                           onClick={() => onStopSession(sess.id)}
                                         >
-                                          Stop
+                                          {t("Stop")}
                                         </button>
                                       )}
                                       {onDepositSession && (
@@ -3226,7 +3230,7 @@ export function MinePortfolioPage({
                                               )
                                             }
                                           >
-                                            Deposit
+                                            {t("Deposit")}
                                           </button>
                                         </>
                                       )}
@@ -3237,7 +3241,7 @@ export function MinePortfolioPage({
                                       disabled={busy}
                                       onClick={() => onCloseSession(sess.id)}
                                     >
-                                      Close
+                                      {t("Close")}
                                     </button>
                                   ) : (
                                     "—"
@@ -3257,7 +3261,7 @@ export function MinePortfolioPage({
                 {activityFeed.length > 0 ? (
                   <div className="wrx-verified-ops">
                     <div className="wrx-activity-header">
-                      <h3>Activity</h3>
+                      <h3>{t("Activity")}</h3>
                       {wallet.publicKey && (
                         <a
                           className="wrx-icon-btn wrx-icon-btn-sm"
@@ -3278,10 +3282,10 @@ export function MinePortfolioPage({
                       >
                         <thead>
                           <tr>
-                            <th>Action</th>
-                            <th>Round</th>
-                            <th>Status</th>
-                            <th>Transaction</th>
+                            <th>{t("Action")}</th>
+                            <th>{t("Round")}</th>
+                            <th>{t("Status")}</th>
+                            <th>{t("Transaction")}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -3350,7 +3354,9 @@ export function MinePortfolioPage({
                     </div>
                   </div>
                 ) : (
-                  <p className="wrx-muted-line">No recent activity yet.</p>
+                  <p className="wrx-muted-line">
+                    {t("No recent activity yet.")}
+                  </p>
                 )}
               </section>
             )}
@@ -3365,7 +3371,7 @@ export function MinePortfolioPage({
           <article className="wrx-card wrx-portfolio-claims-card">
             <header className="wrx-asset-side-head">
               <h2>
-                Claim
+                {t("Claim")}
                 {unclaimedBadgeCount > 0 && (
                   <span className="wrx-tab-count is-alert">
                     {unclaimedBadgeCount}
@@ -3373,7 +3379,7 @@ export function MinePortfolioPage({
                 )}
               </h2>
               <span className="wrx-asset-head-val">
-                {isAllScope ? "All" : "Satcoin"}
+                {isAllScope ? t("All") : "Satcoin"}
               </span>
             </header>
             <MineClaimsPanel
@@ -3405,15 +3411,15 @@ export function MinePortfolioPage({
           {wallet && (
             <article className="wrx-card wrx-asset-left-card">
               <header className="wrx-asset-side-head">
-                <h2>Lifetime claimed</h2>
+                <h2>{t("Lifetime claimed")}</h2>
                 <span className="wrx-asset-head-val">
-                  {isAllScope ? "All" : "Satcoin"} · {pastRounds.length}r
+                  {isAllScope ? t("All") : "Satcoin"} · {pastRounds.length}r
                 </span>
               </header>
               <div className="wrx-asset-block">
                 <dl className="wrx-asset-dl">
                   <div>
-                    <dt>SOL</dt>
+                    <dt>{t("SOL")}</dt>
                     <dd
                       title={exactTip(lifetimeClaimed.sol.toString(), 9, "SOL")}
                     >
@@ -3455,7 +3461,7 @@ export function MinePortfolioPage({
       >
         <span className="wrx-tel-item">
           <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? "Live" : "Offline"}
+          {online ? t("Live") : t("Offline")}
         </span>
         <span className="wrx-tel-item">
           {pastRounds.length} {pastRounds.length === 1 ? "round" : "rounds"}
@@ -3464,7 +3470,7 @@ export function MinePortfolioPage({
           {unclaimedBadgeCount} unclaimed
         </span>
         <span className="wrx-tel-item wrx-tel-hide-lg">
-          Sessions{" "}
+          {t("Sessions")}{" "}
           {formatSolHuman(
             (sessionAvailLamports + sessionInRoundLamports).toString(),
           )}{" "}
@@ -3495,7 +3501,7 @@ export function MinePortfolioPage({
       {/* Searchable Multi-Asset Portfolio Scope Modal */}
       {showAssetModal && (
         <Dialog
-          title="Portfolio Scope"
+          title={t("Portfolio Scope")}
           className="mine-dialog"
           onClose={() => setShowAssetModal(false)}
         >
@@ -3509,7 +3515,7 @@ export function MinePortfolioPage({
                 name="portfolio-asset-filter"
                 className="wrx-lb-search wrx-assets-modal-search"
                 aria-label="Filter portfolio assets"
-                placeholder="Filter assets…"
+                placeholder={t("Filter assets…")}
                 value={assetQuery}
                 onChange={(e) => setAssetQuery(e.target.value)}
               />
@@ -3532,7 +3538,7 @@ export function MinePortfolioPage({
                     <AllAssetsGridIcon />
                   </span>
                   <span>
-                    <b>All Assets</b>
+                    <b>{t("All Assets")}</b>
                     <small>
                       Total wallet · SOL + BTC + {portfolioAssets.length}{" "}
                       {portfolioAssets.length === 1 ? "asset" : "assets"}

@@ -1,4 +1,5 @@
 import { useMemo, useState, type CSSProperties } from "react";
+import { useUI } from "../../ui-preferences";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
 import {
   computeTradingJournal,
@@ -61,6 +62,7 @@ export function MineTradingJournal({
   syncingArchive = false,
   onOpenRound,
 }: MineTradingJournalProps) {
+  const { t } = useUI();
   const [breakdownTab, setBreakdownTab] = useState<"preset" | "regime">(
     "preset",
   );
@@ -132,7 +134,7 @@ export function MineTradingJournal({
             disabled={syncingArchive}
             onClick={onSyncArchive}
           >
-            {syncingArchive ? "Syncing archive…" : "Sync archived rounds"}
+            {syncingArchive ? t("Syncing archive…") : t("Sync archived rounds")}
           </button>
         )}
       </section>
@@ -193,7 +195,7 @@ export function MineTradingJournal({
               aria-pressed={timeframe === tf}
               onClick={() => setTimeframe(tf)}
             >
-              {tf === "all" ? "All" : tf}
+              {tf === "all" ? t("All") : tf}
             </button>
           ))}
         </div>
@@ -209,7 +211,7 @@ export function MineTradingJournal({
               onClick={onSyncArchive}
               title="Sync archived historical wallet rounds into local SQLite"
             >
-              {syncingArchive ? "Syncing…" : "Sync archive"}
+              {syncingArchive ? t("Syncing…") : t("Sync archive")}
             </button>
           )}
         </div>
@@ -225,7 +227,7 @@ export function MineTradingJournal({
             className="wrx-tag-chip"
             onClick={() => setTimeframe("all")}
           >
-            Show all rounds
+            {t("Show all rounds")}
           </button>
         </div>
       ) : (
@@ -234,7 +236,7 @@ export function MineTradingJournal({
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Daily Activity</h4>
+                <h4>{t("Daily Activity")}</h4>
                 <div className="wrx-journal-heat-legend">
                   <span className="wrx-jh-dot is-low" title="Below 30% hit" />
                   <span className="wrx-jh-dot is-mid" title="30%–49% hit" />
@@ -276,13 +278,13 @@ export function MineTradingJournal({
                   })}
                 </div>
               ) : (
-                <p className="wrx-muted-line">No dated rounds yet.</p>
+                <p className="wrx-muted-line">{t("No dated rounds yet.")}</p>
               )}
             </div>
 
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Hour of Day</h4>
+                <h4>{t("Hour of Day")}</h4>
                 <span className="wrx-proto-muted">
                   12 × 2h · {localTzLabel}
                 </span>
@@ -335,7 +337,7 @@ export function MineTradingJournal({
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Actual vs Curve</h4>
+                <h4>{t("Actual vs Curve")}</h4>
                 <span className="wrx-proto-muted">Actual % / Curve %</span>
               </div>
               <div className="wrx-journal-matrix">
@@ -399,7 +401,7 @@ export function MineTradingJournal({
 
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Performance Breakdown</h4>
+                <h4>{t("Performance Breakdown")}</h4>
                 <div
                   className="wrx-proto-toggle wrx-side-mini-toggle"
                   role="group"
@@ -409,14 +411,14 @@ export function MineTradingJournal({
                     aria-pressed={breakdownTab === "preset"}
                     onClick={() => setBreakdownTab("preset")}
                   >
-                    Curve Shape
+                    {t("Curve Shape")}
                   </button>
                   <button
                     type="button"
                     aria-pressed={breakdownTab === "regime"}
                     onClick={() => setBreakdownTab("regime")}
                   >
-                    Vol Regime
+                    {t("Vol Regime")}
                   </button>
                 </div>
               </div>
@@ -424,12 +426,14 @@ export function MineTradingJournal({
                 <thead>
                   <tr>
                     <th>
-                      {breakdownTab === "preset" ? "Curve Shape" : "Vol Regime"}
+                      {breakdownTab === "preset"
+                        ? t("Curve Shape")
+                        : t("Vol Regime")}
                     </th>
-                    <th>Rounds</th>
-                    <th>Hit %</th>
-                    <th>Retained</th>
-                    <th>WENSAT</th>
+                    <th>{t("Rounds")}</th>
+                    <th>{t("Hit %")}</th>
+                    <th>{t("Retained")}</th>
+                    <th>{t("WENSAT")}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -437,8 +441,8 @@ export function MineTradingJournal({
                     <tr key={b.key}>
                       <th scope="row">
                         {breakdownTab === "preset"
-                          ? (PRESET_LABELS[b.key] ?? b.key)
-                          : (REGIME_LABELS[b.key] ?? b.key)}
+                          ? t(PRESET_LABELS[b.key] ?? b.key)
+                          : t(REGIME_LABELS[b.key] ?? b.key)}
                       </th>
                       <td>{b.rounds}</td>
                       <td>{b.hitPct.toFixed(0)}%</td>
@@ -455,7 +459,7 @@ export function MineTradingJournal({
           {notedRounds.length > 0 && (
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>Round Notes</h4>
+                <h4>{t("Round Notes")}</h4>
                 <span className="wrx-proto-muted">{notedRounds.length}</span>
               </div>
               <div className="wrx-journal-notes-list">

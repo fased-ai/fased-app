@@ -1,11 +1,21 @@
 import { onchainCopy } from "./ui-language-onchain";
 import { priorityCopy } from "./ui-language-priority";
 import { pageCopy } from "./ui-language-pages";
+import { mineCopy } from "./ui-language-mine";
+import { trCopy } from "./ui-language-tr";
+
+const mineBase = Object.fromEntries(
+  Object.entries(mineCopy).map(([k, v]) => [k, [v[0], v[1], v[2], v[3]]]),
+) as unknown as Record<
+  keyof typeof mineCopy,
+  readonly [string, string, string, string]
+>;
 
 export const catalog = {
   ...onchainCopy,
   ...priorityCopy,
   ...pageCopy,
+  ...mineBase,
   Devices: ["Устройства", "Dispositivos", "设备", "기기"],
   "Add device": [
     "Добавить устройство",
@@ -230,7 +240,12 @@ export const catalog = {
     "OpenAI 테스트",
   ],
   "Paper only": ["Только на бумаге", "Solo simulación", "仅模拟", "모의 전용"],
-} satisfies Record<string, [string, string, string, string]>;
+} satisfies Record<string, readonly [string, string, string, string]>;
+
+export const trCatalog: Record<string, string> = {
+  ...trCopy,
+  ...Object.fromEntries(Object.entries(mineCopy).map(([k, v]) => [k, v[4]])),
+};
 
 export type Copy = keyof typeof catalog;
 export const copyKeys = Object.keys(catalog) as Copy[];

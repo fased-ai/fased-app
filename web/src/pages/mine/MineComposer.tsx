@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Check, Clock3, Copy, Layers, SlidersHorizontal } from "../../icons";
+import { useUI } from "../../ui-preferences";
 import type {
   ClaimableRoundItem,
   PortfolioResponse,
@@ -276,6 +277,7 @@ export function MineComposer({
   activeSessionsCount = 0,
   onOpenMobileActivity,
 }: MineComposerProps) {
+  const { t } = useUI();
   const [hoveredRange, setHoveredRange] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState("");
   const [swapDir, setSwapDir] = useState<"sol-to-sat" | "sat-to-sol">(
@@ -502,7 +504,7 @@ export function MineComposer({
   const ctaLabel = busy
     ? "Confirming…"
     : isPaused
-      ? "Protocol paused"
+      ? t("Protocol paused")
       : mainnetLocked
         ? "Mainnet Gated"
         : needsWalletForSingle
@@ -518,10 +520,10 @@ export function MineComposer({
                   ? `Opens in ${publicOpenWaitSec}s`
                   : "Round not opened"
                 : fundingInsufficient
-                  ? "Insufficient SOL"
+                  ? t("Insufficient SOL")
                   : safeRounds > 1
-                    ? `Mine · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
-                    : `Mine · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
+                    ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
+                    : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
     if (needsWalletForSingle && onAddWallet) {
@@ -562,7 +564,7 @@ export function MineComposer({
           aria-pressed={composerTab === "mine"}
           onClick={() => onComposerTabChange("mine")}
         >
-          Mine
+          {t("Mine")}
         </button>
         <button
           type="button"
@@ -571,7 +573,7 @@ export function MineComposer({
           aria-pressed={composerTab === "claim"}
           onClick={() => onComposerTabChange("claim")}
         >
-          <span>Claim</span>
+          <span>{t("Claim")}</span>
           {claimBadgeCount > 0 && (
             <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
           )}
@@ -583,7 +585,7 @@ export function MineComposer({
           aria-pressed={composerTab === "swap"}
           onClick={() => onComposerTabChange("swap")}
         >
-          Swap
+          {t("Swap")}
         </button>
       </div>
 
@@ -608,7 +610,7 @@ export function MineComposer({
             )}
             {/* 1. Strategy header: title LEFT, Smart chip + icons RIGHT */}
             <div className="wrx-strategy-title mine-sec-head">
-              <span className="mine-sec-title">Strategy</span>
+              <span className="mine-sec-title">{t("Strategy")}</span>
               <div className="wrx-strategy-tools">
                 {onApplySmart && (
                   <button
@@ -621,7 +623,7 @@ export function MineComposer({
                     }
                     onClick={onApplySmart}
                   >
-                    Smart
+                    {t("Smart")}
                   </button>
                 )}
                 <button
@@ -636,8 +638,8 @@ export function MineComposer({
                 <button
                   type="button"
                   className="mine-inline-icon"
-                  title="Saved strategies"
-                  aria-label="Saved strategies"
+                  title={t("Saved strategies")}
+                  aria-label={t("Saved strategies")}
                   onClick={() => {
                     if (onOpenStrategies) onOpenStrategies();
                     else onOpenSaveStrategy();
@@ -648,8 +650,8 @@ export function MineComposer({
                 <button
                   type="button"
                   className="mine-inline-icon"
-                  title="About curve strategies"
-                  aria-label="About curve strategies"
+                  title={t("About curve strategies")}
+                  aria-label={t("About curve strategies")}
                   onClick={() => {
                     if (onOpenCurveInfo) onOpenCurveInfo();
                     else onOpenRules();
@@ -669,10 +671,10 @@ export function MineComposer({
               {standardPresets.map((p) => {
                 const displayName =
                   p.id === "trend-up" || /^trend\s+up$/i.test(p.name)
-                    ? "Trend ↑"
+                    ? t("Trend ↑")
                     : p.id === "trend-down" || /^trend\s+down$/i.test(p.name)
-                      ? "Trend ↓"
-                      : p.name;
+                      ? t("Trend ↓")
+                      : t(p.name);
                 return (
                   <button
                     key={p.id}
@@ -692,18 +694,18 @@ export function MineComposer({
                 type="button"
                 className="mine-preset-btn"
                 data-preset="custom"
-                aria-label="Custom allocation"
+                aria-label={t("Custom allocation")}
                 aria-pressed={matchedPresetId === "custom"}
                 onClick={() => onOpenAllocationModal()}
               >
                 <MinePresetIcon weights={weightsBps} />
-                <span>Custom</span>
+                <span>{t("Custom")}</span>
               </button>
             </div>
 
             {/* 3. Clean Allocation header: title + live hover A–E edge LEFT, sliders icon RIGHT */}
             <div className="wrx-allocation-title mine-sec-head mine-alloc-head">
-              <span className="mine-sec-title">Allocation</span>
+              <span className="mine-sec-title">{t("Allocation")}</span>
               {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] && (
                 <span
                   className="wrx-alloc-edge-tip"
@@ -729,8 +731,8 @@ export function MineComposer({
               <button
                 type="button"
                 className="mine-inline-icon"
-                title="Fine-tune allocation"
-                aria-label="Edit allocation"
+                title={t("Fine-tune allocation")}
+                aria-label={t("Edit allocation")}
                 onClick={() => onOpenAllocationModal()}
               >
                 <SlidersHorizontal size={14} aria-hidden="true" />
@@ -822,9 +824,12 @@ export function MineComposer({
             )}
 
             {/* 5. Schedule section (Rounds + Start + pattern tag + cutoff-aware time) */}
-            <section className="wrx-round-schedule" aria-label="Round schedule">
+            <section
+              className="wrx-round-schedule"
+              aria-label={t("Round schedule")}
+            >
               <div className="mine-rounds-row">
-                <span className="mine-sec-title">Rounds</span>
+                <span className="mine-sec-title">{t("Rounds")}</span>
                 <div
                   className="mine-rounds-chips"
                   role="group"
@@ -845,12 +850,14 @@ export function MineComposer({
                     type="button"
                     className="mine-chip mine-edit-sched-chip"
                     aria-pressed={isCustomSchedule}
-                    title="Choose schedule"
+                    title={t("Schedule")}
                     onClick={onOpenScheduleGrid}
                   >
                     <Clock3 size={11} aria-hidden="true" />
                     <span>
-                      {isCustomSchedule ? `Edit · ${safeRounds}r` : "Edit"}
+                      {isCustomSchedule
+                        ? `${t("Edit")} · ${safeRounds}r`
+                        : t("Edit")}
                     </span>
                   </button>
                 </div>
@@ -867,10 +874,13 @@ export function MineComposer({
                 >
                   {(
                     [
-                      ["now", liveEntrySlot > 0 ? `#${liveEntrySlot}` : "Now"],
+                      [
+                        "now",
+                        liveEntrySlot > 0 ? `#${liveEntrySlot}` : t("Now"),
+                      ],
                       [
                         "next",
-                        liveEntrySlot > 0 ? `#${liveEntrySlot + 1}` : "Next",
+                        liveEntrySlot > 0 ? `#${liveEntrySlot + 1}` : t("Next"),
                       ],
                       [
                         "plus2",
@@ -920,7 +930,7 @@ export function MineComposer({
                 title="Total SOL deposit for this round or multi-round session"
               >
                 <span className="wrx-deposit-split-wrap">
-                  <b className="wrx-deposit-lbl">Deposit</b>
+                  <b className="wrx-deposit-lbl">{t("Deposit")}</b>
                   {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
                     <em className="wrx-deposit-split">
                       {" "}
@@ -1084,7 +1094,7 @@ export function MineComposer({
 
               {mainnetLocked && (
                 <div className="mine-gate-note" role="status">
-                  {mainnetGateNote || "Mainnet mining is not enabled yet."}
+                  {mainnetGateNote || t("Mainnet mining is not enabled yet.")}
                 </div>
               )}
             </div>
@@ -1104,14 +1114,14 @@ export function MineComposer({
                   {startMode === "now" &&
                   phaseUpper === "REVEAL" &&
                   round?.roundSlot
-                    ? `Round #${round.roundSlot}`
+                    ? `${t("Round")} #${round.roundSlot}`
                     : targetFirstSlot > 0
                       ? effectiveRounds > 1 && targetLastSlot > targetFirstSlot
-                        ? `Rounds #${targetFirstSlot}–#${targetLastSlot}`
-                        : `Round #${targetFirstSlot}`
+                        ? `${t("Rounds")} #${targetFirstSlot}–#${targetLastSlot}`
+                        : `${t("Round")} #${targetFirstSlot}`
                       : effectiveRounds > 1
                         ? `${effectiveRounds} rounds`
-                        : "Next round"}
+                        : t("Next round")}
                 </span>
                 <b
                   title={
@@ -1121,10 +1131,10 @@ export function MineComposer({
                   }
                 >
                   {showFutureStart
-                    ? `Start · ${formatHm(schedStartMs)}`
+                    ? `${t("Start")} · ${formatHm(schedStartMs)}`
                     : rollingNow
-                      ? "Rolling…"
-                      : `${phaseUpper === "COMMIT" ? "Cutoff" : phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
+                      ? t("Rolling…")
+                      : `${phaseUpper === "COMMIT" ? t("Cutoff") : phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
                 </b>
               </div>
             </div>
@@ -1146,13 +1156,15 @@ export function MineComposer({
             pinnedRoundSlot !== (round?.roundSlot ?? 0) &&
             onReturnLive && (
               <div className="wrx-claim-pin-bar">
-                <span>Round #{pinnedRoundSlot}</span>
+                <span>
+                  {t("Round")} #{pinnedRoundSlot}
+                </span>
                 <button
                   type="button"
                   className="mine-link-btn"
                   onClick={onReturnLive}
                 >
-                  Live round →
+                  {t("Live round →")}
                 </button>
               </div>
             )}

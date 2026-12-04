@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Download, Pencil, RefreshCw, Trash2, Zap } from "../../icons";
+import { useUI } from "../../ui-preferences";
 import type {
   CandleBar,
   LeaderboardResponse,
@@ -1052,6 +1053,7 @@ export function MineStrategiesPage({
   onNavigateMine,
   onRefresh,
 }: MineStrategiesPageProps) {
+  const { t } = useUI();
   const [tab, setTab] = useState<StratTab>(() =>
     initialPipeline
       ? "pipeline"
@@ -2062,7 +2064,7 @@ export function MineStrategiesPage({
                     setTab("builtin");
                   }}
                 >
-                  Templates
+                  {t("Templates")}
                 </button>
                 <button
                   type="button"
@@ -2072,7 +2074,7 @@ export function MineStrategiesPage({
                     setTab("saved");
                   }}
                 >
-                  Saved ({savedItems.length})
+                  {t("Saved")} ({savedItems.length})
                 </button>
                 <button
                   type="button"
@@ -2082,7 +2084,7 @@ export function MineStrategiesPage({
                     setTab("pipeline");
                   }}
                 >
-                  Pipeline
+                  {t("Pipeline")}
                 </button>
               </div>
               {tab !== "pipeline" &&
@@ -2100,7 +2102,7 @@ export function MineStrategiesPage({
                       }
                       onClick={() => setCompareOpen((v) => !v)}
                     >
-                      Compare ({selectedIds.length})
+                      {t("Compare")} ({selectedIds.length})
                     </button>
                     <button
                       type="button"
@@ -2134,7 +2136,7 @@ export function MineStrategiesPage({
                       aria-pressed={replayWindow === w}
                       onClick={() => setReplayWindow(w)}
                     >
-                      {w === "all" ? "All" : w}
+                      {w === "all" ? t("All") : w}
                     </button>
                   ))}
                 </div>
@@ -2158,7 +2160,7 @@ export function MineStrategiesPage({
                         aria-pressed={sortBy === k}
                         onClick={() => setSortBy(k)}
                       >
-                        {lbl}
+                        {t(lbl)}
                       </button>
                     ))}
                   </div>
@@ -2169,7 +2171,7 @@ export function MineStrategiesPage({
                     name="strategy-search"
                     className="wrx-lb-search"
                     aria-label="Filter strategies"
-                    placeholder="Filter…"
+                    placeholder={t("Filter…")}
                     value={query}
                     maxLength={160}
                     onChange={(e) => setQuery(e.target.value)}
@@ -2206,10 +2208,10 @@ export function MineStrategiesPage({
               <div className="wrx-card wrx-portfolio-records">
                 <p className="wrx-muted-line">
                   {busy
-                    ? "Loading strategies…"
+                    ? t("Loading strategies…")
                     : tab === "saved"
                       ? "No saved strategies yet — tweak any template in the Builder on the right and click Save."
-                      : "No matching strategies."}
+                      : t("No matching strategies.")}
                 </p>
               </div>
             ) : (
@@ -2555,7 +2557,7 @@ export function MineStrategiesPage({
                             )
                           }
                         >
-                          Apply →
+                          {t("Apply →")}
                         </button>
                       </div>
                       <StrategyMicrobars weightsBps={item.buckets} />
@@ -2579,7 +2581,7 @@ export function MineStrategiesPage({
                       <table className="wrx-entry-table wrx-compare-table wrx-compare-diff-table">
                         <thead>
                           <tr>
-                            <th>Setting</th>
+                            <th>{t("Setting")}</th>
                             {chosenItems.map((x) => (
                               <th key={x.id}>{x.name}</th>
                             ))}
@@ -2587,13 +2589,13 @@ export function MineStrategiesPage({
                         </thead>
                         <tbody>
                           <tr>
-                            <th scope="row">SOL / round</th>
+                            <th scope="row">{t("SOL / round")}</th>
                             {chosenItems.map((x) => (
                               <td key={x.id}>{replaySol} SOL</td>
                             ))}
                           </tr>
                           <tr>
-                            <th scope="row">Schedule</th>
+                            <th scope="row">{t("Schedule")}</th>
                             {chosenItems.map((x) => (
                               <td key={x.id}>
                                 {x.schedule.rounds ?? 8}r · every{" "}
@@ -2602,7 +2604,7 @@ export function MineStrategiesPage({
                             ))}
                           </tr>
                           <tr>
-                            <th scope="row">Daily cap</th>
+                            <th scope="row">{t("Daily cap")}</th>
                             {chosenItems.map((x) => (
                               <td key={x.id}>
                                 {x.schedule.maxRoundsPerUtcDay ?? 24}r / UTC day
@@ -3722,7 +3724,7 @@ export function MineStrategiesPage({
                   )
                 }
               >
-                Apply in Mine
+                {t("Apply in Mine")}
               </button>
               <button
                 type="button"
@@ -3730,7 +3732,7 @@ export function MineStrategiesPage({
                 disabled={busy}
                 onClick={() => void saveFromBuilder()}
               >
-                {editingSavedId ? "Update" : "Save"}
+                {editingSavedId ? t("Update") : t("Save")}
               </button>
             </div>
           </aside>
@@ -3745,7 +3747,7 @@ export function MineStrategiesPage({
       >
         <span className="wrx-tel-item">
           <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? "Live" : "Offline"}
+          {online ? t("Live") : t("Offline")}
         </span>
         <span className="wrx-tel-item">{builtinItems.length} templates</span>
         <span className="wrx-tel-item wrx-tel-hide-md">
@@ -3767,7 +3769,7 @@ export function MineStrategiesPage({
       {/* Asset Scope Modal */}
       {showAssetModal && (
         <Dialog
-          title="Mining markets"
+          title={t("Mining markets")}
           className="mine-dialog"
           onClose={() => setShowAssetModal(false)}
         >
@@ -3804,13 +3806,13 @@ export function MineStrategiesPage({
       {/* Import Strategy Modal */}
       {showImportModal && (
         <Dialog
-          title="Import strategy"
+          title={t("Import strategy")}
           className="mine-dialog"
           onClose={() => setShowImportModal(false)}
         >
           <div className="mine-modal-form">
             <div className="mine-field">
-              <label htmlFor="mine-strat-import-name">Name</label>
+              <label htmlFor="mine-strat-import-name">{t("Name")}</label>
               <input
                 id="mine-strat-import-name"
                 type="text"
@@ -3845,7 +3847,7 @@ export function MineStrategiesPage({
                 className="wt-btn-soft"
                 onClick={() => setShowImportModal(false)}
               >
-                Cancel
+                {t("Cancel")}
               </button>
               <button
                 type="button"
@@ -3853,7 +3855,7 @@ export function MineStrategiesPage({
                 disabled={busy}
                 onClick={() => void handleImport()}
               >
-                Import
+                {t("Import")}
               </button>
             </div>
           </div>

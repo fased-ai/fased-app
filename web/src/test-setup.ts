@@ -1,4 +1,4 @@
 import { registerCatalog } from "./ui-language";
-import { catalog } from "./ui-language-catalog";
+import { catalog, trCatalog } from "./ui-language-catalog";
 
-registerCatalog(catalog);
+registerCatalog(catalog, trCatalog);

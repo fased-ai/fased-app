@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { CandleBar, LeaderboardRound } from "../../wen-mining";
 import { RANGE_SPECTRUM_COLORS } from "./MineMarketChart";
+import { useUI } from "../../ui-preferences";
 import { encodeQrSvgPath } from "./mine-qr-svg";
 import {
   CURVE_PRESET_BPS,
@@ -192,6 +193,7 @@ export function MineStrategyPipeline({
   onLaunchDynamicSession,
   busy = false,
 }: MineStrategyPipelineProps) {
+  const { t } = useUI();
   const [savedList, setSavedList] = useState<StrategyPipelineSpec[]>(() =>
     loadSavedPipelines(walletOwner),
   );
@@ -466,7 +468,7 @@ export function MineStrategyPipeline({
             }
           />
           <button type="button" className="wrx-mini-cta" onClick={handleSave}>
-            Save
+            {t("Save")}
           </button>
           <button
             type="button"
@@ -474,7 +476,7 @@ export function MineStrategyPipeline({
             onClick={() => setShareOpen(true)}
             title="Share compact pipeline link or offline QR code (WEN-compatible)"
           >
-            Share / QR
+            {t("Share / QR")}
           </button>
           <button
             type="button"
@@ -482,14 +484,14 @@ export function MineStrategyPipeline({
             onClick={handleExport}
             title={`${PIPELINE_SCHEMA} JSON`}
           >
-            Export JSON
+            {t("Export JSON")}
           </button>
           <button
             type="button"
             className="wrx-mini-cta"
             onClick={() => importInputRef.current?.click()}
           >
-            Import
+            {t("Import")}
           </button>
           <input
             ref={importInputRef}
@@ -512,10 +514,10 @@ export function MineStrategyPipeline({
         <div className="wrx-pipe-live-left">
           <span className="wrx-pipe-live-dot" aria-hidden="true" />
           <div className="wrx-pipe-live-text">
-            <small>Live Signal</small>
+            <small>{t("Live Signal")}</small>
             <strong>
               {BRANCH_LABELS[liveEval.activeBranch]} →{" "}
-              {PRESET_LABELS[liveEval.presetKey]}
+              {t(PRESET_LABELS[liveEval.presetKey])}
             </strong>
           </div>
           <span className="wrx-pipe-conf">{liveEval.confidence}%</span>
@@ -530,7 +532,7 @@ export function MineStrategyPipeline({
         <div className="wrx-pipe-live-right">
           <MiniCurvePreview weights={liveEval.recommendedWeights} />
           <button type="button" className="wrx-mini-cta" onClick={handleApply}>
-            Apply to Mine →
+            {t("Apply to Mine →")}
           </button>
           {onLaunchDynamicSession && (
             <button
@@ -540,7 +542,7 @@ export function MineStrategyPipeline({
               onClick={() => void handleLaunchDynamic()}
               title="Run autonomously in Fased: re-evaluates BTC indicators before every round cutoff"
             >
-              Run Dynamic Session
+              {t("Run Dynamic Session")}
             </button>
           )}
         </div>
@@ -556,11 +558,11 @@ export function MineStrategyPipeline({
         <article className="wrx-pipe-node">
           <header className="wrx-pipe-node-head">
             <span className="wrx-pipe-step">1</span>
-            <h3>Schedule</h3>
+            <h3>{t("Schedule")}</h3>
             <small>{totalEstRounds}r</small>
           </header>
           <div className="wrx-pipe-field">
-            <label>Duration</label>
+            <label>{t("Duration")}</label>
             <div className="wrx-pipe-seg">
               {DURATION_OPTS.map((h) => (
                 <button
@@ -580,7 +582,7 @@ export function MineStrategyPipeline({
             </div>
           </div>
           <div className="wrx-pipe-field">
-            <label>Cadence</label>
+            <label>{t("Cadence")}</label>
             <div className="wrx-pipe-seg">
               {CADENCE_OPTS.map((n) => (
                 <button
@@ -600,7 +602,7 @@ export function MineStrategyPipeline({
             </div>
           </div>
           <div className="wrx-pipe-field">
-            <label>Session Window (UTC)</label>
+            <label>{t("Session Window (UTC)")}</label>
             <div className="wrx-pipe-seg">
               {SESSION_OPTS.map((s) => (
                 <button
@@ -627,7 +629,7 @@ export function MineStrategyPipeline({
         <article className="wrx-pipe-node">
           <header className="wrx-pipe-node-head">
             <span className="wrx-pipe-step">2</span>
-            <h3>Indicators</h3>
+            <h3>{t("Indicators")}</h3>
             <small>{tenMinBars.length}b</small>
           </header>
           <div className="wrx-pipe-ind-list">
@@ -772,7 +774,7 @@ export function MineStrategyPipeline({
         <article className="wrx-pipe-node">
           <header className="wrx-pipe-node-head">
             <span className="wrx-pipe-step">3</span>
-            <h3>Curve Rules</h3>
+            <h3>{t("Curve Rules")}</h3>
             <small>A–E</small>
           </header>
           <div className="wrx-pipe-rules-list">
@@ -887,11 +889,11 @@ export function MineStrategyPipeline({
         <article className="wrx-pipe-node">
           <header className="wrx-pipe-node-head">
             <span className="wrx-pipe-step">4</span>
-            <h3>Sizing & Risk</h3>
+            <h3>{t("Sizing & Risk")}</h3>
             <small>v1</small>
           </header>
           <div className="wrx-pipe-field">
-            <label>SOL / Round</label>
+            <label>{t("SOL / Round")}</label>
             <div className="wrx-pipe-seg">
               {SOL_OPTS.map((s) => (
                 <button
@@ -911,7 +913,7 @@ export function MineStrategyPipeline({
             </div>
           </div>
           <div className="wrx-pipe-field">
-            <label>Max Drawdown Stop (SOL)</label>
+            <label>{t("Max Drawdown Stop (SOL)")}</label>
             <div className="wrx-pipe-seg">
               {DD_OPTS.map((dd) => (
                 <button
@@ -932,7 +934,7 @@ export function MineStrategyPipeline({
           </div>
           <div className="wrx-pipe-schema-foot">
             <code>{PIPELINE_SCHEMA}</code>
-            <span>Dynamic local runner</span>
+            <span>{t("Dynamic local runner")}</span>
           </div>
         </article>
       </div>
@@ -940,7 +942,7 @@ export function MineStrategyPipeline({
       {/* 4. Zero-Lookahead Historical Indicator Backtester */}
       <div className="wrx-pipe-backtest">
         <div className="wrx-pipe-bt-head">
-          <h4>Historical Indicator Backtest</h4>
+          <h4>{t("Historical Indicator Backtest")}</h4>
           {hoveredBtPt ? (
             <span className="wrx-chart-hover-chip">
               #{hoveredBtPt.pt.slot} · {BRANCH_LABELS[hoveredBtPt.pt.branch]} ·{" "}

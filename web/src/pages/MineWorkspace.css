@@ -5,7 +5,7 @@
   --c-text: #9aa3b5;
   --e-text: #62c0cc;
   --mine-split-sol: #f5b841;
-  --mine-split-sat: #8b7cf6;
+  --mine-split-sat: #33a9b8;
   --mine-split-proto: #64748b;
   --mine-split-burn: #e5476a;
 }
@@ -15,7 +15,7 @@
   --c-text: #4e5768;
   --e-text: #116676;
   --mine-split-sol: #c88a1a;
-  --mine-split-sat: #6b5ce6;
+  --mine-split-sat: #116676;
   --mine-split-proto: #5b6475;
   --mine-split-burn: #c92a4b;
 }
@@ -16542,8 +16542,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   --mine-w2-neg: #e5476a;
   --mine-w2-sky: #38bdf8;
   --mine-w2-amber: #f5b841;
-  --mine-w2-violet: #8b7cf6;
-  --mine-w2-violet-soft: #c4b5fd;
+  --mine-w2-violet: #62c0cc;
+  --mine-w2-violet-soft: #9aa3b5;
   --mine-w2-ink-strong: #e6e9f0;
   --mine-w2-on-accent: #ffffff;
   --mine-w2-shadow: rgba(0, 0, 0, 0.42);
@@ -16555,8 +16555,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   --mine-w2-neg: #b82342;
   --mine-w2-sky: #0284c7;
   --mine-w2-amber: #c97a00;
-  --mine-w2-violet: #6d28d9;
-  --mine-w2-violet-soft: #6d28d9;
+  --mine-w2-violet: #116676;
+  --mine-w2-violet-soft: #4e5768;
   --mine-w2-ink-strong: #0f141c;
   --mine-w2-on-accent: #ffffff;
   --mine-w2-shadow: rgba(15, 20, 28, 0.16);
