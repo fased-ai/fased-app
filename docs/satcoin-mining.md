@@ -11,4 +11,4 @@
 3. Require verified on-chain program bindings and BPF Loader ELF hashes inside the isolated Go signer before any Mainnet mining permission can be enabled.
 4. Keep manual, CLI, and autonomous task triggers subject to separate per-action permissions — connecting a wallet or provider never grants mining authority.
 
-Use [WEN documentation](https://docs.wen.network) and [Availability](https://docs.fased.ai/reference/status) for current boundaries.
+Use [WEN documentation](https://docs.wen.network) and [Product guide](README.md) for current boundaries.

@@ -12,7 +12,7 @@ installCoreFixture(false);
 test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return hold across views and themes", async ({
   page,
 }) => {
-  test.setTimeout(90000);
+  test.setTimeout(150000);
   await stop();
   await start(true, "127.0.0.1:0", "local", false);
 
@@ -72,6 +72,36 @@ test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return ho
       modalReport.violations,
       `[${theme}] Settings General modal violations:\n${JSON.stringify(modalReport.violations, null, 2)}`,
     ).toEqual([]);
+
+    for (const tabName of [
+      "Agents",
+      "Data & Feeds",
+      "Cloud & API",
+      "Notifications",
+      "Connection",
+      "Updates",
+      "System",
+    ]) {
+      const tabBtn = settingsDialog.getByRole("button", {
+        name: tabName,
+        exact: true,
+      });
+      await tabBtn.click();
+      await expect(tabBtn).toHaveAttribute("aria-current", "page");
+      await expect(
+        settingsDialog.locator(".settings-modal-pane"),
+      ).toBeVisible();
+      await expect(
+        settingsDialog.locator(".settings-modal-pane").getByText("Loading…"),
+      ).toHaveCount(0);
+      const tabReport = await auditPageAccessibility(page, {
+        checkContrast: true,
+      });
+      expect(
+        tabReport.violations,
+        `[${theme}] Settings ${tabName} modal violations:\n${JSON.stringify(tabReport.violations, null, 2)}`,
+      ).toEqual([]);
+    }
 
     await settingsDialog
       .getByRole("button", { name: "AI Providers", exact: true })

@@ -548,7 +548,7 @@ async function main() {
       `[rpc-measure] mode=${USE_MOCK ? "mock" : "live"} upstream=${sanitizeHost(upstreamUrl)} window=${WINDOW_SEC}s`,
     );
 
-    // Spawn isolated fased-app signer-daemon with --allow-loopback-rpc
+    // Spawn isolated fased-app signer-daemon with --allow-loopback-rpc and dev KEK fallback for headless CI
     const signerProc = spawn(
       APP_BIN,
       [
@@ -558,6 +558,7 @@ async function main() {
         "--socket",
         signerSock,
         "--allow-loopback-rpc",
+        "--allow-insecure-dev-kek",
       ],
       { stdio: ["ignore", "pipe", "pipe"] },
     );
@@ -568,6 +569,10 @@ async function main() {
         15_000,
       );
       let buf = "";
+      let errBuf = "";
+      signerProc.stderr.on("data", (d) => {
+        errBuf += d.toString("utf8");
+      });
       signerProc.stdout.on("data", (d) => {
         buf += d.toString("utf8");
         if (buf.includes('"listening"')) {
@@ -577,7 +582,8 @@ async function main() {
       });
       signerProc.on("exit", (code) => {
         clearTimeout(t);
-        reject(new Error(`fased-signer exited early (${code})`));
+        const detail = errBuf.trim() ? `: ${errBuf.trim()}` : "";
+        reject(new Error(`fased-signer exited early (${code})${detail}`));
       });
     });
 
