@@ -192,7 +192,7 @@ func resolveLatestDesktopManifestURL(ctx context.Context, cli *http.Client, late
 	if _, err := parseSemverTriplet(ver); err != nil {
 		return "", fmt.Errorf("invalid latest release version %q", ver)
 	}
-	return desktopReleaseDownloadBase + "v" + ver + "-desktop/desktop-release-manifest.json", nil
+	return desktopReleaseDownloadBase + "v" + ver + "/desktop-release-manifest.json", nil
 }
 
 func validateUpdateDownloadURL(rawURL string, allowCustomHosts, allowLoopbackMirror bool) error {
@@ -315,7 +315,8 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		}
 	}
 	manifestURL := strings.TrimSpace(opts.ManifestURL)
-	if manifestURL == "" || manifestURL == DefaultDesktopManifestURL {
+	autoResolved := manifestURL == "" || manifestURL == DefaultDesktopManifestURL
+	if autoResolved {
 		resolved, err := resolveLatestDesktopManifestURL(ctx, cli, DefaultLatestReleaseURL)
 		if err != nil {
 			return CLISelfUpdateResult{}, fmt.Errorf("resolve latest desktop release: %w", err)
@@ -323,7 +324,15 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		manifestURL = resolved
 	}
 
-	rawManifest, _, err := safeDownloadBytes(ctx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+	rawManifest, status, err := safeDownloadBytes(ctx, cli, manifestURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror)
+	if err != nil && status == http.StatusNotFound && autoResolved && !strings.Contains(manifestURL, "-desktop/") {
+		legacyURL := strings.TrimSuffix(manifestURL, "/desktop-release-manifest.json") + "-desktop/desktop-release-manifest.json"
+		if legacyRaw, _, legacyErr := safeDownloadBytes(ctx, cli, legacyURL, MaxDesktopDocument, opts.AllowCustomHosts, opts.AllowLoopbackMirror); legacyErr == nil {
+			rawManifest = legacyRaw
+			manifestURL = legacyURL
+			err = nil
+		}
+	}
 	if err != nil {
 		return CLISelfUpdateResult{}, fmt.Errorf("fetch release manifest: %w", err)
 	}

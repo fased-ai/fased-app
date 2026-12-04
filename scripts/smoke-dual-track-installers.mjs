@@ -343,7 +343,7 @@ export function buildSignedUpdateReleaseFixture({
   const archiveSha256 = sha256Hex(archiveBuf);
   const sumsBytes = Buffer.from(`${archiveSha256}  ${archiveName}\n`, "utf8");
   const sumsSha256 = sha256Hex(sumsBytes);
-  const releaseTag = `v${version}-desktop`;
+  const releaseTag = `v${version}`;
   const manifest = {
     schemaVersion: 1,
     version,
@@ -1016,7 +1016,7 @@ export async function runHostSmoke({
   const archiveName = `fased-app-${targetOS}-${targetArch}.${archiveExt}`;
   const archivePath = path.join(cliDir, archiveName);
   const archiveBytes = readFileSync(archivePath);
-  const desktopVersion = `${manifestSummary.version}-desktop`;
+  const releaseVersion = manifestSummary.version;
 
   const workDir = mkdtempSync(path.join(os.tmpdir(), "fased-dual-smoke-"));
   const installedPaths = resolveInstalledPaths();
@@ -1084,7 +1084,7 @@ export async function runHostSmoke({
     if (process.platform === "win32") {
       const psTemplate = readFileSync(path.resolve("install.ps1"), "utf8");
       const tamperedRendered = renderWindowsEntry(psTemplate, {
-        version: desktopVersion,
+        version: releaseVersion,
         fixture: true,
         targets: [
           {
@@ -1096,7 +1096,7 @@ export async function runHostSmoke({
       });
       writeFileSync(tamperedScriptPath, tamperedRendered, { mode: 0o600 });
       const liveRendered = renderWindowsEntry(psTemplate, {
-        version: desktopVersion,
+        version: releaseVersion,
         fixture: true,
         targets: [
           {
@@ -1108,9 +1108,9 @@ export async function runHostSmoke({
       });
       writeFileSync(liveScriptPath, liveRendered, { mode: 0o600 });
     } else {
-      const shTemplate = readFileSync(path.resolve("install-cli.sh"), "utf8");
+      const shTemplate = readFileSync(path.resolve("install.sh"), "utf8");
       const tamperedRendered = renderDualTrackCliEntry(shTemplate, {
-        version: desktopVersion,
+        version: releaseVersion,
         fixture: true,
         ca: tls.certPem,
         targets: [
@@ -1124,7 +1124,7 @@ export async function runHostSmoke({
       });
       writeFileSync(tamperedScriptPath, tamperedRendered, { mode: 0o700 });
       const liveRendered = renderDualTrackCliEntry(shTemplate, {
-        version: desktopVersion,
+        version: releaseVersion,
         fixture: true,
         ca: tls.certPem,
         targets: [

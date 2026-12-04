@@ -255,16 +255,15 @@ if ($Action -ne 'install') {
 
 if ([string]::IsNullOrEmpty($Profile)) {
   Write-Host 'Fased'
-  Write-Host '  Local'
-  Write-Host '  Server'
-  Write-Host '  Connect'
-  $choice = (Read-Host 'Choose [local/server/connect, default local]').Trim().ToLowerInvariant()
+  Write-Host '  Local  - this computer (CLI + browser UI)'
+  Write-Host '  Server - self-hosted VPS/server (SSH, Tailscale, Cloudflare, or Domain)'
+  $choice = (Read-Host 'Choose [local/server, default local]').Trim().ToLowerInvariant()
   switch ($choice) {
     ''        { $Profile = 'local' }
     'local'   { $Profile = 'local' }
     'server'  { $Profile = 'server' }
     'connect' { $Profile = 'connect' }
-    default   { Fail 'Choose Local, Server, or Connect.' }
+    default   { Fail 'Choose Local or Server.' }
   }
 }
 

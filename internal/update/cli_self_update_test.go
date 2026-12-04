@@ -241,7 +241,7 @@ func TestSprint6CSelfUpdateRedirectGuardAndLatestResolution(t *testing.T) {
 		}
 	}
 
-	// Verify resolveLatestDesktopManifestURL maps /releases/latest -> vX.Y.Z-desktop manifest URL.
+	// Verify resolveLatestDesktopManifestURL maps /releases/latest -> canonical vX.Y.Z manifest URL.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/latest" {
 			http.Redirect(w, r, "https://github.com/fased-ai/fased-app/releases/tag/v0.5.1", http.StatusFound)
@@ -252,7 +252,7 @@ func TestSprint6CSelfUpdateRedirectGuardAndLatestResolution(t *testing.T) {
 	defer srv.Close()
 
 	gotURL, err := resolveLatestDesktopManifestURL(context.Background(), srv.Client(), srv.URL+"/latest")
-	wantURL := desktopReleaseDownloadBase + "v0.5.1-desktop/desktop-release-manifest.json"
+	wantURL := desktopReleaseDownloadBase + "v0.5.1/desktop-release-manifest.json"
 	if err != nil || gotURL != wantURL {
 		t.Fatalf("resolveLatestDesktopManifestURL() = (%q, %v), want (%q, nil)", gotURL, err, wantURL)
 	}
@@ -473,5 +473,49 @@ func TestStreamExtractZipTraversalAndAtomicPrevCopy(t *testing.T) {
 	got, err := os.ReadFile(orig)
 	if err != nil || !bytes.Equal(got, payload) {
 		t.Fatalf("restored binary mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
+	}
+}
+
+func TestResolveLatestDesktopManifestURLCanonicalAndLegacyFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fased-ai/fased-app/releases/latest":
+			http.Redirect(w, r, "/fased-ai/fased-app/releases/tag/v0.9.0", http.StatusFound)
+		case "/fased-ai/fased-app/releases/download/v0.9.0/desktop-release-manifest.json":
+			http.NotFound(w, r)
+		case "/fased-ai/fased-app/releases/download/v0.9.0-desktop/desktop-release-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"schemaVersion":1,"version":"0.9.0","releaseTag":"v0.9.0-desktop","source":%q,"signed":false,"assets":{"fased-app-linux-amd64.tar.gz":{"url":"https://github.com/fased-ai/fased-app/releases/download/v0.9.0-desktop/fased-app-linux-amd64.tar.gz","sha256":%q,"bytes":1234,"os":"linux","arch":"amd64","kind":"cli"}}}`,
+				strings.Repeat("a", 40), strings.Repeat("b", 64))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	ctx := context.Background()
+	resolved, err := resolveLatestDesktopManifestURL(ctx, srv.Client(), srv.URL+"/fased-ai/fased-app/releases/latest")
+	if err != nil {
+		t.Fatalf("resolveLatestDesktopManifestURL: %v", err)
+	}
+	wantCanonical := desktopReleaseDownloadBase + "v0.9.0/desktop-release-manifest.json"
+	if resolved != wantCanonical {
+		t.Fatalf("got %q, want canonical %q", resolved, wantCanonical)
+	}
+
+	// Verify SelfUpdateCLI legacy fallback path converts 404 vX.Y.Z URL -> vX.Y.Z-desktop and parses manifest cleanly.
+	canonicalURL := srv.URL + "/fased-ai/fased-app/releases/download/v0.9.0/desktop-release-manifest.json"
+	_, st, firstErr := safeDownloadBytes(ctx, srv.Client(), canonicalURL, MaxDesktopDocument, true, false)
+	if firstErr == nil || st != http.StatusNotFound {
+		t.Fatalf("expected 404 on canonical probe, got status=%d err=%v", st, firstErr)
+	}
+	legacyURL := strings.TrimSuffix(canonicalURL, "/desktop-release-manifest.json") + "-desktop/desktop-release-manifest.json"
+	raw, _, legErr := safeDownloadBytes(ctx, srv.Client(), legacyURL, MaxDesktopDocument, true, false)
+	if legErr != nil {
+		t.Fatalf("legacy fallback fetch failed: %v", legErr)
+	}
+	m, pErr := ParseDesktopManifest(raw)
+	if pErr != nil || m.ReleaseTag != "v0.9.0-desktop" || m.Version != "0.9.0" {
+		t.Fatalf("ParseDesktopManifest failed on legacy fallback: m=%+v err=%v", m, pErr)
 	}
 }

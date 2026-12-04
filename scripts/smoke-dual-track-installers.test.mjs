@@ -29,26 +29,26 @@ test("verifyChecksumsAndManifest validates authentic files and rejects tampering
     const fileA = Buffer.from("sample-cli-archive-bytes");
     const fileB = Buffer.from("#!/bin/bash\necho ok\n");
     writeFileSync(path.join(dir, "fased-app-linux-amd64.tar.gz"), fileA);
-    writeFileSync(path.join(dir, "install-cli.sh"), fileB);
+    writeFileSync(path.join(dir, "install.sh"), fileB);
     writeFileSync(
       path.join(dir, "desktop-release-manifest.json"),
       JSON.stringify({
         schemaVersion: 1,
         version: "0.1.36",
-        releaseTag: "v0.1.36-desktop",
+        releaseTag: "v0.1.36",
         source: "a".repeat(40),
         signed: false,
         assets: {
           "fased-app-linux-amd64.tar.gz": {
-            url: "https://github.com/fased-ai/fased-app/releases/download/v0.1.36-desktop/fased-app-linux-amd64.tar.gz",
+            url: "https://github.com/fased-ai/fased-app/releases/download/v0.1.36/fased-app-linux-amd64.tar.gz",
             sha256: sha256Hex(fileA),
             bytes: fileA.length,
             os: "linux",
             arch: "amd64",
             kind: "cli",
           },
-          "install-cli.sh": {
-            url: "https://github.com/fased-ai/fased-app/releases/download/v0.1.36-desktop/install-cli.sh",
+          "install.sh": {
+            url: "https://github.com/fased-ai/fased-app/releases/download/v0.1.36/install.sh",
             sha256: sha256Hex(fileB),
             bytes: fileB.length,
             os: "all",
@@ -62,7 +62,7 @@ test("verifyChecksumsAndManifest validates authentic files and rejects tampering
       path.join(dir, "SHA256SUMS.txt"),
       [
         `${sha256Hex(fileA)}  fased-app-linux-amd64.tar.gz`,
-        `${sha256Hex(fileB)}  install-cli.sh`,
+        `${sha256Hex(fileB)}  install.sh`,
       ].join("\n") + "\n",
     );
 
@@ -264,7 +264,7 @@ test("buildSingleFileTarGz, buildSingleFileZip, and buildSignedUpdateReleaseFixt
     });
     const manifest = JSON.parse(fixture.manifestBytes.toString("utf8"));
     assert.equal(manifest.version, "9.9.8");
-    assert.equal(manifest.releaseTag, "v9.9.8-desktop");
+    assert.equal(manifest.releaseTag, "v9.9.8");
     assert.equal(manifest.signed, true);
     assert.equal(
       fixture.sumsBytes.toString("utf8"),

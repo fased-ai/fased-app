@@ -86,7 +86,7 @@ function parseArgs(argv) {
       opts.json = true;
     } else if (arg === "--help" || arg === "-h") {
       console.log(
-        "Usage: node scripts/check-release-tag.mjs --tag vX.Y.Z[-desktop] --commit <40-hex> [--repo owner/name] [--json]",
+        "Usage: node scripts/check-release-tag.mjs --tag vX.Y.Z --commit <40-hex> [--repo owner/name] [--json]",
       );
       process.exit(0);
     } else {

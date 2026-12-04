@@ -109,6 +109,10 @@ func validDesktopKind(kind string) bool {
 	return kind == "cli" || kind == "desktop" || kind == "installer" || kind == "checksums"
 }
 
+func validDesktopReleaseTag(tag, version string) bool {
+	return tag == "v"+version || tag == "v"+version+"-desktop"
+}
+
 // ParseDesktopManifest validates a serialized desktop-release-manifest.json
 // using bounded strict JSON decoding and exact URL, digest, and version bindings.
 func ParseDesktopManifest(raw []byte) (DesktopManifest, error) {
@@ -122,7 +126,7 @@ func ParseDesktopManifest(raw []byte) (DesktopManifest, error) {
 	if _, err := parseSemverTriplet(m.Version); err != nil {
 		return DesktopManifest{}, err
 	}
-	if m.ReleaseTag != "v"+m.Version+"-desktop" {
+	if !validDesktopReleaseTag(m.ReleaseTag, m.Version) {
 		return DesktopManifest{}, errors.New("desktop manifest releaseTag mismatch")
 	}
 	if !sourceCommitOK(m.Source) {
@@ -156,7 +160,7 @@ func DesktopUpdateAvailable(currentVersion string, m DesktopManifest) (bool, err
 	if err != nil {
 		return false, err
 	}
-	if m.SchemaVersion != 1 || m.ReleaseTag != "v"+m.Version+"-desktop" || len(m.Assets) == 0 {
+	if m.SchemaVersion != 1 || !validDesktopReleaseTag(m.ReleaseTag, m.Version) || len(m.Assets) == 0 {
 		return false, errors.New("validated desktop manifest required")
 	}
 	trimmed := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(currentVersion), "-desktop"), "v")

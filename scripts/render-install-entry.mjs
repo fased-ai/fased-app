@@ -188,9 +188,7 @@ if (
     );
     await writeFile(process.argv[3], result, { mode: 0o600, flag: "wx" });
   } else {
-    const templateUrl = process.argv[3].endsWith("install-cli.sh")
-      ? new URL("../install-cli.sh", import.meta.url)
-      : new URL("../install.sh", import.meta.url);
+    const templateUrl = new URL("../install.sh", import.meta.url);
     const loadCliTarget = async (target) => ({
       ...target,
       archive: await readFile(target.archive),

@@ -64,7 +64,7 @@ export function buildDesktopReleaseManifest({
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version ?? "")) {
     throw new Error(`Canonical X.Y.Z version required, got: ${version}`);
   }
-  if (releaseTag !== `v${version}-desktop`) {
+  if (releaseTag !== `v${version}` && releaseTag !== `v${version}-desktop`) {
     throw new Error(`Release tag mismatch: ${releaseTag}`);
   }
   if (!/^[a-f0-9]{40}$/.test(source ?? "")) {
@@ -139,8 +139,7 @@ export function main() {
   const source = execFileSync("git", ["rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
-  const desktopVersion = `${version}-desktop`;
-  const releaseTag = `v${desktopVersion}`;
+  const releaseTag = `v${version}`;
   const outDir = path.join(repoRoot, ".evidence/dual-track-cli");
   rmSync(outDir, { recursive: true, force: true });
   mkdirSync(outDir, { recursive: true, mode: 0o755 });
@@ -283,7 +282,7 @@ export function main() {
 
   const psTemplate = readFileSync(path.join(repoRoot, "install.ps1"), "utf8");
   const renderedPs = renderWindowsEntry(psTemplate, {
-    version: desktopVersion,
+    version,
     targets: windowsTargets,
   });
   const psPath = path.join(outDir, "install.ps1");
@@ -296,25 +295,22 @@ export function main() {
     kind: "installer",
   };
 
-  const cliTemplate = readFileSync(
-    path.join(repoRoot, "install-cli.sh"),
-    "utf8",
-  );
+  const cliTemplate = readFileSync(path.join(repoRoot, "install.sh"), "utf8");
   const renderedCli = renderDualTrackCliEntry(cliTemplate, {
-    version: desktopVersion,
+    version,
     targets: unixCliTargets,
   });
-  const cliPath = path.join(outDir, "install-cli.sh");
+  const cliPath = path.join(outDir, "install.sh");
   writeFileSync(cliPath, renderedCli, { mode: 0o755 });
   const cliMeta = inspectFile(cliPath);
-  assets["install-cli.sh"] = {
+  assets["install.sh"] = {
     ...cliMeta,
     os: "all",
     arch: "all",
     kind: "installer",
   };
 
-  // Dual-track release bundles expose install-cli.sh across Linux/macOS targets.
+  // Dual-track release bundles expose install.sh across Linux/macOS targets.
   const desktopManifest = buildDesktopReleaseManifest({
     version,
     releaseTag,

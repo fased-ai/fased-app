@@ -177,14 +177,14 @@ if [[ $needs_tty == 1 ]]; then
 fi
 if [[ -z $profile ]]; then
   choice=''
-  printf 'Fased\n  Local\n  Server\n  Connect\nChoose [local/server/connect, default local]: ' >&3
+  printf 'Fased\n  Local  — this computer (CLI + browser UI)\n  Server — self-hosted VPS/server (SSH, Tailscale, Cloudflare, or Domain)\nChoose [local/server, default local]: ' >&3
   IFS= read -r choice <&3
   choice=$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')
   case "$choice" in
     ""|local) profile=local ;;
     server|remote) profile=server ;;
     connect) profile=connect ;;
-    *) die 'Choose Local, Server, or Connect.' ;;
+    *) die 'Choose Local or Server.' ;;
   esac
 fi
 if [[ $profile == server ]]; then

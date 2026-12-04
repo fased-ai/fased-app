@@ -50,22 +50,22 @@ test("rendered install.ps1 pins desktop release URLs and SHA-256s for amd64 and 
   const amd64Archive = Buffer.from("windows-amd64-zip-bytes");
   const arm64Archive = Buffer.from("windows-arm64-zip-bytes");
   const rendered = renderWindowsEntry(template, {
-    version: "0.1.37-desktop",
+    version: "0.1.37",
     targets: [
       { arch: "amd64", archive: amd64Archive },
       { arch: "arm64", archive: arm64Archive },
     ],
   });
   assert.equal(/@[A-Z0-9_]+@/.test(rendered), false);
-  assert.match(rendered, /\$EntryVersion = '0\.1\.37-desktop'/);
+  assert.match(rendered, /\$EntryVersion = '0\.1\.37'/);
   assert.ok(
     rendered.includes(
-      "https://github.com/fased-ai/fased-app/releases/download/v0.1.37-desktop/fased-app-windows-amd64.zip",
+      "https://github.com/fased-ai/fased-app/releases/download/v0.1.37/fased-app-windows-amd64.zip",
     ),
   );
   assert.ok(
     rendered.includes(
-      "https://github.com/fased-ai/fased-app/releases/download/v0.1.37-desktop/fased-app-windows-arm64.zip",
+      "https://github.com/fased-ai/fased-app/releases/download/v0.1.37/fased-app-windows-arm64.zip",
     ),
   );
   assert.ok(rendered.includes(sha256(amd64Archive)));
@@ -88,16 +88,16 @@ test("rendered install.ps1 pins desktop release URLs and SHA-256s for amd64 and 
   assert.match(rendered, /\$installArgs \+= '--upgrade'/);
 });
 
-test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rejects tampering/bad options", () => {
+test("rendered install.sh passes syntax checks, pins 4 Unix targets, and rejects tampering/bad options", () => {
   const template = readFileSync(
-    new URL("../install-cli.sh", import.meta.url),
+    new URL("../install.sh", import.meta.url),
     "utf8",
   );
   // Unstamped template must fail closed.
   const unstamped = spawnSync("bash", [
     "-c",
     template,
-    "install-cli.sh",
+    "install.sh",
     "--local",
   ]);
   assert.equal(unstamped.status, 1);
@@ -110,14 +110,14 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
     { os: "linux", arch: "arm64", archive: Buffer.from("linux-arm64-tgz") },
   ];
   const rendered = renderDualTrackCliEntry(template, {
-    version: "0.1.37-desktop",
+    version: "0.1.37",
     targets: samples,
   });
   assert.equal(/@[A-Z0-9_]+@/.test(rendered), false);
 
   const dir = mkdtempSync(path.join(tmpdir(), "fased-cli-entry-"));
   try {
-    const file = path.join(dir, "install-cli.sh");
+    const file = path.join(dir, "install.sh");
     writeFileSync(file, rendered);
     execFileSync("bash", ["-n", file]);
   } finally {
@@ -128,20 +128,20 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
     const ext = s.os === "darwin" ? "zip" : "tar.gz";
     assert.ok(
       rendered.includes(
-        `https://github.com/fased-ai/fased-app/releases/download/v0.1.37-desktop/fased-app-${s.os}-${s.arch}.${ext}`,
+        `https://github.com/fased-ai/fased-app/releases/download/v0.1.37/fased-app-${s.os}-${s.arch}.${ext}`,
       ),
     );
     assert.ok(rendered.includes(sha256(s.archive)));
   }
 
   for (const flag of ["--url", "--insecure", "--skip-verify"]) {
-    const r = spawnSync("bash", ["-c", rendered, "install-cli.sh", flag]);
+    const r = spawnSync("bash", ["-c", rendered, "install.sh", flag]);
     assert.equal(r.status, 1);
   }
   const serverNoAuto = spawnSync("bash", [
     "-c",
     rendered,
-    "install-cli.sh",
+    "install.sh",
     "--server",
     "--no-autostart",
   ]);
@@ -150,7 +150,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
   const statusNoAuto = spawnSync("bash", [
     "-c",
     rendered,
-    "install-cli.sh",
+    "install.sh",
     "--local",
     "--status",
     "--no-autostart",
@@ -160,7 +160,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
   const serverPrep = spawnSync("bash", [
     "-c",
     rendered,
-    "install-cli.sh",
+    "install.sh",
     "--server",
     "--prepare-host",
   ]);
@@ -170,7 +170,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
   const statusPrep = spawnSync("bash", [
     "-c",
     rendered,
-    "install-cli.sh",
+    "install.sh",
     "--local",
     "--status",
     "--prepare-host",
@@ -180,7 +180,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
   const connectUpgrade = spawnSync("bash", [
     "-c",
     rendered,
-    "install-cli.sh",
+    "install.sh",
     "--connect",
     "--upgrade",
   ]);
@@ -190,7 +190,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
   const statusUpgrade = spawnSync("bash", [
     "-c",
     rendered,
-    "install-cli.sh",
+    "install.sh",
     "--local",
     "--status",
     "--upgrade",
@@ -202,7 +202,7 @@ test("rendered install-cli.sh passes syntax checks, pins 4 Unix targets, and rej
 test("buildDesktopReleaseManifest matches update.ParseDesktopManifest structure", () => {
   const manifest = buildDesktopReleaseManifest({
     version: "0.1.37",
-    releaseTag: "v0.1.37-desktop",
+    releaseTag: "v0.1.37",
     source: "a".repeat(40),
     signed: false,
     assets: {
@@ -213,7 +213,7 @@ test("buildDesktopReleaseManifest matches update.ParseDesktopManifest structure"
         arch: "all",
         kind: "installer",
       },
-      "install-cli.sh": {
+      "install.sh": {
         sha256: "c".repeat(64),
         bytes: 6144,
         os: "all",
@@ -223,9 +223,17 @@ test("buildDesktopReleaseManifest matches update.ParseDesktopManifest structure"
     },
   });
   assert.equal(manifest.schemaVersion, 1);
-  assert.equal(manifest.releaseTag, "v0.1.37-desktop");
+  assert.equal(manifest.releaseTag, "v0.1.37");
   assert.equal(
-    manifest.assets["install-cli.sh"].url,
-    "https://github.com/fased-ai/fased-app/releases/download/v0.1.37-desktop/install-cli.sh",
+    manifest.assets["install.sh"].url,
+    "https://github.com/fased-ai/fased-app/releases/download/v0.1.37/install.sh",
   );
+  const legacyManifest = buildDesktopReleaseManifest({
+    version: "0.1.37",
+    releaseTag: "v0.1.37-desktop",
+    source: "a".repeat(40),
+    signed: false,
+    assets: {},
+  });
+  assert.equal(legacyManifest.releaseTag, "v0.1.37-desktop");
 });
