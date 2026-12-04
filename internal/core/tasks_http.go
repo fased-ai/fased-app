@@ -176,16 +176,16 @@ func (s *Store) startTaskEventBridge(ctx context.Context, eng *tasks.Engine) {
 			}
 		}
 
-		attach()
 		busCh := s.busNotifyChannel()
+		attach()
 
 		for {
 			select {
 			case <-bridgeCtx.Done():
 				return
 			case <-busCh:
-				attach()
 				busCh = s.busNotifyChannel()
+				attach()
 			case ev, ok := <-mdCh:
 				if !ok {
 					mdCh = nil

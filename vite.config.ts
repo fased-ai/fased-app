@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { extname, join, resolve } from "node:path";
-import { gzipSync } from "node:zlib";
+import { extname, join, relative, resolve } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { defineConfig } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import type { Plugin } from "vite";
@@ -75,6 +76,70 @@ function precompressEmbeddedDist(): Plugin {
     },
     async closeBundle() {
       await compressDir(outDir);
+    },
+    configurePreviewServer(server) {
+      const mimeByExt: Record<string, string> = {
+        ".js": "text/javascript; charset=utf-8",
+        ".mjs": "text/javascript; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".json": "application/json; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+      };
+      server.middlewares.use(async (req, res, next) => {
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          next();
+          return;
+        }
+        const rawPath = (req.url || "/").split("?")[0] || "/";
+        const relPath = rawPath.replace(/^\/+/, "");
+        if (!relPath || relPath.includes("\0")) {
+          next();
+          return;
+        }
+        const gzPath = resolve(outDir, `${relPath}.gz`);
+        const relCheck = relative(outDir, gzPath);
+        if (
+          relCheck.startsWith("..") ||
+          !existsSync(gzPath) ||
+          existsSync(resolve(outDir, relPath))
+        ) {
+          next();
+          return;
+        }
+        const ext = extname(relPath).toLowerCase();
+        const ct = mimeByExt[ext];
+        if (!ct) {
+          next();
+          return;
+        }
+        try {
+          const gz = await readFile(gzPath);
+          const ae = String(req.headers["accept-encoding"] || "").toLowerCase();
+          const sendGzip = ae.includes("gzip") && !ae.includes("gzip;q=0");
+          res.setHeader("Content-Type", ct);
+          res.setHeader("Vary", "Accept-Encoding");
+          if (sendGzip) {
+            res.setHeader("Content-Encoding", "gzip");
+            res.setHeader("Content-Length", String(gz.length));
+            if (req.method === "HEAD") {
+              res.end();
+              return;
+            }
+            res.end(gz);
+            return;
+          }
+          const plain = gunzipSync(gz);
+          res.setHeader("Content-Length", String(plain.length));
+          if (req.method === "HEAD") {
+            res.end();
+            return;
+          }
+          res.end(plain);
+        } catch {
+          next();
+        }
+      });
     },
   };
 }

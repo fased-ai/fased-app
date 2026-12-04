@@ -599,6 +599,10 @@ func installHardenedServer(
 		}
 		if rErr := restoreOrRemoveFile(cfgPath, prevCfg, hadCfg, 0600); rErr != nil {
 			rbErrs = append(rbErrs, rErr)
+		} else if hadCfg {
+			if oErr := serverHardenedOwnershipFix(rbCtx, cfgPath, ""); oErr != nil {
+				rbErrs = append(rbErrs, oErr)
+			}
 		}
 		if shouldStart {
 			if dErr := serverSystemctlSystem(rbCtx, "daemon-reload"); dErr != nil {
@@ -618,6 +622,9 @@ func installHardenedServer(
 		installedPath, iErr := serverBinaryInstaller(resolvedBin)
 		if iErr != nil {
 			return rollbackUpgrade(iErr)
+		}
+		if chErr := os.Chmod(installedPath, 0755); chErr != nil {
+			return rollbackUpgrade(chErr)
 		}
 		resolvedBin = installedPath
 	}

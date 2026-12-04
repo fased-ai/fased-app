@@ -438,6 +438,8 @@ function useWorkspaceState() {
     state.profiles[0];
   const [section, tab = "overview"] = route.split("/");
   const [liveNotices, setLiveNotices] = useState<NotificationItem[]>([]);
+  const liveNoticesRef = useRef(liveNotices);
+  liveNoticesRef.current = liveNotices;
   const [liveUnreadCount, setLiveUnreadCount] = useState(0);
   const refreshLiveNotices = useCallback(async () => {
     if (core.mode !== "ready") return;
@@ -483,20 +485,15 @@ function useWorkspaceState() {
       if (core.mode !== "ready" || !id) return;
       try {
         await markNotificationsRead(core, { id });
-        setLiveNotices((prev) => {
-          let decremented = false;
-          const next = prev.map((n) => {
-            if (n.id === id && !n.read) {
-              decremented = true;
-              return { ...n, read: true };
-            }
-            return n;
-          });
-          if (decremented) {
-            setLiveUnreadCount((c) => Math.max(0, c - 1));
-          }
-          return next;
-        });
+        const wasUnread = liveNoticesRef.current.some(
+          (n) => n.id === id && !n.read,
+        );
+        setLiveNotices((prev) =>
+          prev.map((n) => (n.id === id && !n.read ? { ...n, read: true } : n)),
+        );
+        if (wasUnread) {
+          setLiveUnreadCount((c) => Math.max(0, c - 1));
+        }
       } catch {
         // Non-fatal.
       }
