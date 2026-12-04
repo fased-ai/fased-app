@@ -833,7 +833,7 @@ export function MineComposer({
                 <div
                   className="mine-rounds-chips"
                   role="group"
-                  aria-label={t("Rounds")}
+                  aria-label="Round count"
                 >
                   {[1, 2, 6, 12].map((n) => (
                     <button

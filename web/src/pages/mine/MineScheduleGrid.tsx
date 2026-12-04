@@ -296,9 +296,13 @@ export function MineScheduleGrid({
       onClose={onClose}
       wide
     >
-      <section className="wrx-schedule-dialog" aria-label={t("Schedule")}>
+      <section className="wrx-schedule-dialog" aria-label="Schedule settings">
         <h3>{t("Rounds")}</h3>
-        <div className="wrx-segments" role="group" aria-label={t("Rounds")}>
+        <div
+          className="wrx-segments"
+          role="group"
+          aria-label="Single or multiple rounds"
+        >
           <button
             type="button"
             aria-pressed={!isMulti}
@@ -333,12 +337,12 @@ export function MineScheduleGrid({
         </div>
 
         {isMulti && (
-          <section className="wrx-round-editor" aria-label={t("Schedule")}>
+          <section className="wrx-round-editor" aria-label="Round editor">
             <h3>{t("Duration")}</h3>
             <div
               className="wrx-segments wrx-round-segments"
               role="group"
-              aria-label={t("Duration")}
+              aria-label="Schedule duration"
             >
               {(["4h", "12h", "24h", "7d", "30d"] as const).map((h) => (
                 <button
