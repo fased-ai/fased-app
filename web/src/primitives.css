@@ -1088,6 +1088,48 @@
   }
 }
 
+.wt-field {
+  display: grid;
+  gap: 5px;
+}
+
+.wt-field > span {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.wt-field input,
+.wt-field textarea {
+  width: 100%;
+  min-width: 0;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  border: 0;
+  border-radius: var(--radius-xs);
+  padding: 9px 11px;
+  font-size: 13px;
+}
+
+.wt-field input:focus,
+.wt-field textarea:focus {
+  outline: none;
+  box-shadow: 0 0 0 1.5px
+    color-mix(in srgb, var(--shell-primary) 55%, transparent);
+}
+
+.wt-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: var(--radius-xs);
+  background: var(--wt-raised);
+  font-size: 13px;
+  color: var(--wt-text);
+  cursor: pointer;
+}
+
 .trade-source-pill {
   display: inline-flex;
   align-items: center;

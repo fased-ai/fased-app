@@ -1,5 +1,5 @@
 import { validOwnerHandoff } from "./owner-handoff";
-import { parseSSEChunkBuffer, type SSEFrame } from "./agents-v2";
+import { parseSSEChunkBuffer, type SSEFrame } from "./lib/sse";
 import {
   createContext,
   useCallback,
@@ -297,7 +297,25 @@ function useCoreState() {
   const refresh = useCallback(async () => {
     const epoch = authGeneration.current;
     try {
-      const health = await inspect();
+      const [health, auth] = await Promise.all([
+        inspect(),
+        request<{
+          claimed: boolean;
+          authenticated: boolean;
+          csrfToken?: string;
+          localAccess?: boolean;
+          localAutoEnter?: boolean;
+          remoteAccess?: boolean;
+          remoteEnrolled?: boolean;
+          remoteSignedOut?: boolean;
+          pairingAvailable?: boolean;
+          remoteTransport?: string;
+          legacyAuthenticated?: boolean;
+          passwordAvailable?: boolean;
+          localPasswordRequired?: boolean;
+          signerPasswordConfigured?: boolean;
+        }>("auth/state"),
+      ]);
       const verifiedConnection: InstanceConnection = {
         instanceId: health.instanceId,
         location: health.connection.location,
@@ -312,22 +330,6 @@ function useCoreState() {
           ? {}
           : { ownerKind: health.connection.ownerKind }),
       };
-      const auth = await request<{
-        claimed: boolean;
-        authenticated: boolean;
-        csrfToken?: string;
-        localAccess?: boolean;
-        localAutoEnter?: boolean;
-        remoteAccess?: boolean;
-        remoteEnrolled?: boolean;
-        remoteSignedOut?: boolean;
-        pairingAvailable?: boolean;
-        remoteTransport?: string;
-        legacyAuthenticated?: boolean;
-        passwordAvailable?: boolean;
-        localPasswordRequired?: boolean;
-        signerPasswordConfigured?: boolean;
-      }>("auth/state");
       if (epoch !== authGeneration.current) return;
       setLocalAccess(auth.localAccess === true);
       setLocalAutoEnter(auth.localAutoEnter === true);

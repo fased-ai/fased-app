@@ -99,8 +99,19 @@ export function NewsWorkspace() {
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  const mountedRef = useRef(true);
+  const mapReqRef = useRef(0);
+  const predReqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadMapAndPlugins = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
+    const epoch = ++mapReqRef.current;
     setError("");
     setBusy(true);
     try {
@@ -108,20 +119,25 @@ export function NewsWorkspace() {
         fetchIntelMap(reqCore, { category, hours }),
         fetchDataPlugins(reqCore),
       ]);
+      if (!mountedRef.current || epoch !== mapReqRef.current) return;
       setMapSummary(mapRes);
       const count =
         (plugRes.summary?.activeNews ?? 0) +
         (plugRes.summary?.activePredictions ?? 0);
       setActiveFeedCount(count);
     } catch (err) {
+      if (!mountedRef.current || epoch !== mapReqRef.current) return;
       setError(err instanceof Error ? err.message : t("Failed to load news"));
     } finally {
-      setBusy(false);
+      if (mountedRef.current && epoch === mapReqRef.current) {
+        setBusy(false);
+      }
     }
   }, [reqCore, category, hours, t]);
 
   const loadPredictions = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
+    const epoch = ++predReqRef.current;
     setError("");
     try {
       const predRes = await fetchPredictions(reqCore, {
@@ -129,8 +145,10 @@ export function NewsWorkspace() {
         q: debouncedQuery,
         limit: 60,
       });
+      if (!mountedRef.current || epoch !== predReqRef.current) return;
       setPredictions(predRes);
     } catch (err) {
+      if (!mountedRef.current || epoch !== predReqRef.current) return;
       setError(err instanceof Error ? err.message : t("Failed to load news"));
     }
   }, [reqCore, category, debouncedQuery, t]);
@@ -343,11 +361,15 @@ export function NewsWorkspace() {
     setError("");
     try {
       await syncIntelSources(reqCore);
+      if (!mountedRef.current) return;
       await loadAll();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(err instanceof Error ? err.message : t("Sync failed"));
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   }
 

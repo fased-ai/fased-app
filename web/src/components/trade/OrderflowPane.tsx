@@ -142,7 +142,7 @@ export function OrderflowPane({
 
   // Initial HTTP loads for Footprint, DOM, and Tape tabs with honest venue gating.
   useEffect(() => {
-    if (effectiveTab === "intel") return;
+    if (core.mode !== "ready" || effectiveTab === "intel") return;
     const controller = new AbortController();
     let mounted = true;
     setPaneError("");
@@ -225,7 +225,7 @@ export function OrderflowPane({
   // Independent Macro tab fetches (Cohorts, FRED Macro, SEC EDGAR) so changing CIK or
   // FRED series never refetches unaffected upstreams.
   useEffect(() => {
-    if (effectiveTab !== "intel") return;
+    if (core.mode !== "ready" || effectiveTab !== "intel") return;
     const controller = new AbortController();
     let mounted = true;
     setPaneError("");
@@ -246,7 +246,7 @@ export function OrderflowPane({
   }, [core.mode, core.request, effectiveTab, reloadNonce, t]);
 
   useEffect(() => {
-    if (effectiveTab !== "intel") return;
+    if (core.mode !== "ready" || effectiveTab !== "intel") return;
     const controller = new AbortController();
     let mounted = true;
 
@@ -266,7 +266,12 @@ export function OrderflowPane({
   }, [core.mode, core.request, effectiveTab, seriesId, reloadNonce, t]);
 
   useEffect(() => {
-    if (effectiveTab !== "intel" || !/^\d{1,10}$/.test(cik)) return;
+    if (
+      core.mode !== "ready" ||
+      effectiveTab !== "intel" ||
+      !/^\d{1,10}$/.test(cik)
+    )
+      return;
     const controller = new AbortController();
     let mounted = true;
 

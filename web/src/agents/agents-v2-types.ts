@@ -166,7 +166,8 @@ export type ChatSlashCommand =
   | { kind: "side"; question: string }
   | { kind: "message"; content: string };
 
-export type SSEFrame = { event: string; data: string };
+import type { SSEFrame } from "../lib/sse";
+export type { SSEFrame };
 
 export type ParsedTaskDraft = {
   id: string;

@@ -196,8 +196,22 @@ export function TasksWorkspace() {
     };
   }, []);
 
+  const mountedRef = useRef(true);
+  const tasksReqRef = useRef(0);
+  const autoMetaReqRef = useRef(0);
+  const draftsReqRef = useRef(0);
+  const detailReqRef = useRef(0);
+  const edgesReqRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const loadTasks = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
+    const epoch = ++tasksReqRef.current;
     setError("");
     try {
       const taskList = await listUniversalTasks(reqCore, {
@@ -205,18 +219,21 @@ export function TasksWorkspace() {
         q: debouncedSearch,
         limit: 200,
       });
+      if (!mountedRef.current || epoch !== tasksReqRef.current) return;
       setTasks(taskList);
       setSelectedId((prev) => {
         if (prev && taskList.some((item) => item.id === prev)) return prev;
         return taskList[0]?.id ?? "";
       });
     } catch (err) {
+      if (!mountedRef.current || epoch !== tasksReqRef.current) return;
       setError(err instanceof Error ? err.message : t("Failed to load tasks"));
     }
   }, [reqCore, goalFilter, debouncedSearch, t]);
 
   const loadAutomationMeta = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
+    const epoch = ++autoMetaReqRef.current;
     try {
       const [st, ntfs] = await Promise.all([
         getAutomationState(reqCore).catch(() => null),
@@ -224,6 +241,7 @@ export function TasksWorkspace() {
           () => null,
         ),
       ]);
+      if (!mountedRef.current || epoch !== autoMetaReqRef.current) return;
       if (st) setAutomationStateLocal(st);
       if (ntfs) setUnreadAlerts(ntfs.unreadCount ?? 0);
     } catch {}
@@ -231,16 +249,19 @@ export function TasksWorkspace() {
 
   const loadChatDrafts = useCallback(async () => {
     if (reqCore.mode !== "ready") return;
+    const epoch = ++draftsReqRef.current;
     const profileId = agents.profileId || "trading-analyst";
     try {
       const res = await reqCore.request<{ memories?: AgentV2Memory[] }>(
         `agents/v2/memories?profileId=${encodeURIComponent(profileId)}&scope=task_draft&limit=20`,
       );
+      if (!mountedRef.current || epoch !== draftsReqRef.current) return;
       const parsed = (res.memories ?? [])
         .map(parseTaskDraftMemory)
         .filter((d): d is ParsedTaskDraft => d !== null);
       setChatDrafts(parsed);
     } catch {
+      if (!mountedRef.current || epoch !== draftsReqRef.current) return;
       setChatDrafts([]);
     }
   }, [reqCore, agents.profileId]);
@@ -275,12 +296,14 @@ export function TasksWorkspace() {
   }, [reqCore, loadAutomationMeta, loadChatDrafts]);
 
   const loadSelectedDetail = useCallback(async () => {
+    const epoch = ++detailReqRef.current;
     if (reqCore.mode !== "ready" || !selectedId) {
       setDetail(null);
       return;
     }
     try {
       const res = await getTaskDetail(reqCore, selectedId);
+      if (!mountedRef.current || epoch !== detailReqRef.current) return;
       setDetail(res);
     } catch {
       // Task may have been deleted; list reload resolves cleanly.
@@ -288,14 +311,17 @@ export function TasksWorkspace() {
   }, [reqCore, selectedId]);
 
   const loadAllEdges = useCallback(async () => {
+    const epoch = ++edgesReqRef.current;
     if (reqCore.mode !== "ready") {
       setEdges([]);
       return;
     }
     try {
       const list = await listAllTaskEdges(reqCore);
+      if (!mountedRef.current || epoch !== edgesReqRef.current) return;
       setEdges(list);
     } catch {
+      if (!mountedRef.current || epoch !== edgesReqRef.current) return;
       setEdges([]);
     }
   }, [reqCore]);

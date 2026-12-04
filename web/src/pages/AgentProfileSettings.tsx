@@ -10,7 +10,8 @@ import {
   type AgentSettingsDraft,
 } from "../workspace";
 import { modelForProviderChange } from "../agent-defaults";
-import { AIModelPicker, useAIConnection } from "./AIConnection";
+import { useAIConnection } from "../ai-connection";
+import { AIModelPicker } from "./AIConnectionPickers";
 import { providerNames, type Provider } from "../state";
 
 export function AgentProfileSettings({

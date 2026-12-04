@@ -1,4 +1,4 @@
-import type { SSEFrame } from "./agents-v2";
+import type { SSEFrame } from "./lib/sse";
 
 export type Venue =
   | "hyperliquid"
@@ -667,70 +667,6 @@ export type MarketRequestClient = {
   ) => Promise<void>;
 };
 
-function syntheticSeedPrice(symbol: string): number {
-  const up = symbol.toUpperCase();
-  if (up.startsWith("BTC") || up.startsWith("XBT")) return 94500;
-  if (up.startsWith("ETH")) return 3350;
-  if (up.startsWith("SOL")) return 218;
-  return 105;
-}
-
-export function generatePreviewCandles(
-  venue: string,
-  symbol: string,
-  interval: Interval,
-  style: CandleStyle,
-  count = 60,
-): CandleSeries {
-  const step =
-    interval === "1m"
-      ? 60
-      : interval === "5m"
-        ? 300
-        : interval === "15m"
-          ? 900
-          : interval === "4h"
-            ? 14400
-            : interval === "1d"
-              ? 86400
-              : 3600;
-  const nowSec = Math.floor(Date.now() / 1000 / step) * step;
-  const base = syntheticSeedPrice(symbol);
-  const candles: Candle[] = [];
-  let px = base;
-  for (let i = 0; i < count; i++) {
-    const ts = nowSec - (count - i) * step;
-    const delta = Math.sin(i * 0.25) * base * 0.005;
-    const o = px;
-    const c = Math.max(o + delta, base * 0.4);
-    const h = Math.max(o, c) + base * 0.002;
-    const l = Math.max(Math.min(o, c) - base * 0.002, 0.01);
-    const vol = 140 + ((i * 19) % 240);
-    candles.push({
-      time: ts,
-      open: Number(o.toFixed(2)),
-      high: Number(h.toFixed(2)),
-      low: Number(l.toFixed(2)),
-      close: Number(c.toFixed(2)),
-      volume: vol,
-      buyVolume: Number((vol * 0.56).toFixed(2)),
-      sellVolume: Number((vol * 0.44).toFixed(2)),
-      trades: 40 + (i % 30),
-    });
-    px = c;
-  }
-  return {
-    venue,
-    symbol,
-    interval,
-    style,
-    candles,
-    source: "preview",
-    fixture: true,
-    updatedAt: nowSec,
-  };
-}
-
 export async function fetchCandles(
   client: MarketRequestClient,
   venue: string,
@@ -741,13 +677,15 @@ export async function fetchCandles(
   signal?: AbortSignal,
 ): Promise<CandleSeries> {
   if (client.mode !== "ready") {
-    return generatePreviewCandles(
+    return {
       venue,
       symbol,
       interval,
       style,
-      Math.min(limit, 80),
-    );
+      candles: [],
+      source: "offline",
+      updatedAt: 0,
+    };
   }
   const q = new URLSearchParams({
     venue,
@@ -772,36 +710,15 @@ export async function fetchOrderBook(
   signal?: AbortSignal,
 ): Promise<OrderBookSnapshot> {
   if (client.mode !== "ready") {
-    const mid = syntheticSeedPrice(symbol);
-    const bids: OrderBookLevel[] = [];
-    const asks: OrderBookLevel[] = [];
-    let bt = 0;
-    let at = 0;
-    for (let i = 0; i < limit; i++) {
-      const sz = 1.2 + (i % 5) * 0.4;
-      bt += sz;
-      at += sz * 1.1;
-      bids.push({
-        price: Number((mid - (i + 1) * mid * 0.0004).toFixed(2)),
-        size: Number(sz.toFixed(2)),
-        total: Number(bt.toFixed(2)),
-      });
-      asks.push({
-        price: Number((mid + (i + 1) * mid * 0.0004).toFixed(2)),
-        size: Number((sz * 1.1).toFixed(2)),
-        total: Number(at.toFixed(2)),
-      });
-    }
     return {
       venue,
       symbol,
-      time: Date.now(),
-      bids,
-      asks,
-      spread: Number((asks[0].price - bids[0].price).toFixed(2)),
-      midPrice: mid,
-      source: "preview",
-      fixture: true,
+      time: 0,
+      bids: [],
+      asks: [],
+      spread: 0,
+      midPrice: 0,
+      source: "offline",
     };
   }
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
@@ -820,17 +737,7 @@ export async function fetchTrades(
   limit = 40,
   signal?: AbortSignal,
 ): Promise<TradeTick[]> {
-  if (client.mode !== "ready") {
-    const mid = syntheticSeedPrice(symbol);
-    const now = Date.now();
-    return Array.from({ length: 20 }, (_, i) => ({
-      id: `prev-${i}`,
-      time: now - (20 - i) * 1500,
-      price: Number((mid + Math.sin(i) * mid * 0.001).toFixed(2)),
-      size: Number((0.25 + (i % 7) * 0.15).toFixed(2)),
-      side: i % 3 === 0 ? "sell" : "buy",
-    }));
-  }
+  if (client.mode !== "ready") return [];
   const q = new URLSearchParams({ venue, symbol, limit: String(limit) });
   const res = await client.request<{ trades: TradeTick[] }>(
     `market/trades?${q.toString()}`,
@@ -850,57 +757,14 @@ export async function fetchFootprint(
   signal?: AbortSignal,
 ): Promise<FootprintSeries> {
   if (client.mode !== "ready") {
-    const cs = generatePreviewCandles(
-      venue,
-      symbol,
-      interval,
-      "standard",
-      limit,
-    );
-    let cvd = 0;
-    const bars: FootprintBar[] = cs.candles.map((c) => {
-      const delta =
-        (c.buyVolume ?? c.volume * 0.52) - (c.sellVolume ?? c.volume * 0.48);
-      cvd += delta;
-      return {
-        time: c.time,
-        open: c.open,
-        high: c.high,
-        low: c.low,
-        close: c.close,
-        volume: c.volume,
-        delta: Number(delta.toFixed(2)),
-        cvd: Number(cvd.toFixed(2)),
-        vpoc: c.close,
-        vah: c.high,
-        val: c.low,
-        levels: [
-          {
-            price: c.low,
-            bidVol: Number((c.volume * 0.25).toFixed(2)),
-            askVol: Number((c.volume * 0.2).toFixed(2)),
-            delta: Number((-c.volume * 0.05).toFixed(2)),
-            totalVol: Number((c.volume * 0.45).toFixed(2)),
-          },
-          {
-            price: c.close,
-            bidVol: Number((c.volume * 0.2).toFixed(2)),
-            askVol: Number((c.volume * 0.35).toFixed(2)),
-            delta: Number((c.volume * 0.15).toFixed(2)),
-            totalVol: Number((c.volume * 0.55).toFixed(2)),
-          },
-        ],
-      };
-    });
     return {
       venue,
       symbol,
       interval,
-      stepSize: 10,
-      bars,
-      source: "preview",
-      fixture: true,
-      updatedAt: cs.updatedAt,
+      stepSize: 0,
+      bars: [],
+      source: "offline",
+      updatedAt: 0,
     };
   }
   const q = new URLSearchParams({
@@ -921,34 +785,7 @@ export async function fetchWatchlists(
   client: MarketRequestClient,
   signal?: AbortSignal,
 ): Promise<Watchlist[]> {
-  if (client.mode !== "ready") {
-    return [
-      {
-        id: "core-desk",
-        name: "Core Desk",
-        items: [
-          {
-            venue: "hyperliquid",
-            symbol: "BTC",
-            interval: "1h",
-            style: "standard",
-          },
-          {
-            venue: "hyperliquid",
-            symbol: "ETH",
-            interval: "1h",
-            style: "standard",
-          },
-          {
-            venue: "hyperliquid",
-            symbol: "SOL",
-            interval: "15m",
-            style: "heikin_ashi",
-          },
-        ],
-      },
-    ];
-  }
+  if (client.mode !== "ready") return [];
   const res = await client.request<{ watchlists: Watchlist[] }>(
     "market/watchlists",
     "GET",
@@ -1059,21 +896,9 @@ export async function fetchCohorts(
     return {
       venue: "hyperliquid",
       window,
-      updatedAt: Math.floor(Date.now() / 1000),
-      source: "preview",
-      fixture: true,
-      entries: [
-        {
-          address: "0x1111...1111",
-          displayName: "desk-alpha",
-          accountValue: 2450000,
-          dayRoi: 0.042,
-          weekRoi: 0.148,
-          monthRoi: 0.312,
-          allTimeRoi: 1.84,
-          rank: 1,
-        },
-      ],
+      updatedAt: 0,
+      source: "offline",
+      entries: [],
     };
   }
   return client.request<CohortSnapshot>(
@@ -1090,24 +915,7 @@ export async function fetchMacroSeries(
   limit = 16,
   signal?: AbortSignal,
 ): Promise<MacroPoint[]> {
-  if (client.mode !== "ready") {
-    return [
-      {
-        seriesId,
-        date: "2026-10-01",
-        value: 314.2,
-        source: "preview",
-        updatedAt: 0,
-      },
-      {
-        seriesId,
-        date: "2026-11-01",
-        value: 315.1,
-        source: "preview",
-        updatedAt: 0,
-      },
-    ];
-  }
+  if (client.mode !== "ready") return [];
   const res = await client.request<{ points: MacroPoint[] }>(
     `market/macro?seriesId=${encodeURIComponent(seriesId)}&limit=${limit}`,
     "GET",
@@ -1123,19 +931,7 @@ export async function fetchSECFilings(
   limit = 8,
   signal?: AbortSignal,
 ): Promise<SECFiling[]> {
-  if (client.mode !== "ready") {
-    return [
-      {
-        cik: "0000320193",
-        company: "Preview Issuer",
-        form: "10-K",
-        filingDate: "2026-10-30",
-        accessionNumber: "0000320193-26-000100",
-        primaryDocument: "filing.htm",
-        url: "https://www.sec.gov/",
-      },
-    ];
-  }
+  if (client.mode !== "ready") return [];
   const res = await client.request<{ filings: SECFiling[] }>(
     `market/sec?cik=${encodeURIComponent(cik)}&limit=${limit}`,
     "GET",
@@ -1348,93 +1144,22 @@ export async function fetchCrossExchangeComposite(
 ): Promise<CompositeSnapshot> {
   const cleanBase = baseAssetFromSymbol(base);
   if (client.mode !== "ready") {
-    const now = Math.floor(Date.now() / 1000);
     return {
       base: cleanBase,
       windowSec,
-      updatedAt: now,
-      activeVenues: 4,
-      totalBuyUsd: 42_500_000,
-      totalSellUsd: 38_100_000,
-      compositeCvdUsd: 4_400_000,
-      fundingWeighted: 0.00011,
-      totalOiUsd: 6_840_000_000,
-      longLiqUsd: 1_240_000,
-      shortLiqUsd: 2_680_000,
-      totalLiqUsd: 3_920_000,
-      source: "preview",
-      fixture: true,
-      venues: [
-        {
-          venue: "hyperliquid",
-          symbol: cleanBase,
-          status: "ok",
-          markPrice: 95000,
-          fundingRate: 0.00012,
-          openInterestUsd: 1_420_000_000,
-          volume24hUsd: 3_100_000_000,
-          buyUsd: 11_000_000,
-          sellUsd: 9_600_000,
-          cvdUsd: 1_400_000,
-          longLiqUsd: 310_000,
-          shortLiqUsd: 640_000,
-          updatedAt: now,
-        },
-        {
-          venue: "bybit",
-          symbol: `${cleanBase}USDT`,
-          status: "ok",
-          markPrice: 95008,
-          fundingRate: 0.0001,
-          openInterestUsd: 2_580_000_000,
-          volume24hUsd: 6_200_000_000,
-          buyUsd: 16_200_000,
-          sellUsd: 14_500_000,
-          cvdUsd: 1_700_000,
-          longLiqUsd: 480_000,
-          shortLiqUsd: 980_000,
-          updatedAt: now,
-        },
-        {
-          venue: "okx",
-          symbol: `${cleanBase}-USDT-SWAP`,
-          status: "ok",
-          markPrice: 95005,
-          fundingRate: 0.00011,
-          openInterestUsd: 1_960_000_000,
-          volume24hUsd: 4_800_000_000,
-          buyUsd: 10_400_000,
-          sellUsd: 9_700_000,
-          cvdUsd: 700_000,
-          longLiqUsd: 290_000,
-          shortLiqUsd: 720_000,
-          updatedAt: now,
-        },
-        {
-          venue: "deribit",
-          symbol: `${cleanBase}-PERPETUAL`,
-          status: "ok",
-          markPrice: 95010,
-          fundingRate: 0.00009,
-          openInterestUsd: 880_000_000,
-          volume24hUsd: 1_100_000_000,
-          buyUsd: 4_900_000,
-          sellUsd: 4_300_000,
-          cvdUsd: 600_000,
-          longLiqUsd: 160_000,
-          shortLiqUsd: 340_000,
-          updatedAt: now,
-        },
-      ],
-      history: Array.from({ length: 24 }, (_, i) => ({
-        time: now - (23 - i) * 300,
-        cvdUsd: (i - 8) * 280_000,
-        deltaUsd: (i % 3 === 0 ? -1 : 1) * 320_000,
-        openInterestUsd: 6_700_000_000 + i * 6_000_000,
-        fundingRate: 0.0001 + (i % 5) * 0.000005,
-        longLiqUsd: i % 4 === 0 ? 220_000 : 0,
-        shortLiqUsd: i % 3 === 0 ? 410_000 : 0,
-      })),
+      updatedAt: 0,
+      activeVenues: 0,
+      totalBuyUsd: 0,
+      totalSellUsd: 0,
+      compositeCvdUsd: 0,
+      fundingWeighted: 0,
+      totalOiUsd: 0,
+      longLiqUsd: 0,
+      shortLiqUsd: 0,
+      totalLiqUsd: 0,
+      source: "offline",
+      venues: [],
+      history: [],
     };
   }
   return client.request<CompositeSnapshot>(
@@ -1453,18 +1178,16 @@ export async function fetchOrderbookHeatmap(
   signal?: AbortSignal,
 ): Promise<OrderbookHeatmap> {
   if (client.mode !== "ready") {
-    const now = Math.floor(Date.now() / 1000);
     return {
       venue,
       symbol,
-      from: now - 3600,
-      to: now,
-      stepSize: 50,
-      maxNotionalUsd: 1_000_000,
+      from: 0,
+      to: 0,
+      stepSize: 0,
+      maxNotionalUsd: 0,
       slices: [],
-      source: "preview",
-      fixture: true,
-      updatedAt: now,
+      source: "offline",
+      updatedAt: 0,
     };
   }
   return client.request<OrderbookHeatmap>(
@@ -1484,14 +1207,13 @@ export async function fetchTPOProfile(
   signal?: AbortSignal,
 ): Promise<TPOSessionProfile> {
   if (client.mode !== "ready") {
-    const now = Math.floor(Date.now() / 1000);
     return {
       venue,
       symbol,
       interval,
-      startTime: now - 48 * 1800,
-      endTime: now,
-      stepSize: 50,
+      startTime: 0,
+      endTime: 0,
+      stepSize: 0,
       poc: 0,
       vah: 0,
       val: 0,
@@ -1500,9 +1222,8 @@ export async function fetchTPOProfile(
       totalTpos: 0,
       singlePrints: [],
       rows: [],
-      source: "preview",
-      fixture: true,
-      updatedAt: now,
+      source: "offline",
+      updatedAt: 0,
     };
   }
   return client.request<TPOSessionProfile>(
@@ -1542,41 +1263,32 @@ export async function fetchOptionsGEX(
   const cleanBase = baseAssetFromSymbol(base);
   const cleanExp = expiry.trim() || "all";
   if (client.mode !== "ready") {
-    const now = Math.floor(Date.now() / 1000);
-    const supported =
-      cleanBase === "BTC" || cleanBase === "ETH" || cleanBase === "SOL";
     return {
       base: cleanBase,
       venue: "deribit",
-      supported,
-      message: supported
-        ? undefined
-        : `Deribit public options GEX supports BTC, ETH, and SOL (${cleanBase} unavailable).`,
+      supported: false,
       expiryFilter: cleanExp,
-      spot: cleanBase === "ETH" ? 2400 : cleanBase === "SOL" ? 140 : 84000,
-      callWall: cleanBase === "ETH" ? 2600 : cleanBase === "SOL" ? 150 : 88000,
-      putWall: cleanBase === "ETH" ? 2200 : cleanBase === "SOL" ? 130 : 80000,
-      gammaFlip: cleanBase === "ETH" ? 2380 : cleanBase === "SOL" ? 138 : 83600,
-      maxPain: cleanBase === "ETH" ? 2400 : cleanBase === "SOL" ? 140 : 84000,
-      totalNetGexUsd: 18500000,
-      totalCallGexUsd: 42000000,
-      totalPutGexUsd: -23500000,
-      totalCallOi: 18400,
-      totalPutOi: 14200,
-      putCallRatio: 0.77,
-      atmIv: cleanBase === "SOL" ? 72.4 : cleanBase === "ETH" ? 59.1 : 52.8,
-      skew25d: 3.4,
-      expectedMove1dPct:
-        cleanBase === "SOL" ? 3.79 : cleanBase === "ETH" ? 3.09 : 2.76,
-      expectedMove7dPct:
-        cleanBase === "SOL" ? 10.02 : cleanBase === "ETH" ? 8.18 : 7.31,
-      contractCount: supported ? 78 : 0,
-      expiries: supported ? ["4DEC26", "11DEC26", "25DEC26"] : [],
+      spot: 0,
+      callWall: 0,
+      putWall: 0,
+      gammaFlip: 0,
+      maxPain: 0,
+      totalNetGexUsd: 0,
+      totalCallGexUsd: 0,
+      totalPutGexUsd: 0,
+      totalCallOi: 0,
+      totalPutOi: 0,
+      putCallRatio: 0,
+      atmIv: 0,
+      skew25d: 0,
+      expectedMove1dPct: 0,
+      expectedMove7dPct: 0,
+      contractCount: 0,
+      expiries: [],
       strikes: [],
       termStructure: [],
-      source: "preview",
-      fixture: true,
-      updatedAt: now,
+      source: "offline",
+      updatedAt: 0,
     };
   }
   const qs = new URLSearchParams({ base: cleanBase, expiry: cleanExp });
@@ -1622,7 +1334,7 @@ export async function fetchRecorderStatus(
     return {
       enabled: false,
       running: false,
-      trackedSymbols: 4,
+      trackedSymbols: 0,
       partitionsCount: 0,
       diskUsageBytes: 0,
       totalTrades: 0,
@@ -1631,12 +1343,7 @@ export async function fetchRecorderStatus(
       totalLiquidations: 0,
       config: {
         enabled: false,
-        symbols: [
-          { venue: "hyperliquid", symbol: "BTC", base: "BTC" },
-          { venue: "hyperliquid", symbol: "ETH", base: "ETH" },
-          { venue: "hyperliquid", symbol: "SOL", base: "SOL" },
-          { venue: "bybit", symbol: "BTCUSDT", base: "BTC" },
-        ],
+        symbols: [],
         snapshotIntervalSec: 5,
         retentionDays: 14,
         maxDiskMb: 512,

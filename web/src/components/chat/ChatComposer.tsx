@@ -1,6 +1,9 @@
 import { useEffect, type FormEvent, type RefObject } from "react";
 import { ArrowUp, Mic, MicOff, Plug, Square, Zap } from "../../icons";
-import { AIModelPicker, ConnectionPicker } from "../../pages/AIConnection";
+import {
+  AIModelPicker,
+  ConnectionPicker,
+} from "../../pages/AIConnectionPickers";
 import type { Connection } from "../../ai-connection";
 import { useUI } from "../../ui-preferences";
 import type { ChatModelDraft } from "../../workspace";
