@@ -4674,19 +4674,41 @@ function TradingViewCanvas({
                       {RANGE_LETTERS.map((ltr, idx) => {
                         const val = inspectedMarker.rangeSol?.[idx];
                         if (!val) return null;
-                        const isHit = inspectedDetails.winRange === idx;
+                        const isQueuedChip = inspectedMarker.kind === "queued";
+                        const isLiveChip = inspectedDetails.estLive;
+                        const hasOutcome =
+                          !isQueuedChip && inspectedDetails.winRange !== null;
+                        const isWin =
+                          hasOutcome && inspectedDetails.winRange === idx;
+                        const isLoss =
+                          hasOutcome && inspectedDetails.winRange !== idx;
+                        const winIdx = inspectedDetails.winRange;
+                        const chipTitle = !hasOutcome
+                          ? isQueuedChip
+                            ? `Range ${ltr} (queued)`
+                            : `Range ${ltr}`
+                          : isLiveChip
+                            ? isWin
+                              ? `Range ${ltr} in range (winning)`
+                              : `Range ${ltr} out of range (currently Range ${RANGE_LETTERS[winIdx!]})`
+                            : isWin
+                              ? `Range ${ltr} won`
+                              : `Range ${ltr} lost (Range ${RANGE_LETTERS[winIdx!]} won)`;
                         return (
                           <span
                             key={ltr}
-                            className={`rmc-pos-rng-chip${isHit ? " is-hit" : ""}`}
-                            style={{
-                              borderColor: isHit
-                                ? RANGE_SPECTRUM_COLORS[idx]
-                                : undefined,
-                            }}
+                            className={`rmc-pos-rng-chip${isWin ? " is-win" : isLoss ? " is-loss" : ""}`}
+                            title={chipTitle}
+                            aria-label={chipTitle}
                           >
                             <i
-                              style={{ background: RANGE_SPECTRUM_COLORS[idx] }}
+                              style={{
+                                background: isWin
+                                  ? "var(--wt-ok)"
+                                  : isLoss
+                                    ? "var(--wt-danger)"
+                                    : RANGE_SPECTRUM_COLORS[idx],
+                              }}
                               aria-hidden="true"
                             />
                             <b>{ltr}</b>

@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { encodeQrSvgPath } from "./mine-qr-svg";
 import {
+  openScheduleStartMs,
+  scheduleEntryClosed,
+  SESSION_ENTRY_LEAD_MS,
+} from "./MineScheduleGrid";
+import {
   DEFAULT_PIPELINES,
   decodePipelineShareParam,
   encodePipelineShareParam,
@@ -83,5 +88,15 @@ describe("PR #414 WEN Mine parity utilities", () => {
         title: "Claimed SOL payout",
       }),
     ).toEqual({ icon: "claim", tone: "ok" });
+  });
+
+  it("rolls scheduled entries 30s before the 60s commit cutoff (SESSION_ENTRY_LEAD_MS)", () => {
+    expect(SESSION_ENTRY_LEAD_MS).toBe(30_000);
+    const slotStart = 1_800_000_000_000;
+    // Cutoff is slotStart + 540_000; with 30s lead it closes at slotStart + 510_000.
+    expect(scheduleEntryClosed(slotStart, slotStart + 509_999)).toBe(false);
+    expect(scheduleEntryClosed(slotStart, slotStart + 510_000)).toBe(true);
+    expect(openScheduleStartMs(slotStart + 509_999)).toBe(slotStart);
+    expect(openScheduleStartMs(slotStart + 510_000)).toBe(slotStart + 600_000);
   });
 });

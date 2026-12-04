@@ -2328,15 +2328,40 @@ export function MineRecordsPanel({
                         <td>{formatSolFloat(pos.committedSol)} SOL</td>
                         <td>
                           <span className="wrx-pos-rng-list">
-                            {pos.ranges.map((r) => (
-                              <span
-                                key={r}
-                                className={`wrx-pos-rng-pill${pos.hitRange === r ? " is-hit" : ""}`}
-                                style={{ color: RANGE_SPECTRUM_COLORS[r] }}
-                              >
-                                {RANGE_LABELS[r]}
-                              </span>
-                            ))}
+                            {pos.ranges.map((r) => {
+                              const isQueued = pos.kind === "queued";
+                              const isLive = pos.kind === "live";
+                              const hasOutcome =
+                                !isQueued && pos.hitRange !== null;
+                              const isWin = hasOutcome && pos.hitRange === r;
+                              const isLoss = hasOutcome && pos.hitRange !== r;
+                              const pillTitle = !hasOutcome
+                                ? isQueued
+                                  ? `Range ${RANGE_LABELS[r]} (queued)`
+                                  : `Range ${RANGE_LABELS[r]}`
+                                : isLive
+                                  ? isWin
+                                    ? `Range ${RANGE_LABELS[r]} in range (winning)`
+                                    : `Range ${RANGE_LABELS[r]} out of range (currently Range ${RANGE_LABELS[pos.hitRange!]})`
+                                  : isWin
+                                    ? `Range ${RANGE_LABELS[r]} won`
+                                    : `Range ${RANGE_LABELS[r]} lost (Range ${RANGE_LABELS[pos.hitRange!]} won)`;
+                              return (
+                                <span
+                                  key={r}
+                                  className={`wrx-pos-rng-pill${isWin ? " is-win" : isLoss ? " is-loss" : ""}`}
+                                  style={
+                                    hasOutcome
+                                      ? undefined
+                                      : { color: RANGE_SPECTRUM_COLORS[r] }
+                                  }
+                                  title={pillTitle}
+                                  aria-label={pillTitle}
+                                >
+                                  {RANGE_LABELS[r]}
+                                </span>
+                              );
+                            })}
                           </span>
                         </td>
                         <td>
@@ -2356,7 +2381,30 @@ export function MineRecordsPanel({
                         </td>
                         <td>
                           <span className="wrx-past-row-actions">
-                            {pos.kind === "unclaimed" ? (
+                            <button
+                              type="button"
+                              className="wrx-icon-btn wrx-focus-btn"
+                              aria-label="Focus round on chart"
+                              title="Focus round on chart"
+                              onClick={() => setFocusedSlot(pos.slot)}
+                            >
+                              <svg
+                                viewBox="0 0 24 24"
+                                width="13"
+                                height="13"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.9"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <circle cx="12" cy="12" r="7" />
+                                <circle cx="12" cy="12" r="2" />
+                                <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+                              </svg>
+                            </button>
+                            {pos.kind === "unclaimed" && (
                               <button
                                 type="button"
                                 className="wrx-table-cta is-claim"
@@ -2368,14 +2416,6 @@ export function MineRecordsPanel({
                                 }
                               >
                                 Claim →
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="wrx-table-cta"
-                                onClick={() => setFocusedSlot(pos.slot)}
-                              >
-                                Focus
                               </button>
                             )}
                             {pos.weightsBps &&

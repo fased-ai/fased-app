@@ -11150,6 +11150,26 @@ dialog.mine-dialog .wrx-portfolio-all-badge {
   cursor: not-allowed;
 }
 
+.wrx.fased-mine-root .mine-stake-terminal .wrx-mini-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--wt-border);
+  border-radius: 6px;
+  background: var(--wt-raised);
+  color: var(--wt-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-mini-cta:hover:not(:disabled) {
+  background: var(--wt-raised-2);
+}
+
 .wrx.fased-mine-root .mine-stake-terminal .wrx-mini-cta.wrx-primary {
   display: inline-flex;
   align-items: center;
@@ -14113,11 +14133,20 @@ dialog.mine-dialog .wrx-strat-import-area {
   background: var(--wt-raised);
   font-size: 10.5px;
   font-weight: 700;
+  cursor: default;
 }
 
-.wrx.fased-mine-root .wrx-pos-rng-pill.is-hit {
-  background: var(--wt-raised-2);
-  box-shadow: inset 0 0 0 1px currentColor;
+.wrx.fased-mine-root .wrx-pos-rng-pill.is-win {
+  color: var(--wt-ok);
+  background: color-mix(in srgb, var(--wt-ok) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wt-ok) 48%, transparent);
+}
+
+.wrx.fased-mine-root .wrx-pos-rng-pill.is-loss {
+  color: var(--wt-danger);
+  background: color-mix(in srgb, var(--wt-danger) 12%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--wt-danger) 38%, transparent);
 }
 
 .wrx.fased-mine-root .wrx-pos-ret-cell {
@@ -14726,11 +14755,22 @@ dialog.mine-dialog .wrx-strat-import-area {
   background: var(--wt-surface);
   font-size: 10px;
   color: var(--wt-text-2);
+  cursor: default;
 }
 
-.wrx.fased-mine-root .retail-market-chart .rmc-pos-rng-chip.is-hit {
-  background: var(--wt-raised-2);
-  color: var(--wt-text);
+.wrx.fased-mine-root .retail-market-chart .rmc-pos-rng-chip.is-win {
+  background: color-mix(in srgb, var(--wt-ok) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--wt-ok) 45%, transparent);
+  color: var(--wt-ok);
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-pos-rng-chip.is-loss {
+  background: color-mix(in srgb, var(--wt-danger) 12%, transparent);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--wt-danger) 35%, transparent);
+  color: var(--wt-danger);
+  font-weight: 600;
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-pos-rng-chip i {
@@ -18814,7 +18854,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   color: var(--wt-text);
 }
 
-.wrx.fased-mine-root .wrx-replay-btn {
+.wrx.fased-mine-root .wrx-replay-btn,
+.wrx.fased-mine-root .wrx-focus-btn {
   width: 26px;
   height: 26px;
   min-height: 26px;
@@ -18824,7 +18865,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   color: var(--wt-text-2);
 }
 
-.wrx.fased-mine-root .wrx-replay-btn:hover {
+.wrx.fased-mine-root .wrx-replay-btn:hover,
+.wrx.fased-mine-root .wrx-focus-btn:hover {
   background: var(--wt-raised-2);
   color: var(--wt-text);
 }

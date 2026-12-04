@@ -303,6 +303,8 @@ export interface MineStakePageProps {
   onUnstake: (amountSat: number) => void;
   onActivate: () => void;
   onClaimBtc: () => void;
+  onRecover?: () => void;
+  uncertain?: boolean;
   onFcodDeposit?: (amountFcod: number) => void;
   onFcodRedeem?: (amountXfcod: number) => void;
   onAddWallet?: () => void;
@@ -326,6 +328,8 @@ export function MineStakePage({
   onUnstake,
   onActivate,
   onClaimBtc,
+  onRecover,
+  uncertain = false,
   onFcodDeposit,
   onFcodRedeem,
   onAddWallet,
@@ -1966,6 +1970,18 @@ export function MineStakePage({
                       ? "Mine or acquire at least 1 WENSAT to stake."
                       : "Minimum stake is 1 WENSAT."}
                   </p>
+                )}
+                {uncertain && onRecover && (
+                  <div className="wrx-muted-row">
+                    <button
+                      type="button"
+                      className="wrx-mini-cta"
+                      disabled={busy}
+                      onClick={onRecover}
+                    >
+                      Recover
+                    </button>
+                  </div>
                 )}
               </>
             )}

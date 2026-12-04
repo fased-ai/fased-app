@@ -2,10 +2,13 @@ package custody
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -177,4 +180,46 @@ func TestRPCCacheInvalidationOnRPCSwitchLockAndClose(t *testing.T) {
 
 func (b BalanceResult) ClusterAndRPC() WalletRPCStatus {
 	return WalletRPCStatus{Configured: true, Cluster: b.Cluster, Host: b.RPCHost}
+}
+
+func TestRPCRuntimeRentExemptionCacheAndCoalescing(t *testing.T) {
+	t.Parallel()
+	rt := newRPCRuntime(nil, nil)
+	var calls atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			val, err := rt.getOrFetchRentExemption(t.Context(), "https://alpha-rpc.example.com", 165, func(context.Context) (uint64, error) {
+				calls.Add(1)
+				time.Sleep(15 * time.Millisecond)
+				return 2_039_280, nil
+			})
+			if err != nil || val != 2_039_280 {
+				t.Errorf("unexpected rent exemption: val=%d err=%v", val, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected concurrent callers to coalesce to 1 RPC fetch, got %d", got)
+	}
+	// Second immediate read must serve from 300s cache with 0 additional fetches.
+	val2, err := rt.getOrFetchRentExemption(t.Context(), "https://alpha-rpc.example.com", 165, func(context.Context) (uint64, error) {
+		calls.Add(1)
+		return 1, nil
+	})
+	if err != nil || val2 != 2_039_280 || calls.Load() != 1 {
+		t.Fatalf("expected cached rent exemption hit: val=%d calls=%d err=%v", val2, calls.Load(), err)
+	}
+	// clearAll must drop rentCache cleanly.
+	rt.clearAll()
+	val3, err := rt.getOrFetchRentExemption(t.Context(), "https://alpha-rpc.example.com", 165, func(context.Context) (uint64, error) {
+		calls.Add(1)
+		return 2_040_000, nil
+	})
+	if err != nil || val3 != 2_040_000 || calls.Load() != 2 {
+		t.Fatalf("expected fresh rent exemption after clearAll: val=%d calls=%d err=%v", val3, calls.Load(), err)
+	}
 }
