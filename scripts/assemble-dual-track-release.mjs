@@ -197,7 +197,7 @@ export function assembleDualTrackRelease({
 
   const assets = {};
 
-  // 1. Copy and re-verify all CLI track assets (preserving exact SHA-256 pins in install-cli.sh & install.ps1).
+  // 1. Copy and re-verify all CLI track assets (preserving exact SHA-256 pins in install.sh & install.ps1).
   for (const [name, meta] of Object.entries(cliManifest.assets || {})) {
     if (path.basename(name) !== name) {
       throw new Error(`Unsafe CLI asset name: ${name}`);

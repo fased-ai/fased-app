@@ -52,8 +52,8 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
       arch: "amd64",
       kind: "cli",
     },
-    "install-cli.sh": {
-      ...writeAsset(cliDir, "install-cli.sh", "#!/bin/bash\n"),
+    "install.sh": {
+      ...writeAsset(cliDir, "install.sh", "#!/bin/bash\n"),
       os: "all",
       arch: "all",
       kind: "installer",
@@ -70,7 +70,7 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
     JSON.stringify(
       buildDesktopReleaseManifest({
         version: "0.1.38",
-        releaseTag: "v0.1.38-desktop",
+        releaseTag: "v0.1.38",
         source,
         signed: false,
         assets: cliAssets,
@@ -175,7 +175,7 @@ test("assembleDualTrackRelease merges CLI + 3-OS desktop packages without overwr
     });
     const summary = assembleDualTrackRelease({ cliDir, desktopRoot, outDir });
     assert.equal(summary.version, "0.1.38");
-    assert.equal(summary.releaseTag, "v0.1.38-desktop");
+    assert.equal(summary.releaseTag, "v0.1.38");
     assert.equal(summary.signed, false);
     assert.deepEqual(summary.desktopPlatforms, ["darwin", "linux", "win32"]);
 

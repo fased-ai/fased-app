@@ -185,6 +185,16 @@ func TestParseDesktopManifestSigningByPlatformPreservesFalseFields(t *testing.T)
 	if gotFalse.SigningByPlatform["linux"].Attested == nil || *gotFalse.SigningByPlatform["linux"].Attested {
 		t.Fatalf("expected linux.attested=false, got %+v", gotFalse.SigningByPlatform["linux"])
 	}
+
+	canonicalRaw := bytes.ReplaceAll(raw, []byte("v0.2.5-desktop"), []byte("v0.2.5"))
+	canonicalGot, err := ParseDesktopManifest(canonicalRaw)
+	if err != nil {
+		t.Fatalf("ParseDesktopManifest rejected canonical v0.2.5 releaseTag: %v", err)
+	}
+	avail, err := DesktopUpdateAvailable("0.2.4", canonicalGot)
+	if err != nil || !avail {
+		t.Fatalf("DesktopUpdateAvailable failed on canonical v0.2.5 manifest: avail=%v err=%v", avail, err)
+	}
 }
 
 func TestParseVerifiedDesktopManifestFailClosedInReleaseBuild(t *testing.T) {

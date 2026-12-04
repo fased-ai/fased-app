@@ -114,7 +114,6 @@ function buildLinuxSoakArtifacts(repoRoot, workDir, arch) {
     readFileSync(path.join(repoRoot, "release/ubuntu.json"), "utf8"),
   );
   const version = String(releaseCfg.version || pkg.version || "0.2.1");
-  const desktopVersion = `${version}-desktop`;
   const source = execFileSync("git", ["rev-parse", "HEAD"], {
     cwd: repoRoot,
     encoding: "utf8",
@@ -381,11 +380,11 @@ tamper_log=$(mktemp)
 if run_as_user "bash /soak/tampered-cli.sh --local --no-autostart --listen 127.0.0.1:${appPort}" >"$tamper_log" 2>&1; then
   cat "$tamper_log" >&2
   rm -f "$tamper_log"
-  echo "Tampered install-cli.sh unexpectedly succeeded" >&2
+  echo "Tampered install.sh unexpectedly succeeded" >&2
   exit 1
 fi
 if ! grep -qi 'checksum differs' "$tamper_log"; then
-  echo "Tampered install-cli.sh failed with unexpected message:" >&2
+  echo "Tampered install.sh failed with unexpected message:" >&2
   cat "$tamper_log" >&2
   rm -f "$tamper_log"
   exit 1
@@ -511,7 +510,7 @@ export async function runMultiOSSoak(opts) {
       "utf8",
     );
     const renderedInstall = renderDualTrackCliEntry(installTemplate, {
-      version: artifacts.desktopVersion,
+      version: artifacts.version,
       targets: [
         { os: "linux", arch: opts.arch, archive: artifacts.archiveBytes },
       ],
@@ -527,12 +526,9 @@ export async function runMultiOSSoak(opts) {
       { mode: 0o755 },
     );
 
-    const cliTemplate = readFileSync(
-      path.join(repoRoot, "install-cli.sh"),
-      "utf8",
-    );
+    const cliTemplate = readFileSync(path.join(repoRoot, "install.sh"), "utf8");
     const tamperedCli = renderDualTrackCliEntry(cliTemplate, {
-      version: artifacts.desktopVersion,
+      version: artifacts.version,
       fixture: true,
       ca: artifacts.tls.certPem,
       targets: [

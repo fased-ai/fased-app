@@ -14,10 +14,6 @@ const unixTemplate = readFileSync(
   new URL("../install.sh", import.meta.url),
   "utf8",
 );
-const cliTemplate = readFileSync(
-  new URL("../install-cli.sh", import.meta.url),
-  "utf8",
-);
 const windowsTemplate = readFileSync(
   new URL("../install.ps1", import.meta.url),
   "utf8",
@@ -72,11 +68,8 @@ test("renderDualTrackCliEntry refuses missing or uncontrolled targets", () => {
   );
 });
 
-test("unified install.sh and install-cli.sh pin GitHub release archives, pass bash -n, and reject bypass flags", () => {
-  for (const [name, template] of [
-    ["install.sh", unixTemplate],
-    ["install-cli.sh", cliTemplate],
-  ]) {
+test("unified install.sh pins GitHub release archives, passes bash -n, and rejects bypass flags", () => {
+  for (const [name, template] of [["install.sh", unixTemplate]]) {
     const unstamped = spawnSync("bash", ["-c", template, name, "--remote"]);
     assert.equal(unstamped.status, 1);
     assert.match(unstamped.stderr.toString(), /No trusted installer release/);

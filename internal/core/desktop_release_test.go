@@ -21,9 +21,8 @@ import (
 	"github.com/fased-ai/fased-app/internal/update"
 )
 
-func sampleDesktopManifestJSON(t *testing.T, version string, signed bool) []byte {
+func sampleDesktopManifestJSONWithTag(t *testing.T, version, tag string, signed bool) []byte {
 	t.Helper()
-	tag := "v" + version + "-desktop"
 	base := "https://github.com/fased-ai/fased-app/releases/download/" + tag + "/"
 	m := update.DesktopManifest{
 		SchemaVersion: 1,
@@ -56,8 +55,8 @@ func sampleDesktopManifestJSON(t *testing.T, version string, signed bool) []byte
 				Arch:   "amd64",
 				Kind:   "desktop",
 			},
-			"install-cli.sh": {
-				URL:    base + "install-cli.sh",
+			"install.sh": {
+				URL:    base + "install.sh",
 				SHA256: strings.Repeat("e", 64),
 				Bytes:  10779,
 				OS:     "all",
@@ -79,6 +78,11 @@ func sampleDesktopManifestJSON(t *testing.T, version string, signed bool) []byte
 		t.Fatal(err)
 	}
 	return raw
+}
+
+func sampleDesktopManifestJSON(t *testing.T, version string, signed bool) []byte {
+	t.Helper()
+	return sampleDesktopManifestJSONWithTag(t, version, "v"+version+"-desktop", signed)
 }
 
 func TestFetchPublicDesktopReleaseAndFiltering(t *testing.T) {
@@ -504,5 +508,33 @@ func TestFetchPublicDesktopReleaseRequiresPubKeyInReleaseBuild(t *testing.T) {
 	_, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, srv.URL+"/fased-ai/fased-app/releases/latest", srv.URL+"/fased-ai/fased-app/releases/download/", "0.6.0", "linux", "amd64", time.Unix(1795400000, 0))
 	if err == nil || !strings.Contains(err.Error(), "public key not configured") {
 		t.Fatalf("expected missing release pubkey to fail closed, got err=%v", err)
+	}
+}
+
+func TestFetchPublicDesktopReleaseCanonicalSingleTag(t *testing.T) {
+	t.Parallel()
+	manifestBytes := sampleDesktopManifestJSONWithTag(t, "0.8.0", "v0.8.0", false)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fased-ai/fased-app/releases/latest":
+			http.Redirect(w, r, "/fased-ai/fased-app/releases/tag/v0.8.0", http.StatusFound)
+		case "/fased-ai/fased-app/releases/download/v0.8.0/desktop-release-manifest.json":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(manifestBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	view, err := fetchPublicDesktopRelease(t.Context(), srv.Client().Transport, srv.URL+"/fased-ai/fased-app/releases/latest", srv.URL+"/fased-ai/fased-app/releases/download/", "0.7.0", "linux", "amd64", time.Unix(1795400000, 0))
+	if err != nil {
+		t.Fatalf("fetchPublicDesktopRelease canonical tag: %v", err)
+	}
+	if !view.UpdateAvailable || view.LatestVersion != "0.8.0" || view.ReleaseTag != "v0.8.0" {
+		t.Fatalf("unexpected canonical view: %+v", view)
+	}
+	if view.ReleaseURL != "https://github.com/fased-ai/fased-app/releases/tag/v0.8.0" {
+		t.Fatalf("unexpected canonical releaseURL: %q", view.ReleaseURL)
 	}
 }

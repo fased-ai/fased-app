@@ -242,8 +242,8 @@ func fetchPublicDesktopRelease(
 	if err != nil {
 		return DesktopReleaseCheckView{}, err
 	}
-	desktopTag := "v" + latestVersion + "-desktop"
-	manifestURL := strings.TrimRight(downloadBase, "/") + "/" + desktopTag + "/desktop-release-manifest.json"
+	releaseTag := "v" + latestVersion
+	manifestURL := strings.TrimRight(downloadBase, "/") + "/" + releaseTag + "/desktop-release-manifest.json"
 
 	downloadClient := &http.Client{
 		Transport: rt,
@@ -257,15 +257,28 @@ func fetchPublicDesktopRelease(
 			return nil
 		},
 	}
-	mReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, manifestURL, nil)
+	doManifestGet := func(targetURL string) (*http.Response, error) {
+		mReq, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+		if rErr != nil {
+			return nil, rErr
+		}
+		mReq.Header.Set("User-Agent", "fased-app")
+		mReq.Header.Set("Accept", "application/json")
+		return downloadClient.Do(mReq)
+	}
+	mResp, err := doManifestGet(manifestURL)
 	if err != nil {
 		return DesktopReleaseCheckView{}, err
 	}
-	mReq.Header.Set("User-Agent", "fased-app")
-	mReq.Header.Set("Accept", "application/json")
-	mResp, err := downloadClient.Do(mReq)
-	if err != nil {
-		return DesktopReleaseCheckView{}, err
+	if mResp.StatusCode == http.StatusNotFound {
+		_, _ = io.Copy(io.Discard, io.LimitReader(mResp.Body, 4096))
+		_ = mResp.Body.Close()
+		releaseTag = "v" + latestVersion + "-desktop"
+		manifestURL = strings.TrimRight(downloadBase, "/") + "/" + releaseTag + "/desktop-release-manifest.json"
+		mResp, err = doManifestGet(manifestURL)
+		if err != nil {
+			return DesktopReleaseCheckView{}, err
+		}
 	}
 	defer mResp.Body.Close()
 
@@ -318,7 +331,7 @@ func fetchPublicDesktopRelease(
 			return DesktopReleaseCheckView{}, vErr
 		}
 	}
-	if manifest.Version != latestVersion || manifest.ReleaseTag != desktopTag {
+	if manifest.Version != latestVersion || manifest.ReleaseTag != releaseTag {
 		return DesktopReleaseCheckView{}, errors.New("desktop manifest version mismatch")
 	}
 	updateAvailable, err := compareInstalledDesktopVersion(installedVersion, manifest)

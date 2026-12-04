@@ -17,7 +17,7 @@ fased-app update self --check
 fased-app update self
 ```
 
-Re-running an already-current installation reports **Already current**. `install-cli.sh --upgrade` (Linux/macOS) and `install.ps1 -Upgrade` (Windows) also upgrade binaries in place while preserving state.
+Re-running an already-current installation reports **Already current**. `install.sh --upgrade` (Linux/macOS) and `install.ps1 -Upgrade` (Windows) also upgrade binaries in place while preserving state.
 
 ## Automatic updates
 
@@ -28,7 +28,7 @@ Automatic updates remain **OFF by default** (`updater: false`). On managed insta
 If a managed Linux installation needs an interactive reinstall/upgrade via the official cross-platform CLI installer, run:
 
 ```sh
-curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install-cli.sh | sh
+curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sh
 fased update self
 ```
 
