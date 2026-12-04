@@ -441,12 +441,12 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			return LedgerEntry{}, rErr
 		}
 	}
-	if review.Operation == MiningOpFallbackSettle {
+	if isMiningKeeperGasOp(review.Operation) {
 		gasFee := review.EstimatedFeeLamports
 		if gasFee == 0 {
 			gasFee = 10_000
 		}
-		if fErr := s.reserveFallbackGasTxLocked(ctx, tx, w.ID, day, gasFee); fErr != nil {
+		if fErr := s.reserveFallbackGasTxLocked(ctx, tx, w.ID, day, gasFee, effectiveDailyKeeperGasCap(w.Policy.Mining)); fErr != nil {
 			_ = tx.Rollback()
 			s.mu.Unlock()
 			return LedgerEntry{}, fErr
@@ -670,7 +670,7 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 			return entry, err
 		}
 	}
-	if review.Operation == MiningOpFallbackSettle && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
+	if isMiningKeeperGasOp(review.Operation) && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
 		gasFee := review.EstimatedFeeLamports
 		if gasFee == 0 {
 			gasFee = 10_000
@@ -995,7 +995,7 @@ func (s *Service) finalizeLedgerEntryState(ctx context.Context, w WalletPublic, 
 			}
 		}
 	}
-	if entry.Operation == MiningOpFallbackSettle && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
+	if isMiningKeeperGasOp(entry.Operation) && (nextState == LedgerConfirmed || nextState == LedgerFailed) {
 		var fallbackGas uint64 = 10_000
 		if revPayloadRaw != "" {
 			var rev WalletReview

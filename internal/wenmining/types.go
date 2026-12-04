@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
 )
 
@@ -753,16 +754,56 @@ type CloseNonceRequest struct {
 
 // FallbackSettleRequest advances Tier 2 fallback settlement for a stalled round (>180s past end).
 type FallbackSettleRequest struct {
-	WalletID     string  `json:"walletId"`
-	Cluster      string  `json:"cluster,omitempty"`
-	RoundSlot    uint64  `json:"roundSlot"`
-	FallbackStep string  `json:"fallbackStep"` // merge_shards | begin | scan_pages | allocate_pages | finish
-	ShardID      uint8   `json:"shardId,omitempty"`
-	ShardIDs     []uint8 `json:"shardIds,omitempty"`
-	StartPage    uint32  `json:"startPage,omitempty"`
-	PageCount    uint32  `json:"pageCount,omitempty"`
-	Autonomous   bool    `json:"autonomous,omitempty"`
-	TaskID       string  `json:"taskId,omitempty"`
+	WalletID            string                       `json:"walletId"`
+	Cluster             string                       `json:"cluster,omitempty"`
+	RoundSlot           uint64                       `json:"roundSlot"`
+	FallbackStep        string                       `json:"fallbackStep"` // merge_shards | begin | scan_pages | allocate_pages | finish
+	ShardID             uint8                        `json:"shardId,omitempty"`
+	ShardIDs            []uint8                      `json:"shardIds,omitempty"`
+	StartPage           uint32                       `json:"startPage,omitempty"`
+	PageCount           uint32                       `json:"pageCount,omitempty"`
+	AddressLookupTables []onchain.AddressLookupTable `json:"addressLookupTables,omitempty"`
+	Autonomous          bool                         `json:"autonomous,omitempty"`
+	TaskID              string                       `json:"taskId,omitempty"`
+}
+
+// OracleSubmitRequest submits 1..3 verified oracle window reports via SubmitPriceWindow (Tag 8).
+type OracleSubmitRequest struct {
+	WalletID         string                                 `json:"walletId"`
+	Cluster          string                                 `json:"cluster,omitempty"`
+	RoundSlot        uint64                                 `json:"roundSlot"`
+	OracleReports    []onchain.WENMiningOracleReportPayload `json:"oracleReports"`
+	RuntimeRecorders []string                               `json:"runtimeRecorders,omitempty"`
+	Autonomous       bool                                   `json:"autonomous,omitempty"`
+	TaskID           string                                 `json:"taskId,omitempty"`
+}
+
+// OpenRoundRequest opens a WEN mining round (OpenShardedRound Tag 39 / OpenRound Tag 4 / OpenRoundWithRanges Tag 54).
+type OpenRoundRequest struct {
+	WalletID             string `json:"walletId"`
+	Cluster              string `json:"cluster,omitempty"`
+	RoundSlot            uint64 `json:"roundSlot"`
+	ShardCount           uint8  `json:"shardCount,omitempty"`
+	InnerBps             uint16 `json:"innerBps,omitempty"`
+	OuterBps             uint16 `json:"outerBps,omitempty"`
+	GovernanceConfigAddr string `json:"governanceConfigAddr,omitempty"`
+	Autonomous           bool   `json:"autonomous,omitempty"`
+	TaskID               string `json:"taskId,omitempty"`
+}
+
+// ReclaimRentRequest reclaims settled round/shard/page rent via Close* instructions (Tags 19, 20, 46, 47).
+type ReclaimRentRequest struct {
+	WalletID            string                       `json:"walletId"`
+	Cluster             string                       `json:"cluster,omitempty"`
+	RoundSlot           uint64                       `json:"roundSlot"`
+	Action              string                       `json:"action"` // close_pages | close_shard_pages | close_shards | close_round
+	ShardID             uint8                        `json:"shardId,omitempty"`
+	ShardIDs            []uint8                      `json:"shardIds,omitempty"`
+	Pages               []uint32                     `json:"pages,omitempty"`
+	RentPayer           string                       `json:"rentPayer,omitempty"`
+	AddressLookupTables []onchain.AddressLookupTable `json:"addressLookupTables,omitempty"`
+	Autonomous          bool                         `json:"autonomous,omitempty"`
+	TaskID              string                       `json:"taskId,omitempty"`
 }
 
 // ManifestStatus summarizes the pinned offline-signed WEN WEN mining manifest inside fased-signer.
@@ -952,6 +993,7 @@ type MiningStatus struct {
 	MainnetGateNote     string                `json:"mainnetGateNote"`
 	Lifecycle           MiningLifecycleStatus `json:"lifecycle"`
 	Round               RoundTelemetry        `json:"round"`
+	Oracle              *OracleClusterStatus  `json:"oracle,omitempty"`
 	Streak              []StreakEntry         `json:"streak"`
 	Presets             []StrategyPreset      `json:"presets"`
 	SavedStrategies     []SavedStrategy       `json:"savedStrategies,omitempty"`

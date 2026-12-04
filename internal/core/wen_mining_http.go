@@ -443,6 +443,13 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 		}
 		writeJSON(w, 200, eng.GetManifestStatus(ctx))
 
+	case rel == "oracle":
+		if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		writeJSON(w, 200, eng.OracleStatus(ctx, r.URL.Query().Get("cluster")))
+
 	case rel == "manifest/sync":
 		if r.Method != http.MethodPost {
 			writeError(w, 405, "method not allowed")

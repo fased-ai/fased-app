@@ -41,26 +41,33 @@ func EffectiveDevnetLedgerID() string {
 }
 
 const (
-	MiningOpCommit         = "mining.wen.commit"
-	MiningOpReveal         = "mining.wen.reveal"
-	MiningOpClaim          = "mining.wen.claim"
-	MiningOpClaimSat       = "mining.wen.claim_sat"
-	MiningOpClaimBtc       = "mining.wen.claim_btc"
-	MiningOpClaimSatBatch  = "mining.wen.claim_sat_batch"
-	MiningOpClaimBtcBatch  = "mining.wen.claim_btc_batch"
-	MiningOpReclaimLp      = "mining.wen.reclaim_lp"
-	MiningOpCloseNonce     = "mining.wen.close_nonce"
-	MiningOpSession        = "mining.wen.session"
-	MiningOpStake          = "mining.wen.stake"
-	MiningOpActivateStake  = "mining.wen.activate_stake"
-	MiningOpUnstake        = "mining.wen.unstake"
-	MiningOpClaimStaking   = "mining.wen.claim_staking"
-	MiningOpFallbackSettle = "mining.wen.fallback_settle"
-	MiningOpFcodDeposit    = "mining.fcod.deposit"
-	MiningOpFcodRedeem     = "mining.fcod.redeem"
+	MiningOpCommit            = "mining.wen.commit"
+	MiningOpReveal            = "mining.wen.reveal"
+	MiningOpClaim             = "mining.wen.claim"
+	MiningOpClaimSat          = "mining.wen.claim_sat"
+	MiningOpClaimBtc          = "mining.wen.claim_btc"
+	MiningOpClaimSatBatch     = "mining.wen.claim_sat_batch"
+	MiningOpClaimBtcBatch     = "mining.wen.claim_btc_batch"
+	MiningOpReclaimLp         = "mining.wen.reclaim_lp"
+	MiningOpCloseNonce        = "mining.wen.close_nonce"
+	MiningOpSession           = "mining.wen.session"
+	MiningOpStake             = "mining.wen.stake"
+	MiningOpActivateStake     = "mining.wen.activate_stake"
+	MiningOpUnstake           = "mining.wen.unstake"
+	MiningOpClaimStaking      = "mining.wen.claim_staking"
+	MiningOpFallbackSettle    = "mining.wen.fallback_settle"
+	MiningOpSubmitPriceWindow = "mining.wen.submit_price_window"
+	MiningOpOpenRound         = "mining.wen.open_round"
+	MiningOpReclaimRent       = "mining.wen.reclaim_rent"
+	MiningOpFcodDeposit       = "mining.fcod.deposit"
+	MiningOpFcodRedeem        = "mining.fcod.redeem"
 
 	// MaxDailyFallbackGasLamports enforces the 0.005 SOL/day Tier 2 crank ceiling inside fased-signer.
 	MaxDailyFallbackGasLamports = uint64(5_000_000)
+	// DefaultMaxDailyKeeperGasLamports enforces the default 0.025 SOL/day Self-Keeper ceiling inside fased-signer.
+	DefaultMaxDailyKeeperGasLamports = uint64(25_000_000)
+	// MaxAllowedDailyKeeperGasLamports bounds the owner-configurable Self-Keeper gas ceiling (0.10 SOL/day).
+	MaxAllowedDailyKeeperGasLamports = uint64(100_000_000)
 )
 
 // EffectiveFcodStakingConfig returns the configured FCOD/xFCOD SPL Share Vault
@@ -112,6 +119,9 @@ func AllMiningOperations() []string {
 		MiningOpUnstake,
 		MiningOpClaimStaking,
 		MiningOpFallbackSettle,
+		MiningOpSubmitPriceWindow,
+		MiningOpOpenRound,
+		MiningOpReclaimRent,
 		MiningOpFcodDeposit,
 		MiningOpFcodRedeem,
 	}
@@ -144,17 +154,19 @@ func normalizeMiningOps(ops []string) []string {
 // Devnet uses the pinned WEN mining program/ledger by default; Mainnet stays strictly
 // gated behind signed manifest verification + live BPF ELF check + AllowMainnet owner step-up.
 type MiningPolicy struct {
-	Cluster               string   `json:"cluster"` // devnet | mainnet-beta
-	ProgramID             string   `json:"programId"`
-	LedgerID              string   `json:"ledgerId"`
-	ExpectedELFSHA256     string   `json:"expectedElfSha256"`
-	MaxSOLPerRoundLamport uint64   `json:"maxSolPerRoundLamports,string"`
-	MaxDailySOLLamports   uint64   `json:"maxDailySolLamports,string"`
-	AllowedStrategies     []string `json:"allowedStrategies"`
-	AutoClaim             bool     `json:"autoClaim"`
-	AutoStakeWensat       bool     `json:"autoStakeWensat,omitempty"`
-	AllowFallbackCrank    bool     `json:"allowFallbackCrank,omitempty"`
-	AllowMainnet          bool     `json:"allowMainnet,omitempty"`
+	Cluster                   string   `json:"cluster"` // devnet | mainnet-beta
+	ProgramID                 string   `json:"programId"`
+	LedgerID                  string   `json:"ledgerId"`
+	ExpectedELFSHA256         string   `json:"expectedElfSha256"`
+	MaxSOLPerRoundLamport     uint64   `json:"maxSolPerRoundLamports,string"`
+	MaxDailySOLLamports       uint64   `json:"maxDailySolLamports,string"`
+	AllowedStrategies         []string `json:"allowedStrategies"`
+	AutoClaim                 bool     `json:"autoClaim"`
+	AutoStakeWensat           bool     `json:"autoStakeWensat,omitempty"`
+	AllowFallbackCrank        bool     `json:"allowFallbackCrank,omitempty"`
+	AllowSelfKeeper           bool     `json:"allowSelfKeeper,omitempty"`
+	MaxDailyKeeperGasLamports uint64   `json:"maxDailyKeeperGasLamports,string,omitempty"`
+	AllowMainnet              bool     `json:"allowMainnet,omitempty"`
 }
 
 // WENMiningCommitItem represents one range leg inside an atomic multi-range Commit tx.
@@ -183,47 +195,56 @@ type WENMiningClaimDest struct {
 
 // WENMiningRequest parameterizes a mining.wen.* review.
 type WENMiningRequest struct {
-	Cluster              string                `json:"cluster,omitempty"`
-	ProgramID            string                `json:"programId,omitempty"`
-	LedgerID             string                `json:"ledgerId,omitempty"`
-	RoundSlot            uint64                `json:"roundSlot,string"`
-	ShardID              uint8                 `json:"shardId"`
-	Page                 uint32                `json:"page"`
-	EntryIndex           uint32                `json:"entryIndex"`
-	EntryRow             uint8                 `json:"entryRow"`
-	Nonce                uint64                `json:"nonce,string"`
-	Selection            uint8                 `json:"selection"` // 0..4 (A..E bucket)
-	AmountLamports       uint64                `json:"amountLamports,string"`
-	SatAmountAtoms       uint64                `json:"satAmountAtoms,string,omitempty"`
-	SaltHex              string                `json:"saltHex,omitempty"`
-	CommitItems          []WENMiningCommitItem `json:"commitItems,omitempty"`
-	RevealItems          []WENMiningRevealItem `json:"revealItems,omitempty"`
-	ClaimDests           []WENMiningClaimDest  `json:"claimDests,omitempty"`
-	PrependOpenRound     bool                  `json:"prependOpenRound,omitempty"`
-	GovernanceConfigAddr string                `json:"governanceConfigAddr,omitempty"`
-	EntriesMask          uint8                 `json:"entriesMask,omitempty"`
-	BtcMint              string                `json:"btcMint,omitempty"`
-	CreateATA            bool                  `json:"createAta,omitempty"`
-	SolEscape            bool                  `json:"solEscape,omitempty"`
-	PartialDualEscape    bool                  `json:"partialDualEscape,omitempty"`
-	FallbackStep         string                `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
-	ShardIDs             []uint8               `json:"shardIds,omitempty"`
-	StartPage            uint32                `json:"startPage,omitempty"`
-	PageCount            uint8                 `json:"pageCount,omitempty"`
-	SessionAction        string                `json:"sessionAction,omitempty"` // open | deposit | stop | close
-	SessionRef           uint64                `json:"sessionRef,string,omitempty"`
-	MaxEntry             uint64                `json:"maxEntry,string,omitempty"`
-	MaxTurnover          uint64                `json:"maxTurnover,string,omitempty"`
-	FirstSlot            uint64                `json:"firstSlot,string,omitempty"`
-	LastSlot             uint64                `json:"lastSlot,string,omitempty"`
-	ExpiresAt            int64                 `json:"expiresAt,omitempty"`
-	ReturnToBudget       *bool                 `json:"returnToBudget,omitempty"`
-	StrategyRootHex      string                `json:"strategyRootHex,omitempty"`
-	StrategyID           string                `json:"strategyId,omitempty"`
-	FcodProgramID        string                `json:"fcodProgramId,omitempty"`
-	FcodMint             string                `json:"fcodMint,omitempty"`
-	FcodAmountAtoms      uint64                `json:"fcodAmountAtoms,string,omitempty"`
-	FcodMinOutAtoms      uint64                `json:"fcodMinOutAtoms,string,omitempty"`
+	Cluster              string                                 `json:"cluster,omitempty"`
+	ProgramID            string                                 `json:"programId,omitempty"`
+	LedgerID             string                                 `json:"ledgerId,omitempty"`
+	RoundSlot            uint64                                 `json:"roundSlot,string"`
+	ShardID              uint8                                  `json:"shardId"`
+	Page                 uint32                                 `json:"page"`
+	EntryIndex           uint32                                 `json:"entryIndex"`
+	EntryRow             uint8                                  `json:"entryRow"`
+	Nonce                uint64                                 `json:"nonce,string"`
+	Selection            uint8                                  `json:"selection"` // 0..4 (A..E bucket)
+	AmountLamports       uint64                                 `json:"amountLamports,string"`
+	SatAmountAtoms       uint64                                 `json:"satAmountAtoms,string,omitempty"`
+	SaltHex              string                                 `json:"saltHex,omitempty"`
+	CommitItems          []WENMiningCommitItem                  `json:"commitItems,omitempty"`
+	RevealItems          []WENMiningRevealItem                  `json:"revealItems,omitempty"`
+	ClaimDests           []WENMiningClaimDest                   `json:"claimDests,omitempty"`
+	PrependOpenRound     bool                                   `json:"prependOpenRound,omitempty"`
+	GovernanceConfigAddr string                                 `json:"governanceConfigAddr,omitempty"`
+	EntriesMask          uint8                                  `json:"entriesMask,omitempty"`
+	BtcMint              string                                 `json:"btcMint,omitempty"`
+	CreateATA            bool                                   `json:"createAta,omitempty"`
+	SolEscape            bool                                   `json:"solEscape,omitempty"`
+	PartialDualEscape    bool                                   `json:"partialDualEscape,omitempty"`
+	FallbackStep         string                                 `json:"fallbackStep,omitempty"` // merge_shards | begin | scan_pages | allocate_pages | finish
+	ShardIDs             []uint8                                `json:"shardIds,omitempty"`
+	StartPage            uint32                                 `json:"startPage,omitempty"`
+	PageCount            uint8                                  `json:"pageCount,omitempty"`
+	SessionAction        string                                 `json:"sessionAction,omitempty"` // open | deposit | stop | close
+	SessionRef           uint64                                 `json:"sessionRef,string,omitempty"`
+	MaxEntry             uint64                                 `json:"maxEntry,string,omitempty"`
+	MaxTurnover          uint64                                 `json:"maxTurnover,string,omitempty"`
+	FirstSlot            uint64                                 `json:"firstSlot,string,omitempty"`
+	LastSlot             uint64                                 `json:"lastSlot,string,omitempty"`
+	ExpiresAt            int64                                  `json:"expiresAt,omitempty"`
+	ReturnToBudget       *bool                                  `json:"returnToBudget,omitempty"`
+	StrategyRootHex      string                                 `json:"strategyRootHex,omitempty"`
+	StrategyID           string                                 `json:"strategyId,omitempty"`
+	FcodProgramID        string                                 `json:"fcodProgramId,omitempty"`
+	FcodMint             string                                 `json:"fcodMint,omitempty"`
+	FcodAmountAtoms      uint64                                 `json:"fcodAmountAtoms,string,omitempty"`
+	FcodMinOutAtoms      uint64                                 `json:"fcodMinOutAtoms,string,omitempty"`
+	OracleReports        []onchain.WENMiningOracleReportPayload `json:"oracleReports,omitempty"`
+	RuntimeRecorders     []string                               `json:"runtimeRecorders,omitempty"`
+	OpenShardCount       uint8                                  `json:"openShardCount,omitempty"`
+	OpenInnerBps         uint16                                 `json:"openInnerBps,omitempty"`
+	OpenOuterBps         uint16                                 `json:"openOuterBps,omitempty"`
+	ReclaimAction        string                                 `json:"reclaimAction,omitempty"`
+	ReclaimPages         []uint32                               `json:"reclaimPages,omitempty"`
+	ReclaimRentPayer     string                                 `json:"reclaimRentPayer,omitempty"`
+	AddressLookupTables  []onchain.AddressLookupTable           `json:"addressLookupTables,omitempty"`
 }
 
 // isMiningOperation returns true when op is one of the WEN mining native mining actions.
@@ -232,8 +253,42 @@ func isMiningOperation(op string) bool {
 	case MiningOpCommit, MiningOpReveal, MiningOpClaim, MiningOpClaimSat, MiningOpClaimBtc,
 		MiningOpClaimSatBatch, MiningOpClaimBtcBatch, MiningOpReclaimLp, MiningOpCloseNonce,
 		MiningOpSession, MiningOpStake, MiningOpActivateStake, MiningOpUnstake, MiningOpClaimStaking,
-		MiningOpFallbackSettle, MiningOpFcodDeposit, MiningOpFcodRedeem:
+		MiningOpFallbackSettle, MiningOpSubmitPriceWindow, MiningOpOpenRound, MiningOpReclaimRent,
+		MiningOpFcodDeposit, MiningOpFcodRedeem:
 		return true
+	default:
+		return false
+	}
+}
+
+func isMiningKeeperGasOp(op string) bool {
+	switch op {
+	case MiningOpFallbackSettle, MiningOpSubmitPriceWindow, MiningOpOpenRound, MiningOpReclaimRent:
+		return true
+	default:
+		return false
+	}
+}
+
+func effectiveDailyKeeperGasCap(mPol *MiningPolicy) uint64 {
+	if mPol != nil && mPol.AllowSelfKeeper {
+		if mPol.MaxDailyKeeperGasLamports > 0 {
+			return mPol.MaxDailyKeeperGasLamports
+		}
+		return DefaultMaxDailyKeeperGasLamports
+	}
+	return MaxDailyFallbackGasLamports
+}
+
+func isMiningAutonomousKeeperOpAllowed(op string, mPol *MiningPolicy) bool {
+	if mPol == nil {
+		return false
+	}
+	switch op {
+	case MiningOpFallbackSettle, MiningOpSubmitPriceWindow:
+		return mPol.AllowFallbackCrank || mPol.AllowSelfKeeper
+	case MiningOpOpenRound, MiningOpReclaimRent:
+		return mPol.AllowSelfKeeper
 	default:
 		return false
 	}
@@ -355,6 +410,9 @@ func ValidateMiningPolicyWithManifest(m *MiningPolicy, manifest *onchain.WENMini
 	if norm.MaxDailySOLLamports > 0 && norm.MaxSOLPerRoundLamport > norm.MaxDailySOLLamports {
 		return errors.New("maxSolPerRoundLamports cannot exceed maxDailySolLamports")
 	}
+	if norm.MaxDailyKeeperGasLamports > MaxAllowedDailyKeeperGasLamports {
+		return fmt.Errorf("maxDailyKeeperGasLamports cannot exceed %d lamports", MaxAllowedDailyKeeperGasLamports)
+	}
 	return nil
 }
 
@@ -384,6 +442,12 @@ func IsMiningPolicyTighterOrEqual(prev, next *MiningPolicy) bool {
 		return false
 	}
 	if !p.AllowFallbackCrank && n.AllowFallbackCrank {
+		return false
+	}
+	if !p.AllowSelfKeeper && n.AllowSelfKeeper {
+		return false
+	}
+	if effectiveDailyKeeperGasCap(n) > effectiveDailyKeeperGasCap(p) {
 		return false
 	}
 	if n.MaxSOLPerRoundLamport > p.MaxSOLPerRoundLamport || n.MaxDailySOLLamports > p.MaxDailySOLLamports {
@@ -431,8 +495,9 @@ func allowMiningAutonomousExecution(w WalletPublic, rev WalletReview, actor stri
 	if rev.Operation == MiningOpUnstake || rev.Operation == MiningOpFcodDeposit || rev.Operation == MiningOpFcodRedeem {
 		return false
 	}
-	if rev.Operation == MiningOpFallbackSettle {
-		return (w.Policy.ApprovalMode == ApprovalSemiAuto || w.Policy.ApprovalMode == ApprovalBoundedAuto) && normM.AllowFallbackCrank
+	if isMiningKeeperGasOp(rev.Operation) {
+		return (w.Policy.ApprovalMode == ApprovalSemiAuto || w.Policy.ApprovalMode == ApprovalBoundedAuto) &&
+			isMiningAutonomousKeeperOpAllowed(rev.Operation, normM)
 	}
 	if w.Policy.ApprovalMode == ApprovalSemiAuto {
 		return isMiningClaimOp(rev.Operation) && normM.AutoClaim
@@ -534,52 +599,62 @@ type preparedMiningCommitItem struct {
 }
 
 type preparedMiningDetails struct {
-	Cluster              string
-	ProgramID            string
-	LedgerID             string
-	RoundSlot            uint64
-	ShardID              uint8
-	Page                 uint32
-	EntryIndex           uint32
-	EntryRow             uint8
-	Nonce                uint64
-	Selection            uint8
-	Salt                 [32]byte
-	CommitItems          []preparedMiningCommitItem
-	RevealItems          []onchain.WENMiningRevealItem
-	PrependOpenRound     bool
-	GovernanceConfigAddr string
-	StrategyRoot         [32]byte
-	AmountLamports       uint64
-	SatAmountAtoms       uint64
-	EntriesMask          uint8
-	ClaimDests           []WENMiningClaimDest
-	BTCMint              string
-	CreateATA            bool
-	SolEscape            bool
-	PartialDualEscape    bool
-	FallbackStep         string
-	ShardIDs             []uint8
-	StartPage            uint32
-	PageCount            uint8
-	SessionAction        string
-	SessionRef           uint64
-	FirstSlot            uint64
-	LastSlot             uint64
-	ExpiresAt            int64
-	MaxEntry             uint64
-	MaxTurnover          uint64
-	ReturnToBudget       bool
-	FcodProgramID        string
-	FcodMint             string
-	FcodAmountAtoms      uint64
-	FcodMinOutAtoms      uint64
-	EstFeeLamports       uint64
-	EstimatedUSD         float64
-	DestAddr             string
-	Symbol               string
-	HumanAmount          string
-	Programs             []string
+	Cluster               string
+	ProgramID             string
+	LedgerID              string
+	RoundSlot             uint64
+	ShardID               uint8
+	Page                  uint32
+	EntryIndex            uint32
+	EntryRow              uint8
+	Nonce                 uint64
+	Selection             uint8
+	Salt                  [32]byte
+	CommitItems           []preparedMiningCommitItem
+	RevealItems           []onchain.WENMiningRevealItem
+	PrependOpenRound      bool
+	GovernanceConfigAddr  string
+	StrategyRoot          [32]byte
+	AmountLamports        uint64
+	SatAmountAtoms        uint64
+	EntriesMask           uint8
+	ClaimDests            []WENMiningClaimDest
+	BTCMint               string
+	CreateATA             bool
+	SolEscape             bool
+	PartialDualEscape     bool
+	FallbackStep          string
+	ShardIDs              []uint8
+	StartPage             uint32
+	PageCount             uint8
+	SessionAction         string
+	SessionRef            uint64
+	FirstSlot             uint64
+	LastSlot              uint64
+	ExpiresAt             int64
+	MaxEntry              uint64
+	MaxTurnover           uint64
+	ReturnToBudget        bool
+	FcodProgramID         string
+	FcodMint              string
+	FcodAmountAtoms       uint64
+	FcodMinOutAtoms       uint64
+	OracleReports         []onchain.WENMiningOracleReportPayload
+	VerifiedOracleReports []onchain.WENMiningVerifiedOracleReport
+	RuntimeRecorders      []string
+	OpenShardCount        uint8
+	OpenInnerBps          uint16
+	OpenOuterBps          uint16
+	ReclaimAction         string
+	ReclaimPages          []uint32
+	ReclaimRentPayer      string
+	AddressLookupTables   []onchain.AddressLookupTable
+	EstFeeLamports        uint64
+	EstimatedUSD          float64
+	DestAddr              string
+	Symbol                string
+	HumanAmount           string
+	Programs              []string
 }
 
 func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPublic, op string, req PrepareReviewRequest, solPriceUSD float64) (preparedMiningDetails, error) {
@@ -723,6 +798,35 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 	if m.ReturnToBudget != nil {
 		out.ReturnToBudget = *m.ReturnToBudget
 	}
+	if len(m.AddressLookupTables) > 0 {
+		out.AddressLookupTables = make([]onchain.AddressLookupTable, 0, len(m.AddressLookupTables))
+		for _, tbl := range m.AddressLookupTables {
+			k := strings.TrimSpace(tbl.AccountKey)
+			if _, _, err := ValidateSolanaPublicAddress(k); err != nil {
+				return out, fmt.Errorf("%w: invalid mining ALT accountKey %q", ErrPolicyDenied, tbl.AccountKey)
+			}
+			addrs := make([]string, 0, len(tbl.Addresses))
+			for _, a := range tbl.Addresses {
+				ac := strings.TrimSpace(a)
+				if _, _, err := ValidateSolanaPublicAddress(ac); err != nil {
+					return out, fmt.Errorf("%w: invalid mining ALT address %q", ErrPolicyDenied, a)
+				}
+				addrs = append(addrs, ac)
+			}
+			out.AddressLookupTables = append(out.AddressLookupTables, onchain.AddressLookupTable{
+				AccountKey: k,
+				Addresses:  addrs,
+			})
+		}
+	}
+	out.OracleReports = slices.Clone(m.OracleReports)
+	out.RuntimeRecorders = slices.Clone(m.RuntimeRecorders)
+	out.OpenShardCount = m.OpenShardCount
+	out.OpenInnerBps = m.OpenInnerBps
+	out.OpenOuterBps = m.OpenOuterBps
+	out.ReclaimAction = strings.ToLower(strings.TrimSpace(m.ReclaimAction))
+	out.ReclaimPages = slices.Clone(m.ReclaimPages)
+	out.ReclaimRentPayer = strings.TrimSpace(m.ReclaimRentPayer)
 	out.EstFeeLamports = 10_000
 	out.Programs = []string{SolanaComputeBudget, SolanaSystemProgram, progID}
 
@@ -950,7 +1054,7 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 		out.DestAddr = nkAddr
 
 	case MiningOpFallbackSettle:
-		if !mPol.AllowFallbackCrank {
+		if !mPol.AllowFallbackCrank && !mPol.AllowSelfKeeper {
 			return out, fmt.Errorf("%w: fallback settlement crank is disabled on MiningPolicy", ErrPolicyDenied)
 		}
 		switch out.FallbackStep {
@@ -959,7 +1063,88 @@ func (s *Service) validateMiningPrepareLocked(ctx context.Context, w WalletPubli
 			return out, fmt.Errorf("%w: invalid fallbackStep %q", ErrPolicyDenied, out.FallbackStep)
 		}
 		dayUTC := s.now().UTC().Format("2006-01-02")
-		if err := s.checkFallbackGasCapLocked(ctx, w.ID, dayUTC, out.EstFeeLamports); err != nil {
+		if err := s.checkFallbackGasCapLocked(ctx, w.ID, dayUTC, out.EstFeeLamports, effectiveDailyKeeperGasCap(mPol)); err != nil {
+			return out, err
+		}
+		out.AmountLamports = 0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
+		out.Symbol = "SOL"
+		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
+		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
+		out.DestAddr = rkAddr
+
+	case MiningOpSubmitPriceWindow:
+		if !mPol.AllowSelfKeeper && !mPol.AllowFallbackCrank {
+			return out, fmt.Errorf("%w: oracle relay requires AllowSelfKeeper or AllowFallbackCrank on MiningPolicy", ErrPolicyDenied)
+		}
+		if len(out.OracleReports) == 0 || len(out.OracleReports) > 3 {
+			return out, fmt.Errorf("%w: submit_price_window requires 1..3 oracle reports", ErrPolicyDenied)
+		}
+		dayUTC := s.now().UTC().Format("2006-01-02")
+		if err := s.checkFallbackGasCapLocked(ctx, w.ID, dayUTC, out.EstFeeLamports, effectiveDailyKeeperGasCap(mPol)); err != nil {
+			return out, err
+		}
+		out.AmountLamports = 0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
+		out.Symbol = "SOL"
+		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
+		out.Programs = []string{SolanaComputeBudget, onchain.Ed25519ProgramID, progID}
+		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
+		out.DestAddr = rkAddr
+
+	case MiningOpOpenRound:
+		if !mPol.AllowSelfKeeper {
+			return out, fmt.Errorf("%w: autonomous round opening requires AllowSelfKeeper on MiningPolicy", ErrPolicyDenied)
+		}
+		if out.OpenShardCount > onchain.WENMiningMaxShards {
+			return out, fmt.Errorf("%w: openShardCount %d exceeds %d", ErrPolicyDenied, out.OpenShardCount, onchain.WENMiningMaxShards)
+		}
+		dayUTC := s.now().UTC().Format("2006-01-02")
+		if err := s.checkFallbackGasCapLocked(ctx, w.ID, dayUTC, out.EstFeeLamports, effectiveDailyKeeperGasCap(mPol)); err != nil {
+			return out, err
+		}
+		out.AmountLamports = 0
+		out.EstimatedUSD = (float64(out.EstFeeLamports) / 1e9) * solPriceUSD
+		out.Symbol = "SOL"
+		out.HumanAmount = FormatLamportsToSOL(out.EstFeeLamports)
+		rkAddr, _ := onchain.WENMiningRoundPDA(progID, ledgerID, m.RoundSlot)
+		out.DestAddr = rkAddr
+
+	case MiningOpReclaimRent:
+		if !mPol.AllowSelfKeeper {
+			return out, fmt.Errorf("%w: round rent reclamation requires AllowSelfKeeper on MiningPolicy", ErrPolicyDenied)
+		}
+		switch out.ReclaimAction {
+		case "close_pages":
+			if len(out.ReclaimPages) == 0 || len(out.ReclaimPages) > 4 {
+				return out, fmt.Errorf("%w: close_pages requires 1..4 pages", ErrPolicyDenied)
+			}
+		case "close_shard_pages":
+			if int(out.ShardID) >= onchain.WENMiningMaxShards || len(out.ReclaimPages) == 0 || len(out.ReclaimPages) > 4 {
+				return out, fmt.Errorf("%w: close_shard_pages requires valid shardId and 1..4 pages", ErrPolicyDenied)
+			}
+		case "close_shards":
+			if len(out.ShardIDs) == 0 || len(out.ShardIDs) > 16 {
+				return out, fmt.Errorf("%w: close_shards requires 1..16 shard IDs", ErrPolicyDenied)
+			}
+			for _, sid := range out.ShardIDs {
+				if int(sid) >= onchain.WENMiningMaxShards {
+					return out, fmt.Errorf("%w: invalid shard ID %d in close_shards", ErrPolicyDenied, sid)
+				}
+			}
+		case "close_round":
+			if m.RoundSlot == 0 {
+				return out, fmt.Errorf("%w: close_round requires roundSlot > 0", ErrPolicyDenied)
+			}
+		default:
+			return out, fmt.Errorf("%w: invalid reclaimAction %q", ErrPolicyDenied, out.ReclaimAction)
+		}
+		out.ReclaimRentPayer = firstStr(out.ReclaimRentPayer, w.PublicKey)
+		if _, _, err := ValidateSolanaPublicAddress(out.ReclaimRentPayer); err != nil {
+			return out, fmt.Errorf("%w: invalid reclaimRentPayer: %v", ErrPolicyDenied, err)
+		}
+		dayUTC := s.now().UTC().Format("2006-01-02")
+		if err := s.checkFallbackGasCapLocked(ctx, w.ID, dayUTC, out.EstFeeLamports, effectiveDailyKeeperGasCap(mPol)); err != nil {
 			return out, err
 		}
 		out.AmountLamports = 0
@@ -1246,16 +1431,17 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 		})
 	case MiningOpFallbackSettle:
 		fb := onchain.WENMiningFallbackSettleParams{
-			ProgramID: md.ProgramID,
-			LedgerID:  md.LedgerID,
-			FeePayer:  feePayer,
-			Blockhash: bh,
-			Slot:      md.RoundSlot,
-			ShardID:   md.ShardID,
-			ShardIDs:  md.ShardIDs,
-			StartPage: md.StartPage,
-			PageCount: md.PageCount,
-			MicroLam:  priorityFee,
+			ProgramID:           md.ProgramID,
+			LedgerID:            md.LedgerID,
+			FeePayer:            feePayer,
+			Blockhash:           bh,
+			Slot:                md.RoundSlot,
+			ShardID:             md.ShardID,
+			ShardIDs:            md.ShardIDs,
+			StartPage:           md.StartPage,
+			PageCount:           md.PageCount,
+			AddressLookupTables: md.AddressLookupTables,
+			MicroLam:            priorityFee,
 		}
 		switch md.FallbackStep {
 		case "merge_shards":
@@ -1273,6 +1459,69 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 			return onchain.BuildWENMiningFinishSettlementMessage(fb)
 		default:
 			return nil, fmt.Errorf("unsupported fallbackStep %q", md.FallbackStep)
+		}
+	case MiningOpSubmitPriceWindow:
+		return onchain.BuildWENMiningSubmitPriceWindowMessage(onchain.WENMiningSubmitPriceWindowParams{
+			ProgramID: md.ProgramID,
+			LedgerID:  md.LedgerID,
+			FeePayer:  feePayer,
+			Blockhash: bh,
+			Reports:   md.VerifiedOracleReports,
+			MicroLam:  priorityFee,
+		})
+	case MiningOpOpenRound:
+		opParams := onchain.WENMiningOpenRoundParams{
+			ProgramID:            md.ProgramID,
+			LedgerID:             md.LedgerID,
+			Payer:                feePayer,
+			Blockhash:            bh,
+			Slot:                 md.RoundSlot,
+			ShardCount:           md.OpenShardCount,
+			InnerBps:             md.OpenInnerBps,
+			OuterBps:             md.OpenOuterBps,
+			GovernanceConfigAddr: md.GovernanceConfigAddr,
+			MicroLam:             priorityFee,
+		}
+		if md.OpenShardCount > 0 {
+			return onchain.BuildWENMiningOpenShardedRoundMessage(opParams)
+		}
+		if md.OpenInnerBps > 0 || md.OpenOuterBps > 0 {
+			return onchain.BuildWENMiningOpenRoundWithRangesMessage(opParams)
+		}
+		return onchain.BuildWENMiningOpenRoundMessage(opParams)
+	case MiningOpReclaimRent:
+		rentPayerPK := feePayer
+		if strings.TrimSpace(md.ReclaimRentPayer) != "" {
+			if _, parsedPK, kErr := ValidateSolanaPublicAddress(md.ReclaimRentPayer); kErr == nil {
+				rentPayerPK = parsedPK
+			} else {
+				return nil, kErr
+			}
+		}
+		rp := onchain.WENMiningReclaimRentParams{
+			ProgramID:           md.ProgramID,
+			LedgerID:            md.LedgerID,
+			FeePayer:            feePayer,
+			RentPayer:           rentPayerPK,
+			Blockhash:           bh,
+			Slot:                md.RoundSlot,
+			ShardID:             md.ShardID,
+			ShardIDs:            md.ShardIDs,
+			Pages:               md.ReclaimPages,
+			AddressLookupTables: md.AddressLookupTables,
+			MicroLam:            priorityFee,
+		}
+		switch md.ReclaimAction {
+		case "close_pages":
+			return onchain.BuildWENMiningClosePageBatchMessage(rp)
+		case "close_shard_pages":
+			return onchain.BuildWENMiningCloseShardPageBatchMessage(rp)
+		case "close_shards":
+			return onchain.BuildWENMiningCloseShardBatchMessage(rp)
+		case "close_round":
+			return onchain.BuildWENMiningCloseRoundMessage(rp)
+		default:
+			return nil, fmt.Errorf("unsupported reclaimAction %q", md.ReclaimAction)
 		}
 	case MiningOpStake:
 		return onchain.BuildWENMiningStakeMessage(onchain.WENMiningStakeParams{
@@ -1360,7 +1609,10 @@ func buildMiningReviewMessage(feePayer [32]byte, bh [32]byte, priorityFee uint64
 	}
 }
 
-func (s *Service) checkFallbackGasCapLocked(ctx context.Context, walletID, dayUTC string, estFee uint64) error {
+func (s *Service) checkFallbackGasCapLocked(ctx context.Context, walletID, dayUTC string, estFee, dailyCap uint64) error {
+	if dailyCap == 0 {
+		dailyCap = MaxDailyFallbackGasLamports
+	}
 	var spent, reserved uint64
 	err := s.db.QueryRowContext(
 		ctx,
@@ -1370,13 +1622,16 @@ func (s *Service) checkFallbackGasCapLocked(ctx context.Context, walletID, dayUT
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-estFee || spent+reserved+estFee > MaxDailyFallbackGasLamports {
-		return fmt.Errorf("%w: fallback settlement daily gas cap (0.005 SOL) exhausted", ErrPolicyDenied)
+	if spent > math.MaxUint64-reserved || spent+reserved > math.MaxUint64-estFee || spent+reserved+estFee > dailyCap {
+		return fmt.Errorf("%w: keeper daily gas cap (%s SOL) exhausted", ErrPolicyDenied, FormatLamportsToSOL(dailyCap))
 	}
 	return nil
 }
 
-func (s *Service) reserveFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, walletID, dayUTC string, gasLamports uint64) error {
+func (s *Service) reserveFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, walletID, dayUTC string, gasLamports, dailyCap uint64) error {
+	if dailyCap == 0 {
+		dailyCap = MaxDailyFallbackGasLamports
+	}
 	if _, err := tx.ExecContext(
 		ctx,
 		`INSERT OR IGNORE INTO mining_fallback_gas(wallet_id, day_utc, spent_lamports, reserved_lamports) VALUES (?, ?, 0, 0)`,
@@ -1387,13 +1642,13 @@ func (s *Service) reserveFallbackGasTxLocked(ctx context.Context, tx *sql.Tx, wa
 	res, err := tx.ExecContext(
 		ctx,
 		`UPDATE mining_fallback_gas SET reserved_lamports = reserved_lamports + ? WHERE wallet_id = ? AND day_utc = ? AND spent_lamports + reserved_lamports + ? <= ?`,
-		gasLamports, walletID, dayUTC, gasLamports, MaxDailyFallbackGasLamports,
+		gasLamports, walletID, dayUTC, gasLamports, dailyCap,
 	)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("%w: fallback settlement daily gas cap (0.005 SOL) exhausted", ErrPolicyDenied)
+		return fmt.Errorf("%w: keeper daily gas cap (%s SOL) exhausted", ErrPolicyDenied, FormatLamportsToSOL(dailyCap))
 	}
 	return nil
 }
