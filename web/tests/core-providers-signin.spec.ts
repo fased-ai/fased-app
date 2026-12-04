@@ -783,7 +783,7 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
   await wizard.getByLabel("Label", { exact: true }).fill("Ultra ACP");
   await wizard
     .getByRole("group", { name: "Accent color", exact: true })
-    .getByRole("button", { name: "#27c5da", exact: true })
+    .getByRole("button", { name: "#33a9b8", exact: true })
     .click();
   await wizard.getByRole("button", { name: "Next", exact: true }).click();
 
@@ -808,7 +808,7 @@ test("unified Settings Providers inline toggle and 3-step Add provider wizard wo
       name: "Ultra ACP",
       binaryPath: "/opt/ag/acp",
       configDir: "~/.config/ag-ultra",
-      accentColor: "#27c5da",
+      accentColor: "#33a9b8",
     });
 
   await expect(
@@ -1087,7 +1087,7 @@ test("AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-i
   await wizard.getByLabel("Label", { exact: true }).fill("Remote ChatGPT");
   await wizard
     .getByRole("group", { name: "Accent color", exact: true })
-    .getByRole("button", { name: "#27c5da", exact: true })
+    .getByRole("button", { name: "#33a9b8", exact: true })
     .click();
   await wizard.getByRole("button", { name: "Next", exact: true }).click();
 
@@ -1102,6 +1102,6 @@ test("AddProviderWizard sends remote:true and accentColor on Remote OAuth sign-i
       provider: "openai",
       remote: true,
       name: "Remote ChatGPT",
-      accentColor: "#27c5da",
+      accentColor: "#33a9b8",
     });
 });
