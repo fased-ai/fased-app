@@ -200,12 +200,12 @@ func toolWENMiningPortfolio(ctx context.Context, s *Store, _ string, rawArgs jso
 
 func toolWENMiningPreview(ctx context.Context, s *Store, _ string, rawArgs json.RawMessage) (any, error) {
 	var a struct {
-		Cluster          string `json:"cluster"`
-		WalletID         string `json:"walletId"`
-		AmountSOL        float64 `json:"amountSol"`
+		Cluster          string   `json:"cluster"`
+		WalletID         string   `json:"walletId"`
+		AmountSOL        float64  `json:"amountSol"`
 		BucketWeightsBps []uint16 `json:"bucketWeightsBps"`
-		PresetID         string `json:"presetId"`
-		Selection        *uint8 `json:"selection"`
+		PresetID         string   `json:"presetId"`
+		Selection        *uint8   `json:"selection"`
 	}
 	if err := decodeToolArgs(rawArgs, &a); err != nil {
 		return nil, err

@@ -13,8 +13,8 @@ type NewsShockState struct {
 	Active     bool   `json:"active"`
 	Headline   string `json:"headline"`
 	Source     string `json:"source,omitempty"`
-	Severity   string `json:"severity"`         // high | critical
-	Action     string `json:"action"`           // pause | wide | none
+	Severity   string `json:"severity"` // high | critical
+	Action     string `json:"action"`   // pause | wide | none
 	DetectedAt int64  `json:"detectedAt"`
 	ExpiresAt  int64  `json:"expiresAt"`
 }

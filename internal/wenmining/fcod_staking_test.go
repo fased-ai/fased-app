@@ -16,10 +16,10 @@ func buildTestFcodVaultAccount(t *testing.T, fcodMint, xfcodMint, vaultATA strin
 	t.Helper()
 	b := make([]byte, onchain.FcodVaultSpace)
 	copy(b[:8], []byte(onchain.FcodVaultMagic))
-	b[8] = 1                                       // Version
-	b[9] = 0                                       // Paused=false
-	binary.LittleEndian.PutUint16(b[10:12], 25)    // ExitFeeBps=25
-	b[15] = 9                                      // Decimals=9
+	b[8] = 1                                    // Version
+	b[9] = 0                                    // Paused=false
+	binary.LittleEndian.PutUint16(b[10:12], 25) // ExitFeeBps=25
+	b[15] = 9                                   // Decimals=9
 	copyRaw := func(off int, addr string) {
 		k, err := onchain.Key(addr)
 		if err != nil {
@@ -30,14 +30,14 @@ func buildTestFcodVaultAccount(t *testing.T, fcodMint, xfcodMint, vaultATA strin
 	copyRaw(112, fcodMint)
 	copyRaw(144, xfcodMint)
 	copyRaw(176, vaultATA)
-	binary.LittleEndian.PutUint64(b[208:216], 50_000_000_000)   // 50 FCOD pooled
-	binary.LittleEndian.PutUint64(b[216:224], 5_000_000_000)    // 5 FCOD remaining
-	binary.LittleEndian.PutUint64(b[224:232], 1_700_000_000)    // StreamLastTs
-	binary.LittleEndian.PutUint64(b[232:240], 1_700_604_800)    // StreamEndTs
-	binary.LittleEndian.PutUint64(b[240:248], 604_800)          // 7d
-	binary.LittleEndian.PutUint64(b[248:256], 12_500_000_000)   // RewardsFunded
-	binary.LittleEndian.PutUint64(b[264:272], 3)                // EpochCount
-	binary.LittleEndian.PutUint64(b[272:280], 40_000_000_000)   // TotalShares
+	binary.LittleEndian.PutUint64(b[208:216], 50_000_000_000) // 50 FCOD pooled
+	binary.LittleEndian.PutUint64(b[216:224], 5_000_000_000)  // 5 FCOD remaining
+	binary.LittleEndian.PutUint64(b[224:232], 1_700_000_000)  // StreamLastTs
+	binary.LittleEndian.PutUint64(b[232:240], 1_700_604_800)  // StreamEndTs
+	binary.LittleEndian.PutUint64(b[240:248], 604_800)        // 7d
+	binary.LittleEndian.PutUint64(b[248:256], 12_500_000_000) // RewardsFunded
+	binary.LittleEndian.PutUint64(b[264:272], 3)              // EpochCount
+	binary.LittleEndian.PutUint64(b[272:280], 40_000_000_000) // TotalShares
 	return b
 }
 
