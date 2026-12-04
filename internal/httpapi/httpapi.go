@@ -146,9 +146,9 @@ func gunzipAsset(gzData []byte) ([]byte, error) {
 	return plain, nil
 }
 
-func staticAssetETag(data []byte) string {
+func staticAssetETag(data []byte, suffix string) string {
 	sum := sha256.Sum256(data)
-	return `"` + hex.EncodeToString(sum[:8]) + `"`
+	return `"` + hex.EncodeToString(sum[:8]) + suffix + `"`
 }
 
 func ifNoneMatchMatches(headerVal, etag string) bool {
@@ -168,7 +168,7 @@ func ifNoneMatchMatches(headerVal, etag string) bool {
 	return false
 }
 
-func setStaticCacheHeaders(w http.ResponseWriter, clean string, forceNoStore bool, rawForETag []byte) (etag string) {
+func setStaticCacheHeaders(w http.ResponseWriter, clean string, forceNoStore bool, rawForETag []byte, etagSuffix string) (etag string) {
 	if forceNoStore || clean == "index.html" {
 		w.Header().Set("Cache-Control", "no-store")
 		return ""
@@ -178,7 +178,7 @@ func setStaticCacheHeaders(w http.ResponseWriter, clean string, forceNoStore boo
 	} else {
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 	}
-	etag = staticAssetETag(rawForETag)
+	etag = staticAssetETag(rawForETag, etagSuffix)
 	w.Header().Set("ETag", etag)
 	return etag
 }
@@ -207,12 +207,12 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allo
 		if allowGzip {
 			w.Header().Set("Vary", "Accept-Encoding")
 		}
-		etag := setStaticCacheHeaders(w, clean, forceNoStore, gzData)
-		if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
 		if allowGzip && acceptsGzip(r) {
+			etag := setStaticCacheHeaders(w, clean, forceNoStore, gzData, "-gz")
+			if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+				w.WriteHeader(http.StatusNotModified)
+				return
+			}
 			w.Header().Set("Content-Encoding", "gzip")
 			w.Header().Set("Content-Length", strconv.Itoa(len(gzData)))
 			if r.Method == http.MethodGet {
@@ -223,6 +223,11 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allo
 		plain, gErr := gunzipAsset(gzData)
 		if gErr != nil {
 			WriteError(w, http.StatusInternalServerError, "UI asset corrupt")
+			return
+		}
+		etag := setStaticCacheHeaders(w, clean, forceNoStore, plain, "")
+		if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(plain)))
@@ -239,7 +244,7 @@ func serveStaticAsset(w http.ResponseWriter, r *http.Request, assets fs.FS, allo
 	if kind := staticContentType(clean); kind != "" {
 		w.Header().Set("Content-Type", kind)
 	}
-	etag := setStaticCacheHeaders(w, clean, forceNoStore, data)
+	etag := setStaticCacheHeaders(w, clean, forceNoStore, data, "")
 	if etag != "" && ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return

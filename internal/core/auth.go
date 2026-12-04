@@ -224,13 +224,19 @@ func (s *Store) setLocalOwnerPasswordKeeping(ctx context.Context, password, keep
 	s.invalidateAllCachedSessions(keepTokenHash)
 	return nil
 }
-func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID string) error {
-	if _, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires<=?", now); err != nil {
-		return err
+func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID string) (bool, error) {
+	var pruned bool
+	res, err := tx.ExecContext(ctx, "DELETE FROM sessions WHERE expires<=?", now)
+	if err != nil {
+		return false, err
 	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		pruned = true
+	}
+	var pruneRes sql.Result
 	var pruneErr error
 	if nodeID != "" {
-		_, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash IN (
+		pruneRes, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash IN (
 			SELECT s.token_hash FROM sessions s
 			JOIN remote_sessions r ON r.token_hash=s.token_hash
 			WHERE r.node_id=?
@@ -240,25 +246,28 @@ func pruneSessionsLocked(ctx context.Context, tx *sql.Tx, now int64, nodeID stri
 	} else {
 		var version int
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-			return err
+			return false, err
 		}
 		if version >= RemoteOwnerStateSchema {
-			_, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions) AND rowid NOT IN (
+			pruneRes, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions) AND rowid NOT IN (
 				SELECT rowid FROM sessions WHERE token_hash NOT IN (SELECT token_hash FROM remote_sessions)
 				ORDER BY expires DESC, rowid DESC LIMIT ?
 			)`, maxLocalSessions-1)
 		} else {
-			_, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE rowid NOT IN (
+			pruneRes, pruneErr = tx.ExecContext(ctx, `DELETE FROM sessions WHERE rowid NOT IN (
 				SELECT rowid FROM sessions ORDER BY expires DESC, rowid DESC LIMIT ?
 			)`, maxLocalSessions-1)
 		}
 	}
 	if pruneErr != nil {
-		return pruneErr
+		return false, pruneErr
+	}
+	if n, _ := pruneRes.RowsAffected(); n > 0 {
+		pruned = true
 	}
 	// Best-effort prune of orphaned session_activity rows so the table cannot grow unbounded.
 	_, _ = tx.ExecContext(ctx, `DELETE FROM session_activity WHERE token_hash NOT IN (SELECT token_hash FROM sessions)`)
-	return nil
+	return pruned, nil
 }
 
 func (s *Store) cacheSession(th string, expiresAt, nowUnix, dbTouchedAt int64) {
@@ -279,11 +288,32 @@ func (s *Store) cacheSession(th string, expiresAt, nowUnix, dbTouchedAt int64) {
 	s.sessionCacheMu.Unlock()
 }
 
+func (s *Store) cacheSessionIfGen(th string, expiresAt, nowUnix, dbTouchedAt int64, gen uint64) {
+	if s == nil || th == "" {
+		return
+	}
+	s.sessionCacheMu.Lock()
+	if s.sessionCacheGen == gen {
+		if s.sessionCache == nil {
+			s.sessionCache = make(map[string]sessionCacheEntry)
+		} else if len(s.sessionCache) >= 256 {
+			clear(s.sessionCache)
+		}
+		s.sessionCache[th] = sessionCacheEntry{
+			expiresAt:   expiresAt,
+			lastSeen:    nowUnix,
+			dbTouchedAt: dbTouchedAt,
+		}
+	}
+	s.sessionCacheMu.Unlock()
+}
+
 func (s *Store) invalidateCachedSession(hashes ...string) {
 	if s == nil || len(hashes) == 0 {
 		return
 	}
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	for _, th := range hashes {
 		if th != "" {
 			delete(s.sessionCache, th)
@@ -298,6 +328,7 @@ func (s *Store) invalidateAllCachedSessions(keepHash string) {
 	}
 	keep := strings.TrimSpace(keepHash)
 	s.sessionCacheMu.Lock()
+	s.sessionCacheGen++
 	if keep == "" {
 		clear(s.sessionCache)
 	} else {
@@ -323,7 +354,8 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	now := s.now()
 	nowUnix := now.Unix()
 	expiresAt := now.Add(SessionLifetime).Unix()
-	if err = pruneSessionsLocked(ctx, tx, nowUnix, ""); err != nil {
+	pruned, err := pruneSessionsLocked(ctx, tx, nowUnix, "")
+	if err != nil {
 		return "", err
 	}
 	th := tokenHash(token)
@@ -332,6 +364,9 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	}
 	if err = tx.Commit(); err != nil {
 		return "", err
+	}
+	if pruned {
+		s.invalidateAllCachedSessions(th)
 	}
 	s.recordSessionActivity(ctx, th, nowUnix)
 	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
@@ -350,6 +385,7 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 	if entry, ok := s.sessionCache[th]; ok {
 		if entry.expiresAt <= nowUnix || nowUnix-entry.lastSeen > int64(SessionIdleTimeout.Seconds()) {
 			delete(s.sessionCache, th)
+			s.sessionCacheGen++
 			s.sessionCacheMu.Unlock()
 			_, _ = s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)
 			_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
@@ -367,6 +403,7 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 		}
 		return true
 	}
+	gen := s.sessionCacheGen
 	s.sessionCacheMu.Unlock()
 
 	var expiresAt int64
@@ -379,15 +416,15 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
 		return false
 	}
-	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
+	s.cacheSessionIfGen(th, expiresAt, nowUnix, nowUnix, gen)
 	return true
 }
 func (s *Store) Logout(ctx context.Context, token string) error {
 	s.logoutAIConnections()
 	th := tokenHash(token)
-	s.invalidateCachedSession(th)
 	_, err := s.db.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash=?", th)
 	_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
+	s.invalidateCachedSession(th)
 	if err == nil && len(token) == 43 {
 		s.removePairedDeviceByTokenHash(th)
 	}

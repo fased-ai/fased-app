@@ -133,17 +133,22 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 			return "", err
 		}
 	}
-	if err = pruneSessionsLocked(ctx, tx, s.now().Unix(), id.NodeID); err != nil {
+	pruned, err := pruneSessionsLocked(ctx, tx, s.now().Unix(), id.NodeID)
+	if err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", tokenHash(token), s.now().Add(SessionLifetime).Unix()); err != nil {
+	th := tokenHash(token)
+	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, s.now().Add(SessionLifetime).Unix()); err != nil {
 		return "", err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) VALUES(?,?)", tokenHash(token), id.NodeID); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) VALUES(?,?)", th, id.NodeID); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {
 		return "", err
+	}
+	if pruned {
+		s.invalidateAllCachedSessions(th)
 	}
 	s.recordSessionActivity(ctx, tokenHash(token), s.now().Unix())
 	s.recordTestCSRFSecret(token)
@@ -458,15 +463,25 @@ func (s *Store) changeRemoteDevicesWithRevoked(ctx context.Context, id tailnet.I
 			return "", nil, errors.New("Device not found")
 		}
 		owner.Devices = devices
-		if rows, rErr := tx.QueryContext(ctx, "SELECT token_hash FROM remote_sessions WHERE node_id=?", node); rErr == nil {
-			for rows.Next() {
-				var th string
-				if rows.Scan(&th) == nil && th != "" {
-					revokedHashes = append(revokedHashes, th)
-				}
-			}
-			_ = rows.Close()
+		rows, rErr := tx.QueryContext(ctx, "SELECT token_hash FROM remote_sessions WHERE node_id=?", node)
+		if rErr != nil {
+			return "", nil, rErr
 		}
+		for rows.Next() {
+			var th string
+			if err := rows.Scan(&th); err != nil {
+				_ = rows.Close()
+				return "", nil, err
+			}
+			if th != "" {
+				revokedHashes = append(revokedHashes, th)
+			}
+		}
+		if rErr := rows.Err(); rErr != nil {
+			_ = rows.Close()
+			return "", nil, rErr
+		}
+		_ = rows.Close()
 		if _, err = tx.ExecContext(ctx, "DELETE FROM sessions WHERE token_hash IN (SELECT token_hash FROM remote_sessions WHERE node_id=?)", node); err != nil {
 			return "", nil, err
 		}

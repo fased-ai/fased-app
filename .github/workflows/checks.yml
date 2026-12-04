@@ -261,7 +261,7 @@ jobs:
           FASED_WALLET_BROWSER_BINARY: .evidence/bin/wallet-core.test
         run: npm run test:core-ui -- --fully-parallel --workers=4 --shard=${{ matrix.shard }}/2
       - name: Measure mock RPC budget across Mine & Wallets
-        if: needs.classify.outputs.scope == 'full' && matrix.shard == 1
+        if: (needs.classify.outputs.scope == 'full' || needs.classify.outputs.scope == 'ui' || needs.classify.outputs.scope == 'rpc') && matrix.shard == 1
         run: node scripts/measure-rpc-overuse.mjs --mock --no-build --window-sec 15
       - name: Affected RPC browser journey
         if: needs.classify.outputs.scope == 'rpc' && matrix.shard == 1

@@ -120,9 +120,10 @@ type Store struct {
 	custodyNetwork                string
 	busNotifyMu                   sync.Mutex
 	busNotifyCh                   chan struct{}
-	mcpTokensOnce                 sync.Once
-	mcpTokensErr                  error
+	mcpTokensMu                   sync.Mutex
+	mcpTokensReady                bool
 	sessionCacheMu                sync.Mutex
+	sessionCacheGen               uint64
 	sessionCache                  map[string]sessionCacheEntry
 }
 
@@ -258,6 +259,7 @@ PRAGMA user_version=%d;`, StateSchema)); e != nil {
 }
 func (s *Store) Close() error {
 	clearStoreSignal(s)
+	s.invalidateAllCachedSessions("")
 	s.lockAIConnection()
 	evictCodexAppServerSessions()
 	s.agentV2Mu.Lock()

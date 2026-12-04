@@ -548,20 +548,21 @@ async function main() {
       `[rpc-measure] mode=${USE_MOCK ? "mock" : "live"} upstream=${sanitizeHost(upstreamUrl)} window=${WINDOW_SEC}s`,
     );
 
-    // Spawn isolated fased-app signer-daemon with --allow-loopback-rpc and dev KEK fallback for headless CI
-    const signerProc = spawn(
-      APP_BIN,
-      [
-        "signer-daemon",
-        "--data-dir",
-        signerDir,
-        "--socket",
-        signerSock,
-        "--allow-loopback-rpc",
-        "--allow-insecure-dev-kek",
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
+    // Spawn isolated fased-app signer-daemon; enable dev KEK fallback only in mock/headless CI
+    const signerArgs = [
+      "signer-daemon",
+      "--data-dir",
+      signerDir,
+      "--socket",
+      signerSock,
+      "--allow-loopback-rpc",
+      ...(USE_MOCK || process.env.CI === "true"
+        ? ["--allow-insecure-dev-kek"]
+        : []),
+    ];
+    const signerProc = spawn(APP_BIN, signerArgs, {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     procs.push(signerProc);
     await new Promise((resolve, reject) => {
       const t = setTimeout(

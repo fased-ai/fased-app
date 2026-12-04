@@ -13,9 +13,15 @@ import {
 export function CompositeTabView({
   t,
   composite,
+  loading = false,
+  error = "",
+  offline = false,
 }: {
   t: (key: string) => string;
   composite: CompositeSnapshot | null;
+  loading?: boolean;
+  error?: string;
+  offline?: boolean;
 }) {
   return (
     <div
@@ -100,7 +106,15 @@ export function CompositeTabView({
           </div>
         </>
       ) : (
-        <div className="trade-pane-empty">{t("Loading")}</div>
+        <div className="trade-pane-empty">
+          {error
+            ? error
+            : loading
+              ? t("Loading")
+              : offline
+                ? t("Offline")
+                : t("Unavailable")}
+        </div>
       )}
     </div>
   );
@@ -109,12 +123,18 @@ export function CompositeTabView({
 export function OptionsGexTabView({
   t,
   optionsGex,
+  loading = false,
+  error = "",
+  offline = false,
   optionsExpiry,
   onSelectExpiry,
   onPickPrice,
 }: {
   t: (key: string) => string;
   optionsGex: OptionsGEXSnapshot | null;
+  loading?: boolean;
+  error?: string;
+  offline?: boolean;
   optionsExpiry: string;
   onSelectExpiry: (exp: string) => void;
   onPickPrice?: (price: number, side: "buy" | "sell") => void;
@@ -287,7 +307,15 @@ export function OptionsGexTabView({
           </>
         )
       ) : (
-        <div className="trade-pane-empty">{t("Loading")}</div>
+        <div className="trade-pane-empty">
+          {error
+            ? error
+            : loading
+              ? t("Loading")
+              : offline
+                ? t("Offline")
+                : t("Unavailable")}
+        </div>
       )}
     </div>
   );

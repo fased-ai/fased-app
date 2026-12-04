@@ -44,6 +44,7 @@ func NewSocketClient(sockPath string) (*SocketClient, error) {
 		return nil, errors.New("custody socket path required")
 	}
 	tr := &http.Transport{
+		DisableCompression:  true,
 		MaxIdleConns:        32,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,

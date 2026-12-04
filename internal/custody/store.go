@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/onchain"
@@ -68,6 +69,7 @@ type Service struct {
 	cfg               Config
 	now               func() time.Time
 	rpcRT             *rpcRuntime
+	rpcCacheBlocked   atomic.Bool
 	mu                sync.Mutex
 	proofMu           sync.Mutex
 	ownerProofs       map[string]ownerProofEntry
@@ -802,6 +804,8 @@ func (s *Service) Close() error {
 		return nil
 	}
 	s.closed = true
+	s.rpcCacheBlocked.Store(true)
+	s.rpcRT.clearAll()
 	clear(s.masterKey)
 	s.masterKey = nil
 	clear(s.auditHMACKey)

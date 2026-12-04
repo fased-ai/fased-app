@@ -320,7 +320,8 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 	if err != nil {
 		return "", PairedDevice{}, err
 	}
-	if err = pruneSessionsLocked(ctx, tx, nowUnix, ""); err != nil {
+	pruned, err := pruneSessionsLocked(ctx, tx, nowUnix, "")
+	if err != nil {
 		return "", PairedDevice{}, err
 	}
 	newTokenHash := tokenHash(token)
@@ -329,6 +330,9 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 	}
 	if err = tx.Commit(); err != nil {
 		return "", PairedDevice{}, err
+	}
+	if pruned {
+		s.invalidateAllCachedSessions(newTokenHash)
 	}
 	if claimedNow == 1 {
 		_ = os.Remove(filepath.Join(s.dir, "claim-code.json"))

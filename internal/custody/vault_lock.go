@@ -47,6 +47,8 @@ func (s *Service) vaultLockStatusLocked() VaultLockStatus {
 }
 
 func (s *Service) lockVaultLocked(ctx context.Context, reason, actor, auditDetail string) VaultLockStatus {
+	s.rpcCacheBlocked.Store(true)
+	s.rpcRT.clearAll()
 	clear(s.masterKey)
 	s.masterKey = nil
 	s.proofMu.Lock()
@@ -223,6 +225,7 @@ func (s *Service) UnlockVault(ctx context.Context, password string) (VaultLockSt
 	s.masterKey = masterKey
 	s.kekProtection = kekProt
 	s.vaultLocked = false
+	s.rpcCacheBlocked.Store(false)
 	s.vaultLockedAt = 0
 	s.vaultLockedReason = ""
 	s.lastActivityAt = s.now().UTC()

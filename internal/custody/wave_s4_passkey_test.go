@@ -399,6 +399,31 @@ func TestWaveS4PasskeyDigestBoundExecutionAndPolicyOverSocket(t *testing.T) {
 	if count, err := client.VerifyAuditChain(ctx); err != nil || count == 0 {
 		t.Fatalf("VerifyAuditChain failed: count=%d err=%v", count, err)
 	}
+	// Concurrent strictly-increasing assertions against ECDSA key (stored signCount=3)
+	// must both succeed when finishing in increasing order (signCount=4 then 5), while
+	// an out-of-order/replayed signCount=4 afterward is still rejected.
+	c1Opts, err := client.BeginPasskeyAssertion(ctx, rpID, origin, "unfreeze", w1.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c2Opts, err := client.BeginPasskeyAssertion(ctx, rpID, origin, "unfreeze", w1.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, err := client.FinishPasskeyAssertion(ctx, buildTestAssertionES256(t, ecPriv, rpID, origin, c1Opts.Challenge, credIDB64, authDataFlagUP|authDataFlagUV, 4)); err != nil {
+		t.Fatalf("first concurrent assertion (count=4) failed: %v", err)
+	}
+	if _, _, _, _, _, err := client.FinishPasskeyAssertion(ctx, buildTestAssertionES256(t, ecPriv, rpID, origin, c2Opts.Challenge, credIDB64, authDataFlagUP|authDataFlagUV, 5)); err != nil {
+		t.Fatalf("second concurrent assertion (count=5) failed: %v", err)
+	}
+	c3Opts, err := client.BeginPasskeyAssertion(ctx, rpID, origin, "unfreeze", w1.ID, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, _, _, err := client.FinishPasskeyAssertion(ctx, buildTestAssertionES256(t, ecPriv, rpID, origin, c3Opts.Challenge, credIDB64, authDataFlagUP|authDataFlagUV, 4)); !errors.Is(err, ErrOwnerAuthRequired) {
+		t.Fatalf("expected regressed signCount=4 after 5 to fail, got %v", err)
+	}
+
 	// Confirm review TTL was tightened to <= 90s.
 	if ttl := revA.ExpiresAt - revA.CreatedAt; ttl > 90 {
 		t.Fatalf("expected review TTL <= 90s, got %ds", ttl)

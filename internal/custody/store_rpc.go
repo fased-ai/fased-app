@@ -152,6 +152,7 @@ func (s *Service) SetDefaultRPC(ctx context.Context, primaryURL, fallbackURL, ac
 	if err := tx.Commit(); err != nil {
 		return WalletRPCStatus{}, err
 	}
+	s.rpcRT.clearAll()
 	return nextStatus, nil
 }
 
@@ -205,6 +206,7 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 		if err := tx.Commit(); err != nil {
 			return WalletPublic{}, err
 		}
+		s.rpcRT.purgeWallet(cur2.ID)
 		return s.getWalletLocked(ctx, cur2.ID)
 	}
 
@@ -255,6 +257,7 @@ func (s *Service) SetWalletRPC(ctx context.Context, walletID, primaryURL, fallba
 	if err := tx.Commit(); err != nil {
 		return WalletPublic{}, err
 	}
+	s.rpcRT.purgeWallet(cur2.ID)
 	return s.getWalletLocked(ctx, cur2.ID)
 }
 
@@ -284,43 +287,55 @@ func (s *Service) unsealRPCLocked(ctx context.Context, walletID string) (sealedR
 // to getBalance + dual-program (SPL + Token-2022) getTokenAccountsByOwner, guarded by a 20s TTL
 // cache + singleflight coalescer so parallel UI/task callers never burst Helius DAS RPS limits.
 func (s *Service) FetchBalance(ctx context.Context, walletID string) (BalanceResult, error) {
-	if s.rpcRT != nil && walletID != "" && !strings.HasPrefix(walletID, "@") {
+	if s.rpcRT != nil && !s.rpcCacheBlocked.Load() && walletID != "" && !strings.HasPrefix(walletID, "@") {
 		now := s.now()
 		s.rpcRT.mu.Lock()
 		hit, ok := s.rpcRT.balanceCache[walletID]
 		s.rpcRT.mu.Unlock()
-		if ok && now.Before(hit.expiresAt) {
+		if ok && now.Before(hit.expiresAt) && !s.rpcCacheBlocked.Load() {
 			return hit.val, nil
 		}
 	}
 
 	s.mu.Lock()
-	w, err := s.getWalletLocked(ctx, walletID)
-	var rpcCreds sealedRPCPayload
-	if err == nil {
-		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	var (
+		w        WalletPublic
+		rpcCreds sealedRPCPayload
+		rpcGen   uint64
+		err      error
+	)
+	if s.closed || s.db == nil {
+		err = errors.New("custody store closed")
+	} else {
+		w, err = s.getWalletLocked(ctx, walletID)
+		if err == nil {
+			rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+		}
+		if err == nil && s.rpcRT != nil {
+			rpcGen = s.rpcRT.gen()
+		}
 	}
 	s.mu.Unlock()
 	if err != nil {
 		return BalanceResult{}, err
 	}
 
-	if s.rpcRT != nil {
+	if s.rpcRT != nil && !s.rpcCacheBlocked.Load() {
 		now := s.now()
 		s.rpcRT.mu.Lock()
-		if hit, ok := s.rpcRT.balanceCache[w.ID]; ok && now.Before(hit.expiresAt) {
+		if hit, ok := s.rpcRT.balanceCache[w.ID]; ok && now.Before(hit.expiresAt) && !s.rpcCacheBlocked.Load() {
 			s.rpcRT.mu.Unlock()
 			return hit.val, nil
 		}
 		s.rpcRT.mu.Unlock()
-		return s.rpcRT.balanceFlight.Do(w.ID, func() (BalanceResult, error) {
-			return s.fetchBalanceUncached(ctx, w, rpcCreds)
+		return s.rpcRT.balanceFlight.Do(fmt.Sprintf("%s:%d", w.ID, rpcGen), func() (BalanceResult, error) {
+			return s.fetchBalanceUncached(ctx, w, rpcCreds, rpcGen)
 		})
 	}
-	return s.fetchBalanceUncached(ctx, w, rpcCreds)
+	return s.fetchBalanceUncached(ctx, w, rpcCreds, rpcGen)
 }
 
-func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcCreds sealedRPCPayload) (BalanceResult, error) {
+func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcCreds sealedRPCPayload, rpcGen uint64) (BalanceResult, error) {
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
 	var lamports uint64
 	var latency int64
@@ -459,12 +474,14 @@ func (s *Service) fetchBalanceUncached(ctx context.Context, w WalletPublic, rpcC
 			s.rpcRT.recordSOLPrice(solPriceUSD, s.now())
 		}
 		s.rpcRT.mu.Lock()
-		if len(s.rpcRT.balanceCache) > 256 {
-			clear(s.rpcRT.balanceCache)
-		}
-		s.rpcRT.balanceCache[w.ID] = cachedBalanceEntry{
-			val:       res,
-			expiresAt: s.now().Add(balanceCacheTTL),
+		if s.rpcRT.cacheGen == rpcGen && !s.rpcCacheBlocked.Load() {
+			if len(s.rpcRT.balanceCache) > 256 {
+				clear(s.rpcRT.balanceCache)
+			}
+			s.rpcRT.balanceCache[w.ID] = cachedBalanceEntry{
+				val:       res,
+				expiresAt: s.now().Add(balanceCacheTTL),
+			}
 		}
 		s.rpcRT.mu.Unlock()
 	}
@@ -525,12 +542,12 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 	if limit > 20 {
 		limit = 20
 	}
-	if s.rpcRT != nil && walletID != "" && !strings.HasPrefix(walletID, "@") {
+	if s.rpcRT != nil && !s.rpcCacheBlocked.Load() && walletID != "" && !strings.HasPrefix(walletID, "@") {
 		now := s.now()
 		s.rpcRT.mu.Lock()
 		prev, hasPrev := s.rpcRT.historyCache[walletID]
 		s.rpcRT.mu.Unlock()
-		if hasPrev && now.Before(prev.expiresAt) && prev.limit >= limit {
+		if hasPrev && now.Before(prev.expiresAt) && prev.limit >= limit && !s.rpcCacheBlocked.Load() {
 			out := prev.records
 			if len(out) > limit {
 				out = out[:limit]
@@ -542,10 +559,22 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 	}
 
 	s.mu.Lock()
-	w, err := s.getWalletLocked(ctx, walletID)
-	var rpcCreds sealedRPCPayload
-	if err == nil {
-		rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+	var (
+		w        WalletPublic
+		rpcCreds sealedRPCPayload
+		rpcGen   uint64
+		err      error
+	)
+	if s.closed || s.db == nil {
+		err = errors.New("custody store closed")
+	} else {
+		w, err = s.getWalletLocked(ctx, walletID)
+		if err == nil {
+			rpcCreds, err = s.unsealRPCLocked(ctx, w.ID)
+		}
+		if err == nil && s.rpcRT != nil {
+			rpcGen = s.rpcRT.gen()
+		}
 	}
 	s.mu.Unlock()
 	if err != nil {
@@ -566,12 +595,12 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 			},
 		}, nil
 	}
-	if s.rpcRT != nil {
+	if s.rpcRT != nil && !s.rpcCacheBlocked.Load() {
 		now := s.now()
 		s.rpcRT.mu.Lock()
 		prev, hasPrev := s.rpcRT.historyCache[w.ID]
 		s.rpcRT.mu.Unlock()
-		if hasPrev && now.Before(prev.expiresAt) && prev.limit >= limit {
+		if hasPrev && now.Before(prev.expiresAt) && prev.limit >= limit && !s.rpcCacheBlocked.Load() {
 			out := prev.records
 			if len(out) > limit {
 				out = out[:limit]
@@ -580,7 +609,7 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 			copy(cp, out)
 			return cp, nil
 		}
-		return s.rpcRT.historyFlight.Do(w.ID, func() ([]OnchainTxRecord, error) {
+		return s.rpcRT.historyFlight.Do(fmt.Sprintf("%s:%d", w.ID, rpcGen), func() ([]OnchainTxRecord, error) {
 			rCtx, _ := withRPCRuntime(ctx, s.rpcRT)
 			untilSig := ""
 			if hasPrev && prev.limit >= limit && prev.newestSig != "" {
@@ -593,7 +622,7 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 				}
 			}
 			if rErr != nil {
-				if hasPrev {
+				if hasPrev && !s.rpcCacheBlocked.Load() && s.rpcRT.gen() == rpcGen {
 					out := prev.records
 					if len(out) > limit {
 						out = out[:limit]
@@ -629,14 +658,16 @@ func (s *Service) FetchWalletHistory(ctx context.Context, walletID string, limit
 				newest = merged[0].Signature
 			}
 			s.rpcRT.mu.Lock()
-			if len(s.rpcRT.historyCache) > 256 {
-				clear(s.rpcRT.historyCache)
-			}
-			s.rpcRT.historyCache[w.ID] = cachedHistoryEntry{
-				records:   merged,
-				newestSig: newest,
-				limit:     limit,
-				expiresAt: s.now().Add(historyCacheTTL),
+			if s.rpcRT.cacheGen == rpcGen && !s.rpcCacheBlocked.Load() {
+				if len(s.rpcRT.historyCache) > 256 {
+					clear(s.rpcRT.historyCache)
+				}
+				s.rpcRT.historyCache[w.ID] = cachedHistoryEntry{
+					records:   merged,
+					newestSig: newest,
+					limit:     limit,
+					expiresAt: s.now().Add(historyCacheTTL),
+				}
 			}
 			s.rpcRT.mu.Unlock()
 			cp := make([]OnchainTxRecord, len(merged))
