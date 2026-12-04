@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col scroll, sticky bar, BTC chart, 80 microbars, Allocation modal, Claims, Tasks modal, Assets/Stake/Portfolio/Strategies)", async ({
   page,
@@ -548,4 +548,55 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     ),
     `${isMobile ? "mobile" : "desktop"} #mine overflow check`,
   ).toBe(true);
+});
+
+test("Sovereign 3-Stage Mining Lifecycle (#mine): Stop & Reconcile -> Stage 0 Activate -> Resume live terminal", async ({
+  page,
+  isMobile,
+}) => {
+  test.skip(isMobile, "Desktop top bar lifecycle check");
+  test.setTimeout(90000);
+  page.setDefaultTimeout(12000);
+  await stop();
+  await start(true, "127.0.0.1:0", "local", false);
+
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") errors.push(m.text());
+  });
+
+  await page.goto(`${url}/#mine`);
+  const stopBtn = page.getByRole("button", {
+    name: "Stop Mining",
+    exact: true,
+  });
+  await expect(stopBtn).toBeVisible();
+  await stopBtn.click();
+
+  const stopDialog = page.getByRole("dialog", {
+    name: "Stop Mining & Reconcile",
+  });
+  await expect(stopDialog).toBeVisible();
+  await expect(
+    stopDialog.getByText("Active Sessions", { exact: true }),
+  ).toBeVisible();
+  await stopDialog
+    .getByRole("button", { name: "Stop Mining Completely", exact: true })
+    .click();
+
+  await expect(page.getByText("Mining Offline", { exact: true })).toBeVisible();
+  const activateBtn = page
+    .getByRole("button", { name: "Activate Mining", exact: true })
+    .first();
+  await expect(activateBtn).toBeVisible();
+  await activateBtn.click();
+
+  await expect(
+    page.getByRole("button", { name: "Stop Mining", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText(/Price Feed On/i)).toBeVisible();
+  expect(errors, "zero console/page errors during lifecycle toggle").toEqual(
+    [],
+  );
 });

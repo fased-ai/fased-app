@@ -555,7 +555,7 @@ export function DataPluginsPanel() {
           <div className="settings-modal-row">
             <div className="recorder-title-row">
               <Database size={15} aria-hidden="true" />
-              <strong>{t("Local Market Data Recorder")}</strong>
+              <strong>{t("Perp Data Archiver")}</strong>
               <span
                 className={`trade-source-pill ${recorder.running ? "is-ok" : ""}`}
               >

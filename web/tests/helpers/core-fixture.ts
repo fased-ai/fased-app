@@ -344,7 +344,7 @@ export async function captureScreenshot(
   }
 }
 
-export function installCoreFixture() {
+export function installCoreFixture(autoStart = true) {
   test.use({ colorScheme: "dark" });
   test.beforeEach(async () => {
     ownedFixtureOrigins.clear();
@@ -352,7 +352,9 @@ export function installCoreFixture() {
     await mkdir(root, { recursive: true, mode: 0o700 });
     // Disposable, reconstructible state; keep IPC independent of checkout length.
     dir = await mkdtemp(join(tmpdir(), "fcu-"));
-    await start();
+    if (autoStart) {
+      await start();
+    }
   });
   test.afterEach(async ({ page }) => {
     try {

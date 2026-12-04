@@ -32,24 +32,25 @@ describe("resolveRoundPhaseCountdown", () => {
     });
   });
 
-  it("flips to Locked counting down to endsAt at <= 30s", () => {
+  it("flips to Observe counting down to endsAt at <= 30s", () => {
     expect(resolveRoundPhaseCountdown("reveal", 30)).toEqual({
-      phase: "LOCKED",
-      label: "Locked",
+      phase: "OBSERVE",
+      label: "Observe",
       phaseSec: 30,
     });
     expect(resolveRoundPhaseCountdown("locked", 12)).toEqual({
-      phase: "LOCKED",
-      label: "Locked",
+      phase: "OBSERVE",
+      label: "Observe",
       phaseSec: 12,
     });
-    expect(formatRoundPhaseLabel("LOCKED")).toBe("Locked");
+    expect(formatRoundPhaseLabel("LOCKED")).toBe("Observe");
+    expect(formatRoundPhaseLabel("OBSERVE")).toBe("Observe");
   });
 
   it("preserves explicit settlement/settled phases", () => {
     expect(resolveRoundPhaseCountdown("SETTLING", 45)).toEqual({
       phase: "SETTLING",
-      label: "Settlement",
+      label: "Settling",
       phaseSec: 45,
     });
     expect(resolveRoundPhaseCountdown("SETTLED", 0)).toEqual({

@@ -342,10 +342,10 @@ export function formatRoundPhaseLabel(phase?: string | null): string {
     case "REVEAL":
       return "Reveal";
     case "LOCKED":
-      return "Locked";
     case "OBSERVE":
+      return "Observe";
     case "SETTLING":
-      return "Settlement";
+      return "Settling";
     case "SETTLED":
       return "Claim";
     default:
@@ -357,7 +357,7 @@ export function formatRoundPhaseLabel(phase?: string | null): string {
  * Matches WEN Lean V1 round window cutoffs (start - 60s commit close, start - 30s reveal close):
  * - remainingSec > 60: Entry window counting down to commit close (remainingSec - 60)
  * - 30 < remainingSec <= 60: Reveal window counting down to reveal close (remainingSec - 30)
- * - remainingSec <= 30: Locked / settlement observation window counting down to round start
+ * - remainingSec <= 30: Observe / settlement observation window counting down to round start
  */
 export function resolveRoundPhaseCountdown(
   phase?: string | null,
@@ -374,7 +374,7 @@ export function resolveRoundPhaseCountdown(
   if (rem > 30) {
     return { phase: "REVEAL", label: "Reveal", phaseSec: rem - 30 };
   }
-  return { phase: "LOCKED", label: "Locked", phaseSec: rem };
+  return { phase: "OBSERVE", label: "Observe", phaseSec: rem };
 }
 
 export function MineRoundHeaderPill({

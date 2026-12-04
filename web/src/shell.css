@@ -7,6 +7,20 @@
   font-style: normal;
   font-display: swap;
 }
+@font-face {
+  font-family: "Inter Variable";
+  src: url("./assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
 :root.wt {
   --wt-surface-2: #161a22;
   --wt-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -94,6 +108,9 @@
   --swatch-ok: #178663;
   --swatch-warn: #a6731e;
   --swatch-blue: #2563eb;
+  --wt-sb-track: rgba(20, 25, 34, 0.05);
+  --wt-sb-thumb: rgba(20, 25, 34, 0.24);
+  --wt-sb-thumb-hover: rgba(20, 25, 34, 0.42);
   color-scheme: light;
 }
 .wt body {
@@ -163,13 +180,14 @@
   color: var(--wt-text);
   background: transparent;
 }
-/* Selected top-nav destinations stay clearly highlighted. */
+/* Selected top-nav destinations stay clearly highlighted using neutral WEN Muted Pro contrast. */
 .wt .shell-top-nav > a[aria-current="page"],
 .wt .shell-mobile-menu-toggle[data-active="true"] {
-  color: var(--wt-coral);
+  color: var(--wt-text);
+  font-weight: 600;
 }
 .wt .shell-more a[aria-current="page"] {
-  color: var(--wt-coral);
+  color: var(--wt-text);
   background: var(--shell-active);
 }
 .wt .shell-mobile-menu-wrap {
@@ -288,7 +306,7 @@
 }
 .wt button.shell-wallets-pill[data-active="true"] {
   background: var(--wt-raised-2);
-  color: var(--wt-coral);
+  color: var(--wt-text);
 }
 .wt .shell-status-dot {
   width: 7px;
@@ -419,7 +437,7 @@
   border-color: var(--shell-primary);
   color: var(--shell-primary-text);
 }
-:root.wt button:hover:not(:disabled) {
+:root.wt button:not(.fased-mine-root *):hover:not(:disabled) {
   border-color: transparent;
   background: var(--wt-btn-hover);
 }

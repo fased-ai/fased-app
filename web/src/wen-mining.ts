@@ -99,6 +99,12 @@ export interface RoundTelemetry {
   roundAvailable?: boolean;
   canOpenRound?: boolean;
   publicOpenInSec?: number;
+  oracleQuorumThreshold?: number;
+  oracleOpenVotes?: number;
+  oracleCloseVotes?: number;
+  oracleHealthy?: boolean;
+  usingPublicFallback?: boolean;
+  devnetProfile?: string;
 }
 
 export interface StreakEntry {
@@ -683,8 +689,11 @@ export interface CommitPreview {
 
 export interface MiningStatus {
   cluster: string;
+  devnetProfile?: string;
+  usingPublicFallback?: boolean;
   mainnetEnabled: boolean;
   mainnetGateNote: string;
+  lifecycle?: MiningLifecycleStatus;
   round: RoundTelemetry;
   streak: StreakEntry[];
   presets: StrategyPreset[];
@@ -801,6 +810,81 @@ export interface MiningPolicyInput {
   allowMainnet?: boolean;
 }
 
+export type MiningLifecycleStage =
+  "inactive" | "pricing_only" | "ready" | "stopping";
+
+export interface MiningRecorderStatus {
+  running: boolean;
+  activeFeed: string;
+  connection: string;
+  stale: boolean;
+  livePrice?: number;
+  open10m?: number;
+  moveBps10m: number;
+  barsStored: number;
+  consensusAgreeing?: number;
+  oracleRefPriceUsd?: number;
+}
+
+export interface MiningLifecycleStatus {
+  stage: MiningLifecycleStage;
+  miningEnabled: boolean;
+  miningStopping: boolean;
+  selfKeeperEnabled: boolean;
+  devnetProfile: string;
+  walletBound: boolean;
+  walletId?: string;
+  walletPublicKey?: string;
+  rpcVerified: boolean;
+  usingPublicFallback: boolean;
+  rpcHost?: string;
+  recorder: MiningRecorderStatus;
+  selfKeeper: SelfKeeperStatus;
+}
+
+export interface StopPreflightStatus {
+  cluster: string;
+  walletId?: string;
+  activeSessions: number;
+  unrevealedCommits: number;
+  inFlightRounds: number;
+  claimableRounds: number;
+  claimableSolLamports: string;
+  claimableSatAtoms: string;
+  claimableBtcAtoms: string;
+  openNonces: number;
+  wensatWarmingAtoms: string;
+  wensatActiveAtoms: string;
+  wensatPendingRewardBtcAtoms: string;
+  fcodDepositedAtoms: string;
+  fcodXfcodAtoms: string;
+  canStopCompletely: boolean;
+  blockingReasons: string[];
+}
+
+export interface ReconcileActionItem {
+  step: string;
+  status: string;
+  detail: string;
+  txSignature?: string;
+}
+
+export interface ReconcileStopResult {
+  actions: ReconcileActionItem[];
+  preflight: StopPreflightStatus;
+}
+
+export interface RPCTestResult {
+  ok: boolean;
+  sanitizedHost?: string;
+  genesisHash?: string;
+  cluster?: string;
+  slot?: number;
+  latencyMs?: number;
+  witnessStatus?: string;
+  error?: string;
+}
+
 function stepUpHeaders(token?: string): Record<string, string> | undefined {
   return token ? { "X-Fased-Step-Up": token } : undefined;
 }
@@ -814,6 +898,131 @@ export async function fetchMiningStatus(
     ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
     : `cluster=${encodeURIComponent(cluster)}`;
   return core.request<MiningStatus>(`mining/status?${qs}`);
+}
+
+export async function fetchMiningLifecycle(
+  core: CoreReq,
+  cluster = "devnet",
+  walletId = "",
+): Promise<MiningLifecycleStatus> {
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<MiningLifecycleStatus>(`mining/lifecycle?${qs}`);
+}
+
+export async function activateMining(
+  core: CoreReq,
+  cluster = "devnet",
+  walletId = "",
+): Promise<MiningLifecycleStatus> {
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<MiningLifecycleStatus>(
+    `mining/lifecycle/activate?${qs}`,
+    "POST",
+    {},
+  );
+}
+
+export async function resumeMining(
+  core: CoreReq,
+  cluster = "devnet",
+  walletId = "",
+): Promise<MiningLifecycleStatus> {
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<MiningLifecycleStatus>(
+    `mining/lifecycle/resume?${qs}`,
+    "POST",
+    {},
+  );
+}
+
+export async function fetchMiningStopPreflight(
+  core: CoreReq,
+  cluster = "devnet",
+  walletId = "",
+): Promise<StopPreflightStatus> {
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<StopPreflightStatus>(
+    `mining/lifecycle/preflight-stop?${qs}`,
+  );
+}
+
+export async function reconcileMiningForStop(
+  core: CoreReq,
+  req: { walletId?: string; cluster?: string; includeStaking?: boolean },
+  stepUpToken?: string,
+): Promise<ReconcileStopResult> {
+  return core.request<ReconcileStopResult>(
+    "mining/lifecycle/reconcile",
+    "POST",
+    req,
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+}
+
+export async function deactivateMining(
+  core: CoreReq,
+  req: {
+    walletId?: string;
+    cluster?: string;
+    force?: boolean;
+    acknowledgeForfeit?: boolean;
+  },
+): Promise<{
+  lifecycle: MiningLifecycleStatus;
+  preflight: StopPreflightStatus;
+}> {
+  return core.request<{
+    lifecycle: MiningLifecycleStatus;
+    preflight: StopPreflightStatus;
+  }>("mining/lifecycle/deactivate", "POST", req);
+}
+
+export async function toggleMiningSelfKeeper(
+  core: CoreReq,
+  enabled: boolean,
+  cluster = "devnet",
+  walletId = "",
+): Promise<MiningLifecycleStatus> {
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<MiningLifecycleStatus>(
+    `mining/self-keeper/toggle?${qs}`,
+    "POST",
+    { enabled },
+  );
+}
+
+export async function updateMiningSettings(
+  core: CoreReq,
+  req: { devnetProfile: "qa" | "release" },
+  cluster = "devnet",
+  walletId = "",
+): Promise<MiningLifecycleStatus> {
+  const qs = walletId
+    ? `cluster=${encodeURIComponent(cluster)}&walletId=${encodeURIComponent(walletId)}`
+    : `cluster=${encodeURIComponent(cluster)}`;
+  return core.request<MiningLifecycleStatus>(
+    `mining/settings?${qs}`,
+    "PUT",
+    req,
+  );
+}
+
+export async function testMiningRpc(
+  core: CoreReq,
+  req: { walletId?: string; cluster?: string; rpcUrl?: string },
+): Promise<RPCTestResult> {
+  return core.request<RPCTestResult>("mining/rpc/test", "POST", req);
 }
 
 export async function fetchMiningRound(

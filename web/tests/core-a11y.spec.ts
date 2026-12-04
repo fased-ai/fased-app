@@ -7,7 +7,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("WCAG 2.1 AA, ARIA landmarks, contrast, and keyboard Escape focus return hold across views and themes", async ({
   page,
