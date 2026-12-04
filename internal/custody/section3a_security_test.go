@@ -244,6 +244,11 @@ func TestSection3AHyperliquidHardening(t *testing.T) {
 		ExpiresAt:    nowTime.Unix() + 300,
 	}
 
+	// 0. Wildcard "hyperliquid-sign" ("*") MUST be rejected by owner auth.
+	if _, _, wErr := appCli.AuthorizeOwnerAction(ctx, ownerPass, "hyperliquid-sign", "*"); !errors.Is(wErr, ErrOwnerAuthRequired) {
+		t.Fatalf("expected wildcard hyperliquid-sign authorization to fail, got %v", wErr)
+	}
+
 	// 1. /sign-leverage MUST require owner proof when owner auth is enforced.
 	levIntent := venuecrypto.HyperliquidUpdateLeverageIntent{
 		Network: "testnet", Asset: "BTC", AssetIndex: 0, Leverage: 3, IsCross: true, Nonce: 1, ExpiresAt: nowTime.Unix() + 300,
@@ -420,6 +425,46 @@ func TestSection3AFailClosedStoreAndSigningInvariants(t *testing.T) {
 	svc.mu.Unlock()
 	if !errors.Is(expErr, ErrPolicyDenied) {
 		t.Fatalf("expected expired review recheck to fail closed, got %v", expErr)
+	}
+
+	// 2b. recheckReviewAndWalletLocked MUST reject expired wallet policy (Policy.ExpiresAt < now)
+	// and unresolved broadcast (ErrAmbiguousState).
+	nowUnix = rev.CreatedAt
+	expPol := w.Policy
+	expPol.ExpiresAt = nowUnix + 15
+	wExp, err := svc.UpdatePolicy(ctx, w.ID, expPol, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy(ExpiresAt): %v", err)
+	}
+	rev2, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:    wExp.ID,
+		Operation:   "solana.nativeTransfer",
+		Destination: extDestAddr,
+		AmountRaw:   1_000_000,
+	})
+	if err != nil {
+		t.Fatalf("PrepareReview(rev2): %v", err)
+	}
+	nowUnix = expPol.ExpiresAt + 5 // Policy expired while review (TTL >= 60s) is still un-expired
+	svc.mu.Lock()
+	_, polExpErr := svc.recheckReviewAndWalletLocked(ctx, wExp.ID, rev2.ID, wExp.Policy.PolicyHash, ComputeConnectionsHash(wExp.Connections), false)
+	svc.mu.Unlock()
+	if !errors.Is(polExpErr, ErrPolicyDenied) {
+		t.Fatalf("expected expired wallet policy recheck to fail closed, got %v", polExpErr)
+	}
+
+	nowUnix = rev2.CreatedAt
+	if _, err := svc.db.ExecContext(ctx,
+		`INSERT INTO ledger (id, review_id, wallet_id, cluster, state, payload_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		"led-ambig-1", "rev-other", wExp.ID, "devnet", LedgerBroadcast, `{}`, nowUnix, nowUnix,
+	); err != nil {
+		t.Fatalf("insert unresolved ledger: %v", err)
+	}
+	svc.mu.Lock()
+	_, ambigErr := svc.recheckReviewAndWalletLocked(ctx, wExp.ID, rev2.ID, wExp.Policy.PolicyHash, ComputeConnectionsHash(wExp.Connections), false)
+	svc.mu.Unlock()
+	if !errors.Is(ambigErr, ErrAmbiguousState) {
+		t.Fatalf("expected unresolved broadcast recheck to fail with ErrAmbiguousState, got %v", ambigErr)
 	}
 
 	// 3. Blanking audit_anchor_mac MUST fail both VerifyAuditChain and SecurityStatus.

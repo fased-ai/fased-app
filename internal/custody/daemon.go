@@ -246,6 +246,7 @@ func decodeSockBody(r *http.Request, dst any) error {
 	if err != nil {
 		return err
 	}
+	defer clear(raw)
 	return json.Unmarshal(raw, dst)
 }
 
@@ -680,6 +681,7 @@ func (s *SocketServer) handleOwnerExportRawKey(w http.ResponseWriter, r *http.Re
 		writeSockErr(w, err)
 		return
 	}
+	defer clear(out.SolanaCLIJSON)
 	w.Header().Set("Cache-Control", "no-store")
 	writeSockJSON(w, http.StatusOK, out)
 }

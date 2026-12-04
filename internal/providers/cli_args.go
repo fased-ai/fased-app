@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/fased-ai/fased-app/internal/onchain"
 )
 
 const (
@@ -409,7 +411,7 @@ func PrepareCodexShadowHome(configDir, shadowHome string) (string, error) {
 			}
 		}
 	}
-	isTestBin := len(os.Args) > 0 && (strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe"))
+	isTestBin := !onchain.IsReleaseBuild() && len(os.Args) > 0 && (strings.HasSuffix(os.Args[0], ".test") || strings.HasSuffix(os.Args[0], ".test.exe"))
 	if !allowedRoot && isTestBin {
 		if tmpDir := filepath.Clean(os.TempDir()); tmpDir != "" {
 			if resolvedTmp, et := resolveExistingAncestor(tmpDir); et == nil {

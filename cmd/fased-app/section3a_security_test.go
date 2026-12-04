@@ -40,7 +40,18 @@ func TestSection3ALoadProxySharedSecretFileAndEndpoints(t *testing.T) {
 		}
 	}
 
-	// 4. Valid regular secret file trims trailing newline cleanly.
+	// 4. Broad permissions (0644) fail closed on Unix; 0600 succeeds cleanly.
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(goodPath, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadProxySharedSecretFile(goodPath); err == nil {
+			t.Fatalf("expected broad 0644 proxy secret file to be rejected")
+		}
+		if err := os.Chmod(goodPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	got, err := loadProxySharedSecretFile(goodPath)
 	if err != nil || got != "proxy-secret-value-at-least-16" {
 		t.Fatalf("expected valid trimmed secret, got %q err=%v", got, err)

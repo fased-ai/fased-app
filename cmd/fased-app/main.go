@@ -426,6 +426,9 @@ func loadProxySharedSecretFile(path string) (string, error) {
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 		return "", errors.New("proxy secret file must be a regular non-symlink file")
 	}
+	if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
+		return "", errors.New("proxy secret file permissions are too broad; run chmod 600 first")
+	}
 	if info.Size() <= 0 || info.Size() > 4096 {
 		return "", errors.New("proxy secret file must be 1..4096 bytes")
 	}
