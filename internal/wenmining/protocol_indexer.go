@@ -267,7 +267,6 @@ func (e *Engine) protocolStatsEndpoints(cluster string) ([]string, bool) {
 		}
 		return []string{
 			"https://app.wen.network/__wen/mining-read/protocol-stats",
-			"https://wen.network/__wen/mining-read/protocol-stats",
 		}, false
 	}
 	if env := strings.TrimSpace(os.Getenv("FASED_WEN_DEVNET_INDEXER_URL")); env != "" {

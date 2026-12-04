@@ -42,13 +42,13 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 			Role:         custody.RoleMining,
 			ApprovalMode: custody.ApprovalManualReview,
 			Operations:   custody.AllMiningOperations(),
-			Programs:     []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
+			Programs:     []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetQAProgramID},
 			SOLCap:       custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 100_000_000, MaxDailyRaw: 500_000_000},
 			Mining: &custody.MiningPolicy{
 				Cluster:               "devnet",
-				ProgramID:             onchain.WENMiningDevnetProgramID,
-				LedgerID:              onchain.WENMiningDevnetLedgerID,
-				ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+				ProgramID:             onchain.WENMiningDevnetQAProgramID,
+				LedgerID:              onchain.WENMiningDevnetQALedgerID,
+				ExpectedELFSHA256:     onchain.WENMiningDevnetQAELFSHA256,
 				MaxSOLPerRoundLamport: 100_000_000,
 				MaxDailySOLLamports:   500_000_000,
 			},
@@ -61,6 +61,18 @@ func TestMiningSprint2AHTTPAutonomousBypassRejectedAndClaimAllStepUp(t *testing.
 	_, err = cust.UpdatePolicy(t.Context(), w2.ID, makePol(), true, w2.Policy.PolicyHash, "owner")
 	if err != nil {
 		t.Fatal(err)
+	}
+
+	// Stage 0 sovereign lifecycle guard: /commit before activating mining is rejected cleanly.
+	unactivatedCommit := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/commit",
+		`{"walletId":"`+w1.ID+`","cluster":"devnet","amountSol":0.02,"strategyId":"wide","autonomous":true}`,
+		token, srv.URL, csrf)
+	if unactivatedCommit.Code == http.StatusOK || !strings.Contains(unactivatedCommit.Body.String(), "activate mining before submitting commits") {
+		t.Fatalf("expected Stage 0 activation gate on /commit before activate, got (%d): %s", unactivatedCommit.Code, unactivatedCommit.Body.String())
+	}
+	actResp := stage4Req(h, http.MethodPost, srv.URL, "/api/v1/mining/lifecycle/activate", `{}`, token, srv.URL, csrf)
+	if actResp.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/mining/lifecycle/activate failed (%d): %s", actResp.Code, actResp.Body.String())
 	}
 
 	// P0 #1: Sending "autonomous": true over HTTP MUST NOT bypass owner step-up on /commit, /claim, or /claim-all!

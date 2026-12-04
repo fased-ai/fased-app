@@ -79,8 +79,8 @@ func EffectiveFcodStakingConfig(cluster string) (programID, fcodMint string, ok 
 		prog = strings.TrimSpace(os.Getenv("FASED_FCOD_MAINNET_STAKING_PROGRAM_ID"))
 		mint = strings.TrimSpace(os.Getenv("FASED_FCOD_MAINNET_MINT"))
 	default:
-		prog = firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID")), strings.TrimSpace(os.Getenv("FASED_FCOD_STAKING_PROGRAM_ID")))
-		mint = firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_DEVNET_MINT")), strings.TrimSpace(os.Getenv("FASED_FCOD_MINT")))
+		prog = firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID")), firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_STAKING_PROGRAM_ID")), onchain.FcodStakingDevnetProgramID))
+		mint = firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_DEVNET_MINT")), firstStr(strings.TrimSpace(os.Getenv("FASED_FCOD_MINT")), onchain.FcodStakingDevnetMint))
 	}
 	if prog == "" || mint == "" {
 		return "", "", false
@@ -271,7 +271,11 @@ func NormalizeMiningPolicy(m *MiningPolicy) *MiningPolicy {
 			cp.LedgerID = EffectiveDevnetLedgerID()
 		}
 		if cp.ExpectedELFSHA256 == "" {
-			cp.ExpectedELFSHA256 = onchain.WENMiningDevnetELFSHA256
+			if cp.ProgramID == onchain.WENMiningDevnetQAProgramID {
+				cp.ExpectedELFSHA256 = onchain.WENMiningDevnetQAELFSHA256
+			} else {
+				cp.ExpectedELFSHA256 = onchain.WENMiningDevnetELFSHA256
+			}
 		}
 	}
 	return &cp
@@ -304,11 +308,17 @@ func ValidateMiningPolicyWithManifest(m *MiningPolicy, manifest *onchain.WENMini
 				}
 			}
 		}
-		if norm.ProgramID != expProg && norm.ProgramID != onchain.WENMiningDevnetProgramID {
-			return fmt.Errorf("%w: devnet WEN mining program must match pinned %s", ErrPolicyDenied, expProg)
+		isAllowedProg := norm.ProgramID == expProg ||
+			norm.ProgramID == onchain.WENMiningDevnetProgramID ||
+			norm.ProgramID == onchain.WENMiningDevnetQAProgramID
+		if !isAllowedProg {
+			return fmt.Errorf("%w: devnet WEN mining program must match pinned %s (or devnet-qa %s)", ErrPolicyDenied, expProg, onchain.WENMiningDevnetQAProgramID)
 		}
-		if norm.LedgerID != expLedger && norm.LedgerID != onchain.WENMiningDevnetLedgerID {
-			return fmt.Errorf("%w: devnet WEN mining ledger must match pinned %s", ErrPolicyDenied, expLedger)
+		isAllowedLedger := norm.LedgerID == expLedger ||
+			norm.LedgerID == onchain.WENMiningDevnetLedgerID ||
+			norm.LedgerID == onchain.WENMiningDevnetQALedgerID
+		if !isAllowedLedger {
+			return fmt.Errorf("%w: devnet WEN mining ledger must match pinned %s (or devnet-qa %s)", ErrPolicyDenied, expLedger, onchain.WENMiningDevnetQALedgerID)
 		}
 	case "mainnet-beta":
 		if manifest == nil {
@@ -1614,16 +1624,9 @@ func (s *Service) ReadWalletAccountsRPC(ctx context.Context, walletID string, ad
 // (e.g. offset=0, length=45 for BPF ProgramData headers instead of downloading full ~860 KiB ELFs).
 func (s *Service) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID string, addrs []string, offset, length int) (WalletAccountsRPCResult, error) {
 	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
-	if len(addrs) == 0 || len(addrs) > 100 {
-		return WalletAccountsRPCResult{}, errors.New("addrs must contain 1..100 public keys")
-	}
-	clean := make([]string, len(addrs))
-	for i, a := range addrs {
-		c, _, err := ValidateSolanaPublicAddress(a)
-		if err != nil {
-			return WalletAccountsRPCResult{}, fmt.Errorf("invalid address[%d]: %w", i, err)
-		}
-		clean[i] = c
+	clean, err := validateAccountReadAddrs(addrs)
+	if err != nil {
+		return WalletAccountsRPCResult{}, err
 	}
 	s.mu.Lock()
 	w, err := s.getWalletLocked(ctx, walletID)
@@ -1635,10 +1638,58 @@ func (s *Service) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID stri
 	if err != nil {
 		return WalletAccountsRPCResult{}, err
 	}
+	return s.readAccountsSlicedViaCreds(ctx, clean, offset, length, w.RPC.Cluster, w.RPC.Host, rpcCreds)
+}
+
+// ReadDefaultSolanaAccountsSlicedRPC reads read-only Solana account frames through the sealed
+// Workspace Default Solana RPC without exposing RPC credentials to callers.
+func (s *Service) ReadDefaultSolanaAccountsSlicedRPC(ctx context.Context, addrs []string, offset, length int) (WalletAccountsRPCResult, error) {
+	ctx, _ = withRPCRuntime(ctx, s.rpcRT)
+	clean, err := validateAccountReadAddrs(addrs)
+	if err != nil {
+		return WalletAccountsRPCResult{}, err
+	}
+	s.mu.Lock()
+	if s.closed || s.db == nil {
+		s.mu.Unlock()
+		return WalletAccountsRPCResult{}, errors.New("custody store closed")
+	}
+	defRPC, err := s.getDefaultRPCStatusLocked(ctx)
+	var rpcCreds sealedRPCPayload
+	if err == nil {
+		if !defRPC.Configured {
+			err = errors.New("workspace default Solana RPC is not configured")
+		} else {
+			rpcCreds, err = s.unsealDefaultRPCLocked(ctx)
+		}
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return WalletAccountsRPCResult{}, err
+	}
+	return s.readAccountsSlicedViaCreds(ctx, clean, offset, length, defRPC.Cluster, defRPC.Host, rpcCreds)
+}
+
+func validateAccountReadAddrs(addrs []string) ([]string, error) {
+	if len(addrs) == 0 || len(addrs) > 100 {
+		return nil, errors.New("addrs must contain 1..100 public keys")
+	}
+	clean := make([]string, len(addrs))
+	for i, a := range addrs {
+		c, _, err := ValidateSolanaPublicAddress(a)
+		if err != nil {
+			return nil, fmt.Errorf("invalid address[%d]: %w", i, err)
+		}
+		clean[i] = c
+	}
+	return clean, nil
+}
+
+func (s *Service) readAccountsSlicedViaCreds(ctx context.Context, clean []string, offset, length int, cluster, host string, rpcCreds sealedRPCPayload) (WalletAccountsRPCResult, error) {
 	if s.cfg.FixtureMode && s.cfg.RPCTransport == nil {
 		return WalletAccountsRPCResult{
-			Cluster:  w.RPC.Cluster,
-			RPCHost:  w.RPC.Host,
+			Cluster:  cluster,
+			RPCHost:  host,
 			Accounts: make([][]byte, len(clean)),
 			Owners:   make([]string, len(clean)),
 			Lamports: make([]uint64, len(clean)),
@@ -1652,8 +1703,8 @@ func (s *Service) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID stri
 		return WalletAccountsRPCResult{}, err
 	}
 	return WalletAccountsRPCResult{
-		Cluster:  w.RPC.Cluster,
-		RPCHost:  w.RPC.Host,
+		Cluster:  cluster,
+		RPCHost:  host,
 		Accounts: accts,
 		Owners:   owners,
 		Lamports: lamps,

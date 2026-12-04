@@ -96,6 +96,12 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	if c == "mainnet-beta" && !e.IsMainnetEnabled(ctx) {
 		return SessionRecord{}, fmt.Errorf("%w: %s", custody.ErrPolicyDenied, MainnetGateMessage)
 	}
+	if !e.IsMiningEnabled() {
+		return SessionRecord{}, errors.New("activate mining before starting a mining session")
+	}
+	if e.IsMiningStopping() {
+		return SessionRecord{}, errors.New("mining is stopping; resume mining before starting new sessions")
+	}
 	now := e.now().UTC().Unix()
 	var b [6]byte
 	_, _ = rand.Read(b[:])

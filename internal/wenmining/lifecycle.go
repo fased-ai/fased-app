@@ -1,0 +1,798 @@
+package wenmining
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/netguard"
+	"github.com/fased-ai/fased-app/internal/onchain"
+)
+
+// ErrStopBlocked is returned (409 Conflict) when attempting to deactivate mining
+// while open commits, claimable rewards, open nonces, active sessions, or stakes remain.
+var ErrStopBlocked = errors.New("mining stop blocked by active positions or rewards")
+
+const (
+	settingMiningEnabled     = "mining_enabled"
+	settingMiningStopping    = "mining_stopping"
+	settingSelfKeeperEnabled = "self_keeper_enabled"
+	settingDevnetProfile     = "devnet_profile"
+
+	DevnetProfileQA      = "qa"
+	DevnetProfileRelease = "release"
+)
+
+func (e *Engine) readSettingBool(key string, fallback bool) bool {
+	if e == nil || e.db == nil {
+		return fallback
+	}
+	var raw string
+	err := e.db.QueryRow(`SELECT value FROM mining_settings WHERE key = ?`, key).Scan(&raw)
+	if err != nil {
+		return fallback
+	}
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "true", "1", "yes":
+		return true
+	case "false", "0", "no":
+		return false
+	default:
+		return fallback
+	}
+}
+
+func (e *Engine) readSettingString(key, fallback string) string {
+	if e == nil || e.db == nil {
+		return fallback
+	}
+	var raw string
+	if err := e.db.QueryRow(`SELECT value FROM mining_settings WHERE key = ?`, key).Scan(&raw); err != nil {
+		return fallback
+	}
+	clean := strings.TrimSpace(raw)
+	if clean == "" {
+		return fallback
+	}
+	return clean
+}
+
+func (e *Engine) writeSetting(ctx context.Context, key, value string) error {
+	if e == nil || e.db == nil {
+		return errors.New("mining store unavailable")
+	}
+	now := e.now().UTC().Unix()
+	_, err := e.db.ExecContext(
+		ctx,
+		`INSERT INTO mining_settings(key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, now,
+	)
+	return err
+}
+
+func (e *Engine) seedSettingIfMissing(ctx context.Context, key, value string) error {
+	if e == nil || e.db == nil {
+		return nil
+	}
+	now := e.now().UTC().Unix()
+	_, err := e.db.ExecContext(
+		ctx,
+		`INSERT OR IGNORE INTO mining_settings(key, value, updated_at) VALUES (?, ?, ?)`,
+		key, value, now,
+	)
+	return err
+}
+
+func (e *Engine) IsMiningEnabled() bool {
+	return e.readSettingBool(settingMiningEnabled, !e.requireActivation)
+}
+
+func (e *Engine) IsMiningStopping() bool {
+	return e.readSettingBool(settingMiningStopping, false)
+}
+
+func (e *Engine) IsSelfKeeperEnabled() bool {
+	return e.readSettingBool(settingSelfKeeperEnabled, !e.requireActivation)
+}
+
+func (e *Engine) DevnetProfile() string {
+	v := strings.ToLower(strings.TrimSpace(e.readSettingString(settingDevnetProfile, nonEmptyStr(e.defaultDevnetProfile, DevnetProfileRelease))))
+	if v == DevnetProfileQA {
+		return DevnetProfileQA
+	}
+	return DevnetProfileRelease
+}
+
+func (e *Engine) SetDevnetProfile(ctx context.Context, rawProfile string) (MiningLifecycleStatus, error) {
+	p := strings.ToLower(strings.TrimSpace(rawProfile))
+	if p != DevnetProfileQA && p != DevnetProfileRelease {
+		return MiningLifecycleStatus{}, errors.New("devnetProfile must be 'qa' or 'release'")
+	}
+	if err := e.writeSetting(ctx, settingDevnetProfile, p); err != nil {
+		return MiningLifecycleStatus{}, err
+	}
+	e.cacheMu.Lock()
+	clear(e.indexerCache)
+	clear(e.progAuthCache)
+	e.cacheMu.Unlock()
+	e.invalidateRPCCache("devnet")
+	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
+	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
+}
+
+func (e *Engine) SetKeeperBaseContext(ctx context.Context) {
+	if e == nil || ctx == nil {
+		return
+	}
+	e.keeperMu.Lock()
+	e.keeperBaseCtx = ctx
+	e.keeperMu.Unlock()
+}
+
+func (e *Engine) longLivedCtx() context.Context {
+	if e == nil {
+		return context.Background()
+	}
+	e.keeperMu.Lock()
+	ctx := e.keeperBaseCtx
+	e.keeperMu.Unlock()
+	if ctx != nil && ctx.Err() == nil {
+		return ctx
+	}
+	return context.Background()
+}
+
+func (e *Engine) PriceRecorder() *MiningPriceRecorder {
+	if e == nil {
+		return nil
+	}
+	return e.priceRecorder
+}
+
+func (e *Engine) recordRPCSource(host string, publicFallback bool) {
+	if e == nil {
+		return
+	}
+	e.cacheMu.Lock()
+	e.lastRPCHost = strings.TrimSpace(host)
+	e.lastUsingPublicFallback = publicFallback
+	e.cacheMu.Unlock()
+}
+
+func (e *Engine) resolveActiveRPCHostAndFallback(ctx context.Context, cluster, walletID string) (rpcHost string, rpcVerified bool, usingPublicFallback bool, wallet *custody.WalletPublic) {
+	c := normalizeCluster(cluster)
+	if w := e.resolveMiningWallet(ctx, c, walletID); w != nil {
+		wallet = w
+		if w.RPC.Configured {
+			host := strings.TrimSpace(w.RPC.Host)
+			pubFB := host == "" || strings.EqualFold(host, custody.OfficialDevnetRPC) || strings.EqualFold(host, custody.OfficialMainnetRPC)
+			return host, w.RPC.GenesisHash != "" || e.fixture, pubFB, wallet
+		}
+	}
+	if e.custody != nil {
+		if defRPC, err := e.custody.GetDefaultRPC(ctx); err == nil && defRPC.Configured {
+			host := strings.TrimSpace(defRPC.Host)
+			pubFB := host == "" || strings.EqualFold(host, custody.OfficialDevnetRPC) || strings.EqualFold(host, custody.OfficialMainnetRPC)
+			return host, defRPC.GenesisHash != "" || e.fixture, pubFB, wallet
+		}
+	}
+	e.cacheMu.RLock()
+	lastHost := e.lastRPCHost
+	e.cacheMu.RUnlock()
+	if lastHost != "" {
+		return lastHost, false, true, wallet
+	}
+	return sanitizeRPCHost(e.devnetRPC), false, c == "devnet", wallet
+}
+
+// GetLifecycleStatus returns the current 3-stage Sovereign WEN Mining lifecycle state.
+func (e *Engine) GetLifecycleStatus(ctx context.Context, cluster, walletID string) MiningLifecycleStatus {
+	c := normalizeCluster(cluster)
+	enabled := e.IsMiningEnabled()
+	stopping := e.IsMiningStopping()
+	keeperEnabled := e.IsSelfKeeperEnabled()
+	profile := e.DevnetProfile()
+	rpcHost, rpcVerified, pubFallback, wallet := e.resolveActiveRPCHostAndFallback(ctx, c, walletID)
+
+	walletBound := wallet != nil && wallet.Policy.Mining != nil
+	stage := "inactive"
+	if enabled {
+		if stopping {
+			stage = "stopping"
+		} else if walletBound && (rpcVerified || e.fixture) {
+			stage = "ready"
+		} else {
+			stage = "pricing_only"
+		}
+	}
+	recSnap := MiningRecorderStatus{ActiveFeed: "stopped", Connection: "stopped", Stale: true}
+	if e.priceRecorder != nil {
+		recSnap = e.priceRecorder.Snapshot(ctx)
+	}
+	st := MiningLifecycleStatus{
+		Stage:               stage,
+		MiningEnabled:       enabled,
+		MiningStopping:      stopping,
+		SelfKeeperEnabled:   keeperEnabled,
+		DevnetProfile:       profile,
+		WalletBound:         walletBound,
+		RPCVerified:         rpcVerified,
+		UsingPublicFallback: pubFallback,
+		RPCHost:             rpcHost,
+		Recorder:            recSnap,
+		SelfKeeper:          e.SelfKeeperStatus(ctx),
+	}
+	if wallet != nil {
+		st.WalletID = wallet.ID
+		st.WalletPublicKey = wallet.PublicKey
+	}
+	return st
+}
+
+// ActivateMining transitions Stage 0 -> Stage 1 (starts isolated MiningPriceRecorder).
+func (e *Engine) ActivateMining(ctx context.Context) (MiningLifecycleStatus, error) {
+	if err := e.writeSetting(ctx, settingMiningEnabled, "true"); err != nil {
+		return MiningLifecycleStatus{}, err
+	}
+	if err := e.writeSetting(ctx, settingMiningStopping, "false"); err != nil {
+		return MiningLifecycleStatus{}, err
+	}
+	if e.priceRecorder != nil {
+		e.priceRecorder.Start(e.longLivedCtx())
+	}
+	if !e.fixture && e.IsSelfKeeperEnabled() {
+		_, _, _, w := e.resolveActiveRPCHostAndFallback(ctx, "devnet", "")
+		if w != nil && w.Policy.Mining != nil {
+			e.Start(e.longLivedCtx())
+		}
+	}
+	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
+	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
+}
+
+// ResumeMining clears a pending stop/drain hold while keeping mining activated.
+func (e *Engine) ResumeMining(ctx context.Context) (MiningLifecycleStatus, error) {
+	if err := e.writeSetting(ctx, settingMiningStopping, "false"); err != nil {
+		return MiningLifecycleStatus{}, err
+	}
+	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
+	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
+}
+
+// SetSelfKeeperEnabled starts or stops the user's personal SelfKeeper automation loop.
+func (e *Engine) SetSelfKeeperEnabled(ctx context.Context, enabled bool) (MiningLifecycleStatus, error) {
+	if !enabled {
+		if err := e.writeSetting(ctx, settingSelfKeeperEnabled, "false"); err != nil {
+			return MiningLifecycleStatus{}, err
+		}
+		e.StopKeeper()
+		e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
+		return e.GetLifecycleStatus(ctx, "devnet", ""), nil
+	}
+	if !e.IsMiningEnabled() {
+		return MiningLifecycleStatus{}, errors.New("activate mining first before enabling auto-mining")
+	}
+	if e.IsMiningStopping() {
+		return MiningLifecycleStatus{}, errors.New("cannot enable auto-mining while stopping; resume mining first")
+	}
+	_, rpcVerified, _, wallet := e.resolveActiveRPCHostAndFallback(ctx, "devnet", "")
+	if wallet == nil || wallet.Policy.Mining == nil {
+		return MiningLifecycleStatus{}, errors.New("bind a RoleMining wallet before enabling auto-mining")
+	}
+	if !e.fixture && !rpcVerified {
+		return MiningLifecycleStatus{}, errors.New("verify a personal Solana RPC before enabling auto-mining")
+	}
+	if err := e.writeSetting(ctx, settingSelfKeeperEnabled, "true"); err != nil {
+		return MiningLifecycleStatus{}, err
+	}
+	e.Start(e.longLivedCtx())
+	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: wallet.Policy.Mining.Cluster})
+	return e.GetLifecycleStatus(ctx, wallet.Policy.Mining.Cluster, wallet.ID), nil
+}
+
+// PreflightStop inventories every open commitment, reward, nonce, or stake before shutdown.
+func (e *Engine) PreflightStop(ctx context.Context, cluster, walletID string) (StopPreflightStatus, error) {
+	c := normalizeCluster(cluster)
+	out := StopPreflightStatus{
+		Cluster:         c,
+		WalletID:        strings.TrimSpace(walletID),
+		BlockingReasons: []string{},
+	}
+	if e == nil || e.db == nil {
+		return out, errors.New("mining store unavailable")
+	}
+
+	var activeSessions int
+	if out.WalletID != "" {
+		_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_sessions WHERE wallet_id = ? AND status IN ('active', 'paused')`, out.WalletID).Scan(&activeSessions)
+	} else {
+		_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_sessions WHERE status IN ('active', 'paused')`).Scan(&activeSessions)
+	}
+	out.ActiveSessions = activeSessions
+
+	var roundSlot uint64
+	if e.IsMiningEnabled() {
+		round := e.CurrentRound(ctx, c)
+		roundSlot = round.RoundSlot
+	} else {
+		bind := e.resolveClusterBinding(ctx, c)
+		_ = bind
+		roundSlot, _ = deriveWENMiningSlot(e.now().UTC().Unix(), nil)
+	}
+
+	if out.WalletID != "" {
+		_ = e.db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot >= ? AND kind = 'commit' AND revealed = 0`,
+			out.WalletID, c, int64(roundSlot),
+		).Scan(&out.UnrevealedCommits)
+	} else {
+		_ = e.db.QueryRowContext(
+			ctx,
+			`SELECT COUNT(1) FROM mining_entries WHERE cluster = ? AND round_slot >= ? AND kind = 'commit' AND revealed = 0`,
+			c, int64(roundSlot),
+		).Scan(&out.UnrevealedCommits)
+	}
+
+	// Count revealed entries in active/unsettled rounds not yet settled.
+	inFlightQuery := `
+SELECT COUNT(DISTINCT me.round_slot)
+FROM mining_entries me
+WHERE me.cluster = ? AND me.kind = 'commit' AND me.revealed = 1
+  AND me.sol_claimed = 0 AND me.sat_claimed = 0 AND me.btc_claimed = 0
+  AND NOT EXISTS (
+    SELECT 1 FROM mining_settled_rounds ms
+    WHERE ms.cluster = me.cluster AND ms.round_slot = me.round_slot AND ms.stage >= 3
+  )`
+	if out.WalletID != "" {
+		_ = e.db.QueryRowContext(ctx, inFlightQuery+` AND me.wallet_id = ?`, c, out.WalletID).Scan(&out.InFlightRounds)
+	} else {
+		_ = e.db.QueryRowContext(ctx, inFlightQuery, c).Scan(&out.InFlightRounds)
+	}
+
+	var wallets []custody.WalletPublic
+	if out.WalletID != "" {
+		if w := e.resolveMiningWallet(ctx, c, out.WalletID); w != nil {
+			wallets = append(wallets, *w)
+		}
+	} else {
+		wallets = e.listMiningWallets(ctx, c)
+	}
+	for _, w := range wallets {
+		if out.WalletID == "" {
+			out.WalletID = w.ID
+		}
+		if items, err := e.ListSettledItemsForCluster(ctx, c, w.ID); err == nil {
+			for _, it := range items {
+				needsClaim := (!it.SolClaimed && (it.SolLamports > 0 || (it.SolEscape && it.EscapeSolLamports > 0))) ||
+					it.VestedAtoms > 0 ||
+					(!it.BtcClaimed && it.BtcAtoms > 0)
+				if needsClaim {
+					out.ClaimableRounds++
+					if !it.SolClaimed {
+						out.ClaimableSolLamports += it.SolLamports
+						if it.SolEscape || it.PartialDualEscape {
+							out.ClaimableSolLamports += it.EscapeSolLamports
+						}
+					}
+					out.ClaimableSatAtoms += it.VestedAtoms
+					if !it.BtcClaimed {
+						out.ClaimableBtcAtoms += it.BtcAtoms
+					}
+				}
+				if it.Nonce > 0 && !it.NonceClosed {
+					out.OpenNonces++
+				}
+			}
+		}
+		if stk, err := e.StakingOverview(ctx, c, w.ID); err == nil {
+			out.WensatWarmingAtoms += uint64(math.Round(maxFloat(0, stk.UserPendingSat) * 1e9))
+			out.WensatActiveAtoms += uint64(math.Round(maxFloat(0, stk.UserActiveSat) * 1e9))
+			out.WensatPendingRewardAtoms += uint64(math.Round(maxFloat(0, stk.ClaimableBtc) * 1e8))
+		}
+		if fcod, err := e.GetFcodStakingState(ctx, c, w.ID); err == nil && fcod.Configured {
+			out.FcodDepositedAtoms += uint64(math.Round(maxFloat(0, fcod.WalletPositionFcod) * 1e9))
+			out.FcodXfcodAtoms += uint64(math.Round(maxFloat(0, fcod.WalletXfcodBalance) * 1e9))
+		}
+	}
+
+	if out.ActiveSessions > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d active mining session(s)", out.ActiveSessions))
+	}
+	if out.UnrevealedCommits > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d unrevealed commit(s) risking 10%% forfeiture", out.UnrevealedCommits))
+	}
+	if out.InFlightRounds > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d round(s) still awaiting settlement", out.InFlightRounds))
+	}
+	if out.ClaimableRounds > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d settled round(s) with unclaimed rewards", out.ClaimableRounds))
+	}
+	if out.OpenNonces > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d unclosed nonce PDA(s) holding SOL rent", out.OpenNonces))
+	}
+	if out.WensatWarmingAtoms > 0 || out.WensatActiveAtoms > 0 || out.WensatPendingRewardAtoms > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, "open WENSAT staking position or pending BTC reward")
+	}
+	if out.FcodXfcodAtoms > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, "open FCOD/xFCOD staking position")
+	}
+	out.CanStopCompletely = len(out.BlockingReasons) == 0
+	return out, nil
+}
+
+// ReconcileForStop enters stopping mode, stops active sessions, claims/closes rewards & nonces,
+// optionally unstakes/redeems WENSAT & FCOD staking, and refreshes StopPreflightStatus.
+func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest) (ReconcileStopResult, error) {
+	c := normalizeCluster(req.Cluster)
+	if err := e.writeSetting(ctx, settingMiningStopping, "true"); err != nil {
+		return ReconcileStopResult{}, err
+	}
+	var actions []ReconcileStopAction
+
+	// 1. Stop & close all active or paused sessions immediately so no new commits fire.
+	sessions, sErr := e.ListSessionsForWallet(ctx, req.WalletID)
+	stoppedSessions := 0
+	if sErr == nil {
+		for _, sess := range sessions {
+			if sess.Status == "active" || sess.Status == "paused" {
+				if _, err := e.SetSessionStatus(ctx, sess.ID, "stopped"); err == nil {
+					stoppedSessions++
+				}
+			}
+		}
+	}
+	if stoppedSessions > 0 {
+		actions = append(actions, ReconcileStopAction{
+			Step:   "sessions",
+			Status: "done",
+			Detail: fmt.Sprintf("Stopped %d mining session(s)", stoppedSessions),
+		})
+	} else {
+		actions = append(actions, ReconcileStopAction{
+			Step:   "sessions",
+			Status: "skipped",
+			Detail: "No active sessions",
+		})
+	}
+
+	var wallets []custody.WalletPublic
+	if strings.TrimSpace(req.WalletID) != "" {
+		if w := e.resolveMiningWallet(ctx, c, req.WalletID); w != nil {
+			wallets = append(wallets, *w)
+		}
+	} else {
+		wallets = e.listMiningWallets(ctx, c)
+	}
+
+	for _, w := range wallets {
+		wid := w.ID
+		// 2. Reveal any unrevealed active-round commits if inside the reveal window.
+		round := e.CurrentRound(ctx, c)
+		if round.RoundSlot > 0 {
+			var unrevealed int
+			_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`, wid, c, int64(round.RoundSlot)).Scan(&unrevealed)
+			if unrevealed > 0 {
+				if round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
+					rows, qErr := e.db.QueryContext(ctx, `SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`, wid, c, int64(round.RoundSlot))
+					if qErr == nil {
+						var firstReq *RevealRequest
+						for rows.Next() {
+							var id, salt string
+							var sh uint8
+							var pg uint32
+							var row, sel uint8
+							var nonce uint64
+							if rows.Scan(&id, &sh, &pg, &row, &nonce, &sel, &salt) == nil {
+								if firstReq == nil {
+									firstReq = &RevealRequest{WalletID: wid, Cluster: c, RoundSlot: round.RoundSlot, ShardID: sh, Page: pg, EntryRow: row, Selection: sel, SaltHex: salt}
+								}
+								firstReq.Items = append(firstReq.Items, RevealItem{EntryRow: row, Selection: sel, SaltHex: salt})
+							}
+						}
+						_ = rows.Close()
+						if firstReq != nil {
+							if _, led, rErr := e.SubmitReveal(ctx, *firstReq); rErr != nil {
+								actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "error", Detail: rErr.Error()})
+							} else {
+								sig := ""
+								if led != nil {
+									sig = led.TxSignature
+								}
+								actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "done", Detail: fmt.Sprintf("Revealed %d commit(s) for round #%d", len(firstReq.Items), round.RoundSlot), TxSignature: sig})
+							}
+						}
+					}
+				} else {
+					actions = append(actions, ReconcileStopAction{
+						Step:   "reveal",
+						Status: "skipped",
+						Detail: fmt.Sprintf("%d commit(s) awaiting reveal window (round #%d ends in %ds)", unrevealed, round.RoundSlot, round.RemainingSec),
+					})
+				}
+			}
+		}
+
+		// 3. Claim all settled SOL / WENSAT / BTC rewards.
+		claimedEntries, cErr := e.SubmitClaimAll(ctx, ClaimAllRequest{WalletID: wid, Cluster: c})
+		if cErr != nil {
+			actions = append(actions, ReconcileStopAction{Step: "claim", Status: "error", Detail: cErr.Error()})
+		} else if len(claimedEntries) > 0 {
+			actions = append(actions, ReconcileStopAction{
+				Step:        "claim",
+				Status:      "done",
+				Detail:      fmt.Sprintf("Submitted %d reward claim tx(s)", len(claimedEntries)),
+				TxSignature: claimedEntries[len(claimedEntries)-1].TxSignature,
+			})
+		} else {
+			actions = append(actions, ReconcileStopAction{Step: "claim", Status: "skipped", Detail: "No claimable round rewards"})
+		}
+
+		// 4. Close open spent nonces to recover SOL rent.
+		e.invalidateRPCCache(c)
+		settledItems, _ := e.ListSettledItemsForCluster(ctx, c, wid)
+		seenNonces := make(map[string]bool)
+		closedNonces := 0
+		var lastNonceSig string
+		for _, it := range settledItems {
+			if it.Nonce == 0 || it.NonceClosed {
+				continue
+			}
+			// Only close nonces once all claimable rewards for the round are already settled cleanly.
+			needsClaim := (!it.SolClaimed && (it.SolLamports > 0 || (it.SolEscape && it.EscapeSolLamports > 0))) ||
+				it.VestedAtoms > 0 ||
+				(!it.BtcClaimed && it.BtcAtoms > 0)
+			if needsClaim {
+				continue
+			}
+			key := fmt.Sprintf("%d:%d", it.RoundSlot, it.Nonce)
+			if seenNonces[key] {
+				continue
+			}
+			seenNonces[key] = true
+			if _, led, nErr := e.SubmitCloseNonce(ctx, CloseNonceRequest{WalletID: wid, Cluster: c, RoundSlot: it.RoundSlot, Nonce: it.Nonce}); nErr != nil {
+				actions = append(actions, ReconcileStopAction{Step: "close_nonce", Status: "error", Detail: nErr.Error()})
+			} else {
+				closedNonces++
+				if led != nil {
+					lastNonceSig = led.TxSignature
+				}
+			}
+		}
+		if closedNonces > 0 {
+			actions = append(actions, ReconcileStopAction{
+				Step:        "close_nonce",
+				Status:      "done",
+				Detail:      fmt.Sprintf("Closed %d nonce PDA(s) & reclaimed SOL rent", closedNonces),
+				TxSignature: lastNonceSig,
+			})
+		}
+
+		// 5. Optional staking unwind (WENSAT claim reward / activate / unstake + FCOD redeem).
+		if req.IncludeStaking {
+			if stk, err := e.StakingOverview(ctx, c, wid); err == nil {
+				if stk.ClaimableBtc > 0 {
+					if _, led, cErr := e.SubmitClaimStaking(ctx, StakeActionRequest{WalletID: wid, Cluster: c}); cErr != nil {
+						actions = append(actions, ReconcileStopAction{Step: "stake_claim", Status: "error", Detail: cErr.Error()})
+					} else {
+						sig := ""
+						if led != nil {
+							sig = led.TxSignature
+						}
+						actions = append(actions, ReconcileStopAction{Step: "stake_claim", Status: "done", Detail: "Claimed pending BTC staking rewards", TxSignature: sig})
+					}
+				}
+				if stk.UserPendingSat > 0 && stk.CanActivate {
+					if _, led, aErr := e.SubmitActivateStake(ctx, StakeActionRequest{WalletID: wid, Cluster: c}); aErr != nil {
+						actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "error", Detail: aErr.Error()})
+					} else {
+						sig := ""
+						if led != nil {
+							sig = led.TxSignature
+						}
+						actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "done", Detail: "Activated warmed WENSAT stake", TxSignature: sig})
+						stk.UserActiveSat += stk.UserPendingSat
+					}
+				} else if stk.UserPendingSat > 0 {
+					actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "skipped", Detail: "Pending WENSAT stake still in warmup window"})
+				}
+				if stk.UserActiveSat > 0 {
+					if _, led, uErr := e.SubmitUnstake(ctx, StakeActionRequest{WalletID: wid, Cluster: c, AmountSAT: stk.UserActiveSat}); uErr != nil {
+						actions = append(actions, ReconcileStopAction{Step: "unstake_wensat", Status: "error", Detail: uErr.Error()})
+					} else {
+						sig := ""
+						if led != nil {
+							sig = led.TxSignature
+						}
+						actions = append(actions, ReconcileStopAction{Step: "unstake_wensat", Status: "done", Detail: fmt.Sprintf("Unstaked %.4f WENSAT", stk.UserActiveSat), TxSignature: sig})
+					}
+				}
+			}
+			if fcod, err := e.GetFcodStakingState(ctx, c, wid); err == nil && fcod.Configured && fcod.WalletXfcodBalance > 0 {
+				if _, led, fErr := e.SubmitFcodStakeAction(ctx, "redeem", FcodStakeActionRequest{WalletID: wid, Cluster: c, Amount: fcod.WalletXfcodBalance, SlippageBps: 100}); fErr != nil {
+					actions = append(actions, ReconcileStopAction{Step: "redeem_fcod", Status: "error", Detail: fErr.Error()})
+				} else {
+					sig := ""
+					if led != nil {
+						sig = led.TxSignature
+					}
+					actions = append(actions, ReconcileStopAction{Step: "redeem_fcod", Status: "done", Detail: fmt.Sprintf("Redeemed %.4f xFCOD", fcod.WalletXfcodBalance), TxSignature: sig})
+				}
+			}
+		}
+	}
+
+	e.invalidateRPCCache(c)
+	preflight, pErr := e.PreflightStop(ctx, c, req.WalletID)
+	if pErr != nil {
+		return ReconcileStopResult{Actions: actions}, pErr
+	}
+	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: c})
+	return ReconcileStopResult{Actions: actions, Preflight: preflight}, nil
+}
+
+// DeactivateMining verifies all commitments/rewards/nonces/stakes are clear (or forced safely)
+// and shuts down both SelfKeeper and MiningPriceRecorder back to Stage 0 (inactive).
+func (e *Engine) DeactivateMining(ctx context.Context, req DeactivateMiningRequest) (MiningLifecycleStatus, *StopPreflightStatus, error) {
+	c := normalizeCluster(req.Cluster)
+	preflight, err := e.PreflightStop(ctx, c, req.WalletID)
+	if err != nil {
+		return MiningLifecycleStatus{}, nil, err
+	}
+	if !preflight.CanStopCompletely {
+		if !req.Force {
+			return MiningLifecycleStatus{}, &preflight, fmt.Errorf("%w: %s", ErrStopBlocked, strings.Join(preflight.BlockingReasons, "; "))
+		}
+		if preflight.UnrevealedCommits > 0 && !req.AcknowledgeForfeit {
+			return MiningLifecycleStatus{}, &preflight, fmt.Errorf("%w: %d unrevealed commit(s) require acknowledgeForfeit=true to force shutdown", ErrStopBlocked, preflight.UnrevealedCommits)
+		}
+	}
+	if err := e.writeSetting(ctx, settingSelfKeeperEnabled, "false"); err != nil {
+		return MiningLifecycleStatus{}, nil, err
+	}
+	if err := e.writeSetting(ctx, settingMiningStopping, "false"); err != nil {
+		return MiningLifecycleStatus{}, nil, err
+	}
+	if err := e.writeSetting(ctx, settingMiningEnabled, "false"); err != nil {
+		return MiningLifecycleStatus{}, nil, err
+	}
+	e.StopKeeper()
+	if e.priceRecorder != nil {
+		e.priceRecorder.Stop()
+	}
+	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: c})
+	return e.GetLifecycleStatus(ctx, c, req.WalletID), &preflight, nil
+}
+
+// TestMiningRPC checks connectivity, genesis hash, cluster, slot, and latency for either
+// a candidate RPC URL or the currently configured wallet/default RPC, without leaking keys.
+func (e *Engine) TestMiningRPC(ctx context.Context, req RPCTestRequest) RPCTestResult {
+	c := normalizeCluster(req.Cluster)
+	rawURL := strings.TrimSpace(req.RPCURL)
+	if rawURL != "" {
+		allowLoopback := e.fixture || strings.HasPrefix(strings.ToLower(rawURL), "http://127.0.0.1") || strings.HasPrefix(strings.ToLower(rawURL), "http://localhost")
+		canonURL, hostOnly, err := custody.ValidateSolanaRPCURLWithOptions(rawURL, allowLoopback)
+		if err != nil {
+			return RPCTestResult{OK: false, Error: err.Error()}
+		}
+		var transport http.RoundTripper
+		if e.httpClient != nil && e.httpClient != e.safeHTTPClient && e.httpClient.Transport != nil {
+			transport = e.httpClient.Transport
+		} else {
+			transport = netguard.NewSafeTransport(netguard.Options{AllowLoopback: allowLoopback})
+		}
+		start := time.Now()
+		st, _, _, err := custody.VerifyAndPinRPC(ctx, transport, canonURL, "", "", false)
+		if err != nil {
+			return RPCTestResult{OK: false, SanitizedHost: hostOnly, Error: err.Error()}
+		}
+		slot := e.fetchSlotDirect(ctx, &http.Client{Transport: transport, Timeout: 6 * time.Second}, canonURL)
+		latMs := st.LatencyMs
+		if latMs <= 0 {
+			latMs = time.Since(start).Milliseconds()
+		}
+		return RPCTestResult{
+			OK:            true,
+			SanitizedHost: st.Host,
+			GenesisHash:   st.GenesisHash,
+			Cluster:       st.Cluster,
+			Slot:          slot,
+			LatencyMs:     latMs,
+			WitnessStatus: st.WitnessStatus,
+		}
+	}
+
+	// No URL supplied: test already-configured RoleMining wallet or Workspace Default RPC inside custody.
+	var probeKeyBytes [32]byte
+	_, _ = rand.Read(probeKeyBytes[:])
+	probeAddr := onchain.Base58(probeKeyBytes[:])
+	start := time.Now()
+	if e.custody != nil {
+		wid := strings.TrimSpace(req.WalletID)
+		if wid == "" {
+			if w := e.resolveMiningWallet(ctx, c, ""); w != nil {
+				wid = w.ID
+			}
+		}
+		if wid != "" {
+			res, err := e.custody.ReadWalletAccountsSlicedRPC(ctx, wid, []string{probeAddr}, 0, 1)
+			latMs := time.Since(start).Milliseconds()
+			if err != nil {
+				return RPCTestResult{OK: false, Error: err.Error()}
+			}
+			w, _ := e.custody.GetWallet(ctx, wid)
+			return RPCTestResult{
+				OK:            true,
+				SanitizedHost: nonEmptyStr(res.RPCHost, w.RPC.Host),
+				GenesisHash:   w.RPC.GenesisHash,
+				Cluster:       nonEmptyStr(res.Cluster, w.RPC.Cluster),
+				LatencyMs:     latMs,
+				WitnessStatus: w.RPC.WitnessStatus,
+			}
+		}
+		defStatus, dErr := e.custody.GetDefaultRPC(ctx)
+		if dErr == nil && defStatus.Configured {
+			res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, []string{probeAddr}, 0, 1)
+			latMs := time.Since(start).Milliseconds()
+			if err != nil {
+				return RPCTestResult{OK: false, SanitizedHost: defStatus.Host, Error: err.Error()}
+			}
+			return RPCTestResult{
+				OK:            true,
+				SanitizedHost: nonEmptyStr(res.RPCHost, defStatus.Host),
+				GenesisHash:   defStatus.GenesisHash,
+				Cluster:       nonEmptyStr(res.Cluster, defStatus.Cluster),
+				LatencyMs:     latMs,
+				WitnessStatus: defStatus.WitnessStatus,
+			}
+		}
+	}
+	if e.fixture {
+		return RPCTestResult{
+			OK:            true,
+			SanitizedHost: "simulation",
+			GenesisHash:   custody.SolanaDevnetGenesis,
+			Cluster:       c,
+			Slot:          528_605_500,
+			LatencyMs:     1,
+			WitnessStatus: "verified",
+		}
+	}
+	return RPCTestResult{OK: false, SanitizedHost: sanitizeRPCHost(e.devnetRPC), Error: "no personal Solana RPC configured"}
+}
+
+func (e *Engine) fetchSlotDirect(ctx context.Context, cli *http.Client, rpcURL string) uint64 {
+	if cli == nil || strings.TrimSpace(rpcURL) == "" {
+		return 0
+	}
+	reqBody := []byte(`{"jsonrpc":"2.0","id":1,"method":"getSlot","params":[{"commitment":"confirmed"}]}`)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, rpcURL, strings.NewReader(string(reqBody)))
+	if err != nil {
+		return 0
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0
+	}
+	defer resp.Body.Close()
+	var parsed struct {
+		Result uint64 `json:"result"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&parsed) == nil {
+		return parsed.Result
+	}
+	return 0
+}
+
+// Keep unused sql import check satisfied cleanly if SQL scanning helpers expand later.
+var _ = sql.ErrNoRows

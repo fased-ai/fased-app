@@ -123,7 +123,8 @@ func TestFcodCustodyOpsRequireEnvConfigAndOwnerAuth(t *testing.T) {
 		t.Fatalf("UpdatePolicy: %v", err)
 	}
 
-	// 1. Without env config -> MUST fail closed with ErrPolicyDenied.
+	// 1. Mainnet without env config -> MUST fail closed with ErrPolicyDenied.
+	t.Setenv("FASED_FCOD_MAINNET_ENABLED", "")
 	t.Setenv("FASED_FCOD_DEVNET_STAKING_PROGRAM_ID", "")
 	t.Setenv("FASED_FCOD_STAKING_PROGRAM_ID", "")
 	t.Setenv("FASED_FCOD_DEVNET_MINT", "")
@@ -131,9 +132,18 @@ func TestFcodCustodyOpsRequireEnvConfigAndOwnerAuth(t *testing.T) {
 	if _, err := svc.PrepareReview(ctx, PrepareReviewRequest{
 		WalletID:  w.ID,
 		Operation: MiningOpFcodDeposit,
-		WENMining: &WENMiningRequest{Cluster: "devnet", FcodAmountAtoms: 1_000_000_000},
+		WENMining: &WENMiningRequest{Cluster: "mainnet-beta", FcodAmountAtoms: 1_000_000_000},
 	}); !errors.Is(err, ErrPolicyDenied) {
-		t.Fatalf("expected ErrPolicyDenied without FCOD config, got %v", err)
+		t.Fatalf("expected ErrPolicyDenied without Mainnet FCOD config, got %v", err)
+	}
+
+	// 1b. Devnet without manual env vars defaults cleanly to pinned Devnet FCOD vault.
+	if revDef, err := svc.PrepareReview(ctx, PrepareReviewRequest{
+		WalletID:  w.ID,
+		Operation: MiningOpFcodDeposit,
+		WENMining: &WENMiningRequest{Cluster: "devnet", FcodAmountAtoms: 1_000_000_000},
+	}); err != nil || len(revDef.Programs) == 0 || revDef.Programs[len(revDef.Programs)-1] != onchain.FcodStakingDevnetProgramID {
+		t.Fatalf("expected pinned Devnet FCOD defaults (%s), got rev=%+v err=%v", onchain.FcodStakingDevnetProgramID, revDef, err)
 	}
 
 	// 2. With valid Devnet FCOD vault env config -> owner PrepareReview succeeds, autonomous actor denied!
@@ -157,5 +167,26 @@ func TestFcodCustodyOpsRequireEnvConfigAndOwnerAuth(t *testing.T) {
 	}
 	if _, err := svc.ExecuteNativeReview(ctx, w.ID, rev.ID, "owner"); err != nil {
 		t.Fatalf("expected owner FCOD deposit execution to succeed, got %v", err)
+	}
+}
+
+func TestResolveOutputDecimalsWENSATAndBTC(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		mint string
+		want uint8
+	}{
+		{"9GYRUQfTjz68Fuab7Mt1r9F8NT7YpV7qKyARw66RRwUE", 9},
+		{onchain.WENMiningDevnetQAMint, 9},
+		{onchain.SOL, 9},
+		{onchain.USDC, 6},
+		{"cbbtcf3aa214zXHbiAZQwf4122FBYbraNdFqgw4iMij", 8},
+		{"2bBh5wMSYniLm8jpH9JtR4sxw4BCx7Q2q2AkX2FmGsd9", 8},
+		{onchain.WENMiningDevnetQABTCMint, 8},
+	}
+	for _, tc := range cases {
+		if got := resolveOutputDecimals(tc.mint, 0, 0); got != tc.want {
+			t.Fatalf("resolveOutputDecimals(%s) = %d, want %d", tc.mint, got, tc.want)
+		}
 	}
 }

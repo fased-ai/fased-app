@@ -16,7 +16,7 @@ import (
 const (
 	balanceCacheTTL         = 20 * time.Second
 	historyCacheTTL         = 60 * time.Second
-	blockhashCacheTTL       = 10 * time.Second
+	blockhashCacheTTL       = 4 * time.Second
 	altCacheTTL             = 5 * time.Minute
 	solPriceCacheTTL        = 5 * time.Minute
 	maxTxBySigCacheEntries  = 1000

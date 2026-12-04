@@ -533,6 +533,16 @@ func (c *SocketClient) ReadWalletAccountsSlicedRPC(ctx context.Context, walletID
 	return out, err
 }
 
+func (c *SocketClient) ReadDefaultSolanaAccountsSlicedRPC(ctx context.Context, addrs []string, offset, length int) (WalletAccountsRPCResult, error) {
+	var out WalletAccountsRPCResult
+	body := map[string]any{"addrs": addrs}
+	if offset >= 0 && length > 0 {
+		body["dataSlice"] = map[string]int{"offset": offset, "length": length}
+	}
+	err := c.do(ctx, http.MethodPost, "/v1/rpc/default/accounts", body, &out)
+	return out, err
+}
+
 func (c *SocketClient) ReadWalletRecentBlockhashRPC(ctx context.Context, walletID string) ([32]byte, uint64, error) {
 	var resp struct {
 		Blockhash            string `json:"blockhash"`

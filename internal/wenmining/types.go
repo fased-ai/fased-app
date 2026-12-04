@@ -31,6 +31,8 @@ type Config struct {
 	KeeperInterval       time.Duration          // optional self-keeper poll cadence (defaults to 10s)
 	ManifestSyncInterval time.Duration          // optional manifest sync interval (defaults to 6h)
 	FixtureMode          bool
+	RequireActivation    bool                                     // live installs default mining_enabled=false & self_keeper_enabled=false until user activates
+	DefaultDevnetProfile string                                   // "qa" | "release" (defaults to "release" in isolated unit tests, "qa" in live Core Store)
 	OnRPCUsage           func(host, method string, credits int64) // optional telemetry/quota callback for direct RPC calls
 	HTTPClient           any                                      // optional *http.Client
 	Now                  any                                      // optional func() time.Time
@@ -108,37 +110,43 @@ type RoundBucket struct {
 
 // RoundTelemetry captures the current or historical WEN mining round window.
 type RoundTelemetry struct {
-	Cluster           string        `json:"cluster"`
-	ProgramID         string        `json:"programId"`
-	LedgerID          string        `json:"ledgerId"`
-	Epoch             int64         `json:"epoch,omitempty"`
-	RoundSlot         uint64        `json:"roundSlot"`
-	Phase             string        `json:"phase"` // commit | reveal | locked | settle | settled
-	EndsAt            int64         `json:"endsAt"`
-	RemainingSec      int64         `json:"remainingSec"`
-	LiveRaceSlot      uint64        `json:"liveRaceSlot,omitempty"`
-	LiveRaceStartSec  int64         `json:"liveRaceStartSec,omitempty"`
-	LiveRaceEndSec    int64         `json:"liveRaceEndSec,omitempty"`
-	LiveOracleOpenUSD float64       `json:"liveOracleOpenUsd,omitempty"`
-	LiveRaceInnerBps  int           `json:"liveRaceInnerBps,omitempty"`
-	LiveRaceOuterBps  int           `json:"liveRaceOuterBps,omitempty"`
-	OpenPriceUSD      float64       `json:"openPriceUsd"`
-	MarkPriceUSD      float64       `json:"markPriceUsd"`
-	MoveBps           int           `json:"moveBps"`
-	WinningRange      *uint8        `json:"winningRange,omitempty"`
-	InnerBps          int           `json:"innerBps"`
-	OuterBps          int           `json:"outerBps"`
-	TotalPoolSOL      float64       `json:"totalPoolSol"`
-	MinerCount        uint32        `json:"minerCount"`
-	BTCVaultSat       uint64        `json:"btcVaultSat,omitempty"`
-	CrowdHidden       bool          `json:"crowdHidden,omitempty"`
-	Buckets           []RoundBucket `json:"buckets"`
-	Source            string        `json:"source"` // devnet-rpc | cached | simulation
-	BPFVerified       bool          `json:"bpfVerified"`
-	DeployedSHA256    string        `json:"deployedSha256"`
-	RoundAvailable    bool          `json:"roundAvailable"`
-	CanOpenRound      bool          `json:"canOpenRound,omitempty"`
-	PublicOpenInSec   int64         `json:"publicOpenInSec,omitempty"`
+	Cluster               string        `json:"cluster"`
+	ProgramID             string        `json:"programId"`
+	LedgerID              string        `json:"ledgerId"`
+	Epoch                 int64         `json:"epoch,omitempty"`
+	RoundSlot             uint64        `json:"roundSlot"`
+	Phase                 string        `json:"phase"` // commit | reveal | locked | settle | settled
+	EndsAt                int64         `json:"endsAt"`
+	RemainingSec          int64         `json:"remainingSec"`
+	LiveRaceSlot          uint64        `json:"liveRaceSlot,omitempty"`
+	LiveRaceStartSec      int64         `json:"liveRaceStartSec,omitempty"`
+	LiveRaceEndSec        int64         `json:"liveRaceEndSec,omitempty"`
+	LiveOracleOpenUSD     float64       `json:"liveOracleOpenUsd,omitempty"`
+	LiveRaceInnerBps      int           `json:"liveRaceInnerBps,omitempty"`
+	LiveRaceOuterBps      int           `json:"liveRaceOuterBps,omitempty"`
+	OpenPriceUSD          float64       `json:"openPriceUsd"`
+	MarkPriceUSD          float64       `json:"markPriceUsd"`
+	MoveBps               int           `json:"moveBps"`
+	WinningRange          *uint8        `json:"winningRange,omitempty"`
+	InnerBps              int           `json:"innerBps"`
+	OuterBps              int           `json:"outerBps"`
+	TotalPoolSOL          float64       `json:"totalPoolSol"`
+	MinerCount            uint32        `json:"minerCount"`
+	BTCVaultSat           uint64        `json:"btcVaultSat,omitempty"`
+	CrowdHidden           bool          `json:"crowdHidden,omitempty"`
+	Buckets               []RoundBucket `json:"buckets"`
+	Source                string        `json:"source"` // devnet-rpc | mainnet-rpc | cached | simulation
+	BPFVerified           bool          `json:"bpfVerified"`
+	DeployedSHA256        string        `json:"deployedSha256"`
+	RoundAvailable        bool          `json:"roundAvailable"`
+	CanOpenRound          bool          `json:"canOpenRound,omitempty"`
+	PublicOpenInSec       int64         `json:"publicOpenInSec,omitempty"`
+	OracleQuorumThreshold uint8         `json:"oracleQuorumThreshold,omitempty"`
+	OracleOpenVotes       uint8         `json:"oracleOpenVotes,omitempty"`
+	OracleCloseVotes      uint8         `json:"oracleCloseVotes,omitempty"`
+	OracleHealthy         bool          `json:"oracleHealthy,omitempty"`
+	UsingPublicFallback   bool          `json:"usingPublicFallback,omitempty"`
+	DevnetProfile         string        `json:"devnetProfile,omitempty"`
 }
 
 // StreakEntry records one settled round chip for the 24-round streak strip.
@@ -827,16 +835,121 @@ type CommitPreview struct {
 	MainnetReason  string    `json:"mainnetReason,omitempty"`
 }
 
+// MiningRecorderStatus summarizes the isolated WEN mining BTC/USD price recorder.
+type MiningRecorderStatus struct {
+	Running           bool    `json:"running"`
+	ActiveFeed        string  `json:"activeFeed"`
+	Connection        string  `json:"connection"`
+	Stale             bool    `json:"stale"`
+	LivePrice         float64 `json:"livePrice,omitempty"`
+	Open10m           float64 `json:"open10m,omitempty"`
+	MoveBps10m        int     `json:"moveBps10m"`
+	BarsStored        int64   `json:"barsStored"`
+	ConsensusAgreeing int     `json:"consensusAgreeing,omitempty"`
+	OracleRefPriceUSD float64 `json:"oracleRefPriceUsd,omitempty"`
+}
+
+// MiningLifecycleStatus reports the 3-stage Sovereign WEN Mining activation state.
+type MiningLifecycleStatus struct {
+	Stage               string               `json:"stage"` // inactive | pricing_only | ready | stopping
+	MiningEnabled       bool                 `json:"miningEnabled"`
+	MiningStopping      bool                 `json:"miningStopping"`
+	SelfKeeperEnabled   bool                 `json:"selfKeeperEnabled"`
+	DevnetProfile       string               `json:"devnetProfile"` // qa | release
+	WalletBound         bool                 `json:"walletBound"`
+	WalletID            string               `json:"walletId,omitempty"`
+	WalletPublicKey     string               `json:"walletPublicKey,omitempty"`
+	RPCVerified         bool                 `json:"rpcVerified"`
+	UsingPublicFallback bool                 `json:"usingPublicFallback"`
+	RPCHost             string               `json:"rpcHost,omitempty"`
+	Recorder            MiningRecorderStatus `json:"recorder"`
+	SelfKeeper          SelfKeeperStatus     `json:"selfKeeper"`
+}
+
+// StopPreflightStatus inventories every open commitment, reward, nonce, or stake
+// before allowing complete mining & price-recorder shutdown.
+type StopPreflightStatus struct {
+	Cluster                  string   `json:"cluster"`
+	WalletID                 string   `json:"walletId,omitempty"`
+	ActiveSessions           int      `json:"activeSessions"`
+	UnrevealedCommits        int      `json:"unrevealedCommits"`
+	InFlightRounds           int      `json:"inFlightRounds"`
+	ClaimableRounds          int      `json:"claimableRounds"`
+	ClaimableSolLamports     uint64   `json:"claimableSolLamports,string"`
+	ClaimableSatAtoms        uint64   `json:"claimableSatAtoms,string"`
+	ClaimableBtcAtoms        uint64   `json:"claimableBtcAtoms,string"`
+	OpenNonces               int      `json:"openNonces"`
+	WensatWarmingAtoms       uint64   `json:"wensatWarmingAtoms,string"`
+	WensatActiveAtoms        uint64   `json:"wensatActiveAtoms,string"`
+	WensatPendingRewardAtoms uint64   `json:"wensatPendingRewardBtcAtoms,string"`
+	FcodDepositedAtoms       uint64   `json:"fcodDepositedAtoms,string"`
+	FcodXfcodAtoms           uint64   `json:"fcodXfcodAtoms,string"`
+	CanStopCompletely        bool     `json:"canStopCompletely"`
+	BlockingReasons          []string `json:"blockingReasons"`
+}
+
+// ReconcileStopRequest triggers graceful drain/claim/nonce/staking reconcile before stopping.
+type ReconcileStopRequest struct {
+	WalletID       string                       `json:"walletId"`
+	Cluster        string                       `json:"cluster,omitempty"`
+	IncludeStaking bool                         `json:"includeStaking,omitempty"`
+	ClaimDests     []custody.WENMiningClaimDest `json:"claimDests,omitempty"`
+}
+
+// ReconcileStopAction summarizes one executed or skipped cleanup step.
+type ReconcileStopAction struct {
+	Step        string `json:"step"`
+	Status      string `json:"status"` // done | skipped | error
+	Detail      string `json:"detail"`
+	TxSignature string `json:"txSignature,omitempty"`
+}
+
+// ReconcileStopResult returns all cleanup actions plus refreshed stop preflight checks.
+type ReconcileStopResult struct {
+	Actions   []ReconcileStopAction `json:"actions"`
+	Preflight StopPreflightStatus   `json:"preflight"`
+}
+
+// DeactivateMiningRequest completes Stage 2 -> Stage 0 shutdown after preflight checks.
+type DeactivateMiningRequest struct {
+	WalletID           string `json:"walletId,omitempty"`
+	Cluster            string `json:"cluster,omitempty"`
+	Force              bool   `json:"force,omitempty"`
+	AcknowledgeForfeit bool   `json:"acknowledgeForfeit,omitempty"`
+}
+
+// RPCTestRequest validates a candidate or configured Solana RPC URL without exposing credentials.
+type RPCTestRequest struct {
+	WalletID string `json:"walletId,omitempty"`
+	Cluster  string `json:"cluster,omitempty"`
+	RPCURL   string `json:"rpcUrl,omitempty"`
+}
+
+// RPCTestResult returns sanitized RPC verification diagnostics.
+type RPCTestResult struct {
+	OK            bool   `json:"ok"`
+	SanitizedHost string `json:"sanitizedHost,omitempty"`
+	GenesisHash   string `json:"genesisHash,omitempty"`
+	Cluster       string `json:"cluster,omitempty"`
+	Slot          uint64 `json:"slot,omitempty"`
+	LatencyMs     int64  `json:"latencyMs,omitempty"`
+	WitnessStatus string `json:"witnessStatus,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
 // MiningStatus bundles active cluster posture, round telemetry, streak, presets, and sessions.
 type MiningStatus struct {
-	Cluster         string           `json:"cluster"`
-	MainnetEnabled  bool             `json:"mainnetEnabled"`
-	MainnetGateNote string           `json:"mainnetGateNote"`
-	Round           RoundTelemetry   `json:"round"`
-	Streak          []StreakEntry    `json:"streak"`
-	Presets         []StrategyPreset `json:"presets"`
-	SavedStrategies []SavedStrategy  `json:"savedStrategies,omitempty"`
-	Sessions        []SessionRecord  `json:"sessions"`
+	Cluster             string                `json:"cluster"`
+	DevnetProfile       string                `json:"devnetProfile,omitempty"`
+	UsingPublicFallback bool                  `json:"usingPublicFallback,omitempty"`
+	MainnetEnabled      bool                  `json:"mainnetEnabled"`
+	MainnetGateNote     string                `json:"mainnetGateNote"`
+	Lifecycle           MiningLifecycleStatus `json:"lifecycle"`
+	Round               RoundTelemetry        `json:"round"`
+	Streak              []StreakEntry         `json:"streak"`
+	Presets             []StrategyPreset      `json:"presets"`
+	SavedStrategies     []SavedStrategy       `json:"savedStrategies,omitempty"`
+	Sessions            []SessionRecord       `json:"sessions"`
 }
 
 // FcodStakingPolicy captures public FCOD/xFCOD fee-share and stream economics.

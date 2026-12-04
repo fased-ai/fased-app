@@ -57,6 +57,7 @@ type rpcSnapshot struct {
 	UpgradeAuthorityKnown bool
 	ProgramLive           bool
 	MinerBTCVaultFrozen   bool
+	UsingPublicFallback   bool
 	ClaimableItems        []ClaimableRoundItem
 }
 
@@ -72,13 +73,20 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 	c := normalizeCluster(cluster)
 	devProg := custody.EffectiveDevnetProgramID()
 	devLedger := custody.EffectiveDevnetLedgerID()
+	devBTCMint := onchain.WENMiningDevnetBTCMint
+	explicitDevOverride := strings.TrimSpace(devProg) != onchain.WENMiningDevnetProgramID
+	if !explicitDevOverride && c == "devnet" && e.DevnetProfile() == DevnetProfileQA {
+		devProg = onchain.WENMiningDevnetQAProgramID
+		devLedger = onchain.WENMiningDevnetQALedgerID
+		devBTCMint = onchain.WENMiningDevnetQABTCMint
+	}
 	devMint, _ := onchain.WENMiningMintPDA(devProg, devLedger)
 	out := clusterBinding{
 		Cluster:   c,
 		ProgramID: devProg,
 		LedgerID:  devLedger,
 		Mint:      devMint,
-		BTCMint:   onchain.WENMiningDevnetBTCMint,
+		BTCMint:   devBTCMint,
 		Enabled:   c == "devnet",
 	}
 	if e.custody == nil {
@@ -107,8 +115,8 @@ func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clus
 		return out
 	}
 	if cl, ok := vm.Payload.Clusters["devnet"]; ok && cl.Status == "active" && strings.TrimSpace(cl.ProgramID) != "" && strings.TrimSpace(cl.LedgerID) != "" {
-		// Honor explicit env override when set; otherwise prefer active verified manifest.
-		if strings.TrimSpace(custody.EffectiveDevnetProgramID()) == onchain.WENMiningDevnetProgramID {
+		// Honor explicit env override or Devnet QA profile; otherwise prefer active verified release manifest.
+		if !explicitDevOverride && e.DevnetProfile() != DevnetProfileQA {
 			out.ProgramID = strings.TrimSpace(cl.ProgramID)
 			out.LedgerID = strings.TrimSpace(cl.LedgerID)
 			out.Mint = nonEmptyStr(cl.Mint, devMint)
@@ -327,11 +335,24 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
 					src = "mainnet-rpc"
 				}
+				pubFB := strings.EqualFold(res.RPCHost, custody.OfficialDevnetRPC) || strings.EqualFold(res.RPCHost, custody.OfficialMainnetRPC)
+				e.recordRPCSource(res.RPCHost, pubFB)
 				return res.Accounts, res.Owners, res.Lamports, src, nil
 			}
 			// Do not fall back from mainnet to public devnet RPC on mainnet cluster.
 			if c == "mainnet-beta" {
 				return nil, nil, nil, "mainnet-rpc", err
+			}
+		} else if res, err := e.custody.ReadDefaultSolanaAccountsSlicedRPC(ctx, addrs, offset, length); err == nil {
+			rawResCluster := strings.ToLower(strings.TrimSpace(res.Cluster))
+			if rawResCluster == "" || rawResCluster == "custom" || normalizeCluster(rawResCluster) == c {
+				src := "devnet-rpc"
+				if rawResCluster == "mainnet-beta" || (rawResCluster == "custom" && c == "mainnet-beta") {
+					src = "mainnet-rpc"
+				}
+				pubFB := strings.EqualFold(res.RPCHost, custody.OfficialDevnetRPC) || strings.EqualFold(res.RPCHost, custody.OfficialMainnetRPC)
+				e.recordRPCSource(res.RPCHost, pubFB)
+				return res.Accounts, res.Owners, res.Lamports, src, nil
 			}
 		}
 	}
@@ -339,9 +360,12 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 		return nil, nil, nil, "simulation", errors.New("fixture mode")
 	}
 	if c == "mainnet-beta" {
-		return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet")
+		return nil, nil, nil, "mainnet-rpc", errors.New("mainnet RPC requires bound mining wallet or workspace default RPC")
 	}
 	accts, owners, lamps, err := e.getMultipleAccountsSlicedRaw(ctx, addrs, offset, length)
+	if err == nil {
+		e.recordRPCSource(sanitizeRPCHost(e.devnetRPC), true)
+	}
 	return accts, owners, lamps, "devnet-rpc", err
 }
 
@@ -1019,6 +1043,9 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			MainnetActive: bind.Enabled && c == "mainnet-beta",
 			ProgramLive:   len(raws) > 0 && len(raws[0]) > 0,
 		}
+		e.cacheMu.RLock()
+		out.UsingPublicFallback = e.lastUsingPublicFallback
+		e.cacheMu.RUnlock()
 		if len(raws) > 1 && len(raws[1]) == onchain.WENMiningSpaceRuntime {
 			if rt, dErr := onchain.DecodeWENMiningRuntime(raws[1]); dErr == nil {
 				out.Runtime = &rt
@@ -1260,6 +1287,19 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			RoundSlot:     slot,
 			EndsAt:        endsAt,
 			ProgramLive:   true,
+		}
+	}
+	if !e.IsMiningEnabled() {
+		slot, endsAt := deriveWENMiningSlot(nowSec, nil)
+		return rpcSnapshot{
+			Source:        "stopped",
+			ProgramID:     bind.ProgramID,
+			LedgerID:      bind.LedgerID,
+			Mint:          bind.Mint,
+			BTCMint:       bind.BTCMint,
+			MainnetActive: bind.Enabled && c == "mainnet-beta",
+			RoundSlot:     slot,
+			EndsAt:        endsAt,
 		}
 	}
 
