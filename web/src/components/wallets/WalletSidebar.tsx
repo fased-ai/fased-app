@@ -112,7 +112,7 @@ export function WalletSidebar({
   return (
     <aside className="wt-wpanel wt-wsiderail" aria-label={t("Wallets")}>
       <div className="wt-wsiderail-head">
-        <h1>{t("Wallets")}</h1>
+        <h2 className="wt-wsiderail-title">{t("Wallets")}</h2>
         <div className="wt-wsiderail-tools">
           <button
             type="button"

@@ -13,7 +13,7 @@ function WalletsDisconnected() {
   const { t } = useUI();
   const { openSettingsModal } = useWorkspace();
   return (
-    <div className="wt-wallets-root">
+    <div className="wt-pane-shell wt-wallets-root">
       <section className="wt-wpanel wt-wempty-hero">
         <h1>{t("Wallets")}</h1>
         <button

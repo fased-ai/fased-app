@@ -453,6 +453,11 @@
   color: var(--wt-text);
 }
 
+:root.wt button.wt-btn-soft.is-danger {
+  color: var(--wt-danger);
+  background: var(--wt-danger-bg);
+}
+
 .f-tab-count,
 .wt-tab-count {
   padding: 1px 6px;
