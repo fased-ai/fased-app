@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink } from "../../icons";
@@ -26,6 +26,14 @@ import {
 } from "./mine-format";
 
 const MIN_STAKE_ATOMS_DEFAULT = 1_000_000_000n;
+
+function readStakeAssetFromHash(): "wensat" | "fcod" {
+  if (typeof window === "undefined") return "wensat";
+  const q = window.location.hash.split("?")[1] ?? "";
+  return new URLSearchParams(q).get("asset")?.toLowerCase() === "fcod"
+    ? "fcod"
+    : "wensat";
+}
 
 function shortAddr(addr: string): string {
   if (!addr || addr.length <= 10) return addr || "—";
@@ -205,7 +213,6 @@ export function computeStakingYieldSummary({
   nowSec,
   poolActiveBig,
   activeBig,
-  addedActiveBig,
   btcUsd,
   wensatUsd,
 }: {
@@ -215,7 +222,7 @@ export function computeStakingYieldSummary({
   nowSec: number;
   poolActiveBig: bigint;
   activeBig: bigint;
-  addedActiveBig: bigint;
+  addedActiveBig?: bigint;
   btcUsd: number | null;
   wensatUsd: number | null;
 }): StakingYieldSummary {
@@ -245,9 +252,7 @@ export function computeStakingYieldSummary({
       ? (remBtc * 86400) / streamRemSec
       : trailing24hStakingBtc > 0
         ? trailing24hStakingBtc
-        : remBtc > 0
-          ? remBtc
-          : null;
+        : null;
 
   const activeWensat = Number(poolActiveBig) / 1e9;
   const dailyBtcPer1k =
@@ -263,18 +268,11 @@ export function computeStakingYieldSummary({
   });
 
   let estUser24hBtc: number | null = null;
-  if (dailyPoolBtc !== null) {
-    if (addedActiveBig > 0n) {
-      const denom = Number(poolActiveBig + addedActiveBig) / 1e9;
-      const mine = Number(activeBig + addedActiveBig) / 1e9;
-      estUser24hBtc =
-        denom > 0 && mine > 0 ? dailyPoolBtc * (mine / denom) : null;
-    } else {
-      const denom = Number(poolActiveBig) / 1e9;
-      const mine = Number(activeBig) / 1e9;
-      estUser24hBtc =
-        denom > 0 && mine > 0 ? dailyPoolBtc * (mine / denom) : null;
-    }
+  if (dailyPoolBtc !== null && activeBig > 0n && poolActiveBig > 0n) {
+    const denom = Number(poolActiveBig) / 1e9;
+    const mine = Number(activeBig) / 1e9;
+    estUser24hBtc =
+      denom > 0 && mine > 0 ? dailyPoolBtc * (mine / denom) : null;
   }
 
   return {
@@ -308,6 +306,7 @@ export interface MineStakePageProps {
   uncertain?: boolean;
   onFcodDeposit?: (amountFcod: number) => void;
   onFcodRedeem?: (amountXfcod: number) => void;
+  onRefreshStaking?: () => void;
   onAddWallet?: () => void;
   onNavigateMine?: () => void;
 }
@@ -333,11 +332,36 @@ export function MineStakePage({
   uncertain = false,
   onFcodDeposit,
   onFcodRedeem,
+  onRefreshStaking,
   onAddWallet,
   onNavigateMine,
 }: MineStakePageProps) {
   const { t } = useUI();
-  const [activeAsset, setActiveAsset] = useState<"wensat" | "fcod">("wensat");
+  const [activeAsset, setActiveAssetState] = useState<"wensat" | "fcod">(
+    readStakeAssetFromHash,
+  );
+  const maturedRefreshedRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onHash = () => setActiveAssetState(readStakeAssetFromHash());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  const selectAsset = (next: "wensat" | "fcod") => {
+    setActiveAssetState(next);
+    if (
+      typeof window !== "undefined" &&
+      (window.location.hash === "#mine/stake" ||
+        window.location.hash.startsWith("#mine/stake?"))
+    ) {
+      const target = next === "fcod" ? "#mine/stake?asset=fcod" : "#mine/stake";
+      if (window.location.hash !== target) {
+        window.history.replaceState(null, "", target);
+      }
+    }
+  };
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [midTab, setMidTab] = useState<"inflows" | "contracts">("inflows");
   const [amountSat, setAmountSat] = useState("10");
@@ -412,6 +436,15 @@ export function MineStakePage({
     return () => window.clearInterval(timer);
   }, [isWaitingMaturity, isStreamingBtc, matureAt, streamEndTs]);
 
+  useEffect(() => {
+    if (!isWaitingMaturity || matureAt === null || nowSec < matureAt || busy) {
+      return;
+    }
+    if (maturedRefreshedRef.current === matureAt) return;
+    maturedRefreshedRef.current = matureAt;
+    onRefreshStaking?.();
+  }, [isWaitingMaturity, matureAt, nowSec, busy, onRefreshStaking]);
+
   const mintedSupplyBig = satToAtomsBig(
     stats?.mintedSat ?? stats?.circulatingSupplySat ?? 0,
   );
@@ -470,10 +503,6 @@ export function MineStakePage({
   );
 
   const autoPromoteBig = staking?.canActivate ? pendingBig : 0n;
-  const addedActiveForEst =
-    mode === "stake" && parsedAtoms && parsedAtoms > 0n
-      ? autoPromoteBig + parsedAtoms
-      : 0n;
 
   const liveBtcUsd = useMemo(() => {
     if (typeof btcUsd === "number" && Number.isFinite(btcUsd) && btcUsd > 0) {
@@ -496,7 +525,6 @@ export function MineStakePage({
         nowSec,
         poolActiveBig,
         activeBig,
-        addedActiveBig: addedActiveForEst,
         btcUsd: liveBtcUsd,
         wensatUsd: stats?.lpMarket?.priceUsd ?? null,
       }),
@@ -507,11 +535,32 @@ export function MineStakePage({
       nowSec,
       poolActiveBig,
       activeBig,
-      addedActiveForEst,
       liveBtcUsd,
       stats?.lpMarket?.priceUsd,
     ],
   );
+
+  const fallbackDailyBtc = (() => {
+    const totBtc = Number(totalBtcDistributedAtoms) / 1e8;
+    if (totBtc <= 0) return null;
+    const gradSec = Number(stats?.graduatedAt || 0);
+    const spanDays =
+      gradSec > 0 && nowSec > gradSec
+        ? Math.max(1, (nowSec - gradSec) / 86400)
+        : Math.max(1, (rounds.length || 144) / 144);
+    return totBtc / spanDays;
+  })();
+  const effectiveDailyPool = yieldSummary.dailyPoolBtc ?? fallbackDailyBtc;
+  const typedEst24hBtc = (() => {
+    if (effectiveDailyPool === null) return null;
+    if (mode === "stake" && parsedAtoms !== null && parsedAtoms > 0n) {
+      const typedSat = Number(parsedAtoms) / 1e9;
+      const denom =
+        Number(poolActiveBig) / 1e9 + Number(autoPromoteBig) / 1e9 + typedSat;
+      return denom > 0 ? effectiveDailyPool * (typedSat / denom) : null;
+    }
+    return yieldSummary.estUser24hBtc;
+  })();
 
   const nonNormalPhaseLabel = staking
     ? paused
@@ -649,19 +698,21 @@ export function MineStakePage({
       : 0;
   const warmupPct = staking?.canActivate
     ? 100
-    : matureAt && matureAt > nowSec
-      ? Math.max(
-          4,
-          Math.min(
-            99,
-            Math.round(
-              ((warmupWindowSec - Math.min(warmupWindowSec, warmupRemSec)) /
-                warmupWindowSec) *
-                100,
+    : matureAt !== null && nowSec >= matureAt
+      ? 99
+      : matureAt && matureAt > nowSec
+        ? Math.max(
+            4,
+            Math.min(
+              99,
+              Math.round(
+                ((warmupWindowSec - Math.min(warmupWindowSec, warmupRemSec)) /
+                  warmupWindowSec) *
+                  100,
+              ),
             ),
-          ),
-        )
-      : 50;
+          )
+        : 0;
   const warmupR = 17;
   const warmupC = 2 * Math.PI * warmupR;
   const warmupArc = (warmupPct / 100) * warmupC;
@@ -734,8 +785,19 @@ export function MineStakePage({
         type="button"
         role="tab"
         aria-selected={activeAsset === "wensat"}
+        title={
+          activeAsset === "wensat"
+            ? "Switch staking vault"
+            : "Switch to Satcoin staking"
+        }
         className={`wrx-stake-switch-tab${activeAsset === "wensat" ? " is-active" : ""}`}
-        onClick={() => setActiveAsset("wensat")}
+        onClick={() => {
+          if (activeAsset !== "wensat") {
+            selectAsset("wensat");
+          } else {
+            setShowVaultModal(true);
+          }
+        }}
       >
         <img
           className="wrx-asset-logo"
@@ -762,7 +824,7 @@ export function MineStakePage({
         role="tab"
         aria-selected={activeAsset === "fcod"}
         className={`wrx-stake-switch-tab wrx-stake-fcod-tab${activeAsset === "fcod" ? " is-active" : ""}`}
-        onClick={() => setActiveAsset("fcod")}
+        onClick={() => selectAsset("fcod")}
       >
         <span className="wrx-stake-asset-monogram" aria-hidden="true">
           F
@@ -805,7 +867,7 @@ export function MineStakePage({
               type="button"
               className={`wrx-market-row${activeAsset === v.id ? " is-active" : ""}`}
               onClick={() => {
-                setActiveAsset(v.id);
+                selectAsset(v.id);
                 setShowVaultModal(false);
               }}
             >
@@ -1270,20 +1332,7 @@ export function MineStakePage({
         <div className="wrx-stake-mid mine-stake-mid">
           <section className="wrx-card wrx-chart-card" aria-label="BTC Rewards">
             <header>
-              <div className="wrx-perf-head-l">
-                <h2>{t("BTC Rewards")}</h2>
-                {hoveredInflow && (
-                  <span className="wrx-perf-hover-readout">
-                    #{hoveredInflow.roundSlot} · +
-                    {formatSolHuman(
-                      solToLamportsBig(
-                        hoveredInflow.stakingSolSol ?? 0,
-                      ).toString(),
-                    )}{" "}
-                    SOL
-                  </span>
-                )}
-              </div>
+              <h2>{t("BTC Rewards")}</h2>
               {isStreamingBtc ? (
                 <span
                   className="wrx-stream-pill"
@@ -1421,7 +1470,7 @@ export function MineStakePage({
                         <b>{formatDuration(streamRemSec)}</b>
                         {userStreamBtcAtoms > 0n
                           ? ` · Your share ${formatBtcHuman(userStreamBtcAtoms.toString())} BTC`
-                          : ` · ${formatBtcHuman(streamRemainingBtcAtoms.toString())} BTC`}
+                          : ` · ${formatBtcHuman(streamRemainingBtcAtoms.toString())} BTC left`}
                       </>
                     ) : (
                       <span>13% protocol SOL → 24h BTC stream</span>
@@ -1815,7 +1864,7 @@ export function MineStakePage({
             ) : (
               <>
                 <div className="wrx-amount-meta">
-                  <span>{mode === "stake" ? t("Wallet") : t("Staked")}</span>
+                  <span>{mode === "stake" ? t("Available") : t("Staked")}</span>
                   <b title={exactTip(sourceAtoms.toString(), 9, "WENSAT")}>
                     {formatSatHuman(sourceAtoms.toString())} WENSAT
                   </b>
@@ -1911,30 +1960,24 @@ export function MineStakePage({
                     <dt>{t("Minimum")}</dt>
                     <dd>{formatSatHuman(minStakeAtoms.toString())} WENSAT</dd>
                   </div>
-                  {projection.projectedSharePct !== null && (
-                    <div>
-                      <dt>{t("Share")}</dt>
-                      <dd>{projection.projectedSharePct}%</dd>
-                    </div>
-                  )}
-                  {yieldSummary.estUser24hBtc !== null && (
+                  {typedEst24hBtc !== null && (
                     <>
                       <div>
                         <dt>{t("Est. 24h")}</dt>
                         <dd className="wrx-lb-pos">
-                          {fmtBtcFloat(yieldSummary.estUser24hBtc)} BTC
+                          {fmtBtcFloat(typedEst24hBtc)} BTC
                         </dd>
                       </div>
                       <div>
                         <dt>{t("Est. 7d")}</dt>
                         <dd className="wrx-lb-pos">
-                          {fmtBtcFloat(yieldSummary.estUser24hBtc * 7)} BTC
+                          {fmtBtcFloat(typedEst24hBtc * 7)} BTC
                         </dd>
                       </div>
                       <div>
                         <dt>{t("Est. 30d")}</dt>
                         <dd className="wrx-lb-pos">
-                          {fmtBtcFloat(yieldSummary.estUser24hBtc * 30)} BTC
+                          {fmtBtcFloat(typedEst24hBtc * 30)} BTC
                         </dd>
                       </div>
                     </>

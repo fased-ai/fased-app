@@ -534,7 +534,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
       .click();
   }
   await expect(
-    page.getByRole("heading", { name: "xFCOD Share Vault", exact: true }),
+    page.getByRole("heading", { name: "Liquid xFCOD Vault", exact: true }),
   ).toBeVisible();
   const fcodA11y = await auditPageAccessibility(page, {
     checkContrast: true,

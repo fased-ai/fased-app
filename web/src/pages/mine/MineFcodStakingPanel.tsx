@@ -51,6 +51,94 @@ function parsePositiveAmount(raw: string): number | null {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
+export function parseFcodAtoms(raw: string, decimals: number): bigint | null {
+  const trimmed = raw.trim();
+  if (!/^(0|[1-9][0-9]*)(\.[0-9]+)?$/.test(trimmed)) return null;
+  const [whole, fracRaw = ""] = trimmed.split(".");
+  const frac = fracRaw.slice(0, decimals).padEnd(decimals, "0");
+  const scale = 10n ** BigInt(decimals);
+  const atoms = BigInt(whole) * scale + BigInt(frac || "0");
+  return atoms > 0n ? atoms : null;
+}
+
+function numberToAtomsBig(val: number, decimals: number): bigint {
+  if (!Number.isFinite(val) || val <= 0) return 0n;
+  const fixed = val.toFixed(decimals);
+  const [whole, frac = ""] = fixed.split(".");
+  const scale = 10n ** BigInt(decimals);
+  return BigInt(whole || "0") * scale + BigInt(frac.padEnd(decimals, "0"));
+}
+
+/**
+ * Computes live ERC-4626 xFCOD stake/unstake quotes in exact BigInt atoms
+ * with ceiling exit-fee math matching on-chain custody & WEN FcodStakingPanel.
+ */
+export function computeFcodEstOut({
+  configured,
+  mode,
+  amountInput,
+  decimals,
+  totalShares,
+  effectiveAssetsFcod,
+  exitFeeBps,
+}: {
+  configured: boolean;
+  mode: "stake" | "unstake";
+  amountInput: string;
+  decimals: number;
+  totalShares: number;
+  effectiveAssetsFcod: number;
+  exitFeeBps: number;
+}): {
+  out: number;
+  fee: number;
+  outAtoms: bigint;
+  feeAtoms: bigint;
+  symbol: "FCOD" | "xFCOD";
+} | null {
+  if (!configured) return null;
+  const parsedAtoms = parseFcodAtoms(amountInput, decimals);
+  if (parsedAtoms === null) return null;
+  const VIRTUAL_SHARES = 1_000n;
+  const VIRTUAL_ASSETS = 1_000n;
+  const totalSharesAtoms = numberToAtomsBig(totalShares, decimals);
+  const effectiveAssetsAtoms = numberToAtomsBig(effectiveAssetsFcod, decimals);
+  const div = Math.pow(10, decimals);
+
+  if (mode === "stake") {
+    const outAtoms =
+      (parsedAtoms * (totalSharesAtoms + VIRTUAL_SHARES)) /
+      (effectiveAssetsAtoms + VIRTUAL_ASSETS);
+    return {
+      out: Number(outAtoms) / div,
+      fee: 0,
+      outAtoms,
+      feeAtoms: 0n,
+      symbol: "xFCOD",
+    };
+  }
+
+  if (totalSharesAtoms === 0n || parsedAtoms > totalSharesAtoms) return null;
+  const rem = totalSharesAtoms - parsedAtoms;
+  const gross =
+    rem === 0n
+      ? effectiveAssetsAtoms
+      : (parsedAtoms * (effectiveAssetsAtoms + VIRTUAL_ASSETS)) /
+        (totalSharesAtoms + VIRTUAL_SHARES);
+  const feeAtoms =
+    rem === 0n || exitFeeBps <= 0
+      ? 0n
+      : (gross * BigInt(exitFeeBps) + 9999n) / 10000n;
+  const outAtoms = gross > feeAtoms ? gross - feeAtoms : 0n;
+  return {
+    out: Number(outAtoms) / div,
+    fee: Number(feeAtoms) / div,
+    outAtoms,
+    feeAtoms,
+    symbol: "FCOD",
+  };
+}
+
 function formatExactInput(val: number): string {
   if (!Number.isFinite(val) || val <= 0) return "";
   return val.toFixed(6).replace(/\.?0+$/, "");
@@ -299,33 +387,27 @@ export function MineFcodStakingPanel({
     totalShares,
   ]);
 
-  const estOut = useMemo(() => {
-    if (!configured || parsedAmount === null) return null;
-    if (mode === "stake") {
-      const shares =
-        (parsedAmount * (totalShares + virtualUnits)) /
-        (effectiveAssetsFcod + virtualUnits);
-      return { out: shares, fee: 0, symbol: "xFCOD" };
-    }
-    if (totalShares <= 0 || parsedAmount > totalShares + 1e-9) return null;
-    const rem = Math.max(0, totalShares - parsedAmount);
-    const gross =
-      rem <= 1e-9
-        ? effectiveAssetsFcod
-        : (parsedAmount * (effectiveAssetsFcod + virtualUnits)) /
-          (totalShares + virtualUnits);
-    const fee =
-      rem <= 1e-9 || exitFeeBps === 0 ? 0 : (gross * exitFeeBps) / 10_000;
-    return { out: Math.max(0, gross - fee), fee, symbol: "FCOD" };
-  }, [
-    configured,
-    parsedAmount,
-    mode,
-    totalShares,
-    virtualUnits,
-    effectiveAssetsFcod,
-    exitFeeBps,
-  ]);
+  const estOut = useMemo(
+    () =>
+      computeFcodEstOut({
+        configured,
+        mode,
+        amountInput,
+        decimals: fcodDecimals,
+        totalShares,
+        effectiveAssetsFcod,
+        exitFeeBps,
+      }),
+    [
+      configured,
+      mode,
+      amountInput,
+      fcodDecimals,
+      totalShares,
+      effectiveAssetsFcod,
+      exitFeeBps,
+    ],
+  );
 
   const projectedSharePct = useMemo(() => {
     if (!configured || parsedAmount === null || !estOut) return null;
@@ -630,6 +712,12 @@ export function MineFcodStakingPanel({
                       : "—"}
                   </dd>
                 </div>
+                {configured && (
+                  <div>
+                    <dt>Funding epochs</dt>
+                    <dd>{fcodState?.epochCount ?? 0}</dd>
+                  </div>
+                )}
                 <div>
                   <dt>{t("Buyback SOL")}</dt>
                   <dd
@@ -702,13 +790,13 @@ export function MineFcodStakingPanel({
         <div className="wrx-stake-mid mine-stake-mid">
           <section
             className="wrx-card wrx-chart-card"
-            aria-label="xFCOD Share Vault"
+            aria-label="Liquid xFCOD Vault"
           >
             <header>
-              <h2>{t("xFCOD Share Vault")}</h2>
+              <h2>Liquid xFCOD Vault</h2>
               {isStreaming ? (
                 <span className="wrx-stream-pill">
-                  Streaming {formatCompactNum(streamRemainingFcod)} FCOD ·{" "}
+                  Streaming {formatCompactNum(liveStreamRemainingFcod)} FCOD ·{" "}
                   {formatDuration(streamRemSec)}
                 </span>
               ) : (
@@ -722,13 +810,18 @@ export function MineFcodStakingPanel({
               <div>
                 <strong className="wrx-big-num">
                   1 xFCOD = {rateText} <small>FCOD</small>
+                  {showAppreciation && (
+                    <small className="wrx-kpi-delta wrx-lb-pos">
+                      +{appreciationPct.toFixed(2)}%
+                    </small>
+                  )}
                 </strong>
               </div>
             </div>
 
             <div className="wrx-portfolio-econ-strip">
               <span title="Cumulative SOL deployed into FCOD buybacks across recorded epochs">
-                <em>{t("Buyback SOL")}</em>
+                <em>Cumulative buybacks</em>
                 <b className={totalBuybackSol > 0 ? "wrx-lb-pos" : undefined}>
                   {totalBuybackSol > 0
                     ? `${totalBuybackSol.toFixed(2)} SOL`
@@ -829,7 +922,7 @@ export function MineFcodStakingPanel({
                       <>
                         <i className="wrx-stake-live-dot" aria-hidden="true" />
                         <b>{formatDuration(streamRemSec)}</b>
-                        {` · ${formatCompactNum(streamRemainingFcod)} FCOD`}
+                        {` · ${formatCompactNum(liveStreamRemainingFcod)} FCOD`}
                       </>
                     ) : (
                       <span>
@@ -1344,14 +1437,14 @@ export function MineFcodStakingPanel({
                   aria-pressed={mode === "stake"}
                   onClick={() => switchMode("stake")}
                 >
-                  {t("Deposit")}
+                  {t("Stake")}
                 </button>
                 <button
                   type="button"
                   aria-pressed={mode === "unstake"}
                   onClick={() => switchMode("unstake")}
                 >
-                  {t("Redeem")}
+                  Unstake
                 </button>
               </div>
               <div className="wrx-stake-composer-body mine-stake-composer-body">
@@ -1471,8 +1564,8 @@ export function MineFcodStakingPanel({
                         style={{ margin: "4px 0 0", fontSize: 12 }}
                       >
                         {walletFcod === 0
-                          ? "Acquire at least 1 FCOD to deposit."
-                          : "Minimum deposit is 1 FCOD."}
+                          ? "Acquire at least 1 FCOD to stake."
+                          : "Minimum stake is 1 FCOD."}
                       </p>
                     )}
                   </>
@@ -1492,13 +1585,13 @@ export function MineFcodStakingPanel({
                   >
                     {busy
                       ? mode === "stake"
-                        ? t("Depositing…")
-                        : t("Redeeming…")
+                        ? t("Staking…")
+                        : "Unstaking…"
                       : mode === "stake" && paused
-                        ? t("Vault paused")
+                        ? "Vault paused"
                         : mode === "stake"
-                          ? t("Deposit FCOD")
-                          : t("Redeem xFCOD")}
+                          ? "Stake FCOD"
+                          : "Unstake xFCOD"}
                   </button>
                 </div>
               )}
