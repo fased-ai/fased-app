@@ -608,11 +608,72 @@ export function MineComposer({
                 <span className="wrx-msb-cta">Activity →</span>
               </button>
             )}
-            {/* 1. Strategy header: title LEFT, Smart chip + icons RIGHT */}
-            <div className="wrx-strategy-title mine-sec-head">
-              <span className="mine-sec-title">{t("Strategy")}</span>
-              <div className="wrx-strategy-tools">
-                {onApplySmart && (
+            {/* 1. Compact 6-preset icon bar: 5 built-ins + Custom (opens Allocation modal without wiping!) */}
+            <div
+              className="mine-presets-grid wrx-shapes"
+              role="group"
+              aria-label="Strategy presets"
+            >
+              {standardPresets.map((p) => {
+                const displayName =
+                  p.id === "trend-up" || /^trend\s+up$/i.test(p.name)
+                    ? t("Trend ↑")
+                    : p.id === "trend-down" || /^trend\s+down$/i.test(p.name)
+                      ? t("Trend ↓")
+                      : t(p.name);
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="mine-preset-btn"
+                    data-preset={p.id}
+                    aria-label={displayName}
+                    title={displayName}
+                    aria-pressed={matchedPresetId === p.id}
+                    onClick={() => onSelectPreset(p)}
+                  >
+                    <MinePresetIcon weights={p.bucketsBps} />
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                className="mine-preset-btn"
+                data-preset="custom"
+                aria-label={t("Custom allocation")}
+                title={t("Custom")}
+                aria-pressed={matchedPresetId === "custom"}
+                onClick={() => onOpenAllocationModal()}
+              >
+                <MinePresetIcon weights={weightsBps} />
+              </button>
+            </div>
+
+            {/* 2. Single 28px utility bar: Smart / live hover edge LEFT, Sliders + Share + Saved + Info RIGHT */}
+            <div className="wrx-allocation-title mine-sec-head mine-alloc-head">
+              <div className="wrx-alloc-lead">
+                {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] ? (
+                  <span
+                    className="wrx-alloc-edge-tip"
+                    title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%`}
+                  >
+                    <b>{RANGE_LABELS[hoveredRange]}</b>
+                    <span>
+                      ~{Math.round(hoveredEdgeStats[hoveredRange].poolSharePct)}
+                      % pool
+                    </span>
+                    <em
+                      className={
+                        hoveredEdgeStats[hoveredRange].edgePct >= 0
+                          ? "is-pos"
+                          : "is-neg"
+                      }
+                    >
+                      {hoveredEdgeStats[hoveredRange].edgePct >= 0 ? "+" : ""}
+                      {Math.round(hoveredEdgeStats[hoveredRange].edgePct)}% edge
+                    </em>
+                  </span>
+                ) : onApplySmart ? (
                   <button
                     type="button"
                     className="wrx-smart-chip"
@@ -625,7 +686,18 @@ export function MineComposer({
                   >
                     {t("Smart")}
                   </button>
-                )}
+                ) : null}
+              </div>
+              <div className="wrx-strategy-tools">
+                <button
+                  type="button"
+                  className="mine-inline-icon"
+                  title={t("Fine-tune allocation")}
+                  aria-label={t("Edit allocation")}
+                  onClick={() => onOpenAllocationModal()}
+                >
+                  <SlidersHorizontal size={14} aria-hidden="true" />
+                </button>
                 <button
                   type="button"
                   className="mine-inline-icon"
@@ -660,83 +732,6 @@ export function MineComposer({
                   <InfoCircleIcon />
                 </button>
               </div>
-            </div>
-
-            {/* 2. 6-preset tray: 5 built-ins + Custom (opens Allocation modal without wiping!) */}
-            <div
-              className="mine-presets-grid wrx-shapes"
-              role="group"
-              aria-label="Strategy presets"
-            >
-              {standardPresets.map((p) => {
-                const displayName =
-                  p.id === "trend-up" || /^trend\s+up$/i.test(p.name)
-                    ? t("Trend ↑")
-                    : p.id === "trend-down" || /^trend\s+down$/i.test(p.name)
-                      ? t("Trend ↓")
-                      : t(p.name);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="mine-preset-btn"
-                    data-preset={p.id}
-                    aria-label={displayName}
-                    aria-pressed={matchedPresetId === p.id}
-                    onClick={() => onSelectPreset(p)}
-                  >
-                    <MinePresetIcon weights={p.bucketsBps} />
-                    <span>{displayName}</span>
-                  </button>
-                );
-              })}
-              <button
-                type="button"
-                className="mine-preset-btn"
-                data-preset="custom"
-                aria-label={t("Custom allocation")}
-                aria-pressed={matchedPresetId === "custom"}
-                onClick={() => onOpenAllocationModal()}
-              >
-                <MinePresetIcon weights={weightsBps} />
-                <span>{t("Custom")}</span>
-              </button>
-            </div>
-
-            {/* 3. Clean Allocation header: title + live hover A–E edge LEFT, sliders icon RIGHT */}
-            <div className="wrx-allocation-title mine-sec-head mine-alloc-head">
-              <span className="mine-sec-title">{t("Allocation")}</span>
-              {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] && (
-                <span
-                  className="wrx-alloc-edge-tip"
-                  title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%`}
-                >
-                  <b>{RANGE_LABELS[hoveredRange]}</b>
-                  <span>
-                    ~{Math.round(hoveredEdgeStats[hoveredRange].poolSharePct)}%
-                    pool
-                  </span>
-                  <em
-                    className={
-                      hoveredEdgeStats[hoveredRange].edgePct >= 0
-                        ? "is-pos"
-                        : "is-neg"
-                    }
-                  >
-                    {hoveredEdgeStats[hoveredRange].edgePct >= 0 ? "+" : ""}
-                    {Math.round(hoveredEdgeStats[hoveredRange].edgePct)}% edge
-                  </em>
-                </span>
-              )}
-              <button
-                type="button"
-                className="mine-inline-icon"
-                title={t("Fine-tune allocation")}
-                aria-label={t("Edit allocation")}
-                onClick={() => onOpenAllocationModal()}
-              >
-                <SlidersHorizontal size={14} aria-hidden="true" />
-              </button>
             </div>
 
             <MineAllocationCurve
@@ -800,13 +795,6 @@ export function MineComposer({
                     <strong className="mine-bucket-pct">{pctText}</strong>
                     <small className="mine-bucket-sol" title={bucketSolTip}>
                       <span>{bucketSolShort}</span>
-                      <img
-                        src="/wen/sol-icon.svg"
-                        alt=""
-                        width={12}
-                        height={12}
-                        aria-hidden="true"
-                      />
                     </small>
                   </button>
                 );
@@ -829,7 +817,6 @@ export function MineComposer({
               aria-label={t("Round schedule")}
             >
               <div className="mine-rounds-row">
-                <span className="mine-sec-title">{t("Rounds")}</span>
                 <div
                   className="mine-rounds-chips"
                   role="group"
@@ -925,38 +912,39 @@ export function MineComposer({
 
             {/* 6. Deposit input, quick chips, rolling budget & 2.005x skip-risk */}
             <div className="mine-deposit-sec">
-              <div
-                className="mine-deposit-head"
-                title="Total SOL deposit for this round or multi-round session"
-              >
-                <span className="wrx-deposit-split-wrap">
-                  <b className="wrx-deposit-lbl">{t("Deposit")}</b>
-                  {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
-                    <em className="wrx-deposit-split">
-                      {" "}
-                      · {effectiveRounds}r ×{" "}
-                      {formatSolHuman(budget.perRoundLamports.toString())} SOL
-                    </em>
-                  ) : null}
-                </span>
-                {balanceLamports > 0n && (
-                  <button
-                    type="button"
-                    className="mine-bal-btn"
-                    disabled={balanceLamports <= FEE_BUFFER_LAMPORTS}
-                    title={exactTip(balanceLamports.toString(), 9, "SOL")}
-                    onClick={() => {
-                      if (balanceLamports > 20_000_000n) {
-                        onAmountChange(
-                          formatSolChip(balanceLamports - 20_000_000n),
-                        );
-                      }
-                    }}
-                  >
-                    Bal {formatSolHuman(balanceLamports.toString())} SOL
-                  </button>
-                )}
-              </div>
+              {((effectiveRounds > 1 && budget.perRoundLamports > 0n) ||
+                balanceLamports > 0n) && (
+                <div
+                  className="mine-deposit-head"
+                  title="Total SOL deposit for this round or multi-round session"
+                >
+                  <span className="wrx-deposit-split-wrap">
+                    {effectiveRounds > 1 && budget.perRoundLamports > 0n ? (
+                      <em className="wrx-deposit-split">
+                        {effectiveRounds}r ×{" "}
+                        {formatSolHuman(budget.perRoundLamports.toString())} SOL
+                      </em>
+                    ) : null}
+                  </span>
+                  {balanceLamports > 0n && (
+                    <button
+                      type="button"
+                      className="mine-bal-btn"
+                      disabled={balanceLamports <= FEE_BUFFER_LAMPORTS}
+                      title={exactTip(balanceLamports.toString(), 9, "SOL")}
+                      onClick={() => {
+                        if (balanceLamports > 20_000_000n) {
+                          onAmountChange(
+                            formatSolChip(balanceLamports - 20_000_000n),
+                          );
+                        }
+                      }}
+                    >
+                      Bal {formatSolHuman(balanceLamports.toString())} SOL
+                    </button>
+                  )}
+                </div>
+              )}
 
               <div className="mine-amount-box">
                 <input

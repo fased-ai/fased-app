@@ -16887,6 +16887,243 @@ dialog.mine-dialog .mine-oracle-node-meta {
   color: var(--wt-muted);
 }
 
+.wrx.fased-mine-root .mine-mobile-stats-strip {
+  display: none;
+}
+
+.wrx.fased-mine-root .wrx-alloc-lead {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.wrx.fased-mine-root .mine-composer {
+  height: 100%;
+}
+
+.wrx.fased-mine-root .mine-composer-tabs.wrx-composer-tabs {
+  height: 34px;
+  min-height: 34px;
+}
+
+.wrx.fased-mine-root .mine-composer-tabs.wrx-composer-tabs button {
+  height: 34px;
+  padding: 6px 2px;
+}
+
+.wrx.fased-mine-root .mine-composer-body {
+  gap: 5px;
+  padding: 6px 12px 8px;
+}
+
+.wrx.fased-mine-root .mine-presets-grid.wrx-shapes {
+  padding: 2px;
+  gap: 2px;
+}
+
+.wrx.fased-mine-root .wrx-shapes button.mine-preset-btn {
+  min-height: 28px;
+  height: 28px;
+  padding: 3px 2px;
+  border-radius: 6px;
+}
+
+.wrx.fased-mine-root .mine-alloc-head.wrx-allocation-title {
+  height: 26px;
+  min-height: 26px;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-alloc-head button.mine-inline-icon,
+.wrx.fased-mine-root .wrx-strategy-tools button.mine-inline-icon {
+  width: 24px;
+  height: 24px;
+  min-width: 24px;
+  min-height: 24px;
+}
+
+.wrx.fased-mine-root .mine-composer-body .mine-allocation-chart {
+  height: 58px;
+  min-height: 58px;
+  padding: 12px 2px 0;
+}
+
+.wrx.fased-mine-root .mine-composer-body .mine-bar {
+  height: 46px;
+}
+
+.wrx.fased-mine-root .mine-composer-body .mine-bin-group {
+  height: 46px;
+  min-height: 46px;
+}
+
+:root.wt .wrx.fased-mine-root button.mine-bucket-cell {
+  padding: 2px;
+  gap: 0;
+  min-height: 0;
+  line-height: 1.15;
+}
+
+.wrx.fased-mine-root .mine-bucket-code {
+  font-size: 11px;
+  line-height: 1.15;
+}
+
+.wrx.fased-mine-root .mine-bucket-pct {
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+
+.wrx.fased-mine-root .mine-bucket-sol {
+  font-size: 11px;
+  line-height: 1.15;
+}
+
+.wrx.fased-mine-root .wrx-round-schedule {
+  display: grid;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-rounds-row {
+  padding-top: 0;
+}
+
+.wrx.fased-mine-root .mine-rounds-chips {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-rounds-chips > button:not(.mine-edit-sched-chip) {
+  flex: 1 1 0;
+  min-height: 25px;
+  height: 25px;
+}
+
+.wrx.fased-mine-root .mine-rounds-chips > .mine-edit-sched-chip {
+  min-height: 25px;
+  height: 25px;
+}
+
+.wrx.fased-mine-root .mine-deposit-sec {
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-deposit-head {
+  min-height: 14px;
+  font-size: 11px;
+}
+
+.wrx.fased-mine-root .mine-amount-box {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 10px;
+}
+
+.wrx.fased-mine-root .mine-amount-box input.mine-amount-input {
+  height: 34px;
+  font-size: 17px;
+}
+
+.wrx.fased-mine-root .mine-quick-grid button {
+  min-height: 25px;
+  height: 25px;
+  font-size: 11px;
+}
+
+.wrx.fased-mine-root .mine-composer-foot.wrx-composer-foot {
+  padding: 6px 12px 8px;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-composer-foot button.mine-cta-btn {
+  height: 36px;
+  min-height: 36px;
+  font-size: 13.5px;
+}
+
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-mobile-stats-strip {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 4px 8px 0;
+    padding: 4px 10px;
+    min-height: 26px;
+    border-radius: 8px;
+    background: var(--wt-surface);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .wrx.fased-mine-root .mine-mobile-stats-strip::-webkit-scrollbar {
+    display: none;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .wrx.fased-mine-root .mine-mobile-stats-strip {
+      scrollbar-width: none;
+    }
+  }
+
+  .wrx.fased-mine-root button.mine-mobile-stat {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    font-size: 11px;
+    line-height: 1.2;
+    color: inherit;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    flex: none;
+    cursor: pointer;
+  }
+
+  .wrx.fased-mine-root button.mine-mobile-stat > span {
+    color: var(--wt-muted);
+    font-weight: 500;
+  }
+
+  .wrx.fased-mine-root button.mine-mobile-stat > b {
+    color: var(--wt-text);
+    font-weight: 600;
+  }
+
+  .wrx.fased-mine-root .wrx-shapes button.mine-preset-btn {
+    min-height: 36px;
+    height: 36px;
+  }
+
+  .wrx.fased-mine-root .mine-alloc-head.wrx-allocation-title {
+    height: 32px;
+    min-height: 32px;
+  }
+
+  .wrx.fased-mine-root .mine-alloc-head button.mine-inline-icon,
+  .wrx.fased-mine-root .wrx-strategy-tools button.mine-inline-icon {
+    width: 30px;
+    height: 30px;
+    min-width: 30px;
+    min-height: 30px;
+  }
+
+  .wrx.fased-mine-root .mine-amount-box {
+    height: 40px;
+    min-height: 40px;
+  }
+
+  .wrx.fased-mine-root .mine-amount-box input.mine-amount-input {
+    height: 40px;
+  }
+}
+
 dialog.mine-dialog .mine-oracle-node-err {
   color: var(--wt-warn-fill);
 }

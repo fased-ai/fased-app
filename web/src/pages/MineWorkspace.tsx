@@ -5114,6 +5114,74 @@ export function MineWorkspace() {
               </svg>
             </button>
           </div>
+          {(() => {
+            const w24 = leaderboard?.windows?.["24h"] ?? null;
+            const vol24h =
+              typeof w24?.volumeSol === "number" &&
+              Number.isFinite(w24.volumeSol)
+                ? w24.volumeSol
+                : typeof protoStats?.volume24hSol === "number" &&
+                    Number.isFinite(protoStats.volume24hSol)
+                  ? protoStats.volume24hSol
+                  : null;
+            const win24hBps =
+              typeof w24?.avgWinRateBps === "number" &&
+              (w24?.roundsCount ?? 0) > 0
+                ? w24.avgWinRateBps
+                : typeof leaderboard?.avgWinRateBps === "number" &&
+                    (leaderboard?.roundsCount ?? 0) > 0
+                  ? leaderboard.avgWinRateBps
+                  : null;
+            const innerBps = round?.innerBps ?? 5;
+            const outerBps = round?.outerBps ?? 20;
+            return (
+              <div className="mine-mobile-stats-strip" aria-label={t("Assets")}>
+                <button
+                  type="button"
+                  className="mine-mobile-stat"
+                  onClick={() => navigate("mine/assets")}
+                >
+                  <span>Pool</span>
+                  <b>
+                    {round ? `${formatSolFloat(round.totalPoolSol)} SOL` : "—"}
+                  </b>
+                </button>
+                <button
+                  type="button"
+                  className="mine-mobile-stat"
+                  onClick={() => navigate("mine/assets")}
+                >
+                  <span>24h Vol</span>
+                  <b>
+                    {vol24h !== null ? `${formatSolFloat(vol24h)} SOL` : "—"}
+                  </b>
+                </button>
+                <button
+                  type="button"
+                  className="mine-mobile-stat"
+                  onClick={() => navigate("mine/assets")}
+                >
+                  <span>24h Win</span>
+                  <b>
+                    {win24hBps !== null
+                      ? `${(win24hBps / 100).toFixed(1)}%`
+                      : "—"}
+                  </b>
+                </button>
+                <button
+                  type="button"
+                  className="mine-mobile-stat"
+                  onClick={() => navigate("mine/assets")}
+                >
+                  <span>Bounds</span>
+                  <b>
+                    ±{(innerBps / 100).toFixed(2)}% / ±
+                    {(outerBps / 100).toFixed(2)}%
+                  </b>
+                </button>
+              </div>
+            );
+          })()}
           <div
             className="mine-mobile-views"
             role="group"
