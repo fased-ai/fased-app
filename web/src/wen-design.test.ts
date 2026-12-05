@@ -209,3 +209,78 @@ it("M5.8b enforces zero undefined --wt-* vars, styled .wt-icon-btn, safe scrollb
   );
   expect(mineCssRaw).not.toMatch(/#8b7cf6|#6b5ce6|#6d28d9|#c4b5fd/i);
 });
+
+it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces", () => {
+  const srcRoot = fileURLToPath(new URL("./", import.meta.url));
+  const shellCss = readFileSync(join(srcRoot, "shell.css"), "utf8");
+  expect(shellCss).toMatch(/--shell-primary:\s*#d4365a\s*;/i);
+  expect(shellCss).toMatch(/--shell-primary:\s*#c92a4b\s*;/i);
+  expect(shellCss).toMatch(/--wt-cta-bg:\s*none\s*;/);
+  expect(shellCss).toMatch(/--wt-cta-shadow:\s*none\s*;/);
+  expect(shellCss).toMatch(/\.appearance-segmented[\s\S]*aria-selected="true"/);
+
+  const nonTestSrcFiles = walkAllFiles(srcRoot, [".ts", ".tsx", ".css"]);
+  const blueHits: string[] = [];
+  for (const file of nonTestSrcFiles) {
+    const rel = file.replace(srcRoot, "");
+    if (rel.endsWith(".test.ts") || rel.endsWith(".test.tsx")) continue;
+    const raw = readFileSync(file, "utf8");
+    if (/#3b82f6/i.test(raw)) {
+      blueHits.push(rel);
+    }
+  }
+  expect(blueHits).toEqual([]);
+
+  const stylesCss = readFileSync(join(srcRoot, "styles.css"), "utf8");
+  const coreGateBlock = /\.core-gate\s*\{[^}]*\}/.exec(stylesCss)?.[0] ?? "";
+  expect(coreGateBlock).toBeTruthy();
+  expect(coreGateBlock).not.toMatch(/radial-gradient/i);
+
+  const tradeCss = readFileSync(
+    join(srcRoot, "pages/TradeWorkspace.css"),
+    "utf8",
+  );
+  expect(tradeCss).not.toMatch(/border-left:\s*3px\s+/i);
+  expect(tradeCss).toMatch(/\.trd-defi-root\s*\{[^}]*overflow-y:\s*auto/s);
+
+  for (const chatFile of [
+    "components/chat/ChatWorkspace.tsx",
+    "components/chat/ChatMessageList.tsx",
+    "components/chat/ChatComposer.tsx",
+  ]) {
+    const raw = readFileSync(join(srcRoot, chatFile), "utf8");
+    expect(raw).not.toMatch(
+      /conversation-rail|local-messages|chat-message-form/,
+    );
+  }
+
+  const primitivesCss = readFileSync(join(srcRoot, "primitives.css"), "utf8");
+  for (const cls of [
+    ".wt-wform",
+    ".wt-wmodal-stack",
+    ".wt-wtable-wrap",
+    ".wt-wtable",
+  ]) {
+    expect(primitivesCss).toContain(cls);
+  }
+
+  const settingsCss = readFileSync(
+    join(srcRoot, "components/settings-modal.css"),
+    "utf8",
+  );
+  expect(settingsCss).toMatch(
+    /\.settings-modal-pane\s*\{[^}]*background:\s*var\(--wt-bg\)/s,
+  );
+  expect(settingsCss).toMatch(
+    /\.settings-modal-card\s*\{[^}]*background:\s*var\(--wt-surface\)/s,
+  );
+  for (const cls of [
+    ".agent-settings-stack",
+    ".settings-row",
+    ".rules-memory-row",
+    ".usage-summary-grid",
+    ".update-schedule-disclosure",
+  ]) {
+    expect(settingsCss).toContain(cls);
+  }
+});
