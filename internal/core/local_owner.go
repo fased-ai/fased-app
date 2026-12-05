@@ -140,6 +140,7 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	lifetime := s.effectiveSessionLifetime(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -166,7 +167,8 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 		return "", err
 	}
 	th := tokenHash(token)
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, s.now().Add(SessionLifetime).Unix()); err != nil {
+	expiresAt := s.now().Add(lifetime).Unix()
+	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, expiresAt); err != nil {
 		return "", err
 	}
 	if err = tx.Commit(); err != nil {
@@ -177,7 +179,7 @@ func (s *Store) localOwnerSessionLocked(ctx context.Context) (string, error) {
 	}
 	nowUnix := s.now().Unix()
 	s.recordSessionActivity(ctx, th, nowUnix)
-	s.cacheSession(th, s.now().Add(SessionLifetime).Unix(), nowUnix, nowUnix)
+	s.cacheSession(th, expiresAt, nowUnix, nowUnix)
 	s.recordTestCSRFSecret(token)
 	s.restoreOSProtectedConnections(ctx)
 	return token, nil

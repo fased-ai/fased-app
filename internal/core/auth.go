@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,9 @@ import (
 
 const SessionLifetime = 12 * time.Hour
 const SessionIdleTimeout = 2 * time.Hour
+const SessionNeverLifetime = 365 * 24 * time.Hour
+const defaultSessionAutoLockMinutes = int(SessionIdleTimeout / time.Minute)
+const sessionAutoLockMetaKey = "session_idle_minutes"
 const ClaimLifetime = 15 * time.Minute
 const (
 	maxRemoteSessionsPerNode = 16
@@ -346,6 +350,7 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	lifetime := s.effectiveSessionLifetime(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -353,7 +358,7 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	defer tx.Rollback()
 	now := s.now()
 	nowUnix := now.Unix()
-	expiresAt := now.Add(SessionLifetime).Unix()
+	expiresAt := now.Add(lifetime).Unix()
 	pruned, err := pruneSessionsLocked(ctx, tx, nowUnix, "")
 	if err != nil {
 		return "", err
@@ -374,16 +379,142 @@ func (s *Store) NewSession(ctx context.Context) (string, error) {
 	s.restoreOSProtectedConnections(ctx)
 	return token, nil
 }
+func (s *Store) SessionAutoLockMinutes(ctx context.Context) int {
+	if s == nil {
+		return defaultSessionAutoLockMinutes
+	}
+	s.sessionCacheMu.Lock()
+	if s.sessionAutoLockLoaded {
+		min := s.sessionAutoLockMin
+		s.sessionCacheMu.Unlock()
+		return min
+	}
+	s.sessionCacheMu.Unlock()
+
+	idleMin := defaultSessionAutoLockMinutes
+	if s.db != nil {
+		var raw []byte
+		err := s.db.QueryRowContext(ctx, `SELECT v FROM instance_security_meta WHERE k = ?`, sessionAutoLockMetaKey).Scan(&raw)
+		if err == nil {
+			if parsed, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil && (parsed == 0 || (parsed >= 5 && parsed <= 1440)) {
+				idleMin = parsed
+			}
+		}
+	}
+	s.sessionCacheMu.Lock()
+	if !s.sessionAutoLockLoaded {
+		s.sessionAutoLockMin = idleMin
+		s.sessionAutoLockLoaded = true
+	} else {
+		idleMin = s.sessionAutoLockMin
+	}
+	s.sessionCacheMu.Unlock()
+	return idleMin
+}
+
+func (s *Store) effectiveSessionLifetime(ctx context.Context) time.Duration {
+	idleMin := s.SessionAutoLockMinutes(ctx)
+	if idleMin == 0 {
+		return SessionNeverLifetime
+	}
+	idleDur := time.Duration(idleMin) * time.Minute * 2
+	if idleDur > SessionLifetime {
+		return idleDur
+	}
+	return SessionLifetime
+}
+
+func (s *Store) SetSessionAutoLockMinutes(ctx context.Context, minutes int) (int, error) {
+	if s == nil || s.db == nil {
+		return defaultSessionAutoLockMinutes, errors.New("core db unavailable")
+	}
+	if minutes != 0 && (minutes < 5 || minutes > 1440) {
+		return 0, errors.New("session auto-lock must be 0 (never) or between 5 and 1440 minutes")
+	}
+	if _, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO instance_security_meta(k, v) VALUES(?, ?)`, sessionAutoLockMetaKey, []byte(strconv.Itoa(minutes))); err != nil {
+		return 0, err
+	}
+	now := s.now()
+	nowUnix := now.Unix()
+	s.sessionCacheMu.Lock()
+	s.sessionAutoLockMin = minutes
+	s.sessionAutoLockLoaded = true
+	var lifetime time.Duration
+	if minutes == 0 {
+		lifetime = SessionNeverLifetime
+	} else {
+		lifetime = time.Duration(minutes) * time.Minute * 2
+		if lifetime < SessionLifetime {
+			lifetime = SessionLifetime
+		}
+	}
+	newExp := now.Add(lifetime).Unix()
+	for th, entry := range s.sessionCache {
+		entry.lastSeen = nowUnix
+		entry.dbTouchedAt = nowUnix
+		entry.expiresAt = newExp
+		s.sessionCache[th] = entry
+	}
+	s.sessionCacheMu.Unlock()
+
+	_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET expires = ? WHERE expires > ?`, newExp, nowUnix)
+	_, _ = s.db.ExecContext(ctx, `UPDATE session_activity SET last_seen_at = ? WHERE token_hash IN (SELECT token_hash FROM sessions)`, nowUnix)
+	return minutes, nil
+}
+
+func (s *Store) SessionLockInfo(ctx context.Context, token string) (int, int64) {
+	idleMin := s.SessionAutoLockMinutes(ctx)
+	if idleMin == 0 || s == nil || len(token) != 43 {
+		return idleMin, 0
+	}
+	nowUnix := s.now().Unix()
+	th := tokenHash(token)
+	lastSeen := nowUnix
+
+	s.sessionCacheMu.Lock()
+	if entry, ok := s.sessionCache[th]; ok {
+		lastSeen = entry.lastSeen
+		s.sessionCacheMu.Unlock()
+	} else {
+		s.sessionCacheMu.Unlock()
+		if s.db != nil {
+			var dbLastSeen int64
+			if err := s.db.QueryRowContext(ctx, `SELECT last_seen_at FROM session_activity WHERE token_hash = ?`, th).Scan(&dbLastSeen); err == nil {
+				lastSeen = dbLastSeen
+			}
+		}
+	}
+	rem := lastSeen + int64(idleMin)*60 - nowUnix
+	if rem < 0 {
+		rem = 0
+	}
+	return idleMin, rem
+}
+
 func (s *Store) Session(ctx context.Context, token string) bool {
 	if len(token) != 43 {
 		return false
 	}
-	nowUnix := s.now().Unix()
+	now := s.now()
+	nowUnix := now.Unix()
 	th := tokenHash(token)
+	idleMin := s.SessionAutoLockMinutes(ctx)
+	idleSec := int64(idleMin) * 60
+	var slideLifetime time.Duration
+	if idleMin == 0 {
+		slideLifetime = SessionNeverLifetime
+	} else {
+		slideLifetime = time.Duration(idleMin) * time.Minute * 2
+		if slideLifetime < SessionLifetime {
+			slideLifetime = SessionLifetime
+		}
+	}
 
 	s.sessionCacheMu.Lock()
 	if entry, ok := s.sessionCache[th]; ok {
-		if entry.expiresAt <= nowUnix || nowUnix-entry.lastSeen > int64(SessionIdleTimeout.Seconds()) {
+		idleExpired := idleMin > 0 && nowUnix-entry.lastSeen > idleSec
+		absExpired := idleMin > 0 && entry.expiresAt <= nowUnix
+		if absExpired || idleExpired {
 			delete(s.sessionCache, th)
 			s.sessionCacheGen++
 			s.sessionCacheMu.Unlock()
@@ -395,11 +526,13 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 		touchDB := nowUnix-entry.dbTouchedAt >= 60
 		if touchDB {
 			entry.dbTouchedAt = nowUnix
+			entry.expiresAt = now.Add(slideLifetime).Unix()
 		}
 		s.sessionCache[th] = entry
 		s.sessionCacheMu.Unlock()
 		if touchDB {
 			s.recordSessionActivity(ctx, th, nowUnix)
+			_, _ = s.db.ExecContext(ctx, "UPDATE sessions SET expires=? WHERE token_hash=?", now.Add(slideLifetime).Unix(), th)
 		}
 		return true
 	}
@@ -408,7 +541,7 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 
 	var expiresAt int64
 	err := s.db.QueryRowContext(ctx, "SELECT expires FROM sessions WHERE token_hash=?", th).Scan(&expiresAt)
-	if err != nil || expiresAt <= nowUnix {
+	if err != nil || (idleMin > 0 && expiresAt <= nowUnix) {
 		return false
 	}
 	if !s.touchSessionIdle(ctx, th, nowUnix) {
@@ -416,7 +549,11 @@ func (s *Store) Session(ctx context.Context, token string) bool {
 		_, _ = s.db.ExecContext(ctx, "DELETE FROM session_activity WHERE token_hash=?", th)
 		return false
 	}
-	s.cacheSessionIfGen(th, expiresAt, nowUnix, nowUnix, gen)
+	newExp := expiresAt
+	if idleMin == 0 || newExp < now.Add(slideLifetime).Unix() {
+		newExp = now.Add(slideLifetime).Unix()
+	}
+	s.cacheSessionIfGen(th, newExp, nowUnix, nowUnix, gen)
 	return true
 }
 func (s *Store) Logout(ctx context.Context, token string) error {
@@ -493,11 +630,13 @@ func (s *Store) touchSessionIdle(ctx context.Context, th string, nowUnix int64) 
 		}
 		return false
 	}
-	if nowUnix-lastSeen > int64(SessionIdleTimeout.Seconds()) {
+	idleMin := s.SessionAutoLockMinutes(ctx)
+	if idleMin > 0 && nowUnix-lastSeen > int64(idleMin)*60 {
 		return false
 	}
 	if nowUnix-lastSeen >= 60 {
 		s.recordSessionActivity(ctx, th, nowUnix)
+		_, _ = s.db.ExecContext(ctx, "UPDATE sessions SET expires=? WHERE token_hash=?", s.now().Add(s.effectiveSessionLifetime(ctx)).Unix(), th)
 	}
 	return true
 }

@@ -5543,4 +5543,30 @@ export const pageCopy = {
     "签名器保管库已解锁。",
     "서명자 금고 잠금이 해제되었습니다.",
   ],
+  "Session Auto-Lock": [
+    "Автоблокировка сессии",
+    "Bloqueo automático de sesión",
+    "会话自动锁定",
+    "세션 자동 잠금",
+  ],
+  Never: ["Никогда", "Nunca", "永不", "안 함"],
+  "Session auto-lock: Never": [
+    "Автоблокировка сессии: Никогда",
+    "Bloqueo automático de sesión: Nunca",
+    "会话自动锁定：永不",
+    "세션 자동 잠금: 안 함",
+  ],
+  "Locks the browser UI only. Background mining, auto-reveal, auto-claim, and tasks keep running.":
+    [
+      "Блокирует только интерфейс браузера. Фоновый майнинг, авто-раскрытие, авто-клейм и задачи продолжают работать.",
+      "Solo bloquea la interfaz del navegador. La minería, revelación automática, reclamos y tareas en segundo plano siguen ejecutándose.",
+      "仅锁定浏览器界面。后台挖矿、自动揭示、自动领取和任务将继续运行。",
+      "브라우저 UI만 잠급니다. 백그라운드 채굴, 자동 공개, 자동 청구 및 작업은 계속 실행됩니다.",
+    ],
+  "Keeper Active": [
+    "Кипер активен",
+    "Keeper activo",
+    "守护运行中",
+    "키퍼 활성",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

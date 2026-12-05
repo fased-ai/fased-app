@@ -93,7 +93,6 @@ import {
   submitMiningUnstake,
   syncMiningManifest,
   testMiningRpc,
-  toggleMiningSelfKeeper,
   triggerSelfKeeperSweep,
   updateMiningPolicy,
   updateMiningSettings,
@@ -3058,31 +3057,6 @@ export function MineWorkspace() {
     }
   }
 
-  async function handleToggleSelfKeeper() {
-    setBusy(true);
-    setError("");
-    try {
-      const next = !(lifecycle?.selfKeeperEnabled ?? selfKeeper?.running);
-      const lc = await toggleMiningSelfKeeper(
-        core,
-        next,
-        cluster,
-        selectedWalletId,
-      );
-      setLifecycle(lc);
-      setNotice(
-        next ? t("Auto-mining automation enabled.") : t("Auto-mining paused."),
-      );
-      await loadState();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : t("Failed to update auto-mining"),
-      );
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function handleDevnetProfileChange(next: "qa" | "release") {
     setBusy(true);
     setError("");
@@ -4854,16 +4828,12 @@ export function MineWorkspace() {
                 {lifecycle.stage === "ready" && (
                   <button
                     type="button"
-                    className={`mine-lifecycle-pill${lifecycle.selfKeeperEnabled ? " is-active" : ""}`}
-                    aria-pressed={lifecycle.selfKeeperEnabled}
-                    disabled={busy}
-                    title="Toggle automatic round claim/reveal automation"
-                    onClick={() => void handleToggleSelfKeeper()}
+                    className={`mine-lifecycle-pill${lifecycle.selfKeeperEnabled || selfKeeper?.running ? " is-active" : ""}`}
+                    title="Auto-reveal, auto-claim, and rent reclaim run automatically while mining is active"
+                    onClick={() => setAutomationModalOpen(true)}
                   >
                     <Zap size={12} aria-hidden="true" />
-                    <span>
-                      Auto-Mining {lifecycle.selfKeeperEnabled ? "On" : "Off"}
-                    </span>
+                    <span>{t("Keeper Active")}</span>
                   </button>
                 )}
                 <button

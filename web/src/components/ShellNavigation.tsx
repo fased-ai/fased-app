@@ -3,6 +3,7 @@ import {
   Bell,
   CandlestickChart,
   Clock3,
+  LockKeyhole,
   LogOut,
   Menu,
   MessageSquare,
@@ -43,13 +44,61 @@ function isRouteActive(route: string, path: string): boolean {
   return false;
 }
 
+export function formatAutoLockCountdown(remSec: number): string {
+  const s = Math.max(0, Math.floor(remSec));
+  if (s >= 3600) {
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    return `${h}h${m}m`;
+  }
+  if (s >= 300) {
+    return `${Math.ceil(s / 60)}m`;
+  }
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, "0")}`;
+}
+
 export function ShellNavigation({ online = true }: { online?: boolean }) {
   const { core, route, navigate, unread, setNoticesOpen, openSettingsModal } =
     useWorkspace();
   const { resolvedTheme, update, t } = useUI();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const autoLockCheckRef = useRef(0);
   const menuButton = useRef<HTMLButtonElement>(null);
   const menuBox = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (core.mode !== "ready" || core.sessionAutoLockMinutes <= 0) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [core.mode, core.sessionAutoLockMinutes, core.sessionLastActivityMs]);
+
+  const autoLockMinutes = core.sessionAutoLockMinutes;
+  const autoLockRemainingSec =
+    core.mode === "ready" && autoLockMinutes > 0
+      ? Math.max(
+          0,
+          autoLockMinutes * 60 -
+            Math.floor((nowMs - core.sessionLastActivityMs) / 1000),
+        )
+      : null;
+
+  useEffect(() => {
+    if (
+      core.mode !== "ready" ||
+      autoLockRemainingSec !== 0 ||
+      autoLockMinutes <= 0
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - autoLockCheckRef.current < 10_000) return;
+    autoLockCheckRef.current = now;
+    void core.refreshSession().catch(() => {});
+  }, [core, autoLockRemainingSec, autoLockMinutes]);
 
   useEffect(() => {
     setMobileMenuOpen(false);
@@ -223,6 +272,35 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
           resolvedTheme === "dark" ? "Light" : "Dark",
           resolvedTheme === "dark" ? Sun : Moon,
           () => update({ theme: resolvedTheme === "dark" ? "light" : "dark" }),
+        )}
+
+        {core.mode === "ready" && (
+          <button
+            type="button"
+            className={`shell-autolock${
+              autoLockRemainingSec !== null && autoLockRemainingSec <= 300
+                ? " is-expiring"
+                : ""
+            }`}
+            aria-label={
+              autoLockMinutes === 0
+                ? t("Session auto-lock: Never")
+                : `${t("Session Auto-Lock")}: ${formatAutoLockCountdown(autoLockRemainingSec ?? autoLockMinutes * 60)}`
+            }
+            data-tooltip={
+              autoLockMinutes === 0
+                ? t("Session auto-lock: Never")
+                : `${t("Session Auto-Lock")}: ${formatAutoLockCountdown(autoLockRemainingSec ?? autoLockMinutes * 60)}`
+            }
+            onClick={() => openSettingsModal("general")}
+          >
+            <LockKeyhole size={12} aria-hidden="true" />
+            {autoLockRemainingSec !== null && (
+              <span className="shell-autolock-text">
+                {formatAutoLockCountdown(autoLockRemainingSec)}
+              </span>
+            )}
+          </button>
         )}
 
         {utility("Settings", Settings2, () => openSettingsModal("general"))}

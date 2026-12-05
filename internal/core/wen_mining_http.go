@@ -227,7 +227,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 					eng.StartWSWatcher(keeperCtx, "mainnet-beta")
 				}
 			}
-			if eng.IsSelfKeeperEnabled() || eng.IsMiningStopping() {
+			if !eng.EnsureSelfKeeperActive(keeperCtx) && (eng.IsSelfKeeperEnabled() || eng.IsMiningStopping()) {
 				eng.Start(keeperCtx)
 			}
 		}
@@ -1174,6 +1174,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				writeMiningErr(w, uErr)
 				return
 			}
+			eng.EnsureSelfKeeperActive(callCtx)
 			raw, _ := json.Marshal(upW)
 			var out map[string]any
 			_ = json.Unmarshal(raw, &out)
