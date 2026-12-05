@@ -571,10 +571,7 @@ function ChatWorkspaceInner({
       className={`wt-pane-shell cht-shell ${railOpen ? "rail-open" : ""}`}
       aria-label={t("Agent chat workspace")}
     >
-      <aside
-        className="conversation-rail cht-rail"
-        aria-label={t("Conversations")}
-      >
+      <aside className="cht-rail" aria-label={t("Conversations")}>
         <div className="cht-rail-agent">
           <label className="cht-agent-select-wrap">
             <span className="sr-only">{t("Agent")}</span>
@@ -788,8 +785,11 @@ function ChatWorkspaceInner({
                   )}
                 </div>
               )}
-
-              <div className="cht-header-actions">
+            </>
+          )}
+          <div className="cht-header-actions">
+            {v2.detail && (
+              <>
                 <button
                   type="button"
                   className="wt-btn-soft cht-compact-btn"
@@ -827,10 +827,8 @@ function ChatWorkspaceInner({
                 >
                   <Trash2 size={14} aria-hidden="true" />
                 </button>
-              </div>
-            </>
-          )}
-          <div className="cht-header-actions">
+              </>
+            )}
             <button
               type="button"
               className="wt-btn-soft cht-compact-btn"
@@ -1090,7 +1088,7 @@ function ChatWorkspaceInner({
             <div className="cht-memory-actions">
               <button
                 type="submit"
-                className="wt-btn-rose"
+                className="wt-btn-rose-sm"
                 disabled={memoryNoteDraft.busy || !memoryNoteDraft.text.trim()}
               >
                 {t("Save memory")}

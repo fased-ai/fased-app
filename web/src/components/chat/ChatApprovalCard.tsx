@@ -149,7 +149,7 @@ export function ChatApprovalCard({
           <div className="cht-secret-actions">
             <button
               type="submit"
-              className="wt-btn-rose"
+              className="wt-btn-rose-sm"
               disabled={busy || !secretValue.trim()}
             >
               {t("Save encrypted")}
@@ -195,7 +195,7 @@ export function ChatApprovalCard({
           />
           <button
             type="button"
-            className="wt-btn-rose"
+            className="wt-btn-rose-sm"
             disabled={busy}
             onClick={() => void onDecide(approval.id, "approve", note)}
           >

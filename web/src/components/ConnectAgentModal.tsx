@@ -5,15 +5,7 @@ import {
   type MCPDiscovery,
 } from "../agents-v2";
 import { createCloudApiKey } from "../cloud";
-import {
-  Check,
-  Copy,
-  KeyRound,
-  Plug,
-  RefreshCw,
-  ShieldCheck,
-  TerminalSquare,
-} from "../icons";
+import { Check, Copy, KeyRound, Plug, RefreshCw, ShieldCheck } from "../icons";
 import {
   buildMcpSnippet,
   resolveLocalMcpEndpoints,
@@ -278,20 +270,12 @@ export function ConnectAgentModal({
           >
             {snippet}
           </pre>
-          <div className="mcp-connect-foot">
-            <TerminalSquare size={12} aria-hidden="true" />
-            <span>
-              {t(
-                "Paste into Claude Code, Cursor, Codex, or any MCP client. Runs 100% locally with zero telemetry.",
-              )}
-            </span>
-          </div>
         </div>
 
         {error && (
-          <p className="field-error" role="alert">
+          <div className="wt-notice-err" role="alert">
             {error}
-          </p>
+          </div>
         )}
       </div>
     </Dialog>
