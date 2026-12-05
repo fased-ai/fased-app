@@ -813,12 +813,13 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       },
     ]);
     expect(sim.rounds).toBe(2);
-    // Across 1 normal (20% exact hit) + 1 void (0% exact hit, 100% refund):
-    expect(sim.exactHitPct).toBeCloseTo(10.0, 2);
+    // WEN divides exactStakeSum / nonVoidCommitted so void refunds (Round 301) do not deflate Hit %:
+    expect(sim.exactHitPct).toBeCloseTo(20.0, 2);
     // Round 300 retains 92.90% and Round 301 (void) retains 100.0% -> avg 96.45%
     expect(sim.retainedPct).toBeCloseTo(96.45, 2);
     expect(sim.outcomes).toHaveLength(2);
-    expect(sim.outcomes[1].kind).toBe("void");
+    // Outcomes always return newest-first regardless of input sort order:
+    expect(sim.outcomes[0].kind).toBe("void");
     expect(BigInt(sim.estSatAtoms)).toBeGreaterThan(0n);
     expect(BigInt(sim.estBtcAtoms)).toBeGreaterThan(0n);
 
@@ -1373,5 +1374,91 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(mineCss).toContain(".wrx-tape-head");
     expect(mineCss).toContain(".rmc-alert-dir");
     expect(mineCss).toContain(".wrx-journal-filter-empty");
+  });
+
+  it("enforces PR 1 Strategies & Pipeline 1:1 WEN parity (void hit denominator, ascending outcomes, template dedup, pipeline poolSol fallback, automate binding)", () => {
+    // 1. simulateStrategyOnRounds: void rounds do not deflate exactHitPct, and ascending input still returns newest-first outcomes
+    const hitAndVoidSim = simulateStrategyOnRounds([0, 0, 10000, 0, 0], 0.2, [
+      {
+        roundSlot: 101,
+        phase: "settled",
+        start: 1700000000,
+        settledAt: 1700000600,
+        winningRange: 2,
+        code: "C",
+        moveBps: 0,
+        poolSol: 2,
+        minerCount: 2,
+        minerSat: 10,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      },
+      {
+        roundSlot: 102,
+        phase: "void",
+        start: 1700000600,
+        settledAt: 1700001200,
+        code: "",
+        moveBps: 0,
+        poolSol: 2,
+        minerCount: 2,
+        minerSat: 0,
+        crowdShares: [0.2, 0.2, 0.2, 0.2, 0.2],
+      },
+    ]);
+    expect(hitAndVoidSim.exactHitPct).toBeCloseTo(100, 4);
+    expect(hitAndVoidSim.outcomes[0]?.slot).toBe("102");
+    expect(hitAndVoidSim.outcomes[1]?.slot).toBe("101");
+
+    // 2. backtestPipeline: missing totalCreditWeight falls back to poolSol instead of awarding 100% of minerSat
+    const mildBars = Array.from({ length: 45 }, (_, i) => {
+      const base = 90_000 + i * 10;
+      return {
+        time: 1_730_000_000 + i * 600,
+        open: base,
+        high: base + 40,
+        low: base - 40,
+        close: base + 10,
+      };
+    });
+    const btPoolFallback = backtestPipeline({
+      pipeline: sanitizePipeline(DEFAULT_PIPELINES[0]),
+      rounds: [
+        {
+          roundSlot: 910,
+          start: mildBars[31].time,
+          openPriceUsd: 90_000,
+          closePriceUsd: 90_000,
+          winningRange: 2,
+          innerBps: 5,
+          outerBps: 20,
+          poolSol: 10,
+          minerSat: 100,
+        },
+      ],
+      tenMinBars: mildBars,
+    });
+    expect(btPoolFallback.roundsTested).toBe(1);
+    expect(btPoolFallback.estSat).toBeGreaterThan(0);
+    expect(btPoolFallback.estSat).toBeLessThan(20);
+
+    const stratSrc = readFileSync(
+      new URL("./pages/mine/MineStrategiesPage.tsx", import.meta.url),
+      "utf8",
+    );
+    const pipeSrc = readFileSync(
+      new URL("./pages/mine/MineStrategyPipeline.tsx", import.meta.url),
+      "utf8",
+    );
+    const wsSrc = readFileSync(
+      new URL("./pages/MineWorkspace.tsx", import.meta.url),
+      "utf8",
+    );
+    expect(stratSrc).toContain("nonVoidCommitted");
+    expect(stratSrc).toContain("normId");
+    expect(stratSrc).toContain("tenMinCandles.length >= 16");
+    expect(pipeSrc).toContain("thDraft");
+    expect(pipeSrc).toContain("var(--mine-qr-bg)");
+    expect(pipeSrc).toContain("var(--mine-qr-fg)");
+    expect(wsSrc).toContain("openAutomateDialog(strategyId, bucketsBps)");
   });
 });

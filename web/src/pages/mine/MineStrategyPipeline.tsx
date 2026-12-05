@@ -49,7 +49,7 @@ export interface MineStrategyPipelineProps {
   busy?: boolean;
 }
 
-const DURATION_OPTS = [1, 2, 4, 8, 24] as const;
+const DURATION_OPTS = [1, 2, 4, 6, 8, 24] as const;
 const CADENCE_OPTS = [1, 2, 3, 6] as const;
 const SESSION_OPTS: readonly SessionWindowKey[] = [
   "all",
@@ -57,7 +57,7 @@ const SESSION_OPTS: readonly SessionWindowKey[] = [
   "london",
   "ny",
 ];
-const SOL_OPTS = [0.05, 0.1, 0.2, 0.5, 1] as const;
+const SOL_OPTS = [0.05, 0.1, 0.15, 0.2, 0.25, 0.5, 1] as const;
 const DD_OPTS: readonly (number | null)[] = [0.05, 0.1, 0.25, null];
 const RANGE_LETTERS = ["A", "B", "C", "D", "E"] as const;
 
@@ -204,6 +204,9 @@ export function MineStrategyPipeline({
   const [shareOpen, setShareOpen] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [hoverBtIdx, setHoverBtIdx] = useState<number | null>(null);
+  const [thDraft, setThDraft] = useState<
+    Partial<Record<"rsiLow" | "rsiHigh" | "atrHighBps", string>>
+  >({});
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -370,29 +373,32 @@ export function MineStrategyPipeline({
     const pipeCoords = pts.map((p, i) => ({
       x: mapX(i),
       y: mapY(p.cumNetSol),
+      wy: mapY(p.wideCumNetSol),
       pt: p,
-    }));
-    const wideCoords = pts.map((p, i) => ({
-      x: mapX(i),
-      y: mapY(p.wideCumNetSol),
     }));
     const pipePath = pipeCoords
       .map(
         (p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
       )
       .join(" ");
-    const widePath = wideCoords
+    const widePath = pipeCoords
       .map(
-        (p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`,
+        (p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.wy.toFixed(1)}`,
       )
       .join(" ");
     const pipeAreaPath = `${pipePath} L${pipeCoords[pipeCoords.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} L${pipeCoords[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`;
-    const divPoly = [
-      ...pipeCoords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
-      ...[...wideCoords]
-        .reverse()
-        .map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
-    ].join(" ");
+    const divPolys: { key: number; d: string; positive: boolean }[] = [];
+    for (let i = 0; i < pipeCoords.length - 1; i++) {
+      const a = pipeCoords[i];
+      const b = pipeCoords[i + 1];
+      const diffA = a.pt.cumNetSol - a.pt.wideCumNetSol;
+      const diffB = b.pt.cumNetSol - b.pt.wideCumNetSol;
+      divPolys.push({
+        key: i,
+        d: `M${a.x.toFixed(1)},${a.y.toFixed(1)} L${b.x.toFixed(1)},${b.y.toFixed(1)} L${b.x.toFixed(1)},${b.wy.toFixed(1)} L${a.x.toFixed(1)},${a.wy.toFixed(1)} Z`,
+        positive: diffA + diffB >= 0,
+      });
+    }
     const zeroY = mapY(0);
     const lastPipe = pipeCoords[pipeCoords.length - 1];
     return {
@@ -406,7 +412,7 @@ export function MineStrategyPipeline({
       pipePath,
       widePath,
       pipeAreaPath,
-      divPoly,
+      divPolys,
       zeroY,
       pipeCoords,
       lastPipe,
@@ -430,6 +436,29 @@ export function MineStrategyPipeline({
         thresholds: { ...(p.thresholds ?? DEFAULT_THRESHOLDS), ...patch },
       }),
     );
+  const commitThDraft = (field: "rsiLow" | "rsiHigh" | "atrHighBps") => {
+    const raw = thDraft[field];
+    setThDraft((d) => {
+      const next = { ...d };
+      delete next[field];
+      return next;
+    });
+    if (raw === undefined || raw.trim() === "") return;
+    const num = Number(raw);
+    if (Number.isFinite(num)) updateTh({ [field]: num });
+  };
+  const onThDraftChange = (
+    field: "rsiLow" | "rsiHigh" | "atrHighBps",
+    val: string,
+    min: number,
+    max: number,
+  ) => {
+    setThDraft((d) => ({ ...d, [field]: val }));
+    const num = Number(val);
+    if (val.trim() !== "" && Number.isFinite(num) && num >= min && num <= max) {
+      updateTh({ [field]: num });
+    }
+  };
 
   return (
     <section className="wrx-pipe" aria-label="Visual Strategy Pipeline">
@@ -450,7 +479,10 @@ export function MineStrategyPipeline({
               key={tpl.id}
               type="button"
               className={`wrx-pipe-chip${pipeline.id === tpl.id ? " is-active" : ""}`}
-              onClick={() => setPipeline(sanitizePipeline(tpl))}
+              onClick={() => {
+                setThDraft({});
+                setPipeline(sanitizePipeline(tpl));
+              }}
             >
               {tpl.name}
             </button>
@@ -473,7 +505,22 @@ export function MineStrategyPipeline({
           <button
             type="button"
             className="wrx-mini-cta"
-            onClick={() => setShareOpen(true)}
+            onClick={() => {
+              setShareOpen(true);
+              if (typeof window !== "undefined") {
+                const token = encodePipelineShareParam(pipeline);
+                const url = `${window.location.origin}${window.location.pathname}#mine/strategies?pipeline=${token}`;
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard
+                    .writeText(url)
+                    .then(() => {
+                      setShareCopied(true);
+                      window.setTimeout(() => setShareCopied(false), 2000);
+                    })
+                    .catch(() => {});
+                }
+              }
+            }}
             title="Share compact pipeline link or offline QR code (WEN-compatible)"
           >
             {t("Share / QR")}
@@ -733,9 +780,15 @@ export function MineStrategyPipeline({
                   type="number"
                   min={15}
                   max={49}
-                  value={th.rsiLow}
+                  value={thDraft.rsiLow ?? String(th.rsiLow)}
                   aria-label="RSI low threshold"
-                  onChange={(e) => updateTh({ rsiLow: Number(e.target.value) })}
+                  onChange={(e) =>
+                    onThDraftChange("rsiLow", e.target.value, 15, 49)
+                  }
+                  onBlur={() => commitThDraft("rsiLow")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitThDraft("rsiLow");
+                  }}
                 />
               </label>
               <label>
@@ -744,11 +797,15 @@ export function MineStrategyPipeline({
                   type="number"
                   min={51}
                   max={85}
-                  value={th.rsiHigh}
+                  value={thDraft.rsiHigh ?? String(th.rsiHigh)}
                   aria-label="RSI high threshold"
                   onChange={(e) =>
-                    updateTh({ rsiHigh: Number(e.target.value) })
+                    onThDraftChange("rsiHigh", e.target.value, 51, 85)
                   }
+                  onBlur={() => commitThDraft("rsiHigh")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitThDraft("rsiHigh");
+                  }}
                 />
               </label>
               <label>
@@ -757,11 +814,15 @@ export function MineStrategyPipeline({
                   type="number"
                   min={6}
                   max={60}
-                  value={th.atrHighBps}
+                  value={thDraft.atrHighBps ?? String(th.atrHighBps)}
                   aria-label="ATR bps threshold"
                   onChange={(e) =>
-                    updateTh({ atrHighBps: Number(e.target.value) })
+                    onThDraftChange("atrHighBps", e.target.value, 6, 60)
                   }
+                  onBlur={() => commitThDraft("atrHighBps")}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") commitThDraft("atrHighBps");
+                  }}
                 />
               </label>
             </div>
@@ -962,23 +1023,35 @@ export function MineStrategyPipeline({
         {backtest.roundsTested > 0 ? (
           <>
             <div className="wrx-pipe-bt-kpis">
-              <div>
-                <small>Exact Hit</small>
+              <div
+                className="is-tip"
+                title={`Exact winning range hit rate across ${backtest.roundsTested} simulated rounds`}
+              >
+                <small>Hit %</small>
                 <strong>{backtest.exactHitPct.toFixed(1)}%</strong>
               </div>
-              <div>
-                <small>Retained</small>
+              <div
+                className="is-tip"
+                title="Share of committed SOL retained after settlement"
+              >
+                <small>{t("SOL")}</small>
                 <strong>{backtest.retainedPct.toFixed(1)}%</strong>
               </div>
-              <div>
-                <small>Net SOL</small>
+              <div
+                className="is-tip"
+                title={`Cumulative simulated net SOL: ${fmtSignedSol(backtest.netSol)}`}
+              >
+                <small>Net</small>
                 <strong
                   className={backtest.netSol >= 0 ? "wrx-lb-pos" : "wrx-lb-neg"}
                 >
                   {fmtSignedSol(backtest.netSol)}
                 </strong>
               </div>
-              <div>
+              <div
+                className="is-tip"
+                title={`SOL edge compared to equal-weight Wide baseline: ${fmtSignedSol(backtest.deltaVsWideSol)}`}
+              >
                 <small>vs Wide</small>
                 <strong
                   className={
@@ -988,8 +1061,11 @@ export function MineStrategyPipeline({
                   {fmtSignedSol(backtest.deltaVsWideSol)}
                 </strong>
               </div>
-              <div>
-                <small>Est. WENSAT</small>
+              <div
+                className="is-tip"
+                title={`Estimated WENSAT earned across ${backtest.roundsTested} simulated rounds`}
+              >
+                <small>WENSAT</small>
                 <strong className="wrx-lb-pos">
                   +
                   {backtest.estSat >= 100
@@ -997,8 +1073,11 @@ export function MineStrategyPipeline({
                     : backtest.estSat.toFixed(1)}
                 </strong>
               </div>
-              <div>
-                <small>Max Drawdown</small>
+              <div
+                className="is-tip"
+                title={`Max peak-to-trough cumulative SOL drawdown across ${backtest.roundsTested} simulated rounds: −${backtest.maxDrawdownSol.toFixed(4)} SOL`}
+              >
+                <small>Max DD</small>
                 <strong>
                   {backtest.maxDrawdownSol > 0
                     ? `−${backtest.maxDrawdownSol.toFixed(4)} SOL`
@@ -1012,7 +1091,6 @@ export function MineStrategyPipeline({
                 <svg
                   className="wrx-interactive-svg"
                   viewBox={`0 0 ${equitySvg.W} ${equitySvg.H}`}
-                  preserveAspectRatio="none"
                   role="img"
                   aria-label="Pipeline vs Wide equity curve"
                   onMouseLeave={() => setHoverBtIdx(null)}
@@ -1064,15 +1142,18 @@ export function MineStrategyPipeline({
                     stroke="var(--wt-border-strong)"
                     strokeDasharray="3 4"
                   />
-                  <polygon
-                    points={equitySvg.divPoly}
-                    fill={
-                      equitySvg.beatingWide
-                        ? "var(--mine-w2-pos)"
-                        : "var(--mine-w2-neg)"
-                    }
-                    opacity="0.14"
-                  />
+                  {equitySvg.divPolys.map((seg) => (
+                    <path
+                      key={seg.key}
+                      d={seg.d}
+                      fill={
+                        seg.positive
+                          ? "var(--mine-w2-pos)"
+                          : "var(--mine-w2-neg)"
+                      }
+                      opacity={seg.positive ? "0.16" : "0.15"}
+                    />
+                  ))}
                   <path
                     d={equitySvg.pipeAreaPath}
                     fill="url(#wrxPipeAreaGrad)"
@@ -1151,12 +1232,20 @@ export function MineStrategyPipeline({
                 </svg>
                 <div className="wrx-pipe-bt-legend">
                   <span>
-                    <i className="is-pipe" />
+                    <i
+                      className={`is-pipe${equitySvg.beatingWide ? "" : " is-neg"}`}
+                    />
                     {pipeline.name}
                   </span>
                   <span>
                     <i className="is-dashed" />
                     Wide
+                  </span>
+                  <span className="wrx-pipe-bt-div-key">
+                    <i className="is-div-pos" />
+                    +edge
+                    <i className="is-div-neg" />
+                    −edge
                   </span>
                 </div>
               </div>
@@ -1218,9 +1307,9 @@ export function MineStrategyPipeline({
                   <rect
                     width={shareQr.viewSize}
                     height={shareQr.viewSize}
-                    fill="var(--wt-surface)"
+                    fill="var(--mine-qr-bg)"
                   />
-                  <path d={shareQr.path} fill="var(--wt-text)" />
+                  <path d={shareQr.path} fill="var(--mine-qr-fg)" />
                 </svg>
               </div>
             )}

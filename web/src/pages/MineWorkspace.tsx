@@ -975,6 +975,8 @@ export function MineWorkspace() {
   const [miningTasks, setMiningTasks] = useState<UniversalTask[]>([]);
   const [automateOpen, setAutomateOpen] = useState(false);
   const [autoName, setAutoName] = useState("Mining · Wide");
+  const [autoStrategyId, setAutoStrategyId] = useState<string | null>(null);
+  const [autoBucketsBps, setAutoBucketsBps] = useState<number[] | null>(null);
   const [autoExecMode, setAutoExecMode] = useState<ExecMode>("hybrid");
   const [autoApproval, setAutoApproval] = useState<ApprovalPolicy>("semi_auto");
   const [autoSchedule, setAutoSchedule] = useState<ScheduleKind>("interval");
@@ -3631,9 +3633,28 @@ export function MineWorkspace() {
     }
   }
 
-  function openAutomateDialog() {
+  function openAutomateDialog(strategyId?: string, bucketsBps?: number[]) {
+    const targetId = strategyId?.trim() || presetId;
+    const curatedNames: Record<string, string> = {
+      center: "Center Shield",
+      wide: "Balanced Wide",
+      trend_up: "Bull Tilt",
+      trend_down: "Bear Tilt",
+      tails: "Breakout Tails",
+      "auto-fit": "Auto-Fit",
+      "top10-roi-live": "Top 10 ROI (Live)",
+    };
     const presetLabel =
-      presets.find((p) => p.id === presetId)?.name ?? presetId;
+      savedStrategies.find((s) => s.id === targetId)?.name ??
+      presets.find((p) => p.id === targetId)?.name ??
+      curatedNames[targetId] ??
+      targetId;
+    setAutoStrategyId(strategyId?.trim() || null);
+    setAutoBucketsBps(
+      Array.isArray(bucketsBps) && bucketsBps.length === 5
+        ? [...bucketsBps]
+        : null,
+    );
     setAutoName(`Mining · ${presetLabel}`);
     setAutoExecMode("hybrid");
     setAutoApproval("semi_auto");
@@ -3648,6 +3669,10 @@ export function MineWorkspace() {
     setBusy(true);
     setError("");
     setNotice("");
+    const activeStrategyId = autoStrategyId || presetId;
+    const curveHint = autoBucketsBps
+      ? ` [${autoBucketsBps.map((w) => Math.round(w / 100)).join("/")}%]`
+      : "";
     try {
       const ivSec = Math.max(15, Math.round(Number(autoIntervalSec) || 300));
       const scheduleSpec =
@@ -3659,9 +3684,9 @@ export function MineWorkspace() {
       const created = await createUniversalTask(
         core,
         {
-          name: autoName.trim() || `Mining · ${presetId}`,
+          name: autoName.trim() || `Mining · ${activeStrategyId}`,
           goalDomain: "mining",
-          goalObjective: `Automate ${presetId} mining (${amountStr} SOL)`,
+          goalObjective: `Automate ${activeStrategyId}${curveHint} mining (${amountStr} SOL)`,
           scheduleKind: autoSchedule,
           scheduleSpec,
           execMode: autoExecMode,
@@ -3679,7 +3704,7 @@ export function MineWorkspace() {
               autoExecMode === "standalone"
                 ? []
                 : ["sk-mining-trend", "sk-mining-claim"],
-            strategyId: presetId,
+            strategyId: activeStrategyId,
           },
           constraints: {
             stopOnReversal: false,
@@ -5769,7 +5794,9 @@ export function MineWorkspace() {
               onLaunchDynamicPipeline={(pipeline, liveWeights) =>
                 handleLaunchDynamicPipeline(pipeline, liveWeights)
               }
-              onLaunchTask={openAutomateDialog}
+              onLaunchTask={(strategyId, bucketsBps) =>
+                openAutomateDialog(strategyId, bucketsBps)
+              }
               onNavigateMine={() => navigate("mine")}
               onRefresh={() => void loadState()}
             />
