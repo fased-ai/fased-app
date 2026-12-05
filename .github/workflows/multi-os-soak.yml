@@ -7,7 +7,7 @@ on:
         description: "Comma-separated Linux container distros to soak"
         type: string
         required: false
-        default: "debian:12,debian:13,fedora:41,fedora:42,fedora:43,ubuntu:24.04"
+        default: "debian:12,debian:13,fedora:43,fedora:44,fedora:45,ubuntu:24.04,ubuntu:26.04,ubuntu:26.10,almalinux:9,almalinux:10,rockylinux:9,rockylinux:10"
 
 permissions:
   contents: read
@@ -47,9 +47,9 @@ jobs:
         run: |
           node scripts/build-dual-track-cli.mjs
           node scripts/smoke-dual-track-installers.mjs --cli-dir .evidence/dual-track-cli --desktop-dir .evidence/nonexistent-cli-only --output .evidence/dual-track-host-smoke-linux-arm64.json
-      - name: Native linux/arm64 Multi-OS container soak (Debian 12/13, Fedora 41-43, Ubuntu 24.04)
+      - name: Native linux/arm64 Multi-OS container soak (Debian 12/13, Fedora 43-45, Ubuntu 24.04/26.04/26.10, AlmaLinux/Rocky 9-10)
         env:
-          FASED_SOAK_DISTROS: ${{ inputs.distros || 'debian:12,debian:13,fedora:41,fedora:42,fedora:43,ubuntu:24.04' }}
+          FASED_SOAK_DISTROS: ${{ inputs.distros || 'debian:12,debian:13,fedora:43,fedora:44,fedora:45,ubuntu:24.04,ubuntu:26.04,ubuntu:26.10,almalinux:9,almalinux:10,rockylinux:9,rockylinux:10' }}
         run: |
           mkdir -p .evidence/multi-os-soak
           node scripts/soak-multi-os.mjs --runtime docker --arch arm64 --distros "$FASED_SOAK_DISTROS" --output .evidence/multi-os-soak/multi-os-soak-arm64.json
@@ -80,9 +80,9 @@ jobs:
           cache: true
       - name: Build frontend assets
         run: npm run build
-      - name: Linux amd64 Multi-OS container soak (Debian 12/13, Fedora 41-43, Ubuntu 24.04)
+      - name: Linux amd64 Multi-OS container soak (Debian 12/13, Fedora 43-45, Ubuntu 24.04/26.04/26.10, AlmaLinux/Rocky 9-10)
         env:
-          FASED_SOAK_DISTROS: ${{ inputs.distros || 'debian:12,debian:13,fedora:41,fedora:42,fedora:43,ubuntu:24.04' }}
+          FASED_SOAK_DISTROS: ${{ inputs.distros || 'debian:12,debian:13,fedora:43,fedora:44,fedora:45,ubuntu:24.04,ubuntu:26.04,ubuntu:26.10,almalinux:9,almalinux:10,rockylinux:9,rockylinux:10' }}
         run: |
           mkdir -p .evidence/multi-os-soak
           node scripts/soak-multi-os.mjs --runtime docker --arch amd64 --distros "$FASED_SOAK_DISTROS" --output .evidence/multi-os-soak/multi-os-soak-amd64.json

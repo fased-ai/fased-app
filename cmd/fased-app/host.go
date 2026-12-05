@@ -57,8 +57,8 @@ func hostCommand(args []string, out, errOut io.Writer) error {
 	bootstrapSequence := f.String("bootstrap-sequence", "", "verified bootstrap release sequence; no version inference")
 	bootstrapRelease := f.String("bootstrap-release-sha256", "", "verified bootstrap descriptor identity")
 	packageSHA256 := f.String("bundle-sha256", "", "independently obtained SHA-256 of exact bundle.json bytes")
-	installRuntime := f.Bool("install-runtime", false, "authorize Ubuntu 24.04's OS package manager to install missing desktop runtime libraries")
-	prepareHost := f.Bool("prepare-host", false, "authorize Ubuntu OS prerequisites and the verified restrictive sandbox policy")
+	installRuntime := f.Bool("install-runtime", false, "authorize the OS package manager to install missing desktop runtime libraries")
+	prepareHost := f.Bool("prepare-host", false, "authorize Linux OS prerequisites and the verified restrictive sandbox policy")
 	upgrade := f.Bool("upgrade", false, "replace an existing verified Local installation in place while preserving instance state")
 	if err = f.Parse(remaining); err != nil {
 		return err

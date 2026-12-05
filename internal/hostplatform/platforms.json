@@ -63,10 +63,47 @@
     "remote": true
   },
   {
+    "id": "rocky",
+    "version": "9",
+    "codename": "",
+    "gtk": "gtk3",
+    "architectures": ["amd64", "arm64"],
+    "restrictedNamespaces": false,
+    "remote": true
+  },
+  {
+    "id": "rocky",
+    "version": "10",
+    "codename": "",
+    "gtk": "gtk3",
+    "architectures": ["amd64", "arm64"],
+    "restrictedNamespaces": false,
+    "remote": true
+  },
+  {
+    "id": "almalinux",
+    "version": "9",
+    "codename": "",
+    "gtk": "gtk3",
+    "architectures": ["amd64", "arm64"],
+    "restrictedNamespaces": false,
+    "remote": true
+  },
+  {
+    "id": "almalinux",
+    "version": "10",
+    "codename": "",
+    "gtk": "gtk3",
+    "architectures": ["amd64", "arm64"],
+    "restrictedNamespaces": false,
+    "remote": true
+  },
+  {
     "id": "ubuntu",
     "version": "22.04",
     "codename": "jammy",
     "gtk": "libgtk-3-0",
+    "architectures": ["amd64", "arm64"],
     "restrictedNamespaces": false,
     "remote": false
   },
@@ -75,6 +112,25 @@
     "version": "24.04",
     "codename": "noble",
     "gtk": "libgtk-3-0t64",
+    "architectures": ["amd64", "arm64"],
+    "restrictedNamespaces": true,
+    "remote": true
+  },
+  {
+    "id": "ubuntu",
+    "version": "25.04",
+    "codename": "plucky",
+    "gtk": "libgtk-3-0t64",
+    "architectures": ["amd64", "arm64"],
+    "restrictedNamespaces": true,
+    "remote": true
+  },
+  {
+    "id": "ubuntu",
+    "version": "25.10",
+    "codename": "questing",
+    "gtk": "libgtk-3-0t64",
+    "architectures": ["amd64", "arm64"],
     "restrictedNamespaces": true,
     "remote": true
   },
@@ -83,6 +139,7 @@
     "version": "26.04",
     "codename": "resolute",
     "gtk": "libgtk-3-0t64",
+    "architectures": ["amd64", "arm64"],
     "restrictedNamespaces": true,
     "remote": true
   },
@@ -91,6 +148,7 @@
     "version": "26.10",
     "codename": "stonking",
     "gtk": "libgtk-3-0t64",
+    "architectures": ["amd64", "arm64"],
     "restrictedNamespaces": true,
     "remote": true
   }

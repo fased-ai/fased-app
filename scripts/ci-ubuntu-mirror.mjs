@@ -9,6 +9,38 @@ const archives = [
   "https://mirrors.edge.kernel.org/ubuntu/",
 ];
 
+export function parseUbuntuRelease(osReleaseText) {
+  const idMatch = /^ID=(?:"([^"]+)"|([^\s"]+))$/m.exec(osReleaseText);
+  const id = idMatch?.[1] ?? idMatch?.[2] ?? "";
+  assert.equal(
+    id,
+    "ubuntu",
+    `Expected Ubuntu CI runner, got ID=${id || "unknown"}`,
+  );
+
+  const versionMatch = /^VERSION_ID=(?:"([^"]+)"|([^\s"]+))$/m.exec(
+    osReleaseText,
+  );
+  const versionId = versionMatch?.[1] ?? versionMatch?.[2] ?? "";
+  const major = Number.parseInt(versionId.split(".")[0], 10);
+  assert.ok(
+    Number.isFinite(major) && major >= 24,
+    `Expected Ubuntu 24.04+ CI runner, got VERSION_ID=${versionId || "unknown"}`,
+  );
+
+  const codenameMatch = /^VERSION_CODENAME=(?:"([^"]+)"|([^\s"]+))$/m.exec(
+    osReleaseText,
+  );
+  const codename = codenameMatch?.[1] ?? codenameMatch?.[2] ?? "";
+  assert.match(
+    codename,
+    /^[a-z][a-z0-9-]+$/,
+    `Expected valid Ubuntu VERSION_CODENAME, got ${codename || "missing"}`,
+  );
+
+  return { versionId, codename };
+}
+
 export async function selectArchiveMirror(probe) {
   const reachable = await Promise.all(
     archives.map(async (uri) => {
@@ -71,9 +103,8 @@ if (
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.platform, "linux");
   assert.notEqual(process.getuid(), 0);
-  assert.match(
+  const { codename } = parseUbuntuRelease(
     await readFile("/etc/os-release", "utf8"),
-    /^VERSION_ID="24.04"$/m,
   );
   const source = await readFile(
     "/etc/apt/sources.list.d/ubuntu.sources",
@@ -88,7 +119,7 @@ if (
   // Probe once rather than making APT retry a dead mirror for every index.
   // APT still verifies the archive with the distribution signing key.
   const mirror = await selectArchiveMirror(async (uri) => {
-    const response = await fetch(new URL("dists/noble/InRelease", uri), {
+    const response = await fetch(new URL(`dists/${codename}/InRelease`, uri), {
       method: "GET",
       redirect: "error",
       signal: AbortSignal.timeout(5000),

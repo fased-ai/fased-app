@@ -7,8 +7,39 @@ import {
   DEFAULT_SOAK_DISTROS,
   buildInstallGateProbeScript,
   parseSoakArgs,
+  resolveSoakImageRef,
 } from "./soak-multi-os.mjs";
 import { renderDualTrackCliEntry } from "./render-install-entry.mjs";
+
+test("DEFAULT_SOAK_DISTROS covers latest Debian, Fedora, Ubuntu, Rocky, and AlmaLinux", () => {
+  for (const distro of [
+    "debian:12",
+    "debian:13",
+    "fedora:43",
+    "fedora:44",
+    "fedora:45",
+    "ubuntu:24.04",
+    "ubuntu:26.04",
+    "ubuntu:26.10",
+    "almalinux:9",
+    "almalinux:10",
+    "rockylinux:9",
+    "rockylinux:10",
+  ]) {
+    assert.ok(
+      DEFAULT_SOAK_DISTROS.includes(distro),
+      `missing expected soak distro: ${distro}`,
+    );
+  }
+  assert.equal(
+    resolveSoakImageRef("ubuntu:26.04"),
+    "docker.io/library/ubuntu:26.04",
+  );
+  assert.equal(
+    resolveSoakImageRef("rockylinux/rockylinux:10"),
+    "rockylinux/rockylinux:10",
+  );
+});
 
 test("parseSoakArgs validates flags and defaults cleanly", () => {
   const def = parseSoakArgs([]);

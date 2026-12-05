@@ -28,11 +28,21 @@ import {
 export const DEFAULT_SOAK_DISTROS = [
   "debian:12",
   "debian:13",
-  "fedora:41",
-  "fedora:42",
   "fedora:43",
+  "fedora:44",
+  "fedora:45",
   "ubuntu:24.04",
+  "ubuntu:26.04",
+  "ubuntu:26.10",
+  "almalinux:9",
+  "almalinux:10",
+  "rockylinux:9",
+  "rockylinux:10",
 ];
+
+export function resolveSoakImageRef(distro) {
+  return distro.includes("/") ? distro : `docker.io/library/${distro}`;
+}
 
 const sha256Hex = (buf) => createHash("sha256").update(buf).digest("hex");
 
@@ -183,7 +193,7 @@ function buildLinuxSoakArtifacts(repoRoot, workDir, arch) {
       buildBundleManifest({
         platform: "linux",
         arch,
-        version: desktopVersion,
+        version,
         source,
         files,
       }),
@@ -205,7 +215,6 @@ function buildLinuxSoakArtifacts(repoRoot, workDir, arch) {
   const tls = createLoopbackFixtureTLS(workDir);
   return {
     version,
-    desktopVersion,
     source,
     arch,
     hostMount,
@@ -431,7 +440,7 @@ async function runContainerSoakForDistro(opts, shared, distro) {
     ...(opts.runtime === "podman" ? ["--security-opt", "label=disable"] : []),
     "-v",
     `${shared.hostMount}:/soak:ro`,
-    `docker.io/library/${distro}`,
+    resolveSoakImageRef(distro),
     "/bin/bash",
     `/soak/${path.basename(entryScriptPath)}`,
   ];

@@ -15,7 +15,7 @@ func TestLinuxPackageFamiliesUseSharedLocalPreparation(t *testing.T) {
 	}{
 		{"Debian", "ID=debian\nVERSION_ID=11\n", "/usr/bin/dpkg-query", "/usr/bin/apt-get"},
 		{"Ubuntu derivative", "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\nVERSION_ID=22\n", "/usr/bin/dpkg-query", "/usr/bin/apt-get"},
-		{"RHEL derivative", "ID=rocky\nID_LIKE=\"rhel fedora\"\nVERSION_ID=9.5\n", "/usr/bin/rpm", "/usr/bin/dnf"},
+		{"RHEL derivative", "ID=ol\nID_LIKE=\"fedora\"\nVERSION_ID=9.5\n", "/usr/bin/rpm", "/usr/bin/dnf"},
 		{"New Fedora", "ID=fedora\nVERSION_ID=46\n", "/usr/bin/rpm", "/usr/bin/dnf"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -92,10 +92,20 @@ func TestCurrentFedora45Host(t *testing.T) {
 
 func TestReleaseAndArchitectureMapping(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
-		for _, version := range []string{"22.04", "24.04", "26.04", "26.10"} {
-			p, e := Lookup("ID=\"ubuntu\"\nVERSION_ID=\""+version+"\"\n", arch)
-			if e != nil || p.Codename == "" || p.GTK == "" {
-				t.Fatal(version, arch, p, e)
+		for _, tc := range []struct {
+			version string
+			gtk     string
+		}{
+			{"22.04", "libgtk-3-0"},
+			{"24.04", "libgtk-3-0t64"},
+			{"25.04", "libgtk-3-0t64"},
+			{"25.10", "libgtk-3-0t64"},
+			{"26.04", "libgtk-3-0t64"},
+			{"26.10", "libgtk-3-0t64"},
+		} {
+			p, e := Lookup("ID=\"ubuntu\"\nVERSION_ID=\""+tc.version+"\"\n", arch)
+			if e != nil || p.Codename == "" || p.GTK != tc.gtk {
+				t.Fatal(tc.version, arch, p, e)
 			}
 			packages := p.Packages(true)
 			if !strings.Contains(strings.Join(packages, " "), "libwebkit2gtk-4.1-0") {
@@ -151,9 +161,13 @@ func TestRemoteMappingsKeepRequiredAuthorityBoundary(t *testing.T) {
 		t.Fatal("old sudo/sandbox profile advertised as Remote")
 	}
 	for _, arch := range []string{"amd64", "arm64"} {
-		for _, v := range []string{"24.04", "26.04", "26.10"} {
-			if _, e := LookupRemote("ID=ubuntu\nVERSION_ID="+v+"\n", arch); e != nil {
+		for _, v := range []string{"24.04", "25.04", "25.10", "26.04", "26.10"} {
+			p, e := LookupRemote("ID=ubuntu\nVERSION_ID="+v+"\n", arch)
+			if e != nil {
 				t.Fatal(arch, v, e)
+			}
+			if !p.RestrictedNamespaces || p.GTK != "libgtk-3-0t64" {
+				t.Fatalf("ubuntu %s %s wrong gtk/sandbox settings: %+v", v, arch, p)
 			}
 		}
 		for _, tc := range []struct {
@@ -175,6 +189,66 @@ func TestRemoteMappingsKeepRequiredAuthorityBoundary(t *testing.T) {
 			if _, e := LookupRemote("ID=fedora\nVERSION_ID="+v+"\n", arch); e != nil {
 				t.Fatalf("fedora %s %s rejected: %v", v, arch, e)
 			}
+		}
+	}
+}
+
+func TestFutureAptFallbackSelectsTime64GTK(t *testing.T) {
+	u, err := Lookup("ID=ubuntu\nVERSION_ID=27.04\n", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u.GTK != "libgtk-3-0t64" || !u.RestrictedNamespaces || u.Remote {
+		t.Fatalf("unexpected future ubuntu fallback: %+v", u)
+	}
+	d14, err := Lookup("ID=debian\nVERSION_ID=14\n", "arm64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d14.GTK != "libgtk-3-0t64" || d14.Remote {
+		t.Fatalf("unexpected future debian fallback: %+v", d14)
+	}
+	d11, err := Lookup("ID=debian\nVERSION_ID=11\n", "amd64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d11.GTK != "libgtk-3-0" {
+		t.Fatalf("unexpected debian 11 gtk: %+v", d11)
+	}
+}
+
+func TestEnterpriseLinuxMapping(t *testing.T) {
+	for _, id := range []string{"rocky", "almalinux"} {
+		for _, tc := range []struct {
+			version string
+			major   string
+		}{
+			{"9", "9"},
+			{"9.7", "9"},
+			{"10", "10"},
+			{"10.3", "10"},
+		} {
+			release := "ID=" + id + "\nID_LIKE=\"rhel fedora\"\nVERSION_ID=\"" + tc.version + "\"\n"
+			for _, arch := range []string{"amd64", "arm64"} {
+				p, err := LookupRemote(release, arch)
+				if err != nil {
+					t.Fatalf("%s %s %s rejected: %v", id, tc.version, arch, err)
+				}
+				if !p.Remote || p.RestrictedNamespaces || p.GTK != "gtk3" {
+					t.Fatalf("%s %s %s wrong settings: %+v", id, tc.version, arch, p)
+				}
+				if got, want := p.Packages(true), []string{"gtk3", "webkit2gtk4.1", "xdg-utils"}; !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s runtime packages = %v, want %v", id, got, want)
+				}
+				src := p.TailscaleSource("/etc/pki/rpm-gpg/RPM-GPG-KEY-fased-tailscale")
+				wantRepo := "https://pkgs.tailscale.com/stable/rhel/" + tc.major + "/$basearch"
+				if !strings.Contains(src, wantRepo) {
+					t.Fatalf("%s %s Tailscale source = %s, want %s", id, tc.version, src, wantRepo)
+				}
+			}
+		}
+		if _, err := LookupRemote("ID="+id+"\nID_LIKE=\"rhel fedora\"\nVERSION_ID=\"8.10\"\n", "amd64"); err == nil {
+			t.Fatalf("unreviewed %s 8.10 Remote was admitted", id)
 		}
 	}
 }

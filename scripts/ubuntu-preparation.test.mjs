@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { publicationObserver } from "./ubuntu-preparation.mjs";
+import {
+  assertSupportedUbuntuRunner,
+  publicationObserver,
+} from "./ubuntu-preparation.mjs";
 
 test("publication observer handles adjacent events before ready and only once", () => {
   const state = mkdtempSync(join(tmpdir(), "fased-observer-"));
@@ -33,6 +36,27 @@ test("publication observer handles adjacent events before ready and only once", 
   }
 });
 
+test("assertSupportedUbuntuRunner accepts Ubuntu 24.04+ and rejects older or non-Ubuntu runners", () => {
+  assert.equal(
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="24.04"\n'),
+    "24.04",
+  );
+  assert.equal(
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="26.04"\n'),
+    "26.04",
+  );
+  assert.equal(
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="26.10"\n'),
+    "26.10",
+  );
+  assert.throws(() =>
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="22.04"\n'),
+  );
+  assert.throws(() =>
+    assertSupportedUbuntuRunner('ID=fedora\nVERSION_ID="45"\n'),
+  );
+});
+
 test("ready receipt alone is not accepted as an interrupted publication", () => {
   const state = mkdtempSync(join(tmpdir(), "fased-observer-"));
   try {
@@ -46,4 +70,25 @@ test("ready receipt alone is not accepted as an interrupted publication", () => 
   } finally {
     rmSync(state, { recursive: true, force: true });
   }
+});
+
+test("assertSupportedUbuntuRunner accepts Ubuntu 24.04+ and rejects older or non-Ubuntu runners", () => {
+  assert.equal(
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="24.04"\n'),
+    "24.04",
+  );
+  assert.equal(
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="26.04"\n'),
+    "26.04",
+  );
+  assert.equal(
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="26.10"\n'),
+    "26.10",
+  );
+  assert.throws(() =>
+    assertSupportedUbuntuRunner('ID=ubuntu\nVERSION_ID="22.04"\n'),
+  );
+  assert.throws(() =>
+    assertSupportedUbuntuRunner('ID=fedora\nVERSION_ID="45"\n'),
+  );
 });
