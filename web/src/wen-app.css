@@ -286,30 +286,6 @@
 .wt .agent-inline label {
   min-width: 150px;
 }
-.wt .conversation-rail {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px;
-  min-width: 0;
-  border-right: 1px solid var(--line);
-  background: var(--wt-surface);
-  overflow: auto;
-}
-.wt .conversation-rail form {
-  display: grid;
-  gap: 8px;
-}
-.wt .conversation-rail input {
-  width: 100%;
-  height: 30px;
-}
-.wt .conversation-rail > label {
-  color: var(--wt-muted);
-  font-size: 11px;
-  display: grid;
-  gap: 6px;
-}
 .wt .chat-evidence {
   padding: 0 16px;
   font-size: 11px;
@@ -322,62 +298,6 @@
 .wt .chat-evidence summary {
   padding: 6px 0;
   cursor: pointer;
-}
-.wt .local-messages {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  max-height: none;
-  overflow-y: auto;
-  gap: 0;
-  padding: 10px 20px;
-}
-.wt .local-messages p {
-  white-space: pre-wrap;
-  line-height: 1.65;
-  font-size: 13px;
-  margin: 7px 0;
-}
-.wt .local-messages small {
-  font-size: 10px;
-  color: var(--wt-muted);
-}
-.wt .chat-message-form {
-  position: relative;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  flex-shrink: 0;
-  gap: 6px 8px;
-  margin: 10px 16px 14px;
-  padding: 10px;
-  background: var(--wt-bg);
-  border: 1px solid var(--wt-border);
-  border-radius: 16px;
-  min-width: 0;
-}
-.wt .chat-message-form:focus-within {
-  border-color: var(--wt-muted);
-}
-.wt .chat-message-form > :is(label, fieldset, .reply-unavailable) {
-  grid-column: 1 / -1;
-  min-width: 0;
-  margin: 0;
-}
-.wt .chat-message-form textarea {
-  display: block;
-  min-height: 54px;
-  max-height: 150px;
-  resize: none;
-  field-sizing: content;
-  width: 100%;
-  padding: 4px 6px;
-  border: 0;
-  outline: 0;
-  box-shadow: none;
-  background: transparent;
-  font-size: 14px;
-  line-height: 1.5;
 }
 .wt .composer-actions {
   grid-column: 2;
@@ -460,9 +380,6 @@
   grid-column: 1 / -1;
   display: grid;
   gap: 10px;
-}
-.wt .chat-message-form > fieldset {
-  grid-column: 1 / -1;
 }
 .wt .message-options label {
   display: grid;

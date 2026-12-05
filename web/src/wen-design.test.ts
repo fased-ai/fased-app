@@ -283,4 +283,18 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   ]) {
     expect(settingsCss).toContain(cls);
   }
+
+  expect(shellCss).toContain("@media (min-width: 769px)");
+  expect(shellCss).not.toContain("min-width: 751px");
+  expect(shellCss).toMatch(
+    /@media\s*\(max-width:\s*768px\)\s*\{\s*\.wt\s+\.shell-footer\s*\{\s*display:\s*none/s,
+  );
+
+  expect(primitivesCss).toContain(":is(button, a).f-icon-btn");
+  expect(primitivesCss).toContain(".wt .wt-subbar");
+  expect(primitivesCss).toContain("button.wt-subbar-tab");
+
+  expect(stylesCss).toMatch(
+    /\.toast\s*\{[^}]*bottom:\s*42px;[^}]*background:\s*var\(--wt-raised-2\)/s,
+  );
 });

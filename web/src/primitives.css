@@ -188,7 +188,7 @@
   box-shadow: 0 1px 2px var(--shell-shadow);
 }
 
-:root.wt button.f-icon-btn,
+:root.wt :is(button, a).f-icon-btn,
 :root.wt button.icon-button,
 :root.wt button.icon-btn {
   display: inline-flex;
@@ -203,11 +203,12 @@
   border-radius: 7px;
   background: var(--wt-raised);
   color: var(--wt-muted);
+  text-decoration: none;
   cursor: pointer;
   flex-shrink: 0;
 }
 
-:root.wt button.f-icon-btn:hover:not(:disabled),
+:root.wt :is(button, a).f-icon-btn:hover:not(:disabled),
 :root.wt button.icon-button:hover:not(:disabled),
 :root.wt button.icon-btn:hover:not(:disabled) {
   background: var(--wt-raised-2);
@@ -215,14 +216,94 @@
   color: var(--wt-text);
 }
 
-:root.wt button.f-icon-btn.is-selected,
+:root.wt :is(button, a).f-icon-btn.is-selected,
 :root.wt button.icon-button.is-selected,
 :root.wt button.icon-btn.is-selected,
-:root.wt button.f-icon-btn[aria-pressed="true"],
+:root.wt :is(button, a).f-icon-btn[aria-pressed="true"],
 :root.wt button.icon-button[aria-pressed="true"],
 :root.wt button.icon-btn[aria-pressed="true"] {
   background: var(--wt-raised-2);
   color: var(--wt-text);
+}
+
+.wt .wt-subbar {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--wt-border);
+  background: var(--wt-bg);
+  border-radius: 0;
+}
+
+.wt .wt-subbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.wt .wt-subbar-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+:root.wt button.wt-subbar-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+:root.wt button.wt-subbar-tab:hover {
+  color: var(--wt-text);
+  background: var(--wt-raised);
+}
+
+:root.wt button.wt-subbar-tab.is-active,
+:root.wt button.wt-subbar-tab[aria-selected="true"],
+:root.wt button.wt-subbar-tab[aria-pressed="true"] {
+  color: var(--wt-text);
+  font-weight: 600;
+  background: var(--wt-raised);
+}
+
+.wt .wt-subbar-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+
+.wt .wt-subbar-metrics :is(b, strong) {
+  color: var(--wt-text);
+  font-weight: 600;
+}
+
+.wt .wt-subbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 :where(:root.wt) .wt-icon-btn {
