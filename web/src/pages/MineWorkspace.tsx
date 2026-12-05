@@ -23,11 +23,11 @@ import {
   Check,
   ChevronDown,
   Clock3,
+  Monitor,
   Pause,
   Play,
   Plus,
   RefreshCw,
-  Settings2,
   SlidersHorizontal,
   Square,
   Wallet,
@@ -4839,7 +4839,7 @@ export function MineWorkspace() {
                 setWalletMenuOpen(false);
               }}
             >
-              <Settings2 size={14} aria-hidden="true" />
+              <Monitor size={14} aria-hidden="true" />
             </button>
             {displayOpen && (
               <div
@@ -5175,31 +5175,6 @@ export function MineWorkspace() {
             <div
               className={`mine-center-col${chartExpanded ? " is-chart-expanded" : ""}`}
             >
-              {lifecycle?.stage === "inactive" && (
-                <section
-                  className="mine-stage-banner is-inactive"
-                  aria-label="Mining activation required"
-                >
-                  <div className="mine-stage-copy">
-                    <strong>Mining Offline</strong>
-                    <span>
-                      Activate mining to start live BTC/USD price recording,
-                      then connect a Mining wallet and Solana RPC.
-                    </span>
-                  </div>
-                  <div className="mine-stage-actions">
-                    <button
-                      type="button"
-                      className="wrx-primary mine-stage-cta"
-                      disabled={busy}
-                      onClick={() => void handleActivateMining()}
-                    >
-                      <Play size={13} aria-hidden="true" />
-                      <span>Activate Mining</span>
-                    </button>
-                  </div>
-                </section>
-              )}
               {lifecycle?.stage === "pricing_only" && (
                 <section
                   className="mine-stage-banner is-pricing"
@@ -5228,38 +5203,6 @@ export function MineWorkspace() {
                     >
                       <Plus size={13} aria-hidden="true" />
                       <span>Add Mining Wallet</span>
-                    </button>
-                  </div>
-                </section>
-              )}
-              {lifecycle?.stage === "stopping" && (
-                <section
-                  className="mine-stage-banner is-stopping"
-                  aria-label="Mining stopping reconciliation"
-                >
-                  <div className="mine-stage-copy">
-                    <strong>Stopping Mining</strong>
-                    <span>
-                      Reconcile open sessions, claims, or staking positions
-                      before completing shutdown.
-                    </span>
-                  </div>
-                  <div className="mine-stage-actions">
-                    <button
-                      type="button"
-                      className="wt-btn-soft mine-stage-btn"
-                      disabled={busy}
-                      onClick={() => void handleResumeMining()}
-                    >
-                      Resume Mining
-                    </button>
-                    <button
-                      type="button"
-                      className="wrx-primary mine-stage-cta"
-                      disabled={busy}
-                      onClick={() => void openStopMiningModal()}
-                    >
-                      Review &amp; Stop
                     </button>
                   </div>
                 </section>
