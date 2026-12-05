@@ -309,18 +309,31 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   const stratBuilder = page.getByLabel("Interactive Strategy Builder", {
     exact: true,
   });
-  await expect(stratBuilder).toBeVisible();
+  const stratMobileTabs = page.getByRole("tablist", {
+    name: "Strategies mobile view",
+    exact: true,
+  });
   if (!isMobile) {
+    await expect(stratBuilder).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Strategies status bar", exact: true }),
     ).toBeVisible();
+    await expect(
+      stratBuilder.getByRole("group", {
+        name: "Replay timeframe",
+        exact: true,
+      }),
+    ).not.toBeVisible();
   }
-  await expect(
-    stratBuilder.getByRole("group", { name: "Replay timeframe", exact: true }),
-  ).not.toBeVisible();
   await expect(
     page.getByRole("group", { name: "Replay timeframe", exact: true }),
   ).toBeVisible();
+  if (isMobile) {
+    await stratMobileTabs
+      .getByRole("tab", { name: "Builder", exact: true })
+      .click();
+  }
+  await expect(stratBuilder).toBeVisible();
   await expect(
     stratBuilder.getByRole("group", {
       name: "Simulated SOL per round",
@@ -347,6 +360,12 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
       exact: true,
     }),
   ).toBeVisible();
+
+  if (isMobile) {
+    await stratMobileTabs
+      .getByRole("tab", { name: "Library", exact: true })
+      .click();
+  }
 
   // Compare 2 strategies -> click Compare (2) pill -> verify table -> Clear -> back to Templates
   const stratCards = page.getByRole("region", {
