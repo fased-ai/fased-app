@@ -585,10 +585,12 @@ test("Sovereign 3-Stage Mining Lifecycle (#mine): Stop & Reconcile -> Stage 0 Ac
     .getByRole("button", { name: "Stop Mining Completely", exact: true })
     .click();
 
-  await expect(page.getByText("Mining Offline", { exact: true })).toBeVisible();
-  const activateBtn = page
-    .getByRole("button", { name: "Activate Mining", exact: true })
-    .first();
+  await expect(page.getByText(/Price Feed Off/i)).toBeVisible();
+  const activateBtn = page.getByRole("button", {
+    name: "Activate Mining",
+    exact: true,
+  });
+  await expect(activateBtn).toHaveCount(1);
   await expect(activateBtn).toBeVisible();
   await activateBtn.click();
 
