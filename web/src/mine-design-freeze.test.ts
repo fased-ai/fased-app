@@ -1148,13 +1148,85 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       assetsSrc.indexOf("<h4>Miner vs. You</h4>"),
     );
 
-    // Portfolio & Insights Wave 2 + M5.6a WEN parity
+    // Portfolio & Insights Wave 2 + M5.6a WEN parity + P0 crash/void-refund guards
     expect(portfolioSrc).toContain('useState<PortfolioMidTab>("journal")');
     expect(portfolioSrc).toContain("wrx-pf-hold-ring");
     expect(portfolioSrc).toContain("SOL retained");
     expect(portfolioSrc).toContain("Insights");
     expect(journalSrc).toContain("Sync archive");
     expect(journalSrc).not.toContain("QUICK_SETUP_TAGS");
+    expect(journalSrc.indexOf("const hourlyBlocks = useMemo")).toBeLessThan(
+      journalSrc.indexOf("if (rounds.length === 0)"),
+    );
+
+    const voidedPerf = computePortfolioPerformance(
+      [
+        {
+          roundSlot: 950,
+          entryCount: 1,
+          committedLamports: 100_000_000n,
+          exactStakeLamports: 0n,
+          solReturnLamports: 100_000_000n,
+          solUnclaimedLamports: 0n,
+          solClaimedLamports: 100_000_000n,
+          satAwardedAtoms: 0n,
+          satVestedAtoms: 0n,
+          satClaimedAtoms: 0n,
+          satUnclaimedAtoms: 0n,
+          btcAcquiredAtoms: 0n,
+          btcUnclaimedAtoms: 0n,
+          btcClaimedAtoms: 0n,
+          btcEscapeLamports: 0n,
+          hasUnclaimed: false,
+          winningRange: null,
+          curveWeights: [2000, 2000, 2000, 2000, 2000],
+          entries: [],
+        },
+        {
+          roundSlot: 951,
+          entryCount: 1,
+          committedLamports: 100_000_000n,
+          exactStakeLamports: 100_000_000n,
+          solReturnLamports: 99_500_000n,
+          solUnclaimedLamports: 0n,
+          solClaimedLamports: 99_500_000n,
+          satAwardedAtoms: 5_000_000_000n,
+          satVestedAtoms: 5_000_000_000n,
+          satClaimedAtoms: 5_000_000_000n,
+          satUnclaimedAtoms: 0n,
+          btcAcquiredAtoms: 0n,
+          btcUnclaimedAtoms: 0n,
+          btcClaimedAtoms: 0n,
+          btcEscapeLamports: 0n,
+          hasUnclaimed: false,
+          winningRange: 2,
+          curveWeights: [0, 0, 10000, 0, 0],
+          entries: [],
+        },
+      ],
+      null,
+      undefined,
+      0n,
+    );
+    expect(voidedPerf.winRounds).toBe(1);
+    expect(voidedPerf.bestStreak).toBe(1);
+
+    const voidedJournal = computeTradingJournal({
+      rounds: [
+        {
+          roundSlot: 950,
+          startSec: 1_730_000_000,
+          committedSol: 0.1,
+          returnedSol: 0.1,
+          exactStakeSol: 0,
+          satAwarded: 0,
+          btcAwarded: 0,
+          winningRange: null,
+        },
+      ],
+    });
+    expect(voidedJournal.hitRatePct).toBe(0);
+    expect(voidedJournal.bestWinStreak).toBe(0);
 
     // FCOD Staking Wave 3 + honest guards (ERC-4626 virtual offsets, dust rule removed, Redeem allowed while paused)
     expect(fcodSrc).toContain("xFCOD Share Vault");

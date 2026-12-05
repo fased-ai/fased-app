@@ -315,7 +315,7 @@ export function computeTradingJournal({
     const sat = Math.max(0, Number(r.satAwarded) || 0);
     const btc = Math.max(0, Number(r.btcAwarded) || 0);
     const netSol = ret - comm;
-    const isHit = comm > 0 && (exactStake > 0 || sat > 0 || ret >= comm * 0.99);
+    const isHit = comm > 0 && (exactStake > 0 || sat > 0);
 
     totalCommitted += comm;
     totalReturned += ret;
