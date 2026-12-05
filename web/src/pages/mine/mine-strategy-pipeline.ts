@@ -81,6 +81,8 @@ export interface PipelineBacktestRoundInput {
   innerBps?: number;
   outerBps?: number;
   minerSat?: number;
+  poolSol?: number;
+  exactWinStakeSol?: number;
   totalCreditWeight?: string;
 }
 
@@ -810,11 +812,11 @@ function scoreRoundWeights(
   ) {
     return { ret: 1, exactWeight: 0, credit: 0, sat: 0, voided: true };
   }
-  const openBig = BigInt(Math.round(open * 1e8));
-  const closeBig = BigInt(Math.round(close * 1e8));
-  const lhs = (closeBig - openBig) * 10_000n;
-  const innerT = BigInt(inner) * openBig;
-  const outerT = BigInt(outer) * openBig;
+  const openP2 = BigInt(Math.round(open * 100));
+  const closeP2 = BigInt(Math.round(close * 100));
+  const lhs = (closeP2 - openP2) * 10_000n;
+  const innerT = BigInt(inner) * openP2;
+  const outerT = BigInt(outer) * openP2;
   const win =
     lhs < -outerT
       ? 0
@@ -825,7 +827,7 @@ function scoreRoundWeights(
           : lhs < outerT
             ? 3
             : 4;
-  const moveBpsExact = ((close - open) / open) * 10_000;
+  const moveBpsExact = Number(lhs) / Number(openP2);
   const bounds = [-outer, -inner, inner, outer];
   let roundRet = 0;
   let roundCredit = 0;
@@ -855,11 +857,19 @@ function scoreRoundWeights(
   );
   const myWeight =
     perRoundLamports * BigInt(Math.round(roundCredit * 1_000_000));
-  const poolWeight =
+  let poolWeight =
     typeof r.totalCreditWeight === "string" &&
     /^[0-9]+$/.test(r.totalCreditWeight)
       ? BigInt(r.totalCreditWeight)
       : 0n;
+  if (poolWeight === 0n && typeof r.poolSol === "number" && r.poolSol > 0) {
+    const estPoolCredSol =
+      typeof r.exactWinStakeSol === "number" && r.exactWinStakeSol > 0
+        ? r.exactWinStakeSol
+        : r.poolSol * 0.25;
+    poolWeight =
+      BigInt(Math.max(1, Math.round(estPoolCredSol * 1e9))) * 1_000_000n;
+  }
   const denom = poolWeight + myWeight;
   if (myWeight > 0n && denom > 0n && (r.minerSat ?? 0) > 0) {
     const mSatAtoms = BigInt(Math.round((r.minerSat ?? 0) * 1e9));

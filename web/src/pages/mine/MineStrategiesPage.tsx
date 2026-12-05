@@ -355,7 +355,7 @@ export function summarizeStrategyWeights(
     }))
     .filter((x) => x.pct > 0)
     .sort((a, b) => b.pct - a.pct)
-    .slice(0, 2)
+    .slice(0, 3)
     .map((x) => `${x.letter} ${x.pct}%`)
     .join(" · ");
 }
@@ -572,11 +572,9 @@ export function simulateStrategyOnRounds(
   const rules = config?.rules ?? [];
 
   // Process chronologically so prior slice has zero lookahead.
-  const inputAscending =
-    rounds.length >= 2 &&
-    rounds[0].roundSlot < rounds[rounds.length - 1].roundSlot;
   const chronoRounds = [...rounds].sort((a, b) => a.roundSlot - b.roundSlot);
   let totalCommitted = 0;
+  let nonVoidCommitted = 0;
   let totalReturned = 0;
   let exactStakeSum = 0;
   let creditSum = 0;
@@ -727,6 +725,7 @@ export function simulateStrategyOnRounds(
 
     exactStakeSum += perRoundSol * exactWeight;
     totalCommitted += perRoundSol;
+    nonVoidCommitted += perRoundSol;
     totalReturned += perRoundSol * roundRet;
     creditSum += roundCredit;
 
@@ -787,7 +786,7 @@ export function simulateStrategyOnRounds(
     rounds: chronoOutcomes.length,
     skippedRounds,
     exactHitPct:
-      totalCommitted > 0 ? (exactStakeSum / totalCommitted) * 100 : 0,
+      nonVoidCommitted > 0 ? (exactStakeSum / nonVoidCommitted) * 100 : 0,
     avgCreditPct: nonVoidCount > 0 ? (creditSum / nonVoidCount) * 100 : 0,
     retainedPct:
       totalCommitted > 0 ? (totalReturned / totalCommitted) * 100 : 0,
@@ -796,10 +795,7 @@ export function simulateStrategyOnRounds(
     estSatAtoms: estSatAtoms.toString(),
     estBtcAtoms: estBtcAtoms.toString(),
     totalCommitted,
-    outcomes: (inputAscending
-      ? chronoOutcomes
-      : [...chronoOutcomes].reverse()
-    ).slice(0, 32),
+    outcomes: [...chronoOutcomes].reverse().slice(0, 32),
     cumSeries,
   };
 }
@@ -1055,11 +1051,7 @@ export function MineStrategiesPage({
 }: MineStrategiesPageProps) {
   const { t } = useUI();
   const [tab, setTab] = useState<StratTab>(() =>
-    initialPipeline
-      ? "pipeline"
-      : savedStrategies.length > 0
-        ? "saved"
-        : "builtin",
+    initialPipeline ? "pipeline" : "builtin",
   );
   useEffect(() => {
     if (initialPipeline) setTab("pipeline");
@@ -1109,6 +1101,7 @@ export function MineStrategiesPage({
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
 
   const replayRounds = useMemo(() => {
     if (replayWindow === "all") return rounds;
@@ -1130,6 +1123,7 @@ export function MineStrategiesPage({
   const builtinItems = useMemo<StratItem[]>(() => {
     const out: StratItem[] = [];
     const seenIds = new Set<string>();
+    const normId = (id: string) => id.replace(/-/g, "_").toLowerCase();
     const defaultSchedule: StrategySchedule = {
       rounds: 8,
       cadence: 1,
@@ -1137,7 +1131,7 @@ export function MineStrategiesPage({
       maxRoundsPerUtcDay: 24,
     };
     if (autoHitWeights) {
-      seenIds.add("auto-fit");
+      seenIds.add(normId("auto-fit"));
       out.push({
         id: "auto-fit",
         shortTag: stableShortTag("auto-fit", autoHitWeights),
@@ -1153,7 +1147,7 @@ export function MineStrategiesPage({
       });
     }
     if (top10RoiWeights) {
-      seenIds.add("top10-roi-live");
+      seenIds.add(normId("top10-roi-live"));
       out.push({
         id: "top10-roi-live",
         shortTag: stableShortTag("top10-roi-live", top10RoiWeights),
@@ -1169,12 +1163,8 @@ export function MineStrategiesPage({
       });
     }
     for (const tmpl of CURATED_TEMPLATES) {
-      const backendMatch = presets.find((p) => p.id === tmpl.id);
-      const weights =
-        backendMatch?.bucketsBps?.length === 5
-          ? [...backendMatch.bucketsBps]
-          : [...tmpl.weights];
-      seenIds.add(tmpl.id);
+      const weights = [...tmpl.weights];
+      seenIds.add(normId(tmpl.id));
       out.push({
         id: tmpl.id,
         shortTag: stableShortTag(tmpl.id, weights),
@@ -1189,7 +1179,8 @@ export function MineStrategiesPage({
       });
     }
     for (const p of presets) {
-      if (p.id === "custom" || seenIds.has(p.id)) continue;
+      if (p.id === "custom" || seenIds.has(normId(p.id))) continue;
+      seenIds.add(normId(p.id));
       out.push({
         id: p.id,
         shortTag: stableShortTag(p.id, p.bucketsBps),
@@ -1220,19 +1211,28 @@ export function MineStrategiesPage({
         };
         const hasRules =
           rules.length > 0 || conditions.length > 0 || utcWindows.length > 0;
-        const ruleSummary = hasRules
-          ? [
-              utcWindows.length ? `${utcWindows.length} UTC` : "",
-              rules.length
-                ? `${rules.length} rule${rules.length > 1 ? "s" : ""}`
-                : "",
-              conditions.length
-                ? `${conditions.length} filter${conditions.length > 1 ? "s" : ""}`
-                : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")
-          : summarizeStrategyWeights(s.bucketsBps) || "saved";
+        const sizePrefix =
+          typeof schedule.perRoundSol === "number" && schedule.perRoundSol > 0
+            ? `${Number(schedule.perRoundSol.toFixed(4))} SOL × ${schedule.rounds ?? 8}r`
+            : "";
+        const ruleSummary = [
+          sizePrefix,
+          hasRules
+            ? [
+                utcWindows.length ? `${utcWindows.length} UTC` : "",
+                rules.length
+                  ? `${rules.length} rule${rules.length > 1 ? "s" : ""}`
+                  : "",
+                conditions.length
+                  ? `${conditions.length} filter${conditions.length > 1 ? "s" : ""}`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")
+            : summarizeStrategyWeights(s.bucketsBps) || "saved",
+        ]
+          .filter(Boolean)
+          .join(" · ");
         return {
           id: s.id,
           shortTag: stableShortTag(s.id, s.bucketsBps),
@@ -1268,7 +1268,7 @@ export function MineStrategiesPage({
   }, [tab, savedItems, builtinItems, query]);
 
   const signalBars = useMemo(() => {
-    if (tenMinCandles.length >= 4) {
+    if (tenMinCandles.length >= 16) {
       return tenMinCandles.map((c) => ({
         time: c.time,
         open: c.open,
@@ -1286,7 +1286,7 @@ export function MineStrategiesPage({
     }> = [];
     const asc = [...rounds]
       .sort((a, b) => a.roundSlot - b.roundSlot)
-      .slice(-48);
+      .slice(-96);
     for (const r of asc) {
       const open = Number(r.openPriceUsd ?? 0);
       const close = Number(r.closePriceUsd ?? 0);
@@ -1479,8 +1479,9 @@ export function MineStrategiesPage({
       const postRounds =
         createdSec > 0
           ? rounds.filter((r) => {
-              const ts = r.settledAt > 0 ? r.settledAt : (r.start ?? 0);
-              return ts > createdSec;
+              const startSec =
+                r.start ?? (r.settledAt > 0 ? r.settledAt - 600 : 0);
+              return startSec > 0 && startSec > createdSec;
             })
           : [];
       if (!postRounds.length) {
@@ -1562,12 +1563,46 @@ export function MineStrategiesPage({
     setDraftName(item.name);
     setTweakedWeights(null);
     clearRuleDrafts();
+    if (
+      typeof item.schedule.perRoundSol === "number" &&
+      Number.isFinite(item.schedule.perRoundSol) &&
+      item.schedule.perRoundSol >= 0.05
+    ) {
+      setReplaySol(item.schedule.perRoundSol);
+      setDraftSolInput(String(Number(item.schedule.perRoundSol.toFixed(6))));
+    }
+    if (
+      typeof item.schedule.hours === "number" &&
+      Number.isFinite(item.schedule.hours) &&
+      item.schedule.hours >= 1
+    ) {
+      setDraftHours(item.schedule.hours);
+    }
     setEditingSavedId(item.isSaved ? item.id : null);
     setHoverReplayIdx(null);
     if (focusName) {
       setMobileTab("builder");
       window.setTimeout(() => nameInputRef.current?.focus(), 0);
     }
+  };
+
+  const startNewInBuilder = () => {
+    if (tab === "pipeline") setTab("builtin");
+    setCustomNew(true);
+    setDraftName("Custom Strategy");
+    setTweakedWeights([2000, 2000, 2000, 2000, 2000]);
+    setDraftRounds(6);
+    setDraftCadence(1);
+    setDraftHours(4);
+    setDraftDailyMax(24);
+    setDraftCooldown(0);
+    setDraftUtcWindows([]);
+    setDraftConditions([]);
+    setDraftRules([]);
+    setEditingSavedId(null);
+    setHoverReplayIdx(null);
+    setMobileTab("builder");
+    window.setTimeout(() => nameInputRef.current?.focus(), 0);
   };
 
   const resetBuilder = () => {
@@ -1587,7 +1622,10 @@ export function MineStrategiesPage({
     1,
     Math.ceil((activeRounds * activeCadence) / 6),
   );
-  const activeHours = Math.max(minWindowHours, draftHours ?? 4);
+  const activeHours = Math.max(
+    minWindowHours,
+    draftHours ?? focusedItem?.schedule.hours ?? 4,
+  );
   const activeDailyMax =
     draftDailyMax ??
     focusedItem?.schedule.maxRoundsPerUtcDay ??
@@ -1748,6 +1786,10 @@ export function MineStrategiesPage({
       const cleanName = (builderName || "").trim() || "Custom Strategy";
       const safeMax = Math.max(1, Math.min(4320, Math.round(activeRounds)));
       const safeDaily = Math.max(1, Math.min(144, Math.round(activeDailyMax)));
+      const safePerRound = Math.max(
+        0.05,
+        Number((Number.isFinite(replaySol) ? replaySol : 0.2).toFixed(6)),
+      );
       await onSaveStrategy({
         ...(editingSavedId ? { id: editingSavedId } : {}),
         name: cleanName,
@@ -1765,6 +1807,8 @@ export function MineStrategiesPage({
           cadence: activeCadence,
           cooldownRounds: activeCooldown,
           maxRoundsPerUtcDay: safeDaily,
+          hours: activeHours,
+          perRoundSol: safePerRound,
         },
       });
       setCustomNew(false);
@@ -1783,6 +1827,56 @@ export function MineStrategiesPage({
     }
   };
 
+  const saveCurrentMineCurve = async () => {
+    const weights =
+      currentWeightsBps.length === 5 &&
+      currentWeightsBps.reduce((a, b) => a + b, 0) === 10000
+        ? [...currentWeightsBps]
+        : [2000, 2000, 2000, 2000, 2000];
+    setBusy(true);
+    setError("");
+    try {
+      const title =
+        summarizeStrategyWeights(weights) || `Mine #${savedItems.length + 1}`;
+      await onSaveStrategy({
+        name: title,
+        description: summarizeStrategyWeights(weights),
+        bucketsBps: weights,
+        schedule: {
+          rounds: 6,
+          cadence: 1,
+          cooldownRounds: 0,
+          maxRoundsPerUtcDay: 24,
+          hours: 4,
+          perRoundSol: Math.max(0.05, Number(replaySol.toFixed(6))),
+        },
+      });
+      setNotice(`Saved "${title}".`);
+      setTab("saved");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save strategy");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (file.size > 65536) {
+      setError("Import file exceeds 64 KB limit.");
+      return;
+    }
+    try {
+      const text = await file.text();
+      setImportInput(text);
+      setError("");
+    } catch {
+      setError("Could not read selected file.");
+    }
+  };
+
   const handleImport = async () => {
     setError("");
     const raw = importInput.trim();
@@ -1792,16 +1886,28 @@ export function MineStrategiesPage({
       );
       return;
     }
+    if (new TextEncoder().encode(raw).length > 65536) {
+      setError("Import payload exceeds 64 KB limit.");
+      return;
+    }
     let buckets = parseCurveUrlOrCsv(raw);
     let parsedName = importName.trim();
     let parsedObj: {
       name?: string;
       bucketsBps?: number[];
-      allocation?: { weightsBps?: number[]; rules?: StrategyRule[] };
+      perRoundSol?: number;
+      allocation?: {
+        weightsBps?: number[];
+        rules?: StrategyRule[];
+        amountSol?: number;
+      };
       utcWindows?: StrategyUTCWindow[];
       conditions?: StrategyCondition[];
       rules?: StrategyRule[];
-      schedule?: StrategySchedule;
+      research?: { conditions?: StrategyCondition[] };
+      schedule?: StrategySchedule & {
+        utcWindows?: StrategyUTCWindow[];
+      };
     } | null = null;
     if (!buckets && raw.startsWith("{")) {
       try {
@@ -1823,18 +1929,40 @@ export function MineStrategiesPage({
       );
       return;
     }
+    const mergedUtc = parsedObj?.utcWindows ?? parsedObj?.schedule?.utcWindows;
+    const mergedConds =
+      parsedObj?.conditions ?? parsedObj?.research?.conditions;
+    const mergedRules = parsedObj?.rules ?? parsedObj?.allocation?.rules;
+    const mergedSol =
+      parsedObj?.perRoundSol ??
+      parsedObj?.schedule?.perRoundSol ??
+      parsedObj?.allocation?.amountSol;
+    const mergedSchedule: StrategySchedule | undefined = parsedObj?.schedule
+      ? {
+          ...parsedObj.schedule,
+          ...(typeof mergedSol === "number" && mergedSol >= 0.05
+            ? { perRoundSol: mergedSol }
+            : {}),
+        }
+      : typeof mergedSol === "number" && mergedSol >= 0.05
+        ? { perRoundSol: mergedSol }
+        : undefined;
     setBusy(true);
     try {
       await onSaveStrategy({
         name: parsedName || "Imported curve",
         description: summarizeStrategyWeights(buckets),
         bucketsBps: buckets,
-        ...(parsedObj?.utcWindows ? { utcWindows: parsedObj.utcWindows } : {}),
-        ...(parsedObj?.conditions ? { conditions: parsedObj.conditions } : {}),
-        ...(parsedObj?.rules || parsedObj?.allocation?.rules
-          ? { rules: parsedObj.rules ?? parsedObj.allocation?.rules }
+        ...(Array.isArray(mergedUtc) && mergedUtc.length > 0
+          ? { utcWindows: mergedUtc }
           : {}),
-        ...(parsedObj?.schedule ? { schedule: parsedObj.schedule } : {}),
+        ...(Array.isArray(mergedConds) && mergedConds.length > 0
+          ? { conditions: mergedConds }
+          : {}),
+        ...(Array.isArray(mergedRules) && mergedRules.length > 0
+          ? { rules: mergedRules }
+          : {}),
+        ...(mergedSchedule ? { schedule: mergedSchedule } : {}),
       });
       setImportInput("");
       setImportName("");
@@ -1942,6 +2070,14 @@ export function MineStrategiesPage({
         <div className="wrx-portfolio-topbar-right">
           <button
             type="button"
+            className="wrx-mini-cta"
+            onClick={startNewInBuilder}
+            title="Start a blank strategy in the Builder"
+          >
+            + New
+          </button>
+          <button
+            type="button"
             className="wrx-icon-btn wrx-topbar-ico-btn"
             disabled={busy}
             aria-label="Import strategy"
@@ -1952,6 +2088,15 @@ export function MineStrategiesPage({
             }}
           >
             <ImportIcon />
+          </button>
+          <button
+            type="button"
+            className="wrx-mini-cta"
+            disabled={busy}
+            onClick={() => void saveCurrentMineCurve()}
+            title="Save current Mine curve"
+          >
+            {t("Save")}
           </button>
           {onRefresh && (
             <button
@@ -1978,33 +2123,32 @@ export function MineStrategiesPage({
       </div>
 
       {/* 2. Mobile Section Switcher + 2-Column Independently Scrollable Studio Deck */}
-      <div className="wrx-strat-mobile-tabs-bar">
-        <div
-          className="wrx-proto-toggle wrx-strat-mobile-tabs"
-          role="tablist"
-          aria-label="Strategies mobile view"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "library"}
-            onClick={() => setMobileTab("library")}
+      {tab !== "pipeline" && (
+        <div className="wrx-strat-mobile-tabs-bar">
+          <div
+            className="wrx-proto-toggle wrx-strat-mobile-tabs"
+            role="tablist"
+            aria-label="Strategies mobile view"
           >
-            Library
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mobileTab === "builder"}
-            onClick={() => {
-              if (tab === "pipeline") setTab("builtin");
-              setMobileTab("builder");
-            }}
-          >
-            Builder
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "library"}
+              onClick={() => setMobileTab("library")}
+            >
+              Library
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "builder"}
+              onClick={() => setMobileTab("builder")}
+            >
+              Builder
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div
         className={`wrx-strat-deck mine-strat-deck${tab === "pipeline" ? " is-pipeline" : ""}`}
@@ -2349,7 +2493,7 @@ export function MineStrategiesPage({
                             applyStrategyToMine(
                               item.id,
                               item.buckets,
-                              4,
+                              item.schedule.hours ?? 4,
                               item.schedule.cadence ?? 1,
                               item.schedule.rounds ?? 8,
                               item.name,
@@ -2433,6 +2577,25 @@ export function MineStrategiesPage({
                   {chosenItems.length} selected
                 </span>
               </div>
+
+              {chosenItems.length >= 2 &&
+                !chosenItems.every(
+                  (x) =>
+                    JSON.stringify({
+                      utc: x.utcWindows,
+                      cond: x.conditions,
+                    }) ===
+                    JSON.stringify({
+                      utc: chosenItems[0].utcWindows,
+                      cond: chosenItems[0].conditions,
+                    }),
+                ) && (
+                  <p role="status" className="wrx-note">
+                    Strategies with UTC windows or entry filters simulate only
+                    matching rounds; unfiltered baselines may cover different
+                    round counts.
+                  </p>
+                )}
 
               {overlaySims.length >= 2 &&
                 (() => {
@@ -2567,7 +2730,7 @@ export function MineStrategiesPage({
                             applyStrategyToMine(
                               item.id,
                               item.buckets,
-                              4,
+                              item.schedule.hours ?? 4,
                               item.schedule.cadence ?? 1,
                               item.schedule.rounds ?? 8,
                               item.name,
@@ -2608,14 +2771,17 @@ export function MineStrategiesPage({
                           <tr>
                             <th scope="row">{t("SOL / round")}</th>
                             {chosenItems.map((x) => (
-                              <td key={x.id}>{replaySol} SOL</td>
+                              <td key={x.id}>
+                                {x.schedule.perRoundSol ?? replaySol} SOL
+                              </td>
                             ))}
                           </tr>
                           <tr>
                             <th scope="row">{t("Schedule")}</th>
                             {chosenItems.map((x) => (
                               <td key={x.id}>
-                                {x.schedule.rounds ?? 8}r · every{" "}
+                                {x.schedule.rounds ?? 8}r /{" "}
+                                {x.schedule.hours ?? 4}h · every{" "}
                                 {x.schedule.cadence ?? 1}r
                               </td>
                             ))}
@@ -3836,9 +4002,25 @@ export function MineStrategiesPage({
               />
             </div>
             <div className="mine-field">
-              <label htmlFor="mine-strat-import-val">
-                Curve link, 5 weights, or JSON
-              </label>
+              <div className="wrx-strat-import-head-row">
+                <label htmlFor="mine-strat-import-val">
+                  Curve link, 5 weights, or JSON
+                </label>
+                <button
+                  type="button"
+                  className="wrx-mini-link"
+                  onClick={() => importFileRef.current?.click()}
+                >
+                  Choose JSON file
+                </button>
+                <input
+                  ref={importFileRef}
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                  onChange={(e) => void handleImportFile(e)}
+                />
+              </div>
               <textarea
                 id="mine-strat-import-val"
                 className="mine-modal-input wrx-strat-import-area"

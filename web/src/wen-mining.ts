@@ -38,6 +38,8 @@ export interface StrategySchedule {
   maxRoundsPerUtcDay?: number;
   everyNthRound?: number;
   maxRoundsTotal?: number;
+  hours?: number;
+  perRoundSol?: number;
 }
 
 export interface SavedStrategy {

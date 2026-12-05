@@ -74,12 +74,14 @@ type StrategyRule struct {
 
 // StrategySchedule stores multi-round cadence, cooldown, and daily session caps.
 type StrategySchedule struct {
-	Rounds             int `json:"rounds,omitempty"`
-	Cadence            int `json:"cadence,omitempty"`
-	CooldownRounds     int `json:"cooldownRounds,omitempty"`
-	MaxRoundsPerUtcDay int `json:"maxRoundsPerUtcDay,omitempty"`
-	EveryNthRound      int `json:"everyNthRound,omitempty"`
-	MaxRoundsTotal     int `json:"maxRoundsTotal,omitempty"`
+	Rounds             int     `json:"rounds,omitempty"`
+	Cadence            int     `json:"cadence,omitempty"`
+	CooldownRounds     int     `json:"cooldownRounds,omitempty"`
+	MaxRoundsPerUtcDay int     `json:"maxRoundsPerUtcDay,omitempty"`
+	EveryNthRound      int     `json:"everyNthRound,omitempty"`
+	MaxRoundsTotal     int     `json:"maxRoundsTotal,omitempty"`
+	Hours              int     `json:"hours,omitempty"`
+	PerRoundSol        float64 `json:"perRoundSol,omitempty"`
 }
 
 // SavedStrategy represents a user-saved or imported allocation strategy.
