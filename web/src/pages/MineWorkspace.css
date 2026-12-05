@@ -17630,3 +17630,169 @@ dialog.mine-dialog .mine-oracle-node-err {
     display: none !important;
   }
 }
+
+/* Stake Hyperliquid Match: Inline Topbar KPIs, Smart-Sticky Composer, Conduit Wrap & Mobile Tabs */
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mobile-tabs-bar {
+  display: none;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar-kpis {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--wt-border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root
+  .mine-stake-terminal
+  .wrx-stake-topbar-kpis::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar-kpis {
+    scrollbar-width: none;
+  }
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-kpi-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-kpi-item > span {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-kpi-item b {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-assets-kpi-item b.wrx-lb-pos {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-composer-body {
+  flex: 0 1 auto;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left {
+  gap: 8px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left .wrx-asset-left-card {
+  padding: 10px 12px;
+  gap: 7px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left .wrx-asset-block {
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-left .wrx-asset-dl {
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-conduit-head,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-stake-conduit-foot {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+@media (max-width: 1120px) {
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar-kpis {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-left {
+    width: auto;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-right {
+    order: 2;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-portfolio-topbar-right:empty {
+    display: none;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-topbar-kpis {
+    display: flex !important;
+    order: 3;
+    width: 100%;
+    flex: 0 0 100%;
+    margin: 0;
+    padding: 5px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--wt-border);
+    gap: 14px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mobile-tabs-bar {
+    display: flex;
+    padding: 8px 10px 0;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mobile-tabs {
+    width: 100%;
+    display: flex;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-mobile-tabs button {
+    flex: 1 1 0;
+  }
+
+  .wrx.fased-mine-root
+    .mine-stake-terminal
+    .wrx-stake-deck:not([data-mobile-tab="stake"])
+    .wrx-stake-right {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root
+    .mine-stake-terminal
+    .wrx-stake-deck:not([data-mobile-tab="rewards"])
+    .wrx-stake-mid {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root
+    .mine-stake-terminal
+    .wrx-stake-deck:not([data-mobile-tab="pool"])
+    .wrx-stake-left {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-conduit-wrap {
+    gap: 10px;
+  }
+}
