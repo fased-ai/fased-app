@@ -16,8 +16,13 @@ const EXECUTABLE_FILES = new Set(["fased-app", "fased-desktop"]);
 
 export function linuxArch(arch) {
   if (arch === "x64" || arch === "amd64") return "amd64";
-  if (arch === "arm64") return "arm64";
+  if (arch === "arm64" || arch === "aarch64") return "arm64";
   throw Error(`Unsupported Linux architecture: ${arch}`);
+}
+
+export function rpmArch(arch) {
+  const norm = linuxArch(arch);
+  return norm === "amd64" ? "x86_64" : "aarch64";
 }
 
 export function debianVersion(raw) {
@@ -30,6 +35,10 @@ export function debianVersion(raw) {
     return "0.0.0~dev";
   }
   return hyphenToTilde;
+}
+
+export function rpmVersion(raw) {
+  return debianVersion(raw);
 }
 
 export function commandExists(name) {
@@ -143,6 +152,64 @@ export async function stageLinuxDebTree({
   return { debArch, debVer, control };
 }
 
+export async function stageLinuxRpmSpec({
+  payloadDir,
+  rpmTopDir,
+  version,
+  arch,
+  desktopFile = resolve("packaging/linux/fased-app.desktop"),
+  iconFile = resolve("web/src/assets/fased-logo.svg"),
+}) {
+  const targetArch = rpmArch(arch);
+  const rpmVer = rpmVersion(version);
+  const sourcesDir = join(rpmTopDir, "SOURCES");
+  const specsDir = join(rpmTopDir, "SPECS");
+  await Promise.all(
+    ["BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"].map((d) =>
+      mkdir(join(rpmTopDir, d), { recursive: true, mode: 0o755 }),
+    ),
+  );
+  await copyPayloadDir(payloadDir, join(sourcesDir, "payload"));
+  await Promise.all([
+    copyFile(desktopFile, join(sourcesDir, "fased-app.desktop")),
+    copyFile(iconFile, join(sourcesDir, "fased-app.svg")),
+  ]);
+  const specPath = join(specsDir, "fased-app.spec");
+  const spec = [
+    "%global _enable_debug_package 0",
+    "%global debug_package %{nil}",
+    "%define __os_install_post %{nil}",
+    "Name: fased-app",
+    `Version: ${rpmVer}`,
+    "Release: 1",
+    "Summary: Self-hosted personal and financial AI agent",
+    "License: LicenseRef-FSAL-1.0",
+    "AutoReqProv: no",
+    "Requires: gtk3, webkit2gtk4.1, xdg-utils, ca-certificates",
+    "",
+    "%description",
+    "Shared Fased Go core, isolated signer, and native desktop wrapper.",
+    "",
+    "%install",
+    "mkdir -p %{buildroot}/opt/fased-app %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/scalable/apps",
+    "cp -a %{_sourcedir}/payload/. %{buildroot}/opt/fased-app/",
+    "ln -s /opt/fased-app/fased-app %{buildroot}/usr/bin/fased-app",
+    "ln -s /opt/fased-app/fased-desktop %{buildroot}/usr/bin/fased-desktop",
+    "install -m 0644 %{_sourcedir}/fased-app.desktop %{buildroot}/usr/share/applications/fased-app.desktop",
+    "install -m 0644 %{_sourcedir}/fased-app.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/fased-app.svg",
+    "",
+    "%files",
+    "/opt/fased-app",
+    "/usr/bin/fased-app",
+    "/usr/bin/fased-desktop",
+    "/usr/share/applications/fased-app.desktop",
+    "/usr/share/icons/hicolor/scalable/apps/fased-app.svg",
+    "",
+  ].join("\n");
+  await writeFile(specPath, spec, { mode: 0o644 });
+  return { rpmArch: targetArch, rpmVer, specPath };
+}
+
 export async function buildLinuxDesktopPackages({
   payloadDir,
   outputDir,
@@ -158,10 +225,11 @@ export async function buildLinuxDesktopPackages({
   const hasDesktopValidate = commandExists("desktop-file-validate");
   const hasDpkgDeb = commandExists("dpkg-deb");
   const hasAppImageTool = commandExists("appimagetool");
+  const hasRpmBuild = commandExists("rpmbuild");
 
-  if (requireTools && (!hasDpkgDeb || !hasAppImageTool)) {
+  if (requireTools && (!hasDpkgDeb || !hasAppImageTool || !hasRpmBuild)) {
     throw Error(
-      `Missing required Linux packaging tools: dpkg-deb=${hasDpkgDeb}, appimagetool=${hasAppImageTool}`,
+      `Missing required Linux packaging tools: dpkg-deb=${hasDpkgDeb}, appimagetool=${hasAppImageTool}, rpmbuild=${hasRpmBuild}`,
     );
   }
 
@@ -170,6 +238,7 @@ export async function buildLinuxDesktopPackages({
     arch: debArch,
     desktopValidated: false,
     deb: null,
+    rpm: null,
     appImage: null,
     skipped: [],
   };
@@ -212,12 +281,13 @@ export async function buildLinuxDesktopPackages({
       result.skipped.push("appimagetool not installed");
     }
 
+    const rawVersion =
+      version ||
+      JSON.parse(await readFile("package.json", "utf8")).version ||
+      "0.0.0";
+
     if (hasDpkgDeb) {
       const debRoot = join(workRoot, "deb");
-      const rawVersion =
-        version ||
-        JSON.parse(await readFile("package.json", "utf8")).version ||
-        "0.0.0";
       await stageLinuxDebTree({
         payloadDir,
         debRoot,
@@ -238,6 +308,45 @@ export async function buildLinuxDesktopPackages({
       result.deb = debName;
     } else {
       result.skipped.push("dpkg-deb not installed");
+    }
+
+    if (hasRpmBuild) {
+      const rpmTopDir = join(workRoot, "rpm");
+      const stagedRpm = await stageLinuxRpmSpec({
+        payloadDir,
+        rpmTopDir,
+        version: rawVersion,
+        arch: debArch,
+        desktopFile,
+        iconFile,
+      });
+      execFileSync(
+        "rpmbuild",
+        [
+          "-bb",
+          "--define",
+          `_topdir ${rpmTopDir}`,
+          "--target",
+          stagedRpm.rpmArch,
+          stagedRpm.specPath,
+        ],
+        { stdio: "inherit" },
+      );
+      const rpmsDir = join(rpmTopDir, "RPMS", stagedRpm.rpmArch);
+      const builtRpms = (await readdir(rpmsDir)).filter((f) =>
+        f.endsWith(".rpm"),
+      );
+      if (builtRpms.length !== 1) {
+        throw Error(
+          `Expected 1 built RPM in ${rpmsDir}, found ${builtRpms.length}`,
+        );
+      }
+      const rpmName = `fased-app-linux-${debArch}.rpm`;
+      await copyFile(join(rpmsDir, builtRpms[0]), join(outputDir, rpmName));
+      await chmod(join(outputDir, rpmName), 0o644);
+      result.rpm = rpmName;
+    } else {
+      result.skipped.push("rpmbuild not installed");
     }
   } finally {
     await rm(workRoot, { recursive: true, force: true });

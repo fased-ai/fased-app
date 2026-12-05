@@ -94,7 +94,11 @@ function inferArchFromNames(filename, metaFiles = {}, fallback = "amd64") {
 }
 
 function classifyDesktopFile(filename, platform, metaFiles) {
-  if (/\.AppImage$/i.test(filename) || /\.deb$/i.test(filename)) {
+  if (
+    /\.AppImage$/i.test(filename) ||
+    /\.deb$/i.test(filename) ||
+    /\.rpm$/i.test(filename)
+  ) {
     return {
       outputName: filename,
       os: "linux",

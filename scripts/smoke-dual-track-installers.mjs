@@ -555,6 +555,35 @@ export function verifyDesktopPackages({ packagesDir, workDir, cliDir, arch }) {
       );
       out.checked.push(debName);
     }
+    const rpmName = files.find(
+      (f) => f.endsWith(".rpm") && matchesLinuxArch(f),
+    );
+    if (rpmName) {
+      const rpmPath = path.join(packagesDir, rpmName);
+      const listing = execFileSync("rpm", ["-qpl", rpmPath], {
+        encoding: "utf8",
+        timeout: 20000,
+      });
+      assert.match(listing, /^\/opt\/fased-app\/fased-app$/m);
+      assert.match(listing, /^\/opt\/fased-app\/fased-desktop$/m);
+      assert.match(listing, /^\/usr\/bin\/fased-app$/m);
+      assert.match(listing, /^\/usr\/bin\/fased-desktop$/m);
+      assert.match(
+        listing,
+        /^\/usr\/share\/applications\/fased-app\.desktop$/m,
+      );
+      assert.match(
+        listing,
+        /^\/usr\/share\/icons\/hicolor\/scalable\/apps\/fased-app\.svg$/m,
+      );
+      const requires = execFileSync("rpm", ["-qp", "--requires", rpmPath], {
+        encoding: "utf8",
+        timeout: 20000,
+      });
+      assert.match(requires, /^gtk3$/m);
+      assert.match(requires, /^webkit2gtk4\.1$/m);
+      out.checked.push(rpmName);
+    }
     const appImageName = files.find(
       (f) => f.endsWith(".AppImage") && matchesLinuxArch(f),
     );

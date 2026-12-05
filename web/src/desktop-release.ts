@@ -34,7 +34,8 @@ export function readDesktopReleaseCheck(
     typeof v.installedVersion !== "string" ||
     typeof v.latestVersion !== "string" ||
     !/^[0-9]+\.[0-9]+\.[0-9]+$/.test(v.latestVersion) ||
-    v.releaseTag !== `v${v.latestVersion}-desktop` ||
+    (v.releaseTag !== `v${v.latestVersion}` &&
+      v.releaseTag !== `v${v.latestVersion}-desktop`) ||
     typeof v.releaseUrl !== "string" ||
     !v.releaseUrl.startsWith(tagPrefix) ||
     typeof v.updateAvailable !== "boolean" ||

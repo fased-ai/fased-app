@@ -280,7 +280,7 @@ if (process.platform === "linux") {
 const { readdir } = await import("node:fs/promises");
 const files = {};
 for (const name of await readdir(output)) {
-  if (!/\.(zip|gz|exe|dmg|deb|AppImage)$/.test(name)) continue;
+  if (!/\.(zip|gz|exe|dmg|deb|rpm|AppImage)$/.test(name)) continue;
   const b = await readFile(join(output, name));
   files[name] = {
     bytes: b.length,

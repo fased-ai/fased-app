@@ -9,6 +9,15 @@ const archives = [
   "https://mirrors.edge.kernel.org/ubuntu/",
 ];
 
+const portsArchives = ["https://ports.ubuntu.com/ubuntu-ports/"];
+
+export function archivesForArch(arch = process.arch) {
+  if (arch === "arm64" || arch === "aarch64") {
+    return portsArchives;
+  }
+  return archives;
+}
+
 export function parseUbuntuRelease(osReleaseText) {
   const idMatch = /^ID=(?:"([^"]+)"|([^\s"]+))$/m.exec(osReleaseText);
   const id = idMatch?.[1] ?? idMatch?.[2] ?? "";
@@ -41,9 +50,10 @@ export function parseUbuntuRelease(osReleaseText) {
   return { versionId, codename };
 }
 
-export async function selectArchiveMirror(probe) {
+export async function selectArchiveMirror(probe, arch = process.arch) {
+  const candidates = archivesForArch(arch);
   const reachable = await Promise.all(
-    archives.map(async (uri) => {
+    candidates.map(async (uri) => {
       try {
         return await probe(uri);
       } catch {
@@ -51,15 +61,21 @@ export async function selectArchiveMirror(probe) {
       }
     }),
   );
-  const selected = archives.find((_, index) => reachable[index]);
+  const selected = candidates.find((_, index) => reachable[index]);
   assert.ok(selected, "No reachable Ubuntu archive for CI");
   return selected;
 }
 
-export function mainArchiveSources(source, mirror) {
-  assert.ok(archives.includes(mirror), "Expected a known HTTPS Ubuntu archive");
+export function mainArchiveSources(source, mirror, arch = process.arch) {
+  const candidates = archivesForArch(arch);
+  assert.ok(
+    candidates.includes(mirror),
+    "Expected a known HTTPS Ubuntu archive",
+  );
   const ubuntuSource =
-    /^URIs: (?:(?:http|https):\/\/(?:azure\.archive|archive|security)\.ubuntu\.com\/ubuntu\/?|mirror\+file:\/etc\/apt\/apt-mirrors\.txt)[ \t]*$/m;
+    arch === "arm64" || arch === "aarch64"
+      ? /^URIs: (?:(?:http|https):\/\/(?:azure\.ports|ports|security)\.ubuntu\.com\/ubuntu-ports\/?|mirror\+file:\/etc\/apt\/apt-mirrors\.txt)[ \t]*$/m
+      : /^URIs: (?:(?:http|https):\/\/(?:azure\.archive|archive|security)\.ubuntu\.com\/ubuntu\/?|mirror\+file:\/etc\/apt\/apt-mirrors\.txt)[ \t]*$/m;
   let replaced = 0;
   const result = source
     .split(/(\n\s*\n)/)
