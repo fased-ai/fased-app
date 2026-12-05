@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { CoreError } from "../../core";
 import {
+  isVaultLockedError,
   isWebAuthnAvailable,
   registerOwnerPasskey,
   requestPasskeyStepUpToken,
@@ -30,6 +31,7 @@ export function useWalletStepUp({
   setError,
   setNotice,
   loadWallets,
+  onVaultLocked,
   t,
 }: {
   core: CoreRequestOnly;
@@ -39,6 +41,7 @@ export function useWalletStepUp({
   setError: (v: string) => void;
   setNotice?: (v: string) => void;
   loadWallets?: () => Promise<SolanaWallet[]>;
+  onVaultLocked?: (retry: () => Promise<void>) => void;
   t: (key: string) => string;
 }) {
   const [stepUpMode, setStepUpMode] = useState<StepUpMode>("");
@@ -73,6 +76,10 @@ export function useWalletStepUp({
       await fn(initialToken || undefined);
       return true;
     } catch (err) {
+      if (isVaultLockedError(err) && onVaultLocked) {
+        onVaultLocked(() => fn(initialToken || undefined));
+        return false;
+      }
       if (
         !initialToken &&
         err instanceof CoreError &&

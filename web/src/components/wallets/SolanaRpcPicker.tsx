@@ -18,6 +18,27 @@ export function SolanaRpcPicker({
       <div
         className="wt-preset-chips"
         role="group"
+        aria-label={t("Solana Network")}
+      >
+        <button
+          type="button"
+          aria-pressed={state.cluster === "mainnet-beta"}
+          onClick={() => onChange({ ...state, cluster: "mainnet-beta" })}
+        >
+          {t("Mainnet")}
+        </button>
+        <button
+          type="button"
+          aria-pressed={state.cluster === "devnet"}
+          onClick={() => onChange({ ...state, cluster: "devnet" })}
+        >
+          {t("Devnet")}
+        </button>
+      </div>
+
+      <div
+        className="wt-preset-chips"
+        role="group"
         aria-label={t("RPC Provider")}
       >
         <button
@@ -54,7 +75,11 @@ export function SolanaRpcPicker({
             onChange={(e) =>
               onChange({ ...state, heliusInput: e.target.value })
             }
-            placeholder="API key or https://mainnet.helius-rpc.com/?api-key=..."
+            placeholder={
+              state.cluster === "devnet"
+                ? "API key or https://devnet.helius-rpc.com/?api-key=..."
+                : "API key or https://mainnet.helius-rpc.com/?api-key=..."
+            }
             required={required}
           />
         </label>

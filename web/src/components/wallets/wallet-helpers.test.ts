@@ -15,7 +15,7 @@ import {
   rpcProviderLabel,
   validateRpcClusterMatch,
 } from "./wallet-helpers";
-import type { SolanaWallet } from "../../wallets";
+import { isVaultLockedError, type SolanaWallet } from "../../wallets";
 
 function sampleWallet(overrides: Partial<SolanaWallet> = {}): SolanaWallet {
   return {
@@ -139,5 +139,35 @@ describe("wallet-helpers", () => {
     expect(qr.modules[3 * qr.size + 3]).toBe(true);
     // Quiet ring around top-left finder (0,7) must be light.
     expect(qr.modules[7]).toBe(false);
+  });
+
+  it("resolves cluster-aware Helius/Public URLs and detects 423 vault_locked errors", () => {
+    expect(
+      resolveRpcUrl({
+        ...defaultRpcState("mainnet-beta", "helius"),
+        heliusInput: "abc-key",
+      }),
+    ).toBe("https://mainnet.helius-rpc.com/?api-key=abc-key");
+    expect(
+      resolveRpcUrl({
+        ...defaultRpcState("devnet", "public"),
+      }),
+    ).toBe("https://api.devnet.solana.com");
+    expect(
+      resolveRpcUrl({
+        ...defaultRpcState("mainnet-beta", "public"),
+      }),
+    ).toBe("https://api.mainnet-beta.solana.com");
+
+    expect(isVaultLockedError({ status: 423, code: "vault_locked" })).toBe(
+      true,
+    );
+    expect(isVaultLockedError({ status: 423, message: "locked" })).toBe(true);
+    expect(
+      isVaultLockedError(new Error("signer RPC returned vault_locked")),
+    ).toBe(true);
+    expect(isVaultLockedError({ status: 403, code: "step_up_required" })).toBe(
+      false,
+    );
   });
 });

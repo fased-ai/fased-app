@@ -5525,4 +5525,22 @@ export const pageCopy = {
     "IV 期限结构",
     "IV 기간 구조",
   ],
+  "Enter a Solana RPC URL first.": [
+    "Сначала введите URL Solana RPC.",
+    "Introduce primero una URL de Solana RPC.",
+    "请先输入 Solana RPC URL。",
+    "먼저 Solana RPC URL을 입력하세요.",
+  ],
+  "Saved Solana RPC endpoint.": [
+    "Конечная точка Solana RPC сохранена.",
+    "Endpoint de Solana RPC guardado.",
+    "已保存 Solana RPC 节点。",
+    "Solana RPC 엔드포인트를 저장했습니다.",
+  ],
+  "Signer vault unlocked.": [
+    "Хранилище подписанта разблокировано.",
+    "Bóveda del firmante desbloqueada.",
+    "签名器保管库已解锁。",
+    "서명자 금고 잠금이 해제되었습니다.",
+  ],
 } satisfies Record<string, [string, string, string, string]>;

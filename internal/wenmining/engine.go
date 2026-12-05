@@ -773,6 +773,11 @@ func normalizeMode(raw string) string {
 	}
 }
 
+// IsAutoSessionMode reports whether raw resolves to autonomous Self-Keeper session dispatch.
+func IsAutoSessionMode(raw string) bool {
+	return normalizeMode(raw) == "auto"
+}
+
 func normalizeScheduleMode(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "choose", "cycle", "random":

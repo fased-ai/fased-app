@@ -18,6 +18,7 @@ import {
   rolePlaceholderName,
   rpcProviderLabel,
   shortAddress,
+  type RpcClusterChoice,
   type RpcFieldState,
 } from "./wallet-helpers";
 
@@ -44,6 +45,7 @@ const PURPOSE_CARDS: readonly {
 export function CreateWalletModal({
   initialTab = "create",
   initialRole = "mining",
+  initialCluster,
   defaultRpc = null,
   createdWallet = null,
   busy,
@@ -57,6 +59,7 @@ export function CreateWalletModal({
 }: {
   initialTab?: CreateModalTab;
   initialRole?: WalletRole;
+  initialCluster?: RpcClusterChoice;
   defaultRpc?: WalletRPCStatus | null;
   createdWallet?: SolanaWallet | null;
   busy: boolean;
@@ -92,9 +95,12 @@ export function CreateWalletModal({
     initialRole === "watch" ? "mining" : initialRole,
   );
   const [name, setName] = useState("");
+  const defaultCluster: RpcClusterChoice =
+    initialCluster ?? (initialRole === "mining" ? "devnet" : "mainnet-beta");
+  const [clusterTouched, setClusterTouched] = useState(Boolean(initialCluster));
   const [useCustomCreateRpc, setUseCustomCreateRpc] = useState(!hasGlobalRpc);
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "helius"),
+    defaultRpcState(defaultCluster, "helius"),
   );
 
   // Watch state
@@ -102,7 +108,7 @@ export function CreateWalletModal({
   const [extPubKey, setExtPubKey] = useState("");
   const [useCustomExtRpc, setUseCustomExtRpc] = useState(!hasGlobalRpc);
   const [extRpcState, setExtRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "helius"),
+    defaultRpcState(defaultCluster, "helius"),
   );
 
   // Restore state
@@ -111,7 +117,7 @@ export function CreateWalletModal({
   const [restorePassphrase, setRestorePassphrase] = useState("");
   const [useCustomRestoreRpc, setUseCustomRestoreRpc] = useState(!hasGlobalRpc);
   const [restoreRpcState, setRestoreRpcState] = useState<RpcFieldState>(() =>
-    defaultRpcState("mainnet-beta", "helius"),
+    defaultRpcState(defaultCluster, "helius"),
   );
 
   function handleClose() {
@@ -191,8 +197,14 @@ export function CreateWalletModal({
     state: RpcFieldState,
     setState: (next: RpcFieldState) => void,
   ) {
+    const handleRpcChange = (next: RpcFieldState) => {
+      if (next.cluster !== state.cluster) {
+        setClusterTouched(true);
+      }
+      setState(next);
+    };
     if (!hasGlobalRpc) {
-      return <SolanaRpcPicker state={state} onChange={setState} t={t} />;
+      return <SolanaRpcPicker state={state} onChange={handleRpcChange} t={t} />;
     }
     return (
       <div className="wt-rpc-inherit-box">
@@ -212,7 +224,7 @@ export function CreateWalletModal({
           </button>
         </div>
         {useCustom && (
-          <SolanaRpcPicker state={state} onChange={setState} t={t} />
+          <SolanaRpcPicker state={state} onChange={handleRpcChange} t={t} />
         )}
       </div>
     );
@@ -337,7 +349,16 @@ export function CreateWalletModal({
                       type="button"
                       className="wt-purpose-card"
                       aria-pressed={active}
-                      onClick={() => setRole(card.id)}
+                      onClick={() => {
+                        setRole(card.id);
+                        if (!clusterTouched) {
+                          setRpcState((prev) => ({
+                            ...prev,
+                            cluster:
+                              card.id === "mining" ? "devnet" : "mainnet-beta",
+                          }));
+                        }
+                      }}
                     >
                       <Icon size={15} aria-hidden="true" />
                       <span>{t(card.label)}</span>

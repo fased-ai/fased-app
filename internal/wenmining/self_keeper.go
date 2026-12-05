@@ -1340,6 +1340,14 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 		if sess.Status != "active" || normalizeCluster(sess.Cluster) != normalizeCluster(cluster) {
 			continue
 		}
+		if !IsAutoSessionMode(sess.Mode) {
+			msg := "Manual session — awaiting owner execution"
+			if sess.LastDecision != msg {
+				sess.LastDecision = msg
+				saveSession(sess)
+			}
+			continue
+		}
 		if sess.RoundsCount > 0 && sess.RoundsPlayed >= sess.RoundsCount {
 			sess.Status = "closed"
 			sess.LastDecision = "Completed all scheduled rounds"
@@ -1373,13 +1381,31 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			continue
 		}
 
-		// Require bounded_auto / semi_auto wallet policy for autonomous session execution.
-		if wallet.Policy.ApprovalMode == custody.ApprovalManualReview {
-			if sess.LastDecision != "Waiting for Auto with limits wallet mode" {
-				sess.LastDecision = "Waiting for Auto with limits wallet mode"
+		// Require bounded_auto wallet policy for autonomous session commits (semi_auto permits Auto-Claim only).
+		if wallet.Policy.ApprovalMode != custody.ApprovalBoundedAuto {
+			msg := "Waiting for Auto with limits (bounded_auto) wallet mode"
+			if sess.LastDecision != msg {
+				sess.LastDecision = msg
 				saveSession(sess)
 			}
 			continue
+		}
+
+		// Evaluate StopOnReversal after at least 1 committed round if the most recent settled outcome reversed
+		// against a directional session bias (>50% weight bearish vs bullish settle, or vice versa).
+		if sess.StopOnReversal && sess.RoundsPlayed > 0 {
+			if settledSlot, winRange, moveBps, ok := e.latestSettledOutcome(ctx, cluster); ok && settledSlot >= sess.StartSlot {
+				wBps := BucketsFromCurve(sess.Curve)
+				bearBps := int(wBps[0]) + int(wBps[1])
+				bullBps := int(wBps[3]) + int(wBps[4])
+				reversed := (bearBps > 5000 && winRange >= 3) || (bullBps > 5000 && winRange <= 1)
+				if reversed {
+					sess.Status = "stopped"
+					sess.LastDecision = fmt.Sprintf("Stopped by reversal guard after round #%d (%+dbps)", settledSlot, moveBps)
+					saveSession(sess)
+					continue
+				}
+			}
 		}
 
 		// Enforce fixed session deposit budget unless RollingBudget is enabled.
@@ -1544,6 +1570,18 @@ func (e *Engine) dispatchActiveSessionsForWallet(
 			snap.WalletSol -= sess.PerRoundSOL
 		}
 	}
+}
+
+func (e *Engine) latestSettledOutcome(ctx context.Context, cluster string) (slot uint64, winRange uint8, moveBps int, ok bool) {
+	bind := e.resolveClusterBinding(ctx, cluster)
+	if settled, err := e.ListSettledRounds(ctx, cluster, bind.ProgramID, bind.LedgerID, 1); err == nil && len(settled) > 0 && settled[0].WinningRange != nil {
+		return settled[0].RoundSlot, *settled[0].WinningRange, settled[0].MoveBps, true
+	}
+	if streak, err := e.ListStreak(ctx, 1); err == nil && len(streak) > 0 {
+		last := streak[len(streak)-1]
+		return last.RoundSlot, last.WinningRange, last.MoveBps, true
+	}
+	return 0, 2, 0, false
 }
 
 // sessionRealizedDrawdownSOL computes the peak-to-trough realized net SOL drawdown

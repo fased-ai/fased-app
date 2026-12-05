@@ -27,11 +27,9 @@ type taskBridgeHandle struct {
 }
 
 var (
-	tasksEngineMu      sync.RWMutex
-	tasksEngines       = map[*Store]*tasks.Engine{}
-	taskBridges        = map[*Store]*taskBridgeHandle{}
-	miningTaskSlotMu   sync.Mutex
-	miningTaskLastSlot = map[string]uint64{}
+	tasksEngineMu sync.RWMutex
+	tasksEngines  = map[*Store]*tasks.Engine{}
+	taskBridges   = map[*Store]*taskBridgeHandle{}
 )
 
 func init() {
@@ -48,16 +46,6 @@ func init() {
 		}
 		if eng != nil {
 			_ = eng.Close()
-		}
-		if s != nil && s.dir != "" {
-			prefix := s.dir + ":"
-			miningTaskSlotMu.Lock()
-			for k := range miningTaskLastSlot {
-				if strings.HasPrefix(k, prefix) {
-					delete(miningTaskLastSlot, k)
-				}
-			}
-			miningTaskSlotMu.Unlock()
 		}
 	})
 }
@@ -599,13 +587,14 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			}, nil
 		}
 		if walletID != "" && task.ApprovalPolicy == tasks.ApprovalAuto {
-			slotKey := s.dir + ":" + task.ID + ":" + cluster
-			miningTaskSlotMu.Lock()
-			alreadyCommitted := miningTaskLastSlot[slotKey] == round.RoundSlot
-			if !alreadyCommitted {
-				miningTaskLastSlot[slotKey] = round.RoundSlot
+			tEng := s.loadedTasksEngine()
+			alreadyCommitted := false
+			if tEng != nil && tEng.Store() != nil {
+				claimed, slErr := tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
+				if slErr == nil && !claimed {
+					alreadyCommitted = true
+				}
 			}
-			miningTaskSlotMu.Unlock()
 			if alreadyCommitted {
 				return tasks.RunOutput{
 					Status:          "completed",
@@ -624,11 +613,9 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				TaskID:     task.ID,
 			})
 			if cErr != nil || led == nil {
-				miningTaskSlotMu.Lock()
-				if miningTaskLastSlot[slotKey] == round.RoundSlot {
-					delete(miningTaskLastSlot, slotKey)
+				if tEng != nil && tEng.Store() != nil {
+					_ = tEng.Store().ReleaseMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
 				}
-				miningTaskSlotMu.Unlock()
 				if cErr != nil {
 					return tasks.RunOutput{Status: "failed", DecisionSummary: cErr.Error()}, cErr
 				}
@@ -1065,14 +1052,6 @@ func (h *HTTPHandler) tasksAPI(w http.ResponseWriter, r *http.Request, token str
 					writeError(w, 404, "task not found")
 					return
 				}
-				prefix := h.store.dir + ":" + taskID + ":"
-				miningTaskSlotMu.Lock()
-				for k := range miningTaskLastSlot {
-					if strings.HasPrefix(k, prefix) {
-						delete(miningTaskLastSlot, k)
-					}
-				}
-				miningTaskSlotMu.Unlock()
 				writeJSON(w, 200, map[string]any{"deleted": true, "id": taskID})
 			default:
 				writeError(w, 405, "method not allowed")

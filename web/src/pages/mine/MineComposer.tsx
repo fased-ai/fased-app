@@ -495,7 +495,7 @@ export function MineComposer({
 
   // Complete primary CTA state machine
   const inUnrevealedReveal = phaseUpper === "REVEAL" && hasUnrevealedEntries;
-  const needsWalletForSingle = !selectedWalletId && safeRounds <= 1;
+  const needsWallet = !selectedWalletId;
   const roundNotOpenedYet =
     isLiveRound &&
     safeRounds <= 1 &&
@@ -512,7 +512,7 @@ export function MineComposer({
     mainnetLocked ||
     entryClosedForSingle ||
     roundNotOpenedYet ||
-    (!needsWalletForSingle &&
+    (!needsWallet &&
       !inUnrevealedReveal &&
       (safeRounds === 0 ||
         !budget.valid ||
@@ -528,7 +528,7 @@ export function MineComposer({
         ? t("Protocol paused")
         : mainnetLocked
           ? "Mainnet Gated"
-          : needsWalletForSingle
+          : needsWallet
             ? "+ Add Mining Wallet"
             : inUnrevealedReveal
               ? "Review reveal →"
@@ -547,7 +547,7 @@ export function MineComposer({
                       : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
-    if (needsWalletForSingle && onAddWallet) {
+    if (needsWallet && onAddWallet) {
       onAddWallet();
       return;
     }

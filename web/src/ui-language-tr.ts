@@ -1794,4 +1794,7 @@ export const trCopy: Record<string, string> = {
   "fixture-openai-v1": "OpenAI testi",
   "OpenAI test": "OpenAI testi",
   "Paper only": "Yalnızca deneme",
+  "Enter a Solana RPC URL first.": "Önce bir Solana RPC URL'si girin.",
+  "Saved Solana RPC endpoint.": "Solana RPC uç noktası kaydedildi.",
+  "Signer vault unlocked.": "İmzalayıcı kasası kilidi açıldı.",
 };
