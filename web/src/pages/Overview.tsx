@@ -408,9 +408,26 @@ export function Overview() {
   const round = mining?.round;
   const automationLabel = automationStateLabel(autoState);
 
+  if (!isReady) {
+    return (
+      <div className="dash-screen">
+        <section className="dash-disconnected">
+          <h1>{t("Dashboard")}</h1>
+          <button
+            type="button"
+            className="wt-btn-rose-sm"
+            onClick={() => setSetupOpen(true)}
+          >
+            {t("Setup")}
+          </button>
+        </section>
+      </div>
+    );
+  }
+
   return (
     <div className="dash-screen">
-      <header className="dash-head">
+      <header className="dash-topbar">
         <div className="dash-head-left">
           <h1>{t("Dashboard")}</h1>
           {emergencyTripped && (
@@ -420,66 +437,114 @@ export function Overview() {
               disabled={controlBusy}
               onClick={() => void toggleAutomationState()}
             >
-              <Shield size={13} aria-hidden="true" />
+              <Shield size={12} aria-hidden="true" />
               <span>{t("Emergency Stop")}</span>
               <strong>{t("Resume")}</strong>
             </button>
           )}
         </div>
+
+        <section className="dash-kpis" aria-label={t("Status")}>
+          <button
+            type="button"
+            className="dash-kpi"
+            data-kpi="portfolio"
+            onClick={() => navigate("wallets/overview")}
+          >
+            <span className="dash-kpi-label">{t("Portfolio")}</span>
+            <strong className="dash-kpi-value mono">
+              {formatSol(totalSol)}
+            </strong>
+            <small className="dash-kpi-sub mono">{wallets.length}</small>
+          </button>
+
+          <button
+            type="button"
+            className="dash-kpi"
+            data-kpi="mining"
+            onClick={() => navigate("mine")}
+          >
+            <span className="dash-kpi-label">{t("WEN Mining")}</span>
+            <strong className="dash-kpi-value mono">
+              {round
+                ? round.markPriceUsd > 0
+                  ? formatUsdPrice(round.markPriceUsd)
+                  : `#${round.roundSlot}`
+                : "—"}
+            </strong>
+            {round && (
+              <small className="dash-kpi-sub mono">
+                {round.markPriceUsd > 0
+                  ? `#${round.roundSlot} · ${formatCountdown(round.remainingSec)}`
+                  : `${formatCountdown(round.remainingSec)} · ${formatSol(round.totalPoolSol)}`}
+              </small>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="dash-kpi"
+            data-kpi="trading"
+            onClick={() => navigate("trade")}
+          >
+            <span className="dash-kpi-label">{t("Trading")}</span>
+            <strong className="dash-kpi-value mono">
+              {tradeSnap?.activeCount ?? 0}
+            </strong>
+            {(runningBotsCount > 0 || totalUnrealizedPnl !== 0) && (
+              <small className="dash-kpi-sub mono">
+                {runningBotsCount > 0
+                  ? `${runningBotsCount} ${t("Bots")}`
+                  : formatCurrencyUSD(totalUnrealizedPnl)}
+              </small>
+            )}
+          </button>
+
+          <button
+            type="button"
+            className="dash-kpi"
+            data-kpi="automation"
+            onClick={() => navigate("tasks")}
+          >
+            <span className="dash-kpi-label">{t("Tasks")}</span>
+            <strong className="dash-kpi-value mono">
+              {`${activeTasksCount}/${tasks.length}`}
+            </strong>
+            {unreadAlerts > 0 && (
+              <small className="dash-kpi-sub mono">
+                {t("{count} unread", { count: unreadAlerts })}
+              </small>
+            )}
+          </button>
+        </section>
+
         <div className="dash-head-actions">
           <button
             type="button"
-            className="secondary"
-            onClick={() => navigate("mine")}
-          >
-            <Pickaxe size={14} aria-hidden="true" />
-            <span>{t("Mine")}</span>
-          </button>
-          <button
-            type="button"
-            className="secondary"
-            onClick={() => navigate("trade")}
-          >
-            <TrendingUp size={14} aria-hidden="true" />
-            <span>{t("Trade")}</span>
-          </button>
-          <button
-            type="button"
-            className="secondary"
+            className="wt-btn-soft dash-action-btn"
             onClick={() => navigate("tasks")}
           >
-            <Plus size={14} aria-hidden="true" />
+            <Plus size={13} aria-hidden="true" />
             <span>{t("New task")}</span>
           </button>
           <button
             type="button"
-            className="secondary"
+            className="wt-btn-soft dash-action-btn"
             onClick={() => navigate("wallets/overview")}
           >
-            <Wallet size={14} aria-hidden="true" />
+            <Wallet size={13} aria-hidden="true" />
             <span>{t("Add wallet")}</span>
           </button>
-          {!isReady && (
-            <button
-              type="button"
-              className="primary"
-              onClick={() => setSetupOpen(true)}
-            >
-              {t("Setup")}
-            </button>
-          )}
-          {isReady && (
-            <button
-              type="button"
-              className="f-icon-btn"
-              aria-label={t("Refresh")}
-              title={t("Refresh")}
-              disabled={loading}
-              onClick={reload}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-            </button>
-          )}
+          <button
+            type="button"
+            className="f-icon-btn"
+            aria-label={t("Refresh")}
+            title={t("Refresh")}
+            disabled={loading}
+            onClick={reload}
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+          </button>
         </div>
       </header>
 
@@ -491,84 +556,6 @@ export function Overview() {
           </button>
         </div>
       )}
-
-      <section className="dash-kpis" aria-label={t("Status")}>
-        <button
-          type="button"
-          className="dash-kpi"
-          data-kpi="portfolio"
-          onClick={() => navigate("wallets/overview")}
-        >
-          <span className="dash-kpi-label">{t("Portfolio")}</span>
-          <strong className="dash-kpi-value mono">
-            {isReady ? formatSol(totalSol) : "0 SOL"}
-          </strong>
-          <small className="dash-kpi-sub">
-            {wallets.length > 0
-              ? `${wallets.length} ${t(wallets.length === 1 ? "Wallet" : "Wallets")}`
-              : t("No wallets")}
-          </small>
-        </button>
-
-        <button
-          type="button"
-          className="dash-kpi"
-          data-kpi="mining"
-          onClick={() => navigate("mine")}
-        >
-          <span className="dash-kpi-label">{t("WEN Mining")}</span>
-          <strong className="dash-kpi-value mono">
-            {round
-              ? round.markPriceUsd > 0
-                ? formatUsdPrice(round.markPriceUsd)
-                : `#${round.roundSlot}`
-              : "—"}
-          </strong>
-          <small className="dash-kpi-sub mono">
-            {round
-              ? round.markPriceUsd > 0
-                ? `#${round.roundSlot} · ${formatCountdown(round.remainingSec)}`
-                : `${formatCountdown(round.remainingSec)} · ${formatSol(round.totalPoolSol)}`
-              : t("Mine")}
-          </small>
-        </button>
-
-        <button
-          type="button"
-          className="dash-kpi"
-          data-kpi="trading"
-          onClick={() => navigate("trade")}
-        >
-          <span className="dash-kpi-label">{t("Trading")}</span>
-          <strong className="dash-kpi-value mono">
-            {tradeSnap?.activeCount ?? 0}
-          </strong>
-          <small className="dash-kpi-sub">
-            {runningBotsCount > 0
-              ? `${runningBotsCount} ${t("Bots")}`
-              : totalUnrealizedPnl !== 0
-                ? formatCurrencyUSD(totalUnrealizedPnl)
-                : t("Open Trade")}
-          </small>
-        </button>
-
-        <button
-          type="button"
-          className="dash-kpi"
-          data-kpi="automation"
-          onClick={() => navigate("tasks")}
-        >
-          <span className="dash-kpi-label">{t("Tasks")}</span>
-          <strong className="dash-kpi-value mono">
-            {`${activeTasksCount}/${tasks.length}`}
-          </strong>
-          <small className="dash-kpi-sub">
-            {unreadAlerts > 0
-              ? t("{count} unread", { count: unreadAlerts })
-              : t(automationLabel)}
-          </small>
-        </button>
-      </section>
 
       <div className="dash-grid">
         <div className="dash-col">
@@ -700,6 +687,14 @@ export function Overview() {
               ) : (
                 <div className="dash-empty">
                   <span>{t("WEN Mining")}</span>
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => navigate("mine")}
+                  >
+                    <span>{t("Mine")}</span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
                 </div>
               )}
             </div>

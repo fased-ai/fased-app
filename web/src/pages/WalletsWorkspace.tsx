@@ -379,7 +379,7 @@ export function WalletsWorkspace() {
 
   return (
     <div className="wallet-workspace">
-      <div className="wt-wallets-root">
+      <div className="wt-wallets-root wt-pane-shell">
         {error && (
           <div className="wt-notice-err" role="alert">
             {error}

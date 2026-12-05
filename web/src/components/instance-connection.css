@@ -45,9 +45,9 @@
 .remote-connect input {
   width: 100%;
   min-height: 44px;
-  border: 1px solid var(--wt-border);
+  border: 0;
   border-radius: 7px;
-  background: var(--wt-bg);
+  background: var(--wt-raised);
   color: var(--wt-text);
   padding: 9px 12px;
 }

@@ -17,7 +17,7 @@
   --wt-raised: #161a22;
   --wt-border: rgba(255, 255, 255, 0.06);
   --wt-text: #e6e9f0;
-  --wt-muted: #8d96a8;
+  --wt-muted: #868fa2;
   --wt-coral: #e5476a;
   --wt-cyan: #33a9b8;
   --wt-violet: var(--wt-text-2);
@@ -862,11 +862,7 @@ button {
   display: grid;
   place-items: center;
   padding: 25px;
-  background: radial-gradient(
-    ellipse at top,
-    var(--wt-accent-soft),
-    transparent 60%
-  );
+  background: var(--wt-bg);
 }
 .core-auth {
   width: min(510px, 100%);
@@ -912,7 +908,7 @@ button {
   color: var(--wt-danger) !important;
   background: var(--wt-danger-bg);
   padding: 12px;
-  border: 1px solid var(--wt-danger-border);
+  border: 0;
   border-radius: 7px;
 }
 @media (max-width: 720px) {

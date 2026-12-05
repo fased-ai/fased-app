@@ -31,13 +31,8 @@
   --shell-primary-text: #ffffff;
   --shell-primary-hover: #c22b4e;
   --wt-cta-shade: #000000;
-  --wt-cta-bg: linear-gradient(
-    180deg,
-    var(--wt-coral),
-    color-mix(in srgb, var(--wt-coral) 84%, var(--wt-cta-shade))
-  );
-  --wt-cta-shadow: 0 6px 18px
-    color-mix(in srgb, var(--wt-coral) 22%, transparent);
+  --wt-cta-bg: none;
+  --wt-cta-shadow: none;
   --wt-sb-track: rgba(148, 163, 184, 0.05);
   --wt-sb-thumb: rgba(148, 163, 184, 0.36);
   --wt-sb-thumb-hover: rgba(148, 163, 184, 0.56);
@@ -63,7 +58,7 @@
   --swatch-violet: #6f7889;
   --swatch-ok: #2fb88c;
   --swatch-warn: #d4a24c;
-  --swatch-blue: #3b82f6;
+  --swatch-blue: #d98466;
   color-scheme: dark;
   font-family: "Fased Inter", Inter, ui-sans-serif, system-ui, sans-serif;
   font-feature-settings: "cv11", "ss03";
@@ -107,7 +102,7 @@
   --swatch-violet: #5b6475;
   --swatch-ok: #178663;
   --swatch-warn: #a6731e;
-  --swatch-blue: #2563eb;
+  --swatch-blue: #b8603c;
   --wt-sb-track: rgba(20, 25, 34, 0.05);
   --wt-sb-thumb: rgba(20, 25, 34, 0.24);
   --wt-sb-thumb-hover: rgba(20, 25, 34, 0.42);
@@ -203,9 +198,11 @@
   overflow-y: auto;
   padding: 5px;
   background: var(--wt-surface);
-  border: 1px solid var(--wt-border);
+  border: 0;
   border-radius: 8px;
-  box-shadow: 0 12px 32px var(--shell-shadow);
+  box-shadow:
+    0 12px 32px var(--shell-shadow),
+    0 0 0 1px var(--wt-border);
   z-index: 60;
 }
 .wt .shell-more :is(a, button) {
@@ -349,8 +346,11 @@
   transform: translateX(-50%);
   padding: 5px 8px;
   background: var(--wt-surface);
-  border: 1px solid var(--wt-border);
+  border: 0;
   border-radius: 5px;
+  box-shadow:
+    0 8px 24px var(--shell-shadow),
+    0 0 0 1px var(--wt-border);
   color: var(--wt-text);
   white-space: nowrap;
   font-size: 12px;
@@ -574,10 +574,12 @@
   min-width: 240px;
   max-width: min(360px, 75vw);
   padding: 12px;
-  background: var(--wt-raised);
-  border: 1px solid var(--wt-border);
+  background: var(--wt-surface);
+  border: 0;
   border-radius: 8px;
-  box-shadow: 0 8px 30px var(--shell-shadow);
+  box-shadow:
+    0 8px 30px var(--shell-shadow),
+    0 0 0 1px var(--wt-border);
 }
 .wt .reply-model-panel label {
   display: block;
