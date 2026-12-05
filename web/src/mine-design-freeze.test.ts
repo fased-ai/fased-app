@@ -1125,12 +1125,28 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
 
     // Assets Wave 2 + honest guards + M5.6a WEN parity
     expect(assetsSrc).toContain("SupplyDecayMiniChart");
+    expect(assetsSrc).toContain("Issuance · −5%/yr");
+    expect(assetsSrc).toContain("Math.pow(0.95, y)");
+    expect(assetsSrc).not.toContain("Math.pow(0.86, yr)");
+    expect(assetsSrc).toContain("Crowd vs. Top");
+    expect(assetsSrc).toContain("wrx-crowd-roi-row");
+    expect(assetsSrc).not.toContain("<h3>Crowd Sentiment</h3>");
+    expect(assetsSrc).toContain("24h UTC Volatility Heatmap");
+    expect(assetsSrc).toContain("const rowOrder = [4, 3, 2, 1, 0]");
+    expect(assetsSrc).toContain("wrx-hm2-sweep");
+    expect(assetsSrc).toContain("00h ASIA");
+    expect(assetsSrc).toContain("08h LONDON");
+    expect(assetsSrc).toContain("16h NEW YORK · 24h UTC");
+    expect(assetsSrc).not.toContain("Click to filter");
     expect(assetsSrc).toContain("VolatilityArcGauge");
     expect(assetsSrc).toContain("YieldFlowDonut");
     expect(assetsSrc).toContain("Mine edge →");
     expect(assetsSrc).toContain("Show Strategies Used");
     expect(assetsSrc).toContain("Yield Flow");
     expect(assetsSrc).toContain("Miner vs. You");
+    expect(assetsSrc.indexOf("<h4>Observed A–E curve</h4>")).toBeLessThan(
+      assetsSrc.indexOf("<h4>Miner vs. You</h4>"),
+    );
 
     // Portfolio & Insights Wave 2 + M5.6a WEN parity
     expect(portfolioSrc).toContain('useState<PortfolioMidTab>("journal")');
