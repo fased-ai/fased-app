@@ -693,6 +693,7 @@ export function MineClaimsPanel({
     currentReadySat.length > 0 ||
     currentReadyBtc.length > 0;
   const canClaimStakingBtc = stakingBtcAtoms > 0n;
+  const stakingBlocked = Boolean(staking?.paused || staking?.phase === 3);
   const hasHeaderCta =
     hasCurrentReady || otherUnclaimed.length > 0 || canClaimStakingBtc;
 
@@ -877,17 +878,19 @@ export function MineClaimsPanel({
                 >
                   {claimAllLabel}
                 </button>
-                {onClaimAndStake && totalSatReadyAtoms >= 1_000_000_000n && (
-                  <button
-                    type="button"
-                    className="wrx-claim-stake-btn"
-                    disabled={busy || !selectedWalletId}
-                    onClick={onClaimAndStake}
-                    title="Claim rewards and automatically stake confirmed WENSAT"
-                  >
-                    Claim &amp; Stake
-                  </button>
-                )}
+                {!stakingBlocked &&
+                  onClaimAndStake &&
+                  totalSatReadyAtoms >= 1_000_000_000n && (
+                    <button
+                      type="button"
+                      className="wrx-claim-stake-btn"
+                      disabled={busy || !selectedWalletId}
+                      onClick={onClaimAndStake}
+                      title="Claim rewards and automatically stake confirmed WENSAT"
+                    >
+                      Claim &amp; Stake
+                    </button>
+                  )}
               </div>
             )}
           </div>
@@ -1190,6 +1193,7 @@ function MineSessionsTable({
   sessions,
   currentSlot,
   busy,
+  depositBlocked = false,
   compact = true,
   hideHeading = false,
   onDepositSession,
@@ -1199,6 +1203,7 @@ function MineSessionsTable({
   sessions: SessionRecord[];
   currentSlot: number;
   busy: boolean;
+  depositBlocked?: boolean;
   compact?: boolean;
   hideHeading?: boolean;
   onDepositSession?: (id: string, amountSol: number) => void;
@@ -1342,7 +1347,12 @@ function MineSessionsTable({
                             (!isDepositOpen ? (
                               <button
                                 type="button"
-                                disabled={busy}
+                                disabled={busy || depositBlocked}
+                                title={
+                                  depositBlocked
+                                    ? "Deposits are paused while the protocol is paused, draining, or in wind-down"
+                                    : undefined
+                                }
                                 onClick={() => setDepositOpenId(sess.id)}
                               >
                                 +Deposit
@@ -1354,7 +1364,7 @@ function MineSessionsTable({
                                   aria-label={`Deposit SOL to session ${sess.id}`}
                                   inputMode="decimal"
                                   value={depositValue}
-                                  disabled={busy}
+                                  disabled={busy || depositBlocked}
                                   onChange={(e) =>
                                     setDeposits((prev) => ({
                                       ...prev,
@@ -1364,7 +1374,9 @@ function MineSessionsTable({
                                 />
                                 <button
                                   type="button"
-                                  disabled={busy || !depositValid}
+                                  disabled={
+                                    busy || depositBlocked || !depositValid
+                                  }
                                   onClick={() => {
                                     if (!depositValid) return;
                                     onDepositSession(sess.id, parsedDeposit);
@@ -1404,6 +1416,7 @@ export function MineActiveSessionsStrip({
   sessions,
   currentSlot = 0,
   busy,
+  depositBlocked = false,
   onDepositSession,
   onStopSession,
   onCloseSession,
@@ -1412,6 +1425,7 @@ export function MineActiveSessionsStrip({
   sessions: SessionRecord[];
   currentSlot?: number;
   busy: boolean;
+  depositBlocked?: boolean;
   onDepositSession?: (id: string, amountSol: number) => void;
   onStopSession: (id: string) => void;
   onCloseSession?: (id: string) => void;
@@ -1435,6 +1449,7 @@ export function MineActiveSessionsStrip({
         sessions={active}
         currentSlot={currentSlot}
         busy={busy}
+        depositBlocked={depositBlocked}
         compact={true}
         hideHeading={true}
         onDepositSession={onDepositSession}
@@ -1533,6 +1548,16 @@ export function MineRecordsPanel({
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupInput, setLookupInput] = useState("");
   const [focusedSlot, setFocusedSlot] = useState<number | null>(null);
+  const [tickerDepositId, setTickerDepositId] = useState<string | null>(null);
+  const [tickerDeposits, setTickerDeposits] = useState<Record<string, string>>(
+    {},
+  );
+  const depositBlocked = Boolean(
+    stats?.paused ||
+    stats?.bootstrapWinddown ||
+    stats?.phase === 2 ||
+    stats?.phase === 3,
+  );
   const noteOwner = walletOwner || selectedWalletId || "default";
   const [roundNotes, setRoundNotes] = useState<Record<string, string>>(() =>
     loadRoundNotes(noteOwner),
@@ -2139,19 +2164,19 @@ export function MineRecordsPanel({
       {activeTab === "active" && (
         <div className="mine-active-dock" aria-label="Active round entries">
           {(() => {
-            const runningSessions = sessions.filter(
+            const visibleSessions = sessions.filter(
               (s) =>
-                s.status === "active" ||
-                s.status === "running" ||
-                s.status === "pending",
+                s.status !== "closed" &&
+                s.status !== "completed" &&
+                s.status !== "cancelled",
             );
-            if (runningSessions.length === 0) return null;
+            if (visibleSessions.length === 0) return null;
             return (
               <div
                 className="wrx-session-ticker-stack"
                 aria-label="Live session progress"
               >
-                {runningSessions.map((sess) => {
+                {visibleSessions.map((sess) => {
                   const totalRounds = Math.max(
                     1,
                     sess.roundsCount ??
@@ -2177,6 +2202,13 @@ export function MineRecordsPanel({
                         ) / 10
                       : null;
                   const meta = resolveSessionStateMeta(sess.status);
+                  const isStopped =
+                    sess.status === "stopped" || sess.status === "paused";
+                  const isTopUpOpen = tickerDepositId === sess.id;
+                  const topUpVal = tickerDeposits[sess.id] ?? "0.05";
+                  const parsedTopUp = Number(topUpVal);
+                  const validTopUp =
+                    Number.isFinite(parsedTopUp) && parsedTopUp > 0;
                   return (
                     <div
                       key={sess.id}
@@ -2217,14 +2249,54 @@ export function MineRecordsPanel({
                           </span>
                         </span>
                         <span className="wrx-session-ticker-actions">
-                          {(() => {
-                            const depositBlocked = Boolean(
-                              stats?.paused ||
-                              stats?.bootstrapWinddown ||
-                              stats?.phase === 2 ||
-                              stats?.phase === 3,
-                            );
-                            return (
+                          {isStopped ? (
+                            <button
+                              type="button"
+                              className="wrx-mini-cta"
+                              disabled={busy}
+                              title="Close stopped session and return remaining SOL"
+                              onClick={() => onCloseSession(sess.id)}
+                            >
+                              Close
+                            </button>
+                          ) : isTopUpOpen ? (
+                            <span className="wrx-session-ticker-topup">
+                              <input
+                                name={`tickerDeposit-${sess.id}`}
+                                aria-label={`Deposit SOL to session ${sess.id}`}
+                                inputMode="decimal"
+                                value={topUpVal}
+                                disabled={busy || depositBlocked}
+                                onChange={(e) =>
+                                  setTickerDeposits((prev) => ({
+                                    ...prev,
+                                    [sess.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="wrx-mini-cta is-claim"
+                                disabled={busy || depositBlocked || !validTopUp}
+                                onClick={() => {
+                                  if (!validTopUp) return;
+                                  onDepositSession(sess.id, parsedTopUp);
+                                  setTickerDepositId(null);
+                                }}
+                              >
+                                Deposit
+                              </button>
+                              <button
+                                type="button"
+                                className="wrx-mini-cta"
+                                aria-label="Close"
+                                onClick={() => setTickerDepositId(null)}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ) : (
+                            <>
                               <button
                                 type="button"
                                 className="wrx-mini-cta"
@@ -2234,25 +2306,20 @@ export function MineRecordsPanel({
                                     ? "Deposits are paused while the protocol is paused, draining, or in wind-down"
                                     : undefined
                                 }
-                                onClick={() =>
-                                  onDepositSession(
-                                    sess.id,
-                                    Math.max(0.05, sess.perRoundSol),
-                                  )
-                                }
+                                onClick={() => setTickerDepositId(sess.id)}
                               >
                                 + Top up
                               </button>
-                            );
-                          })()}
-                          <button
-                            type="button"
-                            className="wrx-mini-cta"
-                            disabled={busy}
-                            onClick={() => onStopSession(sess.id)}
-                          >
-                            Stop
-                          </button>
+                              <button
+                                type="button"
+                                className="wrx-mini-cta"
+                                disabled={busy}
+                                onClick={() => onStopSession(sess.id)}
+                              >
+                                Stop
+                              </button>
+                            </>
+                          )}
                         </span>
                       </div>
                       <div
@@ -2664,6 +2731,7 @@ export function MineRecordsPanel({
               sessions={sessions}
               currentSlot={currentSlot}
               busy={busy}
+              depositBlocked={depositBlocked}
               compact={true}
               hideHeading={true}
               onDepositSession={onDepositSession}

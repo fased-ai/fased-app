@@ -135,6 +135,7 @@ import {
   exactTip,
   formatBtcFloat,
   formatSatFloat,
+  formatSolChip,
   formatSolFloat,
   formatSolHuman,
   solToLamportsBig,
@@ -1052,20 +1053,53 @@ export function MineWorkspace() {
     [scheduleDraft],
   );
 
-  const plannedSlots = useMemo(() => {
+  const hasChooseOffset =
+    scheduleDraft.scheduleMode === "choose" &&
+    selectedSlotOffsets.some((o) => o > 0);
+  const isScheduledOrMulti =
+    roundsCount > 1 || scheduleDraft.startMode !== "now" || hasChooseOffset;
+  const effectiveEntrySlot = useMemo(() => {
     const cur = status?.round?.roundSlot ?? 0;
-    if (cur <= 0) return [];
+    if (cur <= 0) return 0;
+    const { phase: livePhase, phaseSec } = resolveRoundPhaseCountdown(
+      status?.round?.phase,
+      countdownSec,
+    );
+    const pastCutoff = livePhase !== "COMMIT";
+    const rolledLead =
+      isScheduledOrMulti && livePhase === "COMMIT" && phaseSec <= 30;
+    return pastCutoff || rolledLead ? cur + 1 : cur;
+  }, [
+    status?.round?.roundSlot,
+    status?.round?.phase,
+    countdownSec,
+    isScheduledOrMulti,
+  ]);
+
+  const plannedSlots = useMemo(() => {
+    if (effectiveEntrySlot <= 0) return [];
     const offset =
       scheduleDraft.startMode === "now"
         ? 0
         : scheduleDraft.startMode === "next"
           ? 1
           : 2;
-    if (roundsCount <= 1) {
-      return offset > 0 ? [cur + offset] : [];
+    if (
+      scheduleDraft.scheduleMode === "choose" &&
+      selectedSlotOffsets.length > 0
+    ) {
+      return computeScheduledSlots(scheduleDraft, effectiveEntrySlot);
     }
-    return computeScheduledSlots(scheduleDraft, cur);
-  }, [status?.round?.roundSlot, scheduleDraft, roundsCount]);
+    if (roundsCount <= 1) {
+      return offset > 0 ? [effectiveEntrySlot + offset] : [];
+    }
+    return computeScheduledSlots(scheduleDraft, effectiveEntrySlot);
+  }, [
+    effectiveEntrySlot,
+    scheduleDraft,
+    roundsCount,
+    selectedSlotOffsets.length,
+  ]);
 
   const selectedWalletIdRef = useRef(selectedWalletId);
   selectedWalletIdRef.current = selectedWalletId;
@@ -2183,9 +2217,10 @@ export function MineWorkspace() {
     setBusy(true);
     setError("");
     setNotice("");
-    const isScheduledOrMulti =
-      roundsCount > 1 || scheduleDraft.startMode !== "now";
-    const entrySlot = status?.round.roundSlot ?? 0;
+    const entrySlot =
+      effectiveEntrySlot > 0
+        ? effectiveEntrySlot
+        : (status?.round.roundSlot ?? 0);
     try {
       if (!isScheduledOrMulti) {
         if (!selectedWalletId) {
@@ -2221,7 +2256,16 @@ export function MineWorkspace() {
         });
       } else {
         const wallet = wallets.find((w) => w.id === selectedWalletId);
-        const perRound = parsedAmount / Math.max(1, roundsCount);
+        const sessionBudget = computeMiningBudget({
+          depositInput: amountStr,
+          weightsBps,
+          roundsCount: Math.max(1, roundsCount),
+          consecutive: hasConsecutiveSlots(selectedSlotOffsets),
+        });
+        const perRound =
+          sessionBudget.perRoundLamports > 0n
+            ? Number(sessionBudget.perRoundLamports) / 1e9
+            : parsedAmount / Math.max(1, roundsCount);
         const startOffset =
           scheduleDraft.startMode === "now"
             ? 0
@@ -4263,14 +4307,30 @@ export function MineWorkspace() {
   }, [leaderboard, pulseHitRates]);
 
   const handleApplySmartCurve = useCallback(() => {
+    const nRounds = Math.max(1, roundsCount);
     const depLamports = parseDecimalToLamports(amountStr);
+    const perRoundLamports =
+      depLamports !== null && depLamports > 0n
+        ? depLamports / BigInt(nRounds)
+        : null;
     const fitted =
-      depLamports !== null && depLamports >= 10_000_000n
+      perRoundLamports !== null && perRoundLamports >= 10_000_000n
         ? fitAllocationWeightsToBudget(
             smartMoneyWeightsBps.weights,
-            depLamports,
+            perRoundLamports,
           )
-        : smartMoneyWeightsBps.weights;
+        : fitAllocationWeightsToBudget(
+            smartMoneyWeightsBps.weights,
+            10_000_000n,
+          );
+    if (
+      depLamports !== null &&
+      depLamports > 0n &&
+      perRoundLamports !== null &&
+      perRoundLamports < 10_000_000n
+    ) {
+      setAmountStr(formatSolChip(10_000_000n * BigInt(nRounds)));
+    }
     setPresetId("custom");
     setSelectedBucket(null);
     setWeightsBps(fitted);
@@ -4279,19 +4339,24 @@ export function MineWorkspace() {
         ? "Loaded Top-10 ROI Smart Money A–E skew."
         : "Loaded recent hit-rate A–E skew.",
     );
-  }, [amountStr, smartMoneyWeightsBps]);
+  }, [amountStr, roundsCount, smartMoneyWeightsBps]);
 
   const smartActive = useMemo(() => {
+    const nRounds = Math.max(1, roundsCount);
     const depLamports = parseDecimalToLamports(amountStr);
+    const perRoundLamports =
+      depLamports !== null && depLamports > 0n
+        ? depLamports / BigInt(nRounds)
+        : null;
     const target =
-      depLamports !== null && depLamports >= 10_000_000n
+      perRoundLamports !== null && perRoundLamports >= 10_000_000n
         ? fitAllocationWeightsToBudget(
             smartMoneyWeightsBps.weights,
-            depLamports,
+            perRoundLamports,
           )
         : smartMoneyWeightsBps.weights;
     return target.every((w, i) => Math.abs((weightsBps[i] ?? 0) - w) <= 50);
-  }, [amountStr, smartMoneyWeightsBps.weights, weightsBps]);
+  }, [amountStr, roundsCount, smartMoneyWeightsBps.weights, weightsBps]);
 
   const hoveredEdgeStats = useMemo(() => {
     const winCounts =
@@ -5484,6 +5549,12 @@ export function MineWorkspace() {
                   sessions={status?.sessions ?? []}
                   currentSlot={round?.roundSlot ?? 0}
                   busy={busy}
+                  depositBlocked={Boolean(
+                    protoStats?.paused ||
+                    protoStats?.bootstrapWinddown ||
+                    protoStats?.phase === 2 ||
+                    protoStats?.phase === 3,
+                  )}
                   onDepositSession={(id, sol) =>
                     void handleSessionAction("deposit", id, sol)
                   }

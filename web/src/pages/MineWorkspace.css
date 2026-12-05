@@ -5669,11 +5669,36 @@ dialog.mine-dialog .wrx-inline-form button {
   .wrx.fased-mine-root .mine-mobile-market-strip {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     margin: 8px 8px 0;
-    padding: 8px 10px;
+    padding: 6px 10px;
     border-radius: 10px;
     background: var(--wt-surface);
+    font-size: 12px;
+  }
+
+  .wrx.fased-mine-root .mine-mobile-market-strip button.mine-rail-asset-select {
+    flex: none;
+    font-size: 13px;
+    gap: 5px;
+  }
+
+  .wrx.fased-mine-root .mine-mobile-market-strip .mine-rail-asset-logo {
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
+
+  .wrx.fased-mine-root .mine-mobile-market-strip > strong,
+  .wrx.fased-mine-root .mine-mobile-market-strip .mine-price-chg24 {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .wrx.fased-mine-root .mine-mobile-market-strip .mine-mobile-swap-btn {
+    flex: none;
+    white-space: nowrap;
+    margin-left: auto;
   }
 
   .wrx.fased-mine-root .mine-mobile-views {
@@ -5733,6 +5758,12 @@ dialog.mine-dialog .wrx-inline-form button {
   .wrx.fased-mine-root .retail-market-chart .rmc-hitbar-stats {
     grid-column: 1 / -1;
     justify-content: space-between;
+  }
+}
+
+@media (max-width: 480px) {
+  .wrx.fased-mine-root .mine-mobile-market-strip .mine-price-chg24 {
+    display: none;
   }
 }
 
@@ -12087,7 +12118,7 @@ dialog.mine-dialog .wrx-strat-import-area {
 .wrx.fased-mine-root .wrx-tape-cols,
 .wrx.fased-mine-root .wrx-tape-row {
   display: grid;
-  grid-template-columns: 52px 24px 1fr auto;
+  grid-template-columns: minmax(64px, auto) 24px 1fr auto;
   align-items: center;
   gap: 6px;
   font-variant-numeric: tabular-nums;
@@ -13848,6 +13879,25 @@ dialog.mine-dialog .wrx-strat-import-area {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+}
+
+.wrx.fased-mine-root .wrx-session-ticker-topup {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .wrx-session-ticker-topup input {
+  width: 68px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--wt-border-strong);
+  border-radius: 5px;
+  background: var(--wt-bg);
+  color: var(--wt-text);
+  font-family: var(--wt-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .wrx.fased-mine-root .wrx-session-ticker-bar {
