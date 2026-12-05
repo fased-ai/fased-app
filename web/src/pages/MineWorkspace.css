@@ -2388,22 +2388,6 @@
   .mine-composer-body {
     gap: 8px;
   }
-
-  .mine-allocation-chart {
-    height: 98px;
-    min-height: 98px;
-  }
-
-  .mine-bar,
-  .mine-bin-group {
-    height: 82px;
-    min-height: 82px;
-  }
-
-  :root.wt button.mine-preset-btn {
-    min-height: 42px;
-    padding: 4px 2px;
-  }
 }
 
 /* Responsive Breakpoints */
@@ -16957,6 +16941,7 @@ dialog.mine-dialog .mine-oracle-node-meta {
 
 .wrx.fased-mine-root .mine-composer-body .mine-bar {
   height: 58px;
+  min-height: 58px;
 }
 
 .wrx.fased-mine-root .mine-composer-body .mine-bin-group {

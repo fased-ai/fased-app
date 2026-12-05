@@ -4157,6 +4157,8 @@ export function MineWorkspace() {
 
   // Live telemetry bar calculations (1:1 with WEN)
   const telemetryOnline = core.mode === "ready" && Boolean(round);
+  const telemetryStale =
+    telemetryOnline && (candlesAreStale || Boolean(lifecycle?.recorder?.stale));
 
   // Real Top-10 ROI Smart Money A–E skew from leaderboardAllTime/leaderboard24h (never silently reading missing keys!)
   const smartMoneyWeightsBps = useMemo(() => {
@@ -5886,29 +5888,36 @@ export function MineWorkspace() {
           role="region"
           aria-label="Mining status bar"
         >
-          <span className="wrx-tel-item">
+          <span
+            className="wrx-tel-item"
+            title={
+              lifecycle
+                ? `Price feed: ${lifecycle.recorder?.running ? (lifecycle.recorder?.stale ? "Stale" : "On") : "Off"} (${lifecycle.recorder?.activeFeed || "idle"}, ${lifecycle.recorder?.barsStored ?? 0} bars)`
+                : undefined
+            }
+          >
             <i
-              className={`wrx-tel-dot ${telemetryOnline ? "is-ok" : "is-warn"}`}
+              className={`wrx-tel-dot ${lifecycle?.stage === "inactive" || !telemetryOnline || telemetryStale ? "is-warn" : "is-ok"}`}
               aria-hidden="true"
             />
             {lifecycle?.stage === "inactive"
               ? "Paused"
-              : telemetryOnline
-                ? "Live"
-                : "Offline"}
+              : !telemetryOnline
+                ? "Offline"
+                : telemetryStale
+                  ? "Reconnecting"
+                  : "Live"}
           </span>
-          {lifecycle && (
-            <span
-              className="wrx-tel-item wrx-tel-hide-md"
-              title={`Price recorder: ${lifecycle.recorder?.activeFeed || "idle"} (${lifecycle.recorder?.barsStored ?? 0} bars)`}
-            >
-              <i
-                className={`wrx-tel-dot ${lifecycle.recorder?.running && !lifecycle.recorder?.stale ? "is-ok" : "is-warn"}`}
-                aria-hidden="true"
-              />
-              Price Feed {lifecycle.recorder?.running ? "On" : "Off"}
-            </span>
-          )}
+          {lifecycle &&
+            (!lifecycle.recorder?.running || lifecycle.recorder?.stale) && (
+              <span
+                className="wrx-tel-item wrx-tel-hide-md"
+                title={`Price recorder: ${lifecycle.recorder?.activeFeed || "idle"} (${lifecycle.recorder?.barsStored ?? 0} bars)`}
+              >
+                <i className="wrx-tel-dot is-warn" aria-hidden="true" />
+                Price Feed {lifecycle.recorder?.running ? "Stale" : "Off"}
+              </span>
+            )}
           {(round?.oracleQuorumThreshold ?? 0) > 0 && (
             <button
               type="button"

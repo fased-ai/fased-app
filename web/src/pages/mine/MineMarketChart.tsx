@@ -3981,7 +3981,7 @@ function TradingViewCanvas({
         </div>
       )}
       {rangeProbs && (
-        <div className="rmc-prob-bar" aria-label="Live 10m Range Odds">
+        <div className="rmc-prob-bar" aria-label="Live Range Odds">
           <small>Odds</small>
           {RANGE_LETTERS.map((ltr, idx) => (
             <span key={ltr}>
@@ -5534,6 +5534,18 @@ export function MineMarketChart({
       toggle: () => setShowRanges((v) => !v),
     },
     {
+      key: "curvepreview",
+      label: "Curve preview bands",
+      color: "#33A9B8",
+      active: localShowPreview,
+      toggle: () =>
+        setLocalShowPreview((v) => {
+          const next = !v;
+          onTogglePreviewBands?.(next);
+          return next;
+        }),
+    },
+    {
       key: "outcomes",
       label: "Outcomes",
       color: "#D98466",
@@ -5555,11 +5567,25 @@ export function MineMarketChart({
       toggle: () => setShowEmaCross((v) => !v),
     },
     {
+      key: "supertrend",
+      label: "SuperTrend",
+      color: "#2FB88C",
+      active: showSupertrend,
+      toggle: () => setShowSupertrend((v) => !v),
+    },
+    {
       key: "bb",
       label: "Bollinger (20, 2σ)",
       color: "#6F7889",
       active: showBollinger,
       toggle: () => setShowBollinger((v) => !v),
+    },
+    {
+      key: "bbsqueeze",
+      label: "BB Squeeze",
+      color: "#D4A24C",
+      active: showBbSqueeze,
+      toggle: () => setShowBbSqueeze((v) => !v),
     },
     {
       key: "vwap",
@@ -5569,11 +5595,25 @@ export function MineMarketChart({
       toggle: () => setShowVwap((v) => !v),
     },
     {
+      key: "prevhl",
+      label: "Prev Round H/L",
+      color: "#868FA2",
+      active: showPrevRoundHL,
+      toggle: () => setShowPrevRoundHL((v) => !v),
+    },
+    {
       key: "atr",
       label: "10m Avg Move",
       color: "#D4A24C",
       active: showAtr,
       toggle: () => setShowAtr((v) => !v),
+    },
+    {
+      key: "rangeprob",
+      label: "Live Range Odds",
+      color: "#E5476A",
+      active: showRangeProb,
+      toggle: () => setShowRangeProb((v) => !v),
     },
     {
       key: "rsi",
@@ -5585,49 +5625,9 @@ export function MineMarketChart({
     {
       key: "macd",
       label: "MACD (12, 26, 9)",
-      color: "#33A9B8",
+      color: "#8B5CF6",
       active: showMacd,
       toggle: () => setShowMacd((v) => !v),
-    },
-    {
-      key: "supertrend",
-      label: "SuperTrend",
-      color: "#2FB88C",
-      active: showSupertrend,
-      toggle: () => setShowSupertrend((v) => !v),
-    },
-    {
-      key: "bbsqueeze",
-      label: "BB Squeeze",
-      color: "#D4A24C",
-      active: showBbSqueeze,
-      toggle: () => setShowBbSqueeze((v) => !v),
-    },
-    {
-      key: "prevhl",
-      label: "Prev Round H/L/O",
-      color: "#8B95A8",
-      active: showPrevRoundHL,
-      toggle: () => setShowPrevRoundHL((v) => !v),
-    },
-    {
-      key: "rangeprob",
-      label: "10m Range Odds",
-      color: "#E5476A",
-      active: showRangeProb,
-      toggle: () => setShowRangeProb((v) => !v),
-    },
-    {
-      key: "curvepreview",
-      label: "Curve preview bands",
-      color: "#2FB88C",
-      active: localShowPreview,
-      toggle: () =>
-        setLocalShowPreview((v) => {
-          const next = !v;
-          onTogglePreviewBands?.(next);
-          return next;
-        }),
     },
   ];
   const activeIndicatorCount = indicatorList.filter((i) => i.active).length;
@@ -5818,6 +5818,11 @@ export function MineMarketChart({
                 EMA 9/21
               </span>
             )}
+            {showSupertrend && (
+              <span className="rmc-ind-tag" style={{ color: "#2FB88C" }}>
+                ST
+              </span>
+            )}
             {showBollinger && (
               <span
                 className="rmc-ind-tag"
@@ -5826,9 +5831,23 @@ export function MineMarketChart({
                 BB
               </span>
             )}
+            {showBbSqueeze && bbSqueeze?.ready && (
+              <span
+                className={`rmc-squeeze-pill${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
+                title={`BB Width ${bbSqueeze.widthBps}bps`}
+              >
+                {bbSqueeze.isSqueeze ? "BB Squeeze" : "BBW"}{" "}
+                {bbSqueeze.widthBps}bps
+              </span>
+            )}
             {showVwap && (
               <span className="rmc-ind-tag" style={{ color: "#D4A24C" }}>
                 VWAP
+              </span>
+            )}
+            {showPrevRoundHL && (
+              <span className="rmc-ind-tag" style={{ color: "#868FA2" }}>
+                PR H/L
               </span>
             )}
             {showAtr && avgMoveBps10m !== null && (
@@ -5848,14 +5867,9 @@ export function MineMarketChart({
                   : " 14"}
               </span>
             )}
-            {showBbSqueeze && bbSqueeze?.ready && (
-              <span
-                className={`rmc-squeeze-pill${bbSqueeze.isSqueeze ? " is-squeeze" : ""}`}
-                title={`BB Width ${bbSqueeze.widthBps}bps`}
-              >
-                {bbSqueeze.isSqueeze
-                  ? "Squeeze"
-                  : `BBW ${bbSqueeze.widthBps}bps`}
+            {showMacd && (
+              <span className="rmc-ind-tag" style={{ color: "#8B5CF6" }}>
+                MACD
               </span>
             )}
             {tvHover && (
@@ -6302,9 +6316,9 @@ export function MineMarketChart({
                 >
                   {(
                     [
-                      ["trendline", "Trendline"],
+                      ["ruler", "Range Ruler"],
                       ["alert", "Price Alert Line"],
-                      ["ruler", "WEN Range Ruler"],
+                      ["trendline", "Trendline"],
                     ] as const
                   ).map(([toolKey, label]) => (
                     <button

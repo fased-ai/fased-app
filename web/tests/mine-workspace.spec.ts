@@ -701,7 +701,13 @@ test("Sovereign 3-Stage Mining Lifecycle (#mine): Stop & Reconcile -> Stage 0 Ac
   await expect(
     page.getByRole("button", { name: "Stop Mining", exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(/Price Feed On/i)).toBeVisible();
+  await expect(page.getByText(/Price Feed Off/i)).not.toBeVisible();
+  await expect(
+    page
+      .getByRole("region", { name: "Mining status bar", exact: true })
+      .locator(".wrx-tel-item")
+      .first(),
+  ).toHaveAttribute("title", /Price feed: (On|Stale)/i);
   expect(errors, "zero console/page errors during lifecycle toggle").toEqual(
     [],
   );
