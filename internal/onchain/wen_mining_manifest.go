@@ -22,10 +22,22 @@ const (
 	WENMiningClientCompatVersion     = "0.6.0"
 	WENMiningManifestDefaultURL      = "https://wen.network/.well-known/wen-lean-v1.json"
 	WENMiningManifestMirrorURL       = "https://app.wen.network/.well-known/wen-lean-v1.json"
+	WENMiningManifestGitHubMirrorURL = "https://raw.githubusercontent.com/fased-ai/fased-app/main/manifests/wen-lean-v1.json"
 	WENMiningDevnetManifestMirrorURL = "https://devnet.app.wen.network/.well-known/wen-lean-v1.json"
 	wenMiningManifestMaxSkewSec      = int64(300)
 	wenMiningManifestMaxBytesSize    = 128 * 1024
 )
+
+// WENMiningManifestDefaultURLs returns the ordered deployment manifest endpoints:
+// Cloudflare primary + mirror, neutral off-Cloudflare GitHub raw mirror, and Devnet staging mirror.
+func WENMiningManifestDefaultURLs() []string {
+	return []string{
+		WENMiningManifestDefaultURL,
+		WENMiningManifestMirrorURL,
+		WENMiningManifestGitHubMirrorURL,
+		WENMiningDevnetManifestMirrorURL,
+	}
+}
 
 // Pinned offline Ed25519 trust keys published in WEN Phase 1.
 var wenMiningManifestPinnedKeysHex = map[string]string{

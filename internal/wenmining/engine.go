@@ -18,6 +18,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/netguard"
 	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/providersecrets"
+	"github.com/fased-ai/fased-app/manifests"
 	_ "modernc.org/sqlite"
 )
 
@@ -41,6 +42,7 @@ type Engine struct {
 	feedProvider         FeedProvider
 	saltKey              []byte
 	manifestURLs         []string
+	embeddedManifest     []byte
 	protocolStatsURLs    map[string][]string
 	keeperInterval       time.Duration
 	manifestSyncInterval time.Duration
@@ -88,6 +90,7 @@ type Engine struct {
 	keeperWakeCh        chan struct{}
 	lastKeeperStatus    SelfKeeperStatus
 	lastManifestSync    int64
+	lastManifestSource  string
 	lastSyncErr         string
 	emittedEvents       map[string]int64
 	lastSweepCheckAt    map[string]int64
@@ -353,6 +356,10 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		clear(saltKey)
 		return nil, fmt.Errorf("init price recorder: %w", prErr)
 	}
+	var embeddedManifest []byte
+	if len(cfg.ManifestURLs) == 0 {
+		embeddedManifest = manifests.WENLeanV1JSON
+	}
 	eng := &Engine{
 		dir:                  dir,
 		db:                   db,
@@ -362,6 +369,7 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		feedProvider:         cfg.FeedProvider,
 		saltKey:              saltKey,
 		manifestURLs:         append([]string(nil), cfg.ManifestURLs...),
+		embeddedManifest:     embeddedManifest,
 		protocolStatsURLs:    pStatsURLs,
 		keeperInterval:       kInterval,
 		manifestSyncInterval: mInterval,
