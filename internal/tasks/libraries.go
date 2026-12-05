@@ -90,10 +90,10 @@ func BuiltInPersonas() []TaskPersona {
 // BuiltInSkills returns the seeded goal-scoped skill modules.
 func BuiltInSkills() []TaskSkill {
 	raw := []TaskSkill{
-		{ID: "wen-range-ev-calc", Name: "WEN Range EV Calculator", GoalDomain: GoalMining, Instructions: "Compute per-range EV using recent 24-round outcomes vs crowd SOL distribution.", AllowedTools: []string{"wen.display", "wen.stats"}, Source: "builtin", BuiltIn: true},
-		{ID: "wen-btc-10m-regime", Name: "BTC 10m Regime Classifier", GoalDomain: GoalMining, Instructions: "Evaluate BTC 10m and 1h candles to select Wide, Center, Trend Up, Trend Down, or pause on whipsaw.", AllowedTools: []string{"get_market_candles", "wen.display"}, Source: "builtin", BuiltIn: true},
-		{ID: "wen-crowd-skew-contrarian", Name: "Crowd Skew Contrarian", GoalDomain: GoalMining, Instructions: "Shift allocation weights toward ranges where historical hit% exceeds crowd pool%.", AllowedTools: []string{"wen.display"}, Source: "builtin", BuiltIn: true},
-		{ID: "wen-onchain-pool-inspector", Name: "On-Chain Pool Inspector", GoalDomain: GoalMining, Instructions: "Verify WEN mining pool SOL balance, round phase, and keeper gas balance.", AllowedTools: []string{"wen.context", "get_wallet_balances"}, Source: "builtin", BuiltIn: true},
+		{ID: "wen-range-ev-calc", Name: "WEN Range EV Calculator", GoalDomain: GoalMining, Instructions: "Compute per-range EV using recent 24-round outcomes vs crowd SOL distribution.", AllowedTools: []string{"wen_mining_round", "wen_mining_simulate", "wen_mining_preview"}, Source: "builtin", BuiltIn: true},
+		{ID: "wen-btc-10m-regime", Name: "BTC 10m Regime Classifier", GoalDomain: GoalMining, Instructions: "Evaluate BTC 10m and 1h candles to select Wide, Center, Trend Up, Trend Down, or pause on whipsaw.", AllowedTools: []string{"get_market_candles", "wen_mining_round", "wen_mining_status"}, Source: "builtin", BuiltIn: true},
+		{ID: "wen-crowd-skew-contrarian", Name: "Crowd Skew Contrarian", GoalDomain: GoalMining, Instructions: "Shift allocation weights toward ranges where historical hit% exceeds crowd pool%.", AllowedTools: []string{"wen_mining_round", "wen_mining_preview"}, Source: "builtin", BuiltIn: true},
+		{ID: "wen-onchain-pool-inspector", Name: "On-Chain Pool Inspector", GoalDomain: GoalMining, Instructions: "Verify WEN mining pool SOL balance, round phase, and keeper gas balance.", AllowedTools: []string{"wen_mining_status", "wen_mining_oracle_status", "wen_mining_portfolio", "get_wallet_balances"}, Source: "builtin", BuiltIn: true},
 		{ID: "orderflow-cvd-reader", Name: "Orderflow CVD Reader", GoalDomain: GoalTrading, Instructions: "Inspect cumulative volume delta and L2 imbalance before entry confirmation.", AllowedTools: []string{"get_orderbook", "get_footprint"}, Source: "builtin", BuiltIn: true},
 		{ID: "cross-exchange-orderflow", Name: "Cross-Exchange Orderflow & TPO Analyst", GoalDomain: GoalTrading, Instructions: "Evaluate multi-venue USD CVD, OI-weighted funding, forced liquidations, L2 liquidity heatmap walls, and 30m TPO POC/Value Area before acting.", AllowedTools: []string{"get_cross_exchange_composite", "get_orderbook_heatmap", "get_tpo_profile", "get_market_points"}, Source: "builtin", BuiltIn: true},
 		{ID: "fasedscript-signal-verifier", Name: "FasedScript Signal Verifier", GoalDomain: GoalTrading, Instructions: "Run 4-Gate validated FasedScript backtest check on current window before triggering orders.", AllowedTools: []string{"run_fasedscript_backtest", "run_four_gate_validation"}, Source: "builtin", BuiltIn: true},
@@ -148,7 +148,7 @@ func BuiltInTemplates() []TaskTemplate {
 				ScheduleSpec:   ScheduleSpec{IntervalSec: 15, RoundPhase: "commit"},
 				ExecMode:       ExecStandalone,
 				ApprovalPolicy: ApprovalAuto,
-				Attachments:    TaskAttachments{PersonaID: "miner", SkillIDs: []string{"wen-onchain-pool-inspector"}, StrategyID: "wide"},
+				Attachments:    TaskAttachments{PersonaID: "miner", SkillIDs: []string{"wen-onchain-pool-inspector"}, StrategyID: "det-band"},
 			},
 		},
 		{

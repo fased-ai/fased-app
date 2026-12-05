@@ -8,7 +8,7 @@ import {
   url,
 } from "./helpers/core-fixture.ts";
 
-installCoreFixture();
+installCoreFixture(false);
 
 test("Tasks Command Center (#tasks): templates, create/edit/run/link/delete, workflows, trigger handoff & Dark/Light a11y", async ({
   page,

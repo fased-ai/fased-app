@@ -40,6 +40,9 @@ describe("tasks formatters and defaults", () => {
     ).toBe("Breaking news");
     expect(formatEventTopicLabel("market.tick")).toBe("Market update");
     expect(formatEventTopicLabel("mining.round.opened")).toBe("Mining round");
+    expect(formatEventTopicLabel("mining.round.settled")).toBe(
+      "Mining round settled",
+    );
   });
 
   it("maps internal codes to plain human labels", () => {

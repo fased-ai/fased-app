@@ -383,10 +383,28 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 		}
 		strategyID := strings.ToLower(strings.TrimSpace(nonEmpty(task.Attachments.StrategyID, "wide")))
 
-		if strategyID == "yield-sweep" {
+		if strategyID == "yield-sweep" || strategyID == "auto-sweep" {
 			skSt, sErr := mEng.TriggerSelfKeeperSweep(ctx)
 			if sErr != nil {
 				return tasks.RunOutput{Status: "failed", DecisionSummary: sErr.Error()}, sErr
+			}
+			if walletID != "" {
+				vaultOut, vErr := s.runWalletAutoSweepTask(ctx, walletID, task)
+				if vErr != nil {
+					return tasks.RunOutput{Status: "failed", DecisionSummary: vErr.Error()}, vErr
+				}
+				b, _ := json.Marshal(map[string]any{
+					"selfKeeper": skSt,
+					"vaultSweep": vaultOut,
+				})
+				return tasks.RunOutput{
+					Status:          "completed",
+					ActionTaken:     "mining_yield_sweep",
+					DecisionSummary: fmt.Sprintf("Self-Keeper yield sweep (%s, %d wallets): %s | Vault sweep: %s", skSt.Cluster, skSt.SweptWallets, nonEmpty(skSt.LastSweepSummary, "idle"), nonEmpty(vaultOut.DecisionSummary, vaultOut.ActionTaken)),
+					SignalEmitted:   (skSt.LastSweepSummary != "" && skSt.LastSweepSummary != "idle") || vaultOut.SignalEmitted,
+					ThresholdHit:    vaultOut.ThresholdHit,
+					ResultJSON:      string(b),
+				}, nil
 			}
 			b, _ := json.Marshal(skSt)
 			return tasks.RunOutput{
@@ -422,6 +440,14 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				ActionTaken:     "mining_auto_claim_check",
 				DecisionSummary: fmt.Sprintf("Auto-claim sweep (%s): %s", cluster, nonEmpty(skSt.LastSweepSummary, "none claimable")),
 				ResultJSON:      string(b),
+			}, nil
+		}
+
+		if wantedPhase := strings.TrimSpace(task.ScheduleSpec.RoundPhase); wantedPhase != "" && input.TriggerSource != "manual" && !matchesMiningRoundPhase(wantedPhase, round.Phase) {
+			return tasks.RunOutput{
+				Status:          "completed",
+				ActionTaken:     "mining_phase_skip",
+				DecisionSummary: fmt.Sprintf("Skipped slot %d (%s): round phase %q != required %q", round.RoundSlot, cluster, round.Phase, wantedPhase),
 			}, nil
 		}
 
@@ -602,12 +628,16 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 					DecisionSummary: fmt.Sprintf("Skipped duplicate commit for slot %d (%s)", round.RoundSlot, cluster),
 				}, nil
 			}
-			selCopy := dec.SelectedBucket
+			var selPtr *uint8
+			if strategyID == "contrarian-ev" || dec.SelectedPreset == "" {
+				selCopy := dec.SelectedBucket
+				selPtr = &selCopy
+			}
 			_, led, cErr := mEng.SubmitCommit(ctx, wenmining.CommitRequest{
 				WalletID:   walletID,
 				Cluster:    cluster,
 				AmountSOL:  dec.RecommendedSOL,
-				Selection:  &selCopy,
+				Selection:  selPtr,
 				StrategyID: dec.SelectedPreset,
 				Autonomous: true,
 				TaskID:     task.ID,
@@ -621,10 +651,14 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				}
 			} else {
 				b, _ := json.Marshal(dec)
+				targetDesc := fmt.Sprintf("preset %s", dec.SelectedPreset)
+				if selPtr != nil {
+					targetDesc = fmt.Sprintf("bucket %d", *selPtr)
+				}
 				return tasks.RunOutput{
 					Status:          "completed",
 					ActionTaken:     "mining_auto_commit",
-					DecisionSummary: fmt.Sprintf("%s -> committed %.3f SOL (bucket %d)", dec.Reason, dec.RecommendedSOL, dec.SelectedBucket),
+					DecisionSummary: fmt.Sprintf("%s -> committed %.3f SOL (%s)", dec.Reason, dec.RecommendedSOL, targetDesc),
 					SignalEmitted:   dec.SignalTriggered,
 					ResultJSON:      string(b),
 				}, nil
@@ -1484,5 +1518,22 @@ func (h *HTTPHandler) tasksStreamSSE(w http.ResponseWriter, r *http.Request, tok
 				return
 			}
 		}
+	}
+}
+
+func matchesMiningRoundPhase(wanted, actual string) bool {
+	w := strings.ToLower(strings.TrimSpace(wanted))
+	a := strings.ToLower(strings.TrimSpace(actual))
+	switch w {
+	case "":
+		return true
+	case "commit":
+		return a == "commit"
+	case "reveal":
+		return a == "reveal"
+	case "settle", "settled":
+		return a == "settled" || a == "settling"
+	default:
+		return a == w
 	}
 }
