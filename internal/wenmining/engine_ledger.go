@@ -111,6 +111,9 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	if e.IsMiningStopping() {
 		return SessionRecord{}, errors.New("mining is stopping; resume mining before starting new sessions")
 	}
+	if !e.fixture && IsAutoSessionMode(in.Mode) && strings.TrimSpace(in.WalletID) == "" {
+		return SessionRecord{}, errors.New("walletId is required for autonomous mining sessions")
+	}
 	now := e.now().UTC().Unix()
 	var b [6]byte
 	_, _ = rand.Read(b[:])
@@ -186,13 +189,22 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 	if deposit < float64(roundsCount)*perRound*0.99 {
 		skipWarn = "Deposit below total scheduled commitment; later rounds will rely on rolling SOL returns."
 	}
+	normMode := normalizeMode(in.Mode)
+	if normMode == "auto" && !e.IsSelfKeeperEnabled() {
+		skMsg := "Auto-Mining (Self-Keeper) is currently Off — toggle Auto-Mining On to dispatch rounds automatically."
+		if skipWarn != "" {
+			skipWarn += " " + skMsg
+		} else {
+			skipWarn = skMsg
+		}
+	}
 	rec := SessionRecord{
 		ID:              "msess-" + hex.EncodeToString(b[:]),
 		WalletID:        strings.TrimSpace(in.WalletID),
 		WalletHandle:    strings.TrimSpace(in.WalletHandle),
 		Cluster:         c,
 		StrategyID:      CanonicalPresetID(in.StrategyID),
-		Mode:            normalizeMode(in.Mode),
+		Mode:            normMode,
 		Status:          "active",
 		ScheduleMode:    schedMode,
 		HorizonLabel:    nonEmptyStr(in.HorizonLabel, "4h"),
@@ -221,6 +233,12 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 		return SessionRecord{}, err
 	}
 	e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID})
+	if rec.Mode == "auto" && e.keeperWakeCh != nil {
+		select {
+		case e.keeperWakeCh <- struct{}{}:
+		default:
+		}
+	}
 	return rec, nil
 }
 
@@ -245,6 +263,12 @@ func (e *Engine) DepositSession(ctx context.Context, id string, depositSOL float
 		return SessionRecord{}, err
 	}
 	e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID})
+	if rec.Mode == "auto" && e.keeperWakeCh != nil {
+		select {
+		case e.keeperWakeCh <- struct{}{}:
+		default:
+		}
+	}
 	return rec, nil
 }
 
@@ -297,6 +321,12 @@ func (e *Engine) SetSessionStatus(ctx context.Context, id, nextStatus string) (S
 		return SessionRecord{}, err
 	}
 	e.publish(MiningEvent{Event: "session.updated", Cluster: rec.Cluster, SessionID: rec.ID})
+	if rec.Mode == "auto" && e.keeperWakeCh != nil {
+		select {
+		case e.keeperWakeCh <- struct{}{}:
+		default:
+		}
+	}
 	return rec, nil
 }
 

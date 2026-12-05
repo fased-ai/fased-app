@@ -312,7 +312,15 @@ CREATE TABLE IF NOT EXISTS task_lessons (
   revision_version INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_task_lessons_task_ts ON task_lessons(task_id, created_at DESC);`
+CREATE INDEX IF NOT EXISTS idx_task_lessons_task_ts ON task_lessons(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS mining_task_slots (
+  task_id TEXT NOT NULL,
+  cluster TEXT NOT NULL,
+  last_slot INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (task_id, cluster)
+);`
 	if _, err := db.ExecContext(ctx, ddl); err != nil {
 		return fmt.Errorf("migrate tasks sqlite: %w", err)
 	}
@@ -649,6 +657,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM mining_task_slots WHERE task_id=?`, id)
 	mutated = true
 	deletedID = id
 	return nil
@@ -1088,6 +1097,45 @@ func (s *Store) GetTemplate(ctx context.Context, id string) (TaskTemplate, error
 	tpl.BuiltIn = bi != 0
 	_ = json.Unmarshal([]byte(defJSON), &tpl.DefaultTask)
 	return tpl, nil
+}
+
+// ClaimMiningTaskSlot atomically persists slot for (taskID, cluster) only if no slot >= slot
+// was already claimed, preventing duplicate task commits across daemon restarts.
+func (s *Store) ClaimMiningTaskSlot(ctx context.Context, taskID, cluster string, slot uint64) (bool, error) {
+	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || slot == 0 {
+		return false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowUnix := time.Now().UTC().Unix()
+	res, err := s.db.ExecContext(ctx, `
+INSERT INTO mining_task_slots (task_id, cluster, last_slot, updated_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(task_id, cluster) DO UPDATE SET
+  last_slot = excluded.last_slot,
+  updated_at = excluded.updated_at
+WHERE mining_task_slots.last_slot < excluded.last_slot`,
+		strings.TrimSpace(taskID), strings.TrimSpace(cluster), int64(slot), nowUnix,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ReleaseMiningTaskSlot rolls back a claimed slot when the commit attempt fails before succeeding.
+func (s *Store) ReleaseMiningTaskSlot(ctx context.Context, taskID, cluster string, slot uint64) error {
+	if s == nil || s.db == nil || strings.TrimSpace(taskID) == "" || slot == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.ExecContext(ctx,
+		`DELETE FROM mining_task_slots WHERE task_id = ? AND cluster = ? AND last_slot = ?`,
+		strings.TrimSpace(taskID), strings.TrimSpace(cluster), int64(slot),
+	)
+	return err
 }
 
 func computeNextRunAt(t Task, nowUnix int64, activating bool) int64 {

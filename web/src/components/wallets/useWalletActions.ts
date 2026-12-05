@@ -52,6 +52,7 @@ import {
   resolveRecipientLabel,
   rpcProviderLabel,
   solToLamportsString,
+  type RpcClusterChoice,
 } from "./wallet-helpers";
 
 export type WalletDetailTab = "tokens" | "activity" | "safety";
@@ -102,6 +103,7 @@ export function useWalletActions({
       open: boolean;
       tab: CreateModalTab;
       role: WalletRole;
+      cluster?: RpcClusterChoice;
       createdWallet: SolanaWallet | null;
     }>
   >;

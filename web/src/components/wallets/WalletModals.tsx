@@ -27,6 +27,7 @@ import { BatchOpsModal } from "./BatchOpsModal";
 import { ClusterRecoveryModal } from "./ClusterRecoveryModal";
 import { CreateClusterModal } from "./CreateClusterModal";
 import { CreateWalletModal, type CreateModalTab } from "./CreateWalletModal";
+import type { RpcClusterChoice } from "./wallet-helpers";
 import { EvacuateVaultModal } from "./EvacuateVaultModal";
 import { ExportPrivateKeyModal } from "./ExportPrivateKeyModal";
 import { GlobalRpcModal } from "./GlobalRpcModal";
@@ -120,6 +121,7 @@ export function WalletModals({
     open: boolean;
     tab: CreateModalTab;
     role: WalletRole;
+    cluster?: RpcClusterChoice;
     createdWallet: SolanaWallet | null;
   };
   setCreateModal: Dispatch<
@@ -127,6 +129,7 @@ export function WalletModals({
       open: boolean;
       tab: CreateModalTab;
       role: WalletRole;
+      cluster?: RpcClusterChoice;
       createdWallet: SolanaWallet | null;
     }>
   >;
@@ -280,6 +283,7 @@ export function WalletModals({
         <CreateWalletModal
           initialTab={createModal.tab}
           initialRole={createModal.role}
+          initialCluster={createModal.cluster}
           defaultRpc={defaultRpc}
           createdWallet={createModal.createdWallet}
           busy={busy}

@@ -1008,7 +1008,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			if !httpapi.DecodeStrictJSON(w, r, 64*1024, &in) {
 				return
 			}
-			if in.Mode == "auto" {
+			if wenmining.IsAutoSessionMode(in.Mode) {
 				if hasPW, _ := h.store.hasPassword(ctx); hasPW {
 					if _, ok := h.requireStepUpCtx(w, r, token, "mining-session", nonEmpty(in.WalletID, "session")); !ok {
 						return

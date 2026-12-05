@@ -342,6 +342,78 @@ export interface WalletSecurityPosture {
   allowedPeerUid?: number;
 }
 
+export interface VaultLockStatus {
+  locked: boolean;
+  idleLockMinutes: number;
+  lastActivityAt?: number;
+  lockedAt?: number;
+  lockedReason?: string;
+}
+
+export function isVaultLockedError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const rec = err as { status?: unknown; code?: unknown; message?: unknown };
+  if (rec.status === 423 || rec.code === "vault_locked") {
+    return true;
+  }
+  return (
+    typeof rec.message === "string" &&
+    rec.message.toLowerCase().includes("vault_locked")
+  );
+}
+
+export async function fetchVaultLockStatus(
+  core: CoreRequestOnly,
+): Promise<VaultLockStatus> {
+  const res = await core.request<{ vaultLock: VaultLockStatus }>(
+    "wallets/vault/lock",
+    "GET",
+  );
+  return res.vaultLock;
+}
+
+export async function lockSignerVault(
+  core: CoreRequestOnly,
+  reason = "manual",
+): Promise<VaultLockStatus> {
+  const res = await core.request<{ vaultLock: VaultLockStatus }>(
+    "wallets/vault/lock",
+    "POST",
+    { reason },
+  );
+  return res.vaultLock;
+}
+
+export async function unlockSignerVault(
+  core: CoreRequestOnly,
+  password: string,
+  stepUpToken?: string,
+): Promise<VaultLockStatus> {
+  const res = await core.request<{ vaultLock: VaultLockStatus }>(
+    "wallets/vault/unlock",
+    "POST",
+    { password },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+  return res.vaultLock;
+}
+
+export async function setVaultIdleLock(
+  core: CoreRequestOnly,
+  idleLockMinutes: number,
+  stepUpToken?: string,
+): Promise<VaultLockStatus> {
+  const res = await core.request<{ vaultLock: VaultLockStatus }>(
+    "wallets/vault/idle-lock",
+    "PUT",
+    { idleLockMinutes },
+    undefined,
+    stepUpHeaders(stepUpToken),
+  );
+  return res.vaultLock;
+}
+
 export interface WalletsListResponse {
   wallets: SolanaWallet[];
   count: number;

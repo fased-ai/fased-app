@@ -4,9 +4,10 @@ import { mapWithConcurrency } from "../lib/rpc-pace";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
-import { Globe2, Plus, Wallet } from "../icons";
+import { Globe2, LockKeyhole, Plus, Wallet } from "../icons";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import {
+  fetchVaultLockStatus,
   fetchWalletBalance,
   fetchWalletHistory,
   listAddressBook,
@@ -14,12 +15,14 @@ import {
   listWalletActivity,
   listWalletClusters,
   listWallets,
+  lockSignerVault,
   type AddressBookEntry,
   type AuditEntry,
   type LedgerEntry,
   type OnchainTxRecord,
   type RawKeyExport,
   type SolanaWallet,
+  type VaultLockStatus,
   type VenueAccountPublic,
   type WalletBalanceResult,
   type WalletCluster,
@@ -31,6 +34,7 @@ import {
 import { AllWalletsOverview } from "../components/wallets/AllWalletsOverview";
 import type { CreateModalTab } from "../components/wallets/CreateWalletModal";
 import type { SendSwapMode } from "../components/wallets/SendSwapModal";
+import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import {
   useWalletActions,
   type WalletDetailTab,
@@ -44,7 +48,10 @@ import {
   VENUES_VIEW_ID,
   WalletSidebar,
 } from "../components/wallets/WalletSidebar";
-import { rpcProviderLabel } from "../components/wallets/wallet-helpers";
+import {
+  rpcProviderLabel,
+  type RpcClusterChoice,
+} from "../components/wallets/wallet-helpers";
 import "../wallets.css";
 
 export function WalletsWorkspace() {
@@ -68,6 +75,12 @@ export function WalletsWorkspace() {
   const [defaultRpc, setDefaultRpc] = useState<WalletRPCStatus | null>(null);
   const [globalRpcOpen, setGlobalRpcOpen] = useState(false);
   const [ownerPasswordSet, setOwnerPasswordSet] = useState(true);
+  const [vaultLockStatus, setVaultLockStatus] =
+    useState<VaultLockStatus | null>(null);
+  const [vaultUnlockModal, setVaultUnlockModal] = useState<{
+    open: boolean;
+    retry: (() => Promise<void>) | null;
+  }>({ open: false, retry: null });
   const [rawKeyExportAllowed, setRawKeyExportAllowed] = useState(false);
   const [exportKeyOpen, setExportKeyOpen] = useState(false);
   const [revealedKey, setRevealedKey] = useState<RawKeyExport | null>(null);
@@ -80,18 +93,35 @@ export function WalletsWorkspace() {
     open: boolean;
     tab: CreateModalTab;
     role: WalletRole;
+    cluster?: RpcClusterChoice;
     createdWallet: SolanaWallet | null;
   }>(() => {
     try {
       const preset = sessionStorage.getItem("fased:wallets:presetRole");
+      const presetCluster = sessionStorage.getItem(
+        "fased:wallets:presetCluster",
+      );
       if (preset) sessionStorage.removeItem("fased:wallets:presetRole");
+      if (presetCluster)
+        sessionStorage.removeItem("fased:wallets:presetCluster");
+      const parsedCluster: RpcClusterChoice | undefined =
+        presetCluster === "devnet" || presetCluster === "mainnet-beta"
+          ? presetCluster
+          : undefined;
       if (
         preset === "mining" ||
         preset === "trading" ||
         preset === "vault" ||
         preset === "agent"
       ) {
-        return { open: true, tab: "create", role: preset, createdWallet: null };
+        return {
+          open: true,
+          tab: "create",
+          role: preset,
+          cluster:
+            parsedCluster ?? (preset === "mining" ? "devnet" : undefined),
+          createdWallet: null,
+        };
       }
     } catch {
       // ignore storage errors
@@ -148,9 +178,13 @@ export function WalletsWorkspace() {
   const loadWallets = useCallback(async () => {
     if (core.mode !== "ready") return [];
     try {
-      const res = await listWallets(core);
+      const [res, lockRes] = await Promise.all([
+        listWallets(core),
+        fetchVaultLockStatus(core).catch(() => null),
+      ]);
       const list = res.wallets ?? [];
       setWallets(list);
+      if (lockRes) setVaultLockStatus(lockRes);
       if (res.security) setSecurityPosture(res.security);
       if (res.defaultRpc) setDefaultRpc(res.defaultRpc);
       if (typeof res.ownerPasswordSet === "boolean") {
@@ -348,8 +382,23 @@ export function WalletsWorkspace() {
     setError,
     setNotice,
     loadWallets,
+    onVaultLocked: (retry) => setVaultUnlockModal({ open: true, retry }),
     t,
   });
+
+  async function handleLockVault() {
+    setBusy(true);
+    setError("");
+    try {
+      const st = await lockSignerVault(core, "manual");
+      setVaultLockStatus(st);
+      setNotice(t("Signer vault locked."));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t("Failed to lock vault"));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   const actions = useWalletActions({
     core,
@@ -413,6 +462,30 @@ export function WalletsWorkspace() {
             )}
           </div>
           <div className="wt-subbar-actions">
+            {vaultLockStatus?.locked ? (
+              <button
+                type="button"
+                className="wt-btn-rose-sm"
+                disabled={busy}
+                onClick={() => setVaultUnlockModal({ open: true, retry: null })}
+              >
+                <LockKeyhole size={13} aria-hidden="true" />
+                <span>{t("Unlock Vault")}</span>
+              </button>
+            ) : (
+              ownerPasswordSet && (
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy}
+                  title={t("Lock signer vault")}
+                  onClick={() => void handleLockVault()}
+                >
+                  <LockKeyhole size={13} aria-hidden="true" />
+                  <span>{t("Lock")}</span>
+                </button>
+              )
+            )}
             <button
               type="button"
               className="wt-btn-soft"
@@ -734,6 +807,26 @@ export function WalletsWorkspace() {
           onRunBatchDisperse={actions.handleRunBatchDisperse}
           onRunBatchConsolidate={actions.handleRunBatchConsolidate}
         />
+
+        {vaultUnlockModal.open && (
+          <VaultUnlockModal
+            core={core}
+            status={vaultLockStatus}
+            passkeyEnabled={Boolean(securityPosture?.passkeyEnabled)}
+            t={t}
+            onClose={() => setVaultUnlockModal({ open: false, retry: null })}
+            onUnlocked={async () => {
+              const retry = vaultUnlockModal.retry;
+              setVaultUnlockModal({ open: false, retry: null });
+              setError("");
+              setNotice(t("Signer vault unlocked."));
+              await loadWallets();
+              if (retry) {
+                await retry();
+              }
+            }}
+          />
+        )}
       </div>
     </div>
   );

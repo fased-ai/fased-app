@@ -11,12 +11,16 @@ import { CoreError } from "../core";
 import { Dialog } from "../components/shared";
 import { ShellFooterVersion } from "../components/ShellFooterVersion";
 import {
+  isVaultLockedError,
   listServiceQuotas,
   listWallets,
   requestPasskeyStepUpToken,
   setLocalOwnerPassword,
+  updateWalletRPC,
   type ServiceQuotaRule,
+  type VaultLockStatus,
 } from "../wallets";
+import { VaultUnlockModal } from "../components/wallets/VaultUnlockModal";
 import {
   ArrowUpRight,
   Bell,
@@ -1001,6 +1005,11 @@ export function MineWorkspace() {
   const [stepUpPassword, setStepUpPassword] = useState("");
   const [stepUpPasswordConfirm, setStepUpPasswordConfirm] = useState("");
   const [stepUpError, setStepUpError] = useState("");
+  const [vaultUnlockPending, setVaultUnlockPending] = useState<{
+    open: boolean;
+    status: VaultLockStatus | null;
+    retry: (() => Promise<void>) | null;
+  }>({ open: false, status: null, retry: null });
 
   const presets: StrategyPreset[] = useMemo(
     () =>
@@ -2247,6 +2256,18 @@ export function MineWorkspace() {
     const bindingDigest =
       err instanceof CoreError ? err.bindingDigest : undefined;
     const msg = err instanceof Error ? err.message : String(err);
+    if (isVaultLockedError(err)) {
+      setStepUpPending(null);
+      setStepUpError("");
+      setVaultUnlockPending({
+        open: true,
+        status: null,
+        retry: async () => {
+          await retry(existingToken);
+        },
+      });
+      return true;
+    }
     if (code === "owner_password_required") {
       setStepUpError("");
       setStepUpPending({
@@ -2304,11 +2325,11 @@ export function MineWorkspace() {
         ? effectiveEntrySlot
         : (status?.round.roundSlot ?? 0);
     try {
+      if (!selectedWalletId && (!isScheduledOrMulti || isLiveFeedRound)) {
+        openAddMiningWallet();
+        return;
+      }
       if (!isScheduledOrMulti) {
-        if (!selectedWalletId) {
-          setError(t("Create a Mining wallet in Wallets first."));
-          return;
-        }
         const activeBucketCount = weightsBps.filter((w) => w > 0).length;
         const res = await submitMiningCommit(
           core,
@@ -3110,6 +3131,35 @@ export function MineWorkspace() {
     }
   }
 
+  async function handleSaveMiningRpc(stepUpToken?: string) {
+    if (!selectedWalletId) return;
+    const rpcUrl = customRpcDraft.trim();
+    if (!rpcUrl) {
+      setError(t("Enter a Solana RPC URL first."));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await updateWalletRPC(core, selectedWalletId, rpcUrl, "", stepUpToken);
+      setCustomRpcDraft("");
+      setRpcTestResult(null);
+      setNotice(t("Saved Solana RPC endpoint."));
+      await loadState();
+    } catch (err) {
+      maybeHandleStepUp(
+        err,
+        "wallet",
+        (tok) => handleSaveMiningRpc(tok),
+        stepUpToken,
+        selectedWalletId,
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleCloseNonce(
     item: ClaimableRoundItem,
     stepUpToken?: string,
@@ -3312,14 +3362,17 @@ export function MineWorkspace() {
           confirmLoosen: true,
           expectedPolicyHash: activeWallet?.policy.policyHash,
           mining: {
-            cluster: policyAllowMainnet ? "mainnet-beta" : cluster,
+            cluster:
+              policyAllowMainnet && status?.mainnetEnabled
+                ? "mainnet-beta"
+                : cluster,
             maxSolPerRoundLamports: perRoundLamports,
             maxDailySolLamports: dailyLamports,
             allowedStrategies: presets.map((p) => p.id),
             autoClaim: policyAutoClaim,
             autoStakeWensat: policyAutoStakeWensat,
             allowFallbackCrank: policyAllowFallbackCrank,
-            allowMainnet: policyAllowMainnet,
+            allowMainnet: Boolean(policyAllowMainnet && status?.mainnetEnabled),
           },
         },
         stepUpToken,
@@ -4601,6 +4654,7 @@ export function MineWorkspace() {
   const openAddMiningWallet = () => {
     try {
       sessionStorage.setItem("fased:wallets:presetRole", "mining");
+      sessionStorage.setItem("fased:wallets:presetCluster", cluster);
     } catch {}
     navigate("wallets/accounts");
   };
@@ -4687,7 +4741,8 @@ export function MineWorkspace() {
     mobileDepositLamports !== null &&
     mobileDepositLamports > 0n &&
     mobileDepositLamports + 10_000_000n > mobileBalanceLamports;
-  const mobileNeedsWallet = !selectedWalletId && roundsCount <= 1;
+  const mobileNeedsWallet =
+    !selectedWalletId && (isLiveFeedRound || roundsCount <= 1);
   const mobileCtaDisabled =
     busy ||
     Boolean(protoStats?.paused) ||
@@ -6986,10 +7041,15 @@ export function MineWorkspace() {
             <label className="mine-toggle-row">
               <input
                 type="checkbox"
-                checked={policyAllowMainnet}
+                checked={policyAllowMainnet && Boolean(status?.mainnetEnabled)}
+                disabled={!status?.mainnetEnabled}
                 onChange={(e) => setPolicyAllowMainnet(e.target.checked)}
               />
-              <span>Enable Mainnet mining</span>
+              <span>
+                {status?.mainnetEnabled
+                  ? "Enable Mainnet mining"
+                  : "Enable Mainnet mining (Mainnet gated)"}
+              </span>
             </label>
 
             {cluster === "devnet" && (
@@ -7039,6 +7099,14 @@ export function MineWorkspace() {
                   onClick={() => void handleTestRpc()}
                 >
                   {rpcTesting ? "Testing…" : "Test RPC"}
+                </button>
+                <button
+                  type="button"
+                  className="wt-btn-soft"
+                  disabled={busy || !selectedWalletId || !customRpcDraft.trim()}
+                  onClick={() => void handleSaveMiningRpc()}
+                >
+                  {t("Save RPC")}
                 </button>
               </div>
               {rpcTestResult && (
@@ -7636,6 +7704,28 @@ export function MineWorkspace() {
             </div>
           </form>
         </Dialog>
+      )}
+
+      {vaultUnlockPending.open && (
+        <VaultUnlockModal
+          core={core}
+          status={vaultUnlockPending.status}
+          passkeyEnabled={passkeyEnabled}
+          t={t}
+          onClose={() =>
+            setVaultUnlockPending({ open: false, status: null, retry: null })
+          }
+          onUnlocked={async () => {
+            const retry = vaultUnlockPending.retry;
+            setVaultUnlockPending({ open: false, status: null, retry: null });
+            setError("");
+            setNotice(t("Signer vault unlocked."));
+            await loadState();
+            if (retry) {
+              await retry();
+            }
+          }}
+        />
       )}
 
       {stopModalOpen && (
