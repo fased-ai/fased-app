@@ -145,6 +145,7 @@ jobs:
       - run: go -C desktop mod verify
       - run: npm run build:desktop
       - name: Build core binary with release version
+        shell: bash
         env:
           FASED_MANIFEST_PUBKEY_HEX: ${{ secrets.FASED_MANIFEST_PUBKEY_HEX }}
         run: |
