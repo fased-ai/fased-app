@@ -315,7 +315,7 @@ CREATE TABLE IF NOT EXISTS task_lessons (
 CREATE INDEX IF NOT EXISTS idx_task_lessons_task_ts ON task_lessons(task_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS mining_task_slots (
-  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL,
   cluster TEXT NOT NULL,
   last_slot INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL,
@@ -657,6 +657,7 @@ func (s *Store) DeleteTask(ctx context.Context, id string) error {
 	if n == 0 {
 		return sql.ErrNoRows
 	}
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM mining_task_slots WHERE task_id=?`, id)
 	mutated = true
 	deletedID = id
 	return nil

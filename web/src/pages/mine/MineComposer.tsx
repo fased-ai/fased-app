@@ -495,7 +495,7 @@ export function MineComposer({
 
   // Complete primary CTA state machine
   const inUnrevealedReveal = phaseUpper === "REVEAL" && hasUnrevealedEntries;
-  const needsWallet = !selectedWalletId;
+  const needsWallet = !selectedWalletId && (isLiveRound || safeRounds <= 1);
   const roundNotOpenedYet =
     isLiveRound &&
     safeRounds <= 1 &&

@@ -2325,7 +2325,7 @@ export function MineWorkspace() {
         ? effectiveEntrySlot
         : (status?.round.roundSlot ?? 0);
     try {
-      if (!selectedWalletId) {
+      if (!selectedWalletId && (!isScheduledOrMulti || isLiveFeedRound)) {
         openAddMiningWallet();
         return;
       }
@@ -4741,7 +4741,8 @@ export function MineWorkspace() {
     mobileDepositLamports !== null &&
     mobileDepositLamports > 0n &&
     mobileDepositLamports + 10_000_000n > mobileBalanceLamports;
-  const mobileNeedsWallet = !selectedWalletId && roundsCount <= 1;
+  const mobileNeedsWallet =
+    !selectedWalletId && (isLiveFeedRound || roundsCount <= 1);
   const mobileCtaDisabled =
     busy ||
     Boolean(protoStats?.paused) ||

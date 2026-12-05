@@ -587,7 +587,7 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 			}, nil
 		}
 		if walletID != "" && task.ApprovalPolicy == tasks.ApprovalAuto {
-			tEng := s.loadedTasksEngine()
+			tEng, _ := s.tasksEngine()
 			alreadyCommitted := false
 			if tEng != nil && tEng.Store() != nil {
 				claimed, slErr := tEng.Store().ClaimMiningTaskSlot(ctx, task.ID, cluster, round.RoundSlot)
