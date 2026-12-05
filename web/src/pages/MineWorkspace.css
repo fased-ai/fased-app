@@ -16903,86 +16903,96 @@ dialog.mine-dialog .mine-oracle-node-meta {
 }
 
 .wrx.fased-mine-root .mine-composer-tabs.wrx-composer-tabs {
-  height: 34px;
-  min-height: 34px;
+  height: 40px;
+  min-height: 40px;
 }
 
 .wrx.fased-mine-root .mine-composer-tabs.wrx-composer-tabs button {
-  height: 34px;
-  padding: 6px 2px;
+  height: 40px;
+  padding: 8px 2px;
 }
 
 .wrx.fased-mine-root .mine-composer-body {
-  gap: 5px;
-  padding: 6px 12px 8px;
+  flex: 0 1 auto;
+  gap: 12px;
+  padding: 10px 12px 12px;
 }
 
 .wrx.fased-mine-root .mine-presets-grid.wrx-shapes {
-  padding: 2px;
-  gap: 2px;
+  padding: 3px;
+  gap: 3px;
 }
 
 .wrx.fased-mine-root .wrx-shapes button.mine-preset-btn {
-  min-height: 28px;
-  height: 28px;
-  padding: 3px 2px;
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 2px;
   border-radius: 6px;
 }
 
 .wrx.fased-mine-root .mine-alloc-head.wrx-allocation-title {
-  height: 26px;
-  min-height: 26px;
+  height: 32px;
+  min-height: 32px;
   gap: 6px;
 }
 
 .wrx.fased-mine-root .mine-alloc-head button.mine-inline-icon,
 .wrx.fased-mine-root .wrx-strategy-tools button.mine-inline-icon {
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  min-height: 24px;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+}
+
+.wrx.fased-mine-root .wrx-strategy-tools {
+  gap: 3px;
 }
 
 .wrx.fased-mine-root .mine-composer-body .mine-allocation-chart {
-  height: 58px;
-  min-height: 58px;
-  padding: 12px 2px 0;
+  margin-top: -6px;
+  height: 74px;
+  min-height: 74px;
+  padding: 16px 2px 0;
 }
 
 .wrx.fased-mine-root .mine-composer-body .mine-bar {
-  height: 46px;
+  height: 58px;
 }
 
 .wrx.fased-mine-root .mine-composer-body .mine-bin-group {
-  height: 46px;
-  min-height: 46px;
+  height: 58px;
+  min-height: 58px;
+}
+
+.wrx.fased-mine-root .mine-bucket-strip.wrx-allocation-cards {
+  margin-top: -6px;
 }
 
 :root.wt .wrx.fased-mine-root button.mine-bucket-cell {
-  padding: 2px;
-  gap: 0;
+  padding: 6px 4px;
+  gap: 2px;
   min-height: 0;
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 .wrx.fased-mine-root .mine-bucket-code {
   font-size: 11px;
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 .wrx.fased-mine-root .mine-bucket-pct {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.2;
 }
 
 .wrx.fased-mine-root .mine-bucket-sol {
   font-size: 11px;
-  line-height: 1.15;
+  line-height: 1.2;
 }
 
 .wrx.fased-mine-root .wrx-round-schedule {
   display: grid;
-  gap: 4px;
+  gap: 6px;
 }
 
 .wrx.fased-mine-root .mine-rounds-row {
@@ -16998,50 +17008,50 @@ dialog.mine-dialog .mine-oracle-node-meta {
 
 .wrx.fased-mine-root .mine-rounds-chips > button:not(.mine-edit-sched-chip) {
   flex: 1 1 0;
-  min-height: 25px;
-  height: 25px;
+  min-height: 30px;
+  height: 30px;
 }
 
 .wrx.fased-mine-root .mine-rounds-chips > .mine-edit-sched-chip {
-  min-height: 25px;
-  height: 25px;
+  min-height: 30px;
+  height: 30px;
 }
 
 .wrx.fased-mine-root .mine-deposit-sec {
-  gap: 4px;
+  gap: 6px;
 }
 
 .wrx.fased-mine-root .mine-deposit-head {
-  min-height: 14px;
-  font-size: 11px;
+  min-height: 16px;
+  font-size: 11.5px;
 }
 
 .wrx.fased-mine-root .mine-amount-box {
-  height: 34px;
-  min-height: 34px;
-  padding: 0 10px;
+  height: 42px;
+  min-height: 42px;
+  padding: 0 12px;
 }
 
 .wrx.fased-mine-root .mine-amount-box input.mine-amount-input {
-  height: 34px;
-  font-size: 17px;
+  height: 42px;
+  font-size: 18px;
 }
 
 .wrx.fased-mine-root .mine-quick-grid button {
-  min-height: 25px;
-  height: 25px;
-  font-size: 11px;
+  min-height: 30px;
+  height: 30px;
+  font-size: 11.5px;
 }
 
 .wrx.fased-mine-root .mine-composer-foot.wrx-composer-foot {
-  padding: 6px 12px 8px;
-  gap: 4px;
+  padding: 10px 12px 12px;
+  gap: 6px;
 }
 
 .wrx.fased-mine-root .mine-composer-foot button.mine-cta-btn {
-  height: 36px;
-  min-height: 36px;
-  font-size: 13.5px;
+  height: 42px;
+  min-height: 42px;
+  font-size: 14.5px;
 }
 
 @media (max-width: 768px) {
@@ -17097,13 +17107,13 @@ dialog.mine-dialog .mine-oracle-node-meta {
   }
 
   .wrx.fased-mine-root .wrx-shapes button.mine-preset-btn {
-    min-height: 36px;
-    height: 36px;
+    min-height: 38px;
+    height: 38px;
   }
 
   .wrx.fased-mine-root .mine-alloc-head.wrx-allocation-title {
-    height: 32px;
-    min-height: 32px;
+    height: 34px;
+    min-height: 34px;
   }
 
   .wrx.fased-mine-root .mine-alloc-head button.mine-inline-icon,
@@ -17115,12 +17125,12 @@ dialog.mine-dialog .mine-oracle-node-meta {
   }
 
   .wrx.fased-mine-root .mine-amount-box {
-    height: 40px;
-    min-height: 40px;
+    height: 42px;
+    min-height: 42px;
   }
 
   .wrx.fased-mine-root .mine-amount-box input.mine-amount-input {
-    height: 40px;
+    height: 42px;
   }
 }
 
