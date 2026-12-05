@@ -105,6 +105,9 @@ export function MineFcodStakingPanel({
   const [mode, setMode] = useState<"stake" | "unstake">("stake");
   const [midTab, setMidTab] = useState<"buybacks" | "policy">("buybacks");
   const [chartView, setChartView] = useState<"rate" | "buybacks">("rate");
+  const [mobileTab, setMobileTab] = useState<"stake" | "rewards" | "pool">(
+    "stake",
+  );
   const [amountInput, setAmountInput] = useState("100");
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
@@ -436,37 +439,47 @@ export function MineFcodStakingPanel({
           {configured && paused && (
             <span className="wrx-lifecycle-badge is-paused">{t("Paused")}</span>
           )}
-          <div
-            className="wrx-assets-topbar-stats"
-            aria-label="FCOD vault summary"
-          >
-            <span className="wrx-ticker-pair" title="xFCOD exchange rate">
-              <b>
-                1 xFCOD = {rateText} FCOD
-                {showAppreciation && (
-                  <small className="wrx-kpi-delta wrx-lb-pos">
-                    {" "}
-                    +{appreciationPct.toFixed(2)}%
-                  </small>
-                )}
-              </b>
-            </span>
-            <span
-              className="wrx-ticker-pair wrx-assets-stat-hide-md"
-              title="Instant redeem exit fee retained by remaining stakers"
-            >
-              <b>{exitFeePctLabel}% exit</b>
-            </span>
-            {configured && hasWallet && (
-              <span
-                className="wrx-ticker-pair wrx-assets-stat-hide-lg"
-                title="Your xFCOD share balance"
-              >
-                <b>{formatCompactNum(walletXfcod)} xFCOD</b>
-              </span>
-            )}
-          </div>
         </div>
+
+        <div className="wrx-stake-topbar-kpis" aria-label="FCOD vault summary">
+          <span className="wrx-assets-kpi-item" title="xFCOD exchange rate">
+            <span>Exchange rate</span>
+            <b>
+              {rateText}
+              {showAppreciation && (
+                <small className="wrx-kpi-delta wrx-lb-pos">
+                  {" "}
+                  +{appreciationPct.toFixed(2)}%
+                </small>
+              )}
+            </b>
+          </span>
+          <span
+            className="wrx-assets-kpi-item"
+            title="Instant redeem exit fee retained by remaining stakers"
+          >
+            <span>Exit fee</span>
+            <b>{exitFeePctLabel}%</b>
+          </span>
+          <span
+            className="wrx-assets-kpi-item"
+            title="Your xFCOD share balance"
+          >
+            <span>xFCOD</span>
+            <b>
+              {configured && hasWallet ? formatCompactNum(walletXfcod) : "—"}
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item">
+            <span>Value</span>
+            <b className={walletPositionFcod > 0 ? "wrx-lb-pos" : undefined}>
+              {configured && hasWallet
+                ? `${formatCompactNum(walletPositionFcod)} FCOD`
+                : "—"}
+            </b>
+          </span>
+        </div>
+
         <div className="wrx-portfolio-topbar-right">
           {configured && fcodState?.vaultAddress && (
             <a
@@ -480,30 +493,53 @@ export function MineFcodStakingPanel({
               <ExternalLink size={14} aria-hidden="true" />
             </a>
           )}
-          {!hasWallet ? (
+          {hasWallet && onNavigateMine && (
             <button
               type="button"
               className="wrx-primary wrx-asset-mine-cta"
-              onClick={onAddWallet}
+              onClick={onNavigateMine}
             >
-              {t("+ Add Wallet")}
+              {t("Mine →")}
             </button>
-          ) : (
-            onNavigateMine && (
-              <button
-                type="button"
-                className="wrx-primary wrx-asset-mine-cta"
-                onClick={onNavigateMine}
-              >
-                {t("Mine →")}
-              </button>
-            )
           )}
         </div>
       </div>
 
+      <div className="wrx-stake-mobile-tabs-bar">
+        <div
+          className="wrx-proto-toggle wrx-stake-mobile-tabs"
+          role="group"
+          aria-label="Staking views"
+        >
+          <button
+            type="button"
+            aria-pressed={mobileTab === "stake"}
+            onClick={() => setMobileTab("stake")}
+          >
+            {t("Stake")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={mobileTab === "rewards"}
+            onClick={() => setMobileTab("rewards")}
+          >
+            Rewards
+          </button>
+          <button
+            type="button"
+            aria-pressed={mobileTab === "pool"}
+            onClick={() => setMobileTab("pool")}
+          >
+            {t("Pool")}
+          </button>
+        </div>
+      </div>
+
       {/* 2. 3-Column Independently Scrollable FCOD Staking Deck */}
-      <div className="wrx-stake-deck mine-stake-deck">
+      <div
+        className="wrx-stake-deck mine-stake-deck"
+        data-mobile-tab={mobileTab}
+      >
         {/* LEFT COLUMN: Position + Vault */}
         <aside
           className="wrx-stake-left mine-stake-left"
@@ -662,41 +698,8 @@ export function MineFcodStakingPanel({
           </article>
         </aside>
 
-        {/* MIDDLE COLUMN: 4 KPIs + xFCOD Stream Conduit & Chart + Buybacks | Policy */}
+        {/* MIDDLE COLUMN: xFCOD Stream Conduit & Chart + Buybacks | Policy */}
         <div className="wrx-stake-mid mine-stake-mid">
-          <div className="wrx-assets-kpis-4">
-            <div className="wrx-proto-kpi">
-              <span>xFCOD</span>
-              <b>
-                {configured && hasWallet ? formatCompactNum(walletXfcod) : "—"}
-              </b>
-            </div>
-            <div className="wrx-proto-kpi">
-              <span>Value</span>
-              <b className={walletPositionFcod > 0 ? "wrx-lb-pos" : undefined}>
-                {configured && hasWallet
-                  ? `${formatCompactNum(walletPositionFcod)} FCOD`
-                  : "—"}
-              </b>
-            </div>
-            <div className="wrx-proto-kpi">
-              <span>Exchange rate</span>
-              <b>
-                {rateText}
-                {showAppreciation && (
-                  <small className="wrx-kpi-delta wrx-lb-pos">
-                    {" "}
-                    +{appreciationPct.toFixed(2)}%
-                  </small>
-                )}
-              </b>
-            </div>
-            <div className="wrx-proto-kpi">
-              <span>Exit fee</span>
-              <b>{exitFeePctLabel}%</b>
-            </div>
-          </div>
-
           <section
             className="wrx-card wrx-chart-card"
             aria-label="xFCOD Share Vault"

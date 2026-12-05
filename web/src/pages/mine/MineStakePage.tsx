@@ -675,6 +675,9 @@ export function MineStakePage({
 
   const [showVaultModal, setShowVaultModal] = useState(false);
   const [vaultQuery, setVaultQuery] = useState("");
+  const [mobileTab, setMobileTab] = useState<"stake" | "rewards" | "pool">(
+    "stake",
+  );
   const stakeVaultOptions = useMemo(
     () => [
       {
@@ -873,35 +876,68 @@ export function MineStakePage({
               {nonNormalPhaseLabel}
             </span>
           )}
+        </div>
 
-          <div className="wrx-assets-topbar-stats" aria-label="Staking summary">
-            <span
-              className="wrx-ticker-pair"
-              title="Your total staked WENSAT (active + warmup)"
+        <div className="wrx-stake-topbar-kpis" aria-label="Staking summary">
+          <span className="wrx-assets-kpi-item">
+            <span>Active</span>
+            <b
+              title={
+                staking
+                  ? exactTip(activeBig.toString(), 9, "WENSAT")
+                  : undefined
+              }
             >
-              <b>
-                {staking
-                  ? `${formatSatHuman(totalStakedAtoms.toString())} WENSAT`
-                  : "—"}
-              </b>
-            </span>
-            <span
-              className="wrx-ticker-pair wrx-assets-stat-hide-md"
-              title="Claimable BTC staking rewards"
+              {staking ? `${formatSatHuman(activeBig.toString())} WENSAT` : "—"}
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item">
+            <span>Pending</span>
+            <b
+              title={
+                staking
+                  ? exactTip(pendingBig.toString(), 9, "WENSAT")
+                  : undefined
+              }
             >
-              <b className={claimableBtcAtoms > 0n ? "wrx-lb-pos" : undefined}>
-                {staking
-                  ? `${formatBtcHuman(claimableBtcAtoms.toString())} BTC`
-                  : "—"}
-              </b>
-            </span>
-            <span
-              className="wrx-ticker-pair wrx-assets-stat-hide-lg"
-              title="Pool share"
+              {staking
+                ? `${formatSatHuman(pendingBig.toString())} WENSAT${maturityLabel}`
+                : "—"}
+            </b>
+          </span>
+          <span
+            className="wrx-assets-kpi-item"
+            title={
+              yieldSummary.liveBtcApyPct === null
+                ? "Live after LP price activates"
+                : undefined
+            }
+          >
+            <span>{t("BTC APY")}</span>
+            <b
+              className={
+                yieldSummary.liveBtcApyPct !== null ? "wrx-lb-pos" : undefined
+              }
             >
-              <b>{currentSharePct}%</b>
-            </span>
-          </div>
+              {formatApyPct(yieldSummary.liveBtcApyPct)}
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item">
+            <span>{t("Est. 24h")}</span>
+            <b
+              className={
+                yieldSummary.estUser24hBtc !== null ? "wrx-lb-pos" : undefined
+              }
+            >
+              {yieldSummary.estUser24hBtc !== null
+                ? `${fmtBtcFloat(yieldSummary.estUser24hBtc)} BTC`
+                : "—"}
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item" title="Pool share">
+            <span>Share</span>
+            <b>{currentSharePct}%</b>
+          </span>
         </div>
 
         <div className="wrx-portfolio-topbar-right">
@@ -917,30 +953,53 @@ export function MineStakePage({
               <ExternalLink size={14} aria-hidden="true" />
             </a>
           )}
-          {!hasWallet ? (
+          {hasWallet && onNavigateMine && (
             <button
               type="button"
               className="wrx-primary wrx-asset-mine-cta"
-              onClick={onAddWallet}
+              onClick={onNavigateMine}
             >
-              {t("+ Add Wallet")}
+              {t("Mine →")}
             </button>
-          ) : (
-            onNavigateMine && (
-              <button
-                type="button"
-                className="wrx-primary wrx-asset-mine-cta"
-                onClick={onNavigateMine}
-              >
-                {t("Mine →")}
-              </button>
-            )
           )}
         </div>
       </div>
 
+      <div className="wrx-stake-mobile-tabs-bar">
+        <div
+          className="wrx-proto-toggle wrx-stake-mobile-tabs"
+          role="group"
+          aria-label="Staking views"
+        >
+          <button
+            type="button"
+            aria-pressed={mobileTab === "stake"}
+            onClick={() => setMobileTab("stake")}
+          >
+            {t("Stake")}
+          </button>
+          <button
+            type="button"
+            aria-pressed={mobileTab === "rewards"}
+            onClick={() => setMobileTab("rewards")}
+          >
+            Rewards
+          </button>
+          <button
+            type="button"
+            aria-pressed={mobileTab === "pool"}
+            onClick={() => setMobileTab("pool")}
+          >
+            {t("Pool")}
+          </button>
+        </div>
+      </div>
+
       {/* 2. 3-Column Independently Scrollable Staking Terminal Deck */}
-      <div className="wrx-stake-deck mine-stake-deck">
+      <div
+        className="wrx-stake-deck mine-stake-deck"
+        data-mobile-tab={mobileTab}
+      >
         {/* LEFT COLUMN: Position + Pool */}
         <aside
           className="wrx-stake-left mine-stake-left"
@@ -1203,68 +1262,8 @@ export function MineStakePage({
           </article>
         </aside>
 
-        {/* MIDDLE COLUMN: 4 KPIs + BTC Rewards & Real Inflows Chart + Sticky Inflows | Contracts */}
+        {/* MIDDLE COLUMN: BTC Rewards & Real Inflows Chart + Sticky Inflows | Contracts */}
         <div className="wrx-stake-mid mine-stake-mid">
-          <div className="wrx-assets-kpis-4">
-            <div className="wrx-proto-kpi">
-              <span>Active</span>
-              <b
-                title={
-                  staking
-                    ? exactTip(activeBig.toString(), 9, "WENSAT")
-                    : undefined
-                }
-              >
-                {staking
-                  ? `${formatSatHuman(activeBig.toString())} WENSAT`
-                  : "—"}
-              </b>
-            </div>
-            <div className="wrx-proto-kpi">
-              <span>Pending</span>
-              <b
-                title={
-                  staking
-                    ? exactTip(pendingBig.toString(), 9, "WENSAT")
-                    : undefined
-                }
-              >
-                {staking
-                  ? `${formatSatHuman(pendingBig.toString())} WENSAT${maturityLabel}`
-                  : "—"}
-              </b>
-            </div>
-            <div
-              className="wrx-proto-kpi"
-              title={
-                yieldSummary.liveBtcApyPct === null
-                  ? "Live after LP price activates"
-                  : undefined
-              }
-            >
-              <span>{t("BTC APY")}</span>
-              <b
-                className={
-                  yieldSummary.liveBtcApyPct !== null ? "wrx-lb-pos" : undefined
-                }
-              >
-                {formatApyPct(yieldSummary.liveBtcApyPct)}
-              </b>
-            </div>
-            <div className="wrx-proto-kpi">
-              <span>{t("Est. 24h")}</span>
-              <b
-                className={
-                  yieldSummary.estUser24hBtc !== null ? "wrx-lb-pos" : undefined
-                }
-              >
-                {yieldSummary.estUser24hBtc !== null
-                  ? `${fmtBtcFloat(yieldSummary.estUser24hBtc)} BTC`
-                  : "—"}
-              </b>
-            </div>
-          </div>
-
           <section className="wrx-card wrx-chart-card" aria-label="BTC Rewards">
             <header>
               <div className="wrx-perf-head-l">
