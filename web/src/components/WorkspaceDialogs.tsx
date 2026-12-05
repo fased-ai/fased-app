@@ -139,7 +139,11 @@ export function WorkspaceDialogs() {
                 {uiText("Wallets")}
               </button>
             </div>
-            {core.error && <p role="alert">{core.error}</p>}
+            {core.error && (
+              <p className="wt-notice-err" role="alert">
+                {core.error}
+              </p>
+            )}
             <button
               className="primary"
               disabled={core.saving}

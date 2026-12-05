@@ -1,4 +1,4 @@
-/* Providers is a workspace page, sharing the Meteora shell and account vault. */
+/* Providers workspace styles — WEN Muted Pro. */
 .wt .providers-heading {
   display: flex;
   align-items: center;
@@ -124,7 +124,7 @@
 .wt .provider-models small {
   color: var(--wt-muted);
 }
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .wt .providers-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -201,7 +201,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--wt-cyan);
+  background: var(--wt-ok-fill);
 }
 .wt .provider-models header {
   display: flex;
@@ -225,7 +225,7 @@
   border: 0;
 }
 .wt .provider-model-pill[data-state="recommended"] {
-  color: var(--wt-cyan);
+  color: var(--wt-cyan-text);
   background: var(--wt-info-bg);
 }
 .wt .provider-model-pill[data-state="stale"] {
@@ -314,7 +314,7 @@
   background: var(--wt-muted);
 }
 .wt .cli-status-dot[data-state="ready"] {
-  background: var(--wt-cyan);
+  background: var(--wt-ok-fill);
 }
 .wt .cli-status-account {
   margin: 0;
@@ -353,7 +353,7 @@
   font-size: 18px;
   font-weight: 700;
   letter-spacing: 0.1em;
-  color: var(--wt-cyan);
+  color: var(--wt-cyan-text);
 }
 .wt .cli-version-pill {
   font-variant-numeric: tabular-nums;
