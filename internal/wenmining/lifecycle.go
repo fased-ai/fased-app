@@ -356,7 +356,7 @@ func (e *Engine) PreflightStop(ctx context.Context, cluster, walletID string) (S
 	} else {
 		bind := e.resolveClusterBinding(ctx, c)
 		_ = bind
-		roundSlot, _ = deriveWENMiningSlot(e.now().UTC().Unix(), nil)
+		roundSlot, _ = deriveWENMiningSlot(e.chainNowUnix(), nil)
 	}
 
 	if out.WalletID != "" {
@@ -520,33 +520,39 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 			_ = e.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`, wid, c, int64(round.RoundSlot)).Scan(&unrevealed)
 			if unrevealed > 0 {
 				if round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
-					rows, qErr := e.db.QueryContext(ctx, `SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex FROM mining_entries WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`, wid, c, int64(round.RoundSlot))
-					if qErr == nil {
-						var firstReq *RevealRequest
-						for rows.Next() {
-							var id, salt string
-							var sh uint8
-							var pg uint32
-							var row, sel uint8
-							var nonce uint64
-							if rows.Scan(&id, &sh, &pg, &row, &nonce, &sel, &salt) == nil {
-								if firstReq == nil {
-									firstReq = &RevealRequest{WalletID: wid, Cluster: c, RoundSlot: round.RoundSlot, ShardID: sh, Page: pg, EntryRow: row, Selection: sel, SaltHex: salt}
+					if !e.fixture {
+						e.invalidateRPCCache(c)
+					}
+					plan, pErr := e.buildGroupedRevealRequests(ctx, wid, c, round.RoundSlot)
+					if pErr != nil {
+						actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "error", Detail: pErr.Error()})
+					} else if len(plan.Batches) == 0 && plan.UnsealErr != nil {
+						actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "error", Detail: plan.UnsealErr.Error()})
+					} else {
+						revealedCount := plan.AlreadyRevealed
+						lastSig := ""
+						var firstErr error
+						bind := e.resolveClusterBinding(ctx, c)
+						for _, batch := range plan.Batches {
+							bReq := batch.Request
+							bReq.Autonomous = true
+							if _, led, rErr := e.submitRevealBatchWithJobs(ctx, c, bind, bReq, batch.Jobs); rErr != nil {
+								if firstErr == nil {
+									firstErr = rErr
 								}
-								firstReq.Items = append(firstReq.Items, RevealItem{EntryRow: row, Selection: sel, SaltHex: salt})
+							} else {
+								if led != nil && led.TxSignature != "" {
+									lastSig = led.TxSignature
+								}
+								if led != nil && led.State == custody.LedgerConfirmed {
+									revealedCount += len(batch.Jobs)
+								}
 							}
 						}
-						_ = rows.Close()
-						if firstReq != nil {
-							if _, led, rErr := e.SubmitReveal(ctx, *firstReq); rErr != nil {
-								actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "error", Detail: rErr.Error()})
-							} else {
-								sig := ""
-								if led != nil {
-									sig = led.TxSignature
-								}
-								actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "done", Detail: fmt.Sprintf("Revealed %d commit(s) for round #%d", len(firstReq.Items), round.RoundSlot), TxSignature: sig})
-							}
+						if firstErr != nil {
+							actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "error", Detail: firstErr.Error()})
+						} else if revealedCount > 0 {
+							actions = append(actions, ReconcileStopAction{Step: "reveal", Status: "done", Detail: fmt.Sprintf("Revealed %d commit(s) for round #%d", revealedCount, round.RoundSlot), TxSignature: lastSig})
 						}
 					}
 				} else {

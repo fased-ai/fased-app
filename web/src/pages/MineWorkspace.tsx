@@ -68,9 +68,8 @@ import {
   fetchMiningStopPreflight,
   fetchMiningWalletLedger,
   fetchSelfKeeperStatus,
+  filterRoleMiningWallets,
   importMiningSaltBackup,
-  listRoleMiningWallets,
-  listSavedMiningStrategies,
   reconcileMiningForStop,
   requestMiningStepUpToken,
   resumeMining,
@@ -85,6 +84,7 @@ import {
   submitMiningCloseNonce,
   submitMiningCommit,
   submitMiningReclaimLp,
+  submitMiningReveal,
   submitMiningStake,
   submitMiningUnstake,
   syncMiningManifest,
@@ -1103,6 +1103,14 @@ export function MineWorkspace() {
 
   const selectedWalletIdRef = useRef(selectedWalletId);
   selectedWalletIdRef.current = selectedWalletId;
+  const subRouteRef = useRef(subRoute);
+  subRouteRef.current = subRoute;
+  const portfolioLoadedRef = useRef(false);
+  portfolioLoadedRef.current = portfolio !== null;
+  const stakingLoadedRef = useRef(false);
+  stakingLoadedRef.current = staking !== null;
+  const leaderboardLoadedRef = useRef(false);
+  leaderboardLoadedRef.current = leaderboard !== null;
   const lastLoadedWalletIdRef = useRef<string | null>(null);
   const dirtyWhileHiddenRef = useRef(false);
   const boundaryZeroTicksRef = useRef<{ slot: number; count: number }>({
@@ -1116,24 +1124,23 @@ export function MineWorkspace() {
       setError("");
       const reqWalletId = explicitWalletId ?? selectedWalletIdRef.current;
       try {
-        const [st, miningWallets, hasPasskey, ps, cd, cd10m, mTasks] =
-          await Promise.all([
-            fetchMiningStatus(core, cluster, reqWalletId),
-            listRoleMiningWallets(core, cluster).catch(
-              () => [] as SolanaWallet[],
-            ),
-            listWallets(core)
-              .then((r) => Boolean(r.security?.passkeyEnabled))
-              .catch(() => false),
-            fetchMiningProtocolStats(core, cluster).catch(() => null),
-            fetchMiningCandles(core, candleInterval, 300).catch(() => null),
-            candleInterval === "10m"
-              ? Promise.resolve(null)
-              : fetchMiningCandles(core, "10m", 144).catch(() => null),
-            listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
-              () => [] as UniversalTask[],
-            ),
-          ]);
+        const [st, walletsRes, ps, cd, cd10m, mTasks] = await Promise.all([
+          fetchMiningStatus(core, cluster, reqWalletId),
+          listWallets(core).catch(() => null),
+          fetchMiningProtocolStats(core, cluster).catch(() => null),
+          fetchMiningCandles(core, candleInterval, 300).catch(() => null),
+          candleInterval === "10m"
+            ? Promise.resolve(null)
+            : fetchMiningCandles(core, "10m", 144).catch(() => null),
+          listUniversalTasks(core, { goal: "mining", limit: 30 }).catch(
+            () => [] as UniversalTask[],
+          ),
+        ]);
+        const miningWallets = filterRoleMiningWallets(
+          walletsRes?.wallets ?? [],
+          cluster,
+        );
+        const hasPasskey = Boolean(walletsRes?.security?.passkeyEnabled);
         setStatus(st);
         setCountdownSec(st.round.remainingSec);
         setWallets(miningWallets);
@@ -1192,6 +1199,7 @@ export function MineWorkspace() {
           setTenMinCandles(cd10m.candles);
         }
         if (st.savedStrategies) setSavedStrategies(st.savedStrategies);
+        if (st.lifecycle) setLifecycle(st.lifecycle);
 
         const activeWalletId =
           reqWalletId && miningWallets.some((w) => w.id === reqWalletId)
@@ -1204,20 +1212,50 @@ export function MineWorkspace() {
           setSelectedWalletId(activeWalletId);
         }
 
-        const [pf, stk, lb, ss, mf, sk, sq, lc] = await Promise.all([
-          fetchMiningPortfolio(core, cluster, activeWalletId).catch(() => null),
-          fetchMiningStaking(core, cluster, activeWalletId).catch(() => null),
-          fetchMiningLeaderboard(core, cluster, "all").catch(() => null),
-          listSavedMiningStrategies(core).catch(() => null),
+        const activeSub = subRouteRef.current;
+        const walletChanged = activeWalletId !== prevWalletId;
+        const wantPortfolio =
+          activeSub === "mine" ||
+          activeSub === "portfolio" ||
+          walletChanged ||
+          !portfolioLoadedRef.current;
+        const wantStaking =
+          activeSub === "mine" ||
+          activeSub === "stake" ||
+          walletChanged ||
+          !stakingLoadedRef.current;
+        const wantLeaderboard =
+          activeSub === "mine" ||
+          activeSub === "assets" ||
+          activeSub === "strategies" ||
+          !leaderboardLoadedRef.current;
+
+        const [pf, stk, lb, mf, sk, sq, lc] = await Promise.all([
+          wantPortfolio
+            ? fetchMiningPortfolio(core, cluster, activeWalletId).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+          wantStaking
+            ? fetchMiningStaking(core, cluster, activeWalletId).catch(
+                () => null,
+              )
+            : Promise.resolve(null),
+          wantLeaderboard
+            ? fetchMiningLeaderboard(core, cluster, "all").catch(() => null)
+            : Promise.resolve(null),
           fetchMiningManifest(core).catch(() => null),
           fetchSelfKeeperStatus(core).catch(() => null),
           listServiceQuotas(core).catch(() => null),
-          fetchMiningLifecycle(core, cluster, activeWalletId).catch(() => null),
+          st.lifecycle
+            ? Promise.resolve(st.lifecycle)
+            : fetchMiningLifecycle(core, cluster, activeWalletId).catch(
+                () => null,
+              ),
         ]);
         if (pf) setPortfolio(pf);
         if (stk) setStaking(stk);
         if (lb) setLeaderboard(lb);
-        if (ss?.strategies) setSavedStrategies(ss.strategies);
         if (mf) setManifest(mf);
         if (sk) setSelfKeeper(sk);
         if (lc) {
@@ -2712,6 +2750,7 @@ export function MineWorkspace() {
   async function handleStakeAction(
     kind: "stake" | "unstake" | "activate" | "claim_btc",
     amountSat = 0,
+    amountAtoms?: string,
     stepUpToken?: string,
   ) {
     if (!selectedWalletId) return;
@@ -2725,7 +2764,7 @@ export function MineWorkspace() {
       if (kind === "stake") {
         res = await submitMiningStake(
           core,
-          { walletId: selectedWalletId, cluster, amountSat },
+          { walletId: selectedWalletId, cluster, amountSat, amountAtoms },
           stepUpToken,
         );
         title = "Stake confirmed";
@@ -2733,7 +2772,13 @@ export function MineWorkspace() {
       } else if (kind === "unstake") {
         res = await submitMiningUnstake(
           core,
-          { walletId: selectedWalletId, cluster, amountSat, createAta: true },
+          {
+            walletId: selectedWalletId,
+            cluster,
+            amountSat,
+            amountAtoms,
+            createAta: true,
+          },
           stepUpToken,
         );
         title = "Unstake confirmed";
@@ -2768,7 +2813,7 @@ export function MineWorkspace() {
       const handled = maybeHandleStepUp(
         err,
         "execute",
-        (tok) => handleStakeAction(kind, amountSat, tok),
+        (tok) => handleStakeAction(kind, amountSat, amountAtoms, tok),
         stepUpToken,
       );
       if (!handled) {
@@ -3154,6 +3199,52 @@ export function MineWorkspace() {
         emitReceipt({
           status: classifyReceiptErrorStatus(msg),
           title: "LP reclaim failed",
+          detail: msg,
+        });
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleManualReveal(stepUpToken?: string) {
+    if (core.mode !== "ready" || !selectedWalletId || !round?.roundSlot) {
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await submitMiningReveal(
+        core,
+        {
+          walletId: selectedWalletId,
+          cluster,
+          roundSlot: round.roundSlot,
+        },
+        stepUpToken,
+      );
+      emitReceipt({
+        status: "ok",
+        title: `Revealed round #${round.roundSlot}`,
+        txSignature: extractTxSignature(res),
+      });
+      await loadState();
+    } catch (err) {
+      const handled = maybeHandleStepUp(
+        err,
+        "execute",
+        (tok) => handleManualReveal(tok),
+        stepUpToken,
+      );
+      if (!handled) {
+        const rawMsg =
+          err instanceof Error ? err.message : "Reveal submission failed";
+        const msg = formatMineActionError(rawMsg);
+        setError(msg);
+        emitReceipt({
+          status: classifyReceiptErrorStatus(rawMsg),
+          title: "Reveal failed",
           detail: msg,
         });
       }
@@ -4471,7 +4562,7 @@ export function MineWorkspace() {
     revealOrClaim: () => {
       if (busy) return;
       if (selectedWalletId && hasUnrevealedDirect) {
-        void handleTriggerSweep();
+        void handleManualReveal();
         return;
       }
       setMobileView("mine");
@@ -5693,7 +5784,7 @@ export function MineWorkspace() {
                 resetFocusSeq={recordsResetSeq}
                 revealAlertEnabled={revealAlertEnabled}
                 onToggleRevealAlert={toggleRevealAlert}
-                onRevealRound={() => void handleTriggerSweep()}
+                onRevealRound={() => void handleManualReveal()}
                 onRefresh={() => void loadState()}
                 onAddWallet={openAddMiningWallet}
                 onInspectMarketRound={setInspectedMarketRound}
@@ -5802,7 +5893,7 @@ export function MineWorkspace() {
               onPrimarySubmit={() => void runPrimaryAction()}
               onAddWallet={openAddMiningWallet}
               hasUnrevealedEntries={hasUnrevealedDirect}
-              onRevealRound={() => void handleTriggerSweep()}
+              onRevealRound={() => void handleManualReveal()}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
               onClaimAll={() => void handleClaimAll()}
               onClaimAndStake={() => void handleClaimAndStake()}
@@ -6067,8 +6158,12 @@ export function MineWorkspace() {
                 0n,
               )}
               onClaimAndStake={() => void handleClaimAndStake()}
-              onStake={(sat) => void handleStakeAction("stake", sat)}
-              onUnstake={(sat) => void handleStakeAction("unstake", sat)}
+              onStake={(sat, atoms) =>
+                void handleStakeAction("stake", sat, atoms)
+              }
+              onUnstake={(sat, atoms) =>
+                void handleStakeAction("unstake", sat, atoms)
+              }
               onActivate={() => void handleStakeAction("activate")}
               onClaimBtc={() => void handleStakeAction("claim_btc")}
               uncertain={stakeUncertain}

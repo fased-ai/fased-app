@@ -231,26 +231,26 @@ func TestRunOracleRelayPassAndReclaimRentOrder(t *testing.T) {
 	}
 
 	// Reclaim rent ordering: skips wrong RentPayer; sharded -> close_shards (ALT 16) -> close_round; unsharded -> close_pages -> close_round.
-	if _, ok := eng.planReclaimRoundRentStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", onchain.WENMiningRoundAccount{Stage: 4, RentPayer: "OtherPayer"}, w.PublicKey, nil); ok {
+	if _, ok := eng.planReclaimRoundRentStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", onchain.WENMiningRoundAccount{Stage: 3, RentPayer: "OtherPayer"}, w.PublicKey, nil); ok {
 		t.Fatal("expected wrong RentPayer to be skipped")
 	}
 	var altKey [32]byte
 	altKey[0] = 44
 	alts := []onchain.AddressLookupTable{{AccountKey: onchain.Base58(altKey[:])}}
 	reqShards, ok := eng.planReclaimRoundRentStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", onchain.WENMiningRoundAccount{
-		Slot: 790, Stage: 4, RentPayer: w.PublicKey, ShardCount: 20, ActiveShardsMask: 0, ClosedShardsMask: 0,
+		Slot: 790, Stage: 3, RentPayer: w.PublicKey, ShardCount: 20, ActiveShardsMask: 0, ClosedShardsMask: 0,
 	}, w.PublicKey, alts)
 	if !ok || reqShards.Action != "close_shards" || len(reqShards.ShardIDs) != 16 {
 		t.Fatalf("expected close_shards 16 w/ ALT, got ok=%v req=%+v", ok, reqShards)
 	}
 	reqUnshardedPages, ok := eng.planReclaimRoundRentStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", onchain.WENMiningRoundAccount{
-		Slot: 791, Stage: 4, RentPayer: w.PublicKey, Count: 50, ClosedPages: 2,
+		Slot: 791, Stage: 3, RentPayer: w.PublicKey, Count: 50, ClosedPages: 2,
 	}, w.PublicKey, nil)
 	if !ok || reqUnshardedPages.Action != "close_pages" || len(reqUnshardedPages.Pages) != 4 {
 		t.Fatalf("expected close_pages 4 pages, got ok=%v req=%+v", ok, reqUnshardedPages)
 	}
 	reqCloseRound, ok := eng.planReclaimRoundRentStep(ctx, "devnet", w.ID, onchain.WENMiningDevnetProgramID, "", onchain.WENMiningRoundAccount{
-		Slot: 792, Stage: 4, RentPayer: w.PublicKey, Count: 8, ClosedPages: 1,
+		Slot: 792, Stage: 3, RentPayer: w.PublicKey, Count: 8, ClosedPages: 1,
 	}, w.PublicKey, nil)
 	if !ok || reqCloseRound.Action != "close_round" {
 		t.Fatalf("expected close_round once pages closed, got ok=%v req=%+v", ok, reqCloseRound)

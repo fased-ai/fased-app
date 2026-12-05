@@ -28,6 +28,10 @@ func actorForAutonomous(auto bool, taskID string) string {
 }
 
 func (e *Engine) recordEntry(ctx context.Context, walletID, cluster string, slot uint64, shardID uint8, page uint32, row uint8, nonce uint64, revealed, solEscape bool, kind string, sel *uint8, strat string, sol, sat, btc float64, saltHex, sig, status string) {
+	_ = e.recordEntryWithID(ctx, walletID, cluster, slot, shardID, page, row, nonce, revealed, solEscape, kind, sel, strat, sol, sat, btc, saltHex, sig, status)
+}
+
+func (e *Engine) recordEntryWithID(ctx context.Context, walletID, cluster string, slot uint64, shardID uint8, page uint32, row uint8, nonce uint64, revealed, solEscape bool, kind string, sel *uint8, strat string, sol, sat, btc float64, saltHex, sig, status string) string {
 	var b [6]byte
 	_, _ = rand.Read(b[:])
 	id := "ment-" + hex.EncodeToString(b[:])
@@ -57,6 +61,7 @@ INSERT INTO mining_entries(id, wallet_id, cluster, round_slot, shard_id, page, e
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, walletID, cluster, int64(slot), int(shardID), int(page), int(row), int64(nonce), revInt, escInt, kind, selVal, strat, sol, sat, btc, sealedSalt, sig, status, nowSec,
 	)
+	return id
 }
 
 func (e *Engine) ListEntries(ctx context.Context, walletID string, limit int) ([]EntryHistoryItem, error) {
