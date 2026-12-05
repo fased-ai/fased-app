@@ -209,6 +209,33 @@ func (e *Engine) clearClusterSlotFloor(cluster string, observedSlot uint64) {
 	e.cacheMu.Unlock()
 }
 
+func (e *Engine) recordObservedSlot(cluster string, slot uint64) {
+	if slot == 0 {
+		return
+	}
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	if e.lastObservedSlot == nil {
+		e.lastObservedSlot = make(map[string]uint64)
+	}
+	if slot > e.lastObservedSlot[c] {
+		e.lastObservedSlot[c] = slot
+	}
+	e.cacheMu.Unlock()
+}
+
+// advanceClusterSlotFloorFromObserved sets a short read-after-write slot floor from the
+// latest already-observed RPC ContextSlot so no extra getTransaction/getSlot RPC call is needed.
+func (e *Engine) advanceClusterSlotFloorFromObserved(cluster string) {
+	c := normalizeCluster(cluster)
+	e.cacheMu.RLock()
+	slot := e.lastObservedSlot[c]
+	e.cacheMu.RUnlock()
+	if slot > 0 {
+		e.advanceClusterSlotFloor(c, slot+1)
+	}
+}
+
 func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	return e.callSolanaRPCForCluster(ctx, "devnet", method, params)
 }
@@ -468,6 +495,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 					}
 				}
 				if res.ContextSlot > 0 {
+					e.recordObservedSlot(c, res.ContextSlot)
 					e.clearClusterSlotFloor(c, res.ContextSlot)
 				}
 				src := "devnet-rpc"
@@ -506,6 +534,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 					}
 				}
 				if res.ContextSlot > 0 {
+					e.recordObservedSlot(c, res.ContextSlot)
 					e.clearClusterSlotFloor(c, res.ContextSlot)
 				}
 				src := "devnet-rpc"
@@ -550,8 +579,11 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 		}
 	}
 	if err == nil {
-		if ctxSlot > 0 && floor > 0 {
-			e.clearClusterSlotFloor(c, ctxSlot)
+		if ctxSlot > 0 {
+			e.recordObservedSlot(c, ctxSlot)
+			if floor > 0 {
+				e.clearClusterSlotFloor(c, ctxSlot)
+			}
 		}
 		_, rpcHost, _ := e.resolveClusterDirectRPC(c)
 		pubFB := strings.EqualFold(rpcHost, custody.OfficialDevnetRPC) || strings.EqualFold(rpcHost, custody.OfficialMainnetRPC)
@@ -989,7 +1021,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 	syncCtx, syncCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer syncCancel()
 
-	const batchSize = 50
+	const batchSize = 100
 	for off := 0; off < len(missingAddrs); off += batchSize {
 		end := min(off+batchSize, len(missingAddrs))
 		batchSlots := missingSlots[off:end]
@@ -1161,6 +1193,19 @@ func (e *Engine) readProgramUpgradeAuthority(ctx context.Context, cluster, walle
 	return auth, known
 }
 
+const sysvarClockPubkey = "SysvarC1ock11111111111111111111111111111111"
+
+func (e *Engine) globalSnapshotTTLForCluster(cluster string, nowSec int64) int64 {
+	c := normalizeCluster(cluster)
+	e.cacheMu.RLock()
+	wsUntil := e.wsHealthyUntil[c]
+	e.cacheMu.RUnlock()
+	if wsUntil > nowSec {
+		return globalSnapshotWSHealthyTTLSec
+	}
+	return globalSnapshotTTLSec
+}
+
 func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bind clusterBinding) rpcSnapshot {
 	prog := bind.ProgramID
 	ledger := bind.LedgerID
@@ -1168,18 +1213,20 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 	btcMint := bind.BTCMint
 	nowSec := e.now().UTC().Unix()
 	globalKey := c + ":" + prog + ":" + ledger
+	ttl := e.globalSnapshotTTLForCluster(c, nowSec)
 
 	e.cacheMu.RLock()
 	cached, hasCache := e.globalCache[globalKey]
 	e.cacheMu.RUnlock()
-	if hasCache && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < globalSnapshotTTLSec {
+	if hasCache && nowSec >= cached.fetchedAt && nowSec-cached.fetchedAt < ttl {
 		return cached.data
 	}
 
 	snap, _ := e.globalFlight.Do(globalKey, func() (rpcSnapshot, error) {
 		nowInner := e.now().UTC().Unix()
+		ttlInner := e.globalSnapshotTTLForCluster(c, nowInner)
 		e.cacheMu.RLock()
-		if hit, ok := e.globalCache[globalKey]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < globalSnapshotTTLSec {
+		if hit, ok := e.globalCache[globalKey]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < ttlInner {
 			e.cacheMu.RUnlock()
 			return hit.data, nil
 		}
@@ -1201,6 +1248,8 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			mbvIdx = len(addrs)
 			addrs = append(addrs, mbvAddr)
 		}
+		clockIdx := len(addrs)
+		addrs = append(addrs, sysvarClockPubkey)
 
 		// Fold current round, shard 0, and live race (slot-1) PDAs directly into this same 1-credit
 		// getMultipleAccounts call whenever the runtime epoch is already known from cache!
@@ -1208,7 +1257,7 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 		prefetchedRKIdx, prefetchedSHIdx, prefetchedLRIdx := -1, -1, -1
 		prefetchedRKAddr := ""
 		if hasCache && cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
-			prefetchedSlot, _ = deriveWENMiningSlot(nowInner, cached.data.Runtime)
+			prefetchedSlot, _ = deriveWENMiningSlot(e.chainNowUnix(), cached.data.Runtime)
 			if rkAddr, rkErr := onchain.WENMiningRoundPDA(prog, ledger, prefetchedSlot); rkErr == nil && rkAddr != "" {
 				prefetchedRKAddr = rkAddr
 				prefetchedRKIdx = len(addrs)
@@ -1235,7 +1284,7 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 				out.Source = "cached"
 				return out, nil
 			}
-			slot, endsAt := deriveWENMiningSlot(nowInner, nil)
+			slot, endsAt := deriveWENMiningSlot(e.chainNowUnix(), nil)
 			return rpcSnapshot{
 				Source:        "cached",
 				ProgramID:     prog,
@@ -1290,8 +1339,20 @@ func (e *Engine) readGlobalSnapshot(ctx context.Context, c, walletID string, bin
 			// SPL TokenAccount state byte offset 108: 0=Uninitialized, 1=Initialized, 2=Frozen.
 			out.MinerBTCVaultFrozen = raws[mbvIdx][108] == 2
 		}
+		if clockIdx >= 0 && clockIdx < len(raws) && len(raws[clockIdx]) >= 40 {
+			chainTs := int64(binary.LittleEndian.Uint64(raws[clockIdx][32:40]))
+			if chainTs > 1_700_000_000 {
+				offset := chainTs - nowInner
+				if offset < -600 {
+					offset = -600
+				} else if offset > 600 {
+					offset = 600
+				}
+				e.chainClockOffsetSec.Store(offset)
+			}
+		}
 
-		slot, endsAt := deriveWENMiningSlot(nowInner, out.Runtime)
+		slot, endsAt := deriveWENMiningSlot(e.chainNowUnix(), out.Runtime)
 		out.RoundSlot = slot
 		out.EndsAt = endsAt
 
@@ -1553,12 +1614,112 @@ func (e *Engine) invalidateRPCCache(cluster string) {
 			delete(e.roundItemsCache, k)
 		}
 	}
+	revPrefix := c + ":"
+	for k := range e.revealedDepthCache {
+		if strings.HasPrefix(k, revPrefix) {
+			delete(e.revealedDepthCache, k)
+		}
+	}
 	e.cacheMu.Unlock()
 	// Also wake idle Self-Keeper promptly on state mutation.
 	select {
 	case e.keeperWakeCh <- struct{}{}:
 	default:
 	}
+}
+
+// readRevealedCrowdDepth aggregates revealed Page row stakes across buckets A..E during the
+// reveal/finalizing window (rem <= 60s), cached for 10s and coalesced via singleflight.
+func (e *Engine) readRevealedCrowdDepth(ctx context.Context, cluster string, rk *onchain.WENMiningRoundAccount, shards map[uint8]*onchain.WENMiningRoundShardAccount) ([5]float64, float64, bool) {
+	if e.fixture || rk == nil {
+		return [5]float64{}, 0, false
+	}
+	c := normalizeCluster(cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if bind.ProgramID == "" || bind.LedgerID == "" {
+		return [5]float64{}, 0, false
+	}
+	key := fmt.Sprintf("%s:%s:%s:%d", c, bind.ProgramID, bind.LedgerID, rk.Slot)
+	nowSec := e.now().UTC().Unix()
+	e.cacheMu.RLock()
+	if hit, ok := e.revealedDepthCache[key]; ok && nowSec >= hit.fetchedAt && nowSec-hit.fetchedAt < revealedDepthCacheTTLSec {
+		e.cacheMu.RUnlock()
+		return hit.crowdPool, hit.totalRevealed, hit.hasData
+	}
+	e.cacheMu.RUnlock()
+
+	res, _ := e.revealedDepthFlight.Do(key, func() (cachedRevealedDepth, error) {
+		nowInner := e.now().UTC().Unix()
+		e.cacheMu.RLock()
+		if hit, ok := e.revealedDepthCache[key]; ok && nowInner >= hit.fetchedAt && nowInner-hit.fetchedAt < revealedDepthCacheTTLSec {
+			e.cacheMu.RUnlock()
+			return hit, nil
+		}
+		e.cacheMu.RUnlock()
+
+		rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, rk.Slot)
+		if err != nil || rkAddr == "" {
+			return cachedRevealedDepth{fetchedAt: nowInner}, nil
+		}
+		const maxPages = 64
+		addrs := make([]string, 0, 16)
+		if rk.ShardCount == 0 {
+			pages := (rk.Count + onchain.WENMiningPageEntries - 1) / onchain.WENMiningPageEntries
+			if pages > maxPages {
+				pages = maxPages
+			}
+			for pg := uint32(0); pg < pages; pg++ {
+				if pAddr, pErr := onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, pg); pErr == nil && pAddr != "" {
+					addrs = append(addrs, pAddr)
+				}
+			}
+		} else {
+			for sid := uint8(0); sid < rk.ShardCount && len(addrs) < maxPages; sid++ {
+				sh := shards[sid]
+				if sh == nil || sh.Count == 0 {
+					continue
+				}
+				pages := (sh.Count + onchain.WENMiningPageEntries - 1) / onchain.WENMiningPageEntries
+				for pg := uint32(0); pg < pages && len(addrs) < maxPages; pg++ {
+					if pAddr, pErr := onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, sid, pg); pErr == nil && pAddr != "" {
+						addrs = append(addrs, pAddr)
+					}
+				}
+			}
+		}
+		out := cachedRevealedDepth{fetchedAt: nowInner}
+		if len(addrs) > 0 {
+			rCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			if raws, _, _, fErr := e.fetchAccounts(rCtx, c, "", addrs); fErr == nil {
+				for _, raw := range raws {
+					if len(raw) != onchain.WENMiningSpacePage {
+						continue
+					}
+					pg, dErr := onchain.DecodeWENMiningPage(raw)
+					if dErr != nil {
+						continue
+					}
+					for _, row := range pg.Rows {
+						if row.Selection != nil && *row.Selection < 5 && row.Amount > 0 {
+							sol := float64(row.Amount) / 1e9
+							out.crowdPool[*row.Selection] += sol
+							out.totalRevealed += sol
+							out.hasData = true
+						}
+					}
+				}
+			}
+		}
+		e.cacheMu.Lock()
+		if e.revealedDepthCache == nil {
+			e.revealedDepthCache = make(map[string]cachedRevealedDepth)
+		}
+		e.revealedDepthCache[key] = out
+		e.cacheMu.Unlock()
+		return out, nil
+	})
+	return res.crowdPool, res.totalRevealed, res.hasData
 }
 
 // readFreshRoundAndShards bypasses rpcCache and reads the latest Round + all RoundShard[0..ShardCount-1] accounts.

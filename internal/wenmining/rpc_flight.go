@@ -7,13 +7,16 @@ import (
 )
 
 const (
-	globalSnapshotTTLSec         int64 = 15
-	walletSnapshotTTLSec         int64 = 15
-	progAuthorityTTLSec          int64 = 900 // 15m (BPF upgrade authority rarely changes; read with 45B dataSlice)
-	roundItemsCacheTTLSec        int64 = 30
-	streakSyncThrottleSec        int64 = 30
-	autoSweepFallbackIntervalSec int64 = 900 // 15m fallback when no claim/unstake happened
-	bpfProgramDataSliceLen       int   = 45  // DecodeBPFUpgradeAuthority only reads bytes [0:45]
+	globalSnapshotTTLSec          int64 = 15
+	globalSnapshotWSHealthyTTLSec int64 = 60
+	walletSnapshotTTLSec          int64 = 15
+	progAuthorityTTLSec           int64 = 900 // 15m (BPF upgrade authority rarely changes; read with 45B dataSlice)
+	roundItemsCacheTTLSec         int64 = 30
+	streakSyncThrottleSec         int64 = 30
+	autoSweepFallbackIntervalSec  int64 = 900 // 15m fallback when no claim/unstake happened
+	bpfProgramDataSliceLen        int   = 45  // DecodeBPFUpgradeAuthority only reads bytes [0:45]
+	revealedDepthCacheTTLSec      int64 = 10
+	fcodBuybackCacheTTLSec        int64 = 180
 )
 
 // callFlight is a zero-dependency generic singleflight coalescer.
@@ -80,4 +83,18 @@ type cachedRoundItems struct {
 	cluster   string
 	walletID  string
 	items     []ClaimableRoundItem
+}
+
+type cachedRevealedDepth struct {
+	fetchedAt     int64
+	crowdPool     [5]float64
+	totalRevealed float64
+	hasData       bool
+}
+
+type cachedFcodBuybacks struct {
+	fetchedAt        int64
+	events           []FcodBuybackEvent
+	totalBuybackSol  float64
+	totalBuybackFcod float64
 }

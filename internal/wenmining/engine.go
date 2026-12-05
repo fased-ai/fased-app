@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -70,17 +71,25 @@ type Engine struct {
 	lpMarketCache           map[string]cachedLPMarket
 	walletLedgerSyncAt      map[string]int64
 	fcodCache               map[string]cachedFcodState
+	fcodBuybackCache        map[string]cachedFcodBuybacks
+	fcodVerifiedBuybacks    map[string]bool
+	revealedDepthCache      map[string]cachedRevealedDepth
 	altCache                map[string][]string
 	writeSlotFloor          map[string]postWriteFloor
+	lastObservedSlot        map[string]uint64
+	chainClockOffsetSec     atomic.Int64
 	lastRPCHost             string
 	lastUsingPublicFallback bool
 
-	globalFlight     callFlight[rpcSnapshot]
-	walletFlight     callFlight[cachedWalletOverlay]
-	roundItemsFlight callFlight[[]ClaimableRoundItem]
-	indexerFlight    callFlight[cachedIndexerPayload]
-	fcodFlight       callFlight[FcodStakingState]
-	lpMarketFlight   callFlight[*LPMarketStats]
+	globalFlight        callFlight[rpcSnapshot]
+	walletFlight        callFlight[cachedWalletOverlay]
+	roundItemsFlight    callFlight[[]ClaimableRoundItem]
+	indexerFlight       callFlight[cachedIndexerPayload]
+	fcodFlight          callFlight[FcodStakingState]
+	fcodBuybackFlight   callFlight[cachedFcodBuybacks]
+	lpMarketFlight      callFlight[*LPMarketStats]
+	revealedDepthFlight callFlight[cachedRevealedDepth]
+	oracleWarmFlight    callFlight[OracleClusterStatus]
 
 	keeperMu            sync.Mutex
 	keeperStarted       bool
@@ -99,10 +108,12 @@ type Engine struct {
 	keeperFailBackoff   map[string]keeperOpBackoff
 	keeperVolState      map[string]VolatilityRegimeState
 
-	wsMu      sync.Mutex
-	wsGen     uint64
-	wsCancels map[string]wsWatcherHandle
-	wsWG      sync.WaitGroup
+	wsMu             sync.Mutex
+	wsGen            uint64
+	wsCancels        map[string]wsWatcherHandle
+	wsHealthyUntil   map[string]int64
+	wsDebounceTimers map[string]*time.Timer
+	wsWG             sync.WaitGroup
 
 	newsMu    sync.Mutex
 	newsShock *NewsShockState
@@ -395,9 +406,15 @@ CREATE TABLE IF NOT EXISTS mining_settings (
 		lpMarketCache:        make(map[string]cachedLPMarket),
 		walletLedgerSyncAt:   make(map[string]int64),
 		fcodCache:            make(map[string]cachedFcodState),
+		fcodBuybackCache:     make(map[string]cachedFcodBuybacks),
+		fcodVerifiedBuybacks: make(map[string]bool),
+		revealedDepthCache:   make(map[string]cachedRevealedDepth),
 		altCache:             make(map[string][]string),
 		writeSlotFloor:       make(map[string]postWriteFloor),
+		lastObservedSlot:     make(map[string]uint64),
 		wsCancels:            make(map[string]wsWatcherHandle),
+		wsHealthyUntil:       make(map[string]int64),
+		wsDebounceTimers:     make(map[string]*time.Timer),
 		keeperWakeCh:         make(chan struct{}, 1),
 		emittedEvents:        make(map[string]int64),
 		lastSweepCheckAt:     make(map[string]int64),
@@ -619,6 +636,10 @@ func (e *Engine) Status(ctx context.Context, cluster string) (MiningStatus, erro
 func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) (MiningStatus, error) {
 	c := normalizeCluster(cluster)
 	round := e.CurrentRound(ctx, c)
+	oracleCached := e.oracle.CachedStatus(c)
+	if oracleCached == nil && e.IsMiningEnabled() && !e.fixture {
+		e.triggerBackgroundOracleWarm(c)
+	}
 	streak, err := e.ListStreakForWallet(ctx, 24, walletID)
 	if err != nil {
 		return MiningStatus{}, err
@@ -637,13 +658,33 @@ func (e *Engine) StatusForWallet(ctx context.Context, cluster, walletID string) 
 		MainnetGateNote:     MainnetGateMessage,
 		Lifecycle:           life,
 		Round:               round,
-		Oracle:              e.oracle.CachedStatus(c),
+		Oracle:              oracleCached,
 		NewsShock:           e.ActiveNewsShock(),
 		Streak:              streak,
 		Presets:             BuiltInPresets(),
 		SavedStrategies:     saved,
 		Sessions:            sessions,
 	}, nil
+}
+
+func (e *Engine) chainNowUnix() int64 {
+	now := e.now().UTC().Unix()
+	if e.fixture {
+		return now
+	}
+	return now + e.chainClockOffsetSec.Load()
+}
+
+func (e *Engine) triggerBackgroundOracleWarm(cluster string) {
+	c := normalizeCluster(cluster)
+	baseCtx := e.longLivedCtx()
+	go func() {
+		_, _ = e.oracleWarmFlight.Do(c, func() (OracleClusterStatus, error) {
+			wCtx, cancel := context.WithTimeout(baseCtx, 5*time.Second)
+			defer cancel()
+			return e.OracleStatus(wCtx, c), nil
+		})
+	}()
 }
 
 func (e *Engine) resolveOracleEndpoints(bind clusterBinding) []string {

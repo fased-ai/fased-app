@@ -61,7 +61,8 @@ func TestReadFcodVaultAndBuybackMemoDirectRPC(t *testing.T) {
 	vaultBytes := buildTestFcodVaultAccount(t, fcodMint, pdas.XfcodMint, pdas.FcodVault)
 	mintBytes := buildTestMintAccount(40_000_000_000, 9)
 
-	var sigCalls int
+	var sigCalls, txCalls int
+	fundIxData := onchain.Base58([]byte{onchain.FcodIxFundRewards, 1, 2, 3, 4, 5, 6, 7, 8})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Method string            `json:"method"`
@@ -94,6 +95,12 @@ func TestReadFcodVaultAndBuybackMemoDirectRPC(t *testing.T) {
 			bt2 := int64(1_700_400_000)
 			res = []any{
 				map[string]any{
+					"signature": "sigEpoch4SpoofedMemo11111111111111111111111111",
+					"blockTime": bt1,
+					"err":       nil,
+					"memo":      `[64] {"v":1,"ep":4,"p":"2026-W49","buySol":99.0,"fcod":999999}`,
+				},
+				map[string]any{
 					"signature": "sigEpoch3ValidMemo111111111111111111111111111",
 					"blockTime": bt1,
 					"err":       nil,
@@ -111,6 +118,42 @@ func TestReadFcodVaultAndBuybackMemoDirectRPC(t *testing.T) {
 					"err":       nil,
 					"memo":      `[60] {"v":1,"ep":1,"p":"2026-W46","netSol":0.75,"fcod":4000}`,
 				},
+			}
+		case "getTransaction":
+			txCalls++
+			var sig string
+			_ = json.Unmarshal(body.Params[0], &sig)
+			switch sig {
+			case "sigEpoch3ValidMemo111111111111111111111111111", "sigEpoch1ValidMemo222222222222222222222222222":
+				res = map[string]any{
+					"transaction": map[string]any{
+						"message": map[string]any{
+							"instructions": []any{
+								map[string]any{
+									"programId": progID,
+									"accounts":  []string{"11111111111111111111111111111111", pdas.VaultState},
+									"data":      fundIxData,
+								},
+							},
+						},
+					},
+					"meta": map[string]any{"err": nil},
+				}
+			default:
+				res = map[string]any{
+					"transaction": map[string]any{
+						"message": map[string]any{
+							"instructions": []any{
+								map[string]any{
+									"programId": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+									"accounts":  []string{pdas.VaultState},
+									"data":      "3Bxs4h24hBtQy9rw",
+								},
+							},
+						},
+					},
+					"meta": map[string]any{"err": nil},
+				}
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -135,8 +178,15 @@ func TestReadFcodVaultAndBuybackMemoDirectRPC(t *testing.T) {
 	if sigCalls != 1 {
 		t.Fatalf("expected 1 getSignaturesForAddress call, got %d", sigCalls)
 	}
+	if txCalls != 3 {
+		t.Fatalf("expected 3 getTransaction calls (2 valid + 1 spoof check), got %d", txCalls)
+	}
 	if len(st.Buybacks) != 2 {
-		t.Fatalf("expected 2 valid parsed buyback memo events, got %d: %+v", len(st.Buybacks), st.Buybacks)
+		t.Fatalf("expected 2 verified buyback memo events (spoofed memo rejected), got %d: %+v", len(st.Buybacks), st.Buybacks)
+	}
+	// Repeat read hits global 180s buyback cache -> 0 extra signature or tx calls.
+	if _, _, _ = eng.readFcodBuybacksOnChain(ctx, "devnet", "", progID, pdas.VaultState); sigCalls != 1 || txCalls != 3 {
+		t.Fatalf("expected global buyback cache hit (sigCalls=%d txCalls=%d)", sigCalls, txCalls)
 	}
 	if st.Buybacks[0].Epoch != 3 || st.Buybacks[0].SolSpent != 1.5 || st.Buybacks[0].FcodBought != 12500 {
 		t.Fatalf("unexpected buyback[0]: %+v", st.Buybacks[0])

@@ -731,167 +731,22 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 	// Always decoupled from AutoClaim so turning off AutoClaim NEVER causes 10% forfeiture.
 	if res.activeCommits > 0 && round.RemainingSec > revealWindowEndRemSec && round.RemainingSec <= revealWindowStartRemSec {
 		e.invalidateRPCCache(cluster)
-		rows, qErr := e.db.QueryContext(ctx, `
-SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex
-FROM mining_entries
-WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
-			wid, cluster, int64(round.RoundSlot),
-		)
-		if qErr == nil {
-			type revJob struct {
-				id, salt string
-				shard    uint8
-				page     uint32
-				row, sel uint8
-				nonce    uint64
+		plan, pErr := e.buildGroupedRevealRequests(ctx, wid, cluster, round.RoundSlot)
+		if pErr != nil {
+			res.lastErr = pErr.Error()
+		} else {
+			if plan.UnsealErr != nil {
+				res.lastErr = plan.UnsealErr.Error()
 			}
-			var jobs []revJob
-			for rows.Next() {
-				var j revJob
-				if rows.Scan(&j.id, &j.shard, &j.page, &j.row, &j.nonce, &j.sel, &j.salt) == nil {
-					jobs = append(jobs, j)
-				}
-			}
-			_ = rows.Close()
-
-			type pageKey struct {
-				shard uint8
-				page  uint32
-			}
-			onchainPages := make(map[pageKey]*onchain.WENMiningPageAccount)
-			if !e.fixture && wallet.PublicKey != "" && len(jobs) > 0 {
-				if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, round.RoundSlot); rkErr == nil {
-					var keys []pageKey
-					var addrs []string
-					seenPK := make(map[pageKey]bool)
-					for _, j := range jobs {
-						for _, pgCand := range []uint32{j.page, j.page + 1} {
-							pk := pageKey{shard: j.shard, page: pgCand}
-							if seenPK[pk] {
-								continue
-							}
-							seenPK[pk] = true
-							var pAddr string
-							var pErr error
-							if j.shard == onchain.WENMiningUnshardedShardID {
-								pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, pgCand)
-							} else {
-								pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, j.shard, pgCand)
-							}
-							if pErr == nil && pAddr != "" {
-								keys = append(keys, pk)
-								addrs = append(addrs, pAddr)
-							}
-						}
-					}
-					if len(addrs) > 0 {
-						if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, addrs); fErr == nil {
-							for idx, raw := range raws {
-								if idx < len(keys) && len(raw) == onchain.WENMiningSpacePage {
-									if dec, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
-										cp := dec
-										onchainPages[keys[idx]] = &cp
-									}
-								}
-							}
-						}
-					}
-				}
-			}
-
-			grouped := make(map[pageKey][]revJob)
-			var groupOrder []pageKey
-			alreadyRevealedCnt := 0
-			for _, j := range jobs {
-				matchedRevealed := false
-				for _, pgCand := range []uint32{j.page, j.page + 1} {
-					pgAcc := onchainPages[pageKey{shard: j.shard, page: pgCand}]
-					if pgAcc == nil {
-						continue
-					}
-					for rIdx, row := range pgAcc.Rows {
-						if row.Owner == wallet.PublicKey && row.Nonce == j.nonce {
-							j.page = pgCand
-							j.row = uint8(rIdx)
-							if row.Selection != nil {
-								matchedRevealed = true
-							}
-							break
-						}
-					}
-					if matchedRevealed {
-						break
-					}
-				}
-				if matchedRevealed {
-					_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
-					alreadyRevealedCnt++
-					continue
-				}
-				pk := pageKey{shard: j.shard, page: j.page}
-				if _, exists := grouped[pk]; !exists {
-					groupOrder = append(groupOrder, pk)
-				}
-				grouped[pk] = append(grouped[pk], j)
-			}
-
-			revealedCnt := alreadyRevealedCnt
-			for _, pk := range groupOrder {
-				pgJobs := grouped[pk]
-				sort.Slice(pgJobs, func(a, b int) bool { return pgJobs[a].row < pgJobs[b].row })
-				var items []RevealItem
-				var batchJobs []revJob
-				seenRow := make(map[uint8]bool)
-				for _, j := range pgJobs {
-					if seenRow[j.row] {
-						continue
-					}
-					plainHex, oErr := e.openSalt(wid, cluster, round.RoundSlot, j.nonce, j.salt)
-					if oErr != nil || plainHex == "" {
-						if oErr != nil {
-							res.lastErr = oErr.Error()
-						}
-						continue
-					}
-					seenRow[j.row] = true
-					items = append(items, RevealItem{
-						EntryRow:  j.row,
-						Selection: j.sel,
-						SaltHex:   plainHex,
-					})
-					batchJobs = append(batchJobs, j)
-				}
-				if len(items) == 0 {
-					continue
-				}
-				_, revLedger, rErr := e.SubmitReveal(ctx, RevealRequest{
-					WalletID:   wid,
-					Cluster:    cluster,
-					RoundSlot:  round.RoundSlot,
-					ShardID:    pk.shard,
-					Page:       pk.page,
-					EntryRow:   items[0].EntryRow,
-					Selection:  items[0].Selection,
-					SaltHex:    items[0].SaltHex,
-					Items:      items,
-					Autonomous: true,
-				})
+			revealedCnt := plan.AlreadyRevealed
+			for _, batch := range plan.Batches {
+				bReq := batch.Request
+				bReq.Autonomous = true
+				_, revLedger, rErr := e.submitRevealBatchWithJobs(ctx, cluster, bind, bReq, batch.Jobs)
 				if rErr != nil {
 					res.lastErr = rErr.Error()
-				} else {
-					if !e.fixture {
-						e.reconcileWalletPending(ctx, wid)
-					}
-					if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
-						for _, j := range batchJobs {
-							_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
-						}
-						revealedCnt += len(batchJobs)
-					} else {
-						for _, j := range batchJobs {
-							_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET page = ?, entry_row = ? WHERE id = ?`, int(j.page), int(j.row), j.id)
-						}
-					}
+				} else if revLedger != nil && revLedger.State == custody.LedgerConfirmed {
+					revealedCnt += len(batch.Jobs)
 				}
 			}
 			if revealedCnt > 0 {
@@ -1978,14 +1833,14 @@ func (e *Engine) runReclaimRentPass(
 	}
 	seenSlots := make(map[uint64]bool)
 	var slots []uint64
-	if snap.LiveRaceRound != nil && snap.LiveRaceRound.Stage == 4 && snap.LiveRaceRound.RentPayer == walletPubkey {
+	if snap.LiveRaceRound != nil && snap.LiveRaceRound.Stage == 3 && snap.LiveRaceRound.RentPayer == walletPubkey {
 		seenSlots[snap.LiveRaceRound.Slot] = true
 		slots = append(slots, snap.LiveRaceRound.Slot)
 	}
 	if e.db != nil {
 		rows, qErr := e.db.QueryContext(ctx, `
 SELECT round_slot FROM mining_settled_rounds
-WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 4
+WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3
 ORDER BY round_slot DESC LIMIT 6`,
 			normalizeCluster(cluster), bind.ProgramID, bind.LedgerID,
 		)
@@ -2056,7 +1911,7 @@ func (e *Engine) planReclaimRoundRentStep(
 	walletPubkey string,
 	alts []onchain.AddressLookupTable,
 ) (ReclaimRentRequest, bool) {
-	if rk.Stage != 4 || walletPubkey == "" || rk.RentPayer != walletPubkey {
+	if rk.Stage != 3 || walletPubkey == "" || rk.RentPayer != walletPubkey {
 		return ReclaimRentRequest{}, false
 	}
 	base := ReclaimRentRequest{

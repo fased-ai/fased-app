@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sort"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -23,7 +24,7 @@ func (e *Engine) CurrentRound(ctx context.Context, cluster string) RoundTelemetr
 
 func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string, snap rpcSnapshot) RoundTelemetry {
 	c := normalizeCluster(cluster)
-	now := e.now().UTC().Unix()
+	now := e.chainNowUnix()
 	prog := nonEmptyStr(snap.ProgramID, custody.EffectiveDevnetProgramID())
 	ledger := nonEmptyStr(snap.LedgerID, custody.EffectiveDevnetLedgerID())
 	slot := snap.RoundSlot
@@ -203,6 +204,17 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 		fmt.Sprintf("Strong up (>+%dbps)", outerBps),
 	}
 
+	crowdDenom := totalPool
+	if !e.fixture && snap.Round != nil && rem <= 60 && totalPool > 0 {
+		if pools, revealedSum, hasRevealed := e.readRevealedCrowdDepth(ctx, c, snap.Round, snap.Shards); hasRevealed {
+			crowdPool = pools
+			crowdHidden = false
+			if revealedSum > crowdDenom {
+				crowdDenom = revealedSum
+			}
+		}
+	}
+
 	buckets := make([]RoundBucket, 5)
 	for i := range 5 {
 		share := 0.0
@@ -210,7 +222,7 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 		poolI := 0.0
 		if !crowdHidden {
 			poolI = crowdPool[i]
-			share = poolI / maxFloat(totalPool, 1e-9)
+			share = poolI / maxFloat(crowdDenom, 1e-9)
 			if share > 0 {
 				ev = modelProb[i] / share
 			}
@@ -231,7 +243,7 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 	var publicOpenInSec int64
 	if !e.fixture && snap.Round == nil && snap.Runtime != nil {
 		rt := snap.Runtime
-		nowSec := e.now().UTC().Unix()
+		nowSec := e.chainNowUnix()
 		phaseOK := isOpenRoundPhaseEligible(rt, slot)
 		latestOK := rt.Issuance.LatestSlot == nil || slot > *rt.Issuance.LatestSlot
 		if !rt.Paused && phaseOK && rt.Epoch > 0 && latestOK {
@@ -592,58 +604,73 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			return rev, nil, nil
 		}
 		if !e.fixture && round.EndsAt > 0 && rev.MiningRoundSlot > 0 {
-			nowSec := e.now().UTC().Unix()
+			nowSec := e.chainNowUnix()
 			if rev.MiningRoundSlot < round.RoundSlot || (rev.MiningRoundSlot == round.RoundSlot && nowSec >= round.EndsAt-60) {
 				return rev, nil, fmt.Errorf("round #%d entry window closed while confirming — start a fresh entry in round #%d", rev.MiningRoundSlot, rev.MiningRoundSlot+1)
 			}
 		}
-		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
-		if execErr != nil {
-			return rev, nil, execErr
-		}
-		// Restore the exact sealed commit salt(s) & coordinates saved during DryRunPreview
-		// so owner step-up commits are ALWAYS revealable (prevents 10% forfeiture).
+		// Persist write-ahead sealed salt(s) BEFORE ExecuteNativeReview so crashes mid-broadcast never forfeit on reveal.
 		var pSlot, pNonce, pSel int64
 		var pShard, pRow int
 		var pPage uint32
 		var pStrat, pSaltSealed string
 		var pAmt float64
-		if qErr := e.db.QueryRowContext(
+		hasPending := e.db.QueryRowContext(
 			ctx,
 			`SELECT round_slot, shard_id, page, entry_row, nonce, selection, strategy_id, amount_sol, salt_hex
 			 FROM mining_pending_commits WHERE review_id = ? AND wallet_id = ?`,
 			rev.ID, req.WalletID,
-		).Scan(&pSlot, &pShard, &pPage, &pRow, &pNonce, &pSel, &pStrat, &pAmt, &pSaltSealed); qErr == nil && pSaltSealed != "" {
-			_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE review_id = ?`, rev.ID)
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, pSlot)
+		).Scan(&pSlot, &pShard, &pPage, &pRow, &pNonce, &pSel, &pStrat, &pAmt, &pSaltSealed) == nil && pSaltSealed != ""
+		var waIDs []string
+		var streakSlot uint64
+		if hasPending {
+			streakSlot = uint64(pSlot)
 			if strings.HasPrefix(pSaltSealed, "legs:") {
 				var savedLegs []pendingLegRecord
 				if jErr := json.Unmarshal([]byte(strings.TrimPrefix(pSaltSealed, "legs:")), &savedLegs); jErr == nil && len(savedLegs) > 0 {
 					for _, sl := range savedLegs {
 						plainSalt, _ := e.openSalt(req.WalletID, c, uint64(pSlot), sl.Nonce, sl.SaltSealed)
 						sel := sl.Selection
-						e.recordEntry(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), sl.EntryIndex/onchain.WENMiningPageEntries, uint8(sl.EntryIndex%onchain.WENMiningPageEntries), sl.Nonce, false, false, "commit", &sel, pStrat, sl.AmountSOL, 0, 0, plainSalt, entry.TxSignature, entry.State)
+						id := e.recordEntryWithID(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), sl.EntryIndex/onchain.WENMiningPageEntries, uint8(sl.EntryIndex%onchain.WENMiningPageEntries), sl.Nonce, false, false, "commit", &sel, pStrat, sl.AmountSOL, 0, 0, plainSalt, "", "broadcasting")
+						waIDs = append(waIDs, id)
 					}
 				}
 			} else {
 				plainSalt, _ := e.openSalt(req.WalletID, c, uint64(pSlot), uint64(pNonce), pSaltSealed)
 				sel := uint8(pSel)
-				e.recordEntry(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), pPage, uint8(pRow), uint64(pNonce), false, false, "commit", &sel, pStrat, pAmt, 0, 0, plainSalt, entry.TxSignature, entry.State)
+				id := e.recordEntryWithID(ctx, req.WalletID, c, uint64(pSlot), uint8(pShard), pPage, uint8(pRow), uint64(pNonce), false, false, "commit", &sel, pStrat, pAmt, 0, 0, plainSalt, "", "broadcasting")
+				waIDs = append(waIDs, id)
 			}
 		} else {
-			_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
+			streakSlot = round.RoundSlot
 			sel := preview.DominantBucket
-			e.recordEntry(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, entry.TxSignature, entry.State)
+			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, "", "broadcasting")
+			waIDs = append(waIDs, id)
+		}
+		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+		wasBroadcast := entry.TxSignature != "" || entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerConfirmed
+		if execErr != nil && !wasBroadcast {
+			e.cleanupWriteAheadEntries(ctx, waIDs)
+			return rev, nil, execErr
+		}
+		if hasPending {
+			_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_pending_commits WHERE review_id = ?`, rev.ID)
+		}
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(streakSlot))
+		e.finalizeWriteAheadEntries(ctx, waIDs, entry.TxSignature, entry.State)
+		if execErr != nil {
+			return rev, &entry, execErr
 		}
 		if !e.fixture && entry.State == custody.LedgerBroadcast {
 			_, _ = e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID)
 		}
+		e.advanceClusterSlotFloorFromObserved(c)
 		e.invalidateRPCCache(c)
 		e.publish(MiningEvent{Event: "commit.submitted", Cluster: c, RoundSlot: round.RoundSlot})
 		return rev, &entry, nil
 	}
 
-	if !e.fixture && round.EndsAt > 0 && e.now().UTC().Unix() >= round.EndsAt-60 {
+	if !e.fixture && round.EndsAt > 0 && e.chainNowUnix() >= round.EndsAt-60 {
 		return custody.WalletReview{}, nil, fmt.Errorf("round #%d entry window closed (reveal phase active) — wait for round #%d", round.RoundSlot, round.RoundSlot+1)
 	}
 
@@ -668,7 +695,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	var unopenedRoundErr error
 	if !e.fixture && rk == nil && snap.Runtime != nil {
 		rt := snap.Runtime
-		nowSec := e.now().UTC().Unix()
+		nowSec := e.chainNowUnix()
 		startSec := rt.Epoch + int64(round.RoundSlot)*onchain.WENMiningRoundIntervalSec
 		cutSec := startSec - onchain.WENMiningRoundIntervalSec
 		latestOK := rt.Issuance.LatestSlot == nil || round.RoundSlot > *rt.Issuance.LatestSlot
@@ -804,9 +831,23 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			}
 			return rev, nil, nil
 		}
+		// Persist write-ahead sealed salt(s) BEFORE ExecuteNativeReview so crashes mid-broadcast never forfeit on reveal.
+		waIDs := make([]string, 0, len(prepLegs))
+		for idx, pl := range prepLegs {
+			entryIndex := curBaseIdx + uint32(idx)
+			sel := pl.leg.Selection
+			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), pl.nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), float64(pl.leg.AmountLamports)/1e9, 0, 0, pl.saltHex, "", "broadcasting")
+			waIDs = append(waIDs, id)
+		}
 		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
-		if execErr != nil {
+		wasBroadcast := entry.TxSignature != "" || entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerConfirmed
+		if execErr != nil && !wasBroadcast {
+			e.cleanupWriteAheadEntries(ctx, waIDs)
 			return rev, nil, execErr
+		}
+		e.finalizeWriteAheadEntries(ctx, waIDs, entry.TxSignature, entry.State)
+		if execErr != nil {
+			return rev, &entry, execErr
 		}
 		return rev, &entry, nil
 	}
@@ -828,26 +869,229 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		}
 	}
 	if stepErr != nil {
-		return rev, nil, stepErr
+		return rev, entryPtr, stepErr
 	}
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
 	_, _ = e.db.ExecContext(ctx, `UPDATE mining_streak SET user_staked = 1 WHERE round_slot = ?`, int64(round.RoundSlot))
-	for idx, pl := range prepLegs {
-		entryIndex := baseEntryIndex + uint32(idx)
-		sel := pl.leg.Selection
-		e.recordEntry(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), pl.nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), float64(pl.leg.AmountLamports)/1e9, 0, 0, pl.saltHex, entryPtr.TxSignature, entryPtr.State)
-	}
 	if !e.fixture && entryPtr.State == custody.LedgerBroadcast {
 		_, _ = e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entryPtr.ID)
 	}
+	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "commit.submitted", Cluster: c, RoundSlot: round.RoundSlot})
 	return rev, entryPtr, nil
 }
 
+func (e *Engine) cleanupWriteAheadEntries(ctx context.Context, ids []string) {
+	if e.db == nil {
+		return
+	}
+	for _, id := range ids {
+		if id != "" {
+			_, _ = e.db.ExecContext(ctx, `DELETE FROM mining_entries WHERE id = ?`, id)
+		}
+	}
+}
+
+func (e *Engine) finalizeWriteAheadEntries(ctx context.Context, ids []string, sig, status string) {
+	if e.db == nil {
+		return
+	}
+	for _, id := range ids {
+		if id != "" {
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET tx_signature = ?, status = ? WHERE id = ?`, sig, status, id)
+		}
+	}
+}
+
+type groupedRevealJob struct {
+	ID        string
+	ShardID   uint8
+	Page      uint32
+	EntryRow  uint8
+	Nonce     uint64
+	Selection uint8
+	SaltHex   string
+}
+
+type groupedRevealBatch struct {
+	Request RevealRequest
+	Jobs    []groupedRevealJob
+}
+
+type groupedRevealPlan struct {
+	Batches         []groupedRevealBatch
+	AlreadyRevealed int
+	UnsealErr       error
+}
+
+// buildGroupedRevealRequests loads unrevealed commit rows for a round, reconciles page/row coordinates
+// against on-chain Page accounts when live, unseals salts, and emits sorted per-(shard, page) RevealRequests.
+func (e *Engine) buildGroupedRevealRequests(ctx context.Context, walletID, cluster string, roundSlot uint64) (groupedRevealPlan, error) {
+	c := normalizeCluster(cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	var plan groupedRevealPlan
+	if e.db == nil {
+		return plan, errors.New("mining database unavailable")
+	}
+	rows, err := e.db.QueryContext(ctx, `
+SELECT id, shard_id, page, entry_row, nonce, COALESCE(selection, 2), salt_hex
+FROM mining_entries
+WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND revealed = 0`,
+		walletID, c, int64(roundSlot),
+	)
+	if err != nil {
+		return plan, err
+	}
+	var jobs []groupedRevealJob
+	for rows.Next() {
+		var j groupedRevealJob
+		if rows.Scan(&j.ID, &j.ShardID, &j.Page, &j.EntryRow, &j.Nonce, &j.Selection, &j.SaltHex) == nil {
+			jobs = append(jobs, j)
+		}
+	}
+	_ = rows.Close()
+	if len(jobs) == 0 {
+		return plan, nil
+	}
+
+	walletPubkey := ""
+	if !e.fixture && e.custody != nil {
+		if w, wErr := e.custody.GetWallet(ctx, walletID); wErr == nil {
+			walletPubkey = strings.TrimSpace(w.PublicKey)
+		}
+	}
+
+	type pageKey struct {
+		shard uint8
+		page  uint32
+	}
+	onchainPages := make(map[pageKey]*onchain.WENMiningPageAccount)
+	if !e.fixture && walletPubkey != "" {
+		if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, roundSlot); rkErr == nil {
+			var keys []pageKey
+			var addrs []string
+			seenPK := make(map[pageKey]bool)
+			for _, j := range jobs {
+				for _, pgCand := range []uint32{j.Page, j.Page + 1} {
+					pk := pageKey{shard: j.ShardID, page: pgCand}
+					if seenPK[pk] {
+						continue
+					}
+					seenPK[pk] = true
+					var pAddr string
+					var pErr error
+					if j.ShardID == onchain.WENMiningUnshardedShardID {
+						pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, pgCand)
+					} else {
+						pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, j.ShardID, pgCand)
+					}
+					if pErr == nil && pAddr != "" {
+						keys = append(keys, pk)
+						addrs = append(addrs, pAddr)
+					}
+				}
+			}
+			if len(addrs) > 0 {
+				if raws, _, _, fErr := e.fetchAccounts(ctx, c, walletID, addrs); fErr == nil {
+					for idx, raw := range raws {
+						if idx < len(keys) && len(raw) == onchain.WENMiningSpacePage {
+							if dec, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
+								cp := dec
+								onchainPages[keys[idx]] = &cp
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	grouped := make(map[pageKey][]groupedRevealJob)
+	var groupOrder []pageKey
+	for _, j := range jobs {
+		matchedRevealed := false
+		for _, pgCand := range []uint32{j.Page, j.Page + 1} {
+			pgAcc := onchainPages[pageKey{shard: j.ShardID, page: pgCand}]
+			if pgAcc == nil {
+				continue
+			}
+			for rIdx, row := range pgAcc.Rows {
+				if row.Owner == walletPubkey && row.Nonce == j.Nonce {
+					j.Page = pgCand
+					j.EntryRow = uint8(rIdx)
+					if row.Selection != nil {
+						matchedRevealed = true
+					}
+					break
+				}
+			}
+			if matchedRevealed {
+				break
+			}
+		}
+		if matchedRevealed {
+			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.Page), int(j.EntryRow), j.ID)
+			plan.AlreadyRevealed++
+			continue
+		}
+		pk := pageKey{shard: j.ShardID, page: j.Page}
+		if _, exists := grouped[pk]; !exists {
+			groupOrder = append(groupOrder, pk)
+		}
+		grouped[pk] = append(grouped[pk], j)
+	}
+
+	for _, pk := range groupOrder {
+		pgJobs := grouped[pk]
+		sort.Slice(pgJobs, func(a, b int) bool { return pgJobs[a].EntryRow < pgJobs[b].EntryRow })
+		var items []RevealItem
+		var batchJobs []groupedRevealJob
+		seenRow := make(map[uint8]bool)
+		for _, j := range pgJobs {
+			if seenRow[j.EntryRow] {
+				continue
+			}
+			plainHex, oErr := e.openSalt(walletID, c, roundSlot, j.Nonce, j.SaltHex)
+			if oErr != nil || plainHex == "" {
+				if oErr != nil {
+					plan.UnsealErr = oErr
+				}
+				continue
+			}
+			seenRow[j.EntryRow] = true
+			items = append(items, RevealItem{
+				EntryRow:  j.EntryRow,
+				Selection: j.Selection,
+				SaltHex:   plainHex,
+			})
+			batchJobs = append(batchJobs, j)
+		}
+		if len(items) == 0 {
+			continue
+		}
+		plan.Batches = append(plan.Batches, groupedRevealBatch{
+			Request: RevealRequest{
+				WalletID:  walletID,
+				Cluster:   c,
+				RoundSlot: roundSlot,
+				ShardID:   pk.shard,
+				Page:      pk.page,
+				EntryRow:  items[0].EntryRow,
+				Selection: items[0].Selection,
+				SaltHex:   items[0].SaltHex,
+				Items:     items,
+			},
+			Jobs: batchJobs,
+		})
+	}
+	return plan, nil
+}
+
 // SubmitReveal prepares and executes an WEN mining RevealBatch (7) or batched RevealPageBatch (37) transaction.
+// When SaltHex and Items are empty, it auto-resolves, unseals, reconciles, and reveals every unrevealed commit for RoundSlot.
 func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
 	c := normalizeCluster(req.Cluster)
 	bind := e.resolveClusterBinding(ctx, c)
@@ -857,6 +1101,55 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
+
+	if strings.TrimSpace(req.SaltHex) == "" && len(req.Items) == 0 && req.RoundSlot > 0 {
+		if !req.DryRunPreview && !e.fixture {
+			e.invalidateRPCCache(c)
+		}
+		plan, pErr := e.buildGroupedRevealRequests(ctx, req.WalletID, c, req.RoundSlot)
+		if pErr != nil {
+			return custody.WalletReview{}, nil, pErr
+		}
+		if len(plan.Batches) == 0 {
+			if plan.AlreadyRevealed > 0 {
+				return custody.WalletReview{}, nil, errors.New("all commits in this round are already revealed on-chain")
+			}
+			if plan.UnsealErr != nil {
+				return custody.WalletReview{}, nil, plan.UnsealErr
+			}
+			return custody.WalletReview{}, nil, errors.New("no unrevealed commits found for round")
+		}
+		if req.DryRunPreview {
+			dryReq := plan.Batches[0].Request
+			dryReq.DryRunPreview = true
+			dryReq.Autonomous = req.Autonomous
+			dryReq.TaskID = req.TaskID
+			dryReq.ReviewID = req.ReviewID
+			return e.submitRevealBatchWithJobs(ctx, c, bind, dryReq, plan.Batches[0].Jobs)
+		}
+		var lastRev custody.WalletReview
+		var lastLed *custody.LedgerEntry
+		for i, batch := range plan.Batches {
+			bReq := batch.Request
+			bReq.Autonomous = req.Autonomous
+			bReq.TaskID = req.TaskID
+			if i == 0 {
+				bReq.ReviewID = req.ReviewID
+			}
+			rev, led, err := e.submitRevealBatchWithJobs(ctx, c, bind, bReq, batch.Jobs)
+			lastRev = rev
+			lastLed = led
+			if err != nil {
+				return rev, led, err
+			}
+		}
+		return lastRev, lastLed, nil
+	}
+
+	return e.submitRevealBatchWithJobs(ctx, c, bind, req, nil)
+}
+
+func (e *Engine) submitRevealBatchWithJobs(ctx context.Context, c string, bind clusterBinding, req RevealRequest, jobs []groupedRevealJob) (custody.WalletReview, *custody.LedgerEntry, error) {
 
 	items := req.Items
 	if len(items) == 0 {
@@ -921,6 +1214,15 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 		}
 	}
 	confirmedReveal := entry.State == custody.LedgerConfirmed
+	if len(jobs) > 0 {
+		for _, j := range jobs {
+			if confirmedReveal {
+				_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, page = ?, entry_row = ? WHERE id = ?`, int(j.Page), int(j.EntryRow), j.ID)
+			} else {
+				_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET page = ?, entry_row = ? WHERE id = ?`, int(j.Page), int(j.EntryRow), j.ID)
+			}
+		}
+	}
 	for _, it := range items {
 		if confirmedReveal {
 			_, _ = e.db.ExecContext(
@@ -933,6 +1235,7 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 		sel := it.Selection
 		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, it.EntryRow, 0, confirmedReveal, false, "reveal", &sel, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 	}
+	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "reveal.submitted", Cluster: c, RoundSlot: req.RoundSlot})
 	return rev, &entry, nil

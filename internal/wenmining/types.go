@@ -868,6 +868,7 @@ type StakeActionRequest struct {
 	WalletID      string  `json:"walletId"`
 	Cluster       string  `json:"cluster,omitempty"`
 	AmountSAT     float64 `json:"amountSat,omitempty"`
+	AmountAtoms   string  `json:"amountAtoms,omitempty"`
 	CreateATA     bool    `json:"createAta,omitempty"`
 	DryRunPreview bool    `json:"dryRunPreview,omitempty"`
 	ReviewID      string  `json:"reviewId,omitempty"`

@@ -298,8 +298,8 @@ export interface MineStakePageProps {
   busy: boolean;
   unclaimedSatAtoms?: bigint;
   onClaimAndStake?: () => void;
-  onStake: (amountSat: number) => void;
-  onUnstake: (amountSat: number) => void;
+  onStake: (amountSat: number, amountAtoms?: string) => void;
+  onUnstake: (amountSat: number, amountAtoms?: string) => void;
   onActivate: () => void;
   onClaimBtc: () => void;
   onRecover?: () => void;
@@ -2046,7 +2046,10 @@ export function MineStakePage({
                   disabled={disabledBase || !projection.validStakeAmount}
                   onClick={() => {
                     setPendingOp("stake");
-                    onStake(submitAmountSat);
+                    onStake(
+                      submitAmountSat,
+                      parsedAtoms !== null ? parsedAtoms.toString() : undefined,
+                    );
                   }}
                 >
                   {busy && pendingOp === "stake"
@@ -2064,7 +2067,10 @@ export function MineStakePage({
                   disabled={disabledBase || !projection.validUnstakeAmount}
                   onClick={() => {
                     setPendingOp("unstake");
-                    onUnstake(submitAmountSat);
+                    onUnstake(
+                      submitAmountSat,
+                      parsedAtoms !== null ? parsedAtoms.toString() : undefined,
+                    );
                   }}
                 >
                   {busy && pendingOp === "unstake"

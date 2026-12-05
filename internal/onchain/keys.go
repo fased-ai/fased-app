@@ -31,17 +31,20 @@ func Base58(raw []byte) string {
 	}
 	return string(out)
 }
-func Key(s string) ([]byte, error) {
-	if len(s) < 32 || len(s) > 44 {
-		return nil, errors.New("invalid Solana address")
+
+// DecodeBase58 decodes a canonical Base58 string into raw bytes.
+func DecodeBase58(s string) ([]byte, error) {
+	if s == "" {
+		return nil, errors.New("empty base58 string")
 	}
 	n := new(big.Int)
+	base := big.NewInt(58)
 	for _, c := range s {
 		i := strings.IndexRune(alphabet, c)
 		if i < 0 {
-			return nil, errors.New("invalid Solana address")
+			return nil, errors.New("invalid base58 character")
 		}
-		n.Mul(n, big.NewInt(58))
+		n.Mul(n, base)
 		n.Add(n, big.NewInt(int64(i)))
 	}
 	b := n.Bytes()
@@ -52,7 +55,17 @@ func Key(s string) ([]byte, error) {
 		}
 		leading++
 	}
-	out := append(make([]byte, leading), b...)
+	return append(make([]byte, leading), b...), nil
+}
+
+func Key(s string) ([]byte, error) {
+	if len(s) < 32 || len(s) > 44 {
+		return nil, errors.New("invalid Solana address")
+	}
+	out, err := DecodeBase58(s)
+	if err != nil {
+		return nil, errors.New("invalid Solana address")
+	}
 	if len(out) != 32 || Base58(out) != s {
 		return nil, errors.New("noncanonical Solana address")
 	}

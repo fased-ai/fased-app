@@ -736,8 +736,8 @@ export interface RevealRequest {
   shardId?: number;
   page?: number;
   entryRow?: number;
-  selection: number;
-  saltHex: string;
+  selection?: number;
+  saltHex?: string;
 }
 
 export interface ClaimRequest {
@@ -807,7 +807,22 @@ export interface StakeActionRequest {
   walletId: string;
   cluster?: string;
   amountSat?: number;
+  amountAtoms?: string;
   createAta?: boolean;
+}
+
+/** Converts a decimal string or number into exact integer base-10 atoms without float drift. */
+export function decimalToAtoms(value: string | number, decimals = 9): string {
+  const raw = (typeof value === "number" ? String(value) : value)
+    .trim()
+    .replace(/,/g, "");
+  if (!raw || raw === ".") return "0";
+  const m = raw.match(/^([0-9]*)(?:\.([0-9]*))?$/);
+  if (!m) return "0";
+  const intPart = m[1] || "0";
+  const fracPart = (m[2] || "").slice(0, decimals).padEnd(decimals, "0");
+  const combined = `${intPart}${fracPart}`.replace(/^0+/, "");
+  return combined || "0";
 }
 
 export interface MiningPolicyInput {
@@ -1364,11 +1379,10 @@ export async function updateMiningPolicy(
   return res.wallet;
 }
 
-export async function listRoleMiningWallets(
-  core: CoreReq,
+export function filterRoleMiningWallets(
+  wallets: SolanaWallet[],
   cluster?: string,
-): Promise<SolanaWallet[]> {
-  const res = await listWallets(core);
+): SolanaWallet[] {
   const rawWant = (cluster ?? "").toLowerCase().trim();
   const want =
     rawWant === "mainnet-beta" || rawWant === "mainnet"
@@ -1376,7 +1390,7 @@ export async function listRoleMiningWallets(
       : rawWant === "devnet"
         ? "devnet"
         : "";
-  return (res.wallets ?? []).filter((w) => {
+  return wallets.filter((w) => {
     if (w.role !== "mining" || w.custody !== "native_signer") return false;
     if (!want) return true;
     const norm = (c: string) =>
@@ -1393,6 +1407,14 @@ export async function listRoleMiningWallets(
     if (!rpcCluster || rpcCluster === "custom") return true;
     return norm(rpcCluster) === want;
   });
+}
+
+export async function listRoleMiningWallets(
+  core: CoreReq,
+  cluster?: string,
+): Promise<SolanaWallet[]> {
+  const res = await listWallets(core);
+  return filterRoleMiningWallets(res.wallets ?? [], cluster);
 }
 
 export async function requestMiningStepUpToken(

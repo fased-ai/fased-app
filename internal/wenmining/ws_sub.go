@@ -148,10 +148,60 @@ func (e *Engine) stopWSWatcher() {
 		delete(e.wsCancels, c)
 	}
 	e.wsMu.Unlock()
+	e.cacheMu.Lock()
+	for k, t := range e.wsDebounceTimers {
+		if t != nil {
+			t.Stop()
+		}
+		delete(e.wsDebounceTimers, k)
+	}
+	clear(e.wsHealthyUntil)
+	e.cacheMu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
 	}
 	e.wsWG.Wait()
+}
+
+func (e *Engine) markWSHealthy(cluster string, d time.Duration) {
+	c := normalizeCluster(cluster)
+	until := e.now().UTC().Add(d).Unix()
+	e.cacheMu.Lock()
+	if e.wsHealthyUntil == nil {
+		e.wsHealthyUntil = make(map[string]int64)
+	}
+	e.wsHealthyUntil[c] = until
+	e.cacheMu.Unlock()
+}
+
+func (e *Engine) clearWSHealthy(cluster string) {
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	delete(e.wsHealthyUntil, c)
+	e.cacheMu.Unlock()
+}
+
+func (e *Engine) scheduleWSInvalidation(cluster string) {
+	c := normalizeCluster(cluster)
+	e.cacheMu.Lock()
+	if e.wsDebounceTimers == nil {
+		e.wsDebounceTimers = make(map[string]*time.Timer)
+	}
+	if prev, ok := e.wsDebounceTimers[c]; ok && prev != nil {
+		prev.Stop()
+	}
+	var gen *time.Timer
+	gen = time.AfterFunc(1500*time.Millisecond, func() {
+		e.cacheMu.Lock()
+		cur := e.wsDebounceTimers[c]
+		if cur == gen {
+			delete(e.wsDebounceTimers, c)
+		}
+		e.cacheMu.Unlock()
+		e.invalidateRPCCache(c)
+	})
+	e.wsDebounceTimers[c] = gen
+	e.cacheMu.Unlock()
 }
 
 func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) []string {
@@ -198,6 +248,7 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 		return err
 	}
 	defer conn.CloseNow()
+	defer e.clearWSHealthy(c)
 
 	for i, addr := range addrs {
 		req := map[string]any{
@@ -217,8 +268,40 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 			return wErr
 		}
 	}
+	e.markWSHealthy(c, 90*time.Second)
+
+	pingCtx, pingCancel := context.WithCancel(ctx)
+	defer pingCancel()
+	pingErrCh := make(chan error, 1)
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-pingCtx.Done():
+				return
+			case <-t.C:
+				pCtx, pCancel := context.WithTimeout(pingCtx, 5*time.Second)
+				pErr := conn.Ping(pCtx)
+				pCancel()
+				if pErr != nil {
+					select {
+					case pingErrCh <- pErr:
+					default:
+					}
+					return
+				}
+				e.markWSHealthy(c, 90*time.Second)
+			}
+		}
+	}()
 
 	for {
+		select {
+		case pErr := <-pingErrCh:
+			return pErr
+		default:
+		}
 		_, msg, rErr := conn.Read(ctx)
 		if rErr != nil {
 			return rErr
@@ -227,8 +310,8 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 			Method string `json:"method"`
 		}
 		if json.Unmarshal(msg, &frame) == nil && frame.Method == "accountNotification" {
-			e.invalidateRPCCache(cluster)
-			e.invalidateFcodCache()
+			e.markWSHealthy(c, 90*time.Second)
+			e.scheduleWSInvalidation(c)
 		}
 	}
 }

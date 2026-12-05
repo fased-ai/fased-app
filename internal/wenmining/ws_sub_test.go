@@ -184,7 +184,7 @@ func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 	if _, _, ok := engNoMainnet.resolveClusterDirectRPC("mainnet-beta"); ok {
 		t.Fatalf("mainnet-beta must never fall back to devnetRPC")
 	}
-	engNoMainnet.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "VaultState111111111111111111111111111111111")
+	engNoMainnet.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG", "VaultState111111111111111111111111111111111")
 	if devnetCalled.Load() != 0 {
 		t.Fatalf("mainnet buyback read must never hit devnetRPC, got %d calls", devnetCalled.Load())
 	}
@@ -205,7 +205,7 @@ func TestClusterRPCResolutionAndWSWatcherIdempotency(t *testing.T) {
 	}
 	defer eng.Close()
 
-	eng.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "VaultState111111111111111111111111111111111")
+	eng.readFcodBuybacksOnChain(ctx, "mainnet-beta", "", "BbA19M4wUoxGN14bzoYPeeoRmA6EucVfZNEcBbVLYjDG", "VaultState111111111111111111111111111111111")
 	if mainnetCalled.Load() != 1 || devnetCalled.Load() != 0 {
 		t.Fatalf("expected mainnet resolver hit (mainnet=%d devnet=%d)", mainnetCalled.Load(), devnetCalled.Load())
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"strconv"
 	"strings"
@@ -715,6 +716,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		}
 	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, req.SolEscape, kind, nil, "", claimedSol, claimedSat, claimedBtc, "", entry.TxSignature, entry.State)
+	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "claim.submitted", Cluster: c, RoundSlot: req.RoundSlot})
 	return rev, &entry, nil
@@ -763,6 +765,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	nonceGroup := int64(req.Nonce / 64)
 	_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	return rev, &entry, nil
 }
@@ -956,6 +959,7 @@ func (e *Engine) SubmitReclaimLp(ctx context.Context, req ClaimRequest) (custody
 		return rev, nil, execErr
 	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, req.ShardID, req.Page, req.EntryRow, 0, false, false, "reclaim_lp", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "claim.submitted", Cluster: c, RoundSlot: req.RoundSlot})
 	return rev, &entry, nil
@@ -1059,12 +1063,45 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 	if len(assets) == 0 {
 		assets = []string{"sol", "sat", "btc"}
 	}
+	// Pre-check whether SAT/BTC ATAs already exist on-chain in 1 batch RPC call to avoid redundant CreateIdempotent costs.
+	needCreateSatATA := true
+	needCreateBtcATA := true
+	if !e.fixture && e.custody != nil && strings.TrimSpace(req.WalletID) != "" {
+		bind := e.resolveClusterBinding(ctx, c)
+		if w, wErr := e.custody.GetWallet(ctx, req.WalletID); wErr == nil && strings.TrimSpace(w.PublicKey) != "" {
+			var ataAddrs []string
+			satIdx, btcIdx := -1, -1
+			if bind.Mint != "" {
+				if addr, aErr := onchain.WENMiningAssociatedTokenAddress(w.PublicKey, bind.Mint); aErr == nil && addr != "" {
+					satIdx = len(ataAddrs)
+					ataAddrs = append(ataAddrs, addr)
+				}
+			}
+			if bind.BTCMint != "" {
+				if addr, aErr := onchain.WENMiningAssociatedTokenAddress(w.PublicKey, bind.BTCMint); aErr == nil && addr != "" {
+					btcIdx = len(ataAddrs)
+					ataAddrs = append(ataAddrs, addr)
+				}
+			}
+			if len(ataAddrs) > 0 {
+				if raws, _, _, fErr := e.fetchAccounts(ctx, c, req.WalletID, ataAddrs); fErr == nil {
+					if satIdx >= 0 && satIdx < len(raws) && len(raws[satIdx]) > 0 {
+						needCreateSatATA = false
+					}
+					if btcIdx >= 0 && btcIdx < len(raws) && len(raws[btcIdx]) > 0 {
+						needCreateBtcATA = false
+					}
+				}
+			}
+		}
+	}
 	var out []custody.LedgerEntry
+	var errs []error
 	for _, a := range assets {
 		norm := strings.ToLower(strings.TrimSpace(a))
 		batches := coalesceClaimItemsByPage(items, norm)
 		for _, b := range batches {
-			createATA := norm == "sat" || (norm == "btc" && (!b.SolEscape || b.PartialDualEscape))
+			createATA := (norm == "sat" && needCreateSatATA) || (norm == "btc" && needCreateBtcATA && (!b.SolEscape || b.PartialDualEscape))
 			_, led, err := e.SubmitClaim(ctx, ClaimRequest{
 				WalletID:          req.WalletID,
 				Cluster:           c,
@@ -1083,14 +1120,15 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 				TaskID:            req.TaskID,
 			})
 			if err != nil {
-				return out, err
+				errs = append(errs, fmt.Errorf("%s round #%d: %w", norm, b.RoundSlot, err))
+				continue
 			}
 			if led != nil {
 				out = append(out, *led)
 			}
 		}
 	}
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
 func (e *Engine) SubmitStake(ctx context.Context, req StakeActionRequest) (custody.WalletReview, *custody.LedgerEntry, error) {
@@ -1122,7 +1160,19 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
-	atoms := uint64(req.AmountSAT * 1e9)
+	var atoms uint64
+	if rawAtoms := strings.TrimSpace(req.AmountAtoms); rawAtoms != "" {
+		parsed, pErr := strconv.ParseUint(rawAtoms, 10, 64)
+		if pErr != nil || parsed == 0 {
+			return custody.WalletReview{}, nil, errors.New("amountAtoms must be a positive base-10 integer")
+		}
+		atoms = parsed
+		if req.AmountSAT <= 0 {
+			req.AmountSAT = float64(atoms) / 1e9
+		}
+	} else {
+		atoms = uint64(math.Round(req.AmountSAT * 1e9))
+	}
 	var rev custody.WalletReview
 	var err error
 	if strings.TrimSpace(req.ReviewID) != "" {
@@ -1154,6 +1204,7 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 		return rev, nil, execErr
 	}
 	e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, kind, nil, "", 0, req.AmountSAT, 0, "", entry.TxSignature, entry.State)
+	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)
 	e.publish(MiningEvent{Event: "stake.updated", Cluster: c})
 	return rev, &entry, nil
