@@ -428,49 +428,84 @@ export function summarizePortfolioRounds(
   }
 
   // Merge history-only settled rounds (never include active currentSlot; never fabricate 0.05 SOL)
+  const onChainSlots = new Set(bySlot.keys());
   for (const h of history) {
     if (h.roundSlot <= 0 || (currentSlot > 0 && h.roundSlot === currentSlot)) {
       continue;
     }
     const kind = h.kind.toLowerCase();
+    const isCommit = kind.includes("commit");
+    const isClaimSol = kind.includes("claim_sol");
+    const isClaimSat = kind.includes("claim_sat");
+    const isClaimBtc = kind.includes("claim_btc");
+    const isClaim = isClaimSol || isClaimSat || isClaimBtc;
+    const fromOnChain = onChainSlots.has(h.roundSlot);
     const existing = bySlot.get(h.roundSlot);
     if (existing) {
-      // If local history recorded claims that weren't reflected in settledItems, keep them accurate.
-      if (
-        kind.includes("claim_sol") &&
-        existing.solClaimedLamports === 0n &&
-        (h.amountSol ?? 0) > 0
-      ) {
-        existing.solClaimedLamports += solToLamportsBig(h.amountSol);
+      if (isCommit && !fromOnChain) {
+        const comm = solToLamportsBig(h.amountSol);
+        const sel =
+          typeof h.selection === "number" && h.selection >= 0 && h.selection < 5
+            ? h.selection
+            : -1;
+        const isExact =
+          sel >= 0 &&
+          existing.winningRange !== null &&
+          sel === existing.winningRange;
+        existing.entryCount += 1;
+        existing.committedLamports += comm;
+        if (isExact && comm > 0n) {
+          existing.exactStakeLamports += comm;
+        }
+        if (sel >= 0) {
+          existing.rangeLamports[sel] += comm > 0n ? comm : 1n;
+          existing.entries.push({
+            key: `hist-${h.id}-${existing.entries.length}`,
+            selection: sel,
+            committedLamports: comm,
+            returnedLamports: 0n,
+            satAwardedAtoms: 0n,
+            exact: isExact,
+            near: false,
+          });
+        }
       }
-      if (
-        kind.includes("claim_sat") &&
-        existing.satClaimedAtoms === 0n &&
-        (h.amountSat ?? 0) > 0
-      ) {
-        existing.satClaimedAtoms += satToAtomsBig(h.amountSat);
+      // If local history recorded claims that weren't reflected in settledItems, populate both claimed and returned/awarded totals.
+      if (isClaimSol && (h.amountSol ?? 0) > 0) {
+        const amt = solToLamportsBig(h.amountSol);
+        if (!fromOnChain || existing.solClaimedLamports === 0n) {
+          existing.solClaimedLamports += amt;
+        }
+        if (!fromOnChain || existing.solReturnLamports === 0n) {
+          existing.solReturnLamports += amt;
+        }
       }
-      if (
-        kind.includes("claim_btc") &&
-        existing.btcClaimedAtoms === 0n &&
-        (h.amountBtc ?? 0) > 0
-      ) {
-        existing.btcClaimedAtoms += btcToAtomsBig(h.amountBtc);
+      if (isClaimSat && (h.amountSat ?? 0) > 0) {
+        const amt = satToAtomsBig(h.amountSat);
+        if (!fromOnChain || existing.satClaimedAtoms === 0n) {
+          existing.satClaimedAtoms += amt;
+        }
+        if (!fromOnChain || existing.satAwardedAtoms === 0n) {
+          existing.satAwardedAtoms += amt;
+          existing.satVestedAtoms += amt;
+        }
+      }
+      if (isClaimBtc && (h.amountBtc ?? 0) > 0) {
+        const amt = btcToAtomsBig(h.amountBtc);
+        if (!fromOnChain || existing.btcClaimedAtoms === 0n) {
+          existing.btcClaimedAtoms += amt;
+        }
+        if (!fromOnChain || existing.btcAcquiredAtoms === 0n) {
+          existing.btcAcquiredAtoms += amt;
+        }
       }
       continue;
     }
 
-    const isCommit = kind.includes("commit");
-    const isClaim =
-      kind.includes("claim_sol") ||
-      kind.includes("claim_sat") ||
-      kind.includes("claim_btc");
     if (!isCommit && !isClaim) continue;
 
     const comm = isCommit ? solToLamportsBig(h.amountSol) : 0n;
-    const solClaimed = kind.includes("claim_sol")
-      ? solToLamportsBig(h.amountSol)
-      : 0n;
+    const solClaimed = isClaimSol ? solToLamportsBig(h.amountSol) : 0n;
     const satAmt = satToAtomsBig(h.amountSat);
     const btcAmt = btcToAtomsBig(h.amountBtc);
     const pr = protoRoundBySlot.get(h.roundSlot);
@@ -498,7 +533,7 @@ export function summarizePortfolioRounds(
 
     bySlot.set(h.roundSlot, {
       roundSlot: h.roundSlot,
-      entryCount: 1,
+      entryCount: isCommit ? 1 : 0,
       rangeLamports,
       committedLamports: comm,
       exactStakeLamports: isExact ? comm : 0n,
@@ -507,15 +542,15 @@ export function summarizePortfolioRounds(
       solClaimedLamports: solClaimed,
       satAwardedAtoms: satAmt,
       satVestedAtoms: satAmt,
-      satClaimedAtoms: kind.includes("claim_sat") ? satAmt : 0n,
+      satClaimedAtoms: isClaimSat ? satAmt : 0n,
       satUnclaimedAtoms: 0n,
       btcAcquiredAtoms: btcAmt,
       btcUnclaimedAtoms: 0n,
-      btcClaimedAtoms: kind.includes("claim_btc") ? btcAmt : 0n,
+      btcClaimedAtoms: isClaimBtc ? btcAmt : 0n,
       btcEscapeLamports: 0n,
       winningRange: winR,
       entries:
-        sel >= 0
+        isCommit && sel >= 0
           ? [
               {
                 key: `hist-${h.id}`,

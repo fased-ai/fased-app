@@ -188,13 +188,22 @@ func TestReadFcodVaultAndBuybackMemoDirectRPC(t *testing.T) {
 	if _, _, _ = eng.readFcodBuybacksOnChain(ctx, "devnet", "", progID, pdas.VaultState); sigCalls != 1 || txCalls != 3 {
 		t.Fatalf("expected global buyback cache hit (sigCalls=%d txCalls=%d)", sigCalls, txCalls)
 	}
-	if st.Buybacks[0].Epoch != 3 || st.Buybacks[0].SolSpent != 1.5 || st.Buybacks[0].FcodBought != 12500 {
+	if st.Buybacks[0].Epoch != 3 || st.Buybacks[0].SolSpent != 1.5 || st.Buybacks[0].FcodBought != 12500 || st.Buybacks[0].Period != "2026-W48" {
 		t.Fatalf("unexpected buyback[0]: %+v", st.Buybacks[0])
 	}
-	if st.Buybacks[1].Epoch != 1 || st.Buybacks[1].SolSpent != 0.75 || st.Buybacks[1].FcodBought != 4000 {
+	if st.Buybacks[1].Epoch != 1 || st.Buybacks[1].SolSpent != 0.75 || st.Buybacks[1].FcodBought != 4000 || st.Buybacks[1].Period != "2026-W46" || st.Buybacks[1].NetLabSol != 0.75 {
 		t.Fatalf("unexpected buyback[1]: %+v", st.Buybacks[1])
 	}
 	if st.TotalBuybackSol != 2.25 || st.TotalBuybackFcod != 16500 {
 		t.Fatalf("unexpected totals: sol=%v fcod=%v", st.TotalBuybackSol, st.TotalBuybackFcod)
+	}
+	// Devnet short stream (< 86400s) preserves canonical 7-day policy release window.
+	binary.LittleEndian.PutUint64(vaultBytes[240:248], 60)
+	stShort, err := eng.readFcodVaultOnChain(ctx, "devnet", "", "", progID, fcodMint, 1_700_302_400)
+	if err != nil {
+		t.Fatalf("readFcodVaultOnChain(60s) failed: %v", err)
+	}
+	if stShort.Policy.StreamDays != 7 {
+		t.Fatalf("expected Policy.StreamDays=7 on 60s devnet stream, got %d", stShort.Policy.StreamDays)
 	}
 }

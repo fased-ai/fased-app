@@ -357,29 +357,50 @@ export function aggregatePastRounds(
   const claimSlots = new Set(bySlot.keys());
   for (const h of history) {
     if (h.roundSlot <= 0 || h.roundSlot === currentSlot) continue;
-    const isCommit = h.kind.toLowerCase().includes("commit");
+    const kind = h.kind.toLowerCase();
+    const isCommit = kind.includes("commit");
+    const isClaimSol = kind.includes("claim_sol");
+    const isClaimSat = kind.includes("claim_sat");
+    const isClaimBtc = kind.includes("claim_btc");
+    const fromOnChain = claimSlots.has(h.roundSlot);
     const existing = bySlot.get(h.roundSlot);
     if (existing) {
-      if (isCommit && (h.amountSol ?? 0) > 0) {
+      if (isCommit && !fromOnChain && (h.amountSol ?? 0) > 0) {
         const comm = solToLamportsBig(h.amountSol);
-        if (!claimSlots.has(h.roundSlot) || existing.committedLamports === 0n) {
-          existing.committedLamports += comm;
-          if (!claimSlots.has(h.roundSlot)) {
-            existing.entryCount += 1;
-          }
-          if (
-            typeof h.selection === "number" &&
-            h.selection >= 0 &&
-            h.selection < 5
-          ) {
-            existing.rangeLamports[h.selection] += comm;
-          }
+        existing.committedLamports += comm;
+        existing.entryCount += 1;
+        if (
+          typeof h.selection === "number" &&
+          h.selection >= 0 &&
+          h.selection < 5
+        ) {
+          existing.rangeLamports[h.selection] += comm;
+        }
+      }
+      if (isClaimSol && (h.amountSol ?? 0) > 0) {
+        if (!fromOnChain || existing.solReturnLamports === 0n) {
+          existing.solReturnLamports += solToLamportsBig(h.amountSol);
+        }
+      }
+      if (isClaimSat && (h.amountSat ?? 0) > 0) {
+        if (!fromOnChain || existing.satAwardedAtoms === 0n) {
+          const sat = solToLamportsBig(h.amountSat);
+          existing.satAwardedAtoms += sat;
+          existing.satVestedAtoms += sat;
+        }
+      }
+      if (isClaimBtc && (h.amountBtc ?? 0) > 0) {
+        if (!fromOnChain || existing.btcAcquiredAtoms === 0n) {
+          existing.btcAcquiredAtoms += BigInt(
+            Math.max(0, Math.round((h.amountBtc ?? 0) * 1e8)),
+          );
         }
       }
       continue;
     }
-    if (!isCommit && !(h.amountSat ?? 0) && !(h.amountBtc ?? 0)) continue;
+    if (!isCommit && !isClaimSol && !isClaimSat && !isClaimBtc) continue;
     const comm = isCommit ? solToLamportsBig(h.amountSol) : 0n;
+    const solRet = isClaimSol ? solToLamportsBig(h.amountSol) : 0n;
     const sat = solToLamportsBig(h.amountSat);
     const btc = BigInt(Math.max(0, Math.round((h.amountBtc ?? 0) * 1e8)));
     const sel =
@@ -402,13 +423,13 @@ export function aggregatePastRounds(
     }
     bySlot.set(h.roundSlot, {
       roundSlot: h.roundSlot,
-      entryCount: 1,
+      entryCount: isCommit ? 1 : 0,
       rangeLamports,
       primarySelection: sel,
       primaryCode:
         typeof h.selection === "number" ? (RANGE_LABELS[sel] ?? "C") : "—",
       committedLamports: comm,
-      solReturnLamports: 0n,
+      solReturnLamports: solRet,
       solUnclaimedLamports: 0n,
       satAwardedAtoms: sat,
       satVestedAtoms: sat,
