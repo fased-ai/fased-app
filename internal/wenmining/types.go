@@ -814,6 +814,7 @@ type ManifestStatus struct {
 	KeyID              string `json:"keyId,omitempty"`
 	Sequence           uint64 `json:"sequence"`
 	Status             string `json:"status,omitempty"`
+	Source             string `json:"source,omitempty"`
 	Compatible         bool   `json:"compatible"`
 	CompatibilityError string `json:"compatibilityError,omitempty"`
 	IssuedAt           int64  `json:"issuedAt,omitempty"`

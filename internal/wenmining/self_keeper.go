@@ -203,15 +203,13 @@ func (e *Engine) SyncManifest(ctx context.Context) (ManifestStatus, error) {
 	}
 	urls := e.manifestURLs
 	if len(urls) == 0 {
-		urls = []string{
-			onchain.WENMiningManifestDefaultURL,
-			onchain.WENMiningManifestMirrorURL,
-			onchain.WENMiningDevnetManifestMirrorURL,
-		}
+		urls = onchain.WENMiningManifestDefaultURLs()
 	}
 	cli := e.manifestHTTPClient()
 	var lastErr error
 	var verified *onchain.WENMiningVerifiedManifest
+	var usedSource string
+	var usedEmbedded bool
 	for _, rawURL := range urls {
 		clean := strings.TrimSpace(rawURL)
 		if clean == "" {
@@ -249,14 +247,29 @@ func (e *Engine) SyncManifest(ctx context.Context) (ManifestStatus, error) {
 			continue
 		}
 		verified = &vm
+		usedSource = clean
 		break
+	}
+	if verified == nil && len(e.embeddedManifest) > 0 {
+		if cur, curErr := e.custody.GetVerifiedMiningManifest(ctx); curErr == nil && cur == nil {
+			if vm, vErr := e.custody.SetVerifiedMiningManifest(ctx, e.embeddedManifest); vErr == nil {
+				verified = &vm
+				usedSource = "embedded"
+				usedEmbedded = true
+			}
+		}
 	}
 
 	nowSec := e.now().UTC().Unix()
 	e.keeperMu.Lock()
 	e.lastManifestSync = nowSec
 	if verified != nil {
-		e.lastSyncErr = ""
+		e.lastManifestSource = usedSource
+		if usedEmbedded && lastErr != nil {
+			e.lastSyncErr = fmt.Sprintf("live mirrors unreachable (%v); seeded embedded fallback", lastErr)
+		} else {
+			e.lastSyncErr = ""
+		}
 	} else if lastErr != nil {
 		e.lastSyncErr = lastErr.Error()
 	}
@@ -283,6 +296,7 @@ func (e *Engine) GetManifestStatus(ctx context.Context) ManifestStatus {
 	}
 	e.keeperMu.Lock()
 	out.LastSyncAt = e.lastManifestSync
+	out.Source = e.lastManifestSource
 	out.LastSyncError = e.lastSyncErr
 	e.keeperMu.Unlock()
 

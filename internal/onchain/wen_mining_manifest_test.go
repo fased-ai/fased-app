@@ -164,6 +164,30 @@ func TestWENMiningManifestVerifyRealSignedPhase1AndGuards(t *testing.T) {
 	}
 }
 
+func TestWENMiningManifestDefaultURLsIncludesGitHubMirror(t *testing.T) {
+	t.Parallel()
+
+	urls := WENMiningManifestDefaultURLs()
+	if len(urls) < 4 {
+		t.Fatalf("expected >= 4 default manifest URLs, got %d: %v", len(urls), urls)
+	}
+	if urls[0] != WENMiningManifestDefaultURL {
+		t.Fatalf("expected primary manifest URL %q first, got %q", WENMiningManifestDefaultURL, urls[0])
+	}
+	foundGitHub := false
+	for _, u := range urls {
+		if !isValidPublicHTTPSURLSyntax(u) {
+			t.Fatalf("default manifest URL %q failed public HTTPS validation", u)
+		}
+		if u == WENMiningManifestGitHubMirrorURL {
+			foundGitHub = true
+		}
+	}
+	if !foundGitHub {
+		t.Fatalf("expected neutral GitHub raw mirror %q in default URLs %v", WENMiningManifestGitHubMirrorURL, urls)
+	}
+}
+
 func FuzzVerifyWENMiningManifest(f *testing.F) {
 	f.Add([]byte(realPhase1ManifestJSON))
 	f.Add([]byte(`{"version":1,"keyId":"bad"}`))
