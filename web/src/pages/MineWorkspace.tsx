@@ -152,6 +152,7 @@ import {
   type UserChartMarker,
 } from "./mine/MineMarketChart";
 import {
+  aggregatePastRounds,
   MineActiveSessionsStrip,
   MineRecordsPanel,
   type RecordsTab,
@@ -345,7 +346,20 @@ function loadStoredUi(): {
         : null;
     if (!raw) return {};
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    const out = { ...parsed } as {
+      composerTab?: ComposerTab;
+      recordsTab?: RecordsTab | string;
+      mobileView?: "mine" | "chart" | "activity";
+    };
+    if (out.recordsTab === "claims") {
+      out.recordsTab = "active";
+    }
+    return out as {
+      composerTab?: ComposerTab;
+      recordsTab?: RecordsTab;
+      mobileView?: "mine" | "chart" | "activity";
+    };
   } catch {
     return {};
   }
@@ -1725,7 +1739,6 @@ export function MineWorkspace() {
         actionLabel: "Claim →",
         onAction: () => {
           navigate("mine");
-          setRecordsTab("claims");
           setComposerTab("claim");
         },
       });
@@ -3318,7 +3331,6 @@ export function MineWorkspace() {
       return;
     }
     setComposerTab("claim");
-    setRecordsTab("claims");
     setMobileView("mine");
     highlightSlotTemporarily(slot);
   }
@@ -3954,7 +3966,6 @@ export function MineWorkspace() {
       if (subRoute === "mine" && (e.key === "c" || e.key === "C")) {
         e.preventDefault();
         handleComposerTabChange("claim");
-        setRecordsTab("claims");
         return;
       }
       if (subRoute === "mine" && (e.key === "f" || e.key === "F")) {
@@ -4304,7 +4315,6 @@ export function MineWorkspace() {
       }
       if (claimBadgeCount > 0) {
         handleComposerTabChange("claim");
-        setRecordsTab("claims");
       }
     },
   };
@@ -4454,6 +4464,28 @@ export function MineWorkspace() {
     protoStats && protoStats.lpSatMin > 0
       ? Math.min(100, (protoStats.lpSat / protoStats.lpSatMin) * 100)
       : 0;
+
+  const stripStats = useMemo(() => {
+    const past = aggregatePastRounds(
+      portfolio?.claimItems ?? [],
+      portfolio?.history ?? [],
+      round?.roundSlot ?? 0,
+    );
+    if (past.length === 0) {
+      return { count: 0, winRatePct: null as number | null, netSol: 0 };
+    }
+    let hits = 0;
+    let netLamports = 0n;
+    for (const r of past) {
+      if (r.committedLamports > 0n && r.satAwardedAtoms > 0n) hits += 1;
+      netLamports += r.solReturnLamports - r.committedLamports;
+    }
+    return {
+      count: past.length,
+      winRatePct: Math.round((hits * 100) / past.length),
+      netSol: Number(netLamports) / 1e9,
+    };
+  }, [portfolio?.claimItems, portfolio?.history, round?.roundSlot]);
 
   return (
     <section
@@ -4909,9 +4941,8 @@ export function MineWorkspace() {
                   <div className="wrx-dp-seg" role="group">
                     {(
                       [
-                        ["standard", "Standard"],
-                        ["trader", "Trader"],
-                        ["focus", "Focus"],
+                        ["default", "Default"],
+                        ["flipped", "Flipped"],
                       ] as [LayoutPresetPref, string][]
                     ).map(([val, label]) => (
                       <button
@@ -4922,7 +4953,7 @@ export function MineWorkspace() {
                           updateDisplayPrefs({ layoutPreset: val })
                         }
                       >
-                        {label}
+                        {t(label)}
                       </button>
                     ))}
                   </div>
@@ -5161,13 +5192,15 @@ export function MineWorkspace() {
               stakedSat={stakedSat}
               userPoolSharePct={staking?.sharePct ?? null}
               change24hPct={change24hPct}
-              claimBadgeCount={claimBadgeCount}
+              winRatePct={stripStats.winRatePct}
+              netSol={stripStats.netSol}
+              settledRoundsCount={stripStats.count}
               selectedWalletId={selectedWalletId}
               onOpenMarkets={() => setMarketsOpen(true)}
               onOpenRules={() => setRulesOpen(true)}
-              onOpenClaim={() => {
-                setComposerTab("claim");
-                setRecordsTab("claims");
+              onOpenJournal={() => {
+                setRecordsTab("journal");
+                setMobileView("activity");
               }}
               onNavigateSub={(sub) => navigate(`mine/${sub}`)}
             />
@@ -5404,8 +5437,14 @@ export function MineWorkspace() {
                 userWeightsBps={weightsBps}
                 cluster={cluster}
                 selectedWalletId={selectedWalletId}
+                walletOwner={walletOwner}
+                onOpenClaim={() => handleComposerTabChange("claim")}
+                onSyncArchive={() => void handleSyncWalletArchive()}
+                syncingArchive={syncingArchive}
+                onPersistJournalNote={(slot, note, tags) =>
+                  void handlePersistJournalNote(slot, note, tags)
+                }
                 busy={busy}
-                claimProgress={claimProgress}
                 error={error}
                 inspectedRoundSlot={inspectedMarketRound?.roundSlot ?? null}
                 highlightedSlot={highlightedSlot}
@@ -5425,10 +5464,6 @@ export function MineWorkspace() {
                   void handleClaimAsset(asset, item)
                 }
                 onClaimAll={() => void handleClaimAll()}
-                onClaimAndStake={() => void handleClaimAndStake()}
-                onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
-                onCloseNonce={(it) => void handleCloseNonce(it)}
-                onReclaimLp={(it) => void handleReclaimLp(it)}
                 onClaimWinRound={handleClaimUserRound}
                 onClonePosition={handleClonePosition}
                 onLoadCurveWeights={(weights) => {
@@ -5895,7 +5930,6 @@ export function MineWorkspace() {
                 className="wrx-tel-action mine-tel-action"
                 onClick={() => {
                   setComposerTab("claim");
-                  setRecordsTab("claims");
                 }}
               >
                 Unclaimed {claimBadgeCount}

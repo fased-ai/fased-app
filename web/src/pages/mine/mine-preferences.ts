@@ -4,7 +4,7 @@
 import type { SoundMode } from "./mine-trading-ux";
 
 export type FontScalePref = "compact" | "default" | "large";
-export type LayoutPresetPref = "standard" | "trader" | "focus";
+export type LayoutPresetPref = "default" | "flipped";
 export type CornerStylePref = "sharp" | "soft";
 
 export interface MineDisplayPrefs {
@@ -21,7 +21,7 @@ export const DEFAULT_MINE_DISPLAY_PREFS: Readonly<MineDisplayPrefs> =
   Object.freeze({
     fontScale: "default",
     soundMode: "all",
-    layoutPreset: "standard",
+    layoutPreset: "default",
     cornerStyle: "sharp",
     chartHeightPx: null,
     showPreviewBands: true,
@@ -36,11 +36,6 @@ const ALLOWED_FONT_SCALES: readonly FontScalePref[] = [
   "large",
 ];
 const ALLOWED_SOUND_MODES: readonly SoundMode[] = ["all", "important", "muted"];
-const ALLOWED_LAYOUTS: readonly LayoutPresetPref[] = [
-  "standard",
-  "trader",
-  "focus",
-];
 const ALLOWED_CORNERS: readonly CornerStylePref[] = ["sharp", "soft"];
 
 function ownerKey(owner: string | null | undefined): string {
@@ -69,9 +64,14 @@ export function sanitizeMineDisplayPrefs(raw: unknown): MineDisplayPrefs {
     soundMode: ALLOWED_SOUND_MODES.includes(src.soundMode as SoundMode)
       ? (src.soundMode as SoundMode)
       : DEFAULT_MINE_DISPLAY_PREFS.soundMode,
-    layoutPreset: ALLOWED_LAYOUTS.includes(src.layoutPreset as LayoutPresetPref)
-      ? (src.layoutPreset as LayoutPresetPref)
-      : DEFAULT_MINE_DISPLAY_PREFS.layoutPreset,
+    layoutPreset:
+      src.layoutPreset === "trader" || src.layoutPreset === "flipped"
+        ? "flipped"
+        : src.layoutPreset === "standard" ||
+            src.layoutPreset === "focus" ||
+            src.layoutPreset === "default"
+          ? "default"
+          : DEFAULT_MINE_DISPLAY_PREFS.layoutPreset,
     cornerStyle: ALLOWED_CORNERS.includes(src.cornerStyle as CornerStylePref)
       ? (src.cornerStyle as CornerStylePref)
       : DEFAULT_MINE_DISPLAY_PREFS.cornerStyle,

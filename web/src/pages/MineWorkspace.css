@@ -279,12 +279,13 @@
   background: var(--wt-raised-2);
 }
 
-/* 3-Column WEN Desktop Viewport-Locked Grid */
+/* 2-Column Option A WEN Desktop Viewport-Locked Grid + Flat Top Market Strip */
 .mine-grid-3col {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr) 334px;
+  grid-template-columns: minmax(0, 1fr) 334px;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 8px;
   padding: 8px;
   align-items: stretch;
@@ -294,7 +295,7 @@
 
 @media (min-width: 1600px) {
   .mine-grid-3col {
-    grid-template-columns: 250px minmax(0, 1fr) 360px;
+    grid-template-columns: minmax(0, 1fr) 360px;
   }
 }
 
@@ -305,7 +306,12 @@
   min-height: 0;
 }
 
-.mine-left-rail,
+.mine-left-rail {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  overflow: hidden;
+}
+
 .mine-center-col {
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -2988,20 +2994,21 @@
 
 /* --- 0.1 & 0.4 Shell Grid, Radii, Primary CTA & Scrollbars --- */
 .wrx.fased-mine-root .mine-grid-3col {
-  grid-template-columns: 232px minmax(0, 1fr) 334px;
+  grid-template-columns: minmax(0, 1fr) 334px;
+  grid-template-rows: auto minmax(0, 1fr);
   gap: 10px;
   padding: 10px 12px 12px;
 }
 
 @media (min-width: 1600px) {
   .wrx.fased-mine-root .mine-grid-3col {
-    grid-template-columns: 250px minmax(0, 1fr) 360px;
+    grid-template-columns: minmax(0, 1fr) 360px;
   }
 }
 
-@media (max-width: 1280px) and (min-width: 1181px) {
+@media (max-width: 1280px) and (min-width: 769px) {
   .wrx.fased-mine-root .mine-grid-3col {
-    grid-template-columns: 216px minmax(0, 1fr) 316px;
+    grid-template-columns: minmax(0, 1fr) 316px;
   }
 }
 
@@ -3015,8 +3022,15 @@
 }
 
 .wrx.fased-mine-root .mine-left-rail {
-  padding: 12px;
-  gap: 10px;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  overflow: hidden;
+  min-height: 44px;
+  padding: 6px 14px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
 }
 
 .wrx.fased-mine-root .mine-shortcut-glyph {
@@ -5566,16 +5580,6 @@ dialog.mine-dialog .wrx-inline-form button {
     overflow: hidden;
   }
 
-  .wrx.fased-mine-root .mine-mobile-market-strip {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 8px 12px 0;
-    padding: 8px 12px;
-    border-radius: 10px;
-    background: var(--wt-surface);
-  }
-
   .wrx.fased-mine-root .mine-grid-3col {
     grid-template-columns: minmax(0, 1fr) 320px;
     overflow: hidden;
@@ -5583,12 +5587,15 @@ dialog.mine-dialog .wrx-inline-form button {
     min-height: 0;
   }
 
-  .wrx.fased-mine-root .mine-left-rail {
-    display: none;
+  .wrx.fased-mine-root[data-layout="flipped"] .mine-grid-3col {
+    grid-template-columns: 320px minmax(0, 1fr);
   }
 }
 
 @media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-left-rail {
+    display: none;
+  }
   .wrx.fased-mine-root.mine-shell.is-mine-terminal {
     height: auto;
     overflow: visible;
@@ -11744,32 +11751,131 @@ dialog.mine-dialog .wrx-strat-import-area {
   border-radius: 0;
 }
 
-@media (min-width: 1024px) {
-  /* Trader Layout: Composer Left, Wide Chart+Positions Center, Info Rail Right */
-  .wrx.fased-mine-root[data-layout="trader"] .mine-grid-3col {
-    grid-template-columns: 334px minmax(0, 1fr) 232px;
+@media (min-width: 769px) {
+  /* Option A Top Market Strip: single flat 44px row + clickable inline telemetry */
+  .wrx.fased-mine-root .mine-rail-article {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    width: 100%;
+    min-height: 32px;
   }
 
-  .wrx.fased-mine-root[data-layout="trader"] .mine-composer {
-    order: 1;
+  .wrx.fased-mine-root .mine-strip-market {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
   }
 
-  .wrx.fased-mine-root[data-layout="trader"] .mine-center-col {
-    order: 2;
+  .wrx.fased-mine-root .mine-rail-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: none;
+    margin: 0;
   }
 
-  .wrx.fased-mine-root[data-layout="trader"] .mine-left-rail {
-    order: 3;
+  .wrx.fased-mine-root .mine-rail-price-dl > div {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 10px;
   }
 
-  /* Focus Layout: Maximum-Width Chart/Positions + Right Composer (Compact Left Rail Hidden) */
-  .wrx.fased-mine-root[data-layout="focus"] .mine-grid-3col {
-    grid-template-columns: minmax(0, 1fr) 334px;
+  .wrx.fased-mine-root .mine-rail-price-dl dt {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
   }
 
-  .wrx.fased-mine-root[data-layout="focus"] .mine-left-rail {
+  .wrx.fased-mine-root .mine-rail-price-dl dd {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    font-size: 17px;
+    line-height: 1.1;
+  }
+
+  .wrx.fased-mine-root .mine-strip-user-stats {
+    display: inline-flex;
+    align-items: center;
+    gap: 18px;
+    flex: none;
+  }
+
+  .wrx.fased-mine-root .mine-strip-stat {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    padding: 4px 2px;
+    margin: 0;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+    color: inherit;
+    font-size: 12px;
+    line-height: 1.2;
+    cursor: pointer;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .wrx.fased-mine-root .mine-strip-stat > span {
+    color: var(--wt-muted);
+    font-weight: 500;
+  }
+
+  .wrx.fased-mine-root .mine-strip-stat > b {
+    color: var(--wt-text);
+    font-weight: 600;
+  }
+
+  .wrx.fased-mine-root .mine-strip-stat:hover > span {
+    color: var(--wt-text);
+  }
+
+  .wrx.fased-mine-root .mine-center-col {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .wrx.fased-mine-root .mine-composer {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  /* Flipped Layout: Composer Left, Wide Chart+Dock Right */
+  .wrx.fased-mine-root[data-layout="flipped"] .mine-grid-3col {
+    grid-template-columns: 334px minmax(0, 1fr);
+  }
+
+  .wrx.fased-mine-root[data-layout="flipped"] .mine-composer {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .wrx.fased-mine-root[data-layout="flipped"] .mine-center-col {
+    grid-column: 2;
+    grid-row: 2;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1080px) {
+  .wrx.fased-mine-root .mine-strip-hide-md {
     display: none;
   }
+}
+
+@media (min-width: 1600px) {
+  .wrx.fased-mine-root[data-layout="flipped"] .mine-grid-3col {
+    grid-template-columns: 360px minmax(0, 1fr);
+  }
+}
+
+.wrx.fased-mine-root .mine-round-journal-wrap {
+  padding-top: 4px;
 }
 
 /* 7. Stage 2 & Perp-Order-Style Chart Overlay + Pro Chart Tools */

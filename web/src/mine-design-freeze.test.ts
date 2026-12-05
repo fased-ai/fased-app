@@ -95,13 +95,11 @@ const mineFiles = [
 ] as const;
 
 describe("Mine terminal Design Freeze & end-user copy invariants", () => {
-  it("preserves desktop 100dvh lock, 3-column independent scroll, and sticky composer chrome", () => {
+  it("preserves desktop 100dvh lock, 2-column independent scroll, and sticky composer chrome", () => {
     expect(mineCss).toMatch(
       /\.mine-shell\.is-mine-terminal\s*\{[^}]*overflow:\s*hidden/s,
     );
-    expect(mineCss).toMatch(
-      /\.mine-left-rail,\s*\n\.mine-center-col\s*\{[^}]*overflow-y:\s*auto/s,
-    );
+    expect(mineCss).toMatch(/\.mine-center-col\s*\{[^}]*overflow-y:\s*auto/s);
     expect(mineCss).toMatch(
       /\.mine-composer-body\s*\{[^}]*overflow-y:\s*auto/s,
     );
@@ -960,8 +958,9 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
   });
 
   it("verifies Stage 0-4 display preferences, chart pro indicators, journal analytics, and zero-lookahead pipeline engine", () => {
-    // Stage 0/1 Display preferences sanitization (Sharp default, strict bounds)
+    // Stage 0/1 Display preferences sanitization (Sharp default, 2-col Option A layout migration, strict bounds)
     expect(DEFAULT_MINE_DISPLAY_PREFS.cornerStyle).toBe("sharp");
+    expect(DEFAULT_MINE_DISPLAY_PREFS.layoutPreset).toBe("default");
     const cleanPrefs = sanitizeMineDisplayPrefs({
       fontScale: "bogus",
       cornerStyle: "soft",
@@ -973,7 +972,10 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     });
     expect(cleanPrefs.fontScale).toBe("default");
     expect(cleanPrefs.cornerStyle).toBe("soft");
-    expect(cleanPrefs.layoutPreset).toBe("trader");
+    expect(cleanPrefs.layoutPreset).toBe("flipped");
+    expect(
+      sanitizeMineDisplayPrefs({ layoutPreset: "focus" }).layoutPreset,
+    ).toBe("default");
     expect(cleanPrefs.chartHeightPx).toBe(380);
     expect(
       sanitizeMineDisplayPrefs({ chartHeightPx: 999 }).chartHeightPx,
