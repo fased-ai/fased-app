@@ -735,6 +735,7 @@ export const mineCopy = {
     "스왑 방향 전환",
     "Takas yönünü değiştir",
   ],
+  Flipped: ["Зеркало", "Invertido", "反转", "반전", "Ters"],
   Flow: ["Поток", "Flujo", "分配流", "배분 흐름", "Akış"],
   Focus: ["Фокус", "Foco", "偏好", "선호", "Odak"],
   "Focus round on chart": [
@@ -834,6 +835,7 @@ export const mineCopy = {
     "그리기 모드 유지",
     "Çizim modunu koru",
   ],
+  Journal: ["Журнал", "Diario", "交易日志", "저널", "Günlük"],
   Key: ["Важные", "Clave", "重要", "주요", "Önemli"],
   "Keyboard shortcuts": [
     "Горячие клавиши",

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "../../components/shared";
 import { useUI } from "../../ui-preferences";
 import type {
@@ -26,6 +26,12 @@ import {
   solToLamportsBig,
 } from "./mine-format";
 import {
+  loadRoundNotes,
+  saveRoundNote,
+  type JournalRoundInput,
+  type JournalSessionInput,
+} from "./mine-journal-analytics";
+import {
   RANGE_SPECTRUM_COLORS,
   type FocusedMarketRound,
 } from "./MineMarketChart";
@@ -36,6 +42,12 @@ import {
   resolveTxStatusMeta,
 } from "./mine-trading-ux";
 
+const MineTradingJournal = lazy(() =>
+  import("./MineTradingJournal").then((m) => ({
+    default: m.MineTradingJournal,
+  })),
+);
+
 const RANGE_TEXT = [
   "var(--wt-danger)",
   "var(--wt-range-b)",
@@ -44,7 +56,8 @@ const RANGE_TEXT = [
   "var(--wt-cyan-text)",
 ] as const;
 
-export type RecordsTab = "active" | "rounds" | "claims" | "activity" | "market";
+export type RecordsTab =
+  "active" | "rounds" | "journal" | "activity" | "market";
 
 function bigStr(v?: string | null): bigint {
   return typeof v === "string" && /^[0-9]+$/.test(v) ? BigInt(v) : 0n;
@@ -1439,18 +1452,18 @@ interface MineRecordsPanelProps {
     item?: ClaimableRoundItem,
   ) => void;
   onClaimAll: () => void;
-  onClaimAndStake?: () => void;
-  onClaimStakingBtc: () => void;
-  onCloseNonce?: (item: ClaimableRoundItem) => void;
-  onReclaimLp?: (item: ClaimableRoundItem) => void;
   onClaimWinRound?: (slot: number) => void;
   onLoadCurveFromSlot: (selection: number) => void;
   onLoadCurveWeights?: (weightsBps: number[]) => void;
   onClonePosition?: (weightsBps: number[], amountSol?: string) => void;
   highlightedSlot?: number | null;
   resetFocusSeq?: number;
+  walletOwner?: string | null;
+  onOpenClaim?: () => void;
+  onSyncArchive?: () => void;
+  syncingArchive?: boolean;
+  onPersistJournalNote?: (slot: number, note: string, tags: string[]) => void;
   onNavigateSub: (sub: "assets" | "stake" | "portfolio") => void;
-  claimProgress?: { current: number; total: number } | null;
 }
 
 export function MineRecordsPanel({
@@ -1479,24 +1492,66 @@ export function MineRecordsPanel({
   onCloseSession,
   onClaimAsset,
   onClaimAll,
-  onClaimAndStake,
-  onClaimStakingBtc,
-  onCloseNonce,
-  onReclaimLp,
   onClaimWinRound,
   onLoadCurveFromSlot,
   onLoadCurveWeights,
   onClonePosition,
   highlightedSlot = null,
   resetFocusSeq = 0,
+  walletOwner = null,
+  onOpenClaim,
+  onSyncArchive,
+  syncingArchive = false,
+  onPersistJournalNote,
   onNavigateSub,
-  claimProgress = null,
 }: MineRecordsPanelProps) {
   const { t } = useUI();
   const panelRef = useRef<HTMLElement | null>(null);
   const [lookupOpen, setLookupOpen] = useState(false);
   const [lookupInput, setLookupInput] = useState("");
   const [focusedSlot, setFocusedSlot] = useState<number | null>(null);
+  const noteOwner = walletOwner || selectedWalletId || "default";
+  const [roundNotes, setRoundNotes] = useState<Record<string, string>>(() =>
+    loadRoundNotes(noteOwner),
+  );
+  const [roundTags, setRoundTags] = useState<Record<string, string[]>>({});
+
+  useEffect(() => {
+    const localNotes = loadRoundNotes(noteOwner);
+    const mergedNotes: Record<string, string> = { ...localNotes };
+    const mergedTags: Record<string, string[]> = {};
+    if (portfolio?.journalNotes) {
+      for (const [k, rec] of Object.entries(portfolio.journalNotes)) {
+        if (rec.note) mergedNotes[k] = rec.note;
+        if (Array.isArray(rec.tags) && rec.tags.length > 0) {
+          mergedTags[k] = rec.tags;
+        }
+      }
+    }
+    setRoundNotes(mergedNotes);
+    setRoundTags(mergedTags);
+  }, [noteOwner, portfolio?.journalNotes]);
+
+  const handleSaveRoundNote = (slot: string, text: string, tags?: string[]) => {
+    const nextTags = tags ?? roundTags[slot] ?? [];
+    setRoundNotes(saveRoundNote(noteOwner, slot, text));
+    setRoundTags((prev) => {
+      const next = { ...prev };
+      if (nextTags.length > 0) next[slot] = nextTags;
+      else delete next[slot];
+      return next;
+    });
+    const slotNum = Number(slot);
+    if (onPersistJournalNote && Number.isInteger(slotNum) && slotNum > 0) {
+      onPersistJournalNote(slotNum, text, nextTags);
+    }
+  };
+
+  const protoRoundBySlot = useMemo(() => {
+    const m = new Map<string, LeaderboardRound>();
+    for (const r of protocolRounds) m.set(String(r.roundSlot), r);
+    return m;
+  }, [protocolRounds]);
 
   useEffect(() => {
     if (resetFocusSeq > 0) setFocusedSlot(null);
@@ -1617,29 +1672,6 @@ export function MineRecordsPanel({
     };
   }, [pastRounds]);
 
-  // Accurate Claims badge: current-round ready entries + distinct other unclaimed rounds + staking BTC
-  const stakingBtcReady = staking?.claimableBtc ?? 0;
-  const currentReadyEntryCount = useMemo(() => {
-    if (!viewedSettled) return 0;
-    return claimItems.filter(
-      (c) =>
-        c.roundSlot === viewedSlot &&
-        (itemHasUnclaimedSol(c) ||
-          itemHasUnclaimedSat(c) ||
-          itemHasUnclaimedBtc(c)),
-    ).length;
-  }, [claimItems, viewedSlot, viewedSettled]);
-  const otherUnclaimedRoundsCount = useMemo(
-    () =>
-      pastRounds.filter((r) => r.hasUnclaimed && r.roundSlot !== viewedSlot)
-        .length,
-    [pastRounds, viewedSlot],
-  );
-  const claimBadgeCount =
-    currentReadyEntryCount +
-    otherUnclaimedRoundsCount +
-    (stakingBtcReady > 0 ? 1 : 0);
-
   const hasUnrevealedDirect =
     !isPinnedRound &&
     phase === "REVEAL" &&
@@ -1748,7 +1780,7 @@ export function MineRecordsPanel({
     if (!Number.isFinite(slotNum) || slotNum < 0) return;
     setFocusedSlot(Math.floor(slotNum));
     setLookupOpen(false);
-    onTabChange("claims");
+    onTabChange("active");
   };
 
   const canClaimViewedSol =
@@ -1975,14 +2007,11 @@ export function MineRecordsPanel({
           <button
             type="button"
             role="tab"
-            aria-selected={activeTab === "claims"}
-            aria-pressed={activeTab === "claims"}
-            onClick={() => onTabChange("claims")}
+            aria-selected={activeTab === "journal"}
+            aria-pressed={activeTab === "journal"}
+            onClick={() => onTabChange("journal")}
           >
-            <span>{t("Claims")}</span>
-            {claimBadgeCount > 0 && (
-              <em className="mine-tab-badge is-alert">{claimBadgeCount}</em>
-            )}
+            <span>{t("Journal")}</span>
           </button>
           <button
             type="button"
@@ -2016,7 +2045,11 @@ export function MineRecordsPanel({
                   onClaimWinRound(latestUnclaimedWin.slot);
                 } else {
                   setFocusedSlot(latestUnclaimedWin.slot);
-                  onTabChange("claims");
+                  if (onOpenClaim) {
+                    onOpenClaim();
+                  } else {
+                    onTabChange("active");
+                  }
                 }
               }}
             >
@@ -2658,9 +2691,11 @@ export function MineRecordsPanel({
                   className="mine-link-btn"
                   onClick={() => {
                     setFocusedSlot(pastRounds[0].roundSlot);
-                    onTabChange(
-                      pastRounds[0].hasUnclaimed ? "claims" : "active",
-                    );
+                    if (pastRounds[0].hasUnclaimed && onOpenClaim) {
+                      onOpenClaim();
+                    } else {
+                      onTabChange("active");
+                    }
                   }}
                 >
                   {pastRounds[0].hasUnclaimed
@@ -2855,9 +2890,11 @@ export function MineRecordsPanel({
                             disabled={busy}
                             onClick={() => {
                               setFocusedSlot(pr.roundSlot);
-                              onTabChange(
-                                pr.hasUnclaimed ? "claims" : "active",
-                              );
+                              if (pr.hasUnclaimed && onOpenClaim) {
+                                onOpenClaim();
+                              } else {
+                                onTabChange("active");
+                              }
                             }}
                           >
                             {pr.hasUnclaimed ? "Claim" : "Open"}
@@ -2888,28 +2925,66 @@ export function MineRecordsPanel({
         </div>
       )}
 
-      {activeTab === "claims" && (
-        <div className="wrx-round-claims-wrap">
-          <MineClaimsPanel
-            portfolio={portfolio}
-            staking={staking}
-            stats={stats}
-            round={round}
-            currentSlot={currentSlot}
-            focusedSlot={focusedSlot}
-            selectedWalletId={selectedWalletId}
-            busy={busy}
-            hideTitle={true}
-            claimProgress={claimProgress}
-            onClaimAsset={onClaimAsset}
-            onClaimAll={onClaimAll}
-            onClaimAndStake={onClaimAndStake}
-            onClaimStakingBtc={onClaimStakingBtc}
-            onCloseNonce={onCloseNonce}
-            onReclaimLp={onReclaimLp}
-            onSelectRound={setFocusedSlot}
-            onAddWallet={onAddWallet}
-          />
+      {activeTab === "journal" && (
+        <div className="mine-round-journal-wrap">
+          {!selectedWalletId ? (
+            <p className="wrx-muted-line">
+              Select a wallet to view your trading journal.
+            </p>
+          ) : (
+            <Suspense fallback={<p className="wrx-muted-line">Loading…</p>}>
+              <MineTradingJournal
+                rounds={pastRounds.map<JournalRoundInput>((r) => {
+                  const pr = protoRoundBySlot.get(String(r.roundSlot));
+                  return {
+                    roundSlot: r.roundSlot,
+                    committedSol: Number(r.committedLamports) / 1e9,
+                    returnedSol: Number(r.solReturnLamports) / 1e9,
+                    satAwarded: Number(r.satAwardedAtoms) / 1e9,
+                    btcAwarded: Number(r.btcAcquiredAtoms) / 1e8,
+                    curveWeightsBps: r.curveWeights,
+                    startSec:
+                      pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : null),
+                    winningRange: pr?.winningRange ?? null,
+                    innerBps: pr?.innerBps ?? null,
+                    outerBps: pr?.outerBps ?? null,
+                  };
+                })}
+                epochSec={stats?.epoch ?? null}
+                sessions={sessions.map<JournalSessionInput>((s) => {
+                  const curveBps =
+                    Array.isArray(s.curve) && s.curve.length === 80
+                      ? [0, 1, 2, 3, 4].map((bi) => {
+                          let sum = 0;
+                          for (let k = bi * 16; k < (bi + 1) * 16; k++) {
+                            sum += s.curve[k] ?? 0;
+                          }
+                          return Math.round(sum * 10_000);
+                        })
+                      : null;
+                  return {
+                    id: s.id,
+                    name: s.strategyId || s.id,
+                    status: s.status,
+                    roundsPlayed: s.roundsPlayed ?? 0,
+                    roundsCount: s.roundsCount ?? 0,
+                    committedSol: s.totalCommittedSol ?? s.depositSol ?? 0,
+                    returnedSol: s.totalClaimedSol ?? 0,
+                    curveWeightsBps: curveBps,
+                  };
+                })}
+                notes={roundNotes}
+                tagsBySlot={roundTags}
+                onSaveNote={handleSaveRoundNote}
+                onSyncArchive={onSyncArchive}
+                syncingArchive={syncingArchive}
+                onOpenRound={(slot) => {
+                  setFocusedSlot(slot);
+                  onTabChange("active");
+                }}
+              />
+            </Suspense>
+          )}
         </div>
       )}
 

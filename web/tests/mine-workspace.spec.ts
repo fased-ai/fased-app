@@ -200,16 +200,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .click();
   await expect(sessionsTable).toContainText("Stopped");
 
-  // 3. Check WEN 5-tab middle dock: Active | Rounds | Claims | Activity | Market.
+  // 3. Check WEN 5-tab middle dock: Active | Rounds | Journal | Activity | Market, plus Composer Claim tab.
   const recordsTabs = page.getByRole("tablist", {
     name: "Mining records and claims",
     exact: true,
   });
-  await recordsTabs.getByRole("tab", { name: /^Claims/ }).click();
+  await recordsTabs.getByRole("tab", { name: /^Journal/ }).click();
   await expect(
-    page
-      .getByRole("region", { name: "Claims" })
-      .or(page.locator('section[aria-label="Claims"]')),
+    page.getByText(/Journal|Hit %|Retention/i).first(),
   ).toBeVisible();
   await recordsTabs.getByRole("tab", { name: /^Market/ }).click();
   await expect(
@@ -219,6 +217,29 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     }),
   ).toBeVisible();
   await expect(page.getByText("Assets & Leaderboard ↗")).toBeVisible();
+  if (isMobile) {
+    await mobileViews.getByRole("button", { name: /^Claim/ }).click();
+    await expect(
+      page
+        .getByRole("region", { name: "Claims" })
+        .or(page.locator('section[aria-label="Claims"]')),
+    ).toBeVisible();
+    await mobileViews
+      .getByRole("button", { name: "Mine", exact: true })
+      .click();
+  } else {
+    const composerTabs = page.getByRole("tablist", {
+      name: "Composer mode",
+      exact: true,
+    });
+    await composerTabs.getByRole("tab", { name: /^Claim/ }).click();
+    await expect(
+      page
+        .getByRole("region", { name: "Claims" })
+        .or(page.locator('section[aria-label="Claims"]')),
+    ).toBeVisible();
+    await composerTabs.getByRole("tab", { name: /^Mine/ }).click();
+  }
 
   // 4. Navigate Assets, Stake, Portfolio, Strategies subpages.
   const subnav = page.getByRole("navigation", {
