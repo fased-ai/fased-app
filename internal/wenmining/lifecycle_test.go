@@ -411,3 +411,68 @@ func TestAutoDrainFinalizesDeactivateOnceCleared(t *testing.T) {
 		t.Fatalf("expected auto-drain to finalize Stage 0 inactive, got life=%+v sk=%+v", life, sk2)
 	}
 }
+
+func TestEnsureSelfKeeperActiveWhenWalletBound(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	svc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = svc.Close() })
+
+	eng, err := NewEngine(Config{
+		DataDir:           t.TempDir(),
+		Custody:           svc,
+		FixtureMode:       true,
+		RequireActivation: true,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+
+	// Cannot enable SelfKeeper before mining is activated or wallet is bound.
+	if eng.EnsureSelfKeeperActive(ctx) {
+		t.Fatal("expected EnsureSelfKeeperActive=false before ActivateMining")
+	}
+	if _, err := eng.ActivateMining(ctx); err != nil {
+		t.Fatalf("ActivateMining: %v", err)
+	}
+	if eng.EnsureSelfKeeperActive(ctx) {
+		t.Fatal("expected EnsureSelfKeeperActive=false without bound mining wallet")
+	}
+
+	w, err := svc.CreateNativeWallet(ctx, "Auto Keeper Wallet", custody.RoleMining, "https://devnet.helius-rpc.com/?api-key=secret123")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
+	w, err = svc.UpdatePolicy(ctx, w.ID, custody.WalletPolicy{
+		Role:              custody.RoleMining,
+		ApprovalMode:      custody.ApprovalBoundedAuto,
+		AutoApproveMaxUSD: 50,
+		Operations:        custody.AllMiningOperations(),
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetQAProgramID},
+		SOLCap:            custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 250_000_000, MaxDailyRaw: 1_000_000_000},
+		Mining: &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetQAProgramID,
+			LedgerID:              onchain.WENMiningDevnetQALedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetQAELFSHA256,
+			MaxSOLPerRoundLamport: 250_000_000,
+			MaxDailySOLLamports:   1_000_000_000,
+			AutoClaim:             true,
+		},
+	}, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	if !eng.EnsureSelfKeeperActive(ctx) {
+		t.Fatal("expected EnsureSelfKeeperActive=true once mining is active and wallet is bound")
+	}
+	life := eng.GetLifecycleStatus(ctx, "devnet", w.ID)
+	if !life.SelfKeeperEnabled || !life.SelfKeeper.Running {
+		t.Fatalf("expected SelfKeeper enabled and running automatically, got %+v", life)
+	}
+}

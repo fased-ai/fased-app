@@ -269,13 +269,8 @@ func (e *Engine) ActivateMining(ctx context.Context) (MiningLifecycleStatus, err
 	if e.priceRecorder != nil {
 		e.priceRecorder.Start(e.longLivedCtx())
 	}
-	if !e.fixture && e.IsSelfKeeperEnabled() {
-		_, _, _, w := e.resolveActiveRPCHostAndFallback(ctx, "devnet", "")
-		if w != nil && w.Policy.Mining != nil {
-			e.Start(e.longLivedCtx())
-		}
-	}
 	if !e.fixture {
+		_ = e.EnsureSelfKeeperActive(ctx)
 		e.StartWSWatcher(e.longLivedCtx(), "devnet")
 		if e.IsMainnetEnabled(ctx) {
 			e.StartWSWatcher(e.longLivedCtx(), "mainnet-beta")
@@ -283,6 +278,43 @@ func (e *Engine) ActivateMining(ctx context.Context) (MiningLifecycleStatus, err
 	}
 	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
 	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
+}
+
+// EnsureSelfKeeperActive automatically enables and starts SelfKeeper whenever mining is active
+// (not stopping) and at least one mining wallet with verified RPC is ready.
+func (e *Engine) EnsureSelfKeeperActive(ctx context.Context) bool {
+	if e == nil || !e.IsMiningEnabled() || e.IsMiningStopping() {
+		return false
+	}
+	clusters := []string{"devnet"}
+	if e.IsMainnetEnabled(ctx) {
+		clusters = append(clusters, "mainnet-beta")
+	}
+	var activeCluster string
+	var activeWalletID string
+	for _, c := range clusters {
+		_, rpcVerified, _, wallet := e.resolveActiveRPCHostAndFallback(ctx, c, "")
+		if wallet == nil || wallet.Policy.Mining == nil {
+			continue
+		}
+		if !e.fixture && !rpcVerified {
+			continue
+		}
+		activeCluster = normalizeCluster(wallet.Policy.Mining.Cluster)
+		activeWalletID = wallet.ID
+		break
+	}
+	if activeWalletID == "" {
+		return false
+	}
+	if err := e.writeSetting(ctx, settingSelfKeeperEnabled, "true"); err != nil {
+		return false
+	}
+	e.Start(e.longLivedCtx())
+	if !e.fixture {
+		e.StartWSWatcher(e.longLivedCtx(), activeCluster)
+	}
+	return true
 }
 
 // ResumeMining clears a pending stop/drain hold while keeping mining activated.

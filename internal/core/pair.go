@@ -306,6 +306,7 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 		return "", PairedDevice{}, err
 	}
 
+	lifetime := s.effectiveSessionLifetime(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", PairedDevice{}, err
@@ -325,7 +326,7 @@ func (s *Store) ExchangePairingCode(ctx context.Context, code, deviceLabel, fall
 		return "", PairedDevice{}, err
 	}
 	newTokenHash := tokenHash(token)
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", newTokenHash, now.Add(SessionLifetime).Unix()); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", newTokenHash, now.Add(lifetime).Unix()); err != nil {
 		return "", PairedDevice{}, err
 	}
 	if err = tx.Commit(); err != nil {

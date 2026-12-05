@@ -125,6 +125,8 @@ type Store struct {
 	sessionCacheMu                sync.Mutex
 	sessionCacheGen               uint64
 	sessionCache                  map[string]sessionCacheEntry
+	sessionAutoLockLoaded         bool
+	sessionAutoLockMin            int
 	inFlightMiningExec            atomic.Int32
 }
 

@@ -79,6 +79,7 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 	if err != nil {
 		return "", err
 	}
+	lifetime := s.effectiveSessionLifetime(ctx)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err
@@ -138,7 +139,7 @@ func (s *Store) remoteSession(ctx context.Context, id tailnet.Identity, code, ex
 		return "", err
 	}
 	th := tokenHash(token)
-	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, s.now().Add(SessionLifetime).Unix()); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO sessions(token_hash,expires) VALUES(?,?)", th, s.now().Add(lifetime).Unix()); err != nil {
 		return "", err
 	}
 	if _, err = tx.ExecContext(ctx, "INSERT INTO remote_sessions(token_hash,node_id) VALUES(?,?)", th, id.NodeID); err != nil {

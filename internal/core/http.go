@@ -280,6 +280,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		}
 		if valid {
 			result["csrfToken"] = h.store.CSRFToken(token)
+			idleMin, remSec := h.store.SessionLockInfo(r.Context(), token)
+			result["sessionAutoLockMinutes"] = idleMin
+			result["sessionIdleRemainingSec"] = remSec
 		}
 		writeJSON(w, 200, result)
 		return
@@ -300,6 +303,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/auth/passkeys":
 		h.passkeysAPI(w, r)
+		return
+	case "/api/v1/auth/session-lock":
+		h.sessionLockAPI(w, r)
 		return
 	case "/api/v1/auth/claim", "/api/v1/auth/login":
 		if r.Method != http.MethodPost {
@@ -693,7 +699,7 @@ func (h *HTTPHandler) allowAuthRate(r *http.Request, bucket string, limit int) b
 
 func (h *HTTPHandler) writeSessionResponse(w http.ResponseWriter, r *http.Request, token string) {
 	mode := h.sessionMode(r)
-	h.setCookie(w, r, token, int(SessionLifetime.Seconds()))
+	h.setCookie(w, r, token, int(h.store.effectiveSessionLifetime(r.Context()).Seconds()))
 	resp := map[string]any{
 		"authenticated": true,
 		"csrfToken":     h.store.CSRFToken(token),
@@ -703,6 +709,45 @@ func (h *HTTPHandler) writeSessionResponse(w http.ResponseWriter, r *http.Reques
 		resp["sessionToken"] = token
 	}
 	writeJSON(w, 200, resp)
+}
+
+func (h *HTTPHandler) sessionLockAPI(w http.ResponseWriter, r *http.Request) {
+	token := h.session(r)
+	if !h.ownerSession(r, token) {
+		writeError(w, 401, "session authentication required")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		idleMin, remSec := h.store.SessionLockInfo(r.Context(), token)
+		writeJSON(w, 200, map[string]any{
+			"idleMinutes":  idleMin,
+			"remainingSec": remSec,
+		})
+	case http.MethodPut:
+		if !h.v2Mutation(w, r, token, true) {
+			return
+		}
+		var in struct {
+			IdleMinutes int `json:"idleMinutes"`
+		}
+		if !decodeJSON(w, r, &in) {
+			return
+		}
+		saved, err := h.store.SetSessionAutoLockMinutes(r.Context(), in.IdleMinutes)
+		if err != nil {
+			writeError(w, 400, err.Error())
+			return
+		}
+		h.setCookie(w, r, token, int(h.store.effectiveSessionLifetime(r.Context()).Seconds()))
+		_, remSec := h.store.SessionLockInfo(r.Context(), token)
+		writeJSON(w, 200, map[string]any{
+			"idleMinutes":  saved,
+			"remainingSec": remSec,
+		})
+	default:
+		writeError(w, 405, "method not allowed")
+	}
 }
 
 func (h *HTTPHandler) checkLoopbackPeerUID(r *http.Request, allowRoot bool) bool {

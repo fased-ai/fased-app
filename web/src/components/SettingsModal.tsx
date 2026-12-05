@@ -136,6 +136,8 @@ export function SettingsModal() {
   const [manifestBusy, setManifestBusy] = useState(false);
   const [manifestError, setManifestError] = useState("");
   const [updateRecoveryOpen, setUpdateRecoveryOpen] = useState(false);
+  const [sessionLockBusy, setSessionLockBusy] = useState(false);
+  const [sessionLockError, setSessionLockError] = useState("");
 
   useEffect(() => {
     if (!settingsModalTab) return;
@@ -220,6 +222,71 @@ export function SettingsModal() {
                 <div className="settings-modal-card">
                   <AppearanceSettings />
                 </div>
+                {core.mode === "ready" && (
+                  <div className="settings-modal-card">
+                    <div className="settings-modal-row">
+                      <strong>{t("Session Auto-Lock")}</strong>
+                      <span className="pill">
+                        {core.sessionAutoLockMinutes === 0
+                          ? t("Never")
+                          : core.sessionAutoLockMinutes >= 60 &&
+                              core.sessionAutoLockMinutes % 60 === 0
+                            ? `${core.sessionAutoLockMinutes / 60}h`
+                            : `${core.sessionAutoLockMinutes}m`}
+                      </span>
+                    </div>
+                    <div
+                      className="segmented-control"
+                      role="group"
+                      aria-label={t("Session Auto-Lock")}
+                    >
+                      {(
+                        [
+                          [15, "15m"],
+                          [30, "30m"],
+                          [60, "1h"],
+                          [120, "2h"],
+                          [480, "8h"],
+                          [1440, "24h"],
+                          [0, "Never"],
+                        ] as const
+                      ).map(([mins, label]) => (
+                        <button
+                          key={mins}
+                          type="button"
+                          disabled={sessionLockBusy}
+                          aria-pressed={core.sessionAutoLockMinutes === mins}
+                          onClick={() => {
+                            setSessionLockBusy(true);
+                            setSessionLockError("");
+                            void core
+                              .updateSessionAutoLock(mins)
+                              .catch((err) =>
+                                setSessionLockError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Failed to update session auto-lock",
+                                ),
+                              )
+                              .finally(() => setSessionLockBusy(false));
+                          }}
+                        >
+                          {mins === 0 ? t(label) : label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="field-note">
+                      {t(
+                        "Locks the browser UI only. Background mining, auto-reveal, auto-claim, and tasks keep running.",
+                      )}
+                    </p>
+                    {sessionLockError && (
+                      <p className="field-error" role="alert">
+                        {sessionLockError}
+                      </p>
+                    )}
+                  </div>
+                )}
                 {core.mode === "ready" && (
                   <PasskeysSettingsSection core={core} t={t} />
                 )}

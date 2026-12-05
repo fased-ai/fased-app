@@ -1797,4 +1797,10 @@ export const trCopy: Record<string, string> = {
   "Enter a Solana RPC URL first.": "Önce bir Solana RPC URL'si girin.",
   "Saved Solana RPC endpoint.": "Solana RPC uç noktası kaydedildi.",
   "Signer vault unlocked.": "İmzalayıcı kasası kilidi açıldı.",
+  "Session Auto-Lock": "Oturum Otomatik Kilidi",
+  Never: "Hiçbir zaman",
+  "Session auto-lock: Never": "Oturum otomatik kilidi: Hiçbir zaman",
+  "Locks the browser UI only. Background mining, auto-reveal, auto-claim, and tasks keep running.":
+    "Yalnızca tarayıcı arayüzünü kilitler. Arka planda madencilik, otomatik açıklama, otomatik toplama ve görevler çalışmaya devam eder.",
+  "Keeper Active": "Keeper Etkin",
 };

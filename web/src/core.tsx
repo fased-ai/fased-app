@@ -82,6 +82,13 @@ function useCoreState() {
   const [localPasswordRequired, setLocalPasswordRequired] = useState(false);
   const [signerPasswordConfigured, setSignerPasswordConfigured] =
     useState(false);
+  const [sessionAutoLockMinutes, setSessionAutoLockMinutes] = useState(120);
+  const [sessionLastActivityMs, setSessionLastActivityMs] = useState(() =>
+    Date.now(),
+  );
+  const lastApiActivityMsRef = useRef(Date.now());
+  const lastUiActivityStateMsRef = useRef(Date.now());
+  const idleRefreshInFlightRef = useRef(false);
   const connectedID = useRef(
     new URL(location.href).searchParams.get("instance") ?? "",
   );
@@ -172,6 +179,18 @@ function useCoreState() {
             ? result.bindingDigest
             : undefined,
         );
+      if (
+        route !== "health" &&
+        route !== "auth/state" &&
+        epoch === authGeneration.current
+      ) {
+        const nowMs = Date.now();
+        lastApiActivityMsRef.current = nowMs;
+        if (nowMs - lastUiActivityStateMsRef.current >= 5000) {
+          lastUiActivityStateMsRef.current = nowMs;
+          setSessionLastActivityMs(nowMs);
+        }
+      }
       return result as T;
     },
     [lock],
@@ -314,6 +333,8 @@ function useCoreState() {
           passwordAvailable?: boolean;
           localPasswordRequired?: boolean;
           signerPasswordConfigured?: boolean;
+          sessionAutoLockMinutes?: number;
+          sessionIdleRemainingSec?: number;
         }>("auth/state"),
       ]);
       const verifiedConnection: InstanceConnection = {
@@ -372,6 +393,27 @@ function useCoreState() {
       }
       if (!auth.legacyAuthenticated || auth.remoteEnrolled)
         csrf.current = auth.csrfToken ?? "";
+      if (typeof auth.sessionAutoLockMinutes === "number") {
+        const idleMin = auth.sessionAutoLockMinutes;
+        setSessionAutoLockMinutes(idleMin);
+        const nowMs = Date.now();
+        if (
+          idleMin > 0 &&
+          typeof auth.sessionIdleRemainingSec === "number" &&
+          auth.sessionIdleRemainingSec >= 0
+        ) {
+          const elapsedSec = Math.max(
+            0,
+            idleMin * 60 - auth.sessionIdleRemainingSec,
+          );
+          const activityMs = nowMs - elapsedSec * 1000;
+          lastUiActivityStateMsRef.current = activityMs;
+          setSessionLastActivityMs(activityMs);
+        } else {
+          lastUiActivityStateMsRef.current = nowMs;
+          setSessionLastActivityMs(nowMs);
+        }
+      }
       const current = await request<CoreSetup>("setup");
       if (epoch !== authGeneration.current) return;
       record.current = current;
@@ -666,6 +708,63 @@ function useCoreState() {
     localAccess,
     changePending,
   ]);
+  useEffect(() => {
+    if (mode !== "ready" || sessionAutoLockMinutes <= 0) return;
+    const onActivity = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastUiActivityStateMsRef.current >= 15_000) {
+        lastUiActivityStateMsRef.current = nowMs;
+        setSessionLastActivityMs(nowMs);
+      }
+      if (
+        !idleRefreshInFlightRef.current &&
+        typeof document !== "undefined" &&
+        !document.hidden &&
+        nowMs - lastApiActivityMsRef.current >= 60_000
+      ) {
+        idleRefreshInFlightRef.current = true;
+        void request<{
+          authenticated: boolean;
+          sessionAutoLockMinutes?: number;
+          sessionIdleRemainingSec?: number;
+        }>("auth/state")
+          .then((res) => {
+            if (!res.authenticated) {
+              lock();
+              return;
+            }
+            const t = Date.now();
+            lastApiActivityMsRef.current = t;
+            lastUiActivityStateMsRef.current = t;
+            setSessionLastActivityMs(t);
+          })
+          .catch(() => {})
+          .finally(() => {
+            idleRefreshInFlightRef.current = false;
+          });
+      }
+    };
+    window.addEventListener("pointerdown", onActivity, { passive: true });
+    window.addEventListener("keydown", onActivity, { passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onActivity);
+      window.removeEventListener("keydown", onActivity);
+    };
+  }, [mode, sessionAutoLockMinutes, request, lock]);
+  const updateSessionAutoLock = useCallback(
+    async (idleMinutes: number) => {
+      const res = await request<{
+        idleMinutes: number;
+        remainingSec: number;
+      }>("auth/session-lock", "PUT", { idleMinutes });
+      const nowMs = Date.now();
+      setSessionAutoLockMinutes(res.idleMinutes);
+      lastApiActivityMsRef.current = nowMs;
+      lastUiActivityStateMsRef.current = nowMs;
+      setSessionLastActivityMs(nowMs);
+    },
+    [request],
+  );
   const retry = useCallback(async () => {
     setError("");
     try {
@@ -708,6 +807,10 @@ function useCoreState() {
       unlockLocalWalletPassword,
       pair,
       updateSetup,
+      updateSessionAutoLock,
+      refreshSession: refresh,
+      sessionAutoLockMinutes,
+      sessionLastActivityMs,
       logout,
       retry,
     }),
@@ -723,6 +826,8 @@ function useCoreState() {
       passwordAvailable,
       localPasswordRequired,
       signerPasswordConfigured,
+      sessionAutoLockMinutes,
+      sessionLastActivityMs,
       mode,
       request,
       stream,
@@ -738,6 +843,8 @@ function useCoreState() {
       unlockLocalWalletPassword,
       pair,
       updateSetup,
+      updateSessionAutoLock,
+      refresh,
       logout,
       retry,
     ],
