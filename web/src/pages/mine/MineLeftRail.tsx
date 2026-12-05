@@ -158,8 +158,8 @@ export function MineLeftRail({
     Number.isFinite(round.markPriceUsd) &&
     round.markPriceUsd > 0;
   const moveBps = hasRoundPrice ? round.moveBps : null;
-  const innerBps = round?.innerBps ?? 5;
-  const outerBps = round?.outerBps ?? 20;
+  const innerBps = round?.liveRaceInnerBps ?? round?.innerBps ?? 5;
+  const outerBps = round?.liveRaceOuterBps ?? round?.outerBps ?? 20;
   const winIdx =
     moveBps === null
       ? null

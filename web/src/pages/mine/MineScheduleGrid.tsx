@@ -66,6 +66,21 @@ export function openScheduleStartMs(
   return scheduleEntryClosed(floor, nowMs, leadMs) ? floor + ROUND_MS : floor;
 }
 
+export function shiftChooseOffsets(
+  offsets: readonly number[],
+  fromMode: ScheduleDraft["startMode"],
+  toMode: ScheduleDraft["startMode"],
+  totalSlots: number,
+): number[] {
+  const step = (m: ScheduleDraft["startMode"]) =>
+    m === "plus2" ? 2 : m === "next" ? 1 : 0;
+  const delta = step(fromMode) - step(toMode);
+  const shifted = offsets
+    .map((i) => i + delta)
+    .filter((i) => Number.isInteger(i) && i >= 0 && i < totalSlots);
+  return shifted.length > 0 ? shifted : [0];
+}
+
 function formatHm(ms: number): string {
   return new Intl.DateTimeFormat(undefined, {
     hour: "2-digit",
@@ -206,8 +221,9 @@ export function MineScheduleGrid({
 
   const startOffset =
     draft.startMode === "plus2" ? 2 : draft.startMode === "next" ? 1 : 0;
-  // Display real observation start timestamps (entryOpenMs + ROUND_MS, never 10m in the past!).
-  const startMs = openScheduleStartMs() + ROUND_MS + startOffset * ROUND_MS;
+  // Keep entry-window timestamps for scheduleEntryClosed and add +ROUND_MS for observation labels.
+  const entryStartMs = openScheduleStartMs() + startOffset * ROUND_MS;
+  const startMs = entryStartMs + ROUND_MS;
   const nowMs = Date.now();
 
   const isMulti = draft.maxRounds > 1 || draft.scheduleMode === "choose";
@@ -286,7 +302,20 @@ export function MineScheduleGrid({
     setDay(0);
     const nextStart: ScheduleDraft["startMode"] =
       draft.startMode === "now" ? "next" : "now";
-    onChange({ ...draft, startMode: nextStart });
+    const nextSelected =
+      draft.scheduleMode === "choose"
+        ? shiftChooseOffsets(
+            draft.selectedOffsets,
+            draft.startMode,
+            nextStart,
+            totalSlots,
+          )
+        : draft.selectedOffsets;
+    onChange({
+      ...draft,
+      startMode: nextStart,
+      selectedOffsets: nextSelected,
+    });
   };
 
   return (
@@ -563,10 +592,13 @@ export function MineScheduleGrid({
                         { length: Math.min(6, last - base) },
                         (_, col) => {
                           const offset = base + col;
-                          const slotMs = startMs + offset * ROUND_MS;
-                          const label = formatDateLabel(slotMs);
+                          const entrySlotMs = entryStartMs + offset * ROUND_MS;
+                          const label = formatDateLabel(entrySlotMs + ROUND_MS);
                           const isSelected = activeSet.has(offset);
-                          const closed = scheduleEntryClosed(slotMs, nowMs);
+                          const closed = scheduleEntryClosed(
+                            entrySlotMs,
+                            nowMs,
+                          );
                           return draft.scheduleMode === "choose" ? (
                             <button
                               key={offset}

@@ -30,8 +30,8 @@ export function MineDepthRail({
   inspectedRoundSlot: number | null;
   onInspectMarketRound: (round: FocusedMarketRound | null) => void;
 }) {
-  const innerBps = round?.innerBps ?? 5;
-  const outerBps = round?.outerBps ?? 20;
+  const innerBps = round?.liveRaceInnerBps ?? round?.innerBps ?? 5;
+  const outerBps = round?.liveRaceOuterBps ?? round?.outerBps ?? 20;
   const moveBps =
     round && Number.isFinite(round.markPriceUsd) && round.markPriceUsd > 0
       ? round.moveBps
@@ -70,6 +70,7 @@ export function MineDepthRail({
     const crowd24h =
       leaderboard?.windows?.["24h"]?.crowdRangeStakeSol ??
       leaderboard?.crowdRangeStakeSol ??
+      leaderboard?.windows?.all?.crowdRangeStakeSol ??
       null;
     const fallback =
       Array.isArray(crowd24h) && crowd24h.length === 5
@@ -175,7 +176,11 @@ export function MineDepthRail({
             const letter = r.code || RANGE_LABELS[winIdx] || "C";
             const inspected = inspectedRoundSlot === r.roundSlot;
             const startSec =
-              r.settledAt > 600 ? r.settledAt - 600 : r.settledAt;
+              typeof r.start === "number" && r.start > 0
+                ? r.start
+                : r.settledAt > 600
+                  ? r.settledAt - 600
+                  : r.settledAt;
             return (
               <button
                 key={r.roundSlot}

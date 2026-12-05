@@ -69,6 +69,10 @@ import {
   evaluatePipelineLive,
   sanitizePipeline,
 } from "./pages/mine/mine-strategy-pipeline";
+import {
+  scheduleEntryClosed,
+  shiftChooseOffsets,
+} from "./pages/mine/MineScheduleGrid";
 
 const mineCss = readFileSync(
   new URL("./pages/MineWorkspace.css", import.meta.url),
@@ -1460,5 +1464,65 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(pipeSrc).toContain("var(--mine-qr-bg)");
     expect(pipeSrc).toContain("var(--mine-qr-fg)");
     expect(wsSrc).toContain("openAutomateDialog(strategyId, bucketsBps)");
+  });
+
+  it("enforces PR 2 Mine Schedule, Rolling Budget, Cutoff Rollover, Sessions Inline Top-Up & Depth Rail parity", () => {
+    // 1. scheduleEntryClosed must evaluate against entryStartMs, NOT observation-shifted +10m slotMs
+    const entryStart = 1_700_000_400_000;
+    const nowWithinCutoffAndLead = entryStart + 600_000 - 80_000;
+    expect(scheduleEntryClosed(entryStart, nowWithinCutoffAndLead)).toBe(true);
+    expect(
+      scheduleEntryClosed(entryStart + 600_000, nowWithinCutoffAndLead),
+    ).toBe(false);
+
+    // 2. shiftChooseOffsets shifts pinned Choose slots when toggling now <-> next
+    expect(shiftChooseOffsets([0, 2, 5], "now", "next", 24)).toEqual([1, 4]);
+    expect(shiftChooseOffsets([1, 4], "next", "now", 24)).toEqual([2, 5]);
+
+    // 3. Rolling budget perRoundLamports for 0.1 SOL across 6r Balanced Wide is 0.05 SOL (50_000_000n)
+    const rolling = computeMiningBudget({
+      depositInput: "0.1",
+      weightsBps: [2000, 2000, 2000, 2000, 2000],
+      roundsCount: 6,
+      consecutive: true,
+    });
+    expect(rolling.perRoundLamports).toBe(50_000_000n);
+
+    const schedSrc = readFileSync(
+      new URL("./pages/mine/MineScheduleGrid.tsx", import.meta.url),
+      "utf8",
+    );
+    const recSrc = readFileSync(
+      new URL("./pages/mine/MineRecordsPanel.tsx", import.meta.url),
+      "utf8",
+    );
+    const depthSrc = readFileSync(
+      new URL("./pages/mine/MineDepthRail.tsx", import.meta.url),
+      "utf8",
+    );
+    const leftSrc = readFileSync(
+      new URL("./pages/mine/MineLeftRail.tsx", import.meta.url),
+      "utf8",
+    );
+    const compSrc = readFileSync(
+      new URL("./pages/mine/MineComposer.tsx", import.meta.url),
+      "utf8",
+    );
+    const wsSrc = readFileSync(
+      new URL("./pages/MineWorkspace.tsx", import.meta.url),
+      "utf8",
+    );
+
+    expect(schedSrc).toMatch(
+      /scheduleEntryClosed\(\s*entrySlotMs,\s*nowMs\s*,?\s*\)/,
+    );
+    expect(wsSrc).toContain("effectiveEntrySlot");
+    expect(wsSrc).toContain("hasChooseOffset");
+    expect(wsSrc).toContain("sessionBudget.perRoundLamports");
+    expect(recSrc).toContain("wrx-session-ticker-topup");
+    expect(recSrc).toContain("stakingBlocked");
+    expect(depthSrc).toContain("liveRaceInnerBps");
+    expect(leftSrc).toContain("liveRaceInnerBps");
+    expect(compSrc).toContain("feeReserveLamports");
   });
 });

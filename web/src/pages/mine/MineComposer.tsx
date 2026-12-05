@@ -310,14 +310,21 @@ export function MineComposer({
     [amountStr],
   );
   const balanceLamports = solToLamportsBig(walletSolBalance);
-  const FEE_BUFFER_LAMPORTS = 10_000_000n; // 0.01 SOL fee reserve (matches WEN)
+  const activeRangeCount = useMemo(
+    () => Math.max(1, weightsBps.filter((w) => w > 0).length),
+    [weightsBps],
+  );
+  const feeReserveLamports =
+    effectiveRounds === 1 && startMode === "now"
+      ? BigInt(activeRangeCount) * 12_000_000n + 5_000_000n
+      : 10_000_000n;
   const fundingInsufficient =
     Boolean(selectedWalletId) &&
     depositLamports !== null &&
     depositLamports > 0n &&
-    depositLamports + FEE_BUFFER_LAMPORTS > balanceLamports;
+    depositLamports + feeReserveLamports > balanceLamports;
   const shortfallLamports = fundingInsufficient
-    ? depositLamports! + FEE_BUFFER_LAMPORTS - balanceLamports
+    ? depositLamports! + feeReserveLamports - balanceLamports
     : 0n;
 
   const allocError = budget.error;
@@ -940,12 +947,12 @@ export function MineComposer({
                     <button
                       type="button"
                       className="mine-bal-btn"
-                      disabled={balanceLamports <= FEE_BUFFER_LAMPORTS}
+                      disabled={balanceLamports <= feeReserveLamports}
                       title={exactTip(balanceLamports.toString(), 9, "SOL")}
                       onClick={() => {
-                        if (balanceLamports > 20_000_000n) {
+                        if (balanceLamports > feeReserveLamports) {
                           onAmountChange(
-                            formatSolChip(balanceLamports - 20_000_000n),
+                            formatSolChip(balanceLamports - feeReserveLamports),
                           );
                         }
                       }}
