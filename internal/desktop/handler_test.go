@@ -151,6 +151,15 @@ func TestNativeTransportDoesNotSupplyAuthority(t *testing.T) {
 	if PublicRequestAllowed(httptest.NewRequest("POST", "http://wails.localhost/api/v1/updates/summary", nil)) {
 		t.Fatal("POST /api/v1/updates/summary should be refused by desktop proxy")
 	}
+	if !PublicRequestAllowed(httptest.NewRequest("GET", "http://wails.localhost/api/v1/updates/apply", nil)) {
+		t.Fatal("GET /api/v1/updates/apply should be allowed by desktop proxy")
+	}
+	if !PublicRequestAllowed(httptest.NewRequest("POST", "http://wails.localhost/api/v1/updates/apply", nil)) {
+		t.Fatal("POST /api/v1/updates/apply should be allowed by desktop proxy")
+	}
+	if PublicRequestAllowed(httptest.NewRequest("DELETE", "http://wails.localhost/api/v1/updates/apply", nil)) {
+		t.Fatal("DELETE /api/v1/updates/apply should be refused by desktop proxy")
+	}
 	if got := request("POST", "/api/v1/ai/connection", `{"action":"lock"}`, "http://wails.localhost", session.Token, session.CSRF); got.Code != 200 {
 		t.Fatalf("provider control: %d %s", got.Code, got.Body)
 	}

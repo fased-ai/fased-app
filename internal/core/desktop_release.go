@@ -135,6 +135,17 @@ func (c *desktopReleaseCache) clockNow() time.Time {
 	return time.Now()
 }
 
+func (c *desktopReleaseCache) invalidate() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.cached = nil
+	c.cachedAt = time.Time{}
+	c.lastErrAt = time.Time{}
+	c.mu.Unlock()
+}
+
 func (h *HTTPHandler) desktopReleaseAPI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, 405, "method not allowed")

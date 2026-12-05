@@ -70,6 +70,67 @@ export function readDesktopReleaseCheck(
   return v;
 }
 
+export type SelfUpdatePhase =
+  "idle" | "checking" | "applying" | "restarting" | "up_to_date" | "error";
+
+export type SelfUpdateStatusView = {
+  canApply: boolean;
+  autoUpdateActive: boolean;
+  reason?: string;
+  phase: SelfUpdatePhase;
+  currentVersion: string;
+  targetVersion?: string;
+  lastCheckedAt?: number;
+  lastAttemptAt?: number;
+  lastAppliedAt?: number;
+  lastError?: string;
+  rolledBack?: boolean;
+  signatureVerified?: boolean;
+  restarting?: boolean;
+};
+
+const VALID_SELF_UPDATE_PHASES = new Set<SelfUpdatePhase>([
+  "idle",
+  "checking",
+  "applying",
+  "restarting",
+  "up_to_date",
+  "error",
+]);
+
+export function readSelfUpdateStatus(value: unknown): SelfUpdateStatusView {
+  const v = value as Partial<SelfUpdateStatusView> | null;
+  if (
+    !v ||
+    typeof v.canApply !== "boolean" ||
+    typeof v.autoUpdateActive !== "boolean" ||
+    typeof v.phase !== "string" ||
+    !VALID_SELF_UPDATE_PHASES.has(v.phase as SelfUpdatePhase) ||
+    typeof v.currentVersion !== "string"
+  ) {
+    throw new Error("Could not read self-update status.");
+  }
+  return {
+    canApply: v.canApply,
+    autoUpdateActive: v.autoUpdateActive,
+    reason: typeof v.reason === "string" ? v.reason : undefined,
+    phase: v.phase as SelfUpdatePhase,
+    currentVersion: v.currentVersion,
+    targetVersion:
+      typeof v.targetVersion === "string" ? v.targetVersion : undefined,
+    lastCheckedAt:
+      typeof v.lastCheckedAt === "number" ? v.lastCheckedAt : undefined,
+    lastAttemptAt:
+      typeof v.lastAttemptAt === "number" ? v.lastAttemptAt : undefined,
+    lastAppliedAt:
+      typeof v.lastAppliedAt === "number" ? v.lastAppliedAt : undefined,
+    lastError: typeof v.lastError === "string" ? v.lastError : undefined,
+    rolledBack: v.rolledBack === true,
+    signatureVerified: v.signatureVerified === true,
+    restarting: v.restarting === true,
+  };
+}
+
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
   if (bytes >= 1024 * 1024) {

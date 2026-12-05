@@ -4,7 +4,7 @@ Fased uses the official [GitHub releases](https://github.com/fased-ai/fased-app/
 
 ## CLI & UI Updates
 
-On managed Linux installations, open **Settings → Updates → Check** or run:
+On official signed installations, open **Settings → Updates → Check desktop release** and click **Update now** to verify the signed release manifest, swap the binary with rollback protection, and restart Fased automatically. You can also check or apply updates from the command line:
 
 ```sh
 fased update
@@ -21,7 +21,7 @@ Re-running an already-current installation reports **Already current**. `install
 
 ## Automatic updates
 
-Automatic updates remain **OFF by default** (`updater: false`). On managed installations where the owner opts in and configures a maintenance window, Fased checks for eligible releases and applies them while preserving credential locks, approvals, and unresolved recovery holds.
+Automatic updates remain **OFF by default** (`Mode: Manual`). When set to **Automatic** in **Settings → Updates** on an official signed writable installation, Fased checks GitHub Releases periodically and applies verified updates inside your configured **Maintenance window** without interrupting active transactions or signing.
 
 ## Earlier installations
 

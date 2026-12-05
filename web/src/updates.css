@@ -60,6 +60,12 @@
   justify-content: space-between;
   gap: 0.5rem;
 }
+.desktop-release-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
 .desktop-release-badges {
   display: flex;
   flex-wrap: wrap;

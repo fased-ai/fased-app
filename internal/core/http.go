@@ -53,6 +53,7 @@ type HTTPHandler struct {
 	authSlots         chan struct{}
 	aiSlots           chan struct{}
 	desktopRelease    desktopReleaseCache
+	selfUpdate        atomic.Pointer[SelfUpdateController]
 	limiter           auth.RateLimiter
 	unauthLimiter     auth.RateLimiter
 	authLimiter       auth.RateLimiter
@@ -416,6 +417,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/api/v1/updates/summary":
 		h.updateSummaryAPI(w, r)
+		return
+	case "/api/v1/updates/apply":
+		h.selfUpdateAPI(w, r, token)
 		return
 	case "/api/v1/setup":
 		if r.Method == http.MethodGet {
