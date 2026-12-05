@@ -244,7 +244,7 @@ export function VenueAccountsPanel({
   return (
     <div className="wt-wpanel wt-venue-panel">
       <div className="wt-whero-top">
-        <div className="wt-whero-title">
+        <div className="wt-whero-id">
           <h2>{t("Hyperliquid & Exchanges")}</h2>
           <span className="f-pill">{accounts.length}</span>
         </div>

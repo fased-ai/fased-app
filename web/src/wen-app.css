@@ -24,7 +24,12 @@
 .wt textarea {
   font: inherit;
 }
-.wt button:where(:not(.fased-mine-root *)) {
+.wt
+  button:where(
+    :not(.fased-mine-root *):not(.f-icon-btn):not(.icon-button):not(
+        .icon-btn
+      ):not(.wt-icon-btn)
+  ) {
   min-height: 30px;
   border-radius: 8px;
   box-shadow: none;
@@ -62,7 +67,7 @@
   background: var(--shell-primary-hover);
 }
 .wt .secondary {
-  border: 1px solid transparent;
+  border: 0;
   background: var(--wt-raised);
   border-radius: var(--radius-sm);
   color: var(--wt-text);
@@ -70,18 +75,7 @@
   padding: 5px 10px;
 }
 .wt .secondary:hover {
-  border-color: transparent;
   background: var(--wt-raised-2);
-}
-.wt .icon-button {
-  border-radius: 8px;
-  width: 30px;
-  height: 30px;
-  min-height: 30px;
-  padding: 5px;
-}
-.wt .icon-button:hover {
-  background: var(--wt-raised);
 }
 .wt :is(button, a, input, select, textarea, summary):focus-visible {
   outline: 2px solid var(--wt-coral);
@@ -248,11 +242,15 @@
   color: var(--wt-coral);
 }
 .wt .agent-record-body {
+  display: grid;
   padding: 12px;
   gap: 12px;
+  min-width: 0;
 }
 .wt .agent-record-body form {
+  display: grid;
   gap: 10px;
+  min-width: 0;
 }
 .wt .agent-record-body :is(input, select, textarea) {
   padding: 7px 9px;
@@ -262,7 +260,28 @@
   min-height: 76px;
 }
 .wt .agent-inline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+.wt .agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.wt .agent-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+@media (max-width: 640px) {
+  .wt .agent-form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .wt .agent-inline label {
   min-width: 150px;
@@ -572,8 +591,8 @@
   flex-wrap: wrap;
   gap: 3px;
   padding: 3px;
-  background: var(--wt-bg);
-  border: 1px solid var(--wt-border);
+  background: var(--wt-raised);
+  border: 0;
   border-radius: var(--radius-sm);
 }
 .wt .segmented-control button {
@@ -638,10 +657,8 @@
   pointer-events: none;
   border-radius: 999px;
   background: var(--wt-raised);
-  border: 1px solid var(--wt-border);
-  transition:
-    background 140ms ease,
-    border-color 140ms ease;
+  border: 0;
+  transition: background 140ms ease;
 }
 .wt .wt-switch-track::after {
   content: "";

@@ -314,7 +314,7 @@ export const ACCENT_SWATCHES = [
   { hex: "#6f7889", cssVar: "--swatch-violet", name: "Slate" },
   { hex: "#2fb88c", cssVar: "--swatch-ok", name: "Mint" },
   { hex: "#d4a24c", cssVar: "--swatch-warn", name: "Amber" },
-  { hex: "#3b82f6", cssVar: "--swatch-blue", name: "Blue" },
+  { hex: "#d98466", cssVar: "--swatch-blue", name: "Warm" },
 ] as const;
 
 export async function toggleConnectionEnabled(

@@ -1,9 +1,8 @@
 import { useUI } from "../ui-preferences";
-import { Wallet } from "../icons";
 import { useCore } from "../core";
 import { WalletsWorkspace } from "./WalletsWorkspace";
-import { Empty } from "../components/shared";
 import { useWorkspace } from "../workspace";
+import "../wallets.css";
 
 export function Wallets() {
   const core = useCore();
@@ -14,21 +13,16 @@ function WalletsDisconnected() {
   const { t } = useUI();
   const { openSettingsModal } = useWorkspace();
   return (
-    <div className="wallet-workspace">
-      <h1 className="sr-only">{t("Wallets")}</h1>
-      <section className="panel">
-        <Empty
-          icon={<Wallet size={26} />}
-          title={t("Connect Fased Core to manage wallets")}
+    <div className="wt-wallets-root">
+      <section className="wt-wpanel wt-wempty-hero">
+        <h1>{t("Wallets")}</h1>
+        <button
+          type="button"
+          className="wt-btn-rose-sm"
+          onClick={() => openSettingsModal("instance")}
         >
-          <button
-            type="button"
-            className="primary"
-            onClick={() => openSettingsModal("instance")}
-          >
-            {t("Connection")}
-          </button>
-        </Empty>
+          {t("Connection")}
+        </button>
       </section>
     </div>
   );

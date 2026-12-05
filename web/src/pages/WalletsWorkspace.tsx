@@ -54,6 +54,9 @@ export function WalletsWorkspace() {
   const [wallets, setWallets] = useState<SolanaWallet[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [activeTab, setActiveTab] = useState<WalletDetailTab>("tokens");
+  const [mobilePane, setMobilePane] = useState<"wallets" | "details">(
+    "wallets",
+  );
   const [balances, setBalances] = useState<Record<string, WalletBalanceResult>>(
     {},
   );
@@ -379,7 +382,10 @@ export function WalletsWorkspace() {
 
   return (
     <div className="wallet-workspace">
-      <div className="wt-wallets-root">
+      <div
+        className="wt-wallets-root wt-pane-shell"
+        data-mobile-pane={mobilePane}
+      >
         {error && (
           <div className="wt-notice-err" role="alert">
             {error}
@@ -426,6 +432,31 @@ export function WalletsWorkspace() {
           </button>
         </div>
 
+        <div
+          className="wt-wmobile-tabs"
+          role="tablist"
+          aria-label={t("Wallets")}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === "wallets"}
+            className={mobilePane === "wallets" ? "is-active" : ""}
+            onClick={() => setMobilePane("wallets")}
+          >
+            {t("Wallets")}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobilePane === "details"}
+            className={mobilePane === "details" ? "is-active" : ""}
+            onClick={() => setMobilePane("details")}
+          >
+            {t("Details")}
+          </button>
+        </div>
+
         <div className="wt-wlayout">
           <WalletSidebar
             wallets={wallets}
@@ -445,6 +476,7 @@ export function WalletsWorkspace() {
             t={t}
             onSelect={(id) => {
               setSelectedId(id);
+              setMobilePane("details");
               setError("");
               setNotice("");
             }}
@@ -512,6 +544,7 @@ export function WalletsWorkspace() {
                 onSelectWallet={(id) => {
                   setSelectedId(id);
                   setActiveTab("tokens");
+                  setMobilePane("details");
                 }}
                 onOpenNew={() =>
                   setCreateModal({
