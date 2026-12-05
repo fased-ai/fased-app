@@ -121,7 +121,7 @@ function resolveThemePalette(): ChartPalette {
       read("--wt-border", "rgba(148, 163, 184, 0.05)"),
     ),
     text: read("--wt-text", "#E6E9F0"),
-    muted: read("--wt-muted", "#8D96A8"),
+    muted: read("--wt-muted", "#868FA2"),
     ok: read("--wt-ok-fill", read("--wt-ok", "#2FB88C")),
     danger: read("--wt-danger-fill", read("--wt-danger", "#E0566F")),
     chartCross: read("--wt-chart-cross", "rgba(134, 143, 162, 0.45)"),

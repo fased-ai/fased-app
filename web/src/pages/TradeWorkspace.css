@@ -219,6 +219,7 @@
 .trd-strat-rail::-webkit-scrollbar,
 .trd-strat-editor::-webkit-scrollbar,
 .trd-strat-validation::-webkit-scrollbar,
+.trd-defi-root::-webkit-scrollbar,
 .trade-tape-list::-webkit-scrollbar {
   width: 7px;
   height: 7px;
@@ -231,6 +232,7 @@
 .trd-strat-rail::-webkit-scrollbar-track,
 .trd-strat-editor::-webkit-scrollbar-track,
 .trd-strat-validation::-webkit-scrollbar-track,
+.trd-defi-root::-webkit-scrollbar-track,
 .trade-tape-list::-webkit-scrollbar-track {
   background: var(--wt-sb-track);
 }
@@ -242,6 +244,7 @@
 .trd-strat-rail::-webkit-scrollbar-thumb,
 .trd-strat-editor::-webkit-scrollbar-thumb,
 .trd-strat-validation::-webkit-scrollbar-thumb,
+.trd-defi-root::-webkit-scrollbar-thumb,
 .trade-tape-list::-webkit-scrollbar-thumb {
   background: var(--wt-sb-thumb);
   border-radius: 999px;
@@ -254,6 +257,7 @@
 .trd-strat-rail::-webkit-scrollbar-thumb:hover,
 .trd-strat-editor::-webkit-scrollbar-thumb:hover,
 .trd-strat-validation::-webkit-scrollbar-thumb:hover,
+.trd-defi-root::-webkit-scrollbar-thumb:hover,
 .trade-tape-list::-webkit-scrollbar-thumb:hover {
   background: var(--wt-sb-thumb-hover);
 }
@@ -266,6 +270,7 @@
   .trd-strat-rail,
   .trd-strat-editor,
   .trd-strat-validation,
+  .trd-defi-root,
   .trade-tape-list {
     scrollbar-width: thin;
     scrollbar-color: var(--wt-sb-thumb) transparent;
@@ -776,6 +781,30 @@
   gap: 4px;
 }
 
+.trd-sol-modes {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  justify-content: flex-start;
+  gap: 4px;
+  padding-bottom: 2px;
+}
+
+.trd-sol-modes > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.trd-sol-modes::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .trd-sol-modes {
+    scrollbar-width: none;
+  }
+}
+
 .wt-amount-input-row {
   display: flex;
   align-items: center;
@@ -992,6 +1021,16 @@
   overflow-x: auto;
 }
 
+.trade-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .trade-tabs {
+    scrollbar-width: none;
+  }
+}
+
 .trade-tabs button {
   display: inline-flex;
   align-items: center;
@@ -1002,7 +1041,10 @@
   color: var(--wt-muted);
   background: transparent;
   border: 0;
+  border-radius: 0;
   border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1127,15 +1169,16 @@
   padding: 4px 8px;
   background: var(--wt-raised);
   border-radius: var(--radius-xs);
-  border-left: 3px solid transparent;
 }
 
-.trade-tape-row.is-buy {
-  border-left-color: var(--wt-ok-fill);
+.trade-tape-row.is-buy span:first-child {
+  color: var(--wt-ok);
+  font-weight: 600;
 }
 
-.trade-tape-row.is-sell {
-  border-left-color: var(--wt-danger-fill);
+.trade-tape-row.is-sell span:first-child {
+  color: var(--wt-danger);
+  font-weight: 600;
 }
 
 .trade-intel-stack section {
@@ -1275,8 +1318,11 @@
   gap: 6px;
   min-width: 176px;
   padding: 8px;
-  background: var(--wt-raised-2);
-  border: 1px solid var(--wt-border-strong);
+  border: 0;
+  background: var(--wt-surface);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
   border-radius: var(--radius-sm);
 }
 
@@ -1312,7 +1358,7 @@
 
 .trade-tile-popover.is-list button.is-selected,
 .trade-tile-popover.is-list button:hover {
-  background: var(--wt-raised);
+  background: var(--wt-raised-2);
 }
 
 .wt-venue-chips {
@@ -1708,12 +1754,35 @@
   }
 }
 
+.trd-disconnected-card {
+  margin: auto;
+  padding: 28px 32px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  display: grid;
+  justify-items: center;
+  gap: 14px;
+  min-width: min(340px, 100%);
+}
+
+.trd-disconnected-card h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
 /* Wave 10: Solana DeFi & Pools Hub */
 .trd-defi-root {
   display: grid;
+  align-content: start;
   gap: 12px;
   padding: 12px 16px 24px;
   min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .trd-defi-head {
