@@ -889,7 +889,13 @@ export function TasksWorkspace() {
       <section className="wt-pane-shell tsk-shell" aria-label={t("Tasks")}>
         <div className="f-panel tsk-empty-panel">
           <h1>{t("Tasks")}</h1>
-          <p>{t("Sign in to manage tasks, event triggers, and alerts.")}</p>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => openSettingsModal("instance")}
+          >
+            {t("Connect")}
+          </button>
         </div>
       </section>
     );
@@ -985,15 +991,17 @@ export function TasksWorkspace() {
             <Settings size={14} aria-hidden="true" />
           </button>
 
-          <button
-            type="button"
-            className="wt-btn-soft tsk-stop-btn"
-            disabled={busyId === "__kill_all__"}
-            onClick={() => setKillConfirmOpen(true)}
-          >
-            <Shield size={13} aria-hidden="true" />
-            <span>{t("Emergency Stop")}</span>
-          </button>
+          {activeTab !== "triggers" && activeTab !== "alerts" && (
+            <button
+              type="button"
+              className="wt-btn-soft tsk-stop-btn"
+              disabled={busyId === "__kill_all__"}
+              onClick={() => setKillConfirmOpen(true)}
+            >
+              <Shield size={13} aria-hidden="true" />
+              <span>{t("Emergency Stop")}</span>
+            </button>
+          )}
 
           <button
             type="button"

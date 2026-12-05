@@ -21,7 +21,7 @@
   padding: 0 12px;
   background: var(--wt-surface);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
 }
 
@@ -422,11 +422,18 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   text-align: center;
   color: var(--wt-muted);
   min-height: 220px;
   flex: 1 1 auto;
+}
+
+.tsk-empty-panel h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--wt-text);
 }
 
 .tsk-detail-empty p,
@@ -1620,11 +1627,16 @@
 }
 
 .tsk-modal-foot {
+  position: sticky;
+  bottom: 0;
   display: flex;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 8px;
+  margin-top: auto;
+  padding: 10px 0 2px;
+  background: var(--wt-surface);
   border-top: 1px solid var(--wt-border);
+  z-index: 2;
 }
 
 .tsk-confirm-copy {
@@ -1680,6 +1692,41 @@
   flex-shrink: 0;
 }
 
+.tsk-rail-scroll::-webkit-scrollbar,
+.tsk-detail-body::-webkit-scrollbar,
+.tsk-lib-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.tsk-rail-scroll::-webkit-scrollbar-track,
+.tsk-detail-body::-webkit-scrollbar-track,
+.tsk-lib-list::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.tsk-rail-scroll::-webkit-scrollbar-thumb,
+.tsk-detail-body::-webkit-scrollbar-thumb,
+.tsk-lib-list::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.tsk-rail-scroll::-webkit-scrollbar-thumb:hover,
+.tsk-detail-body::-webkit-scrollbar-thumb:hover,
+.tsk-lib-list::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .tsk-rail-scroll,
+  .tsk-detail-body,
+  .tsk-lib-list {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
 /* Responsive */
 @media (max-width: 1100px) {
   .tsk-kpi-strip {
@@ -1701,8 +1748,10 @@
     grid-template-columns: 1fr;
   }
 
-  .tsk-rail {
-    max-height: 44vh;
+  .tsk-rail,
+  .tsk-detail {
+    overflow: visible;
+    max-height: none;
   }
 }
 
@@ -1723,8 +1772,7 @@
 
 @media (pointer: coarse) {
   .tsk-subbar-tabs button,
-  .tsk-hero-actions button,
-  .tsk-chip {
+  .tsk-hero-actions button {
     min-height: 44px;
   }
 }

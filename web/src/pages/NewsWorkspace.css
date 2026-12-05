@@ -36,6 +36,81 @@
   font-size: 13px;
 }
 
+.nws-zero-state h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+/* Top Hyperliquid-style Subbar & Inline KPI Strip */
+.nws-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 0 12px;
+  background: var(--wt-surface);
+  border: 0;
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
+
+.nws-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.nws-topbar-left h1 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--wt-text);
+  white-space: nowrap;
+}
+
+.nws-kpi-strip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.nws-kpi-strip::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nws-kpi-strip {
+    scrollbar-width: none;
+  }
+}
+
+.nws-kpi-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 0 10px;
+  border-left: 1px solid var(--wt-border);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nws-kpi-item span {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+
+.nws-kpi-item strong {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--wt-text);
+}
+
 .nws-grid {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr) 348px;
@@ -61,28 +136,10 @@
   overflow: hidden;
 }
 
-.nws-rail-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.nws-rail-head h1 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 650;
-  color: var(--wt-text);
-}
-
 .nws-rail-actions {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.nws-kpi-block {
   flex-shrink: 0;
 }
 
@@ -257,10 +314,15 @@
   align-items: flex-start;
   padding: 10px 6px;
   border-radius: 0;
+  transition: background 120ms ease;
+}
+
+.nws-row:hover {
+  background: var(--wt-raised);
 }
 
 .nws-row.is-selected {
-  background: var(--wt-raised);
+  background: var(--wt-raised-2);
   border-radius: var(--radius-sm);
   border-bottom-color: transparent;
 }
@@ -571,6 +633,18 @@
   min-width: 0;
 }
 
+.nws-arb-card .f-pill,
+.nws-mkt-card .f-pill,
+:root.wt .nws-arb-card button.wt-btn-soft,
+:root.wt .nws-mkt-card button.wt-btn-soft {
+  background: var(--wt-surface);
+}
+
+:root.wt .nws-arb-card button.wt-btn-soft:hover:not(:disabled),
+:root.wt .nws-mkt-card button.wt-btn-soft:hover:not(:disabled) {
+  background: var(--wt-raised-2);
+}
+
 .nws-mkt-top {
   display: flex;
   align-items: flex-start;
@@ -626,6 +700,41 @@
   color: var(--wt-muted);
 }
 
+.nws-rail-scroll::-webkit-scrollbar,
+.nws-wire-scroll::-webkit-scrollbar,
+.nws-right::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.nws-rail-scroll::-webkit-scrollbar-track,
+.nws-wire-scroll::-webkit-scrollbar-track,
+.nws-right::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.nws-rail-scroll::-webkit-scrollbar-thumb,
+.nws-wire-scroll::-webkit-scrollbar-thumb,
+.nws-right::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.nws-rail-scroll::-webkit-scrollbar-thumb:hover,
+.nws-wire-scroll::-webkit-scrollbar-thumb:hover,
+.nws-right::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .nws-rail-scroll,
+  .nws-wire-scroll,
+  .nws-right {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
 @media (max-width: 1120px) {
   .nws-shell {
     overflow-y: auto;
@@ -642,9 +751,25 @@
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .nws-shell {
     padding: 8px 10px 14px;
+  }
+
+  .nws-topbar {
+    flex-wrap: wrap;
+    padding: 6px 10px;
+    row-gap: 6px;
+  }
+
+  .nws-topbar-left {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .nws-kpi-item:first-child {
+    padding-left: 0;
+    border-left: 0;
   }
 
   .nws-grid {
@@ -654,12 +779,5 @@
   .nws-left,
   .nws-center {
     overflow: visible;
-  }
-}
-
-@media (pointer: coarse) {
-  :root.wt button.nws-chip,
-  :root.wt button.nws-cluster-chip {
-    min-height: 44px;
   }
 }

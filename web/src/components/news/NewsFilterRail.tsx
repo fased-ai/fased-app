@@ -1,4 +1,4 @@
-import { RefreshCw, Search, Settings, X } from "../../icons";
+import { Search, X } from "../../icons";
 import { NEWS_CATEGORIES, NEWS_REGIONS } from "../../news";
 
 export type TimeWindowHours = 24 | 72 | 168;
@@ -6,12 +6,6 @@ export type SortMode = "latest" | "priority";
 
 export interface NewsFilterRailProps {
   t: (key: string) => string;
-  busy: boolean;
-  coreReady: boolean;
-  filteredEventsCount: number;
-  marketsCount: number;
-  activeFeedCount: number;
-  regionsCount: number;
   query: string;
   hours: TimeWindowHours;
   sortMode: SortMode;
@@ -19,8 +13,6 @@ export interface NewsFilterRailProps {
   region: string;
   rawEventsCount: number;
   regionCounts?: Record<string, number>;
-  onSync: () => void;
-  onOpenDataSettings: () => void;
   onChangeQuery: (value: string) => void;
   onClearQuery: () => void;
   onChangeHours: (value: TimeWindowHours) => void;
@@ -31,12 +23,6 @@ export interface NewsFilterRailProps {
 
 export function NewsFilterRail({
   t,
-  busy,
-  coreReady,
-  filteredEventsCount,
-  marketsCount,
-  activeFeedCount,
-  regionsCount,
   query,
   hours,
   sortMode,
@@ -44,8 +30,6 @@ export function NewsFilterRail({
   region,
   rawEventsCount,
   regionCounts,
-  onSync,
-  onOpenDataSettings,
   onChangeQuery,
   onClearQuery,
   onChangeHours,
@@ -55,54 +39,6 @@ export function NewsFilterRail({
 }: NewsFilterRailProps) {
   return (
     <aside className="f-panel nws-left" aria-label={t("News filters")}>
-      <div className="nws-rail-head">
-        <h1>{t("News")}</h1>
-        <div className="nws-rail-actions">
-          <button
-            type="button"
-            className="f-icon-btn"
-            title={t("Sync")}
-            aria-label={t("Sync")}
-            disabled={busy || !coreReady}
-            onClick={onSync}
-          >
-            <RefreshCw
-              size={14}
-              className={busy ? "spin" : ""}
-              aria-hidden="true"
-            />
-          </button>
-          <button
-            type="button"
-            className="f-icon-btn"
-            title={t("Data & Feeds")}
-            aria-label={t("Data & Feeds")}
-            onClick={onOpenDataSettings}
-          >
-            <Settings size={14} aria-hidden="true" />
-          </button>
-        </div>
-      </div>
-
-      <div className="f-kpi-grid nws-kpi-block">
-        <div className="f-kpi-tile">
-          <span>{t("Headlines")}</span>
-          <strong className="f-mono">{filteredEventsCount}</strong>
-        </div>
-        <div className="f-kpi-tile">
-          <span>{t("Markets")}</span>
-          <strong className="f-mono">{marketsCount}</strong>
-        </div>
-        <div className="f-kpi-tile">
-          <span>{t("Feeds")}</span>
-          <strong className="f-mono">{activeFeedCount}</strong>
-        </div>
-        <div className="f-kpi-tile">
-          <span>{t("Regions")}</span>
-          <strong className="f-mono">{regionsCount}</strong>
-        </div>
-      </div>
-
       <div className="nws-search-wrap">
         <Search size={13} aria-hidden="true" />
         <input
