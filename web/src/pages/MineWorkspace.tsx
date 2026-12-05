@@ -5793,6 +5793,7 @@ export function MineWorkspace() {
               cluster={cluster}
               online={telemetryOnline}
               busy={busy}
+              claimProgress={claimProgress}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
               onClaimAll={() => void handleClaimAll()}
               onClaimAndStake={() => void handleClaimAndStake()}
@@ -5815,7 +5816,7 @@ export function MineWorkspace() {
               onNavigateMine={() => navigate("mine")}
               onNavigateStake={() => navigate("mine/stake")}
               onOpenRound={(slot) => {
-                setRecordsTab("rounds");
+                handleInspectUserRound(slot);
                 navigate("mine");
                 setNotice(`Opened Round #${slot} in Mine.`);
               }}

@@ -44,6 +44,7 @@ import { MineTradingJournal } from "./MineTradingJournal";
 import {
   ActionGlyph,
   resolveOperationMeta,
+  resolveSessionStateMeta,
   resolveTxStatusMeta,
 } from "./mine-trading-ux";
 
@@ -133,6 +134,7 @@ export interface MinePortfolioPageProps {
   cluster?: string;
   online?: boolean;
   busy: boolean;
+  claimProgress?: { current: number; total: number } | null;
   onClaimAsset?: (
     asset: "sol" | "sat" | "btc",
     item?: ClaimableRoundItem,
@@ -288,7 +290,15 @@ export function summarizePortfolioRounds(
   protoRoundBySlot: ReadonlyMap<number, LeaderboardRound>,
   currentSlot = 0,
 ): PortfolioRoundSummary[] {
-  const sourceItems = settledItems.length > 0 ? settledItems : claimItems;
+  const sourceMap = new Map<string, ClaimableRoundItem>();
+  const itemKey = (it: ClaimableRoundItem) =>
+    `${it.roundSlot}:${it.shardId}:${it.page}:${it.entryRow}:${it.nonce ?? ""}`;
+  for (const it of settledItems) sourceMap.set(itemKey(it), it);
+  for (const it of claimItems) {
+    const k = itemKey(it);
+    if (!sourceMap.has(k)) sourceMap.set(k, it);
+  }
+  const sourceItems = Array.from(sourceMap.values());
   const bySlot = new Map<
     number,
     {
@@ -631,8 +641,7 @@ export function computePortfolioPerformance(
       }
     }
     const isHit =
-      r.exactStakeLamports > 0n ||
-      (comm > 0n && (ret * 100n >= comm * 99n || r.satAwardedAtoms > 0n));
+      comm > 0n && (r.exactStakeLamports > 0n || r.satAwardedAtoms > 0n);
     if (isHit) winRounds += 1;
     return {
       slot: r.roundSlot,
@@ -721,7 +730,17 @@ export function computePortfolioPerformance(
         }
       : null;
 
-  const bestStreak = Number(lbRow?.bestStreak ?? 0);
+  let localBestStreak = 0;
+  let curStreak = 0;
+  for (const p of pts) {
+    if (p.isHit) {
+      curStreak += 1;
+      if (curStreak > localBestStreak) localBestStreak = curStreak;
+    } else {
+      curStreak = 0;
+    }
+  }
+  const bestStreak = Math.max(localBestStreak, Number(lbRow?.bestStreak ?? 0));
   const totalBtcEarned = totBtc + claimableStakingBtcAtoms;
 
   return {
@@ -859,6 +878,7 @@ export function MinePortfolioPage({
   cluster = "devnet",
   online = true,
   busy,
+  claimProgress = null,
   onClaimAsset,
   onClaimAll,
   onClaimAndStake,
@@ -1100,14 +1120,23 @@ export function MinePortfolioPage({
       return 0n;
     }
     const endTs = Number(staking?.streamEndTs ?? 0);
+    const rawObs = Number(staking?.observedAt ?? 0);
+    const obsSec =
+      rawObs > 1e12
+        ? Math.floor(rawObs / 1000)
+        : rawObs > 0
+          ? Math.floor(rawObs)
+          : Math.floor(Date.now() / 1000);
     const nowSec = Math.floor(Date.now() / 1000);
-    const remSec = endTs > nowSec ? endTs - nowSec : 0;
-    const dailyPool =
-      remSec >= 60 ? (streamRem * 86400n) / BigInt(remSec) : streamRem;
+    if (endTs <= nowSec) return 0n;
+    const snapRemSec = endTs > obsSec ? endTs - obsSec : 0;
+    if (snapRemSec < 60) return 0n;
+    const dailyPool = (streamRem * 86400n) / BigInt(snapRemSec);
     return (dailyPool * activeStakedSatAtoms) / poolActiveSatAtoms;
   }, [
     staking?.streamRemainingBtc,
     staking?.streamEndTs,
+    staking?.observedAt,
     poolActiveSatAtoms,
     activeStakedSatAtoms,
   ]);
@@ -1193,10 +1222,14 @@ export function MinePortfolioPage({
         parts.push(`${formatSolFloat(h.amountSol, { compact: true })} SOL`);
       }
       if (typeof h.amountSat === "number" && h.amountSat > 0) {
-        parts.push(`${h.amountSat.toFixed(2)} WENSAT`);
+        parts.push(
+          `${formatSatHuman(satToAtomsBig(h.amountSat).toString())} WENSAT`,
+        );
       }
       if (typeof h.amountBtc === "number" && h.amountBtc > 0) {
-        parts.push(`${h.amountBtc.toFixed(6)} BTC`);
+        parts.push(
+          `${formatBtcHuman(btcToAtomsBig(h.amountBtc).toString())} BTC`,
+        );
       }
       const sig = h.txSignature?.trim() || undefined;
       const row = {
@@ -1356,7 +1389,10 @@ export function MinePortfolioPage({
       btcLabel: `${formatBtcHuman(perfData.totalBtcEarned.toString())} BTC`,
       bestStreak: perfData.bestStreak,
       clusterLabel: clusterShort,
-      curvePoints: perfData.pts.map((p) => p.cumSat),
+      curvePoints: perfData.pts.map((p) => ({
+        value: p.cumSat,
+        isHit: p.isHit,
+      })),
     });
   };
 
@@ -1498,7 +1534,7 @@ export function MinePortfolioPage({
               <span className="wrx-assets-kpi-item">
                 <em>{t("Earned")}</em>
                 <b
-                  className="wrx-kpi-btc"
+                  style={{ color: "var(--mine-w2-amber)" }}
                   title={exactTip(perfData.totalBtcEarned.toString(), 8, "BTC")}
                 >
                   {formatBtcHuman(perfData.totalBtcEarned.toString())} BTC
@@ -1552,7 +1588,7 @@ export function MinePortfolioPage({
               className="wrx-assets-kpi-item"
               title="Share of committed SOL that landed directly on the winning range (99.5% return). Compare with Round Hit % in Insights, which counts any round with a winning range."
             >
-              <em>{isAllScope ? t("Overall hit %") : t("Exact hit %")}</em>
+              <em>{t("Exact hit %")}</em>
               <b>
                 {perfData.hitNum !== null
                   ? `${perfData.hitNum.toFixed(1)}%`
@@ -1712,8 +1748,8 @@ export function MinePortfolioPage({
                                   cy="19"
                                   r={ringR}
                                   fill="none"
-                                  stroke="var(--wt-raised-2)"
-                                  strokeWidth="3"
+                                  stroke="color-mix(in srgb, var(--mine-w2-pos) 35%, var(--wt-surface))"
+                                  strokeWidth="3.2"
                                 />
                                 {stakedFrac > 0 && (
                                   <circle
@@ -1721,10 +1757,10 @@ export function MinePortfolioPage({
                                     cy="19"
                                     r={ringR}
                                     fill="none"
-                                    stroke="var(--mine-w2-pos)"
-                                    strokeWidth="3"
+                                    stroke="var(--mine-w2-indigo)"
+                                    strokeWidth="3.2"
                                     strokeLinecap="round"
-                                    strokeDasharray={`${(ringCirc * stakedFrac).toFixed(2)} ${ringCirc.toFixed(2)}`}
+                                    strokeDasharray={`${Math.max(2, ringCirc * stakedFrac).toFixed(2)} ${ringCirc.toFixed(2)}`}
                                     transform="rotate(-90 19 19)"
                                   />
                                 )}
@@ -2078,11 +2114,11 @@ export function MinePortfolioPage({
                 winRounds,
               } = perfData;
               const W = 520;
-              const H = 124;
+              const H = 132;
               const padL = 8;
               const padR = 8;
               const padT = 14;
-              const padB = 20;
+              const padB = 24;
               const plotW = W - padL - padR;
               const plotH = H - padT - padB;
               const stepX = pts.length > 1 ? plotW / (pts.length - 1) : 0;
@@ -2095,17 +2131,19 @@ export function MinePortfolioPage({
                       ? p.cumNetSol
                       : p.roundNetSol,
               );
-              const minVal =
-                effectivePerfMode === "sat" || effectivePerfMode === "btc"
-                  ? 0
-                  : Math.min(0, ...vals);
-              const maxVal = Math.max(
-                effectivePerfMode === "btc" ? 1e-6 : 0.01,
-                ...vals,
+              const isNonNegMode =
+                effectivePerfMode === "sat" || effectivePerfMode === "btc";
+              const minVal = isNonNegMode ? 0 : Math.min(0, ...vals);
+              const maxVal =
+                effectivePerfMode === "btc"
+                  ? Math.max(0.000001, ...vals)
+                  : Math.max(0.01, ...vals);
+              const span = Math.max(
+                effectivePerfMode === "btc" ? 1e-8 : 0.0001,
+                maxVal - minVal,
               );
-              const span = Math.max(1e-7, maxVal - minVal);
               const toY = (v: number) =>
-                padT + plotH - ((v - minVal) / span) * plotH;
+                padT + plotH - 8 - ((v - minVal) / span) * (plotH - 8);
               const zeroY = toY(0);
               const svgPts = pts.map((p, i) => ({
                 x: padL + (pts.length > 1 ? i * stepX : plotW / 2),
@@ -2116,7 +2154,10 @@ export function MinePortfolioPage({
                       ? p.cumBtc
                       : p.cumNetSol,
                 ),
+                p,
               }));
+              const clampY = (v: number) =>
+                Math.max(padT, Math.min(padT + plotH - 8, v));
               const smoothCurveD = (() => {
                 if (svgPts.length === 0) return "";
                 if (svgPts.length === 1) {
@@ -2129,31 +2170,36 @@ export function MinePortfolioPage({
                   const p2 = svgPts[i + 1];
                   const p3 = svgPts[Math.min(svgPts.length - 1, i + 2)];
                   const c1x = p1.x + (p2.x - p0.x) / 6;
-                  const c1y = p1.y + (p2.y - p0.y) / 6;
+                  const c1y = clampY(p1.y + (p2.y - p0.y) / 6);
                   const c2x = p2.x - (p3.x - p1.x) / 6;
-                  const c2y = p2.y - (p3.y - p1.y) / 6;
+                  const c2y = clampY(p2.y - (p3.y - p1.y) / 6);
                   d += ` C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
                 }
                 return d;
               })();
+              const baseLineY = padT + plotH - 8;
               const areaFillD =
                 svgPts.length > 1
-                  ? `${smoothCurveD} L ${svgPts[svgPts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${svgPts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+                  ? `${smoothCurveD} L ${svgPts[svgPts.length - 1].x.toFixed(1)} ${baseLineY.toFixed(1)} L ${svgPts[0].x.toFixed(1)} ${baseLineY.toFixed(1)} Z`
                   : "";
-              const strokeColor =
-                effectivePerfMode === "btc"
-                  ? "url(#wrx-perf-btc-grad)"
-                  : effectivePerfMode === "sat"
-                    ? "var(--mine-w2-pos)"
-                    : netSolTotal >= 0n
-                      ? "var(--mine-w2-pos)"
-                      : "var(--mine-w2-neg)";
-              const areaColor =
-                effectivePerfMode === "btc"
-                  ? "var(--mine-w2-amber)"
-                  : effectivePerfMode === "sat" || netSolTotal >= 0n
-                    ? "var(--mine-w2-pos)"
-                    : "var(--mine-w2-neg)";
+              const isBtcMode = effectivePerfMode === "btc";
+              const isPositiveTone =
+                effectivePerfMode === "sat" || netSolTotal >= 0n;
+              const strokeColor = isBtcMode
+                ? "url(#wrxPfStrokeBtc)"
+                : isPositiveTone
+                  ? "url(#wrxPfStrokePos)"
+                  : "url(#wrxPfStrokeNeg)";
+              const areaUrl = isBtcMode
+                ? "url(#wrxPfAreaBtc)"
+                : isPositiveTone
+                  ? "url(#wrxPfAreaPos)"
+                  : "url(#wrxPfAreaNeg)";
+              const glowColor = isBtcMode
+                ? "var(--mine-w2-amber)"
+                : isPositiveTone
+                  ? "var(--mine-w2-sky)"
+                  : "var(--mine-w2-neg)";
               const lossRounds = Math.max(0, pastRounds.length - winRounds);
               const barSlot = plotW / Math.max(1, pts.length);
               const barW = Math.max(6, Math.min(26, barSlot * 0.58));
@@ -2214,7 +2260,7 @@ export function MinePortfolioPage({
                             : t("Satcoin performance")}
                         </h2>
                         {hoveredPt && hoveredVal !== null && (
-                          <span className="wrx-chart-hover-chip">
+                          <span className="wrx-perf-hover-readout">
                             #{hoveredPt.slot} ·{" "}
                             {effectivePerfMode === "sat"
                               ? `${hoveredVal.toFixed(2)} WENSAT`
@@ -2362,7 +2408,7 @@ export function MinePortfolioPage({
                           </span>
                           <span title="Total BTC earned from Satcoin mining + staking">
                             <em>Earned</em>
-                            <b className="wrx-kpi-btc">
+                            <b style={{ color: "var(--mine-w2-amber)" }}>
                               {formatBtcHuman(totalBtcEarned.toString())} BTC
                             </b>
                           </span>
@@ -2394,48 +2440,148 @@ export function MinePortfolioPage({
                     >
                       <defs>
                         <linearGradient
-                          id="wrx-perf-btc-grad"
-                          x1="0"
-                          y1="0"
-                          x2="1"
-                          y2="0"
+                          id="wrxPfStrokePos"
+                          x1="0%"
+                          y1="0%"
+                          x2="100%"
+                          y2="0%"
+                        >
+                          <stop offset="0%" stopColor="var(--mine-w2-indigo)" />
+                          <stop offset="52%" stopColor="var(--mine-w2-sky)" />
+                          <stop offset="100%" stopColor="var(--mine-w2-pos)" />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrxPfStrokeNeg"
+                          x1="0%"
+                          y1="0%"
+                          x2="100%"
+                          y2="0%"
+                        >
+                          <stop offset="0%" stopColor="var(--mine-w2-indigo)" />
+                          <stop offset="55%" stopColor="var(--mine-w2-neg)" />
+                          <stop offset="100%" stopColor="var(--mine-w2-neg)" />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrxPfAreaPos"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor="var(--mine-w2-pos)"
+                            stopOpacity="0.28"
+                          />
+                          <stop
+                            offset="55%"
+                            stopColor="var(--mine-w2-sky)"
+                            stopOpacity="0.10"
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="var(--mine-w2-indigo)"
+                            stopOpacity="0"
+                          />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrxPfAreaNeg"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop
+                            offset="0%"
+                            stopColor="var(--mine-w2-neg)"
+                            stopOpacity="0.22"
+                          />
+                          <stop
+                            offset="65%"
+                            stopColor="var(--mine-w2-indigo)"
+                            stopOpacity="0.06"
+                          />
+                          <stop
+                            offset="100%"
+                            stopColor="var(--mine-w2-indigo)"
+                            stopOpacity="0"
+                          />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrxPfStrokeBtc"
+                          x1="0%"
+                          y1="0%"
+                          x2="100%"
+                          y2="0%"
                         >
                           <stop offset="0%" stopColor="var(--mine-w2-amber)" />
                           <stop offset="55%" stopColor="var(--mine-w2-amber)" />
                           <stop offset="100%" stopColor="var(--mine-w2-sky)" />
                         </linearGradient>
                         <linearGradient
-                          id="wrx-perf-area-grad"
-                          x1="0"
-                          y1="0"
-                          x2="0"
-                          y2="1"
+                          id="wrxPfAreaBtc"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
                         >
                           <stop
                             offset="0%"
-                            stopColor={areaColor}
-                            stopOpacity="0.26"
+                            stopColor="var(--mine-w2-amber)"
+                            stopOpacity="0.28"
+                          />
+                          <stop
+                            offset="60%"
+                            stopColor="var(--mine-w2-amber)"
+                            stopOpacity="0.10"
                           />
                           <stop
                             offset="100%"
-                            stopColor={areaColor}
-                            stopOpacity="0.01"
+                            stopColor="var(--mine-w2-amber)"
+                            stopOpacity="0"
+                          />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrxPfBarPos"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop offset="0%" stopColor="var(--mine-w2-pos)" />
+                          <stop
+                            offset="100%"
+                            stopColor="var(--mine-w2-sky)"
+                            stopOpacity="0.55"
+                          />
+                        </linearGradient>
+                        <linearGradient
+                          id="wrxPfBarNeg"
+                          x1="0%"
+                          y1="0%"
+                          x2="0%"
+                          y2="100%"
+                        >
+                          <stop offset="0%" stopColor="var(--mine-w2-neg)" />
+                          <stop
+                            offset="100%"
+                            stopColor="var(--mine-w2-neg)"
+                            stopOpacity="0.45"
                           />
                         </linearGradient>
                       </defs>
-                      {effectivePerfMode !== "sat" &&
-                        effectivePerfMode !== "btc" && (
-                          <line
-                            x1={padL}
-                            y1={zeroY}
-                            x2={W - padR}
-                            y2={zeroY}
-                            stroke="var(--wt-muted)"
-                            strokeWidth="1"
-                            strokeDasharray="3 3"
-                            opacity="0.5"
-                          />
-                        )}
+                      {!isNonNegMode && (
+                        <line
+                          x1={padL}
+                          y1={zeroY}
+                          x2={W - padR}
+                          y2={zeroY}
+                          stroke="var(--wt-muted)"
+                          strokeWidth="1"
+                          strokeDasharray="3 3"
+                          opacity="0.42"
+                        />
+                      )}
                       {hoveredX !== null && (
                         <line
                           x1={hoveredX}
@@ -2445,7 +2591,7 @@ export function MinePortfolioPage({
                           stroke="var(--wt-text)"
                           strokeWidth="1"
                           strokeDasharray="2 2"
-                          opacity="0.4"
+                          opacity="0.35"
                         />
                       )}
                       {effectivePerfMode === "bars" ? (
@@ -2462,13 +2608,17 @@ export function MinePortfolioPage({
                               y={y}
                               width={barW}
                               height={h}
-                              rx="2.5"
+                              rx="3"
                               fill={
                                 v >= 0
-                                  ? "var(--mine-w2-pos)"
-                                  : "var(--mine-w2-neg)"
+                                  ? "url(#wrxPfBarPos)"
+                                  : "url(#wrxPfBarNeg)"
                               }
-                              opacity={hoveredPerfIdx === i ? "1" : "0.82"}
+                              opacity={
+                                hoveredPerfIdx === null || hoveredPerfIdx === i
+                                  ? "1"
+                                  : "0.58"
+                              }
                             >
                               <title>{`#${p.slot}: ${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(4)} SOL`}</title>
                             </rect>
@@ -2476,57 +2626,67 @@ export function MinePortfolioPage({
                         })
                       ) : (
                         <>
-                          {areaFillD && (
-                            <path
-                              d={areaFillD}
-                              fill="url(#wrx-perf-area-grad)"
-                            />
-                          )}
-                          {smoothCurveD && (
-                            <path
-                              fill="none"
-                              stroke={strokeColor}
-                              strokeWidth="2.1"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              d={smoothCurveD}
-                            />
+                          {areaFillD && <path d={areaFillD} fill={areaUrl} />}
+                          {svgPts.length > 1 && smoothCurveD && (
+                            <>
+                              <path
+                                fill="none"
+                                stroke={glowColor}
+                                strokeWidth="5"
+                                strokeLinecap="round"
+                                opacity="0.14"
+                                d={smoothCurveD}
+                              />
+                              <path
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeWidth="2.2"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                d={smoothCurveD}
+                              />
+                            </>
                           )}
                           {svgPts.map((pt, i) => {
-                            const p = pts[i];
+                            const isHov = hoveredPerfIdx === i;
+                            const isLast = i === svgPts.length - 1;
+                            const dotColor = isBtcMode
+                              ? "var(--mine-w2-amber)"
+                              : pt.p.isHit
+                                ? "var(--mine-w2-pos)"
+                                : "var(--mine-w2-neg)";
                             return (
-                              <g key={p.slot}>
-                                {/* Baseline win/loss micro-tick */}
-                                <line
-                                  x1={pt.x}
-                                  y1={padT + plotH}
-                                  x2={pt.x}
-                                  y2={padT + plotH - (p.isHit ? 5 : 3)}
-                                  stroke={
-                                    p.isHit
-                                      ? "var(--mine-w2-pos)"
-                                      : "var(--mine-w2-neg)"
-                                  }
-                                  strokeWidth="1.5"
-                                  opacity="0.72"
-                                />
+                              <g key={pt.p.slot}>
+                                {(isHov || isLast) && (
+                                  <circle
+                                    cx={pt.x}
+                                    cy={pt.y}
+                                    r={isHov ? "8" : "6.5"}
+                                    fill={dotColor}
+                                    opacity={isHov ? "0.24" : "0.18"}
+                                  />
+                                )}
                                 <circle
                                   cx={pt.x}
                                   cy={pt.y}
-                                  r={hoveredPerfIdx === i ? "4.5" : "2.6"}
-                                  fill={
-                                    p.isHit
-                                      ? "var(--mine-w2-pos)"
-                                      : "var(--wt-range-b)"
+                                  r={isHov ? "4.2" : isLast ? "3.4" : "2.1"}
+                                  fill={dotColor}
+                                  stroke="var(--wt-surface)"
+                                  strokeWidth={isHov || isLast ? "1.3" : "0.8"}
+                                  opacity={
+                                    isHov || isLast || hoveredPerfIdx === null
+                                      ? "1"
+                                      : "0.55"
                                   }
                                 >
-                                  <title>{`#${p.slot}: ${p.cumSat.toFixed(2)} WENSAT · ${p.cumBtc.toFixed(6)} BTC · ${p.cumNetSol >= 0 ? "+" : "−"}${Math.abs(p.cumNetSol).toFixed(4)} SOL`}</title>
+                                  <title>{`#${pt.p.slot}: ${pt.p.cumSat.toFixed(2)} WENSAT · ${pt.p.cumBtc.toFixed(6)} BTC · ${pt.p.cumNetSol >= 0 ? "+" : "−"}${Math.abs(pt.p.cumNetSol).toFixed(4)} SOL · ${pt.p.isHit ? "Hit" : "Miss"}`}</title>
                                 </circle>
                               </g>
                             );
                           })}
                         </>
                       )}
+                      {/* Baseline win/loss micro-ticks across all modes */}
                       <line
                         x1={padL}
                         y1={padT + plotH}
@@ -2535,9 +2695,34 @@ export function MinePortfolioPage({
                         stroke="var(--wt-border)"
                         strokeWidth="1"
                       />
+                      {svgPts.map((pt, i) => {
+                        const tx =
+                          effectivePerfMode === "bars"
+                            ? padL + i * barSlot + barSlot / 2
+                            : pt.x;
+                        const isHov = hoveredPerfIdx === i;
+                        return (
+                          <rect
+                            key={`tick-${pt.p.slot}`}
+                            x={tx - 1.4}
+                            y={padT + plotH - (isHov ? 6.5 : 4.5)}
+                            width="2.8"
+                            height={isHov ? 6.5 : 4.5}
+                            rx="1.4"
+                            fill={
+                              pt.p.isHit
+                                ? "var(--mine-w2-pos)"
+                                : "var(--mine-w2-neg)"
+                            }
+                            opacity={isHov ? "1" : "0.82"}
+                          >
+                            <title>{`#${pt.p.slot} · ${pt.p.isHit ? "Win" : "Miss"}`}</title>
+                          </rect>
+                        );
+                      })}
                       <text
                         x={padL}
-                        y={H - 4}
+                        y={H - 6}
                         fill="var(--wt-muted)"
                         fontSize="9.5"
                       >
@@ -2545,7 +2730,7 @@ export function MinePortfolioPage({
                       </text>
                       <text
                         x={W / 2}
-                        y={H - 4}
+                        y={H - 6}
                         textAnchor="middle"
                         fill="var(--wt-text-2)"
                         fontSize="9.5"
@@ -2555,7 +2740,7 @@ export function MinePortfolioPage({
                       </text>
                       <text
                         x={W - padR}
-                        y={H - 4}
+                        y={H - 6}
                         textAnchor="end"
                         fill="var(--wt-muted)"
                         fontSize="9.5"
@@ -2775,12 +2960,21 @@ export function MinePortfolioPage({
                           return (
                             <React.Fragment key={r.roundSlot}>
                               <tr
+                                tabIndex={0}
                                 className={`wrx-lb-round-row${isExpanded ? " is-selected" : ""}`}
                                 onClick={() =>
                                   setExpandedSlot((prev) =>
                                     prev === r.roundSlot ? null : r.roundSlot,
                                   )
                                 }
+                                onKeyDown={(ev) => {
+                                  if (ev.key === "Enter" || ev.key === " ") {
+                                    ev.preventDefault();
+                                    setExpandedSlot((prev) =>
+                                      prev === r.roundSlot ? null : r.roundSlot,
+                                    );
+                                  }
+                                }}
                                 title="Click to expand round entries"
                               >
                                 {isAllScope && (
@@ -2861,25 +3055,65 @@ export function MinePortfolioPage({
                                 </td>
                                 <td onClick={(ev) => ev.stopPropagation()}>
                                   <div className="wrx-past-row-actions">
+                                    {r.hasUnclaimed && (
+                                      <button
+                                        type="button"
+                                        className="wrx-table-cta is-claim"
+                                        disabled={busy}
+                                        onClick={() => {
+                                          const slotItems = claimItems.filter(
+                                            (c) => c.roundSlot === r.roundSlot,
+                                          );
+                                          const readySol = slotItems.find(
+                                            (c) =>
+                                              !c.solClaimed &&
+                                              bigStr(c.solLamports) > 0n,
+                                          );
+                                          const readySat = slotItems.find(
+                                            (c) =>
+                                              bigStr(c.vestedSatAtoms) > 0n,
+                                          );
+                                          const readyBtc = slotItems.find(
+                                            (c) =>
+                                              !c.btcClaimed &&
+                                              bigStr(c.btcAtoms) > 0n,
+                                          );
+                                          const readyCount =
+                                            (readySol ? 1 : 0) +
+                                            (readySat ? 1 : 0) +
+                                            (readyBtc ? 1 : 0);
+                                          if (
+                                            readyCount === 1 &&
+                                            onClaimAsset
+                                          ) {
+                                            if (readySol) {
+                                              onClaimAsset("sol", readySol);
+                                            } else if (readySat) {
+                                              onClaimAsset("sat", readySat);
+                                            } else if (readyBtc) {
+                                              onClaimAsset("btc", readyBtc);
+                                            }
+                                          } else {
+                                            onClaimAll();
+                                          }
+                                        }}
+                                      >
+                                        {t("Claim")}
+                                      </button>
+                                    )}
                                     <button
                                       type="button"
-                                      className={
-                                        r.hasUnclaimed
-                                          ? "wrx-table-cta is-claim"
-                                          : "wrx-table-cta"
-                                      }
+                                      className="wrx-table-cta"
                                       disabled={busy}
                                       onClick={() => {
-                                        if (r.hasUnclaimed) {
-                                          onClaimAll();
-                                        } else if (onOpenRound) {
+                                        if (onOpenRound) {
                                           onOpenRound(r.roundSlot);
                                         } else if (onNavigateMine) {
                                           onNavigateMine();
                                         }
                                       }}
                                     >
-                                      {r.hasUnclaimed ? "Claim" : "Open round"}
+                                      {t("Open round")}
                                     </button>
                                     {onReplayCurve && r.curveWeights && (
                                       <button
@@ -2897,7 +3131,7 @@ export function MinePortfolioPage({
                                   </div>
                                 </td>
                               </tr>
-                              {isExpanded && r.entries.length > 0 && (
+                              {isExpanded && (
                                 <tr className="wrx-history-expand-row">
                                   <td colSpan={isAllScope ? 8 : 7}>
                                     <div className="wrx-history-entries-sub">
@@ -2974,16 +3208,30 @@ export function MinePortfolioPage({
                                           maxLength={120}
                                           placeholder="Add round note or strategy tag…"
                                           aria-label={`Round #${r.roundSlot} note`}
-                                          value={
+                                          key={`${r.roundSlot}:${roundNotes[String(r.roundSlot)] ?? ""}`}
+                                          defaultValue={
                                             roundNotes[String(r.roundSlot)] ??
                                             ""
                                           }
-                                          onChange={(ev) =>
-                                            handleSaveRoundNote(
-                                              r.roundSlot,
-                                              ev.target.value,
-                                            )
-                                          }
+                                          onBlur={(ev) => {
+                                            const next = ev.target.value;
+                                            const prev =
+                                              roundNotes[String(r.roundSlot)] ??
+                                              "";
+                                            if (next !== prev) {
+                                              handleSaveRoundNote(
+                                                r.roundSlot,
+                                                next,
+                                              );
+                                            }
+                                          }}
+                                          onKeyDown={(ev) => {
+                                            if (ev.key === "Enter") {
+                                              (
+                                                ev.target as HTMLInputElement
+                                              ).blur();
+                                            }
+                                          }}
                                         />
                                       </div>
                                     </div>
@@ -3118,6 +3366,7 @@ export function MinePortfolioPage({
                         <tbody>
                           {visibleSessions.map((sess) => {
                             const st = humanizeSessionState(sess.status);
+                            const stMeta = resolveSessionStateMeta(sess.status);
                             const isStopped =
                               sess.status === "stopped" ||
                               sess.status === "paused" ||
@@ -3150,6 +3399,11 @@ export function MinePortfolioPage({
                                 </th>
                                 <td data-label="State">
                                   <span className={`wrx-job-state ${st.cls}`}>
+                                    <ActionGlyph
+                                      kind={stMeta.icon}
+                                      tone={stMeta.tone}
+                                      size={11}
+                                    />
                                     {st.label}
                                   </span>
                                 </td>
@@ -3309,18 +3563,14 @@ export function MinePortfolioPage({
                               </td>
                               <td>
                                 <span
-                                  className={
-                                    row.isFail
-                                      ? "wrx-tx-status is-fail"
-                                      : "wrx-tx-status is-ok"
-                                  }
+                                  className={`wrx-act-cell wrx-act-label is-${row.txMeta.tone}`}
                                 >
                                   <ActionGlyph
                                     kind={row.txMeta.icon}
                                     tone={row.txMeta.tone}
                                     size={11}
                                   />
-                                  {row.statusLabel}
+                                  <span>{row.statusLabel}</span>
                                 </span>
                               </td>
                               <td>
@@ -3382,6 +3632,7 @@ export function MinePortfolioPage({
                 busy={busy}
                 compact={true}
                 hideTitle={true}
+                claimProgress={claimProgress}
                 onClaimAsset={(asset, item) => onClaimAsset?.(asset, item)}
                 onClaimAll={onClaimAll}
                 onClaimAndStake={onClaimAndStake}

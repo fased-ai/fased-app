@@ -13,7 +13,7 @@ export interface ShareCardPayload {
   btcLabel: string;
   bestStreak?: number;
   clusterLabel?: string;
-  curvePoints?: number[];
+  curvePoints?: Array<number | { value: number; isHit?: boolean }>;
 }
 
 /**
@@ -296,32 +296,6 @@ export function renderMinerPerformanceCardCanvas(
   ctx.fillStyle = barGrad;
   ctx.fillRect(48, 48, W - 96, 4);
 
-  // Subtle background performance sparkline when curvePoints are provided
-  if (Array.isArray(curvePoints) && curvePoints.length >= 2) {
-    const clean = curvePoints.filter((v) => Number.isFinite(v));
-    if (clean.length >= 2) {
-      const minV = Math.min(...clean);
-      const maxV = Math.max(...clean);
-      const span = Math.max(1e-6, maxV - minV);
-      const x0 = 92;
-      const x1 = W - 92;
-      const yBottom = H - 72;
-      const yTop = H - 150;
-      ctx.save();
-      ctx.beginPath();
-      clean.forEach((v, idx) => {
-        const x = x0 + (idx / (clean.length - 1)) * (x1 - x0);
-        const y = yBottom - ((v - minV) / span) * (yBottom - yTop);
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
-      });
-      ctx.strokeStyle = "rgba(47, 184, 140, 0.34)";
-      ctx.lineWidth = 3;
-      ctx.stroke();
-      ctx.restore();
-    }
-  }
-
   ctx.fillStyle = "#E8ECF4";
   ctx.font = "700 30px ui-sans-serif, system-ui, -apple-system, sans-serif";
   ctx.fillText(title, 92, 118);
@@ -339,40 +313,177 @@ export function renderMinerPerformanceCardCanvas(
     ? String(satLabel).trim()
     : `${satLabel} WENSAT`;
 
-  const cells = [
-    { label: "HIT RATE", value: hitPct, color: "#2FB88C" },
-    { label: "MINED", value: satDisplay, color: "#E8ECF4" },
-    { label: "EARNED", value: btcLabel, color: "#33A9B8" },
-    {
-      label: "NET P&L",
-      value: netSolLabel,
-      color:
-        netSolLabel.startsWith("−") || netSolLabel.startsWith("-")
-          ? "#E5476A"
-          : "#2FB88C",
-    },
-    { label: "ROUNDS", value: String(rounds), color: "#E8ECF4" },
-    { label: "BEST STREAK", value: `${bestStreak}`, color: "#E8ECF4" },
-  ];
+  // 4-up compact KPI strip + gradient performance curve panel when >= 2 curve points exist
+  const normalizedCurve = Array.isArray(curvePoints)
+    ? curvePoints
+        .map((pt) =>
+          typeof pt === "number"
+            ? { value: pt, isHit: true }
+            : { value: Number(pt?.value), isHit: Boolean(pt?.isHit) },
+        )
+        .filter((pt) => Number.isFinite(pt.value))
+    : [];
 
-  const colW = (W - 184 - 40) / 3;
-  const rowH = 144;
-  cells.forEach((cell, idx) => {
-    const col = idx % 3;
-    const row = Math.floor(idx / 3);
-    const x = 92 + col * (colW + 20);
-    const y = 180 + row * (rowH + 20);
+  if (normalizedCurve.length >= 2) {
+    const topCells = [
+      { label: "HIT RATE", value: hitPct, color: "#2FB88C" },
+      {
+        label: "WENSAT",
+        value: satDisplay.replace(/\s*WENSAT$/i, ""),
+        color: "#E8ECF4",
+      },
+      {
+        label: "BTC EARNED",
+        value: btcLabel.replace(/\s*BTC$/i, ""),
+        color: "#33A9B8",
+      },
+      { label: "STREAK", value: `${bestStreak}`, color: "#F5B841" },
+    ];
+    const gap = 16;
+    const colW = (W - 184 - gap * 3) / 4;
+    topCells.forEach((cell, idx) => {
+      const x = 92 + idx * (colW + gap);
+      const y = 168;
+      ctx.fillStyle = "#161A22";
+      ctx.fillRect(x, y, colW, 112);
+
+      ctx.fillStyle = "#8F98A8";
+      ctx.font = "600 14px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillText(cell.label, x + 20, y + 36);
+
+      ctx.fillStyle = cell.color;
+      ctx.font = "700 34px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText(cell.value, x + 20, y + 86, colW - 40);
+    });
+
+    const cx0 = 92;
+    const cy0 = 296;
+    const cw = W - 184;
+    const ch = 214;
     ctx.fillStyle = "#161A22";
-    ctx.fillRect(x, y, colW, rowH);
+    ctx.fillRect(cx0, cy0, cw, ch);
 
     ctx.fillStyle = "#8F98A8";
-    ctx.font = "600 16px ui-sans-serif, system-ui, sans-serif";
-    ctx.fillText(cell.label, x + 24, y + 42);
+    ctx.font = "600 14px ui-sans-serif, system-ui, sans-serif";
+    ctx.fillText(`CUMULATIVE WENSAT  ·  ${rounds} ROUNDS`, cx0 + 24, cy0 + 34);
+    const subRight = `NET ${netSolLabel}`;
+    ctx.font = "600 15px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.fillStyle = "#C8D0DE";
+    ctx.fillText(
+      subRight,
+      cx0 + cw - 24 - ctx.measureText(subRight).width,
+      cy0 + 34,
+    );
 
-    ctx.fillStyle = cell.color;
-    ctx.font = "700 38px ui-monospace, SFMono-Regular, Menlo, monospace";
-    ctx.fillText(cell.value, x + 24, y + 104, colW - 48);
-  });
+    const vals = normalizedCurve.map((p) => p.value);
+    const minV = Math.min(0, ...vals);
+    const maxV = Math.max(0.01, ...vals);
+    const span = Math.max(0.0001, maxV - minV);
+    const padX = 28;
+    const padTop = 58;
+    const padBot = 36;
+    const plotW = cw - padX * 2;
+    const plotH = ch - padTop - padBot;
+    const coords = normalizedCurve.map((p, i) => ({
+      x: cx0 + padX + (i / (normalizedCurve.length - 1)) * plotW,
+      y: cy0 + padTop + plotH - ((p.value - minV) / span) * plotH,
+      isHit: p.isHit,
+    }));
+
+    const areaGrad = ctx.createLinearGradient(
+      0,
+      cy0 + padTop,
+      0,
+      cy0 + padTop + plotH,
+    );
+    areaGrad.addColorStop(0, "rgba(47, 184, 140, 0.28)");
+    areaGrad.addColorStop(0.55, "rgba(51, 169, 184, 0.12)");
+    areaGrad.addColorStop(1, "rgba(51, 169, 184, 0)");
+    ctx.beginPath();
+    ctx.moveTo(coords[0].x, coords[0].y);
+    for (let i = 1; i < coords.length; i++)
+      ctx.lineTo(coords[i].x, coords[i].y);
+    ctx.lineTo(coords[coords.length - 1].x, cy0 + padTop + plotH);
+    ctx.lineTo(coords[0].x, cy0 + padTop + plotH);
+    ctx.closePath();
+    ctx.fillStyle = areaGrad;
+    ctx.fill();
+
+    const lineGrad = ctx.createLinearGradient(
+      cx0 + padX,
+      0,
+      cx0 + cw - padX,
+      0,
+    );
+    lineGrad.addColorStop(0, "#62C0CC");
+    lineGrad.addColorStop(0.5, "#33A9B8");
+    lineGrad.addColorStop(1, "#2FB88C");
+    ctx.beginPath();
+    ctx.moveTo(coords[0].x, coords[0].y);
+    for (let i = 1; i < coords.length; i++)
+      ctx.lineTo(coords[i].x, coords[i].y);
+    ctx.strokeStyle = "rgba(51, 169, 184, 0.2)";
+    ctx.lineWidth = 9;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+    ctx.strokeStyle = lineGrad;
+    ctx.lineWidth = 3.5;
+    ctx.stroke();
+
+    const last = coords[coords.length - 1];
+    ctx.beginPath();
+    ctx.arc(last.x, last.y, 12, 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(47, 184, 140, 0.26)";
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(last.x, last.y, 5.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#2FB88C";
+    ctx.fill();
+
+    const baseY = cy0 + ch - 18;
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.fillRect(cx0 + padX, baseY, plotW, 1);
+    coords.forEach((pt) => {
+      ctx.fillStyle = pt.isHit ? "#2FB88C" : "#E5476A";
+      ctx.fillRect(pt.x - 1.5, baseY - 7, 3, 7);
+    });
+  } else {
+    const cells = [
+      { label: "HIT RATE", value: hitPct, color: "#2FB88C" },
+      { label: "MINED", value: satDisplay, color: "#E8ECF4" },
+      { label: "EARNED", value: btcLabel, color: "#33A9B8" },
+      {
+        label: "NET P&L",
+        value: netSolLabel,
+        color:
+          netSolLabel.startsWith("−") || netSolLabel.startsWith("-")
+            ? "#E5476A"
+            : "#2FB88C",
+      },
+      { label: "ROUNDS", value: String(rounds), color: "#E8ECF4" },
+      { label: "BEST STREAK", value: `${bestStreak}`, color: "#E8ECF4" },
+    ];
+
+    const colW = (W - 184 - 40) / 3;
+    const rowH = 144;
+    cells.forEach((cell, idx) => {
+      const col = idx % 3;
+      const row = Math.floor(idx / 3);
+      const x = 92 + col * (colW + 20);
+      const y = 180 + row * (rowH + 20);
+      ctx.fillStyle = "#161A22";
+      ctx.fillRect(x, y, colW, rowH);
+
+      ctx.fillStyle = "#8F98A8";
+      ctx.font = "600 16px ui-sans-serif, system-ui, sans-serif";
+      ctx.fillText(cell.label, x + 24, y + 42);
+
+      ctx.fillStyle = cell.color;
+      ctx.font = "700 38px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.fillText(cell.value, x + 24, y + 104, colW - 48);
+    });
+  }
 
   ctx.fillStyle = "#8F98A8";
   ctx.font = "500 20px ui-sans-serif, system-ui, sans-serif";

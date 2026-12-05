@@ -72,16 +72,17 @@ export function MineTradingJournal({
 
   const localTzLabel = useMemo(() => {
     try {
-      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-      return tz
-        ? `00–23 (${tz.split("/").pop()?.replace(/_/g, " ")})`
-        : "00–23 Local";
+      const parts = new Intl.DateTimeFormat(undefined, {
+        timeZoneName: "short",
+      }).formatToParts(new Date());
+      return parts.find((p) => p.type === "timeZoneName")?.value || "Local";
     } catch {
-      return "00–23 Local";
+      return "Local";
     }
   }, []);
 
   const filteredRounds = useMemo(() => {
+    if (timeframe === "all") return rounds;
     const nowSec = Math.floor(Date.now() / 1000);
     const cutoff =
       timeframe === "7d"
@@ -90,14 +91,14 @@ export function MineTradingJournal({
           ? nowSec - 30 * 86400
           : 0;
     return rounds.filter((r) => {
-      if (cutoff > 0 && epochSec && epochSec > 0) {
-        const ts =
-          r.startSec && r.startSec > 0
-            ? r.startSec
-            : epochSec + Number(r.roundSlot) * 600;
-        if (ts < cutoff) return false;
-      }
-      return true;
+      if (cutoff <= 0) return true;
+      const ts =
+        r.startSec && r.startSec > 0
+          ? r.startSec
+          : epochSec && epochSec > 0
+            ? epochSec + Number(r.roundSlot) * 600
+            : 0;
+      return ts > 0 ? ts >= cutoff : true;
     });
   }, [rounds, timeframe, epochSec]);
 
@@ -111,35 +112,11 @@ export function MineTradingJournal({
     for (const r of filteredRounds) {
       const slot = String(r.roundSlot);
       const n = notes[slot] ?? "";
-      const t = tagsBySlot[slot] ?? [];
-      if (n || t.length > 0) out.push({ slot, note: n, tags: t });
+      const tagList = tagsBySlot[slot] ?? [];
+      if (n || tagList.length > 0) out.push({ slot, note: n, tags: tagList });
     }
     return out;
   }, [filteredRounds, notes, tagsBySlot]);
-
-  if (rounds.length === 0) {
-    return (
-      <section
-        className="wrx-journal wrx-journal-empty"
-        aria-label="Trading Insights"
-      >
-        <p className="wrx-muted-line">
-          Complete at least one settled round to unlock Insights heatmaps and
-          edge breakdown.
-        </p>
-        {onSyncArchive && (
-          <button
-            type="button"
-            className="wrx-tag-chip"
-            disabled={syncingArchive}
-            onClick={onSyncArchive}
-          >
-            {syncingArchive ? t("Syncing archive…") : t("Sync archived rounds")}
-          </button>
-        )}
-      </section>
-    );
-  }
 
   const hourlyBlocks = useMemo(() => {
     const blocks: Array<{
@@ -159,7 +136,7 @@ export function MineTradingJournal({
         (h2?.rounds ?? 0) * (h2?.hitPct ?? 0);
       blocks.push({
         startHour: b * 2,
-        label: `${String(b * 2).padStart(2, "0")}`,
+        label: `${String(b * 2).padStart(2, "0")}–${String(b * 2 + 2).padStart(2, "0")}`,
         rounds: roundsSum,
         hitPct: roundsSum > 0 ? hitSum / roundsSum : 0,
         netSol: (h1?.netSol ?? 0) + (h2?.netSol ?? 0),
@@ -168,6 +145,31 @@ export function MineTradingJournal({
     }
     return blocks;
   }, [analytics.hourly]);
+
+  const isFiltered = timeframe !== "all";
+
+  if (rounds.length === 0) {
+    return (
+      <section
+        className="wrx-journal wrx-journal-empty"
+        aria-label="Trading Insights"
+      >
+        <p className="wrx-muted-line">
+          Mine rounds to build your trading journal.
+        </p>
+        {onSyncArchive && (
+          <button
+            type="button"
+            className="wrx-tag-chip"
+            disabled={syncingArchive}
+            onClick={onSyncArchive}
+          >
+            {syncingArchive ? t("Syncing archive…") : t("Sync archived rounds")}
+          </button>
+        )}
+      </section>
+    );
+  }
   const maxBlockRounds = Math.max(1, ...hourlyBlocks.map((h) => h.rounds));
   const maxDayRounds = Math.max(1, ...analytics.daily.map((d) => d.rounds));
   const activeBreakdown =
@@ -201,8 +203,19 @@ export function MineTradingJournal({
         </div>
         <div className="wrx-journal-filter-meta">
           <span>
-            {filteredRounds.length} / {rounds.length}r
+            {isFiltered
+              ? `${filteredRounds.length}/${rounds.length}r`
+              : `${rounds.length}r`}
           </span>
+          {isFiltered && (
+            <button
+              type="button"
+              className="wrx-mini-link"
+              onClick={() => setTimeframe("all")}
+            >
+              Reset
+            </button>
+          )}
           {onSyncArchive && (
             <button
               type="button"
@@ -236,7 +249,12 @@ export function MineTradingJournal({
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>{t("Daily Activity")}</h4>
+                <h4
+                  className="is-tip"
+                  title="Daily mining activity and round hit rate across settled rounds"
+                >
+                  {t("Daily")}
+                </h4>
                 <div className="wrx-journal-heat-legend">
                   <span className="wrx-jh-dot is-low" title="Below 30% hit" />
                   <span className="wrx-jh-dot is-mid" title="30%–49% hit" />
@@ -284,7 +302,12 @@ export function MineTradingJournal({
 
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>{t("Hour of Day")}</h4>
+                <h4
+                  className="is-tip"
+                  title={`Hour-of-day round hit rate grouped into 12 × 2h windows (${localTzLabel})`}
+                >
+                  Hourly
+                </h4>
                 <span className="wrx-proto-muted">
                   12 × 2h · {localTzLabel}
                 </span>
@@ -319,13 +342,13 @@ export function MineTradingJournal({
                       style={{ "--heat": intensity } as CSSProperties}
                       title={
                         h.rounds > 0
-                          ? `${String(h.startHour).padStart(2, "0")}:00–${String(h.startHour + 2).padStart(2, "0")}:00 · ${h.rounds}r · Hit ${h.hitPct.toFixed(0)}% · ${fmtSol(h.netSol, true)} · +${fmtWensat(h.sat)} WENSAT`
-                          : `${String(h.startHour).padStart(2, "0")}:00–${String(h.startHour + 2).padStart(2, "0")}:00 · 0r`
+                          ? `${h.label} · ${h.rounds}r · Hit ${h.hitPct.toFixed(0)}% · ${fmtSol(h.netSol, true)} · +${fmtWensat(h.sat)} WENSAT`
+                          : `${h.label} · 0r`
                       }
                     >
                       <small>{h.label}</small>
                       <b>{h.rounds > 0 ? `${h.hitPct.toFixed(0)}%` : "·"}</b>
-                      <span>{h.rounds > 0 ? `${h.rounds}r` : "—"}</span>
+                      <span>{h.rounds > 0 ? `${h.rounds}r` : ""}</span>
                     </div>
                   );
                 })}
@@ -333,12 +356,22 @@ export function MineTradingJournal({
             </div>
           </div>
 
-          {/* 3. Actual vs Curve A..E Matrix + Curve Shape / Vol Regime Breakdown */}
+          {/* 3. Accuracy (Curve vs Actual A..E Matrix) + Curve / Volatility Breakdown */}
           <div className="wrx-journal-grid">
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>{t("Actual vs Curve")}</h4>
-                <span className="wrx-proto-muted">Actual % / Curve %</span>
+                <h4
+                  className="is-tip"
+                  title="Curve vs. Actual Outcomes: actual winning range hits vs. your average A–E curve allocation and edge delta"
+                >
+                  Accuracy
+                </h4>
+                <span
+                  className="wrx-proto-muted"
+                  title="Actual winning range hit % vs. your average curve allocation %"
+                >
+                  Hit / Curve
+                </span>
               </div>
               <div className="wrx-journal-matrix">
                 {analytics.rangeMatrix.map((row) => {
@@ -367,24 +400,26 @@ export function MineTradingJournal({
                             }}
                           />
                         </div>
-                        <div className="wrx-journal-bar-track">
-                          <i
-                            className="is-alloc"
-                            style={{
-                              width: `${Math.max(row.allocPct > 0 ? 4 : 0, Math.min(100, row.allocPct))}%`,
-                              background: barColor,
-                            }}
-                          />
-                        </div>
+                        {analytics.hasActualOutcomes && (
+                          <div className="wrx-journal-bar-track is-sub">
+                            <i
+                              className="is-curve-ref"
+                              style={{
+                                width: `${Math.max(row.allocPct > 0 ? 3 : 0, Math.min(100, row.allocPct))}%`,
+                              }}
+                            />
+                          </div>
+                        )}
                       </div>
                       <span className="wrx-journal-matrix-nums">
                         <b>
                           {analytics.hasActualOutcomes
                             ? `${row.actualHitPct.toFixed(0)}%`
-                            : "—"}
+                            : `${row.allocPct.toFixed(0)}%`}
                         </b>
-                        <small>/</small>
-                        <em>{row.allocPct.toFixed(0)}%</em>
+                        {analytics.hasActualOutcomes && (
+                          <em>/ {row.allocPct.toFixed(0)}%</em>
+                        )}
                       </span>
                       <span
                         className={`wrx-journal-edge ${row.edgePct > 4 ? "is-pos" : row.edgePct < -4 ? "is-neg" : ""}`}
@@ -401,7 +436,12 @@ export function MineTradingJournal({
 
             <div className="wrx-journal-card">
               <div className="wrx-journal-card-head">
-                <h4>{t("Performance Breakdown")}</h4>
+                <h4
+                  className="is-tip"
+                  title="Performance breakdown grouped by A–E curve shape or market volatility regime"
+                >
+                  Breakdown
+                </h4>
                 <div
                   className="wrx-proto-toggle wrx-side-mini-toggle"
                   role="group"
@@ -411,14 +451,14 @@ export function MineTradingJournal({
                     aria-pressed={breakdownTab === "preset"}
                     onClick={() => setBreakdownTab("preset")}
                   >
-                    {t("Curve Shape")}
+                    {t("Curve")}
                   </button>
                   <button
                     type="button"
                     aria-pressed={breakdownTab === "regime"}
                     onClick={() => setBreakdownTab("regime")}
                   >
-                    {t("Vol Regime")}
+                    {t("Volatility")}
                   </button>
                 </div>
               </div>
@@ -426,13 +466,16 @@ export function MineTradingJournal({
                 <thead>
                   <tr>
                     <th>
-                      {breakdownTab === "preset"
-                        ? t("Curve Shape")
-                        : t("Vol Regime")}
+                      {breakdownTab === "preset" ? t("Curve") : t("Volatility")}
                     </th>
                     <th>{t("Rounds")}</th>
                     <th>{t("Hit %")}</th>
-                    <th>{t("Retained")}</th>
+                    <th
+                      className="is-tip"
+                      title="Share of committed SOL retained after settlement"
+                    >
+                      SOL
+                    </th>
                     <th>{t("WENSAT")}</th>
                   </tr>
                 </thead>
@@ -483,7 +526,8 @@ export function MineTradingJournal({
                         >
                           <input
                             type="text"
-                            maxLength={240}
+                            maxLength={120}
+                            aria-label={`Round #${slot} note`}
                             value={draftNote}
                             autoFocus
                             onChange={(e) => setDraftNote(e.target.value)}

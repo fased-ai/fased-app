@@ -583,10 +583,12 @@ export function MineClaimsPanel({
 
     let totalAwarded = 0n;
     let totalVested = 0n;
+    let totalClaimed = 0n;
     let currentRoundClaimable = 0n;
     let firstOtherClaimableSlot: number | null = null;
 
     for (const c of claimItems) {
+      const claimed = bigStr(c.satClaimedAtoms);
       const awarded = bigStr(c.satAtoms);
       const serverVested = bigStr(c.vestedSatAtoms);
       const isBootstrapRow =
@@ -610,6 +612,7 @@ export function MineClaimsPanel({
 
       totalAwarded += awarded;
       totalVested += liveVested;
+      totalClaimed += claimed;
       if (liveVested > 0n) {
         if (c.roundSlot === viewedSlot) {
           currentRoundClaimable += liveVested;
@@ -636,6 +639,7 @@ export function MineClaimsPanel({
     return {
       totalAwarded,
       totalVested,
+      totalClaimed,
       claimable: totalVested,
       locked,
       unlockedBps,
@@ -720,30 +724,34 @@ export function MineClaimsPanel({
               : currentReadyBtc.length > 0
                 ? t("Claim BTC")
                 : otherUnclaimed.length > 0
-                  ? `${t("Open round")} #${otherUnclaimed[0].roundSlot}`
+                  ? t("Claim all")
                   : canClaimStakingBtc
                     ? t("Claim BTC")
                     : t("Claim all");
 
   const triggerClaimAll = () => {
-    if (totalClaimSteps >= 2 || readyKindsCount >= 2) {
+    const readyEntries = viewedEntries.filter(
+      (e) =>
+        itemHasUnclaimedSol(e) ||
+        itemHasUnclaimedSat(e) ||
+        itemHasUnclaimedBtc(e),
+    );
+    if (totalClaimSteps === 1 && readyEntries.length === 1) {
+      if (currentReadySol.length > 0) {
+        onClaimAsset("sol", currentReadySol[0]);
+        return;
+      }
+      if (currentReadySat.length > 0) {
+        onClaimAsset("sat", currentReadySat[0]);
+        return;
+      }
+      if (currentReadyBtc.length > 0) {
+        onClaimAsset("btc", currentReadyBtc[0]);
+        return;
+      }
+    }
+    if (otherUnclaimed.length > 0 || hasCurrentReady) {
       onClaimAll();
-      return;
-    }
-    if (currentReadySol.length > 0) {
-      onClaimAsset("sol", currentReadySol[0]);
-      return;
-    }
-    if (currentReadySat.length > 0) {
-      onClaimAsset("sat", currentReadySat[0]);
-      return;
-    }
-    if (currentReadyBtc.length > 0) {
-      onClaimAsset("btc", currentReadyBtc[0]);
-      return;
-    }
-    if (otherUnclaimed.length > 0 && onSelectRound) {
-      onSelectRound(otherUnclaimed[0].roundSlot);
       return;
     }
     if (canClaimStakingBtc) {
@@ -922,7 +930,7 @@ export function MineClaimsPanel({
                   </b>
                 </div>
                 <div>
-                  <span>Vested</span>
+                  <span>Claimed</span>
                   <b
                     title={exactTip(
                       vesting.totalAwarded.toString(),
@@ -930,7 +938,7 @@ export function MineClaimsPanel({
                       "WENSAT",
                     )}
                   >
-                    {formatSatHuman(vesting.totalVested.toString())} /{" "}
+                    {formatSatHuman(vesting.totalClaimed.toString())} /{" "}
                     {formatSatHuman(vesting.totalAwarded.toString())}
                   </b>
                 </div>
@@ -1146,8 +1154,23 @@ export function MineClaimsPanel({
                       type="button"
                       disabled={busy}
                       onClick={() => {
-                        if (onSelectRound) onSelectRound(r.roundSlot);
-                        else onClaimAll();
+                        const slotItems = claimItems.filter(
+                          (c) => c.roundSlot === r.roundSlot,
+                        );
+                        const readySol = slotItems.find(itemHasUnclaimedSol);
+                        const readySat = slotItems.find(itemHasUnclaimedSat);
+                        const readyBtc = slotItems.find(itemHasUnclaimedBtc);
+                        const readyCount =
+                          (readySol ? 1 : 0) +
+                          (readySat ? 1 : 0) +
+                          (readyBtc ? 1 : 0);
+                        if (readyCount === 1) {
+                          if (readySol) onClaimAsset("sol", readySol);
+                          else if (readySat) onClaimAsset("sat", readySat);
+                          else if (readyBtc) onClaimAsset("btc", readyBtc);
+                        } else {
+                          onClaimAll();
+                        }
                       }}
                     >
                       Claim
