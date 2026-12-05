@@ -687,26 +687,32 @@ button {
 }
 .toast {
   position: fixed;
-  bottom: 25px;
+  bottom: 42px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   max-width: calc(100vw - 30px);
-  background: var(--wt-ok-bg);
-  border: 1px solid var(--wt-ok-border);
-  color: var(--wt-ok);
-  padding: 12px 16px;
+  background: var(--wt-raised-2);
+  border: 0;
+  color: var(--wt-text);
+  padding: 10px 14px;
   border-radius: 9px;
-  box-shadow: 0 10px 35px var(--shell-shadow);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
   z-index: 100;
   font-size: 12px;
+}
+.toast > svg {
+  color: var(--wt-ok);
+  flex: none;
 }
 .toast > .icon-button {
   width: 20px;
   height: 20px;
-  color: var(--wt-ok);
+  color: var(--wt-muted);
 }
 @media (min-width: 1550px) {
   .main-content {

@@ -12,6 +12,10 @@ import { WorkspaceDialogs } from "./components/WorkspaceDialogs";
 import { CoreProvider } from "./core";
 import { CoreGate } from "./components/CoreGate";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import {
+  WorkspaceTelemetryProvider,
+  useWorkspaceTelemetrySlots,
+} from "./components/WorkspaceTelemetry";
 
 const Overview = lazy(() =>
   import("./pages/Overview").then((m) => ({ default: m.Overview })),
@@ -68,6 +72,7 @@ function WorkspaceToast() {
 function WorkspaceShell() {
   const { t, resolvedTheme } = useUI();
   const { core, section } = useWorkspace();
+  const { setLeftEl, setRightEl } = useWorkspaceTelemetrySlots();
   const [online, setOnline] = useState(
     typeof navigator === "undefined" ? true : navigator.onLine !== false,
   );
@@ -197,23 +202,31 @@ function WorkspaceShell() {
             )}
           </main>
           <footer className="shell-footer" aria-label={t("Status")}>
-            <span className="shell-footer-meta">
-              <i
-                className={`shell-status-dot ${!online ? "is-offline" : core.mode === "ready" ? "is-live" : "is-warn"}`}
-                data-ready={online && core.mode === "ready" ? "true" : "false"}
-                aria-hidden="true"
-              />
-              <span>
-                {t(
-                  !online
-                    ? "Offline"
-                    : core.mode === "ready"
-                      ? "Live"
-                      : "Preview",
-                )}
+            <div className="shell-footer-left">
+              <span className="shell-footer-meta">
+                <i
+                  className={`shell-status-dot ${!online ? "is-offline" : core.mode === "ready" ? "is-live" : "is-warn"}`}
+                  data-ready={
+                    online && core.mode === "ready" ? "true" : "false"
+                  }
+                  aria-hidden="true"
+                />
+                <span>
+                  {t(
+                    !online
+                      ? "Offline"
+                      : core.mode === "ready"
+                        ? "Live"
+                        : "Preview",
+                  )}
+                </span>
               </span>
-            </span>
-            <ShellFooterVersion />
+              <div className="shell-footer-slot" ref={setLeftEl} />
+            </div>
+            <div className="shell-footer-right">
+              <div className="shell-footer-slot" ref={setRightEl} />
+              <ShellFooterVersion />
+            </div>
           </footer>
         </div>
       </div>
@@ -245,7 +258,9 @@ export default function App() {
         <CoreProvider>
           <WorkspaceProvider>
             <CoreGate>
-              <WorkspaceShell />
+              <WorkspaceTelemetryProvider>
+                <WorkspaceShell />
+              </WorkspaceTelemetryProvider>
             </CoreGate>
           </WorkspaceProvider>
         </CoreProvider>
