@@ -174,21 +174,24 @@ export function MineLeftRail({
               : 4;
 
   const isPaused = Boolean(stats?.paused || stats?.bootstrapWinddown);
-  const isBootstrap = !isPaused && stats?.phase === 0;
-  const phaseTone: "graduated" | "bootstrap" | "paused" = isPaused
-    ? "paused"
-    : isBootstrap
-      ? "bootstrap"
-      : "graduated";
+  const isOffline =
+    stats?.source === "stopped" ||
+    stats?.source === "gated" ||
+    stats?.phase === 255;
+  const isBootstrap = !isPaused && !isOffline && stats?.phase === 0;
+  const phaseTone: "graduated" | "bootstrap" | "paused" =
+    isPaused || isOffline ? "paused" : isBootstrap ? "bootstrap" : "graduated";
   const phaseLabel = stats?.paused
     ? t("Paused")
-    : stats?.bootstrapWinddown
-      ? t("Wind down")
-      : isBootstrap
-        ? t("Bootstrap")
-        : stats?.phaseName
-          ? t(stats.phaseName)
-          : t("Graduated");
+    : isOffline
+      ? t("Offline")
+      : stats?.bootstrapWinddown
+        ? t("Wind down")
+        : isBootstrap
+          ? t("Bootstrap")
+          : stats?.phaseName
+            ? t(stats.phaseName)
+            : t("Graduated");
   const phaseTitle =
     phaseTone === "graduated" ? `${phaseLabel} · ${t("Live")}` : phaseLabel;
 

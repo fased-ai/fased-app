@@ -28,22 +28,32 @@ func (e *Engine) roundTelemetryFromSnapshot(ctx context.Context, cluster string,
 	ledger := nonEmptyStr(snap.LedgerID, custody.EffectiveDevnetLedgerID())
 	slot := snap.RoundSlot
 	endsAt := snap.EndsAt
-	if endsAt == 0 {
-		slot, endsAt = deriveWENMiningSlot(now, snap.Runtime)
-	}
-	rem := max(0, endsAt-now)
-
+	rem := int64(0)
 	phase := "commit"
-	if rem <= 30 {
-		if snap.Round != nil && snap.Round.Stage >= 3 {
-			phase = "settled"
-		} else if rem == 0 {
-			phase = "settling"
+	if snap.Source == "stopped" || snap.Source == "gated" {
+		slot = 0
+		endsAt = 0
+		if snap.Source == "gated" {
+			phase = "gated"
 		} else {
-			phase = "observe"
+			phase = "offline"
 		}
-	} else if rem <= 60 {
-		phase = "reveal"
+	} else {
+		if endsAt == 0 {
+			slot, endsAt = deriveWENMiningSlot(now, snap.Runtime)
+		}
+		rem = max(0, endsAt-now)
+		if rem <= 30 {
+			if snap.Round != nil && snap.Round.Stage >= 3 {
+				phase = "settled"
+			} else if rem == 0 {
+				phase = "settling"
+			} else {
+				phase = "observe"
+			}
+		} else if rem <= 60 {
+			phase = "reveal"
+		}
 	}
 
 	source := snap.Source

@@ -22,10 +22,13 @@ import (
 var ErrStopBlocked = errors.New("mining stop blocked by active positions or rewards")
 
 const (
-	settingMiningEnabled     = "mining_enabled"
-	settingMiningStopping    = "mining_stopping"
-	settingSelfKeeperEnabled = "self_keeper_enabled"
-	settingDevnetProfile     = "devnet_profile"
+	settingMiningEnabled          = "mining_enabled"
+	settingMiningStopping         = "mining_stopping"
+	settingStoppingIncludeStaking = "mining_stopping_include_staking"
+	settingStoppingCluster        = "mining_stopping_cluster"
+	settingStoppingWalletID       = "mining_stopping_wallet_id"
+	settingSelfKeeperEnabled      = "self_keeper_enabled"
+	settingDevnetProfile          = "devnet_profile"
 
 	DevnetProfileQA      = "qa"
 	DevnetProfileRelease = "release"
@@ -98,6 +101,22 @@ func (e *Engine) IsMiningEnabled() bool {
 
 func (e *Engine) IsMiningStopping() bool {
 	return e.readSettingBool(settingMiningStopping, false)
+}
+
+func (e *Engine) isStoppingIncludeStaking() bool {
+	return e.readSettingBool(settingStoppingIncludeStaking, false)
+}
+
+func (e *Engine) stoppingTarget() (cluster, walletID string) {
+	c := e.readSettingString(settingStoppingCluster, "devnet")
+	w := e.readSettingString(settingStoppingWalletID, "")
+	return normalizeCluster(c), w
+}
+
+func (e *Engine) clearStoppingMetadata(ctx context.Context) {
+	_ = e.writeSetting(ctx, settingStoppingIncludeStaking, "false")
+	_ = e.writeSetting(ctx, settingStoppingCluster, "")
+	_ = e.writeSetting(ctx, settingStoppingWalletID, "")
 }
 
 func (e *Engine) IsSelfKeeperEnabled() bool {
@@ -246,6 +265,7 @@ func (e *Engine) ActivateMining(ctx context.Context) (MiningLifecycleStatus, err
 	if err := e.writeSetting(ctx, settingMiningStopping, "false"); err != nil {
 		return MiningLifecycleStatus{}, err
 	}
+	e.clearStoppingMetadata(ctx)
 	if e.priceRecorder != nil {
 		e.priceRecorder.Start(e.longLivedCtx())
 	}
@@ -270,6 +290,7 @@ func (e *Engine) ResumeMining(ctx context.Context) (MiningLifecycleStatus, error
 	if err := e.writeSetting(ctx, settingMiningStopping, "false"); err != nil {
 		return MiningLifecycleStatus{}, err
 	}
+	e.clearStoppingMetadata(ctx)
 	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: "devnet"})
 	return e.GetLifecycleStatus(ctx, "devnet", ""), nil
 }
@@ -446,6 +467,13 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 	if err := e.writeSetting(ctx, settingMiningStopping, "true"); err != nil {
 		return ReconcileStopResult{}, err
 	}
+	incStaking := "false"
+	if req.IncludeStaking {
+		incStaking = "true"
+	}
+	_ = e.writeSetting(ctx, settingStoppingIncludeStaking, incStaking)
+	_ = e.writeSetting(ctx, settingStoppingCluster, c)
+	_ = e.writeSetting(ctx, settingStoppingWalletID, strings.TrimSpace(req.WalletID))
 	var actions []ReconcileStopAction
 
 	// 1. Stop & close all active or paused sessions immediately so no new commits fire.
@@ -588,55 +616,7 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 
 		// 5. Optional staking unwind (WENSAT claim reward / activate / unstake + FCOD redeem).
 		if req.IncludeStaking {
-			if stk, err := e.StakingOverview(ctx, c, wid); err == nil {
-				if stk.ClaimableBtc > 0 {
-					if _, led, cErr := e.SubmitClaimStaking(ctx, StakeActionRequest{WalletID: wid, Cluster: c}); cErr != nil {
-						actions = append(actions, ReconcileStopAction{Step: "stake_claim", Status: "error", Detail: cErr.Error()})
-					} else {
-						sig := ""
-						if led != nil {
-							sig = led.TxSignature
-						}
-						actions = append(actions, ReconcileStopAction{Step: "stake_claim", Status: "done", Detail: "Claimed pending BTC staking rewards", TxSignature: sig})
-					}
-				}
-				if stk.UserPendingSat > 0 && stk.CanActivate {
-					if _, led, aErr := e.SubmitActivateStake(ctx, StakeActionRequest{WalletID: wid, Cluster: c}); aErr != nil {
-						actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "error", Detail: aErr.Error()})
-					} else {
-						sig := ""
-						if led != nil {
-							sig = led.TxSignature
-						}
-						actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "done", Detail: "Activated warmed WENSAT stake", TxSignature: sig})
-						stk.UserActiveSat += stk.UserPendingSat
-					}
-				} else if stk.UserPendingSat > 0 {
-					actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "skipped", Detail: "Pending WENSAT stake still in warmup window"})
-				}
-				if stk.UserActiveSat > 0 {
-					if _, led, uErr := e.SubmitUnstake(ctx, StakeActionRequest{WalletID: wid, Cluster: c, AmountSAT: stk.UserActiveSat}); uErr != nil {
-						actions = append(actions, ReconcileStopAction{Step: "unstake_wensat", Status: "error", Detail: uErr.Error()})
-					} else {
-						sig := ""
-						if led != nil {
-							sig = led.TxSignature
-						}
-						actions = append(actions, ReconcileStopAction{Step: "unstake_wensat", Status: "done", Detail: fmt.Sprintf("Unstaked %.4f WENSAT", stk.UserActiveSat), TxSignature: sig})
-					}
-				}
-			}
-			if fcod, err := e.GetFcodStakingState(ctx, c, wid); err == nil && fcod.Configured && fcod.WalletXfcodBalance > 0 {
-				if _, led, fErr := e.SubmitFcodStakeAction(ctx, "redeem", FcodStakeActionRequest{WalletID: wid, Cluster: c, Amount: fcod.WalletXfcodBalance, SlippageBps: 100}); fErr != nil {
-					actions = append(actions, ReconcileStopAction{Step: "redeem_fcod", Status: "error", Detail: fErr.Error()})
-				} else {
-					sig := ""
-					if led != nil {
-						sig = led.TxSignature
-					}
-					actions = append(actions, ReconcileStopAction{Step: "redeem_fcod", Status: "done", Detail: fmt.Sprintf("Redeemed %.4f xFCOD", fcod.WalletXfcodBalance), TxSignature: sig})
-				}
-			}
+			actions = append(actions, e.unwindStakingForStop(ctx, c, w)...)
 		}
 	}
 
@@ -645,13 +625,129 @@ func (e *Engine) ReconcileForStop(ctx context.Context, req ReconcileStopRequest)
 	if pErr != nil {
 		return ReconcileStopResult{Actions: actions}, pErr
 	}
+	if !preflight.CanStopCompletely && !e.fixture && e.IsMiningEnabled() {
+		// Ensure background SelfKeeper drains remaining reveals, settlements, claims, nonces & staking.
+		e.Start(e.longLivedCtx())
+	}
 	e.publish(MiningEvent{Event: "lifecycle.updated", Cluster: c})
 	return ReconcileStopResult{Actions: actions, Preflight: preflight}, nil
+}
+
+func (e *Engine) unwindStakingForStop(ctx context.Context, c string, w custody.WalletPublic) []ReconcileStopAction {
+	wid := w.ID
+	var actions []ReconcileStopAction
+	if stk, err := e.StakingOverview(ctx, c, wid); err == nil {
+		if stk.ClaimableBtc > 0 {
+			if _, led, cErr := e.SubmitClaimStaking(ctx, StakeActionRequest{WalletID: wid, Cluster: c}); cErr != nil {
+				actions = append(actions, ReconcileStopAction{Step: "stake_claim", Status: "error", Detail: cErr.Error()})
+			} else {
+				sig := ""
+				if led != nil {
+					sig = led.TxSignature
+				}
+				actions = append(actions, ReconcileStopAction{Step: "stake_claim", Status: "done", Detail: "Claimed pending BTC staking rewards", TxSignature: sig})
+			}
+		}
+		if stk.UserPendingSat > 0 && stk.CanActivate {
+			if _, led, aErr := e.SubmitActivateStake(ctx, StakeActionRequest{WalletID: wid, Cluster: c}); aErr != nil {
+				actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "error", Detail: aErr.Error()})
+			} else {
+				sig := ""
+				if led != nil {
+					sig = led.TxSignature
+				}
+				actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "done", Detail: "Activated warmed WENSAT stake", TxSignature: sig})
+				stk.UserActiveSat += stk.UserPendingSat
+			}
+		} else if stk.UserPendingSat > 0 {
+			actions = append(actions, ReconcileStopAction{Step: "stake_activate", Status: "skipped", Detail: "Pending WENSAT stake still in warmup window"})
+		}
+		if stk.UserActiveSat > 0 {
+			if _, led, uErr := e.SubmitUnstake(ctx, StakeActionRequest{WalletID: wid, Cluster: c, AmountSAT: stk.UserActiveSat}); uErr != nil {
+				actions = append(actions, ReconcileStopAction{Step: "unstake_wensat", Status: "error", Detail: uErr.Error()})
+			} else {
+				sig := ""
+				if led != nil {
+					sig = led.TxSignature
+				}
+				actions = append(actions, ReconcileStopAction{Step: "unstake_wensat", Status: "done", Detail: fmt.Sprintf("Unstaked %.4f WENSAT", stk.UserActiveSat), TxSignature: sig})
+			}
+		}
+	}
+	if fcod, err := e.GetFcodStakingState(ctx, c, wid); err == nil && fcod.Configured && fcod.WalletXfcodBalance > 0 {
+		if _, led, fErr := e.SubmitFcodStakeAction(ctx, "redeem", FcodStakeActionRequest{WalletID: wid, Cluster: c, Amount: fcod.WalletXfcodBalance, SlippageBps: 100}); fErr != nil {
+			actions = append(actions, ReconcileStopAction{Step: "redeem_fcod", Status: "error", Detail: fErr.Error()})
+		} else {
+			sig := ""
+			if led != nil {
+				sig = led.TxSignature
+			}
+			actions = append(actions, ReconcileStopAction{Step: "redeem_fcod", Status: "done", Detail: fmt.Sprintf("Redeemed %.4f xFCOD", fcod.WalletXfcodBalance), TxSignature: sig})
+		}
+	}
+	return actions
+}
+
+// maybeFinalizeAutoDrain checks if all open rounds, claims, nonces & optional stakes are clear
+// while mining_stopping=true and automatically finalizes DeactivateMining without blocking the keeper goroutine.
+func (e *Engine) maybeFinalizeAutoDrain(ctx context.Context, fallbackCluster string) (bool, string, error) {
+	if !e.IsMiningEnabled() || !e.IsMiningStopping() {
+		return false, "", nil
+	}
+	drainCluster, drainWalletID := e.stoppingTarget()
+	if drainCluster == "" {
+		drainCluster = normalizeCluster(nonEmptyStr(fallbackCluster, "devnet"))
+	}
+	var errMsg string
+	if e.isStoppingIncludeStaking() {
+		var wallets []custody.WalletPublic
+		if strings.TrimSpace(drainWalletID) != "" {
+			if w := e.resolveMiningWallet(ctx, drainCluster, drainWalletID); w != nil {
+				wallets = append(wallets, *w)
+			}
+		} else {
+			wallets = e.listMiningWallets(ctx, drainCluster)
+		}
+		for _, w := range wallets {
+			for _, act := range e.unwindStakingForStop(ctx, drainCluster, w) {
+				if act.Status == "error" && errMsg == "" {
+					errMsg = act.Detail
+				}
+			}
+		}
+	}
+	e.invalidateRPCCache(drainCluster)
+	preflight, pErr := e.PreflightStop(ctx, drainCluster, drainWalletID)
+	if pErr != nil {
+		return false, "draining", pErr
+	}
+	if !preflight.CanStopCompletely {
+		summary := "draining"
+		if len(preflight.BlockingReasons) > 0 {
+			summary = "draining: " + strings.Join(preflight.BlockingReasons, "; ")
+		}
+		var outErr error
+		if errMsg != "" {
+			outErr = errors.New(errMsg)
+		}
+		return false, summary, outErr
+	}
+	if _, _, dErr := e.deactivateMiningInternal(ctx, DeactivateMiningRequest{
+		Cluster:  drainCluster,
+		WalletID: drainWalletID,
+	}, false); dErr != nil {
+		return false, "draining", dErr
+	}
+	return true, "drain complete; mining stopped", nil
 }
 
 // DeactivateMining verifies all commitments/rewards/nonces/stakes are clear (or forced safely)
 // and shuts down both SelfKeeper and MiningPriceRecorder back to Stage 0 (inactive).
 func (e *Engine) DeactivateMining(ctx context.Context, req DeactivateMiningRequest) (MiningLifecycleStatus, *StopPreflightStatus, error) {
+	return e.deactivateMiningInternal(ctx, req, true)
+}
+
+func (e *Engine) deactivateMiningInternal(ctx context.Context, req DeactivateMiningRequest, waitForKeeper bool) (MiningLifecycleStatus, *StopPreflightStatus, error) {
 	c := normalizeCluster(req.Cluster)
 	preflight, err := e.PreflightStop(ctx, c, req.WalletID)
 	if err != nil {
@@ -671,10 +767,15 @@ func (e *Engine) DeactivateMining(ctx context.Context, req DeactivateMiningReque
 	if err := e.writeSetting(ctx, settingMiningStopping, "false"); err != nil {
 		return MiningLifecycleStatus{}, nil, err
 	}
+	e.clearStoppingMetadata(ctx)
 	if err := e.writeSetting(ctx, settingMiningEnabled, "false"); err != nil {
 		return MiningLifecycleStatus{}, nil, err
 	}
-	e.StopKeeper()
+	if waitForKeeper {
+		e.StopKeeper()
+	} else {
+		e.cancelKeeperAsync()
+	}
 	e.stopWSWatcher()
 	if e.priceRecorder != nil {
 		e.priceRecorder.Stop()

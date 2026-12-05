@@ -371,11 +371,13 @@ export function MineComposer({
   const rolledSessionCutoff =
     isSessionSchedule && phaseUpper === "COMMIT" && phaseCountdownSec <= 30;
   const effectivePastCutoff = pastCommitCutoff || rolledSessionCutoff;
+  const isOffline = round?.source === "stopped" || stats?.source === "stopped";
   const isLiveRound = Boolean(
     round &&
     round.source !== "simulation" &&
     round.source !== "fixture" &&
-    round.source !== "gated",
+    round.source !== "gated" &&
+    round.source !== "stopped",
   );
   const baseFloorMs = Math.floor(nowMs / roundPeriodMs) * roundPeriodMs;
   const effectiveNowFloorMs = effectivePastCutoff
@@ -427,6 +429,8 @@ export function MineComposer({
   const boostMult =
     stats &&
     stats.phase === 0 &&
+    stats.source !== "stopped" &&
+    stats.source !== "gated" &&
     stats.boostMultiplier > 1 &&
     stats.boostAwardedSat < stats.boostBudgetSat
       ? stats.boostMultiplier
@@ -443,7 +447,10 @@ export function MineComposer({
   }${estSatText ? ` · ~${estSatText} WENSAT` : ""}`;
 
   const isMainnet = cluster === "mainnet-beta";
-  const isBootstrap = stats?.phase === 0;
+  const isBootstrap =
+    stats?.phase === 0 &&
+    stats.source !== "stopped" &&
+    stats.source !== "gated";
   const isDraining = stats?.phase === 2 || round?.phase === "draining";
   const isPaused = Boolean(stats?.paused);
   const isSolIn = swapDir === "sol-to-sat";
@@ -489,6 +496,7 @@ export function MineComposer({
     isLiveRound && safeRounds <= 1 && pastCommitCutoff && !inUnrevealedReveal;
   const ctaDisabled =
     busy ||
+    isOffline ||
     isPaused ||
     mainnetLocked ||
     entryClosedForSingle ||
@@ -503,27 +511,29 @@ export function MineComposer({
 
   const ctaLabel = busy
     ? "Confirming…"
-    : isPaused
-      ? t("Protocol paused")
-      : mainnetLocked
-        ? "Mainnet Gated"
-        : needsWalletForSingle
-          ? "+ Add Mining Wallet"
-          : inUnrevealedReveal
-            ? "Review reveal →"
-            : entryClosedForSingle
-              ? phaseUpper === "REVEAL"
-                ? "Entry closed · Reveal"
-                : "Entry closed · Observe"
-              : roundNotOpenedYet
-                ? publicOpenWaitSec > 0
-                  ? `Opens in ${publicOpenWaitSec}s`
-                  : "Round not opened"
-                : fundingInsufficient
-                  ? t("Insufficient SOL")
-                  : safeRounds > 1
-                    ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
-                    : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
+    : isOffline
+      ? "Mining offline"
+      : isPaused
+        ? t("Protocol paused")
+        : mainnetLocked
+          ? "Mainnet Gated"
+          : needsWalletForSingle
+            ? "+ Add Mining Wallet"
+            : inUnrevealedReveal
+              ? "Review reveal →"
+              : entryClosedForSingle
+                ? phaseUpper === "REVEAL"
+                  ? "Entry closed · Reveal"
+                  : "Entry closed · Observe"
+                : roundNotOpenedYet
+                  ? publicOpenWaitSec > 0
+                    ? `Opens in ${publicOpenWaitSec}s`
+                    : "Round not opened"
+                  : fundingInsufficient
+                    ? t("Insufficient SOL")
+                    : safeRounds > 1
+                      ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
+                      : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
     if (needsWalletForSingle && onAddWallet) {
@@ -1099,30 +1109,35 @@ export function MineComposer({
             <div className="wrx-round-status-wrap">
               <div className="mine-foot-meta wrx-round-status" role="timer">
                 <span className="mine-foot-round-label" title={poolTitle}>
-                  {startMode === "now" &&
-                  phaseUpper === "REVEAL" &&
-                  round?.roundSlot
-                    ? `${t("Round")} #${round.roundSlot}`
-                    : targetFirstSlot > 0
-                      ? effectiveRounds > 1 && targetLastSlot > targetFirstSlot
-                        ? `${t("Rounds")} #${targetFirstSlot}–#${targetLastSlot}`
-                        : `${t("Round")} #${targetFirstSlot}`
-                      : effectiveRounds > 1
-                        ? `${effectiveRounds} rounds`
-                        : t("Next round")}
+                  {isOffline
+                    ? "Mining offline"
+                    : startMode === "now" &&
+                        phaseUpper === "REVEAL" &&
+                        round?.roundSlot
+                      ? `${t("Round")} #${round.roundSlot}`
+                      : targetFirstSlot > 0
+                        ? effectiveRounds > 1 &&
+                          targetLastSlot > targetFirstSlot
+                          ? `${t("Rounds")} #${targetFirstSlot}–#${targetLastSlot}`
+                          : `${t("Round")} #${targetFirstSlot}`
+                        : effectiveRounds > 1
+                          ? `${effectiveRounds} rounds`
+                          : t("Next round")}
                 </span>
                 <b
                   title={
-                    !showFutureStart && phaseUpper === "COMMIT"
+                    !isOffline && !showFutureStart && phaseUpper === "COMMIT"
                       ? "Entry cutoff closes 60s before the 10-minute BTC race opens. The chart header shows the live observing race countdown."
                       : undefined
                   }
                 >
-                  {showFutureStart
-                    ? `${t("Start")} · ${formatHm(schedStartMs)}`
-                    : rollingNow
-                      ? t("Rolling…")
-                      : `${phaseUpper === "COMMIT" ? t("Cutoff") : phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
+                  {isOffline
+                    ? t("Paused")
+                    : showFutureStart
+                      ? `${t("Start")} · ${formatHm(schedStartMs)}`
+                      : rollingNow
+                        ? t("Rolling…")
+                        : `${phaseUpper === "COMMIT" ? t("Cutoff") : phaseLabel} · ${formatBarCountdown(phaseCountdownSec)}`}
                 </b>
               </div>
             </div>

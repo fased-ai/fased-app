@@ -516,13 +516,17 @@ export function MineStakePage({
   const nonNormalPhaseLabel = staking
     ? paused
       ? "Paused"
-      : phase === 0
-        ? "Bootstrap"
-        : phase === 2
-          ? "Draining"
-          : phase === 3
-            ? "Wind-down"
-            : null
+      : phase === 255 ||
+          staking.source === "stopped" ||
+          staking.source === "gated"
+        ? "Offline"
+        : phase === 0
+          ? "Bootstrap"
+          : phase === 2
+            ? "Draining"
+            : phase === 3
+              ? "Wind-down"
+              : null
     : null;
 
   const maturityLabel =

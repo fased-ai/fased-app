@@ -274,3 +274,140 @@ func TestPreflightReconcileDeactivateSelfKeeperGatingDevnetQAAndTestRPC(t *testi
 		t.Fatalf("TestMiningRPC leaked raw API key in SanitizedHost: %q", testRes.SanitizedHost)
 	}
 }
+
+func TestOfflineStateNeverReportsBootstrapOrFakeRoundSlot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	eng, err := NewEngine(Config{
+		DataDir:           t.TempDir(),
+		FixtureMode:       false,
+		RequireActivation: true,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	round := eng.CurrentRound(ctx, "devnet")
+	if round.Source != "stopped" || round.RoundSlot != 0 || round.EndsAt != 0 || round.Phase != "offline" {
+		t.Fatalf("expected clean offline round telemetry (source=stopped slot=0 phase=offline), got %+v", round)
+	}
+
+	ps, err := eng.ProtocolStats(ctx, "devnet")
+	if err != nil {
+		t.Fatalf("ProtocolStats: %v", err)
+	}
+	if ps.Source != "stopped" || ps.Phase != 255 || ps.PhaseName != "offline" || ps.LPSolMin != 0 || ps.LPSatMin != 0 || ps.BoostMultiplier != 0 {
+		t.Fatalf("expected offline ProtocolStats with zeroed bootstrap defaults, got %+v", ps)
+	}
+
+	stk, err := eng.StakingOverview(ctx, "devnet", "")
+	if err != nil {
+		t.Fatalf("StakingOverview: %v", err)
+	}
+	if stk.Source != "stopped" || stk.Phase != 255 {
+		t.Fatalf("expected offline StakingOverview with Phase=255, got %+v", stk)
+	}
+}
+
+func TestAutoDrainFinalizesDeactivateOnceCleared(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	svc, err := custody.NewService(custody.Config{DataDir: t.TempDir(), FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close()
+
+	eng, err := NewEngine(Config{
+		DataDir:              t.TempDir(),
+		Custody:              svc,
+		FixtureMode:          true,
+		RequireActivation:    true,
+		DefaultDevnetProfile: DevnetProfileQA,
+	})
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	defer eng.Close()
+
+	if _, err := eng.ActivateMining(ctx); err != nil {
+		t.Fatalf("ActivateMining: %v", err)
+	}
+	w, err := svc.CreateNativeWallet(ctx, "Drain Miner", custody.RoleMining, "https://devnet.helius-rpc.com/?api-key=secret123")
+	if err != nil {
+		t.Fatalf("CreateNativeWallet: %v", err)
+	}
+	w, err = svc.UpdatePolicy(ctx, w.ID, custody.WalletPolicy{
+		Role:              custody.RoleMining,
+		ApprovalMode:      custody.ApprovalBoundedAuto,
+		AutoApproveMaxUSD: 50,
+		Operations:        custody.AllMiningOperations(),
+		Programs:          []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetQAProgramID},
+		SOLCap:            custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 250_000_000, MaxDailyRaw: 1_000_000_000},
+		Mining: &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetQAProgramID,
+			LedgerID:              onchain.WENMiningDevnetQALedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetQAELFSHA256,
+			MaxSOLPerRoundLamport: 250_000_000,
+			MaxDailySOLLamports:   1_000_000_000,
+			AutoClaim:             false,
+		},
+	}, true, w.Policy.PolicyHash, "owner")
+	if err != nil {
+		t.Fatalf("UpdatePolicy: %v", err)
+	}
+
+	// Verify draining works even when user had Auto-Mining (self_keeper_enabled) turned OFF.
+	if _, err := eng.SetSelfKeeperEnabled(ctx, false); err != nil {
+		t.Fatalf("SetSelfKeeperEnabled false: %v", err)
+	}
+	if _, err := eng.CreateSession(ctx, SessionRecord{
+		WalletID:    w.ID,
+		Cluster:     "devnet",
+		StrategyID:  "wide",
+		PerRoundSOL: 0.05,
+		RoundsCount: 2,
+	}); err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	round := eng.CurrentRound(ctx, "devnet")
+	sel := uint8(2)
+	eng.recordEntry(ctx, w.ID, "devnet", round.RoundSlot, 255, 0, 0, 7, false, false, "commit", &sel, "wide", 0.05, 0, 0, "salt123", "sig1", custody.LedgerConfirmed)
+
+	recRes, err := eng.ReconcileForStop(ctx, ReconcileStopRequest{WalletID: w.ID, Cluster: "devnet"})
+	if err != nil {
+		t.Fatalf("ReconcileForStop: %v", err)
+	}
+	if recRes.Preflight.ActiveSessions != 0 || recRes.Preflight.CanStopCompletely {
+		t.Fatalf("expected session stopped but still draining unrevealed commit, got %+v", recRes.Preflight)
+	}
+
+	// While unrevealed commit remains, SelfKeeper sweep stays active in draining stage.
+	sk1, err := eng.TriggerSelfKeeperSweep(ctx)
+	if err != nil {
+		t.Fatalf("TriggerSelfKeeperSweep (draining): %v", err)
+	}
+	if !eng.IsMiningEnabled() || !eng.IsMiningStopping() || !strings.Contains(sk1.LastSweepSummary, "draining:") {
+		t.Fatalf("expected mining still enabled & draining, enabled=%v stopping=%v sk=%+v", eng.IsMiningEnabled(), eng.IsMiningStopping(), sk1)
+	}
+
+	// Once commit is revealed, settled, claimed & nonce closed, SelfKeeper auto-finalizes DeactivateMining.
+	if _, err := eng.db.ExecContext(ctx, `UPDATE mining_entries SET revealed = 1, sol_claimed = 1, btc_claimed = 1, nonce_closed = 1 WHERE wallet_id = ?`, w.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.db.ExecContext(ctx, `INSERT INTO mining_settled_rounds(cluster, program_id, ledger_id, round_slot, stage, start_sec, settled_at, payload_json, updated_at) VALUES (?, ?, ?, ?, 3, 0, 0, '{}', 0)`, "devnet", onchain.WENMiningDevnetQAProgramID, onchain.WENMiningDevnetQALedgerID, int64(round.RoundSlot)); err != nil {
+		t.Fatal(err)
+	}
+	sk2, err := eng.TriggerSelfKeeperSweep(ctx)
+	if err != nil {
+		t.Fatalf("TriggerSelfKeeperSweep (finalize): %v", err)
+	}
+	life := eng.GetLifecycleStatus(ctx, "devnet", w.ID)
+	if life.Stage != "inactive" || life.MiningEnabled || life.MiningStopping || life.Recorder.Running || sk2.Running {
+		t.Fatalf("expected auto-drain to finalize Stage 0 inactive, got life=%+v sk=%+v", life, sk2)
+	}
+}

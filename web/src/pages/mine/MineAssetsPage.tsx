@@ -825,25 +825,37 @@ export function MineAssetsPage({
     [leaderboard, recentRounds],
   );
 
-  // Lifecycle phase (exact 3-tone WEN handling across all 4 phases + paused)
+  // Lifecycle phase (exact 3-tone WEN handling across all 4 phases + paused/offline)
   const phaseNum = stats?.phase ?? 0;
+  const isOffline =
+    stats?.source === "stopped" ||
+    stats?.source === "gated" ||
+    phaseNum === 255;
   const isPaused = Boolean(
     stats?.paused || stats?.bootstrapWinddown || phaseNum === 3,
   );
   const isDraining = phaseNum === 2;
-  const isBootstrap = phaseNum === 0;
+  const isBootstrap = !isOffline && phaseNum === 0;
   const isPreGraduation = isBootstrap || isDraining;
   const phaseTone: PhaseTone =
-    isPaused || isDraining ? "paused" : isBootstrap ? "bootstrap" : "graduated";
-  const phaseTitle = stats?.paused
-    ? "Paused"
-    : phaseNum === 3 || stats?.bootstrapWinddown
-      ? "Wind-down"
-      : isDraining
-        ? "Draining"
-        : isBootstrap
-          ? "Bootstrap"
-          : `${stats?.phaseName || "Graduated"} · LP Live`;
+    isPaused || isDraining || isOffline
+      ? "paused"
+      : isBootstrap
+        ? "bootstrap"
+        : "graduated";
+  const phaseTitle = isOffline
+    ? stats?.source === "gated"
+      ? "Gated"
+      : "Offline"
+    : stats?.paused
+      ? "Paused"
+      : phaseNum === 3 || stats?.bootstrapWinddown
+        ? "Wind-down"
+        : isDraining
+          ? "Draining"
+          : isBootstrap
+            ? "Bootstrap"
+            : `${stats?.phaseName || "Graduated"} · LP Live`;
 
   // BTC spot with settled-round fallback
   const btcSpotUsd = useMemo(() => {
