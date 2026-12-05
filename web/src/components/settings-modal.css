@@ -51,11 +51,40 @@
 }
 .wt .settings-modal-pane {
   padding: 16px 20px 20px;
+  background: var(--wt-bg);
   overflow-y: auto;
   display: grid;
   gap: 14px;
   align-content: start;
   min-width: 0;
+}
+.wt .settings-modal-pane::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.wt .settings-modal-pane::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+.wt .settings-modal-pane::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+.wt .settings-modal-pane::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .wt .settings-modal-pane {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+:where(.wt .settings-modal-pane) p[role="alert"] {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-danger-bg);
+  color: var(--wt-danger);
+  font-size: 12.5px;
 }
 .wt .providers-page.is-embedded .providers-layout {
   grid-template-columns: 236px minmax(0, 1fr);
@@ -63,11 +92,13 @@
 }
 .wt .providers-page.is-embedded .providers-list {
   position: static;
-  background: var(--wt-raised);
+  background: var(--wt-surface);
+  border-radius: var(--radius-sm);
   padding: 10px;
 }
 .wt .providers-page.is-embedded .provider-editor {
-  background: var(--wt-raised);
+  background: var(--wt-surface);
+  border-radius: var(--radius-sm);
 }
 .wt .providers-list-head {
   display: flex;
@@ -87,11 +118,13 @@
 }
 .wt .agent-settings-workspace.is-embedded .agent-profile-list {
   position: static;
-  background: var(--wt-raised);
+  background: var(--wt-surface);
+  border-radius: var(--radius-sm);
   padding: 10px;
 }
 .wt .agent-settings-workspace.is-embedded .panel {
-  background: var(--wt-raised);
+  background: var(--wt-surface);
+  border-radius: var(--radius-sm);
 }
 .wt .agent-profile-list-head {
   display: flex;
@@ -109,8 +142,8 @@
 }
 .wt .settings-modal-card {
   border: 0;
-  border-radius: var(--radius-md);
-  background: var(--wt-raised);
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
   padding: 12px 14px;
   display: grid;
   gap: 10px;
@@ -136,8 +169,8 @@
   gap: 8px;
   padding: 10px;
   border: 0;
-  border-radius: var(--radius-md);
-  background: var(--wt-raised);
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
 }
 .wt .settings-providers-head {
   display: flex;
@@ -245,7 +278,7 @@
 }
 .wt .settings-modal .cli-status-dot[data-state="ready"],
 .wt .provider-wizard .cli-status-dot[data-state="ready"] {
-  background: var(--wt-cyan);
+  background: var(--wt-ok-fill);
 }
 .wt .settings-runtimes-group {
   border-top: 1px solid var(--wt-border);
@@ -270,7 +303,7 @@
   padding: 6px 8px;
   border-radius: 8px;
   border: 0;
-  background: var(--wt-surface);
+  background: var(--wt-raised);
   color: var(--wt-text);
   font-size: 12px;
   text-align: left;
@@ -449,29 +482,16 @@
   background: var(--shell-header);
 }
 
-@media (max-width: 760px) {
+@media (max-width: 768px) {
   .wt dialog.settings-modal {
     width: calc(100vw - 12px);
     max-width: calc(100vw - 12px);
     max-height: 92dvh;
   }
-  .wt .settings-modal-layout {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .wt .settings-modal-nav {
-    border-right: 0;
-    border-bottom: 1px solid var(--wt-border);
-    padding: 8px 10px;
-  }
   .wt .settings-modal-tabs {
-    flex-direction: row;
-    overflow-x: auto;
     gap: 6px;
   }
   .wt .settings-modal-tabs button {
-    width: auto;
-    white-space: nowrap;
     flex: 0 0 auto;
   }
   .wt .settings-modal-pane {
@@ -549,7 +569,7 @@
   padding: 8px 10px;
   border: 0;
   border-radius: 8px;
-  background: var(--wt-surface);
+  background: var(--wt-raised);
 }
 .wt .settings-mcp-server-meta {
   display: flex;
@@ -692,7 +712,7 @@
   padding: 8px 10px;
   border: 0;
   border-radius: var(--radius-xs);
-  background: var(--wt-surface);
+  background: var(--wt-raised);
   color: var(--wt-text);
   font-size: 11.5px;
   resize: vertical;
@@ -713,7 +733,7 @@
   padding: 4px 9px;
   border: 0;
   border-radius: var(--radius-xs);
-  background: var(--wt-surface);
+  background: var(--wt-raised);
   color: var(--wt-text);
   font-size: 12px;
   min-width: 0;
@@ -857,6 +877,9 @@
   font-size: 12px;
   color: var(--wt-ok);
 }
+.wt .mcp-connect-body .settings-modal-card {
+  background: var(--wt-raised);
+}
 .wt .mcp-connect-body .settings-modal-card :is(.pill, button.secondary) {
   background: var(--wt-surface);
 }
@@ -934,4 +957,98 @@
   .wt .agent-settings-workspace.is-embedded {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* Orphaned Agents, Rules & Memory, Usage, Updates & Remote Settings Classes */
+.wt .agent-settings-stack {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.wt .settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--wt-border);
+  flex-wrap: wrap;
+}
+.wt .settings-row:last-child {
+  border-bottom: 0;
+}
+.wt .rules-memory-head,
+.wt .rules-memory-search,
+.wt .rules-memory-actions,
+.wt .usage-range-switch,
+.wt .usage-model-head,
+.wt .usage-model-metrics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wt .rules-memory-head,
+.wt .usage-model-head,
+.wt .usage-model-metrics {
+  justify-content: space-between;
+}
+.wt .rules-memory-form,
+.wt .rules-memory-list,
+.wt .usage-model-list {
+  display: grid;
+  gap: 8px;
+}
+.wt .rules-memory-row,
+.wt .usage-model-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+}
+.wt .rules-memory-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--wt-text-2);
+  cursor: pointer;
+}
+.wt .usage-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+.wt .usage-stat {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
+  font-variant-numeric: tabular-nums;
+}
+.wt .usage-stat span {
+  font-size: 11px;
+  color: var(--wt-muted);
+}
+.wt .usage-stat strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+.wt .update-settings,
+.wt .update-schedule-disclosure {
+  display: grid;
+  gap: 10px;
+}
+.wt .update-schedule-disclosure .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.wt .update-schedule-disclosure .row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 8px;
 }

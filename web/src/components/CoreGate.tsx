@@ -528,7 +528,11 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 ? uiText("Connect to Fased")
                 : uiText("Connection unavailable")}
             </h1>
-            {!native && <p role="alert">{core.error}</p>}
+            {!native && (
+              <p className="core-error" role="alert">
+                {core.error}
+              </p>
+            )}
             <button className="primary" onClick={() => void core.retry()}>
               {uiText("Retry connection")}
             </button>
@@ -675,12 +679,19 @@ export function CoreGate({ children }: { children: ReactNode }) {
                 </button>
               )}
               {(claimError || !(native || core.localAutoEnter)) && (
-                <p role={claimError ? "alert" : "status"}>
+                <p
+                  className={claimError ? "core-error" : undefined}
+                  role={claimError ? "alert" : "status"}
+                >
                   {uiText(claimError || "Open Fased on this computer.")}
                 </p>
               )}
               {core.passwordAvailable && (
-                <button onClick={() => setPasswordSignIn(true)}>
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={() => setPasswordSignIn(true)}
+                >
                   {uiText("Use password")}
                 </button>
               )}
@@ -695,7 +706,8 @@ export function CoreGate({ children }: { children: ReactNode }) {
             <h1>{uiText("Open Fased")}</h1>
             {core.mode === "unclaimed" || core.remoteEnrolled || code ? (
               <button
-                className="button primary"
+                type="button"
+                className="primary"
                 disabled={core.saving}
                 onClick={() => {
                   const instance = core.connection?.instanceId ?? "";
@@ -724,9 +736,17 @@ export function CoreGate({ children }: { children: ReactNode }) {
               </p>
             )}
             {(core.mode === "unclaimed" || core.remoteEnrolled || code) &&
-              claimError && <p role="alert">{uiText(claimError)}</p>}
+              claimError && (
+                <p className="core-error" role="alert">
+                  {uiText(claimError)}
+                </p>
+              )}
             {core.passwordAvailable && core.mode === "locked" && (
-              <button onClick={() => setPasswordSignIn(true)}>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setPasswordSignIn(true)}
+              >
                 {uiText("Use password")}
               </button>
             )}

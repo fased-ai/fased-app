@@ -389,13 +389,36 @@
   min-width: 0;
 }
 .wt .appearance-segmented {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  width: 100%;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-raised);
   max-width: 100%;
 }
 .wt .appearance-segmented button {
   flex: 1 1 auto;
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--wt-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wt .appearance-segmented button:hover:not(:disabled) {
+  color: var(--wt-text);
+}
+.wt
+  .appearance-segmented
+  button:is(.active, [aria-selected="true"], [aria-pressed="true"]) {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 .wt .appearance-settings p {
   grid-column: 1/-1;
