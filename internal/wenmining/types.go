@@ -1031,6 +1031,8 @@ type FcodBuybackEvent struct {
 	SolSpent   float64 `json:"solSpent"`
 	FcodBought float64 `json:"fcodBought"`
 	Epoch      uint64  `json:"epoch,omitempty"`
+	Period     string  `json:"period,omitempty"`
+	NetLabSol  float64 `json:"netLabSol,omitempty"`
 	Source     string  `json:"source,omitempty"`
 }
 

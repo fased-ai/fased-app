@@ -1083,9 +1083,27 @@ export function MineAssetsPage({
     };
   }, [chartSeries, avgPoolSol]);
 
-  // Market Regime over 144-round archive (exact WEN formula)
+  // Market Regime over active timeframe sample (exact WEN formula)
   const marketRegime = useMemo(() => {
-    const sample = archiveRounds.slice(0, 144);
+    const windowCutoffSec =
+      windowChoice === "24h"
+        ? Math.floor(nowMs / 1000) - 86400
+        : windowChoice === "7d"
+          ? Math.floor(nowMs / 1000) - 7 * 86400
+          : windowChoice === "30d"
+            ? Math.floor(nowMs / 1000) - 30 * 86400
+            : 0;
+    const inWindow =
+      windowCutoffSec > 0
+        ? archiveRounds.filter((r) => {
+            const ts = r.start ?? r.settledAt ?? 0;
+            return ts > 0 && ts >= windowCutoffSec;
+          })
+        : archiveRounds;
+    const sample = (inWindow.length > 0 ? inWindow : archiveRounds).slice(
+      0,
+      144,
+    );
     const n = sample.length;
     if (n === 0) {
       return {
@@ -1132,7 +1150,13 @@ export function MineAssetsPage({
       label,
       cls,
     };
-  }, [archiveRounds, activeWin?.winningRangeCounts, round?.outerBps]);
+  }, [
+    archiveRounds,
+    activeWin?.winningRangeCounts,
+    round?.outerBps,
+    windowChoice,
+    nowMs,
+  ]);
 
   // 3 ranked global miner lists
   const winnersList = useMemo(
@@ -2078,7 +2102,14 @@ export function MineAssetsPage({
           <article className="wrx-card wrx-asset-left-card">
             <div className="wrx-card-head">
               <h3>{t("Supply")}</h3>
-              <span className="wrx-lb-muted mono">{mintedPct.toFixed(2)}%</span>
+              <span
+                className="wrx-lb-muted mono"
+                title={`${mintedPct.toFixed(4)}% of 30M cap`}
+              >
+                {mintedPct > 0 && mintedPct < 0.01
+                  ? "<0.01%"
+                  : `${mintedPct.toFixed(2)}%`}
+              </span>
             </div>
             <div className="wrx-asset-block">
               <div className="wrx-asset-row">
@@ -2999,6 +3030,39 @@ export function MineAssetsPage({
                         </div>
                       );
                     })()
+                  ) : windowChoice !== "all" &&
+                    (leaderboard?.totalRoundCount ?? archiveRounds.length) >
+                      0 ? (
+                    <div
+                      className="wrx-muted-line"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span>No miner entries in this timeframe.</span>
+                      <button
+                        type="button"
+                        className="wrx-mini-link"
+                        onClick={() =>
+                          onWindowChange(
+                            (leaderboard?.windows?.["7d"]?.entriesCount ?? 0) >
+                              0
+                              ? "7d"
+                              : "all",
+                          )
+                        }
+                      >
+                        Switch to{" "}
+                        {(leaderboard?.windows?.["7d"]?.entriesCount ?? 0) > 0
+                          ? "7d"
+                          : "All"}{" "}
+                        →
+                      </button>
+                    </div>
                   ) : (
                     <p className="wrx-muted-line">
                       Waiting for settled rounds to compute sentiment.
@@ -3166,8 +3230,11 @@ export function MineAssetsPage({
                 >
                   <div className="wrx-card-head">
                     <h3>24h UTC Volatility Heatmap</h3>
-                    <span className="mono wrx-lb-muted">
-                      {hourlyHeatmap.totalRounds} settled rounds
+                    <span
+                      className="mono wrx-lb-muted"
+                      title="Settled rounds across the recent round archive grouped by UTC hour"
+                    >
+                      last {hourlyHeatmap.totalRounds} rounds
                     </span>
                   </div>
                   {(() => {

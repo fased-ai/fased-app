@@ -197,6 +197,8 @@ export interface StakingYieldSummary {
   recentStakerRounds: LeaderboardRound[];
   trailing24hStakingBtc: number;
   dailyPoolBtc: number | null;
+  effectiveDailyPoolBtc: number | null;
+  isHistoricalRate: boolean;
   dailyBtcPer1k: number | null;
   liveBtcApyPct: number | null;
   estUser24hBtc: number | null;
@@ -215,6 +217,7 @@ export function computeStakingYieldSummary({
   activeBig,
   btcUsd,
   wensatUsd,
+  fallbackDailyBtc = null,
 }: {
   rounds: readonly LeaderboardRound[];
   streamRemainingBtcAtoms: bigint;
@@ -225,6 +228,7 @@ export function computeStakingYieldSummary({
   addedActiveBig?: bigint;
   btcUsd: number | null;
   wensatUsd: number | null;
+  fallbackDailyBtc?: number | null;
 }): StakingYieldSummary {
   const recentStakerRounds = rounds
     .filter((r) => (r.stakingSolSol ?? 0) > 0)
@@ -254,31 +258,37 @@ export function computeStakingYieldSummary({
         ? trailing24hStakingBtc
         : null;
 
+  const effectiveDailyPoolBtc = dailyPoolBtc ?? fallbackDailyBtc ?? null;
+  const isHistoricalRate =
+    dailyPoolBtc === null && effectiveDailyPoolBtc !== null;
+
   const activeWensat = Number(poolActiveBig) / 1e9;
   const dailyBtcPer1k =
-    dailyPoolBtc !== null && activeWensat > 0
-      ? (dailyPoolBtc / activeWensat) * 1000
+    effectiveDailyPoolBtc !== null && activeWensat > 0
+      ? (effectiveDailyPoolBtc / activeWensat) * 1000
       : null;
 
   const liveBtcApyPct = computeLiveBtcApyPct({
-    dailyPoolBtc,
+    dailyPoolBtc: effectiveDailyPoolBtc,
     activeWensat,
     btcUsd,
     wensatUsd,
   });
 
   let estUser24hBtc: number | null = null;
-  if (dailyPoolBtc !== null && activeBig > 0n && poolActiveBig > 0n) {
+  if (effectiveDailyPoolBtc !== null && activeBig > 0n && poolActiveBig > 0n) {
     const denom = Number(poolActiveBig) / 1e9;
     const mine = Number(activeBig) / 1e9;
     estUser24hBtc =
-      denom > 0 && mine > 0 ? dailyPoolBtc * (mine / denom) : null;
+      denom > 0 && mine > 0 ? effectiveDailyPoolBtc * (mine / denom) : null;
   }
 
   return {
     recentStakerRounds,
     trailing24hStakingBtc,
     dailyPoolBtc,
+    effectiveDailyPoolBtc,
+    isHistoricalRate,
     dailyBtcPer1k,
     liveBtcApyPct,
     estUser24hBtc,
@@ -516,6 +526,17 @@ export function MineStakePage({
       : null;
   }, [btcUsd, rounds]);
 
+  const fallbackDailyBtc = (() => {
+    const totBtc = Number(totalBtcDistributedAtoms) / 1e8;
+    if (totBtc <= 0) return null;
+    const gradSec = Number(stats?.graduatedAt || 0);
+    const spanDays =
+      gradSec > 0 && nowSec > gradSec
+        ? Math.max(1, (nowSec - gradSec) / 86400)
+        : Math.max(1, (rounds.length || 144) / 144);
+    return totBtc / spanDays;
+  })();
+
   const yieldSummary = useMemo(
     () =>
       computeStakingYieldSummary({
@@ -527,6 +548,7 @@ export function MineStakePage({
         activeBig,
         btcUsd: liveBtcUsd,
         wensatUsd: stats?.lpMarket?.priceUsd ?? null,
+        fallbackDailyBtc,
       }),
     [
       rounds,
@@ -537,20 +559,11 @@ export function MineStakePage({
       activeBig,
       liveBtcUsd,
       stats?.lpMarket?.priceUsd,
+      fallbackDailyBtc,
     ],
   );
 
-  const fallbackDailyBtc = (() => {
-    const totBtc = Number(totalBtcDistributedAtoms) / 1e8;
-    if (totBtc <= 0) return null;
-    const gradSec = Number(stats?.graduatedAt || 0);
-    const spanDays =
-      gradSec > 0 && nowSec > gradSec
-        ? Math.max(1, (nowSec - gradSec) / 86400)
-        : Math.max(1, (rounds.length || 144) / 144);
-    return totBtc / spanDays;
-  })();
-  const effectiveDailyPool = yieldSummary.dailyPoolBtc ?? fallbackDailyBtc;
+  const effectiveDailyPool = yieldSummary.effectiveDailyPoolBtc;
   const typedEst24hBtc = (() => {
     if (effectiveDailyPool === null) return null;
     if (mode === "stake" && parsedAtoms !== null && parsedAtoms > 0n) {
@@ -988,7 +1001,14 @@ export function MineStakePage({
               {formatApyPct(yieldSummary.liveBtcApyPct)}
             </b>
           </span>
-          <span className="wrx-assets-kpi-item">
+          <span
+            className="wrx-assets-kpi-item"
+            title={
+              yieldSummary.isHistoricalRate
+                ? "Historical daily average from lifetime BTC distributed"
+                : undefined
+            }
+          >
             <span>{t("Est. 24h")}</span>
             <b
               className={
@@ -1342,10 +1362,17 @@ export function MineStakePage({
                   BTC · {formatDuration(streamRemSec)}
                 </span>
               ) : (
-                <span className="wrx-chart-sub-meta">
+                <span
+                  className="wrx-chart-sub-meta"
+                  title={
+                    yieldSummary.isHistoricalRate
+                      ? "Historical daily average from lifetime BTC distributed"
+                      : undefined
+                  }
+                >
                   Daily / 1k WENSAT:{" "}
                   {yieldSummary.dailyBtcPer1k !== null
-                    ? `${fmtBtcFloat(yieldSummary.dailyBtcPer1k)} BTC`
+                    ? `${fmtBtcFloat(yieldSummary.dailyBtcPer1k)} BTC${yieldSummary.isHistoricalRate ? " (avg)" : ""}`
                     : "—"}
                 </span>
               )}
@@ -1450,7 +1477,7 @@ export function MineStakePage({
                     {useUserShareRing
                       ? `${numericSharePct.toFixed(1)}%`
                       : stakedSupplyPct !== null
-                        ? `${stakedSupplyPct.toFixed(0)}%`
+                        ? `${stakedSupplyPct < 10 ? stakedSupplyPct.toFixed(1) : stakedSupplyPct.toFixed(0)}%`
                         : "0%"}
                   </b>
                   <span>{useUserShareRing ? "Share" : "Staked"}</span>
@@ -1514,7 +1541,14 @@ export function MineStakePage({
             </div>
 
             {yieldSummary.estUser24hBtc !== null && (
-              <div className="wrx-portfolio-econ-strip">
+              <div
+                className="wrx-portfolio-econ-strip"
+                title={
+                  yieldSummary.isHistoricalRate
+                    ? "Historical daily average from lifetime BTC distributed"
+                    : undefined
+                }
+              >
                 <span>
                   <em>Est. 24h</em>
                   <b className="wrx-lb-pos">
@@ -2093,8 +2127,11 @@ export function MineStakePage({
           <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
           {online ? t("Live") : t("Offline")}
         </span>
-        <span className="wrx-tel-item">
-          {t("Pool")} {formatSatHuman(poolActiveBig.toString())} WENSAT
+        <span
+          className="wrx-tel-item"
+          title={`Active ${formatSatHuman(poolActiveBig.toString())} · Pending ${formatSatHuman(poolPendingBig.toString())} WENSAT`}
+        >
+          {t("Pool")} {formatSatHuman(poolTotalStakedBig.toString())} WENSAT
         </span>
         {stakedSupplyPct !== null && (
           <span className="wrx-tel-item wrx-tel-hide-md">

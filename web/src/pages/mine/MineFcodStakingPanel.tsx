@@ -312,20 +312,8 @@ export function MineFcodStakingPanel({
         ? Math.min(100, fcodState.walletSharePct)
         : 0;
 
-  // Honest annualized APY directly from Go backend remaining-stream calculation
-  const fcodApyPct =
-    configured &&
-    typeof fcodState?.annualizedApyPct === "number" &&
-    Number.isFinite(fcodState.annualizedApyPct) &&
-    fcodState.annualizedApyPct > 0.01 &&
-    fcodState.annualizedApyPct < 10_000
-      ? fcodState.annualizedApyPct
-      : null;
-  const fcodApyLabel =
-    fcodApyPct !== null
-      ? `${fcodApyPct >= 100 ? fcodApyPct.toFixed(0) : fcodApyPct.toFixed(1)}%`
-      : "—";
-
+  // Honest annualized APY directly from Go backend remaining-stream calculation,
+  // with historical buyback annualized fallback when live stream is idle (matching WEN).
   const buybacks = useMemo(
     () => (Array.isArray(fcodState?.buybacks) ? fcodState.buybacks : []),
     [fcodState?.buybacks],
@@ -333,6 +321,52 @@ export function MineFcodStakingPanel({
   const chartBuybacks = useMemo(() => [...buybacks].reverse(), [buybacks]);
   const totalBuybackSol = fcodState?.totalBuybackSol ?? 0;
   const totalBuybackFcod = fcodState?.totalBuybackFcod ?? 0;
+
+  let isHistoricalApy = false;
+  const fcodApyPct = (() => {
+    if (
+      configured &&
+      typeof fcodState?.annualizedApyPct === "number" &&
+      Number.isFinite(fcodState.annualizedApyPct) &&
+      fcodState.annualizedApyPct > 0.01 &&
+      fcodState.annualizedApyPct < 10_000
+    ) {
+      return fcodState.annualizedApyPct;
+    }
+    if (
+      configured &&
+      liveStreamRemainingFcod > 0 &&
+      effectiveAssetsFcod > 0 &&
+      streamEndTs > nowSec
+    ) {
+      const remSec = Math.max(60, streamEndTs - nowSec);
+      const apy =
+        (liveStreamRemainingFcod / effectiveAssetsFcod) *
+        (31_536_000 / remSec) *
+        100;
+      if (Number.isFinite(apy) && apy > 0.01 && apy < 10_000) return apy;
+    }
+    if (configured && totalBuybackFcod > 0 && effectiveAssetsFcod > 0) {
+      const times = buybacks
+        .map((b) => Number(b?.blockTime ?? 0))
+        .filter((ts) => ts > 0);
+      const spanDays =
+        times.length >= 2
+          ? Math.max(7, (Math.max(...times) - Math.min(...times)) / 86400 + 7)
+          : Math.max(7, buybacks.length * (policy.streamDays || 7));
+      const apy =
+        (totalBuybackFcod / effectiveAssetsFcod) * (365 / spanDays) * 100;
+      if (Number.isFinite(apy) && apy > 0.01 && apy < 10_000) {
+        isHistoricalApy = true;
+        return apy;
+      }
+    }
+    return null;
+  })();
+  const fcodApyLabel =
+    fcodApyPct !== null
+      ? `${fcodApyPct >= 100 ? fcodApyPct.toFixed(0) : fcodApyPct.toFixed(1)}%`
+      : "—";
 
   // Plot ONLY real on-chain rate history points (or verified Launch -> Live endpoints; zero synthetic curves)
   const ratePoints = useMemo(() => {
@@ -732,6 +766,11 @@ export function MineFcodStakingPanel({
                   <dt>{t("Est. xFCOD APY")}</dt>
                   <dd
                     className={fcodApyPct !== null ? "wrx-lb-pos" : undefined}
+                    title={
+                      isHistoricalApy
+                        ? "Annualized from recorded FCOD buybacks (active stream idle)"
+                        : undefined
+                    }
                   >
                     {fcodApyLabel}
                   </dd>
@@ -1294,7 +1333,8 @@ export function MineFcodStakingPanel({
                     <thead>
                       <tr>
                         <th>{t("Epoch")}</th>
-                        <th>{t("Date")}</th>
+                        <th>{t("Period")}</th>
+                        <th>{t("Net Lab")}</th>
                         <th>{t("SOL")}</th>
                         <th>{t("Streamed")}</th>
                         <th>{t("Proof")}</th>
@@ -1305,10 +1345,16 @@ export function MineFcodStakingPanel({
                         <tr key={b.signature || idx}>
                           <th scope="row">#{b.epoch ?? idx + 1}</th>
                           <td>
-                            {b.blockTime > 0
-                              ? new Date(b.blockTime * 1000)
-                                  .toISOString()
-                                  .slice(0, 10)
+                            {b.period ||
+                              (b.blockTime > 0
+                                ? new Date(b.blockTime * 1000)
+                                    .toISOString()
+                                    .slice(0, 10)
+                                : "—")}
+                          </td>
+                          <td>
+                            {b.netLabSol && b.netLabSol > 0
+                              ? `${b.netLabSol.toFixed(2)} SOL`
                               : "—"}
                           </td>
                           <td>

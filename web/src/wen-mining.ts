@@ -522,6 +522,8 @@ export interface FcodBuybackEvent {
   solSpent: number;
   fcodBought: number;
   epoch?: number;
+  period?: string;
+  netLabSol?: number;
   source?: string;
 }
 

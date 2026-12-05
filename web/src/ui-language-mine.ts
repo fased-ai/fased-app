@@ -1127,6 +1127,7 @@ export const mineCopy = {
     "다음 라운드",
     "Sonraki tur",
   ],
+  "Net Lab": ["Чистый Lab", "Lab neto", "净 Lab", "순 Lab", "Net Lab"],
   "No FCOD buyback epochs recorded yet.": [
     "Эпохи выкупа FCOD ещё не зафиксированы.",
     "Aún no se registran épocas de recompra de FCOD.",
@@ -1280,6 +1281,7 @@ export const mineCopy = {
     "Açılış → Fiyat",
   ],
   Oracle: ["Оракул", "Oráculo", "预言机", "오라클", "Kahin"],
+  Period: ["Период", "Período", "周期", "기간", "Dönem"],
   Oscillators: [
     "Осцилляторы",
     "Osciladores",

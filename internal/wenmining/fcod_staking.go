@@ -229,7 +229,7 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	}
 	pol := defaultFcodPreviewPolicy()
 	pol.ExitFeeBps = vs.ExitFeeBps
-	if vs.StreamDurationSecs > 0 {
+	if vs.StreamDurationSecs >= 86400 {
 		pol.StreamDays = max(1, int(math.Round(float64(vs.StreamDurationSecs)/86400.0)))
 	}
 	buybacks, totalBuybackSol, totalBuybackFcod := e.readFcodBuybacksOnChain(ctx, cluster, walletID, progID, pdas.VaultState)
@@ -469,11 +469,14 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 			if memoParsed.Epoch > 0 {
 				seenEpoch[memoParsed.Epoch] = true
 			}
-			var solSpent, fcodBought float64
+			var solSpent, fcodBought, netLabSol float64
 			if memoParsed.BuybackSol != nil {
 				solSpent = *memoParsed.BuybackSol
 			} else if memoParsed.NetSol != nil {
 				solSpent = *memoParsed.NetSol
+			}
+			if memoParsed.NetSol != nil {
+				netLabSol = *memoParsed.NetSol
 			}
 			if memoParsed.FcodStreamed != nil {
 				fcodBought = *memoParsed.FcodStreamed
@@ -488,6 +491,8 @@ func (e *Engine) readFcodBuybacksOnChain(ctx context.Context, cluster, walletID,
 				SolSpent:   solSpent,
 				FcodBought: fcodBought,
 				Epoch:      memoParsed.Epoch,
+				Period:     memoParsed.Period,
+				NetLabSol:  netLabSol,
 				Source:     "rpc-memo",
 			})
 			totalSol += solSpent
@@ -601,6 +606,9 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				FcodStreamed float64 `json:"fcodStreamed"`
 				SolSpent     float64 `json:"solSpent"`
 				FcodBought   float64 `json:"fcodBought"`
+				NetSol       float64 `json:"netSol"`
+				NetLabSol    float64 `json:"netLabSol"`
+				Period       string  `json:"period"`
 				Epoch        uint64  `json:"epoch"`
 				Source       string  `json:"source"`
 			} `json:"recentBuybacks"`
@@ -609,9 +617,15 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				BlockTime  int64   `json:"blockTime"`
 				SolSpent   float64 `json:"solSpent"`
 				FcodBought float64 `json:"fcodBought"`
+				NetSol     float64 `json:"netSol"`
+				NetLabSol  float64 `json:"netLabSol"`
+				Period     string  `json:"period"`
 				Epoch      uint64  `json:"epoch"`
 				Source     string  `json:"source"`
 			} `json:"buybacks"`
+			Policy *struct {
+				StreamDays int `json:"streamDays"`
+			} `json:"policy"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
 			continue
@@ -692,12 +706,18 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 				if fcodAmt == 0 {
 					fcodAmt = bb.FcodBought
 				}
+				netLab := bb.NetLabSol
+				if netLab == 0 {
+					netLab = bb.NetSol
+				}
 				buybacks = append(buybacks, FcodBuybackEvent{
 					Signature:  bb.Signature,
 					BlockTime:  bb.BlockTime,
 					SolSpent:   sol,
 					FcodBought: fcodAmt,
 					Epoch:      bb.Epoch,
+					Period:     strings.TrimSpace(bb.Period),
+					NetLabSol:  netLab,
 					Source:     bb.Source,
 				})
 				totalSol += sol
@@ -705,12 +725,18 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			}
 		} else {
 			for _, bb := range payload.Buybacks {
+				netLab := bb.NetLabSol
+				if netLab == 0 {
+					netLab = bb.NetSol
+				}
 				buybacks = append(buybacks, FcodBuybackEvent{
 					Signature:  bb.Signature,
 					BlockTime:  bb.BlockTime,
 					SolSpent:   bb.SolSpent,
 					FcodBought: bb.FcodBought,
 					Epoch:      bb.Epoch,
+					Period:     strings.TrimSpace(bb.Period),
+					NetLabSol:  netLab,
 					Source:     bb.Source,
 				})
 				totalSol += bb.SolSpent
@@ -719,7 +745,9 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 		}
 		pol := defaultFcodPreviewPolicy()
 		pol.ExitFeeBps = payload.Vault.ExitFeeBps
-		if payload.Vault.StreamDurationSecs > 0 {
+		if payload.Policy != nil && payload.Policy.StreamDays > 0 {
+			pol.StreamDays = payload.Policy.StreamDays
+		} else if payload.Vault.StreamDurationSecs >= 86400 {
 			pol.StreamDays = max(1, int(math.Round(float64(payload.Vault.StreamDurationSecs)/86400.0)))
 		}
 		apy := projApy
