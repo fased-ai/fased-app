@@ -265,6 +265,7 @@ export interface AggregatedPastRound {
   primarySelection: number;
   selectionCode: string;
   committedLamports: bigint;
+  exactStakeLamports?: bigint;
   solReturnLamports: bigint;
   solUnclaimedLamports: bigint;
   satAwardedAtoms: bigint;
@@ -543,10 +544,80 @@ export function MineClaimsPanel({
   const history = portfolio?.history ?? [];
   const viewedSlot = focusedSlot ?? currentSlot;
 
-  const pastRounds = useMemo(
-    () => aggregatePastRounds(claimItems, history, currentSlot),
-    [claimItems, history, currentSlot],
-  );
+  const pastRounds = useMemo(() => {
+    const base = aggregatePastRounds(claimItems, history, currentSlot);
+    const archived = portfolio?.archivedRounds ?? [];
+    if (archived.length === 0) return base;
+    const seen = new Set(base.map((r) => r.roundSlot));
+    const merged = [...base];
+    for (const ar of archived) {
+      if (seen.has(ar.roundSlot) || ar.roundSlot === currentSlot) continue;
+      seen.add(ar.roundSlot);
+      const comm = solToLamportsBig(ar.stakeSol);
+      const ret = solToLamportsBig(ar.returnedSol);
+      const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
+      const satAtoms = solToLamportsBig(ar.satAwarded);
+      const btcAtoms = BigInt(
+        Math.max(0, Math.round((ar.btcAwarded ?? 0) * 1e8)),
+      );
+      let curveWeights: number[] | null = null;
+      let primarySel =
+        typeof ar.favoriteRange === "number" &&
+        ar.favoriteRange >= 0 &&
+        ar.favoriteRange < 5
+          ? ar.favoriteRange
+          : 2;
+      if (
+        Array.isArray(ar.rangeStakeSol) &&
+        ar.rangeStakeSol.length === 5 &&
+        ar.stakeSol > 0
+      ) {
+        const bps = ar.rangeStakeSol.map((v) =>
+          Math.max(0, Math.round((v / ar.stakeSol) * 10000)),
+        );
+        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
+        let maxI = 0;
+        for (let i = 1; i < 5; i++) if (bps[i] > bps[maxI]) maxI = i;
+        if (diff !== 0) bps[maxI] = Math.max(0, bps[maxI] + diff);
+        if (bps.reduce((a, b) => a + b, 0) === 10000) {
+          curveWeights = bps;
+          primarySel = maxI;
+        }
+      } else if (
+        typeof ar.favoriteRange === "number" &&
+        ar.favoriteRange >= 0 &&
+        ar.favoriteRange < 5
+      ) {
+        curveWeights = [0, 1, 2, 3, 4].map((i) =>
+          i === ar.favoriteRange ? 10000 : 0,
+        );
+      }
+      const entryCount = Math.max(1, ar.entries || 1);
+      merged.push({
+        roundSlot: ar.roundSlot,
+        entryCount,
+        primarySelection: primarySel,
+        selectionCode:
+          entryCount > 1
+            ? `${entryCount} ranges`
+            : (RANGE_LABELS[primarySel] ?? "C"),
+        committedLamports: comm,
+        exactStakeLamports: exactStake,
+        solReturnLamports: ret,
+        solUnclaimedLamports: 0n,
+        satAwardedAtoms: satAtoms,
+        satVestedAtoms: satAtoms,
+        satUnclaimedAtoms: 0n,
+        btcAcquiredAtoms: btcAtoms,
+        btcUnclaimedAtoms: 0n,
+        btcEscapeLamports: 0n,
+        hasUnclaimed: false,
+        curveWeights,
+        items: [],
+      });
+    }
+    return merged.sort((a, b) => b.roundSlot - a.roundSlot);
+  }, [claimItems, history, currentSlot, portfolio?.archivedRounds]);
 
   // ALL entries for the viewed round (fixes single-entry .find() bug!)
   const viewedEntries = useMemo(
@@ -1599,9 +1670,32 @@ export function MineRecordsPanel({
 
   const protoRoundBySlot = useMemo(() => {
     const m = new Map<string, LeaderboardRound>();
+    for (const ar of portfolio?.archivedRounds ?? []) {
+      const slotKey = String(ar.roundSlot);
+      if (m.has(slotKey)) continue;
+      m.set(slotKey, {
+        roundSlot: ar.roundSlot,
+        start: ar.start,
+        settledAt: ar.start > 0 ? ar.start + 600 : 0,
+        winningRange: ar.winningRange,
+        code:
+          ar.winningLetter ??
+          (typeof ar.winningRange === "number"
+            ? (RANGE_LABELS[ar.winningRange] ?? "C")
+            : "—"),
+        moveBps: ar.moveBps,
+        innerBps: ar.rangeInnerBps ?? 5,
+        outerBps: ar.rangeOuterBps ?? 20,
+        poolSol: 0,
+        minerCount: 0,
+        minerSat: 0,
+        crowdShares: [],
+        phase: ar.phase ?? "normal",
+      });
+    }
     for (const r of protocolRounds) m.set(String(r.roundSlot), r);
     return m;
-  }, [protocolRounds]);
+  }, [protocolRounds, portfolio?.archivedRounds]);
 
   useEffect(() => {
     if (resetFocusSeq > 0) setFocusedSlot(null);
@@ -1705,10 +1799,80 @@ export function MineRecordsPanel({
 
   const activeBadgeCount = activeEntries.length + activeSessions.length;
 
-  const pastRounds = useMemo(
-    () => aggregatePastRounds(claimItems, history, currentSlot),
-    [claimItems, history, currentSlot],
-  );
+  const pastRounds = useMemo(() => {
+    const base = aggregatePastRounds(claimItems, history, currentSlot);
+    const archived = portfolio?.archivedRounds ?? [];
+    if (archived.length === 0) return base;
+    const seen = new Set(base.map((r) => r.roundSlot));
+    const merged = [...base];
+    for (const ar of archived) {
+      if (seen.has(ar.roundSlot) || ar.roundSlot === currentSlot) continue;
+      seen.add(ar.roundSlot);
+      const comm = solToLamportsBig(ar.stakeSol);
+      const ret = solToLamportsBig(ar.returnedSol);
+      const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
+      const satAtoms = solToLamportsBig(ar.satAwarded);
+      const btcAtoms = BigInt(
+        Math.max(0, Math.round((ar.btcAwarded ?? 0) * 1e8)),
+      );
+      let curveWeights: number[] | null = null;
+      let primarySel =
+        typeof ar.favoriteRange === "number" &&
+        ar.favoriteRange >= 0 &&
+        ar.favoriteRange < 5
+          ? ar.favoriteRange
+          : 2;
+      if (
+        Array.isArray(ar.rangeStakeSol) &&
+        ar.rangeStakeSol.length === 5 &&
+        ar.stakeSol > 0
+      ) {
+        const bps = ar.rangeStakeSol.map((v) =>
+          Math.max(0, Math.round((v / ar.stakeSol) * 10000)),
+        );
+        const diff = 10000 - bps.reduce((a, b) => a + b, 0);
+        let maxI = 0;
+        for (let i = 1; i < 5; i++) if (bps[i] > bps[maxI]) maxI = i;
+        if (diff !== 0) bps[maxI] = Math.max(0, bps[maxI] + diff);
+        if (bps.reduce((a, b) => a + b, 0) === 10000) {
+          curveWeights = bps;
+          primarySel = maxI;
+        }
+      } else if (
+        typeof ar.favoriteRange === "number" &&
+        ar.favoriteRange >= 0 &&
+        ar.favoriteRange < 5
+      ) {
+        curveWeights = [0, 1, 2, 3, 4].map((i) =>
+          i === ar.favoriteRange ? 10000 : 0,
+        );
+      }
+      const entryCount = Math.max(1, ar.entries || 1);
+      merged.push({
+        roundSlot: ar.roundSlot,
+        entryCount,
+        primarySelection: primarySel,
+        selectionCode:
+          entryCount > 1
+            ? `${entryCount} ranges`
+            : (RANGE_LABELS[primarySel] ?? "C"),
+        committedLamports: comm,
+        exactStakeLamports: exactStake,
+        solReturnLamports: ret,
+        solUnclaimedLamports: 0n,
+        satAwardedAtoms: satAtoms,
+        satVestedAtoms: satAtoms,
+        satUnclaimedAtoms: 0n,
+        btcAcquiredAtoms: btcAtoms,
+        btcUnclaimedAtoms: 0n,
+        btcEscapeLamports: 0n,
+        hasUnclaimed: false,
+        curveWeights,
+        items: [],
+      });
+    }
+    return merged.sort((a, b) => b.roundSlot - a.roundSlot);
+  }, [claimItems, history, currentSlot, portfolio?.archivedRounds]);
 
   // User-only win pill (NEVER fall back to global protocolRounds[0]!)
   const latestUnclaimedWin = useMemo(() => {
@@ -3032,11 +3196,14 @@ export function MineRecordsPanel({
                   const itemWin = r.items.find(
                     (it) => typeof it.winningRange === "number",
                   )?.winningRange;
-                  const exactStakeSol = r.items.reduce(
-                    (sum, it) =>
-                      sum + (it.exact ? Number(it.stakedSol || 0) : 0),
-                    0,
-                  );
+                  const exactStakeSol =
+                    r.exactStakeLamports != null
+                      ? Number(r.exactStakeLamports) / 1e9
+                      : r.items.reduce(
+                          (sum, it) =>
+                            sum + (it.exact ? Number(it.stakedSol || 0) : 0),
+                          0,
+                        );
                   return {
                     roundSlot: r.roundSlot,
                     committedSol: Number(r.committedLamports) / 1e9,
