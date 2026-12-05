@@ -256,7 +256,17 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     ).toBeVisible();
   }
 
-  // Verified Contracts (15) modal
+  const assetViewTabs = page.getByRole("tablist", {
+    name: "Asset views",
+    exact: true,
+  });
+
+  // Verified Contracts (15) modal (lives in Token tab on <= 768px mobile)
+  if (isMobile) {
+    await assetViewTabs
+      .getByRole("tab", { name: "Token", exact: true })
+      .click();
+  }
   await page.getByRole("button", { name: "All 15 →", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "Verified Contracts (15)", exact: true }),
@@ -264,10 +274,6 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await page.getByRole("button", { name: "Close dialog" }).click();
 
   // Miners tab + Miner Details inspector modal
-  const assetViewTabs = page.getByRole("tablist", {
-    name: "Asset views",
-    exact: true,
-  });
   await assetViewTabs.getByRole("tab", { name: "Miners", exact: true }).click();
   const minersTable = page.getByRole("table", {
     name: "Miners leaderboard",

@@ -318,7 +318,7 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     );
     expect(assetsSrc).not.toContain("* 150");
     expect(assetsSrc).toContain("Actual hits vs. crowd stake");
-    expect(assetsSrc).toContain("Reward pool split");
+    expect(assetsSrc).toContain("Yield Flow");
     expect(assetsSrc).toContain("Assets status bar");
 
     // Live BTC APY calculation (returns null whenever any market price/rate is absent)
