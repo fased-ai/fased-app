@@ -1371,10 +1371,6 @@
   color: var(--wt-text);
 }
 
-.wt-wmobile-tabs {
-  display: none;
-}
-
 .wt-backup-fp {
   display: inline-block;
   padding: 5px 8px;
@@ -1415,33 +1411,6 @@
     row-gap: 6px;
   }
 
-  .wt-wmobile-tabs {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 3px;
-    border-radius: var(--radius-sm);
-    background: var(--wt-surface);
-    align-self: flex-start;
-  }
-
-  .wt-wmobile-tabs button {
-    min-height: 28px;
-    padding: 4px 12px;
-    border: 0;
-    border-radius: var(--radius-xs);
-    background: transparent;
-    color: var(--wt-muted);
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .wt-wmobile-tabs button.is-active {
-    background: var(--wt-raised-2);
-    color: var(--wt-text);
-  }
-
   .wt-wlayout,
   .wt-policy-grid,
   .wt-wform-row3 {
@@ -1456,12 +1425,31 @@
     padding-bottom: 0;
   }
 
-  .wt-wallets-root[data-mobile-pane="wallets"] .wt-wmain {
+  .wt-wlist {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    gap: 6px;
+    padding-bottom: 2px;
+  }
+
+  .wt-wlist::-webkit-scrollbar {
     display: none;
   }
 
-  .wt-wallets-root[data-mobile-pane="details"] .wt-wsiderail {
-    display: none;
+  :root.wt button.wt-wrow {
+    flex: 0 0 auto;
+    width: auto;
+    min-width: 150px;
+    max-width: 210px;
+  }
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  @media (max-width: 768px) {
+    .wt-wlist {
+      scrollbar-width: none;
+    }
   }
 }
 
