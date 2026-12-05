@@ -1,18 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useUI } from "../../ui-preferences";
 import type {
-  PortfolioResponse,
+  LeaderboardResponse,
   ProtocolStats,
   RoundTelemetry,
-  StakingOverviewResponse,
 } from "../../wen-mining";
 import { RANGE_LABELS } from "../MineAllocationCurve";
-import {
-  exactFloatTip,
-  formatBtcFloat,
-  formatSatFloat,
-  formatSolFloat,
-} from "./mine-format";
+import { formatBtcFloat, formatSatFloat, formatSolFloat } from "./mine-format";
 
 export function LivePriceTick({
   value,
@@ -142,35 +136,20 @@ function RulesInfoIcon() {
 interface MineLeftRailProps {
   round?: RoundTelemetry;
   stats: ProtocolStats | null;
-  staking?: StakingOverviewResponse | null;
-  portfolio: PortfolioResponse | null;
-  stakedSat: number;
-  userPoolSharePct?: number | null;
+  leaderboard?: LeaderboardResponse | null;
   change24hPct?: number | null;
-  winRatePct?: number | null;
-  netSol?: number | null;
-  settledRoundsCount?: number;
-  selectedWalletId: string;
   onOpenMarkets: () => void;
   onOpenRules: () => void;
-  onOpenJournal?: () => void;
   onNavigateSub: (sub: "assets" | "strategies" | "portfolio" | "stake") => void;
 }
 
 export function MineLeftRail({
   round,
   stats,
-  portfolio,
-  stakedSat,
-  userPoolSharePct = null,
+  leaderboard = null,
   change24hPct = null,
-  winRatePct = null,
-  netSol = null,
-  settledRoundsCount = 0,
-  selectedWalletId,
   onOpenMarkets,
   onOpenRules,
-  onOpenJournal,
   onNavigateSub,
 }: MineLeftRailProps) {
   const { t } = useUI();
@@ -213,13 +192,29 @@ export function MineLeftRail({
   const phaseTitle =
     phaseTone === "graduated" ? `${phaseLabel} · ${t("Live")}` : phaseLabel;
 
-  const walletSat = portfolio?.satBalance ?? 0;
-  const formattedNetSol =
-    typeof netSol === "number" && Number.isFinite(netSol)
-      ? Math.abs(netSol) < 1e-6
-        ? "0 SOL"
-        : `${netSol > 0 ? "+" : "−"}${formatSolFloat(Math.abs(netSol))} SOL`
-      : null;
+  const w24 = leaderboard?.windows?.["24h"] ?? null;
+  const vol24hSol =
+    typeof w24?.volumeSol === "number" && Number.isFinite(w24.volumeSol)
+      ? w24.volumeSol
+      : typeof stats?.volume24hSol === "number" &&
+          Number.isFinite(stats.volume24hSol)
+        ? stats.volume24hSol
+        : null;
+  const win24hBps =
+    typeof w24?.avgWinRateBps === "number" && (w24?.roundsCount ?? 0) > 0
+      ? w24.avgWinRateBps
+      : typeof leaderboard?.avgWinRateBps === "number" &&
+          (leaderboard?.roundsCount ?? 0) > 0
+        ? leaderboard.avgWinRateBps
+        : null;
+  const entries24h =
+    typeof w24?.entriesCount === "number"
+      ? w24.entriesCount
+      : typeof leaderboard?.entriesCount === "number"
+        ? leaderboard.entriesCount
+        : null;
+  const miners24h = w24?.minersCount ?? leaderboard?.minersCount ?? 0;
+  const rounds24h = w24?.roundsCount ?? leaderboard?.roundsCount ?? 0;
 
   return (
     <aside className="mine-left-rail" aria-label={t("Asset selection")}>
@@ -240,8 +235,8 @@ export function MineLeftRail({
               <img
                 src="/wen/sat-icon-small.svg"
                 alt=""
-                width={26}
-                height={26}
+                width={20}
+                height={20}
                 className="mine-rail-asset-logo"
                 aria-hidden="true"
               />
@@ -316,65 +311,64 @@ export function MineLeftRail({
           </dl>
         </div>
 
-        {/* Flat Borderless Personal Telemetry (only when wallet connected; zero Claim or static macro card) */}
-        {selectedWalletId && (
-          <div className="mine-strip-user-stats" aria-label={t("Portfolio")}>
-            <button
-              type="button"
-              className="mine-strip-stat"
-              onClick={() => onNavigateSub("stake")}
-              title={exactFloatTip(walletSat, 9, "WENSAT")}
-            >
-              <span>{t("WENSAT")}</span>
-              <b>{formatSatFloat(walletSat, { compact: true })}</b>
-            </button>
-            <button
-              type="button"
-              className="mine-strip-stat mine-strip-hide-md"
-              onClick={() => onNavigateSub("stake")}
-              title={
-                userPoolSharePct !== null && userPoolSharePct > 0
-                  ? `Pool share: ${userPoolSharePct.toFixed(1)}%`
-                  : exactFloatTip(stakedSat, 9, "WENSAT")
-              }
-            >
-              <span>{t("Staked")}</span>
-              <b>{formatSatFloat(stakedSat, { compact: true })}</b>
-            </button>
-            {settledRoundsCount > 0 && winRatePct !== null && (
-              <button
-                type="button"
-                className="mine-strip-stat mine-strip-hide-md"
-                onClick={() => onOpenJournal?.()}
-                title={t("Journal")}
-              >
-                <span>{t("Win")}</span>
-                <b>{winRatePct}%</b>
-              </button>
-            )}
-            {settledRoundsCount > 0 && formattedNetSol && (
-              <button
-                type="button"
-                className="mine-strip-stat"
-                onClick={() => onOpenJournal?.()}
-                title={t("Journal")}
-              >
-                <span>{t("Net")}</span>
-                <b
-                  className={
-                    (netSol ?? 0) > 1e-6
-                      ? "mine-pnl-pos"
-                      : (netSol ?? 0) < -1e-6
-                        ? "mine-pnl-neg"
-                        : "mine-pnl-flat"
-                  }
-                >
-                  {formattedNetSol}
-                </b>
-              </button>
-            )}
-          </div>
-        )}
+        {/* Hyperliquid-style Borderless Market Telemetry (clickable to Assets) */}
+        <div className="mine-strip-market-stats" aria-label={t("Assets")}>
+          <button
+            type="button"
+            className="mine-strip-stat"
+            onClick={() => onNavigateSub("assets")}
+            title={t("Pool")}
+          >
+            <span>Pool</span>
+            <b>{round ? `${formatSolFloat(round.totalPoolSol)} SOL` : "—"}</b>
+          </button>
+          <button
+            type="button"
+            className="mine-strip-stat"
+            onClick={() => onNavigateSub("assets")}
+            title="24h volume"
+          >
+            <span>24h Vol</span>
+            <b>
+              {vol24hSol !== null ? `${formatSolFloat(vol24hSol)} SOL` : "—"}
+            </b>
+          </button>
+          <button
+            type="button"
+            className="mine-strip-stat mine-strip-hide-md"
+            onClick={() => onNavigateSub("assets")}
+            title="24h crowd hit rate"
+          >
+            <span>24h Win</span>
+            <b>
+              {win24hBps !== null ? `${(win24hBps / 100).toFixed(1)}%` : "—"}
+            </b>
+          </button>
+          <button
+            type="button"
+            className="mine-strip-stat mine-strip-hide-md"
+            onClick={() => onNavigateSub("assets")}
+            title={
+              entries24h !== null
+                ? `${miners24h} miners · ${rounds24h} rounds`
+                : undefined
+            }
+          >
+            <span>24h Entries</span>
+            <b>{entries24h !== null ? String(entries24h) : "—"}</b>
+          </button>
+          <button
+            type="button"
+            className="mine-strip-stat mine-strip-hide-md"
+            onClick={() => onNavigateSub("assets")}
+            title="Active move bounds"
+          >
+            <span>Bounds</span>
+            <b>
+              ±{(innerBps / 100).toFixed(2)}% / ±{(outerBps / 100).toFixed(2)}%
+            </b>
+          </button>
+        </div>
       </article>
     </aside>
   );

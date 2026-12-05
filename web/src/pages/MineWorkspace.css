@@ -301,6 +301,7 @@
 
 .mine-left-rail,
 .mine-center-col,
+.mine-depth-rail,
 .mine-composer {
   min-width: 0;
   min-height: 0;
@@ -317,8 +318,14 @@
   overscroll-behavior: contain;
 }
 
+.mine-depth-rail {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
 .mine-left-rail::-webkit-scrollbar,
 .mine-center-col::-webkit-scrollbar,
+.mine-depth-rail::-webkit-scrollbar,
 .mine-composer-body::-webkit-scrollbar,
 .mine-table-scroll::-webkit-scrollbar {
   width: 7px;
@@ -327,6 +334,7 @@
 
 .mine-left-rail::-webkit-scrollbar-track,
 .mine-center-col::-webkit-scrollbar-track,
+.mine-depth-rail::-webkit-scrollbar-track,
 .mine-composer-body::-webkit-scrollbar-track,
 .mine-table-scroll::-webkit-scrollbar-track {
   background: transparent;
@@ -334,6 +342,7 @@
 
 .mine-left-rail::-webkit-scrollbar-thumb,
 .mine-center-col::-webkit-scrollbar-thumb,
+.mine-depth-rail::-webkit-scrollbar-thumb,
 .mine-composer-body::-webkit-scrollbar-thumb,
 .mine-table-scroll::-webkit-scrollbar-thumb {
   background: var(--wt-raised-2);
@@ -342,6 +351,7 @@
 
 .mine-left-rail::-webkit-scrollbar-thumb:hover,
 .mine-center-col::-webkit-scrollbar-thumb:hover,
+.mine-depth-rail::-webkit-scrollbar-thumb:hover,
 .mine-composer-body::-webkit-scrollbar-thumb:hover,
 .mine-table-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--wt-muted);
@@ -350,6 +360,7 @@
 @supports not selector(::-webkit-scrollbar) {
   .mine-left-rail,
   .mine-center-col,
+  .mine-depth-rail,
   .mine-composer-body,
   .mine-table-scroll {
     scrollbar-width: thin;
@@ -3659,14 +3670,24 @@ dialog.mine-dialog .wrx-dialog-done-sm {
 
 .wrx.fased-mine-root .retail-market-chart .rmc-tv-wrap {
   position: relative;
-  height: clamp(290px, calc(100dvh - 450px), 410px);
-  min-height: 280px;
+  height: clamp(210px, calc(100dvh - 480px), 300px);
+  min-height: 200px;
   overflow: hidden;
   border-radius: 0;
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-tv-wrap.has-subpane {
-  height: clamp(360px, calc(100dvh - 370px), 490px);
+  height: clamp(270px, calc(100dvh - 410px), 380px);
+}
+
+@media (max-height: 780px) and (min-width: 769px) {
+  .wrx.fased-mine-root .retail-market-chart .rmc-tv-wrap {
+    height: clamp(200px, calc(100dvh - 430px), 250px);
+  }
+
+  .wrx.fased-mine-root .retail-market-chart .rmc-tv-wrap.has-subpane {
+    height: clamp(250px, calc(100dvh - 370px), 310px);
+  }
 }
 
 .wrx.fased-mine-root
@@ -11752,56 +11773,82 @@ dialog.mine-dialog .wrx-strat-import-area {
 }
 
 @media (min-width: 769px) {
-  /* Option A Top Market Strip: single flat 44px row + clickable inline telemetry */
+  /* Option A Top Market Strip: single thin 38px row + clickable Hyperliquid market counters */
+  .wrx.fased-mine-root .mine-left-rail {
+    padding: 4px 14px;
+    min-height: 38px;
+    justify-content: center;
+  }
+
   .wrx.fased-mine-root .mine-rail-article {
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 14px;
     width: 100%;
-    min-height: 32px;
+    min-height: 28px;
   }
 
   .wrx.fased-mine-root .mine-strip-market {
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 14px;
     min-width: 0;
+    flex-wrap: nowrap;
   }
 
   .wrx.fased-mine-root .mine-rail-header {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     flex: none;
+    flex-wrap: nowrap;
     margin: 0;
+  }
+
+  .wrx.fased-mine-root button.mine-rail-asset-select {
+    font-size: 14px;
+    line-height: 1.1;
+  }
+
+  .wrx.fased-mine-root .mine-rail-asset-logo {
+    width: 20px;
+    height: 20px;
+  }
+
+  .wrx.fased-mine-root button.mine-rail-head-ico {
+    width: 22px;
+    height: 22px;
   }
 
   .wrx.fased-mine-root .mine-rail-price-dl > div {
     flex-direction: row;
-    align-items: baseline;
-    gap: 10px;
+    align-items: center;
+    gap: 8px;
   }
 
   .wrx.fased-mine-root .mine-rail-price-dl dt {
     display: inline-flex;
     align-items: baseline;
     gap: 8px;
+    white-space: nowrap;
   }
 
   .wrx.fased-mine-root .mine-rail-price-dl dd {
     display: inline-flex;
     align-items: baseline;
     gap: 8px;
-    font-size: 17px;
+    font-size: 15px;
     line-height: 1.1;
+    white-space: nowrap;
   }
 
-  .wrx.fased-mine-root .mine-strip-user-stats {
+  .wrx.fased-mine-root .mine-strip-user-stats,
+  .wrx.fased-mine-root .mine-strip-market-stats {
     display: inline-flex;
     align-items: center;
-    gap: 18px;
+    gap: 16px;
     flex: none;
   }
 
@@ -11841,6 +11888,10 @@ dialog.mine-dialog .wrx-strat-import-area {
     grid-row: 2;
   }
 
+  .wrx.fased-mine-root .mine-depth-rail {
+    display: none;
+  }
+
   .wrx.fased-mine-root .mine-composer {
     grid-column: 2;
     grid-row: 2;
@@ -11862,9 +11913,31 @@ dialog.mine-dialog .wrx-strat-import-area {
   }
 }
 
-@media (min-width: 769px) and (max-width: 1080px) {
+@media (min-width: 769px) and (max-width: 1140px) {
   .wrx.fased-mine-root .mine-strip-hide-md {
     display: none;
+  }
+}
+
+@media (min-width: 1180px) {
+  .wrx.fased-mine-root[data-layout="pro"] .mine-grid-3col {
+    grid-template-columns: minmax(0, 1fr) 248px 320px;
+  }
+
+  .wrx.fased-mine-root[data-layout="pro"] .mine-depth-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    grid-column: 2;
+    grid-row: 2;
+    padding: 10px;
+    background: var(--wt-surface);
+    border-radius: 10px;
+  }
+
+  .wrx.fased-mine-root[data-layout="pro"] .mine-composer {
+    grid-column: 3;
+    grid-row: 2;
   }
 }
 
@@ -11872,6 +11945,193 @@ dialog.mine-dialog .wrx-strat-import-area {
   .wrx.fased-mine-root[data-layout="flipped"] .mine-grid-3col {
     grid-template-columns: 360px minmax(0, 1fr);
   }
+
+  .wrx.fased-mine-root[data-layout="pro"] .mine-grid-3col {
+    grid-template-columns: minmax(0, 1fr) 272px 350px;
+  }
+}
+
+/* Pro 3rd-Column A–E Crowd Depth + Recent Rounds Tape */
+.wrx.fased-mine-root .wrx-depth-section,
+.wrx.fased-mine-root .wrx-tape-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.wrx.fased-mine-root .wrx-tape-section {
+  border-top: 1px solid var(--wt-border);
+  padding-top: 10px;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.wrx.fased-mine-root .wrx-depth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-depth-head em {
+  font-style: normal;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--wt-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-depth-list,
+.wrx.fased-mine-root .wrx-tape-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wrx.fased-mine-root .wrx-depth-row {
+  position: relative;
+  overflow: hidden;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  padding: 5px 7px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  color: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.wrx.fased-mine-root .wrx-depth-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--depth-pct, 0%);
+  background: color-mix(
+    in srgb,
+    var(--depth-color, var(--wt-range-c)) 14%,
+    transparent
+  );
+  pointer-events: none;
+  transition: width 160ms ease;
+}
+
+.wrx.fased-mine-root .wrx-depth-row:hover {
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .wrx-depth-row[aria-pressed="true"] {
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-depth-left,
+.wrx.fased-mine-root .wrx-depth-right {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root .wrx-depth-left b {
+  font-size: 11.5px;
+  font-weight: 700;
+  width: 11px;
+}
+
+.wrx.fased-mine-root .wrx-depth-left small {
+  font-size: 10.5px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-depth-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--wt-range-d);
+}
+
+.wrx.fased-mine-root .wrx-depth-right b {
+  font-weight: 600;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .wrx-depth-right span {
+  font-size: 10.5px;
+  color: var(--wt-muted);
+  min-width: 32px;
+  text-align: right;
+}
+
+.wrx.fased-mine-root .wrx-tape-cols,
+.wrx.fased-mine-root .wrx-tape-row {
+  display: grid;
+  grid-template-columns: 52px 24px 1fr auto;
+  align-items: center;
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.wrx.fased-mine-root .wrx-tape-cols {
+  padding: 2px 6px;
+  font-size: 10px;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-tape-cols span:last-child,
+.wrx.fased-mine-root .wrx-tape-row .wrx-tape-pool {
+  text-align: right;
+}
+
+.wrx.fased-mine-root .wrx-tape-row {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  color: var(--wt-text-2);
+  cursor: pointer;
+  text-align: left;
+}
+
+.wrx.fased-mine-root .wrx-tape-row:hover {
+  background: var(--wt-raised);
+}
+
+.wrx.fased-mine-root .wrx-tape-row[aria-pressed="true"] {
+  background: var(--wt-raised-2);
+}
+
+.wrx.fased-mine-root .wrx-tape-slot {
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .wrx-tape-row b {
+  font-weight: 700;
+}
+
+.wrx.fased-mine-root .wrx-tape-row .is-up {
+  color: var(--wt-range-d);
+}
+
+.wrx.fased-mine-root .wrx-tape-row .is-down {
+  color: var(--wt-range-a);
+}
+
+.wrx.fased-mine-root .wrx-tape-pool {
+  color: var(--wt-muted);
+  font-size: 11px;
 }
 
 .wrx.fased-mine-root .mine-round-journal-wrap {
