@@ -22,13 +22,13 @@ import (
 var ErrStopBlocked = errors.New("mining stop blocked by active positions or rewards")
 
 const (
-	settingMiningEnabled              = "mining_enabled"
-	settingMiningStopping             = "mining_stopping"
-	settingStoppingIncludeStaking     = "mining_stopping_include_staking"
-	settingStoppingCluster            = "mining_stopping_cluster"
-	settingStoppingWalletID           = "mining_stopping_wallet_id"
-	settingSelfKeeperEnabled          = "self_keeper_enabled"
-	settingDevnetProfile              = "devnet_profile"
+	settingMiningEnabled          = "mining_enabled"
+	settingMiningStopping         = "mining_stopping"
+	settingStoppingIncludeStaking = "mining_stopping_include_staking"
+	settingStoppingCluster        = "mining_stopping_cluster"
+	settingStoppingWalletID       = "mining_stopping_wallet_id"
+	settingSelfKeeperEnabled      = "self_keeper_enabled"
+	settingDevnetProfile          = "devnet_profile"
 
 	DevnetProfileQA      = "qa"
 	DevnetProfileRelease = "release"
