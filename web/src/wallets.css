@@ -10,7 +10,7 @@
 .wt-wallets-root {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
   min-width: 0;
   font-variant-numeric: tabular-nums;
 }
@@ -19,20 +19,22 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  padding: 0;
+}
+
+.wt-wallets-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   padding: 10px 14px;
+  overflow: hidden;
 }
 
 .wt-global-rpc-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
   flex-wrap: nowrap;
-  min-height: 38px;
-  padding: 4px 12px;
-  border-radius: var(--radius);
-  background: var(--wt-surface);
-  flex-shrink: 0;
 }
 
 .wt-global-rpc-info {
@@ -140,7 +142,7 @@
   gap: 8px;
 }
 
-.wt-wsiderail-head h1 {
+.wt-wsiderail-head :is(h1, h2, .wt-wsiderail-title) {
   margin: 0;
   font-size: 15px;
   font-weight: 650;
@@ -1000,11 +1002,6 @@
 }
 
 /* Forms, Chips, Switches & Disclosures */
-.wt-form-stack {
-  display: grid;
-  gap: 10px;
-}
-
 .wt-rpc-picker {
   display: grid;
   gap: 10px;
@@ -1150,11 +1147,6 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
-}
-
-:root.wt button.wt-btn-soft.is-danger {
-  color: var(--wt-danger);
-  background: var(--wt-danger-bg);
 }
 
 .wt-wdetect-row {
@@ -1402,6 +1394,11 @@
 
 @media (max-width: 768px) {
   .wt-wallets-root.wt-pane-shell {
+    overflow: visible;
+    padding: 0;
+  }
+
+  .wt-wallets-body {
     overflow: visible;
     padding: 8px 10px;
   }

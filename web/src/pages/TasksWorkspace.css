@@ -32,8 +32,7 @@
   gap: 6px;
 }
 
-:root.wt button.tsk-stop-btn,
-:root.wt button.wt-btn-soft.is-danger {
+:root.wt button.tsk-stop-btn {
   color: var(--wt-danger);
 }
 

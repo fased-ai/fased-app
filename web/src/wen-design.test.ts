@@ -78,6 +78,9 @@ it("keeps shared primitives single-sourced in primitives.css with zero hardcoded
     ".wt-kpi-box",
     ".wt-tabs-underline",
     ".wt-hairline-table",
+    ".wt-hairline-row",
+    ".wt-form-stack",
+    ".wt-subbar",
     ".wt-btn-rose",
   ];
   const colorViolations: string[] = [];
@@ -297,4 +300,52 @@ it("enforces Wave 0-5 Mine-Pages Style Standard guardrails across all workspaces
   expect(stylesCss).toMatch(
     /\.toast\s*\{[^}]*bottom:\s*42px;[^}]*background:\s*var\(--wt-raised-2\)/s,
   );
+
+  // PR 2-3 cross-workspace 1:1 Mine terminal parity guardrails
+  expect(tradeCss).not.toMatch(/font-size:\s*0\.[567]\d*rem/i);
+
+  const chatCss = readFileSync(
+    join(srcRoot, "components/chat/chat.css"),
+    "utf8",
+  );
+  expect(chatCss).toMatch(
+    /\.cht-voice-btn\.is-listening\s*\{[^}]*background:\s*var\(--shell-primary\)/s,
+  );
+  expect(chatCss).toMatch(
+    /\.cht-composer\s+\.cht-send-btn\s*\{[^}]*background:\s*var\(--shell-primary\)/s,
+  );
+
+  for (const wsFile of [
+    "pages/Overview.tsx",
+    "pages/TradeWorkspace.tsx",
+    "pages/TasksWorkspace.tsx",
+    "pages/NewsWorkspace.tsx",
+    "components/chat/ChatWorkspace.tsx",
+    "pages/WalletsWorkspace.tsx",
+  ]) {
+    const raw = readFileSync(join(srcRoot, wsFile), "utf8");
+    expect(raw).toContain("WorkspaceTelemetry");
+  }
+
+  for (const subbarHost of [
+    "pages/Overview.tsx",
+    "components/trade/TradeHeaderBar.tsx",
+    "pages/TasksWorkspace.tsx",
+    "pages/NewsWorkspace.tsx",
+    "components/chat/ChatWorkspace.tsx",
+    "pages/WalletsWorkspace.tsx",
+  ]) {
+    const raw = readFileSync(join(srcRoot, subbarHost), "utf8");
+    expect(raw).toContain("wt-subbar");
+    expect(raw).toContain('<h1 className="sr-only">');
+    expect(raw).not.toContain("wt-tabs-underline");
+  }
+
+  expect(settingsCss).toMatch(
+    /\.settings-modal-nav\s*\{[^}]*background:\s*var\(--wt-surface\)[^}]*border-right:\s*0[^}]*overflow-y:\s*auto/s,
+  );
+  expect(settingsCss).toMatch(
+    /\.wizard-footer\s*\{[^}]*background:\s*var\(--wt-surface\)/s,
+  );
+  expect(settingsCss).toContain(".settings-modal-pane p.empty");
 });

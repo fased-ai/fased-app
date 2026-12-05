@@ -937,20 +937,6 @@
   max-width: 100%;
 }
 
-.wt-hairline-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 7px 2px;
-  font-size: 12px;
-  border-bottom: 1px solid var(--wt-border);
-}
-
-.wt-hairline-row:last-child {
-  border-bottom: 0;
-}
-
 .wt-pos {
   color: var(--wt-ok);
 }

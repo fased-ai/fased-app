@@ -16,9 +16,30 @@
   flex-direction: column;
   gap: 6px;
   padding: 12px 10px;
-  background: var(--shell-header);
-  border-right: 1px solid var(--wt-border);
+  background: var(--wt-surface);
+  border-right: 0;
   min-width: 0;
+  overflow-y: auto;
+}
+.wt .settings-modal-nav::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.wt .settings-modal-nav::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+.wt .settings-modal-nav::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+.wt .settings-modal-nav::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+@supports not selector(::-webkit-scrollbar) {
+  .wt .settings-modal-nav {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
 }
 .wt .settings-modal-tabs {
   display: flex;
@@ -85,6 +106,15 @@
   background: var(--wt-danger-bg);
   color: var(--wt-danger);
   font-size: 12.5px;
+}
+.wt .settings-modal-pane p.empty {
+  margin: 0;
+  padding: 14px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--wt-surface);
+  color: var(--wt-muted);
+  font-size: 12.5px;
+  text-align: center;
 }
 .wt .providers-page.is-embedded .providers-layout {
   grid-template-columns: 236px minmax(0, 1fr);
@@ -479,7 +509,7 @@
   gap: 8px;
   padding: 12px 16px;
   border-top: 1px solid var(--wt-border);
-  background: var(--shell-header);
+  background: var(--wt-surface);
 }
 
 @media (max-width: 768px) {

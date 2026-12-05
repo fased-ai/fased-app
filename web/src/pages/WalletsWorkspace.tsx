@@ -3,6 +3,7 @@ import { useCore } from "../core";
 import { mapWithConcurrency } from "../lib/rpc-pace";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
+import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { Globe2, Plus, Wallet } from "../icons";
 import { setTradeSolanaHandoff } from "../trade-engine";
 import {
@@ -376,27 +377,22 @@ export function WalletsWorkspace() {
   });
 
   const selBalance = selected ? balances[selected.id] : undefined;
+  const totalSol = wallets.reduce((sum, w) => {
+    const val = Number(balances[w.id]?.sol || "0");
+    return Number.isFinite(val) ? sum + val : sum;
+  }, 0);
 
   return (
     <div className="wallet-workspace">
       <div className="wt-wallets-root wt-pane-shell">
-        {error && (
-          <div className="wt-notice-err" role="alert">
-            {error}
-          </div>
-        )}
-        {notice && (
-          <div className="wt-notice-ok" role="status">
-            {notice}
-          </div>
-        )}
+        <h1 className="sr-only">{t("Wallets")}</h1>
 
-        <div
-          className="wt-global-rpc-bar"
+        <header
+          className="wt-subbar wt-global-rpc-bar"
           role="region"
           aria-label={t("Workspace Solana RPC")}
         >
-          <div className="wt-global-rpc-info">
+          <div className="wt-subbar-left wt-global-rpc-info">
             <Globe2 size={14} aria-hidden="true" />
             <span className="wt-global-rpc-title">{t("Solana RPC")}</span>
             <span
@@ -416,216 +412,264 @@ export function WalletsWorkspace() {
               <span className="wt-wmeta-note">{t("Not configured")}</span>
             )}
           </div>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            disabled={busy}
-            onClick={() => setGlobalRpcOpen(true)}
-          >
-            {t("Configure")}
-          </button>
-        </div>
+          <div className="wt-subbar-actions">
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busy}
+              onClick={() => setGlobalRpcOpen(true)}
+            >
+              {t("Configure")}
+            </button>
+          </div>
+        </header>
 
-        <div className="wt-wlayout">
-          <WalletSidebar
-            wallets={wallets}
-            clusters={clusters}
-            venueCount={venueAccounts.length}
-            selectedId={
-              viewingAll
-                ? ALL_WALLETS_ID
-                : viewingVenues
-                  ? VENUES_VIEW_ID
-                  : (selected?.id ?? "")
-            }
-            balances={balances}
-            busy={busy}
-            securityPosture={securityPosture}
-            ownerPasswordSet={ownerPasswordSet}
-            t={t}
-            onSelect={(id) => {
-              setSelectedId(id);
-              setError("");
-              setNotice("");
-            }}
-            onOpenNew={() =>
-              setCreateModal({
-                open: true,
-                tab: "create",
-                role: "mining",
-                createdWallet: null,
-              })
-            }
-            onRefreshAll={() => void refreshAllBalances()}
-            onRegisterPasskey={() => void stepUp.handleRegisterPasskey()}
-            onOpenPasswordSetup={stepUp.openPasswordSetup}
-            onOpenAddressBook={() => setAddressBookOpen(true)}
-            onOpenBridge={() =>
-              setBridgeModal({
-                open: true,
-                account:
-                  venueAccounts.find((a) => a.venue === "hyperliquid") ?? null,
-              })
-            }
-            onExportTaxCsv={(fmt) => void actions.handleExportTaxCsv(fmt)}
-            onOpenPanicEvacuate={() => setPanicOpen(true)}
-            onOpenCreateCluster={() => setCreateClusterOpen(true)}
-            onOpenImportCluster={() =>
-              setClusterRecoveryModal({
-                open: true,
-                mode: "import",
-                cluster: null,
-              })
-            }
-            onOpenBatchOps={() => setBatchOpsOpen(true)}
-            onDeriveClusterWallet={(c) =>
-              void actions.handleDeriveClusterWallet(c)
-            }
-            onOpenClusterBackup={(c) =>
-              setClusterRecoveryModal({
-                open: true,
-                mode: "export",
-                cluster: c,
-              })
-            }
-            onToggleClusterFreeze={(c) =>
-              void actions.handleToggleClusterFreeze(c)
-            }
-          />
+        <div className="wt-wallets-body">
+          {error && (
+            <div className="wt-notice-err" role="alert">
+              {error}
+            </div>
+          )}
+          {notice && (
+            <div className="wt-notice-ok" role="status">
+              {notice}
+            </div>
+          )}
 
-          <section className="wt-wmain" aria-label={t("Selected wallet")}>
-            {viewingVenues ? (
-              <VenueAccountsPanel
-                core={core}
-                accounts={venueAccounts}
-                t={t}
-                onChanged={setVenueAccounts}
-                onOpenBridge={(acct) =>
-                  setBridgeModal({ open: true, account: acct ?? null })
-                }
-              />
-            ) : viewingAll ? (
-              <AllWalletsOverview
-                wallets={wallets}
-                balances={balances}
-                t={t}
-                onSelectWallet={(id) => {
-                  setSelectedId(id);
-                  setActiveTab("tokens");
-                }}
-                onOpenNew={() =>
-                  setCreateModal({
-                    open: true,
-                    tab: "create",
-                    role: "mining",
-                    createdWallet: null,
-                  })
-                }
-              />
-            ) : !selected ? (
-              <div className="wt-wpanel wt-wempty-hero">
-                <Wallet size={28} aria-hidden="true" />
-                <h2>{t("Create your first wallet")}</h2>
-                <div className="wt-wempty-actions">
-                  <button
-                    type="button"
-                    className="wt-btn-rose-sm"
-                    onClick={() =>
-                      setCreateModal({
-                        open: true,
-                        tab: "create",
-                        role: "mining",
-                        createdWallet: null,
-                      })
-                    }
-                  >
-                    <Plus size={14} aria-hidden="true" />
-                    <span>{t("Create Wallet")}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    onClick={() =>
-                      setCreateModal({
-                        open: true,
-                        tab: "watch",
-                        role: "watch",
-                        createdWallet: null,
-                      })
-                    }
-                  >
-                    {t("Watch Address")}
-                  </button>
+          <div className="wt-wlayout">
+            <WalletSidebar
+              wallets={wallets}
+              clusters={clusters}
+              venueCount={venueAccounts.length}
+              selectedId={
+                viewingAll
+                  ? ALL_WALLETS_ID
+                  : viewingVenues
+                    ? VENUES_VIEW_ID
+                    : (selected?.id ?? "")
+              }
+              balances={balances}
+              busy={busy}
+              securityPosture={securityPosture}
+              ownerPasswordSet={ownerPasswordSet}
+              t={t}
+              onSelect={(id) => {
+                setSelectedId(id);
+                setError("");
+                setNotice("");
+              }}
+              onOpenNew={() =>
+                setCreateModal({
+                  open: true,
+                  tab: "create",
+                  role: "mining",
+                  createdWallet: null,
+                })
+              }
+              onRefreshAll={() => void refreshAllBalances()}
+              onRegisterPasskey={() => void stepUp.handleRegisterPasskey()}
+              onOpenPasswordSetup={stepUp.openPasswordSetup}
+              onOpenAddressBook={() => setAddressBookOpen(true)}
+              onOpenBridge={() =>
+                setBridgeModal({
+                  open: true,
+                  account:
+                    venueAccounts.find((a) => a.venue === "hyperliquid") ??
+                    null,
+                })
+              }
+              onExportTaxCsv={(fmt) => void actions.handleExportTaxCsv(fmt)}
+              onOpenPanicEvacuate={() => setPanicOpen(true)}
+              onOpenCreateCluster={() => setCreateClusterOpen(true)}
+              onOpenImportCluster={() =>
+                setClusterRecoveryModal({
+                  open: true,
+                  mode: "import",
+                  cluster: null,
+                })
+              }
+              onOpenBatchOps={() => setBatchOpsOpen(true)}
+              onDeriveClusterWallet={(c) =>
+                void actions.handleDeriveClusterWallet(c)
+              }
+              onOpenClusterBackup={(c) =>
+                setClusterRecoveryModal({
+                  open: true,
+                  mode: "export",
+                  cluster: c,
+                })
+              }
+              onToggleClusterFreeze={(c) =>
+                void actions.handleToggleClusterFreeze(c)
+              }
+            />
+
+            <section className="wt-wmain" aria-label={t("Selected wallet")}>
+              {viewingVenues ? (
+                <VenueAccountsPanel
+                  core={core}
+                  accounts={venueAccounts}
+                  t={t}
+                  onChanged={setVenueAccounts}
+                  onOpenBridge={(acct) =>
+                    setBridgeModal({ open: true, account: acct ?? null })
+                  }
+                />
+              ) : viewingAll ? (
+                <AllWalletsOverview
+                  wallets={wallets}
+                  balances={balances}
+                  t={t}
+                  onSelectWallet={(id) => {
+                    setSelectedId(id);
+                    setActiveTab("tokens");
+                  }}
+                  onOpenNew={() =>
+                    setCreateModal({
+                      open: true,
+                      tab: "create",
+                      role: "mining",
+                      createdWallet: null,
+                    })
+                  }
+                />
+              ) : !selected ? (
+                <div className="wt-wpanel wt-wempty-hero">
+                  <Wallet size={28} aria-hidden="true" />
+                  <h2>{t("Create your first wallet")}</h2>
+                  <div className="wt-wempty-actions">
+                    <button
+                      type="button"
+                      className="wt-btn-rose-sm"
+                      onClick={() =>
+                        setCreateModal({
+                          open: true,
+                          tab: "create",
+                          role: "mining",
+                          createdWallet: null,
+                        })
+                      }
+                    >
+                      <Plus size={14} aria-hidden="true" />
+                      <span>{t("Create Wallet")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="wt-btn-soft"
+                      onClick={() =>
+                        setCreateModal({
+                          open: true,
+                          tab: "watch",
+                          role: "watch",
+                          createdWallet: null,
+                        })
+                      }
+                    >
+                      {t("Watch Address")}
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <WalletDetailPanel
-                selected={selected}
-                wallets={wallets}
-                defaultRpc={defaultRpc}
-                selBalance={selBalance}
-                activeTab={activeTab}
-                setActiveTab={setActiveTab}
-                reviews={reviews}
-                ledger={ledger}
-                audit={audit}
-                history={history}
-                agents={agents.profiles.map((p) => ({
-                  id: p.id,
-                  name: p.name,
-                }))}
-                rawKeyExportAllowed={rawKeyExportAllowed}
-                busy={busy}
-                copiedAddress={actions.copiedAddress}
-                t={t}
-                onCopyAddress={actions.copyAddress}
-                onRefreshBalance={(w) => refreshWalletBalance(w)}
-                onRefreshHistory={(id) => loadHistory(id)}
-                onToggleFreeze={actions.handleToggleFreeze}
-                onOpenBackup={() => {
-                  setBackupResult(null);
-                  setBackupOpen(true);
-                }}
-                onOpenExportKey={() => setExportKeyOpen(true)}
-                onOpenReceive={() => setReceiveOpen(true)}
-                onOpenSendModal={(mode, mint, decimals) =>
-                  setSendModal({ open: true, mode, mint, decimals })
-                }
-                onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
-                onSaveMining={(draft) =>
-                  actions.saveMiningSettings(selected, draft)
-                }
-                onActivateMining={() =>
-                  actions.activateMiningDefaults(selected)
-                }
-                onActivateTrading={(perTx, daily) =>
-                  actions.activateTradingDefaults(selected, perTx, daily)
-                }
-                onSaveConnections={(next) =>
-                  actions.saveConnections(selected, next)
-                }
-                onSavePolicy={(pol) => actions.savePolicy(selected, pol)}
-                onSaveRpc={actions.handleSaveRpc}
-                onResetToDefaultRpc={actions.handleResetWalletRpc}
-                onPlanSweep={actions.handlePlanSweep}
-                onPrepareSweep={actions.handlePrepareSweep}
-                onDeleteWallet={actions.handleDeleteWallet}
-                onExecuteReview={actions.handleExecuteReview}
-                onCheckStatus={actions.handleCheckStatus}
-                onNavigate={(dest) => navigate(dest)}
-                onHandoffTradeToken={(mint, symbol) => {
-                  setTradeSolanaHandoff({
-                    walletId: selected.id,
-                    walletHandle: selected.handle,
-                    mint,
-                    symbol,
-                  });
-                  navigate("trade");
-                }}
-              />
-            )}
-          </section>
+              ) : (
+                <WalletDetailPanel
+                  selected={selected}
+                  wallets={wallets}
+                  defaultRpc={defaultRpc}
+                  selBalance={selBalance}
+                  activeTab={activeTab}
+                  setActiveTab={setActiveTab}
+                  reviews={reviews}
+                  ledger={ledger}
+                  audit={audit}
+                  history={history}
+                  agents={agents.profiles.map((p) => ({
+                    id: p.id,
+                    name: p.name,
+                  }))}
+                  rawKeyExportAllowed={rawKeyExportAllowed}
+                  busy={busy}
+                  copiedAddress={actions.copiedAddress}
+                  t={t}
+                  onCopyAddress={actions.copyAddress}
+                  onRefreshBalance={(w) => refreshWalletBalance(w)}
+                  onRefreshHistory={(id) => loadHistory(id)}
+                  onToggleFreeze={actions.handleToggleFreeze}
+                  onOpenBackup={() => {
+                    setBackupResult(null);
+                    setBackupOpen(true);
+                  }}
+                  onOpenExportKey={() => setExportKeyOpen(true)}
+                  onOpenReceive={() => setReceiveOpen(true)}
+                  onOpenSendModal={(mode, mint, decimals) =>
+                    setSendModal({ open: true, mode, mint, decimals })
+                  }
+                  onOpenGlobalRpc={() => setGlobalRpcOpen(true)}
+                  onSaveMining={(draft) =>
+                    actions.saveMiningSettings(selected, draft)
+                  }
+                  onActivateMining={() =>
+                    actions.activateMiningDefaults(selected)
+                  }
+                  onActivateTrading={(perTx, daily) =>
+                    actions.activateTradingDefaults(selected, perTx, daily)
+                  }
+                  onSaveConnections={(next) =>
+                    actions.saveConnections(selected, next)
+                  }
+                  onSavePolicy={(pol) => actions.savePolicy(selected, pol)}
+                  onSaveRpc={actions.handleSaveRpc}
+                  onResetToDefaultRpc={actions.handleResetWalletRpc}
+                  onPlanSweep={actions.handlePlanSweep}
+                  onPrepareSweep={actions.handlePrepareSweep}
+                  onDeleteWallet={actions.handleDeleteWallet}
+                  onExecuteReview={actions.handleExecuteReview}
+                  onCheckStatus={actions.handleCheckStatus}
+                  onNavigate={(dest) => navigate(dest)}
+                  onHandoffTradeToken={(mint, symbol) => {
+                    setTradeSolanaHandoff({
+                      walletId: selected.id,
+                      walletHandle: selected.handle,
+                      mint,
+                      symbol,
+                    });
+                    navigate("trade");
+                  }}
+                />
+              )}
+            </section>
+          </div>
         </div>
+
+        <WorkspaceTelemetry
+          left={
+            <>
+              <span className="wt-tbar-item">
+                <i
+                  className={`wt-tbar-dot ${defaultRpc?.configured ? "" : "is-muted"}`}
+                  aria-hidden="true"
+                />
+                {t("Solana RPC")}{" "}
+                <b>
+                  {defaultRpc?.configured
+                    ? rpcProviderLabel(defaultRpc.host)
+                    : t("Not configured")}
+                </b>
+              </span>
+              <span className="wt-tbar-item f-mono">
+                {t("Wallets")} <b>{wallets.length}</b>
+              </span>
+              {venueAccounts.length > 0 && (
+                <span className="wt-tbar-item f-mono">
+                  {t("Venues")} <b>{venueAccounts.length}</b>
+                </span>
+              )}
+            </>
+          }
+          right={
+            <span className="wt-tbar-item f-mono">
+              <b>{totalSol.toFixed(4)} SOL</b>
+            </span>
+          }
+        />
 
         <WalletModals
           core={core}

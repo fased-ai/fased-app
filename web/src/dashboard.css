@@ -2,9 +2,50 @@
 .wt .dash-screen {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0 0 16px;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
   font-variant-numeric: tabular-nums;
+}
+
+.wt .dash-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 14px 16px;
+}
+
+.wt .dash-body::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .dash-body::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .dash-body::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.wt .dash-body::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .dash-body {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
 }
 
 .wt .dash-disconnected {
@@ -25,32 +66,9 @@
   color: var(--wt-text);
 }
 
-.wt .dash-topbar {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-height: 40px;
-  padding: 4px 12px;
-  background: var(--wt-surface);
-  border: 0;
-  border-radius: var(--radius);
+.wt .dash-subbar-left {
+  flex: 1 1 auto;
   min-width: 0;
-}
-
-.wt .dash-head-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex-shrink: 0;
-}
-
-.wt .dash-topbar h1 {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 650;
-  color: var(--wt-text);
-  white-space: nowrap;
 }
 
 .wt .dash-alert-pill {
@@ -105,8 +123,8 @@
   gap: 4px;
   min-width: 0;
   flex: 1 1 auto;
-  padding-left: 12px;
-  border-left: 1px solid var(--wt-border);
+  padding-left: 0;
+  border-left: 0;
   overflow-x: auto;
 }
 
@@ -410,26 +428,32 @@
 }
 
 @media (max-width: 768px) {
+  .wt .dash-screen {
+    overflow: visible;
+  }
+  .wt .dash-body {
+    overflow: visible;
+    padding: 8px 10px 14px;
+  }
   .wt .dash-topbar {
     flex-wrap: wrap;
     row-gap: 6px;
     padding: 6px 10px;
   }
-  .wt .dash-head-left {
-    order: 1;
+  .wt .dash-subbar-left {
+    order: 2;
+    flex: 0 0 100%;
   }
   .wt .dash-head-actions {
-    order: 2;
+    order: 1;
   }
   .wt .dash-action-btn span {
     display: none;
   }
   .wt .dash-kpis {
-    order: 3;
     flex: 0 0 100%;
     padding-left: 0;
     padding-top: 4px;
-    border-left: 0;
     border-top: 1px solid var(--wt-border);
   }
   .wt .dash-mining-grid {
