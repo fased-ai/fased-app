@@ -73,7 +73,7 @@ export function ChatComposer({
   }, [modelMenuRef]);
 
   return (
-    <form className="chat-message-form cht-composer" onSubmit={onSubmit}>
+    <form className="cht-composer" onSubmit={onSubmit}>
       <label className="chat-input">
         <span>{t("Message")}</span>
         <textarea

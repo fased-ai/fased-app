@@ -276,7 +276,7 @@ export function ChatMessageList({
       : t("{count} rules recalled").replace("{count}", String(count));
 
   return (
-    <div className="local-messages cht-messages" aria-live="polite">
+    <div className="cht-messages" aria-live="polite">
       <div className="cht-messages-inner">
         {showConnectCard && (
           <section className="cht-connect-card" aria-label={t("Connect AI")}>
@@ -284,7 +284,7 @@ export function ChatMessageList({
             <div className="cht-connect-actions">
               <button
                 type="button"
-                className="wt-btn-rose"
+                className="wt-btn-rose-sm"
                 onClick={onConnectProvider}
               >
                 {t("Connect provider")}

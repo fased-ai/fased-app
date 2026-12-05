@@ -41,7 +41,7 @@
   padding: 10px;
   background: var(--wt-surface);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -227,7 +227,7 @@
   min-height: 0;
   background: var(--wt-surface);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -379,9 +379,12 @@
 
 /* Message Stream */
 .wt .cht-messages {
+  display: flex;
+  flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 20px;
 }
 
@@ -595,7 +598,7 @@
 }
 
 .wt .cht-pill-running {
-  color: var(--wt-cyan);
+  color: var(--wt-cyan-text);
 }
 
 .wt .cht-pill-awaiting_approval,
@@ -644,7 +647,7 @@
 }
 
 .wt .cht-inline-link {
-  color: var(--wt-cyan);
+  color: var(--wt-cyan-text);
   text-decoration: underline;
   text-underline-offset: 2px;
   word-break: break-word;
@@ -882,7 +885,7 @@
 }
 
 .wt .cht-handoff-pill {
-  color: var(--wt-cyan);
+  color: var(--wt-cyan-text);
 }
 
 .wt .cht-msg-remember {
@@ -954,7 +957,13 @@
 }
 
 /* Sticky Stepped-Up Bottom Composer */
-.wt form.chat-message-form.cht-composer {
+.wt form.cht-composer {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  flex-shrink: 0;
+  min-width: 0;
   margin: 0;
   padding: 10px 14px 12px;
   border: 0;
@@ -964,14 +973,28 @@
   gap: 8px;
 }
 
-.wt form.chat-message-form.cht-composer:focus-within {
+.wt form.cht-composer:focus-within {
   border-color: var(--wt-border);
 }
 
-.wt form.chat-message-form.cht-composer textarea {
+.wt form.cht-composer > label.chat-input {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0;
+}
+
+.wt form.cht-composer textarea {
+  display: block;
+  width: 100%;
+  field-sizing: content;
   min-height: 44px;
   max-height: 150px;
   padding: 2px 4px;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+  resize: none;
   color: var(--wt-text);
   font-size: 13.5px;
   line-height: 1.5;
@@ -1002,9 +1025,11 @@
 }
 
 .wt .cht-composer .cht-model-panel {
-  border: 1px solid var(--wt-border);
+  border: 0;
   background: var(--wt-surface);
-  box-shadow: 0 10px 30px var(--shell-shadow);
+  box-shadow:
+    var(--wt-shadow),
+    0 0 0 1px var(--wt-border);
 }
 
 .wt .cht-model-panel-actions {
@@ -1340,7 +1365,7 @@
 }
 
 .wt .cht-visual-html a {
-  color: var(--wt-cyan);
+  color: var(--wt-cyan-text);
   text-decoration: underline;
 }
 
@@ -1376,6 +1401,36 @@
   justify-content: flex-end;
 }
 
+.wt .cht-thread-list::-webkit-scrollbar,
+.wt .cht-messages::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wt .cht-thread-list::-webkit-scrollbar-track,
+.wt .cht-messages::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.wt .cht-thread-list::-webkit-scrollbar-thumb,
+.wt .cht-messages::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.wt .cht-thread-list::-webkit-scrollbar-thumb:hover,
+.wt .cht-messages::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wt .cht-thread-list,
+  .wt .cht-messages {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
+}
+
 /* Responsive Mobile Layout */
 @media (max-width: 768px) {
   .wt .cht-shell {
@@ -1383,7 +1438,9 @@
     grid-template-rows: minmax(0, 1fr);
     padding: 6px;
     gap: 6px;
-    height: calc(100dvh - 86px);
+    flex: 1 1 auto;
+    min-height: 0;
+    height: auto;
   }
 
   .wt .cht-shell:not(.rail-open) > aside.cht-rail {
@@ -1407,7 +1464,7 @@
     padding: 12px 12px;
   }
 
-  .wt form.chat-message-form.cht-composer {
+  .wt form.cht-composer {
     padding: 8px 10px 10px;
   }
 }
