@@ -17365,3 +17365,268 @@ dialog.mine-dialog .mine-oracle-node-err {
     padding: 3px 8px;
   }
 }
+
+/* Portfolio Hyperliquid Match: Inline Topbar KPIs, Clean Disconnected State & Mobile Tabs */
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-mobile-only-tab {
+  display: none;
+}
+
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar-kpis {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--wt-border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-portfolio-topbar-kpis::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar-kpis {
+    scrollbar-width: none;
+  }
+}
+
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-kpi-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-kpi-item em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-kpi-item b {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-assets-kpi-item
+  b.wrx-lb-pos {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-assets-kpi-item
+  b.wrx-lb-neg {
+  color: var(--wt-danger);
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-assets-kpi-item
+  b.wrx-kpi-btc {
+  color: var(--wt-cyan-text);
+}
+
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-left {
+  gap: 8px;
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-portfolio-left
+  .wrx-asset-left-card {
+  padding: 10px 12px;
+  gap: 7px;
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-portfolio-left
+  .wrx-asset-block {
+  gap: 6px;
+}
+
+.wrx.fased-mine-root
+  .mine-portfolio-terminal
+  .wrx-portfolio-left
+  .wrx-asset-dl {
+  gap: 4px;
+}
+
+@media (max-width: 1120px) {
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar-kpis {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-assets-mobile-only-tab {
+    display: inline-flex;
+  }
+
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar-left {
+    width: 100%;
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    row-gap: 6px;
+    min-width: 0;
+  }
+
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar-right {
+    order: 2;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-topbar-right:empty {
+    display: none;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-topbar
+    .wrx-assets-topbar-stats,
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-topbar-kpis {
+    display: flex !important;
+    order: 3;
+    width: 100%;
+    flex: 0 0 100%;
+    margin: 0;
+    padding: 5px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--wt-border);
+    gap: 14px;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-topbar
+    .wrx-assets-topbar-stats::-webkit-scrollbar {
+    display: none;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .wrx.fased-mine-root
+      .mine-portfolio-terminal
+      .wrx-portfolio-topbar
+      .wrx-assets-topbar-stats {
+      scrollbar-width: none;
+    }
+  }
+
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-mid {
+    order: -1;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .wrx.fased-mine-root .mine-portfolio-terminal .wrx-portfolio-mid-head {
+    order: -2;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-mid-head
+    .wrx-assets-tabs {
+    flex: 0 1 100%;
+    flex-shrink: 1;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-mid-head
+    .wrx-assets-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .wrx.fased-mine-root
+      .mine-portfolio-terminal
+      .wrx-portfolio-mid-head
+      .wrx-assets-tabs {
+      scrollbar-width: none;
+    }
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-mid-head
+    .wrx-assets-tabs
+    button {
+    padding: 0 7px;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck:not([data-mobile-tab="wallet"])
+    .wrx-portfolio-left {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck[data-mobile-tab="wallet"]
+    .wrx-portfolio-left {
+    display: flex !important;
+    order: 1;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck:not([data-mobile-tab="claim"])
+    .wrx-portfolio-right,
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck:not([data-mobile-tab="claim"])
+    .wrx-portfolio-right.has-unclaimed {
+    display: none !important;
+    order: 0;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck[data-mobile-tab="claim"]
+    .wrx-portfolio-right {
+    display: flex !important;
+    order: 1;
+  }
+
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck[data-mobile-tab="wallet"]
+    .wrx-portfolio-mid
+    > :not(.wrx-portfolio-mid-head),
+  .wrx.fased-mine-root
+    .mine-portfolio-terminal
+    .wrx-portfolio-deck[data-mobile-tab="claim"]
+    .wrx-portfolio-mid
+    > :not(.wrx-portfolio-mid-head) {
+    display: none !important;
+  }
+}
