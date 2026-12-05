@@ -383,6 +383,23 @@ export function NewsWorkspace() {
     }
   }
 
+  if (reqCore.mode !== "ready") {
+    return (
+      <section className="wt-pane-shell nws-shell" aria-label={t("News")}>
+        <div className="f-panel nws-zero-state">
+          <h1>{t("News")}</h1>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => openSettingsModal("instance")}
+          >
+            {t("Connect")}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   const isZeroState =
     activeFeedCount === 0 &&
     filteredEvents.length === 0 &&
@@ -418,15 +435,60 @@ export function NewsWorkspace() {
         </div>
       )}
 
+      <header className="nws-topbar">
+        <div className="nws-topbar-left">
+          <h1>{t("News")}</h1>
+          <div className="nws-kpi-strip" aria-label={t("Summary")}>
+            <div className="nws-kpi-item">
+              <span>{t("Headlines")}</span>
+              <strong className="f-mono">{filteredEvents.length}</strong>
+            </div>
+            <div className="nws-kpi-item">
+              <span>{t("Markets")}</span>
+              <strong className="f-mono">
+                {predictions?.markets?.length ?? 0}
+              </strong>
+            </div>
+            <div className="nws-kpi-item">
+              <span>{t("Feeds")}</span>
+              <strong className="f-mono">{activeFeedCount ?? 0}</strong>
+            </div>
+            <div className="nws-kpi-item">
+              <span>{t("Regions")}</span>
+              <strong className="f-mono">{regionEntries.length}</strong>
+            </div>
+          </div>
+        </div>
+        <div className="nws-rail-actions">
+          <button
+            type="button"
+            className="f-icon-btn"
+            title={t("Sync")}
+            aria-label={t("Sync")}
+            disabled={busy || reqCore.mode !== "ready"}
+            onClick={() => void handleSync()}
+          >
+            <RefreshCw
+              size={14}
+              className={busy ? "spin" : ""}
+              aria-hidden="true"
+            />
+          </button>
+          <button
+            type="button"
+            className="f-icon-btn"
+            title={t("Data & Feeds")}
+            aria-label={t("Data & Feeds")}
+            onClick={() => openSettingsModal("data")}
+          >
+            <Settings size={14} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
       <div className="nws-grid">
         <NewsFilterRail
           t={t}
-          busy={busy}
-          coreReady={reqCore.mode === "ready"}
-          filteredEventsCount={filteredEvents.length}
-          marketsCount={predictions?.markets?.length ?? 0}
-          activeFeedCount={activeFeedCount ?? 0}
-          regionsCount={regionEntries.length}
           query={query}
           hours={hours}
           sortMode={sortMode}
@@ -434,8 +496,6 @@ export function NewsWorkspace() {
           region={region}
           rawEventsCount={rawEvents.length}
           regionCounts={mapSummary?.regionCounts}
-          onSync={() => void handleSync()}
-          onOpenDataSettings={() => openSettingsModal("data")}
           onChangeQuery={(value) => {
             setActiveCluster("");
             setQuery(value);

@@ -14,10 +14,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 12px;
+  min-height: 38px;
+  padding: 4px 12px;
   background: var(--wt-surface);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   flex-shrink: 0;
 }
 
@@ -124,7 +125,33 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding-right: 2px;
+}
+
+.auto-list::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.auto-list::-webkit-scrollbar-track {
+  background: var(--wt-sb-track);
+}
+
+.auto-list::-webkit-scrollbar-thumb {
+  background: var(--wt-sb-thumb);
+  border-radius: 999px;
+}
+
+.auto-list::-webkit-scrollbar-thumb:hover {
+  background: var(--wt-sb-thumb-hover);
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .auto-list {
+    scrollbar-width: thin;
+    scrollbar-color: var(--wt-sb-thumb) transparent;
+  }
 }
 
 .auto-item {
