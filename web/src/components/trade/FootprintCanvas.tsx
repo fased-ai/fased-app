@@ -21,10 +21,10 @@ export function getCanvasPalette(): CanvasPalette {
     raised: g("--wt-raised", "#161A22"),
     border: g("--wt-border", "rgba(255, 255, 255, 0.06)"),
     text: g("--wt-text", "#E6E9F0"),
-    muted: g("--wt-muted", "#8D96A8"),
+    muted: g("--wt-muted", "#868FA2"),
     cyan: g("--wt-ok-fill", g("--wt-cyan", "#2FB88C")),
     coral: g("--wt-danger-fill", g("--wt-coral", "#E0566F")),
-    violet: g("--wt-violet", "#E5476A"),
+    violet: g("--wt-warn-fill", g("--wt-coral", "#E5476A")),
   };
 }
 

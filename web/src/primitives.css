@@ -789,10 +789,6 @@
   color: var(--wt-muted);
 }
 
-.trd-sol-modes {
-  justify-content: space-between;
-}
-
 .wt-asset-select-wrap {
   position: relative;
 }

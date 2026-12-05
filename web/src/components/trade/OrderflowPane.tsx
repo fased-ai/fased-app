@@ -453,15 +453,12 @@ export function OrderflowPane({
   return (
     <aside className="trade-orderflow" aria-label={t("Orderflow")}>
       <div className="trade-pane-head">
-        <div>
-          <h2>{t("Orderflow")}</h2>
-          <small className="subtle">
-            {venueDisplayName(venue)} · {symbol} · {interval}
-          </small>
-        </div>
+        <small className="subtle">
+          {venueDisplayName(venue)} · {symbol} · {interval}
+        </small>
         <button
           type="button"
-          className="trade-mini-btn"
+          className="icon-button"
           aria-label={t("Refresh")}
           onClick={() => setReloadNonce((n) => n + 1)}
         >

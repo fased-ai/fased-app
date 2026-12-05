@@ -1099,6 +1099,23 @@ export function TradeWorkspace() {
       : ["hyperliquid", "binance", "kraken", "solana"];
   const hasLiveAccount = accounts.some((a) => a.executionMode === "live");
 
+  if (core.mode !== "ready") {
+    return (
+      <section className="wt wt-pane-shell trd-shell" aria-label={t("Trade")}>
+        <div className="trd-disconnected-card">
+          <h1>{t("Trade")}</h1>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => openSettingsModal("instance")}
+          >
+            {t("Connect")}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="wt wt-pane-shell trd-shell" aria-label={t("Trade")}>
       <TradeHeaderBar

@@ -29,8 +29,8 @@ function readPrimitiveTheme(): ThemeColors {
   return {
     ok: g("--wt-ok-fill", g("--wt-ok", "#2FB88C")),
     danger: g("--wt-danger-fill", g("--wt-danger", "#E0566F")),
-    violet: g("--wt-violet", g("--wt-coral", "#E5476A")),
-    muted: g("--wt-muted", "#8D96A8"),
+    violet: g("--wt-warn-fill", g("--wt-coral", "#E5476A")),
+    muted: g("--wt-muted", "#868FA2"),
     text: g("--wt-text", "#E6E9F0"),
     surface: g("--wt-surface", "#0F1218"),
   };
