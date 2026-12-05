@@ -391,19 +391,39 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   expect(strategiesA11y.violations, "strategies a11y violations").toEqual([]);
 
   await subnav.getByRole("button", { name: "Portfolio", exact: true }).click();
-  await expect(
-    page.getByRole("heading", { name: "Wallet", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: "Claim", exact: true }),
-  ).toHaveCount(1);
-  if (!isMobile) {
+  if (isMobile) {
+    await page
+      .getByRole("group", { name: "Portfolio sections", exact: true })
+      .getByRole("button", { name: /^Claim/ })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Claim", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("heading", { name: "Claim", exact: true }),
+    ).toBeVisible();
+  } else {
+    await expect(
+      page.getByRole("heading", { name: "Claim", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      page.getByRole("heading", { name: "Wallet", exact: true }),
+    ).toBeVisible();
     await expect(
       page.getByRole("region", { name: "Portfolio status bar", exact: true }),
     ).toBeVisible();
   }
 
   // Portfolio Scope modal: All Assets -> Satcoin -> All Assets
+  if (isMobile) {
+    await page
+      .getByRole("group", { name: "Portfolio sections", exact: true })
+      .getByRole("button", { name: "Wallet", exact: true })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Wallet", exact: true }),
+    ).toBeVisible();
+  }
   await page
     .getByRole("button", { name: /Select portfolio asset scope/ })
     .click();
@@ -430,6 +450,9 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     name: "Portfolio sections",
     exact: true,
   });
+  await expect(
+    page.getByRole("heading", { name: "Wallet", exact: true }),
+  ).toBeVisible();
   await portfolioSections.getByRole("button", { name: /Insights/ }).click();
   await expect(
     portfolioSections.getByRole("button", { name: /Insights/ }),
