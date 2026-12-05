@@ -2,39 +2,26 @@
 .tsk-shell {
   display: flex;
   flex-direction: column;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.tsk-body {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   padding: 8px 14px 10px;
-  font-variant-numeric: tabular-nums;
+  overflow: hidden;
 }
 
-/* Single Slim Top Subbar */
-.tsk-subbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 40px;
-  padding: 0 12px;
-  background: var(--wt-surface);
-  border: 0;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
-}
-
-.tsk-subbar-tabs {
-  border-bottom: 0;
-}
-
-:root.wt .tsk-subbar-tabs button {
-  min-height: 38px;
-  padding: 8px 2px;
-}
-
-.tsk-subbar-tabs .f-tab-count.is-alert {
+.wt-subbar-tab .f-tab-count.is-alert {
   color: var(--wt-danger);
 }
 
@@ -43,12 +30,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-}
-
-.tsk-active-stat {
-  font-size: 12px;
-  color: var(--wt-muted);
-  padding-right: 4px;
 }
 
 :root.wt button.tsk-stop-btn,
@@ -1739,7 +1720,7 @@
 }
 
 @media (max-width: 900px) {
-  .tsk-shell {
+  .tsk-body {
     padding: 8px 10px 14px;
     overflow-y: auto;
   }
@@ -1771,7 +1752,7 @@
 }
 
 @media (pointer: coarse) {
-  .tsk-subbar-tabs button,
+  .wt-subbar-tab,
   .tsk-hero-actions button {
     min-height: 44px;
   }

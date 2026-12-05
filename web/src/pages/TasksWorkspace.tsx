@@ -27,6 +27,7 @@ import {
 } from "../cloud";
 import { EventTriggersPanel } from "../components/automation/EventTriggersPanel";
 import { Dialog } from "../components/shared";
+import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import { mapWithConcurrency } from "../lib/rpc-pace";
 import { StepUpModal } from "../components/wallets/StepUpModal";
 import { Layers, Plus, RefreshCw, Settings, Shield } from "../icons";
@@ -903,59 +904,64 @@ export function TasksWorkspace() {
 
   const profileId = agents.profileId || "trading-analyst";
 
+  const autoHalted = Boolean(automationState?.killSwitchActive);
+  const autoPaused = Boolean(automationState?.paused);
+
   return (
     <section className="wt-pane-shell tsk-shell" aria-label={t("Tasks")}>
       <h1 className="sr-only">{t("Tasks")}</h1>
 
-      <header className="tsk-subbar">
-        <div
-          className="f-tabs tsk-subbar-tabs"
-          role="tablist"
-          aria-label={t("Tasks sections")}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "tasks"}
-            onClick={() => setActiveTab("tasks")}
+      <header className="wt-subbar tsk-subbar">
+        <div className="wt-subbar-left">
+          <div
+            className="wt-subbar-nav"
+            role="tablist"
+            aria-label={t("Tasks sections")}
           >
-            {t("Tasks")}
-            <span className="f-tab-count">{tasks.length}</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "triggers"}
-            onClick={() => setActiveTab("triggers")}
-          >
-            {t("Triggers")}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "alerts"}
-            onClick={() => setActiveTab("alerts")}
-          >
-            {t("Alerts")}
-            {unreadAlerts > 0 && (
-              <span className="f-tab-count is-alert">{unreadAlerts}</span>
-            )}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "workflows"}
-            onClick={() => setActiveTab("workflows")}
-          >
-            {t("Workflows")}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "tasks"}
+              className={`wt-subbar-tab ${activeTab === "tasks" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("tasks")}
+            >
+              {t("Tasks")}
+              <span className="f-tab-count">{tasks.length}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "triggers"}
+              className={`wt-subbar-tab ${activeTab === "triggers" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("triggers")}
+            >
+              {t("Triggers")}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "alerts"}
+              className={`wt-subbar-tab ${activeTab === "alerts" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("alerts")}
+            >
+              {t("Alerts")}
+              {unreadAlerts > 0 && (
+                <span className="f-tab-count is-alert">{unreadAlerts}</span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "workflows"}
+              className={`wt-subbar-tab ${activeTab === "workflows" ? "is-active" : ""}`}
+              onClick={() => setActiveTab("workflows")}
+            >
+              {t("Workflows")}
+            </button>
+          </div>
         </div>
 
-        <div className="tsk-subbar-actions">
-          <span className="tsk-active-stat f-mono">
-            {metrics.active}/{metrics.total} {t("Active")}
-          </span>
-
+        <div className="wt-subbar-actions tsk-subbar-actions">
           <button
             type="button"
             className="f-icon-btn"
@@ -1028,202 +1034,231 @@ export function TasksWorkspace() {
         </div>
       </header>
 
-      {automationState?.killSwitchActive ? (
-        <div className="tsk-banner is-danger" role="status">
-          <div className="tsk-banner-text">
-            <Shield size={14} aria-hidden="true" />
-            <span>
-              {t(
-                "Emergency stop active — automated tasks and triggers are halted.",
-              )}
-            </span>
+      <div className="tsk-body">
+        {automationState?.killSwitchActive ? (
+          <div className="tsk-banner is-danger" role="status">
+            <div className="tsk-banner-text">
+              <Shield size={14} aria-hidden="true" />
+              <span>
+                {t(
+                  "Emergency stop active — automated tasks and triggers are halted.",
+                )}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busyId === "__resume__"}
+              onClick={() => void handleResumeAutomation("unkill")}
+            >
+              {t("Resume automation")}
+            </button>
           </div>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            disabled={busyId === "__resume__"}
-            onClick={() => void handleResumeAutomation("unkill")}
-          >
-            {t("Resume automation")}
-          </button>
-        </div>
-      ) : automationState?.paused ? (
-        <div className="tsk-banner is-warn" role="status">
-          <div className="tsk-banner-text">
-            <Shield size={14} aria-hidden="true" />
-            <span>{t("Automation paused")}</span>
+        ) : automationState?.paused ? (
+          <div className="tsk-banner is-warn" role="status">
+            <div className="tsk-banner-text">
+              <Shield size={14} aria-hidden="true" />
+              <span>{t("Automation paused")}</span>
+            </div>
+            <button
+              type="button"
+              className="wt-btn-soft"
+              disabled={busyId === "__resume__"}
+              onClick={() => void handleResumeAutomation("resume")}
+            >
+              {t("Resume")}
+            </button>
           </div>
-          <button
-            type="button"
-            className="wt-btn-soft"
-            disabled={busyId === "__resume__"}
-            onClick={() => void handleResumeAutomation("resume")}
-          >
-            {t("Resume")}
-          </button>
-        </div>
-      ) : null}
+        ) : null}
 
-      {error && (
-        <div className="tsk-error" role="alert">
-          {error}
-        </div>
-      )}
+        {error && (
+          <div className="tsk-error" role="alert">
+            {error}
+          </div>
+        )}
 
-      {notice && (
-        <div className="tsk-note" role="status">
-          {notice}
-        </div>
-      )}
+        {notice && (
+          <div className="tsk-note" role="status">
+            {notice}
+          </div>
+        )}
 
-      {activeTab === "tasks" && (
-        <div className="tsk-master-detail">
-          <TaskListSidebar
-            t={t}
-            searchInput={searchInput}
-            onChangeSearch={setSearchInput}
-            goalFilter={goalFilter}
-            onChangeGoalFilter={setGoalFilter}
-            chatDrafts={chatDrafts}
-            onScheduleDraft={(draft) =>
-              setComposerState({
-                mode: "single",
-                draft: {
-                  name: draft.name,
-                  goalObjective: draft.goalObjective,
-                  intervalSec: draft.intervalSec,
-                },
-                draftMemoryId: draft.draftMemoryId,
-              })
-            }
-            onRunDraftInChat={(draft) =>
-              launchChatPrompt({
-                profileId,
-                title: draft.title,
-                prompt: draft.prompt,
-              })
-            }
-            onDismissDraft={(id) => void dismissChatDraft(id)}
-            tasks={tasks}
-            selectedId={selectedId}
-            onSelectTask={setSelectedId}
-            onOpenTemplates={() => setLibraryOpen(true)}
-            onOpenNewTask={() => setComposerState({ mode: "single" })}
-          />
-
-          <div className="tsk-detail-wrap">
-            <TaskRunInspector
-              task={selectedTask}
-              allTasks={tasks}
-              wallets={wallets}
-              personas={libraries?.personas ?? []}
-              detail={detail}
-              busyId={busyId}
-              reflectBusyId={reflectBusyId}
-              onActivate={(item) => void handleActivate(item)}
-              onPause={(item) => void handlePause(item)}
-              onStop={(item) => void handleStop(item)}
-              onRunNow={(item) => void handleRunNow(item)}
-              onEdit={(item) =>
-                setComposerState({ mode: "single", editTask: item })
+        {activeTab === "tasks" && (
+          <div className="tsk-master-detail">
+            <TaskListSidebar
+              t={t}
+              searchInput={searchInput}
+              onChangeSearch={setSearchInput}
+              goalFilter={goalFilter}
+              onChangeGoalFilter={setGoalFilter}
+              chatDrafts={chatDrafts}
+              onScheduleDraft={(draft) =>
+                setComposerState({
+                  mode: "single",
+                  draft: {
+                    name: draft.name,
+                    goalObjective: draft.goalObjective,
+                    intervalSec: draft.intervalSec,
+                  },
+                  draftMemoryId: draft.draftMemoryId,
+                })
               }
-              onDelete={(item) => void handleDelete(item)}
-              onRefresh={() => void loadSelectedDetail()}
-              onSelectTask={(id) => setSelectedId(id)}
-              onAddEdge={handleAddEdge}
-              onDeleteEdge={handleDeleteEdge}
-              onUpdateReflectionPolicy={handleUpdateReflectionPolicy}
-              onReflectNow={handleReflectNow}
-              onApproveRevision={(item, rev) =>
-                handleApproveRevision(item, rev)
+              onRunDraftInChat={(draft) =>
+                launchChatPrompt({
+                  profileId,
+                  title: draft.title,
+                  prompt: draft.prompt,
+                })
               }
-              onRejectRevision={handleRejectRevision}
-              onRollbackRevision={handleRollbackRevision}
-              onPublishToHub={handlePublishTaskToHub}
-            />
-          </div>
-        </div>
-      )}
-
-      {activeTab === "triggers" && (
-        <div className="tsk-tab-pane">
-          <EventTriggersPanel
-            section="triggers"
-            embedded
-            createOpen={triggerCreateOpen}
-            onCreateOpenChange={setTriggerCreateOpen}
-            onStateChange={(st, unread) => {
-              if (st) setAutomationStateLocal(st);
-              if (typeof unread === "number") setUnreadAlerts(unread);
-            }}
-          />
-        </div>
-      )}
-
-      {activeTab === "alerts" && (
-        <div className="tsk-tab-pane">
-          <EventTriggersPanel
-            section="alerts"
-            embedded
-            onStateChange={(st, unread) => {
-              if (st) setAutomationStateLocal(st);
-              if (typeof unread === "number") setUnreadAlerts(unread);
-            }}
-          />
-        </div>
-      )}
-
-      {activeTab === "workflows" && (
-        <div className="tsk-wf-layout">
-          <div className="f-panel tsk-wf-main">
-            <TaskWorkflowView
+              onDismissDraft={(id) => void dismissChatDraft(id)}
               tasks={tasks}
-              edges={edges}
               selectedId={selectedId}
-              latestRun={detail?.runs?.[0] ?? null}
-              busyId={busyId}
-              onSelect={(id) => setSelectedId(id)}
-              onNewWorkflow={() => setComposerState({ mode: "workflow" })}
-              onSaveGraph={handleSaveGraph}
-              onRunNow={(item) => handleRunNow(item)}
+              onSelectTask={setSelectedId}
+              onOpenTemplates={() => setLibraryOpen(true)}
             />
+
+            <div className="tsk-detail-wrap">
+              <TaskRunInspector
+                task={selectedTask}
+                allTasks={tasks}
+                wallets={wallets}
+                personas={libraries?.personas ?? []}
+                detail={detail}
+                busyId={busyId}
+                reflectBusyId={reflectBusyId}
+                onActivate={(item) => void handleActivate(item)}
+                onPause={(item) => void handlePause(item)}
+                onStop={(item) => void handleStop(item)}
+                onRunNow={(item) => void handleRunNow(item)}
+                onEdit={(item) =>
+                  setComposerState({ mode: "single", editTask: item })
+                }
+                onDelete={(item) => void handleDelete(item)}
+                onRefresh={() => void loadSelectedDetail()}
+                onSelectTask={(id) => setSelectedId(id)}
+                onAddEdge={handleAddEdge}
+                onDeleteEdge={handleDeleteEdge}
+                onUpdateReflectionPolicy={handleUpdateReflectionPolicy}
+                onReflectNow={handleReflectNow}
+                onApproveRevision={(item, rev) =>
+                  handleApproveRevision(item, rev)
+                }
+                onRejectRevision={handleRejectRevision}
+                onRollbackRevision={handleRollbackRevision}
+                onPublishToHub={handlePublishTaskToHub}
+              />
+            </div>
           </div>
-          <div className="tsk-detail-wrap">
-            <TaskRunInspector
-              task={selectedTask}
-              allTasks={tasks}
-              wallets={wallets}
-              personas={libraries?.personas ?? []}
-              detail={detail}
-              busyId={busyId}
-              reflectBusyId={reflectBusyId}
-              onActivate={(item) => void handleActivate(item)}
-              onPause={(item) => void handlePause(item)}
-              onStop={(item) => void handleStop(item)}
-              onRunNow={(item) => void handleRunNow(item)}
-              onEdit={(item) =>
-                setComposerState({ mode: "single", editTask: item })
-              }
-              onDelete={(item) => void handleDelete(item)}
-              onRefresh={() => {
-                void loadSelectedDetail();
-                void loadAllEdges();
+        )}
+
+        {activeTab === "triggers" && (
+          <div className="tsk-tab-pane">
+            <EventTriggersPanel
+              section="triggers"
+              embedded
+              createOpen={triggerCreateOpen}
+              onCreateOpenChange={setTriggerCreateOpen}
+              onStateChange={(st, unread) => {
+                if (st) setAutomationStateLocal(st);
+                if (typeof unread === "number") setUnreadAlerts(unread);
               }}
-              onSelectTask={(id) => setSelectedId(id)}
-              onAddEdge={handleAddEdge}
-              onDeleteEdge={handleDeleteEdge}
-              onUpdateReflectionPolicy={handleUpdateReflectionPolicy}
-              onReflectNow={handleReflectNow}
-              onApproveRevision={(item, rev) =>
-                handleApproveRevision(item, rev)
-              }
-              onRejectRevision={handleRejectRevision}
-              onRollbackRevision={handleRollbackRevision}
-              onPublishToHub={handlePublishTaskToHub}
             />
           </div>
-        </div>
-      )}
+        )}
+
+        {activeTab === "alerts" && (
+          <div className="tsk-tab-pane">
+            <EventTriggersPanel
+              section="alerts"
+              embedded
+              onStateChange={(st, unread) => {
+                if (st) setAutomationStateLocal(st);
+                if (typeof unread === "number") setUnreadAlerts(unread);
+              }}
+            />
+          </div>
+        )}
+
+        {activeTab === "workflows" && (
+          <div className="tsk-wf-layout">
+            <div className="f-panel tsk-wf-main">
+              <TaskWorkflowView
+                tasks={tasks}
+                edges={edges}
+                selectedId={selectedId}
+                latestRun={detail?.runs?.[0] ?? null}
+                busyId={busyId}
+                onSelect={(id) => setSelectedId(id)}
+                onNewWorkflow={() => setComposerState({ mode: "workflow" })}
+                onSaveGraph={handleSaveGraph}
+                onRunNow={(item) => handleRunNow(item)}
+              />
+            </div>
+            <div className="tsk-detail-wrap">
+              <TaskRunInspector
+                task={selectedTask}
+                allTasks={tasks}
+                wallets={wallets}
+                personas={libraries?.personas ?? []}
+                detail={detail}
+                busyId={busyId}
+                reflectBusyId={reflectBusyId}
+                onActivate={(item) => void handleActivate(item)}
+                onPause={(item) => void handlePause(item)}
+                onStop={(item) => void handleStop(item)}
+                onRunNow={(item) => void handleRunNow(item)}
+                onEdit={(item) =>
+                  setComposerState({ mode: "single", editTask: item })
+                }
+                onDelete={(item) => void handleDelete(item)}
+                onRefresh={() => {
+                  void loadSelectedDetail();
+                  void loadAllEdges();
+                }}
+                onSelectTask={(id) => setSelectedId(id)}
+                onAddEdge={handleAddEdge}
+                onDeleteEdge={handleDeleteEdge}
+                onUpdateReflectionPolicy={handleUpdateReflectionPolicy}
+                onReflectNow={handleReflectNow}
+                onApproveRevision={(item, rev) =>
+                  handleApproveRevision(item, rev)
+                }
+                onRejectRevision={handleRejectRevision}
+                onRollbackRevision={handleRollbackRevision}
+                onPublishToHub={handlePublishTaskToHub}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <WorkspaceTelemetry
+        left={
+          <>
+            <span className="wt-tbar-item">
+              <i
+                className={`wt-tbar-dot ${autoHalted ? "is-danger" : autoPaused ? "is-warn" : ""}`}
+                aria-hidden="true"
+              />
+              <b>{autoHalted || autoPaused ? t("Paused") : t("Active")}</b>
+            </span>
+            <span className="wt-tbar-item f-mono">
+              <b>
+                {metrics.active}/{metrics.total}
+              </b>{" "}
+              {t("Active")}
+            </span>
+            <span className="wt-tbar-item f-mono">
+              {t("Alerts")} <b>{unreadAlerts}</b>
+            </span>
+          </>
+        }
+        right={
+          <span className="wt-tbar-item f-mono">
+            {t("Tasks")} <b>{tasks.length}</b>
+          </span>
+        }
+      />
 
       {composerState && (
         <TaskComposerModal

@@ -2,12 +2,23 @@
 .nws-shell {
   display: flex;
   flex-direction: column;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.nws-body {
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
   padding: 8px 14px 10px;
-  font-variant-numeric: tabular-nums;
+  overflow: hidden;
 }
 
 .nws-error {
@@ -43,73 +54,7 @@
   color: var(--wt-text);
 }
 
-/* Top Hyperliquid-style Subbar & Inline KPI Strip */
-.nws-topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  padding: 0 12px;
-  background: var(--wt-surface);
-  border: 0;
-  border-radius: var(--radius-sm);
-  flex-shrink: 0;
-}
-
-.nws-topbar-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.nws-topbar-left h1 {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 650;
-  color: var(--wt-text);
-  white-space: nowrap;
-}
-
-.nws-kpi-strip {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  overflow-x: auto;
-}
-
-.nws-kpi-strip::-webkit-scrollbar {
-  display: none;
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .nws-kpi-strip {
-    scrollbar-width: none;
-  }
-}
-
-.nws-kpi-item {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  padding: 0 10px;
-  border-left: 1px solid var(--wt-border);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.nws-kpi-item span {
-  font-size: 11px;
-  color: var(--wt-muted);
-}
-
-.nws-kpi-item strong {
-  font-size: 12.5px;
-  font-weight: 620;
-  color: var(--wt-text);
-}
+/* Top Hyperliquid-style Subbar Actions */
 
 .nws-grid {
   display: grid;
@@ -736,7 +681,7 @@
 }
 
 @media (max-width: 1120px) {
-  .nws-shell {
+  .nws-body {
     overflow-y: auto;
   }
 
@@ -752,24 +697,8 @@
 }
 
 @media (max-width: 768px) {
-  .nws-shell {
+  .nws-body {
     padding: 8px 10px 14px;
-  }
-
-  .nws-topbar {
-    flex-wrap: wrap;
-    padding: 6px 10px;
-    row-gap: 6px;
-  }
-
-  .nws-topbar-left {
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .nws-kpi-item:first-child {
-    padding-left: 0;
-    border-left: 0;
   }
 
   .nws-grid {

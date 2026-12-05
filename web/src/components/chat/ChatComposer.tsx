@@ -74,8 +74,8 @@ export function ChatComposer({
 
   return (
     <form className="cht-composer" onSubmit={onSubmit}>
-      <label className="chat-input">
-        <span>{t("Message")}</span>
+      <label className="cht-input">
+        <span className="sr-only">{t("Message")}</span>
         <textarea
           name="message"
           aria-label={t("Message")}
@@ -99,7 +99,7 @@ export function ChatComposer({
         />
       </label>
 
-      <div className="chat-composer-toolbar cht-composer-toolbar">
+      <div className="cht-composer-toolbar">
         <details ref={modelMenuRef} className="reply-model-menu cht-model-menu">
           <summary aria-label={t("Reply model")} title={modelSummaryLabel}>
             {modelSummaryLabel}
@@ -205,7 +205,7 @@ export function ChatComposer({
         {streaming ? (
           <button
             type="button"
-            className="composer-submit cht-stop-btn"
+            className="cht-stop-btn"
             aria-label={t("Stop")}
             title={t("Stop")}
             onClick={onStopStreaming}
@@ -215,7 +215,7 @@ export function ChatComposer({
         ) : (
           <button
             type="submit"
-            className="composer-submit cht-send-btn"
+            className="cht-send-btn"
             aria-label={t("Send")}
             title={t("Send")}
             disabled={!value.trim()}

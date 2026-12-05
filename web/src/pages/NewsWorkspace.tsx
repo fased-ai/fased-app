@@ -36,6 +36,7 @@ import {
   NewsReaderPane,
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
+import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import "./NewsWorkspace.css";
 
 type WireTab = "wire" | "macro";
@@ -429,37 +430,42 @@ export function NewsWorkspace() {
 
   return (
     <section className="wt-pane-shell nws-shell" aria-label={t("News")}>
-      {error && (
-        <div className="nws-error" role="alert">
-          {error}
-        </div>
-      )}
+      <h1 className="sr-only">{t("News")}</h1>
 
-      <header className="nws-topbar">
-        <div className="nws-topbar-left">
-          <h1>{t("News")}</h1>
-          <div className="nws-kpi-strip" aria-label={t("Summary")}>
-            <div className="nws-kpi-item">
-              <span>{t("Headlines")}</span>
-              <strong className="f-mono">{filteredEvents.length}</strong>
-            </div>
-            <div className="nws-kpi-item">
-              <span>{t("Markets")}</span>
-              <strong className="f-mono">
-                {predictions?.markets?.length ?? 0}
-              </strong>
-            </div>
-            <div className="nws-kpi-item">
-              <span>{t("Feeds")}</span>
-              <strong className="f-mono">{activeFeedCount ?? 0}</strong>
-            </div>
-            <div className="nws-kpi-item">
-              <span>{t("Regions")}</span>
-              <strong className="f-mono">{regionEntries.length}</strong>
-            </div>
+      <header className="wt-subbar nws-subbar">
+        <div className="wt-subbar-left">
+          <div className="wt-subbar-nav" role="tablist" aria-label={t("News")}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={wireTab === "wire"}
+              className={`wt-subbar-tab ${wireTab === "wire" ? "is-active" : ""}`}
+              onClick={() => setWireTab("wire")}
+            >
+              <span>{t("News Wire")}</span>
+              {filteredEvents.length > 0 && (
+                <span className="f-tab-count f-mono">
+                  {filteredEvents.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={wireTab === "macro"}
+              className={`wt-subbar-tab ${wireTab === "macro" ? "is-active" : ""}`}
+              onClick={() => setWireTab("macro")}
+            >
+              <span>{t("Macro & Filings")}</span>
+              {macroAndFilings.length > 0 && (
+                <span className="f-tab-count f-mono">
+                  {macroAndFilings.length}
+                </span>
+              )}
+            </button>
           </div>
         </div>
-        <div className="nws-rail-actions">
+        <div className="wt-subbar-actions nws-rail-actions">
           <button
             type="button"
             className="f-icon-btn"
@@ -486,262 +492,264 @@ export function NewsWorkspace() {
         </div>
       </header>
 
-      <div className="nws-grid">
-        <NewsFilterRail
-          t={t}
-          query={query}
-          hours={hours}
-          sortMode={sortMode}
-          category={category}
-          region={region}
-          rawEventsCount={rawEvents.length}
-          regionCounts={mapSummary?.regionCounts}
-          onChangeQuery={(value) => {
-            setActiveCluster("");
-            setQuery(value);
-          }}
-          onClearQuery={() => {
-            setActiveCluster("");
-            setQuery("");
-          }}
-          onChangeHours={setHours}
-          onChangeSortMode={setSortMode}
-          onChangeCategory={setCategory}
-          onChangeRegion={setRegion}
-        />
-
-        <section className="f-panel nws-center" aria-label={t("News Wire")}>
-          <div className="nws-center-head">
-            <div className="f-tabs nws-tabs" role="tablist">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={wireTab === "wire"}
-                className={wireTab === "wire" ? "is-selected" : ""}
-                onClick={() => setWireTab("wire")}
-              >
-                <span>{t("News Wire")}</span>
-                {filteredEvents.length > 0 && (
-                  <span className="f-tab-count f-mono">
-                    {filteredEvents.length}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={wireTab === "macro"}
-                className={wireTab === "macro" ? "is-selected" : ""}
-                onClick={() => setWireTab("macro")}
-              >
-                <span>{t("Macro & Filings")}</span>
-                {macroAndFilings.length > 0 && (
-                  <span className="f-tab-count f-mono">
-                    {macroAndFilings.length}
-                  </span>
-                )}
-              </button>
-            </div>
-
-            {(mapSummary?.clusters?.length ?? 0) > 0 && (
-              <div className="nws-clusters">
-                {mapSummary!.clusters.slice(0, 6).map((c) => {
-                  const active = activeCluster === c.id;
-                  return (
-                    <button
-                      key={c.id}
-                      type="button"
-                      aria-pressed={active}
-                      className={`nws-cluster-chip ${active ? "is-selected" : ""}`}
-                      onClick={() =>
-                        toggleCluster(c.id, c.tickers?.[0] ?? c.topic)
-                      }
-                    >
-                      <span>{c.topic}</span>
-                      <span className="f-mono nws-pill-count">
-                        {c.eventCount}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+      <div className="nws-body">
+        {error && (
+          <div className="nws-error" role="alert">
+            {error}
           </div>
+        )}
 
-          <div
-            className="nws-wire-scroll f-table"
-            data-testid="intel-events-list"
-          >
-            {shownRows.slice(0, 60).map((ev) => {
-              const priority = newsPriorityLabel(ev.urgency);
-              const age = formatRelativeTime(ev.publishedAt);
-              const selected = selectedEvent?.id === ev.id;
-              return (
-                <div
-                  key={ev.id}
-                  className={`f-row nws-row ${selected ? "is-selected" : ""}`}
-                >
-                  <div className="nws-row-main">
-                    <div className="nws-row-title-line">
-                      <button
-                        type="button"
-                        className="nws-card-title"
-                        onClick={() => setSelectedId(ev.id)}
-                      >
-                        {ev.title}
-                      </button>
-                      {age && <span className="nws-age f-mono">{age}</span>}
-                    </div>
-                    <div className="nws-meta-row">
-                      {priority && (
-                        <span
-                          className={`f-pill ${priority === "High" ? "is-danger" : ""}`}
-                        >
-                          {t(priority)}
-                        </span>
-                      )}
-                      <span
-                        className={`nws-sentiment-text ${sentimentTone(ev.sentiment)}`}
-                      >
-                        {sentimentText(ev.sentiment)}
-                      </span>
-                      <span className="nws-meta-source">{ev.sourceName}</span>
-                      {ev.region && (
-                        <span className="nws-meta-region f-mono">
-                          {ev.region.toUpperCase()}
-                        </span>
-                      )}
-                      {ev.tickers?.slice(0, 4).map((tk) => (
-                        <button
-                          key={tk}
-                          type="button"
-                          className="nws-ticker-chip f-mono"
-                          onClick={() => openTickerChart(tk)}
-                        >
-                          {tk}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+        <div className="nws-grid">
+          <NewsFilterRail
+            t={t}
+            query={query}
+            hours={hours}
+            sortMode={sortMode}
+            category={category}
+            region={region}
+            rawEventsCount={rawEvents.length}
+            regionCounts={mapSummary?.regionCounts}
+            onChangeQuery={(value) => {
+              setActiveCluster("");
+              setQuery(value);
+            }}
+            onClearQuery={() => {
+              setActiveCluster("");
+              setQuery("");
+            }}
+            onChangeHours={setHours}
+            onChangeSortMode={setSortMode}
+            onChangeCategory={setCategory}
+            onChangeRegion={setRegion}
+          />
 
-                  <div className="nws-row-actions">
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      title={t("Ask in Chat")}
-                      aria-label={t("Ask in Chat")}
-                      onClick={() => askAgent(ev)}
-                    >
-                      <MessageSquare size={13} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="f-icon-btn"
-                      title={t("Create Alert")}
-                      aria-label={t("Create Alert")}
-                      onClick={() => createAlertFromEvent(ev)}
-                    >
-                      <Zap size={13} aria-hidden="true" />
-                    </button>
-                    {ev.tickers?.[0] && (
+          <section className="f-panel nws-center" aria-label={t("News Wire")}>
+            {(mapSummary?.clusters?.length ?? 0) > 0 && (
+              <div className="nws-center-head">
+                <div className="nws-clusters">
+                  {mapSummary!.clusters.slice(0, 6).map((c) => {
+                    const active = activeCluster === c.id;
+                    return (
                       <button
+                        key={c.id}
                         type="button"
-                        className="f-icon-btn"
-                        title={t("Open chart")}
-                        aria-label={t("Open chart")}
-                        onClick={() => openTickerChart(ev.tickers![0])}
+                        aria-pressed={active}
+                        className={`nws-cluster-chip ${active ? "is-selected" : ""}`}
+                        onClick={() =>
+                          toggleCluster(c.id, c.tickers?.[0] ?? c.topic)
+                        }
                       >
-                        <CandlestickChart size={13} aria-hidden="true" />
+                        <span>{c.topic}</span>
+                        <span className="f-mono nws-pill-count">
+                          {c.eventCount}
+                        </span>
                       </button>
-                    )}
-                    {safeHttpsHref(ev.url) && (
-                      <a
-                        href={safeHttpsHref(ev.url)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="f-icon-btn"
-                        title={t("Open source")}
-                        aria-label={t("Open source")}
-                      >
-                        <ExternalLink size={13} aria-hidden="true" />
-                      </a>
-                    )}
-                  </div>
+                    );
+                  })}
                 </div>
-              );
-            })}
-
-            {shownRows.length === 0 && busy && mapSummary === null && (
-              <div className="nws-empty-wire">
-                <p>{t("Loading…")}</p>
               </div>
             )}
 
-            {shownRows.length === 0 && !(busy && mapSummary === null) && (
-              <div className="nws-empty-wire">
-                <p>
-                  {hasFilters
-                    ? t("No headlines matching the active filters.")
-                    : t("No headlines synced yet for this window.")}
-                </p>
-                <div className="nws-empty-actions">
-                  {hasFilters ? (
+            <div
+              className="nws-wire-scroll f-table"
+              data-testid="intel-events-list"
+            >
+              {shownRows.slice(0, 60).map((ev) => {
+                const priority = newsPriorityLabel(ev.urgency);
+                const age = formatRelativeTime(ev.publishedAt);
+                const selected = selectedEvent?.id === ev.id;
+                return (
+                  <div
+                    key={ev.id}
+                    className={`f-row nws-row ${selected ? "is-selected" : ""}`}
+                  >
+                    <div className="nws-row-main">
+                      <div className="nws-row-title-line">
+                        <button
+                          type="button"
+                          className="nws-card-title"
+                          onClick={() => setSelectedId(ev.id)}
+                        >
+                          {ev.title}
+                        </button>
+                        {age && <span className="nws-age f-mono">{age}</span>}
+                      </div>
+                      <div className="nws-meta-row">
+                        {priority && (
+                          <span
+                            className={`f-pill ${priority === "High" ? "is-danger" : ""}`}
+                          >
+                            {t(priority)}
+                          </span>
+                        )}
+                        <span
+                          className={`nws-sentiment-text ${sentimentTone(ev.sentiment)}`}
+                        >
+                          {sentimentText(ev.sentiment)}
+                        </span>
+                        <span className="nws-meta-source">{ev.sourceName}</span>
+                        {ev.region && (
+                          <span className="nws-meta-region f-mono">
+                            {ev.region.toUpperCase()}
+                          </span>
+                        )}
+                        {ev.tickers?.slice(0, 4).map((tk) => (
+                          <button
+                            key={tk}
+                            type="button"
+                            className="nws-ticker-chip f-mono"
+                            onClick={() => openTickerChart(tk)}
+                          >
+                            {tk}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="nws-row-actions">
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        title={t("Ask in Chat")}
+                        aria-label={t("Ask in Chat")}
+                        onClick={() => askAgent(ev)}
+                      >
+                        <MessageSquare size={13} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="f-icon-btn"
+                        title={t("Create Alert")}
+                        aria-label={t("Create Alert")}
+                        onClick={() => createAlertFromEvent(ev)}
+                      >
+                        <Zap size={13} aria-hidden="true" />
+                      </button>
+                      {ev.tickers?.[0] && (
+                        <button
+                          type="button"
+                          className="f-icon-btn"
+                          title={t("Open chart")}
+                          aria-label={t("Open chart")}
+                          onClick={() => openTickerChart(ev.tickers![0])}
+                        >
+                          <CandlestickChart size={13} aria-hidden="true" />
+                        </button>
+                      )}
+                      {safeHttpsHref(ev.url) && (
+                        <a
+                          href={safeHttpsHref(ev.url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="f-icon-btn"
+                          title={t("Open source")}
+                          aria-label={t("Open source")}
+                        >
+                          <ExternalLink size={13} aria-hidden="true" />
+                        </a>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {shownRows.length === 0 && busy && mapSummary === null && (
+                <div className="nws-empty-wire">
+                  <p>{t("Loading…")}</p>
+                </div>
+              )}
+
+              {shownRows.length === 0 && !(busy && mapSummary === null) && (
+                <div className="nws-empty-wire">
+                  <p>
+                    {hasFilters
+                      ? t("No headlines matching the active filters.")
+                      : t("No headlines synced yet for this window.")}
+                  </p>
+                  <div className="nws-empty-actions">
+                    {hasFilters ? (
+                      <button
+                        type="button"
+                        className="wt-btn-soft"
+                        onClick={() => {
+                          setCategory("");
+                          setRegion("");
+                          setActiveCluster("");
+                          setQuery("");
+                        }}
+                      >
+                        {t("Clear filters")}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="wt-btn-rose-sm"
+                        disabled={busy}
+                        onClick={() => void handleSync()}
+                      >
+                        <RefreshCw
+                          size={13}
+                          className={busy ? "spin" : ""}
+                          aria-hidden="true"
+                        />
+                        <span>{t("Sync news now")}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="wt-btn-soft"
-                      onClick={() => {
-                        setCategory("");
-                        setRegion("");
-                        setActiveCluster("");
-                        setQuery("");
-                      }}
+                      onClick={() => openSettingsModal("data")}
                     >
-                      {t("Clear filters")}
+                      {t("Manage sources")}
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="wt-btn-rose-sm"
-                      disabled={busy}
-                      onClick={() => void handleSync()}
-                    >
-                      <RefreshCw
-                        size={13}
-                        className={busy ? "spin" : ""}
-                        aria-hidden="true"
-                      />
-                      <span>{t("Sync news now")}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="wt-btn-soft"
-                    onClick={() => openSettingsModal("data")}
-                  >
-                    {t("Manage sources")}
-                  </button>
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
-        </section>
+              )}
+            </div>
+          </section>
 
-        <NewsReaderPane
-          t={t}
-          selectedEvent={selectedEvent}
-          sentimentPulse={sentimentPulse}
-          predictions={predictions}
-          visibleMarkets={visibleMarkets}
-          predVenue={predVenue}
-          sentimentText={sentimentText}
-          sentimentTone={sentimentTone}
-          onSelectPredVenue={setPredVenue}
-          onOpenTickerChart={openTickerChart}
-          onAskAgent={askAgent}
-          onCreateAlertFromEvent={createAlertFromEvent}
-          onCreateTaskFromArbitrage={createTaskFromArbitrage}
-        />
+          <NewsReaderPane
+            t={t}
+            selectedEvent={selectedEvent}
+            sentimentPulse={sentimentPulse}
+            predictions={predictions}
+            visibleMarkets={visibleMarkets}
+            predVenue={predVenue}
+            sentimentText={sentimentText}
+            sentimentTone={sentimentTone}
+            onSelectPredVenue={setPredVenue}
+            onOpenTickerChart={openTickerChart}
+            onAskAgent={askAgent}
+            onCreateAlertFromEvent={createAlertFromEvent}
+            onCreateTaskFromArbitrage={createTaskFromArbitrage}
+          />
+        </div>
       </div>
+
+      <WorkspaceTelemetry
+        left={
+          <>
+            <span className="wt-tbar-item f-mono">
+              {t("Headlines")} <b>{filteredEvents.length}</b>
+            </span>
+            <span className="wt-tbar-item f-mono">
+              {t("Markets")} <b>{predictions?.markets?.length ?? 0}</b>
+            </span>
+            <span className="wt-tbar-item f-mono">
+              {t("Feeds")} <b>{activeFeedCount ?? 0}</b>
+            </span>
+            <span className="wt-tbar-item f-mono">
+              {t("Regions")} <b>{regionEntries.length}</b>
+            </span>
+          </>
+        }
+        right={
+          <span className="wt-tbar-item f-mono">
+            <b>{hours}h</b> ·{" "}
+            {sortMode === "priority" ? t("Priority") : t("Latest")}
+          </span>
+        }
+      />
     </section>
   );
 }

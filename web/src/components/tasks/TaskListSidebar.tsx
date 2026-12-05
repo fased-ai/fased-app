@@ -29,7 +29,6 @@ export interface TaskListSidebarProps {
   selectedId: string;
   onSelectTask: (id: string) => void;
   onOpenTemplates: () => void;
-  onOpenNewTask: () => void;
 }
 
 export function TaskListSidebar({
@@ -46,7 +45,6 @@ export function TaskListSidebar({
   selectedId,
   onSelectTask,
   onOpenTemplates,
-  onOpenNewTask,
 }: TaskListSidebarProps) {
   return (
     <aside className="f-panel tsk-rail" aria-label={t("Tasks list")}>
@@ -158,13 +156,6 @@ export function TaskListSidebar({
                 onClick={onOpenTemplates}
               >
                 {t("Templates")}
-              </button>
-              <button
-                type="button"
-                className="wt-btn-rose-sm"
-                onClick={onOpenNewTask}
-              >
-                {t("New Task")}
               </button>
             </div>
           </div>
