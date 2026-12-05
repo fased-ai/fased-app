@@ -1504,7 +1504,6 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		}
 	}
 	if !e.IsMiningEnabled() {
-		slot, endsAt := deriveWENMiningSlot(nowSec, nil)
 		return rpcSnapshot{
 			Source:        "stopped",
 			ProgramID:     bind.ProgramID,
@@ -1512,8 +1511,6 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 			Mint:          bind.Mint,
 			BTCMint:       bind.BTCMint,
 			MainnetActive: bind.Enabled && c == "mainnet-beta",
-			RoundSlot:     slot,
-			EndsAt:        endsAt,
 		}
 	}
 

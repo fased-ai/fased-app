@@ -404,11 +404,25 @@ export function MineRoundHeaderPill({
     phaseSec,
   } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
 
+  const isOfflinePill = round?.source === "stopped" || round?.source === "gated";
+  if (isOfflinePill) {
+    const offLabel = round?.source === "gated" ? "Gated" : "Offline";
+    return (
+      <span
+        className="wrx-chart-round-pill"
+        aria-label={offLabel}
+      >
+        <span className="wrx-crp-round">{offLabel}</span>
+      </span>
+    );
+  }
+
   const isLiveFeed = Boolean(
     round &&
     round.source !== "simulation" &&
     round.source !== "fixture" &&
-    round.source !== "gated",
+    round.source !== "gated" &&
+    round.source !== "stopped",
   );
   const rollingNow = isLiveFeed && countdownSec <= 0;
   const isPinned = pinnedSlot !== null && pinnedSlot !== entrySlot;

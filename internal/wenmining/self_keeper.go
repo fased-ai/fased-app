@@ -57,6 +57,9 @@ func (e *Engine) Start(ctx context.Context) {
 			_, _ = e.TriggerSelfKeeperSweep(runCtx)
 		}
 		for {
+			if runCtx.Err() != nil {
+				return
+			}
 			wait := e.nextKeeperDelay(runCtx, interval)
 			timer := time.NewTimer(wait)
 			select {
@@ -173,8 +176,9 @@ func (e *Engine) nextKeeperDelay(ctx context.Context, base time.Duration) time.D
 	return base
 }
 
-// StopKeeper halts the background Self-Keeper loop and waits for exit.
-func (e *Engine) StopKeeper() {
+// cancelKeeperAsync signals the background Self-Keeper loop to exit without waiting
+// on keeperWG (safe to invoke from inside a sweep goroutine).
+func (e *Engine) cancelKeeperAsync() {
 	e.keeperMu.Lock()
 	cancel := e.keeperStop
 	e.keeperStop = nil
@@ -182,6 +186,11 @@ func (e *Engine) StopKeeper() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// StopKeeper halts the background Self-Keeper loop and waits for exit.
+func (e *Engine) StopKeeper() {
+	e.cancelKeeperAsync()
 	e.keeperWG.Wait()
 }
 
@@ -416,7 +425,7 @@ func (e *Engine) SelfKeeperStatus(ctx context.Context) SelfKeeperStatus {
 // 6. Optional Post-Claim Auto-Sweep to Vault (when Policy.Sweep.Enabled on non-manual wallet)
 // 7. Periodic 6h signed manifest sync
 func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, error) {
-	if !e.IsMiningEnabled() || !e.IsSelfKeeperEnabled() {
+	if !e.IsMiningEnabled() || (!e.IsSelfKeeperEnabled() && !e.IsMiningStopping()) {
 		st := e.SelfKeeperStatus(ctx)
 		st.Running = false
 		if !e.IsMiningEnabled() {
@@ -475,18 +484,38 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	anyPaused := false
 	allPaused := len(targets) > 0
 
-	// Zero active mining wallets -> strictly 0 Solana RPC calls while idle.
+	// Zero active mining wallets -> check auto-drain completion if stopping, otherwise strictly 0 Solana RPC calls while idle.
 	if len(targets) == 0 {
+		idleSummary := "idle (0 mining wallets)"
+		runningNow := false
+		if e.IsMiningStopping() {
+			if finalized, drainSummary, drainErr := e.maybeFinalizeAutoDrain(ctx, primaryCluster); drainSummary != "" {
+				idleSummary = drainSummary
+				if drainErr != nil {
+					lastErr = drainErr.Error()
+				}
+				if finalized {
+					runningNow = false
+				}
+			}
+		} else {
+			e.keeperMu.Lock()
+			runningNow = e.keeperStarted && e.keeperStop != nil
+			e.keeperMu.Unlock()
+		}
 		ms := e.GetManifestStatus(ctx)
-		if ms.LastSyncError != "" {
+		if lastErr == "" && ms.LastSyncError != "" {
 			lastErr = ms.LastSyncError
 		}
 		e.keeperMu.Lock()
+		if !e.IsMiningEnabled() {
+			runningNow = false
+		}
 		st := SelfKeeperStatus{
-			Running:            e.keeperStarted,
+			Running:            runningNow,
 			Cluster:            primaryCluster,
 			LastSweepAt:        nowSec,
-			LastSweepSummary:   "idle (0 mining wallets)",
+			LastSweepSummary:   idleSummary,
 			SweptWallets:       0,
 			ManifestSequence:   ms.Sequence,
 			ManifestStatus:     nonEmptyStr(ms.MainnetStatus, ms.Status),
@@ -525,6 +554,18 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 		}
 	}
 
+	drainFinalized := false
+	if e.IsMiningStopping() {
+		finalized, drainSummary, drainErr := e.maybeFinalizeAutoDrain(ctx, primaryCluster)
+		drainFinalized = finalized
+		if drainSummary != "" {
+			summaryParts = append(summaryParts, drainSummary)
+		}
+		if drainErr != nil && lastErr == "" {
+			lastErr = drainErr.Error()
+		}
+	}
+
 	summary := "idle"
 	if len(summaryParts) > 0 {
 		summary = strings.Join(summaryParts, "; ")
@@ -535,8 +576,9 @@ func (e *Engine) TriggerSelfKeeperSweep(ctx context.Context) (SelfKeeperStatus, 
 	}
 
 	e.keeperMu.Lock()
+	runningNow := !drainFinalized && e.keeperStarted && e.keeperStop != nil && e.IsMiningEnabled()
 	st := SelfKeeperStatus{
-		Running:            e.keeperStarted,
+		Running:            runningNow,
 		Cluster:            primaryCluster,
 		WalletID:           "",
 		NextRevealAt:       earliestReveal,
@@ -863,7 +905,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 	didClaimOrUnstake := false
 	items, _ := e.ListClaimableItemsForCluster(ctx, cluster, wid)
 	res.pendingClaims = len(items)
-	if mPol.AutoClaim && len(items) > 0 {
+	if (mPol.AutoClaim || e.IsMiningStopping()) && len(items) > 0 {
 		claimedCnt := 0
 		closedNonces := 0
 		closedGroups := make(map[string]bool)
@@ -955,7 +997,7 @@ WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND kind = 'commit' AND r
 			}
 		}
 	}
-	if mPol.AutoStakeWensat && wallet.Policy.ApprovalMode == custody.ApprovalBoundedAuto && snap.WalletSat >= 1.0 {
+	if mPol.AutoStakeWensat && !e.IsMiningStopping() && wallet.Policy.ApprovalMode == custody.ApprovalBoundedAuto && snap.WalletSat >= 1.0 {
 		if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, AmountSAT: float64(uint64(snap.WalletSat))}, custody.MiningOpStake, "stake", true, ""); sErr == nil {
 			res.summaryParts = append(res.summaryParts, fmt.Sprintf("auto-staked %d SAT", uint64(snap.WalletSat)))
 			if !e.fixture {

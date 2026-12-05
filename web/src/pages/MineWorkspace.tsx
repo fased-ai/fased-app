@@ -1651,7 +1651,8 @@ export function MineWorkspace() {
     status?.round &&
     status.round.source !== "simulation" &&
     status.round.source !== "fixture" &&
-    status.round.source !== "gated",
+    status.round.source !== "gated" &&
+    status.round.source !== "stopped",
   );
   const currentRoundSlotNum = status?.round?.roundSlot ?? 0;
   const nearPhaseBoundary =
@@ -4333,6 +4334,9 @@ export function MineWorkspace() {
   const liveBoostMult =
     protoStats &&
     protoStats.phase === 0 &&
+    protoStats.source !== "stopped" &&
+    protoStats.source !== "gated" &&
+    lifecycle?.stage !== "inactive" &&
     protoStats.boostMultiplier > 1 &&
     protoStats.boostAwardedSat < protoStats.boostBudgetSat
       ? protoStats.boostMultiplier
@@ -4453,7 +4457,11 @@ export function MineWorkspace() {
             ? "Insufficient SOL"
             : `Mine · ${mobileDepositLamports ? formatSolHuman(mobileDepositLamports.toString()) : amountStr} SOL →`;
 
-  const isBootstrap = protoStats?.phase === 0;
+  const isBootstrap =
+    protoStats?.phase === 0 &&
+    protoStats.source !== "stopped" &&
+    protoStats.source !== "gated" &&
+    lifecycle?.stage !== "inactive";
   const bootstrapSolPct =
     protoStats && protoStats.lpSolMin > 0
       ? Math.min(100, (protoStats.lpSol / protoStats.lpSolMin) * 100)
@@ -4514,7 +4522,7 @@ export function MineWorkspace() {
                 onClick={() => void openStopMiningModal()}
               >
                 <Square size={11} aria-hidden="true" />
-                <span>{t("Finish Stop")}</span>
+                <span>{t("Draining")}…</span>
               </button>
               <button
                 type="button"
@@ -7423,15 +7431,25 @@ export function MineWorkspace() {
               </button>
               <button
                 type="button"
-                className="wt-btn-soft"
+                className={
+                  stopPreflight && !stopPreflight.canStopCompletely
+                    ? "wrx-primary wrx-dialog-done-sm"
+                    : "wt-btn-soft"
+                }
                 disabled={busy}
                 onClick={() => void handleReconcileForStop()}
               >
-                Reconcile &amp; Claim All
+                {stopPreflight && !stopPreflight.canStopCompletely
+                  ? "Drain & Auto-Stop"
+                  : "Reconcile & Claim All"}
               </button>
               <button
                 type="button"
-                className="wrx-primary wrx-dialog-done-sm"
+                className={
+                  stopPreflight && !stopPreflight.canStopCompletely
+                    ? "wt-btn-soft"
+                    : "wrx-primary wrx-dialog-done-sm"
+                }
                 disabled={
                   busy ||
                   (stopPreflight

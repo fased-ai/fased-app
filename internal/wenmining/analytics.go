@@ -185,6 +185,20 @@ func (e *Engine) protocolStatsFromSnapshot(ctx context.Context, c string, snap r
 		ObservedAt:             nowSec,
 	}
 
+	if snap.Runtime == nil && (snap.Source == "stopped" || snap.Source == "gated") {
+		out.Phase = 255
+		if snap.Source == "gated" {
+			out.PhaseName = "gated"
+		} else {
+			out.PhaseName = "offline"
+		}
+		out.LPSolMin = 0
+		out.LPSatMin = 0
+		out.BoostMultiplier = 0
+		out.BoostBudgetSat = 0
+		out.FeeSplit = [4]int{}
+	}
+
 	if snap.Runtime != nil {
 		rt := snap.Runtime
 		out.Phase = rt.Phase
@@ -571,6 +585,9 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		ObservedAt:       nowSec,
 	}
 	var rtPhase uint8
+	if snap.Runtime == nil && (snap.Source == "stopped" || snap.Source == "gated") {
+		out.Phase = 255
+	}
 	if snap.Runtime != nil {
 		rtPhase = snap.Runtime.Phase
 		out.Phase = snap.Runtime.Phase

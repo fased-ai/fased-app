@@ -227,7 +227,7 @@ func (s *Store) wenMiningEngine() (*wenmining.Engine, error) {
 					eng.StartWSWatcher(keeperCtx, "mainnet-beta")
 				}
 			}
-			if eng.IsSelfKeeperEnabled() {
+			if eng.IsSelfKeeperEnabled() || eng.IsMiningStopping() {
 				eng.Start(keeperCtx)
 			}
 		}
