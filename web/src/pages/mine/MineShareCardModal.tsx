@@ -142,6 +142,25 @@ export function projectWensatStreamAt(
         ? BigInt(pos.activeStake)
         : 0n;
     if (posActive > 0n) {
+      const hasDebt =
+        typeof pos?.rewardDebtBtc === "string" &&
+        STREAM_DEC_RE.test(pos.rewardDebtBtc);
+      if (hasDebt) {
+        const rewardDebt = BigInt(pos.rewardDebtBtc);
+        const unclaimed =
+          typeof pos?.unclaimedBtc === "string" &&
+          STREAM_DEC_RE.test(pos.unclaimedBtc)
+            ? BigInt(pos.unclaimedBtc)
+            : 0n;
+        const gross = posActive * liveAccE18;
+        const livePending =
+          gross > rewardDebt ? (gross - rewardDebt) / STREAM_E18 : 0n;
+        return {
+          streamRemainingBtc: liveRem.toString(),
+          pendingBtcReward: livePending.toString(),
+          claimableBtcAtoms: (unclaimed + livePending).toString(),
+        };
+      }
       const incReward = (posActive * (liveAccE18 - accAtObs)) / STREAM_E18;
       return {
         streamRemainingBtc: liveRem.toString(),
@@ -454,7 +473,7 @@ export function renderMinerPerformanceCardCanvas(
       { label: "MINED", value: satDisplay, color: "#E8ECF4" },
       { label: "EARNED", value: btcLabel, color: "#33A9B8" },
       {
-        label: "NET P&L",
+        label: "NET SOL",
         value: netSolLabel,
         color:
           netSolLabel.startsWith("−") || netSolLabel.startsWith("-")
@@ -488,7 +507,7 @@ export function renderMinerPerformanceCardCanvas(
   ctx.fillStyle = "#8F98A8";
   ctx.font = "500 20px ui-sans-serif, system-ui, sans-serif";
   ctx.fillText(
-    "Keep 90%+ of your SOL. Mine Bitcoin & WENSAT every 10 minutes.",
+    "Keep 90%+ of your SOL. Mine Bitcoin & Satcoin every 10 minutes.",
     92,
     H - 82,
   );
@@ -578,7 +597,7 @@ export function MineShareCardModal({
     [payload],
   );
 
-  const tweetText = `${payload.title ?? "Fased · Satcoin"} · ${payload.hitPct} hit rate · ${payload.satLabel} WENSAT · ${payload.btcLabel} · ${payload.netSolLabel} (${payload.rounds} rounds)${payload.rank ? ` · Rank #${payload.rank}` : ""}\nhttps://wen.network`;
+  const tweetText = `${payload.title ?? "Fased · Satcoin"} | ${payload.hitPct} hit rate · ${payload.satLabel} WENSAT · ${payload.btcLabel} · ${payload.netSolLabel} (${payload.rounds} rounds)${payload.rank ? ` · Rank #${payload.rank}` : ""}\nhttps://wen.network`;
   const xIntentUrl = `https://x.com/intent/tweet?text=${encodeURIComponent(tweetText)}`;
 
   const handleCopy = async () => {

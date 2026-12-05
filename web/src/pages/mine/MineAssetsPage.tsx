@@ -1882,6 +1882,22 @@ export function MineAssetsPage({
         : miner.rounds > 0
           ? ((miner.wins / miner.rounds) * 100).toFixed(1)
           : "0.0";
+    let cumSat = 0;
+    const curvePoints = [...archiveRounds]
+      .sort((a, b) => Number(a.roundSlot ?? 0) - Number(b.roundSlot ?? 0))
+      .flatMap((r) => {
+        const m = Array.isArray(r.miners)
+          ? r.miners.find((entry) => entry.address === miner.address)
+          : null;
+        if (!m) return [];
+        const sat = Number(m.earnedSat ?? 0);
+        cumSat += sat;
+        const isHit =
+          Number(m.exactHits ?? 0) > 0 ||
+          Number(m.exactStakeSol ?? 0) > 0 ||
+          sat > 0;
+        return [{ value: cumSat, isHit }];
+      });
     setSharePayload({
       title: "Fased · Satcoin",
       walletShort: miner.shortAddress || shortAddr(miner.address),
@@ -1893,6 +1909,7 @@ export function MineAssetsPage({
       btcLabel: `${formatBtcFloat(miner.earnedBtc)} BTC`,
       bestStreak: miner.bestStreak ?? 0,
       clusterLabel: "Solana",
+      curvePoints: curvePoints.length >= 2 ? curvePoints : undefined,
     });
   };
 

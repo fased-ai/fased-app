@@ -1482,6 +1482,7 @@ interface MineRecordsPanelProps {
   onRefresh?: () => void;
   onAddWallet?: () => void;
   onInspectMarketRound?: (round: FocusedMarketRound | null) => void;
+  onInspectUserRound?: (slot: number) => void;
   onDepositSession: (id: string, amountSol: number) => void;
   onStopSession: (id: string) => void;
   onCloseSession: (id: string) => void;
@@ -1525,6 +1526,7 @@ export function MineRecordsPanel({
   onRefresh,
   onAddWallet,
   onInspectMarketRound,
+  onInspectUserRound,
   onDepositSession,
   onStopSession,
   onCloseSession,
@@ -3027,16 +3029,25 @@ export function MineRecordsPanel({
               <MineTradingJournal
                 rounds={pastRounds.map<JournalRoundInput>((r) => {
                   const pr = protoRoundBySlot.get(String(r.roundSlot));
+                  const itemWin = r.items.find(
+                    (it) => typeof it.winningRange === "number",
+                  )?.winningRange;
+                  const exactStakeSol = r.items.reduce(
+                    (sum, it) =>
+                      sum + (it.exact ? Number(it.stakedSol || 0) : 0),
+                    0,
+                  );
                   return {
                     roundSlot: r.roundSlot,
                     committedSol: Number(r.committedLamports) / 1e9,
                     returnedSol: Number(r.solReturnLamports) / 1e9,
+                    exactStakeSol,
                     satAwarded: Number(r.satAwardedAtoms) / 1e9,
                     btcAwarded: Number(r.btcAcquiredAtoms) / 1e8,
                     curveWeightsBps: r.curveWeights,
                     startSec:
                       pr?.start ?? (pr?.settledAt ? pr.settledAt - 600 : null),
-                    winningRange: pr?.winningRange ?? null,
+                    winningRange: pr?.winningRange ?? itemWin ?? null,
                     innerBps: pr?.innerBps ?? null,
                     outerBps: pr?.outerBps ?? null,
                   };
@@ -3070,6 +3081,7 @@ export function MineRecordsPanel({
                 onSyncArchive={onSyncArchive}
                 syncingArchive={syncingArchive}
                 onOpenRound={(slot) => {
+                  onInspectUserRound?.(slot);
                   setFocusedSlot(slot);
                   onTabChange("active");
                 }}

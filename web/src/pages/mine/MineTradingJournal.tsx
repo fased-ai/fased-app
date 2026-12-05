@@ -506,7 +506,7 @@ export function MineTradingJournal({
                 <span className="wrx-proto-muted">{notedRounds.length}</span>
               </div>
               <div className="wrx-journal-notes-list">
-                {notedRounds.map(({ slot, note }) => (
+                {notedRounds.map(({ slot, note, tags }) => (
                   <div key={slot} className="wrx-journal-note-item">
                     <button
                       type="button"
@@ -515,7 +515,7 @@ export function MineTradingJournal({
                     >
                       #{slot}
                     </button>
-                    <div className="wrx-history-note-bar" style={{ flex: 1 }}>
+                    <div className="wrx-journal-note-body">
                       {editingSlot === slot ? (
                         <form
                           className="wrx-journal-note-form"
@@ -542,10 +542,19 @@ export function MineTradingJournal({
                             setEditingSlot(slot);
                             setDraftNote(note);
                           }}
-                          title="Click to edit note"
+                          title="Edit note"
                         >
                           {note || "Add note…"}
                         </button>
+                      )}
+                      {tags.length > 0 && (
+                        <div className="wrx-journal-note-tags">
+                          {tags.map((tag) => (
+                            <span key={tag} className="wrx-journal-note-tag">
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
                       )}
                     </div>
                     <button
