@@ -180,11 +180,7 @@ export function MineLeftRail({
     stats?.phase === 255;
   const isBootstrap = !isPaused && !isOffline && stats?.phase === 0;
   const phaseTone: "graduated" | "bootstrap" | "paused" =
-    isPaused || isOffline
-      ? "paused"
-      : isBootstrap
-        ? "bootstrap"
-        : "graduated";
+    isPaused || isOffline ? "paused" : isBootstrap ? "bootstrap" : "graduated";
   const phaseLabel = stats?.paused
     ? t("Paused")
     : isOffline

@@ -516,7 +516,9 @@ export function MineStakePage({
   const nonNormalPhaseLabel = staking
     ? paused
       ? "Paused"
-      : phase === 255 || staking.source === "stopped" || staking.source === "gated"
+      : phase === 255 ||
+          staking.source === "stopped" ||
+          staking.source === "gated"
         ? "Offline"
         : phase === 0
           ? "Bootstrap"

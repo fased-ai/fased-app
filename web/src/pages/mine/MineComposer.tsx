@@ -371,8 +371,7 @@ export function MineComposer({
   const rolledSessionCutoff =
     isSessionSchedule && phaseUpper === "COMMIT" && phaseCountdownSec <= 30;
   const effectivePastCutoff = pastCommitCutoff || rolledSessionCutoff;
-  const isOffline =
-    round?.source === "stopped" || stats?.source === "stopped";
+  const isOffline = round?.source === "stopped" || stats?.source === "stopped";
   const isLiveRound = Boolean(
     round &&
     round.source !== "simulation" &&
@@ -515,26 +514,26 @@ export function MineComposer({
     : isOffline
       ? "Mining offline"
       : isPaused
-      ? t("Protocol paused")
-      : mainnetLocked
-        ? "Mainnet Gated"
-        : needsWalletForSingle
-          ? "+ Add Mining Wallet"
-          : inUnrevealedReveal
-            ? "Review reveal →"
-            : entryClosedForSingle
-              ? phaseUpper === "REVEAL"
-                ? "Entry closed · Reveal"
-                : "Entry closed · Observe"
-              : roundNotOpenedYet
-                ? publicOpenWaitSec > 0
-                  ? `Opens in ${publicOpenWaitSec}s`
-                  : "Round not opened"
-                : fundingInsufficient
-                  ? t("Insufficient SOL")
-                  : safeRounds > 1
-                    ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
-                    : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
+        ? t("Protocol paused")
+        : mainnetLocked
+          ? "Mainnet Gated"
+          : needsWalletForSingle
+            ? "+ Add Mining Wallet"
+            : inUnrevealedReveal
+              ? "Review reveal →"
+              : entryClosedForSingle
+                ? phaseUpper === "REVEAL"
+                  ? "Entry closed · Reveal"
+                  : "Entry closed · Observe"
+                : roundNotOpenedYet
+                  ? publicOpenWaitSec > 0
+                    ? `Opens in ${publicOpenWaitSec}s`
+                    : "Round not opened"
+                  : fundingInsufficient
+                    ? t("Insufficient SOL")
+                    : safeRounds > 1
+                      ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
+                      : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
     if (needsWalletForSingle && onAddWallet) {
@@ -1117,7 +1116,8 @@ export function MineComposer({
                         round?.roundSlot
                       ? `${t("Round")} #${round.roundSlot}`
                       : targetFirstSlot > 0
-                        ? effectiveRounds > 1 && targetLastSlot > targetFirstSlot
+                        ? effectiveRounds > 1 &&
+                          targetLastSlot > targetFirstSlot
                           ? `${t("Rounds")} #${targetFirstSlot}–#${targetLastSlot}`
                           : `${t("Round")} #${targetFirstSlot}`
                         : effectiveRounds > 1

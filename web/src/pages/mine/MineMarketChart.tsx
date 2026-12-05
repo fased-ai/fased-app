@@ -404,14 +404,12 @@ export function MineRoundHeaderPill({
     phaseSec,
   } = resolveRoundPhaseCountdown(round?.phase, countdownSec);
 
-  const isOfflinePill = round?.source === "stopped" || round?.source === "gated";
+  const isOfflinePill =
+    round?.source === "stopped" || round?.source === "gated";
   if (isOfflinePill) {
     const offLabel = round?.source === "gated" ? "Gated" : "Offline";
     return (
-      <span
-        className="wrx-chart-round-pill"
-        aria-label={offLabel}
-      >
+      <span className="wrx-chart-round-pill" aria-label={offLabel}>
         <span className="wrx-crp-round">{offLabel}</span>
       </span>
     );
