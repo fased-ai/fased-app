@@ -5876,6 +5876,14 @@ export function MineWorkspace() {
                 void handleFcodStakeAction("deposit", amt)
               }
               onFcodRedeem={(amt) => void handleFcodStakeAction("redeem", amt)}
+              onRefreshStaking={() => {
+                if (!selectedWalletId) return;
+                void fetchMiningStaking(core, cluster, selectedWalletId)
+                  .then((stk) => {
+                    if (stk) setStaking(stk);
+                  })
+                  .catch(() => {});
+              }}
               onAddWallet={openAddMiningWallet}
               onNavigateMine={() => navigate("mine")}
             />

@@ -7679,7 +7679,8 @@ dialog.mine-dialog .wrx-share-action-btn.wrx-primary {
   letter-spacing: -0.01em;
 }
 
-.wrx.fased-mine-root .mine-portfolio-terminal .wrx-asset-head-val {
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-asset-head-val,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-asset-head-val {
   font-size: 11.5px;
   font-weight: 560;
   color: var(--wt-muted);
@@ -7930,10 +7931,16 @@ dialog.mine-dialog .wrx-share-action-btn.wrx-primary {
   color: var(--wt-muted);
 }
 
-.wrx.fased-mine-root .mine-portfolio-terminal .wrx-kpi-delta {
+.wrx.fased-mine-root .mine-portfolio-terminal .wrx-kpi-delta,
+.wrx.fased-mine-root .mine-stake-terminal .wrx-kpi-delta {
   margin-left: 6px;
   font-size: 11px;
   font-weight: 620;
+}
+
+.wrx.fased-mine-root .mine-stake-terminal .wrx-big-num .wrx-kpi-delta {
+  font-size: 13px;
+  vertical-align: baseline;
 }
 
 .wrx.fased-mine-root .mine-portfolio-terminal .wrx-chart-card {
@@ -15653,7 +15660,8 @@ dialog.mine-dialog .wrx-strat-import-area {
 
 .wrx.fased-mine-root .wrx-stake-inflow-svg {
   width: 100% !important;
-  height: 96px !important;
+  height: auto !important;
+  max-height: 112px;
   display: block;
 }
 
@@ -15951,15 +15959,13 @@ dialog.mine-dialog .wrx-strat-import-area {
   }
 
   .wrx.fased-mine-root .wrx-yield-donut-layout,
-  .wrx.fased-mine-root .wrx-regime-body,
-  .wrx.fased-mine-root .wrx-stake-conduit-wrap {
+  .wrx.fased-mine-root .wrx-regime-body {
     grid-template-columns: minmax(0, 1fr);
     justify-items: center;
   }
 
   .wrx.fased-mine-root .wrx-yield-flow-legend.is-donut,
-  .wrx.fased-mine-root .wrx-regime-body .wrx-regime-stats,
-  .wrx.fased-mine-root .wrx-stake-conduit-main {
+  .wrx.fased-mine-root .wrx-regime-body .wrx-regime-stats {
     width: 100%;
   }
 
@@ -16674,7 +16680,7 @@ dialog.mine-dialog .wrx-strat-import-area {
 }
 
 .wrx.fased-mine-root .wrx-stake-all-btn {
-  padding: 0 10px;
+  padding: 0 7px;
   color: var(--wt-muted);
   font-weight: 600;
 }
@@ -18000,6 +18006,8 @@ dialog.mine-dialog .mine-oracle-node-err {
   }
 
   .wrx.fased-mine-root .mine-stake-terminal .wrx-stake-conduit-wrap {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
     gap: 10px;
   }
 }

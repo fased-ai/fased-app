@@ -42,6 +42,7 @@ import {
   formatExactSatAtoms,
   parseSatAtoms,
 } from "./pages/mine/MineStakePage";
+import { computeFcodEstOut } from "./pages/mine/MineFcodStakingPanel";
 import {
   buildHitCurveWeights,
   buildTop10RoiWeights,
@@ -717,6 +718,39 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(yieldRes.recentStakerRounds[0].roundSlot).toBe(56);
     expect(yieldRes.trailing24hStakingBtc).toBeCloseTo(0.00002, 7);
     expect(yieldRes.liveBtcApyPct).toBeNull();
+
+    // Est. 24h must reflect actual active stake (null when user activeBig===0n regardless of typed amount)
+    const zeroActiveYield = computeStakingYieldSummary({
+      rounds: [],
+      streamRemainingBtcAtoms: 100_000n,
+      streamEndTs: 1700001000 + 86400,
+      nowSec: 1700001000,
+      poolActiveBig: 100_000_000_000n,
+      activeBig: 0n,
+      addedActiveBig: 50_000_000_000n,
+      btcUsd: 90000,
+      wensatUsd: null,
+    });
+    expect(zeroActiveYield.estUser24hBtc).toBeNull();
+
+    // When streamRemSec < 60 and no trailing inflows exist, dailyPoolBtc must stay null (not unscaled remBtc)
+    const subMinuteYield = computeStakingYieldSummary({
+      rounds: [],
+      streamRemainingBtcAtoms: 50_000n,
+      streamEndTs: 1700001030,
+      nowSec: 1700001000,
+      poolActiveBig: 100_000_000_000n,
+      activeBig: 20_000_000_000n,
+      btcUsd: 90000,
+      wensatUsd: null,
+    });
+    expect(subMinuteYield.dailyPoolBtc).toBeNull();
+    expect(subMinuteYield.estUser24hBtc).toBeNull();
+
+    // Warmup fallback must never hardcode 50% and maturity auto-refresh is wired
+    expect(stakeSrc).not.toContain(": 50;");
+    expect(stakeSrc).toContain("onRefreshStaking");
+    expect(stakeSrc).toContain("readStakeAssetFromHash");
   });
 
   it("enforces 1:1 WEN Strategies exact near-miss math, Hit Curve pruning, URL/CSV parsing, and layout invariants", () => {
@@ -1228,12 +1262,36 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(voidedJournal.hitRatePct).toBe(0);
     expect(voidedJournal.bestWinStreak).toBe(0);
 
-    // FCOD Staking Wave 3 + honest guards (ERC-4626 virtual offsets, dust rule removed, Redeem allowed while paused)
-    expect(fcodSrc).toContain("xFCOD Share Vault");
+    // FCOD Staking Wave 3 + honest guards (ERC-4626 virtual offsets, ceiling exit fee, live stream projection)
+    expect(fcodSrc).toContain("Liquid xFCOD Vault");
     expect(fcodSrc).toContain("virtualUnits");
     expect(fcodSrc).toContain("totalShares");
     expect(fcodSrc).not.toContain("0 or ≥ 1 xFCOD left");
     expect(fcodSrc).toContain("realWalletSharePct");
+    expect(fcodSrc).toContain("liveStreamRemainingFcod");
+    expect(fcodSrc).toContain("+ 9999n");
+
+    const tinyRedeem = computeFcodEstOut({
+      configured: true,
+      mode: "unstake",
+      amountInput: "0.000000001",
+      decimals: 9,
+      totalShares: 100,
+      effectiveAssetsFcod: 100,
+      exitFeeBps: 25,
+    });
+    expect(tinyRedeem?.feeAtoms).toBe(1n);
+    const fullRedeem = computeFcodEstOut({
+      configured: true,
+      mode: "unstake",
+      amountInput: "100",
+      decimals: 9,
+      totalShares: 100,
+      effectiveAssetsFcod: 120,
+      exitFeeBps: 25,
+    });
+    expect(fullRedeem?.feeAtoms).toBe(0n);
+    expect(fullRedeem?.out).toBeCloseTo(120, 6);
 
     // Strategies Visual Studio (M5.6b) & Pipeline Wave 2 + honest Max Drawdown label
     expect(stratSrc).toContain("is-draggable");
