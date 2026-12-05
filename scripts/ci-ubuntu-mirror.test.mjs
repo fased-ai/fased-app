@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {
   mainArchiveSources,
+  parseUbuntuRelease,
   selectArchiveMirror,
 } from "./ci-ubuntu-mirror.mjs";
 
@@ -105,4 +106,34 @@ test("optional native compatibility and dual-track packaging prepare sources wit
       /sudo (?:node|npm|bash)|allow-unauthenticated|trusted=yes/,
     );
   }
+});
+
+test("parseUbuntuRelease accepts Ubuntu 24.04, 26.04, and 26.10 and rejects older or invalid metadata", () => {
+  assert.deepEqual(
+    parseUbuntuRelease(
+      'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\n',
+    ),
+    { versionId: "24.04", codename: "noble" },
+  );
+  assert.deepEqual(
+    parseUbuntuRelease(
+      'ID=ubuntu\nVERSION_ID="26.04"\nVERSION_CODENAME="resolute"\n',
+    ),
+    { versionId: "26.04", codename: "resolute" },
+  );
+  assert.deepEqual(
+    parseUbuntuRelease(
+      'ID=ubuntu\nVERSION_ID="26.10"\nVERSION_CODENAME=stonking\n',
+    ),
+    { versionId: "26.10", codename: "stonking" },
+  );
+  assert.throws(() =>
+    parseUbuntuRelease(
+      'ID=ubuntu\nVERSION_ID="22.04"\nVERSION_CODENAME=jammy\n',
+    ),
+  );
+  assert.throws(() =>
+    parseUbuntuRelease('ID=fedora\nVERSION_ID="45"\nVERSION_CODENAME=raw\n'),
+  );
+  assert.throws(() => parseUbuntuRelease('ID=ubuntu\nVERSION_ID="26.04"\n'));
 });

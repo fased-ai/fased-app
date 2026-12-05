@@ -96,6 +96,35 @@ func packageFamily(values map[string]string) (string, error) {
 	return family, nil
 }
 
+func catalogVersionMatches(id, actualVersion, catalogVersion string) bool {
+	if actualVersion == catalogVersion {
+		return true
+	}
+	switch id {
+	case "rocky", "almalinux", "rhel":
+		if !strings.Contains(catalogVersion, ".") {
+			major, _, ok := strings.Cut(actualVersion, ".")
+			return ok && major == catalogVersion
+		}
+	}
+	return false
+}
+
+func defaultGTK(family, id, version string) string {
+	if family == "dnf" {
+		return "gtk3"
+	}
+	major, _, _ := strings.Cut(version, ".")
+	n, err := strconv.Atoi(major)
+	if id == "ubuntu" && (err != nil || n >= 24) {
+		return "libgtk-3-0t64"
+	}
+	if id == "debian" && err == nil && n >= 13 {
+		return "libgtk-3-0t64"
+	}
+	return "libgtk-3-0"
+}
+
 func Lookup(release, arch string) (Platform, error) {
 	if arch != "amd64" && arch != "arm64" {
 		return Platform{}, errors.New("no verified package for this CPU architecture")
@@ -113,8 +142,8 @@ func Lookup(release, arch string) (Platform, error) {
 		return Platform{}, e
 	}
 	for _, p := range platforms {
-		if values["ID"] == p.ID && values["VERSION_ID"] == p.Version {
-			if code := values["VERSION_CODENAME"]; code != "" && code != p.Codename {
+		if values["ID"] == p.ID && catalogVersionMatches(values["ID"], values["VERSION_ID"], p.Version) {
+			if code := values["VERSION_CODENAME"]; code != "" && p.Codename != "" && code != p.Codename {
 				return Platform{}, errors.New("OS version/codename mismatch")
 			}
 			if len(p.Architectures) != 0 {
@@ -126,17 +155,21 @@ func Lookup(release, arch string) (Platform, error) {
 					return Platform{}, errors.New("no reviewed package for this OS and CPU architecture")
 				}
 			}
+			p.Version = values["VERSION_ID"]
 			p.Family = family
 			return p, nil
 		}
 	}
-	gtk := "libgtk-3-0"
-	if family == "dnf" {
-		gtk = "gtk3"
-	}
 	// A family mapping chooses prerequisites only. Remote security profiles
 	// remain separately admitted, and installed acceptance is host-specific.
-	return Platform{ID: values["ID"], Version: values["VERSION_ID"], Codename: values["VERSION_CODENAME"], Family: family, GTK: gtk, RestrictedNamespaces: RestrictedUbuntu(release)}, nil
+	return Platform{
+		ID:                   values["ID"],
+		Version:              values["VERSION_ID"],
+		Codename:             values["VERSION_CODENAME"],
+		Family:               family,
+		GTK:                  defaultGTK(family, values["ID"], values["VERSION_ID"]),
+		RestrictedNamespaces: RestrictedUbuntu(release),
+	}, nil
 }
 func Current() (Platform, error) {
 	b, e := os.ReadFile("/etc/os-release")
@@ -228,7 +261,14 @@ func (p Platform) PackageManager() (PackageManager, error) {
 }
 func (p Platform) TailscaleSource(key string) string {
 	if p.Family == "dnf" {
-		return "[fased-tailscale-stable]\nname=Tailscale stable\nbaseurl=https://pkgs.tailscale.com/stable/fedora/$basearch\nenabled=1\ntype=rpm\nrepo_gpgcheck=1\ngpgcheck=1\ngpgkey=file://" + key + "\n"
+		repoPath := "fedora/$basearch"
+		if p.ID != "fedora" {
+			major, _, _ := strings.Cut(p.Version, ".")
+			if major != "" {
+				repoPath = "rhel/" + major + "/$basearch"
+			}
+		}
+		return "[fased-tailscale-stable]\nname=Tailscale stable\nbaseurl=https://pkgs.tailscale.com/stable/" + repoPath + "\nenabled=1\ntype=rpm\nrepo_gpgcheck=1\ngpgcheck=1\ngpgkey=file://" + key + "\n"
 	}
 	return "deb [signed-by=" + key + "] https://pkgs.tailscale.com/stable/" + p.ID + " " + p.Codename + " main\n"
 }
@@ -239,7 +279,7 @@ func LookupRemote(release, arch string) (Platform, error) {
 		return p, e
 	}
 	if !p.Remote {
-		return p, errors.New("this release supports Local; isolated Remote updates require a reviewed Remote OS profile (Ubuntu 24.04+, Debian 12/13, or Fedora 41-45) and sudo >=1.9.10")
+		return p, errors.New("this release supports Local; isolated Remote updates require a reviewed Remote OS profile (Ubuntu 24.04+, Debian 12-13, Fedora 41-45, or Rocky/AlmaLinux 9-10) and sudo >=1.9.10")
 	}
 	return p, nil
 }

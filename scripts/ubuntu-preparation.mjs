@@ -35,11 +35,31 @@ export function publicationObserver(state, onPublished) {
     }
   };
 }
+export function assertSupportedUbuntuRunner(osReleaseText) {
+  const idMatch = /^ID=(?:"([^"]+)"|([^\s"]+))$/m.exec(osReleaseText);
+  const id = idMatch?.[1] ?? idMatch?.[2] ?? "";
+  assert.equal(
+    id,
+    "ubuntu",
+    `Expected Ubuntu runner, got ID=${id || "unknown"}`,
+  );
+  const versionMatch = /^VERSION_ID=(?:"([^"]+)"|([^\s"]+))$/m.exec(
+    osReleaseText,
+  );
+  const versionId = versionMatch?.[1] ?? versionMatch?.[2] ?? "";
+  const major = Number.parseInt(versionId.split(".")[0], 10);
+  assert.ok(
+    Number.isFinite(major) && major >= 24,
+    `Expected Ubuntu 24.04+ runner, got VERSION_ID=${versionId || "unknown"}`,
+  );
+  return versionId;
+}
+
 export async function checkUbuntuPreparation(binary, args, state, report) {
   assert.equal(process.env.GITHUB_ACTIONS, "true");
   assert.equal(process.platform, "linux");
   assert.notEqual(process.getuid(), 0);
-  assert.match(await readFile("/etc/os-release", "utf8"), /VERSION_ID="24.04"/);
+  assertSupportedUbuntuRunner(await readFile("/etc/os-release", "utf8"));
   await assert.rejects(lstat(target), { code: "ENOENT" });
   const foreign = Buffer.from(
     "# Fased acceptance fixture: foreign administrator policy\n",
