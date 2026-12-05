@@ -1802,5 +1802,4 @@ export const trCopy: Record<string, string> = {
   "Session auto-lock: Never": "Oturum otomatik kilidi: Hiçbir zaman",
   "Locks the browser UI only. Background mining, auto-reveal, auto-claim, and tasks keep running.":
     "Yalnızca tarayıcı arayüzünü kilitler. Arka planda madencilik, otomatik açıklama, otomatik toplama ve görevler çalışmaya devam eder.",
-  "Keeper Active": "Keeper Etkin",
 };

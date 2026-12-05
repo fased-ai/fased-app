@@ -4824,29 +4824,16 @@ export function MineWorkspace() {
             </>
           ) : (
             lifecycle && (
-              <>
-                {lifecycle.stage === "ready" && (
-                  <button
-                    type="button"
-                    className={`mine-lifecycle-pill${lifecycle.selfKeeperEnabled || selfKeeper?.running ? " is-active" : ""}`}
-                    title="Auto-reveal, auto-claim, and rent reclaim run automatically while mining is active"
-                    onClick={() => setAutomationModalOpen(true)}
-                  >
-                    <Zap size={12} aria-hidden="true" />
-                    <span>{t("Keeper Active")}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="mine-lifecycle-pill"
-                  disabled={busy}
-                  title="Reconcile positions and stop mining"
-                  onClick={() => void openStopMiningModal()}
-                >
-                  <Square size={11} aria-hidden="true" />
-                  <span>{t("Stop Mining")}</span>
-                </button>
-              </>
+              <button
+                type="button"
+                className="mine-lifecycle-pill"
+                disabled={busy}
+                title="Reconcile positions and stop mining"
+                onClick={() => void openStopMiningModal()}
+              >
+                <Square size={11} aria-hidden="true" />
+                <span>{t("Stop Mining")}</span>
+              </button>
             )
           )}
 
@@ -4862,17 +4849,17 @@ export function MineWorkspace() {
 
           <button
             type="button"
-            className={`mine-icon-pill${selfKeeper?.running || activeMiningTaskCount > 0 ? " is-active" : ""}`}
-            aria-label="Mining tasks and automation"
-            title="Mining Tasks & Automation"
+            className={`mine-icon-pill${activeMiningTaskCount > 0 ? " is-active" : ""}`}
+            aria-label="Mining tasks"
+            title="Mining Tasks"
             onClick={() => setAutomationModalOpen(true)}
           >
             <Zap size={14} aria-hidden="true" />
-            {(selfKeeper?.running || activeMiningTaskCount > 0) && (
-              <i className="mine-icon-dot" aria-hidden="true" />
-            )}
             {activeMiningTaskCount > 0 && (
-              <em className="mine-icon-count">{activeMiningTaskCount}</em>
+              <>
+                <i className="mine-icon-dot" aria-hidden="true" />
+                <em className="mine-icon-count">{activeMiningTaskCount}</em>
+              </>
             )}
           </button>
 
@@ -7142,49 +7129,11 @@ export function MineWorkspace() {
 
       {automationModalOpen && (
         <Dialog
-          title={t("Mining Tasks & Automation")}
+          title={t("Mining Tasks")}
           className="mine-dialog"
           onClose={() => setAutomationModalOpen(false)}
         >
           <div className="mine-modal-form">
-            <div className="wt-hairline-table">
-              <div className="wt-hairline-row">
-                <span>Background Automation</span>
-                <strong>
-                  {selfKeeper?.running ? "Running" : "Standby"}
-                  {(selfKeeper?.sweptWallets ?? 0) > 1
-                    ? ` · ${selfKeeper?.sweptWallets} wallets`
-                    : ""}
-                </strong>
-              </div>
-              <div className="wt-hairline-row">
-                <span>Pending Reveal / Claims</span>
-                <span>
-                  {selfKeeper?.activeRoundCommits ?? 0} reveals ·{" "}
-                  {selfKeeper?.pendingClaimsCount ?? 0} claims
-                </span>
-              </div>
-              <div className="wt-hairline-row">
-                <span>Next Auto-Reveal</span>
-                <span>
-                  {revealUntilStr
-                    ? `Until ${revealUntilStr} (Keep machine awake)`
-                    : "No open reveal"}
-                </span>
-              </div>
-              <div className="wt-hairline-row">
-                <span>Protocol Config</span>
-                <span>
-                  v{manifest?.sequence ?? selfKeeper?.manifestSequence ?? 0} ·{" "}
-                  {manifest?.status || selfKeeper?.manifestStatus || "ready"}
-                </span>
-              </div>
-              <div className="wt-hairline-row">
-                <span>Last Run</span>
-                <span>{selfKeeper?.lastSweepSummary || "—"}</span>
-              </div>
-            </div>
-
             <div className="mine-tasks-drawer-head">
               <strong>
                 Scheduled Mining Tasks ({activeMiningTaskCount}/
@@ -7271,6 +7220,29 @@ export function MineWorkspace() {
               </div>
             )}
 
+            <div className="wt-hairline-table">
+              <div className="wt-hairline-row">
+                <span>Pending Reveal / Claims</span>
+                <span>
+                  {selfKeeper?.activeRoundCommits ?? 0} reveals ·{" "}
+                  {selfKeeper?.pendingClaimsCount ?? 0} claims
+                </span>
+              </div>
+              {revealUntilStr && (
+                <div className="wt-hairline-row">
+                  <span>Next Auto-Reveal</span>
+                  <span>Until {revealUntilStr} (Keep machine awake)</span>
+                </div>
+              )}
+              <div className="wt-hairline-row">
+                <span>Protocol Config</span>
+                <span>
+                  v{manifest?.sequence ?? selfKeeper?.manifestSequence ?? 0} ·{" "}
+                  {manifest?.status || selfKeeper?.manifestStatus || "ready"}
+                </span>
+              </div>
+            </div>
+
             <div className="mine-modal-actions">
               <button
                 type="button"
@@ -7301,7 +7273,7 @@ export function MineWorkspace() {
                 disabled={busy}
                 onClick={() => void handleTriggerSweep()}
               >
-                Run Now
+                Sync Now
               </button>
             </div>
           </div>

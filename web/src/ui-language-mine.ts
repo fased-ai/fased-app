@@ -1023,12 +1023,12 @@ export const mineCopy = {
     "채굴 프로그램",
     "Madencilik Programı",
   ],
-  "Mining Tasks & Automation": [
-    "Задачи и автоматизация майнинга",
-    "Tareas y automatización",
-    "挖矿任务与自动化",
-    "채굴 작업 및 자동화",
-    "Madencilik Görevleri ve Otomasyon",
+  "Mining Tasks": [
+    "Задачи майнинга",
+    "Tareas de minería",
+    "挖矿任务",
+    "채굴 작업",
+    "Madencilik Görevleri",
   ],
   "Mining Wallet & Policy": [
     "Кошелёк и правила майнинга",

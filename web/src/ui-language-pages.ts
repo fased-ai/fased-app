@@ -5563,10 +5563,4 @@ export const pageCopy = {
       "仅锁定浏览器界面。后台挖矿、自动揭示、自动领取和任务将继续运行。",
       "브라우저 UI만 잠급니다. 백그라운드 채굴, 자동 공개, 자동 청구 및 작업은 계속 실행됩니다.",
     ],
-  "Keeper Active": [
-    "Кипер активен",
-    "Keeper activo",
-    "守护运行中",
-    "키퍼 활성",
-  ],
 } satisfies Record<string, [string, string, string, string]>;
