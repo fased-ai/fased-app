@@ -125,6 +125,26 @@ type Store struct {
 	sessionCacheMu                sync.Mutex
 	sessionCacheGen               uint64
 	sessionCache                  map[string]sessionCacheEntry
+	inFlightMiningExec            atomic.Int32
+}
+
+func (s *Store) trackMiningExecution() func() {
+	if s == nil {
+		return func() {}
+	}
+	s.inFlightMiningExec.Add(1)
+	return func() {
+		s.inFlightMiningExec.Add(-1)
+	}
+}
+
+// HasInFlightMiningExecution reports whether a live WEN mining transaction submission
+// or claim is currently executing, so background automatic updates defer restart.
+func (s *Store) HasInFlightMiningExecution() bool {
+	if s == nil {
+		return false
+	}
+	return s.inFlightMiningExec.Load() > 0
 }
 
 func (s *Store) busNotifyChannel() <-chan struct{} {

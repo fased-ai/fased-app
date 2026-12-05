@@ -268,6 +268,13 @@ export const trCopy: Record<string, string> = {
   "Update mode": "Güncelleme modu",
   Automatic: "Otomatik",
   "Automatic installation is not active.": "Otomatik kurulum aktif değil.",
+  "Automatic updates active": "Otomatik güncellemeler aktif",
+  "Update now": "Şimdi güncelle",
+  "Updating…": "Güncelleniyor…",
+  "Restarting Fased…": "Fased yeniden başlatılıyor…",
+  "Could not start update.": "Güncelleme başlatılamadı.",
+  "Restart timed out. Refresh the page.":
+    "Yeniden başlatma zaman aşımına uğradı. Sayfayı yenileyin.",
   "Schedule and version": "Program ve sürüm",
   "Connect and sign in to view updates.":
     "Güncellemeleri görmek için bağlanın ve oturum açın.",

@@ -732,6 +732,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				in.ReviewID = revID
 			}
 		}
+		if !in.DryRunPreview {
+			defer h.store.trackMiningExecution()()
+		}
 		rev, led, cErr := eng.SubmitCommit(execCtx, in)
 		if cErr != nil {
 			writeMiningErr(w, cErr)
@@ -768,6 +771,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 			if revID != "" {
 				in.ReviewID = revID
 			}
+		}
+		if !in.DryRunPreview {
+			defer h.store.trackMiningExecution()()
 		}
 		rev, led, rErr := eng.SubmitReveal(execCtx, in)
 		if rErr != nil {
@@ -810,6 +816,9 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				in.ReviewID = revID
 			}
 		}
+		if !in.DryRunPreview {
+			defer h.store.trackMiningExecution()()
+		}
 		rev, led, cErr := eng.SubmitClaim(execCtx, in)
 		if cErr != nil {
 			writeMiningErr(w, cErr)
@@ -850,6 +859,7 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 				execCtx = authCtx
 			}
 		}
+		defer h.store.trackMiningExecution()()
 		ledgers, cErr := eng.SubmitClaimAll(execCtx, in)
 		if cErr != nil {
 			writeMiningErr(w, cErr)

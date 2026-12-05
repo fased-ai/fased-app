@@ -19,23 +19,26 @@ import (
 )
 
 type Server struct {
-	Store        *Store
-	HTTP         *http.Server
-	Listener     net.Listener
-	IPC          net.Listener
-	IPCServer    *http.Server
-	Remote       net.Listener
-	RemoteHTTP   *http.Server
-	Lock         *InstanceLock
-	URL          string
-	agentFixture bool
-	dir          string
-	ipcNetwork   string
-	ipcAddress   string
-	serverCtx    context.Context
-	serverCancel context.CancelFunc
-	taskCancel   context.CancelFunc
-	taskDone     chan struct{}
+	Store            *Store
+	HTTP             *http.Server
+	Listener         net.Listener
+	IPC              net.Listener
+	IPCServer        *http.Server
+	Remote           net.Listener
+	RemoteHTTP       *http.Server
+	Lock             *InstanceLock
+	URL              string
+	agentFixture     bool
+	dir              string
+	ipcNetwork       string
+	ipcAddress       string
+	serverCtx        context.Context
+	serverCancel     context.CancelFunc
+	taskCancel       context.CancelFunc
+	taskDone         chan struct{}
+	selfUpdateMu     sync.Mutex
+	selfUpdateCancel context.CancelFunc
+	selfUpdateDone   chan struct{}
 }
 
 func Start(ctx context.Context, dir, listen, publicOrigin string, assets fs.FS, custodyConfig ...string) (*Server, error) {
@@ -563,6 +566,18 @@ func (s *Server) Serve() error {
 	return err
 }
 func (s *Server) Close(ctx context.Context) error {
+	s.selfUpdateMu.Lock()
+	suCancel := s.selfUpdateCancel
+	suDone := s.selfUpdateDone
+	s.selfUpdateCancel = nil
+	s.selfUpdateDone = nil
+	s.selfUpdateMu.Unlock()
+	if suCancel != nil {
+		suCancel()
+		if suDone != nil {
+			<-suDone
+		}
+	}
 	if s.taskCancel != nil {
 		s.taskCancel()
 		<-s.taskDone

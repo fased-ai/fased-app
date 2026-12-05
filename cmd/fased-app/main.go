@@ -22,6 +22,7 @@ import (
 	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/localinstall"
 	"github.com/fased-ai/fased-app/internal/onchain"
+	"github.com/fased-ai/fased-app/internal/update"
 	"github.com/fased-ai/fased-app/internal/venuecrypto"
 	"golang.org/x/term"
 )
@@ -30,6 +31,9 @@ func main() {
 	applyRestrictiveUmask()
 	err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
 	if err != nil {
+		if errors.Is(err, errProcessRestartRequested) {
+			os.Exit(75)
+		}
 		fmt.Fprintln(os.Stderr, "fased-app:", err)
 		if errors.Is(err, core.ErrCoreUnavailable) {
 			os.Exit(75)
@@ -518,8 +522,102 @@ func serveInstalledRuntimeWithStage4(installationRoot, dir, listen, publicOrigin
 		return err
 	}
 	defer cleanupSigner()
-	return serveStarted(server, out)
+	restartCh := make(chan string, 1)
+	if !fixture {
+		configureServerSelfUpdate(server, dir, restartCh)
+	}
+	return serveStartedWithRestart(server, restartCh, cleanupSigner, out)
 }
+
+func configureServerSelfUpdate(server *core.Server, dataDir string, restartCh chan<- string) {
+	exePath, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil {
+		exePath = resolved
+	}
+	targetDir := filepath.Dir(exePath)
+	resolvedData := strings.TrimSpace(dataDir)
+	if resolvedData != "" {
+		if abs, aErr := filepath.Abs(resolvedData); aErr == nil {
+			resolvedData = abs
+		}
+	}
+	pubKey, _ := update.DefaultManifestPubKey()
+	server.ConfigureSelfUpdate(core.SelfUpdateConfig{
+		ExecutablePath: exePath,
+		TargetDir:      targetDir,
+		DataDir:        resolvedData,
+		ManifestPubKey: pubKey,
+		AfterSwap: func(_ context.Context, newVersion string, digests map[string]string) error {
+			if resolvedData != "" {
+				paths := localinstall.Paths{Root: targetDir, Data: resolvedData}
+				if m, loadErr := localinstall.Load(paths); loadErr == nil && filepath.Clean(m.Root) == filepath.Clean(targetDir) {
+					engineKey := localinstall.EngineName()
+					if digest := digests[engineKey]; digest != "" {
+						if _, recErr := localinstall.RecordEngineSwap(paths, newVersion, digest); recErr != nil {
+							return recErr
+						}
+					}
+				}
+			}
+			syncSiblingLibexecBinCopy(exePath, targetDir)
+			return nil
+		},
+		OnRestart: func(nextExe string) {
+			select {
+			case restartCh <- nextExe:
+			default:
+			}
+		},
+	})
+}
+
+func syncSiblingLibexecBinCopy(exePath, targetDir string) {
+	if filepath.Base(targetDir) != "libexec" {
+		return
+	}
+	sibling := filepath.Join(filepath.Dir(targetDir), "bin", filepath.Base(exePath))
+	info, err := os.Lstat(sibling)
+	if err != nil || !info.Mode().IsRegular() {
+		return
+	}
+	src, err := os.Open(exePath)
+	if err != nil {
+		return
+	}
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(sibling), ".fased-bin-sync-*")
+	if err != nil {
+		return
+	}
+	tmpName := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmp.Close()
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := io.Copy(tmp, src); err != nil {
+		return
+	}
+	if err := tmp.Chmod(0o755); err != nil {
+		return
+	}
+	if err := tmp.Sync(); err != nil {
+		return
+	}
+	if err := tmp.Close(); err != nil {
+		return
+	}
+	if err := os.Rename(tmpName, sibling); err != nil {
+		return
+	}
+	keep = true
+}
+
 func serveAgentFixture(dir, listen string, requirePassword bool, custodySocket string, out io.Writer) error {
 	server, err := core.StartAgentFixture(context.Background(), dir, listen, "", fasedapp.UI())
 	if err != nil {
@@ -532,18 +630,35 @@ func serveAgentFixture(dir, listen string, requirePassword bool, custodySocket s
 	return serveStarted(server, out)
 }
 func serveStarted(server *core.Server, out io.Writer) error {
+	return serveStartedWithRestart(server, nil, nil, out)
+}
+func serveStartedWithRestart(server *core.Server, restartCh <-chan string, onShutdown func(), out io.Writer) error {
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// Closing a client window does not reach this process or its shutdown signal.
 	failures := make(chan error, 1)
 	go func() { failures <- server.Serve() }()
 	_ = json.NewEncoder(out).Encode(map[string]string{"event": "listening", "url": server.URL, "version": core.Version})
-	var result error
+	var (
+		result     error
+		restartExe string
+	)
 	select {
 	case <-stopCtx.Done():
 	case result = <-failures:
+	case restartExe = <-restartCh:
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return errors.Join(result, server.Close(ctx))
+	closeErr := errors.Join(result, server.Close(ctx))
+	if onShutdown != nil {
+		onShutdown()
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if restartExe != "" {
+		return restartProcessInPlace(restartExe, os.Args, os.Environ())
+	}
+	return nil
 }

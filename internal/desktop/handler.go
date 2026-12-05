@@ -941,6 +941,8 @@ func allowed(method, route string) bool {
 		return method == "GET" || method == "PUT"
 	case "/api/v1/updates/status", "/api/v1/updates/desktop-release", "/api/v1/updates/summary":
 		return method == "GET"
+	case "/api/v1/updates/apply":
+		return method == "GET" || method == "POST"
 	case "/api/v1/setup":
 		return method == "GET" || method == "PUT"
 	case "/api/v1/auth/claim", "/api/v1/auth/login", "/api/v1/auth/logout", "/api/v1/auth/pair", "/api/v1/auth/password", "/api/v1/auth/step-up",

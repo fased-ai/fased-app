@@ -1,0 +1,531 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/fased-ai/fased-app/internal/update"
+)
+
+const (
+	defaultSelfUpdateRestartDelay = 500 * time.Millisecond
+	defaultAutoUpdateInitialDelay = 2 * time.Minute
+	defaultAutoUpdateInterval     = 6 * time.Hour
+	defaultAutoUpdateErrorBackoff = 30 * time.Minute
+	defaultSelfUpdateApplyTimeout = 3 * time.Minute
+	defaultVerifyNewBinaryTimeout = 10 * time.Second
+)
+
+var errSelfUpdateUnavailable = errors.New("in-app self-update is unavailable")
+
+// SelfUpdateConfig configures verified in-place binary updates and background
+// automatic updates on the running core Server.
+type SelfUpdateConfig struct {
+	ExecutablePath    string
+	TargetDir         string
+	DataDir           string
+	CurrentVersion    string
+	ManifestURL       string
+	ManifestPubKey    ed25519.PublicKey
+	HTTPClient        *http.Client
+	AllowCustomHosts  bool
+	VerifyNew         func(context.Context, string) error
+	AfterSwap         func(ctx context.Context, newVersion string, digests map[string]string) error
+	CanRestartSafely  func() bool
+	OnRestart         func(exePath string)
+	RestartDelay      time.Duration
+	AutoInitialDelay  time.Duration
+	AutoCheckInterval time.Duration
+	AutoErrorBackoff  time.Duration
+	Now               func() time.Time
+}
+
+// SelfUpdateStatusView describes current self-update capability, mode status, and
+// live apply/restart progress returned by GET/POST /api/v1/updates/apply.
+type SelfUpdateStatusView struct {
+	CanApply          bool   `json:"canApply"`
+	AutoUpdateActive  bool   `json:"autoUpdateActive"`
+	Reason            string `json:"reason,omitempty"`
+	Phase             string `json:"phase"`
+	CurrentVersion    string `json:"currentVersion"`
+	TargetVersion     string `json:"targetVersion,omitempty"`
+	LastCheckedAt     int64  `json:"lastCheckedAt,omitempty"`
+	LastAttemptAt     int64  `json:"lastAttemptAt,omitempty"`
+	LastAppliedAt     int64  `json:"lastAppliedAt,omitempty"`
+	LastError         string `json:"lastError,omitempty"`
+	RolledBack        bool   `json:"rolledBack,omitempty"`
+	SignatureVerified bool   `json:"signatureVerified,omitempty"`
+	Restarting        bool   `json:"restarting,omitempty"`
+}
+
+// SelfUpdateController coordinates single-flight signed self-updates and the
+// maintenance-window automatic updater loop.
+type SelfUpdateController struct {
+	store        *Store
+	releaseCache *desktopReleaseCache
+	runCtx       context.Context
+	cfg          SelfUpdateConfig
+	targetDir    string
+	exePath      string
+	manifestURL  string
+	pubKey       ed25519.PublicKey
+	canApply     bool
+	reason       string
+
+	mu                sync.Mutex
+	inFlight          bool
+	phase             string
+	targetVersion     string
+	lastCheckedAt     int64
+	lastAttemptAt     int64
+	lastAppliedAt     int64
+	lastError         string
+	rolledBack        bool
+	signatureVerified bool
+	restarting        bool
+	restartScheduled  bool
+}
+
+func probeDirWritable(dir string) error {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return errors.New("empty directory")
+	}
+	f, err := os.CreateTemp(clean, ".fased-write-probe-*")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	_ = f.Close()
+	_ = os.Remove(name)
+	return nil
+}
+
+func verifySelfUpdatedBinaryVersion(ctx context.Context, binaryPath string) error {
+	vctx, cancel := context.WithTimeout(ctx, defaultVerifyNewBinaryTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(vctx, binaryPath, "version").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s version check failed: %w (%s)", filepath.Base(binaryPath), err, strings.TrimSpace(string(out)))
+	}
+	if strings.TrimSpace(string(out)) == "" {
+		return fmt.Errorf("%s version output was empty", filepath.Base(binaryPath))
+	}
+	return nil
+}
+
+func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, runCtx context.Context, cfg SelfUpdateConfig) *SelfUpdateController {
+	if strings.TrimSpace(cfg.CurrentVersion) == "" {
+		cfg.CurrentVersion = Version
+	}
+	targetDir := strings.TrimSpace(cfg.TargetDir)
+	exePath := strings.TrimSpace(cfg.ExecutablePath)
+	if targetDir == "" && exePath != "" {
+		targetDir = filepath.Dir(exePath)
+	}
+	if exePath == "" && targetDir != "" {
+		exePath = filepath.Join(targetDir, "fased-app")
+	}
+	manifestURL := strings.TrimSpace(cfg.ManifestURL)
+	if manifestURL == "" {
+		manifestURL = update.DefaultDesktopManifestURL
+	}
+	if cfg.VerifyNew == nil {
+		cfg.VerifyNew = verifySelfUpdatedBinaryVersion
+	}
+	if cfg.RestartDelay <= 0 {
+		cfg.RestartDelay = defaultSelfUpdateRestartDelay
+	}
+	if cfg.AutoInitialDelay <= 0 {
+		cfg.AutoInitialDelay = defaultAutoUpdateInitialDelay
+	}
+	if cfg.AutoCheckInterval <= 0 {
+		cfg.AutoCheckInterval = defaultAutoUpdateInterval
+	}
+	if cfg.AutoErrorBackoff <= 0 {
+		cfg.AutoErrorBackoff = defaultAutoUpdateErrorBackoff
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if runCtx == nil {
+		runCtx = context.Background()
+	}
+
+	canApply := false
+	reason := ""
+	switch {
+	case len(cfg.ManifestPubKey) != ed25519.PublicKeySize:
+		reason = "Unsigned development build; install an official signed release to enable in-app updates."
+	case targetDir == "":
+		reason = "Installation directory unavailable; run fased update self from the CLI."
+	case probeDirWritable(targetDir) != nil:
+		reason = "Installation directory is read-only; run fased update self with elevated privileges or install the latest package."
+	default:
+		canApply = true
+	}
+
+	return &SelfUpdateController{
+		store:        store,
+		releaseCache: releaseCache,
+		runCtx:       runCtx,
+		cfg:          cfg,
+		targetDir:    targetDir,
+		exePath:      exePath,
+		manifestURL:  manifestURL,
+		pubKey:       bytes.Clone(cfg.ManifestPubKey),
+		canApply:     canApply,
+		reason:       reason,
+		phase:        "idle",
+	}
+}
+
+func (c *SelfUpdateController) snapshotLocked() SelfUpdateStatusView {
+	return SelfUpdateStatusView{
+		CanApply:          c.canApply,
+		Reason:            c.reason,
+		Phase:             c.phase,
+		CurrentVersion:    c.cfg.CurrentVersion,
+		TargetVersion:     c.targetVersion,
+		LastCheckedAt:     c.lastCheckedAt,
+		LastAttemptAt:     c.lastAttemptAt,
+		LastAppliedAt:     c.lastAppliedAt,
+		LastError:         c.lastError,
+		RolledBack:        c.rolledBack,
+		SignatureVerified: c.signatureVerified,
+		Restarting:        c.restarting,
+	}
+}
+
+// Status returns the current self-update capability and live progress snapshot.
+func (c *SelfUpdateController) Status(ctx context.Context) SelfUpdateStatusView {
+	if c == nil {
+		return SelfUpdateStatusView{
+			CanApply:       false,
+			Reason:         "In-app self-update is unavailable in this runtime.",
+			Phase:          "idle",
+			CurrentVersion: Version,
+		}
+	}
+	c.mu.Lock()
+	out := c.snapshotLocked()
+	c.mu.Unlock()
+	c.fillAutoUpdateFlag(ctx, &out)
+	return out
+}
+
+func (c *SelfUpdateController) fillAutoUpdateFlag(ctx context.Context, out *SelfUpdateStatusView) {
+	if out == nil || !out.CanApply || c.store == nil {
+		return
+	}
+	if prefs, err := c.store.UpdatePreferences(ctx); err == nil {
+		out.AutoUpdateActive = prefs.Policy.Mode == "automatic"
+	}
+}
+
+func (c *SelfUpdateController) canRestartSafely() bool {
+	if c.store != nil && c.store.HasInFlightMiningExecution() {
+		return false
+	}
+	if c.cfg.CanRestartSafely != nil && !c.cfg.CanRestartSafely() {
+		return false
+	}
+	return true
+}
+
+// StartApply launches a single-flight verified self-update asynchronously and
+// returns immediately so HTTP handlers do not exceed Server.WriteTimeout.
+func (c *SelfUpdateController) StartApply(ctx context.Context) (SelfUpdateStatusView, error) {
+	if c == nil || !c.canApply {
+		return c.Status(ctx), c.unavailableErr()
+	}
+	nowMs := c.cfg.Now().UTC().UnixMilli()
+	c.mu.Lock()
+	if c.inFlight || c.restarting {
+		out := c.snapshotLocked()
+		c.mu.Unlock()
+		c.fillAutoUpdateFlag(ctx, &out)
+		return out, nil
+	}
+	c.inFlight = true
+	c.phase = "applying"
+	c.lastAttemptAt = nowMs
+	c.lastError = ""
+	c.rolledBack = false
+	out := c.snapshotLocked()
+	c.mu.Unlock()
+
+	c.fillAutoUpdateFlag(ctx, &out)
+	go func() {
+		defer recoverBackgroundPanic("self-update-apply")
+		_, _ = c.runApply(c.runCtx)
+	}()
+	return out, nil
+}
+
+// ApplySync executes a single-flight verified self-update synchronously.
+func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusView, error) {
+	if c == nil || !c.canApply {
+		return c.Status(ctx), c.unavailableErr()
+	}
+	nowMs := c.cfg.Now().UTC().UnixMilli()
+	c.mu.Lock()
+	if c.inFlight || c.restarting {
+		out := c.snapshotLocked()
+		c.mu.Unlock()
+		c.fillAutoUpdateFlag(ctx, &out)
+		return out, nil
+	}
+	c.inFlight = true
+	c.phase = "applying"
+	c.lastAttemptAt = nowMs
+	c.lastError = ""
+	c.rolledBack = false
+	c.mu.Unlock()
+
+	return c.runApply(ctx)
+}
+
+func (c *SelfUpdateController) unavailableErr() error {
+	if c == nil || strings.TrimSpace(c.reason) == "" {
+		return errSelfUpdateUnavailable
+	}
+	return fmt.Errorf("%w: %s", errSelfUpdateUnavailable, c.reason)
+}
+
+func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusView, error) {
+	applyCtx, cancel := context.WithTimeout(ctx, defaultSelfUpdateApplyTimeout)
+	defer cancel()
+
+	var afterSwapHook func(context.Context, bool, string, map[string]string) error
+	if c.cfg.AfterSwap != nil {
+		afterSwapFn := c.cfg.AfterSwap
+		afterSwapHook = func(cbCtx context.Context, _ bool, newVersion string, digests map[string]string) error {
+			return afterSwapFn(cbCtx, newVersion, digests)
+		}
+	}
+
+	opts := update.CLISelfUpdateOptions{
+		CurrentVersion:   c.cfg.CurrentVersion,
+		TargetDir:        c.targetDir,
+		ManifestURL:      c.manifestURL,
+		ManifestPubKey:   bytes.Clone(c.pubKey),
+		HTTPClient:       c.cfg.HTTPClient,
+		AllowCustomHosts: c.cfg.AllowCustomHosts,
+		BeforeSwap:       nil, // Never kill our own supervisor mid-swap from inside core.
+		VerifyNew:        c.cfg.VerifyNew,
+		AfterSwap:        afterSwapHook,
+	}
+
+	res, err := update.SelfUpdateCLI(applyCtx, opts)
+	nowMs := c.cfg.Now().UTC().UnixMilli()
+
+	var scheduleRestart bool
+	c.mu.Lock()
+	c.inFlight = false
+	c.lastCheckedAt = nowMs
+	if err != nil {
+		c.phase = "error"
+		c.lastError = sanitizeDiagValue(err.Error(), 240)
+		c.rolledBack = res.RolledBack
+		if res.LatestVersion != "" {
+			c.targetVersion = res.LatestVersion
+		}
+		c.signatureVerified = res.SignatureOK
+	} else if !res.UpdateAvailable || !res.Applied {
+		c.phase = "up_to_date"
+		c.targetVersion = res.LatestVersion
+		c.signatureVerified = res.SignatureOK
+		c.lastError = ""
+		c.rolledBack = false
+	} else {
+		c.phase = "restarting"
+		c.restarting = true
+		c.targetVersion = res.LatestVersion
+		c.signatureVerified = res.SignatureOK
+		c.lastAppliedAt = nowMs
+		c.lastError = ""
+		c.rolledBack = false
+		if !c.restartScheduled && c.cfg.OnRestart != nil {
+			c.restartScheduled = true
+			scheduleRestart = true
+		}
+	}
+	out := c.snapshotLocked()
+	c.mu.Unlock()
+
+	if c.releaseCache != nil {
+		c.releaseCache.invalidate()
+	}
+	if res.Applied && c.store != nil {
+		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.succeeded", "self-update", "/api/v1/updates/apply", "ok", res.LatestVersion)
+	} else if err != nil && c.store != nil {
+		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.failed", "self-update", "/api/v1/updates/apply", "error", sanitizeDiagValue(err.Error(), 120))
+	}
+	if scheduleRestart {
+		delay := c.cfg.RestartDelay
+		exePath := c.exePath
+		onRestart := c.cfg.OnRestart
+		go func() {
+			defer recoverBackgroundPanic("self-update-restart")
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-c.runCtx.Done():
+				return
+			case <-timer.C:
+				onRestart(exePath)
+			}
+		}()
+	}
+
+	c.fillAutoUpdateFlag(c.runCtx, &out)
+	return out, err
+}
+
+func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
+	wait := c.cfg.AutoInitialDelay
+	for {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		wait = c.cfg.AutoCheckInterval
+		if !c.canApply || c.store == nil {
+			continue
+		}
+		prefs, err := c.store.UpdatePreferences(ctx)
+		if err != nil {
+			continue
+		}
+		if prefs.Policy.Mode != "automatic" || prefs.Policy.Pin != nil {
+			continue
+		}
+		if prefs.Window != "open" && prefs.Window != "unrestricted" {
+			continue
+		}
+		if !c.canRestartSafely() {
+			wait = c.cfg.AutoErrorBackoff
+			continue
+		}
+
+		view, err := c.ApplySync(ctx)
+		if err != nil {
+			coreLogger.Warn("background auto-update check failed", "err", sanitizeDiagValue(err.Error(), 200))
+			wait = c.cfg.AutoErrorBackoff
+			continue
+		}
+		if view.Restarting {
+			return
+		}
+	}
+}
+
+func (s *Server) ConfigureSelfUpdate(cfg SelfUpdateConfig) {
+	if s == nil || s.HTTP == nil || s.HTTP.Handler == nil {
+		return
+	}
+	h, ok := s.HTTP.Handler.(*HTTPHandler)
+	if !ok {
+		return
+	}
+	s.selfUpdateMu.Lock()
+	prevCancel := s.selfUpdateCancel
+	prevDone := s.selfUpdateDone
+	s.selfUpdateCancel = nil
+	s.selfUpdateDone = nil
+	s.selfUpdateMu.Unlock()
+	if prevCancel != nil {
+		prevCancel()
+		if prevDone != nil {
+			<-prevDone
+		}
+	}
+
+	ctrl := newSelfUpdateController(s.Store, &h.desktopRelease, s.serverCtx, cfg)
+	h.selfUpdate.Store(ctrl)
+	if s.agentFixture || !ctrl.canApply || os.Getenv("FASED_DISABLE_UPDATE_CHECK") == "1" {
+		return
+	}
+
+	loopCtx, loopCancel := context.WithCancel(s.serverCtx)
+	done := make(chan struct{})
+	s.selfUpdateMu.Lock()
+	s.selfUpdateCancel = loopCancel
+	s.selfUpdateDone = done
+	s.selfUpdateMu.Unlock()
+
+	go func() {
+		defer close(done)
+		defer recoverBackgroundPanic("auto-update-loop")
+		ctrl.runAutoUpdateLoop(loopCtx)
+	}()
+}
+
+func (h *HTTPHandler) selfUpdateAPI(w http.ResponseWriter, r *http.Request, token string) {
+	ctrl := h.selfUpdate.Load()
+	switch r.Method {
+	case http.MethodGet:
+		if len(r.URL.Query()) != 0 {
+			writeError(w, 400, "unexpected query parameters")
+			return
+		}
+		writeJSON(w, 200, ctrl.Status(r.Context()))
+	case http.MethodPost:
+		if !h.mutation(w, r) || !h.csrf(w, r, token) {
+			return
+		}
+		if len(r.URL.Query()) != 0 {
+			writeError(w, 400, "unexpected query parameters")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16*1024)
+		defer r.Body.Close()
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			writeError(w, 400, "invalid JSON request")
+			return
+		}
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+			var body struct{}
+			dec := json.NewDecoder(bytes.NewReader(trimmed))
+			dec.DisallowUnknownFields()
+			if err := dec.Decode(&body); err != nil {
+				writeError(w, 400, "invalid JSON request")
+				return
+			}
+			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+				writeError(w, 400, "one JSON object required")
+				return
+			}
+		}
+		status, err := ctrl.StartApply(r.Context())
+		if errors.Is(err, errSelfUpdateUnavailable) {
+			writeError(w, 409, status.Reason)
+			return
+		}
+		if err != nil {
+			writeError(w, 500, err.Error())
+			return
+		}
+		writeJSON(w, 202, status)
+	default:
+		writeError(w, 405, "method not allowed")
+	}
+}

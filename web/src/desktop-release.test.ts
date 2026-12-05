@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { formatByteSize, readDesktopReleaseCheck } from "./desktop-release";
+import {
+  formatByteSize,
+  readDesktopReleaseCheck,
+  readSelfUpdateStatus,
+} from "./desktop-release";
 
 function validView() {
   return {
@@ -75,5 +79,37 @@ describe("readDesktopReleaseCheck", () => {
     const badTag = validView();
     badTag.releaseTag = "v0.1.38";
     expect(() => readDesktopReleaseCheck(badTag)).toThrow();
+  });
+});
+
+describe("readSelfUpdateStatus", () => {
+  it("parses valid status snapshots and normalizes optional fields", () => {
+    const parsed = readSelfUpdateStatus({
+      canApply: true,
+      autoUpdateActive: true,
+      phase: "restarting",
+      currentVersion: "0.7.1",
+      targetVersion: "0.7.2",
+      signatureVerified: true,
+      restarting: true,
+    });
+    expect(parsed.canApply).toBe(true);
+    expect(parsed.autoUpdateActive).toBe(true);
+    expect(parsed.phase).toBe("restarting");
+    expect(parsed.targetVersion).toBe("0.7.2");
+    expect(parsed.restarting).toBe(true);
+    expect(parsed.rolledBack).toBe(false);
+  });
+
+  it("rejects malformed or unknown phases", () => {
+    expect(() => readSelfUpdateStatus(null)).toThrow();
+    expect(() =>
+      readSelfUpdateStatus({
+        canApply: true,
+        autoUpdateActive: false,
+        phase: "invalid-phase",
+        currentVersion: "0.7.1",
+      }),
+    ).toThrow();
   });
 });

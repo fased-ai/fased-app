@@ -8,7 +8,9 @@ import { Badge, Disclosure, ToggleSwitch } from "./shared";
 import {
   formatByteSize,
   readDesktopReleaseCheck,
+  readSelfUpdateStatus,
   type DesktopReleaseCheckView,
+  type SelfUpdateStatusView,
 } from "../desktop-release";
 import {
   readUpdatePreferences,
@@ -20,7 +22,7 @@ import "../updates.css";
 export function ApplicationUpdatesPanel() {
   const { t } = useUI();
   const core = useCore();
-  const { setAppUpdate } = useWorkspace();
+  const { appUpdate, setAppUpdate } = useWorkspace();
   const request = core.request;
   const [prefs, setPrefs] = useState<UpdatePreferencesView | null>(null);
   const [error, setError] = useState("");
@@ -30,20 +32,45 @@ export function ApplicationUpdatesPanel() {
     useState<DesktopReleaseCheckView | null>(null);
   const [desktopReleaseError, setDesktopReleaseError] = useState("");
   const [desktopReleaseBusy, setDesktopReleaseBusy] = useState(false);
+  const [selfUpdate, setSelfUpdate] = useState<SelfUpdateStatusView | null>(
+    null,
+  );
+  const [applyBusy, setApplyBusy] = useState(false);
+  const [applyError, setApplyError] = useState("");
   const epoch = useRef(0);
+  const pollTimer = useRef<number | null>(null);
+
+  const stopPolling = useCallback(() => {
+    if (pollTimer.current !== null) {
+      window.clearTimeout(pollTimer.current);
+      pollTimer.current = null;
+    }
+  }, []);
 
   const refresh = useCallback(async () => {
     const n = ++epoch.current;
-    try {
-      const next = readUpdatePreferences(await request("updates/preferences"));
-      if (n === epoch.current) {
-        setPrefs(next);
+    const [prefsRes, selfRes] = await Promise.allSettled([
+      request("updates/preferences"),
+      request("updates/apply"),
+    ]);
+    if (n !== epoch.current) return;
+    if (prefsRes.status === "fulfilled") {
+      try {
+        setPrefs(readUpdatePreferences(prefsRes.value));
         setError("");
-      }
-    } catch {
-      if (n === epoch.current) {
+      } catch {
         setPrefs(null);
         setError("Update status unavailable. Refresh and try again.");
+      }
+    } else {
+      setPrefs(null);
+      setError("Update status unavailable. Refresh and try again.");
+    }
+    if (selfRes.status === "fulfilled") {
+      try {
+        setSelfUpdate(readSelfUpdateStatus(selfRes.value));
+      } catch {
+        setSelfUpdate(null);
       }
     }
   }, [request]);
@@ -51,14 +78,19 @@ export function ApplicationUpdatesPanel() {
   useEffect(() => {
     if (core.mode === "ready") void refresh();
     else {
+      stopPolling();
       setPrefs(null);
       setDesktopRelease(null);
       setDesktopReleaseError("");
+      setSelfUpdate(null);
+      setApplyBusy(false);
+      setApplyError("");
     }
     return () => {
       epoch.current++;
+      stopPolling();
     };
-  }, [core.mode, refresh]);
+  }, [core.mode, refresh, stopPolling]);
 
   async function checkDesktopRelease() {
     setDesktopReleaseBusy(true);
@@ -81,6 +113,101 @@ export function ApplicationUpdatesPanel() {
       );
     } finally {
       setDesktopReleaseBusy(false);
+    }
+  }
+
+  function scheduleHealthPoll(pollEpoch: number, attempt: number) {
+    stopPolling();
+    pollTimer.current = window.setTimeout(
+      () => {
+        void (async () => {
+          if (pollEpoch !== epoch.current) return;
+          try {
+            const res = await fetch("/api/v1/health", { cache: "no-store" });
+            if (res.ok) {
+              let nextVer = "";
+              try {
+                const json = (await res.json()) as { version?: string };
+                if (typeof json.version === "string") nextVer = json.version;
+              } catch {
+                // Ignore parse issues and check attempt threshold.
+              }
+              if (attempt >= 1 || (nextVer && nextVer !== core.version)) {
+                window.location.reload();
+                return;
+              }
+            }
+          } catch {
+            // Expected briefly while syscall.Exec restarts Fased Core.
+          }
+          if (pollEpoch !== epoch.current) return;
+          if (attempt >= 45) {
+            setApplyBusy(false);
+            setApplyError(t("Restart timed out. Refresh the page."));
+            return;
+          }
+          scheduleHealthPoll(pollEpoch, attempt + 1);
+        })();
+      },
+      attempt === 0 ? 500 : 1000,
+    );
+  }
+
+  function scheduleSelfUpdatePoll(pollEpoch: number, delayMs: number) {
+    stopPolling();
+    pollTimer.current = window.setTimeout(() => {
+      void (async () => {
+        if (pollEpoch !== epoch.current) return;
+        try {
+          const next = readSelfUpdateStatus(await request("updates/apply"));
+          if (pollEpoch !== epoch.current) return;
+          setSelfUpdate(next);
+          if (next.phase === "restarting" || next.restarting) {
+            scheduleHealthPoll(pollEpoch, 0);
+            return;
+          }
+          if (next.phase === "up_to_date") {
+            setApplyBusy(false);
+            void refresh();
+            void checkDesktopRelease();
+            return;
+          }
+          if (next.phase === "error") {
+            setApplyBusy(false);
+            setApplyError(next.lastError || t("Could not start update."));
+            return;
+          }
+          scheduleSelfUpdatePoll(pollEpoch, 1000);
+        } catch {
+          if (pollEpoch !== epoch.current) return;
+          scheduleHealthPoll(pollEpoch, 0);
+        }
+      })();
+    }, delayMs);
+  }
+
+  async function applySelfUpdate() {
+    if (applyBusy || busy || !selfUpdate?.canApply) return;
+    stopPolling();
+    const pollEpoch = epoch.current;
+    setApplyBusy(true);
+    setApplyError("");
+    try {
+      const next = readSelfUpdateStatus(
+        await request("updates/apply", "POST", {}),
+      );
+      if (pollEpoch !== epoch.current) return;
+      setSelfUpdate(next);
+      if (next.phase === "restarting" || next.restarting) {
+        scheduleHealthPoll(pollEpoch, 0);
+        return;
+      }
+      scheduleSelfUpdatePoll(pollEpoch, 1000);
+    } catch (e) {
+      setApplyBusy(false);
+      setApplyError(
+        e instanceof Error ? e.message : t("Could not start update."),
+      );
     }
   }
 
@@ -137,20 +264,58 @@ export function ApplicationUpdatesPanel() {
             <div className="desktop-release">
               <div className="desktop-release-head">
                 <span>{t("Desktop release")}</span>
-                <button
-                  type="button"
-                  className="secondary"
-                  disabled={desktopReleaseBusy || busy}
-                  onClick={() => void checkDesktopRelease()}
-                >
-                  {desktopReleaseBusy
-                    ? t("Checking…")
-                    : t("Check desktop release")}
-                </button>
+                <div className="desktop-release-actions">
+                  <button
+                    type="button"
+                    className="secondary"
+                    disabled={desktopReleaseBusy || busy || applyBusy}
+                    onClick={() => void checkDesktopRelease()}
+                  >
+                    {desktopReleaseBusy
+                      ? t("Checking…")
+                      : t("Check desktop release")}
+                  </button>
+                  {selfUpdate?.canApply &&
+                    (desktopRelease?.updateAvailable ||
+                      appUpdate.available ||
+                      applyBusy ||
+                      selfUpdate.phase === "applying" ||
+                      selfUpdate.phase === "restarting") && (
+                      <button
+                        type="button"
+                        className="primary"
+                        disabled={
+                          applyBusy ||
+                          busy ||
+                          selfUpdate.phase === "applying" ||
+                          selfUpdate.phase === "restarting"
+                        }
+                        onClick={() => void applySelfUpdate()}
+                      >
+                        {selfUpdate.phase === "restarting"
+                          ? t("Restarting Fased…")
+                          : applyBusy || selfUpdate.phase === "applying"
+                            ? t("Updating…")
+                            : t("Update now")}
+                      </button>
+                    )}
+                </div>
               </div>
+              {applyError && (
+                <p role="alert">
+                  {applyError}
+                  {selfUpdate?.rolledBack ? ` (${t("Rolled back")})` : ""}
+                </p>
+              )}
               {desktopReleaseError && (
                 <p role="alert">{t(desktopReleaseError)}</p>
               )}
+              {desktopRelease?.updateAvailable &&
+                selfUpdate &&
+                !selfUpdate.canApply &&
+                selfUpdate.reason && (
+                  <p className="subtle">{selfUpdate.reason}</p>
+                )}
               {desktopRelease && (
                 <>
                   <div className="desktop-release-head">
@@ -231,11 +396,16 @@ export function ApplicationUpdatesPanel() {
                     <option value="automatic">{t("Automatic")}</option>
                   </select>
                 </label>
-                {prefs.policy.mode === "automatic" && !prefs.installAllowed && (
-                  <p className="subtle">
-                    {t("Automatic installation is not active.")}
-                  </p>
-                )}
+                {prefs.policy.mode === "automatic" &&
+                  (selfUpdate?.autoUpdateActive ? (
+                    <p className="subtle">{t("Automatic updates active")}</p>
+                  ) : (
+                    !prefs.installAllowed && (
+                      <p className="subtle">
+                        {t("Automatic installation is not active.")}
+                      </p>
+                    )
+                  ))}
                 <ToggleSwitch
                   checked={prefs.policy.notify}
                   disabled={busy}

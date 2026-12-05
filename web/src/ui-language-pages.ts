@@ -34,6 +34,37 @@ export const pageCopy = {
     "自动安装尚未启用。",
     "자동 설치가 활성화되지 않았습니다.",
   ],
+  "Automatic updates active": [
+    "Автоматические обновления активны",
+    "Actualizaciones automáticas activas",
+    "自动更新已启用",
+    "자동 업데이트 활성",
+  ],
+  "Update now": [
+    "Обновить сейчас",
+    "Actualizar ahora",
+    "立即更新",
+    "지금 업데이트",
+  ],
+  "Updating…": ["Обновление…", "Actualizando…", "正在更新…", "업데이트 중…"],
+  "Restarting Fased…": [
+    "Перезапуск Fased…",
+    "Reiniciando Fased…",
+    "正在重启 Fased…",
+    "Fased 재시작 중…",
+  ],
+  "Could not start update.": [
+    "Не удалось запустить обновление.",
+    "No se pudo iniciar la actualización.",
+    "无法启动更新。",
+    "업데이트를 시작할 수 없습니다.",
+  ],
+  "Restart timed out. Refresh the page.": [
+    "Превышено время перезапуска. Обновите страницу.",
+    "Se agotó el tiempo de reinicio. Recarga la página.",
+    "重启超时，请刷新页面。",
+    "재시작 시간이 초과되었습니다. 페이지를 새로고침하세요.",
+  ],
   "Schedule and version": [
     "Расписание и версия",
     "Horario y versión",
