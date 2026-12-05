@@ -1642,7 +1642,6 @@ export const trCopy: Record<string, string> = {
   new: "yeni",
   total: "toplam",
   Channel: "Kanal",
-  "Fased Fast-Lane": "Fased Hızlı Hat",
   "Privacy & Zero Telemetry": "Gizlilik ve Sıfır Telemetri",
   "Local-first": "Önce yerel",
   "Background telemetry": "Arka plan telemetrisi",

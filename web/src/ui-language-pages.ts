@@ -5237,12 +5237,6 @@ export const pageCopy = {
   new: ["новых", "nuevos", "新增", "신규"],
   total: ["всего", "en total", "总计", "전체"],
   Channel: ["Канал", "Canal", "通道", "채널"],
-  "Fased Fast-Lane": [
-    "Fased Fast-Lane",
-    "Fased Fast-Lane",
-    "Fased 高速通道",
-    "Fased 패스트레인",
-  ],
   "Privacy & Zero Telemetry": [
     "Приватность и ноль телеметрии",
     "Privacidad y cero telemetría",
