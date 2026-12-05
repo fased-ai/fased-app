@@ -1,5 +1,17 @@
 /* WEN Muted Pro Viewport-Locked Chat Workspace (#chat) */
 .wt .cht-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  background: var(--wt-bg);
+}
+
+.wt .cht-body {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
   gap: 8px;
@@ -8,15 +20,15 @@
   min-height: 0;
   padding: 8px 14px 10px;
   overflow: hidden;
-  background: var(--wt-bg);
 }
 
 .wt .cht-loading-panel {
-  grid-column: 1 / -1;
   display: flex;
   align-items: center;
   justify-content: center;
+  flex: 1 1 auto;
   min-height: 220px;
+  margin: 8px 14px 10px;
   padding: 20px;
   background: var(--wt-surface);
   border-radius: var(--radius);
@@ -32,7 +44,7 @@
 }
 
 /* Left Rail: Agent Switcher + Search + Thread List */
-.wt .cht-shell > aside.cht-rail {
+.wt .cht-body > aside.cht-rail {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -231,15 +243,9 @@
   overflow: hidden;
 }
 
-/* Single Slim 44px Header */
-.wt .cht-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--wt-border);
-  flex-shrink: 0;
+/* Full-Bleed Top Subbar Controls */
+.wt .cht-subbar-left {
+  flex: 1 1 auto;
   min-width: 0;
 }
 
@@ -247,21 +253,6 @@
   display: none;
   align-items: center;
   gap: 5px;
-  flex-shrink: 0;
-}
-
-.wt .cht-heading {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--wt-text);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.wt .cht-header-sep {
-  color: var(--wt-muted);
-  font-size: 13px;
   flex-shrink: 0;
 }
 
@@ -273,7 +264,8 @@
   min-width: 0;
 }
 
-.wt .cht-thread-heading-title {
+.wt .cht-thread-heading-title,
+.wt .cht-thread-heading-idle {
   margin: 0;
   font-size: 13px;
   font-weight: 500;
@@ -282,6 +274,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+
+.wt .cht-thread-heading-idle {
+  color: var(--wt-muted);
 }
 
 .wt .cht-rename-form {
@@ -977,7 +973,7 @@
   border-color: var(--wt-border);
 }
 
-.wt form.cht-composer > label.chat-input {
+.wt form.cht-composer > label.cht-input {
   grid-column: 1 / -1;
   min-width: 0;
   margin: 0;
@@ -1063,7 +1059,7 @@
   background: var(--wt-raised);
 }
 
-.wt .cht-composer .chat-composer-toolbar > button.cht-tools-chip {
+.wt .cht-composer .cht-composer-toolbar > button.cht-tools-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1083,17 +1079,17 @@
   cursor: pointer;
 }
 
-.wt .cht-composer .chat-composer-toolbar > button.cht-tools-chip:hover {
+.wt .cht-composer .cht-composer-toolbar > button.cht-tools-chip:hover {
   background: var(--wt-surface);
   color: var(--wt-text);
 }
 
-.wt .cht-composer .chat-composer-toolbar > button.cht-tools-chip.is-on {
+.wt .cht-composer .cht-composer-toolbar > button.cht-tools-chip.is-on {
   background: var(--wt-raised-2);
   color: var(--wt-text);
 }
 
-.wt .cht-composer .chat-composer-toolbar > button.cht-provider-btn {
+.wt .cht-composer .cht-composer-toolbar > button.cht-provider-btn {
   flex: 0 0 28px;
   width: 28px;
   height: 28px;
@@ -1107,18 +1103,22 @@
 }
 
 .wt .cht-voice-btn.is-listening {
-  background: var(--wt-coral);
-  color: var(--wt-on-accent);
+  background: var(--shell-primary);
+  color: var(--shell-primary-text);
 }
 
 .wt .cht-composer .cht-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 34px;
   height: 34px;
   min-width: 34px;
   min-height: 34px;
+  padding: 0;
   border-radius: 50%;
-  background: var(--wt-coral);
-  color: var(--wt-on-accent);
+  background: var(--shell-primary);
+  color: var(--shell-primary-text);
   border: 0;
   cursor: pointer;
 }
@@ -1129,10 +1129,14 @@
 }
 
 .wt .cht-composer .cht-stop-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 34px;
   height: 34px;
   min-width: 34px;
   min-height: 34px;
+  padding: 0;
   border-radius: 50%;
   background: var(--wt-raised-2);
   color: var(--wt-text);
@@ -1433,7 +1437,7 @@
 
 /* Responsive Mobile Layout */
 @media (max-width: 768px) {
-  .wt .cht-shell {
+  .wt .cht-body {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     padding: 6px;
@@ -1443,21 +1447,16 @@
     height: auto;
   }
 
-  .wt .cht-shell:not(.rail-open) > aside.cht-rail {
+  .wt .cht-shell:not(.rail-open) .cht-body > aside.cht-rail {
     display: none;
   }
 
-  .wt .cht-shell.rail-open {
+  .wt .cht-shell.rail-open .cht-body {
     grid-template-rows: minmax(0, 260px) minmax(0, 1fr);
   }
 
   :root.wt button.cht-mobile-rail-btn {
     display: inline-flex;
-  }
-
-  .wt .cht-header {
-    padding: 6px 10px;
-    flex-wrap: wrap;
   }
 
   .wt .cht-messages {

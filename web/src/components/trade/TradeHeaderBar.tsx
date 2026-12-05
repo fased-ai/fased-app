@@ -18,7 +18,7 @@ const SUB_TABS: readonly {
   { id: "terminal", label: "Terminal", testId: "trade-tab-terminal" },
   { id: "strategies", label: "Strategies", testId: "lab-tab-scripts" },
   { id: "pools", label: "Pools", testId: "trade-tab-pools" },
-  { id: "desk", label: "Paper Desk", testId: "lab-tab-desk" },
+  { id: "desk", label: "Desk", testId: "lab-tab-desk" },
   { id: "journal", label: "Journal", testId: "lab-tab-journal" },
 ];
 
@@ -41,7 +41,6 @@ export function routeForSubTab(tab: TradeSubTab): string {
 export function TradeHeaderBar({
   t,
   subTab,
-  hasLiveAccount,
   layout,
   syncCrosshair,
   showEvents,
@@ -57,7 +56,6 @@ export function TradeHeaderBar({
 }: {
   t: (key: string) => string;
   subTab: TradeSubTab;
-  hasLiveAccount: boolean;
   layout: TradeLayoutMode;
   syncCrosshair: boolean;
   showEvents: boolean;
@@ -72,132 +70,108 @@ export function TradeHeaderBar({
   onToggleKill: (active: boolean) => void;
 }) {
   return (
-    <>
-      <header className="trd-subbar">
-        <div className="trd-subbar-left">
-          <div className="trd-title-cluster">
-            <h1>{t("Trade")}</h1>
-            <span
-              className={`trd-mode-pill ${hasLiveAccount ? "is-live" : ""}`}
+    <header className="wt-subbar trd-subbar">
+      <div className="wt-subbar-left trd-subbar-left">
+        <h1 className="sr-only">{t("Trade")}</h1>
+
+        <div
+          className="wt-subbar-nav"
+          role="tablist"
+          aria-label={t("Trade views")}
+        >
+          {SUB_TABS.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              data-testid={item.testId}
+              aria-selected={subTab === item.id}
+              className={`wt-subbar-tab ${subTab === item.id ? "is-active" : ""}`}
+              onClick={() => onNavigateTab(item.id)}
             >
-              <i aria-hidden="true" />
-              <span>{t(hasLiveAccount ? "Live" : "Paper")}</span>
-            </span>
-          </div>
-
-          <div
-            className="wt-tabs-underline trd-nav-tabs"
-            role="tablist"
-            aria-label={t("Trade views")}
-          >
-            {SUB_TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="tab"
-                data-testid={item.testId}
-                aria-selected={subTab === item.id}
-                className={subTab === item.id ? "is-selected" : ""}
-                onClick={() => onNavigateTab(item.id)}
-              >
-                {t(item.label)}
-              </button>
-            ))}
-          </div>
+              {t(item.label)}
+            </button>
+          ))}
         </div>
+      </div>
 
-        <div className="trd-subbar-right">
-          {subTab === "terminal" && (
-            <>
-              <div
-                className="trd-layout-seg"
-                role="group"
-                aria-label={t("Grid layout")}
-              >
-                {LAYOUTS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={layout === item.id ? "is-selected" : ""}
-                    aria-pressed={layout === item.id}
-                    onClick={() => onSetLayout(item.id)}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
+      <div className="wt-subbar-actions trd-subbar-right">
+        {subTab === "terminal" && (
+          <>
+            <div
+              className="trd-layout-seg"
+              role="group"
+              aria-label={t("Grid layout")}
+            >
+              {LAYOUTS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={layout === item.id ? "is-selected" : ""}
+                  aria-pressed={layout === item.id}
+                  onClick={() => onSetLayout(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
 
-              <button
-                type="button"
-                className={`icon-button ${syncCrosshair ? "is-selected" : ""}`}
-                aria-label={t("Sync crosshairs")}
-                aria-pressed={syncCrosshair}
-                title={t("Sync crosshairs")}
-                onClick={onToggleCrosshair}
-              >
-                <Crosshair size={14} aria-hidden="true" />
-              </button>
-
-              <button
-                type="button"
-                className={`icon-button ${showEvents ? "is-selected" : ""}`}
-                aria-label={t("Events")}
-                aria-pressed={showEvents}
-                title={t("Events")}
-                onClick={onToggleEvents}
-              >
-                <Newspaper size={14} aria-hidden="true" />
-              </button>
-            </>
-          )}
-
-          <button
-            type="button"
-            className="icon-button"
-            aria-label={t("Data & Feeds")}
-            title={t("Data & Feeds")}
-            onClick={onOpenDataSettings}
-          >
-            <Settings size={14} aria-hidden="true" />
-          </button>
-
-          {killSwitchActive ? (
             <button
               type="button"
-              className="wt-btn-rose-sm"
-              disabled={tradeBusy}
-              onClick={() => onToggleKill(false)}
+              className={`f-icon-btn ${syncCrosshair ? "is-selected" : ""}`}
+              aria-label={t("Sync crosshairs")}
+              aria-pressed={syncCrosshair}
+              title={t("Sync crosshairs")}
+              onClick={onToggleCrosshair}
             >
-              <Shield size={13} aria-hidden="true" />
-              <span>{t("Resume trading")}</span>
+              <Crosshair size={14} aria-hidden="true" />
             </button>
-          ) : (
+
             <button
               type="button"
-              className="trade-mini-btn trade-danger-btn"
-              disabled={tradeBusy || !coreReady}
-              onClick={() => onToggleKill(true)}
+              className={`f-icon-btn ${showEvents ? "is-selected" : ""}`}
+              aria-label={t("Events")}
+              aria-pressed={showEvents}
+              title={t("Events")}
+              onClick={onToggleEvents}
             >
-              <Shield size={13} aria-hidden="true" />
-              <span>{t("Emergency stop")}</span>
+              <Newspaper size={14} aria-hidden="true" />
             </button>
-          )}
-        </div>
-      </header>
+          </>
+        )}
 
-      {killSwitchActive && (
-        <div className="trd-halt-banner" role="status">
-          <span>{t("Trading paused by emergency stop")}</span>
+        <button
+          type="button"
+          className="f-icon-btn"
+          aria-label={t("Data & Feeds")}
+          title={t("Data & Feeds")}
+          onClick={onOpenDataSettings}
+        >
+          <Settings size={14} aria-hidden="true" />
+        </button>
+
+        {killSwitchActive ? (
           <button
             type="button"
             className="wt-btn-rose-sm"
             disabled={tradeBusy}
             onClick={() => onToggleKill(false)}
           >
-            {t("Resume trading")}
+            <Shield size={13} aria-hidden="true" />
+            <span>{t("Resume trading")}</span>
           </button>
-        </div>
-      )}
-    </>
+        ) : (
+          <button
+            type="button"
+            className="trade-mini-btn trade-danger-btn"
+            disabled={tradeBusy || !coreReady}
+            onClick={() => onToggleKill(true)}
+          >
+            <Shield size={13} aria-hidden="true" />
+            <span>{t("Emergency stop")}</span>
+          </button>
+        )}
+      </div>
+    </header>
   );
 }

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useCore } from "../core";
 import { useUI } from "../ui-preferences";
 import { useWorkspace } from "../workspace";
+import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
 import {
   StepUpModal,
   type SummaryRow,
@@ -35,6 +36,7 @@ import { DATA_PLUGINS_CHANGED_EVENT, fetchDataPlugins } from "../data-plugins";
 import {
   approveDeskTicket,
   closeDeskPosition,
+  formatCurrencyUSD,
   getDeskState,
   listLabScripts,
   rejectDeskTicket,
@@ -1098,6 +1100,19 @@ export function TradeWorkspace() {
       ? enabledExchanges
       : ["hyperliquid", "binance", "kraken", "solana"];
   const hasLiveAccount = accounts.some((a) => a.executionMode === "live");
+  const openPositionsTotal = selectedVenueAccount
+    ? venuePositions.length
+    : openDeskPositions.length;
+  const openOrdersTotal = selectedVenueAccount
+    ? venueOrders.length + activeOrdersCount
+    : activeOrdersCount;
+  const activeBotsCount = bots.filter((b) => b.status === "running").length;
+  const equityDisplay = selectedVenueAccount
+    ? formatCurrencyUSD(selectedVenueAccount.accountValueUsd || 0)
+    : desk
+      ? formatCurrencyUSD(desk.account.equityUsd)
+      : "—";
+  const killActive = Boolean(trade?.killSwitchActive);
 
   if (core.mode !== "ready") {
     return (
@@ -1121,11 +1136,10 @@ export function TradeWorkspace() {
       <TradeHeaderBar
         t={t}
         subTab={subTab}
-        hasLiveAccount={hasLiveAccount}
         layout={config.layout}
         syncCrosshair={config.syncCrosshair}
         showEvents={showEvents}
-        killSwitchActive={Boolean(trade?.killSwitchActive)}
+        killSwitchActive={killActive}
         tradeBusy={tradeBusy}
         coreReady={core.mode === "ready"}
         onNavigateTab={(tab) => navigate(routeForSubTab(tab))}
@@ -1141,162 +1155,219 @@ export function TradeWorkspace() {
         onToggleKill={(active) => void handleToggleKill(active)}
       />
 
-      {subTab === "terminal" && (
-        <TradeTerminalGrid
-          t={t}
-          config={config}
-          activeTile={activeTile}
-          visibleTiles={visibleTiles}
-          enabledExchanges={enabledExchanges}
-          venueChoices={venueChoices}
-          isZeroState={isZeroState}
-          feedsChecking={feedsChecking}
-          streamClient={streamClient}
-          crosshairBus={crosshairBusRef.current ?? undefined}
-          labScripts={labScripts}
-          desk={desk}
-          openDeskPositions={openDeskPositions}
-          trade={trade}
-          accounts={accounts}
-          bots={bots}
-          solanaTriggers={solanaTriggers}
-          solanaBalance={solanaBalance}
-          selectedAccountId={selectedAccountId}
-          selectedVenueAccount={selectedVenueAccount}
-          venuePositions={venuePositions}
-          venueOrders={venueOrders}
-          activeOrdersCount={activeOrdersCount}
-          intelEvents={intelEvents}
-          showEvents={showEvents}
-          initialSolanaMint={initialSolanaMint}
-          prefillPrice={prefillPrice}
-          prefillSide={prefillSide}
-          composerTab={composerTab}
-          tradeBusy={tradeBusy}
-          deskBusy={deskBusy}
-          tradeError={tradeError}
-          tradeNotice={tradeNotice}
-          jupiterQuote={jupiterQuote}
-          agentProfiles={agents.profiles.map((p) => ({
-            id: p.id,
-            name: p.name,
-          }))}
-          onSelectActiveTile={(tileId) =>
-            setConfig((prev) =>
-              prev.activeTileId === tileId
-                ? prev
-                : { ...prev, activeTileId: tileId },
-            )
-          }
-          onUpdateTile={updateTile}
-          onAddDrawing={addDrawing}
-          onAddPaperOrder={addPaperOrder}
-          onClearOverlays={clearOverlays}
-          onLoadWatchlistItem={loadWatchlistItem}
-          onOpenNewsEvent={handleOpenNewsEvent}
-          onCreateTaskFromEvent={handleCreateTaskFromEvent}
-          onOpenDataSettings={() => openSettingsModal("data")}
-          onChangeOrderflowTab={(nextTab: OrderflowTab) =>
-            setConfig((prev) => ({ ...prev, orderflowTab: nextTab }))
-          }
-          onEvaluateTrades={() => void handleEvaluateTrades()}
-          onCancelTrade={(plId) => void handleCancelTrade(plId)}
-          onCancelVenueOrder={(acctId, ordId, sym) =>
-            void handleCancelVenueOrder(acctId, ordId, sym)
-          }
-          onPickPrice={(price, side) => {
-            setComposerTab("manual");
-            setPrefillPrice({ price, side, nonce: Date.now() });
-          }}
-          onToggleSolanaTrigger={(id, st) =>
-            void handleToggleSolanaTrigger(id, st)
-          }
-          onCancelSolanaTrigger={(id) => void handleCancelSolanaTrigger(id)}
-          onDeleteSolanaTrigger={(id) => void handleDeleteSolanaTrigger(id)}
-          onApproveTicket={(tkId) => void handleApproveTicket(tkId)}
-          onRejectTicket={(tkId) => void handleRejectTicket(tkId)}
-          onClosePosition={(posId) => void handleClosePosition(posId)}
-          onBotAction={(bId, act) => void handleBotAction(bId, act)}
-          onDeleteBot={(bId) => void handleDeleteBot(bId)}
-          onChangeComposerTab={setComposerTab}
-          onOpenStrategies={() => navigate("trade/strategies")}
-          onCreateBot={(req) => void handleCreateBot(req)}
-          onAccountChange={(nextId) => setSelectedAccountId(nextId)}
-          onManageWallets={() => navigate("wallets/overview")}
-          onClearJupiterQuote={() => setJupiterQuote(null)}
-          onSubmitTrade={(req) => void handleSubmitTrade(req)}
-          onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}
-          onExecuteJupiterSwap={(req) => void handleExecuteJupiterSwap(req)}
-          onCreateSolanaTrigger={(req) => handleCreateSolanaTrigger(req)}
-        />
-      )}
+      <div className="trd-body">
+        {killActive && (
+          <div className="trd-halt-banner" role="status">
+            <span>{t("Trading paused by emergency stop")}</span>
+            <button
+              type="button"
+              className="wt-btn-rose-sm"
+              disabled={tradeBusy}
+              onClick={() => void handleToggleKill(false)}
+            >
+              {t("Resume trading")}
+            </button>
+          </div>
+        )}
 
-      {subTab === "strategies" && (
-        <TradeStrategiesTab
-          defaultVenue={activeTile?.venue ?? "hyperliquid"}
-          defaultSymbol={activeTile?.symbol ?? "BTC"}
-          defaultInterval={activeTile?.interval ?? "1h"}
-          onScriptsChanged={setLabScripts}
-          onPlotOnChart={handlePlotStrategyOnChart}
-          onOpenTasksTrigger={() => navigate("tasks")}
-        />
-      )}
-
-      {subTab === "desk" && (
-        <TradeDeskTab
-          defaultVenue={activeTile?.venue ?? "hyperliquid"}
-          defaultSymbol={activeTile?.symbol ?? "BTC"}
-          defaultInterval={activeTile?.interval ?? "1h"}
-          scripts={labScripts}
-          onDeskChanged={setDesk}
-        />
-      )}
-
-      {subTab === "pools" && (
-        <SolanaDeFiPanel
-          core={core}
-          wallets={solanaWallets}
-          t={t}
-          onSwapToken={(mint, symbol) => {
-            const firstNative = solanaWallets.find(
-              (w) => w.custody === "native_signer",
-            );
-            if (firstNative) {
-              setTradeSolanaHandoff({
-                walletId: firstNative.id,
-                walletHandle: firstNative.handle,
-                mint,
-                symbol,
-              });
+        {subTab === "terminal" && (
+          <TradeTerminalGrid
+            t={t}
+            config={config}
+            activeTile={activeTile}
+            visibleTiles={visibleTiles}
+            enabledExchanges={enabledExchanges}
+            venueChoices={venueChoices}
+            isZeroState={isZeroState}
+            feedsChecking={feedsChecking}
+            streamClient={streamClient}
+            crosshairBus={crosshairBusRef.current ?? undefined}
+            labScripts={labScripts}
+            desk={desk}
+            openDeskPositions={openDeskPositions}
+            trade={trade}
+            accounts={accounts}
+            bots={bots}
+            solanaTriggers={solanaTriggers}
+            solanaBalance={solanaBalance}
+            selectedAccountId={selectedAccountId}
+            selectedVenueAccount={selectedVenueAccount}
+            venuePositions={venuePositions}
+            venueOrders={venueOrders}
+            activeOrdersCount={activeOrdersCount}
+            intelEvents={intelEvents}
+            showEvents={showEvents}
+            initialSolanaMint={initialSolanaMint}
+            prefillPrice={prefillPrice}
+            prefillSide={prefillSide}
+            composerTab={composerTab}
+            tradeBusy={tradeBusy}
+            deskBusy={deskBusy}
+            tradeError={tradeError}
+            tradeNotice={tradeNotice}
+            jupiterQuote={jupiterQuote}
+            agentProfiles={agents.profiles.map((p) => ({
+              id: p.id,
+              name: p.name,
+            }))}
+            onSelectActiveTile={(tileId) =>
+              setConfig((prev) =>
+                prev.activeTileId === tileId
+                  ? prev
+                  : { ...prev, activeTileId: tileId },
+              )
             }
-            navigate("trade");
-          }}
-          onOpenTasks={(draft) => {
-            if (draft) {
-              try {
-                sessionStorage.setItem(
-                  "fased.task.draft.v1",
-                  JSON.stringify({
-                    name: draft.title,
-                    goalDomain: "trading",
-                    goalObjective: draft.description,
-                    scheduleKind: draft.cron ? "cron" : "interval",
-                    cronExpr: draft.cron || undefined,
-                    walletHandle: draft.walletHandle || undefined,
-                    venue: "solana",
-                    symbol: draft.symbol || undefined,
-                  }),
-                );
-              } catch {}
+            onUpdateTile={updateTile}
+            onAddDrawing={addDrawing}
+            onAddPaperOrder={addPaperOrder}
+            onClearOverlays={clearOverlays}
+            onLoadWatchlistItem={loadWatchlistItem}
+            onOpenNewsEvent={handleOpenNewsEvent}
+            onCreateTaskFromEvent={handleCreateTaskFromEvent}
+            onOpenDataSettings={() => openSettingsModal("data")}
+            onChangeOrderflowTab={(nextTab: OrderflowTab) =>
+              setConfig((prev) => ({ ...prev, orderflowTab: nextTab }))
             }
-            navigate("tasks");
-          }}
-        />
-      )}
+            onEvaluateTrades={() => void handleEvaluateTrades()}
+            onCancelTrade={(plId) => void handleCancelTrade(plId)}
+            onCancelVenueOrder={(acctId, ordId, sym) =>
+              void handleCancelVenueOrder(acctId, ordId, sym)
+            }
+            onPickPrice={(price, side) => {
+              setComposerTab("manual");
+              setPrefillPrice({ price, side, nonce: Date.now() });
+            }}
+            onToggleSolanaTrigger={(id, st) =>
+              void handleToggleSolanaTrigger(id, st)
+            }
+            onCancelSolanaTrigger={(id) => void handleCancelSolanaTrigger(id)}
+            onDeleteSolanaTrigger={(id) => void handleDeleteSolanaTrigger(id)}
+            onApproveTicket={(tkId) => void handleApproveTicket(tkId)}
+            onRejectTicket={(tkId) => void handleRejectTicket(tkId)}
+            onClosePosition={(posId) => void handleClosePosition(posId)}
+            onBotAction={(bId, act) => void handleBotAction(bId, act)}
+            onDeleteBot={(bId) => void handleDeleteBot(bId)}
+            onChangeComposerTab={setComposerTab}
+            onOpenStrategies={() => navigate("trade/strategies")}
+            onCreateBot={(req) => void handleCreateBot(req)}
+            onAccountChange={(nextId) => setSelectedAccountId(nextId)}
+            onManageWallets={() => navigate("wallets/overview")}
+            onClearJupiterQuote={() => setJupiterQuote(null)}
+            onSubmitTrade={(req) => void handleSubmitTrade(req)}
+            onQuoteJupiterSwap={(req) => handleQuoteJupiterSwap(req)}
+            onExecuteJupiterSwap={(req) => void handleExecuteJupiterSwap(req)}
+            onCreateSolanaTrigger={(req) => handleCreateSolanaTrigger(req)}
+          />
+        )}
 
-      {subTab === "journal" && (
-        <TradeJournalTab defaultSymbol={activeTile?.symbol ?? "BTC"} />
-      )}
+        {subTab === "strategies" && (
+          <TradeStrategiesTab
+            defaultVenue={activeTile?.venue ?? "hyperliquid"}
+            defaultSymbol={activeTile?.symbol ?? "BTC"}
+            defaultInterval={activeTile?.interval ?? "1h"}
+            onScriptsChanged={setLabScripts}
+            onPlotOnChart={handlePlotStrategyOnChart}
+            onOpenTasksTrigger={() => navigate("tasks")}
+          />
+        )}
+
+        {subTab === "desk" && (
+          <TradeDeskTab
+            defaultVenue={activeTile?.venue ?? "hyperliquid"}
+            defaultSymbol={activeTile?.symbol ?? "BTC"}
+            defaultInterval={activeTile?.interval ?? "1h"}
+            scripts={labScripts}
+            onDeskChanged={setDesk}
+          />
+        )}
+
+        {subTab === "pools" && (
+          <SolanaDeFiPanel
+            core={core}
+            wallets={solanaWallets}
+            t={t}
+            onSwapToken={(mint, symbol) => {
+              const firstNative = solanaWallets.find(
+                (w) => w.custody === "native_signer",
+              );
+              if (firstNative) {
+                setTradeSolanaHandoff({
+                  walletId: firstNative.id,
+                  walletHandle: firstNative.handle,
+                  mint,
+                  symbol,
+                });
+              }
+              navigate("trade");
+            }}
+            onOpenTasks={(draft) => {
+              if (draft) {
+                try {
+                  sessionStorage.setItem(
+                    "fased.task.draft.v1",
+                    JSON.stringify({
+                      name: draft.title,
+                      goalDomain: "trading",
+                      goalObjective: draft.description,
+                      scheduleKind: draft.cron ? "cron" : "interval",
+                      cronExpr: draft.cron || undefined,
+                      walletHandle: draft.walletHandle || undefined,
+                      venue: "solana",
+                      symbol: draft.symbol || undefined,
+                    }),
+                  );
+                } catch {}
+              }
+              navigate("tasks");
+            }}
+          />
+        )}
+
+        {subTab === "journal" && (
+          <TradeJournalTab defaultSymbol={activeTile?.symbol ?? "BTC"} />
+        )}
+      </div>
+
+      <WorkspaceTelemetry
+        left={
+          <>
+            <span className="wt-tbar-item">
+              <i
+                className={`wt-tbar-dot ${killActive ? "is-danger" : hasLiveAccount ? "" : "is-muted"}`}
+                aria-hidden="true"
+              />
+              <b>{t(hasLiveAccount ? "Live" : "Paper")}</b>
+            </span>
+            {activeTile && (
+              <span className="wt-tbar-item f-mono">
+                <b>{activeTile.symbol}</b>
+                <span>{venueDisplayName(activeTile.venue)}</span>
+              </span>
+            )}
+            <span className="wt-tbar-item f-mono">
+              {t("Positions")} <b>{openPositionsTotal}</b>
+            </span>
+            <span className="wt-tbar-item f-mono">
+              {t("Orders")} <b>{openOrdersTotal}</b>
+            </span>
+            <span className="wt-tbar-item f-mono">
+              {t("Bots")} <b>{activeBotsCount}</b>
+            </span>
+          </>
+        }
+        right={
+          <>
+            <span className="wt-tbar-item f-mono">
+              {t("Equity")} <b>{equityDisplay}</b>
+            </span>
+            {enabledExchanges !== null && (
+              <span className="wt-tbar-item f-mono">
+                {t("Feeds")} <b>{enabledExchanges.length}</b>
+              </span>
+            )}
+          </>
+        }
+      />
 
       <StepUpModal
         mode={stepUp.stepUpMode}

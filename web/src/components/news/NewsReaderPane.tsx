@@ -109,11 +109,14 @@ export function NewsReaderPane({
                   {selectedEvent.region.toUpperCase()}
                 </span>
               )}
-              {selectedEvent.scoreProvider && (
-                <span className="f-pill f-mono">
-                  {selectedEvent.scoreProvider}
-                </span>
-              )}
+              {selectedEvent.scoreProvider &&
+                !selectedEvent.scoreProvider
+                  .toLowerCase()
+                  .startsWith("deterministic") && (
+                  <span className="f-pill f-mono">
+                    {selectedEvent.scoreProvider}
+                  </span>
+                )}
             </div>
 
             {selectedEvent.summary && (
