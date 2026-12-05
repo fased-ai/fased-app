@@ -82,6 +82,7 @@ describe("wallet-helpers", () => {
     expect(rpcProviderLabel("https://api.devnet.solana.com")).toBe(
       "Public Solana",
     );
+    expect(rpcProviderLabel("https://rpc.fased.ai")).toBe("rpc.fased.ai");
   });
 
   it("builds Helius RPC URLs and blocks cross-cluster mismatches", () => {
