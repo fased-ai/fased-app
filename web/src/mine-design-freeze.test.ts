@@ -976,6 +976,9 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(
       sanitizeMineDisplayPrefs({ layoutPreset: "focus" }).layoutPreset,
     ).toBe("default");
+    expect(sanitizeMineDisplayPrefs({ layoutPreset: "pro" }).layoutPreset).toBe(
+      "pro",
+    );
     expect(cleanPrefs.chartHeightPx).toBe(380);
     expect(
       sanitizeMineDisplayPrefs({ chartHeightPx: 999 }).chartHeightPx,

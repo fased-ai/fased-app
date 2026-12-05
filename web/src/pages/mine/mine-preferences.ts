@@ -4,7 +4,7 @@
 import type { SoundMode } from "./mine-trading-ux";
 
 export type FontScalePref = "compact" | "default" | "large";
-export type LayoutPresetPref = "default" | "flipped";
+export type LayoutPresetPref = "default" | "flipped" | "pro";
 export type CornerStylePref = "sharp" | "soft";
 
 export interface MineDisplayPrefs {
@@ -65,13 +65,15 @@ export function sanitizeMineDisplayPrefs(raw: unknown): MineDisplayPrefs {
       ? (src.soundMode as SoundMode)
       : DEFAULT_MINE_DISPLAY_PREFS.soundMode,
     layoutPreset:
-      src.layoutPreset === "trader" || src.layoutPreset === "flipped"
-        ? "flipped"
-        : src.layoutPreset === "standard" ||
-            src.layoutPreset === "focus" ||
-            src.layoutPreset === "default"
-          ? "default"
-          : DEFAULT_MINE_DISPLAY_PREFS.layoutPreset,
+      src.layoutPreset === "pro"
+        ? "pro"
+        : src.layoutPreset === "trader" || src.layoutPreset === "flipped"
+          ? "flipped"
+          : src.layoutPreset === "standard" ||
+              src.layoutPreset === "focus" ||
+              src.layoutPreset === "default"
+            ? "default"
+            : DEFAULT_MINE_DISPLAY_PREFS.layoutPreset,
     cornerStyle: ALLOWED_CORNERS.includes(src.cornerStyle as CornerStylePref)
       ? (src.cornerStyle as CornerStylePref)
       : DEFAULT_MINE_DISPLAY_PREFS.cornerStyle,
