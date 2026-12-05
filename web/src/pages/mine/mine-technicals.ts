@@ -297,7 +297,7 @@ function summarizeGauge(
 export function computeRetailTechnicals(
   rawBars: readonly OhlcBar[],
 ): TechnicalsReport {
-  const bars = rawBars.filter(
+  const bars = (Array.isArray(rawBars) ? rawBars : []).filter(
     (b) =>
       b &&
       Number.isFinite(b.open) &&

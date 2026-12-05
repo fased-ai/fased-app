@@ -1401,7 +1401,22 @@
 }
 
 .mine-allocation-chart.is-interactive {
-  cursor: crosshair;
+  cursor: ns-resize;
+}
+
+.wrx-modal-distribution .mine-allocation-chart {
+  height: 148px;
+  min-height: 148px;
+  padding-top: 20px;
+}
+
+.wrx-modal-distribution .mine-bar {
+  height: 100%;
+}
+
+.wrx-modal-distribution .mine-bin-group {
+  height: calc(100% - 20px);
+  min-height: 0;
 }
 
 .mine-bar {
@@ -1462,7 +1477,7 @@
   display: block;
   flex: 1 1 0;
   min-width: 0;
-  min-height: 2px;
+  min-height: 0;
   max-height: 100%;
   height: var(--microbar-height);
   background: var(--wt-raised-2);
@@ -1470,6 +1485,7 @@
 }
 
 .mine-bin-group i.has-fill {
+  min-height: 2px;
   background: var(--microbar-color);
 }
 
@@ -11388,6 +11404,22 @@ dialog.mine-dialog .wrx-strat-import-area {
   border-left: 2.5px solid var(--wt-cyan);
 }
 
+.wrx.fased-mine-root .wrx-ap-item.is-success {
+  border-left-color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root .wrx-ap-item.is-warn {
+  border-left-color: var(--wt-warn);
+}
+
+.wrx.fased-mine-root .wrx-ap-item.is-error {
+  border-left-color: var(--wt-danger);
+}
+
+.wrx.fased-mine-root .wrx-ap-item.is-info {
+  border-left-color: var(--wt-cyan);
+}
+
 .wrx.fased-mine-root .wrx-ap-copy {
   flex: 1;
   min-width: 0;
@@ -13042,6 +13074,50 @@ dialog.mine-dialog .wrx-strat-import-area {
 
 .wrx.fased-mine-root .wrx-journal-slot-link:hover {
   color: var(--wt-coral);
+}
+
+.wrx.fased-mine-root .wrx-journal-note-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .wrx-journal-note-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .wrx-journal-note-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--wt-raised-2);
+  color: var(--wt-text-2);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.wrx.fased-mine-root .is-tip {
+  cursor: help;
+  text-decoration: underline dotted
+    color-mix(in srgb, var(--wt-muted) 65%, transparent);
+  text-underline-offset: 2px;
+}
+
+.wrx.fased-mine-root .wrx-journal-hour-cell.is-empty b {
+  color: var(--wt-muted);
+  font-weight: 500;
+}
+
+.wrx.fased-mine-root .wrx-journal-hour-cell:not(.is-empty):hover {
+  transform: translateY(-1px);
+  transition: transform 120ms ease;
 }
 
 .wrx.fased-mine-root .wrx-journal-note-text {
@@ -15363,6 +15439,16 @@ dialog.mine-dialog .wrx-strat-import-area {
 .wrx.fased-mine-root .wrx-journal-heat-cell b,
 .wrx.fased-mine-root .wrx-journal-hour-cell:not(.is-empty) b {
   color: var(--mine-w2-ink-strong);
+}
+
+:root[data-theme="light"] .wrx.fased-mine-root .wrx-journal-heat-cell.is-good b,
+:root[data-theme="light"] .wrx.fased-mine-root .wrx-journal-heat-cell.is-mid b,
+:root[data-theme="light"] .wrx.fased-mine-root .wrx-journal-heat-cell.is-low b,
+:root[data-theme="light"]
+  .wrx.fased-mine-root
+  .wrx-journal-hour-cell:not(.is-empty)
+  b {
+  color: var(--wt-text);
 }
 
 .wrx.fased-mine-root .wrx-claims-summary > .wrx-claim-cta-row,

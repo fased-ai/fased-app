@@ -338,9 +338,13 @@ export function computeTradingJournal({
     const dd = peakCumNetSol - cumNetSol;
     if (dd > maxDrawdownSol) maxDrawdownSol = dd;
 
-    const startSec =
+    const rawStart =
       r.startSec != null && Number.isFinite(Number(r.startSec))
         ? Number(r.startSec)
+        : 0;
+    const startSec =
+      rawStart > 1_600_000_000
+        ? rawStart
         : epochNum !== null && Number.isFinite(slotNum)
           ? epochNum + slotNum * 600
           : null;

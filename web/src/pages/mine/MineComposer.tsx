@@ -255,7 +255,7 @@ export function MineComposer({
   onCloseNonce,
   onReclaimLp,
   onCopyAddress,
-  onOpenJupiter,
+  onOpenJupiter: _onOpenJupiter,
   portfolio,
   staking,
   claimBadgeCount,
@@ -459,8 +459,12 @@ export function MineComposer({
     stats.source !== "stopped" &&
     stats.source !== "gated";
   const isDraining = stats?.phase === 2 || round?.phase === "draining";
+  const isWindDown = stats?.phase === 3;
   const isPaused = Boolean(stats?.paused);
   const isSolIn = swapDir === "sol-to-sat";
+  const jupiterUrl = mintAddress
+    ? `https://jup.ag/swap/${isSolIn ? `SOL-${encodeURIComponent(mintAddress)}` : `${encodeURIComponent(mintAddress)}-SOL`}`
+    : "https://jup.ag/";
   const parsedSwapIn = Number(swapAmount);
   const validSwapIn =
     Number.isFinite(parsedSwapIn) && parsedSwapIn > 0 ? parsedSwapIn : 0;
@@ -1265,7 +1269,7 @@ export function MineComposer({
                   type="button"
                   className="wrx-icon wrx-swap-flip-btn"
                   aria-label="Flip swap direction"
-                  title="SOL ⇄ WENSAT"
+                  title="Flip SOL ↔ WENSAT"
                   onClick={() =>
                     setSwapDir((d) =>
                       d === "sol-to-sat" ? "sat-to-sol" : "sol-to-sat",
@@ -1276,7 +1280,7 @@ export function MineComposer({
                 </button>
                 <div
                   className="wrx-swap-quote-out"
-                  title="Indicative Raydium pool output before slippage and fees"
+                  title="Indicative pool quote"
                 >
                   <span>{isSolIn ? "WENSAT" : "SOL"}</span>
                   <b>
@@ -1325,7 +1329,7 @@ export function MineComposer({
                 )}
                 {poolAddress && (
                   <div>
-                    <dt>Raydium Pool</dt>
+                    <dt>LP</dt>
                     <dd className="mine-lp-row">
                       <code title={poolAddress}>{shortAddr(poolAddress)}</code>
                       <button
@@ -1361,15 +1365,19 @@ export function MineComposer({
 
             {isBootstrap ? (
               <p className="wrx-muted-line">
-                WENSAT/SOL LP launches at graduation (target{" "}
-                {formatSolFloat(stats?.lpSolMin ?? 100)} SOL /{" "}
+                WENSAT trading opens automatically when bootstrap reaches{" "}
+                {formatSolFloat(stats?.lpSolMin ?? 100)} SOL &amp;{" "}
                 {formatSatFloat(stats?.lpSatMin ?? 200000, { compact: true })}{" "}
-                WENSAT).
+                WENSAT.
+              </p>
+            ) : isWindDown ? (
+              <p className="wrx-muted-line">
+                Protocol is in Wind down mode. LP swapping is disabled while
+                rounds settle.
               </p>
             ) : isDraining ? (
               <p className="wrx-muted-line">
-                Protocol is in WindDown mode. LP swapping is disabled while
-                mining rounds drain and settle.
+                Graduating LP liquidity — swap links activate once live.
               </p>
             ) : !isMainnet || !poolAddress ? (
               <div className="wrx-swap-foot">
@@ -1378,21 +1386,17 @@ export function MineComposer({
                     type="button"
                     className="wrx-swap-btn is-disabled"
                     disabled
-                    title={
-                      !isMainnet ? "Available on Mainnet" : "Pool unavailable"
-                    }
+                    title={!isMainnet ? "Mainnet only" : "Pool unavailable"}
                   >
-                    Jupiter
+                    Swap on Jupiter ↗
                   </button>
                   <button
                     type="button"
                     className="wrx-swap-btn is-disabled"
                     disabled
-                    title={
-                      !isMainnet ? "Available on Mainnet" : "Pool unavailable"
-                    }
+                    title={!isMainnet ? "Mainnet only" : "Pool unavailable"}
                   >
-                    Raydium
+                    LP ↗
                   </button>
                 </div>
                 <span className="wrx-swap-cluster-note">
@@ -1412,20 +1416,21 @@ export function MineComposer({
               </div>
             ) : (
               <div className="wrx-swap-actions-grid">
-                <button
-                  type="button"
+                <a
                   className="wrx-primary wrx-swap-btn"
-                  onClick={onOpenJupiter}
+                  href={jupiterUrl}
+                  target="_blank"
+                  rel="noreferrer"
                 >
-                  Jupiter
-                </button>
+                  Swap on Jupiter ↗
+                </a>
                 <a
                   className="wrx-swap-btn is-secondary"
                   href={raydiumUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
-                  Raydium
+                  LP ↗
                 </a>
               </div>
             )}

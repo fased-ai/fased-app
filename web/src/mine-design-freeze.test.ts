@@ -1525,4 +1525,64 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(leftSrc).toContain("liveRaceInnerBps");
     expect(compSrc).toContain("feeReserveLamports");
   });
+
+  it("enforces PR 3 final Mine sub-component parity across Journal, Share Card, Allocation modal, Swap, Alerts, Display, Shortcuts, and Bootstrap", () => {
+    const analyticsSrc = readFileSync(
+      new URL("./pages/mine/mine-journal-analytics.ts", import.meta.url),
+      "utf8",
+    );
+    const recSrc = readFileSync(
+      new URL("./pages/mine/MineRecordsPanel.tsx", import.meta.url),
+      "utf8",
+    );
+    const jourSrc = readFileSync(
+      new URL("./pages/mine/MineTradingJournal.tsx", import.meta.url),
+      "utf8",
+    );
+    const shareSrc = readFileSync(
+      new URL("./pages/mine/MineShareCardModal.tsx", import.meta.url),
+      "utf8",
+    );
+    const assetsSrc = readFileSync(
+      new URL("./pages/mine/MineAssetsPage.tsx", import.meta.url),
+      "utf8",
+    );
+    const techSrc = readFileSync(
+      new URL("./pages/mine/mine-technicals.ts", import.meta.url),
+      "utf8",
+    );
+    const compSrc = readFileSync(
+      new URL("./pages/mine/MineComposer.tsx", import.meta.url),
+      "utf8",
+    );
+    const wsSrc = readFileSync(
+      new URL("./pages/MineWorkspace.tsx", import.meta.url),
+      "utf8",
+    );
+    const cssSrc = readFileSync(
+      new URL("./pages/MineWorkspace.css", import.meta.url),
+      "utf8",
+    );
+
+    expect(analyticsSrc).toContain("rawStart > 1_600_000_000");
+    expect(recSrc).toContain("exactStakeSol,");
+    expect(recSrc).toContain("onInspectUserRound?.(slot)");
+    expect(jourSrc).toContain("wrx-journal-note-body");
+    expect(jourSrc).toContain("wrx-journal-note-tag");
+    expect(shareSrc).toContain("rewardDebtBtc");
+    expect(shareSrc).toContain('label: "NET SOL"');
+    expect(shareSrc).toContain("Mine Bitcoin & Satcoin every 10 minutes.");
+    expect(assetsSrc).toContain("curvePoints: curvePoints.length >= 2");
+    expect(techSrc).toContain("Array.isArray(rawBars)");
+    expect(compSrc).toContain("Swap on Jupiter");
+    expect(compSrc).toContain("Graduating LP liquidity");
+    expect(wsSrc).toContain("Position live · Round #");
+    expect(wsSrc).toContain("wrx-ap-item is-");
+    expect(wsSrc).toContain("Layout reset to Standard");
+    expect(wsSrc).toContain("Full settlement rules");
+    expect(wsSrc).toContain("10m · 5 ranges (60s commit cutoff)");
+    expect(cssSrc).toContain(".wrx-modal-distribution .mine-bin-group");
+    expect(cssSrc).toContain(".wrx.fased-mine-root .is-tip");
+    expect(cssSrc).toContain(".wrx.fased-mine-root .wrx-ap-item.is-warn");
+  });
 });
