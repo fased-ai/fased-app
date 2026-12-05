@@ -17137,3 +17137,231 @@ dialog.mine-dialog .mine-oracle-node-meta {
 dialog.mine-dialog .mine-oracle-node-err {
   color: var(--wt-warn-fill);
 }
+
+/* Assets Hyperliquid Match: Inline Topbar KPIs, Scroll-Free Left Rail & Scannable Mobile Tabs */
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-mobile-only-tab {
+  display: none;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-price-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--wt-border);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-price-inline small {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-price-inline b {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-topbar-kpis {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--wt-border);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-assets-topbar-kpis::-webkit-scrollbar {
+  display: none;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-topbar-kpis {
+    scrollbar-width: none;
+  }
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-kpi-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-kpi-item em {
+  font-style: normal;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wt-muted);
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-kpi-item b {
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-kpi-item b.wrx-lb-pos {
+  color: var(--wt-ok);
+}
+
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-assets-kpi-item
+  b.wrx-kpi-reward {
+  color: var(--mine-range-b-text, var(--wt-range-b));
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-kpi-item b.wrx-kpi-btc {
+  color: var(--wt-cyan-text);
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left {
+  gap: 7px;
+}
+
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-assets-left
+  .wrx-asset-left-card {
+  padding: 9px 11px;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left .wrx-asset-block {
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left .wrx-asset-dl {
+  gap: 4px;
+}
+
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-assets-left
+  .wrx-supply-decay-card {
+  padding: 6px 8px;
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left .wrx-decay-svg {
+  max-height: 26px;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left .wrx-addr-list {
+  gap: 4px;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left .wrx-addr-row {
+  padding-top: 4px;
+}
+
+.wrx.fased-mine-root .mine-assets-terminal .wrx-assets-left .wrx-trust-strip {
+  padding-top: 6px;
+}
+
+@media (max-width: 1120px) {
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-topbar-kpis {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-mobile-only-tab {
+    display: inline-flex;
+  }
+
+  .wrx.fased-mine-root .mine-assets-terminal .mine-sub-topbar-left {
+    width: 100%;
+  }
+
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-price-inline {
+    margin-left: auto;
+    padding-left: 0;
+    border-left: 0;
+  }
+
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-topbar-right {
+    order: 2;
+  }
+
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-topbar-kpis {
+    order: 3;
+    width: 100%;
+    flex: 0 0 100%;
+    margin: 0;
+    padding: 5px 0 0;
+    border-left: 0;
+    border-top: 1px solid var(--wt-border);
+    gap: 14px;
+  }
+
+  .wrx.fased-mine-root .mine-assets-terminal .wrx-assets-right {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-assets-deck:not([data-mobile-tab="token"])
+    .wrx-assets-left {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-assets-deck[data-mobile-tab="token"]
+    .wrx-assets-left {
+    display: flex !important;
+    order: 1;
+  }
+
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-assets-deck[data-mobile-tab="token"]
+    .wrx-assets-mid
+    > :not(.wrx-assets-mid-head) {
+    display: none !important;
+  }
+
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-assets-overview
+    .wrx-assets-chart-card
+    .wrx-card-head {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-assets-overview
+    .wrx-intel-head-actions {
+    display: inline-flex;
+    flex-wrap: nowrap;
+    gap: 6px;
+    white-space: nowrap;
+  }
+
+  .wrx.fased-mine-root
+    .mine-assets-terminal
+    .wrx-assets-overview
+    .wrx-intel-head-actions
+    .wrx-mini-link {
+    font-size: 11px;
+    padding: 3px 8px;
+  }
+}

@@ -36,7 +36,7 @@ const RANGE_TEXT_COLORS = [
   "var(--wt-range-e)",
 ] as const;
 
-type AssetSubTab = "overview" | "miners" | "rounds" | "addresses";
+type AssetSubTab = "overview" | "token" | "miners" | "rounds" | "addresses";
 type MinerListMode = "winners" | "active" | "missed";
 type WindowChoice = "24h" | "7d" | "30d" | "all";
 type PhaseTone = "graduated" | "bootstrap" | "paused";
@@ -1941,21 +1941,53 @@ export function MineAssetsPage({
             </span>
           </button>
           <AssetPhaseIcon tone={phaseTone} title={phaseTitle} />
-          <div className="mine-sub-topbar-stats wrx-assets-topbar-stats">
-            <span className="wrx-ticker-pair" title="Oracle BTC / USD">
-              <small
-                className="wrx-proto-muted"
-                style={{ marginRight: 4, fontWeight: 550 }}
-              >
-                BTC
-              </small>
-              <b className="mono">
-                {btcSpotUsd !== null
-                  ? `$${Math.round(btcSpotUsd).toLocaleString("en-US")}`
-                  : "—"}
-              </b>
-            </span>
-          </div>
+          <span className="wrx-assets-price-inline" title="Oracle BTC / USD">
+            <small className="wrx-proto-muted">BTC</small>
+            <b className="mono">
+              {btcSpotUsd !== null
+                ? `$${Math.round(btcSpotUsd).toLocaleString("en-US")}`
+                : "—"}
+            </b>
+          </span>
+        </div>
+
+        <div
+          className="wrx-assets-topbar-kpis"
+          aria-label="Timeframe economic KPIs"
+        >
+          <span className="wrx-assets-kpi-item">
+            <em>Volume</em>
+            <b
+              className="mono"
+              title={exactFloatTip(windowVolumeSol, 9, "SOL")}
+            >
+              {formatSolFloat(windowVolumeSol, { compact: true })} SOL
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item">
+            <em>Win rate</em>
+            <b className="mono wrx-lb-pos">
+              {settledRoundsCount > 0 ? `${crowdWinRatePct.toFixed(1)}%` : "—"}
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item">
+            <em>Reward pool</em>
+            <b
+              className="mono wrx-kpi-reward"
+              title={exactFloatTip(rewardPoolSol, 9, "SOL")}
+            >
+              {formatSolFloat(rewardPoolSol, { compact: true })} SOL
+            </b>
+          </span>
+          <span className="wrx-assets-kpi-item">
+            <em>Distributed</em>
+            <b
+              className="mono wrx-kpi-btc"
+              title={exactFloatTip(distributedBtc, 8, "BTC")}
+            >
+              {formatBtcFloat(distributedBtc)} BTC
+            </b>
+          </span>
         </div>
 
         <div className="mine-sub-topbar-right wrx-assets-topbar-right">
@@ -1986,7 +2018,10 @@ export function MineAssetsPage({
       </header>
 
       {/* 2. 3-Column Independently Scrollable Terminal Deck (1:1 WEN) */}
-      <div className="mine-assets-deck mine-assets-deck-3col wrx-assets-deck">
+      <div
+        className="mine-assets-deck mine-assets-deck-3col wrx-assets-deck"
+        data-mobile-tab={subTab}
+      >
         {/* LEFT COLUMN: Supply | Staking | LP | Contracts + Trust Strip */}
         <aside
           className="mine-assets-left wrx-assets-left"
@@ -2042,66 +2077,6 @@ export function MineAssetsPage({
                 </b>
               </div>
               <SupplyDecayMiniChart epochSec={stats?.epoch ?? 0} />
-              <div className="wrx-asset-split-row">
-                <div className="wrx-asset-row">
-                  <span>Reward pool split</span>
-                  <b className="mono">
-                    {isPreGraduation ? "90 / 10" : "72 / 13 / 10 / 5"}
-                  </b>
-                </div>
-                <div
-                  className="wrx-fee-flow-bar"
-                  title={
-                    isPreGraduation
-                      ? "Bootstrap / Draining: 90% LP · 10% Operating"
-                      : "Graduated: 72% Miner BTC · 13% Staking · 10% Operating · 5% LP"
-                  }
-                >
-                  {isPreGraduation ? (
-                    <>
-                      <i
-                        style={{
-                          width: "90%",
-                          background: "var(--mine-split-sat)",
-                        }}
-                      />
-                      <i
-                        style={{
-                          width: "10%",
-                          background: "var(--mine-split-proto)",
-                        }}
-                      />
-                    </>
-                  ) : (
-                    <>
-                      <i
-                        style={{
-                          width: "72%",
-                          background: "var(--mine-split-sol)",
-                        }}
-                      />
-                      <i
-                        style={{
-                          width: "13%",
-                          background: "var(--mine-split-sat)",
-                        }}
-                      />
-                      <i
-                        style={{
-                          width: "10%",
-                          background: "var(--mine-split-proto)",
-                        }}
-                      />
-                      <i
-                        style={{
-                          width: "5%",
-                          background: "var(--mine-split-burn)",
-                        }}
-                      />
-                    </>
-                  )}
-                </div>
-              </div>
             </div>
           </article>
 
@@ -2193,35 +2168,51 @@ export function MineAssetsPage({
               </div>
             </div>
             <div className="wrx-asset-block">
-              <dl className="wrx-asset-dl wrx-asset-dl-2col">
-                <div>
-                  <dt>Price</dt>
-                  <dd className="mono">
-                    {formatUsdValue(stats?.lpMarket?.priceUsd, 4)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>TVL</dt>
-                  <dd className="mono">
-                    {formatUsdValue(stats?.lpMarket?.tvlUsd, 0)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>24h Vol</dt>
-                  <dd className="mono">
-                    {formatUsdValue(stats?.lpMarket?.volume24hUsd, 0)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>Deepened</dt>
-                  <dd
-                    className="mono"
-                    title={exactFloatTip(lpBurnedLp, 9, "LP")}
-                  >
-                    {formatSolFloat(lpBurnedLp, { compact: true })} LP
-                  </dd>
-                </div>
-              </dl>
+              {stats?.lpMarket?.priceUsd ||
+              stats?.lpMarket?.tvlUsd ||
+              stats?.lpMarket?.volume24hUsd ? (
+                <dl className="wrx-asset-dl wrx-asset-dl-2col">
+                  <div>
+                    <dt>Price</dt>
+                    <dd className="mono">
+                      {formatUsdValue(stats?.lpMarket?.priceUsd, 4)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>TVL</dt>
+                    <dd className="mono">
+                      {formatUsdValue(stats?.lpMarket?.tvlUsd, 0)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>24h Vol</dt>
+                    <dd className="mono">
+                      {formatUsdValue(stats?.lpMarket?.volume24hUsd, 0)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Deepened</dt>
+                    <dd
+                      className="mono"
+                      title={exactFloatTip(lpBurnedLp, 9, "LP")}
+                    >
+                      {formatSolFloat(lpBurnedLp, { compact: true })} LP
+                    </dd>
+                  </div>
+                </dl>
+              ) : (
+                <dl className="wrx-asset-dl">
+                  <div>
+                    <dt>Deepened</dt>
+                    <dd
+                      className="mono"
+                      title={exactFloatTip(lpBurnedLp, 9, "LP")}
+                    >
+                      {formatSolFloat(lpBurnedLp, { compact: true })} LP
+                    </dd>
+                  </div>
+                </dl>
+              )}
             </div>
           </article>
 
@@ -2289,6 +2280,16 @@ export function MineAssetsPage({
                 onClick={() => setSubTab("overview")}
               >
                 {t("Analytics")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                className="wrx-assets-mobile-only-tab"
+                aria-selected={subTab === "token"}
+                aria-pressed={subTab === "token"}
+                onClick={() => setSubTab("token")}
+              >
+                {t("Token")}
               </button>
               <button
                 type="button"
@@ -2372,47 +2373,8 @@ export function MineAssetsPage({
           </div>
 
           {/* ANALYTICS TAB */}
-          {subTab === "overview" && (
+          {(subTab === "overview" || subTab === "token") && (
             <div className="wrx-assets-overview">
-              {/* 4 KPI Cards (exact WEN labels, colors & luminance) */}
-              <div className="wrx-assets-kpis-4">
-                <div className="wrx-assets-kpi">
-                  <span>Volume</span>
-                  <b
-                    className="mono"
-                    title={exactFloatTip(windowVolumeSol, 9, "SOL")}
-                  >
-                    {formatSolFloat(windowVolumeSol, { compact: true })} SOL
-                  </b>
-                </div>
-                <div className="wrx-assets-kpi">
-                  <span>Win rate</span>
-                  <b className="mono wrx-lb-pos">
-                    {settledRoundsCount > 0
-                      ? `${crowdWinRatePct.toFixed(1)}%`
-                      : "—"}
-                  </b>
-                </div>
-                <div className="wrx-assets-kpi">
-                  <span>Reward pool</span>
-                  <b
-                    className="mono wrx-kpi-reward"
-                    title={exactFloatTip(rewardPoolSol, 9, "SOL")}
-                  >
-                    {formatSolFloat(rewardPoolSol, { compact: true })} SOL
-                  </b>
-                </div>
-                <div className="wrx-assets-kpi">
-                  <span>Distributed</span>
-                  <b
-                    className="mono wrx-kpi-btc"
-                    title={exactFloatTip(distributedBtc, 8, "BTC")}
-                  >
-                    {formatBtcFloat(distributedBtc)} BTC
-                  </b>
-                </div>
-              </div>
-
               {/* Actual hits vs. crowd stake */}
               <article className="wrx-card wrx-assets-chart-card">
                 <div className="wrx-card-head">
