@@ -1073,6 +1073,7 @@ export function MineStrategiesPage({
   const [draftSolInput, setDraftSolInput] = useState("0.2");
   const [labTab, setLabTab] = useState<LabTab>("curve");
   const [chartMode, setChartMode] = useState<ReplayChartMode>("edge");
+  const [mobileTab, setMobileTab] = useState<"library" | "builder">("library");
   const [sigToggles, setSigToggles] = useState({
     vol: true,
     mom: true,
@@ -1564,6 +1565,7 @@ export function MineStrategiesPage({
     setEditingSavedId(item.isSaved ? item.id : null);
     setHoverReplayIdx(null);
     if (focusName) {
+      setMobileTab("builder");
       window.setTimeout(() => nameInputRef.current?.focus(), 0);
     }
   };
@@ -1888,18 +1890,52 @@ export function MineStrategiesPage({
           </button>
 
           <div
-            className="wrx-assets-topbar-stats"
-            aria-label="Strategy library summary"
+            className="wrx-strat-topbar-signals"
+            role="group"
+            aria-label="Toggle market signal inputs"
           >
-            <span className="wrx-ticker-pair">
-              <b>{builtinItems.length} templates</b>
-            </span>
-            <span className="wrx-ticker-pair wrx-assets-stat-hide-md">
-              <b>{savedItems.length} saved</b>
-            </span>
-            <span className="wrx-ticker-pair wrx-assets-stat-hide-lg">
-              <b>{rounds.length} rounds</b>
-            </span>
+            {(
+              [
+                {
+                  key: "vol" as const,
+                  label: "Vol",
+                  val: marketSignal.volDetail,
+                  title: `Volatility: ${marketSignal.volState} (${marketSignal.volDetail})`,
+                },
+                {
+                  key: "mom" as const,
+                  label: "Mom",
+                  val: marketSignal.momDetail,
+                  title: `Momentum: ${marketSignal.momDetail}`,
+                },
+                {
+                  key: "hits" as const,
+                  label: "Hits",
+                  val: marketSignal.hitLabel,
+                  title: `Recent Hits: ${marketSignal.hitLabel}`,
+                },
+              ] as const
+            ).map((pill) => {
+              const on = sigToggles[pill.key];
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  className="wrx-signal-pill"
+                  aria-pressed={on}
+                  title={pill.title}
+                  onClick={() =>
+                    setSigToggles((prev) => ({
+                      ...prev,
+                      [pill.key]: !prev[pill.key],
+                    }))
+                  }
+                >
+                  <span>{pill.label}</span>
+                  <b>{on ? pill.val : "Off"}</b>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1941,11 +1977,40 @@ export function MineStrategiesPage({
         </div>
       </div>
 
-      {/* 2. 2-Column Independently Scrollable Studio Deck */}
+      {/* 2. Mobile Section Switcher + 2-Column Independently Scrollable Studio Deck */}
+      <div className="wrx-strat-mobile-tabs-bar">
+        <div
+          className="wrx-proto-toggle wrx-strat-mobile-tabs"
+          role="tablist"
+          aria-label="Strategies mobile view"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "library"}
+            onClick={() => setMobileTab("library")}
+          >
+            Library
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mobileTab === "builder"}
+            onClick={() => {
+              if (tab === "pipeline") setTab("builtin");
+              setMobileTab("builder");
+            }}
+          >
+            Builder
+          </button>
+        </div>
+      </div>
+
       <div
         className={`wrx-strat-deck mine-strat-deck${tab === "pipeline" ? " is-pipeline" : ""}`}
+        data-mobile-tab={mobileTab}
       >
-        {/* LEFT COLUMN: Calibrated 3-Signal Advisor + Tabs + Strategy Cards / Compare / Pipeline */}
+        {/* LEFT COLUMN: Single-Row Calibrated Advisor + Tabs + Strategy Cards / Compare / Pipeline */}
         <div className="wrx-strat-left mine-strat-left">
           {tab !== "pipeline" && (
             <div
@@ -1962,10 +2027,13 @@ export function MineStrategiesPage({
                   <span className="wrx-live-signal-regime">
                     {marketSignal.regime}
                   </span>
-                  <span className="wrx-live-signal-pick">
-                    → <b>{marketSignal.pickName}</b> · {marketSignal.reason}
+                  <span
+                    className="wrx-live-signal-pick"
+                    title={marketSignal.reason}
+                  >
+                    → <b>{marketSignal.pickName}</b>
                     {liveSignalSim && liveSignalSim.rounds > 0
-                      ? ` (${liveSignalSim.retainedPct.toFixed(1)}% SOL)`
+                      ? ` · ${liveSignalSim.retainedPct.toFixed(1)}% SOL`
                       : ""}
                   </span>
                 </div>
@@ -1973,6 +2041,7 @@ export function MineStrategiesPage({
                   <button
                     type="button"
                     className="wrx-mini-link"
+                    aria-label="Edit in Builder"
                     title="Open suggested curve in the Builder"
                     onClick={() => {
                       setCustomNew(true);
@@ -1980,9 +2049,10 @@ export function MineStrategiesPage({
                       setTweakedWeights([...marketSignal.weights]);
                       clearRuleDrafts();
                       setEditingSavedId(null);
+                      setMobileTab("builder");
                     }}
                   >
-                    Edit in Builder
+                    Edit
                   </button>
                   <button
                     type="button"
@@ -2001,50 +2071,6 @@ export function MineStrategiesPage({
                     Apply in Mine
                   </button>
                 </div>
-              </div>
-              <div
-                className="wrx-signal-pills"
-                role="group"
-                aria-label="Toggle market signal inputs"
-              >
-                {(
-                  [
-                    {
-                      key: "vol" as const,
-                      label: "Volatility",
-                      val: `${marketSignal.volState} (${marketSignal.volDetail})`,
-                    },
-                    {
-                      key: "mom" as const,
-                      label: "Momentum",
-                      val: marketSignal.momDetail,
-                    },
-                    {
-                      key: "hits" as const,
-                      label: "Recent Hits",
-                      val: marketSignal.hitLabel,
-                    },
-                  ] as const
-                ).map((pill) => {
-                  const on = sigToggles[pill.key];
-                  return (
-                    <button
-                      key={pill.key}
-                      type="button"
-                      className="wrx-signal-pill"
-                      aria-pressed={on}
-                      onClick={() =>
-                        setSigToggles((prev) => ({
-                          ...prev,
-                          [pill.key]: !prev[pill.key],
-                        }))
-                      }
-                    >
-                      <span>{pill.label}:</span>
-                      <b>{on ? pill.val : "Off"}</b>
-                    </button>
-                  );
-                })}
               </div>
             </div>
           )}
@@ -2087,39 +2113,34 @@ export function MineStrategiesPage({
                   {t("Pipeline")}
                 </button>
               </div>
-              {tab !== "pipeline" &&
-                (selectedIds.length >= 1 ? (
-                  <div className="wrx-strat-compare-ctrl">
-                    <button
-                      type="button"
-                      className="wrx-strat-compare-pill"
-                      aria-pressed={compareOpen}
-                      disabled={chosenItems.length < 2}
-                      title={
-                        chosenItems.length < 2
-                          ? "Check 1 more card to compare"
-                          : "Compare selected strategies side by side"
-                      }
-                      onClick={() => setCompareOpen((v) => !v)}
-                    >
-                      {t("Compare")} ({selectedIds.length})
-                    </button>
-                    <button
-                      type="button"
-                      className="wrx-mini-link"
-                      onClick={() => {
-                        setSelectedIds([]);
-                        setCompareOpen(false);
-                      }}
-                    >
-                      Clear
-                    </button>
-                  </div>
-                ) : (
-                  <span className="wrx-strat-compare-hint">
-                    Check 2+ to compare
-                  </span>
-                ))}
+              {tab !== "pipeline" && selectedIds.length >= 1 && (
+                <div className="wrx-strat-compare-ctrl">
+                  <button
+                    type="button"
+                    className="wrx-strat-compare-pill"
+                    aria-pressed={compareOpen}
+                    disabled={chosenItems.length < 2}
+                    title={
+                      chosenItems.length < 2
+                        ? "Check 1 more card to compare"
+                        : "Compare selected strategies side by side"
+                    }
+                    onClick={() => setCompareOpen((v) => !v)}
+                  >
+                    {t("Compare")} ({selectedIds.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="wrx-mini-link"
+                    onClick={() => {
+                      setSelectedIds([]);
+                      setCompareOpen(false);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
             </div>
 
             {tab !== "pipeline" && (
@@ -2253,11 +2274,7 @@ export function MineStrategiesPage({
                           />
                           <div>
                             <b>{item.name}</b>
-                            <small
-                              title={summarizeStrategyWeights(item.buckets)}
-                            >
-                              {item.subtitle}
-                            </small>
+                            <small title={item.subtitle}>{item.subtitle}</small>
                           </div>
                         </div>
                         {retDelta !== null ? (
@@ -3286,14 +3303,14 @@ export function MineStrategiesPage({
                           className="wrx-proto-kpi"
                           title="Share of committed SOL returned after settlement (90% miss floor)"
                         >
-                          <span>SOL retained</span>
+                          <span>SOL ret.</span>
                           <b>{focusedSim.retainedPct.toFixed(1)}%</b>
                         </div>
                         <div
                           className="wrx-proto-kpi"
                           title="WENSAT mined per 0.01 net SOL spent"
                         >
-                          <span>WENSAT / 0.01</span>
+                          <span>WENSAT</span>
                           <b className="wrx-lb-pos">
                             {focusedSim.satPer001Sol != null
                               ? focusedSim.satPer001Sol.toFixed(1)
@@ -3302,14 +3319,9 @@ export function MineStrategiesPage({
                         </div>
                         <div
                           className="wrx-proto-kpi"
-                          title="Exact winning range hit rate"
+                          title={`Exact winning range hit rate${(focusedSim.skippedRounds ?? 0) > 0 ? ` (${focusedSim.rounds} matching rounds)` : ""}`}
                         >
-                          <span>
-                            Exact hit %
-                            {(focusedSim.skippedRounds ?? 0) > 0
-                              ? ` (${focusedSim.rounds}r)`
-                              : ""}
-                          </span>
+                          <span>Hit %</span>
                           <b>{focusedSim.exactHitPct.toFixed(1)}%</b>
                         </div>
                         <div
@@ -3384,11 +3396,11 @@ export function MineStrategiesPage({
                       const maxV = Math.max(...allVals);
                       const span = Math.max(0.0001, maxV - minV);
                       const W = 330;
-                      const H = 104;
+                      const H = 86;
                       const padL = 6;
                       const padR = 6;
-                      const padT = 10;
-                      const padB = 18;
+                      const padT = 8;
+                      const padB = 16;
                       const plotW = W - padL - padR;
                       const plotH = H - padT - padB;
                       const stepX = plotW / (pts.length - 1);
