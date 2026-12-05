@@ -352,6 +352,7 @@ export const TASK_EVENT_TOPICS: Array<{ value: string; label: string }> = [
   { value: "world.urgent", label: "Breaking news" },
   { value: "market.tick", label: "Market update" },
   { value: "mining.round.opened", label: "Mining round" },
+  { value: "mining.round.settled", label: "Mining round settled" },
   { value: "world.prediction", label: "Prediction odds" },
 ];
 

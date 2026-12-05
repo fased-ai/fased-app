@@ -68,6 +68,12 @@ var mcpReadTools = map[string]bool{
 	"get_trade_state":              true,
 	"list_watchlists":              true,
 	"get_kill_switch_status":       true,
+	"wen_mining_status":            true,
+	"wen_mining_round":             true,
+	"wen_mining_oracle_status":     true,
+	"wen_mining_portfolio":         true,
+	"wen_mining_preview":           true,
+	"wen_mining_simulate":          true,
 }
 
 var mcpDraftTools = map[string]bool{

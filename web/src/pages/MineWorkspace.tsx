@@ -3930,17 +3930,24 @@ export function MineWorkspace() {
             cluster,
           },
           attachments: {
-            personaId:
-              autoExecMode === "standalone" ? undefined : "mining_strategist",
+            personaId: autoExecMode === "standalone" ? undefined : "miner",
             skillIds:
               autoExecMode === "standalone"
                 ? []
-                : ["sk-mining-trend", "sk-mining-claim"],
+                : [
+                    "wen-btc-10m-regime",
+                    "wen-range-ev-calc",
+                    "wen-onchain-pool-inspector",
+                  ],
             strategyId: activeStrategyId,
           },
           constraints: {
             stopOnReversal: false,
             cooldownSec: 30,
+            maxSpendLamports:
+              parsedAmount > 0
+                ? Math.max(10_000_000, Math.round(parsedAmount * 1e9))
+                : undefined,
           },
           status: "active",
           createdVia: "ui",
