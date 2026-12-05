@@ -583,7 +583,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   });
   expect(stakeA11y.violations, "stake a11y violations").toEqual([]);
 
-  // 5. Back to #mine: verify Tasks & Automation icon modal (no "Personal Self-Keeper" label) & Single Wallet Policy modal.
+  // 5. Back to #mine: verify Mining Tasks icon modal (no Keeper Active pill or Self-Keeper jargon) & Single Wallet Policy modal.
   await subnav.getByRole("button", { name: "Mine", exact: true }).click();
   if (isMobile) {
     await mobileViews
@@ -591,13 +591,14 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
       .click();
   }
   await expect(page.locator(".mine-bin-group i")).toHaveCount(80);
+  await expect(
+    page.getByRole("button", { name: /Keeper Active/i }),
+  ).toHaveCount(0);
 
-  await page
-    .getByRole("button", { name: "Mining tasks and automation", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Mining tasks", exact: true }).click();
   await expect(
     page.getByRole("heading", {
-      name: "Mining Tasks & Automation",
+      name: "Mining Tasks",
       exact: true,
     }),
   ).toBeVisible();
@@ -609,7 +610,7 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await page.getByRole("button", { name: "Create & Activate" }).click();
 
   const tasksDialog = page.getByRole("dialog", {
-    name: "Mining Tasks & Automation",
+    name: "Mining Tasks",
   });
   await expect(
     tasksDialog.getByText("Cert Auto Tails", { exact: true }),
