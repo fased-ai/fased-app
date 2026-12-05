@@ -108,6 +108,27 @@ test("optional native compatibility and dual-track packaging prepare sources wit
   }
 });
 
+test("arm64 runners use official Ubuntu Ports archive while preserving signing trust", async () => {
+  const ports = "https://ports.ubuntu.com/ubuntu-ports/";
+  const armSource = source
+    .replace(
+      "http://azure.archive.ubuntu.com/ubuntu/",
+      "http://azure.ports.ubuntu.com/ubuntu-ports/",
+    )
+    .replace("http://security.ubuntu.com/ubuntu/", ports);
+  assert.throws(() => mainArchiveSources(armSource, archive, "amd64"));
+  assert.throws(() => mainArchiveSources(source, ports, "amd64"));
+  const selected = await selectArchiveMirror(
+    async (url) => url === ports,
+    "arm64",
+  );
+  assert.equal(selected, ports);
+  assert.equal(
+    mainArchiveSources(armSource, ports, "arm64"),
+    armSource.replace("http://azure.ports.ubuntu.com/ubuntu-ports/", ports),
+  );
+});
+
 test("parseUbuntuRelease accepts Ubuntu 24.04, 26.04, and 26.10 and rejects older or invalid metadata", () => {
   assert.deepEqual(
     parseUbuntuRelease(

@@ -24,7 +24,7 @@ Self-hosted, source-available trading, mining, and AI agent terminal built by **
 
 ## Install
 
-Fased distributes signed/attested Linux installers (`Ubuntu 24.04–26.10`, `Debian 12–13`, `Fedora 41–45`, `Rocky & AlmaLinux 9–10` on `amd64` and `arm64`), cross-platform CLI installers (`install.sh` for macOS/Linux, `install.ps1` for Windows), and native Desktop packages (`.dmg` for `macOS 15–26`, `-setup.exe` for `Windows 11 / Server 2025`, `.deb`/`.AppImage`) via [GitHub Releases](https://github.com/fased-ai/fased-app/releases). No Go, Node, npm, or Git is required.
+Fased distributes signed/attested Linux installers (`Ubuntu 24.04–26.10`, `Debian 12–13`, `Fedora 41–45`, `Rocky & AlmaLinux 9–10` on `amd64` and `arm64`), cross-platform CLI installers (`install.sh` for macOS/Linux, `install.ps1` for Windows), and native Desktop packages (`.dmg` for `macOS 15–26`, `-setup.exe` for `Windows 11 / Server 2025`, and `.deb`, `.rpm`, `.AppImage` for Linux `amd64` + `arm64`) via [GitHub Releases](https://github.com/fased-ai/fased-app/releases). No Go, Node, npm, or Git is required.
 
 | Mode                 | Setup and access                                                                                                                                                                   |
 | :------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

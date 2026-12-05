@@ -44,6 +44,20 @@ describe("readDesktopReleaseCheck", () => {
     expect(formatByteSize(42 * 1024 * 1024)).toBe("42.0 MB");
   });
 
+  it("accepts a canonical vX.Y.Z release tag as well as -desktop companion tags", () => {
+    const canonical = validView();
+    canonical.latestVersion = "0.7.1";
+    canonical.releaseTag = "v0.7.1";
+    canonical.releaseUrl =
+      "https://github.com/fased-ai/fased-app/releases/tag/v0.7.1";
+    canonical.assets[0].url =
+      "https://github.com/fased-ai/fased-app/releases/download/v0.7.1/fased-app-0.1.37-macos-arm64.dmg";
+    canonical.assets[1].url =
+      "https://github.com/fased-ai/fased-app/releases/download/v0.7.1/SHA256SUMS.txt";
+    const parsed = readDesktopReleaseCheck(canonical);
+    expect(parsed.releaseTag).toBe("v0.7.1");
+  });
+
   it("rejects non-GitHub URLs, mismatched tags, and bad digests", () => {
     const evilUrl = validView();
     evilUrl.assets[0].url =
@@ -59,7 +73,7 @@ describe("readDesktopReleaseCheck", () => {
     expect(() => readDesktopReleaseCheck(badHash)).toThrow();
 
     const badTag = validView();
-    badTag.releaseTag = "v0.1.37";
+    badTag.releaseTag = "v0.1.38";
     expect(() => readDesktopReleaseCheck(badTag)).toThrow();
   });
 });

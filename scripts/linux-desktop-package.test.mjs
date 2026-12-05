@@ -18,8 +18,11 @@ import {
   commandExists,
   debianVersion,
   linuxArch,
+  rpmArch,
+  rpmVersion,
   stageLinuxAppDir,
   stageLinuxDebTree,
+  stageLinuxRpmSpec,
 } from "./linux-desktop-package.mjs";
 
 async function makeFixturePayload(dir) {
@@ -38,15 +41,22 @@ async function makeFixturePayload(dir) {
   });
 }
 
-test("linuxArch and debianVersion normalize platform identifiers safely", () => {
+test("linuxArch, rpmArch, debianVersion, and rpmVersion normalize platform identifiers safely", () => {
   assert.equal(linuxArch("x64"), "amd64");
   assert.equal(linuxArch("amd64"), "amd64");
   assert.equal(linuxArch("arm64"), "arm64");
+  assert.equal(linuxArch("aarch64"), "arm64");
   assert.throws(() => linuxArch("ia32"), /Unsupported Linux architecture/);
+
+  assert.equal(rpmArch("x64"), "x86_64");
+  assert.equal(rpmArch("amd64"), "x86_64");
+  assert.equal(rpmArch("arm64"), "aarch64");
+  assert.throws(() => rpmArch("ia32"), /Unsupported Linux architecture/);
 
   assert.equal(debianVersion("0.1.34"), "0.1.34");
   assert.equal(debianVersion("v0.1.34-rc.1"), "0.1.34~rc.1");
   assert.equal(debianVersion("invalid"), "0.0.0~dev");
+  assert.equal(rpmVersion("v0.7.1-rc.1"), "0.7.1~rc.1");
 });
 
 test("stageLinuxAppDir and stageLinuxDebTree create complete desktop bundles", async () => {
@@ -112,6 +122,30 @@ test("stageLinuxAppDir and stageLinuxDebTree create complete desktop bundles", a
       await readlink(join(debRoot, "usr/bin/fased-desktop")),
       "/opt/fased-app/fased-desktop",
     );
+
+    for (const [archInput, wantRpmArch] of [
+      ["amd64", "x86_64"],
+      ["arm64", "aarch64"],
+    ]) {
+      const rpmTopDir = join(root, `rpm-${wantRpmArch}`);
+      const rpmStaged = await stageLinuxRpmSpec({
+        payloadDir: payload,
+        rpmTopDir,
+        version: "v0.7.1-rc.1",
+        arch: archInput,
+      });
+      assert.equal(rpmStaged.rpmArch, wantRpmArch);
+      assert.equal(rpmStaged.rpmVer, "0.7.1~rc.1");
+      const specText = await readFile(rpmStaged.specPath, "utf8");
+      assert.match(specText, /^Name: fased-app$/m);
+      assert.match(specText, /^Version: 0\.7\.1~rc\.1$/m);
+      assert.match(
+        specText,
+        /^Requires: gtk3, webkit2gtk4\.1, xdg-utils, ca-certificates$/m,
+      );
+      assert.match(specText, /^AutoReqProv: no$/m);
+      assert.doesNotMatch(specText, /^\/usr\/bin$/m);
+    }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -140,7 +174,15 @@ test("buildLinuxDesktopPackages honors tool availability and fails cleanly when 
     } else {
       assert.equal(res.deb, null);
     }
-    if (!commandExists("appimagetool")) {
+    if (commandExists("rpmbuild")) {
+      assert.equal(res.rpm, "fased-app-linux-amd64.rpm");
+      const info = await stat(join(out, res.rpm));
+      assert.ok(info.size > 0);
+    } else {
+      assert.equal(res.rpm, null);
+      assert.ok(res.skipped.includes("rpmbuild not installed"));
+    }
+    if (!commandExists("appimagetool") || !commandExists("rpmbuild")) {
       await assert.rejects(
         () =>
           buildLinuxDesktopPackages({

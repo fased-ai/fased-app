@@ -100,6 +100,11 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
       "fased-app-0.1.38-x86_64.AppImage",
       "appimage-bytes",
     ),
+    "fased-app-linux-amd64.rpm": writeAsset(
+      linuxPkgs,
+      "fased-app-linux-amd64.rpm",
+      "rpm-amd64-bytes",
+    ),
   };
   writeFileSync(
     path.join(linuxDir, "native-package-result.json"),
@@ -107,6 +112,43 @@ function createFixtureDirs(root, { signed = false, badSource = false } = {}) {
       source,
       platform: "linux",
       files: linuxMetaFiles,
+      signed: false,
+      notarized: false,
+    }),
+  );
+
+  // Linux arm64 desktop artifact dir
+  const linuxArmDir = path.join(desktopRoot, "ubuntu-24.04-arm");
+  const linuxArmPkgs = path.join(linuxArmDir, "packages");
+  mkdirSync(linuxArmPkgs, { recursive: true });
+  const linuxArmMetaFiles = {
+    "fased-app-linux-arm64.tar.gz": writeAsset(
+      linuxArmPkgs,
+      "fased-app-linux-arm64.tar.gz",
+      "desktop-linux-arm64-portable",
+    ),
+    "fased-app-linux-arm64.deb": writeAsset(
+      linuxArmPkgs,
+      "fased-app-linux-arm64.deb",
+      "deb-arm64-bytes",
+    ),
+    "fased-app-linux-arm64.rpm": writeAsset(
+      linuxArmPkgs,
+      "fased-app-linux-arm64.rpm",
+      "rpm-arm64-bytes",
+    ),
+    "fased-app-linux-arm64.AppImage": writeAsset(
+      linuxArmPkgs,
+      "fased-app-linux-arm64.AppImage",
+      "appimage-arm64-bytes",
+    ),
+  };
+  writeFileSync(
+    path.join(linuxArmDir, "native-package-result.json"),
+    JSON.stringify({
+      source,
+      platform: "linux",
+      files: linuxArmMetaFiles,
       signed: false,
       notarized: false,
     }),
@@ -198,6 +240,18 @@ test("assembleDualTrackRelease merges CLI + 3-OS desktop packages without overwr
       "desktop",
     );
     assert.equal(manifest.assets["fased-app_0.1.38_amd64.deb"].os, "linux");
+    assert.equal(manifest.assets["fased-app-linux-amd64.rpm"].os, "linux");
+    assert.equal(manifest.assets["fased-app-linux-amd64.rpm"].arch, "amd64");
+    assert.equal(manifest.assets["fased-app-linux-arm64.deb"].arch, "arm64");
+    assert.equal(manifest.assets["fased-app-linux-arm64.rpm"].arch, "arm64");
+    assert.equal(
+      manifest.assets["fased-app-linux-arm64.AppImage"].arch,
+      "arm64",
+    );
+    assert.equal(
+      manifest.assets["fased-desktop-linux-arm64.tar.gz"].arch,
+      "arm64",
+    );
     assert.equal(manifest.assets["fased-app-macos-unsigned.dmg"].arch, "arm64");
     assert.equal(
       manifest.assets["fased-app-windows-setup-unsigned.exe"].os,
