@@ -221,73 +221,84 @@ function smoothSvgPath(pts: readonly { x: number; y: number }[]): string {
   return d;
 }
 
-/** 12-step annual WENSAT issuance decay mini-chart (30M hard cap, dynamic year highlight). */
-function SupplyDecayMiniChart({ epochSec = 0 }: { epochSec?: number }) {
-  const nowSec = Math.floor(Date.now() / 1000);
-  const activeYear =
-    epochSec > 0 && nowSec > epochSec
-      ? Math.min(11, Math.max(0, Math.floor((nowSec - epochSec) / 31_536_000)))
-      : 0;
-  // Geometric issuance schedule converging smoothly under 30M WENSAT cap.
-  const annualM = Array.from(
-    { length: 12 },
-    (_, yr) => 1.5 * Math.pow(0.86, yr),
+const SUPPLY_DECAY_YEARS = Array.from({ length: 12 }, (_, y) => {
+  const annualM = 1.5 * Math.pow(0.95, y);
+  const cumM = 30 * (1 - Math.pow(0.95, y + 1));
+  const palette = [
+    "#F59E0B",
+    "#F5A61C",
+    "#F2B22E",
+    "#EBB93F",
+    "#DFBC54",
+    "#D1BE69",
+    "#C3BF7D",
+    "#B6BF8F",
+    "#ABBFA0",
+    "#A2BCAC",
+    "#9AB7B4",
+    "#94A3B8",
+  ];
+  return {
+    year: y,
+    annualM,
+    cumM,
+    heightPct: Math.max(22, (annualM / 1.5) * 100),
+    color: palette[y],
+  };
+});
+
+/** 12-step annual WENSAT issuance decay mini-chart (−5%/yr toward 30M hard cap). */
+function SupplyDecayMiniChart({ mintedPct }: { mintedPct: number }) {
+  const safeMintedPct = Number.isFinite(mintedPct) ? Math.max(0, mintedPct) : 0;
+  const activeIdx = SUPPLY_DECAY_YEARS.findIndex(
+    (s) => (s.cumM / 30) * 100 >= safeMintedPct,
   );
-  const maxVal = annualM[0] || 1.5;
-  const W = 240;
-  const H = 76;
-  const padX = 6;
-  const padT = 8;
-  const padB = 18;
-  const plotH = H - padT - padB;
-  const step = (W - padX * 2) / 12;
-  const barW = Math.max(8, step - 4);
+  const currentYear =
+    safeMintedPct > 0
+      ? activeIdx >= 0
+        ? SUPPLY_DECAY_YEARS[activeIdx].year
+        : SUPPLY_DECAY_YEARS[SUPPLY_DECAY_YEARS.length - 1].year
+      : 0;
   return (
-    <div className="wrx-supply-decay-card">
+    <div
+      className="wrx-supply-decay"
+      title="12-year Satcoin issuance schedule: 1.5M Yr 0 decaying −5%/yr toward 30M hard cap (0% pre-mine)"
+    >
       <div className="wrx-supply-decay-head">
-        <span>12Y Issuance Decay</span>
-        <b>30M CAP · Y{activeYear + 1}</b>
+        <span>Issuance · −5%/yr</span>
+        <b>30M CAP</b>
       </div>
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="wrx-decay-svg"
+      <div
+        className="wrx-supply-decay-bars"
         role="img"
-        aria-label={`12-year WENSAT issuance decay schedule, currently Year ${activeYear + 1}`}
+        aria-label="12-step annual WENSAT issuance decay toward 30M cap"
       >
-        {annualM.map((val, yr) => {
-          const h = Math.max(4, (val / maxVal) * plotH);
-          const x = padX + yr * step + (step - barW) / 2;
-          const y = padT + (plotH - h);
-          const isCur = yr === activeYear;
-          return (
-            <g key={yr}>
-              <rect
-                x={x}
-                y={y}
-                width={barW}
-                height={h}
-                rx={2.5}
-                fill={isCur ? "var(--mine-w2-amber)" : "var(--wt-raised-2)"}
-                opacity={isCur ? 1 : yr < activeYear ? 0.45 : 0.82}
-              >
-                <title>{`Year ${yr + 1}: ~${val.toFixed(2)}M WENSAT/yr`}</title>
-              </rect>
-              {(yr === 0 || yr === 5 || yr === 11 || isCur) && (
-                <text
-                  x={x + barW / 2}
-                  y={H - 4}
-                  textAnchor="middle"
-                  fontSize="8.5"
-                  fill={isCur ? "var(--mine-w2-amber)" : "var(--wt-muted)"}
-                  fontWeight={isCur ? "700" : "500"}
-                >
-                  Y{yr + 1}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
+        <i className="wrx-supply-cap-line" aria-hidden="true" />
+        {SUPPLY_DECAY_YEARS.map((step) => (
+          <div
+            key={step.year}
+            className="wrx-supply-decay-col"
+            title={`Year ${step.year}: ~${step.annualM.toFixed(2)}M WENSAT/yr · ${step.cumM.toFixed(1)}M cumulative (${((step.cumM / 30) * 100).toFixed(0)}% of 30M cap)`}
+          >
+            <span
+              className={
+                step.year === currentYear && safeMintedPct >= 0
+                  ? "is-current"
+                  : undefined
+              }
+              style={{
+                height: `${step.heightPct.toFixed(1)}%`,
+                background: `linear-gradient(180deg, ${step.color}, color-mix(in srgb, ${step.color} 42%, transparent))`,
+              }}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="wrx-supply-decay-foot">
+        <span>Y0 · 1.5M</span>
+        <span>0% pre-mine</span>
+        <span>Y11</span>
+      </div>
     </div>
   );
 }
@@ -769,6 +780,12 @@ export function MineAssetsPage({
   const [hoveredYieldSeg, setHoveredYieldSeg] = useState<string | null>(null);
   const [utcBlockFilter, setUtcBlockFilter] = useState<number | null>(null);
   const [showAdvancedAnalytics, setShowAdvancedAnalytics] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -1220,9 +1237,10 @@ export function MineAssetsPage({
     return map;
   }, [recentRounds, winnersList, activeList, missedList]);
 
-  // 1. Crowd Sentiment vs. Top 10 ROI Smart Money Skew
+  // 1. Crowd Pool vs. Top 10 ROI Smart Money (5-Range A–E Breakdown + Directional Signal)
   const sentimentCompare = useMemo(() => {
     const crowdRaw = activeWin?.crowdRangeStakeSol ?? [0, 0, 0, 0, 0];
+    const crowdPcts = normalize5Pcts(crowdRaw);
     const crowdSkew = computeSkewTriplet(crowdRaw);
     const smartWeights = [0, 0, 0, 0, 0];
     let smartCount = 0;
@@ -1240,6 +1258,7 @@ export function MineAssetsPage({
       for (let i = 0; i < 5; i++) smartWeights[i] += (pcts[i] / 100) * wSol;
       smartCount += 1;
     }
+    const smartPcts = normalize5Pcts(smartWeights);
     const smartSkew = computeSkewTriplet(smartWeights);
     const smartWeightsBps =
       smartCount > 0 ? pctsToWeightsBps(smartWeights) : null;
@@ -1278,6 +1297,8 @@ export function MineAssetsPage({
       }
     }
     return {
+      crowdPcts,
+      smartPcts,
       crowdSkew,
       smartSkew,
       smartCount,
@@ -1426,8 +1447,33 @@ export function MineAssetsPage({
         gatePct: rounds > 0 ? Math.round((gates / rounds) * 100) : 0,
       };
     });
+    const blocks = Array.from({ length: 12 }, (_, b) => {
+      const c0 = cells[b * 2];
+      const c1 = cells[b * 2 + 1];
+      const rounds = c0.rounds + c1.rounds;
+      const rangeCounts = [0, 1, 2, 3, 4].map(
+        (r) => c0.rangeCounts[r] + c1.rangeCounts[r],
+      );
+      const absMoveSum = c0.absMoveSum + c1.absMoveSum;
+      const gateHits = c0.gateHits + c1.gateHits;
+      const avgMoveBps = rounds > 0 ? absMoveSum / rounds : 0;
+      const gatePct = rounds > 0 ? Math.round((gateHits / rounds) * 100) : 0;
+      const maxRangeCnt = Math.max(1, ...rangeCounts);
+      return {
+        block: b,
+        startHour: b * 2,
+        endHour: b * 2 + 2,
+        label: `${String(b * 2).padStart(2, "0")}–${String(b * 2 + 2).padStart(2, "0")} UTC`,
+        rounds,
+        rangeCounts,
+        maxRangeCnt,
+        avgMoveBps,
+        gatePct,
+        session: b < 4 ? "asia" : b < 8 ? "london" : "ny",
+      };
+    });
     const totalRounds = cells.reduce((a, c) => a + c.rounds, 0);
-    return { cells, sessions, totalRounds };
+    return { cells, blocks, sessions, totalRounds };
   }, [archiveRounds]);
 
   // 4. Forfeiture Yield Flow (90/10 Bootstrap/Draining or 72/13/10/5 Graduated)
@@ -1534,34 +1580,6 @@ export function MineAssetsPage({
     }
     return null;
   }, [myAddress, winnersList, activeList]);
-
-  // 5×12 (2h UTC) Range × Time-of-Day Volatility Matrix (Asia 0–3, London 4–7, NY 8–11)
-  const utcMatrix5x12 = useMemo(() => {
-    const counts = Array.from({ length: 5 }, () => Array<number>(12).fill(0));
-    const blockTotals = Array<number>(12).fill(0);
-    let maxCell = 1;
-    let total = 0;
-    for (const r of archiveRounds) {
-      if (
-        typeof r.winningRange !== "number" ||
-        r.winningRange < 0 ||
-        r.winningRange > 4
-      ) {
-        continue;
-      }
-      const ts = r.start && r.start > 0 ? r.start : r.settledAt;
-      if (!ts || ts <= 0) continue;
-      const hr = new Date(ts * 1000).getUTCHours();
-      const block = Math.min(11, Math.max(0, Math.floor(hr / 2)));
-      counts[r.winningRange][block] += 1;
-      blockTotals[block] += 1;
-      if (counts[r.winningRange][block] > maxCell) {
-        maxCell = counts[r.winningRange][block];
-      }
-      total++;
-    }
-    return { counts, blockTotals, maxCell, total };
-  }, [archiveRounds]);
 
   // Historical Contrarian Radar (honest window edge, scaled cleanly by maxPct — never saturating!)
   const contrarianRadar = useMemo(() => {
@@ -1953,14 +1971,14 @@ export function MineAssetsPage({
             </span>
           </button>
           <AssetPhaseIcon tone={phaseTone} title={phaseTitle} />
-          <span className="wrx-assets-price-inline" title="Oracle BTC / USD">
-            <small className="wrx-proto-muted">BTC</small>
-            <b className="mono">
-              {btcSpotUsd !== null
-                ? `$${Math.round(btcSpotUsd).toLocaleString("en-US")}`
-                : "—"}
-            </b>
-          </span>
+          {btcSpotUsd !== null && (
+            <span className="wrx-assets-price-inline" title="Oracle BTC / USD">
+              <small className="wrx-proto-muted">BTC</small>
+              <b className="mono">
+                ${Math.round(btcSpotUsd).toLocaleString("en-US")}
+              </b>
+            </span>
+          )}
         </div>
 
         <div
@@ -2088,7 +2106,7 @@ export function MineAssetsPage({
                   {formatSatFloat(remainingSat, { compact: true })} WENSAT
                 </b>
               </div>
-              <SupplyDecayMiniChart epochSec={stats?.epoch ?? 0} />
+              <SupplyDecayMiniChart mintedPct={mintedPct} />
             </div>
           </article>
 
@@ -2852,7 +2870,7 @@ export function MineAssetsPage({
                 )}
               </article>
 
-              {/* Crowd Sentiment vs Smart Money (+ Strategies Used behind Advanced toggle) */}
+              {/* Crowd Pool vs. Top 10 ROI (+ Strategies Used behind Advanced toggle) */}
               <div
                 className={
                   showAdvancedAnalytics ? "wrx-assets-intel-grid" : undefined
@@ -2860,99 +2878,110 @@ export function MineAssetsPage({
               >
                 <article
                   className="wrx-card wrx-assets-chart-card wrx-sentiment-card"
-                  aria-label="Crowd Sentiment vs Smart Money"
+                  aria-label="Crowd Pool vs Top 10 ROI"
                 >
                   <div className="wrx-card-head">
-                    <h3>Crowd Sentiment</h3>
+                    <h3>
+                      Crowd vs. Top{" "}
+                      {sentimentCompare.smartCount > 0
+                        ? sentimentCompare.smartCount
+                        : 10}{" "}
+                      ROI
+                    </h3>
                     <div className="wrx-intel-head-actions">
-                      <span
-                        className={`wrx-regime-tag ${sentimentCompare.signalTone}`}
-                      >
-                        {sentimentCompare.signalLabel}
-                      </span>
                       {sentimentCompare.smartWeightsBps && onUseCurve && (
                         <button
                           type="button"
                           className="wrx-mini-link"
-                          title="Load Top 10 ROI miners' weighted A–E curve into Mine"
+                          title="Load Top ROI miners' weighted A–E curve into Mine"
                           onClick={() =>
                             onUseCurve(sentimentCompare.smartWeightsBps!)
                           }
                         >
-                          Mine Top 10 →
+                          Mine Top{" "}
+                          {sentimentCompare.smartCount > 0
+                            ? sentimentCompare.smartCount
+                            : 10}{" "}
+                          →
                         </button>
                       )}
                     </div>
                   </div>
-                  {sentimentCompare.crowdSkew ? (
-                    <div className="wrx-skew-rows">
-                      {[
-                        {
-                          label: "Crowd Pool",
-                          skew: sentimentCompare.crowdSkew,
-                        },
-                        ...(sentimentCompare.smartSkew
-                          ? [
-                              {
-                                label: `Top ${sentimentCompare.smartCount} ROI`,
-                                skew: sentimentCompare.smartSkew,
-                              },
-                            ]
-                          : []),
-                      ].map((row) => (
-                        <div key={row.label} className="wrx-skew-row">
-                          <div className="wrx-skew-meta">
-                            <b>{row.label}</b>
-                            <span>
-                              <em style={{ color: "var(--wt-danger)" }}>
-                                A+B {row.skew.bearPct}%
-                              </em>
-                              {" · "}
-                              <em style={{ color: "var(--wt-text-2)" }}>
-                                C {row.skew.centerPct}%
-                              </em>
-                              {" · "}
-                              <em style={{ color: "var(--wt-ok)" }}>
-                                D+E {row.skew.bullPct}%
-                              </em>
+                  {sentimentCompare.crowdPcts ? (
+                    (() => {
+                      const crowd = sentimentCompare.crowdPcts;
+                      const smart = sentimentCompare.smartPcts;
+                      const maxVal = Math.max(35, ...crowd, ...(smart ?? [0]));
+                      return (
+                        <div className="wrx-crowd-roi-wrap">
+                          <div className="wrx-crowd-roi-legend">
+                            <span
+                              className={`wrx-regime-tag ${sentimentCompare.signalTone} wrx-crowd-roi-sig`}
+                            >
+                              {sentimentCompare.signalLabel}
                             </span>
+                            <span>
+                              <i className="is-crowd" />
+                              Crowd
+                            </span>
+                            {smart && (
+                              <span>
+                                <i className="is-smart" />
+                                Top {sentimentCompare.smartCount}
+                              </span>
+                            )}
                           </div>
-                          <div
-                            className="wrx-stacked-bar"
-                            role="img"
-                            aria-label={`${row.label}: Bearish ${row.skew.bearPct}%, Center ${row.skew.centerPct}%, Bullish ${row.skew.bullPct}%`}
-                          >
-                            {row.skew.bearPct > 0 && (
-                              <span
-                                style={{
-                                  width: `${row.skew.bearPct}%`,
-                                  background: "var(--wt-danger)",
-                                }}
-                                title={`Bearish (A+B): ${row.skew.bearPct}%`}
-                              />
-                            )}
-                            {row.skew.centerPct > 0 && (
-                              <span
-                                style={{
-                                  width: `${row.skew.centerPct}%`,
-                                  background: "var(--wt-muted)",
-                                }}
-                                title={`Center (C): ${row.skew.centerPct}%`}
-                              />
-                            )}
-                            {row.skew.bullPct > 0 && (
-                              <span
-                                style={{
-                                  width: `${row.skew.bullPct}%`,
-                                  background: "var(--wt-ok)",
-                                }}
-                                title={`Bullish (D+E): ${row.skew.bullPct}%`}
-                              />
-                            )}
+                          <div className="wrx-crowd-roi-rows">
+                            {RANGE_LABELS.map((letter, i) => {
+                              const cPct = crowd[i] ?? 0;
+                              const sPct = smart ? (smart[i] ?? 0) : null;
+                              const delta = sPct !== null ? sPct - cPct : 0;
+                              const smartHighlight =
+                                sPct !== null && sPct > cPct + 3;
+                              const tip =
+                                sPct !== null
+                                  ? `Range ${letter}: Top ${sentimentCompare.smartCount} ROI ${sPct}% vs Crowd ${cPct}% (${delta >= 0 ? "+" : ""}${delta}% skew)`
+                                  : `Range ${letter}: Crowd Pool ${cPct}%`;
+                              return (
+                                <div
+                                  key={letter}
+                                  className="wrx-crowd-roi-row"
+                                  title={tip}
+                                >
+                                  <span
+                                    className="wrx-crowd-roi-rng"
+                                    style={{ color: RANGE_TEXT_COLORS[i] }}
+                                  >
+                                    {letter}
+                                  </span>
+                                  <div className="wrx-crowd-roi-tracks">
+                                    <div
+                                      className="wrx-crowd-roi-bar is-crowd"
+                                      style={{
+                                        width: `${Math.max(cPct > 0 ? 4 : 0, (cPct / maxVal) * 100)}%`,
+                                      }}
+                                    />
+                                    {sPct !== null && (
+                                      <div
+                                        className={`wrx-crowd-roi-bar is-smart ${i >= 3 ? "is-bull" : "is-cool"}`}
+                                        style={{
+                                          width: `${Math.max(sPct > 0 ? 4 : 0, (sPct / maxVal) * 100)}%`,
+                                        }}
+                                      />
+                                    )}
+                                  </div>
+                                  <span
+                                    className={`wrx-crowd-roi-pct${smartHighlight ? " is-smart-hi" : ""}`}
+                                  >
+                                    {sPct !== null ? `${sPct}%` : `${cPct}%`}
+                                  </span>
+                                </div>
+                              );
+                            })}
                           </div>
                         </div>
-                      ))}
-                    </div>
+                      );
+                    })()
                   ) : (
                     <p className="wrx-muted-line">
                       Waiting for settled rounds to compute sentiment.
@@ -3112,75 +3141,125 @@ export function MineAssetsPage({
                 </div>
               </article>
 
-              {/* Clickable 5×12 (2h UTC) Volatility & Range Heatmap -> Filters Rounds Archive */}
-              {utcMatrix5x12.total > 0 && (
+              {/* Vivid 5×12 (2h UTC) Volatility & Range Heatmap -> Filters Rounds Archive */}
+              {hourlyHeatmap.totalRounds > 0 && (
                 <article
                   className="wrx-card wrx-assets-chart-card wrx-proto-heatmap-card"
                   aria-label="24h UTC Volatility and Range Heatmap"
                 >
                   <div className="wrx-card-head">
-                    <h3>24h Range &amp; Volatility Heatmap (UTC)</h3>
+                    <h3>24h UTC Volatility Heatmap</h3>
                     <span className="mono wrx-lb-muted">
-                      {utcMatrix5x12.total} settled rounds · Click to filter
+                      {hourlyHeatmap.totalRounds} settled rounds
                     </span>
                   </div>
-                  <div
-                    className="wrx-hm2-matrix"
-                    role="grid"
-                    aria-label="5 by 12 UTC range heatmap"
-                  >
-                    {RANGE_LABELS.map((code, rIdx) => (
-                      <div key={code} className="wrx-hm2-row" role="row">
-                        <span
-                          className="wrx-hm2-row-label"
-                          style={{ color: RANGE_TEXT_COLORS[rIdx] }}
-                        >
-                          {code}
-                        </span>
-                        {utcMatrix5x12.counts[rIdx].map((cnt, bIdx) => {
-                          const h0 = String(bIdx * 2).padStart(2, "0");
-                          const h1 = String((bIdx + 1) * 2).padStart(2, "0");
-                          const sessName =
-                            bIdx < 4 ? "Asia" : bIdx < 8 ? "London" : "NY";
-                          const intensity =
-                            cnt > 0
-                              ? Math.max(0.18, cnt / utcMatrix5x12.maxCell)
-                              : 0;
-                          const isFiltered =
-                            utcBlockFilter === bIdx &&
-                            (rangeFilter === null || rangeFilter === rIdx);
-                          return (
-                            <button
-                              key={`${code}-${bIdx}`}
-                              type="button"
-                              className={`wrx-hm2-cell${isFiltered ? " is-filtered" : ""}`}
-                              style={{
-                                background:
-                                  cnt > 0
-                                    ? `color-mix(in srgb, ${RANGE_SPECTRUM_COLORS[rIdx]} ${Math.round(intensity * 78 + 14)}%, var(--wt-raised))`
-                                    : "var(--wt-raised)",
-                              }}
-                              aria-label={`Filter settled rounds for range ${code} during ${h0}:00 to ${h1}:00 UTC (${sessName}, ${cnt} hits)`}
-                              title={`${code} · ${h0}:00–${h1}:00 UTC (${sessName}) · ${cnt} / ${utcMatrix5x12.blockTotals[bIdx]} rounds`}
-                              onClick={() => {
-                                setUtcBlockFilter(bIdx);
-                                setRangeFilter(rIdx);
-                                setSubTab("rounds");
-                              }}
+                  {(() => {
+                    const utcNow = new Date(nowMs);
+                    const utcSweepPct =
+                      ((utcNow.getUTCHours() + utcNow.getUTCMinutes() / 60) /
+                        24) *
+                      100;
+                    const rowOrder = [4, 3, 2, 1, 0]; // E down to A
+                    const tileColor = (session: string, rangeIdx: number) => {
+                      if (session === "ny") {
+                        if (rangeIdx === 4) return "#38BDF8";
+                        if (rangeIdx === 0) return "#E5476A";
+                        if (rangeIdx === 3 || rangeIdx === 1) return "#E8A849";
+                        return "#8B7CF6";
+                      }
+                      if (session === "london") {
+                        if (rangeIdx === 3 || rangeIdx === 1) return "#2FB88C";
+                        if (rangeIdx === 2) return "#38BDF8";
+                        return "#6C8CFF";
+                      }
+                      if (rangeIdx === 2) return "#8B7CF6";
+                      if (rangeIdx === 3 || rangeIdx === 1) return "#6C8CFF";
+                      return "#5E677A";
+                    };
+                    return (
+                      <div className="wrx-hm2-wrap">
+                        <div className="wrx-hm2-matrix">
+                          <div className="wrx-hm2-labels" aria-hidden="true">
+                            {rowOrder.map((ri) => (
+                              <span
+                                key={ri}
+                                style={{ color: RANGE_TEXT_COLORS[ri] }}
+                              >
+                                {RANGE_LABELS[ri]}
+                              </span>
+                            ))}
+                          </div>
+                          <div className="wrx-hm2-grid-box">
+                            <div
+                              className="wrx-hm2-grid"
+                              role="group"
+                              aria-label="24-hour UTC range hit heatmap across 12 two-hour windows"
+                            >
+                              {rowOrder.map((ri) =>
+                                hourlyHeatmap.blocks.map((blk) => {
+                                  const cnt = blk.rangeCounts[ri] ?? 0;
+                                  const share =
+                                    blk.rounds > 0 ? cnt / blk.rounds : 0;
+                                  const rel =
+                                    blk.rounds > 0 ? cnt / blk.maxRangeCnt : 0;
+                                  const alpha =
+                                    blk.rounds === 0
+                                      ? 0.08
+                                      : cnt === 0
+                                        ? 0.14
+                                        : Math.max(
+                                            0.28,
+                                            Math.min(0.95, 0.24 + rel * 0.7),
+                                          );
+                                  const col = tileColor(blk.session, ri);
+                                  const tip =
+                                    blk.rounds > 0
+                                      ? `${blk.label} · Range ${RANGE_LABELS[ri]}: ${cnt}/${blk.rounds} rounds (${Math.round(share * 100)}%) · Avg ±${(blk.avgMoveBps / 100).toFixed(2)}% · Gate ${blk.gatePct}%`
+                                      : `${blk.label} · No settled rounds yet`;
+                                  const isFiltered =
+                                    utcBlockFilter === blk.block &&
+                                    (rangeFilter === null ||
+                                      rangeFilter === ri);
+                                  return (
+                                    <button
+                                      key={`${ri}-${blk.block}`}
+                                      type="button"
+                                      disabled={blk.rounds === 0}
+                                      className={`wrx-hm2-cell${cnt > 0 ? " has-hit" : ""}${isFiltered ? " is-filtered" : ""}`}
+                                      style={
+                                        {
+                                          "--hm-col": col,
+                                          "--hm-op": alpha,
+                                        } as React.CSSProperties
+                                      }
+                                      aria-label={tip}
+                                      title={tip}
+                                      onClick={() => {
+                                        if (blk.rounds <= 0) return;
+                                        setUtcBlockFilter(blk.block);
+                                        setRangeFilter(cnt > 0 ? ri : null);
+                                        setSubTab("rounds");
+                                      }}
+                                    />
+                                  );
+                                }),
+                              )}
+                            </div>
+                            <div
+                              className="wrx-hm2-sweep"
+                              style={{ left: `${utcSweepPct.toFixed(2)}%` }}
+                              aria-hidden="true"
                             />
-                          );
-                        })}
+                          </div>
+                        </div>
+                        <div className="wrx-hm2-axis" aria-hidden="true">
+                          <span>00h ASIA</span>
+                          <span>08h LONDON</span>
+                          <span>16h NEW YORK · 24h UTC</span>
+                        </div>
                       </div>
-                    ))}
-                    <div className="wrx-hm2-axis" aria-hidden="true">
-                      <span />
-                      {Array.from({ length: 12 }, (_, bIdx) => (
-                        <span key={bIdx}>
-                          {String(bIdx * 2).padStart(2, "0")}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
+                    );
+                  })()}
                   <div className="wrx-proto-hm-sessions">
                     {hourlyHeatmap.sessions.map((s) => (
                       <div key={s.key} className="wrx-proto-hm-sess">
@@ -3305,7 +3384,7 @@ export function MineAssetsPage({
                       <tr>
                         <th>#</th>
                         <th>{t("Miner")}</th>
-                        <th>{t("Curve")}</th>
+                        <th>{t("Focus")}</th>
                         <th>{t("Hit %")}</th>
                         <th>
                           {minerMode === "missed"
@@ -4309,122 +4388,7 @@ export function MineAssetsPage({
               );
             })()}
 
-            {/* Miner vs. You Side-by-Side Comparator (color-coded Net SOL + dual A–E bars) */}
-            {userRankInfo &&
-              inspectedMiner.address !== myAddress &&
-              (() => {
-                const you = userRankInfo.miner;
-                const minerHit =
-                  typeof inspectedMiner.hitRateBps === "number"
-                    ? inspectedMiner.hitRateBps / 100
-                    : inspectedMiner.rounds > 0
-                      ? (inspectedMiner.wins / inspectedMiner.rounds) * 100
-                      : 0;
-                const youHit =
-                  typeof you.hitRateBps === "number"
-                    ? you.hitRateBps / 100
-                    : you.rounds > 0
-                      ? (you.wins / you.rounds) * 100
-                      : 0;
-                const youCurve = computeObservedMinerCurveBps(
-                  myAddress,
-                  recentRounds,
-                  you.favoriteRange,
-                );
-                return (
-                  <div className="wrx-inspector-vs">
-                    <div className="wrx-inspector-vs-head">
-                      <h4>Miner vs. You</h4>
-                      <span className="wrx-lb-muted mono">
-                        {windowChoice.toUpperCase()} window
-                      </span>
-                    </div>
-                    <div className="wrx-inspector-vs-grid">
-                      <div>
-                        <span>Net SOL</span>
-                        <b className="mono">
-                          <span
-                            className={
-                              inspectedMiner.netSol > 0
-                                ? "wrx-lb-pos"
-                                : inspectedMiner.netSol < 0
-                                  ? "wrx-lb-neg"
-                                  : ""
-                            }
-                          >
-                            {formatSignedSol(inspectedMiner.netSol)}
-                          </span>{" "}
-                          <em>vs</em>{" "}
-                          <span
-                            className={
-                              you.netSol > 0
-                                ? "wrx-lb-pos"
-                                : you.netSol < 0
-                                  ? "wrx-lb-neg"
-                                  : ""
-                            }
-                          >
-                            {formatSignedSol(you.netSol)}
-                          </span>
-                        </b>
-                      </div>
-                      <div>
-                        <span>Hit %</span>
-                        <b className="mono">
-                          {minerHit.toFixed(1)}% <em>vs</em> {youHit.toFixed(1)}
-                          %
-                        </b>
-                      </div>
-                      <div>
-                        <span>Mined WENSAT</span>
-                        <b className="mono">
-                          {formatSatFloat(inspectedMiner.earnedSat, {
-                            compact: true,
-                          })}{" "}
-                          <em>vs</em>{" "}
-                          {formatSatFloat(you.earnedSat, { compact: true })}
-                        </b>
-                      </div>
-                    </div>
-                    <div className="wrx-inspector-vs-bars">
-                      {RANGE_LABELS.map((code, i) => {
-                        const mPct = Math.round(
-                          (inspectedCurveWeights[i] ?? 0) / 100,
-                        );
-                        const yPct = Math.round((youCurve[i] ?? 0) / 100);
-                        return (
-                          <div key={code} className="wrx-vs-bar-row">
-                            <span style={{ color: RANGE_TEXT_COLORS[i] }}>
-                              {code}
-                            </span>
-                            <div className="wrx-vs-bar-tracks">
-                              <i
-                                style={{
-                                  width: `${Math.max(mPct > 0 ? 4 : 0, mPct)}%`,
-                                  background: RANGE_SPECTRUM_COLORS[i],
-                                }}
-                                title={`Miner ${code}: ${mPct}%`}
-                              />
-                              <i
-                                className="is-you"
-                                style={{
-                                  width: `${Math.max(yPct > 0 ? 4 : 0, yPct)}%`,
-                                }}
-                                title={`You ${code}: ${yPct}%`}
-                              />
-                            </div>
-                            <small>
-                              {mPct}% / {yPct}%
-                            </small>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                );
-              })()}
-
-            {/* Observed A–E Curve (exact WEN horizontal 5-col strip) */}
+            {/* Observed A–E Curve (above Miner vs. You, 1:1 WEN) */}
             <div className="wrx-inspector-curve">
               <div className="wrx-card-head">
                 <h4>Observed A–E curve</h4>
@@ -4470,6 +4434,142 @@ export function MineAssetsPage({
                 })}
               </div>
             </div>
+
+            {/* Miner vs. You Side-by-Side Comparator (Hit %, Best streak, Net SOL + dual A–E bars) */}
+            {userRankInfo &&
+              inspectedMiner.address !== myAddress &&
+              (() => {
+                const you = userRankInfo.miner;
+                const minerHit =
+                  typeof inspectedMiner.hitRateBps === "number"
+                    ? inspectedMiner.hitRateBps / 100
+                    : inspectedMiner.rounds > 0
+                      ? (inspectedMiner.wins / inspectedMiner.rounds) * 100
+                      : 0;
+                const youHit =
+                  typeof you.hitRateBps === "number"
+                    ? you.hitRateBps / 100
+                    : you.rounds > 0
+                      ? (you.wins / you.rounds) * 100
+                      : 0;
+                const minerStreak = inspectedMiner.bestStreak ?? 0;
+                const youStreak = you.bestStreak ?? 0;
+                const youCurve = computeObservedMinerCurveBps(
+                  myAddress,
+                  recentRounds,
+                  you.favoriteRange,
+                );
+                return (
+                  <div className="wrx-inspector-vs">
+                    <div className="wrx-inspector-vs-head">
+                      <h4>Miner vs. You</h4>
+                      <span className="wrx-lb-muted mono">
+                        {windowChoice.toUpperCase()} window
+                      </span>
+                    </div>
+                    <div className="wrx-inspector-vs-grid">
+                      <div>
+                        <span>Hit %</span>
+                        <b className="mono">
+                          <span
+                            className={minerHit >= youHit ? "wrx-lb-pos" : ""}
+                          >
+                            {minerHit.toFixed(1)}%
+                          </span>{" "}
+                          <em>vs</em>{" "}
+                          <span
+                            className={youHit > minerHit ? "wrx-lb-pos" : ""}
+                          >
+                            {youHit.toFixed(1)}%
+                          </span>
+                        </b>
+                      </div>
+                      <div>
+                        <span>Best streak</span>
+                        <b className="mono">
+                          <span
+                            className={
+                              minerStreak >= youStreak ? "wrx-lb-pos" : ""
+                            }
+                          >
+                            {minerStreak}
+                          </span>{" "}
+                          <em>vs</em>{" "}
+                          <span
+                            className={
+                              youStreak > minerStreak ? "wrx-lb-pos" : ""
+                            }
+                          >
+                            {youStreak}
+                          </span>
+                        </b>
+                      </div>
+                      <div>
+                        <span>Net SOL</span>
+                        <b className="mono">
+                          <span
+                            className={
+                              inspectedMiner.netSol > 0
+                                ? "wrx-lb-pos"
+                                : inspectedMiner.netSol < 0
+                                  ? "wrx-lb-neg"
+                                  : ""
+                            }
+                          >
+                            {formatSignedSol(inspectedMiner.netSol)}
+                          </span>{" "}
+                          <em>vs</em>{" "}
+                          <span
+                            className={
+                              you.netSol > 0
+                                ? "wrx-lb-pos"
+                                : you.netSol < 0
+                                  ? "wrx-lb-neg"
+                                  : ""
+                            }
+                          >
+                            {formatSignedSol(you.netSol)}
+                          </span>
+                        </b>
+                      </div>
+                    </div>
+                    <div className="wrx-inspector-vs-bars">
+                      {RANGE_LABELS.map((code, i) => {
+                        const mPct = Math.round(
+                          (inspectedCurveWeights[i] ?? 0) / 100,
+                        );
+                        const yPct = Math.round((youCurve[i] ?? 0) / 100);
+                        return (
+                          <div key={code} className="wrx-vs-bar-row">
+                            <span style={{ color: RANGE_TEXT_COLORS[i] }}>
+                              {code}
+                            </span>
+                            <div className="wrx-vs-bar-tracks">
+                              <i
+                                style={{
+                                  width: `${Math.max(mPct > 0 ? 4 : 0, mPct)}%`,
+                                  background: RANGE_SPECTRUM_COLORS[i],
+                                }}
+                                title={`Miner ${code}: ${mPct}%`}
+                              />
+                              <i
+                                className="is-you"
+                                style={{
+                                  width: `${Math.max(yPct > 0 ? 4 : 0, yPct)}%`,
+                                }}
+                                title={`You ${code}: ${yPct}%`}
+                              />
+                            </div>
+                            <small>
+                              {mPct}% / {yPct}%
+                            </small>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
 
             {/* Miner's Recent Settled Rounds (up to 20) */}
             <div className="wrx-inspector-rounds">
