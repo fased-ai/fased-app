@@ -234,18 +234,28 @@ func hexOrBase58ToBase58(raw string) string {
 	if clean == "" {
 		return ""
 	}
-	// If valid hex of 1..64 chars (WEN serializes bigint hex which may omit leading zeros), decode to 32 bytes.
-	if len(clean) >= 60 && len(clean) <= 64 {
+	hexBody := clean
+	hasHexPrefix := false
+	if strings.HasPrefix(hexBody, "0x") || strings.HasPrefix(hexBody, "0X") {
+		hexBody = hexBody[2:]
+		hasHexPrefix = true
+	}
+	if !hasHexPrefix && len(clean) >= 32 && len(clean) <= 44 {
+		if b, err := onchain.DecodeBase58(clean); err == nil && len(b) == 32 {
+			return clean
+		}
+	}
+	if len(hexBody) >= 1 && len(hexBody) <= 64 {
 		isHex := true
-		for i := 0; i < len(clean); i++ {
-			c := clean[i]
+		for i := 0; i < len(hexBody); i++ {
+			c := hexBody[i]
 			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
 				isHex = false
 				break
 			}
 		}
 		if isHex {
-			padded := strings.Repeat("0", 64-len(clean)) + clean
+			padded := strings.Repeat("0", 64-len(hexBody)) + hexBody
 			if b, err := hex.DecodeString(padded); err == nil && len(b) == 32 {
 				return onchain.Base58(b)
 			}
@@ -419,20 +429,23 @@ ON CONFLICT(cluster, program_id, ledger_id, round_slot) DO UPDATE SET
 	}
 }
 
+const dexWSOLMint58 = "So11111111111111111111111111111111111111112"
+
 // fetchDexScreenerMarket fetches live Raydium WENSAT/SOL USD pricing on Mainnet (60s TTL cache).
-func (e *Engine) fetchDexScreenerMarket(ctx context.Context, cluster, poolAddr string) *LPMarketStats {
+func (e *Engine) fetchDexScreenerMarket(ctx context.Context, cluster, poolAddr, satMint string) *LPMarketStats {
 	if e.fixture || normalizeCluster(cluster) != "mainnet-beta" || strings.TrimSpace(poolAddr) == "" {
 		return nil
 	}
 	nowSec := e.now().UTC().Unix()
+	cacheKey := poolAddr + ":" + strings.TrimSpace(satMint)
 	e.cacheMu.RLock()
-	cached, ok := e.lpMarketCache[poolAddr]
+	cached, ok := e.lpMarketCache[cacheKey]
 	e.cacheMu.RUnlock()
 	if ok && nowSec-cached.fetchedAt < dexScreenerTTLSec {
 		return cached.market
 	}
 
-	mkt, _ := e.lpMarketFlight.Do(poolAddr, func() (*LPMarketStats, error) {
+	mkt, _ := e.lpMarketFlight.Do(cacheKey, func() (*LPMarketStats, error) {
 		endpoint := "https://api.dexscreener.com/latest/dex/pairs/solana/" + poolAddr
 		if _, err := netguard.ValidatePublicHTTPURL(endpoint, false); err != nil {
 			return nil, nil
@@ -453,50 +466,111 @@ func (e *Engine) fetchDexScreenerMarket(ctx context.Context, cluster, poolAddr s
 		if rErr != nil || resp.StatusCode != http.StatusOK {
 			return nil, nil
 		}
-		var parsed struct {
-			Pairs []struct {
-				PairAddress string `json:"pairAddress"`
-				PriceUsd    string `json:"priceUsd"`
-				PriceNative string `json:"priceNative"`
-				Liquidity   struct {
-					Usd   float64 `json:"usd"`
-					Base  float64 `json:"base"`
-					Quote float64 `json:"quote"`
-				} `json:"liquidity"`
-				Volume struct {
-					H24 float64 `json:"h24"`
-				} `json:"volume"`
-				PriceChange struct {
-					H24 float64 `json:"h24"`
-				} `json:"priceChange"`
-				Txns struct {
-					H24 struct {
-						Buys  int `json:"buys"`
-						Sells int `json:"sells"`
-					} `json:"h24"`
-				} `json:"txns"`
-			} `json:"pairs"`
+		type dexPair struct {
+			PairAddress string `json:"pairAddress"`
+			BaseToken   struct {
+				Address string `json:"address"`
+			} `json:"baseToken"`
+			QuoteToken struct {
+				Address string `json:"address"`
+			} `json:"quoteToken"`
+			PriceUsd    string `json:"priceUsd"`
+			PriceNative string `json:"priceNative"`
+			Liquidity   struct {
+				Usd   float64 `json:"usd"`
+				Base  float64 `json:"base"`
+				Quote float64 `json:"quote"`
+			} `json:"liquidity"`
+			Volume struct {
+				H24 float64 `json:"h24"`
+			} `json:"volume"`
+			PriceChange struct {
+				H24 float64 `json:"h24"`
+			} `json:"priceChange"`
+			Txns struct {
+				H24 struct {
+					Buys  int `json:"buys"`
+					Sells int `json:"sells"`
+				} `json:"h24"`
+			} `json:"txns"`
 		}
-		if json.Unmarshal(body, &parsed) != nil || len(parsed.Pairs) == 0 {
+		var parsed struct {
+			Pair  *dexPair  `json:"pair"`
+			Pairs []dexPair `json:"pairs"`
+		}
+		if json.Unmarshal(body, &parsed) != nil {
+			return nil, nil
+		}
+		var candidates []dexPair
+		if parsed.Pair != nil {
+			candidates = append(candidates, *parsed.Pair)
+		}
+		candidates = append(candidates, parsed.Pairs...)
+		if len(candidates) == 0 {
 			e.cacheMu.Lock()
 			if len(e.lpMarketCache) > 256 {
 				clear(e.lpMarketCache)
 			}
-			e.lpMarketCache[poolAddr] = cachedLPMarket{fetchedAt: nowSec, market: nil}
+			e.lpMarketCache[cacheKey] = cachedLPMarket{fetchedAt: nowSec, market: nil}
 			e.cacheMu.Unlock()
 			return nil, nil
 		}
-		p := parsed.Pairs[0]
+		var p *dexPair
+		satTrim := strings.TrimSpace(satMint)
+		inverted := false
+		for i := range candidates {
+			cPair := &candidates[i]
+			baseAddr := strings.TrimSpace(cPair.BaseToken.Address)
+			quoteAddr := strings.TrimSpace(cPair.QuoteToken.Address)
+			if satTrim != "" {
+				if baseAddr == satTrim && quoteAddr == dexWSOLMint58 {
+					p = cPair
+					inverted = false
+					break
+				}
+				if baseAddr == dexWSOLMint58 && quoteAddr == satTrim {
+					p = cPair
+					inverted = true
+					break
+				}
+			} else if baseAddr != "" || quoteAddr != "" {
+				p = cPair
+				inverted = baseAddr == dexWSOLMint58
+				break
+			}
+		}
+		if p == nil && satTrim == "" {
+			p = &candidates[0]
+		}
+		if p == nil {
+			e.cacheMu.Lock()
+			if len(e.lpMarketCache) > 256 {
+				clear(e.lpMarketCache)
+			}
+			e.lpMarketCache[cacheKey] = cachedLPMarket{fetchedAt: nowSec, market: nil}
+			e.cacheMu.Unlock()
+			return nil, nil
+		}
 		pUsd, _ := strconv.ParseFloat(p.PriceUsd, 64)
 		pNat, _ := strconv.ParseFloat(p.PriceNative, 64)
+		liqBase, liqQuote := p.Liquidity.Base, p.Liquidity.Quote
+		if inverted {
+			if pNat > 0 {
+				if pUsd > 0 {
+					pUsd = pUsd / pNat
+				}
+				pNat = 1.0 / pNat
+			}
+			liqBase, liqQuote = liqQuote, liqBase
+		}
 		out := &LPMarketStats{
 			Source:            "dexscreener",
 			PairAddress:       nonEmptyStr(p.PairAddress, poolAddr),
 			PriceUSD:          pUsd,
 			PriceNative:       pNat,
 			TVLUSD:            p.Liquidity.Usd,
-			LiquidityBase:     p.Liquidity.Base,
-			LiquidityQuote:    p.Liquidity.Quote,
+			LiquidityBase:     liqBase,
+			LiquidityQuote:    liqQuote,
 			Volume24hUSD:      p.Volume.H24,
 			PriceChange24hPct: p.PriceChange.H24,
 			Txns24h:           p.Txns.H24.Buys + p.Txns.H24.Sells,
@@ -506,7 +580,7 @@ func (e *Engine) fetchDexScreenerMarket(ctx context.Context, cluster, poolAddr s
 		if len(e.lpMarketCache) > 256 {
 			clear(e.lpMarketCache)
 		}
-		e.lpMarketCache[poolAddr] = cachedLPMarket{fetchedAt: nowSec, market: out}
+		e.lpMarketCache[cacheKey] = cachedLPMarket{fetchedAt: nowSec, market: out}
 		e.cacheMu.Unlock()
 		return out, nil
 	})

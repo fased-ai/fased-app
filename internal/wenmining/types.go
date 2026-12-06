@@ -550,17 +550,24 @@ type JournalNoteRecord struct {
 
 // PortfolioResponse aggregates claimable assets, vesting, balances, history, sessions, and policy.
 type PortfolioResponse struct {
-	Cluster            string                       `json:"cluster"`
-	WalletID           string                       `json:"walletId"`
-	WalletPublicKey    string                       `json:"walletPublicKey"`
-	SolBalanceSOL      float64                      `json:"solBalanceSol"`
-	SatBalance         float64                      `json:"satBalance"`
-	BtcBalance         float64                      `json:"btcBalance"`
-	ClaimableSOL       float64                      `json:"claimableSol"`
-	ClaimableSAT       float64                      `json:"claimableSat"`
-	VestedSAT          float64                      `json:"vestedSat"`
-	ClaimableBTC       float64                      `json:"claimableBtc"`
-	VestingProgressPct float64                      `json:"vestingProgressPct"`
+	Cluster              string                       `json:"cluster"`
+	WalletID             string                       `json:"walletId"`
+	WalletPublicKey      string                       `json:"walletPublicKey"`
+	SolBalanceSOL        float64                      `json:"solBalanceSol"`
+	SatBalance           float64                      `json:"satBalance"`
+	BtcBalance           float64                      `json:"btcBalance"`
+	SolBalanceLamports   uint64                       `json:"solBalanceLamports,string,omitempty"`
+	SatBalanceAtoms      uint64                       `json:"satBalanceAtoms,string,omitempty"`
+	BtcBalanceAtoms      uint64                       `json:"btcBalanceAtoms,string,omitempty"`
+	ClaimableSOL         float64                      `json:"claimableSol"`
+	ClaimableSAT         float64                      `json:"claimableSat"`
+	VestedSAT            float64                      `json:"vestedSat"`
+	ClaimableBTC         float64                      `json:"claimableBtc"`
+	ClaimableSolLamports uint64                       `json:"claimableSolLamports,string,omitempty"`
+	ClaimableSatAtoms    uint64                       `json:"claimableSatAtoms,string,omitempty"`
+	VestedSatAtoms       uint64                       `json:"vestedSatAtoms,string,omitempty"`
+	ClaimableBtcAtoms    uint64                       `json:"claimableBtcAtoms,string,omitempty"`
+	VestingProgressPct   float64                      `json:"vestingProgressPct"`
 	VestingEndsAt      int64                        `json:"vestingEndsAt"`
 	ClaimItems         []ClaimableRoundItem         `json:"claimItems"`
 	SettledItems       []ClaimableRoundItem         `json:"settledItems,omitempty"`
@@ -856,11 +863,13 @@ type SelfKeeperStatus struct {
 
 // ClaimAllRequest claims across SOL/SAT/BTC for the wallet's claimable rounds.
 type ClaimAllRequest struct {
-	WalletID   string   `json:"walletId"`
-	Cluster    string   `json:"cluster,omitempty"`
-	Assets     []string `json:"assets,omitempty"` // default ["sol","sat","btc"]
-	Autonomous bool     `json:"autonomous,omitempty"`
-	TaskID     string   `json:"taskId,omitempty"`
+	WalletID       string   `json:"walletId"`
+	Cluster        string   `json:"cluster,omitempty"`
+	RoundSlot      uint64   `json:"roundSlot,omitempty"`
+	IncludeStaking bool     `json:"includeStaking,omitempty"`
+	Assets         []string `json:"assets,omitempty"` // default ["sol","sat","btc"]
+	Autonomous     bool     `json:"autonomous,omitempty"`
+	TaskID         string   `json:"taskId,omitempty"`
 }
 
 // StakeActionRequest parameterizes Stake, ActivateStake, Unstake, or ClaimStakingReward.

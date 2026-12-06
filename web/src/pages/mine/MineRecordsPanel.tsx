@@ -373,6 +373,7 @@ export function aggregatePastRounds(
   // Merge history-only rounds (unsettled multi-range commits or already-closed rounds not in claimItems)
   const claimSlots = new Set(bySlot.keys());
   for (const h of history) {
+    if (String(h.status ?? "").toLowerCase() === "failed") continue;
     if (h.roundSlot <= 0 || h.roundSlot === currentSlot) continue;
     const kind = h.kind.toLowerCase();
     const isCommit = kind.includes("commit");
@@ -549,7 +550,7 @@ export interface MineClaimsPanelProps {
     asset: "sol" | "sat" | "btc",
     item?: ClaimableRoundItem,
   ) => void;
-  onClaimAll: () => void;
+  onClaimAll: (roundSlot?: number, includeStaking?: boolean) => void;
   onClaimAndStake?: () => void;
   onClaimStakingBtc: () => void;
   onCloseNonce?: (item: ClaimableRoundItem) => void;
@@ -593,11 +594,10 @@ export function MineClaimsPanel({
     const base = aggregatePastRounds(claimItems, history, currentSlot);
     const archived = portfolio?.archivedRounds ?? [];
     if (archived.length === 0) return base;
-    const seen = new Set(base.map((r) => r.roundSlot));
+    const bySlotMap = new Map(base.map((r) => [r.roundSlot, r]));
     const merged = [...base];
     for (const ar of archived) {
-      if (seen.has(ar.roundSlot) || ar.roundSlot === currentSlot) continue;
-      seen.add(ar.roundSlot);
+      if (ar.roundSlot === currentSlot) continue;
       const comm = solToLamportsBig(ar.stakeSol);
       const ret = solToLamportsBig(ar.returnedSol);
       const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
@@ -636,6 +636,26 @@ export function MineClaimsPanel({
         curveWeights = [0, 1, 2, 3, 4].map((i) =>
           i === ar.favoriteRange ? 10000 : 0,
         );
+      }
+      const existing = bySlotMap.get(ar.roundSlot);
+      if (existing) {
+        if (
+          existing.solReturnLamports === 0n &&
+          existing.satAwardedAtoms === 0n &&
+          existing.btcAcquiredAtoms === 0n &&
+          (ret > 0n || satAtoms > 0n || btcAtoms > 0n)
+        ) {
+          existing.solReturnLamports = ret;
+          existing.exactStakeLamports = exactStake;
+          existing.satAwardedAtoms = satAtoms;
+          existing.satVestedAtoms = satAtoms;
+          existing.btcAcquiredAtoms = btcAtoms;
+          if (!existing.curveWeights && curveWeights) {
+            existing.curveWeights = curveWeights;
+            existing.primarySelection = primarySel;
+          }
+        }
+        continue;
       }
       const entryCount = Math.max(1, ar.entries || 1);
       merged.push({
@@ -695,7 +715,7 @@ export function MineClaimsPanel({
         : 2_592_000;
     const isGraduated =
       graduatedAt > 0 &&
-      (phaseNum === null || phaseNum === 1 || phaseNum === 3);
+      (phaseNum === null || phaseNum === 1 || phaseNum === 2 || phaseNum === 3);
 
     let totalAwarded = 0n;
     let totalVested = 0n;
@@ -808,9 +828,13 @@ export function MineClaimsPanel({
       (acc, r) => acc + r.solUnclaimedLamports + r.btcEscapeLamports,
       0n,
     );
-  const totalSatReadyAtoms =
+  const staticSatReadyAtoms =
     currentReadySat.reduce((acc, e) => acc + bigStr(e.vestedSatAtoms), 0n) +
     otherUnclaimed.reduce((acc, r) => acc + r.satUnclaimedAtoms, 0n);
+  const totalSatReadyAtoms =
+    vesting.totalAwarded > 0n && vesting.claimable > staticSatReadyAtoms
+      ? vesting.claimable
+      : staticSatReadyAtoms;
   const stakingBtcAtoms = BigInt(
     Math.max(0, Math.round((staking?.claimableBtc ?? 0) * 1e8)),
   );
@@ -883,7 +907,7 @@ export function MineClaimsPanel({
       }
     }
     if (otherUnclaimed.length > 0 || hasCurrentReady) {
-      onClaimAll();
+      onClaimAll(undefined, canClaimStakingBtc);
       return;
     }
     if (canClaimStakingBtc) {
@@ -895,19 +919,32 @@ export function MineClaimsPanel({
   const viewedSettled = !viewedIsLive || round?.phase === "SETTLED";
 
   const entrySatText = (e: ClaimableRoundItem) => {
-    const awarded = bigStr(e.satAtoms);
-    const vested = bigStr(e.vestedSatAtoms);
-    if (awarded > 0n && vested < awarded) {
+    const claimed = bigStr(e.satClaimedAtoms);
+    const awarded =
+      bigStr(e.satAwardedAtoms) > 0n
+        ? bigStr(e.satAwardedAtoms)
+        : bigStr(e.satAtoms) + claimed;
+    const rem = bigStr(e.satAtoms);
+    const vested =
+      bigStr(e.vestedSatAtoms) > rem && rem > 0n
+        ? rem
+        : bigStr(e.vestedSatAtoms);
+    if (rem > 0n && vested < rem) {
       return `${formatSatHuman(vested.toString())} / ${formatSatHuman(awarded.toString())}`;
     }
     return formatSatHuman((awarded > 0n ? awarded : vested).toString());
   };
 
   const entrySatTitle = (e: ClaimableRoundItem) => {
-    const awarded = bigStr(e.satAtoms);
+    const claimed = bigStr(e.satClaimedAtoms);
+    const awarded =
+      bigStr(e.satAwardedAtoms) > 0n
+        ? bigStr(e.satAwardedAtoms)
+        : bigStr(e.satAtoms) + claimed;
+    const rem = bigStr(e.satAtoms);
     const vested = bigStr(e.vestedSatAtoms);
-    if (awarded > 0n && vested < awarded) {
-      const locked = awarded - vested;
+    if (rem > 0n && vested < rem) {
+      const locked = rem - vested;
       return `${formatRetailAmount(vested.toString(), 9) ?? "0"} claimable · ${formatRetailAmount(locked.toString(), 9) ?? "0"} locked / ${formatRetailAmount(awarded.toString(), 9) ?? "0"} WENSAT`;
     }
     return exactTip((awarded > 0n ? awarded : vested).toString(), 9, "WENSAT");
@@ -1635,7 +1672,7 @@ interface MineRecordsPanelProps {
     asset: "sol" | "sat" | "btc",
     item?: ClaimableRoundItem,
   ) => void;
-  onClaimAll: () => void;
+  onClaimAll: (roundSlot?: number, includeStaking?: boolean) => void;
   onClaimWinRound?: (slot: number) => void;
   onLoadCurveFromSlot: (selection: number) => void;
   onLoadCurveWeights?: (weightsBps: number[]) => void;
@@ -1719,6 +1756,7 @@ export function MineRecordsPanel({
     if (portfolio?.journalNotes) {
       for (const [k, rec] of Object.entries(portfolio.journalNotes)) {
         if (rec.note) mergedNotes[k] = rec.note;
+        else delete mergedNotes[k];
         if (Array.isArray(rec.tags) && rec.tags.length > 0) {
           mergedTags[k] = rec.tags;
         }
@@ -1895,11 +1933,10 @@ export function MineRecordsPanel({
     const base = aggregatePastRounds(claimItems, history, currentSlot);
     const archived = portfolio?.archivedRounds ?? [];
     if (archived.length === 0) return base;
-    const seen = new Set(base.map((r) => r.roundSlot));
+    const bySlotMap = new Map(base.map((r) => [r.roundSlot, r]));
     const merged = [...base];
     for (const ar of archived) {
-      if (seen.has(ar.roundSlot) || ar.roundSlot === currentSlot) continue;
-      seen.add(ar.roundSlot);
+      if (ar.roundSlot === currentSlot) continue;
       const comm = solToLamportsBig(ar.stakeSol);
       const ret = solToLamportsBig(ar.returnedSol);
       const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
@@ -1938,6 +1975,26 @@ export function MineRecordsPanel({
         curveWeights = [0, 1, 2, 3, 4].map((i) =>
           i === ar.favoriteRange ? 10000 : 0,
         );
+      }
+      const existing = bySlotMap.get(ar.roundSlot);
+      if (existing) {
+        if (
+          existing.solReturnLamports === 0n &&
+          existing.satAwardedAtoms === 0n &&
+          existing.btcAcquiredAtoms === 0n &&
+          (ret > 0n || satAtoms > 0n || btcAtoms > 0n)
+        ) {
+          existing.solReturnLamports = ret;
+          existing.exactStakeLamports = exactStake;
+          existing.satAwardedAtoms = satAtoms;
+          existing.satVestedAtoms = satAtoms;
+          existing.btcAcquiredAtoms = btcAtoms;
+          if (!existing.curveWeights && curveWeights) {
+            existing.curveWeights = curveWeights;
+            existing.primarySelection = primarySel;
+          }
+        }
+        continue;
       }
       const entryCount = Math.max(1, ar.entries || 1);
       merged.push({
@@ -2651,7 +2708,7 @@ export function MineRecordsPanel({
                     type="button"
                     className="wrx-mini-cta is-claim"
                     disabled={busy}
-                    onClick={onClaimAll}
+                    onClick={() => onClaimAll()}
                   >
                     Claim all
                   </button>

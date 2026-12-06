@@ -275,7 +275,7 @@ export function MineComposer({
   busy,
   error,
   claimProgress = null,
-  pulseHitRates = [],
+  pulseHitRates: _pulseHitRates = [],
   pinnedRoundSlot = null,
   onReturnLive,
   onSelectRound,
@@ -811,12 +811,7 @@ export function MineComposer({
                     onFocus={() => setHoveredRange(i)}
                     onBlur={() => setHoveredRange(null)}
                     onClick={() => onOpenAllocationModal(i)}
-                    title={
-                      typeof pulseHitRates[i] === "number" &&
-                      Number.isFinite(pulseHitRates[i])
-                        ? `${code} ${RANGE_NAMES[i]} · Recent hit rate ${Math.round(pulseHitRates[i])}% · Click to adjust`
-                        : `${code} ${RANGE_NAMES[i]} — click to adjust`
-                    }
+                    aria-label={`${code} ${RANGE_NAMES[i]} ${pctText}`}
                   >
                     <span className="mine-bucket-code">
                       {code}

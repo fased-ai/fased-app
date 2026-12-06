@@ -601,10 +601,17 @@ export interface PortfolioResponse {
   solBalanceSol: number;
   satBalance: number;
   btcBalance: number;
+  solBalanceLamports?: string;
+  satBalanceAtoms?: string;
+  btcBalanceAtoms?: string;
   claimableSol: number;
   claimableSat: number;
   vestedSat: number;
   claimableBtc: number;
+  claimableSolLamports?: string;
+  claimableSatAtoms?: string;
+  vestedSatAtoms?: string;
+  claimableBtcAtoms?: string;
   vestingProgressPct: number;
   vestingEndsAt: number;
   claimItems: ClaimableRoundItem[];
@@ -1215,6 +1222,7 @@ export async function submitMiningClaimAll(
   cluster = "devnet",
   assets: string[] = ["sol", "sat", "btc"],
   stepUpToken?: string,
+  options?: { roundSlot?: number; includeStaking?: boolean },
 ): Promise<{ ledgers: unknown[]; count: number }> {
   return core.request(
     "mining/claim-all",
@@ -1223,6 +1231,10 @@ export async function submitMiningClaimAll(
       walletId,
       cluster,
       assets,
+      ...(options?.roundSlot && options.roundSlot > 0
+        ? { roundSlot: options.roundSlot }
+        : {}),
+      ...(options?.includeStaking ? { includeStaking: true } : {}),
     },
     undefined,
     stepUpHeaders(stepUpToken),

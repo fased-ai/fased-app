@@ -139,7 +139,7 @@ export interface MinePortfolioPageProps {
     asset: "sol" | "sat" | "btc",
     item?: ClaimableRoundItem,
   ) => void;
-  onClaimAll: () => void;
+  onClaimAll: (roundSlot?: number, includeStaking?: boolean) => void;
   onClaimAndStake?: () => void;
   onSyncArchive?: () => void;
   syncingArchive?: boolean;
@@ -394,14 +394,22 @@ export function summarizePortfolioRounds(
       acc.rangeLamports[item.selection] += comm > 0n ? comm : 1n;
     }
 
-    acc.solReturnLamports += solRet;
+    const escSol = bigStr(item.escapeSolLamports);
+    acc.solReturnLamports += solRet + escSol;
     if (item.solClaimed) {
       acc.solClaimedLamports += solRet;
     } else if (solRet > 0n) {
-      if (item.solEscape && btcAcquired === 0n) {
+      if (item.solEscape && btcAcquired === 0n && escSol === 0n) {
         acc.btcEscapeLamports += solRet;
       } else {
         acc.solUnclaimedLamports += solRet;
+      }
+    }
+    if (escSol > 0n) {
+      if (item.btcClaimed) {
+        acc.solClaimedLamports += escSol;
+      } else {
+        acc.btcEscapeLamports += escSol;
       }
     }
 
@@ -430,6 +438,7 @@ export function summarizePortfolioRounds(
   // Merge history-only settled rounds (never include active currentSlot; never fabricate 0.05 SOL)
   const onChainSlots = new Set(bySlot.keys());
   for (const h of history) {
+    if (String(h.status ?? "").toLowerCase() === "failed") continue;
     if (h.roundSlot <= 0 || (currentSlot > 0 && h.roundSlot === currentSlot)) {
       continue;
     }
@@ -963,6 +972,7 @@ export function MinePortfolioPage({
     if (portfolio?.journalNotes) {
       for (const [k, rec] of Object.entries(portfolio.journalNotes)) {
         if (rec.note) mergedNotes[k] = rec.note;
+        else delete mergedNotes[k];
         if (Array.isArray(rec.tags) && rec.tags.length > 0) {
           mergedTags[k] = rec.tags;
         }
@@ -1008,12 +1018,37 @@ export function MinePortfolioPage({
 
   const protoRoundBySlot = useMemo(() => {
     const map = new Map<number, LeaderboardRound>();
+    for (const ar of portfolio?.archivedRounds ?? []) {
+      map.set(ar.roundSlot, {
+        roundSlot: ar.roundSlot,
+        start: ar.start,
+        settledAt: ar.start > 0 ? ar.start + 600 : 0,
+        winningRange: ar.winningRange,
+        code:
+          ar.winningLetter ??
+          (typeof ar.winningRange === "number"
+            ? (RANGE_LABELS[ar.winningRange] ?? "C")
+            : "—"),
+        moveBps: ar.moveBps,
+        innerBps: ar.rangeInnerBps ?? 5,
+        outerBps: ar.rangeOuterBps ?? 20,
+        poolSol: 0,
+        minerCount: 0,
+        minerSat: 0,
+        crowdShares: [],
+        phase: ar.phase ?? "normal",
+      });
+    }
     for (const r of leaderboard?.rounds ?? []) map.set(r.roundSlot, r);
     for (const r of leaderboard?.roundsArchive ?? []) {
       if (!map.has(r.roundSlot)) map.set(r.roundSlot, r);
     }
     return map;
-  }, [leaderboard?.rounds, leaderboard?.roundsArchive]);
+  }, [
+    leaderboard?.rounds,
+    leaderboard?.roundsArchive,
+    portfolio?.archivedRounds,
+  ]);
 
   const pastRounds = useMemo(() => {
     const base = summarizePortfolioRounds(
@@ -1025,11 +1060,9 @@ export function MinePortfolioPage({
     );
     const archived = portfolio?.archivedRounds ?? [];
     if (archived.length === 0) return base;
-    const seen = new Set(base.map((r) => r.roundSlot));
+    const bySlotMap = new Map(base.map((r) => [r.roundSlot, r]));
     const merged = [...base];
     for (const ar of archived) {
-      if (seen.has(ar.roundSlot)) continue;
-      seen.add(ar.roundSlot);
       const comm = solToLamportsBig(ar.stakeSol);
       const ret = solToLamportsBig(ar.returnedSol);
       const exactStake = solToLamportsBig(ar.exactStakeSol ?? 0);
@@ -1051,6 +1084,34 @@ export function MinePortfolioPage({
           bps[maxI] = Math.max(0, bps[maxI] + diff);
         }
         if (bps.reduce((a, b) => a + b, 0) === 10000) curveWeights = bps;
+      }
+      const existing = bySlotMap.get(ar.roundSlot);
+      if (existing) {
+        if (
+          existing.solReturnLamports === 0n &&
+          existing.satAwardedAtoms === 0n &&
+          existing.btcAcquiredAtoms === 0n &&
+          (ret > 0n || satAtoms > 0n || btcAtoms > 0n)
+        ) {
+          existing.solReturnLamports = ret;
+          existing.solClaimedLamports = ret;
+          existing.exactStakeLamports = exactStake;
+          existing.satAwardedAtoms = satAtoms;
+          existing.satVestedAtoms = satAtoms;
+          existing.satClaimedAtoms = satAtoms;
+          existing.btcAcquiredAtoms = btcAtoms;
+          existing.btcClaimedAtoms = btcAtoms;
+          if (
+            existing.winningRange === null &&
+            typeof ar.winningRange === "number"
+          ) {
+            existing.winningRange = ar.winningRange;
+          }
+          if (!existing.curveWeights && curveWeights) {
+            existing.curveWeights = curveWeights;
+          }
+        }
+        continue;
       }
       merged.push({
         roundSlot: ar.roundSlot,
@@ -1085,38 +1146,73 @@ export function MinePortfolioPage({
     portfolio?.archivedRounds,
   ]);
 
+  const currentSettledClaims = useMemo(() => {
+    if (!currentSlot || round?.phase !== "SETTLED") return [];
+    if (pastRounds.some((r) => r.roundSlot === currentSlot)) return [];
+    return claimItems.filter(
+      (c) =>
+        c.roundSlot === currentSlot &&
+        ((!c.solClaimed && bigStr(c.solLamports) > 0n) ||
+          bigStr(c.vestedSatAtoms) > 0n ||
+          (!c.btcClaimed &&
+            (bigStr(c.btcAtoms) > 0n || bigStr(c.escapeSolLamports) > 0n))),
+    );
+  }, [currentSlot, round?.phase, pastRounds, claimItems]);
+
   const unclaimedRoundsCount = useMemo(
-    () => pastRounds.filter((r) => r.hasUnclaimed).length,
-    [pastRounds],
+    () =>
+      pastRounds.filter((r) => r.hasUnclaimed).length +
+      (currentSettledClaims.length > 0 ? 1 : 0),
+    [pastRounds, currentSettledClaims.length],
   );
   const unclaimedSolTotal = useMemo(
     () =>
       pastRounds.reduce(
         (acc, r) => acc + r.solUnclaimedLamports + r.btcEscapeLamports,
         0n,
+      ) +
+      currentSettledClaims.reduce(
+        (acc, c) =>
+          acc +
+          (!c.solClaimed ? bigStr(c.solLamports) : 0n) +
+          (!c.btcClaimed ? bigStr(c.escapeSolLamports) : 0n),
+        0n,
       ),
-    [pastRounds],
+    [pastRounds, currentSettledClaims],
   );
   const unclaimedSatTotal = useMemo(
-    () => pastRounds.reduce((acc, r) => acc + r.satUnclaimedAtoms, 0n),
-    [pastRounds],
+    () =>
+      pastRounds.reduce((acc, r) => acc + r.satUnclaimedAtoms, 0n) +
+      currentSettledClaims.reduce(
+        (acc, c) => acc + bigStr(c.vestedSatAtoms),
+        0n,
+      ),
+    [pastRounds, currentSettledClaims],
   );
   const unclaimedMiningBtcTotal = useMemo(
-    () => pastRounds.reduce((acc, r) => acc + r.btcUnclaimedAtoms, 0n),
-    [pastRounds],
+    () =>
+      pastRounds.reduce((acc, r) => acc + r.btcUnclaimedAtoms, 0n) +
+      currentSettledClaims.reduce(
+        (acc, c) => acc + (!c.btcClaimed ? bigStr(c.btcAtoms) : 0n),
+        0n,
+      ),
+    [pastRounds, currentSettledClaims],
   );
 
-  // Active sessions available vs in-round SOL (exact lamports)
+  // Active escrow sessions only (virtual custody sessions commit directly from wallet balance)
   const { sessionAvailLamports, sessionInRoundLamports } = useMemo(() => {
     let avail = 0n;
     let inRound = 0n;
     for (const s of activeSessions) {
-      const total = solToLamportsBig(s.depositSol ?? s.perRoundSol);
+      if (!s.sessionRef || s.sessionRef <= 0) continue;
+      const remainingSol = Math.max(
+        0,
+        (s.depositSol ?? s.perRoundSol) - (s.totalCommittedSol ?? 0),
+      );
+      const total = solToLamportsBig(remainingSol);
       const isStopped = s.status === "stopped" || s.status === "paused";
       const activeCommit = !isStopped
-        ? solToLamportsBig(
-            Math.min(s.depositSol ?? s.perRoundSol, s.perRoundSol),
-          )
+        ? solToLamportsBig(Math.min(remainingSol, s.perRoundSol))
         : 0n;
       inRound += activeCommit;
       avail += total > activeCommit ? total - activeCommit : 0n;
@@ -1126,9 +1222,15 @@ export function MinePortfolioPage({
 
   // Wallet & Staking balances in exact atomic units
   const hasBalances = Boolean(portfolio);
-  const liquidSolLamports = solToLamportsBig(portfolio?.solBalanceSol ?? 0);
-  const liquidSatAtoms = satToAtomsBig(portfolio?.satBalance ?? 0);
-  const liquidBtcAtoms = btcToAtomsBig(portfolio?.btcBalance ?? 0);
+  const liquidSolLamports = portfolio?.solBalanceLamports
+    ? bigStr(portfolio.solBalanceLamports)
+    : solToLamportsBig(portfolio?.solBalanceSol ?? 0);
+  const liquidSatAtoms = portfolio?.satBalanceAtoms
+    ? bigStr(portfolio.satBalanceAtoms)
+    : satToAtomsBig(portfolio?.satBalance ?? 0);
+  const liquidBtcAtoms = portfolio?.btcBalanceAtoms
+    ? bigStr(portfolio.btcBalanceAtoms)
+    : btcToAtomsBig(portfolio?.btcBalance ?? 0);
 
   const activeStakedSatAtoms = satToAtomsBig(staking?.userActiveSat ?? 0);
   const pendingStakedSatAtoms = satToAtomsBig(staking?.userPendingSat ?? 0);
@@ -1295,7 +1397,8 @@ export function MinePortfolioPage({
   // Current round entries for Left Rail card
   const currentRoundEntries = useMemo(() => {
     if (!currentSlot) return [];
-    const fromClaims = claimItems
+    const pool = settledItems.length > 0 ? settledItems : claimItems;
+    const fromClaims = pool
       .filter((c) => c.roundSlot === currentSlot)
       .map((c) => ({
         key: `c-${c.shardId}-${c.page}-${c.entryRow}`,
@@ -1312,6 +1415,7 @@ export function MinePortfolioPage({
       .filter(
         (h) =>
           h.roundSlot === currentSlot &&
+          String(h.status ?? "").toLowerCase() !== "failed" &&
           h.kind.toLowerCase().includes("commit"),
       )
       .map((h) => ({
@@ -1326,7 +1430,7 @@ export function MinePortfolioPage({
             : "Awaiting settlement",
         lamports: solToLamportsBig(h.amountSol),
       }));
-  }, [currentSlot, claimItems, history, round?.phase]);
+  }, [currentSlot, settledItems, claimItems, history, round?.phase]);
 
   // Multi-asset registry (scales as additional WEN assets launch)
   const portfolioAssets = useMemo(
@@ -1650,7 +1754,9 @@ export function MinePortfolioPage({
               type="button"
               className="wrx-primary wrx-asset-mine-cta wrx-portfolio-mobile-claim"
               disabled={busy}
-              onClick={onClaimAll}
+              onClick={() =>
+                onClaimAll(undefined, claimableStakingBtcAtoms > 0n)
+              }
             >
               {t("Claim all")} ({unclaimedBadgeCount})
             </button>
@@ -3129,7 +3235,7 @@ export function MinePortfolioPage({
                                               onClaimAsset("btc", readyBtc);
                                             }
                                           } else {
-                                            onClaimAll();
+                                            onClaimAll(r.roundSlot, false);
                                           }
                                         }}
                                       >
@@ -3281,9 +3387,11 @@ export function MinePortfolioPage({
                   </div>
                 ) : (
                   <p className="wrx-muted-line">
-                    {historyFilter === "all"
-                      ? "No mining history yet."
-                      : "No rounds match this filter."}
+                    {!portfolio && pastRounds.length === 0
+                      ? t("Loading mining portfolio…")
+                      : historyFilter === "all"
+                        ? "No mining history yet."
+                        : "No rounds match this filter."}
                   </p>
                 )}
               </section>

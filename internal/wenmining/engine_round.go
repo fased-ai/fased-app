@@ -376,7 +376,7 @@ func (e *Engine) ListSettledRounds(ctx context.Context, cluster, programID, ledg
 	}
 	rows, err := e.db.QueryContext(
 		ctx,
-		`SELECT payload_json FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? ORDER BY round_slot DESC LIMIT ?`,
+		`SELECT payload_json FROM mining_settled_rounds WHERE cluster = ? AND program_id = ? AND ledger_id = ? AND stage = 3 ORDER BY round_slot DESC LIMIT ?`,
 		normalizeCluster(cluster), programID, ledgerID, limit,
 	)
 	if err != nil {

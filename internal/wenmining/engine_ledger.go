@@ -65,16 +65,32 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 }
 
 func (e *Engine) ListEntries(ctx context.Context, walletID string, limit int) ([]EntryHistoryItem, error) {
+	return e.listEntriesFiltered(ctx, "", walletID, limit)
+}
+
+func (e *Engine) ListEntriesForCluster(ctx context.Context, cluster, walletID string, limit int) ([]EntryHistoryItem, error) {
+	return e.listEntriesFiltered(ctx, normalizeCluster(cluster), walletID, limit)
+}
+
+func (e *Engine) listEntriesFiltered(ctx context.Context, cluster, walletID string, limit int) ([]EntryHistoryItem, error) {
 	if limit <= 0 {
 		limit = 200
 	} else if limit > 1000 {
 		limit = 1000
 	}
 	query := `SELECT id, wallet_id, cluster, round_slot, kind, selection, strategy_id, amount_sol, amount_sat, amount_btc, tx_signature, status, created_at FROM mining_entries`
+	var clauses []string
 	var args []any
 	if clean := strings.TrimSpace(walletID); clean != "" {
-		query += ` WHERE wallet_id = ?`
+		clauses = append(clauses, `wallet_id = ?`)
 		args = append(args, clean)
+	}
+	if strings.TrimSpace(cluster) != "" {
+		clauses = append(clauses, `cluster = ?`)
+		args = append(args, cluster)
+	}
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, ` AND `)
 	}
 	query += ` ORDER BY created_at DESC LIMIT ?`
 	args = append(args, limit)
@@ -290,16 +306,35 @@ func (e *Engine) ListSessions(ctx context.Context) ([]SessionRecord, error) {
 }
 
 func (e *Engine) ListSessionsForWallet(ctx context.Context, walletID string) ([]SessionRecord, error) {
+	return e.listSessionsFiltered(ctx, "", walletID)
+}
+
+func (e *Engine) ListSessionsForCluster(ctx context.Context, cluster, walletID string) ([]SessionRecord, error) {
+	return e.listSessionsFiltered(ctx, normalizeCluster(cluster), walletID)
+}
+
+func (e *Engine) listSessionsFiltered(ctx context.Context, cluster, walletID string) ([]SessionRecord, error) {
 	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
 	var (
 		rows *sql.Rows
 		err  error
 	)
+	query := `SELECT payload_json FROM mining_sessions`
+	var clauses []string
+	var args []any
 	if wid != "" {
-		rows, err = e.db.QueryContext(ctx, `SELECT payload_json FROM mining_sessions WHERE wallet_id = ? ORDER BY created_at DESC LIMIT 50`, wid)
-	} else {
-		rows, err = e.db.QueryContext(ctx, `SELECT payload_json FROM mining_sessions ORDER BY created_at DESC LIMIT 50`)
+		clauses = append(clauses, `wallet_id = ?`)
+		args = append(args, wid)
 	}
+	if strings.TrimSpace(cluster) != "" {
+		clauses = append(clauses, `cluster = ?`)
+		args = append(args, cluster)
+	}
+	if len(clauses) > 0 {
+		query += ` WHERE ` + strings.Join(clauses, ` AND `)
+	}
+	query += ` ORDER BY created_at DESC LIMIT 50`
+	rows, err = e.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

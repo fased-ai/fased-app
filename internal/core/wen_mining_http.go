@@ -1000,7 +1000,15 @@ func (h *HTTPHandler) wenMiningAPI(w http.ResponseWriter, r *http.Request, token
 	case rel == "sessions":
 		switch r.Method {
 		case http.MethodGet:
-			list, lErr := eng.ListSessionsForWallet(ctx, r.URL.Query().Get("walletId"))
+			var (
+				list []wenmining.SessionRecord
+				lErr error
+			)
+			if cl := strings.TrimSpace(r.URL.Query().Get("cluster")); cl != "" {
+				list, lErr = eng.ListSessionsForCluster(ctx, cl, r.URL.Query().Get("walletId"))
+			} else {
+				list, lErr = eng.ListSessionsForWallet(ctx, r.URL.Query().Get("walletId"))
+			}
 			if lErr != nil {
 				writeError(w, 500, lErr.Error())
 				return

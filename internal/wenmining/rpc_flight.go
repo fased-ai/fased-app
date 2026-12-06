@@ -63,13 +63,16 @@ type cachedGlobalSnapshot struct {
 }
 
 type cachedWalletOverlay struct {
-	fetchedAt int64
-	cluster   string
-	walletID  string
-	stakePos  *onchain.WENMiningStakePositionAccount
-	walletSol float64
-	walletSat float64
-	walletBtc float64
+	fetchedAt         int64
+	cluster           string
+	walletID          string
+	stakePos          *onchain.WENMiningStakePositionAccount
+	walletSol         float64
+	walletSat         float64
+	walletBtc         float64
+	walletSolLamports uint64
+	walletSatAtoms    uint64
+	walletBtcAtoms    uint64
 }
 
 type cachedProgramAuthority struct {
