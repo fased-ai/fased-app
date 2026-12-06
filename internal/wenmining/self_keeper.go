@@ -713,8 +713,8 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 	}
 	mPol := wallet.Policy.Mining
 
-	// 0. Autonomous Multi-Round & Scheduled Session Dispatch (entry window only: RemainingSec > 65s, never while stopping).
-	if !e.IsMiningStopping() && round.RemainingSec > 65 && round.RoundSlot > 0 {
+	// 0. Autonomous Multi-Round & Scheduled Session Dispatch (entry window only: RemainingSec > 65s, never while stopping/frozen/draining).
+	if !e.IsMiningStopping() && !wallet.Policy.Frozen && !wallet.Policy.Draining && round.RemainingSec > 65 && round.RoundSlot > 0 {
 		e.dispatchActiveSessionsForWallet(ctx, cluster, wallet, snap, round, nowSec, &res)
 	}
 
@@ -756,11 +756,16 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 		}
 	}
 
+	// Frozen wallets still execute Step 1 Auto-Reveal (preventing 10% forfeiture), then stop here.
+	if wallet.Policy.Frozen {
+		return res
+	}
+
 	// 2. Auto-Claim (SOL + Vested SAT + BTC w/ SolEscape, coalesced per page) + CloseNonce(18).
 	didClaimOrUnstake := false
 	items, _ := e.ListClaimableItemsForCluster(ctx, cluster, wid)
 	res.pendingClaims = len(items)
-	if (mPol.AutoClaim || e.IsMiningStopping()) && len(items) > 0 {
+	if (mPol.AutoClaim || wallet.Policy.Draining || e.IsMiningStopping()) && len(items) > 0 {
 		claimedCnt := 0
 		closedNonces := 0
 		closedGroups := make(map[string]bool)
@@ -852,7 +857,7 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 			}
 		}
 	}
-	if mPol.AutoStakeWensat && !e.IsMiningStopping() && wallet.Policy.ApprovalMode == custody.ApprovalBoundedAuto && snap.WalletSat >= 1.0 {
+	if mPol.AutoStakeWensat && !e.IsMiningStopping() && !wallet.Policy.Draining && wallet.Policy.ApprovalMode == custody.ApprovalBoundedAuto && snap.WalletSat >= 1.0 {
 		if _, _, sErr := e.submitStakingOpWithAuth(ctx, StakeActionRequest{WalletID: wid, Cluster: cluster, AmountSAT: float64(uint64(snap.WalletSat))}, custody.MiningOpStake, "stake", true, ""); sErr == nil {
 			res.summaryParts = append(res.summaryParts, fmt.Sprintf("auto-staked %d SAT", uint64(snap.WalletSat)))
 			if !e.fixture {

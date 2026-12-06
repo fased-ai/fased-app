@@ -1537,3 +1537,63 @@ func matchesMiningRoundPhase(wanted, actual string) bool {
 		return a == w
 	}
 }
+
+func taskMatchesWallet(t tasks.Task, walletID string) bool {
+	cleanID := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
+	if cleanID == "" {
+		return true
+	}
+	bound := strings.TrimPrefix(strings.TrimSpace(t.ExecutionBinding.WalletHandle), "@wallet:")
+	return bound != "" && bound == cleanID
+}
+
+func (h *HTTPHandler) listActiveMiningTasks(ctx context.Context, walletID string) []tasks.Task {
+	if h == nil || h.store == nil {
+		return nil
+	}
+	eng, err := h.store.tasksEngine()
+	if err != nil || eng == nil || eng.Store() == nil {
+		return nil
+	}
+	all, err := eng.Store().ListTasks(ctx, tasks.TaskFilter{
+		GoalDomain: tasks.GoalMining,
+		Status:     tasks.StatusActive,
+		Limit:      200,
+	})
+	if err != nil {
+		return nil
+	}
+	if strings.TrimSpace(walletID) == "" {
+		return all
+	}
+	matched := make([]tasks.Task, 0, len(all))
+	for _, tk := range all {
+		if taskMatchesWallet(tk, walletID) {
+			matched = append(matched, tk)
+		}
+	}
+	return matched
+}
+
+func (h *HTTPHandler) countActiveMiningTasksForWallet(ctx context.Context, walletID string) int {
+	return len(h.listActiveMiningTasks(ctx, walletID))
+}
+
+func (h *HTTPHandler) pauseMiningTasks(ctx context.Context, walletID, reason string) int {
+	if h == nil || h.store == nil {
+		return 0
+	}
+	eng, err := h.store.tasksEngine()
+	if err != nil || eng == nil {
+		return 0
+	}
+	targets := h.listActiveMiningTasks(ctx, walletID)
+	paused := 0
+	why := nonEmpty(reason, "mining wallet lifecycle")
+	for _, tk := range targets {
+		if _, pErr := eng.Pause(ctx, tk.ID, why); pErr == nil {
+			paused++
+		}
+	}
+	return paused
+}

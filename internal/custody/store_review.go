@@ -39,9 +39,9 @@ func (s *Service) PrepareReview(ctx context.Context, req PrepareReviewRequest) (
 		s.mu.Unlock()
 		return WalletReview{}, fmt.Errorf("%w: watch-only wallet cannot sign", ErrRoleDenied)
 	}
-	if w.Policy.Frozen {
+	if err := s.checkWalletLifecycleExecutionLocked(ctx, w, op, req.Destination); err != nil {
 		s.mu.Unlock()
-		return WalletReview{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
+		return WalletReview{}, err
 	}
 	panicToVaultOK := false
 	if req.PanicEvacuate && !req.IsBotOrAuto && w.Role != RoleVault && (op == "solana.nativeTransfer" || op == "solana.splTransferChecked") {

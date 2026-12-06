@@ -68,6 +68,9 @@ func (s *Service) SignOwnershipProof(ctx context.Context, walletID, tier, nonce,
 	if w.Custody != CustodyNativeSigner || w.Role == RoleWatch {
 		return OwnershipProof{}, fmt.Errorf("%w: ownership proof requires a native signer wallet", ErrRoleDenied)
 	}
+	if w.Policy.Archived {
+		return OwnershipProof{}, fmt.Errorf("%w: wallet is archived", ErrPolicyDenied)
+	}
 	if w.Policy.Frozen {
 		return OwnershipProof{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
 	}
@@ -144,8 +147,11 @@ func (s *Service) recheckReviewAndWalletLocked(ctx context.Context, walletID, re
 		return 0, fmt.Errorf("%w: review expired; re-prepare a fresh transaction", ErrPolicyDenied)
 	}
 	curW, wErr := s.getWalletLocked(ctx, walletID)
-	if wErr != nil || curW.Policy.Frozen || curW.Policy.PolicyHash != policyHash || ComputeConnectionsHash(curW.Connections) != connectionsHash {
+	if wErr != nil || curW.Policy.PolicyHash != policyHash || ComputeConnectionsHash(curW.Connections) != connectionsHash {
 		return 0, fmt.Errorf("%w: wallet state changed during signing preparation", ErrPolicyConflict)
+	}
+	if lcErr := s.checkWalletLifecycleExecutionLocked(ctx, curW, curRev.Operation, curRev.Destination); lcErr != nil {
+		return 0, lcErr
 	}
 	if curW.Policy.ExpiresAt > 0 && nowSec > curW.Policy.ExpiresAt {
 		return 0, fmt.Errorf("%w: wallet policy window expired; re-enable authorization in Wallets", ErrPolicyDenied)
@@ -164,9 +170,9 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 		s.mu.Unlock()
 		return LedgerEntry{}, err
 	}
-	if w.Policy.Frozen {
+	if w.Policy.Archived {
 		s.mu.Unlock()
-		return LedgerEntry{}, fmt.Errorf("%w: wallet is frozen", ErrPolicyDenied)
+		return LedgerEntry{}, fmt.Errorf("%w: wallet is archived", ErrPolicyDenied)
 	}
 	if s.hasUnresolvedBroadcastLocked(ctx, w.ID) {
 		s.mu.Unlock()
@@ -185,6 +191,10 @@ func (s *Service) executePreparedReview(ctx context.Context, walletID, reviewID,
 	if err := json.Unmarshal([]byte(revRaw), &review); err != nil {
 		s.mu.Unlock()
 		return LedgerEntry{}, err
+	}
+	if lcErr := s.checkWalletLifecycleExecutionLocked(ctx, w, review.Operation, review.Destination); lcErr != nil {
+		s.mu.Unlock()
+		return LedgerEntry{}, lcErr
 	}
 	panicToVaultOK := false
 	if review.PanicEvacuate && !review.IsBotOrAuto && w.Role != RoleVault && (review.Operation == "solana.nativeTransfer" || review.Operation == "solana.splTransferChecked") {

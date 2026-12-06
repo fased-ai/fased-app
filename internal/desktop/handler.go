@@ -870,9 +870,9 @@ func allowed(method, route string) bool {
 				return method == http.MethodGet || method == http.MethodPut
 			case "connections", "rpc":
 				return method == http.MethodPut
-			case "activity", "history":
+			case "activity", "history", "removal-preflight":
 				return method == http.MethodGet
-			case "freeze", "balance", "backup", "export-key", "reviews", "ownership-proof":
+			case "freeze", "balance", "backup", "export-key", "reviews", "ownership-proof", "drain", "archive", "unarchive":
 				return method == http.MethodPost
 			default:
 				return false
@@ -1446,6 +1446,13 @@ func allowedQuery(r *http.Request) bool {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/") && strings.HasSuffix(r.URL.Path, "/history"):
 		for key := range q {
 			if key != "limit" {
+				return false
+			}
+		}
+		return true
+	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/v1/wallets/"):
+		for key := range q {
+			if key != "ackFundedDelete" {
 				return false
 			}
 		}

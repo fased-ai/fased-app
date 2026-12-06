@@ -467,6 +467,7 @@ WHERE me.cluster = ? AND me.kind = 'commit' AND me.revealed = 1
 		}
 	}
 
+	out.HasStaking = out.WensatWarmingAtoms > 0 || out.WensatActiveAtoms > 0 || out.WensatPendingRewardAtoms > 0 || out.FcodXfcodAtoms > 0
 	if out.ActiveSessions > 0 {
 		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d active mining session(s)", out.ActiveSessions))
 	}
@@ -481,12 +482,6 @@ WHERE me.cluster = ? AND me.kind = 'commit' AND me.revealed = 1
 	}
 	if out.OpenNonces > 0 {
 		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d unclosed nonce PDA(s) holding SOL rent", out.OpenNonces))
-	}
-	if out.WensatWarmingAtoms > 0 || out.WensatActiveAtoms > 0 || out.WensatPendingRewardAtoms > 0 {
-		out.BlockingReasons = append(out.BlockingReasons, "open WENSAT staking position or pending BTC reward")
-	}
-	if out.FcodXfcodAtoms > 0 {
-		out.BlockingReasons = append(out.BlockingReasons, "open FCOD/xFCOD staking position")
 	}
 	out.CanStopCompletely = len(out.BlockingReasons) == 0
 	return out, nil
@@ -759,10 +754,14 @@ func (e *Engine) maybeFinalizeAutoDrain(ctx context.Context, fallbackCluster str
 	if pErr != nil {
 		return false, "draining", pErr
 	}
-	if !preflight.CanStopCompletely {
+	if !preflight.CanStopCompletely || (e.isStoppingIncludeStaking() && preflight.HasStaking) {
 		summary := "draining"
-		if len(preflight.BlockingReasons) > 0 {
-			summary = "draining: " + strings.Join(preflight.BlockingReasons, "; ")
+		reasons := append([]string(nil), preflight.BlockingReasons...)
+		if e.isStoppingIncludeStaking() && preflight.HasStaking {
+			reasons = append(reasons, "awaiting staking unwind")
+		}
+		if len(reasons) > 0 {
+			summary = "draining: " + strings.Join(reasons, "; ")
 		}
 		var outErr error
 		if errMsg != "" {
@@ -941,6 +940,110 @@ func (e *Engine) fetchSlotDirect(ctx context.Context, cli *http.Client, rpcURL s
 		return parsed.Result
 	}
 	return 0
+}
+
+// StopSessionsForWallet stops all active or paused 2r+ mining sessions for walletID.
+func (e *Engine) StopSessionsForWallet(ctx context.Context, walletID string) int {
+	if e == nil || e.db == nil {
+		return 0
+	}
+	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
+	if wid == "" {
+		return 0
+	}
+	sessions, err := e.ListSessionsForWallet(ctx, wid)
+	if err != nil {
+		return 0
+	}
+	stopped := 0
+	for _, sess := range sessions {
+		if sess.Status == "active" || sess.Status == "paused" {
+			if _, sErr := e.SetSessionStatus(ctx, sess.ID, "stopped"); sErr == nil {
+				stopped++
+			}
+		}
+	}
+	return stopped
+}
+
+// PreflightWalletRemoval inventories all mining sessions, unrevealed commits, in-flight rounds,
+// unclaimed rewards, open nonce rent PDAs, and staking positions blocking wallet removal or archiving.
+func (e *Engine) PreflightWalletRemoval(ctx context.Context, walletID string) (WalletRemovalPreflight, error) {
+	wid := strings.TrimPrefix(strings.TrimSpace(walletID), "@wallet:")
+	out := WalletRemovalPreflight{
+		WalletID:              wid,
+		BlockingReasons:       []string{},
+		DeleteBlockingReasons: []string{},
+	}
+	if e == nil || e.db == nil {
+		return out, errors.New("mining store unavailable")
+	}
+	if wid == "" {
+		return out, errors.New("walletId is required")
+	}
+	clusters := []string{"devnet"}
+	seenCluster := map[string]bool{"devnet": true}
+	if e.IsMainnetEnabled(ctx) {
+		clusters = append(clusters, "mainnet-beta")
+		seenCluster["mainnet-beta"] = true
+	}
+	if e.custody != nil {
+		if w, err := e.custody.GetWallet(ctx, wid); err == nil {
+			out.Draining = w.Policy.Draining
+			out.Archived = w.Policy.Archived
+			if c := normalizeCluster(w.RPC.Cluster); (c == "devnet" || c == "mainnet-beta") && !seenCluster[c] {
+				clusters = append(clusters, c)
+				seenCluster[c] = true
+			}
+			if w.Policy.Mining != nil {
+				if c := normalizeCluster(w.Policy.Mining.Cluster); (c == "devnet" || c == "mainnet-beta") && !seenCluster[c] {
+					clusters = append(clusters, c)
+					seenCluster[c] = true
+				}
+			}
+		}
+	}
+	for _, c := range clusters {
+		pf, err := e.PreflightStop(ctx, c, wid)
+		if err != nil {
+			continue
+		}
+		if pf.ActiveSessions > out.ActiveSessions {
+			out.ActiveSessions = pf.ActiveSessions
+		}
+		out.UnrevealedCommits += pf.UnrevealedCommits
+		out.InFlightRounds += pf.InFlightRounds
+		out.ClaimableRounds += pf.ClaimableRounds
+		out.OpenNonces += pf.OpenNonces
+		out.WensatWarmingAtoms += pf.WensatWarmingAtoms
+		out.WensatActiveAtoms += pf.WensatActiveAtoms
+		out.WensatPendingRewardAtoms += pf.WensatPendingRewardAtoms
+		out.FcodDepositedAtoms += pf.FcodDepositedAtoms
+		out.FcodXfcodAtoms += pf.FcodXfcodAtoms
+	}
+	out.HasStaking = out.WensatWarmingAtoms > 0 || out.WensatActiveAtoms > 0 || out.WensatPendingRewardAtoms > 0 || out.FcodXfcodAtoms > 0
+	if out.ActiveSessions > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d active mining session(s)", out.ActiveSessions))
+	}
+	if out.UnrevealedCommits > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d unrevealed commit(s) risking 10%% forfeiture", out.UnrevealedCommits))
+	}
+	if out.InFlightRounds > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d round(s) still awaiting settlement", out.InFlightRounds))
+	}
+	if out.ClaimableRounds > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d settled round(s) with unclaimed rewards", out.ClaimableRounds))
+	}
+	if out.OpenNonces > 0 {
+		out.BlockingReasons = append(out.BlockingReasons, fmt.Sprintf("%d unclosed nonce PDA(s) holding SOL rent", out.OpenNonces))
+	}
+	if out.HasStaking {
+		out.BlockingReasons = append(out.BlockingReasons, "open WENSAT or FCOD/xFCOD staking position")
+	}
+	out.CanArchive = len(out.BlockingReasons) == 0
+	out.DeleteBlockingReasons = append([]string(nil), out.BlockingReasons...)
+	out.CanDelete = len(out.DeleteBlockingReasons) == 0
+	return out, nil
 }
 
 // Keep unused sql import check satisfied cleanly if SQL scanning helpers expand later.
