@@ -28,6 +28,13 @@ export const mineCopy = {
     "10분 라운드",
     "10dk Turlar",
   ],
+  "10m hit bar": [
+    "Полоса исходов 10м",
+    "Barra de aciertos 10m",
+    "10分钟命中栏",
+    "10분 적중 바",
+    "10dk dağılım barı",
+  ],
   "10m move": [
     "Ход 10м",
     "Mov. 10m",

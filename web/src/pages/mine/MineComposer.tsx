@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { Check, Clock3, Copy, Layers, SlidersHorizontal } from "../../icons";
+import { Check, Clock3, Copy, SlidersHorizontal } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import type {
   ClaimableRoundItem,
@@ -93,26 +93,6 @@ function ShareNetworkIcon() {
   );
 }
 
-function InfoCircleIcon() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="8" cy="8" r="6.25" />
-      <path d="M8 7.2v3.6" />
-      <circle cx="8" cy="4.9" r="0.6" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 function ExtLinkSmIcon() {
   return (
     <svg
@@ -159,9 +139,6 @@ export interface MineComposerProps {
   onCurveRebalance: (idx: number, bps: number) => void;
   onOpenAllocationModal: (focusBucket?: number) => void;
   onShareCurve: () => void;
-  onOpenSaveStrategy: () => void;
-  onOpenStrategies?: () => void;
-  onOpenCurveInfo?: () => void;
   smartActive?: boolean;
   smartTooltip?: string;
   onApplySmart?: () => void;
@@ -171,7 +148,6 @@ export interface MineComposerProps {
     edgePct: number;
     expectedRetX?: number;
   }[];
-  onOpenRules: () => void;
   onPrimarySubmit: () => void;
   onAddWallet?: () => void;
   hasUnrevealedEntries?: boolean;
@@ -241,14 +217,10 @@ export function MineComposer({
   onCurveRebalance,
   onOpenAllocationModal,
   onShareCurve,
-  onOpenSaveStrategy,
-  onOpenStrategies,
-  onOpenCurveInfo,
   smartActive = false,
   smartTooltip,
   onApplySmart,
   hoveredEdgeStats,
-  onOpenRules,
   onPrimarySubmit,
   onAddWallet,
   hasUnrevealedEntries = false,
@@ -745,30 +717,6 @@ export function MineComposer({
                   onClick={onShareCurve}
                 >
                   <ShareNetworkIcon />
-                </button>
-                <button
-                  type="button"
-                  className="mine-inline-icon"
-                  title={t("Saved strategies")}
-                  aria-label={t("Saved strategies")}
-                  onClick={() => {
-                    if (onOpenStrategies) onOpenStrategies();
-                    else onOpenSaveStrategy();
-                  }}
-                >
-                  <Layers size={13} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="mine-inline-icon"
-                  title={t("About curve strategies")}
-                  aria-label={t("About curve strategies")}
-                  onClick={() => {
-                    if (onOpenCurveInfo) onOpenCurveInfo();
-                    else onOpenRules();
-                  }}
-                >
-                  <InfoCircleIcon />
                 </button>
               </div>
             </div>

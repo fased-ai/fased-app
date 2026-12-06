@@ -221,88 +221,6 @@ function smoothSvgPath(pts: readonly { x: number; y: number }[]): string {
   return d;
 }
 
-const SUPPLY_DECAY_YEARS = Array.from({ length: 12 }, (_, y) => {
-  const annualM = 1.5 * Math.pow(0.95, y);
-  const cumM = 30 * (1 - Math.pow(0.95, y + 1));
-  const palette = [
-    "#F59E0B",
-    "#F5A61C",
-    "#F2B22E",
-    "#EBB93F",
-    "#DFBC54",
-    "#D1BE69",
-    "#C3BF7D",
-    "#B6BF8F",
-    "#ABBFA0",
-    "#A2BCAC",
-    "#9AB7B4",
-    "#94A3B8",
-  ];
-  return {
-    year: y,
-    annualM,
-    cumM,
-    heightPct: Math.max(22, (annualM / 1.5) * 100),
-    color: palette[y],
-  };
-});
-
-/** 12-step annual WENSAT issuance decay mini-chart (−5%/yr toward 30M hard cap). */
-function SupplyDecayMiniChart({ mintedPct }: { mintedPct: number }) {
-  const safeMintedPct = Number.isFinite(mintedPct) ? Math.max(0, mintedPct) : 0;
-  const activeIdx = SUPPLY_DECAY_YEARS.findIndex(
-    (s) => (s.cumM / 30) * 100 >= safeMintedPct,
-  );
-  const currentYear =
-    safeMintedPct > 0
-      ? activeIdx >= 0
-        ? SUPPLY_DECAY_YEARS[activeIdx].year
-        : SUPPLY_DECAY_YEARS[SUPPLY_DECAY_YEARS.length - 1].year
-      : 0;
-  return (
-    <div
-      className="wrx-supply-decay"
-      title="12-year Satcoin issuance schedule: 1.5M Yr 0 decaying −5%/yr toward 30M hard cap (0% pre-mine)"
-    >
-      <div className="wrx-supply-decay-head">
-        <span>Issuance · −5%/yr</span>
-        <b>30M CAP</b>
-      </div>
-      <div
-        className="wrx-supply-decay-bars"
-        role="img"
-        aria-label="12-step annual WENSAT issuance decay toward 30M cap"
-      >
-        <i className="wrx-supply-cap-line" aria-hidden="true" />
-        {SUPPLY_DECAY_YEARS.map((step) => (
-          <div
-            key={step.year}
-            className="wrx-supply-decay-col"
-            title={`Year ${step.year}: ~${step.annualM.toFixed(2)}M WENSAT/yr · ${step.cumM.toFixed(1)}M cumulative (${((step.cumM / 30) * 100).toFixed(0)}% of 30M cap)`}
-          >
-            <span
-              className={
-                step.year === currentYear && safeMintedPct >= 0
-                  ? "is-current"
-                  : undefined
-              }
-              style={{
-                height: `${step.heightPct.toFixed(1)}%`,
-                background: `linear-gradient(180deg, ${step.color}, color-mix(in srgb, ${step.color} 42%, transparent))`,
-              }}
-            />
-          </div>
-        ))}
-      </div>
-      <div className="wrx-supply-decay-foot">
-        <span>Y0 · 1.5M</span>
-        <span>0% pre-mine</span>
-        <span>Y11</span>
-      </div>
-    </div>
-  );
-}
-
 /** 120x66 180-degree Volatility Arc Gauge calibrated directly to liveOuterBps (matching Market Regime badge). */
 function VolatilityArcGauge({
   avgAbsBps,
@@ -2092,10 +2010,9 @@ export function MineAssetsPage({
               ▾
             </span>
           </button>
-          <AssetPhaseIcon tone={phaseTone} title={phaseTitle} />
           {btcSpotUsd !== null && (
             <span className="wrx-assets-price-inline" title="Oracle BTC / USD">
-              <small className="wrx-proto-muted">BTC</small>
+              <small className="wrx-proto-muted">BTC / USD</small>
               <b className="mono">
                 ${Math.round(btcSpotUsd).toLocaleString("en-US")}
               </b>
@@ -2235,7 +2152,6 @@ export function MineAssetsPage({
                   {formatSatFloat(remainingSat, { compact: true })} WENSAT
                 </b>
               </div>
-              <SupplyDecayMiniChart mintedPct={mintedPct} />
             </div>
           </article>
 

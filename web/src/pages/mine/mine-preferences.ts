@@ -14,6 +14,7 @@ export interface MineDisplayPrefs {
   cornerStyle: CornerStylePref;
   chartHeightPx: number | null;
   showPreviewBands: boolean;
+  showHitBar: boolean;
   highContrast: boolean;
 }
 
@@ -25,6 +26,7 @@ export const DEFAULT_MINE_DISPLAY_PREFS: Readonly<MineDisplayPrefs> =
     cornerStyle: "sharp",
     chartHeightPx: null,
     showPreviewBands: true,
+    showHitBar: false,
     highContrast: false,
   });
 
@@ -82,6 +84,10 @@ export function sanitizeMineDisplayPrefs(raw: unknown): MineDisplayPrefs {
       typeof src.showPreviewBands === "boolean"
         ? src.showPreviewBands
         : DEFAULT_MINE_DISPLAY_PREFS.showPreviewBands,
+    showHitBar:
+      typeof src.showHitBar === "boolean"
+        ? src.showHitBar
+        : DEFAULT_MINE_DISPLAY_PREFS.showHitBar,
     highContrast:
       typeof src.highContrast === "boolean"
         ? src.highContrast

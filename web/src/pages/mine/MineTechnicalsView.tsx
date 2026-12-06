@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useUI } from "../../ui-preferences";
 import {
   TECHNICAL_BAND_COLORS,
@@ -136,6 +136,16 @@ export function MineTechnicalsView({
 }) {
   const { t } = useUI();
   const tech = useMemo(() => computeRetailTechnicals(bars), [bars]);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+
+  useEffect(() => {
+    if (!detailsOpen) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setDetailsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [detailsOpen]);
 
   if (!tech.ready) {
     return (
@@ -155,15 +165,26 @@ export function MineTechnicalsView({
         <span className="rmc-tech-meta">
           <b>{intervalLabel}</b> · {tech.summary.total} signals
         </span>
-        {onApplyCurve && (
+        <div className="rmc-tech-bar-actions">
           <button
             type="button"
-            className="rmc-pulse-apply"
-            onClick={() => onApplyCurve(tech.summary.suggestedWeights)}
+            className="rmc-tech-details-btn"
+            aria-haspopup="dialog"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen(true)}
           >
-            {t("Apply")}
+            {t("Indicators")}
           </button>
-        )}
+          {onApplyCurve && (
+            <button
+              type="button"
+              className="rmc-pulse-apply"
+              onClick={() => onApplyCurve(tech.summary.suggestedWeights)}
+            >
+              {t("Apply")}
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="rmc-tech-gauges">
@@ -175,58 +196,91 @@ export function MineTechnicalsView({
         />
       </div>
 
-      <div className="rmc-tech-tables">
-        <section className="rmc-tech-table-box" aria-label={t("Oscillators")}>
-          <h4>{t("Oscillators")}</h4>
-          <table>
-            <thead>
-              <tr>
-                <th>{t("Name")}</th>
-                <th>{t("Value")}</th>
-                <th>{t("Action")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tech.oscillatorRows.map((row) => (
-                <tr key={row.name}>
-                  <td>{row.name}</td>
-                  <td>{fmtVal(row.value)}</td>
-                  <td className={`is-${row.action.toLowerCase()}`}>
-                    {t(row.action)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-
-        <section
-          className="rmc-tech-table-box"
-          aria-label={t("Moving Averages")}
+      {detailsOpen && (
+        <div
+          className="rmc-tech-modal-backdrop"
+          role="presentation"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget) setDetailsOpen(false);
+          }}
         >
-          <h4>{t("Moving Averages")}</h4>
-          <table>
-            <thead>
-              <tr>
-                <th>{t("Name")}</th>
-                <th>{t("Value")}</th>
-                <th>{t("Action")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {tech.maRows.map((row) => (
-                <tr key={row.name}>
-                  <td>{row.name}</td>
-                  <td>{fmtVal(row.value)}</td>
-                  <td className={`is-${row.action.toLowerCase()}`}>
-                    {t(row.action)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </section>
-      </div>
+          <div
+            className="rmc-tech-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${intervalLabel} ${t("Indicators")}`}
+          >
+            <header className="rmc-tech-modal-head">
+              <h3>
+                {intervalLabel} · {t("Indicators")}
+              </h3>
+              <button
+                type="button"
+                className="rmc-tech-modal-close"
+                aria-label={t("Close")}
+                onClick={() => setDetailsOpen(false)}
+              >
+                ×
+              </button>
+            </header>
+            <div className="rmc-tech-tables">
+              <section
+                className="rmc-tech-table-box"
+                aria-label={t("Oscillators")}
+              >
+                <h4>{t("Oscillators")}</h4>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t("Name")}</th>
+                      <th>{t("Value")}</th>
+                      <th>{t("Action")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tech.oscillatorRows.map((row) => (
+                      <tr key={row.name}>
+                        <td>{row.name}</td>
+                        <td>{fmtVal(row.value)}</td>
+                        <td className={`is-${row.action.toLowerCase()}`}>
+                          {t(row.action)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+
+              <section
+                className="rmc-tech-table-box"
+                aria-label={t("Moving Averages")}
+              >
+                <h4>{t("Moving Averages")}</h4>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{t("Name")}</th>
+                      <th>{t("Value")}</th>
+                      <th>{t("Action")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tech.maRows.map((row) => (
+                      <tr key={row.name}>
+                        <td>{row.name}</td>
+                        <td>{fmtVal(row.value)}</td>
+                        <td className={`is-${row.action.toLowerCase()}`}>
+                          {t(row.action)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

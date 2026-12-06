@@ -5559,9 +5559,27 @@ export function MineWorkspace() {
                       })
                     }
                   >
-                    <span>Curve preview bands</span>
+                    <span>{t("Curve preview bands")}</span>
                     <span
                       className={`wrx-dp-switch${displayPrefs.showPreviewBands ? " is-on" : ""}`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    className="wrx-dp-toggle-row"
+                    role="switch"
+                    aria-checked={displayPrefs.showHitBar}
+                    onClick={() =>
+                      updateDisplayPrefs({
+                        showHitBar: !displayPrefs.showHitBar,
+                      })
+                    }
+                  >
+                    <span>{t("10m hit bar")}</span>
+                    <span
+                      className={`wrx-dp-switch${displayPrefs.showHitBar ? " is-on" : ""}`}
                       aria-hidden="true"
                     />
                   </button>
@@ -5804,7 +5822,6 @@ export function MineWorkspace() {
               leaderboard={leaderboard}
               change24hPct={change24hPct}
               onOpenMarkets={() => setMarketsOpen(true)}
-              onOpenRules={() => setRulesOpen(true)}
               onNavigateSub={(sub) => navigate(`mine/${sub}`)}
             />
 
@@ -5994,6 +6011,7 @@ export function MineWorkspace() {
                   onTogglePreviewBands={(next) =>
                     updateDisplayPrefs({ showPreviewBands: next })
                   }
+                  showHitBar={displayPrefs.showHitBar}
                   chartHeightPx={
                     chartExpanded ? null : displayPrefs.chartHeightPx
                   }
@@ -6172,14 +6190,10 @@ export function MineWorkspace() {
                 setAllocModalOpen(true);
               }}
               onShareCurve={handleShareCurve}
-              onOpenSaveStrategy={() => setSaveStratOpen(true)}
-              onOpenStrategies={() => navigate("mine/strategies")}
-              onOpenCurveInfo={() => setCurveInfoOpen(true)}
               smartActive={smartActive}
               smartTooltip={`${smartMoneyWeightsBps.fromTop10 ? "Top 10 ROI" : "Hit History"}: ${smartMoneyWeightsBps.weights.map((w, i) => `${RANGE_LABELS[i]} ${Math.round(w / 100)}%`).join(" · ")} (Shift+S)`}
               onApplySmart={handleApplySmartCurve}
               hoveredEdgeStats={hoveredEdgeStats}
-              onOpenRules={() => setRulesOpen(true)}
               onPrimarySubmit={() => void runPrimaryAction()}
               onAddWallet={openAddMiningWallet}
               hasUnrevealedEntries={hasUnrevealedDirect}
