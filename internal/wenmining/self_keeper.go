@@ -676,23 +676,36 @@ func (e *Engine) sweepMiningWallet(ctx context.Context, cluster string, wallet c
 						RoundSlot: prev2,
 					})
 				} else {
+					tombKey := fmt.Sprintf("%s:%s:%s:%d", normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, prev2)
+					e.cacheMu.RLock()
+					tombstoned := e.nilSlotTombstones[tombKey]
+					e.cacheMu.RUnlock()
 					checkKey := "prev2chk:" + evKey
 					e.keeperMu.Lock()
 					prevChk := e.emittedEvents[checkKey]
-					dueChk := nowSec < prevChk || nowSec-prevChk >= globalSnapshotTTLSec
+					dueChk := !tombstoned && (nowSec < prevChk || nowSec-prevChk >= globalSnapshotTTLSec)
 					if dueChk {
 						e.emittedEvents[checkKey] = nowSec
 					}
 					e.keeperMu.Unlock()
 					if dueChk {
 						if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, prev2); err == nil {
-							if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr}); fErr == nil && len(raws) > 0 && len(raws[0]) == onchain.WENMiningSpaceRound {
-								if prevRk, dErr := onchain.DecodeWENMiningRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
-									e.emitUniqueEvent(evKey, MiningEvent{
-										Event:     "round.settled",
-										Cluster:   cluster,
-										RoundSlot: prev2,
-									})
+							if raws, _, _, fErr := e.fetchAccounts(ctx, cluster, wid, []string{rkAddr}); fErr == nil && len(raws) > 0 {
+								if len(raws[0]) == onchain.WENMiningSpaceRound {
+									if prevRk, dErr := onchain.DecodeWENMiningRound(raws[0]); dErr == nil && prevRk.Stage >= 3 {
+										e.emitUniqueEvent(evKey, MiningEvent{
+											Event:     "round.settled",
+											Cluster:   cluster,
+											RoundSlot: prev2,
+										})
+									}
+								} else if len(raws[0]) == 0 {
+									e.cacheMu.Lock()
+									if len(e.nilSlotTombstones) > 2048 {
+										clear(e.nilSlotTombstones)
+									}
+									e.nilSlotTombstones[tombKey] = true
+									e.cacheMu.Unlock()
 								}
 							}
 						}
@@ -1951,14 +1964,20 @@ ORDER BY round_slot DESC LIMIT 6`,
 	if len(slots) == 0 {
 		return
 	}
+	skipPrefix := fmt.Sprintf("%s:%s:%s:%s:", normalizeCluster(cluster), bind.ProgramID, bind.LedgerID, walletPubkey)
+	e.cacheMu.RLock()
 	addrs := make([]string, 0, len(slots))
 	validSlots := make([]uint64, 0, len(slots))
 	for _, sl := range slots {
+		if e.reclaimSkippedSlots[fmt.Sprintf("%s%d", skipPrefix, sl)] {
+			continue
+		}
 		if rkAddr, err := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, sl); err == nil {
 			addrs = append(addrs, rkAddr)
 			validSlots = append(validSlots, sl)
 		}
 	}
+	e.cacheMu.RUnlock()
 	if len(addrs) == 0 {
 		return
 	}
@@ -1967,12 +1986,33 @@ ORDER BY round_slot DESC LIMIT 6`,
 		return
 	}
 	alts := e.loadClusterALT(ctx, cluster, wid, bind)
+	var skipNow []uint64
+	defer func() {
+		if len(skipNow) > 0 {
+			e.cacheMu.Lock()
+			if len(e.reclaimSkippedSlots) > 2048 {
+				clear(e.reclaimSkippedSlots)
+			}
+			for _, sl := range skipNow {
+				e.reclaimSkippedSlots[fmt.Sprintf("%s%d", skipPrefix, sl)] = true
+			}
+			e.cacheMu.Unlock()
+		}
+	}()
 	for i, raw := range raws {
-		if i >= len(validSlots) || len(raw) != onchain.WENMiningSpaceRound {
+		if i >= len(validSlots) {
+			continue
+		}
+		if len(raw) != onchain.WENMiningSpaceRound {
+			skipNow = append(skipNow, validSlots[i])
 			continue
 		}
 		rk, dErr := onchain.DecodeWENMiningRound(raw)
 		if dErr != nil {
+			continue
+		}
+		if rk.Stage >= 4 || rk.RentPayer != walletPubkey {
+			skipNow = append(skipNow, validSlots[i])
 			continue
 		}
 		req, ok := e.planReclaimRoundRentStep(ctx, cluster, wid, bind.ProgramID, addrs[i], rk, walletPubkey, alts)

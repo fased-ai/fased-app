@@ -8,7 +8,7 @@ import (
 
 const (
 	globalSnapshotTTLSec          int64 = 15
-	globalSnapshotWSHealthyTTLSec int64 = 15
+	globalSnapshotWSHealthyTTLSec int64 = 45
 	walletSnapshotTTLSec          int64 = 15
 	progAuthorityTTLSec           int64 = 900 // 15m (BPF upgrade authority rarely changes; read with 45B dataSlice)
 	roundItemsCacheTTLSec         int64 = 30
@@ -17,6 +17,7 @@ const (
 	bpfProgramDataSliceLen        int   = 45  // DecodeBPFUpgradeAuthority only reads bytes [0:45]
 	revealedDepthCacheTTLSec      int64 = 10
 	fcodBuybackCacheTTLSec        int64 = 180
+	fcodBuybackFallbackTTLSec     int64 = 1800
 )
 
 // callFlight is a zero-dependency generic singleflight coalescer.
@@ -82,10 +83,11 @@ type cachedProgramAuthority struct {
 }
 
 type cachedRoundItems struct {
-	fetchedAt int64
-	cluster   string
-	walletID  string
-	items     []ClaimableRoundItem
+	fetchedAt      int64
+	cluster        string
+	walletID       string
+	allItems       []ClaimableRoundItem
+	claimableItems []ClaimableRoundItem
 }
 
 type cachedRevealedDepth struct {
@@ -97,6 +99,8 @@ type cachedRevealedDepth struct {
 
 type cachedFcodBuybacks struct {
 	fetchedAt        int64
+	epochCount       uint64
+	hasEpoch         bool
 	events           []FcodBuybackEvent
 	totalBuybackSol  float64
 	totalBuybackFcod float64

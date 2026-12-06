@@ -191,24 +191,41 @@ func (e *Engine) scheduleWSInvalidation(cluster string) {
 		prev.Stop()
 	}
 	var gen *time.Timer
-	gen = time.AfterFunc(1500*time.Millisecond, func() {
+	gen = time.AfterFunc(3000*time.Millisecond, func() {
 		e.cacheMu.Lock()
 		cur := e.wsDebounceTimers[c]
 		if cur == gen {
 			delete(e.wsDebounceTimers, c)
 		}
 		e.cacheMu.Unlock()
-		e.invalidateRPCCache(c)
+		e.invalidateGlobalRPCCache(c)
 	})
 	e.wsDebounceTimers[c] = gen
 	e.cacheMu.Unlock()
 }
 
-func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) []string {
+func (e *Engine) wsCurrentDerivedSlot(ctx context.Context, cluster string) uint64 {
 	c := normalizeCluster(cluster)
 	bind := e.resolveClusterBinding(ctx, c)
 	if !bind.Enabled || bind.ProgramID == "" || bind.LedgerID == "" {
-		return nil
+		return 0
+	}
+	globalKey := c + ":" + bind.ProgramID + ":" + bind.LedgerID
+	e.cacheMu.RLock()
+	cached, hasCache := e.globalCache[globalKey]
+	e.cacheMu.RUnlock()
+	if hasCache && cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
+		slot, _ := deriveWENMiningSlot(e.chainNowUnix(), cached.data.Runtime)
+		return slot
+	}
+	return 0
+}
+
+func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) ([]string, uint64) {
+	c := normalizeCluster(cluster)
+	bind := e.resolveClusterBinding(ctx, c)
+	if !bind.Enabled || bind.ProgramID == "" || bind.LedgerID == "" {
+		return nil, 0
 	}
 	var addrs []string
 	if rt, err := onchain.WENMiningRuntimePDA(bind.ProgramID, bind.LedgerID); err == nil && rt != "" {
@@ -219,27 +236,24 @@ func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) []stri
 	}
 	// Also subscribe to the active and observing Round PDAs when runtime timing is cached,
 	// so third-party commits, reveals, and oracle votes invalidate the cache promptly.
-	globalKey := c + ":" + bind.ProgramID + ":" + bind.LedgerID
-	e.cacheMu.RLock()
-	cached, hasCache := e.globalCache[globalKey]
-	e.cacheMu.RUnlock()
-	if hasCache && cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
-		if slot, _ := deriveWENMiningSlot(e.chainNowUnix(), cached.data.Runtime); slot > 0 {
-			if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, slot); rkErr == nil && rkAddr != "" {
-				addrs = append(addrs, rkAddr)
-				if sh0, shErr := onchain.WENMiningShardPDA(bind.ProgramID, rkAddr, 0); shErr == nil && sh0 != "" {
-					addrs = append(addrs, sh0)
-				}
+	slot := e.wsCurrentDerivedSlot(ctx, c)
+	if slot > 0 {
+		if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, slot); rkErr == nil && rkAddr != "" {
+			addrs = append(addrs, rkAddr)
+			if sh0, shErr := onchain.WENMiningShardPDA(bind.ProgramID, rkAddr, 0); shErr == nil && sh0 != "" {
+				addrs = append(addrs, sh0)
 			}
-			if slot > 1 {
-				if obsAddr, obsErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, slot-1); obsErr == nil && obsAddr != "" {
-					addrs = append(addrs, obsAddr)
-				}
+		}
+		if slot > 1 {
+			if obsAddr, obsErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, slot-1); obsErr == nil && obsAddr != "" {
+				addrs = append(addrs, obsAddr)
 			}
 		}
 	}
-	return addrs
+	return addrs, slot
 }
+
+var errWSSlotRollover = errors.New("wen mining slot rolled over")
 
 func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) error {
 	c := normalizeCluster(cluster)
@@ -256,7 +270,7 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 			return qErr
 		}
 	}
-	addrs := e.wsSubscribeAccounts(ctx, c)
+	addrs, subscribedSlot := e.wsSubscribeAccounts(ctx, c)
 	if len(addrs) == 0 {
 		return errors.New("no WEN mining PDAs to watch")
 	}
@@ -292,18 +306,18 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 	}
 	e.markWSHealthy(c, 90*time.Second)
 
-	pingCtx, pingCancel := context.WithCancel(ctx)
-	defer pingCancel()
+	sessionCtx, sessionCancel := context.WithCancel(ctx)
+	defer sessionCancel()
 	pingErrCh := make(chan error, 1)
 	go func() {
 		t := time.NewTicker(30 * time.Second)
 		defer t.Stop()
 		for {
 			select {
-			case <-pingCtx.Done():
+			case <-sessionCtx.Done():
 				return
 			case <-t.C:
-				pCtx, pCancel := context.WithTimeout(pingCtx, 5*time.Second)
+				pCtx, pCancel := context.WithTimeout(sessionCtx, 5*time.Second)
 				pErr := conn.Ping(pCtx)
 				pCancel()
 				if pErr != nil {
@@ -311,9 +325,18 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 					case pingErrCh <- pErr:
 					default:
 					}
+					sessionCancel()
 					return
 				}
 				e.markWSHealthy(c, 90*time.Second)
+				if curSlot := e.wsCurrentDerivedSlot(sessionCtx, c); curSlot > 0 && curSlot != subscribedSlot {
+					select {
+					case pingErrCh <- errWSSlotRollover:
+					default:
+					}
+					sessionCancel()
+					return
+				}
 			}
 		}
 	}()
@@ -321,11 +344,22 @@ func (e *Engine) runWSSubscriptionSession(ctx context.Context, cluster string) e
 	for {
 		select {
 		case pErr := <-pingErrCh:
+			if errors.Is(pErr, errWSSlotRollover) {
+				return nil
+			}
 			return pErr
 		default:
 		}
-		_, msg, rErr := conn.Read(ctx)
+		_, msg, rErr := conn.Read(sessionCtx)
 		if rErr != nil {
+			select {
+			case pErr := <-pingErrCh:
+				if errors.Is(pErr, errWSSlotRollover) {
+					return nil
+				}
+				return pErr
+			default:
+			}
 			return rErr
 		}
 		var frame struct {

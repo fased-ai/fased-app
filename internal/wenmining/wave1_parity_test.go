@@ -474,22 +474,24 @@ func TestSubmitClaimAllPreChecksATAAndContinuesOnError(t *testing.T) {
 	}
 
 	// Seed a settled claimable round item in cache so ListClaimableItemsForCluster returns SOL, SAT, BTC claimables.
-	engLive.cacheMu.Lock()
-	engLive.roundItemsCache["devnet:"+w.ID+":false"] = cachedRoundItems{
-		fetchedAt: time.Now().UTC().Unix(),
-		cluster:   "devnet",
-		walletID:  w.ID,
-		items: []ClaimableRoundItem{
-			{
-				RoundSlot:   321,
-				ShardID:     0,
-				Page:        0,
-				EntryRow:    0,
-				SolLamports: 15_000_000,
-				VestedAtoms: 2_000_000_000,
-				BtcAtoms:    50_000,
-			},
+	seedItems := []ClaimableRoundItem{
+		{
+			RoundSlot:   321,
+			ShardID:     0,
+			Page:        0,
+			EntryRow:    0,
+			SolLamports: 15_000_000,
+			VestedAtoms: 2_000_000_000,
+			BtcAtoms:    50_000,
 		},
+	}
+	engLive.cacheMu.Lock()
+	engLive.roundItemsCache["devnet:"+w.ID] = cachedRoundItems{
+		fetchedAt:      time.Now().UTC().Unix(),
+		cluster:        "devnet",
+		walletID:       w.ID,
+		allItems:       seedItems,
+		claimableItems: seedItems,
 	}
 	engLive.cacheMu.Unlock()
 

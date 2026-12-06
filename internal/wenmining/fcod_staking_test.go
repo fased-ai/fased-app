@@ -184,8 +184,8 @@ func TestReadFcodVaultAndBuybackMemoDirectRPC(t *testing.T) {
 	if len(st.Buybacks) != 2 {
 		t.Fatalf("expected 2 verified buyback memo events (spoofed memo rejected), got %d: %+v", len(st.Buybacks), st.Buybacks)
 	}
-	// Repeat read hits global 180s buyback cache -> 0 extra signature or tx calls.
-	if _, _, _ = eng.readFcodBuybacksOnChain(ctx, "devnet", "", progID, pdas.VaultState); sigCalls != 1 || txCalls != 3 {
+	// Repeat read hits epoch-gated buyback cache -> 0 extra signature or tx calls.
+	if _, _, _ = eng.readFcodBuybacksOnChain(ctx, "devnet", "", progID, pdas.VaultState, st.EpochCount); sigCalls != 1 || txCalls != 3 {
 		t.Fatalf("expected global buyback cache hit (sigCalls=%d txCalls=%d)", sigCalls, txCalls)
 	}
 	if st.Buybacks[0].Epoch != 3 || st.Buybacks[0].SolSpent != 1.5 || st.Buybacks[0].FcodBought != 12500 || st.Buybacks[0].Period != "2026-W48" {

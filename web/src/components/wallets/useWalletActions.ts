@@ -1,4 +1,5 @@
 import { useState, type Dispatch, type SetStateAction } from "react";
+import { mapWithConcurrency } from "../../lib/rpc-pace";
 import { updateMiningPolicy } from "../../wen-mining";
 import {
   archiveWallet,
@@ -460,10 +461,16 @@ export function useWalletActions({
             `Solana RPC updated (${rpcProviderLabel(res.defaultRpc.host)})`,
           );
           const list = await loadWallets();
-          for (const w of list) {
-            if (w.rpc.usingDefaultRpc && w.rpc.configured) {
-              void refreshWalletBalance(w, true);
-            }
+          const refreshTargets = list.filter(
+            (w) => w.rpc.usingDefaultRpc && w.rpc.configured,
+          );
+          if (refreshTargets.length > 0) {
+            void mapWithConcurrency(
+              refreshTargets,
+              2,
+              (w) => refreshWalletBalance(w, true),
+              { minWaveDelayMs: 550 },
+            );
           }
         },
         undefined,
