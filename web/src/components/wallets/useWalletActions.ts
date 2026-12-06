@@ -457,7 +457,7 @@ export function useWalletActions({
           setDefaultRpc(res.defaultRpc);
           setGlobalRpcOpen(false);
           setNotice(
-            `Workspace RPC updated (${rpcProviderLabel(res.defaultRpc.host)})`,
+            `Solana RPC updated (${rpcProviderLabel(res.defaultRpc.host)})`,
           );
           const list = await loadWallets();
           for (const w of list) {
@@ -470,13 +470,13 @@ export function useWalletActions({
         undefined,
         [
           { label: t("Scope"), value: t("All wallets") },
-          { label: t("Action"), value: t("Workspace Solana RPC") },
+          { label: t("Action"), value: t("Solana RPC") },
         ],
       );
       return saved;
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : "Could not update workspace RPC",
+        err instanceof Error ? err.message : "Could not update Solana RPC",
       );
       return false;
     } finally {
@@ -498,7 +498,7 @@ export function useWalletActions({
           const res = await updateWalletRPC(core, selected.id, "", "", stepUp);
           saved = true;
           setNotice(
-            `${selected.name} → ${t("Workspace RPC")} (${rpcProviderLabel(res.wallet.rpc.host)})`,
+            `${selected.name} → ${t("Default RPC")} (${rpcProviderLabel(res.wallet.rpc.host)})`,
           );
           await loadWallets();
           await refreshWalletBalance(res.wallet, true);
@@ -507,7 +507,7 @@ export function useWalletActions({
         undefined,
         [
           { label: t("Wallet"), value: selected.name },
-          { label: t("Action"), value: t("Use Workspace RPC") },
+          { label: t("Action"), value: t("Use default RPC") },
         ],
       );
       return saved;

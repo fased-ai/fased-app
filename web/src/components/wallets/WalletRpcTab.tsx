@@ -39,12 +39,10 @@ export function WalletRpcTab({
   const [rpcState, setRpcState] = useState<RpcFieldState>(() =>
     defaultRpcState("mainnet-beta", "custom"),
   );
-  const [fallbackRpc, setFallbackRpc] = useState("");
   const [localError, setLocalError] = useState("");
 
   useEffect(() => {
     setRpcState(defaultRpcState("mainnet-beta", "custom"));
-    setFallbackRpc("");
     setLocalError("");
   }, [wallet.id, wallet.rpc.version]);
 
@@ -53,14 +51,12 @@ export function WalletRpcTab({
     setLocalError("");
     const primary = resolveRpcUrl(rpcState);
     if (!primary) {
-      setLocalError(t("Enter a Helius API key or Solana RPC URL"));
+      setLocalError(t("Enter a Solana RPC URL"));
       return;
     }
-    const fb = fallbackRpc.trim();
-    const saved = await onSaveRpc(primary, fb);
+    const saved = await onSaveRpc(primary, "");
     if (saved) {
       setRpcState((prev) => clearRpcSecrets(prev));
-      setFallbackRpc("");
     }
   }
 
@@ -73,12 +69,12 @@ export function WalletRpcTab({
         <div className="wt-wcard-head">
           <div className="wt-wcard-title">
             <Globe2 size={15} aria-hidden="true" />
-            <h3>{t("Current Connection")}</h3>
+            <h3>{t("Solana RPC")}</h3>
             <span className="f-pill is-ok">
               {usingDefault
-                ? t("Workspace RPC")
+                ? t("Default")
                 : wallet.rpc.configured
-                  ? t("Dedicated override")
+                  ? t("Custom")
                   : t("Not set")}
             </span>
           </div>
@@ -90,7 +86,7 @@ export function WalletRpcTab({
                 disabled={busy}
                 onClick={onOpenGlobalRpc}
               >
-                {t("Configure Workspace RPC")}
+                {t("Edit")}
               </button>
             )}
             {!usingDefault && defaultRpc?.configured && onResetToDefaultRpc && (
@@ -100,7 +96,7 @@ export function WalletRpcTab({
                 disabled={busy}
                 onClick={() => void onResetToDefaultRpc()}
               >
-                {t("Use Workspace RPC")}
+                {t("Use default RPC")}
               </button>
             )}
             <button
@@ -126,15 +122,9 @@ export function WalletRpcTab({
             </strong>
           </div>
           <div className="wt-hairline-row">
-            <span className="wt-wmeta-note">{t("RPC endpoint")}</span>
+            <span className="wt-wmeta-note">{t("Endpoint")}</span>
             <code className="f-mono">{wallet.rpc.host || "—"}</code>
           </div>
-          {wallet.rpc.fallbackHost && (
-            <div className="wt-hairline-row">
-              <span className="wt-wmeta-note">{t("Backup RPC")}</span>
-              <code className="f-mono">{wallet.rpc.fallbackHost}</code>
-            </div>
-          )}
           {latency ? (
             <div className="wt-hairline-row">
               <span className="wt-wmeta-note">{t("Latency")}</span>
@@ -144,7 +134,7 @@ export function WalletRpcTab({
         </div>
 
         <details className="wt-wadv">
-          <summary>{t("Per-wallet RPC override (advanced)")}</summary>
+          <summary>{t("Override RPC")}</summary>
           <form
             className="wt-form-stack wt-wadv-body"
             onSubmit={(e) => void handleSubmit(e)}
@@ -155,25 +145,11 @@ export function WalletRpcTab({
               state={rpcState}
               onChange={setRpcState}
               t={t}
-              urlLabel="RPC URL"
+              urlLabel="Solana RPC"
             />
 
-            <label className="wt-field">
-              <span>{t("Backup RPC URL")}</span>
-              <input
-                type="password"
-                autoComplete="off"
-                spellCheck={false}
-                value={fallbackRpc}
-                onChange={(e) => setFallbackRpc(e.target.value)}
-                placeholder="https://..."
-              />
-            </label>
-
             <div className="wt-wcard-foot">
-              <span className="wt-wmeta-note">
-                {t("Encrypted inside signer")}
-              </span>
+              <span />
               <button type="submit" className="wt-btn-rose-sm" disabled={busy}>
                 {t("Save RPC")}
               </button>

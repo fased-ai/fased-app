@@ -135,7 +135,7 @@ export function CreateWalletModal({
     const needCustom = useCustomCreateRpc || !hasGlobalRpc;
     const rpcUrl = needCustom ? resolveRpcUrl(rpcState) : "";
     if (needCustom && !rpcUrl) {
-      setLocalError(t("Enter a Helius API key or Solana RPC URL"));
+      setLocalError(t("Enter a Solana RPC URL"));
       return;
     }
     await onCreateNative({
@@ -152,7 +152,7 @@ export function CreateWalletModal({
     const needCustom = useCustomExtRpc || !hasGlobalRpc;
     const rpcUrl = needCustom ? resolveRpcUrl(extRpcState) : "";
     if (needCustom && !rpcUrl) {
-      setLocalError(t("Enter a Helius API key or Solana RPC URL"));
+      setLocalError(t("Enter a Solana RPC URL"));
       return;
     }
     const attached = await onAttachExternal({
@@ -173,7 +173,7 @@ export function CreateWalletModal({
     const needCustom = useCustomRestoreRpc || !hasGlobalRpc;
     const rpcUrl = needCustom ? resolveRpcUrl(restoreRpcState) : "";
     if (needCustom && !rpcUrl) {
-      setLocalError(t("Enter a Helius API key or Solana RPC URL"));
+      setLocalError(t("Enter a Solana RPC URL"));
       return;
     }
     let parsed: unknown;
@@ -211,16 +211,14 @@ export function CreateWalletModal({
         <div className="wt-rpc-inherit-row">
           <div>
             <span className="wt-wmeta-note">{t("Solana RPC")}</span>
-            <strong>{`${t("Uses workspace RPC")} (${rpcProviderLabel(defaultRpc?.host)})`}</strong>
+            <strong>{rpcProviderLabel(defaultRpc?.host)}</strong>
           </div>
           <button
             type="button"
             className="wt-btn-soft"
             onClick={() => setUseCustom(!useCustom)}
           >
-            {useCustom
-              ? t("Use Workspace RPC")
-              : t("Use dedicated RPC for this wallet")}
+            {useCustom ? t("Use default RPC") : t("Override RPC")}
           </button>
         </div>
         {useCustom && (
