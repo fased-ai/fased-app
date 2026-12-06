@@ -243,12 +243,17 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 	}
 	tombPrefix := c + ":" + bind.ProgramID + ":" + bind.LedgerID + ":"
 	discPrefix := tombPrefix + pub + ":"
-	e.cacheMu.RLock()
 	hasTombstone := func(slot uint64) bool {
-		return e.nilSlotTombstones[tombPrefix+strconv.FormatUint(slot, 10)]
+		e.cacheMu.RLock()
+		ok := e.nilSlotTombstones[tombPrefix+strconv.FormatUint(slot, 10)]
+		e.cacheMu.RUnlock()
+		return ok
 	}
 	hasEmptyDiscovery := func(slot uint64) bool {
-		return e.emptyDiscoverySlots[discPrefix+strconv.FormatUint(slot, 10)]
+		e.cacheMu.RLock()
+		ok := e.emptyDiscoverySlots[discPrefix+strconv.FormatUint(slot, 10)]
+		e.cacheMu.RUnlock()
+		return ok
 	}
 	alreadyClaimed := make([]localCommitRow, 0)
 	pendingRPC := make([]localCommitRow, 0, len(locals))
@@ -259,7 +264,6 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		}
 		pendingRPC = append(pendingRPC, r)
 	}
-	e.cacheMu.RUnlock()
 
 	// Sovereign on-chain discovery for imported / restored / web-committed wallets:
 	// inspect recent or ledger-indexed candidate slots not already present in local mining_entries.
