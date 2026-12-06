@@ -6,7 +6,8 @@ Fased App is **self-hosted first** and collects **zero background telemetry**.
 
 - **No analytics, tracking pixels, session replay, or crash beacons** run in the desktop app, web UI, or Go core.
 - **No usage counts, wallet addresses, balances, trades, prompts, or strategies** are ever reported to Fcode AI or third parties.
-- On first launch, all optional cloud features (`Cloud Runner`, `Managed Fast-Lane RPC`, `Fased Curated News`, `Hosted MCP API`, and `Automatic Updates`) start **disabled (`false`)**.
+- On first launch, all optional cloud features (`Cloud Runner`, `Managed Fast-Lane RPC`, `Fased Curated News`, and `Hosted MCP API`) start **disabled (`false`)**.
+- **Automatic signed updates** are enabled by default (`Mode: Automatic`), querying signed GitHub Releases metadata once every `6` hours with **zero telemetry and zero user, wallet, or machine identifiers** (you can switch to **Manual** or set a **Maintenance window** anytime in **Settings → Updates**).
 
 ## 2. Local-Only Storage
 
@@ -22,7 +23,7 @@ Fased only makes outbound connections to services you explicitly enable or confi
 
 - **Personal API keys & exchanges:** Direct connections from your machine to exchanges/brokers you configure (Hyperliquid, Binance, OKX, Bybit, Kraken, Coinbase, Lighter, Alpaca, IBKR, Polygon, Databento, Helius, or custom RPCs).
 - **Optional Fased Cloud (`api.fased.ai` / `rpc.fased.ai`):** Only contacted when you explicitly enable Cloud Runner, Fast-Lane RPC, Curated News, Hub Sync, or submit a wallet/payment tier claim. Cloud Runner task sync strips all private keys, wallet handles, and API secrets (`zeroSecretsOnly: true`).
-- **Update checks:** Manual by default; opt-in automatic checks only query signed GitHub Release metadata.
+- **Automatic signed updates:** Queries official GitHub Releases metadata every `6` hours to verify Ed25519 signatures and SHA-256 checksums without sending any telemetry, wallet addresses, or identifiers. Toggle between **Automatic** and **Manual** anytime in **Settings → Updates**.
 
 ## 4. Verification
 

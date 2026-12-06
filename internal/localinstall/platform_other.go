@@ -24,3 +24,8 @@ const desktopName = "fased-desktop"
 const definitionName = "unsupported.service"
 
 func defaultRoot(home string) string { return filepath.Join(home, ".local", "share", "fased-app") }
+
+// UserUpdaterPathUnit is only used on Linux local installations.
+func UserUpdaterPathUnit() (string, error) {
+	return "", errors.New("user updater unit not used on this platform")
+}

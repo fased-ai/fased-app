@@ -210,6 +210,9 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		health := h.store.Health()
+		if ctrl := h.selfUpdate.Load(); ctrl != nil && ctrl.CanApply() {
+			health.Capabilities["updater"] = true
+		}
 		location, transport := h.instanceLocation, "loopback"
 		if h.publicHost != "" && r.Host == h.publicHost {
 			location, transport = "remote", "private-https"

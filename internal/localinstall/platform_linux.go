@@ -14,6 +14,9 @@ import (
 )
 
 const unitName = "fased-app.service"
+const userUpdaterServiceUnit = "fased-app-updater.service"
+const userUpdaterPathUnit = "fased-app-updater.path"
+const userUpdaterTimerUnit = "fased-app-updater.timer"
 const engineName = "fased-app"
 const desktopName = "fased-desktop"
 const definitionName = unitName
@@ -143,6 +146,77 @@ func validateUpdateService(p map[string]string) error {
 	}
 	return nil
 }
+func userSystemdDir() (string, error) {
+	if cfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); cfg != "" {
+		return filepath.Join(cfg, "systemd", "user"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return "", errors.New("cannot determine user systemd directory")
+	}
+	return filepath.Join(home, ".config", "systemd", "user"), nil
+}
+
+// UserUpdaterPathUnit returns the user-level systemd .path unit file for local Linux self-updates.
+func UserUpdaterPathUnit() (string, error) {
+	dir, err := userSystemdDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, userUpdaterPathUnit), nil
+}
+
+func linuxUpdaterServiceUnit(m Manifest) string {
+	execArgs := []string{
+		quote(filepath.Join(m.Root, engineName)),
+		"update", "self",
+		"--respect-policy",
+		"--data-dir", quote(m.Data),
+		"--target-dir", quote(m.Root),
+		"--trigger-file", quote(filepath.Join(m.Data, "update-request.json")),
+		"--status-file", quote(filepath.Join(m.Data, "update-status.json")),
+		"--json",
+	}
+	return "[Unit]\nDescription=Fased App private core self-updater\nAfter=network-online.target\nWants=network-online.target\nStartLimitIntervalSec=60\nStartLimitBurst=3\n\n[Service]\nType=oneshot\nTimeoutStartSec=4min\nExecStart=" + strings.Join(execArgs, " ") + "\n"
+}
+
+func linuxUpdaterPathUnit(m Manifest) string {
+	return "[Unit]\nDescription=Watch Fased App UI update trigger\n\n[Path]\nPathChanged=" + filepath.Join(m.Data, "update-request.json") + "\nTriggerLimitIntervalSec=60s\nTriggerLimitBurst=3\n\n[Install]\nWantedBy=default.target\n"
+}
+
+func linuxUpdaterTimerUnit() string {
+	return "[Unit]\nDescription=Periodic Fased App Self-Update Check\n\n[Timer]\nOnBootSec=5min\nOnUnitActiveSec=6h\nRandomizedDelaySec=10min\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"
+}
+
+func ensureUserUpdaterUnits(m Manifest) {
+	dir, err := userSystemdDir()
+	if err != nil || strings.TrimSpace(m.Root) == "" || strings.TrimSpace(m.Data) == "" {
+		return
+	}
+	if os.MkdirAll(dir, 0o755) != nil {
+		return
+	}
+	units := map[string]string{
+		userUpdaterServiceUnit: linuxUpdaterServiceUnit(m),
+		userUpdaterPathUnit:    linuxUpdaterPathUnit(m),
+		userUpdaterTimerUnit:   linuxUpdaterTimerUnit(),
+	}
+	for name, body := range units {
+		_ = os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644)
+	}
+}
+
+func removeUserUpdaterUnits(ctx context.Context) {
+	_, _ = systemctl(ctx, "disable", "--now", userUpdaterPathUnit, userUpdaterTimerUnit)
+	dir, err := userSystemdDir()
+	if err != nil {
+		return
+	}
+	for _, name := range []string{userUpdaterServiceUnit, userUpdaterPathUnit, userUpdaterTimerUnit} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+}
+
 func register(ctx context.Context, m Manifest) error {
 	if err := supported(); err != nil {
 		return err
@@ -159,8 +233,12 @@ func register(ctx context.Context, m Manifest) error {
 			return err
 		}
 	}
-	_, err = systemctl(ctx, "daemon-reload")
-	return err
+	ensureUserUpdaterUnits(m)
+	if _, err = systemctl(ctx, "daemon-reload"); err != nil {
+		return err
+	}
+	_, _ = systemctl(ctx, "enable", userUpdaterPathUnit, userUpdaterTimerUnit)
+	return nil
 }
 func enable(ctx context.Context, m Manifest) error {
 	if _, err := properties(ctx, m); err != nil {
@@ -176,8 +254,11 @@ func start(ctx context.Context, m Manifest) error {
 	if _, err := properties(ctx, m); err != nil {
 		return err
 	}
-	_, err := systemctl(ctx, "start", unitName)
-	return err
+	if _, err := systemctl(ctx, "start", unitName); err != nil {
+		return err
+	}
+	_, _ = systemctl(ctx, "start", userUpdaterPathUnit, userUpdaterTimerUnit)
+	return nil
 }
 func stop(ctx context.Context, m Manifest) error {
 	p, err := properties(ctx, m)
@@ -198,6 +279,7 @@ func status(ctx context.Context, m Manifest) (State, error) {
 	return State{Installed: true, Active: p["ActiveState"] == "active", Autostart: p["UnitFileState"] == "enabled"}, nil
 }
 func unregister(ctx context.Context, m Manifest) error {
+	removeUserUpdaterUnits(ctx)
 	p, err := properties(ctx, m)
 	if err != nil {
 		return err

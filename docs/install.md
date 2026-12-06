@@ -33,11 +33,7 @@ The [user guide](https://docs.fased.ai/guide/install) describes the end-user flo
 - **Complete Local security (your checklist):**
   - Enable full-disk encryption on your laptop/PC (`FileVault` on macOS, `BitLocker` on Windows, `LUKS` on Linux) + OS screen lock.
   - Choose a strong **Owner Password**, add a 1-tap **Passkey** (`Touch ID` / `Windows Hello` / security key), and back up your wallet recovery phrase offline.
-- **Complete Remote VPS security (automated by the 1-command installer):**
-  - **Private Tailscale HTTPS (`:443`):** Fased is reachable only from devices signed into your private Tailscale account (WireGuard + Tailscale identity headers + Owner Password/Passkey).
-  - **Public firewall lockdown (`nftables`):** Drops ALL unsolicited public inbound TCP/UDP traffic including public port `22` (only `tailscale0`, `lo`, and WireGuard `41641/udp` allowed — stopping public SSH brute force cold). Connect over Tailscale going forward; your VPS provider's web console stays available as an emergency fallback.
-  - **SSH hardening:** Disables public password login (`PasswordAuthentication no`, `PermitRootLogin prohibit-password`).
-  - **Automatic OS & Fased updates:** Enables `unattended-upgrades` / `dnf-automatic` plus automatic signed Fased updates by default.
+- **Remote VPS automatic protections:** Fased is reachable only over private Tailscale HTTPS (`:443`) from devices signed into your Tailscale account, all unsolicited public inbound traffic (including port `22`) is dropped by a scoped `nftables` table (`tailscale0`, `lo`, WireGuard `41641/udp`, DHCP, and ICMPv6 PMTUD only — without flushing existing firewall tables; reset cleanly via `sudo fased server firewall --reset`), public SSH password login is disabled on `00-fased-hardening.conf`, and both OS security patches and signed Fased updates stay automatic by default (`--keep-public-ssh` opts out of closing public SSH).
 
 ## First-run access & pairing
 

@@ -523,8 +523,10 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 		newPath := stagedNew[binName]
 		_ = os.Remove(prev)
 		hadPrev := false
-		if _, statErr := os.Stat(dst); statErr == nil {
+		var origPerm os.FileMode
+		if statInfo, statErr := os.Stat(dst); statErr == nil {
 			hadPrev = true
+			origPerm = statInfo.Mode().Perm()
 			if isWindows {
 				if err := os.Rename(dst, prev); err != nil {
 					return rollback(fmt.Errorf("backup %s: %w", binName, err))
@@ -536,6 +538,11 @@ func SelfUpdateCLI(ctx context.Context, opts CLISelfUpdateOptions) (CLISelfUpdat
 			}
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			return rollback(fmt.Errorf("inspect %s: %w", binName, statErr))
+		}
+		if !isWindows && origPerm != 0 {
+			if err := os.Chmod(newPath, origPerm); err != nil {
+				return rollback(fmt.Errorf("preserve permissions on %s: %w", binName, err))
+			}
 		}
 		if err := os.Rename(newPath, dst); err != nil {
 			if isWindows && hadPrev {
