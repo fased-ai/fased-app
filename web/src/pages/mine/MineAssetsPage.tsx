@@ -62,27 +62,27 @@ const ARCHETYPE_META: Record<
   center: {
     label: "Center",
     color: "var(--wt-range-c, var(--wt-muted))",
-    curve: [0, 20, 60, 20, 0],
+    curve: [5, 15, 60, 15, 5],
   },
   wide: {
     label: "Wide",
     color: "var(--wt-range-e)",
-    curve: [10, 20, 40, 20, 10],
+    curve: [20, 20, 20, 20, 20],
   },
   "trend-up": {
     label: "Trend ↑",
     color: "var(--wt-ok)",
-    curve: [0, 10, 25, 40, 25],
+    curve: [5, 10, 15, 45, 25],
   },
   "trend-down": {
     label: "Trend ↓",
     color: "var(--wt-danger)",
-    curve: [25, 40, 25, 10, 0],
+    curve: [25, 45, 15, 10, 5],
   },
   tails: {
     label: "Tails",
     color: "var(--wt-range-b)",
-    curve: [35, 15, 0, 15, 35],
+    curve: [40, 10, 0, 10, 40],
   },
   custom: {
     label: "Custom",
@@ -455,7 +455,11 @@ function YieldFlowDonut({
             ? activeSeg.label
             : btcTotal > 0
               ? `${formatBtcFloat(btcTotal)} BTC`
-              : "Forfeiture flow"}
+              : hasFlow
+                ? "routed"
+                : segments.length === 2
+                  ? "LP / Ops split"
+                  : "10 / 5 split"}
         </span>
       </div>
     </div>
@@ -576,12 +580,25 @@ export function computeObservedMinerCurveBps(
   address: string,
   rounds: LeaderboardRound[],
   fallbackFavorite?: number,
+  fallbackRangeStakeSol?: readonly number[],
 ): number[] {
   const rangeStake = [0, 0, 0, 0, 0];
   let total = 0;
   for (const r of rounds) {
     const entry = r.miners?.find((m) => m.address === address);
     if (!entry) continue;
+    const hasRangeSol =
+      Array.isArray(entry.rangeStakeSol) &&
+      entry.rangeStakeSol.length === 5 &&
+      entry.rangeStakeSol.some((v) => v > 0);
+    if (hasRangeSol && entry.rangeStakeSol) {
+      for (let i = 0; i < 5; i++) {
+        const w = Math.max(0, Number(entry.rangeStakeSol[i] || 0));
+        rangeStake[i] += w;
+        total += w;
+      }
+      continue;
+    }
     const fav = entry.favoriteRange;
     if (typeof fav === "number" && fav >= 0 && fav < 5) {
       const wt = entry.committedSol > 0 ? entry.committedSol : 1;
@@ -591,6 +608,15 @@ export function computeObservedMinerCurveBps(
   }
   if (total > 0) {
     return normalizeLargestRemainderBps(rangeStake);
+  }
+  if (
+    Array.isArray(fallbackRangeStakeSol) &&
+    fallbackRangeStakeSol.length === 5 &&
+    fallbackRangeStakeSol.some((v) => v > 0)
+  ) {
+    return normalizeLargestRemainderBps(
+      fallbackRangeStakeSol.map((v) => Math.max(0, Number(v || 0))),
+    );
   }
   if (
     typeof fallbackFavorite === "number" &&
@@ -912,18 +938,43 @@ export function MineAssetsPage({
       ? Math.min(100, (totalStakedSat / circulatingSupplySat) * 100)
       : (stats?.stakedPct ?? 0);
 
-  // Exact WEN BTC APY calculation (streamEndTs-aware + live lpMarket.priceUsd — ZERO hardcoded $150!)
+  // Exact WEN BTC APY calculation (streamEndTs-aware + trailing 24h fallback + live lpMarket.priceUsd)
   const liveApyPct = useMemo(() => {
     const streamRem = staking?.streamRemainingBtc ?? 0;
     const activeSat = staking?.totalActiveSat ?? 0;
     const wensatUsd = stats?.lpMarket?.priceUsd ?? 0;
-    if (streamRem <= 0 || activeSat <= 0 || !btcSpotUsd || wensatUsd <= 0) {
+    if (activeSat <= 0 || !btcSpotUsd || wensatUsd <= 0) {
       return null;
     }
     const nowSec = Math.floor(Date.now() / 1000);
-    const remSec = Math.max(0, (staking?.streamEndTs ?? 0) - nowSec);
-    const dailyPoolBtc =
-      remSec >= 60 ? (streamRem * 86_400) / remSec : streamRem;
+    const obsSec =
+      typeof staking?.observedAt === "number" && staking.observedAt > 0
+        ? staking.observedAt > 1e12
+          ? Math.floor(staking.observedAt / 1000)
+          : staking.observedAt
+        : nowSec;
+    let dailyPoolBtc: number | null = null;
+    if (streamRem > 0 && (staking?.streamEndTs ?? 0) > nowSec) {
+      const snapRemSec =
+        (staking?.streamEndTs ?? 0) > obsSec
+          ? (staking?.streamEndTs ?? 0) - obsSec
+          : (staking?.streamEndTs ?? 0) - nowSec;
+      if (snapRemSec >= 60) dailyPoolBtc = (streamRem * 86_400) / snapRemSec;
+    }
+    if (dailyPoolBtc === null && archiveRounds.length > 0) {
+      let sumBtc = 0;
+      for (const r of archiveRounds) {
+        const startTs = Number(r.start ?? 0);
+        if (startTs <= 0 || nowSec - startTs > 86_400) continue;
+        const stSol = r.stakingSolSol ?? 0;
+        const mSol = r.minerBtcSolSol ?? 0;
+        const mBtc = r.minerBtcTotal ?? 0;
+        if (stSol > 0 && mSol > 0 && mBtc > 0) {
+          sumBtc += (stSol * mBtc) / mSol;
+        }
+      }
+      if (sumBtc > 0) dailyPoolBtc = sumBtc;
+    }
     return computeLiveBtcApyPct({
       dailyPoolBtc,
       activeWensat: activeSat,
@@ -933,9 +984,11 @@ export function MineAssetsPage({
   }, [
     staking?.streamRemainingBtc,
     staking?.streamEndTs,
+    staking?.observedAt,
     staking?.totalActiveSat,
     stats?.lpMarket?.priceUsd,
     btcSpotUsd,
+    archiveRounds,
   ]);
 
   const paidBtc = staking?.totalBtcDistributed ?? 0;
@@ -1100,7 +1153,7 @@ export function MineAssetsPage({
             return ts > 0 && ts >= windowCutoffSec;
           })
         : archiveRounds;
-    const sample = (inWindow.length > 0 ? inWindow : archiveRounds).slice(
+    const sample = (windowChoice === "all" ? archiveRounds : inWindow).slice(
       0,
       144,
     );
@@ -1201,9 +1254,17 @@ export function MineAssetsPage({
       for (const rm of r.miners ?? []) {
         if (!rm.address) continue;
         const rec = ensureRec(rm.address);
+        const hasRangeSol =
+          Array.isArray(rm.rangeStakeSol) &&
+          rm.rangeStakeSol.length === 5 &&
+          rm.rangeStakeSol.some((v) => v > 0);
         const sel =
           typeof rm.favoriteRange === "number" ? rm.favoriteRange : -1;
-        if (sel >= 0 && sel < 5) {
+        if (hasRangeSol && rm.rangeStakeSol) {
+          for (let i = 0; i < 5; i++) {
+            rec.weights[i] += Math.max(0, Number(rm.rangeStakeSol[i] || 0));
+          }
+        } else if (sel >= 0 && sel < 5) {
           rec.weights[sel] += Math.max(0.01, rm.committedSol || 0);
         }
         if (rec.form.length < 10) {
@@ -1225,9 +1286,19 @@ export function MineAssetsPage({
       if (!row.address) continue;
       const rec = ensureRec(row.address);
       if (rec.weights.reduce((a, b) => a + b, 0) === 0) {
-        const fav =
-          typeof row.favoriteRange === "number" ? row.favoriteRange : -1;
-        if (fav >= 0 && fav < 5) rec.weights[fav] = 1;
+        const hasRowSol =
+          Array.isArray(row.rangeStakeSol) &&
+          row.rangeStakeSol.length === 5 &&
+          row.rangeStakeSol.some((v) => v > 0);
+        if (hasRowSol && row.rangeStakeSol) {
+          for (let i = 0; i < 5; i++) {
+            rec.weights[i] = Math.max(0, Number(row.rangeStakeSol[i] || 0));
+          }
+        } else {
+          const fav =
+            typeof row.favoriteRange === "number" ? row.favoriteRange : -1;
+          if (fav >= 0 && fav < 5) rec.weights[fav] = 1;
+        }
       }
       if (rec.form.length === 0) {
         const w = Math.max(0, row.wins || 0);
@@ -1414,7 +1485,13 @@ export function MineAssetsPage({
       stakeSolSum: 0,
     }));
     for (const r of archiveRounds) {
-      const startSec = Number(r.start ?? r.settledAt ?? 0);
+      const startSec = Number(
+        r.start && r.start > 0
+          ? r.start
+          : r.settledAt && r.settledAt > 600
+            ? r.settledAt - 600
+            : 0,
+      );
       if (!Number.isFinite(startSec) || startSec <= 0) continue;
       const h = new Date(startSec * 1000).getUTCHours();
       const slot = hours[h];
@@ -1621,7 +1698,7 @@ export function MineAssetsPage({
     }));
     const best = [...items].sort((a, b) => b.edge - a.edge)[0] ?? items[2];
     const contrarianRaw = items.map((it) =>
-      Math.max(4, it.hitPct + Math.max(0, it.edge) * 1.4),
+      Math.max(0, it.hitPct + Math.max(0, it.edge) * 1.4),
     );
     const contrarianWeightsBps = normalizeLargestRemainderBps(contrarianRaw);
     return {
@@ -1629,7 +1706,7 @@ export function MineAssetsPage({
       maxPct,
       topIdx: best.idx,
       contrarianWeightsBps,
-      hasData: rangeCompare.hitSum > 0,
+      hasData: rangeCompare.hitSum >= 3,
     };
   }, [rangeCompare]);
 
@@ -1732,9 +1809,15 @@ export function MineAssetsPage({
             inspectedWallet,
             recentRounds,
             inspectedMiner?.favoriteRange,
+            inspectedMiner?.rangeStakeSol,
           )
         : [2000, 2000, 2000, 2000, 2000],
-    [inspectedWallet, recentRounds, inspectedMiner?.favoriteRange],
+    [
+      inspectedWallet,
+      recentRounds,
+      inspectedMiner?.favoriteRange,
+      inspectedMiner?.rangeStakeSol,
+    ],
   );
 
   const inspectedRecentRounds = useMemo(() => {
@@ -1907,7 +1990,7 @@ export function MineAssetsPage({
           ? ((miner.wins / miner.rounds) * 100).toFixed(1)
           : "0.0";
     let cumSat = 0;
-    const curvePoints = [...archiveRounds]
+    const curvePoints = [...recentRounds]
       .sort((a, b) => Number(a.roundSlot ?? 0) - Number(b.roundSlot ?? 0))
       .flatMap((r) => {
         const m = Array.isArray(r.miners)
@@ -1917,9 +2000,7 @@ export function MineAssetsPage({
         const sat = Number(m.earnedSat ?? 0);
         cumSat += sat;
         const isHit =
-          Number(m.exactHits ?? 0) > 0 ||
-          Number(m.exactStakeSol ?? 0) > 0 ||
-          sat > 0;
+          Number(m.exactHits ?? 0) > 0 || Number(m.exactStakeSol ?? 0) > 0;
         return [{ value: cumSat, isHit }];
       });
     setSharePayload({

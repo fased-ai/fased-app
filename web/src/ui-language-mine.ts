@@ -2225,6 +2225,13 @@ export const mineCopy = {
     "광폭 방어 모드",
     "Geniş savunma modu",
   ],
+  "Loading mining portfolio…": [
+    "Загрузка портфеля майнинга…",
+    "Cargando portafolio de minería…",
+    "正在加载挖矿投资组合…",
+    "마이닝 포트폴리오 로딩 중…",
+    "Madencilik portföyü yükleniyor…",
+  ],
   "Updated Mining wallet limits.": [
     "Лимиты кошелька майнинга обновлены.",
     "Límites de la billetera de minería actualizados.",

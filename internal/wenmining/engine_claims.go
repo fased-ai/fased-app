@@ -519,33 +519,137 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 	out := make([]ClaimableRoundItem, 0, len(locals))
 	if len(alreadyClaimed) > 0 {
 		settledWinBySlot := make(map[uint64]*uint8)
-		if sRows, sErr := e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 200); sErr == nil {
+		settledBySlot := make(map[uint64]LeaderboardRound)
+		if sRows, sErr := e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000); sErr == nil {
 			for i := range sRows {
+				settledBySlot[sRows[i].RoundSlot] = sRows[i]
 				if sRows[i].WinningRange != nil {
 					settledWinBySlot[sRows[i].RoundSlot] = sRows[i].WinningRange
 				}
 			}
 		}
+		type realizedClaimTotals struct {
+			solLamports    uint64
+			satAtoms       uint64
+			btcAtoms       uint64
+			escapeLamports uint64
+		}
+		byRowClaim := make(map[string]realizedClaimTotals)
+		bySlotClaim := make(map[uint64]realizedClaimTotals)
+		cQuery := `SELECT round_slot, shard_id, page, entry_row, sol_escape, kind, amount_sol, amount_sat, amount_btc FROM mining_entries WHERE cluster = ? AND kind IN ('claim_sol', 'claim_sat', 'claim_btc') AND COALESCE(status, '') != 'failed'`
+		cArgs := []any{c}
+		if clean := strings.TrimSpace(walletID); clean != "" {
+			cQuery += ` AND wallet_id = ?`
+			cArgs = append(cArgs, clean)
+		}
+		if cRows, cErr := e.db.QueryContext(ctx, cQuery+` ORDER BY created_at DESC LIMIT 2000`, cArgs...); cErr == nil {
+			for cRows.Next() {
+				var sl uint64
+				var sh uint8
+				var pg uint32
+				var rw uint8
+				var esc int
+				var kd string
+				var aSol, aSat, aBtc float64
+				if cRows.Scan(&sl, &sh, &pg, &rw, &esc, &kd, &aSol, &aSat, &aBtc) != nil {
+					continue
+				}
+				k := fmt.Sprintf("%d:%d:%d:%d", sl, sh, pg, rw)
+				rt := byRowClaim[k]
+				st := bySlotClaim[sl]
+				switch kd {
+				case "claim_sol":
+					l := uint64(math.Round(max(0, aSol) * 1e9))
+					rt.solLamports += l
+					st.solLamports += l
+				case "claim_sat":
+					a := uint64(math.Round(max(0, aSat) * 1e9))
+					rt.satAtoms += a
+					st.satAtoms += a
+				case "claim_btc":
+					b := uint64(math.Round(max(0, aBtc) * 1e8))
+					rt.btcAtoms += b
+					st.btcAtoms += b
+					if esc == 1 || aSol > 0 {
+						el := uint64(math.Round(max(0, aSol) * 1e9))
+						rt.escapeLamports += el
+						st.escapeLamports += el
+					}
+				}
+				byRowClaim[k] = rt
+				bySlotClaim[sl] = st
+			}
+			_ = cRows.Close()
+		}
+		slotCommitCount := make(map[uint64]int)
+		slotCommitSum := make(map[uint64]float64)
+		for _, r := range locals {
+			slotCommitCount[r.slot]++
+			slotCommitSum[r.slot] += r.amountSOL
+		}
 		for _, r := range alreadyClaimed {
 			winPtr := settledWinBySlot[r.slot]
 			exact := winPtr != nil && *winPtr == r.selection
 			mask := uint8(1 << (r.entryRow % 8))
+			rowKey := fmt.Sprintf("%d:%d:%d:%d", r.slot, r.shardID, r.page, r.entryRow)
+			rc, hasRow := byRowClaim[rowKey]
+			if !hasRow && slotCommitCount[r.slot] <= 1 {
+				if sc, ok := bySlotClaim[r.slot]; ok {
+					rc = sc
+					hasRow = true
+				}
+			}
+			solLamps := rc.solLamports
+			satAwarded := rc.satAtoms
+			btcAwarded := rc.btcAtoms
+			escLamps := rc.escapeLamports
+			if sr, hasSet := settledBySlot[r.slot]; hasSet && pub != "" && (solLamps == 0 && satAwarded == 0 && btcAwarded == 0 && escLamps == 0) {
+				for _, m := range sr.Miners {
+					if m.Address == pub {
+						share := 1.0
+						if r.amountSOL > 0 && m.CommittedSOL > 0 {
+							share = min(1.0, r.amountSOL/m.CommittedSOL)
+						} else if slotCommitCount[r.slot] > 1 && slotCommitSum[r.slot] > 0 && r.amountSOL > 0 {
+							share = r.amountSOL / slotCommitSum[r.slot]
+						}
+						if m.ReturnedSOL > 0 {
+							solLamps = uint64(math.Round(m.ReturnedSOL * share * 1e9))
+						}
+						if m.EarnedSAT > 0 {
+							satAwarded = uint64(math.Round(m.EarnedSAT * share * 1e9))
+						}
+						if m.EarnedBTC > 0 {
+							btcAwarded = uint64(math.Round(m.EarnedBTC * share * 1e8))
+						}
+						break
+					}
+				}
+			}
+			var satClaimedAtoms uint64
+			if r.satClaimed && satAwarded > 0 {
+				satClaimedAtoms = satAwarded
+			}
 			out = append(out, ClaimableRoundItem{
-				RoundSlot:    r.slot,
-				ShardID:      r.shardID,
-				Page:         r.page,
-				EntryRow:     r.entryRow,
-				EntriesMask:  mask,
-				Selection:    r.selection,
-				SelectionCod: BucketCodes[r.selection%5],
-				SolClaimed:   r.solClaimed,
-				BtcClaimed:   r.btcClaimed,
-				StakedSOL:    r.amountSOL,
-				Nonce:        r.nonce,
-				Revealed:     r.revealed,
-				NonceClosed:  r.nonceClose,
-				Exact:        exact,
-				WinningRange: winPtr,
+				RoundSlot:         r.slot,
+				ShardID:           r.shardID,
+				Page:              r.page,
+				EntryRow:          r.entryRow,
+				EntriesMask:       mask,
+				Selection:         r.selection,
+				SelectionCod:      BucketCodes[r.selection%5],
+				SolLamports:       solLamps,
+				SatAwardedAtoms:   satAwarded,
+				SatClaimedAtoms:   satClaimedAtoms,
+				BtcAwardedAtoms:   btcAwarded,
+				EscapeSolLamports: escLamps,
+				SolClaimed:        r.solClaimed,
+				BtcClaimed:        r.btcClaimed,
+				StakedSOL:         r.amountSOL,
+				Nonce:             r.nonce,
+				Revealed:          r.revealed,
+				NonceClosed:       r.nonceClose,
+				Exact:             exact,
+				WinningRange:      winPtr,
 			})
 		}
 	}
@@ -594,7 +698,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 
 		entryWeight := new(big.Int).Mul(new(big.Int).SetUint64(matched.Amount), new(big.Int).SetUint64(uint64(matched.CreditPpm)))
 		var btcAwarded uint64
-		if !solEscape && (rk.MinerBtcRemaining == 0 || partialDualEscape) && rk.MinerBtcTotal > 0 && matched.CreditPpm > 0 {
+		if !solEscape && !snap.MinerBTCVaultFrozen && (rk.MinerBtcRemaining == 0 || partialDualEscape) && rk.MinerBtcTotal > 0 && matched.CreditPpm > 0 {
 			btcAwarded = weightedShareU64(rk.MinerBtcTotal, entryWeight, rk.CreditWeight)
 		}
 		var escapeSol uint64
@@ -606,10 +710,9 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 			if rk.MinerBtcAllocatedWeight != nil && rk.MinerBtcAllocatedWeight.Sign() > 0 {
 				remainingWeight.Sub(remainingWeight, rk.MinerBtcAllocatedWeight)
 			}
-			if remainingWeight.Sign() <= 0 {
-				remainingWeight = rk.CreditWeight
+			if remainingWeight.Sign() > 0 {
+				escapeSol = weightedShareU64(rk.MinerBtcRemaining, entryWeight, remainingWeight)
 			}
-			escapeSol = weightedShareU64(rk.MinerBtcRemaining, entryWeight, remainingWeight)
 		}
 		var btcAtoms uint64
 		var unclaimedEscapeSol uint64
@@ -817,6 +920,8 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	}
 	var claimedSol, claimedSat, claimedBtc float64
 	fullyVestedRows := make(map[uint8]bool)
+	partiallyVestedRows := make(map[uint8]bool)
+	checkedSatVesting := false
 	fallbackItems := preClaimItems
 	if len(fallbackItems) == 0 {
 		if items, cErr := e.ListClaimableItemsForCluster(ctx, c, req.WalletID); cErr == nil {
@@ -834,6 +939,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		case "claim_sol":
 			claimedSol += float64(it.SolLamports) / 1e9
 		case "claim_sat":
+			checkedSatVesting = true
 			vSat := float64(it.VestedAtoms) / 1e9
 			if vSat <= 0 {
 				vSat = float64(it.SatAtoms) / 1e9
@@ -842,6 +948,8 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 			// Bootstrap SAT vests linearly over 30d; only mark sat_claimed=1 once all awarded SAT is vested.
 			if it.SatAtoms <= it.VestedAtoms {
 				fullyVestedRows[it.EntryRow] = true
+			} else {
+				partiallyVestedRows[it.EntryRow] = true
 			}
 		case "claim_btc":
 			claimedBtc += float64(it.BtcAtoms) / 1e8
@@ -894,7 +1002,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 		case "claim_sol":
 			_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sol_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
 		case "claim_sat":
-			if len(fullyVestedRows) == 0 || fullyVestedRows[row] {
+			if (!checkedSatVesting && !partiallyVestedRows[row]) || fullyVestedRows[row] {
 				_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET sat_claimed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND shard_id = ? AND page = ? AND entry_row = ?`, req.WalletID, c, int64(req.RoundSlot), int(req.ShardID), int(req.Page), int(row))
 			}
 		case "claim_btc":
@@ -1260,6 +1368,15 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 	if err != nil {
 		return nil, err
 	}
+	if req.RoundSlot > 0 {
+		filtered := make([]ClaimableRoundItem, 0, len(items))
+		for _, it := range items {
+			if it.RoundSlot == req.RoundSlot {
+				filtered = append(filtered, it)
+			}
+		}
+		items = filtered
+	}
 	assets := req.Assets
 	if len(assets) == 0 {
 		assets = []string{"sol", "sat", "btc"}
@@ -1326,6 +1443,28 @@ func (e *Engine) SubmitClaimAll(ctx context.Context, req ClaimAllRequest) ([]cus
 			}
 			if led != nil {
 				out = append(out, *led)
+			}
+		}
+	}
+	if req.IncludeStaking {
+		snap := e.readSnapshot(ctx, c, req.WalletID)
+		var rtPhase uint8 = 1
+		if snap.Runtime != nil {
+			rtPhase = snap.Runtime.Phase
+		}
+		if computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, e.chainNowUnix(), rtPhase) > 0 {
+			_, stLed, sErr := e.submitStakingOpWithAuth(
+				ctx,
+				StakeActionRequest{WalletID: req.WalletID, Cluster: c, CreateATA: needCreateBtcATA},
+				custody.MiningOpClaimStaking,
+				"claim_staking",
+				req.Autonomous,
+				req.TaskID,
+			)
+			if sErr != nil {
+				errs = append(errs, fmt.Errorf("staking btc claim: %w", sErr))
+			} else if stLed != nil {
+				out = append(out, *stLed)
 			}
 		}
 	}

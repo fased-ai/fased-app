@@ -1,5 +1,4 @@
 import { useRef, type CSSProperties } from "react";
-import { useUI } from "../ui-preferences";
 
 export const RANGE_LABELS = ["A", "B", "C", "D", "E"] as const;
 export const RANGE_NAMES = [
@@ -265,7 +264,6 @@ export function MineAllocationCurve({
   onRebalance,
   onHoverRange,
 }: MineAllocationCurveProps) {
-  const { t } = useUI();
   const boundaryTicks = formatBoundaryTicks(innerBps, outerBps);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
@@ -300,11 +298,6 @@ export function MineAllocationCurve({
       ref={hostRef}
       className={`mine-allocation-chart${onRebalance ? " is-interactive" : ""}${typeof focusedRange === "number" ? " has-focus" : ""}`}
       role={onRebalance ? "group" : "img"}
-      title={
-        onRebalance
-          ? t("Click or drag any range bar to adjust allocation")
-          : undefined
-      }
       aria-label={`Allocation curve: ${values.map((w, i) => `${RANGE_LABELS[i]} ${(w / 100).toFixed(0)}%`).join(", ")}`}
       onPointerDown={
         onRebalance

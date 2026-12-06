@@ -153,6 +153,10 @@ func (e *Engine) protocolStatsFromSnapshot(ctx context.Context, c string, snap r
 	trAddr, _ := onchain.WENMiningTreasuryStatePDA(prog, ledger)
 	minerBtcVaultAddr, _ := onchain.WENMiningMinerBTCVaultPDA(prog, ledger)
 
+	btcFallback := onchain.WENMiningDevnetBTCMint
+	if c == "mainnet-beta" {
+		btcFallback = ""
+	}
 	out := ProtocolStats{
 		Cluster:                c,
 		ProgramID:              prog,
@@ -162,7 +166,7 @@ func (e *Engine) protocolStatsFromSnapshot(ctx context.Context, c string, snap r
 		UpgradeAuthority:       snap.UpgradeAuthority,
 		UpgradeAuthorityKnown:  snap.UpgradeAuthorityKnown,
 		MintAddress:            mintAddr,
-		BTCMintAddress:         nonEmptyStr(snap.BTCMint, onchain.WENMiningDevnetBTCMint),
+		BTCMintAddress:         nonEmptyStr(snap.BTCMint, btcFallback),
 		LPSolVaultAddress:      lpSolAddr,
 		LPSatVaultAddress:      lpSatAddr,
 		StakingAddress:         stAddr,
@@ -308,11 +312,11 @@ func (e *Engine) protocolStatsFromSnapshot(ctx context.Context, c string, snap r
 	}
 
 	if out.LPMarket == nil && out.PoolAddress != "" {
-		out.LPMarket = e.fetchDexScreenerMarket(ctx, c, out.PoolAddress)
+		out.LPMarket = e.fetchDexScreenerMarket(ctx, c, out.PoolAddress, out.MintAddress)
 	}
 
 	if !e.fixture {
-		if settled, err := e.ListSettledRounds(ctx, c, prog, ledger, 160); err == nil && len(settled) > 0 {
+		if settled, err := e.ListSettledRounds(ctx, c, prog, ledger, 200); err == nil && len(settled) > 0 {
 			w24 := buildLeaderboardWindowFromRounds("24h", settled, nowSec)
 			out.Volume24hSOL = math.Round(w24.VolumeSOL*1000) / 1000
 			return out, nil
@@ -469,14 +473,14 @@ func (e *Engine) Leaderboard(ctx context.Context, cluster, rawWindow string) (Le
 	}
 
 	// 2. Sovereign Solana RPC + SQLite settled ledger fallback (identical WEN math & schema).
-	settled, err := e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 200)
+	settled, err := e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000)
 	if err != nil {
 		return LeaderboardResponse{}, err
 	}
 	if len(settled) == 0 {
 		// Trigger one fresh on-chain snapshot + 144-round sync so first visit is immediately populated.
 		_ = e.readSnapshot(ctx, c, "")
-		settled, _ = e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 200)
+		settled, _ = e.ListSettledRounds(ctx, c, bind.ProgramID, bind.LedgerID, 2000)
 	}
 	return buildLeaderboardFromSettledRounds(c, window, settled, nowSec, "onchain+ledger"), nil
 }
@@ -489,14 +493,15 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	pub := e.resolveWalletPublicKey(ctx, walletID)
 
 	pStats, _ := e.protocolStatsFromSnapshot(ctx, c, snap)
-	sessions, _ := e.ListSessionsForWallet(ctx, walletID)
-	history, _ := e.ListEntries(ctx, walletID, 500)
+	sessions, _ := e.ListSessionsForCluster(ctx, c, walletID)
+	history, _ := e.ListEntriesForCluster(ctx, c, walletID, 500)
 	settledItems, _ := e.ListSettledItemsForCluster(ctx, c, walletID)
 	archivedRounds, _ := e.ListArchivedWalletRounds(ctx, c, walletID, 200)
 	journalNotes, _ := e.GetJournalNotes(ctx, c, walletID)
 
 	claimItems := make([]ClaimableRoundItem, 0, len(settledItems))
 	var claimSOL, claimSAT, vestedSAT, claimBTC float64
+	var claimSOLLamports, claimSATAtoms, vestedSATAtoms, claimBTCAtoms uint64
 	for i := range settledItems {
 		it := &settledItems[i]
 		if e.fixture {
@@ -506,27 +511,32 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 			}
 			it.VestedAtoms = vestedAtoms
 		}
-		isOpenClaim := !(it.SolClaimed && it.BtcClaimed && it.SatAtoms == 0 && it.VestedAtoms == 0 && it.NonceClosed)
+		isOpenClaim := !(it.SolClaimed && it.BtcClaimed && it.SatAtoms == 0 && it.VestedAtoms == 0 && it.NonceClosed && !it.CanReclaimLp)
 		if !isOpenClaim {
 			continue
 		}
 		claimItems = append(claimItems, *it)
 		if !it.SolClaimed {
 			claimSOL += float64(it.SolLamports) / 1e9
+			claimSOLLamports += it.SolLamports
 		}
 		claimSAT += float64(it.SatAtoms) / 1e9
+		claimSATAtoms += it.SatAtoms
 		vestedSAT += float64(it.VestedAtoms) / 1e9
+		vestedSATAtoms += it.VestedAtoms
 		if !it.BtcClaimed {
 			claimBTC += float64(it.BtcAtoms) / 1e8
+			claimBTCAtoms += it.BtcAtoms
 			if it.SolEscape || it.PartialDualEscape {
 				claimSOL += float64(it.EscapeSolLamports) / 1e9
+				claimSOLLamports += it.EscapeSolLamports
 			}
 		}
 	}
 
 	vestPct := 0.0
 	var vestEnd int64
-	if pStats.Phase == 3 {
+	if pStats.Phase == 2 || pStats.Phase == 3 {
 		vestPct = 100.0
 	} else if pStats.Phase == 1 {
 		if pStats.GraduatedAt > 0 && pStats.VestingDurationSec > 0 {
@@ -537,26 +547,33 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 	}
 
 	return PortfolioResponse{
-		Cluster:            c,
-		WalletID:           walletID,
-		WalletPublicKey:    pub,
-		SolBalanceSOL:      math.Round(snap.WalletSol*1e6) / 1e6,
-		SatBalance:         math.Round(snap.WalletSat*1e6) / 1e6,
-		BtcBalance:         math.Round(snap.WalletBtc*1e8) / 1e8,
-		ClaimableSOL:       math.Round(claimSOL*1e6) / 1e6,
-		ClaimableSAT:       math.Round(claimSAT*1e4) / 1e4,
-		VestedSAT:          math.Round(vestedSAT*1e4) / 1e4,
-		ClaimableBTC:       math.Round(claimBTC*1e8) / 1e8,
-		VestingProgressPct: math.Round(vestPct*10) / 10,
-		VestingEndsAt:      vestEnd,
-		ClaimItems:         claimItems,
-		SettledItems:       settledItems,
-		ArchivedRounds:     archivedRounds,
-		JournalNotes:       journalNotes,
-		History:            history,
-		Sessions:           sessions,
-		Source:             snap.Source,
-		ObservedAt:         nowSec,
+		Cluster:              c,
+		WalletID:             walletID,
+		WalletPublicKey:      pub,
+		SolBalanceSOL:        math.Round(snap.WalletSol*1e6) / 1e6,
+		SatBalance:           math.Round(snap.WalletSat*1e6) / 1e6,
+		BtcBalance:           math.Round(snap.WalletBtc*1e8) / 1e8,
+		SolBalanceLamports:   snap.WalletSolLamports,
+		SatBalanceAtoms:      snap.WalletSatAtoms,
+		BtcBalanceAtoms:      snap.WalletBtcAtoms,
+		ClaimableSOL:         math.Round(claimSOL*1e6) / 1e6,
+		ClaimableSAT:         math.Round(claimSAT*1e4) / 1e4,
+		VestedSAT:            math.Round(vestedSAT*1e4) / 1e4,
+		ClaimableBTC:         math.Round(claimBTC*1e8) / 1e8,
+		ClaimableSolLamports: claimSOLLamports,
+		ClaimableSatAtoms:    claimSATAtoms,
+		VestedSatAtoms:       vestedSATAtoms,
+		ClaimableBtcAtoms:    claimBTCAtoms,
+		VestingProgressPct:   math.Round(vestPct*10) / 10,
+		VestingEndsAt:        vestEnd,
+		ClaimItems:           claimItems,
+		SettledItems:         settledItems,
+		ArchivedRounds:       archivedRounds,
+		JournalNotes:         journalNotes,
+		History:              history,
+		Sessions:             sessions,
+		Source:               snap.Source,
+		ObservedAt:           nowSec,
 	}, nil
 }
 

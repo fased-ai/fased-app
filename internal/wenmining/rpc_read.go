@@ -52,6 +52,9 @@ type rpcSnapshot struct {
 	WalletSol             float64
 	WalletSat             float64
 	WalletBtc             float64
+	WalletSolLamports     uint64
+	WalletSatAtoms        uint64
+	WalletBtcAtoms        uint64
 	SupplyAtoms           uint64
 	UpgradeAuthority      string
 	UpgradeAuthorityKnown bool
@@ -71,23 +74,25 @@ func sanitizeRPCHost(raw string) string {
 
 func (e *Engine) resolveClusterBinding(ctx context.Context, cluster string) clusterBinding {
 	c := normalizeCluster(cluster)
-	devProg := custody.EffectiveDevnetProgramID()
-	devLedger := custody.EffectiveDevnetLedgerID()
-	devBTCMint := onchain.WENMiningDevnetBTCMint
-	explicitDevOverride := strings.TrimSpace(devProg) != onchain.WENMiningDevnetProgramID
-	if !explicitDevOverride && c == "devnet" && e.DevnetProfile() == DevnetProfileQA {
-		devProg = onchain.WENMiningDevnetQAProgramID
-		devLedger = onchain.WENMiningDevnetQALedgerID
-		devBTCMint = onchain.WENMiningDevnetQABTCMint
-	}
-	devMint, _ := onchain.WENMiningMintPDA(devProg, devLedger)
-	out := clusterBinding{
-		Cluster:   c,
-		ProgramID: devProg,
-		LedgerID:  devLedger,
-		Mint:      devMint,
-		BTCMint:   devBTCMint,
-		Enabled:   c == "devnet",
+	out := clusterBinding{Cluster: c}
+	var devProg, devLedger, devMint, devBTCMint string
+	var explicitDevOverride bool
+	if c == "devnet" {
+		devProg = custody.EffectiveDevnetProgramID()
+		devLedger = custody.EffectiveDevnetLedgerID()
+		devBTCMint = onchain.WENMiningDevnetBTCMint
+		explicitDevOverride = strings.TrimSpace(devProg) != onchain.WENMiningDevnetProgramID
+		if !explicitDevOverride && e.DevnetProfile() == DevnetProfileQA {
+			devProg = onchain.WENMiningDevnetQAProgramID
+			devLedger = onchain.WENMiningDevnetQALedgerID
+			devBTCMint = onchain.WENMiningDevnetQABTCMint
+		}
+		devMint, _ = onchain.WENMiningMintPDA(devProg, devLedger)
+		out.ProgramID = devProg
+		out.LedgerID = devLedger
+		out.Mint = devMint
+		out.BTCMint = devBTCMint
+		out.Enabled = true
 	}
 	if e.custody == nil {
 		return out
@@ -672,9 +677,9 @@ func parseVerifiedSPLTokenAmount(data []byte, accountOwner, expectedMint, expect
 	return binary.LittleEndian.Uint64(data[64:72])
 }
 
-func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, owner, satMint, btcMint string) (sol float64, sat float64, btc float64) {
+func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, owner, satMint, btcMint string) (sol float64, sat float64, btc float64, solLamps uint64, satAtoms uint64, btcAtoms uint64) {
 	if owner == "" {
-		return 0, 0, 0
+		return 0, 0, 0, 0, 0, 0
 	}
 	addrs := []string{owner}
 	satIdx, btcIdx := -1, -1
@@ -692,17 +697,20 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 	}
 	accts, owners, lamps, _, err := e.fetchAccountsWithOwners(ctx, cluster, walletID, addrs)
 	if err == nil && len(lamps) > 0 {
-		sol = float64(lamps[0]) / 1e9
+		solLamps = lamps[0]
+		sol = float64(solLamps) / 1e9
 		if satIdx > 0 && satIdx < len(accts) && satIdx < len(owners) {
-			sat = float64(parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, owner)) / 1e9
+			satAtoms = parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, owner)
+			sat = float64(satAtoms) / 1e9
 		}
 		if btcIdx > 0 && btcIdx < len(accts) && btcIdx < len(owners) {
-			btc = float64(parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, owner)) / 1e8
+			btcAtoms = parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, owner)
+			btc = float64(btcAtoms) / 1e8
 		}
-		return sol, sat, btc
+		return sol, sat, btc, solLamps, satAtoms, btcAtoms
 	}
 	if normalizeCluster(cluster) == "mainnet-beta" {
-		return 0, 0, 0
+		return 0, 0, 0, 0, 0, 0
 	}
 	// Legacy direct fallback when ReadWalletAccountsRPC is not configured cleanly on devnet.
 	if rawBal, rErr := e.callSolanaRPC(ctx, "getBalance", []any{owner, map[string]any{"commitment": "confirmed"}}); rErr == nil {
@@ -710,20 +718,21 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 			Value uint64 `json:"value"`
 		}
 		if json.Unmarshal(rawBal, &bRes) == nil {
-			sol = float64(bRes.Value) / 1e9
+			solLamps = bRes.Value
+			sol = float64(solLamps) / 1e9
 		}
 	}
-	readToken := func(mint string, decimals float64) float64 {
+	readToken := func(mint string, decimals float64) (uint64, float64) {
 		if mint == "" {
-			return 0
+			return 0, 0
 		}
 		ata, aErr := onchain.WENMiningAssociatedTokenAddress(owner, mint)
 		if aErr != nil {
-			return 0
+			return 0, 0
 		}
 		rawTok, tErr := e.callSolanaRPC(ctx, "getTokenAccountBalance", []any{ata, map[string]any{"commitment": "confirmed"}})
 		if tErr != nil {
-			return 0
+			return 0, 0
 		}
 		var tRes struct {
 			Value *struct {
@@ -732,14 +741,14 @@ func (e *Engine) fetchWalletBalances(ctx context.Context, cluster, walletID, own
 		}
 		if json.Unmarshal(rawTok, &tRes) == nil && tRes.Value != nil {
 			if atoms, pErr := strconv.ParseUint(tRes.Value.Amount, 10, 64); pErr == nil {
-				return float64(atoms) / decimals
+				return atoms, float64(atoms) / decimals
 			}
 		}
-		return 0
+		return 0, 0
 	}
-	sat = readToken(satMint, 1e9)
-	btc = readToken(btcMint, 1e8)
-	return sol, sat, btc
+	satAtoms, sat = readToken(satMint, 1e9)
+	btcAtoms, btc = readToken(btcMint, 1e8)
+	return sol, sat, btc, solLamps, satAtoms, btcAtoms
 }
 
 func deriveWENMiningSlot(nowSec int64, rt *onchain.WENMiningRuntimeAccount) (uint64, int64) {
@@ -972,9 +981,6 @@ func (e *Engine) loadSettledRoundPages(ctx context.Context, cluster, walletID, p
 		}
 		return miners[i].EarnedSAT > miners[j].EarnedSAT
 	})
-	if len(miners) > 50 {
-		miners = miners[:50]
-	}
 	return rangeStake, shares, miners, uint32(len(byOwner))
 }
 
@@ -1078,7 +1084,7 @@ func (e *Engine) syncRecentRoundsOnChain(ctx context.Context, cluster, walletID,
 				continue
 			}
 			rk, dErr := onchain.DecodeWENMiningRound(raws[i])
-			if dErr != nil || (rk.Stage < 3 && (rk.Open == nil || rk.Close == nil)) {
+			if dErr != nil || rk.Stage != 3 {
 				continue
 			}
 			inner := int(rk.RangeInnerBps)
@@ -1546,12 +1552,15 @@ func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub s
 		out := cachedWalletOverlay{fetchedAt: nowInner, cluster: c, walletID: walletID}
 		accts, owners, lamps, _, err := e.fetchAccountsWithOwners(rCtx, c, walletID, addrs)
 		if err == nil && len(lamps) > 0 {
-			out.walletSol = float64(lamps[0]) / 1e9
+			out.walletSolLamports = lamps[0]
+			out.walletSol = float64(out.walletSolLamports) / 1e9
 			if satIdx > 0 && satIdx < len(accts) && satIdx < len(owners) {
-				out.walletSat = float64(parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, walletPub)) / 1e9
+				out.walletSatAtoms = parseVerifiedSPLTokenAmount(accts[satIdx], owners[satIdx], satMint, walletPub)
+				out.walletSat = float64(out.walletSatAtoms) / 1e9
 			}
 			if btcIdx > 0 && btcIdx < len(accts) && btcIdx < len(owners) {
-				out.walletBtc = float64(parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, walletPub)) / 1e8
+				out.walletBtcAtoms = parseVerifiedSPLTokenAmount(accts[btcIdx], owners[btcIdx], btcMint, walletPub)
+				out.walletBtc = float64(out.walletBtcAtoms) / 1e8
 			}
 			if posIdx > 0 && posIdx < len(accts) && len(accts[posIdx]) == onchain.WENMiningSpaceStakePosition {
 				if pos, dErr := onchain.DecodeWENMiningStakePosition(accts[posIdx]); dErr == nil {
@@ -1561,7 +1570,7 @@ func (e *Engine) readWalletOverlay(ctx context.Context, c, walletID, walletPub s
 		} else if hasCache {
 			return cached, nil
 		} else {
-			out.walletSol, out.walletSat, out.walletBtc = e.fetchWalletBalances(rCtx, c, walletID, walletPub, satMint, btcMint)
+			out.walletSol, out.walletSat, out.walletBtc, out.walletSolLamports, out.walletSatAtoms, out.walletBtcAtoms = e.fetchWalletBalances(rCtx, c, walletID, walletPub, satMint, btcMint)
 		}
 
 		e.cacheMu.Lock()
@@ -1622,6 +1631,9 @@ func (e *Engine) readSnapshot(ctx context.Context, cluster, walletID string) rpc
 		snap.WalletSol = ov.walletSol
 		snap.WalletSat = ov.walletSat
 		snap.WalletBtc = ov.walletBtc
+		snap.WalletSolLamports = ov.walletSolLamports
+		snap.WalletSatAtoms = ov.walletSatAtoms
+		snap.WalletBtcAtoms = ov.walletBtcAtoms
 		snap.StakePos = ov.stakePos
 	}
 	return snap

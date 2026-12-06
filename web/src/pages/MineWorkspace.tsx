@@ -2565,10 +2565,20 @@ export function MineWorkspace() {
     }
   }
 
-  async function handleClaimAll(stepUpToken?: string) {
+  async function handleClaimAll(
+    stepUpToken?: string,
+    options?: { roundSlot?: number; includeStaking?: boolean },
+  ) {
     if (!selectedWalletId) return;
     const items = portfolio?.claimItems ?? [];
-    const totalCount = Math.max(1, items.length);
+    const targetItems =
+      options?.roundSlot && options.roundSlot > 0
+        ? items.filter((it) => it.roundSlot === options.roundSlot)
+        : items;
+    const totalCount = Math.max(1, targetItems.length);
+    const includeStaking =
+      options?.includeStaking ??
+      (!options?.roundSlot && Boolean((staking?.claimableBtc ?? 0) > 0));
     setBusy(true);
     setError("");
     setNotice("");
@@ -2580,6 +2590,10 @@ export function MineWorkspace() {
         cluster,
         ["sol", "sat", "btc"],
         stepUpToken,
+        {
+          roundSlot: options?.roundSlot,
+          includeStaking,
+        },
       );
       setClaimProgress({
         current: Math.max(1, res.count),
@@ -2604,7 +2618,7 @@ export function MineWorkspace() {
       const handled = maybeHandleStepUp(
         err,
         "mining-claim-all",
-        (tok) => handleClaimAll(tok),
+        (tok) => handleClaimAll(tok, options),
         stepUpToken,
       );
       if (!handled) {
@@ -2630,10 +2644,18 @@ export function MineWorkspace() {
   // before firing Stake, preventing accidental staking when Claim fails, cancels, or no-ops.
   async function handleClaimAndStake(stepUpToken?: string) {
     if (!selectedWalletId) return;
-    const expectedSat = Math.floor(
-      portfolio?.vestedSat ?? portfolio?.claimableSat ?? 0,
-    );
-    if (expectedSat < 1) {
+    const parseAtoms = (raw: string | undefined, fallbackFloat: number) => {
+      if (raw && /^[0-9]+$/.test(raw.trim())) return BigInt(raw.trim());
+      return BigInt(Math.max(0, Math.round(fallbackFloat * 1e9)));
+    };
+    const expectedAtoms =
+      parseAtoms(portfolio?.vestedSatAtoms, portfolio?.vestedSat ?? 0) > 0n
+        ? parseAtoms(portfolio?.vestedSatAtoms, portfolio?.vestedSat ?? 0)
+        : parseAtoms(
+            portfolio?.claimableSatAtoms,
+            portfolio?.claimableSat ?? 0,
+          );
+    if (expectedAtoms < 1_000_000_000n) {
       setError("At least 1 vested WENSAT is required to Claim & Stake.");
       return;
     }
@@ -2648,7 +2670,7 @@ export function MineWorkspace() {
         core,
         selectedWalletId,
         cluster,
-        ["sol", "sat", "btc"],
+        ["sat"],
         stepUpToken,
       );
       setClaimProgress({
@@ -2671,31 +2693,39 @@ export function MineWorkspace() {
         sound: "win",
       });
       await loadState();
-      let stakeAmount = expectedSat;
+      let stakeAtoms = expectedAtoms;
       try {
         const freshPf = await fetchMiningPortfolio(
           core,
           selectedWalletId,
           cluster,
         );
-        if (freshPf && typeof freshPf.satBalance === "number") {
-          const walletSat = Math.floor(freshPf.satBalance);
-          if (walletSat >= 1) {
-            stakeAmount = Math.min(expectedSat, walletSat);
+        if (freshPf) {
+          const walletAtoms = parseAtoms(
+            freshPf.satBalanceAtoms,
+            freshPf.satBalance ?? 0,
+          );
+          if (walletAtoms >= 1_000_000_000n) {
+            stakeAtoms =
+              expectedAtoms <= walletAtoms ? expectedAtoms : walletAtoms;
           } else {
-            stakeAmount = 0;
+            stakeAtoms = 0n;
           }
         }
       } catch {
-        // Fallback to expectedSat if fresh portfolio read fails transiently
+        // Fallback to expectedAtoms if fresh portfolio read fails transiently
       }
-      if (stakeAmount < 1) {
+      if (stakeAtoms < 1_000_000_000n) {
         setError(
           "Claim confirmed, but available wallet WENSAT is below 1 WENSAT; Stake skipped.",
         );
         return;
       }
-      await handleStakeAction("stake", stakeAmount);
+      await handleStakeAction(
+        "stake",
+        Number(stakeAtoms) / 1e9,
+        stakeAtoms.toString(),
+      );
     } catch (err) {
       const handled = maybeHandleStepUp(
         err,
@@ -6051,7 +6081,12 @@ export function MineWorkspace() {
                 onClaimAsset={(asset, item) =>
                   void handleClaimAsset(asset, item)
                 }
-                onClaimAll={() => void handleClaimAll()}
+                onClaimAll={(slot?: number, includeStaking?: boolean) =>
+                  void handleClaimAll(undefined, {
+                    roundSlot: slot,
+                    includeStaking,
+                  })
+                }
                 onClaimWinRound={handleClaimUserRound}
                 onClonePosition={handleClonePosition}
                 onLoadCurveWeights={(weights) => {
@@ -6149,7 +6184,12 @@ export function MineWorkspace() {
               hasUnrevealedEntries={hasUnrevealedDirect}
               onRevealRound={() => void handleManualReveal()}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
-              onClaimAll={() => void handleClaimAll()}
+              onClaimAll={(slot?: number, includeStaking?: boolean) =>
+                void handleClaimAll(undefined, {
+                  roundSlot: slot,
+                  includeStaking,
+                })
+              }
               onClaimAndStake={() => void handleClaimAndStake()}
               onClaimStakingBtc={() => void handleStakeAction("claim_btc")}
               onCloseNonce={(it) => void handleCloseNonce(it)}
@@ -6373,7 +6413,12 @@ export function MineWorkspace() {
               busy={busy}
               claimProgress={claimProgress}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
-              onClaimAll={() => void handleClaimAll()}
+              onClaimAll={(slot?: number, includeStaking?: boolean) =>
+                void handleClaimAll(undefined, {
+                  roundSlot: slot,
+                  includeStaking,
+                })
+              }
               onClaimAndStake={() => void handleClaimAndStake()}
               onSyncArchive={() => void handleSyncWalletArchive()}
               syncingArchive={syncingArchive}
