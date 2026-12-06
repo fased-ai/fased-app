@@ -183,6 +183,8 @@ type rpcCallError struct {
 	Message string
 }
 
+var custodyReplicaLagBackoffs = []time.Duration{150 * time.Millisecond, 350 * time.Millisecond, 700 * time.Millisecond}
+
 func (e *rpcCallError) Error() string {
 	return fmt.Sprintf("RPC error %d: %s", e.Code, e.Message)
 }
@@ -240,12 +242,15 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 			return errors.New("RPC redirects blocked")
 		},
 	}
-	// Bounded retry on 429/503 or JSON-RPC rate-limit (-32016/-32005) for read/prepare calls only (never sendTransaction).
+	// Bounded retry on 429/503 or JSON-RPC rate-limit (-32005) for read/prepare calls only (never sendTransaction).
+	// JSON-RPC -32016 (minimum context slot not reached) is transient replica lag rejected before tx acceptance,
+	// so it retries independently on reads AND sendTransaction without tripping host rate-limit cooldowns.
 	maxAttempts := 3
 	if method == "sendTransaction" {
 		maxAttempts = 1
 	}
 	backoffs := []time.Duration{300 * time.Millisecond, 800 * time.Millisecond}
+	replicaLagRetries := 0
 	var lastLatency int64
 	var lastErr error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
@@ -323,7 +328,25 @@ func rpcJSONCall(ctx context.Context, transport http.RoundTripper, rpcURL, metho
 			return lastLatency, errors.New("invalid JSON-RPC response")
 		}
 		if env.Error != nil {
-			if env.Error.Code == -32016 || env.Error.Code == -32005 {
+			if env.Error.Code == -32016 {
+				lastErr = &rpcCallError{
+					Code:    env.Error.Code,
+					Message: scrubRPCSecrets(env.Error.Message),
+				}
+				if replicaLagRetries < len(custodyReplicaLagBackoffs) && ctx.Err() == nil {
+					wait := jitterDuration(custodyReplicaLagBackoffs[replicaLagRetries])
+					replicaLagRetries++
+					select {
+					case <-time.After(wait):
+						attempt--
+						continue
+					case <-ctx.Done():
+						return lastLatency, ctx.Err()
+					}
+				}
+				return lastLatency, lastErr
+			}
+			if env.Error.Code == -32005 {
 				wait := jitterDuration(backoffs[min(attempt, len(backoffs)-1)])
 				lastErr = &rpcRateLimitError{
 					Host:       hostOnly,

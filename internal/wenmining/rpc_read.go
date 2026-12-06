@@ -241,6 +241,8 @@ func (e *Engine) advanceClusterSlotFloorFromObserved(cluster string) {
 	}
 }
 
+var slotFloorRetryDelays = []time.Duration{150 * time.Millisecond, 350 * time.Millisecond, 700 * time.Millisecond}
+
 func (e *Engine) callSolanaRPC(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	return e.callSolanaRPCForCluster(ctx, "devnet", method, params)
 }
@@ -329,6 +331,10 @@ func (e *Engine) callSolanaRPCForCluster(ctx context.Context, cluster, method st
 			lowerMsg := strings.ToLower(out.Error.Message)
 			if out.Error.Code == -32016 || strings.Contains(lowerMsg, "min context slot") {
 				return nil, fmt.Errorf("RECOVERY_WINDOW_EXCEEDED: minContextSlot not reached (%s)", rpcHost)
+			}
+			if out.Error.Code == -32005 && attempt < 2 {
+				_ = resp.Body.Close()
+				continue
 			}
 			return nil, fmt.Errorf("rpc error %d (%s)", out.Error.Code, rpcHost)
 		}
@@ -596,7 +602,7 @@ func (e *Engine) fetchAccountsSlicedWithOwners(ctx context.Context, cluster, wal
 	floor := e.clusterSlotFloorValue(c)
 	accts, owners, lamps, ctxSlot, err := e.getMultipleAccountsSlicedRawWithSlot(ctx, c, addrs, offset, length, floor)
 	if floor > 0 && ((err != nil && strings.Contains(err.Error(), "RECOVERY_WINDOW_EXCEEDED")) || (err == nil && ctxSlot > 0 && ctxSlot < floor)) {
-		for _, delay := range []time.Duration{150 * time.Millisecond, 300 * time.Millisecond} {
+		for _, delay := range slotFloorRetryDelays {
 			t := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
