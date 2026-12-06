@@ -41,6 +41,23 @@ func TestHardenedSystemdUnitsMatchDeployGoldenFiles(t *testing.T) {
 	if gotApp != string(goldenApp) {
 		t.Fatalf("hardened app unit drifted from deploy/systemd/fased-app.service:\nGOT:\n%s\nWANT:\n%s", gotApp, string(goldenApp))
 	}
+
+	for _, tc := range []struct {
+		file string
+		got  string
+	}{
+		{"fased-updater.service", buildHardenedUpdaterServiceUnit(spec)},
+		{"fased-updater.path", buildHardenedUpdaterPathUnit(spec)},
+		{"fased-updater.timer", buildHardenedUpdaterTimerUnit()},
+	} {
+		golden, gErr := os.ReadFile(filepath.Join("..", "..", "deploy", "systemd", tc.file))
+		if gErr != nil {
+			t.Fatalf("read golden %s: %v", tc.file, gErr)
+		}
+		if tc.got != string(golden) {
+			t.Fatalf("%s drifted from deploy/systemd/%s:\nGOT:\n%s\nWANT:\n%s", tc.file, tc.file, tc.got, string(golden))
+		}
+	}
 }
 
 func TestHardenedServerInitAllTransportsAndValidation(t *testing.T) {

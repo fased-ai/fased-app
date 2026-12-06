@@ -42,5 +42,8 @@ func (h *HTTPHandler) updatePreferencesAPI(w http.ResponseWriter, r *http.Reques
 		writeError(w, 400, e.Error())
 		return
 	}
+	if ctrl := h.selfUpdate.Load(); ctrl != nil {
+		ctrl.SyncPolicy(r.Context())
+	}
 	writeJSON(w, 200, v)
 }

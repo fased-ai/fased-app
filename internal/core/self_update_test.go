@@ -469,3 +469,79 @@ func TestAutoUpdateLoopHonorsModeWindowAndSafety(t *testing.T) {
 		t.Fatalf("expected auto-updated binary, got %q (%v)", string(gotBytes), err)
 	}
 }
+
+func TestSelfUpdateExternalTriggerAndPolicySync(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Start(t.Context(), filepath.Join(t.TempDir(), "data"), "127.0.0.1:0", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.Close(cctx)
+	}()
+	h := s.HTTP.Handler.(*HTTPHandler)
+
+	trigPath := filepath.Join(dir, "update-request.json")
+	statusPath := filepath.Join(dir, "update-status.json")
+	policyPath := filepath.Join(dir, "update-policy.json")
+
+	s.ConfigureSelfUpdate(SelfUpdateConfig{
+		TargetDir:           filepath.Join(dir, "read-only-missing"),
+		CurrentVersion:      "0.7.3",
+		ManifestPubKey:      pub,
+		ExternalTriggerPath: trigPath,
+		ExternalStatusPath:  statusPath,
+		PolicySyncPath:      policyPath,
+		AutoInitialDelay:    time.Hour,
+		AutoCheckInterval:   time.Hour,
+	})
+
+	ctrl := h.selfUpdate.Load()
+	st := ctrl.Status(t.Context())
+	if !st.CanApply {
+		t.Fatalf("expected CanApply=true with writable ExternalTriggerPath, got reason=%q", st.Reason)
+	}
+
+	ctrl.SyncPolicy(t.Context())
+	if raw, err := ReadPrivateFile(policyPath); err != nil || !strings.Contains(string(raw), `"mode"`) {
+		t.Fatalf("expected synced policy file at %s, err=%v raw=%q", policyPath, err, string(raw))
+	}
+
+	applySt, err := ctrl.StartApply(t.Context())
+	if err != nil {
+		t.Fatalf("StartApply external trigger: %v", err)
+	}
+	if applySt.Phase != "applying" {
+		t.Fatalf("expected phase=applying, got %q", applySt.Phase)
+	}
+	if _, err := ReadPrivateFile(trigPath); err != nil {
+		t.Fatalf("expected trigger file %s: %v", trigPath, err)
+	}
+
+	extStatus := SelfUpdateStatusView{
+		CanApply:          true,
+		Phase:             "up_to_date",
+		CurrentVersion:    "0.7.4",
+		TargetVersion:     "0.7.4",
+		LastCheckedAt:     time.Now().UTC().UnixMilli() + 1000,
+		LastAppliedAt:     time.Now().UTC().UnixMilli() + 1000,
+		SignatureVerified: true,
+	}
+	if err := WritePrivateJSON(statusPath, extStatus); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(trigPath)
+	overlaid := ctrl.Status(t.Context())
+	if overlaid.Phase != "up_to_date" || overlaid.TargetVersion != "0.7.4" || !overlaid.SignatureVerified {
+		t.Fatalf("expected overlaid external status, got %+v", overlaid)
+	}
+}

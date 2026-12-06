@@ -33,23 +33,35 @@ var errSelfUpdateUnavailable = errors.New("in-app self-update is unavailable")
 // SelfUpdateConfig configures verified in-place binary updates and background
 // automatic updates on the running core Server.
 type SelfUpdateConfig struct {
-	ExecutablePath    string
-	TargetDir         string
-	DataDir           string
-	CurrentVersion    string
-	ManifestURL       string
-	ManifestPubKey    ed25519.PublicKey
-	HTTPClient        *http.Client
-	AllowCustomHosts  bool
-	VerifyNew         func(context.Context, string) error
-	AfterSwap         func(ctx context.Context, newVersion string, digests map[string]string) error
-	CanRestartSafely  func() bool
-	OnRestart         func(exePath string)
-	RestartDelay      time.Duration
-	AutoInitialDelay  time.Duration
-	AutoCheckInterval time.Duration
-	AutoErrorBackoff  time.Duration
-	Now               func() time.Time
+	ExecutablePath      string
+	TargetDir           string
+	DataDir             string
+	CurrentVersion      string
+	ManifestURL         string
+	ManifestPubKey      ed25519.PublicKey
+	HTTPClient          *http.Client
+	AllowCustomHosts    bool
+	ExternalTriggerPath string
+	ExternalStatusPath  string
+	PolicySyncPath      string
+	VerifyNew           func(context.Context, string) error
+	AfterSwap           func(ctx context.Context, newVersion string, digests map[string]string) error
+	CanRestartSafely    func() bool
+	OnRestart           func(exePath string)
+	RestartDelay        time.Duration
+	AutoInitialDelay    time.Duration
+	AutoCheckInterval   time.Duration
+	AutoErrorBackoff    time.Duration
+	Now                 func() time.Time
+}
+
+// ExternalUpdatePolicySnapshot mirrors update policy metadata for an external root updater unit.
+type ExternalUpdatePolicySnapshot struct {
+	Mode     string       `json:"mode"`
+	Window   string       `json:"window"`
+	Pin      *UpdatePin   `json:"pin,omitempty"`
+	Policy   UpdatePolicy `json:"policy"`
+	SyncedAt int64        `json:"syncedAt"`
 }
 
 // SelfUpdateStatusView describes current self-update capability, mode status, and
@@ -166,9 +178,16 @@ func newSelfUpdateController(store *Store, releaseCache *desktopReleaseCache, ru
 
 	canApply := false
 	reason := ""
+	externalMode := strings.TrimSpace(cfg.ExternalTriggerPath) != ""
 	switch {
 	case len(cfg.ManifestPubKey) != ed25519.PublicKeySize:
 		reason = "Unsigned development build; install an official signed release to enable in-app updates."
+	case externalMode:
+		if probeDirWritable(filepath.Dir(strings.TrimSpace(cfg.ExternalTriggerPath))) != nil {
+			reason = "Update trigger directory is read-only; run fased update self with elevated privileges."
+		} else {
+			canApply = true
+		}
 	case targetDir == "":
 		reason = "Installation directory unavailable; run fased update self from the CLI."
 	case probeDirWritable(targetDir) != nil:
@@ -222,8 +241,70 @@ func (c *SelfUpdateController) Status(ctx context.Context) SelfUpdateStatusView 
 	c.mu.Lock()
 	out := c.snapshotLocked()
 	c.mu.Unlock()
+	c.overlayExternalStatus(&out)
 	c.fillAutoUpdateFlag(ctx, &out)
 	return out
+}
+
+func (c *SelfUpdateController) overlayExternalStatus(out *SelfUpdateStatusView) {
+	if c == nil || out == nil {
+		return
+	}
+	if statusPath := strings.TrimSpace(c.cfg.ExternalStatusPath); statusPath != "" {
+		if raw, err := ReadPrivateFile(statusPath); err == nil {
+			var ext SelfUpdateStatusView
+			if json.Unmarshal(raw, &ext) == nil {
+				outLatest := max(out.LastCheckedAt, out.LastAttemptAt)
+				extLatest := max(ext.LastCheckedAt, ext.LastAttemptAt)
+				if extLatest >= outLatest {
+					if ext.Phase != "" {
+						out.Phase = ext.Phase
+					}
+					if ext.TargetVersion != "" {
+						out.TargetVersion = ext.TargetVersion
+					}
+					if ext.LastCheckedAt > 0 {
+						out.LastCheckedAt = ext.LastCheckedAt
+					}
+					if ext.LastAttemptAt > 0 {
+						out.LastAttemptAt = ext.LastAttemptAt
+					}
+					if ext.LastAppliedAt > 0 {
+						out.LastAppliedAt = ext.LastAppliedAt
+					}
+					out.LastError = ext.LastError
+					out.RolledBack = ext.RolledBack
+					out.SignatureVerified = ext.SignatureVerified
+				}
+			}
+		}
+	}
+	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
+		if info, err := os.Lstat(trigPath); err == nil && info.Mode().IsRegular() {
+			if out.Phase == "idle" || out.Phase == "up_to_date" || out.Phase == "error" {
+				out.Phase = "applying"
+			}
+		}
+	}
+}
+
+// SyncPolicy mirrors update policy preferences to PolicySyncPath for external updater units.
+func (c *SelfUpdateController) SyncPolicy(ctx context.Context) {
+	if c == nil || c.store == nil || strings.TrimSpace(c.cfg.PolicySyncPath) == "" {
+		return
+	}
+	prefs, err := c.store.UpdatePreferences(ctx)
+	if err != nil {
+		return
+	}
+	snap := ExternalUpdatePolicySnapshot{
+		Mode:     prefs.Policy.Mode,
+		Window:   prefs.Window,
+		Pin:      prefs.Policy.Pin,
+		Policy:   prefs.Policy,
+		SyncedAt: c.cfg.Now().UTC().UnixMilli(),
+	}
+	_ = WritePrivateJSON(c.cfg.PolicySyncPath, snap)
 }
 
 func (c *SelfUpdateController) fillAutoUpdateFlag(ctx context.Context, out *SelfUpdateStatusView) {
@@ -250,6 +331,9 @@ func (c *SelfUpdateController) canRestartSafely() bool {
 func (c *SelfUpdateController) StartApply(ctx context.Context) (SelfUpdateStatusView, error) {
 	if c == nil || !c.canApply {
 		return c.Status(ctx), c.unavailableErr()
+	}
+	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
+		return c.triggerExternalApply(ctx, trigPath)
 	}
 	nowMs := c.cfg.Now().UTC().UnixMilli()
 	c.mu.Lock()
@@ -280,6 +364,9 @@ func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusV
 	if c == nil || !c.canApply {
 		return c.Status(ctx), c.unavailableErr()
 	}
+	if trigPath := strings.TrimSpace(c.cfg.ExternalTriggerPath); trigPath != "" {
+		return c.triggerExternalApply(ctx, trigPath)
+	}
 	nowMs := c.cfg.Now().UTC().UnixMilli()
 	c.mu.Lock()
 	if c.inFlight || c.restarting {
@@ -296,6 +383,25 @@ func (c *SelfUpdateController) ApplySync(ctx context.Context) (SelfUpdateStatusV
 	c.mu.Unlock()
 
 	return c.runApply(ctx)
+}
+
+func (c *SelfUpdateController) triggerExternalApply(ctx context.Context, trigPath string) (SelfUpdateStatusView, error) {
+	nowMs := c.cfg.Now().UTC().UnixMilli()
+	if err := WritePrivateJSON(trigPath, map[string]any{"requestedAt": nowMs}); err != nil {
+		return c.Status(ctx), fmt.Errorf("write update trigger: %w", err)
+	}
+	c.mu.Lock()
+	c.phase = "applying"
+	c.lastAttemptAt = nowMs
+	c.lastError = ""
+	c.rolledBack = false
+	out := c.snapshotLocked()
+	c.mu.Unlock()
+	if c.store != nil {
+		c.store.RecordSecurityAudit(c.runCtx, "updates.self_apply.requested", "self-update", "/api/v1/updates/apply", "ok", "external-trigger")
+	}
+	c.fillAutoUpdateFlag(ctx, &out)
+	return out, nil
 }
 
 func (c *SelfUpdateController) unavailableErr() error {
@@ -396,6 +502,10 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 }
 
 func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
+	externalMode := strings.TrimSpace(c.cfg.ExternalTriggerPath) != ""
+	if externalMode {
+		c.SyncPolicy(ctx)
+	}
 	wait := c.cfg.AutoInitialDelay
 	for {
 		timer := time.NewTimer(wait)
@@ -408,6 +518,10 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 
 		wait = c.cfg.AutoCheckInterval
 		if !c.canApply || c.store == nil {
+			continue
+		}
+		if externalMode {
+			c.SyncPolicy(ctx)
 			continue
 		}
 		prefs, err := c.store.UpdatePreferences(ctx)

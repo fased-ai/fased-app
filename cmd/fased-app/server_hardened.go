@@ -30,6 +30,9 @@ const (
 	hardenedOwnerSocket          = "/run/fased-signer/owner.sock"
 	hardenedAppUnitName          = "fased-app.service"
 	hardenedSignerUnitName       = "fased-signer.service"
+	hardenedUpdaterServiceUnit   = "fased-updater.service"
+	hardenedUpdaterPathUnit      = "fased-updater.path"
+	hardenedUpdaterTimerUnit     = "fased-updater.timer"
 	hardenedSignerCredName       = "fased-signer-kek"
 )
 
@@ -196,7 +199,54 @@ func provisionHardenedLinuxOS(ctx context.Context, spec hardenedUnitSpec) error 
 	if _, err := os.Lstat(linkPath); errors.Is(err, os.ErrNotExist) {
 		_ = os.Symlink(spec.BinaryPath, linkPath)
 	}
+	ensureHardenedSwap(ctx)
 	return nil
+}
+
+// ensureHardenedSwap provisions a best-effort 1 GiB swapfile on small-RAM (<1.5 GiB) Linux VPS hosts.
+func ensureHardenedSwap(ctx context.Context) {
+	if runtime.GOOS != "linux" || os.Geteuid() != 0 {
+		return
+	}
+	memRaw, err := os.ReadFile("/proc/meminfo")
+	if err != nil {
+		return
+	}
+	var memKB, swapKB uint64
+	for _, line := range strings.Split(string(memRaw), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		switch fields[0] {
+		case "MemTotal:":
+			_, _ = fmt.Sscanf(fields[1], "%d", &memKB)
+		case "SwapTotal:":
+			_, _ = fmt.Sscanf(fields[1], "%d", &swapKB)
+		}
+	}
+	if memKB == 0 || memKB >= 1536*1024 || swapKB > 0 {
+		return
+	}
+	if _, err := os.Lstat("/swapfile"); err == nil {
+		return
+	}
+	if runRootCmd(ctx, "fallocate", "-l", "1G", "/swapfile") != nil {
+		_ = os.Remove("/swapfile")
+		return
+	}
+	if os.Chmod("/swapfile", 0600) != nil ||
+		runRootCmd(ctx, "mkswap", "/swapfile") != nil ||
+		runRootCmd(ctx, "swapon", "/swapfile") != nil {
+		_ = os.Remove("/swapfile")
+		return
+	}
+	if fstab, err := os.ReadFile("/etc/fstab"); err == nil && !strings.Contains(string(fstab), "/swapfile") {
+		if f, err := os.OpenFile("/etc/fstab", os.O_WRONLY|os.O_APPEND, 0644); err == nil {
+			_, _ = f.WriteString("/swapfile none swap sw 0 0\n")
+			_ = f.Close()
+		}
+	}
 }
 
 func buildHardenedSignerUnit(spec hardenedUnitSpec) string {
@@ -338,6 +388,59 @@ ReadWritePaths=%s
 [Install]
 WantedBy=multi-user.target
 `, providersecrets.CredentialName, credPath, quoteSystemdArgs(execArgs), spec.AppDataDir)
+}
+
+func buildHardenedUpdaterServiceUnit(spec hardenedUnitSpec) string {
+	triggerPath := filepath.Join(spec.AppDataDir, "update-request.json")
+	statusPath := filepath.Join(spec.AppDataDir, "update-status.json")
+	execArgs := []string{
+		spec.BinaryPath,
+		"update", "self",
+		"--respect-policy",
+		"--data-dir", spec.AppDataDir,
+		"--target-dir", filepath.Dir(spec.BinaryPath),
+		"--trigger-file", triggerPath,
+		"--status-file", statusPath,
+		"--json",
+	}
+	return fmt.Sprintf(`[Unit]
+Description=Fased Unified Trading OS Self-Updater
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%s
+`, quoteSystemdArgs(execArgs))
+}
+
+func buildHardenedUpdaterPathUnit(spec hardenedUnitSpec) string {
+	triggerPath := filepath.Join(spec.AppDataDir, "update-request.json")
+	return fmt.Sprintf(`[Unit]
+Description=Watch Fased UI Update Trigger
+
+[Path]
+PathChanged=%s
+PathExists=%s
+
+[Install]
+WantedBy=multi-user.target
+`, triggerPath, triggerPath)
+}
+
+func buildHardenedUpdaterTimerUnit() string {
+	return `[Unit]
+Description=Periodic Fased Self-Update Check
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=6h
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`
 }
 
 func buildHardenedServerInitPlan(transport, domain, listen, appDataDir, signerDataDir, binPath, credDir, manager string) (serverInitPlan, error) {
@@ -521,7 +624,20 @@ func installHardenedServer(
 
 	signerUnitPath := filepath.Join(absServiceDir, hardenedSignerUnitName)
 	appUnitPath := filepath.Join(absServiceDir, hardenedAppUnitName)
+	updaterSvcPath := filepath.Join(absServiceDir, hardenedUpdaterServiceUnit)
+	updaterPathUnitPath := filepath.Join(absServiceDir, hardenedUpdaterPathUnit)
+	updaterTimerPath := filepath.Join(absServiceDir, hardenedUpdaterTimerUnit)
 	cfgPath := filepath.Join(absData, serverConfigFile)
+
+	unitSpec := hardenedUnitSpec{
+		Transport:     plan.Transport,
+		Listen:        plan.Listen,
+		AppDataDir:    absData,
+		SignerDataDir: absSignerData,
+		PublicOrigin:  plan.PublicOrigin,
+		BinaryPath:    resolvedBin,
+		CredDir:       absCredDir,
+	}
 
 	prevSignerUnit, hadSignerUnit, err := readFileIfExists(signerUnitPath)
 	if err != nil {
@@ -637,6 +753,15 @@ func installHardenedServer(
 	if err = os.WriteFile(appUnitPath, []byte(plan.ServiceUnit), 0644); err != nil {
 		return rollbackUpgrade(err)
 	}
+	if err = os.WriteFile(updaterSvcPath, []byte(buildHardenedUpdaterServiceUnit(unitSpec)), 0644); err != nil {
+		return rollbackUpgrade(err)
+	}
+	if err = os.WriteFile(updaterPathUnitPath, []byte(buildHardenedUpdaterPathUnit(unitSpec)), 0644); err != nil {
+		return rollbackUpgrade(err)
+	}
+	if err = os.WriteFile(updaterTimerPath, []byte(buildHardenedUpdaterTimerUnit()), 0644); err != nil {
+		return rollbackUpgrade(err)
+	}
 
 	companionPath := ""
 	if plan.CompanionFile != "" && plan.CompanionBody != "" {
@@ -701,6 +826,8 @@ func installHardenedServer(
 		if err = serverHardenedHealthProbe(sCtx, plan.Listen, serverHardenedHealthTimeout); err != nil {
 			return rollbackUpgrade(err)
 		}
+		_ = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterPathUnit)
+		_ = serverSystemctlSystem(sCtx, "enable", "--now", hardenedUpdaterTimerUnit)
 		started = true
 	}
 
@@ -748,9 +875,16 @@ func installHardenedServer(
 }
 
 func uninstallHardenedServer(ctx context.Context, cfg *serverConfig, absData, absSignerData, appUnitPath, signerUnitPath, credDir string, purge bool, jsonOut bool, out io.Writer) error {
+	_ = serverSystemctlSystem(ctx, "disable", "--now", hardenedUpdaterPathUnit)
+	_ = serverSystemctlSystem(ctx, "disable", "--now", hardenedUpdaterTimerUnit)
 	_ = serverSystemctlSystem(ctx, "disable", "--now", hardenedAppUnitName)
 	_ = serverSystemctlSystem(ctx, "disable", "--now", hardenedSignerUnitName)
 	_ = serverSystemctlSystem(ctx, "daemon-reload")
+
+	serviceDir := filepath.Dir(appUnitPath)
+	for _, u := range []string{hardenedUpdaterServiceUnit, hardenedUpdaterPathUnit, hardenedUpdaterTimerUnit} {
+		_ = os.Remove(filepath.Join(serviceDir, u))
+	}
 
 	removedApp, removedSigner := false, false
 	for _, item := range []struct {

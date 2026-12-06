@@ -86,6 +86,26 @@ case "$os_raw" in
   Linux) os_name=linux ;;
   *) die "Unsupported operating system: $os_raw" ;;
 esac
+if [[ $(id -u) == 0 && $os_name == linux && $action == install ]]; then
+  if [[ -z $profile ]]; then profile=server; fi
+  if [[ $profile == server ]]; then hardened=1; fi
+fi
+explicit_transport=0
+if [[ -n $server_transport ]]; then explicit_transport=1; fi
+if [[ $profile == server && $action == install && -z $server_transport ]]; then
+  server_transport=ssh
+fi
+
+if [[ $hardened == 1 && $os_name != linux ]]; then
+  die '--hardened is supported on Linux only.'
+fi
+
+if [[ $(id -u) == 0 ]]; then
+  if [[ $profile != server || $hardened != 1 || $os_name != linux ]]; then
+    die 'Run Fased setup from your ordinary user account, without sudo.'
+  fi
+fi
+
 arch_raw=$(uname -m)
 case "$arch_raw" in
   arm64|aarch64) arch_name=arm64 ;;
@@ -104,16 +124,6 @@ elif [[ $development_only == 1 ]]; then
   printf 'Fased: unpublished disposable-trust test installer.\n' >&2
 else
   die 'Invalid installer binding.'
-fi
-
-if [[ $hardened == 1 && $os_name != linux ]]; then
-  die '--hardened is supported on Linux only.'
-fi
-
-if [[ $(id -u) == 0 ]]; then
-  if [[ $profile != server || $hardened != 1 || $os_name != linux ]]; then
-    die 'Run Fased setup from your ordinary user account, without sudo.'
-  fi
 fi
 
 if [[ $os_name == darwin ]]; then
@@ -169,10 +179,10 @@ if { exec 3<>/dev/tty; } 2>/dev/null; then
   has_tty=1
 fi
 needs_tty=0
-if [[ -z $profile || ( $profile == connect && -z $connect_url ) ]]; then
+if [[ $profile == connect && -z $connect_url ]]; then
   needs_tty=1
 elif [[ $profile == server ]]; then
-  if [[ -z $server_transport || ( ( $server_transport == tailscale || $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ) ]]; then
+  if [[ ( $server_transport == tailscale || $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ]]; then
     needs_tty=1
   fi
 fi
@@ -180,28 +190,24 @@ if [[ $needs_tty == 1 ]]; then
   [[ $has_tty == 1 ]] || die 'Run this command in an interactive terminal.'
 fi
 if [[ -z $profile ]]; then
-  choice=''
-  printf 'Fased\n  Local  — this computer (CLI + browser UI)\n  Server — self-hosted VPS/server (SSH, Tailscale, Cloudflare, or Domain)\nChoose [local/server, default local]: ' >&3
-  IFS= read -r choice <&3
-  choice=$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')
-  case "$choice" in
-    ""|local) profile=local ;;
-    server|remote) profile=server ;;
-    connect) profile=connect ;;
-    *) die 'Choose Local or Server.' ;;
-  esac
-fi
-if [[ $profile == server ]]; then
-  if [[ -z $server_transport ]]; then
+  if [[ $has_tty == 1 ]]; then
     choice=''
-    printf 'Fased Server\n  ssh        — SSH tunnel (loopback only)\n  tailscale  — Tailscale private HTTPS\n  cloudflare — Cloudflare Tunnel HTTPS\n  domain     — Your own domain (Caddy auto-HTTPS)\nTransport [ssh/tailscale/cloudflare/domain, default ssh]: ' >&3
+    printf 'Fased\n  Local  — this computer (CLI + browser UI)\n  Server — self-hosted VPS/server (SSH, Tailscale, Cloudflare, or Domain)\nChoose [local/server, default local]: ' >&3
     IFS= read -r choice <&3
     choice=$(printf '%s' "$choice" | tr '[:upper:]' '[:lower:]')
     case "$choice" in
-      ""|ssh) server_transport=ssh ;;
-      tailscale|cloudflare|domain) server_transport=$choice ;;
-      *) die 'Choose ssh, tailscale, cloudflare, or domain.' ;;
+      ""|local) profile=local ;;
+      server|remote) profile=server ;;
+      connect) profile=connect ;;
+      *) die 'Choose Local or Server.' ;;
     esac
+  else
+    profile=local
+  fi
+fi
+if [[ $profile == server && $action == install ]]; then
+  if [[ $explicit_transport == 0 ]]; then
+    server_transport=ssh
   fi
   if [[ ( $server_transport == tailscale || $server_transport == cloudflare || $server_transport == domain ) && -z $server_domain ]]; then
     if [[ $server_transport == tailscale ]]; then
@@ -294,6 +300,28 @@ case "$profile" in
       sudo "$bundle_engine" "${srv_args[@]}"
     else
       "$bundle_engine" "${srv_args[@]}"
+    fi
+    if [[ $hardened == 1 && $explicit_transport == 0 && $os_name == linux ]]; then
+      if [[ $has_tty == 1 ]]; then
+        ts_choice=''
+        printf '\nEnable private HTTPS with Tailscale now? [Y/n]: ' >&3
+        IFS= read -r ts_choice <&3 || ts_choice='n'
+        ts_choice=$(printf '%s' "$ts_choice" | tr '[:upper:]' '[:lower:]')
+        case "$ts_choice" in
+          ""|y|yes)
+            if [[ $(id -u) != 0 ]]; then
+              sudo /usr/local/bin/fased-app server tailscale
+            else
+              /usr/local/bin/fased-app server tailscale
+            fi
+            ;;
+          *)
+            printf "Run 'sudo fased server tailscale' anytime later to enable private HTTPS.\n" >&2
+            ;;
+        esac
+      else
+        printf "Installed hardened Fased server over SSH tunnel. Run 'sudo fased server tailscale' anytime to enable private HTTPS.\n" >&2
+      fi
     fi
     ;;
   connect)

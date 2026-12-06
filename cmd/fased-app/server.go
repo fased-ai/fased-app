@@ -208,7 +208,7 @@ func installServerBinary(targetPath string) (string, error) {
 
 func serverCommand(args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: fased-app server init|install|start|stop|restart|uninstall|status [options]")
+		return errors.New("usage: fased-app server init|install|start|stop|restart|uninstall|status|tailscale|firewall [options]")
 	}
 	base, err := defaultDir()
 	if err != nil {
@@ -225,8 +225,12 @@ func serverCommand(args []string, out, errOut io.Writer) error {
 		return serverUninstallCommand(args[1:], base, out, errOut)
 	case "status":
 		return serverStatusCommand(args[1:], base, out, errOut)
+	case "tailscale":
+		return serverTailscaleCommand(args[1:], out, errOut)
+	case "firewall":
+		return serverFirewallCommand(args[1:], out, errOut)
 	default:
-		return errors.New("usage: fased-app server init|install|start|stop|restart|uninstall|status [options]")
+		return errors.New("usage: fased-app server init|install|start|stop|restart|uninstall|status|tailscale|firewall [options]")
 	}
 }
 
@@ -1130,7 +1134,7 @@ func serverStatusCommand(args []string, defaultDataDir string, out, errOut io.Wr
 
 	client, err := core.NewClient(ctx, *dir)
 	if err != nil {
-		if errors.Is(err, core.ErrCoreUnavailable) && hasCfg {
+		if hasCfg && (errors.Is(err, core.ErrCoreUnavailable) || (cfg.Hardened && runtime.GOOS == "linux" && os.Geteuid() == 0)) {
 			if cfg.Hardened && probeHardenedHealth(ctx, cfg.Listen) {
 				req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+cfg.Listen+"/api/v1/health", nil)
 				if reqErr == nil {

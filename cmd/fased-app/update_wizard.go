@@ -364,6 +364,9 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	targetDir := f.String("target-dir", "", "directory containing fased-app binary (defaults to running executable directory)")
 	dataDir := f.String("data-dir", baseDir, "instance state directory for lifecycle restart and health verification")
 	noRestart := f.Bool("no-restart", false, "skip stopping and restarting any local/server service during swap")
+	respectPolicy := f.Bool("respect-policy", false, "skip applying updates unless update-policy.json allows automatic mode in an open window")
+	triggerFile := f.String("trigger-file", "", "consume an owner trigger file to apply immediately even when --respect-policy is set")
+	statusFile := f.String("status-file", "", "optional JSON status file path updated with progress and outcome")
 	pubkeyHex := f.String("pubkey-hex", "", "optional 64-hex Ed25519 manifest public key (only allowed when no compiled-in key is embedded)")
 	caCertPath := f.String("ca-cert", "", "path to TLS CA PEM certificate for --allow-loopback-mirror")
 	allowLoopbackMirror := f.Bool("allow-loopback-mirror", false, "allow HTTPS 127.0.0.1 release mirror pinned to --ca-cert and Ed25519 --pubkey-hex")
@@ -423,6 +426,30 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		dir = filepath.Dir(exe)
 	}
 
+	triggered := false
+	if trigPath := strings.TrimSpace(*triggerFile); trigPath != "" {
+		if info, statErr := os.Lstat(trigPath); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+				return fmt.Errorf("refusing non-regular trigger file %s", trigPath)
+			}
+			if rmErr := os.Remove(trigPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return fmt.Errorf("consume trigger file: %w", rmErr)
+			}
+			triggered = true
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return statErr
+		}
+	}
+
+	if *respectPolicy && !triggered && !*checkOnly {
+		if !externalUpdatePolicyAllows(*dataDir, time.Now()) {
+			if *jsonOut {
+				_ = json.NewEncoder(out).Encode(map[string]any{"skipped": true, "reason": "policy_not_automatic"})
+			}
+			return nil
+		}
+	}
+
 	opts := update.CLISelfUpdateOptions{
 		CurrentVersion:      core.Version,
 		TargetDir:           dir,
@@ -437,9 +464,44 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 		opts.BeforeSwap, opts.AfterSwap, opts.AfterRollback = buildSelfUpdateLifecycleHooks(*dataDir, dir)
 	}
 
+	attemptMs := time.Now().UTC().UnixMilli()
+	extStatusPath := strings.TrimSpace(*statusFile)
+	if extStatusPath != "" && !*checkOnly {
+		writeExternalUpdateStatus(extStatusPath, core.SelfUpdateStatusView{
+			CanApply:       true,
+			Phase:          "applying",
+			CurrentVersion: core.Version,
+			LastAttemptAt:  attemptMs,
+		})
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	res, err := update.SelfUpdateCLI(ctx, opts)
+	doneMs := time.Now().UTC().UnixMilli()
+	if extStatusPath != "" && !*checkOnly {
+		view := core.SelfUpdateStatusView{
+			CanApply:          true,
+			CurrentVersion:    core.Version,
+			TargetVersion:     res.LatestVersion,
+			LastCheckedAt:     doneMs,
+			LastAttemptAt:     attemptMs,
+			RolledBack:        res.RolledBack,
+			SignatureVerified: res.SignatureOK,
+		}
+		switch {
+		case err != nil:
+			view.Phase = "error"
+			view.LastError = err.Error()
+		case !res.UpdateAvailable || !res.Applied:
+			view.Phase = "up_to_date"
+		default:
+			view.Phase = "up_to_date"
+			view.CurrentVersion = res.LatestVersion
+			view.LastAppliedAt = doneMs
+		}
+		writeExternalUpdateStatus(extStatusPath, view)
+	}
 	if err != nil {
 		if *jsonOut && res.RolledBack {
 			_ = json.NewEncoder(out).Encode(res)
@@ -459,4 +521,38 @@ func selfUpdateCLICommand(args []string, out, errOut io.Writer) error {
 	}
 	fmt.Fprintf(out, "Updated %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, strings.Join(res.UpdatedBinaries, ", "))
 	return nil
+}
+
+func externalUpdatePolicyAllows(dataDir string, now time.Time) bool {
+	policyPath := filepath.Join(strings.TrimSpace(dataDir), "update-policy.json")
+	raw, err := readServerConfigBytes(policyPath)
+	if err != nil {
+		return false
+	}
+	var snap core.ExternalUpdatePolicySnapshot
+	if err := json.Unmarshal(raw, &snap); err != nil {
+		return false
+	}
+	mode := snap.Mode
+	if mode == "" {
+		mode = snap.Policy.Mode
+	}
+	if mode != "automatic" || snap.Pin != nil || snap.Policy.Pin != nil {
+		return false
+	}
+	if snap.Policy.Window != nil && !snap.Policy.Window.Contains(now) {
+		return false
+	}
+	return true
+}
+
+func writeExternalUpdateStatus(statusPath string, view core.SelfUpdateStatusView) {
+	if err := writeHardenedPrivateJSON(statusPath, view); err != nil {
+		return
+	}
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = serverHardenedOwnershipFix(ctx, statusPath, "")
+	}
 }
