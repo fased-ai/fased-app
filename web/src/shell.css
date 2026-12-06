@@ -394,6 +394,7 @@
   opacity: 1;
   visibility: visible;
 }
+.wt .shell-header .shell-tools > button.shell-instance::after,
 .wt .shell-header .shell-tools > button:last-child::after,
 .wt .agent-header-actions > button[data-tooltip]:last-child::after {
   left: auto;
