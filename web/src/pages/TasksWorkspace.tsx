@@ -1263,14 +1263,11 @@ export function TasksWorkspace() {
               </b>{" "}
               {t("Active")}
             </span>
-            <span className="wt-tbar-item f-mono">
-              {t("Alerts")} <b>{unreadAlerts}</b>
-            </span>
           </>
         }
         right={
           <span className="wt-tbar-item f-mono">
-            {t("Tasks")} <b>{tasks.length}</b>
+            {t("Alerts")} <b>{unreadAlerts}</b>
           </span>
         }
       />

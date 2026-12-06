@@ -1764,11 +1764,8 @@ export function MineFcodStakingPanel({
           </span>
         )}
         <span className="wrx-tel-group-right">
-          <span className="wrx-tel-item wrx-tel-hide-md">
-            {t("Rate")} {rateText}
-          </span>
           <span className="wrx-tel-item">
-            {t("Exit")} {exitFeePctLabel}%
+            {t("Rate")} {rateText}
           </span>
           <ShellFooterVersion />
         </span>

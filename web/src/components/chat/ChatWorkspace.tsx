@@ -1052,9 +1052,6 @@ function ChatWorkspaceInner({
                 },
               ]}
             />
-            <span className="wt-tbar-item">
-              <b>{profile.name}</b>
-            </span>
             <span className="wt-tbar-item">{modelSummaryLabel}</span>
             <span className="wt-tbar-item f-mono">
               {t("Conversations")} <b>{v2.threads.length}</b>
@@ -1066,11 +1063,6 @@ function ChatWorkspaceInner({
               </span>
             )}
           </>
-        }
-        right={
-          <span className="wt-tbar-item f-mono">
-            {t("Tools")} <b>{toolsEnabled ? t("Enabled") : t("Off")}</b>
-          </span>
         }
       />
 

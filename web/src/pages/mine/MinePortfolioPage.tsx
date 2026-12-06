@@ -3865,16 +3865,20 @@ export function MinePortfolioPage({
         <span className="wrx-tel-item">
           {pastRounds.length} {pastRounds.length === 1 ? "round" : "rounds"}
         </span>
-        <span className="wrx-tel-item wrx-tel-hide-md">
-          {unclaimedBadgeCount} unclaimed
-        </span>
-        <span className="wrx-tel-item wrx-tel-hide-lg">
-          {t("Sessions")}{" "}
-          {formatSolHuman(
-            (sessionAvailLamports + sessionInRoundLamports).toString(),
-          )}{" "}
-          SOL
-        </span>
+        {unclaimedBadgeCount > 0 && (
+          <span className="wrx-tel-item wrx-tel-hide-md">
+            {unclaimedBadgeCount} unclaimed
+          </span>
+        )}
+        {sessionAvailLamports + sessionInRoundLamports > 0n && (
+          <span className="wrx-tel-item wrx-tel-hide-lg">
+            {t("Sessions")}{" "}
+            {formatSolHuman(
+              (sessionAvailLamports + sessionInRoundLamports).toString(),
+            )}{" "}
+            SOL
+          </span>
+        )}
         <span className="wrx-tel-group-right">
           {perfData.rank !== null && (
             <span className="wrx-tel-item wrx-tel-hide-md">

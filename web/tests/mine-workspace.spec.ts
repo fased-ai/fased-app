@@ -62,8 +62,8 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
       exact: true,
     });
     await expect(telemetryBar).toBeVisible();
-    await expect(telemetryBar).toContainText(/Pool .* \/ 5 SOL/);
-    await expect(telemetryBar).toContainText(/Bounds ±/);
+    await expect(telemetryBar).toContainText(/Pool .* SOL/);
+    await expect(telemetryBar).not.toContainText(/Bounds ±|WENSAT\/r/);
   }
   await expect(page.getByLabel(/BTC\/USD .* interactive chart/)).toBeVisible();
   expect(
