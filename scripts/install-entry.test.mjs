@@ -153,7 +153,10 @@ test("unified install.sh pins GitHub release archives, passes bash -n, and rejec
 
     assert.match(script, /--hardened/);
     assert.match(script, /server tailscale/);
-    assert.match(script, /if \[\[ \$hardened == 1 && \$explicit_transport == 0/);
+    assert.match(
+      script,
+      /if \[\[ \$hardened == 1 && \$explicit_transport == 0/,
+    );
   }
 
   const vpsHardened = readFileSync(
