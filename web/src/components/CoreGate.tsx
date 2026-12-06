@@ -63,7 +63,8 @@ export function CoreGate({ children }: { children: ReactNode }) {
     [],
   );
   useEffect(() => {
-    if (!core.remoteAccess || !core.connection) return;
+    if (!core.remoteAccess || !core.connection || ownerSetup?.mode === "pair")
+      return;
     if (core.mode === "ready") {
       remoteAttempt = {
         instance: core.connection.instanceId,
@@ -463,8 +464,8 @@ export function CoreGate({ children }: { children: ReactNode }) {
     ["locked", "unclaimed"].includes(core.mode);
   const showPairForm =
     core.pairingAvailable &&
-    !core.remoteAccess &&
     !passwordSignIn &&
+    (!core.remoteAccess || !core.remoteEnrolled) &&
     (pairGate ||
       (core.mode === "unclaimed" &&
         !(ownerSetup && !ownerSetup.mode && code)) ||
@@ -699,9 +700,8 @@ export function CoreGate({ children }: { children: ReactNode }) {
           )
         ) : core.remoteAccess &&
           !passwordSignIn &&
-          (core.mode === "unclaimed" ||
-            core.remoteEnrolled ||
-            !core.passwordAvailable) ? (
+          (core.remoteEnrolled ||
+            (Boolean(code) && ownerSetup?.mode !== "pair")) ? (
           <div className="settings-body">
             <h1>{uiText("Open Fased")}</h1>
             {core.mode === "unclaimed" || core.remoteEnrolled || code ? (
@@ -854,7 +854,7 @@ export function CoreGate({ children }: { children: ReactNode }) {
               </button>
               {core.mode === "locked" &&
                 core.pairingAvailable &&
-                !core.remoteAccess && (
+                (!core.remoteAccess || !core.remoteEnrolled) && (
                   <button
                     type="button"
                     className="secondary"

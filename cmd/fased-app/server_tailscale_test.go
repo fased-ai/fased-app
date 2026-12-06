@@ -42,6 +42,20 @@ func TestParseTailscaleStatusJSONAndNftablesConf(t *testing.T) {
 			t.Fatalf("ssh hardening config missing %q:\n%s", want, sshConf)
 		}
 	}
+
+	validPair := parseIssuedPairURL([]byte(`{"url":"https://fased-vps.ts.net/?instance=id123#pair=abc"}`))
+	if validPair != "https://fased-vps.ts.net/?instance=id123#pair=abc" {
+		t.Fatalf("unexpected parseIssuedPairURL valid output: %q", validPair)
+	}
+	for _, bad := range [][]byte{
+		[]byte(`{}`),
+		[]byte(`{"url":"http://127.0.0.1:7331/#pair=abc"}`),
+		[]byte(`{"url":"https://fased-vps.ts.net/#setup=abc"}`),
+	} {
+		if got := parseIssuedPairURL(bad); got != "" {
+			t.Fatalf("parseIssuedPairURL(%s) = %q, want empty", string(bad), got)
+		}
+	}
 }
 
 func TestServerFirewallRequiresActionOrRoot(t *testing.T) {

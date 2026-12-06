@@ -168,3 +168,95 @@ test("Remote SSH pairing flow, device management, revocation, and logout stay cl
     await rm(remoteDir, { recursive: true, force: true });
   }
 });
+
+test("Tailscale #pair= URL exchanges pairing code cleanly without racing /api/v1/auth/remote", async ({
+  page,
+}) => {
+  const remoteDir = await mkdtemp(join(tmpdir(), "fased-ts-pair-e2e-"));
+  let daemonOut = "";
+  const daemon = spawn(binary, [
+    "serve",
+    "--instance-location",
+    "remote",
+    "--remote-transport",
+    "ssh",
+    "--listen",
+    "127.0.0.1:0",
+    "--data-dir",
+    remoteDir,
+  ]);
+  daemon.stdout.on("data", (d) => (daemonOut += String(d)));
+  daemon.stderr.on("data", (d) => (daemonOut += String(d)));
+
+  try {
+    await expect
+      .poll(() => daemonOut.includes('"event":"listening"'))
+      .toBe(true);
+    const remoteURL = JSON.parse(
+      daemonOut
+        .trim()
+        .split("\n")
+        .find((line) => line.includes('"event":"listening"'))!,
+    ).url as string;
+
+    let remoteAuthCalls = 0;
+    await page.route("**/api/v1/auth/remote", async (route) => {
+      remoteAuthCalls++;
+      await route.fulfill({
+        status: 401,
+        json: { error: "Use an approved device or a setup link." },
+      });
+    });
+    await page.route("**/api/v1/auth/state", async (route) => {
+      const res = await route.fetch();
+      const body = (await res.json()) as Record<string, unknown>;
+      await route.fulfill({
+        response: res,
+        json: {
+          ...body,
+          remoteAccess: true,
+          remoteEnrolled: false,
+          pairingAvailable: true,
+          remoteTransport: "tailscale",
+        },
+      });
+    });
+
+    // Unclaimed Tailscale URL without #pair= renders pairing form instead of dead Connect button.
+    await page.goto(remoteURL);
+    await expect(
+      page.getByRole("heading", { name: "Pair this device", exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Connect", exact: true }),
+    ).toHaveCount(0);
+
+    // One-click #pair= URL pairs without racing /api/v1/auth/remote.
+    const { stdout: pairRaw } = await exec(binary, [
+      "pair",
+      "--data-dir",
+      remoteDir,
+      "--origin",
+      remoteURL,
+      "--label",
+      "TailscalePrimary",
+      "--json",
+    ]);
+    const issued = JSON.parse(pairRaw) as { url: string };
+    await page.goto(issued.url);
+    await expect(
+      page.getByRole("button", { name: "Sign out", exact: true }),
+    ).toBeVisible();
+    expect(remoteAuthCalls).toBe(0);
+    await expect(
+      page.getByText("Use an approved device or a setup link."),
+    ).toHaveCount(0);
+  } finally {
+    if (daemon.exitCode === null) {
+      const exited = once(daemon, "exit");
+      daemon.kill("SIGTERM");
+      await exited;
+    }
+    await rm(remoteDir, { recursive: true, force: true });
+  }
+});
