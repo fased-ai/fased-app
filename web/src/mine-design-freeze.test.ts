@@ -817,10 +817,9 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
       },
     ]);
     expect(sim.rounds).toBe(2);
-    // WEN divides exactStakeSum / nonVoidCommitted so void refunds (Round 301) do not deflate Hit %:
+    // WEN excludes void refunds (Round 301) from committed/returned totals so voids neither deflate Hit % nor dilute Retained %:
     expect(sim.exactHitPct).toBeCloseTo(20.0, 2);
-    // Round 300 retains 92.90% and Round 301 (void) retains 100.0% -> avg 96.45%
-    expect(sim.retainedPct).toBeCloseTo(96.45, 2);
+    expect(sim.retainedPct).toBeCloseTo(92.9, 2);
     expect(sim.outcomes).toHaveLength(2);
     // Outcomes always return newest-first regardless of input sort order:
     expect(sim.outcomes[0].kind).toBe("void");

@@ -126,9 +126,10 @@ func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID stri
 		}
 
 		// 1. Direct sovereign RPC read when manifest-pinned or operator-configured FCOD vault exists.
+		chainNow := e.chainNowUnix()
 		bind := e.resolveClusterBinding(ctx, c)
 		if progID, fcodMint, _, ok := custody.EffectiveFcodStakingConfigFromManifest(c, bind.Manifest); ok {
-			if st, err := e.readFcodVaultOnChain(ctx, c, walletID, pub, progID, fcodMint, tNow); err == nil {
+			if st, err := e.readFcodVaultOnChain(ctx, c, walletID, pub, progID, fcodMint, chainNow); err == nil {
 				e.cacheMu.Lock()
 				if len(e.fcodCache) > 256 {
 					clear(e.fcodCache)
@@ -140,7 +141,7 @@ func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID stri
 		}
 
 		// 2. Fallback read from pinned WEN fcod-staking state endpoint (if live on Devnet/custom).
-		if st, ok := e.fetchRemoteFcodState(ctx, c, pub, tNow); ok {
+		if st, ok := e.fetchRemoteFcodState(ctx, c, pub, chainNow); ok {
 			e.cacheMu.Lock()
 			if len(e.fcodCache) > 256 {
 				clear(e.fcodCache)
@@ -151,7 +152,7 @@ func (e *Engine) GetFcodStakingState(ctx context.Context, cluster, walletID stri
 		}
 
 		// 3. Honest read-only preview fallback (no synthetic fake rate history).
-		st := previewFcodStakingState(c, tNow, "preview")
+		st := previewFcodStakingState(c, chainNow, "preview")
 		e.cacheMu.Lock()
 		if len(e.fcodCache) > 256 {
 			clear(e.fcodCache)
@@ -200,9 +201,10 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 	proj := onchain.ProjectFcodVaultAt(vs, xfcodSupplyAtoms, nowSec)
 
 	var walletFcod, walletXfcod float64
-	var walletXfcodAtoms uint64
+	var walletFcodAtoms, walletXfcodAtoms uint64
 	if userFcodIdx >= 0 && userFcodIdx < len(raws) && len(raws[userFcodIdx]) >= 165 {
-		walletFcod = float64(binary.LittleEndian.Uint64(raws[userFcodIdx][64:72])) / scale
+		walletFcodAtoms = binary.LittleEndian.Uint64(raws[userFcodIdx][64:72])
+		walletFcod = float64(walletFcodAtoms) / scale
 	}
 	if userXfcodIdx >= 0 && userXfcodIdx < len(raws) && len(raws[userXfcodIdx]) >= 165 {
 		walletXfcodAtoms = binary.LittleEndian.Uint64(raws[userXfcodIdx][64:72])
@@ -249,6 +251,7 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 		EffectiveAssetsFcod:   float64(proj.EffectiveAssetsFcod) / scale,
 		EffectiveAssetsAtoms:  strconv.FormatUint(proj.EffectiveAssetsFcod, 10),
 		StreamRemainingFcod:   float64(proj.StreamRemainingFcod) / scale,
+		StreamRemainingAtoms:  strconv.FormatUint(proj.StreamRemainingFcod, 10),
 		StreamEndTs:           vs.StreamEndTs,
 		StreamDurationSecs:    vs.StreamDurationSecs,
 		XfcodSupply:           supplyHuman,
@@ -261,7 +264,9 @@ func (e *Engine) readFcodVaultOnChain(ctx context.Context, cluster, walletID, pu
 		EpochCount:            vs.EpochCount,
 		AnnualizedApyPct:      proj.AnnualizedApyPct,
 		WalletFcodBalance:     walletFcod,
+		WalletFcodAtoms:       strconv.FormatUint(walletFcodAtoms, 10),
 		WalletXfcodBalance:    walletXfcod,
+		WalletXfcodAtoms:      strconv.FormatUint(walletXfcodAtoms, 10),
 		WalletPositionFcod:    walletPosFcod,
 		WalletSharePct:        sharePct,
 		RateHistory:           []FcodRatePoint{{Ts: nowSec, Rate: proj.ExchangeRate}},
@@ -329,11 +334,14 @@ func (e *Engine) verifyFcodFundRewardsTx(ctx context.Context, cluster, progID, v
 		if strings.TrimSpace(ix.ProgramID) != progID {
 			return false
 		}
-		if !slices.Contains(ix.Accounts, vaultStateAddr) {
+		if len(ix.Accounts) < 2 || !slices.Contains(ix.Accounts, vaultStateAddr) {
 			return false
 		}
 		rawData, dErr := onchain.DecodeBase58(strings.TrimSpace(ix.Data))
-		return dErr == nil && len(rawData) >= 1 && rawData[0] == onchain.FcodIxFundRewards
+		if dErr != nil || len(rawData) < 9 || rawData[0] != onchain.FcodIxFundRewards {
+			return false
+		}
+		return binary.LittleEndian.Uint64(rawData[1:9]) > 0
 	}
 
 	verified := false
@@ -676,12 +684,17 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			rate = 1.0
 		}
 		var userFcod, userXfcod float64
+		var userFcodAtomsStr, userXfcodAtomsStr string
 		if payload.WalletBalances != nil {
-			userFcod = parseAtomsFloat(payload.WalletBalances.FcodAtoms, scale)
-			userXfcod = parseAtomsFloat(payload.WalletBalances.XfcodAtoms, scale)
+			userFcodAtomsStr = strings.TrimSpace(payload.WalletBalances.FcodAtoms)
+			userXfcodAtomsStr = strings.TrimSpace(payload.WalletBalances.XfcodAtoms)
+			userFcod = parseAtomsFloat(userFcodAtomsStr, scale)
+			userXfcod = parseAtomsFloat(userXfcodAtomsStr, scale)
 		} else if payload.User != nil {
-			userFcod = parseAtomsFloat(payload.User.FcodBalance, scale)
-			userXfcod = parseAtomsFloat(payload.User.XfcodBalance, scale)
+			userFcodAtomsStr = strings.TrimSpace(payload.User.FcodBalance)
+			userXfcodAtomsStr = strings.TrimSpace(payload.User.XfcodBalance)
+			userFcod = parseAtomsFloat(userFcodAtomsStr, scale)
+			userXfcod = parseAtomsFloat(userXfcodAtomsStr, scale)
 		}
 		sharePct := 0.0
 		if totalShares > 0 && userXfcod > 0 {
@@ -772,6 +785,7 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			EffectiveAssetsFcod:   effAssets,
 			EffectiveAssetsAtoms:  effAssetsRaw,
 			StreamRemainingFcod:   streamRem,
+			StreamRemainingAtoms:  streamRemRaw,
 			StreamEndTs:           payload.Vault.StreamEndTs,
 			StreamDurationSecs:    payload.Vault.StreamDurationSecs,
 			XfcodSupply:           supply,
@@ -784,7 +798,9 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 			EpochCount:            epochCount,
 			AnnualizedApyPct:      apy,
 			WalletFcodBalance:     userFcod,
+			WalletFcodAtoms:       userFcodAtomsStr,
 			WalletXfcodBalance:    userXfcod,
+			WalletXfcodAtoms:      userXfcodAtomsStr,
 			WalletPositionFcod:    userXfcod * rate,
 			WalletSharePct:        sharePct,
 			RateHistory:           hist,
@@ -834,14 +850,19 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		if execErr != nil {
 			return rev, nil, execErr
 		}
-		e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, entryKind, nil, "", 0, req.Amount, 0, "", entry.TxSignature, entry.State)
+		amtRecord := req.Amount
+		if amtRecord <= 0 {
+			amtRecord = float64(req.Amount)
+		}
+		e.recordEntry(ctx, req.WalletID, c, 0, 0, 0, 0, 0, false, false, entryKind, nil, "", 0, amtRecord, 0, "", entry.TxSignature, entry.State)
 		e.advanceClusterSlotFloorFromObserved(c)
 		e.invalidateFcodCache()
 		e.publish(MiningEvent{Event: "stake.updated", Cluster: c})
 		return rev, &entry, nil
 	}
 
-	if req.Amount <= 0 || math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0) {
+	rawAtoms := strings.TrimSpace(req.AmountAtoms)
+	if rawAtoms == "" && (req.Amount <= 0 || math.IsNaN(req.Amount) || math.IsInf(req.Amount, 0)) {
 		return custody.WalletReview{}, nil, errors.New("amount must be > 0")
 	}
 	st, _ := e.GetFcodStakingState(ctx, c, req.WalletID)
@@ -854,9 +875,22 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		dec = 9
 	}
 	scale := math.Pow10(int(dec))
-	amtAtoms := uint64(math.Round(req.Amount * scale))
+	var amtAtoms uint64
+	if rawAtoms != "" {
+		parsedAtoms, pErr := strconv.ParseUint(rawAtoms, 10, 64)
+		if pErr != nil || parsedAtoms == 0 {
+			return custody.WalletReview{}, nil, errors.New("amountAtoms must be a positive base-10 integer")
+		}
+		amtAtoms = parsedAtoms
+	} else {
+		amtAtoms = uint64(math.Round(req.Amount * scale))
+	}
 	if amtAtoms == 0 {
 		return custody.WalletReview{}, nil, errors.New("amount below minimum atomic unit")
+	}
+	amtHuman := req.Amount
+	if amtHuman <= 0 || math.IsNaN(amtHuman) || math.IsInf(amtHuman, 0) {
+		amtHuman = float64(amtAtoms) / scale
 	}
 	if op == custody.MiningOpFcodDeposit {
 		minDepositAtoms := uint64(math.Round(scale))
@@ -896,10 +930,10 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 			rate := st.ExchangeRate
 			var expected float64
 			if op == custody.MiningOpFcodDeposit {
-				expected = req.Amount / rate
+				expected = amtHuman / rate
 			} else {
 				exitFee := float64(st.ExitFeeBps) / 10000.0
-				expected = req.Amount * rate * (1.0 - exitFee)
+				expected = amtHuman * rate * (1.0 - exitFee)
 			}
 			minOutAtoms = uint64(math.Floor(expected * (1.0 - float64(slipBps)/10000.0) * scale))
 		}

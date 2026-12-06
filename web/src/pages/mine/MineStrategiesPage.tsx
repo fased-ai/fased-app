@@ -246,6 +246,9 @@ export interface StrategyBacktestConfig {
   utcWindows?: readonly StrategyUTCWindow[];
   conditions?: readonly StrategyCondition[];
   rules?: readonly StrategyRule[];
+  cadence?: number;
+  cooldownRounds?: number;
+  maxRoundsPerUtcDay?: number;
 }
 
 interface StratItem {
@@ -363,6 +366,82 @@ export function summarizeStrategyWeights(
 /**
  * Parses a WEN `?curve=a,b,c,d,e` URL or 5 comma-separated weights into 10,000-bps weights.
  */
+export interface ParsedStrategyImportPayload {
+  name?: string;
+  bucketsBps?: number[];
+  perRoundSol?: number;
+  allocation?: {
+    weightsBps?: number[];
+    rules?: StrategyRule[];
+    amountSol?: number;
+  };
+  utcWindows?: StrategyUTCWindow[];
+  conditions?: StrategyCondition[];
+  rules?: StrategyRule[];
+  research?: { conditions?: StrategyCondition[] };
+  schedule?: StrategySchedule & {
+    utcWindows?: StrategyUTCWindow[];
+    everyNthRound?: number;
+  };
+}
+
+export function normalizeStrategyImportObject(
+  parsedObj: ParsedStrategyImportPayload | null,
+): {
+  utcWindows?: StrategyUTCWindow[];
+  conditions?: StrategyCondition[];
+  rules?: StrategyRule[];
+  schedule?: StrategySchedule;
+} {
+  const normalizeCond = (c: StrategyCondition): StrategyCondition => ({
+    metric: c.metric,
+    lookbackMinutes: Number(c.lookbackMinutes) || 60,
+    operator: c.operator,
+    valueBps: Number(c.valueBps),
+  });
+  const utcWindows = parsedObj?.utcWindows ?? parsedObj?.schedule?.utcWindows;
+  const rawConds = parsedObj?.conditions ?? parsedObj?.research?.conditions;
+  const conditions = Array.isArray(rawConds)
+    ? rawConds.map(normalizeCond).filter((c) => Number.isFinite(c.valueBps))
+    : undefined;
+  const rawRules = parsedObj?.rules ?? parsedObj?.allocation?.rules;
+  const rules = Array.isArray(rawRules)
+    ? rawRules.map((rule) => ({
+        ...rule,
+        when: Array.isArray(rule.when)
+          ? rule.when
+              .map(normalizeCond)
+              .filter((c) => Number.isFinite(c.valueBps))
+          : [],
+      }))
+    : undefined;
+  const mergedSol =
+    parsedObj?.perRoundSol ??
+    parsedObj?.schedule?.perRoundSol ??
+    parsedObj?.allocation?.amountSol;
+  const rawSched = parsedObj?.schedule;
+  const schedule: StrategySchedule | undefined = rawSched
+    ? {
+        ...rawSched,
+        ...(typeof rawSched.everyNthRound === "number" &&
+        rawSched.everyNthRound >= 1
+          ? { cadence: rawSched.everyNthRound }
+          : {}),
+        ...(typeof mergedSol === "number" && mergedSol >= 0.01
+          ? { perRoundSol: mergedSol }
+          : {}),
+      }
+    : typeof mergedSol === "number" && mergedSol >= 0.01
+      ? { perRoundSol: mergedSol }
+      : undefined;
+  return {
+    utcWindows,
+    conditions,
+    rules,
+    schedule,
+  };
+}
+
 export function parseCurveUrlOrCsv(input: string): number[] | null {
   const s = input.trim();
   if (!s) return null;
@@ -570,6 +649,11 @@ export function simulateStrategyOnRounds(
   const utcWindows = config?.utcWindows ?? [];
   const entryConditions = config?.conditions ?? [];
   const rules = config?.rules ?? [];
+  const cadence = Math.max(1, Math.round(config?.cadence ?? 1));
+  const cooldownRounds = Math.max(0, Math.round(config?.cooldownRounds ?? 0));
+  const maxDay = Math.max(0, Math.round(config?.maxRoundsPerUtcDay ?? 0));
+  const dayCounts = new Map<string, number>();
+  let cooldownLeft = 0;
 
   // Process chronologically so prior slice has zero lookahead.
   const chronoRounds = [...rounds].sort((a, b) => a.roundSlot - b.roundSlot);
@@ -591,9 +675,20 @@ export function simulateStrategyOnRounds(
   for (let i = 0; i < chronoRounds.length; i++) {
     const r = chronoRounds[i];
     const prior = chronoRounds.slice(0, i);
+    const tsSec = r.start ?? (r.settledAt > 0 ? r.settledAt - 600 : 0);
+
+    if (cadence > 1 && i % cadence !== 0) {
+      skippedRounds += 1;
+      continue;
+    }
+
+    if (cooldownLeft > 0) {
+      cooldownLeft -= 1;
+      skippedRounds += 1;
+      continue;
+    }
 
     if (utcWindows.length > 0) {
-      const tsSec = r.start ?? (r.settledAt > 0 ? r.settledAt - 600 : 0);
       if (tsSec > 0) {
         const dt = new Date(tsSec * 1000);
         const minOfDay = dt.getUTCHours() * 60 + dt.getUTCMinutes();
@@ -605,6 +700,15 @@ export function simulateStrategyOnRounds(
           skippedRounds += 1;
           continue;
         }
+      }
+    }
+
+    let dayKey = "";
+    if (maxDay > 0 && tsSec > 0) {
+      dayKey = new Date(tsSec * 1000).toISOString().slice(0, 10);
+      if ((dayCounts.get(dayKey) ?? 0) >= maxDay) {
+        skippedRounds += 1;
+        continue;
       }
     }
 
@@ -647,8 +751,6 @@ export function simulateStrategyOnRounds(
       (!hasWinningRange && (openP2 === 0n || closeP2 === 0n));
 
     if (isVoid) {
-      totalCommitted += perRoundSol;
-      totalReturned += perRoundSol;
       chronoOutcomes.push({
         slot: String(r.roundSlot),
         win: null,
@@ -762,6 +864,12 @@ export function simulateStrategyOnRounds(
     const netSol = perRoundSol * (roundRet - 1);
     runningNet += netSol;
     runningSat += satRound;
+    if (dayKey) {
+      dayCounts.set(dayKey, (dayCounts.get(dayKey) ?? 0) + 1);
+    }
+    if (cooldownRounds > 0) {
+      cooldownLeft = cooldownRounds;
+    }
     chronoOutcomes.push({
       slot: String(r.roundSlot),
       win,
@@ -1447,6 +1555,9 @@ export function MineStrategiesPage({
           utcWindows: item.utcWindows,
           conditions: item.conditions,
           rules: item.rules,
+          cadence: item.schedule.cadence,
+          cooldownRounds: item.schedule.cooldownRounds,
+          maxRoundsPerUtcDay: item.schedule.maxRoundsPerUtcDay,
         }),
       );
     }
@@ -1560,23 +1671,16 @@ export function MineStrategiesPage({
   const selectCardForBuilder = (item: StratItem, focusName = false) => {
     setFocusedId(item.id);
     setCustomNew(false);
-    setDraftName(item.name);
+    setDraftName(null);
     setTweakedWeights(null);
     clearRuleDrafts();
     if (
       typeof item.schedule.perRoundSol === "number" &&
       Number.isFinite(item.schedule.perRoundSol) &&
-      item.schedule.perRoundSol >= 0.05
+      item.schedule.perRoundSol >= 0.01
     ) {
       setReplaySol(item.schedule.perRoundSol);
       setDraftSolInput(String(Number(item.schedule.perRoundSol.toFixed(6))));
-    }
-    if (
-      typeof item.schedule.hours === "number" &&
-      Number.isFinite(item.schedule.hours) &&
-      item.schedule.hours >= 1
-    ) {
-      setDraftHours(item.schedule.hours);
     }
     setEditingSavedId(item.isSaved ? item.id : null);
     setHoverReplayIdx(null);
@@ -1662,6 +1766,9 @@ export function MineStrategiesPage({
       utcWindows: activeUtcWindows,
       conditions: activeConditions,
       rules: activeRules,
+      cadence: activeCadence,
+      cooldownRounds: activeCooldown,
+      maxRoundsPerUtcDay: activeDailyMax,
     });
   }, [
     activeLabWeights,
@@ -1670,6 +1777,9 @@ export function MineStrategiesPage({
     activeUtcWindows,
     activeConditions,
     activeRules,
+    activeCadence,
+    activeCooldown,
+    activeDailyMax,
   ]);
 
   const wideActiveSim = useMemo(() => {
@@ -1725,7 +1835,7 @@ export function MineStrategiesPage({
       );
       onApplyPipelineSignal({
         weightsBps: [...weights],
-        amount: String(Math.max(0.05, Number(replaySol.toFixed(6)))),
+        amount: String(Math.max(0.01, Number(replaySol.toFixed(6)))),
         hours: computedHours,
         cadence: Math.max(1, cadence),
         rounds: totalRounds,
@@ -1892,23 +2002,7 @@ export function MineStrategiesPage({
     }
     let buckets = parseCurveUrlOrCsv(raw);
     let parsedName = importName.trim();
-    let parsedObj: {
-      name?: string;
-      bucketsBps?: number[];
-      perRoundSol?: number;
-      allocation?: {
-        weightsBps?: number[];
-        rules?: StrategyRule[];
-        amountSol?: number;
-      };
-      utcWindows?: StrategyUTCWindow[];
-      conditions?: StrategyCondition[];
-      rules?: StrategyRule[];
-      research?: { conditions?: StrategyCondition[] };
-      schedule?: StrategySchedule & {
-        utcWindows?: StrategyUTCWindow[];
-      };
-    } | null = null;
+    let parsedObj: ParsedStrategyImportPayload | null = null;
     if (!buckets && raw.startsWith("{")) {
       try {
         parsedObj = JSON.parse(raw);
@@ -1929,24 +2023,12 @@ export function MineStrategiesPage({
       );
       return;
     }
-    const mergedUtc = parsedObj?.utcWindows ?? parsedObj?.schedule?.utcWindows;
-    const mergedConds =
-      parsedObj?.conditions ?? parsedObj?.research?.conditions;
-    const mergedRules = parsedObj?.rules ?? parsedObj?.allocation?.rules;
-    const mergedSol =
-      parsedObj?.perRoundSol ??
-      parsedObj?.schedule?.perRoundSol ??
-      parsedObj?.allocation?.amountSol;
-    const mergedSchedule: StrategySchedule | undefined = parsedObj?.schedule
-      ? {
-          ...parsedObj.schedule,
-          ...(typeof mergedSol === "number" && mergedSol >= 0.05
-            ? { perRoundSol: mergedSol }
-            : {}),
-        }
-      : typeof mergedSol === "number" && mergedSol >= 0.05
-        ? { perRoundSol: mergedSol }
-        : undefined;
+    const {
+      utcWindows: mergedUtc,
+      conditions: mergedConds,
+      rules: mergedRules,
+      schedule: mergedSchedule,
+    } = normalizeStrategyImportObject(parsedObj);
     setBusy(true);
     try {
       await onSaveStrategy({

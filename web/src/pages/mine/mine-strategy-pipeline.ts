@@ -931,7 +931,9 @@ export function backtestPipeline({
 
   for (let idx = 0; idx < sortedRounds.length; idx++) {
     const r = sortedRounds[idx];
-    const startSec = Number(r.start ?? 0);
+    const startSec = Number(
+      r.start ?? (r.settledAt && r.settledAt > 600 ? r.settledAt - 600 : 0),
+    );
     if (
       idx % everyN !== 0 ||
       (startSec > 0 && !isInSessionWindow(startSec, sessionWindow))
@@ -944,15 +946,17 @@ export function backtestPipeline({
       break;
     }
 
-    // Advance pointer strictly BEFORE round start (zero lookahead bias)
+    // Advance pointer strictly BEFORE round start (10m bar close <= startSec, zero lookahead bias)
+    let priorBars: OhlcBar[] = [];
     if (startSec > 0) {
-      while (barPtr < sortedBars.length && sortedBars[barPtr].time < startSec) {
+      while (
+        barPtr < sortedBars.length &&
+        sortedBars[barPtr].time + 600 <= startSec
+      ) {
         barPtr += 1;
       }
-    } else {
-      barPtr = sortedBars.length;
+      priorBars = sortedBars.slice(Math.max(0, barPtr - 64), barPtr);
     }
-    const priorBars = sortedBars.slice(Math.max(0, barPtr - 64), barPtr);
     const evalRes = evaluatePipelineLive(safe, priorBars, {
       innerBps: Number(r.innerBps || 5),
       outerBps: Number(r.outerBps || 20),

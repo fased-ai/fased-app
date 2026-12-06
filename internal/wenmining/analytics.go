@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/fased-ai/fased-app/internal/custody"
@@ -580,7 +581,7 @@ func (e *Engine) Portfolio(ctx context.Context, cluster, walletID string) (Portf
 // StakingOverview aggregates WEN mining StakingState (with live BTC stream projection) and the user's StakePosition.
 func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) (StakingOverviewResponse, error) {
 	c := normalizeCluster(cluster)
-	nowSec := e.now().UTC().Unix()
+	nowSec := e.chainNowUnix()
 	snap := e.readSnapshot(ctx, c, walletID)
 	prog := snap.ProgramID
 	ledger := snap.LedgerID
@@ -597,7 +598,9 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		PositionAddress:  posAddr,
 		MinStakeSat:      float64(onchain.WENMiningMinStakeAtoms) / 1e9,
 		WalletSatBalance: snap.WalletSat,
+		WalletSatAtoms:   strconv.FormatUint(snap.WalletSatAtoms, 10),
 		WalletBtcBalance: snap.WalletBtc,
+		WalletBtcAtoms:   strconv.FormatUint(snap.WalletBtcAtoms, 10),
 		Source:           snap.Source,
 		ObservedAt:       nowSec,
 	}
@@ -621,10 +624,14 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 			rtPhase,
 		)
 		out.TotalActiveSat = float64(snap.Staking.TotalActiveStake) / 1e9
+		out.TotalActiveSatAtoms = strconv.FormatUint(snap.Staking.TotalActiveStake, 10)
 		out.TotalPendingSat = float64(snap.Staking.TotalPendingStake) / 1e9
+		out.TotalPendingSatAtoms = strconv.FormatUint(snap.Staking.TotalPendingStake, 10)
 		out.PendingSolForBtc = float64(snap.Staking.PendingSolForBtc) / 1e9
 		out.TotalBtcDistributed = float64(projDist) / 1e8
+		out.TotalBtcDistributedAtoms = strconv.FormatUint(projDist, 10)
 		out.StreamRemainingBtc = float64(projRem) / 1e8
+		out.StreamRemainingBtcAtoms = strconv.FormatUint(projRem, 10)
 		out.StreamLastTs = snap.Staking.StreamLastTs
 		out.StreamEndTs = snap.Staking.StreamEndTs
 	} else if e.fixture {
@@ -641,11 +648,15 @@ func (e *Engine) StakingOverview(ctx context.Context, cluster, walletID string) 
 		out.TreasuryBtcBought = snap.Treasury.TotalBtcBought
 	}
 	if snap.StakePos != nil {
+		claimAtoms := computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, nowSec, rtPhase)
 		out.UserActiveSat = float64(snap.StakePos.ActiveStake) / 1e9
+		out.UserActiveSatAtoms = strconv.FormatUint(snap.StakePos.ActiveStake, 10)
 		out.UserPendingSat = float64(snap.StakePos.PendingStake) / 1e9
+		out.UserPendingSatAtoms = strconv.FormatUint(snap.StakePos.PendingStake, 10)
 		out.PendingMatureAt = snap.StakePos.PendingMatureAt
 		out.CanActivate = snap.StakePos.PendingStake > 0 && nowSec >= snap.StakePos.PendingMatureAt
-		out.ClaimableBtc = float64(computeClaimableStakingBtcAtomsForPhase(snap.Staking, snap.StakePos, nowSec, rtPhase)) / 1e8
+		out.ClaimableBtc = float64(claimAtoms) / 1e8
+		out.ClaimableBtcAtoms = strconv.FormatUint(claimAtoms, 10)
 	}
 	if out.TotalActiveSat > 0 && out.UserActiveSat > 0 {
 		out.SharePct = math.Round((out.UserActiveSat/out.TotalActiveSat)*10000) / 100.0

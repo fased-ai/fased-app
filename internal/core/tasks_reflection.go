@@ -581,11 +581,11 @@ func (s *Store) EvaluateTaskReflection(ctx context.Context, taskID string) (Refl
 			id      string
 			buckets [5]uint16
 		}{
-			{"wide", [5]uint16{1000, 2000, 4000, 2000, 1000}},
-			{"center", [5]uint16{500, 1500, 6000, 1500, 500}},
-			{"trend-up", [5]uint16{500, 1000, 2500, 4000, 2000}},
-			{"trend-down", [5]uint16{2000, 4000, 2500, 1000, 500}},
-			{"tails", [5]uint16{3000, 1500, 1000, 1500, 3000}},
+			{"wide", wenmining.BuiltInPresetWeights["wide"]},
+			{"center", wenmining.BuiltInPresetWeights["center"]},
+			{"trend-up", wenmining.BuiltInPresetWeights["trend-up"]},
+			{"trend-down", wenmining.BuiltInPresetWeights["trend-down"]},
+			{"tails", wenmining.BuiltInPresetWeights["tails"]},
 		}
 		curStrat := strings.ToLower(strings.TrimSpace(nonEmpty(t.Attachments.StrategyID, "wide")))
 		bestStrat := curStrat

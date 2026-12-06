@@ -134,6 +134,17 @@ func CanonicalPresetID(id string) string {
 	}
 }
 
+// NormalizeSessionStrategyID preserves saved/pipeline IDs (`strat-*`, `pipeline:*`) verbatim
+// while mapping built-in aliases to canonical preset IDs.
+func NormalizeSessionStrategyID(id string) string {
+	trimmed := strings.TrimSpace(id)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "strat-") || strings.HasPrefix(lower, "pipeline:") {
+		return trimmed
+	}
+	return CanonicalPresetID(trimmed)
+}
+
 // BuiltInPresets returns the 6 WEN strategy presets matching WEN RetailWorkspace.
 func BuiltInPresets() []StrategyPreset {
 	order := []struct {

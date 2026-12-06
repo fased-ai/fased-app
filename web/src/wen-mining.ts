@@ -542,6 +542,7 @@ export interface FcodStakingState {
   exchangeRate: number;
   effectiveAssetsFcod: number;
   streamRemainingFcod: number;
+  streamRemainingAtoms?: string;
   streamEndTs: number;
   streamDurationSecs: number;
   xfcodSupply: number;
@@ -553,7 +554,9 @@ export interface FcodStakingState {
   epochCount: number;
   annualizedApyPct: number;
   walletFcodBalance: number;
+  walletFcodAtoms?: string;
   walletXfcodBalance: number;
+  walletXfcodAtoms?: string;
   walletPositionFcod: number;
   walletSharePct: number;
   rateHistory: FcodRatePoint[];
@@ -632,21 +635,30 @@ export interface StakingOverviewResponse {
   paused: boolean;
   minStakeSat: number;
   totalActiveSat: number;
+  totalActiveSatAtoms?: string;
   totalPendingSat: number;
+  totalPendingSatAtoms?: string;
   pendingSolForBtc?: number;
   totalBtcDistributed: number;
+  totalBtcDistributedAtoms?: string;
   streamRemainingBtc: number;
+  streamRemainingBtcAtoms?: string;
   streamLastTs?: number;
   streamEndTs: number;
   treasuryLpBurned?: number;
   treasuryBtcBought?: number;
   userActiveSat: number;
+  userActiveSatAtoms?: string;
   userPendingSat: number;
+  userPendingSatAtoms?: string;
   pendingMatureAt: number;
   canActivate: boolean;
   claimableBtc: number;
+  claimableBtcAtoms?: string;
   walletSatBalance: number;
+  walletSatAtoms?: string;
   walletBtcBalance: number;
+  walletBtcAtoms?: string;
   sharePct: number;
   source: string;
   observedAt: number;
@@ -1653,6 +1665,7 @@ export async function submitFcodStakeDeposit(
     walletId: string;
     cluster?: string;
     amount: number;
+    amountAtoms?: string;
     minOut?: number;
     slippageBps?: number;
   },
@@ -1673,6 +1686,7 @@ export async function submitFcodStakeRedeem(
     walletId: string;
     cluster?: string;
     amount: number;
+    amountAtoms?: string;
     minOut?: number;
     slippageBps?: number;
   },

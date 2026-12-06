@@ -1599,11 +1599,18 @@ func (e *Engine) sessionRealizedDrawdownSOL(ctx context.Context, cluster, wallet
 	}
 	c := normalizeCluster(cluster)
 	committedBySlot := map[uint64]float64{}
-	rows, err := e.db.QueryContext(ctx, `
+	normSessStrat := NormalizeSessionStrategyID(sess.StrategyID)
+	query := `
 SELECT round_slot, SUM(amount_sol)
 FROM mining_entries
-WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND created_at >= ?
-GROUP BY round_slot`, walletID, c, sess.CreatedAt)
+WHERE wallet_id = ? AND cluster = ? AND kind = 'commit' AND created_at >= ? AND COALESCE(status, '') != 'failed'`
+	args := []any{walletID, c, sess.CreatedAt}
+	if strings.TrimSpace(sess.StrategyID) != "" {
+		query += ` AND (strategy_id = ? OR strategy_id = ? OR strategy_id = '')`
+		args = append(args, strings.TrimSpace(sess.StrategyID), normSessStrat)
+	}
+	query += ` GROUP BY round_slot`
+	rows, err := e.db.QueryContext(ctx, query, args...)
 	if err == nil {
 		for rows.Next() {
 			var slot uint64
@@ -1624,7 +1631,7 @@ GROUP BY round_slot`, walletID, c, sess.CreatedAt)
 	cRows, err := e.db.QueryContext(ctx, `
 SELECT round_slot, SUM(amount_sol)
 FROM mining_entries
-WHERE wallet_id = ? AND cluster = ? AND kind = 'claim_sol' AND created_at >= ?
+WHERE wallet_id = ? AND cluster = ? AND kind = 'claim_sol' AND created_at >= ? AND COALESCE(status, '') != 'failed'
 GROUP BY round_slot`, walletID, c, sess.CreatedAt)
 	if err == nil {
 		for cRows.Next() {

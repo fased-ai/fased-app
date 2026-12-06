@@ -232,7 +232,7 @@ func (e *Engine) CreateSession(ctx context.Context, in SessionRecord) (SessionRe
 		WalletID:        strings.TrimSpace(in.WalletID),
 		WalletHandle:    strings.TrimSpace(in.WalletHandle),
 		Cluster:         c,
-		StrategyID:      CanonicalPresetID(in.StrategyID),
+		StrategyID:      NormalizeSessionStrategyID(in.StrategyID),
 		Mode:            normMode,
 		Status:          "active",
 		ScheduleMode:    schedMode,
