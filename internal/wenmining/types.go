@@ -581,31 +581,40 @@ type PortfolioResponse struct {
 
 // StakingOverviewResponse aggregates protocol WEN mining staking + user StakePosition.
 type StakingOverviewResponse struct {
-	Cluster             string  `json:"cluster"`
-	StakingAddress      string  `json:"stakingAddress"`
-	PositionAddress     string  `json:"positionAddress,omitempty"`
-	Phase               uint8   `json:"phase"`
-	Paused              bool    `json:"paused"`
-	MinStakeSat         float64 `json:"minStakeSat"`
-	TotalActiveSat      float64 `json:"totalActiveSat"`
-	TotalPendingSat     float64 `json:"totalPendingSat"`
-	PendingSolForBtc    float64 `json:"pendingSolForBtc"`
-	TotalBtcDistributed float64 `json:"totalBtcDistributed"`
-	StreamRemainingBtc  float64 `json:"streamRemainingBtc"`
-	StreamLastTs        int64   `json:"streamLastTs,omitempty"`
-	StreamEndTs         int64   `json:"streamEndTs"`
-	TreasuryLpBurned    float64 `json:"treasuryLpBurned,omitempty"`
-	TreasuryBtcBought   uint64  `json:"treasuryBtcBought,omitempty"`
-	UserActiveSat       float64 `json:"userActiveSat"`
-	UserPendingSat      float64 `json:"userPendingSat"`
-	PendingMatureAt     int64   `json:"pendingMatureAt"`
-	CanActivate         bool    `json:"canActivate"`
-	ClaimableBtc        float64 `json:"claimableBtc"`
-	WalletSatBalance    float64 `json:"walletSatBalance"`
-	WalletBtcBalance    float64 `json:"walletBtcBalance"`
-	SharePct            float64 `json:"sharePct"`
-	Source              string  `json:"source"`
-	ObservedAt          int64   `json:"observedAt"`
+	Cluster                  string  `json:"cluster"`
+	StakingAddress           string  `json:"stakingAddress"`
+	PositionAddress          string  `json:"positionAddress,omitempty"`
+	Phase                    uint8   `json:"phase"`
+	Paused                   bool    `json:"paused"`
+	MinStakeSat              float64 `json:"minStakeSat"`
+	TotalActiveSat           float64 `json:"totalActiveSat"`
+	TotalActiveSatAtoms      string  `json:"totalActiveSatAtoms,omitempty"`
+	TotalPendingSat          float64 `json:"totalPendingSat"`
+	TotalPendingSatAtoms     string  `json:"totalPendingSatAtoms,omitempty"`
+	PendingSolForBtc         float64 `json:"pendingSolForBtc"`
+	TotalBtcDistributed      float64 `json:"totalBtcDistributed"`
+	TotalBtcDistributedAtoms string  `json:"totalBtcDistributedAtoms,omitempty"`
+	StreamRemainingBtc       float64 `json:"streamRemainingBtc"`
+	StreamRemainingBtcAtoms  string  `json:"streamRemainingBtcAtoms,omitempty"`
+	StreamLastTs             int64   `json:"streamLastTs,omitempty"`
+	StreamEndTs              int64   `json:"streamEndTs"`
+	TreasuryLpBurned         float64 `json:"treasuryLpBurned,omitempty"`
+	TreasuryBtcBought        uint64  `json:"treasuryBtcBought,omitempty"`
+	UserActiveSat            float64 `json:"userActiveSat"`
+	UserActiveSatAtoms       string  `json:"userActiveSatAtoms,omitempty"`
+	UserPendingSat           float64 `json:"userPendingSat"`
+	UserPendingSatAtoms      string  `json:"userPendingSatAtoms,omitempty"`
+	PendingMatureAt          int64   `json:"pendingMatureAt"`
+	CanActivate              bool    `json:"canActivate"`
+	ClaimableBtc             float64 `json:"claimableBtc"`
+	ClaimableBtcAtoms        string  `json:"claimableBtcAtoms,omitempty"`
+	WalletSatBalance         float64 `json:"walletSatBalance"`
+	WalletSatAtoms           string  `json:"walletSatAtoms,omitempty"`
+	WalletBtcBalance         float64 `json:"walletBtcBalance"`
+	WalletBtcAtoms           string  `json:"walletBtcAtoms,omitempty"`
+	SharePct                 float64 `json:"sharePct"`
+	Source                   string  `json:"source"`
+	ObservedAt               int64   `json:"observedAt"`
 }
 
 // SimulateRequest runs the WEN exact near-miss simulator over settled rounds.
@@ -639,6 +648,7 @@ type SimulateResponse struct {
 	EstSat         float64           `json:"estSat"`
 	EstBTC         float64           `json:"estBtc,omitempty"`
 	SatPer001SOL   float64           `json:"satPer001Sol,omitempty"`
+	MaxDrawdownSOL float64           `json:"maxDrawdownSol,omitempty"`
 	TotalCommitted float64           `json:"totalCommitted"`
 	CumSeries      []float64         `json:"cumSeries,omitempty"`
 	Outcomes       []SimulateOutcome `json:"outcomes"`
@@ -1089,6 +1099,7 @@ type FcodStakingState struct {
 	EffectiveAssetsFcod   float64            `json:"effectiveAssetsFcod"`
 	EffectiveAssetsAtoms  string             `json:"effectiveAssetsAtoms,omitempty"`
 	StreamRemainingFcod   float64            `json:"streamRemainingFcod"`
+	StreamRemainingAtoms  string             `json:"streamRemainingAtoms,omitempty"`
 	StreamEndTs           int64              `json:"streamEndTs"`
 	StreamDurationSecs    int64              `json:"streamDurationSecs"`
 	XfcodSupply           float64            `json:"xfcodSupply"`
@@ -1101,7 +1112,9 @@ type FcodStakingState struct {
 	EpochCount            uint64             `json:"epochCount"`
 	AnnualizedApyPct      float64            `json:"annualizedApyPct"`
 	WalletFcodBalance     float64            `json:"walletFcodBalance"`
+	WalletFcodAtoms       string             `json:"walletFcodAtoms,omitempty"`
 	WalletXfcodBalance    float64            `json:"walletXfcodBalance"`
+	WalletXfcodAtoms      string             `json:"walletXfcodAtoms,omitempty"`
 	WalletPositionFcod    float64            `json:"walletPositionFcod"`
 	WalletSharePct        float64            `json:"walletSharePct"`
 	RateHistory           []FcodRatePoint    `json:"rateHistory"`
@@ -1118,6 +1131,7 @@ type FcodStakeActionRequest struct {
 	WalletID      string  `json:"walletId"`
 	Cluster       string  `json:"cluster,omitempty"`
 	Amount        float64 `json:"amount"`
+	AmountAtoms   string  `json:"amountAtoms,omitempty"`
 	MinOut        float64 `json:"minOut,omitempty"`
 	SlippageBps   uint16  `json:"slippageBps,omitempty"`
 	DryRunPreview bool    `json:"dryRunPreview,omitempty"`

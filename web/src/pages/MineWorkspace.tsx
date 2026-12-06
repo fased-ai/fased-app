@@ -2797,6 +2797,7 @@ export function MineWorkspace() {
   async function handleFcodStakeAction(
     kind: "deposit" | "redeem",
     amount: number,
+    amountAtoms?: string,
     stepUpToken?: string,
   ) {
     if (!selectedWalletId) return;
@@ -2808,12 +2809,12 @@ export function MineWorkspace() {
         kind === "deposit"
           ? await submitFcodStakeDeposit(
               core,
-              { walletId: selectedWalletId, cluster, amount },
+              { walletId: selectedWalletId, cluster, amount, amountAtoms },
               stepUpToken,
             )
           : await submitFcodStakeRedeem(
               core,
-              { walletId: selectedWalletId, cluster, amount },
+              { walletId: selectedWalletId, cluster, amount, amountAtoms },
               stepUpToken,
             );
       emitReceipt({
@@ -2838,7 +2839,7 @@ export function MineWorkspace() {
       const handled = maybeHandleStepUp(
         err,
         "execute",
-        (tok) => handleFcodStakeAction(kind, amount, tok),
+        (tok) => handleFcodStakeAction(kind, amount, amountAtoms, tok),
         stepUpToken,
       );
       if (!handled) {
@@ -3879,7 +3880,7 @@ export function MineWorkspace() {
           walletHandle: wallet?.handle ?? "",
           cluster,
           strategyId: `pipeline:${pipeline.id}`,
-          mode: "semi_auto",
+          mode: "auto",
           scheduleMode: "every",
           horizonLabel: `${durationHours}h`,
           startMode: "now",
@@ -6479,6 +6480,7 @@ export function MineWorkspace() {
               online={telemetryOnline}
               mainnetLocked={mainnetLocked}
               busy={busy}
+              error={error}
               unclaimedSatAtoms={(portfolio?.claimItems ?? []).reduce(
                 (acc, c) =>
                   acc +
@@ -6499,10 +6501,12 @@ export function MineWorkspace() {
               onClaimBtc={() => void handleStakeAction("claim_btc")}
               uncertain={stakeUncertain}
               onRecover={() => void handleStakeRecover()}
-              onFcodDeposit={(amt) =>
-                void handleFcodStakeAction("deposit", amt)
+              onFcodDeposit={(amt, atoms) =>
+                void handleFcodStakeAction("deposit", amt, atoms)
               }
-              onFcodRedeem={(amt) => void handleFcodStakeAction("redeem", amt)}
+              onFcodRedeem={(amt, atoms) =>
+                void handleFcodStakeAction("redeem", amt, atoms)
+              }
               onRefreshStaking={() => {
                 const walletAtCall = selectedWalletId;
                 if (!walletAtCall) return;

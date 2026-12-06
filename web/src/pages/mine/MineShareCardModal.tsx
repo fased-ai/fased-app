@@ -175,16 +175,26 @@ export function projectWensatStreamAt(
     };
   }
 
-  const remNum = Number(stakingSnap?.streamRemainingBtc ?? 0);
-  const claimNum = Number(stakingSnap?.claimableBtc ?? 0);
   const fallbackRemAtoms =
-    Number.isFinite(remNum) && remNum > 0
-      ? BigInt(Math.round(remNum * 1e8))
-      : 0n;
+    typeof stakingSnap?.streamRemainingBtcAtoms === "string" &&
+    STREAM_DEC_RE.test(stakingSnap.streamRemainingBtcAtoms)
+      ? BigInt(stakingSnap.streamRemainingBtcAtoms)
+      : (() => {
+          const remNum = Number(stakingSnap?.streamRemainingBtc ?? 0);
+          return Number.isFinite(remNum) && remNum > 0
+            ? BigInt(Math.round(remNum * 1e8))
+            : 0n;
+        })();
   const fallbackClaimAtoms =
-    Number.isFinite(claimNum) && claimNum > 0
-      ? BigInt(Math.round(claimNum * 1e8))
-      : 0n;
+    typeof stakingSnap?.claimableBtcAtoms === "string" &&
+    STREAM_DEC_RE.test(stakingSnap.claimableBtcAtoms)
+      ? BigInt(stakingSnap.claimableBtcAtoms)
+      : (() => {
+          const claimNum = Number(stakingSnap?.claimableBtc ?? 0);
+          return Number.isFinite(claimNum) && claimNum > 0
+            ? BigInt(Math.round(claimNum * 1e8))
+            : 0n;
+        })();
 
   if (!stakingSnap || !Number.isFinite(nowSec)) {
     return {
@@ -198,17 +208,35 @@ export function projectWensatStreamAt(
   const obsSecNum =
     rawObs > 1e12 ? Math.floor(rawObs / 1000) : Math.floor(rawObs);
   const curSecNum = Math.floor(nowSec);
-  const poolActiveNum = Number(stakingSnap.totalActiveSat ?? 0);
-  const userActiveNum = Number(stakingSnap.userActiveSat ?? 0);
+  const poolActiveAtoms =
+    typeof stakingSnap.totalActiveSatAtoms === "string" &&
+    STREAM_DEC_RE.test(stakingSnap.totalActiveSatAtoms)
+      ? BigInt(stakingSnap.totalActiveSatAtoms)
+      : (() => {
+          const poolActiveNum = Number(stakingSnap.totalActiveSat ?? 0);
+          return Number.isFinite(poolActiveNum) && poolActiveNum > 0
+            ? BigInt(Math.round(poolActiveNum * 1e9))
+            : 0n;
+        })();
+  const userActiveAtoms =
+    typeof stakingSnap.userActiveSatAtoms === "string" &&
+    STREAM_DEC_RE.test(stakingSnap.userActiveSatAtoms)
+      ? BigInt(stakingSnap.userActiveSatAtoms)
+      : (() => {
+          const userActiveNum = Number(stakingSnap.userActiveSat ?? 0);
+          return Number.isFinite(userActiveNum) && userActiveNum > 0
+            ? BigInt(Math.round(userActiveNum * 1e9))
+            : 0n;
+        })();
   const streamEndNum = Number(stakingSnap.streamEndTs ?? 0);
   const effectiveEnd =
-    stakingSnap.phase === 3 && fallbackRemAtoms > 0n && poolActiveNum > 0
+    stakingSnap.phase === 3 && fallbackRemAtoms > 0n && poolActiveAtoms > 0n
       ? curSecNum
       : streamEndNum;
 
   if (
     fallbackRemAtoms <= 0n ||
-    poolActiveNum <= 0 ||
+    poolActiveAtoms <= 0n ||
     obsSecNum <= 0 ||
     curSecNum <= obsSecNum ||
     effectiveEnd <= obsSecNum
@@ -229,9 +257,6 @@ export function projectWensatStreamAt(
       : (fallbackRemAtoms * (curBig - obsBig)) / (endBig - obsBig);
   const liveRem =
     fallbackRemAtoms > deltaRelease ? fallbackRemAtoms - deltaRelease : 0n;
-  const poolActiveAtoms = BigInt(Math.round(poolActiveNum * 1e9));
-  const userActiveAtoms =
-    userActiveNum > 0 ? BigInt(Math.round(userActiveNum * 1e9)) : 0n;
   const userDelta =
     userActiveAtoms > 0n && poolActiveAtoms > 0n
       ? (deltaRelease * userActiveAtoms) / poolActiveAtoms

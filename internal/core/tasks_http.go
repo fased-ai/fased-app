@@ -503,102 +503,148 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 		}
 
 		var dec wenmining.TrendDecision
-		switch strategyID {
-		case "contrarian-ev":
-			bestIdx := uint8(2)
-			bestEV := 0.0
-			evSource := "round"
-			if !round.CrowdHidden {
-				for _, bk := range round.Buckets {
-					if bk.EVMultiple > bestEV {
-						bestEV = bk.EVMultiple
-						bestIdx = bk.Index
-					}
+		var savedCommitWeights *[5]uint16
+		var savedCommitCurve []float64
+		var savedCommitID string
+		if saved, ok := mEng.GetSavedStrategy(ctx, strategyID); ok {
+			roundStart := int64(0)
+			if round.EndsAt > 600 {
+				roundStart = round.EndsAt - 600
+			} else if round.LiveRaceStartSec > 0 {
+				roundStart = round.LiveRaceStartSec
+			}
+			if !wenmining.IsInUTCWindows(roundStart, saved.UTCWindows) {
+				return tasks.RunOutput{
+					Status:          "completed",
+					ActionTaken:     "mining_strategy_skip",
+					DecisionSummary: fmt.Sprintf("Saved strategy %s skipped slot %d (outside UTC window)", saved.Name, round.RoundSlot),
+				}, nil
+			}
+			var priorMoves []float64
+			if streak, sErr := mEng.ListStreak(ctx, 24); sErr == nil {
+				for _, sr := range streak {
+					priorMoves = append(priorMoves, float64(sr.MoveBps))
 				}
-			} else if lb, lErr := mEng.Leaderboard(ctx, cluster, "24h"); lErr == nil && len(lb.Rounds) >= 6 {
-				// On live pre-reveal rounds, bucket commitments are cryptographically hidden on-chain.
-				// Derive contrarian edge from real historical settled hit-rate vs crowd stake share.
-				var winCounts [5]float64
-				var crowdSum [5]float64
-				var validRounds float64
-				for _, sr := range lb.Rounds {
-					if sr.WinningRange == nil || *sr.WinningRange > 4 {
-						continue
-					}
-					validRounds++
-					winCounts[*sr.WinningRange]++
-					for i := range 5 {
-						if i < len(sr.CrowdShares) {
-							crowdSum[i] += sr.CrowdShares[i]
+			}
+			if !wenmining.EvalStrategyConditions(saved.Conditions, priorMoves) {
+				return tasks.RunOutput{
+					Status:          "completed",
+					ActionTaken:     "mining_strategy_skip",
+					DecisionSummary: fmt.Sprintf("Saved strategy %s skipped slot %d (conditions not met)", saved.Name, round.RoundSlot),
+				}, nil
+			}
+			resolved := wenmining.ResolveStrategyBuckets(saved.Buckets, saved.Rules, priorMoves)
+			savedCommitWeights = &resolved
+			savedCommitCurve = wenmining.CurveFromBuckets(resolved)
+			savedCommitID = saved.ID
+			domBucket := wenmining.DominantBucket(resolved)
+			dec = wenmining.TrendDecision{
+				Action:          "commit",
+				SelectedPreset:  saved.ID,
+				SelectedBucket:  domBucket,
+				TrendRegime:     saved.Mode,
+				Reason:          fmt.Sprintf("Saved strategy %s (%s) active on slot %d", saved.Name, wenmining.BucketCodes[domBucket], round.RoundSlot),
+				RecommendedSOL:  baseSOL,
+				SignalTriggered: true,
+			}
+		} else {
+			switch strategyID {
+			case "contrarian-ev":
+				bestIdx := uint8(2)
+				bestEV := 0.0
+				evSource := "round"
+				if !round.CrowdHidden {
+					for _, bk := range round.Buckets {
+						if bk.EVMultiple > bestEV {
+							bestEV = bk.EVMultiple
+							bestIdx = bk.Index
 						}
 					}
-				}
-				if validRounds >= 6 {
-					evSource = "settled-24h"
-					for i := range 5 {
-						histHit := winCounts[i] / validRounds
-						histCrowd := crowdSum[i] / validRounds
-						if histCrowd >= 0.05 {
-							edge := histHit / histCrowd
-							if edge > bestEV {
-								bestEV = edge
-								bestIdx = uint8(i)
+				} else if lb, lErr := mEng.Leaderboard(ctx, cluster, "24h"); lErr == nil && len(lb.Rounds) >= 6 {
+					// On live pre-reveal rounds, bucket commitments are cryptographically hidden on-chain.
+					// Derive contrarian edge from real historical settled hit-rate vs crowd stake share.
+					var winCounts [5]float64
+					var crowdSum [5]float64
+					var validRounds float64
+					for _, sr := range lb.Rounds {
+						if sr.WinningRange == nil || *sr.WinningRange > 4 {
+							continue
+						}
+						validRounds++
+						winCounts[*sr.WinningRange]++
+						for i := range 5 {
+							if i < len(sr.CrowdShares) {
+								crowdSum[i] += sr.CrowdShares[i]
+							}
+						}
+					}
+					if validRounds >= 6 {
+						evSource = "settled-24h"
+						for i := range 5 {
+							histHit := winCounts[i] / validRounds
+							histCrowd := crowdSum[i] / validRounds
+							if histCrowd >= 0.05 {
+								edge := histHit / histCrowd
+								if edge > bestEV {
+									bestEV = edge
+									bestIdx = uint8(i)
+								}
 							}
 						}
 					}
 				}
+				if bestEV < 1.15 {
+					return tasks.RunOutput{
+						Status:          "completed",
+						ActionTaken:     "mining_ev_skip",
+						DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (%s max EV=%.2fx < 1.15x)", round.RoundSlot, evSource, bestEV),
+					}, nil
+				}
+				dec = wenmining.TrendDecision{
+					Action:          "commit",
+					SelectedPreset:  "wide",
+					SelectedBucket:  bestIdx,
+					TrendRegime:     "contrarian",
+					Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenmining.BucketCodes[bestIdx], evSource, bestEV),
+					RecommendedSOL:  baseSOL,
+					SignalTriggered: true,
+				}
+			case "det-band":
+				preset := "wide"
+				bucket := uint8(2)
+				innerThresh := max(5, round.InnerBps)
+				outerThresh := max(20, round.OuterBps)
+				trendThresh := max(innerThresh*2, 10)
+				switch {
+				case volBps <= innerThresh+3 && round.MoveBps > -trendThresh && round.MoveBps < trendThresh:
+					preset = "center"
+					bucket = 2
+				case round.MoveBps >= trendThresh:
+					preset = "trend-up"
+					bucket = 3
+				case round.MoveBps <= -trendThresh:
+					preset = "trend-down"
+					bucket = 1
+				case volBps >= outerThresh+8:
+					preset = "tails"
+					bucket = 0
+				}
+				dec = wenmining.TrendDecision{
+					Action:          "commit",
+					SelectedPreset:  preset,
+					SelectedBucket:  bucket,
+					TrendRegime:     fmt.Sprintf("det-band(vol=%dbps)", volBps),
+					Reason:          fmt.Sprintf("Det-Band chose %s (move=%dbps, vol=%dbps)", preset, round.MoveBps, volBps),
+					RecommendedSOL:  baseSOL,
+					SignalTriggered: true,
+				}
+			default:
+				evalStrat := strategyID
+				if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
+					evalStrat = "wide"
+				}
+				dec = wenmining.EvaluateTrendDecision(evalStrat, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
 			}
-			if bestEV < 1.15 {
-				return tasks.RunOutput{
-					Status:          "completed",
-					ActionTaken:     "mining_ev_skip",
-					DecisionSummary: fmt.Sprintf("Contrarian-EV skipped slot %d (%s max EV=%.2fx < 1.15x)", round.RoundSlot, evSource, bestEV),
-				}, nil
-			}
-			dec = wenmining.TrendDecision{
-				Action:          "commit",
-				SelectedPreset:  "wide",
-				SelectedBucket:  bestIdx,
-				TrendRegime:     "contrarian",
-				Reason:          fmt.Sprintf("Contrarian-EV selected bucket %s (%s EV=%.2fx)", wenmining.BucketCodes[bestIdx], evSource, bestEV),
-				RecommendedSOL:  baseSOL,
-				SignalTriggered: true,
-			}
-		case "det-band":
-			preset := "wide"
-			bucket := uint8(2)
-			innerThresh := max(5, round.InnerBps)
-			outerThresh := max(20, round.OuterBps)
-			trendThresh := max(innerThresh*2, 10)
-			switch {
-			case volBps <= innerThresh+3 && round.MoveBps > -trendThresh && round.MoveBps < trendThresh:
-				preset = "center"
-				bucket = 2
-			case round.MoveBps >= trendThresh:
-				preset = "trend-up"
-				bucket = 3
-			case round.MoveBps <= -trendThresh:
-				preset = "trend-down"
-				bucket = 1
-			case volBps >= outerThresh+8:
-				preset = "tails"
-				bucket = 0
-			}
-			dec = wenmining.TrendDecision{
-				Action:          "commit",
-				SelectedPreset:  preset,
-				SelectedBucket:  bucket,
-				TrendRegime:     fmt.Sprintf("det-band(vol=%dbps)", volBps),
-				Reason:          fmt.Sprintf("Det-Band chose %s (move=%dbps, vol=%dbps)", preset, round.MoveBps, volBps),
-				RecommendedSOL:  baseSOL,
-				SignalTriggered: true,
-			}
-		default:
-			evalStrat := strategyID
-			if strategyID == "adaptive-trend" || strategyID == "fasedscript-miner" {
-				evalStrat = "wide"
-			}
-			dec = wenmining.EvaluateTrendDecision(evalStrat, task.Constraints.StopOnReversal, round.MoveBps, volBps, round, baseSOL)
 		}
 
 		if dec.Action == "pause" {
@@ -629,18 +675,24 @@ func (s *Store) runTaskDomainCore(ctx context.Context, task tasks.Task, input ta
 				}, nil
 			}
 			var selPtr *uint8
-			if strategyID == "contrarian-ev" || dec.SelectedPreset == "" {
+			if savedCommitWeights == nil && (strategyID == "contrarian-ev" || dec.SelectedPreset == "") {
 				selCopy := dec.SelectedBucket
 				selPtr = &selCopy
 			}
+			commitStratID := dec.SelectedPreset
+			if savedCommitID != "" {
+				commitStratID = savedCommitID
+			}
 			_, led, cErr := mEng.SubmitCommit(ctx, wenmining.CommitRequest{
-				WalletID:   walletID,
-				Cluster:    cluster,
-				AmountSOL:  dec.RecommendedSOL,
-				Selection:  selPtr,
-				StrategyID: dec.SelectedPreset,
-				Autonomous: true,
-				TaskID:     task.ID,
+				WalletID:      walletID,
+				Cluster:       cluster,
+				AmountSOL:     dec.RecommendedSOL,
+				Selection:     selPtr,
+				BucketWeights: savedCommitWeights,
+				Curve:         savedCommitCurve,
+				StrategyID:    commitStratID,
+				Autonomous:    true,
+				TaskID:        task.ID,
 			})
 			if cErr != nil || led == nil {
 				if tEng != nil && tEng.Store() != nil {

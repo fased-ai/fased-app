@@ -162,6 +162,71 @@ function smoothCurve(
   return d;
 }
 
+export function computeFcodApyPct({
+  configured,
+  isStreaming,
+  annualizedApyPct,
+  liveStreamRemainingFcod,
+  effectiveAssetsFcod,
+  streamEndTs,
+  nowSec,
+  totalBuybackFcod,
+  buybacks,
+  streamDays,
+}: {
+  configured: boolean;
+  isStreaming: boolean;
+  annualizedApyPct?: number | null;
+  liveStreamRemainingFcod: number;
+  effectiveAssetsFcod: number;
+  streamEndTs: number;
+  nowSec: number;
+  totalBuybackFcod: number;
+  buybacks: readonly { blockTime?: number }[];
+  streamDays: number;
+}): { apyPct: number | null; isHistorical: boolean } {
+  if (
+    configured &&
+    isStreaming &&
+    typeof annualizedApyPct === "number" &&
+    Number.isFinite(annualizedApyPct) &&
+    annualizedApyPct > 0.01
+  ) {
+    return { apyPct: Math.min(9999, annualizedApyPct), isHistorical: false };
+  }
+  if (
+    configured &&
+    isStreaming &&
+    liveStreamRemainingFcod > 0 &&
+    effectiveAssetsFcod > 0 &&
+    streamEndTs > nowSec
+  ) {
+    const remSec = Math.max(60, streamEndTs - nowSec);
+    const apy =
+      (liveStreamRemainingFcod / effectiveAssetsFcod) *
+      (31_536_000 / remSec) *
+      100;
+    if (Number.isFinite(apy) && apy > 0.01) {
+      return { apyPct: Math.min(9999, apy), isHistorical: false };
+    }
+  }
+  if (configured && totalBuybackFcod > 0 && effectiveAssetsFcod > 0) {
+    const times = buybacks
+      .map((b) => Number(b?.blockTime ?? 0))
+      .filter((ts) => ts > 0);
+    const spanDays =
+      times.length >= 2
+        ? Math.max(7, (Math.max(...times) - Math.min(...times)) / 86400 + 7)
+        : Math.max(7, buybacks.length * (streamDays || 7));
+    const apy =
+      (totalBuybackFcod / effectiveAssetsFcod) * (365 / spanDays) * 100;
+    if (Number.isFinite(apy) && apy > 0.01) {
+      return { apyPct: Math.min(9999, apy), isHistorical: true };
+    }
+  }
+  return { apyPct: null, isHistorical: false };
+}
+
 export interface MineFcodStakingPanelProps {
   fcodState: FcodStakingState | null;
   cluster: string;
@@ -169,9 +234,10 @@ export interface MineFcodStakingPanelProps {
   online: boolean;
   mainnetLocked: boolean;
   busy: boolean;
+  error?: string;
   assetSwitcher: ReactNode;
-  onDeposit: (amountFcod: number) => void;
-  onRedeem: (amountXfcod: number) => void;
+  onDeposit: (amountFcod: number, amountAtoms?: string) => void;
+  onRedeem: (amountXfcod: number, amountAtoms?: string) => void;
   onAddWallet?: () => void;
   onNavigateMine?: () => void;
 }
@@ -183,6 +249,7 @@ export function MineFcodStakingPanel({
   online,
   mainnetLocked,
   busy,
+  error = "",
   assetSwitcher,
   onDeposit,
   onRedeem,
@@ -197,6 +264,7 @@ export function MineFcodStakingPanel({
     "stake",
   );
   const [amountInput, setAmountInput] = useState("100");
+  const [exactAtoms, setExactAtoms] = useState<string | null>(null);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [nowSec, setNowSec] = useState(() => Math.floor(Date.now() / 1000));
 
@@ -204,6 +272,7 @@ export function MineFcodStakingPanel({
     if (next === mode) return;
     setMode(next);
     setAmountInput("");
+    setExactAtoms(null);
   };
 
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
@@ -322,47 +391,19 @@ export function MineFcodStakingPanel({
   const totalBuybackSol = fcodState?.totalBuybackSol ?? 0;
   const totalBuybackFcod = fcodState?.totalBuybackFcod ?? 0;
 
-  let isHistoricalApy = false;
-  const fcodApyPct = (() => {
-    if (
-      configured &&
-      typeof fcodState?.annualizedApyPct === "number" &&
-      Number.isFinite(fcodState.annualizedApyPct) &&
-      fcodState.annualizedApyPct > 0.01 &&
-      fcodState.annualizedApyPct < 10_000
-    ) {
-      return fcodState.annualizedApyPct;
-    }
-    if (
-      configured &&
-      liveStreamRemainingFcod > 0 &&
-      effectiveAssetsFcod > 0 &&
-      streamEndTs > nowSec
-    ) {
-      const remSec = Math.max(60, streamEndTs - nowSec);
-      const apy =
-        (liveStreamRemainingFcod / effectiveAssetsFcod) *
-        (31_536_000 / remSec) *
-        100;
-      if (Number.isFinite(apy) && apy > 0.01 && apy < 10_000) return apy;
-    }
-    if (configured && totalBuybackFcod > 0 && effectiveAssetsFcod > 0) {
-      const times = buybacks
-        .map((b) => Number(b?.blockTime ?? 0))
-        .filter((ts) => ts > 0);
-      const spanDays =
-        times.length >= 2
-          ? Math.max(7, (Math.max(...times) - Math.min(...times)) / 86400 + 7)
-          : Math.max(7, buybacks.length * (policy.streamDays || 7));
-      const apy =
-        (totalBuybackFcod / effectiveAssetsFcod) * (365 / spanDays) * 100;
-      if (Number.isFinite(apy) && apy > 0.01 && apy < 10_000) {
-        isHistoricalApy = true;
-        return apy;
-      }
-    }
-    return null;
-  })();
+  const { apyPct: fcodApyPct, isHistorical: isHistoricalApy } =
+    computeFcodApyPct({
+      configured,
+      isStreaming,
+      annualizedApyPct: fcodState?.annualizedApyPct,
+      liveStreamRemainingFcod,
+      effectiveAssetsFcod,
+      streamEndTs,
+      nowSec,
+      totalBuybackFcod,
+      buybacks,
+      streamDays: policy.streamDays || 7,
+    });
   const fcodApyLabel =
     fcodApyPct !== null
       ? `${fcodApyPct >= 100 ? fcodApyPct.toFixed(0) : fcodApyPct.toFixed(1)}%`
@@ -465,12 +506,38 @@ export function MineFcodStakingPanel({
   }, [configured, parsedAmount, estOut, mode, totalShares, walletXfcod]);
 
   const applyPct = (pct: number) => {
+    const rawAtomsStr =
+      mode === "stake"
+        ? fcodState?.walletFcodAtoms
+        : fcodState?.walletXfcodAtoms;
+    const scale = 10n ** BigInt(fcodDecimals);
+    if (rawAtomsStr && /^[0-9]+$/.test(rawAtomsStr)) {
+      const balAtoms = BigInt(rawAtomsStr);
+      if (balAtoms <= 0n) return;
+      let targetAtoms = pct >= 100 ? balAtoms : (balAtoms * BigInt(pct)) / 100n;
+      if (mode === "stake" && balAtoms >= scale && targetAtoms < scale) {
+        targetAtoms = scale;
+      }
+      if (targetAtoms > 0n) {
+        const whole = targetAtoms / scale;
+        const frac = (targetAtoms % scale)
+          .toString()
+          .padStart(fcodDecimals, "0")
+          .replace(/0+$/, "");
+        setAmountInput(frac ? `${whole}.${frac}` : `${whole}`);
+        setExactAtoms(targetAtoms.toString());
+        return;
+      }
+    }
     if (sourceBalance <= 0) return;
     let target = pct >= 100 ? sourceBalance : (sourceBalance * pct) / 100;
     if (mode === "stake" && sourceBalance >= 1 && target < 1) {
       target = 1;
     }
-    if (target > 0) setAmountInput(formatExactInput(target));
+    if (target > 0) {
+      setExactAtoms(null);
+      setAmountInput(formatExactInput(target));
+    }
   };
 
   const streamRemSec = isStreaming ? Math.max(0, streamEndTs - nowSec) : 0;
@@ -1524,7 +1591,10 @@ export function MineFcodStakingPanel({
                         }
                         inputMode="decimal"
                         value={amountInput}
-                        onChange={(e) => setAmountInput(e.target.value)}
+                        onChange={(e) => {
+                          setExactAtoms(null);
+                          setAmountInput(e.target.value);
+                        }}
                       />
                       <span>{mode === "stake" ? "FCOD" : "xFCOD"}</span>
                     </label>
@@ -1604,6 +1674,11 @@ export function MineFcodStakingPanel({
                         </div>
                       )}
                     </dl>
+                    {error && (
+                      <div className="wrx-err" role="alert">
+                        {error}
+                      </div>
+                    )}
                     {mode === "stake" && fcodState && walletFcod < 1 && (
                       <p
                         className="wrx-muted-line"
@@ -1625,8 +1700,11 @@ export function MineFcodStakingPanel({
                     disabled={busy || !validAmount || parsedAmount === null}
                     onClick={() => {
                       if (parsedAmount === null) return;
-                      if (mode === "stake") onDeposit(parsedAmount);
-                      else onRedeem(parsedAmount);
+                      if (mode === "stake") {
+                        onDeposit(parsedAmount, exactAtoms ?? undefined);
+                      } else {
+                        onRedeem(parsedAmount, exactAtoms ?? undefined);
+                      }
                     }}
                   >
                     {busy

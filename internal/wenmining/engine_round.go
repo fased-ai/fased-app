@@ -654,7 +654,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		} else {
 			streakSlot = round.RoundSlot
 			sel := preview.DominantBucket
-			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, "", "broadcasting")
+			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, NormalizeSessionStrategyID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, "", "broadcasting")
 			waIDs = append(waIDs, id)
 		}
 		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
@@ -772,7 +772,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			SaltHex:              prepLegs[0].saltHex,
 			PrependOpenRound:     prependOpenRound,
 			GovernanceConfigAddr: govConfigAddr,
-			StrategyID:           CanonicalPresetID(req.StrategyID),
+			StrategyID:           NormalizeSessionStrategyID(req.StrategyID),
 		}
 		if len(prepLegs) > 1 {
 			wmReq.CommitItems = make([]custody.WENMiningCommitItem, 0, len(prepLegs))
@@ -835,7 +835,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 					 (review_id, wallet_id, cluster, round_slot, shard_id, page, entry_row, nonce, selection, strategy_id, amount_sol, salt_hex, created_at)
 					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 					rev.ID, req.WalletID, c, int64(round.RoundSlot), int(shardID), int(curBaseIdx/onchain.WENMiningPageEntries),
-					int(curBaseIdx%onchain.WENMiningPageEntries), int64(prepLegs[0].nonce), int(prepLegs[0].leg.Selection), CanonicalPresetID(req.StrategyID),
+					int(curBaseIdx%onchain.WENMiningPageEntries), int64(prepLegs[0].nonce), int(prepLegs[0].leg.Selection), NormalizeSessionStrategyID(req.StrategyID),
 					float64(totalLamports)/1e9, sealedPayload, nowSec,
 				)
 			}
@@ -846,7 +846,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 		for idx, pl := range prepLegs {
 			entryIndex := curBaseIdx + uint32(idx)
 			sel := pl.leg.Selection
-			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), pl.nonce, false, false, "commit", &sel, CanonicalPresetID(req.StrategyID), float64(pl.leg.AmountLamports)/1e9, 0, 0, pl.saltHex, "", "broadcasting")
+			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), pl.nonce, false, false, "commit", &sel, NormalizeSessionStrategyID(req.StrategyID), float64(pl.leg.AmountLamports)/1e9, 0, 0, pl.saltHex, "", "broadcasting")
 			waIDs = append(waIDs, id)
 		}
 		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))

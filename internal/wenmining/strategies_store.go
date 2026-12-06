@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"math/big"
 	"strings"
 	"time"
 )
@@ -190,7 +191,8 @@ func normalizeBucketsSum(raw [5]uint16) [5]uint16 {
 	return out
 }
 
-func isInUTCWindows(unixSec int64, windows []StrategyUTCWindow) bool {
+// IsInUTCWindows reports whether unixSec falls within at least one UTC minute window.
+func IsInUTCWindows(unixSec int64, windows []StrategyUTCWindow) bool {
 	if len(windows) == 0 || unixSec <= 0 {
 		return true
 	}
@@ -213,6 +215,10 @@ func isInUTCWindows(unixSec int64, windows []StrategyUTCWindow) bool {
 		}
 	}
 	return false
+}
+
+func isInUTCWindows(unixSec int64, windows []StrategyUTCWindow) bool {
+	return IsInUTCWindows(unixSec, windows)
 }
 
 func computeStrategyMetric(metric string, lookbackMinutes int, priorMovesBps []float64) (float64, bool) {
@@ -245,7 +251,8 @@ func computeStrategyMetric(metric string, lookbackMinutes int, priorMovesBps []f
 	}
 }
 
-func evalStrategyConditions(conds []StrategyCondition, priorMovesBps []float64) bool {
+// EvalStrategyConditions returns true when all strategy lookback conditions pass against prior moves.
+func EvalStrategyConditions(conds []StrategyCondition, priorMovesBps []float64) bool {
 	if len(conds) == 0 {
 		return true
 	}
@@ -270,9 +277,10 @@ func evalStrategyConditions(conds []StrategyCondition, priorMovesBps []float64) 
 	return true
 }
 
-func resolveStrategyBuckets(base [5]uint16, rules []StrategyRule, priorMovesBps []float64) [5]uint16 {
+// ResolveStrategyBuckets evaluates conditional rule overrides in order and returns active bps weights.
+func ResolveStrategyBuckets(base [5]uint16, rules []StrategyRule, priorMovesBps []float64) [5]uint16 {
 	for _, rule := range rules {
-		if len(rule.When) > 0 && evalStrategyConditions(rule.When, priorMovesBps) {
+		if len(rule.When) > 0 && EvalStrategyConditions(rule.When, priorMovesBps) {
 			if rule.WeightsBps != ([5]uint16{}) {
 				return normalizeBucketsSum(rule.WeightsBps)
 			}
@@ -286,6 +294,14 @@ func resolveStrategyBuckets(base [5]uint16, rules []StrategyRule, priorMovesBps 
 	return base
 }
 
+func evalStrategyConditions(conds []StrategyCondition, priorMovesBps []float64) bool {
+	return EvalStrategyConditions(conds, priorMovesBps)
+}
+
+func resolveStrategyBuckets(base [5]uint16, rules []StrategyRule, priorMovesBps []float64) [5]uint16 {
+	return ResolveStrategyBuckets(base, rules, priorMovesBps)
+}
+
 // SimulateStrategy evaluates the WEN exact + near-miss scoring formula chronologically across settled rounds with zero lookahead.
 func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (SimulateResponse, error) {
 	baseWeightsBps := normalizeBucketsSum(req.BucketsBps)
@@ -297,12 +313,33 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 		perRound = 0.05
 	}
 	limit := req.Limit
-	if limit <= 0 || limit > 240 {
+	if limit <= 0 {
 		limit = 24
+	} else if limit > 2000 {
+		limit = 2000
 	}
 	rounds, err := e.ListStreak(ctx, limit)
 	if err != nil {
 		return SimulateResponse{}, err
+	}
+	settledBySlot := make(map[uint64]LeaderboardRound)
+	if e.db != nil {
+		if sRows, sErr := e.db.QueryContext(
+			ctx,
+			`SELECT payload_json FROM mining_settled_rounds WHERE stage = 3 ORDER BY round_slot DESC LIMIT ?`,
+			limit,
+		); sErr == nil {
+			for sRows.Next() {
+				var raw string
+				if sRows.Scan(&raw) == nil {
+					var lr LeaderboardRound
+					if json.Unmarshal([]byte(raw), &lr) == nil && lr.RoundSlot > 0 {
+						settledBySlot[lr.RoundSlot] = lr
+					}
+				}
+			}
+			_ = sRows.Close()
+		}
 	}
 	if len(rounds) == 0 {
 		if cResp, cErr := e.GetCandles(ctx, "10m", limit); cErr == nil && len(cResp.Candles) > 0 {
@@ -336,7 +373,7 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 		}
 	}
 
-	var totalCommitted, totalReturned, exactStakeSum, creditSum, estSat, cumNet float64
+	var totalCommitted, totalReturned, exactStakeSum, creditSum, estSat, estBtc, cumNet, peakNet, maxDrawdownSOL float64
 	outcomes := make([]SimulateOutcome, 0, len(rounds))
 	cumSeries := make([]float64, 0, len(rounds))
 	priorMoves := make([]float64, 0, len(rounds))
@@ -463,14 +500,53 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 		returned := perRound * roundRet
 		totalReturned += returned
 		cumNet += returned - perRound
+		if cumNet > peakNet {
+			peakNet = cumNet
+		}
+		if dd := peakNet - cumNet; dd > maxDrawdownSOL {
+			maxDrawdownSOL = dd
+		}
 		cumSeries = append(cumSeries, math.Round(cumNet*1e6)/1e6)
 		creditSum += roundCredit
 		pool := math.Max(1.0, r.PoolSOL)
 		minerSat := r.MinerSat
+		var minerBtc float64
+		var shareRatio float64
+		if sr, ok := settledBySlot[r.RoundSlot]; ok {
+			if minerSat <= 0 && sr.MinerSat > 0 {
+				minerSat = sr.MinerSat
+			}
+			if sr.MinerBtcTotal > 0 {
+				minerBtc = sr.MinerBtcTotal
+			}
+			if cwRaw := strings.TrimSpace(sr.TotalCreditWeight); cwRaw != "" {
+				if cwInt, cwOK := new(big.Int).SetString(cwRaw, 10); cwOK && cwInt.Sign() > 0 {
+					cwFloat, _ := new(big.Float).SetInt(cwInt).Float64()
+					myWeight := perRound * 1e9 * roundCredit * 1e6
+					if cwFloat+myWeight > 0 {
+						shareRatio = myWeight / (cwFloat + myWeight)
+					}
+				}
+			}
+			if shareRatio == 0 && sr.PoolSOL > 0 {
+				estPoolCredSol := sr.ExactWinStakeSOL
+				if estPoolCredSol <= 0 {
+					estPoolCredSol = sr.PoolSOL * 0.25
+				}
+				denom := math.Max(1e-9, estPoolCredSol+perRound*roundCredit)
+				shareRatio = (perRound * roundCredit) / denom
+			}
+		}
 		if minerSat <= 0 {
 			minerSat = 120.0
 		}
-		estSat += minerSat * ((perRound * roundCredit) / (pool + perRound*roundCredit))
+		if shareRatio == 0 {
+			shareRatio = (perRound * roundCredit) / (pool + perRound*roundCredit)
+		}
+		estSat += minerSat * shareRatio
+		if minerBtc > 0 {
+			estBtc += minerBtc * shareRatio
+		}
 		outcomes = append(outcomes, SimulateOutcome{
 			RoundSlot:    r.RoundSlot,
 			WinningRange: &wCopy,
@@ -491,10 +567,16 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 	exactHit := 0.0
 	retained := 100.0
 	satPer001 := 0.0
+	netSpend := math.Max(0, totalCommitted-totalReturned)
 	if totalCommitted > 0 {
 		exactHit = (exactStakeSum / totalCommitted) * 100.0
 		retained = (totalReturned / totalCommitted) * 100.0
-		satPer001 = (estSat / totalCommitted) * 0.01
+		if estSat > 0 && netSpend > 1e-6 {
+			satPer001 = (estSat / netSpend) * 0.01
+		}
+	}
+	if estBtc <= 0 && estSat > 0 {
+		estBtc = estSat * 0.00000002
 	}
 	avgCredit := 0.0
 	if n > 0 {
@@ -508,8 +590,9 @@ func (e *Engine) SimulateStrategy(ctx context.Context, req SimulateRequest) (Sim
 		RetainedPct:    math.Round(retained*100) / 100.0,
 		NetSOL:         math.Round((totalReturned-totalCommitted)*1e6) / 1e6,
 		EstSat:         math.Round(estSat*1000) / 1000.0,
-		EstBTC:         math.Round((estSat*0.00000002)*1e8) / 1e8,
+		EstBTC:         math.Round(estBtc*1e8) / 1e8,
 		SatPer001SOL:   math.Round(satPer001*1000) / 1000.0,
+		MaxDrawdownSOL: math.Round(maxDrawdownSOL*1e6) / 1e6,
 		TotalCommitted: math.Round(totalCommitted*1e6) / 1e6,
 		CumSeries:      cumSeries,
 		Outcomes:       outcomes,

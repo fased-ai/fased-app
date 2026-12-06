@@ -40,6 +40,11 @@ function shortAddr(addr: string): string {
   return `${addr.slice(0, 4)}…${addr.slice(-4)}`;
 }
 
+function parseExactAtoms(raw?: string | null): bigint | null {
+  if (typeof raw !== "string" || !/^[0-9]+$/.test(raw.trim())) return null;
+  return BigInt(raw.trim());
+}
+
 function satToAtomsBig(sat?: number | null): bigint {
   if (typeof sat !== "number" || !Number.isFinite(sat) || sat <= 0) return 0n;
   return BigInt(Math.round(sat * 1e9));
@@ -141,8 +146,9 @@ export function computeStakeProjection({
   phase: number;
 }): StakeProjectionResult {
   const totalStakedAtoms = activeBig + pendingBig;
-  const stakeBlocked = Boolean(paused || phase === 3);
+  const stakeBlocked = Boolean(paused || phase === 3 || phase === 255);
   const validStakeAmount =
+    hasStakingState &&
     !stakeBlocked &&
     parsedAtoms !== null &&
     parsedAtoms >= minStakeAtoms &&
@@ -152,11 +158,11 @@ export function computeStakeProjection({
       ? totalStakedAtoms - parsedAtoms
       : -1n;
   const validUnstakeAmount =
+    hasStakingState &&
     parsedAtoms !== null &&
     parsedAtoms > 0n &&
-    (!hasStakingState ||
-      (parsedAtoms <= totalStakedAtoms &&
-        (unstakeRemaining === 0n || unstakeRemaining >= minStakeAtoms)));
+    parsedAtoms <= totalStakedAtoms &&
+    (unstakeRemaining === 0n || unstakeRemaining >= minStakeAtoms);
 
   const autoPromoteBig = canActivate ? pendingBig : 0n;
   let projectedSharePct: string | null = null;
@@ -171,11 +177,13 @@ export function computeStakeProjection({
             ).toFixed(2)
           : null;
     } else {
-      const fromPending = parsedAtoms <= pendingBig ? parsedAtoms : pendingBig;
+      const effPending = canActivate ? 0n : pendingBig;
+      const effActive = activeBig + autoPromoteBig;
+      const effPool = poolActiveBig + autoPromoteBig;
+      const fromPending = parsedAtoms <= effPending ? parsedAtoms : effPending;
       const fromActive = parsedAtoms - fromPending;
-      const remActive = activeBig > fromActive ? activeBig - fromActive : 0n;
-      const remPool =
-        poolActiveBig > fromActive ? poolActiveBig - fromActive : 0n;
+      const remActive = effActive > fromActive ? effActive - fromActive : 0n;
+      const remPool = effPool > fromActive ? effPool - fromActive : 0n;
       projectedSharePct =
         remPool > 0n
           ? (Number((remActive * 10000n) / remPool) / 100).toFixed(2)
@@ -306,6 +314,7 @@ export interface MineStakePageProps {
   online?: boolean;
   mainnetLocked: boolean;
   busy: boolean;
+  error?: string;
   unclaimedSatAtoms?: bigint;
   onClaimAndStake?: () => void;
   onStake: (amountSat: number, amountAtoms?: string) => void;
@@ -314,8 +323,8 @@ export interface MineStakePageProps {
   onClaimBtc: () => void;
   onRecover?: () => void;
   uncertain?: boolean;
-  onFcodDeposit?: (amountFcod: number) => void;
-  onFcodRedeem?: (amountXfcod: number) => void;
+  onFcodDeposit?: (amountFcod: number, amountAtoms?: string) => void;
+  onFcodRedeem?: (amountXfcod: number, amountAtoms?: string) => void;
   onRefreshStaking?: () => void;
   onAddWallet?: () => void;
   onNavigateMine?: () => void;
@@ -334,6 +343,7 @@ export function MineStakePage({
   online = true,
   mainnetLocked,
   busy,
+  error = "",
   unclaimedSatAtoms = 0n,
   onClaimAndStake,
   onStake,
@@ -393,24 +403,35 @@ export function MineStakePage({
   const solscanCluster = cluster === "mainnet-beta" ? "" : "?cluster=devnet";
   const hasWallet = Boolean(selectedWalletId);
 
-  const activeBig = satToAtomsBig(staking?.userActiveSat ?? 0);
-  const pendingBig = satToAtomsBig(staking?.userPendingSat ?? 0);
+  const activeBig =
+    parseExactAtoms(staking?.userActiveSatAtoms) ??
+    satToAtomsBig(staking?.userActiveSat ?? 0);
+  const pendingBig =
+    parseExactAtoms(staking?.userPendingSatAtoms) ??
+    satToAtomsBig(staking?.userPendingSat ?? 0);
   const totalStakedAtoms = activeBig + pendingBig;
   const hasAnyStake = totalStakedAtoms > 0n;
 
-  const poolActiveBig = satToAtomsBig(staking?.totalActiveSat ?? 0);
-  const poolPendingBig = satToAtomsBig(staking?.totalPendingSat ?? 0);
+  const poolActiveBig =
+    parseExactAtoms(staking?.totalActiveSatAtoms) ??
+    satToAtomsBig(staking?.totalActiveSat ?? 0);
+  const poolPendingBig =
+    parseExactAtoms(staking?.totalPendingSatAtoms) ??
+    satToAtomsBig(staking?.totalPendingSat ?? 0);
   const poolTotalStakedBig = poolActiveBig + poolPendingBig;
 
   const walletSatBig =
-    staking !== null ? satToAtomsBig(staking.walletSatBalance) : null;
+    staking !== null
+      ? (parseExactAtoms(staking.walletSatAtoms) ??
+        satToAtomsBig(staking.walletSatBalance))
+      : null;
 
   const liveStream = projectWensatStreamAt(staking, nowSec);
   const claimableBtcAtoms = BigInt(liveStream.claimableBtcAtoms);
   const streamRemainingBtcAtoms = BigInt(liveStream.streamRemainingBtc);
-  const totalBtcDistributedAtoms = btcToAtomsBig(
-    staking?.totalBtcDistributed ?? 0,
-  );
+  const totalBtcDistributedAtoms =
+    parseExactAtoms(staking?.totalBtcDistributedAtoms) ??
+    btcToAtomsBig(staking?.totalBtcDistributed ?? 0);
   const pendingSolForBtcLamports = solToLamportsBig(
     staking?.pendingSolForBtc ?? 0,
   );
@@ -534,10 +555,12 @@ export function MineStakePage({
     const totBtc = Number(totalBtcDistributedAtoms) / 1e8;
     if (totBtc <= 0) return null;
     const gradSec = Number(stats?.graduatedAt || 0);
+    const totalRoundCount =
+      (stats?.epoch && stats.epoch > 0 ? stats.epoch : rounds.length) || 144;
     const spanDays =
       gradSec > 0 && nowSec > gradSec
         ? Math.max(1, (nowSec - gradSec) / 86400)
-        : Math.max(1, (rounds.length || 144) / 144);
+        : Math.max(1, totalRoundCount / 144);
     return totBtc / spanDays;
   })();
 
@@ -609,8 +632,14 @@ export function MineStakePage({
       ? Math.round(Number((activeBig * 100n) / totalStakedAtoms))
       : 0;
 
-  const canClaimBtc = claimableBtcAtoms > 0n && hasWallet && !mainnetLocked;
-  const disabledBase = !hasWallet || busy || mainnetLocked;
+  const canClaimBtc =
+    claimableBtcAtoms > 0n &&
+    hasWallet &&
+    !mainnetLocked &&
+    Boolean(staking) &&
+    phase !== 255;
+  const disabledBase =
+    !hasWallet || busy || mainnetLocked || !staking || phase === 255;
 
   const streamRemSec = isStreamingBtc ? Math.max(0, streamEndTs - nowSec) : 0;
   const streamSpanSec = Math.max(
@@ -931,9 +960,10 @@ export function MineStakePage({
           online={online}
           mainnetLocked={mainnetLocked}
           busy={busy}
+          error={error}
           assetSwitcher={assetSwitcher}
-          onDeposit={(amt) => onFcodDeposit?.(amt)}
-          onRedeem={(amt) => onFcodRedeem?.(amt)}
+          onDeposit={(amt, atoms) => onFcodDeposit?.(amt, atoms)}
+          onRedeem={(amt, atoms) => onFcodRedeem?.(amt, atoms)}
           onAddWallet={onAddWallet}
           onNavigateMine={onNavigateMine}
         />
@@ -2075,6 +2105,11 @@ export function MineStakePage({
                       ? "Mine or acquire at least 1 WENSAT to stake."
                       : "Minimum stake is 1 WENSAT."}
                   </p>
+                )}
+                {error && (
+                  <div className="wrx-err" role="alert">
+                    {error}
+                  </div>
                 )}
                 {uncertain && onRecover && (
                   <div className="wrx-muted-row">
