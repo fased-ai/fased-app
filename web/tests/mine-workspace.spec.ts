@@ -80,12 +80,27 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
   await expect(page.getByText("DEVNET", { exact: true })).toHaveCount(0);
   await expect(page.getByText(/\b(LV1X|BPF|ELF)\b/)).toHaveCount(0);
 
-  // 2. Verify 38px hit-rate bar (5 clickable A-E buttons), Indicators (RSI 14), Pulse 24-round streak, & Technicals.
+  // 2. Verify hit-rate bar is hidden by default and reveals 5 clickable A-E buttons via Display toggle, Indicators (RSI 14), Pulse 24-round streak, & Technicals modal.
   const hitbarGroup = page.getByRole("group", {
     name: "Range distribution",
     exact: true,
   });
+  await expect(hitbarGroup).toHaveCount(0);
+  await page
+    .getByRole("button", { name: "Terminal display settings", exact: true })
+    .click();
+  await page.getByRole("switch", { name: "10m hit bar", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Terminal display settings", exact: true })
+    .click();
   await expect(hitbarGroup.locator("button")).toHaveCount(5);
+  await page
+    .getByRole("button", { name: "Terminal display settings", exact: true })
+    .click();
+  await page.getByRole("switch", { name: "10m hit bar", exact: true }).click();
+  await page
+    .getByRole("button", { name: "Terminal display settings", exact: true })
+    .click();
 
   await page.getByRole("button", { name: /Timeframe/ }).click();
   await page
@@ -117,9 +132,25 @@ test("Native Lean V1 Mine Workspace (#mine/*): 1:1 WEN terminal parity (3-col sc
     .getByRole("menu", { name: "Select chart style", exact: true })
     .getByRole("menuitemradio", { name: "Technicals", exact: true })
     .click();
-  await expect(
-    page.getByText(/Relative Strength Index \(14\)|Collecting 1h bars/),
-  ).toBeVisible();
+  const techRegion = page.getByRole("region", {
+    name: "Technical sentiment gauges",
+    exact: true,
+  });
+  if ((await techRegion.count()) > 0) {
+    await expect(techRegion).toBeVisible();
+    await techRegion
+      .getByRole("button", { name: "Indicators", exact: true })
+      .click();
+    await expect(
+      page.getByRole("dialog", { name: /Indicators/ }),
+    ).toBeVisible();
+    await expect(page.getByText("Relative Strength Index (14)")).toBeVisible();
+    await page.keyboard.press("Escape");
+  } else {
+    await expect(
+      page.getByText(/Collecting (?:enough )?1h bars/),
+    ).toBeVisible();
+  }
   await page.getByRole("button", { name: "Chart type", exact: true }).click();
   await page
     .getByRole("menu", { name: "Select chart style", exact: true })

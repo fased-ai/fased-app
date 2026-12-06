@@ -191,6 +191,7 @@ export interface MineMarketChartProps {
   walletOwner?: string | null;
   showPreviewBands?: boolean;
   onTogglePreviewBands?: (next: boolean) => void;
+  showHitBar?: boolean;
   chartHeightPx?: number | null;
   onClaimUserRound?: (roundSlot: number) => void;
   onInspectUserRound?: (roundSlot: number) => void;
@@ -462,9 +463,7 @@ export function MineRoundHeaderPill({
         : `Round #${entrySlot}`
       : "Reveal"
     : showLiveRace
-      ? compact
-        ? `#${liveRaceSlot}`
-        : `Live #${liveRaceSlot}`
+      ? `#${liveRaceSlot}`
       : entrySlot != null
         ? compact
           ? `#${entrySlot}`
@@ -501,11 +500,10 @@ export function MineRoundHeaderPill({
       aria-label={`${roundLabel} ${timerText}`}
       title={
         showLiveRace && entrySlot != null
-          ? `Live 10m BTC race #${liveRaceSlot} (Entry open for #${entrySlot})`
+          ? `10m BTC round #${liveRaceSlot} (Entry open for #${entrySlot})`
           : undefined
       }
     >
-      {showLiveRace && <i className="wrx-crp-live-dot" aria-hidden="true" />}
       <span className="wrx-crp-round">{roundLabel}</span>
       <span className="wrx-crp-sep" aria-hidden="true">
         ·
@@ -4881,6 +4879,7 @@ export function MineMarketChart({
   walletOwner = null,
   showPreviewBands = true,
   onTogglePreviewBands,
+  showHitBar = false,
   chartHeightPx = null,
   onClaimUserRound,
   onInspectUserRound,
@@ -6436,12 +6435,7 @@ export function MineMarketChart({
                 {observedLabel ? `Stale · ${observedLabel}` : "Stale"}
               </span>
             ) : (
-              observedLabel && (
-                <span className="rmc-live">
-                  <i aria-hidden="true" />
-                  {observedLabel}
-                </span>
-              )
+              observedLabel && <span className="rmc-live">{observedLabel}</span>
             )}
           </div>
         </div>
@@ -6808,19 +6802,14 @@ export function MineMarketChart({
         </div>
       )}
 
-      {styleMode !== "pulse" &&
+      {showHitBar &&
+        styleMode !== "pulse" &&
         styleMode !== "technicals" &&
         pulseSampleCount > 0 && (
           <div
             className="rmc-sentiment-footer rmc-hitbar"
             aria-label="Recent 10-minute round outcomes"
           >
-            <span
-              className={`rmc-regime rmc-hitbar-trend is-${pulseSkew.toLowerCase()}`}
-              title="1h rolling 10m skew (D+E % vs A+B %) · White needle = live round"
-            >
-              {pulseSkew}
-            </span>
             <div
               className="rmc-inline-meter rmc-hitbar-histo"
               role="img"

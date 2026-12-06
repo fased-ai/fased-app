@@ -70,76 +70,12 @@ export function formatBtcCompact(btc: number): string {
   return formatBtcFloat(btc);
 }
 
-function PhaseIcon({ tone }: { tone: "graduated" | "bootstrap" | "paused" }) {
-  const d =
-    tone === "graduated"
-      ? "M9 12l2 2 4-4 M12 3l7 4v5c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V7l7-4z"
-      : tone === "bootstrap"
-        ? "M13 2L4 14h7l-1 8 9-12h-7l1-8z"
-        : "M8 5v14 M16 5v14";
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.65"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d={d} />
-    </svg>
-  );
-}
-
-function AnalyticsIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.65"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M3 3v18h18" />
-      <path d="M6 16l4-5 4 2 6-8" />
-    </svg>
-  );
-}
-
-function RulesInfoIcon() {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      width="14"
-      height="14"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.65"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 11v5" />
-      <circle cx="12" cy="8" r="0.8" fill="currentColor" stroke="none" />
-    </svg>
-  );
-}
-
 interface MineLeftRailProps {
   round?: RoundTelemetry;
   stats: ProtocolStats | null;
   leaderboard?: LeaderboardResponse | null;
   change24hPct?: number | null;
   onOpenMarkets: () => void;
-  onOpenRules: () => void;
   onNavigateSub: (sub: "assets" | "strategies" | "portfolio" | "stake") => void;
 }
 
@@ -149,7 +85,6 @@ export function MineLeftRail({
   leaderboard = null,
   change24hPct = null,
   onOpenMarkets,
-  onOpenRules,
   onNavigateSub,
 }: MineLeftRailProps) {
   const { t } = useUI();
@@ -172,28 +107,6 @@ export function MineLeftRail({
             : moveBps < outerBps
               ? 3
               : 4;
-
-  const isPaused = Boolean(stats?.paused || stats?.bootstrapWinddown);
-  const isOffline =
-    stats?.source === "stopped" ||
-    stats?.source === "gated" ||
-    stats?.phase === 255;
-  const isBootstrap = !isPaused && !isOffline && stats?.phase === 0;
-  const phaseTone: "graduated" | "bootstrap" | "paused" =
-    isPaused || isOffline ? "paused" : isBootstrap ? "bootstrap" : "graduated";
-  const phaseLabel = stats?.paused
-    ? t("Paused")
-    : isOffline
-      ? t("Offline")
-      : stats?.bootstrapWinddown
-        ? t("Wind down")
-        : isBootstrap
-          ? t("Bootstrap")
-          : stats?.phaseName
-            ? t(stats.phaseName)
-            : t("Graduated");
-  const phaseTitle =
-    phaseTone === "graduated" ? `${phaseLabel} · ${t("Live")}` : phaseLabel;
 
   const w24 = leaderboard?.windows?.["24h"] ?? null;
   const vol24hSol =
@@ -226,7 +139,7 @@ export function MineLeftRail({
         aria-label={t("Selected asset Satcoin")}
       >
         <div className="mine-strip-market">
-          {/* Compact Asset Selector + Lifecycle / Analytics / Rules Icons */}
+          {/* Compact Asset Selector */}
           <div className="mine-rail-header">
             <button
               type="button"
@@ -248,36 +161,6 @@ export function MineLeftRail({
                 ▾
               </span>
             </button>
-
-            <div className="mine-rail-header-tools">
-              <button
-                type="button"
-                className={`mine-rail-head-ico is-${phaseTone}`}
-                aria-label={phaseLabel}
-                title={phaseTitle}
-                onClick={() => onNavigateSub("assets")}
-              >
-                <PhaseIcon tone={phaseTone} />
-              </button>
-              <button
-                type="button"
-                className="mine-rail-head-ico"
-                aria-label={t("Analytics →")}
-                title={t("Analytics →")}
-                onClick={() => onNavigateSub("assets")}
-              >
-                <AnalyticsIcon />
-              </button>
-              <button
-                type="button"
-                className="mine-rail-head-ico"
-                aria-label={t("Mining rules")}
-                title={t("Mining rules")}
-                onClick={onOpenRules}
-              >
-                <RulesInfoIcon />
-              </button>
-            </div>
           </div>
 
           {/* BTC / USD Live Price + 10m Move + 24h Change */}
@@ -359,17 +242,6 @@ export function MineLeftRail({
           >
             <span>24h Entries</span>
             <b>{entries24h !== null ? String(entries24h) : "—"}</b>
-          </button>
-          <button
-            type="button"
-            className="mine-strip-stat mine-strip-hide-md"
-            onClick={() => onNavigateSub("assets")}
-            title="Active move bounds"
-          >
-            <span>Bounds</span>
-            <b>
-              ±{(innerBps / 100).toFixed(2)}% / ±{(outerBps / 100).toFixed(2)}%
-            </b>
           </button>
         </div>
       </article>

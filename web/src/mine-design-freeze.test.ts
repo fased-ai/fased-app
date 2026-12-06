@@ -1162,9 +1162,8 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     expect(css).toContain("width: 188px !important;");
 
     // Assets Wave 2 + honest guards + M5.6a WEN parity
-    expect(assetsSrc).toContain("SupplyDecayMiniChart");
-    expect(assetsSrc).toContain("Issuance · −5%/yr");
-    expect(assetsSrc).toContain("Math.pow(0.95, y)");
+    expect(assetsSrc).not.toContain("SupplyDecayMiniChart");
+    expect(assetsSrc).not.toContain("Issuance · −5%/yr");
     expect(assetsSrc).not.toContain("Math.pow(0.86, yr)");
     expect(assetsSrc).toContain("Crowd vs. Top");
     expect(assetsSrc).toContain("wrx-crowd-roi-row");

@@ -2097,7 +2097,7 @@
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  margin-right: auto;
+  margin-right: 0;
   flex-wrap: nowrap;
   flex: none;
 }
@@ -3983,7 +3983,7 @@ dialog.mine-dialog .wrx-dialog-done-sm {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  margin-right: auto;
+  margin-right: 0;
 }
 
 .wrx.fased-mine-root .retail-market-chart button.rmc-hitbar-range-btn {
@@ -4025,9 +4025,103 @@ dialog.mine-dialog .wrx-dialog-done-sm {
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-hitbar-avg {
+  margin-left: 4px;
   font-size: 11.5px;
   color: var(--wt-muted);
   white-space: nowrap;
+}
+
+.wrx.fased-mine-root
+  .retail-market-chart
+  .rmc-hitbar
+  button.rmc-sentiment-apply {
+  margin-left: auto;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-tech-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wrx.fased-mine-root .retail-market-chart button.rmc-tech-details-btn {
+  appearance: none;
+  cursor: pointer;
+  padding: 4px 10px;
+  min-height: 28px;
+  border-radius: 4px;
+  border: 1px solid var(--wt-border);
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.wrx.fased-mine-root .retail-market-chart button.rmc-tech-details-btn:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-tech-gauges {
+  border-bottom: 0;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-tech-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--wt-bg) 82%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-tech-modal {
+  width: min(760px, 100%);
+  max-height: 84vh;
+  overflow: auto;
+  padding: 16px 18px;
+  border-radius: 10px;
+  background: var(--wt-surface);
+  border: 1px solid var(--wt-border);
+  display: grid;
+  gap: 14px;
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-tech-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--wt-border);
+}
+
+.wrx.fased-mine-root .retail-market-chart .rmc-tech-modal-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--wt-text);
+}
+
+.wrx.fased-mine-root .retail-market-chart button.rmc-tech-modal-close {
+  appearance: none;
+  cursor: pointer;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--wt-raised);
+  color: var(--wt-text-2);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.wrx.fased-mine-root .retail-market-chart button.rmc-tech-modal-close:hover {
+  background: var(--wt-raised-2);
+  color: var(--wt-text);
 }
 
 .wrx.fased-mine-root .retail-market-chart .rmc-hitbar-avg b {
@@ -6584,6 +6678,23 @@ dialog.mine-dialog .wrx-lb-search:focus {
   gap: 12px;
   padding: 14px 16px;
   align-content: start;
+}
+
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-assets-chart-card
+  .wrx-card-head {
+  min-height: 26px;
+  flex-wrap: nowrap;
+}
+
+.wrx.fased-mine-root
+  .mine-assets-terminal
+  .wrx-assets-chart-card
+  .wrx-card-head
+  h3 {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .wrx.fased-mine-root .mine-assets-terminal .wrx-rc-legend {
@@ -14280,7 +14391,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
 }
 
 .wrx.fased-mine-root .wrx-skew-rows {
@@ -14831,8 +14943,8 @@ dialog.mine-dialog .wrx-strat-import-area {
 .wrx.fased-mine-root .wrx-chart-hover-chip {
   display: inline-flex;
   align-items: center;
-  height: 20px;
-  line-height: 18px;
+  height: 24px;
+  line-height: 24px;
   gap: 6px;
   margin-left: auto;
   padding: 0 7px;
@@ -15033,9 +15145,8 @@ dialog.mine-dialog .wrx-strat-import-area {
   display: grid;
   justify-items: center;
   gap: 5px;
-  transition:
-    opacity 150ms ease,
-    transform 150ms ease;
+  user-select: none;
+  transition: opacity 150ms ease;
 }
 
 .wrx.fased-mine-root .wrx-rc-col.is-v2 .wrx-rc-pair {
@@ -15044,10 +15155,6 @@ dialog.mine-dialog .wrx-strat-import-area {
 
 .wrx.fased-mine-root .wrx-rc-col.is-v2.is-dim {
   opacity: 0.48;
-}
-
-.wrx.fased-mine-root .wrx-rc-col.is-v2.is-hovered {
-  transform: translateY(-1px);
 }
 
 .wrx.fased-mine-root .wrx-rc-edge-pill {
