@@ -72,12 +72,13 @@ type ConnectionInfo struct {
 }
 
 type Health struct {
-	Connection   *ConnectionInfo `json:"connection,omitempty"`
-	Status       string          `json:"status"`
-	APIVersion   string          `json:"apiVersion"`
-	Version      string          `json:"version"`
-	InstanceID   string          `json:"instanceId"`
-	Capabilities map[string]bool `json:"capabilities"`
+	Connection     *ConnectionInfo `json:"connection,omitempty"`
+	Status         string          `json:"status"`
+	APIVersion     string          `json:"apiVersion"`
+	Version        string          `json:"version"`
+	InstanceID     string          `json:"instanceId"`
+	Capabilities   map[string]bool `json:"capabilities"`
+	InFlightMining bool            `json:"inFlightMining,omitempty"`
 }
 
 func (s *Store) aiConnectionsCapability() bool {
@@ -93,7 +94,7 @@ func (s *Store) Health() Health {
 	if stage4CapabilitiesHook != nil {
 		walletSigner, financialExecution, updater = stage4CapabilitiesHook(s)
 	}
-	return Health{Status: "ok", APIVersion: APIVersion, Version: Version, InstanceID: s.instanceID, Capabilities: map[string]bool{
+	return Health{Status: "ok", APIVersion: APIVersion, Version: Version, InstanceID: s.instanceID, InFlightMining: s.HasInFlightMiningExecution(), Capabilities: map[string]bool{
 		"persistentSetup":     true,
 		"ownerAuthentication": true,
 		"walletSigner":        walletSigner,

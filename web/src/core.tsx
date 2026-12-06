@@ -368,6 +368,7 @@ function useCoreState() {
       if (
         auth.remoteAccess &&
         !auth.remoteEnrolled &&
+        !auth.authenticated &&
         auth.legacyAuthenticated
       ) {
         const session = await request<{ csrfToken: string }>(

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/fased-ai/fased-app/internal/auth"
+	"github.com/fased-ai/fased-app/internal/custody"
 	"github.com/fased-ai/fased-app/internal/httpapi"
 	"github.com/fased-ai/fased-app/internal/tailnet"
 	"io/fs"
@@ -350,7 +351,15 @@ func (h *HTTPHandler) api(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				if cs, cErr := h.store.custodyBackend(); cErr == nil && cs != nil {
 					if has, hErr := cs.HasOwnerAuth(r.Context()); hErr == nil && !has {
-						_ = cs.ConfigureOwnerAuth(r.Context(), request.Password)
+						enrollCtx := r.Context()
+						if tok := h.store.custodyBootstrapToken(); tok != "" {
+							enrollCtx = custody.WithOwnerBootstrapToken(enrollCtx, tok)
+						}
+						if cs.ConfigureOwnerAuth(enrollCtx, request.Password) == nil {
+							h.store.clearCustodyBootstrapToken()
+						}
+					} else if hErr == nil && has {
+						h.store.clearCustodyBootstrapToken()
 					}
 				}
 			}

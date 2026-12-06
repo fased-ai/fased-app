@@ -2,7 +2,31 @@
 Description=Fased Unified Trading OS Self-Updater
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
 
 [Service]
 Type=oneshot
+TimeoutStartSec=4min
+UMask=0022
 ExecStart=/usr/local/bin/fased-app update self --respect-policy --data-dir /var/lib/fased-app --target-dir /usr/local/bin --trigger-file /var/lib/fased-app/update-request.json --status-file /var/lib/fased-app/update-status.json --json
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_FOWNER CAP_CHOWN
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/usr/local/bin /var/lib/fased-app

@@ -61,6 +61,51 @@ func (s *Store) ConfigureCustodyOwnerSocket(sockPath string) {
 	s.custodyOwnerSocketPath = strings.TrimSpace(sockPath)
 }
 
+// ConfigureCustodyBootstrapTokenFile sets an optional 0600 one-time root-minted
+// bootstrap token file consumed once on initial remote signer owner enrollment.
+func (s *Store) ConfigureCustodyBootstrapTokenFile(path string) {
+	if s == nil {
+		return
+	}
+	s.custodyMu.Lock()
+	defer s.custodyMu.Unlock()
+	s.custodyBootstrapTokenFile = strings.TrimSpace(path)
+}
+
+func (s *Store) custodyBootstrapToken() string {
+	if s == nil {
+		return ""
+	}
+	s.custodyMu.Lock()
+	tokenFile := strings.TrimSpace(s.custodyBootstrapTokenFile)
+	s.custodyMu.Unlock()
+	if tokenFile == "" {
+		return ""
+	}
+	raw, err := readPrivateFile(tokenFile)
+	if err != nil {
+		return ""
+	}
+	tok := strings.TrimSpace(string(raw))
+	clear(raw)
+	if len(tok) < 32 {
+		return ""
+	}
+	return tok
+}
+
+func (s *Store) clearCustodyBootstrapToken() {
+	if s == nil {
+		return
+	}
+	s.custodyMu.Lock()
+	tokenFile := strings.TrimSpace(s.custodyBootstrapTokenFile)
+	s.custodyMu.Unlock()
+	if tokenFile != "" {
+		_ = os.Remove(tokenFile)
+	}
+}
+
 // ConfigureLiveCustody enables explicit mainnet native custody signing & broadcast
 // when --allow-live-custody or --execution-profile=mainnet-capped is configured.
 func (s *Store) ConfigureLiveCustody(enabled bool) {

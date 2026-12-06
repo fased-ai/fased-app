@@ -43,7 +43,10 @@ func (h *HTTPHandler) updatePreferencesAPI(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if ctrl := h.selfUpdate.Load(); ctrl != nil {
-		ctrl.SyncPolicy(r.Context())
+		if syncErr := ctrl.SyncPolicy(r.Context()); syncErr != nil {
+			writeError(w, 500, "failed to sync update policy")
+			return
+		}
 	}
 	writeJSON(w, 200, v)
 }

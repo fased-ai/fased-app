@@ -36,6 +36,7 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 	allowInsecureDevKEK := flags.Bool("allow-insecure-dev-kek", false, "explicitly allow unsealed file-dev-only master key fallback for headless dev/CI testing (forbidden with --require-os-kek)")
 	idleLockMinutes := flags.Int("idle-lock-minutes", 0, "optional automatic vault idle lock timeout in minutes (0 keeps persisted setting or disabled)")
 	requireOwnerAuth := flags.Bool("require-owner-auth", false, "require in-signer owner authorization proofs for all privileged IPC actions")
+	ownerBootstrapTokenFile := flags.String("owner-bootstrap-token-file", "", "optional 0600 one-time bootstrap token file permitting initial owner enrollment over app.sock while unenrolled")
 	minOwnerPassword := flags.Int("min-owner-password", ownerMinPassChars, "minimum owner password length (6..12 allowed in single-UID local mode; multi-UID remote always enforces 12)")
 	allowLoopbackRPC := flags.Bool("allow-loopback-rpc", false, "allow loopback http://127.0.0.1 RPC endpoints for localnet development")
 	allowMainnetCustody := flags.Bool("allow-mainnet-custody", false, "explicitly unlock non-WEN Mainnet native custody signing inside fased-signer")
@@ -115,23 +116,30 @@ func RunDaemon(args []string, defaultDataDir string, out, errOut io.Writer) erro
 		effectiveMinOwnerPass = *minOwnerPassword
 	}
 	svc, err := NewService(Config{
-		DataDir:             cleanDataDir,
-		DaemonMode:          true,
-		RequireOSKEK:        *requireOSKEK,
-		AllowInsecureDevKEK: allowDevKEK,
-		IdleLockTimeout:     time.Duration(*idleLockMinutes) * time.Minute,
-		RequireOwnerAuth:    effectiveRequireOwnerAuth,
-		MinOwnerPassChars:   effectiveMinOwnerPass,
-		AllowLoopbackRPC:    *allowLoopbackRPC,
-		AllowMainnetCustody: *allowMainnetCustody,
-		FixtureMode:         *fixtureRPC,
-		FastKDF:             *fixtureRPC,
-		SocketPath:          effectiveSocketPath,
+		DataDir:                 cleanDataDir,
+		DaemonMode:              true,
+		RequireOSKEK:            *requireOSKEK,
+		AllowInsecureDevKEK:     allowDevKEK,
+		IdleLockTimeout:         time.Duration(*idleLockMinutes) * time.Minute,
+		RequireOwnerAuth:        effectiveRequireOwnerAuth,
+		OwnerBootstrapTokenFile: strings.TrimSpace(*ownerBootstrapTokenFile),
+		MinOwnerPassChars:       effectiveMinOwnerPass,
+		AllowLoopbackRPC:        *allowLoopbackRPC,
+		AllowMainnetCustody:     *allowMainnetCustody,
+		FixtureMode:             *fixtureRPC,
+		FastKDF:                 *fixtureRPC,
+		SocketPath:              effectiveSocketPath,
 	})
 	if err != nil {
 		return err
 	}
 	defer svc.Close()
+
+	if tokFile := strings.TrimSpace(*ownerBootstrapTokenFile); tokFile != "" {
+		if has, hErr := svc.HasOwnerAuth(context.Background()); hErr == nil && has {
+			_ = os.Remove(tokFile)
+		}
+	}
 
 	sockSrv, err := StartSocketServerAtWithGroup(svc, effectiveSocketPath, peerUID, os.FileMode(parsedMode), socketGID)
 	if err != nil {

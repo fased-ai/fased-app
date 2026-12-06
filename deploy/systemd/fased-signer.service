@@ -15,7 +15,7 @@ RuntimeDirectoryMode=0750
 StateDirectory=fased-signer
 StateDirectoryMode=0700
 LoadCredentialEncrypted=fased-signer-kek:/etc/credstore.encrypted/fased-signer-kek
-ExecStart=/usr/local/bin/fased-app signer-daemon --data-dir /var/lib/fased-signer --socket /run/fased-signer/app.sock --socket-mode 0660 --socket-group fased-ipc --allowed-app-user fased-app --owner-socket /run/fased-signer/owner.sock --require-os-kek --require-owner-auth
+ExecStart=/usr/local/bin/fased-app signer-daemon --data-dir /var/lib/fased-signer --socket /run/fased-signer/app.sock --socket-mode 0660 --socket-group fased-ipc --allowed-app-user fased-app --owner-socket /run/fased-signer/owner.sock --owner-bootstrap-token-file /var/lib/fased-signer/owner-bootstrap.token --require-os-kek --require-owner-auth
 Restart=on-failure
 RestartSec=3
 

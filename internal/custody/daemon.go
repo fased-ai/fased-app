@@ -2,6 +2,7 @@ package custody
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +31,8 @@ type SocketServer struct {
 	listener       net.Listener
 	httpSrv        *http.Server
 	mu             sync.Mutex
+	bootstrapMu    sync.Mutex
+	bootstrapFails int
 	closed         bool
 }
 
@@ -556,20 +559,67 @@ func (s *SocketServer) handleOwnerConfigure(w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.isOwnerSocket && s.svc.cfg.RequireOwnerAuth {
-		writeSockErr(w, fmt.Errorf("%w: owner enrollment must use owner socket when --require-owner-auth is enforced", ErrOwnerAuthRequired))
-		return
-	}
 	var req struct {
-		Password string `json:"password"`
+		Password       string `json:"password"`
+		BootstrapToken string `json:"bootstrapToken,omitempty"`
 	}
 	if err := decodeSockBody(r, &req); err != nil {
 		writeSockErr(w, err)
 		return
 	}
+	tokenFile := ""
+	consumeBootstrap := false
+	if !s.isOwnerSocket && s.svc.cfg.RequireOwnerAuth {
+		tokenFile = strings.TrimSpace(s.svc.cfg.OwnerBootstrapTokenFile)
+		provided := strings.TrimSpace(req.BootstrapToken)
+		if tokenFile == "" || provided == "" {
+			writeSockErr(w, fmt.Errorf("%w: owner enrollment must use owner socket when --require-owner-auth is enforced", ErrOwnerAuthRequired))
+			return
+		}
+		s.bootstrapMu.Lock()
+		defer s.bootstrapMu.Unlock()
+
+		has, hErr := s.svc.HasOwnerAuth(r.Context())
+		if hErr != nil {
+			writeSockErr(w, hErr)
+			return
+		}
+		if has {
+			_ = os.Remove(tokenFile)
+			writeSockErr(w, fmt.Errorf("%w: signer owner authorization already configured", ErrOwnerAuthRequired))
+			return
+		}
+		raw, rErr := readPrivateRegularFile(tokenFile, 256)
+		if rErr != nil {
+			writeSockErr(w, fmt.Errorf("%w: owner bootstrap token unavailable", ErrOwnerAuthRequired))
+			return
+		}
+		expected := strings.TrimSpace(string(raw))
+		clear(raw)
+		if len(expected) < 32 {
+			_ = os.Remove(tokenFile)
+			writeSockErr(w, fmt.Errorf("%w: invalid owner bootstrap token", ErrOwnerAuthRequired))
+			return
+		}
+		if subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+			s.bootstrapFails++
+			if s.bootstrapFails >= 5 {
+				_ = os.Remove(tokenFile)
+			}
+			writeSockErr(w, fmt.Errorf("%w: invalid owner bootstrap token", ErrOwnerAuthRequired))
+			return
+		}
+		consumeBootstrap = true
+	}
 	if err := s.svc.ConfigureOwnerAuth(r.Context(), req.Password); err != nil {
+		if consumeBootstrap && errors.Is(err, ErrOwnerAuthRequired) {
+			_ = os.Remove(tokenFile)
+		}
 		writeSockErr(w, err)
 		return
+	}
+	if consumeBootstrap {
+		_ = os.Remove(tokenFile)
 	}
 	writeSockJSON(w, http.StatusOK, map[string]bool{"ok": true, "hasOwnerAuth": true})
 }

@@ -98,6 +98,9 @@ if [[ $(id -u) == 0 && $os_name == linux && $action == install ]]; then
   if [[ -z $profile ]]; then profile=server; fi
   if [[ $profile == server ]]; then hardened=1; fi
 fi
+if [[ $(id -u) != 0 && $os_name == linux && $profile == server && $action == install && $hardened == 0 && ${FASED_ALLOW_USER_SERVER:-0} != 1 ]]; then
+  hardened=1
+fi
 explicit_transport=0
 if [[ -n $server_transport ]]; then explicit_transport=1; fi
 if [[ $profile == server && $action == install && -z $server_transport ]]; then
@@ -185,6 +188,14 @@ fi
 has_tty=0
 if { exec 3<>/dev/tty; } 2>/dev/null; then
   has_tty=1
+fi
+if [[ $(id -u) != 0 && $os_name == linux && $profile == server && $action == install && $hardened == 1 ]]; then
+  if ! command -v sudo >/dev/null 2>&1; then
+    die 'Server setup requires root privileges. Re-run as root or with sudo: curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sudo bash -s -- --server'
+  fi
+  if [[ $has_tty == 0 ]] && ! sudo -n true >/dev/null 2>&1; then
+    die 'Server setup requires sudo in non-interactive mode. Run: curl -fsSL https://github.com/fased-ai/fased-app/releases/latest/download/install.sh | sudo bash -s -- --server'
+  fi
 fi
 needs_tty=0
 if [[ $profile == connect && -z $connect_url ]]; then

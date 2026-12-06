@@ -3,7 +3,8 @@ Description=Watch Fased UI Update Trigger
 
 [Path]
 PathChanged=/var/lib/fased-app/update-request.json
-PathExists=/var/lib/fased-app/update-request.json
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=3
 
 [Install]
 WantedBy=multi-user.target

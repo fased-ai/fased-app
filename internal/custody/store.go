@@ -42,8 +42,9 @@ type Config struct {
 	RequireOSKEK         bool
 	AllowInsecureDevKEK  bool          // Explicitly permits plaintext file-dev-only fallback in headless dev/CI daemon testing
 	IdleLockTimeout      time.Duration // Optional override for automatic in-memory master-key zeroization timeout
-	RequireOwnerAuth     bool
-	AllowMainnetCustody  bool // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
+	RequireOwnerAuth        bool
+	OwnerBootstrapTokenFile string        // Optional 0600 one-time root-minted token file for initial app.sock owner enrollment (deleted on first use or 5 failures)
+	AllowMainnetCustody     bool          // Must be explicitly enabled (--allow-mainnet-custody) to sign non-WEN Mainnet-Beta transactions in daemon mode
 	MinOwnerPassChars    int  // Optional local-only minimum owner password length (6..12; defaults to 12)
 	AllowLoopbackRPC     bool
 	KEKSource            providersecrets.Source        // Optional override in tests

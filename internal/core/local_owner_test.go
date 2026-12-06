@@ -586,3 +586,127 @@ func TestLocalWalletUnlockPasswordFlow(t *testing.T) {
 		t.Fatalf("expected 200 Helius RPC update with self-healed signer proof, got %d: %s", w5RPC.Code, w5RPC.Body.String())
 	}
 }
+
+func TestRemoteOwnerPasswordRequires12CharsAndBootstrapToken(t *testing.T) {
+	signerDir := t.TempDir()
+	signerTokPath := filepath.Join(signerDir, "owner-bootstrap.token")
+	secret := strings.Repeat("f0", 32)
+	if err := os.WriteFile(signerTokPath, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	signerSvc, err := custody.NewService(custody.Config{
+		DataDir:                 signerDir,
+		DaemonMode:              true,
+		FixtureMode:             true,
+		FastKDF:                 true,
+		RequireOwnerAuth:        true,
+		OwnerBootstrapTokenFile: signerTokPath,
+	})
+	if err != nil {
+		t.Fatalf("custody.NewService: %v", err)
+	}
+	t.Cleanup(func() { _ = signerSvc.Close() })
+	appSock := filepath.Join(signerDir, "app.sock")
+	srv, err := custody.StartSocketServerAt(signerSvc, appSock, os.Getuid(), 0o600)
+	if err != nil {
+		t.Fatalf("StartSocketServerAt: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Close(t.Context()) })
+
+	s, err := OpenStore(fixtureDir(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	appTokPath := filepath.Join(s.dir, "signer-bootstrap.token")
+	s.ConfigureCustodySocket(appSock)
+
+	cust, err := s.custodyBackend()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wallet, err := cust.CreateNativeWallet(t.Context(), "VPS Miner", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pairIssued, err := s.IssuePairingCode(t.Context(), "Browser", DefaultPairingLifetime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairTok, _, err := s.ExchangePairingCode(t.Context(), pairIssued.Code, "Browser", "", "tailscale", "node-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h, err := NewHTTPHandler(s, "http://127.0.0.1:7331", "https://vps.tailnet.ts.net", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.instanceLocation = "remote"
+	h.remoteProxyTrust = true
+	h.remoteTransport = "tailscale"
+
+	setPassword := func(pw string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "https://vps.tailnet.ts.net/api/v1/auth/password", strings.NewReader(
+			fmt.Sprintf(`{"password":%q}`, pw),
+		))
+		req.Host = "vps.tailnet.ts.net"
+		req.Header.Set("Origin", "https://vps.tailnet.ts.net")
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-CSRF-Token", s.CSRFToken(pairTok))
+		req.AddCookie(&http.Cookie{Name: hostSessionCookie, Value: pairTok})
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Remote owner password rejects short (< 12 char) passwords cleanly.
+	if w := setPassword("abc123"); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for 6-char remote password, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. Without app bootstrap token configured, remote /api/v1/auth/password fails closed (409 signer_owner_auth_unenrolled)
+	// and does NOT claim Core password half-way.
+	wMissing := setPassword("StrongRemote-2026!")
+	if wMissing.Code != http.StatusConflict || !strings.Contains(wMissing.Body.String(), "signer_owner_auth_unenrolled") {
+		t.Fatalf("expected 409 signer_owner_auth_unenrolled without bootstrap token, got %d: %s", wMissing.Code, wMissing.Body.String())
+	}
+	if hasPW, _ := s.hasPassword(t.Context()); hasPW {
+		t.Fatal("Core password must not be committed when signer enrollment failed")
+	}
+
+	// 3. Configure one-time app bootstrap token: /api/v1/auth/password succeeds 1-click, deletes both tokens,
+	// and immediate step-up succeeds with valid signer proof.
+	if err := os.WriteFile(appTokPath, []byte(secret+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.ConfigureCustodyBootstrapTokenFile(appTokPath)
+	wOK := setPassword("StrongRemote-2026!")
+	if wOK.Code != http.StatusOK || !strings.Contains(wOK.Body.String(), `"hasPassword":true`) {
+		t.Fatalf("expected 200 with valid remote password + bootstrap token, got %d: %s", wOK.Code, wOK.Body.String())
+	}
+	if _, statErr := os.Stat(appTokPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected app bootstrap token deleted after use, got %v", statErr)
+	}
+	if _, statErr := os.Stat(signerTokPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected signer bootstrap token deleted after use, got %v", statErr)
+	}
+
+	stepReq := httptest.NewRequest(http.MethodPost, "https://vps.tailnet.ts.net/api/v1/auth/step-up", strings.NewReader(
+		fmt.Sprintf(`{"password":"StrongRemote-2026!","action":"rpc","walletId":%q}`, wallet.ID),
+	))
+	stepReq.Host = "vps.tailnet.ts.net"
+	stepReq.Header.Set("Origin", "https://vps.tailnet.ts.net")
+	stepReq.Header.Set("X-Forwarded-Proto", "https")
+	stepReq.Header.Set("Content-Type", "application/json")
+	stepReq.Header.Set("X-CSRF-Token", s.CSRFToken(pairTok))
+	stepReq.AddCookie(&http.Cookie{Name: hostSessionCookie, Value: pairTok})
+	wStep := httptest.NewRecorder()
+	h.ServeHTTP(wStep, stepReq)
+	if wStep.Code != http.StatusOK || !strings.Contains(wStep.Body.String(), `"stepUpToken"`) {
+		t.Fatalf("expected 200 stepUpToken immediately after remote owner password enrollment, got %d: %s", wStep.Code, wStep.Body.String())
+	}
+}

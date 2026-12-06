@@ -289,13 +289,13 @@ func (c *SelfUpdateController) overlayExternalStatus(out *SelfUpdateStatusView) 
 }
 
 // SyncPolicy mirrors update policy preferences to PolicySyncPath for external updater units.
-func (c *SelfUpdateController) SyncPolicy(ctx context.Context) {
+func (c *SelfUpdateController) SyncPolicy(ctx context.Context) error {
 	if c == nil || c.store == nil || strings.TrimSpace(c.cfg.PolicySyncPath) == "" {
-		return
+		return nil
 	}
 	prefs, err := c.store.UpdatePreferences(ctx)
 	if err != nil {
-		return
+		return err
 	}
 	snap := ExternalUpdatePolicySnapshot{
 		Mode:     prefs.Policy.Mode,
@@ -304,7 +304,7 @@ func (c *SelfUpdateController) SyncPolicy(ctx context.Context) {
 		Policy:   prefs.Policy,
 		SyncedAt: c.cfg.Now().UTC().UnixMilli(),
 	}
-	_ = WritePrivateJSON(c.cfg.PolicySyncPath, snap)
+	return WritePrivateJSON(c.cfg.PolicySyncPath, snap)
 }
 
 func (c *SelfUpdateController) fillAutoUpdateFlag(ctx context.Context, out *SelfUpdateStatusView) {
@@ -504,7 +504,9 @@ func (c *SelfUpdateController) runApply(ctx context.Context) (SelfUpdateStatusVi
 func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 	externalMode := strings.TrimSpace(c.cfg.ExternalTriggerPath) != ""
 	if externalMode {
-		c.SyncPolicy(ctx)
+		if syncErr := c.SyncPolicy(ctx); syncErr != nil {
+			coreLogger.Warn("failed to sync external update policy", "err", sanitizeDiagValue(syncErr.Error(), 200))
+		}
 	}
 	wait := c.cfg.AutoInitialDelay
 	for {
@@ -521,7 +523,9 @@ func (c *SelfUpdateController) runAutoUpdateLoop(ctx context.Context) {
 			continue
 		}
 		if externalMode {
-			c.SyncPolicy(ctx)
+			if syncErr := c.SyncPolicy(ctx); syncErr != nil {
+				coreLogger.Warn("failed to sync external update policy", "err", sanitizeDiagValue(syncErr.Error(), 200))
+			}
 			continue
 		}
 		prefs, err := c.store.UpdatePreferences(ctx)
