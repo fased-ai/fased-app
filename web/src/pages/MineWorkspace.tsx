@@ -2417,7 +2417,7 @@ export function MineWorkspace() {
             walletHandle: wallet?.handle ?? "",
             cluster,
             strategyId: presetId,
-            mode: "semi_auto",
+            mode: "auto",
             scheduleMode: scheduleDraft.scheduleMode,
             horizonLabel: scheduleDraft.horizonLabel,
             startMode: scheduleDraft.startMode,
