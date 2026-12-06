@@ -238,12 +238,31 @@
 }
 
 .mine-wallet-menu-name strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   font-weight: 600;
   color: var(--wt-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.mine-wallet-draining-chip {
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--wt-warn) 16%, transparent);
+  color: var(--wt-warn);
+}
+
+.mine-stake-autostake-row {
+  background: var(--wt-raised) !important;
+  padding: 8px 10px !important;
+  border-radius: 8px !important;
 }
 
 .mine-wallet-menu-name code {

@@ -213,6 +213,7 @@ export interface MineComposerProps {
   onClaimWinRound?: (slot: number) => void;
   activeSessionsCount?: number;
   onOpenMobileActivity?: () => void;
+  walletDraining?: boolean;
 }
 
 export function MineComposer({
@@ -283,6 +284,7 @@ export function MineComposer({
   onClaimWinRound,
   activeSessionsCount = 0,
   onOpenMobileActivity,
+  walletDraining = false,
 }: MineComposerProps) {
   const { t } = useUI();
   const [hoveredRange, setHoveredRange] = useState<number | null>(null);
@@ -507,6 +509,8 @@ export function MineComposer({
   // Complete primary CTA state machine
   const inUnrevealedReveal = phaseUpper === "REVEAL" && hasUnrevealedEntries;
   const needsWallet = !selectedWalletId && (isLiveRound || safeRounds <= 1);
+  const drainingBlocked =
+    Boolean(walletDraining) && !inUnrevealedReveal && !needsWallet;
   const roundNotOpenedYet =
     isLiveRound &&
     safeRounds <= 1 &&
@@ -521,6 +525,7 @@ export function MineComposer({
     isOffline ||
     isPaused ||
     mainnetLocked ||
+    drainingBlocked ||
     entryClosedForSingle ||
     roundNotOpenedYet ||
     (!needsWallet &&
@@ -543,19 +548,21 @@ export function MineComposer({
             ? "+ Add Mining Wallet"
             : inUnrevealedReveal
               ? "Review reveal →"
-              : entryClosedForSingle
-                ? phaseUpper === "REVEAL"
-                  ? "Entry closed · Reveal"
-                  : "Entry closed · Observe"
-                : roundNotOpenedYet
-                  ? publicOpenWaitSec > 0
-                    ? `Opens in ${publicOpenWaitSec}s`
-                    : "Round not opened"
-                  : fundingInsufficient
-                    ? t("Insufficient SOL")
-                    : safeRounds > 1
-                      ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
-                      : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
+              : drainingBlocked
+                ? "Wallet Draining"
+                : entryClosedForSingle
+                  ? phaseUpper === "REVEAL"
+                    ? "Entry closed · Reveal"
+                    : "Entry closed · Observe"
+                  : roundNotOpenedYet
+                    ? publicOpenWaitSec > 0
+                      ? `Opens in ${publicOpenWaitSec}s`
+                      : "Round not opened"
+                    : fundingInsufficient
+                      ? t("Insufficient SOL")
+                      : safeRounds > 1
+                        ? `${t("Mine")} · ${safeRounds}r · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`
+                        : `${t("Mine")} · ${depositLamports ? formatSolHuman(depositLamports.toString()) : amountStr || "0"} SOL →`;
 
   const handlePrimaryClick = () => {
     if (needsWallet && onAddWallet) {
