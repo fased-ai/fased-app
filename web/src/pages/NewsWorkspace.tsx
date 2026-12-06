@@ -37,6 +37,7 @@ import {
   type PredictionVenueFilter,
 } from "../components/news/NewsReaderPane";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
+import { StatusDotRail } from "../components/StatusDotRail";
 import "./NewsWorkspace.css";
 
 type WireTab = "wire" | "macro";
@@ -729,6 +730,27 @@ export function NewsWorkspace() {
       <WorkspaceTelemetry
         left={
           <>
+            <StatusDotRail
+              items={[
+                {
+                  id: "feeds",
+                  label: t("Feeds"),
+                  tone:
+                    activeFeedCount === null
+                      ? "muted"
+                      : activeFeedCount > 0
+                        ? "ok"
+                        : "warn",
+                  tooltip:
+                    activeFeedCount === null
+                      ? t("Feeds")
+                      : activeFeedCount > 0
+                        ? `${t("Feeds")} · ${activeFeedCount} ${t("Active")}`
+                        : `${t("Feeds")} · ${t("No feeds")}`,
+                  alertText: activeFeedCount === 0 ? t("No feeds") : undefined,
+                },
+              ]}
+            />
             <span className="wt-tbar-item f-mono">
               {t("Headlines")} <b>{filteredEvents.length}</b>
             </span>

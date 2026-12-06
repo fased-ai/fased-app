@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Copy, ExternalLink } from "../../icons";
@@ -312,6 +312,7 @@ export interface MineStakePageProps {
   cluster?: string;
   selectedWalletId: string;
   online?: boolean;
+  statusRail?: ReactNode;
   mainnetLocked: boolean;
   busy: boolean;
   error?: string;
@@ -341,6 +342,7 @@ export function MineStakePage({
   cluster = "devnet",
   selectedWalletId,
   online = true,
+  statusRail,
   mainnetLocked,
   busy,
   error = "",
@@ -958,6 +960,7 @@ export function MineStakePage({
           cluster={cluster}
           selectedWalletId={selectedWalletId}
           online={online}
+          statusRail={statusRail}
           mainnetLocked={mainnetLocked}
           busy={busy}
           error={error}
@@ -2179,10 +2182,20 @@ export function MineStakePage({
         role="region"
         aria-label="Staking status bar"
       >
-        <span className="wrx-tel-item">
-          <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? t("Live") : t("Offline")}
-        </span>
+        {statusRail ?? (
+          <span
+            className="wt-status-dot-item"
+            title={online ? t("Connected") : t("Offline")}
+          >
+            <i
+              className={`wt-status-dot ${online ? "is-ok" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            {!online ? (
+              <span className="wt-status-dot-alert">{t("Offline")}</span>
+            ) : null}
+          </span>
+        )}
         <span
           className="wrx-tel-item"
           title={`Active ${formatSatHuman(poolActiveBig.toString())} · Pending ${formatSatHuman(poolPendingBig.toString())} WENSAT`}

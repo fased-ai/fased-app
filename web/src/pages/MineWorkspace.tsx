@@ -10,6 +10,7 @@ import {
 import { CoreError } from "../core";
 import { Dialog } from "../components/shared";
 import { ShellFooterVersion } from "../components/ShellFooterVersion";
+import { StatusDotRail, type StatusDotItem } from "../components/StatusDotRail";
 import {
   isVaultLockedError,
   listServiceQuotas,
@@ -4597,6 +4598,98 @@ export function MineWorkspace() {
   const telemetryStale =
     telemetryOnline && (candlesAreStale || Boolean(lifecycle?.recorder?.stale));
 
+  const mineStatusItems = useMemo<StatusDotItem[]>(() => {
+    const coreBase =
+      lifecycle?.stage === "inactive"
+        ? `${t("Core")} · ${t("Paused")}`
+        : !telemetryOnline
+          ? `${t("Core")} · ${t("Offline")}`
+          : telemetryStale
+            ? `${t("Core")} · ${t("Reconnecting")}`
+            : `${t("Core")} · ${t(core.connection?.location === "remote" ? "Remote" : "Local")} ${t("Connected")}`;
+    const coreTooltip = lifecycle
+      ? `${coreBase} · Price feed: ${lifecycle.recorder?.running ? (lifecycle.recorder?.stale ? "Stale" : "On") : "Off"} (${lifecycle.recorder?.activeFeed || "idle"}, ${lifecycle.recorder?.barsStored ?? 0} bars)`
+      : coreBase;
+    const items: StatusDotItem[] = [
+      {
+        id: "core",
+        label: t("Core"),
+        tone:
+          core.mode === "error"
+            ? "danger"
+            : lifecycle?.stage === "inactive" ||
+                !telemetryOnline ||
+                telemetryStale
+              ? "warn"
+              : "ok",
+        tooltip: coreTooltip,
+        alertText:
+          lifecycle?.stage === "inactive"
+            ? t("Paused")
+            : !telemetryOnline
+              ? t("Offline")
+              : telemetryStale
+                ? t("Reconnecting")
+                : undefined,
+        onClick: () => openSettingsModal("instance"),
+      },
+    ];
+    if (
+      lifecycle &&
+      (!lifecycle.recorder?.running || lifecycle.recorder?.stale)
+    ) {
+      items.push({
+        id: "price-feed",
+        label: t("Price feed off"),
+        tone: "warn",
+        tooltip: `Price recorder: ${lifecycle.recorder?.activeFeed || "idle"} (${lifecycle.recorder?.barsStored ?? 0} bars)`,
+        alertText: lifecycle.recorder?.running
+          ? t("Price feed stale")
+          : t("Price feed off"),
+      });
+    }
+    if (oracleStatus || (round?.oracleQuorumThreshold ?? 0) > 0) {
+      const oracleThreshold = round?.oracleQuorumThreshold ?? 2;
+      const oracleOnlineCount = oracleStatus
+        ? oracleStatus.online
+        : Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0);
+      const oracleTotalCount = oracleStatus?.total ?? oracleThreshold;
+      const oracleOk = oracleStatus
+        ? oracleStatus.quorumMet
+        : Boolean(round?.oracleHealthy);
+      items.push({
+        id: "oracle",
+        label: t("Oracle"),
+        tone: oracleOk ? "ok" : "warn",
+        tooltip: `${t("Oracle")} · ${oracleOnlineCount}/${oracleTotalCount} ${oracleOk ? t("Online") : t("Degraded")}`,
+        alertText: oracleOk ? undefined : t("Oracle degraded"),
+        onClick: () => {
+          setOracleModalOpen(true);
+          void refreshOracleStatus();
+        },
+      });
+    }
+    return items;
+  }, [
+    core.connection?.location,
+    core.mode,
+    lifecycle,
+    openSettingsModal,
+    oracleStatus,
+    refreshOracleStatus,
+    round?.oracleCloseVotes,
+    round?.oracleHealthy,
+    round?.oracleOpenVotes,
+    round?.oracleQuorumThreshold,
+    t,
+    telemetryOnline,
+    telemetryStale,
+  ]);
+  const mineStatusRail = useMemo(
+    () => <StatusDotRail items={mineStatusItems} />,
+    [mineStatusItems],
+  );
+
   // Real Top-10 ROI Smart Money A–E skew from leaderboardAllTime/leaderboard24h (never silently reading missing keys!)
   const smartMoneyWeightsBps = useMemo(() => {
     const raw = [0, 0, 0, 0, 0];
@@ -6331,6 +6424,7 @@ export function MineWorkspace() {
               round={round}
               cluster={cluster}
               online={telemetryOnline}
+              statusRail={mineStatusRail}
               loading={!leaderboard && core.mode === "ready"}
               windowChoice={lbWindow}
               onWindowChange={setLbWindow}
@@ -6380,6 +6474,7 @@ export function MineWorkspace() {
                       : null
               }
               online={telemetryOnline}
+              statusRail={mineStatusRail}
               onSaveStrategy={async (inp) => {
                 await saveMiningStrategy(core, inp);
                 await loadState();
@@ -6438,6 +6533,7 @@ export function MineWorkspace() {
               wallet={currentWallet ?? undefined}
               cluster={cluster}
               online={telemetryOnline}
+              statusRail={mineStatusRail}
               busy={busy}
               claimProgress={claimProgress}
               onClaimAsset={(asset, item) => void handleClaimAsset(asset, item)}
@@ -6505,6 +6601,7 @@ export function MineWorkspace() {
               cluster={cluster}
               selectedWalletId={selectedWalletId}
               online={telemetryOnline}
+              statusRail={mineStatusRail}
               mainnetLocked={mainnetLocked}
               busy={busy}
               error={error}
@@ -6564,58 +6661,7 @@ export function MineWorkspace() {
           role="region"
           aria-label="Mining status bar"
         >
-          <span
-            className="wrx-tel-item"
-            title={
-              lifecycle
-                ? `Price feed: ${lifecycle.recorder?.running ? (lifecycle.recorder?.stale ? "Stale" : "On") : "Off"} (${lifecycle.recorder?.activeFeed || "idle"}, ${lifecycle.recorder?.barsStored ?? 0} bars)`
-                : undefined
-            }
-          >
-            <i
-              className={`wrx-tel-dot ${lifecycle?.stage === "inactive" || !telemetryOnline || telemetryStale ? "is-warn" : "is-ok"}`}
-              aria-hidden="true"
-            />
-            {lifecycle?.stage === "inactive"
-              ? "Paused"
-              : !telemetryOnline
-                ? "Offline"
-                : telemetryStale
-                  ? "Reconnecting"
-                  : "Live"}
-          </span>
-          {lifecycle &&
-            (!lifecycle.recorder?.running || lifecycle.recorder?.stale) && (
-              <span
-                className="wrx-tel-item wrx-tel-hide-md"
-                title={`Price recorder: ${lifecycle.recorder?.activeFeed || "idle"} (${lifecycle.recorder?.barsStored ?? 0} bars)`}
-              >
-                <i className="wrx-tel-dot is-warn" aria-hidden="true" />
-                Price Feed {lifecycle.recorder?.running ? "Stale" : "Off"}
-              </span>
-            )}
-          {(round?.oracleQuorumThreshold ?? 0) > 0 && (
-            <button
-              type="button"
-              className="wrx-tel-item wrx-tel-btn wrx-tel-hide-lg"
-              title="On-chain oracle recorder quorum agreement"
-              onClick={() => {
-                setOracleModalOpen(true);
-                void refreshOracleStatus();
-              }}
-            >
-              <i
-                className={`wrx-tel-dot ${round?.oracleHealthy ? "is-ok" : "is-warn"}`}
-                aria-hidden="true"
-              />
-              Oracle{" "}
-              {Math.max(
-                round?.oracleOpenVotes ?? 0,
-                round?.oracleCloseVotes ?? 0,
-              )}
-              /{round?.oracleQuorumThreshold ?? 2}
-            </button>
-          )}
+          {mineStatusRail}
           <span
             className="wrx-tel-item"
             title="Live round SOL pool vs. 5 SOL full-issuance gate"
@@ -8050,17 +8096,17 @@ export function MineWorkspace() {
 
       {oracleModalOpen && (
         <Dialog
-          title={t("Oracle quorum")}
+          title={t("Oracle")}
           className="mine-dialog"
           onClose={() => setOracleModalOpen(false)}
         >
           <div className="mine-modal-form">
             <div className="wt-hairline-row">
-              <span>{t("Verifiers online")}</span>
+              <span>{t("Status")}</span>
               <strong>
                 {oracleStatus
-                  ? `${oracleStatus.online}/${oracleStatus.total} · ${oracleStatus.quorumMet ? t("Quorum met") : t("Degraded")}`
-                  : `${Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0)}/${round?.oracleQuorumThreshold ?? 2}`}
+                  ? `${oracleStatus.quorumMet ? t("Healthy") : t("Degraded")} (${oracleStatus.online}/${oracleStatus.total})`
+                  : `${round?.oracleHealthy ? t("Healthy") : t("Degraded")} (${Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0)}/${round?.oracleQuorumThreshold ?? 2})`}
               </strong>
             </div>
 
@@ -8094,6 +8140,11 @@ export function MineWorkspace() {
                       ? `±${(node.clockBoundUs / 1000).toFixed(1)}ms`
                       : `±${node.clockBoundUs}µs`
                     : "";
+                const showMeta =
+                  !node.healthy ||
+                  Boolean(node.expectedPubkey && !node.pubkeyVerified) ||
+                  node.clockSynced === false ||
+                  Boolean(node.error);
                 return (
                   <div
                     key={`${node.recorderIndex}-${node.endpoint}`}
@@ -8110,9 +8161,6 @@ export function MineWorkspace() {
                           }}
                         />
                         {hostLabel}
-                        {node.latestWindowSlot
-                          ? ` · ${t("Window")} #${node.latestWindowSlot}`
-                          : ""}
                       </span>
                       <strong>
                         {node.healthy
@@ -8120,36 +8168,40 @@ export function MineWorkspace() {
                           : t("Offline")}
                       </strong>
                     </div>
-                    {(shortPk ||
-                      node.clockSynced !== undefined ||
-                      boundLabel ||
-                      node.error) && (
-                      <div className="mine-oracle-node-meta">
-                        {shortPk && (
-                          <span className="wt-mono" title={node.recorderPubkey}>
-                            {shortPk}
-                            {node.pubkeyVerified
-                              ? ` · ${t("Key verified")}`
-                              : node.expectedPubkey
-                                ? ` · ${t("Key mismatch")}`
-                                : ""}
-                          </span>
-                        )}
-                        {node.clockSynced !== undefined && (
-                          <span>
-                            {node.clockSynced
-                              ? t("Clock synced")
-                              : t("Clock unsynced")}
-                            {boundLabel ? ` (${boundLabel})` : ""}
-                          </span>
-                        )}
-                        {!node.healthy && node.error && (
-                          <span className="mine-oracle-node-err">
-                            {node.error}
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    {showMeta &&
+                      (shortPk ||
+                        node.clockSynced !== undefined ||
+                        boundLabel ||
+                        node.error) && (
+                        <div className="mine-oracle-node-meta">
+                          {shortPk && (
+                            <span
+                              className="wt-mono"
+                              title={node.recorderPubkey}
+                            >
+                              {shortPk}
+                              {node.pubkeyVerified
+                                ? ` · ${t("Key verified")}`
+                                : node.expectedPubkey
+                                  ? ` · ${t("Key mismatch")}`
+                                  : ""}
+                            </span>
+                          )}
+                          {node.clockSynced !== undefined && (
+                            <span>
+                              {node.clockSynced
+                                ? t("Clock synced")
+                                : t("Clock unsynced")}
+                              {boundLabel ? ` (${boundLabel})` : ""}
+                            </span>
+                          )}
+                          {!node.healthy && node.error && (
+                            <span className="mine-oracle-node-err">
+                              {node.error}
+                            </span>
+                          )}
+                        </div>
+                      )}
                   </div>
                 );
               })}

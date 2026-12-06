@@ -89,6 +89,7 @@ import {
   type TradeOrderRequest,
   type TradeSnapshot,
 } from "../trade-engine";
+import { StatusDotRail } from "../components/StatusDotRail";
 import {
   routeForSubTab,
   subTabFromRoute,
@@ -1331,13 +1332,23 @@ export function TradeWorkspace() {
       <WorkspaceTelemetry
         left={
           <>
-            <span className="wt-tbar-item">
-              <i
-                className={`wt-tbar-dot ${killActive ? "is-danger" : hasLiveAccount ? "" : "is-muted"}`}
-                aria-hidden="true"
-              />
-              <b>{t(hasLiveAccount ? "Live" : "Paper")}</b>
-            </span>
+            <StatusDotRail
+              items={[
+                {
+                  id: "trading",
+                  label: t("Trading"),
+                  tone: killActive ? "danger" : hasLiveAccount ? "ok" : "muted",
+                  tooltip: `${t("Trading")} · ${
+                    killActive
+                      ? t("Kill switch")
+                      : hasLiveAccount
+                        ? t("Live execution")
+                        : t("Paper mode")
+                  }`,
+                  alertText: killActive ? t("Kill switch") : undefined,
+                },
+              ]}
+            />
             {activeTile && (
               <span className="wt-tbar-item f-mono">
                 <b>{activeTile.symbol}</b>

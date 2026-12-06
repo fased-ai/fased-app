@@ -14,6 +14,7 @@ import {
 } from "../icons";
 import { useWorkspace } from "../workspace";
 import { WorkspaceTelemetry } from "../components/WorkspaceTelemetry";
+import { StatusDotRail } from "../components/StatusDotRail";
 import { mapWithConcurrency } from "../lib/rpc-pace";
 import {
   fetchWalletBalance,
@@ -931,13 +932,25 @@ export function Overview() {
       <WorkspaceTelemetry
         left={
           <>
-            <span className="wt-tbar-item">
-              <i
-                className={`wt-tbar-dot ${emergencyTripped ? "is-danger" : autoState?.paused ? "is-warn" : ""}`}
-                aria-hidden="true"
-              />
-              <b>{t(automationLabel)}</b>
-            </span>
+            <StatusDotRail
+              items={[
+                {
+                  id: "automation",
+                  label: t("Automation"),
+                  tone: emergencyTripped
+                    ? "danger"
+                    : autoState?.paused
+                      ? "warn"
+                      : "ok",
+                  tooltip: `${t("Automation")} · ${t(automationLabel)}`,
+                  alertText:
+                    emergencyTripped || autoState?.paused
+                      ? t(automationLabel)
+                      : undefined,
+                  onClick: () => navigate("tasks"),
+                },
+              ]}
+            />
             <span className="wt-tbar-item f-mono">
               {t("Wallets")} <b>{wallets.length}</b>
             </span>

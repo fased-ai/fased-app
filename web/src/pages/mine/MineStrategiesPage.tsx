@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
 import { Check, Download, Pencil, RefreshCw, Trash2, Zap } from "../../icons";
@@ -1192,6 +1192,7 @@ export interface MineStrategiesPageProps {
   onConsumeInitialPipeline?: () => void;
   crowdWinPct?: number | null;
   online?: boolean;
+  statusRail?: ReactNode;
   onSaveStrategy: (
     input: Partial<SavedStrategy> & {
       name: string;
@@ -1239,6 +1240,7 @@ export function MineStrategiesPage({
   onConsumeInitialPipeline,
   crowdWinPct = null,
   online = true,
+  statusRail,
   onSaveStrategy,
   onDeleteStrategy,
   onUseInMine,
@@ -4100,10 +4102,20 @@ export function MineStrategiesPage({
         role="region"
         aria-label="Strategies status bar"
       >
-        <span className="wrx-tel-item">
-          <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? t("Live") : t("Offline")}
-        </span>
+        {statusRail ?? (
+          <span
+            className="wt-status-dot-item"
+            title={online ? t("Connected") : t("Offline")}
+          >
+            <i
+              className={`wt-status-dot ${online ? "is-ok" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            {!online ? (
+              <span className="wt-status-dot-alert">{t("Offline")}</span>
+            ) : null}
+          </span>
+        )}
         <span className="wrx-tel-item">{builtinItems.length} templates</span>
         <span className="wrx-tel-item wrx-tel-hide-md">
           {savedItems.length} saved

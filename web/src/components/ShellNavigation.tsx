@@ -147,7 +147,7 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
   const statusTooltip = !online
     ? t("Offline")
     : core.mode === "ready"
-      ? `${t(locationKind === "remote" ? "Remote" : "Local")} · ${t("Live")}`
+      ? `${t(locationKind === "remote" ? "Remote" : "Local")} · ${t("Connected")}`
       : t("Preview");
 
   return (
@@ -314,11 +314,6 @@ export function ShellNavigation({ online = true }: { online?: boolean }) {
           data-status={isOffline ? "offline" : isLive ? "live" : "preview"}
           onClick={() => openSettingsModal("instance")}
         >
-          <span
-            className={`shell-status-dot ${isOffline ? "is-offline" : isLive ? "is-live" : "is-warn"}`}
-            data-ready={isLive ? "true" : "false"}
-            aria-hidden="true"
-          />
           {locationKind === "remote" ? (
             <Server size={15} aria-hidden="true" />
           ) : (

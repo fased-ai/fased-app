@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { Dialog } from "../../components/shared";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
@@ -675,6 +675,7 @@ interface MineAssetsPageProps {
   round?: RoundTelemetry;
   cluster: "devnet" | "mainnet-beta";
   online?: boolean;
+  statusRail?: ReactNode;
   loading?: boolean;
   windowChoice: WindowChoice;
   onWindowChange: (w: WindowChoice) => void;
@@ -691,6 +692,7 @@ export function MineAssetsPage({
   round,
   cluster,
   online = true,
+  statusRail,
   loading = false,
   windowChoice,
   onWindowChange,
@@ -4220,10 +4222,20 @@ export function MineAssetsPage({
         role="region"
         aria-label="Assets status bar"
       >
-        <span className="wrx-tel-item">
-          <i className={`wrx-tel-dot ${online ? "is-ok" : "is-warn"}`} />
-          {online ? t("Live") : t("Offline")}
-        </span>
+        {statusRail ?? (
+          <span
+            className="wt-status-dot-item"
+            title={online ? t("Connected") : t("Offline")}
+          >
+            <i
+              className={`wt-status-dot ${online ? "is-ok" : "is-warn"}`}
+              aria-hidden="true"
+            />
+            {!online ? (
+              <span className="wt-status-dot-alert">{t("Offline")}</span>
+            ) : null}
+          </span>
+        )}
         <span className="wrx-tel-item">{settledRoundsCount} rounds</span>
         <span className="wrx-tel-item wrx-tel-hide-md">
           Avg pool {avgPoolSol > 0 ? formatSolFloat(avgPoolSol) : "0"} / 5 SOL
