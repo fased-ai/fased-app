@@ -169,6 +169,7 @@ export interface MineComposerProps {
     poolSharePct: number;
     hitPct: number;
     edgePct: number;
+    expectedRetX?: number;
   }[];
   onOpenRules: () => void;
   onPrimarySubmit: () => void;
@@ -207,6 +208,9 @@ export interface MineComposerProps {
   pulseHitRates?: number[];
   pinnedRoundSlot?: number | null;
   onReturnLive?: () => void;
+  onSelectRound?: (slot: number | null) => void;
+  onOpenLookup?: () => void;
+  onClaimWinRound?: (slot: number) => void;
   activeSessionsCount?: number;
   onOpenMobileActivity?: () => void;
 }
@@ -274,6 +278,9 @@ export function MineComposer({
   pulseHitRates = [],
   pinnedRoundSlot = null,
   onReturnLive,
+  onSelectRound,
+  onOpenLookup,
+  onClaimWinRound,
   activeSessionsCount = 0,
   onOpenMobileActivity,
 }: MineComposerProps) {
@@ -348,8 +355,8 @@ export function MineComposer({
   }, [standardPresets, weightsBps]);
 
   const moveBps = round?.moveBps ?? 0;
-  const innerBps = round?.innerBps ?? 5;
-  const outerBps = round?.outerBps ?? 20;
+  const innerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
+  const outerBps = round?.liveRaceOuterBps || round?.outerBps || 20;
   const hasLiveMove =
     typeof round?.openPriceUsd === "number" && round.openPriceUsd > 0;
   const liveRange =
@@ -442,10 +449,14 @@ export function MineComposer({
     stats.boostAwardedSat < stats.boostBudgetSat
       ? stats.boostMultiplier
       : 1;
+  const capitalGateSol =
+    Number((stats as { capitalGateSol?: number } | null)?.capitalGateSol) > 0
+      ? Number((stats as { capitalGateSol?: number }).capitalGateSol)
+      : POOL_GATE_SOL;
   const fullRoundSat = BASE_ROUND_SAT * boostMult;
   const estRoundSat =
     poolSol > 0
-      ? fullRoundSat * Math.min(1, poolSol / POOL_GATE_SOL)
+      ? fullRoundSat * Math.min(1, poolSol / capitalGateSol)
       : fullRoundSat;
   const estSatText =
     estRoundSat > 0 ? formatSatFloat(estRoundSat, { compact: true }) : null;
@@ -676,7 +687,7 @@ export function MineComposer({
                 {hoveredRange !== null && hoveredEdgeStats?.[hoveredRange] ? (
                   <span
                     className="wrx-alloc-edge-tip"
-                    title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%`}
+                    title={`${RANGE_LABELS[hoveredRange]} ${RANGE_NAMES[hoveredRange]} · Pool ~${hoveredEdgeStats[hoveredRange].poolSharePct.toFixed(0)}% vs Hit ${hoveredEdgeStats[hoveredRange].hitPct.toFixed(0)}%${hoveredEdgeStats[hoveredRange].expectedRetX ? ` · ~${(hoveredEdgeStats[hoveredRange].expectedRetX! * 100).toFixed(1)}% ret` : ""}`}
                   >
                     <b>{RANGE_LABELS[hoveredRange]}</b>
                     <span>
@@ -1188,6 +1199,7 @@ export function MineComposer({
             stats={stats}
             round={round}
             currentSlot={round?.roundSlot ?? 0}
+            focusedSlot={pinnedRoundSlot}
             selectedWalletId={selectedWalletId}
             busy={busy}
             compact={true}
@@ -1199,6 +1211,9 @@ export function MineComposer({
             onClaimStakingBtc={onClaimStakingBtc}
             onCloseNonce={onCloseNonce}
             onReclaimLp={onReclaimLp}
+            onSelectRound={onSelectRound}
+            onOpenLookup={onOpenLookup}
+            onClaimWinRound={onClaimWinRound}
             onAddWallet={onAddWallet}
           />
         </div>

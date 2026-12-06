@@ -90,7 +90,7 @@ func (e *Engine) listRoundItemsForCluster(ctx context.Context, cluster, walletID
 }
 
 func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, walletID string, includeClaimed bool) ([]ClaimableRoundItem, error) {
-	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM mining_entries WHERE kind = 'commit' AND cluster = ?`
+	query := `SELECT round_slot, shard_id, page, entry_row, nonce, COALESCE(selection, 2), amount_sol, revealed, sol_claimed, sat_claimed, btc_claimed, nonce_closed FROM mining_entries WHERE kind = 'commit' AND cluster = ? AND COALESCE(status, '') != 'failed'`
 	args := []any{c}
 	if clean := strings.TrimSpace(walletID); clean != "" {
 		query += ` AND wallet_id = ?`
@@ -119,8 +119,11 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		satClaimed bool
 		btcClaimed bool
 		nonceClose bool
+		discovered bool
 	}
 	var locals []localCommitRow
+	localKeys := make(map[string]bool)
+	localSlots := make(map[uint64]bool)
 	for rows.Next() {
 		var r localCommitRow
 		var rev, solC, satC, btcC, nc int
@@ -133,6 +136,8 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		r.btcClaimed = btcC == 1
 		r.nonceClose = nc == 1
 		locals = append(locals, r)
+		localSlots[r.slot] = true
+		localKeys[fmt.Sprintf("%d:%d:%d:%d", r.slot, r.shardID, r.page, r.entryRow)] = true
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -191,7 +196,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 	}
 
 	pub := e.resolveWalletPublicKey(ctx, walletID)
-	if pub == "" || len(locals) == 0 {
+	if pub == "" {
 		return []ClaimableRoundItem{}, nil
 	}
 	bind := e.resolveClusterBinding(ctx, c)
@@ -230,27 +235,208 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		pendingRPC = append(pendingRPC, r)
 	}
 	e.cacheMu.RUnlock()
+
+	// Sovereign on-chain discovery for imported / restored / web-committed wallets:
+	// inspect recent or ledger-indexed candidate slots not already present in local mining_entries.
+	roundsBySlot := make(map[uint64]onchain.WENMiningRoundAccount, len(locals))
+	pagesByKey := make(map[string]onchain.WENMiningPageAccount, len(locals))
+	if bind.Enabled && bind.ProgramID != "" && bind.LedgerID != "" {
+		candSlots := make([]uint64, 0, 12)
+		candSeen := make(map[uint64]bool)
+		addCand := func(slot uint64) {
+			if slot == 0 || localSlots[slot] || candSeen[slot] || hasTombstone(slot) || len(candSlots) >= 12 {
+				return
+			}
+			candSeen[slot] = true
+			candSlots = append(candSlots, slot)
+		}
+		// 1. Wallet ledger entries previously indexed for this wallet.
+		if wlRows, wlErr := e.db.QueryContext(ctx, `SELECT round_slot FROM mining_wallet_ledger WHERE cluster = ? AND wallet_pubkey = ? ORDER BY round_slot DESC LIMIT 12`, c, pub); wlErr == nil {
+			for wlRows.Next() {
+				var sInt int64
+				if wlRows.Scan(&sInt) == nil && sInt > 0 {
+					addCand(uint64(sInt))
+				}
+			}
+			_ = wlRows.Close()
+		}
+		// 2. Any cached protocol-stats rounds mentioning pub (0 extra HTTP).
+		idxKey := c + ":" + bind.ProgramID + ":" + bind.LedgerID
+		e.cacheMu.RLock()
+		idxHit := e.indexerCache[idxKey]
+		e.cacheMu.RUnlock()
+		if idxHit.payload != nil {
+			for _, pr := range idxHit.payload.RecentRounds {
+				for _, m := range pr.Miners {
+					if m.Wallet == pub && pr.RoundSlot > 0 {
+						addCand(uint64(pr.RoundSlot))
+						break
+					}
+				}
+			}
+		}
+		// 3. Last 4 settled window slots so commits placed in WEN web show up immediately.
+		for back := uint64(1); back <= 4 && snap.RoundSlot > back; back++ {
+			addCand(snap.RoundSlot - back)
+		}
+
+		if len(candSlots) > 0 {
+			candAddrs := make([]string, 0, len(candSlots))
+			candValidSlots := make([]uint64, 0, len(candSlots))
+			for _, s := range candSlots {
+				if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, s); rkErr == nil && rkAddr != "" {
+					candAddrs = append(candAddrs, rkAddr)
+					candValidSlots = append(candValidSlots, s)
+				}
+			}
+			if len(candAddrs) > 0 {
+				if rkRaws, _, _, rkErr := e.fetchAccounts(ctx, c, walletID, candAddrs); rkErr == nil {
+					type pageRef struct {
+						slot  uint64
+						shard uint8
+						page  uint32
+						addr  string
+					}
+					var pageRefs []pageRef
+					var emptyReclaimed []uint64
+					for idx, s := range candValidSlots {
+						raw := []byte(nil)
+						if idx < len(rkRaws) {
+							raw = rkRaws[idx]
+						}
+						if len(raw) != onchain.WENMiningSpaceRound {
+							if snap.RoundSlot > 2 && s+2 < snap.RoundSlot {
+								emptyReclaimed = append(emptyReclaimed, s)
+							}
+							continue
+						}
+						rk, dErr := onchain.DecodeWENMiningRound(raw)
+						if dErr != nil {
+							continue
+						}
+						roundsBySlot[s] = rk
+						if rk.Stage < 3 || rk.Count == 0 {
+							continue
+						}
+						rkAddr := candAddrs[idx]
+						if rk.ShardCount > 0 {
+							maxSh := min(int(rk.ShardCount), onchain.WENMiningMaxShards)
+							for sh := 0; sh < maxSh && len(pageRefs) < 48; sh++ {
+								if rk.ActiveShardsMask != 0 && (rk.ActiveShardsMask&(1<<sh)) == 0 {
+									continue
+								}
+								for pg := uint32(0); pg < 2 && len(pageRefs) < 48; pg++ {
+									if pAddr, pErr := onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, uint8(sh), pg); pErr == nil && pAddr != "" {
+										pageRefs = append(pageRefs, pageRef{slot: s, shard: uint8(sh), page: pg, addr: pAddr})
+									}
+								}
+							}
+						} else {
+							pages := (rk.Count + uint32(onchain.WENMiningPageEntries) - 1) / uint32(onchain.WENMiningPageEntries)
+							if pages == 0 {
+								pages = 1
+							}
+							if pages > 16 {
+								pages = 16
+							}
+							for pg := uint32(0); pg < pages && len(pageRefs) < 48; pg++ {
+								if pAddr, pErr := onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, pg); pErr == nil && pAddr != "" {
+									pageRefs = append(pageRefs, pageRef{slot: s, shard: onchain.WENMiningUnshardedShardID, page: pg, addr: pAddr})
+								}
+							}
+						}
+					}
+					if len(emptyReclaimed) > 0 {
+						e.cacheMu.Lock()
+						if len(e.nilSlotTombstones) > 2048 {
+							clear(e.nilSlotTombstones)
+						}
+						for _, s := range emptyReclaimed {
+							e.nilSlotTombstones[tombPrefix+strconv.FormatUint(s, 10)] = true
+						}
+						e.cacheMu.Unlock()
+					}
+					if len(pageRefs) > 0 {
+						pAddrs := make([]string, len(pageRefs))
+						for i, pr := range pageRefs {
+							pAddrs[i] = pr.addr
+						}
+						if pRaws, _, _, pErr := e.fetchAccounts(ctx, c, walletID, pAddrs); pErr == nil {
+							for i, pr := range pageRefs {
+								if i >= len(pRaws) || len(pRaws[i]) != onchain.WENMiningSpacePage {
+									continue
+								}
+								pgAcc, dErr := onchain.DecodeWENMiningPage(pRaws[i])
+								if dErr != nil {
+									continue
+								}
+								pk := pageKey(pr.slot, pr.shard, pr.page)
+								pagesByKey[pk] = pgAcc
+								for rowIdx, row := range pgAcc.Rows {
+									if row.Owner != pub || row.Amount == 0 {
+										continue
+									}
+									k := fmt.Sprintf("%d:%d:%d:%d", pr.slot, pr.shard, pr.page, rowIdx)
+									if localKeys[k] {
+										continue
+									}
+									localKeys[k] = true
+									sel := uint8(2)
+									if row.Selection != nil && *row.Selection <= 4 {
+										sel = *row.Selection
+									}
+									pendingRPC = append(pendingRPC, localCommitRow{
+										slot:       pr.slot,
+										shardID:    pr.shard,
+										page:       pr.page,
+										entryRow:   uint8(rowIdx),
+										nonce:      row.Nonce,
+										selection:  sel,
+										amountSOL:  float64(row.Amount) / 1e9,
+										revealed:   row.Selection != nil,
+										solClaimed: row.SolClaimed,
+										satClaimed: row.Sat > 0 && row.SatClaimedAmount >= row.Sat,
+										btcClaimed: row.BtcClaimed,
+										nonceClose: row.Nonce == 0,
+										discovered: true,
+									})
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
 	for _, r := range pendingRPC {
+		if r.discovered {
+			continue
+		}
 		rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, r.slot)
 		if rkErr != nil {
 			continue
 		}
-		if _, ok := roundSet[r.slot]; !ok {
-			roundSet[r.slot] = rkAddr
-			addAddr(rkAddr)
+		if _, hasR := roundsBySlot[r.slot]; !hasR {
+			if _, ok := roundSet[r.slot]; !ok {
+				roundSet[r.slot] = rkAddr
+				addAddr(rkAddr)
+			}
 		}
 		pk := pageKey(r.slot, r.shardID, r.page)
-		if _, ok := pageSet[pk]; !ok {
-			var pAddr string
-			var pErr error
-			if r.shardID == onchain.WENMiningUnshardedShardID {
-				pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, r.page)
-			} else {
-				pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, r.shardID, r.page)
-			}
-			if pErr == nil && pAddr != "" {
-				pageSet[pk] = pAddr
-				addAddr(pAddr)
+		if _, hasP := pagesByKey[pk]; !hasP {
+			if _, ok := pageSet[pk]; !ok {
+				var pAddr string
+				var pErr error
+				if r.shardID == onchain.WENMiningUnshardedShardID {
+					pAddr, pErr = onchain.WENMiningPagePDA(bind.ProgramID, rkAddr, r.page)
+				} else {
+					pAddr, pErr = onchain.WENMiningShardPagePDA(bind.ProgramID, rkAddr, r.shardID, r.page)
+				}
+				if pErr == nil && pAddr != "" {
+					pageSet[pk] = pAddr
+					addAddr(pAddr)
+				}
 			}
 		}
 	}
@@ -272,7 +458,6 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		}
 	}
 
-	roundsBySlot := make(map[uint64]onchain.WENMiningRoundAccount, len(roundSet))
 	var reclaimedSlots []uint64
 	for slot, addr := range roundSet {
 		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpaceRound {
@@ -293,19 +478,20 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		}
 		e.cacheMu.Unlock()
 	}
-	pagesByKey := make(map[string]onchain.WENMiningPageAccount, len(pageSet))
 	sessionRefSet := make(map[uint64]string)
 	for pk, addr := range pageSet {
 		if raw, ok := acctData[addr]; ok && len(raw) == onchain.WENMiningSpacePage {
 			if pg, dErr := onchain.DecodeWENMiningPage(raw); dErr == nil {
 				pagesByKey[pk] = pg
-				for _, row := range pg.Rows {
-					if row.Owner == pub && row.SessionRef != 0 {
-						if _, seen := sessionRefSet[row.SessionRef]; !seen {
-							if sAddr, sErr := onchain.WENMiningSessionPDA(bind.ProgramID, bind.LedgerID, pub, row.SessionRef); sErr == nil && sAddr != "" {
-								sessionRefSet[row.SessionRef] = sAddr
-							}
-						}
+			}
+		}
+	}
+	for _, pg := range pagesByKey {
+		for _, row := range pg.Rows {
+			if row.Owner == pub && row.SessionRef != 0 {
+				if _, seen := sessionRefSet[row.SessionRef]; !seen {
+					if sAddr, sErr := onchain.WENMiningSessionPDA(bind.ProgramID, bind.LedgerID, pub, row.SessionRef); sErr == nil && sAddr != "" {
+						sessionRefSet[row.SessionRef] = sAddr
 					}
 				}
 			}
@@ -437,7 +623,7 @@ func (e *Engine) listRoundItemsForClusterUncached(ctx context.Context, c, wallet
 		satDone := satTotal == 0
 		nonceDone := r.nonceClose || matched.Nonce == 0
 		// Persist proven terminal completion flags back to SQLite so future sweeps skip settled/bootstrap rows with 0 RPC.
-		if (solDone && !r.solClaimed) || (satDone && !r.satClaimed) || (btcDone && !r.btcClaimed) || (nonceDone && !r.nonceClose) {
+		if !r.discovered && ((solDone && !r.solClaimed) || (satDone && !r.satClaimed) || (btcDone && !r.btcClaimed) || (nonceDone && !r.nonceClose)) {
 			b2i := func(v bool) int {
 				if v {
 					return 1
@@ -761,9 +947,24 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	if execErr != nil {
 		return rev, nil, execErr
 	}
-	// On-chain CloseNonce closes an entire 64-nonce group PDA (nonce / 64).
-	nonceGroup := int64(req.Nonce / 64)
-	_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
+	if !e.fixture && entry.State == custody.LedgerBroadcast {
+		if rec, rErr := e.custody.ReconcileLedgerEntry(ctx, req.WalletID, entry.ID); rErr == nil {
+			entry = rec
+		}
+	}
+	if entry.State == custody.LedgerFailed {
+		e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
+		errMsg := strings.TrimSpace(entry.Error)
+		if errMsg == "" {
+			errMsg = entry.State
+		}
+		return rev, &entry, fmt.Errorf("close-nonce transaction failed on-chain: %s", errMsg)
+	}
+	// On-chain CloseNonce closes an entire 64-nonce group PDA (nonce / 64). Only mark closed after confirmation.
+	if e.fixture || entry.State == custody.LedgerConfirmed {
+		nonceGroup := int64(req.Nonce / 64)
+		_, _ = e.db.ExecContext(ctx, `UPDATE mining_entries SET nonce_closed = 1 WHERE wallet_id = ? AND cluster = ? AND round_slot = ? AND (nonce / 64) = ?`, req.WalletID, c, int64(req.RoundSlot), nonceGroup)
+	}
 	e.recordEntry(ctx, req.WalletID, c, req.RoundSlot, 0, 0, 0, req.Nonce, false, false, "close_nonce", nil, "", 0, 0, 0, "", entry.TxSignature, entry.State)
 	e.advanceClusterSlotFloorFromObserved(c)
 	e.invalidateRPCCache(c)

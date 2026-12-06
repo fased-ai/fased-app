@@ -205,7 +205,8 @@ func (e *Engine) scheduleWSInvalidation(cluster string) {
 }
 
 func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) []string {
-	bind := e.resolveClusterBinding(ctx, cluster)
+	c := normalizeCluster(cluster)
+	bind := e.resolveClusterBinding(ctx, c)
 	if !bind.Enabled || bind.ProgramID == "" || bind.LedgerID == "" {
 		return nil
 	}
@@ -215,6 +216,27 @@ func (e *Engine) wsSubscribeAccounts(ctx context.Context, cluster string) []stri
 	}
 	if stk, err := onchain.WENMiningStakingStatePDA(bind.ProgramID, bind.LedgerID); err == nil && stk != "" {
 		addrs = append(addrs, stk)
+	}
+	// Also subscribe to the active and observing Round PDAs when runtime timing is cached,
+	// so third-party commits, reveals, and oracle votes invalidate the cache promptly.
+	globalKey := c + ":" + bind.ProgramID + ":" + bind.LedgerID
+	e.cacheMu.RLock()
+	cached, hasCache := e.globalCache[globalKey]
+	e.cacheMu.RUnlock()
+	if hasCache && cached.data.Runtime != nil && cached.data.Runtime.Epoch > 0 {
+		if slot, _ := deriveWENMiningSlot(e.chainNowUnix(), cached.data.Runtime); slot > 0 {
+			if rkAddr, rkErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, slot); rkErr == nil && rkAddr != "" {
+				addrs = append(addrs, rkAddr)
+				if sh0, shErr := onchain.WENMiningShardPDA(bind.ProgramID, rkAddr, 0); shErr == nil && sh0 != "" {
+					addrs = append(addrs, sh0)
+				}
+			}
+			if slot > 1 {
+				if obsAddr, obsErr := onchain.WENMiningRoundPDA(bind.ProgramID, bind.LedgerID, slot-1); obsErr == nil && obsAddr != "" {
+					addrs = append(addrs, obsAddr)
+				}
+			}
+		}
 	}
 	return addrs
 }

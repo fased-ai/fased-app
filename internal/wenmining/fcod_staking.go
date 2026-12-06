@@ -754,7 +754,8 @@ func (e *Engine) fetchRemoteFcodState(ctx context.Context, cluster, pub string, 
 		if apy <= 0 {
 			apy = computeFcodRemainingApyPct(streamRem, effAssets, payload.Vault.StreamEndTs, nowSec)
 		}
-		_, _, localConfigured := custody.EffectiveFcodStakingConfig(cluster)
+		bind := e.resolveClusterBinding(ctx, cluster)
+		_, _, _, localConfigured := custody.EffectiveFcodStakingConfigFromManifest(cluster, bind.Manifest)
 		return FcodStakingState{
 			Cluster:               cluster,
 			Mode:                  "live",

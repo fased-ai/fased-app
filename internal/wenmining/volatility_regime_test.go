@@ -51,14 +51,32 @@ func TestSelectVolatilityRegimeColdStartHysteresisAndCooldown(t *testing.T) {
 		t.Fatalf("expected high_vol (12/45), got %+v", dHigh)
 	}
 
-	// Exiting high_vol requires dropping < 20.0 bps: 20.5 holds high_vol; 19.0 drops to elevated.
+	// Exiting high_vol allows <= 20.0 bps: 20.5 holds high_vol; 20.0 drops to elevated.
 	t4 := t3 + volatilityCooldownSec + 10
 	dHoldHigh := SelectVolatilityRegime(dHigh.NextState, 20.5, 12, t4)
 	if dHoldHigh.Changed || dHoldHigh.Params.Tier != VolatilityHighVol {
 		t.Fatalf("expected high_vol hold at 20.5 bps, got %+v", dHoldHigh)
 	}
-	dDropElev := SelectVolatilityRegime(dHoldHigh.NextState, 19.0, 12, t4)
+	dDropElev := SelectVolatilityRegime(dHoldHigh.NextState, 20.0, 12, t4)
 	if !dDropElev.Changed || dDropElev.Params.Tier != VolatilityElevated {
-		t.Fatalf("expected drop to elevated at 19.0 bps, got %+v", dDropElev)
+		t.Fatalf("expected drop to elevated at 20.0 bps, got %+v", dDropElev)
+	}
+}
+
+func TestComputeRealizedVolBpsUsesMedianAbsReturn(t *testing.T) {
+	t.Parallel()
+	bars := []CandleBar{
+		{Open: 10000, Close: 10004}, // 4 bps
+		{Open: 10000, Close: 9995},  // 5 bps
+		{Open: 10000, Close: 10006}, // 6 bps
+		{Open: 10000, Close: 10008}, // 8 bps
+		{Open: 10000, Close: 10150}, // 150 bps outlier
+	}
+	vol, n := ComputeRealizedVolBps(bars)
+	if n != 5 {
+		t.Fatalf("expected 5 samples, got %d", n)
+	}
+	if vol < 5.99 || vol > 6.01 {
+		t.Fatalf("expected median(|ret|) = 6.0 bps (ignoring outlier spike), got %.4f", vol)
 	}
 }
