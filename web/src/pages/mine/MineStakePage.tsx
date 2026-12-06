@@ -2208,16 +2208,11 @@ export function MineStakePage({
           </span>
         )}
         <span className="wrx-tel-group-right">
-          <span
-            className="wrx-tel-item wrx-tel-hide-lg"
-            title={
-              yieldSummary.liveBtcApyPct === null
-                ? "Live after LP price activates"
-                : undefined
-            }
-          >
-            {t("BTC APY")} {formatApyPct(yieldSummary.liveBtcApyPct)}
-          </span>
+          {yieldSummary.liveBtcApyPct !== null && (
+            <span className="wrx-tel-item wrx-tel-hide-lg">
+              {t("BTC APY")} {formatApyPct(yieldSummary.liveBtcApyPct)}
+            </span>
+          )}
           <span className="wrx-tel-item wrx-tel-hide-md">
             24h stream {formatBtcHuman(streamRemainingBtcAtoms.toString())} BTC
           </span>

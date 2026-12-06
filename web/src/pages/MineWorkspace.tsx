@@ -4924,40 +4924,6 @@ export function MineWorkspace() {
   const liveMiners = round?.minerCount ?? 0;
   const activeInnerBps = round?.liveRaceInnerBps || round?.innerBps || 5;
   const activeOuterBps = round?.liveRaceOuterBps || round?.outerBps || 20;
-  const win24hPct = useMemo(() => {
-    const w24 = leaderboard?.windows?.["24h"];
-    if (typeof w24?.avgWinRateBps === "number" && (w24?.roundsCount ?? 0) > 0) {
-      return w24.avgWinRateBps / 100;
-    }
-    const list = leaderboard?.rounds ?? [];
-    if (list.length === 0) return null;
-    const avg =
-      list.reduce(
-        (s, r) => s + (r.crowdShares?.[r.winningRange ?? 2] ?? 0.2) * 100,
-        0,
-      ) / list.length;
-    return avg;
-  }, [leaderboard]);
-  const liveBoostMult =
-    protoStats &&
-    protoStats.phase === 0 &&
-    protoStats.source !== "stopped" &&
-    protoStats.source !== "gated" &&
-    lifecycle?.stage !== "inactive" &&
-    protoStats.boostMultiplier > 1 &&
-    protoStats.boostAwardedSat < protoStats.boostBudgetSat
-      ? protoStats.boostMultiplier
-      : 1;
-  const capitalGateSol =
-    Number((protoStats as { capitalGateSol?: number } | null)?.capitalGateSol) >
-    0
-      ? Number((protoStats as { capitalGateSol?: number }).capitalGateSol)
-      : 5;
-  const baseRoundSatRate = 1_500_000 / 52_560;
-  const liveEstSatPerRound =
-    poolSol > 0
-      ? baseRoundSatRate * liveBoostMult * Math.min(1, poolSol / capitalGateSol)
-      : baseRoundSatRate * liveBoostMult;
 
   const openAddMiningWallet = () => {
     try {
@@ -6662,37 +6628,13 @@ export function MineWorkspace() {
           aria-label="Mining status bar"
         >
           {mineStatusRail}
-          <span
-            className="wrx-tel-item"
-            title="Live round SOL pool vs. 5 SOL full-issuance gate"
-          >
-            Pool {formatSolFloat(poolSol, { compact: true })} / 5 SOL
+          <span className="wrx-tel-item" title="Live round SOL pool">
+            Pool {formatSolFloat(poolSol, { compact: true })} SOL
           </span>
           <span className="wrx-tel-item wrx-tel-hide-md">
             {liveMiners} {liveMiners === 1 ? "miner" : "miners"}
           </span>
-          <span
-            className="wrx-tel-item wrx-tel-hide-lg"
-            title="Live dynamic A–E range bounds"
-          >
-            Bounds ±{(activeInnerBps / 100).toFixed(2)}% / ±
-            {(activeOuterBps / 100).toFixed(2)}%
-          </span>
           <span className="wrx-tel-group-right">
-            {win24hPct !== null && (
-              <span
-                className="wrx-tel-item wrx-tel-hide-lg"
-                title="24h global crowd win rate"
-              >
-                24h Win {win24hPct.toFixed(1)}%
-              </span>
-            )}
-            <span
-              className="wrx-tel-item wrx-tel-hide-md"
-              title="Current round WENSAT issuance rate"
-            >
-              ~{formatSatFloat(liveEstSatPerRound, { compact: true })} WENSAT/r
-            </span>
             {heliusQuota && (
               <button
                 type="button"

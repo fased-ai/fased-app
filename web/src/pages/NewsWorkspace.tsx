@@ -426,7 +426,6 @@ export function NewsWorkspace() {
     );
   }
 
-  const regionEntries = Object.entries(mapSummary?.regionCounts ?? {});
   const hasFilters = Boolean(category || region || query.trim());
 
   return (
@@ -757,19 +756,7 @@ export function NewsWorkspace() {
             <span className="wt-tbar-item f-mono">
               {t("Markets")} <b>{predictions?.markets?.length ?? 0}</b>
             </span>
-            <span className="wt-tbar-item f-mono">
-              {t("Feeds")} <b>{activeFeedCount ?? 0}</b>
-            </span>
-            <span className="wt-tbar-item f-mono">
-              {t("Regions")} <b>{regionEntries.length}</b>
-            </span>
           </>
-        }
-        right={
-          <span className="wt-tbar-item f-mono">
-            <b>{hours}h</b> ·{" "}
-            {sortMode === "priority" ? t("Priority") : t("Latest")}
-          </span>
         }
       />
     </section>

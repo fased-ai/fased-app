@@ -4116,10 +4116,7 @@ export function MineStrategiesPage({
             ) : null}
           </span>
         )}
-        <span className="wrx-tel-item">{builtinItems.length} templates</span>
-        <span className="wrx-tel-item wrx-tel-hide-md">
-          {savedItems.length} saved
-        </span>
+        <span className="wrx-tel-item">{savedItems.length} saved</span>
         <span className="wrx-tel-group-right">
           <span className="wrx-tel-item wrx-tel-hide-md">
             Backtest {rounds.length} rounds

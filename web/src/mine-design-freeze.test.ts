@@ -218,9 +218,9 @@ describe("Mine terminal Design Freeze & end-user copy invariants", () => {
     );
     expect(railSrc).not.toContain("94265");
     expect(wsSrc).not.toContain("94265");
-    expect(wsSrc).toContain("/ 5 SOL");
-    expect(wsSrc).toContain("24h Win");
-    expect(wsSrc).toContain("WENSAT/r");
+    expect(wsSrc).toContain("Pool {formatSolFloat(poolSol");
+    expect(wsSrc).toContain("miners");
+    expect(wsSrc).not.toContain("WENSAT/r");
     expect(wsSrc).toContain("Unclaimed ");
 
     // Formatting (mine-format.ts)

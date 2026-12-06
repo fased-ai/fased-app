@@ -4238,13 +4238,7 @@ export function MineAssetsPage({
         )}
         <span className="wrx-tel-item">{settledRoundsCount} rounds</span>
         <span className="wrx-tel-item wrx-tel-hide-md">
-          Avg pool {avgPoolSol > 0 ? formatSolFloat(avgPoolSol) : "0"} / 5 SOL
-        </span>
-        <span
-          className="wrx-tel-item wrx-tel-hide-lg"
-          title="Live dynamic A–E range bounds"
-        >
-          Bounds {dynamicBoundsLabel}
+          Avg pool {avgPoolSol > 0 ? formatSolFloat(avgPoolSol) : "0"} SOL
         </span>
         <span className="wrx-tel-group-right">
           <span className="wrx-tel-item wrx-tel-hide-lg">
