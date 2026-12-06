@@ -201,26 +201,76 @@ func (c *Client) request(ctx context.Context, method, target string, body []byte
 	}
 	return raw, nil
 }
+
+var onchainReplicaLagBackoffs = []time.Duration{150 * time.Millisecond, 350 * time.Millisecond, 700 * time.Millisecond}
+
+func isOnchainReadOnlyRPCMethod(method string) bool {
+	switch method {
+	case "getGenesisHash",
+		"getLatestBlockhash",
+		"getAccountInfo",
+		"getMultipleAccounts",
+		"getMinimumBalanceForRentExemption",
+		"getFeeForMessage",
+		"getBalance",
+		"getRecentPrioritizationFees",
+		"getBlockHeight",
+		"getSlot",
+		"getSignatureStatuses",
+		"getTransaction",
+		"simulateTransaction",
+		"isBlockhashValid":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c *Client) rpcCall(ctx context.Context, method string, params any, out any) error {
-	id := c.sequence.Add(1)
-	body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
-	raw, e := c.request(ctx, "POST", c.rpc, body, false)
-	if e != nil {
-		return e
+	for attempt := 0; attempt <= len(onchainReplicaLagBackoffs); attempt++ {
+		id := c.sequence.Add(1)
+		body, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+		raw, e := c.request(ctx, "POST", c.rpc, body, false)
+		if e != nil {
+			return e
+		}
+		var r struct {
+			JSONRPC string          `json:"jsonrpc"`
+			ID      uint64          `json:"id"`
+			Result  json.RawMessage `json:"result"`
+			Error   *struct {
+				Code    int    `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(raw, &r) != nil || r.JSONRPC != "2.0" || r.ID != id {
+			return errors.New("RPC result unavailable")
+		}
+		if r.Error != nil {
+			retryReplicaLag := (r.Error.Code == -32016 && (isOnchainReadOnlyRPCMethod(method) || method == "sendTransaction")) ||
+				(r.Error.Code == -32005 && isOnchainReadOnlyRPCMethod(method))
+			if retryReplicaLag && attempt < len(onchainReplicaLagBackoffs) && ctx.Err() == nil {
+				wait := onchainReplicaLagBackoffs[attempt]
+				t := time.NewTimer(wait)
+				select {
+				case <-ctx.Done():
+					t.Stop()
+					return ctx.Err()
+				case <-t.C:
+				}
+				continue
+			}
+			return errors.New("RPC result unavailable")
+		}
+		if len(r.Result) == 0 {
+			return errors.New("RPC result unavailable")
+		}
+		if json.Unmarshal(r.Result, out) != nil {
+			return errors.New("invalid RPC result")
+		}
+		return nil
 	}
-	var r struct {
-		JSONRPC string          `json:"jsonrpc"`
-		ID      uint64          `json:"id"`
-		Result  json.RawMessage `json:"result"`
-		Error   json.RawMessage `json:"error"`
-	}
-	if json.Unmarshal(raw, &r) != nil || r.JSONRPC != "2.0" || r.ID != id || (len(r.Error) > 0 && string(r.Error) != "null") || len(r.Result) == 0 {
-		return errors.New("RPC result unavailable")
-	}
-	if json.Unmarshal(r.Result, out) != nil {
-		return errors.New("invalid RPC result")
-	}
-	return nil
+	return errors.New("RPC result unavailable")
 }
 
 type rpcAccount struct {
