@@ -415,7 +415,7 @@ func (e *Engine) SubmitSessionOp(ctx context.Context, walletID, cluster, action 
 	if err != nil {
 		return custody.WalletReview{}, nil, err
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, walletID, rev.ID, actorForAutonomous(autonomous, ""))
+	entry, execErr := e.executeNativeReview(ctx, walletID, rev.ID, actorForAutonomous(autonomous, ""))
 	if execErr != nil {
 		return rev, nil, execErr
 	}

@@ -142,12 +142,17 @@ func (s *Store) trackMiningExecution() func() {
 }
 
 // HasInFlightMiningExecution reports whether a live WEN mining transaction submission
-// or claim is currently executing, so background automatic updates defer restart.
+// or claim is currently executing (via HTTP or autonomous SelfKeeper/Tasks), so background
+// automatic updates defer restart.
 func (s *Store) HasInFlightMiningExecution() bool {
 	if s == nil {
 		return false
 	}
-	return s.inFlightMiningExec.Load() > 0
+	if s.inFlightMiningExec.Load() > 0 {
+		return true
+	}
+	eng := s.loadedWENMiningEngine()
+	return eng != nil && eng.HasInFlightExecution()
 }
 
 func (s *Store) busNotifyChannel() <-chan struct{} {

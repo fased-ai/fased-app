@@ -1198,7 +1198,7 @@ func (e *Engine) SubmitClaim(ctx context.Context, req ClaimRequest) (custody.Wal
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1370,7 +1370,7 @@ func (e *Engine) SubmitCloseNonce(ctx context.Context, req CloseNonceRequest) (c
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1431,7 +1431,7 @@ func (e *Engine) SubmitFallbackSettle(ctx context.Context, req FallbackSettleReq
 	if err != nil {
 		return custody.WalletReview{}, nil, err
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1465,7 +1465,7 @@ func (e *Engine) SubmitOracleReports(ctx context.Context, req OracleSubmitReques
 	if err != nil {
 		return custody.WalletReview{}, nil, err
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1501,7 +1501,7 @@ func (e *Engine) SubmitOpenRound(ctx context.Context, req OpenRoundRequest) (cus
 	if err != nil {
 		return custody.WalletReview{}, nil, err
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1539,7 +1539,7 @@ func (e *Engine) SubmitReclaimRent(ctx context.Context, req ReclaimRentRequest) 
 	if err != nil {
 		return custody.WalletReview{}, nil, err
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1584,7 +1584,7 @@ func (e *Engine) SubmitReclaimLp(ctx context.Context, req ClaimRequest) (custody
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
@@ -1874,7 +1874,7 @@ func (e *Engine) submitStakingOpWithAuth(ctx context.Context, req StakeActionReq
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(autonomous, taskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(autonomous, taskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}

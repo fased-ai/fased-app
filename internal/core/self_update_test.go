@@ -24,7 +24,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fased-ai/fased-app/internal/custody"
+	"github.com/fased-ai/fased-app/internal/onchain"
 	"github.com/fased-ai/fased-app/internal/update"
+	"github.com/fased-ai/fased-app/internal/wenmining"
 )
 
 func buildSelfUpdateTestArchive(t *testing.T, assetName string, files map[string][]byte) []byte {
@@ -554,5 +557,124 @@ func TestSelfUpdateExternalTriggerAndPolicySync(t *testing.T) {
 	var health Health
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &health) != nil || !health.Capabilities["updater"] {
 		t.Fatalf("expected capabilities.updater=true when CanApply=true, code=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
+type blockingCoreCustodyStub struct {
+	*custody.Service
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (b *blockingCoreCustodyStub) ExecuteNativeReview(ctx context.Context, walletID, reviewID, actor string) (custody.LedgerEntry, error) {
+	close(b.entered)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return custody.LedgerEntry{}, ctx.Err()
+	}
+	return b.Service.ExecuteNativeReview(ctx, walletID, reviewID, actor)
+}
+
+func TestStoreHasInFlightMiningExecutionIncludesEngine(t *testing.T) {
+	t.Parallel()
+	s := fixtureStore(t)
+	if s.HasInFlightMiningExecution() {
+		t.Fatal("expected initial HasInFlightMiningExecution() == false")
+	}
+	doneHTTP := s.trackMiningExecution()
+	if !s.HasInFlightMiningExecution() {
+		t.Fatal("expected HasInFlightMiningExecution() == true during HTTP tracking")
+	}
+	doneHTTP()
+	if s.HasInFlightMiningExecution() {
+		t.Fatal("expected HasInFlightMiningExecution() == false after HTTP tracking")
+	}
+
+	dir := t.TempDir()
+	cs, err := custody.NewService(custody.Config{DataDir: dir, FixtureMode: true, FastKDF: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	w, err := cs.CreateNativeWallet(t.Context(), "CoreInFlight", custody.RoleMining, "https://api.devnet.solana.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol := custody.WalletPolicy{
+		Role:         custody.RoleMining,
+		ApprovalMode: custody.ApprovalBoundedAuto,
+		Operations:   custody.AllMiningOperations(),
+		Programs:     []string{custody.SolanaSystemProgram, custody.SolanaComputeBudget, custody.SolanaTokenProgram, custody.SolanaATAProgram, onchain.WENMiningDevnetProgramID},
+		SOLCap:       custody.AssetCap{Asset: "solana:native", Symbol: "SOL", Decimals: 9, MaxPerTxRaw: 200_000_000, MaxDailyRaw: 500_000_000},
+		Mining: &custody.MiningPolicy{
+			Cluster:               "devnet",
+			ProgramID:             onchain.WENMiningDevnetProgramID,
+			LedgerID:              onchain.WENMiningDevnetLedgerID,
+			ExpectedELFSHA256:     onchain.WENMiningDevnetELFSHA256,
+			MaxSOLPerRoundLamport: 200_000_000,
+			MaxDailySOLLamports:   500_000_000,
+		},
+	}
+	if _, err := cs.UpdatePolicy(t.Context(), w.ID, pol, true, w.Policy.PolicyHash, "owner"); err != nil {
+		t.Fatal(err)
+	}
+
+	stub := &blockingCoreCustodyStub{
+		Service: cs,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	eng, err := wenmining.NewEngine(wenmining.Config{
+		DataDir:     dir,
+		Custody:     stub,
+		FixtureMode: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer eng.Close()
+
+	wenMiningMu.Lock()
+	wenMiningEngines[s] = eng
+	wenMiningMu.Unlock()
+	t.Cleanup(func() {
+		wenMiningMu.Lock()
+		delete(wenMiningEngines, s)
+		wenMiningMu.Unlock()
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, _, revealErr := eng.SubmitReveal(t.Context(), wenmining.RevealRequest{
+			WalletID:   w.ID,
+			Cluster:    "devnet",
+			RoundSlot:  89,
+			ShardID:    0,
+			Page:       0,
+			EntryRow:   0,
+			Selection:  1,
+			SaltHex:    hex.EncodeToString(make([]byte, 32)),
+			Autonomous: true,
+		})
+		errCh <- revealErr
+	}()
+
+	select {
+	case <-stub.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for autonomous execution to enter custody")
+	}
+	if !s.HasInFlightMiningExecution() {
+		close(stub.release)
+		t.Fatal("expected Store.HasInFlightMiningExecution() == true during active wenmining.Engine execution")
+	}
+	close(stub.release)
+	if revealErr := <-errCh; revealErr != nil {
+		t.Fatalf("SubmitReveal failed: %v", revealErr)
+	}
+	if s.HasInFlightMiningExecution() {
+		t.Fatal("expected Store.HasInFlightMiningExecution() == false after engine execution completed")
 	}
 }

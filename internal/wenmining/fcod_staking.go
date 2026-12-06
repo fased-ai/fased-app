@@ -910,7 +910,7 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 		if req.DryRunPreview {
 			return rev, nil, nil
 		}
-		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, "owner")
+		entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, "owner")
 		if execErr != nil {
 			return rev, nil, execErr
 		}
@@ -1024,7 +1024,7 @@ func (e *Engine) SubmitFcodStakeAction(ctx context.Context, action string, req F
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	entry, err := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, "owner")
+	entry, err := e.executeNativeReview(ctx, req.WalletID, rev.ID, "owner")
 	if err != nil {
 		return rev, nil, err
 	}

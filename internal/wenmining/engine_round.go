@@ -582,6 +582,9 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
+	if !req.DryRunPreview {
+		defer e.trackInFlightTx()()
+	}
 	if wid := strings.TrimSpace(req.WalletID); wid != "" {
 		if w, wErr := e.custody.GetWallet(ctx, wid); wErr == nil {
 			if w.Policy.Archived {
@@ -657,7 +660,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, req.ShardID, 0, 0, req.Nonce, false, false, "commit", &sel, NormalizeSessionStrategyID(req.StrategyID), preview.AmountSOL, 0, 0, req.SaltHex, "", "broadcasting")
 			waIDs = append(waIDs, id)
 		}
-		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+		entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 		wasBroadcast := entry.TxSignature != "" || entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerConfirmed
 		if execErr != nil && !wasBroadcast {
 			e.cleanupWriteAheadEntries(ctx, waIDs)
@@ -849,7 +852,7 @@ func (e *Engine) SubmitCommit(ctx context.Context, req CommitRequest) (custody.W
 			id := e.recordEntryWithID(ctx, req.WalletID, c, round.RoundSlot, shardID, entryIndex/onchain.WENMiningPageEntries, uint8(entryIndex%onchain.WENMiningPageEntries), pl.nonce, false, false, "commit", &sel, NormalizeSessionStrategyID(req.StrategyID), float64(pl.leg.AmountLamports)/1e9, 0, 0, pl.saltHex, "", "broadcasting")
 			waIDs = append(waIDs, id)
 		}
-		entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+		entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 		wasBroadcast := entry.TxSignature != "" || entry.State == custody.LedgerBroadcast || entry.State == custody.LedgerConfirmed
 		if execErr != nil && !wasBroadcast {
 			e.cleanupWriteAheadEntries(ctx, waIDs)
@@ -1122,6 +1125,9 @@ func (e *Engine) SubmitReveal(ctx context.Context, req RevealRequest) (custody.W
 	if e.custody == nil {
 		return custody.WalletReview{}, nil, errors.New("custody backend unavailable")
 	}
+	if !req.DryRunPreview {
+		defer e.trackInFlightTx()()
+	}
 	if wid := strings.TrimSpace(req.WalletID); wid != "" {
 		if w, wErr := e.custody.GetWallet(ctx, wid); wErr == nil && w.Policy.Archived {
 			return custody.WalletReview{}, nil, fmt.Errorf("%w: wallet is archived", custody.ErrPolicyDenied)
@@ -1224,7 +1230,7 @@ func (e *Engine) submitRevealBatchWithJobs(ctx context.Context, c string, bind c
 	if req.DryRunPreview {
 		return rev, nil, nil
 	}
-	entry, execErr := e.custody.ExecuteNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
+	entry, execErr := e.executeNativeReview(ctx, req.WalletID, rev.ID, actorForAutonomous(req.Autonomous, req.TaskID))
 	if execErr != nil {
 		return rev, nil, execErr
 	}
