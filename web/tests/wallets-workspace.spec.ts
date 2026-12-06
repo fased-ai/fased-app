@@ -126,9 +126,9 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       expect(bodyText).not.toContain(forbidden);
     }
 
-    // 1. Configure Workspace Solana RPC once (shared across all wallets) via the top Global RPC bar.
+    // 1. Configure Solana RPC once (shared across all wallets) via the top bar.
     const globalRpcBar = page.getByRole("region", {
-      name: "Workspace Solana RPC",
+      name: "Solana RPC",
       exact: true,
     });
     await expect(globalRpcBar).toBeVisible();
@@ -136,21 +136,28 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Configure", exact: true })
       .click();
     const globalRpcDialog = page.getByRole("dialog", {
-      name: "Workspace Solana RPC",
+      name: "Solana RPC",
       exact: true,
     });
     await expect(globalRpcDialog).toBeVisible();
+    for (const clutter of [
+      "Mainnet",
+      "Devnet",
+      "Custom URL",
+      "Helius Devnet",
+      "Helius Mainnet",
+      "Public Devnet",
+      "Public Mainnet",
+    ]) {
+      await expect(
+        globalRpcDialog.getByRole("button", { name: clutter, exact: true }),
+      ).toHaveCount(0);
+    }
     await expect(
-      globalRpcDialog.getByRole("button", { name: "Mainnet", exact: true }),
-    ).toHaveCount(0);
-    await expect(
-      globalRpcDialog.getByRole("button", { name: "Devnet", exact: true }),
-    ).toHaveCount(0);
-    await expect(
-      globalRpcDialog.getByRole("button", { name: "Custom URL", exact: true }),
+      globalRpcDialog.getByText("Backup RPC URL", { exact: true }),
     ).toHaveCount(0);
     await globalRpcDialog
-      .getByLabel("RPC URL", { exact: true })
+      .getByLabel("Solana RPC", { exact: true })
       .fill(rpcStub.baseUrl);
     await globalRpcDialog
       .getByRole("button", { name: "Save for all wallets", exact: true })
@@ -215,7 +222,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "WEN Mining", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Mining Alpha");
-    await expect(createDialog).toContainText("Uses workspace RPC");
+    await expect(createDialog).toContainText("Solana RPC");
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
@@ -304,21 +311,22 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       controls.getByRole("button", { name: "Ask every time", exact: true }),
     ).toHaveCount(0);
     await expect(controls).toContainText("Auto-Sweep to Vault");
-    await expect(controls).toContainText("Current Connection");
-    await expect(controls).toContainText("Workspace RPC");
+    await expect(controls).toContainText("Solana RPC");
+    await expect(controls).toContainText("Default");
+    await expect(controls).not.toContainText("Workspace RPC");
 
-    // Advanced controls & Per-wallet RPC override disclosures work cleanly.
+    // Advanced controls & Override RPC disclosures work cleanly.
     await expect(controls.getByLabel("Allowed programs")).not.toBeVisible();
     await controls.getByText("Advanced controls", { exact: true }).click();
     await expect(controls.getByLabel("Allowed programs")).toBeVisible();
 
-    await controls
-      .getByText("Per-wallet RPC override (advanced)", { exact: true })
-      .click();
+    await controls.getByText("Override RPC", { exact: true }).click();
 
     // Failing RPC endpoint fails live RPC check cleanly after step-up (no infinite password modal loop) and keeps user input intact.
     const failingRpcUrl = `${rpcStub.baseUrl}/fail`;
-    await controls.getByLabel("RPC URL", { exact: true }).fill(failingRpcUrl);
+    await controls
+      .getByLabel("Solana RPC", { exact: true })
+      .fill(failingRpcUrl);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
       .click();
@@ -331,13 +339,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .click();
     await expect(confirmDialog).toBeHidden();
     await expect(page.locator(".wt-notice-err").first()).toBeVisible();
-    await expect(controls.getByLabel("RPC URL", { exact: true })).toHaveValue(
-      failingRpcUrl,
-    );
+    await expect(
+      controls.getByLabel("Solana RPC", { exact: true }),
+    ).toHaveValue(failingRpcUrl);
 
-    // Saving a valid per-wallet RPC override succeeds cleanly and shows Dedicated override + Use Workspace RPC reset.
+    // Saving a valid per-wallet RPC override succeeds cleanly and shows Custom + Use default RPC reset.
     await controls
-      .getByLabel("RPC URL", { exact: true })
+      .getByLabel("Solana RPC", { exact: true })
       .fill(`${rpcStub.baseUrl}/override`);
     await controls
       .getByRole("button", { name: "Save RPC", exact: true })
@@ -353,11 +361,11 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
     await expect(page.locator(".wt-notice-ok").first()).toContainText(
       "RPC updated",
     );
-    await expect(controls).toContainText("Dedicated override");
+    await expect(controls).toContainText("Custom");
 
-    // Reset wallet back to inheriting Workspace RPC cleanly.
+    // Reset wallet back to default Solana RPC cleanly.
     await controls
-      .getByRole("button", { name: "Use Workspace RPC", exact: true })
+      .getByRole("button", { name: "Use default RPC", exact: true })
       .click();
     await expect(confirmDialog).toBeVisible();
     await confirmDialog
@@ -367,7 +375,7 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Confirm", exact: true })
       .click();
     await expect(confirmDialog).toBeHidden();
-    await expect(controls).toContainText("Workspace RPC");
+    await expect(controls).toContainText("Default");
 
     // 5. Local-only gated Export Private Key modal via Hero overflow menu (requires risk ack + fresh step-up -> blurred Base58 + Solana CLI JSON + 30s auto-wipe).
     await page
@@ -403,13 +411,13 @@ test("Wallets workspace creates Mining & Trading wallets with step-up, updates R
       .getByRole("button", { name: "Clear & Close", exact: true })
       .click();
 
-    // 6. Create a Trading wallet inheriting Workspace RPC automatically, verify All Wallets rollup & Trading & Agents controls.
+    // 6. Create a Trading wallet inheriting Solana RPC automatically, verify All Wallets rollup & Trading & Agents controls.
     await page.getByRole("button", { name: "New", exact: true }).click();
     await createDialog
       .getByRole("button", { name: "Trading", exact: true })
       .click();
     await createDialog.getByLabel("Wallet name").fill("Main Trader");
-    await expect(createDialog).toContainText("Uses workspace RPC");
+    await expect(createDialog).toContainText("Solana RPC");
     await createDialog
       .getByRole("button", { name: "Create Wallet", exact: true })
       .click();
@@ -575,20 +583,20 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       exact: true,
     });
 
-    // Configure Workspace Solana RPC against local stub before creating HD cluster.
+    // Configure Solana RPC against local stub before creating HD cluster.
     const globalRpcBar = page.getByRole("region", {
-      name: "Workspace Solana RPC",
+      name: "Solana RPC",
       exact: true,
     });
     await globalRpcBar
       .getByRole("button", { name: "Configure", exact: true })
       .click();
     const globalRpcDialog = page.getByRole("dialog", {
-      name: "Workspace Solana RPC",
+      name: "Solana RPC",
       exact: true,
     });
     await globalRpcDialog
-      .getByLabel("RPC URL", { exact: true })
+      .getByLabel("Solana RPC", { exact: true })
       .fill(rpcStub.baseUrl);
     await globalRpcDialog
       .getByRole("button", { name: "Save for all wallets", exact: true })
@@ -731,7 +739,7 @@ test("M3.3 isolated daemon posture & HD SLIP-0010 cluster derive, backup, and im
       .getByRole("button", { name: "Configure", exact: true })
       .click();
     await globalRpcDialog
-      .getByLabel("RPC URL", { exact: true })
+      .getByLabel("Solana RPC", { exact: true })
       .fill(rpcStub.baseUrl);
     await globalRpcDialog
       .getByRole("button", { name: "Save for all wallets", exact: true })

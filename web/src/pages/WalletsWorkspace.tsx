@@ -448,7 +448,7 @@ export function WalletsWorkspace() {
         <header
           className="wt-subbar wt-global-rpc-bar"
           role="region"
-          aria-label={t("Workspace Solana RPC")}
+          aria-label={t("Solana RPC")}
         >
           <div className="wt-subbar-left wt-global-rpc-info">
             <Globe2 size={14} aria-hidden="true" />
