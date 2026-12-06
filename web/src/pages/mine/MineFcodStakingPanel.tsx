@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { ShellFooterVersion } from "../../components/ShellFooterVersion";
-import { ExternalLink } from "../../icons";
+import { ExternalLink, Radio } from "../../icons";
 import { useUI } from "../../ui-preferences";
 import type { FcodStakingState } from "../../wen-mining";
 
@@ -1743,8 +1743,10 @@ export function MineFcodStakingPanel({
                 : t("Preview")
             }
           >
-            <i
-              className={`wt-status-dot ${configured && online ? "is-ok" : "is-warn"}`}
+            <Radio
+              size={12}
+              strokeWidth={2}
+              className={`wt-status-icon ${configured && online ? "is-ok" : "is-warn"}`}
               aria-hidden="true"
             />
             {!configured ? (

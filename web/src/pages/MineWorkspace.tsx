@@ -4705,43 +4705,45 @@ export function MineWorkspace() {
 
   // Live telemetry bar calculations (1:1 with WEN)
   const telemetryOnline = core.mode === "ready" && Boolean(round);
-  const telemetryStale =
-    telemetryOnline && (candlesAreStale || Boolean(lifecycle?.recorder?.stale));
 
   const mineStatusItems = useMemo<StatusDotItem[]>(() => {
-    const coreBase =
-      lifecycle?.stage === "inactive"
-        ? `${t("Core")} · ${t("Paused")}`
-        : !telemetryOnline
-          ? `${t("Core")} · ${t("Offline")}`
-          : telemetryStale
-            ? `${t("Core")} · ${t("Reconnecting")}`
-            : `${t("Core")} · ${t(core.connection?.location === "remote" ? "Remote" : "Local")} ${t("Connected")}`;
-    const coreTooltip = lifecycle
-      ? `${coreBase} · Price feed: ${lifecycle.recorder?.running ? (lifecycle.recorder?.stale ? "Stale" : "On") : "Off"} (${lifecycle.recorder?.activeFeed || "idle"}, ${lifecycle.recorder?.barsStored ?? 0} bars)`
-      : coreBase;
+    const oracleThreshold = round?.oracleQuorumThreshold ?? 2;
+    const oracleOnlineCount = oracleStatus
+      ? oracleStatus.online
+      : Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0);
+    const oracleTotalCount = oracleStatus?.total ?? oracleThreshold;
+    const oracleOk = oracleStatus
+      ? oracleStatus.quorumMet
+      : Boolean(round?.oracleHealthy);
+    const offline = !telemetryOnline || core.mode === "error";
+    const oracleTone: StatusDotItem["tone"] = offline
+      ? "danger"
+      : oracleStatus || (round?.oracleQuorumThreshold ?? 0) > 0
+        ? oracleOk
+          ? "ok"
+          : "warn"
+        : "muted";
+    const oracleTooltip = offline
+      ? `${t("Oracle")} · ${t("Offline")}`
+      : oracleStatus || (round?.oracleQuorumThreshold ?? 0) > 0
+        ? `${t("Oracle")} · ${oracleOnlineCount}/${oracleTotalCount} ${oracleOk ? t("Online") : t("Degraded")}`
+        : `${t("Oracle")} · ${t("Reconnecting")}`;
+    const oracleAlertText = offline
+      ? t("Offline")
+      : (oracleStatus || (round?.oracleQuorumThreshold ?? 0) > 0) && !oracleOk
+        ? t("Oracle degraded")
+        : undefined;
     const items: StatusDotItem[] = [
       {
-        id: "core",
-        label: t("Core"),
-        tone:
-          core.mode === "error"
-            ? "danger"
-            : lifecycle?.stage === "inactive" ||
-                !telemetryOnline ||
-                telemetryStale
-              ? "warn"
-              : "ok",
-        tooltip: coreTooltip,
-        alertText:
-          lifecycle?.stage === "inactive"
-            ? t("Paused")
-            : !telemetryOnline
-              ? t("Offline")
-              : telemetryStale
-                ? t("Reconnecting")
-                : undefined,
-        onClick: () => openSettingsModal("instance"),
+        id: "oracle",
+        label: t("Oracle"),
+        tone: oracleTone,
+        tooltip: oracleTooltip,
+        alertText: oracleAlertText,
+        onClick: () => {
+          setOracleModalOpen(true);
+          void refreshOracleStatus();
+        },
       },
     ];
     if (
@@ -4758,33 +4760,10 @@ export function MineWorkspace() {
           : t("Price feed off"),
       });
     }
-    if (oracleStatus || (round?.oracleQuorumThreshold ?? 0) > 0) {
-      const oracleThreshold = round?.oracleQuorumThreshold ?? 2;
-      const oracleOnlineCount = oracleStatus
-        ? oracleStatus.online
-        : Math.max(round?.oracleOpenVotes ?? 0, round?.oracleCloseVotes ?? 0);
-      const oracleTotalCount = oracleStatus?.total ?? oracleThreshold;
-      const oracleOk = oracleStatus
-        ? oracleStatus.quorumMet
-        : Boolean(round?.oracleHealthy);
-      items.push({
-        id: "oracle",
-        label: t("Oracle"),
-        tone: oracleOk ? "ok" : "warn",
-        tooltip: `${t("Oracle")} · ${oracleOnlineCount}/${oracleTotalCount} ${oracleOk ? t("Online") : t("Degraded")}`,
-        alertText: oracleOk ? undefined : t("Oracle degraded"),
-        onClick: () => {
-          setOracleModalOpen(true);
-          void refreshOracleStatus();
-        },
-      });
-    }
     return items;
   }, [
-    core.connection?.location,
     core.mode,
     lifecycle,
-    openSettingsModal,
     oracleStatus,
     refreshOracleStatus,
     round?.oracleCloseVotes,
@@ -4793,7 +4772,6 @@ export function MineWorkspace() {
     round?.oracleQuorumThreshold,
     t,
     telemetryOnline,
-    telemetryStale,
   ]);
   const mineStatusRail = useMemo(
     () => <StatusDotRail items={mineStatusItems} />,

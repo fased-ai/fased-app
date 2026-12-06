@@ -1,3 +1,15 @@
+import {
+  Activity,
+  LockKeyhole,
+  Newspaper,
+  Radio,
+  Server,
+  ShieldCheck,
+  Sparkles,
+  TrendingUp,
+  Zap,
+} from "../icons";
+
 export type StatusDotTone = "ok" | "warn" | "danger" | "muted";
 
 export interface StatusDotItem {
@@ -21,6 +33,77 @@ function toneClass(tone: StatusDotTone): string {
       return "is-muted";
     default:
       return "is-ok";
+  }
+}
+
+function StatusIcon({ id, tone }: { id: string; tone: StatusDotTone }) {
+  const cls = `wt-status-icon ${toneClass(tone)}`;
+  switch (id) {
+    case "core":
+      return (
+        <Server size={12} strokeWidth={2} className={cls} aria-hidden="true" />
+      );
+    case "price-feed":
+      return (
+        <Activity
+          size={12}
+          strokeWidth={2}
+          className={cls}
+          aria-hidden="true"
+        />
+      );
+    case "automation":
+      return (
+        <Zap size={12} strokeWidth={2} className={cls} aria-hidden="true" />
+      );
+    case "trading":
+      return (
+        <TrendingUp
+          size={12}
+          strokeWidth={2}
+          className={cls}
+          aria-hidden="true"
+        />
+      );
+    case "signer":
+      return tone === "warn" ? (
+        <LockKeyhole
+          size={12}
+          strokeWidth={2}
+          className={cls}
+          aria-hidden="true"
+        />
+      ) : (
+        <ShieldCheck
+          size={12}
+          strokeWidth={2}
+          className={cls}
+          aria-hidden="true"
+        />
+      );
+    case "feeds":
+      return (
+        <Newspaper
+          size={12}
+          strokeWidth={2}
+          className={cls}
+          aria-hidden="true"
+        />
+      );
+    case "ai":
+      return (
+        <Sparkles
+          size={12}
+          strokeWidth={2}
+          className={cls}
+          aria-hidden="true"
+        />
+      );
+    case "oracle":
+    default:
+      return (
+        <Radio size={12} strokeWidth={2} className={cls} aria-hidden="true" />
+      );
   }
 }
 
@@ -49,12 +132,7 @@ export function StatusDotRail({
         ]
           .filter(Boolean)
           .join(" ");
-        const dot = (
-          <i
-            className={`wt-status-dot ${toneClass(item.tone)}`}
-            aria-hidden="true"
-          />
-        );
+        const dot = <StatusIcon id={item.id} tone={item.tone} />;
         const label = item.ariaLabel ?? item.tooltip ?? item.label;
 
         if (item.onClick) {
