@@ -913,7 +913,7 @@ func serverControlCommand(action string, args []string, defaultDataDir string, o
 	}
 	unitPath := ""
 	useHardened := *hardened
-	if raw, rErr := core.ReadPrivateFile(filepath.Join(absData, serverConfigFile)); rErr == nil {
+	if raw, rErr := readServerConfigBytes(filepath.Join(absData, serverConfigFile)); rErr == nil {
 		var cfg serverConfig
 		if json.Unmarshal(raw, &cfg) == nil {
 			unitPath = cfg.UnitPath
@@ -987,7 +987,7 @@ func serverUninstallCommand(args []string, defaultDataDir string, out, errOut io
 	cfgPath := filepath.Join(absData, serverConfigFile)
 	var cfg serverConfig
 	hasCfg := false
-	if raw, rErr := core.ReadPrivateFile(cfgPath); rErr == nil {
+	if raw, rErr := readServerConfigBytes(cfgPath); rErr == nil {
 		if json.Unmarshal(raw, &cfg) == nil {
 			hasCfg = true
 			if cfg.UnitPath != "" {
@@ -1122,7 +1122,7 @@ func serverStatusCommand(args []string, defaultDataDir string, out, errOut io.Wr
 
 	var cfg serverConfig
 	hasCfg := false
-	if raw, rErr := core.ReadPrivateFile(filepath.Join(*dir, serverConfigFile)); rErr == nil {
+	if raw, rErr := readServerConfigBytes(filepath.Join(*dir, serverConfigFile)); rErr == nil {
 		if json.Unmarshal(raw, &cfg) == nil {
 			hasCfg = true
 		}

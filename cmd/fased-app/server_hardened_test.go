@@ -290,3 +290,52 @@ func TestHardenedServerLifecycleAndUpgradeRollback(t *testing.T) {
 		t.Fatalf("state dir should be preserved without --purge: %v", err)
 	}
 }
+
+func TestHardenedRootPrivateHelpers(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	privDir := filepath.Join(base, "priv")
+	cfgPath := filepath.Join(privDir, serverConfigFile)
+	if err := writeHardenedPrivateJSONMode(cfgPath, map[string]any{"hardened": true}, true); err != nil {
+		t.Fatalf("writeHardenedPrivateJSONMode: %v", err)
+	}
+	info, err := os.Lstat(cfgPath)
+	if err != nil {
+		t.Fatalf("lstat cfgPath: %v", err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("expected 0600 mode, got %o", info.Mode().Perm())
+	}
+
+	broadDir := filepath.Join(base, "broad")
+	if err := os.MkdirAll(broadDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(broadDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHardenedPrivateDirMode(broadDir, true); err == nil {
+		t.Fatal("expected broad 0755 dir to be rejected")
+	}
+
+	linkTarget := filepath.Join(base, "real")
+	if err := os.MkdirAll(linkTarget, 0700); err != nil {
+		t.Fatal(err)
+	}
+	symDir := filepath.Join(base, "symdir")
+	if err := os.Symlink(linkTarget, symDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureHardenedPrivateDirMode(symDir, true); err == nil {
+		t.Fatal("expected symlink dir to be rejected")
+	}
+
+	symFile := filepath.Join(privDir, "sym.json")
+	if err := os.Symlink(cfgPath, symFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeHardenedPrivateJSONMode(symFile, map[string]any{"ok": false}, true); err == nil {
+		t.Fatal("expected symlink target file to be rejected")
+	}
+}

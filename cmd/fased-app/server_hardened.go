@@ -628,7 +628,7 @@ func installHardenedServer(
 	if err = os.MkdirAll(absServiceDir, 0755); err != nil {
 		return rollbackUpgrade(err)
 	}
-	if err = core.EnsurePrivateDirectory(absData); err != nil {
+	if err = ensureHardenedPrivateDir(absData); err != nil {
 		return rollbackUpgrade(err)
 	}
 	if err = os.WriteFile(signerUnitPath, []byte(plan.SignerServiceUnit), 0644); err != nil {
@@ -641,7 +641,7 @@ func installHardenedServer(
 	companionPath := ""
 	if plan.CompanionFile != "" && plan.CompanionBody != "" {
 		serverSubdir := filepath.Join(absData, "server")
-		if err = core.EnsurePrivateDirectory(serverSubdir); err != nil {
+		if err = ensureHardenedPrivateDir(serverSubdir); err != nil {
 			return rollbackUpgrade(err)
 		}
 		companionPath = filepath.Join(serverSubdir, plan.CompanionFile)
@@ -666,7 +666,7 @@ func installHardenedServer(
 		CredDir:        absCredDir,
 		CompanionPath:  companionPath,
 	}
-	if err = core.WritePrivateJSON(cfgPath, cfg); err != nil {
+	if err = writeHardenedPrivateJSON(cfgPath, cfg); err != nil {
 		return rollbackUpgrade(err)
 	}
 	if err = serverHardenedOwnershipFix(osCtx, cfgPath, companionPath); err != nil {
@@ -841,6 +841,87 @@ func copyHardenedFileSynced(srcPath, dstPath string, mode os.FileMode) error {
 		return err
 	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
+		return err
+	}
+	keep = true
+	return nil
+}
+
+// ensureHardenedPrivateDir checks private directory invariants without requiring root to own service-user state.
+func ensureHardenedPrivateDir(dir string) error {
+	return ensureHardenedPrivateDirMode(dir, runtime.GOOS == "linux" && os.Geteuid() == 0)
+}
+
+func ensureHardenedPrivateDirMode(dir string, asRoot bool) error {
+	if !asRoot {
+		return core.EnsurePrivateDirectory(dir)
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("private state directory must be a non-symlink directory: %s", dir)
+	}
+	if info.Mode().Perm()&0077 != 0 {
+		return fmt.Errorf("private state permissions are too broad: %s", dir)
+	}
+	return nil
+}
+
+// writeHardenedPrivateJSON atomically writes 0600 JSON config when root provisions state owned by fased-app.
+func writeHardenedPrivateJSON(path string, value any) error {
+	return writeHardenedPrivateJSONMode(path, value, runtime.GOOS == "linux" && os.Geteuid() == 0)
+}
+
+func writeHardenedPrivateJSONMode(path string, value any, asRoot bool) error {
+	if !asRoot {
+		return core.WritePrivateJSON(path, value)
+	}
+	dir := filepath.Dir(path)
+	if err := ensureHardenedPrivateDirMode(dir, true); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("private state file must be a regular non-symlink file: %s", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	raw, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	tmp, err := os.CreateTemp(dir, ".fased-cfg-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	keep := false
+	defer func() {
+		if !keep {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(raw); err != nil {
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmpPath, 0600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
 		return err
 	}
 	keep = true
